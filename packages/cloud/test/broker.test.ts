@@ -450,6 +450,26 @@ async function waitUntil(predicate: () => Promise<boolean>, timeoutMs = 3000): P
   throw new Error(`condition not met within ${timeoutMs}ms`);
 }
 
+async function expireRunTokenForTest(
+  s: Setup,
+  runId: string,
+  machineId: string,
+  allowedTools: string[],
+): Promise<void> {
+  const token = await s.hub.issueRunToken({
+    runId,
+    botId: s.botId,
+    sessionId: s.sessionId,
+    allowedMachineIds: [machineId],
+    allowedTools,
+    ttlMs: 1,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await runInDurableObject(s.rawStub as never, async (bot: BotDO) => {
+    await bot.setRunTokenForTests(s.botId, runId, token);
+  });
+}
+
 async function restartBotDo(
   stub: ReturnType<typeof env.BOT.get>,
   botId: string,
@@ -1207,6 +1227,106 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
     expect(byTool.get("run_exec")).toBe(660_000);
     expect(byTool.get("agent_codex")).toBe(1_860_000);
     expect([...byTool.values()].every((value) => typeof value === "number" && value > 0)).toBe(true);
+  });
+
+  it("renews an expired run credential for a later computer tool call", async () => {
+    const s = await setupBot("token-one");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    let runId = "";
+    let calls = 0;
+    const node = await connectNode(identity, pair.machine_id, { tools: [CLICK] }, async (frame) => {
+      calls += 1;
+      if (calls === 1) {
+        await waitUntil(async () => runId.length > 0);
+        await expireRunTokenForTest(s, runId, pair.machine_id, ["cua_click"]);
+      }
+      node.ok(frame.id, `click ${calls}`);
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "cua_click", args: { x: 1 }, id: "call_token_one_1" },
+      { kind: "toolCall", name: "cua_click", args: { x: 2 }, id: "call_token_one_2" },
+      { kind: "text", text: "Both clicks succeeded." },
+    ]);
+    const result = await s.stub.sendMessage({
+      botId: s.botId,
+      sessionId: s.sessionId,
+      sessionTitle: "Chat",
+      text: "Click twice across credential expiry",
+    });
+    expect(result.accepted).toBe(true);
+    if (!result.accepted) return;
+    runId = result.run.id;
+    await waitUntil(async () =>
+      (await s.stub.listEvents(s.botId, 0)).some(
+        (event) => event.type === "run.finished" && event.runId === runId && event.status === "done",
+      ),
+    );
+    expect(calls).toBe(2);
+    const toolCalls = await s.stub.getToolCalls(s.botId, runId);
+    expect(toolCalls.some((call) => call.status === "error")).toBe(false);
+    expect(toolCalls.filter((call) => call.status === "finished")).toHaveLength(2);
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.at(-1)?.text).toBe("Both clicks succeeded.");
+  });
+
+  it("renews an expired run credential for two parallel computer calls", async () => {
+    const s = await setupBot("token-parallel");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    let runId = "";
+    let firstCall = true;
+    const reads: string[] = [];
+    const node = await connectNode(
+      identity,
+      pair.machine_id,
+      { tools: [CLICK, FS_READ] },
+      async (frame) => {
+        if (frame.mcp.params.name === "click") {
+          if (firstCall) {
+            firstCall = false;
+            await waitUntil(async () => runId.length > 0);
+            await expireRunTokenForTest(s, runId, pair.machine_id, ["cua_click", "fs_read"]);
+          }
+          node.ok(frame.id, "clicked");
+          return;
+        }
+        reads.push(frame.id);
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        node.ok(frame.id, "read");
+      },
+    );
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "cua_click", args: { x: 1 }, id: "call_token_parallel_0" },
+      {
+        kind: "toolCalls",
+        calls: [
+          { name: "fs_read", args: { machine: pair.name, path: "a:/1" }, id: "call_token_parallel_1" },
+          { name: "fs_read", args: { machine: pair.name, path: "a:/2" }, id: "call_token_parallel_2" },
+        ],
+      },
+      { kind: "text", text: "Both reads succeeded." },
+    ]);
+    const result = await s.stub.sendMessage({
+      botId: s.botId,
+      sessionId: s.sessionId,
+      sessionTitle: "Chat",
+      text: "Two parallel calls across credential expiry",
+    });
+    expect(result.accepted).toBe(true);
+    if (!result.accepted) return;
+    runId = result.run.id;
+    await waitUntil(async () =>
+      (await s.stub.listEvents(s.botId, 0)).some(
+        (event) => event.type === "run.finished" && event.runId === runId && event.status === "done",
+      ),
+    );
+    expect(reads).toHaveLength(2);
+    const toolCalls = await s.stub.getToolCalls(s.botId, runId);
+    expect(toolCalls.some((call) => call.status === "error")).toBe(false);
+    expect(toolCalls.filter((call) => call.status === "finished")).toHaveLength(3);
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.at(-1)?.text).toBe("Both reads succeeded.");
   });
 
   it("repeats a read-only call with a new id and completes after a bot restart, clearing its mark", async () => {

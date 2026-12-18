@@ -1324,18 +1324,34 @@ export class BotDO extends DurableObject<Env> {
   }
 
   async #verifyRunToken(runId: string, toolName = "current_time"): Promise<boolean> {
+    const hub = this.#hub();
+    const check = async (token: string): Promise<boolean> => {
+      try {
+        await hub.verifyRunToken(token, {
+          requiredBotId: this.botId,
+          toolName,
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    };
     const token = await this.#ensureRunToken(runId);
     if (!token) return false;
-    try {
-      await this.#hub().verifyRunToken(token, {
-        requiredBotId: this.botId,
-        toolName,
-      });
-      return true;
-    } catch {
-      this.#runTokens.delete(runId);
+    if (await check(token)) return true;
+
+    const active = this.#activeRunRow();
+    const run = this.#runRow(runId);
+    if (!active || active.id !== runId || !run || run.status === "stopping") {
+      if (this.#runTokens.get(runId) === token) this.#runTokens.delete(runId);
       return false;
     }
+    if (this.#runTokens.get(runId) === token) this.#runTokens.delete(runId);
+    const fresh = await this.#ensureRunToken(runId);
+    if (!fresh) return false;
+    if (await check(fresh)) return true;
+    if (this.#runTokens.get(runId) === fresh) this.#runTokens.delete(runId);
+    return false;
   }
 
   async #recordUsage(run: RunRow, before: UsageTotals): Promise<void> {
@@ -2008,6 +2024,11 @@ export class BotDO extends DurableObject<Env> {
 
   async setPauseOnNextTool(enabled: boolean): Promise<void> {
     this.#setKv("pause_next_tool", enabled ? "1" : "0");
+  }
+
+  async setRunTokenForTests(botId: string, runId: string, token: string): Promise<void> {
+    void botId;
+    this.#runTokens.set(runId, token);
   }
 
   async simulateEviction(): Promise<void> {
