@@ -1,6 +1,32 @@
 import { DurableObject } from "cloudflare:workers";
-import { parseFrameJson, type Frame, type ToolDescriptor } from "@tinybot/protocol";
+import {
+  MACHINE_ONLINE_WINDOW_MS,
+  isNodeToHubFrame,
+  parseFrameJson,
+  serializeFrame,
+  type CallFrame,
+  type CancelFrame,
+  type ChallengeFrame,
+  type Frame,
+  type MachineCallInput,
+  type MachineCallResult,
+  type MachineCancelResult,
+  type MachineJsonRpcResponse,
+  type MachineState,
+  type Platform,
+  type PongFrame,
+  type ResultFrame,
+  type RevokedFrame,
+  type ToolDescriptor,
+} from "@tinybot/protocol";
 import { countToolSets, type MachineCapabilities, type RpcStoredToolSet } from "./hub/capabilities";
+import { generateChallengeNonce, verifyEd25519Challenge } from "./machines/crypto";
+import {
+  baseMachineName,
+  machineNameWithSuffix,
+  type PairingRedeemInput,
+  type PairingRedeemResult,
+} from "./machines/pairing";
 import {
   RunTokenError,
   RunTokenService,
@@ -35,6 +61,60 @@ import {
 } from "./hub/store";
 import type { Env } from "./env";
 
+export const DEFAULT_HUB_ID = "hub_main";
+export const AUTO_PING_REQUEST = '{"t":"ping"}';
+export const AUTO_PONG_RESPONSE = '{"t":"pong"}';
+
+const PAIRING_ATTEMPTS_KEY = "__pairing_attempts";
+const MAX_PAIRING_FAILURES = 10;
+const PAIRING_ATTEMPT_WINDOW_MS = 10 * 60 * 1000;
+const DEADLINE_GRACE_MS = 10_000;
+
+type WsStage = "awaiting_hello" | "awaiting_auth" | "authenticated" | "superseded";
+
+interface NodeWsAttachment {
+  stage: WsStage;
+  connectionId: string;
+  connectedAt: number;
+  lastHeartbeatAt: number;
+  machineId?: string;
+  hubId?: string;
+  nonce?: string;
+  platform?: Platform;
+  nodeVersion?: string;
+}
+
+interface PendingCall {
+  callId: string;
+  machineId: string;
+  connectionId: string;
+  resolve: (result: MachineCallResult) => void;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+interface AuthenticatedSocket {
+  ws: WebSocket;
+  att: NodeWsAttachment;
+  heardAt: number;
+}
+
+/** RPC-safe machine view; tool descriptors travel as JSON text. */
+export interface RpcMachineInfo {
+  id: string;
+  name: string;
+  state: MachineState;
+  platform: Platform;
+  bots: string[] | null;
+  toolsHash: string | null;
+  toolsJson: string;
+  paused: boolean;
+  nodeVersion: string | null;
+  online: boolean;
+  lastSeen: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
 /**
  * Singleton Hub Durable Object (v7 §3, addendum 2026-12-16).
  *
@@ -46,6 +126,7 @@ import type { Env } from "./env";
 export class HubDO extends DurableObject<Env> {
   private readonly store: HubStore;
   private readonly runTokens: RunTokenService;
+  private readonly pendingCalls = new Map<string, PendingCall>();
   private schemaInfo: InitializeSchemaResult = {
     version: 0,
     fts5: false,
@@ -60,10 +141,36 @@ export class HubDO extends DurableObject<Env> {
     ctx.blockConcurrencyWhile(async () => {
       this.schemaInfo = initializeSchema(ctx.storage.sql, { transactionSync });
     });
+    ctx.setWebSocketAutoResponse(
+      new WebSocketRequestResponsePair(AUTO_PING_REQUEST, AUTO_PONG_RESPONSE),
+    );
+  }
+
+  private get hubId(): string {
+    return this.env.HUB_ID ?? DEFAULT_HUB_ID;
   }
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === "/ws/node") {
+      if (request.method !== "GET") {
+        return new Response("Method Not Allowed", { status: 405 });
+      }
+      if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+        return new Response("Expected WebSocket upgrade", { status: 426 });
+      }
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
+      this.ctx.acceptWebSocket(server, ["node"]);
+      const now = Date.now();
+      this.setAttachment(server, {
+        stage: "awaiting_hello",
+        connectionId: crypto.randomUUID(),
+        connectedAt: now,
+        lastHeartbeatAt: now,
+      });
+      return new Response(null, { status: 101, webSocket: client });
+    }
     if (url.pathname === "/healthz") {
       return Response.json({
         ok: true,
@@ -177,7 +284,59 @@ export class HubDO extends DurableObject<Env> {
   }
 
   async revokeMachine(machineId: string): Promise<MachineRecord> {
-    return this.store.revokeMachine(machineId);
+    const revoked = this.store.revokeMachine(machineId);
+    this.disconnectRevokedMachine(revoked);
+    return revoked;
+  }
+
+  async tryRemoveMachine(
+    machineId: string,
+  ): Promise<
+    { ok: true; machine: MachineRecord } | { ok: false; code: string; error: string }
+  > {
+    try {
+      const revoked = this.store.revokeMachine(machineId);
+      this.disconnectRevokedMachine(revoked);
+      return { ok: true, machine: revoked };
+    } catch (error) {
+      if (error instanceof HubError) {
+        return { ok: false, code: error.code, error: error.message };
+      }
+      throw error;
+    }
+  }
+
+  async tryRenameMachine(
+    machineId: string,
+    name: string,
+  ): Promise<
+    { ok: true; machine: MachineRecord } | { ok: false; code: string; error: string }
+  > {
+    try {
+      return { ok: true, machine: this.store.renameMachine(machineId, name) };
+    } catch (error) {
+      if (error instanceof HubError) {
+        return { ok: false, code: error.code, error: error.message };
+      }
+      throw error;
+    }
+  }
+
+  private disconnectRevokedMachine(revoked: MachineRecord): void {
+    this.failPendingCallsForMachine(revoked.id, `machine ${revoked.name} was removed`);
+    const frame: RevokedFrame = { t: "revoked", m: revoked.id };
+    for (const ws of this.ctx.getWebSockets("node")) {
+      const att = this.getAttachment(ws);
+      if (att.stage === "authenticated" && att.machineId === revoked.id) {
+        try {
+          ws.send(serializeFrame(frame));
+        } catch {
+          // Socket may already be closing.
+        }
+        this.setAttachment(ws, { ...att, stage: "superseded" });
+        ws.close(1008, "machine_revoked");
+      }
+    }
   }
 
   async setMachineAllowedBots(
@@ -551,5 +710,712 @@ export class HubDO extends DurableObject<Env> {
 
   async setDailySoftBudgetUsd(amount: number | null): Promise<void> {
     this.store.setDailySoftBudgetUsd(amount);
+  }
+
+  // -------------------------------------------------------------------------
+  // Machine pairing, presence and WSS node connection
+  // -------------------------------------------------------------------------
+
+  async redeemPairingCode(input: PairingRedeemInput): Promise<PairingRedeemResult> {
+    const now = Date.now();
+    const attempts = this.readPairingAttempts(now);
+    if (attempts.failures >= MAX_PAIRING_FAILURES) {
+      return {
+        ok: false,
+        code: "pairing_rate_limited",
+        error: "too many wrong pairing attempts; try again later",
+      };
+    }
+    const record = this.store.getPairingCode(input.codeHash);
+    if (!record) {
+      this.recordPairingFailure(now);
+      return { ok: false, code: "pairing_code_not_found", error: "pairing code is invalid" };
+    }
+    if (record.usedAt !== null) {
+      this.recordPairingFailure(now);
+      return { ok: false, code: "pairing_code_used", error: "pairing code was already used" };
+    }
+    if (record.expiresAt <= now) {
+      this.recordPairingFailure(now);
+      return { ok: false, code: "pairing_code_expired", error: "pairing code has expired" };
+    }
+
+    const baseName = baseMachineName(input.hostname);
+    let name = baseName;
+    let suffix = 2;
+    while (this.store.getMachineByName(name)) {
+      name = machineNameWithSuffix(baseName, suffix);
+      suffix += 1;
+    }
+    try {
+      const paired = this.store.pairMachine({
+        pairingCodeHash: input.codeHash,
+        name,
+        pubkey: input.pubkey,
+        platform: input.platform,
+        now,
+      });
+      const machine = this.store.approveMachine(paired.id);
+      this.writePairingAttempts(now, 0, now);
+      return { ok: true, machine };
+    } catch (error) {
+      if (error instanceof HubError) {
+        if (error.code === "machine_name_taken") {
+          return { ok: false, code: "machine_name_taken", error: error.message };
+        }
+        if (error.code === "pairing_code_used") {
+          this.recordPairingFailure(now);
+          return { ok: false, code: "pairing_code_used", error: "pairing code was already used" };
+        }
+        if (error.code === "pairing_code_expired") {
+          this.recordPairingFailure(now);
+          return { ok: false, code: "pairing_code_expired", error: "pairing code has expired" };
+        }
+        if (error.code === "pairing_code_not_found") {
+          this.recordPairingFailure(now);
+          return { ok: false, code: "pairing_code_not_found", error: "pairing code is invalid" };
+        }
+        return { ok: false, code: "invalid_request", error: error.message };
+      }
+      throw error;
+    }
+  }
+
+  private readPairingAttempts(now: number): { windowStart: number; failures: number } {
+    const row = this.ctx.storage.sql
+      .exec<{ value_json: string }>(
+        "SELECT value_json FROM hub_settings WHERE key = ?",
+        PAIRING_ATTEMPTS_KEY,
+      )
+      .toArray()[0];
+    if (row) {
+      try {
+        const parsed = JSON.parse(row.value_json) as {
+          windowStart?: unknown;
+          failures?: unknown;
+        };
+        if (
+          typeof parsed.windowStart === "number" &&
+          typeof parsed.failures === "number" &&
+          now >= parsed.windowStart &&
+          now - parsed.windowStart < PAIRING_ATTEMPT_WINDOW_MS
+        ) {
+          return { windowStart: parsed.windowStart, failures: parsed.failures };
+        }
+      } catch {
+        // Corrupt internal counter: start a fresh window.
+      }
+    }
+    return { windowStart: now, failures: 0 };
+  }
+
+  private writePairingAttempts(windowStart: number, failures: number, now: number): void {
+    this.ctx.storage.sql.exec(
+      `INSERT INTO hub_settings (key, value_json, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         value_json = excluded.value_json,
+         updated_at = excluded.updated_at`,
+      PAIRING_ATTEMPTS_KEY,
+      JSON.stringify({ windowStart, failures }),
+      now,
+    );
+  }
+
+  private recordPairingFailure(now: number): void {
+    const current = this.readPairingAttempts(now);
+    this.writePairingAttempts(current.windowStart, current.failures + 1, now);
+  }
+
+  private getAttachment(ws: WebSocket): NodeWsAttachment {
+    const raw = ws.deserializeAttachment() as NodeWsAttachment | null;
+    if (
+      raw &&
+      typeof raw === "object" &&
+      typeof raw.stage === "string" &&
+      typeof raw.connectionId === "string" &&
+      typeof raw.connectedAt === "number" &&
+      typeof raw.lastHeartbeatAt === "number"
+    ) {
+      return raw;
+    }
+    return {
+      stage: "awaiting_hello",
+      connectionId: "unknown",
+      connectedAt: 0,
+      lastHeartbeatAt: 0,
+    };
+  }
+
+  private setAttachment(ws: WebSocket, att: NodeWsAttachment): void {
+    ws.serializeAttachment(att);
+  }
+
+  private lastHeardAt(ws: WebSocket, att: NodeWsAttachment): number {
+    const auto = this.ctx.getWebSocketAutoResponseTimestamp(ws);
+    return Math.max(att.lastHeartbeatAt, att.connectedAt, auto ? auto.getTime() : 0);
+  }
+
+  private findOnlineSocket(machineId: string, now = Date.now()): AuthenticatedSocket | null {
+    let best: AuthenticatedSocket | null = null;
+    for (const ws of this.ctx.getWebSockets("node")) {
+      const att = this.getAttachment(ws);
+      if (att.stage !== "authenticated" || att.machineId !== machineId) {
+        continue;
+      }
+      if (ws.readyState !== 1) {
+        continue;
+      }
+      const heardAt = this.lastHeardAt(ws, att);
+      if (now - heardAt > MACHINE_ONLINE_WINDOW_MS) {
+        continue;
+      }
+      if (!best || heardAt > best.heardAt) {
+        best = { ws, att, heardAt };
+      }
+    }
+    return best;
+  }
+
+  private getMachinePresence(
+    machine: MachineRecord,
+    now = Date.now(),
+  ): { online: boolean; lastSeen: number | null } {
+    let lastSeen = machine.lastSeen;
+    let online = false;
+    for (const ws of this.ctx.getWebSockets("node")) {
+      const att = this.getAttachment(ws);
+      if (att.stage !== "authenticated" || att.machineId !== machine.id) {
+        continue;
+      }
+      if (ws.readyState !== 1) {
+        continue;
+      }
+      const heardAt = this.lastHeardAt(ws, att);
+      if (lastSeen === null || heardAt > lastSeen) {
+        lastSeen = heardAt;
+      }
+      if (now - heardAt <= MACHINE_ONLINE_WINDOW_MS) {
+        online = true;
+      }
+    }
+    if (lastSeen !== null && (machine.lastSeen === null || lastSeen > machine.lastSeen)) {
+      try {
+        this.store.touchMachine(machine.id, lastSeen);
+      } catch {
+        // Machine row disappeared; presence is still reported.
+      }
+    }
+    return { online, lastSeen };
+  }
+
+  private toMachineInfo(machine: MachineRecord): RpcMachineInfo {
+    const presence = this.getMachinePresence(machine);
+    const toolSet = machine.toolsHash ? this.store.getToolSet(machine.toolsHash) : null;
+    return {
+      id: machine.id,
+      name: machine.name,
+      state: machine.state,
+      platform: machine.platform,
+      bots: machine.bots,
+      toolsHash: machine.toolsHash,
+      toolsJson: JSON.stringify(toolSet?.tools ?? []),
+      paused: machine.paused,
+      nodeVersion: machine.nodeVersion,
+      online: presence.online,
+      lastSeen: presence.lastSeen,
+      createdAt: machine.createdAt,
+      updatedAt: machine.updatedAt,
+    };
+  }
+
+  async listMachineInfo(): Promise<RpcMachineInfo[]> {
+    return this.store
+      .listMachines()
+      .filter((machine) => machine.state !== "revoked")
+      .map((machine) => this.toMachineInfo(machine));
+  }
+
+  async getMachineInfo(machineId: string): Promise<RpcMachineInfo | null> {
+    const machine = this.store.getMachine(machineId);
+    if (!machine || machine.state === "revoked") {
+      return null;
+    }
+    return this.toMachineInfo(machine);
+  }
+
+  private failPendingCallsForConnection(connectionId: string, error: string): void {
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      "UPDATE machine_calls SET status = 'unknown', updated_at = ? WHERE connection_id = ? AND status = 'dispatching'",
+      now,
+      connectionId,
+    );
+    for (const [callId, pending] of [...this.pendingCalls.entries()]) {
+      if (pending.connectionId !== connectionId) {
+        continue;
+      }
+      if (pending.timer) {
+        clearTimeout(pending.timer);
+      }
+      this.pendingCalls.delete(callId);
+      pending.resolve({
+        ok: false,
+        machineId: pending.machineId,
+        callId,
+        code: "unknown",
+        error,
+      });
+    }
+  }
+
+  private failPendingCallsForMachine(machineId: string, error: string): void {
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      "UPDATE machine_calls SET status = 'unknown', updated_at = ? WHERE machine_id = ? AND status = 'dispatching'",
+      now,
+      machineId,
+    );
+    for (const [callId, pending] of [...this.pendingCalls.entries()]) {
+      if (pending.machineId !== machineId) {
+        continue;
+      }
+      if (pending.timer) {
+        clearTimeout(pending.timer);
+      }
+      this.pendingCalls.delete(callId);
+      pending.resolve({
+        ok: false,
+        machineId,
+        callId,
+        code: "unknown",
+        error,
+      });
+    }
+  }
+
+  async callMachine(input: MachineCallInput): Promise<MachineCallResult> {
+    const { machineId, botId, origin, callId, tool } = input;
+    const args = input.arguments ?? {};
+    if (
+      !machineId ||
+      !botId ||
+      !callId ||
+      !tool ||
+      (input.deadlineMs !== undefined &&
+        (!Number.isFinite(input.deadlineMs) || input.deadlineMs <= 0))
+    ) {
+      return {
+        ok: false,
+        machineId,
+        callId,
+        code: "invalid_call",
+        error: "invalid call input",
+      };
+    }
+    if (this.pendingCalls.has(callId)) {
+      return {
+        ok: false,
+        machineId,
+        callId,
+        code: "invalid_call",
+        error: "call_id is already in flight",
+      };
+    }
+    const machine = this.store.getMachine(machineId);
+    if (!machine) {
+      return {
+        ok: false,
+        machineId,
+        callId,
+        code: "machine_not_found",
+        error: `machine ${machineId} does not exist`,
+      };
+    }
+    if (machine.state === "revoked") {
+      return {
+        ok: false,
+        machineId,
+        callId,
+        code: "machine_revoked",
+        error: `machine ${machine.name} was removed`,
+      };
+    }
+    if (!this.store.hasMachineAccess(machineId, botId)) {
+      return {
+        ok: false,
+        machineId,
+        callId,
+        code: "machine_access_denied",
+        error: `bot ${botId} is not allowed on machine ${machine.name}`,
+      };
+    }
+    const now = Date.now();
+    const socket = this.findOnlineSocket(machineId, now);
+    if (!socket) {
+      const presence = this.getMachinePresence(machine, now);
+      return {
+        ok: false,
+        machineId,
+        callId,
+        code: "machine_offline",
+        error: `machine ${machine.name} is offline`,
+        lastSeen: presence.lastSeen,
+      };
+    }
+
+    const deadlineMs = input.deadlineMs !== undefined ? Math.floor(input.deadlineMs) : undefined;
+    const callFrame: CallFrame = {
+      t: "call",
+      m: machineId,
+      id: callId,
+      bot: botId,
+      origin,
+      ...(deadlineMs !== undefined ? { deadline_ms: deadlineMs } : {}),
+      mcp: {
+        jsonrpc: "2.0",
+        id: callId,
+        method: "tools/call",
+        params: { name: tool, arguments: args },
+      },
+    };
+    this.ctx.storage.sql.exec(
+      `INSERT INTO machine_calls
+         (call_id, machine_id, connection_id, bot_id, origin, tool_name, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'dispatching', ?, ?)
+       ON CONFLICT(call_id) DO UPDATE SET
+         machine_id = excluded.machine_id,
+         connection_id = excluded.connection_id,
+         bot_id = excluded.bot_id,
+         origin = excluded.origin,
+         tool_name = excluded.tool_name,
+         status = 'dispatching',
+         created_at = excluded.created_at,
+         updated_at = excluded.updated_at`,
+      callId,
+      machineId,
+      socket.att.connectionId,
+      botId,
+      origin,
+      tool,
+      now,
+      now,
+    );
+
+    let resolveCall!: (result: MachineCallResult) => void;
+    const promise = new Promise<MachineCallResult>((resolve) => {
+      resolveCall = resolve;
+    });
+    const pending: PendingCall = {
+      callId,
+      machineId,
+      connectionId: socket.att.connectionId,
+      resolve: resolveCall,
+    };
+    if (deadlineMs !== undefined) {
+      pending.timer = setTimeout(() => {
+        const current = this.pendingCalls.get(callId);
+        if (!current) {
+          return;
+        }
+        this.pendingCalls.delete(callId);
+        this.ctx.storage.sql.exec(
+          "UPDATE machine_calls SET status = 'timeout', updated_at = ? WHERE call_id = ? AND status = 'dispatching'",
+          Date.now(),
+          callId,
+        );
+        const live = this.findOnlineSocket(machineId);
+        if (live) {
+          const cancel: CancelFrame = { t: "cancel", m: machineId, id: callId };
+          try {
+            live.ws.send(serializeFrame(cancel));
+          } catch {
+            // Socket may be closing.
+          }
+        }
+        current.resolve({
+          ok: false,
+          machineId,
+          callId,
+          code: "timeout",
+          error: "call deadline exceeded",
+        });
+      }, deadlineMs + DEADLINE_GRACE_MS);
+    }
+    this.pendingCalls.set(callId, pending);
+
+    try {
+      socket.ws.send(serializeFrame(callFrame));
+    } catch {
+      if (pending.timer) {
+        clearTimeout(pending.timer);
+      }
+      this.pendingCalls.delete(callId);
+      this.ctx.storage.sql.exec(
+        "UPDATE machine_calls SET status = 'unknown', updated_at = ? WHERE call_id = ? AND status = 'dispatching'",
+        Date.now(),
+        callId,
+      );
+      return {
+        ok: false,
+        machineId,
+        callId,
+        code: "unknown",
+        error: "failed to send call to machine",
+      };
+    }
+    return promise;
+  }
+
+  async cancelMachineCall(machineId: string, callId: string): Promise<MachineCancelResult> {
+    const row = this.ctx.storage.sql
+      .exec<{ status: string }>(
+        "SELECT status FROM machine_calls WHERE call_id = ? AND machine_id = ?",
+        callId,
+        machineId,
+      )
+      .toArray()[0];
+    if (!row || row.status !== "dispatching") {
+      return { ok: false, code: "call_not_found", error: "call is not in flight" };
+    }
+    const socket = this.findOnlineSocket(machineId);
+    if (!socket) {
+      return { ok: false, code: "machine_offline", error: "machine is offline" };
+    }
+    const cancel: CancelFrame = { t: "cancel", m: machineId, id: callId };
+    try {
+      socket.ws.send(serializeFrame(cancel));
+      return { ok: true };
+    } catch {
+      return { ok: false, code: "machine_offline", error: "failed to send cancel" };
+    }
+  }
+
+  // ---- WebSocket Hibernation handlers ----
+
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    const att = this.getAttachment(ws);
+    if (typeof message !== "string") {
+      ws.close(1003, "text_frames_only");
+      return;
+    }
+    let frame: Frame;
+    try {
+      frame = parseFrameJson(message);
+    } catch {
+      ws.close(1008, "invalid_frame");
+      return;
+    }
+    if (!isNodeToHubFrame(frame)) {
+      ws.close(1008, "invalid_direction");
+      return;
+    }
+
+    if (att.stage === "awaiting_hello") {
+      if (frame.t !== "hello") {
+        ws.close(1008, "expected_hello");
+        return;
+      }
+      if (frame.hub_id !== this.hubId) {
+        ws.close(1008, "hub_id_mismatch");
+        return;
+      }
+      const machine = this.store.getMachine(frame.m);
+      if (!machine || machine.state !== "active" || !machine.pubkey) {
+        ws.close(1008, "machine_not_active");
+        return;
+      }
+      const nonce = generateChallengeNonce();
+      this.setAttachment(ws, {
+        ...att,
+        stage: "awaiting_auth",
+        machineId: machine.id,
+        hubId: frame.hub_id,
+        nonce,
+        platform: frame.platform,
+        nodeVersion: frame.node_version,
+      });
+      const challenge: ChallengeFrame = { t: "challenge", nonce };
+      ws.send(serializeFrame(challenge));
+      return;
+    }
+
+    if (att.stage === "awaiting_auth") {
+      if (frame.t !== "auth" || !att.machineId || !att.nonce || !att.hubId) {
+        ws.close(1008, "expected_auth");
+        return;
+      }
+      const machine = this.store.getMachine(att.machineId);
+      if (!machine || machine.state !== "active" || !machine.pubkey) {
+        ws.close(1008, "machine_not_active");
+        return;
+      }
+      const valid = await verifyEd25519Challenge(
+        machine.pubkey,
+        frame.sig,
+        att.nonce,
+        machine.id,
+        att.hubId,
+      );
+      if (!valid) {
+        ws.close(1008, "invalid_signature");
+        return;
+      }
+      const current = this.store.getMachine(machine.id);
+      if (!current || current.state !== "active" || !current.pubkey) {
+        ws.close(1008, "machine_not_active");
+        return;
+      }
+
+      for (const other of this.ctx.getWebSockets("node")) {
+        if (other === ws) {
+          continue;
+        }
+        const otherAtt = this.getAttachment(other);
+        if (otherAtt.stage === "authenticated" && otherAtt.machineId === machine.id) {
+          this.failPendingCallsForConnection(otherAtt.connectionId, "machine reconnected");
+          this.setAttachment(other, { ...otherAtt, stage: "superseded" });
+          try {
+            other.close(1000, "superseded_by_reconnect");
+          } catch {
+            // Socket may already be closing.
+          }
+        }
+      }
+
+      const now = Date.now();
+      this.setAttachment(ws, {
+        stage: "authenticated",
+        connectionId: att.connectionId,
+        connectedAt: att.connectedAt,
+        lastHeartbeatAt: now,
+        machineId: machine.id,
+        hubId: att.hubId,
+      });
+      this.store.updateMachineRuntime(machine.id, {
+        platform: att.platform ?? current.platform,
+        nodeVersion: att.nodeVersion ?? current.nodeVersion,
+        lastSeen: now,
+      });
+      return;
+    }
+
+    if (att.stage !== "authenticated" || !att.machineId) {
+      ws.close(1008, "invalid_stage");
+      return;
+    }
+
+    const boundMachineId = att.machineId;
+    if ("m" in frame && frame.m !== boundMachineId) {
+      ws.close(1008, "identity_mismatch");
+      return;
+    }
+
+    const now = Date.now();
+    const updatedAtt: NodeWsAttachment = { ...att, lastHeartbeatAt: now };
+    this.setAttachment(ws, updatedAtt);
+    try {
+      this.store.touchMachine(boundMachineId, now);
+    } catch {
+      ws.close(1008, "machine_not_active");
+      return;
+    }
+
+    switch (frame.t) {
+      case "status": {
+        try {
+          this.store.reportMachineTools(boundMachineId, frame.tools_hash, frame.tools);
+          this.store.updateMachineRuntime(boundMachineId, {
+            paused: frame.paused,
+            lastSeen: now,
+          });
+        } catch {
+          ws.close(1008, "machine_not_active");
+        }
+        return;
+      }
+      case "ping": {
+        const pong: PongFrame = frame.ts !== undefined ? { t: "pong", ts: frame.ts } : { t: "pong" };
+        ws.send(serializeFrame(pong));
+        return;
+      }
+      case "pong":
+        return;
+      case "result": {
+        const row = this.ctx.storage.sql
+          .exec<{ machine_id: string; connection_id: string; status: string }>(
+            "SELECT machine_id, connection_id, status FROM machine_calls WHERE call_id = ?",
+            frame.id,
+          )
+          .toArray()[0];
+        if (
+          !row ||
+          row.machine_id !== boundMachineId ||
+          row.connection_id !== updatedAtt.connectionId ||
+          row.status !== "dispatching"
+        ) {
+          return;
+        }
+        this.ctx.storage.sql.exec(
+          "UPDATE machine_calls SET status = ?, updated_at = ? WHERE call_id = ?",
+          frame.status,
+          now,
+          frame.id,
+        );
+        const pending = this.pendingCalls.get(frame.id);
+        if (pending) {
+          if (pending.timer) {
+            clearTimeout(pending.timer);
+          }
+          this.pendingCalls.delete(frame.id);
+          const result: ResultFrame = frame;
+          pending.resolve({
+            ok: true,
+            machineId: boundMachineId,
+            callId: result.id,
+            status: result.status,
+            ms: result.ms,
+            ...(result.mcp !== undefined
+              ? { mcp: result.mcp as unknown as MachineJsonRpcResponse }
+              : {}),
+            ...(result.error !== undefined ? { error: result.error } : {}),
+          });
+        }
+        return;
+      }
+      case "hello":
+      case "auth": {
+        ws.close(1008, "already_authenticated");
+        return;
+      }
+    }
+  }
+
+  async webSocketClose(
+    ws: WebSocket,
+    _code: number,
+    _reason: string,
+    _wasClean: boolean,
+  ): Promise<void> {
+    const att = this.getAttachment(ws);
+    if (att.stage === "authenticated" && att.machineId) {
+      try {
+        this.store.updateMachineRuntime(att.machineId, { lastSeen: Date.now() });
+      } catch {
+        // Machine may have been removed.
+      }
+      this.failPendingCallsForConnection(att.connectionId, "machine disconnected during call");
+    }
+  }
+
+  async webSocketError(ws: WebSocket, _error: unknown): Promise<void> {
+    const att = this.getAttachment(ws);
+    if (att.stage === "authenticated" && att.machineId) {
+      this.failPendingCallsForConnection(att.connectionId, "machine connection error during call");
+      try {
+        ws.close(1011, "connection_error");
+      } catch {
+        // Socket may already be closed.
+      }
+    }
   }
 }

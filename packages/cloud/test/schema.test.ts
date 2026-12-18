@@ -26,7 +26,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
     };
     expect(body.ok).toBe(true);
     expect(body.object).toBe("HubDO");
-    expect(body.schemaVersion).toBe(2);
+    expect(body.schemaVersion).toBe(3);
     expect(typeof body.fts5).toBe("boolean");
     expect(body.cachedToolSets).toBe(0);
   });
@@ -43,7 +43,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
       for (const table of SCHEMA_TABLES) {
         expect(tableNames, `missing table ${table}`).toContain(table);
       }
-      expect(getSchemaVersion(sql)).toBe(2);
+      expect(getSchemaVersion(sql)).toBe(3);
 
       const migrations = sql
         .exec<{
@@ -51,7 +51,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
           name: string;
         }>("SELECT version, name FROM schema_migrations ORDER BY version")
         .toArray();
-      expect(migrations.map((row) => row.version)).toEqual([1, 2]);
+      expect(migrations.map((row) => row.version)).toEqual([1, 2, 3]);
       expect(["memories_fts5", "memories_fts5_skipped"]).toContain(migrations[1]!.name);
     });
   });
@@ -74,6 +74,8 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         "last_seen",
         "created_at",
         "updated_at",
+        "paused",
+        "node_version",
       ]);
       expect(columns.some((name) => /permission|capability/i.test(name))).toBe(false);
     });
@@ -88,7 +90,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
       expect(result.appliedVersions).toEqual([]);
-      expect(result.version).toBe(2);
+      expect(result.version).toBe(3);
     });
 
     expect((await stub.getBot(bot.id))?.name).toBe("Sunny");
@@ -206,7 +208,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         forceFtsFallback: true,
       });
       expect(result.fts5).toBe(false);
-      expect(result.appliedVersions).toEqual([1, 2]);
+      expect(result.appliedVersions).toEqual([1, 2, 3]);
       expect(hasMemoriesFts(sql)).toBe(false);
 
       const skipped = sql

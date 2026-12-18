@@ -1,0 +1,979 @@
+import { env, runInDurableObject } from "cloudflare:test";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  parseFrameJson,
+  serializeFrame,
+  type Frame,
+  type ResultFrame,
+  type StatusFrame,
+  type ToolDescriptor,
+} from "@tinybot/protocol";
+import { computeToolSetHash } from "../src/hub/capabilities";
+import type { Env } from "../src/env";
+import worker from "../src/index";
+import { base64UrlEncode, sha256Hex } from "../src/machines/crypto";
+import { handleMachineApi, handleMachinePublic } from "../src/machines";
+
+const ctx = {
+  waitUntil() {},
+  passThroughOnException() {},
+} as unknown as ExecutionContext;
+
+function makeEnv(overrides: Partial<Env> = {}): Env {
+  return {
+    HUB: env.HUB,
+    BOT: env.BOT,
+    ASSETS: env.ASSETS,
+    PUBLIC_HOST: "hub.example.test",
+    SESSION_SIGNING_KEY: "test-session-signing-key",
+    CONNECTOR_MASTER_KEY: "test-connector-master-key",
+    BOOTSTRAP_CODE_HASH: "unset",
+    ...overrides,
+  };
+}
+
+const testEnv = makeEnv();
+
+function hubStub() {
+  return env.HUB.get(env.HUB.idFromName("hub"));
+}
+
+async function resetHub(): Promise<void> {
+  const stub = hubStub();
+  await runInDurableObject(stub, (_instance, state) => {
+    const sql = state.storage.sql;
+    for (const table of [
+      "machine_calls",
+      "machine_usage_marks",
+      "machine_notes",
+      "machines",
+      "pairing_codes",
+      "tool_sets",
+      "actions",
+      "bots",
+      "devices",
+      "device_invites",
+    ]) {
+      sql.exec(`DELETE FROM ${table}`);
+    }
+    sql.exec("DELETE FROM hub_settings WHERE key = '__pairing_attempts'");
+  });
+}
+
+async function generateIdentity(): Promise<{ privateKey: CryptoKey; pubkey: string }> {
+  const keyPair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
+    "sign",
+    "verify",
+  ])) as CryptoKeyPair;
+  const rawPub = new Uint8Array(
+    (await crypto.subtle.exportKey("raw", keyPair.publicKey)) as ArrayBuffer,
+  );
+  return { privateKey: keyPair.privateKey, pubkey: base64UrlEncode(rawPub) };
+}
+
+async function signChallenge(
+  privateKey: CryptoKey,
+  nonce: string,
+  machineId: string,
+  hubId: string,
+): Promise<string> {
+  const payload = new TextEncoder().encode(`${nonce}${machineId}${hubId}`);
+  const signature = await crypto.subtle.sign("Ed25519", privateKey, payload);
+  return base64UrlEncode(new Uint8Array(signature));
+}
+
+class TestWsClient {
+  private readonly queue: string[] = [];
+  private readonly waiters: Array<{
+    resolve: (message: string) => void;
+    reject: (error: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }> = [];
+  public closed = false;
+  public closeCode: number | null = null;
+  public closeReason: string | null = null;
+  private readonly closePromise: Promise<{ code: number; reason: string }>;
+
+  constructor(public readonly ws: WebSocket) {
+    ws.accept();
+    this.closePromise = new Promise((resolve) => {
+      ws.addEventListener("close", (event) => {
+        this.closed = true;
+        this.closeCode = event.code;
+        this.closeReason = event.reason;
+        resolve({ code: event.code, reason: event.reason });
+      });
+    });
+    ws.addEventListener("message", (event) => {
+      const text =
+        typeof event.data === "string"
+          ? event.data
+          : new TextDecoder().decode(event.data as ArrayBuffer);
+      const waiter = this.waiters.shift();
+      if (waiter) {
+        clearTimeout(waiter.timer);
+        waiter.resolve(text);
+      } else {
+        this.queue.push(text);
+      }
+    });
+  }
+
+  send(frame: Frame): void {
+    this.ws.send(serializeFrame(frame));
+  }
+
+  sendRaw(text: string): void {
+    this.ws.send(text);
+  }
+
+  async nextMessage(timeoutMs = 3000): Promise<string> {
+    const queued = this.queue.shift();
+    if (queued !== undefined) {
+      return queued;
+    }
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const index = this.waiters.findIndex((waiter) => waiter.timer === timer);
+        if (index >= 0) {
+          this.waiters.splice(index, 1);
+        }
+        reject(new Error(`Timed out waiting for WS message (${timeoutMs}ms)`));
+      }, timeoutMs);
+      this.waiters.push({ resolve, reject, timer });
+    });
+  }
+
+  async nextFrame(timeoutMs = 3000): Promise<Frame> {
+    return parseFrameJson(await this.nextMessage(timeoutMs));
+  }
+
+  waitClose(timeoutMs = 3000): Promise<{ code: number; reason: string }> {
+    return Promise.race([
+      this.closePromise,
+      new Promise<never>((_, reject) =>
+        setTimeout(
+          () => reject(new Error(`Timed out waiting for WS close (${timeoutMs}ms)`)),
+          timeoutMs,
+        ),
+      ),
+    ]);
+  }
+
+  close(): void {
+    if (!this.closed) {
+      try {
+        this.ws.close(1000, "test_done");
+      } catch {
+        // Already closing.
+      }
+    }
+  }
+}
+
+const openClients: TestWsClient[] = [];
+
+async function openNodeSocket(): Promise<TestWsClient> {
+  const response = await handleMachinePublic(
+    new Request("https://hub.example.test/ws/node", {
+      headers: { Upgrade: "websocket" },
+    }),
+    testEnv,
+  );
+  expect(response?.status).toBe(101);
+  expect(response?.webSocket).toBeTruthy();
+  const client = new TestWsClient(response!.webSocket!);
+  openClients.push(client);
+  return client;
+}
+
+async function createPairingCode(): Promise<{ code: string; expiresAt: number }> {
+  const response = await handleMachineApi(
+    new Request("https://hub.example.test/api/machines/pairing-codes", { method: "POST" }),
+    testEnv,
+    ctx,
+    { deviceId: "dev_test" },
+  );
+  expect(response?.status).toBe(201);
+  return (await response!.json()) as { code: string; expiresAt: number };
+}
+
+async function pairMachine(
+  identity: { pubkey: string },
+  hostname = "MacBook-Pro.local",
+): Promise<{ machine_id: string; hub_id: string; name: string; ws_url: string }> {
+  const { code } = await createPairingCode();
+  const response = await handleMachinePublic(
+    new Request("https://hub.example.test/api/machines/pair", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        code,
+        pubkey: identity.pubkey,
+        platform: "macos",
+        hostname,
+      }),
+    }),
+    testEnv,
+  );
+  expect(response?.status).toBe(200);
+  return (await response!.json()) as {
+    machine_id: string;
+    hub_id: string;
+    name: string;
+    ws_url: string;
+  };
+}
+
+async function authenticateNode(
+  client: TestWsClient,
+  identity: { privateKey: CryptoKey },
+  machineId: string,
+  options: {
+    hubId?: string;
+    nodeVersion?: string;
+    platform?: "macos" | "windows" | "linux";
+    tools?: ToolDescriptor[];
+    paused?: boolean;
+    toolsHash?: string;
+  } = {},
+): Promise<void> {
+  const hubId = options.hubId ?? "hub_main";
+  client.send({
+    t: "hello",
+    m: machineId,
+    hub_id: hubId,
+    platform: options.platform ?? "macos",
+    node_version: options.nodeVersion ?? "0.1.0",
+  });
+  const challenge = await client.nextFrame();
+  expect(challenge.t).toBe("challenge");
+  if (challenge.t !== "challenge") {
+    throw new Error("expected challenge");
+  }
+  const sig = await signChallenge(identity.privateKey, challenge.nonce, machineId, hubId);
+  client.send({ t: "auth", sig });
+  const status: StatusFrame = {
+    t: "status",
+    m: machineId,
+    paused: options.paused ?? false,
+    tools_hash: options.toolsHash ?? "sha256:from-node-ignored",
+    tools: options.tools ?? [],
+  };
+  client.send(status);
+}
+
+const SAMPLE_TOOL: ToolDescriptor = {
+  def: {
+    name: "click",
+    description: "Click at screen coordinates.",
+    inputSchema: {
+      type: "object",
+      properties: { x: { type: "number" }, y: { type: "number" } },
+    },
+  },
+  kind: "screen",
+  readonly: false,
+};
+
+async function waitUntil(condition: () => Promise<boolean>, timeoutMs = 2000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (await condition()) {
+      return;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error("Timed out waiting for condition");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+async function waitForValue<T>(
+  fn: () => Promise<T | null | undefined>,
+  timeoutMs = 2000,
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await fn();
+    if (value !== null && value !== undefined) {
+      return value;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error("Timed out waiting for value");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+beforeEach(async () => {
+  await resetHub();
+});
+
+afterEach(async () => {
+  for (const client of openClients.splice(0)) {
+    client.close();
+  }
+  await new Promise((resolve) => setTimeout(resolve, 20));
+});
+
+describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
+  it("pairs, connects with Ed25519, stores status, calls a tool and returns the result", async () => {
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity);
+    expect(pair.machine_id).toMatch(/^m_/);
+    expect(pair.hub_id).toBe("hub_main");
+    expect(pair.name).toBe("macbook-pro");
+    expect(pair.ws_url).toBe("wss://hub.example.test/ws/node");
+
+    // Pairing code is stored only as a hash.
+    const storedCodes = await runInDurableObject(hubStub(), (_instance, state) =>
+      state.storage.sql
+        .exec<{ code_hash: string; used_at: number | null }>(
+          "SELECT code_hash, used_at FROM pairing_codes",
+        )
+        .toArray(),
+    );
+    expect(storedCodes).toHaveLength(1);
+    expect(storedCodes[0]!.used_at).not.toBeNull();
+    expect(storedCodes[0]!.code_hash).toMatch(/^[0-9a-f]{64}$/);
+
+    const stub = hubStub();
+    const client = await openNodeSocket();
+    await authenticateNode(client, identity, pair.machine_id, {
+      nodeVersion: "0.9.3",
+      tools: [SAMPLE_TOOL],
+      paused: true,
+    });
+
+    const info = await waitForValue(async () => {
+      const current = await stub.getMachineInfo(pair.machine_id);
+      const tools = current ? (JSON.parse(current.toolsJson) as unknown[]) : [];
+      return current && current.online && tools.length === 1 ? current : null;
+    });
+    expect(info.nodeVersion).toBe("0.9.3");
+    expect(info.platform).toBe("macos");
+    expect(info.paused).toBe(true);
+    expect(info.toolsHash).toBe(computeToolSetHash([SAMPLE_TOOL]));
+    expect(info.lastSeen).not.toBeNull();
+
+    const callPromise = stub.callMachine({
+      machineId: pair.machine_id,
+      botId: "bot_1",
+      origin: "chat",
+      callId: "run_1:tc_1",
+      tool: "click",
+      arguments: { x: 10, y: 20 },
+      deadlineMs: 5000,
+    });
+    const callFrame = await client.nextFrame();
+    expect(callFrame).toEqual({
+      t: "call",
+      m: pair.machine_id,
+      id: "run_1:tc_1",
+      bot: "bot_1",
+      origin: "chat",
+      deadline_ms: 5000,
+      mcp: {
+        jsonrpc: "2.0",
+        id: "run_1:tc_1",
+        method: "tools/call",
+        params: { name: "click", arguments: { x: 10, y: 20 } },
+      },
+    });
+
+    const resultFrame: ResultFrame = {
+      t: "result",
+      m: pair.machine_id,
+      id: "run_1:tc_1",
+      status: "ok",
+      ms: 12,
+      mcp: {
+        jsonrpc: "2.0",
+        id: "run_1:tc_1",
+        result: { content: [{ type: "text", text: "clicked" }] },
+      },
+    };
+    client.send(resultFrame);
+    await expect(callPromise).resolves.toMatchObject({
+      ok: true,
+      machineId: pair.machine_id,
+      callId: "run_1:tc_1",
+      status: "ok",
+      ms: 12,
+      mcp: resultFrame.mcp,
+    });
+
+    // Static ping is answered by the hibernation auto-response.
+    client.sendRaw('{"t":"ping"}');
+    expect(await client.nextMessage()).toBe('{"t":"pong"}');
+
+    // Timestamped ping wakes the DO and gets a matching pong.
+    client.send({ t: "ping", ts: 123 });
+    expect(await client.nextFrame()).toEqual({ t: "pong", ts: 123 });
+  });
+
+  it("returns clear {error, code} for wrong, expired and reused pairing codes", async () => {
+    const identity = await generateIdentity();
+    const wrongCode = "000000";
+    const wrong = await handleMachinePublic(
+      new Request("https://hub.example.test/api/machines/pair", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          code: wrongCode,
+          pubkey: identity.pubkey,
+          platform: "linux",
+          hostname: "box",
+        }),
+      }),
+      testEnv,
+    );
+    expect(wrong?.status).toBe(401);
+    const wrongBody = (await wrong!.json()) as Record<string, unknown>;
+    expect(wrongBody).toEqual({
+      error: "pairing code is invalid",
+      code: "pairing_code_not_found",
+    });
+    expect(Object.keys(wrongBody).sort()).toEqual(["code", "error"]);
+
+    const expiredCode = "123456";
+    await hubStub().createPairingCode({
+      codeHash: await sha256Hex(expiredCode),
+      expiresAt: Date.now() - 1,
+      createdAt: Date.now() - 1000,
+    });
+    const expired = await handleMachinePublic(
+      new Request("https://hub.example.test/api/machines/pair", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          code: expiredCode,
+          pubkey: identity.pubkey,
+          platform: "linux",
+          hostname: "box",
+        }),
+      }),
+      testEnv,
+    );
+    expect(expired?.status).toBe(410);
+    expect(await expired!.json()).toEqual({
+      error: "pairing code has expired",
+      code: "pairing_code_expired",
+    });
+
+    const { code } = await createPairingCode();
+    const body = {
+      code,
+      pubkey: identity.pubkey,
+      platform: "windows",
+      hostname: "Win-PC",
+    };
+    const first = await handleMachinePublic(
+      new Request("https://hub.example.test/api/machines/pair", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+      testEnv,
+    );
+    expect(first?.status).toBe(200);
+    const reused = await handleMachinePublic(
+      new Request("https://hub.example.test/api/machines/pair", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+      testEnv,
+    );
+    expect(reused?.status).toBe(409);
+    expect(await reused!.json()).toEqual({
+      error: "pairing code was already used",
+      code: "pairing_code_used",
+    });
+  });
+
+  it("limits wrong pairing attempts inside HubDO", async () => {
+    const identity = await generateIdentity();
+    let last: Response | null = null;
+    for (let i = 0; i < 10; i += 1) {
+      last = await handleMachinePublic(
+        new Request("https://hub.example.test/api/machines/pair", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            code: String(100000 + i),
+            pubkey: identity.pubkey,
+            platform: "linux",
+            hostname: "box",
+          }),
+        }),
+        testEnv,
+      );
+      expect(last?.status).toBe(401);
+    }
+    const limited = await handleMachinePublic(
+      new Request("https://hub.example.test/api/machines/pair", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          code: "999999",
+          pubkey: identity.pubkey,
+          platform: "linux",
+          hostname: "box",
+        }),
+      }),
+      testEnv,
+    );
+    expect(limited?.status).toBe(429);
+    const body = (await limited!.json()) as Record<string, unknown>;
+    expect(body.code).toBe("pairing_rate_limited");
+    expect(Object.keys(body).sort()).toEqual(["code", "error"]);
+  });
+
+  it("rejects a bad signature and drops/closes on a wrong m", async () => {
+    const identity = await generateIdentity();
+    const attacker = await generateIdentity();
+    const pair = await pairMachine(identity);
+
+    const bad = await openNodeSocket();
+    bad.send({
+      t: "hello",
+      m: pair.machine_id,
+      hub_id: "hub_main",
+      platform: "macos",
+      node_version: "0.1.0",
+    });
+    const challenge = await bad.nextFrame();
+    expect(challenge.t).toBe("challenge");
+    if (challenge.t !== "challenge") throw new Error("expected challenge");
+    bad.send({
+      t: "auth",
+      sig: await signChallenge(attacker.privateKey, challenge.nonce, pair.machine_id, "hub_main"),
+    });
+    expect(await bad.waitClose()).toMatchObject({ code: 1008, reason: "invalid_signature" });
+
+    const good = await openNodeSocket();
+    await authenticateNode(good, identity, pair.machine_id, { tools: [SAMPLE_TOOL] });
+    await waitUntil(async () => (await hubStub().getMachineInfo(pair.machine_id))?.online === true);
+    good.send({
+      t: "status",
+      m: "m_someone_else",
+      paused: false,
+      tools_hash: "sha256:other",
+      tools: [],
+    });
+    expect(await good.waitClose()).toMatchObject({ code: 1008, reason: "identity_mismatch" });
+  });
+
+  it("replaces the old connection when the same machine connects again", async () => {
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity);
+    const first = await openNodeSocket();
+    await authenticateNode(first, identity, pair.machine_id, { tools: [SAMPLE_TOOL] });
+    await waitUntil(async () => (await hubStub().getMachineInfo(pair.machine_id))?.online === true);
+
+    const second = await openNodeSocket();
+    await authenticateNode(second, identity, pair.machine_id, {
+      nodeVersion: "2.0.0",
+      tools: [SAMPLE_TOOL],
+    });
+    expect(await first.waitClose()).toMatchObject({
+      code: 1000,
+      reason: "superseded_by_reconnect",
+    });
+    await waitUntil(async () => {
+      const info = await hubStub().getMachineInfo(pair.machine_id);
+      return info?.nodeVersion === "2.0.0" && info.online === true;
+    });
+
+    const callPromise = hubStub().callMachine({
+      machineId: pair.machine_id,
+      botId: "bot_1",
+      origin: "routine",
+      callId: "run_2:tc_2",
+      tool: "click",
+      arguments: { x: 1, y: 2 },
+    });
+    const callFrame = await second.nextFrame();
+    expect(callFrame.t).toBe("call");
+    second.send({
+      t: "result",
+      m: pair.machine_id,
+      id: "run_2:tc_2",
+      status: "ok",
+      ms: 1,
+      mcp: { jsonrpc: "2.0", id: "run_2:tc_2", result: { ok: true } },
+    });
+    await expect(callPromise).resolves.toMatchObject({ ok: true, status: "ok" });
+  });
+
+  it("fails offline calls immediately with machine_offline and checks bot access", async () => {
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity);
+    const stub = hubStub();
+    await stub.createBot({ id: "bot_allowed", name: "Allowed" });
+    await stub.createBot({ id: "bot_denied", name: "Denied" });
+    await stub.setMachineAllowedBots(pair.machine_id, ["bot_allowed"]);
+
+    const denied = await stub.callMachine({
+      machineId: pair.machine_id,
+      botId: "bot_denied",
+      origin: "chat",
+      callId: "run_3:tc_1",
+      tool: "click",
+      arguments: {},
+    });
+    expect(denied).toMatchObject({ ok: false, code: "machine_access_denied" });
+
+    const offline = await stub.callMachine({
+      machineId: pair.machine_id,
+      botId: "bot_allowed",
+      origin: "chat",
+      callId: "run_3:tc_2",
+      tool: "click",
+      arguments: {},
+    });
+    expect(offline).toMatchObject({ ok: false, code: "machine_offline" });
+    if (!offline.ok) {
+      expect(offline.lastSeen).toBeNull();
+    }
+
+    const missing = await stub.callMachine({
+      machineId: "m_missing",
+      botId: "bot_allowed",
+      origin: "chat",
+      callId: "run_3:tc_3",
+      tool: "click",
+      arguments: {},
+    });
+    expect(missing).toMatchObject({ ok: false, code: "machine_not_found" });
+  });
+
+  it("returns unknown on disconnect during a call and never automatically resends", async () => {
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity);
+    const client = await openNodeSocket();
+    await authenticateNode(client, identity, pair.machine_id, { tools: [SAMPLE_TOOL] });
+    await waitUntil(async () => (await hubStub().getMachineInfo(pair.machine_id))?.online === true);
+
+    const callPromise = hubStub().callMachine({
+      machineId: pair.machine_id,
+      botId: "bot_1",
+      origin: "chat",
+      callId: "run_4:tc_1",
+      tool: "click",
+      arguments: { x: 3, y: 4 },
+    });
+    const callFrame = await client.nextFrame();
+    expect(callFrame.t).toBe("call");
+    client.close();
+    await expect(callPromise).resolves.toMatchObject({
+      ok: false,
+      code: "unknown",
+      callId: "run_4:tc_1",
+    });
+
+    // Reconnect: the in-flight call is not replayed.
+    const reconnect = await openNodeSocket();
+    await authenticateNode(reconnect, identity, pair.machine_id, { tools: [SAMPLE_TOOL] });
+    await waitUntil(async () => (await hubStub().getMachineInfo(pair.machine_id))?.online === true);
+    await expect(reconnect.nextMessage(150)).rejects.toThrow(/Timed out/);
+  });
+
+  it("cancels an in-flight call and delivers the cancelled result", async () => {
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity);
+    const client = await openNodeSocket();
+    await authenticateNode(client, identity, pair.machine_id, { tools: [SAMPLE_TOOL] });
+    await waitUntil(async () => (await hubStub().getMachineInfo(pair.machine_id))?.online === true);
+
+    const callId = "run_5:tc_1";
+    const callPromise = hubStub().callMachine({
+      machineId: pair.machine_id,
+      botId: "bot_1",
+      origin: "chat",
+      callId,
+      tool: "click",
+      arguments: {},
+    });
+    const callFrame = await client.nextFrame();
+    expect(callFrame.t).toBe("call");
+
+    const cancelled = await hubStub().cancelMachineCall(pair.machine_id, callId);
+    expect(cancelled).toEqual({ ok: true });
+    expect(await client.nextFrame()).toEqual({ t: "cancel", m: pair.machine_id, id: callId });
+    client.send({
+      t: "result",
+      m: pair.machine_id,
+      id: callId,
+      status: "cancelled",
+      ms: 2,
+      error: "Cancelled by Hub",
+    });
+    await expect(callPromise).resolves.toMatchObject({ ok: true, status: "cancelled" });
+
+    const missing = await hubStub().cancelMachineCall(pair.machine_id, "run_5:tc_missing");
+    expect(missing).toMatchObject({ ok: false, code: "call_not_found" });
+  });
+
+  it("removes a machine by sending revoked, closing the socket and refusing new auth", async () => {
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity);
+    const client = await openNodeSocket();
+    await authenticateNode(client, identity, pair.machine_id, { tools: [SAMPLE_TOOL] });
+    await waitUntil(async () => (await hubStub().getMachineInfo(pair.machine_id))?.online === true);
+
+    const response = await handleMachineApi(
+      new Request(`https://hub.example.test/api/machines/${pair.machine_id}`, {
+        method: "DELETE",
+      }),
+      testEnv,
+      ctx,
+      { deviceId: "dev_test" },
+    );
+    expect(response?.status).toBe(200);
+    expect(await response!.json()).toEqual({ ok: true });
+    expect(await client.nextFrame()).toEqual({ t: "revoked", m: pair.machine_id });
+    expect(await client.waitClose()).toMatchObject({ code: 1008, reason: "machine_revoked" });
+
+    const list = await handleMachineApi(
+      new Request("https://hub.example.test/api/machines", { method: "GET" }),
+      testEnv,
+      ctx,
+      { deviceId: "dev_test" },
+    );
+    expect(await list!.json()).toEqual({ machines: [] });
+
+    const call = await hubStub().callMachine({
+      machineId: pair.machine_id,
+      botId: "bot_1",
+      origin: "chat",
+      callId: "run_6:tc_1",
+      tool: "click",
+      arguments: {},
+    });
+    expect(call).toMatchObject({ ok: false, code: "machine_revoked" });
+
+    const rejected = await openNodeSocket();
+    rejected.send({
+      t: "hello",
+      m: pair.machine_id,
+      hub_id: "hub_main",
+      platform: "macos",
+      node_version: "0.1.0",
+    });
+    expect(await rejected.waitClose()).toMatchObject({ code: 1008, reason: "machine_not_active" });
+  });
+
+  it("lists, renames and keeps machine API behind sign-in", async () => {
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    const client = await openNodeSocket();
+    await authenticateNode(client, identity, pair.machine_id, {
+      nodeVersion: "1.2.3",
+      tools: [SAMPLE_TOOL],
+      paused: false,
+    });
+    await waitUntil(async () => (await hubStub().getMachineInfo(pair.machine_id))?.online === true);
+
+    const listed = await handleMachineApi(
+      new Request("https://hub.example.test/api/machines", { method: "GET" }),
+      testEnv,
+      ctx,
+      { deviceId: "dev_test" },
+    );
+    const listBody = (await listed!.json()) as { machines: Array<Record<string, unknown>> };
+    expect(listBody.machines).toHaveLength(1);
+    expect(listBody.machines[0]).toMatchObject({
+      id: pair.machine_id,
+      name: "mbp",
+      online: true,
+      paused: false,
+      nodeVersion: "1.2.3",
+      tools: [SAMPLE_TOOL],
+    });
+    expect(listBody.machines[0]!.lastSeen).toEqual(expect.any(Number));
+
+    const renamed = await handleMachineApi(
+      new Request(`https://hub.example.test/api/machines/${pair.machine_id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "travel-mac" }),
+      }),
+      testEnv,
+      ctx,
+      { deviceId: "dev_test" },
+    );
+    expect(renamed?.status).toBe(200);
+    const renamedBody = (await renamed!.json()) as { machine: { name: string } };
+    expect(renamedBody.machine.name).toBe("travel-mac");
+
+    const badName = await handleMachineApi(
+      new Request(`https://hub.example.test/api/machines/${pair.machine_id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "Bad Name" }),
+      }),
+      testEnv,
+      ctx,
+      { deviceId: "dev_test" },
+    );
+    expect(badName?.status).toBe(400);
+
+    const unauthenticated = await handleMachineApi(
+      new Request("https://hub.example.test/api/machines", { method: "GET" }),
+      testEnv,
+      ctx,
+      { deviceId: "" },
+    );
+    expect(unauthenticated?.status).toBe(401);
+
+    expect(
+      await handleMachinePublic(
+        new Request("https://hub.example.test/not-machines"),
+        testEnv,
+      ),
+    ).toBeNull();
+
+    // Worker mounting: pairing is public, the API requires the device cookie.
+    const publicPair = await worker.fetch!(
+      new Request("https://hub.example.test/api/machines/pair", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          code: "000000",
+          pubkey: identity.pubkey,
+          platform: "macos",
+          hostname: "mbp.local",
+        }),
+      }) as unknown as Parameters<NonNullable<typeof worker.fetch>>[0],
+      testEnv,
+      ctx,
+    );
+    expect(publicPair.status).toBe(401);
+    expect(((await publicPair.json()) as { code: string }).code).toBe("pairing_code_not_found");
+
+    const protectedList = await worker.fetch!(
+      new Request("https://hub.example.test/api/machines") as unknown as Parameters<
+        NonNullable<typeof worker.fetch>
+      >[0],
+      testEnv,
+      ctx,
+    );
+    expect(protectedList.status).toBe(401);
+  });
+
+  it("keeps authenticated state in the socket attachment and configures static auto-response", async () => {
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity);
+    const client = await openNodeSocket();
+    await authenticateNode(client, identity, pair.machine_id, {
+      nodeVersion: "3.1.0",
+      tools: [SAMPLE_TOOL],
+    });
+    await waitUntil(async () => (await hubStub().getMachineInfo(pair.machine_id))?.online === true);
+
+    await runInDurableObject(hubStub(), (_instance, state) => {
+      const sockets = state.getWebSockets("node");
+      expect(sockets).toHaveLength(1);
+      const attachment = sockets[0]!.deserializeAttachment() as {
+        stage: string;
+        machineId: string;
+        connectionId: string;
+      };
+      expect(attachment.stage).toBe("authenticated");
+      expect(attachment.machineId).toBe(pair.machine_id);
+      expect(attachment.connectionId.length).toBeGreaterThan(0);
+      expect(state.getWebSocketAutoResponse()).toMatchObject({
+        request: '{"t":"ping"}',
+        response: '{"t":"pong"}',
+      });
+    });
+  });
+
+  it("uses the auto-response timestamp when deciding whether a machine is online", async () => {
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity);
+    const client = await openNodeSocket();
+    await authenticateNode(client, identity, pair.machine_id, { tools: [SAMPLE_TOOL] });
+    await waitUntil(async () => (await hubStub().getMachineInfo(pair.machine_id))?.online === true);
+
+    const stale = Date.now() - 100_000;
+    await runInDurableObject(hubStub(), (_instance, state) => {
+      const ws = state.getWebSockets("node")[0]!;
+      const attachment = ws.deserializeAttachment() as Record<string, unknown>;
+      ws.serializeAttachment({
+        ...attachment,
+        connectedAt: stale,
+        lastHeartbeatAt: stale,
+      });
+    });
+    const offline = await hubStub().getMachineInfo(pair.machine_id);
+    expect(offline?.online).toBe(false);
+
+    client.sendRaw('{"t":"ping"}');
+    expect(await client.nextMessage()).toBe('{"t":"pong"}');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const online = await hubStub().getMachineInfo(pair.machine_id);
+    expect(online?.online).toBe(true);
+  });
+
+  it("keeps stored machine state across a Durable Object eviction and accepts reconnect", async () => {
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity);
+    const client = await openNodeSocket();
+    await authenticateNode(client, identity, pair.machine_id, {
+      nodeVersion: "3.0.0",
+      tools: [SAMPLE_TOOL],
+      paused: true,
+    });
+    await waitUntil(async () => (await hubStub().getMachineInfo(pair.machine_id))?.online === true);
+
+    try {
+      await runInDurableObject(hubStub(), (_instance, state) => {
+        state.abort("test_eviction");
+      });
+    } catch (error) {
+      expect(String(error)).toContain("test_eviction");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    const info = await hubStub().getMachineInfo(pair.machine_id);
+    expect(info).toMatchObject({
+      id: pair.machine_id,
+      name: "macbook-pro",
+      nodeVersion: "3.0.0",
+      paused: true,
+    });
+    expect(JSON.parse(info!.toolsJson)).toEqual([SAMPLE_TOOL]);
+
+    const reconnect = await openNodeSocket();
+    await authenticateNode(reconnect, identity, pair.machine_id, {
+      nodeVersion: "3.0.0",
+      tools: [SAMPLE_TOOL],
+      paused: true,
+    });
+    await waitUntil(async () => (await hubStub().getMachineInfo(pair.machine_id))?.online === true);
+
+    const callPromise = hubStub().callMachine({
+      machineId: pair.machine_id,
+      botId: "bot_1",
+      origin: "chat",
+      callId: "run_7:tc_1",
+      tool: "click",
+      arguments: { x: 5, y: 6 },
+    });
+    const callFrame = await reconnect.nextFrame();
+    expect(callFrame.t).toBe("call");
+    reconnect.send({
+      t: "result",
+      m: pair.machine_id,
+      id: "run_7:tc_1",
+      status: "ok",
+      ms: 4,
+      mcp: { jsonrpc: "2.0", id: "run_7:tc_1", result: { ok: true } },
+    });
+    await expect(callPromise).resolves.toMatchObject({ ok: true, status: "ok" });
+  });
+});

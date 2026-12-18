@@ -11,6 +11,7 @@ import {
   withSecurityHeaders,
 } from "./http/security";
 import { renderSetupPage } from "./http/setup-page";
+import { handleMachineApi, handleMachinePublic } from "./machines";
 
 export { BotDO, HubDO };
 export type { Env };
@@ -109,6 +110,11 @@ const worker: ExportedHandler<Env> = {
       );
     }
 
+    const publicMachineResponse = await handleMachinePublic(request, env);
+    if (publicMachineResponse) {
+      return withSecurityHeaders(publicMachineResponse);
+    }
+
     if (isApiPath(url.pathname)) {
       if (isAuthPath(url.pathname)) {
         return withSecurityHeaders(await handleAuthRequest(request, env, url));
@@ -116,6 +122,12 @@ const worker: ExportedHandler<Env> = {
       const authenticated = await authenticateRequest(request, env);
       if (!authenticated) {
         return withSecurityHeaders(jsonError(401, "unauthorized"));
+      }
+      const machineApiResponse = await handleMachineApi(request, env, ctx, {
+        deviceId: authenticated.device.id,
+      });
+      if (machineApiResponse) {
+        return withSecurityHeaders(machineApiResponse);
       }
       const response = await handleApi(request, env, ctx, {
         deviceId: authenticated.device.id,
