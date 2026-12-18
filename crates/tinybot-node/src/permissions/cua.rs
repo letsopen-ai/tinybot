@@ -8,9 +8,14 @@
 use serde_json::{Map, Value};
 
 /// Tools filtered out by tinyBot's cua layer (G-cua report §4.4):
-/// update lookups and software installation tools are never exposed.
-pub const FILTERED_OUT_CUA_TOOLS: &[&str] =
-    &["check_for_update", "install_ffmpeg", "install_extension"];
+/// update lookups, software installation, and global driver config writes are
+/// never exposed.
+pub const FILTERED_OUT_CUA_TOOLS: &[&str] = &[
+    "check_for_update",
+    "install_ffmpeg",
+    "install_extension",
+    "set_config",
+];
 
 /// One raw cua-driver MCP tool definition plus its `readOnlyHint` annotation.
 #[derive(Debug, Clone, PartialEq)]

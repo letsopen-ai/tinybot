@@ -1,0 +1,19 @@
+//! Embedded private `cua-driver` host and screen tool executor (design v7 §7).
+
+pub mod executor;
+pub mod host;
+pub mod mcp;
+pub mod permissions;
+pub mod screenshot;
+
+pub use executor::{MAX_STRUCTURED_BYTES, MAX_TEXT_BYTES, ScreenExecutor};
+pub use host::{
+    PINNED_CUA_SHA, PINNED_CUA_TAG, PINNED_DRIVER_VERSION, ScreenHost, ScreenHostConfig,
+    ScreenState, ScreenStatus,
+};
+pub use permissions::{
+    PermissionKind, PermissionRequester, PermissionsSnapshot, SystemPermissionRequester,
+};
+pub use screenshot::{
+    DownsampleError, DownsampledImage, MAX_FRAME_BYTES, MAX_LONG_EDGE_PX, downsample_screenshot,
+};

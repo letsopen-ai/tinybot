@@ -1128,7 +1128,8 @@ fn cua_generation_restart_and_settings_watcher_bump_subscription() {
         .with_cua(1, vec![cua_tool("click", Some(false))])
         .with_watcher(WatcherOptions {
             poll_interval: Duration::from_millis(10),
-            debounce: Duration::from_millis(80),
+            // Keep the burst window comfortably above fsync time on slow CI disks.
+            debounce: Duration::from_millis(1000),
         });
     let engine = PermissionEngine::with_options(options);
     let mut receiver = engine.subscribe();
