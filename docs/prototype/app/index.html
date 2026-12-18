@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none'; base-uri 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>tinyBot — Your agent. Your machine.</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="icons.js"></script>
+<script defer src="app.js"></script>
+</head>
+<body>
+<div class="frame">
+  <aside aria-label="Bots and sessions"></aside>
+  <main>
+    <header></header>
+    <div id="thread" role="log" aria-label="Chat"></div>
+    <footer>
+      <form id="composer">
+        <input id="message" maxlength="1500" aria-label="Message" autocomplete="off" required>
+        <button class="round send" aria-label="Send message"></button>
+      </form>
+      <nav aria-label="Workspace"></nav>
+    </footer>
+  </main>
+</div>
+<dialog aria-labelledby="title"></dialog>
+<div id="toast" role="status"></div>
+</body>
+</html>
