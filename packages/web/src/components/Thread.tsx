@@ -199,21 +199,29 @@ export function Thread() {
     (receipt) => !session.messages.some((message) => message.id === receipt.afterMessageId),
   );
   const showMemoryReceipts = !(state.mode === "live" && state.memoriesAvailable === false);
-  const orderedEntries = [
-    ...session.messages.map((message, index) => ({
+  // Keep messages in their authoritative array order even when a client clock
+  // is behind the server. Only approval cards are inserted by timestamp.
+  let previousMessageAt = Number.NEGATIVE_INFINITY;
+  const messageEntries = session.messages.map((message, index) => {
+    const at = Math.max(message.createdAt, previousMessageAt);
+    previousMessageAt = at;
+    return {
       kind: "message" as const,
-      at: message.createdAt,
+      at,
       tie: index,
       message,
       index,
-    })),
-    ...(session.approvals ?? []).map((approval, index) => ({
-      kind: "approval" as const,
-      at: approval.createdAt,
-      tie: session.messages.length + index,
-      approval,
-    })),
-  ].sort((a, b) => a.at - b.at || a.tie - b.tie);
+    };
+  });
+  const approvalEntries = (session.approvals ?? []).map((approval, index) => ({
+    kind: "approval" as const,
+    at: approval.createdAt,
+    tie: session.messages.length + index,
+    approval,
+  }));
+  const orderedEntries = [...messageEntries, ...approvalEntries].sort(
+    (a, b) => a.at - b.at || a.tie - b.tie,
+  );
 
   const sampleLabel = bot.delegateToCodex
     ? "Ask Codex to review my project"

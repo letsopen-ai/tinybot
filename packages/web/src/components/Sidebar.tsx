@@ -29,6 +29,18 @@ export function Sidebar() {
           <BotCard key={bot.id} bot={bot} />
         ))}
       </div>
+      <button
+        type="button"
+        className="newBot routinesEntry"
+        aria-label="Routines"
+        onClick={() => store.openRoot({ name: "routines" })}
+      >
+        <span className="tile">
+          <Icon name="clock" size={20} />
+        </span>
+        <span className="grow">Routines</span>
+        <Icon name="right" size={17} />
+      </button>
       {state.mode === "live" ? (
         <button
           type="button"

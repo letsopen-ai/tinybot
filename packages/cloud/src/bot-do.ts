@@ -112,6 +112,8 @@ interface RunRow extends Record<string, SqlStorageValue> {
   routine_id: string | null;
   routine_occurrence_key: string | null;
   routine_scheduled_for: number | null;
+  usage_recorded: number;
+  usage_record_json: string | null;
 }
 
 interface MessageRow extends Record<string, SqlStorageValue> {
@@ -158,6 +160,66 @@ interface UsageTotals {
   input: number;
   output: number;
   cacheRead: number;
+  costTotal: number;
+  providerCostTotal: number;
+}
+
+function parseUsageTotals(raw: string): UsageTotals {
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const num = (key: string): number =>
+      typeof parsed[key] === "number" && Number.isFinite(parsed[key] as number)
+        ? Math.max(0, parsed[key] as number)
+        : 0;
+    return {
+      input: num("input"),
+      output: num("output"),
+      cacheRead: num("cacheRead"),
+      costTotal: num("costTotal"),
+      providerCostTotal: num("providerCostTotal"),
+    };
+  } catch {
+    return { input: 0, output: 0, cacheRead: 0, costTotal: 0, providerCostTotal: 0 };
+  }
+}
+
+interface UsageRecordSnapshot {
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  reportedCostUsd: number | null;
+  finishedAt: number;
+}
+
+function parseUsageSnapshot(raw: string | null): UsageRecordSnapshot | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const token = (key: string): number | null => {
+      const value = parsed[key];
+      return typeof value === "number" && Number.isInteger(value) && value >= 0
+        ? value
+        : null;
+    };
+    const inputTokens = token("inputTokens");
+    const outputTokens = token("outputTokens");
+    const cachedTokens = token("cachedTokens");
+    const finishedAt = token("finishedAt");
+    if (
+      inputTokens === null ||
+      outputTokens === null ||
+      cachedTokens === null ||
+      finishedAt === null
+    ) {
+      return null;
+    }
+    const cost = parsed.reportedCostUsd;
+    const reportedCostUsd =
+      typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? cost : null;
+    return { inputTokens, outputTokens, cachedTokens, reportedCostUsd, finishedAt };
+  } catch {
+    return null;
+  }
 }
 
 function own(object: object, key: string): unknown {
@@ -431,6 +493,7 @@ export class BotDO extends DurableObject<Env> {
       this.#started = true;
       await this.#recoverActiveRun();
       await this.#connectors.reconcileParkedApprovals().catch(() => undefined);
+      await this.#sweepUnrecordedUsage();
       await this.#broker
         .clearStaleUsage(this.#activeRunRow()?.id ?? null)
         .catch(() => undefined);
@@ -484,7 +547,9 @@ export class BotDO extends DurableObject<Env> {
         origin TEXT NOT NULL DEFAULT 'chat',
         routine_id TEXT,
         routine_occurrence_key TEXT,
-        routine_scheduled_for INTEGER
+        routine_scheduled_for INTEGER,
+        usage_recorded INTEGER NOT NULL DEFAULT 0,
+        usage_record_json TEXT
       );
       CREATE TABLE IF NOT EXISTS bot_routine_occurrences (
         occurrence_key TEXT PRIMARY KEY,
@@ -545,6 +610,8 @@ export class BotDO extends DurableObject<Env> {
       "ALTER TABLE bot_runs ADD COLUMN routine_id TEXT",
       "ALTER TABLE bot_runs ADD COLUMN routine_occurrence_key TEXT",
       "ALTER TABLE bot_runs ADD COLUMN routine_scheduled_for INTEGER",
+      "ALTER TABLE bot_runs ADD COLUMN usage_recorded INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE bot_runs ADD COLUMN usage_record_json TEXT",
     ]) {
       try {
         this.ctx.storage.sql.exec(statement);
@@ -1674,19 +1741,25 @@ export class BotDO extends DurableObject<Env> {
   async #sumUsage(): Promise<UsageTotals> {
     const harness = await this.pi.pi();
     const state = await harness.usage(BACKGROUND_CONTEXT);
-    const totals: UsageTotals = { input: 0, output: 0, cacheRead: 0 };
-    for (const usage of Object.values(state.models)) {
-      const raw = usage as Record<string, unknown>;
+    const totals: UsageTotals = {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      costTotal: 0,
+      providerCostTotal: 0,
+    };
+    const add = (raw: Record<string, unknown>): void => {
       if (typeof raw.input === "number") totals.input += raw.input;
       if (typeof raw.output === "number") totals.output += raw.output;
       if (typeof raw.cacheRead === "number") totals.cacheRead += raw.cacheRead;
-    }
-    for (const usage of Object.values(state.tools)) {
-      const raw = usage as Record<string, unknown>;
-      if (typeof raw.input === "number") totals.input += raw.input;
-      if (typeof raw.output === "number") totals.output += raw.output;
-      if (typeof raw.cacheRead === "number") totals.cacheRead += raw.cacheRead;
-    }
+      const cost = raw.cost as Record<string, unknown> | undefined;
+      if (cost && typeof cost.total === "number" && Number.isFinite(cost.total)) {
+        totals.costTotal += cost.total;
+        if (cost.totalFromProvider === true) totals.providerCostTotal += cost.total;
+      }
+    };
+    for (const usage of Object.values(state.models)) add(usage as Record<string, unknown>);
+    for (const usage of Object.values(state.tools)) add(usage as Record<string, unknown>);
     return totals;
   }
 
@@ -1750,25 +1823,102 @@ export class BotDO extends DurableObject<Env> {
     return false;
   }
 
-  async #recordUsage(run: RunRow, before: UsageTotals): Promise<void> {
+  async #captureUsage(
+    run: RunRow,
+    before: UsageTotals,
+    finishedAt: number,
+  ): Promise<void> {
+    let after: UsageTotals;
     try {
-      const after = await this.#sumUsage();
-      const input = Math.max(0, after.input - before.input);
-      const output = Math.max(0, after.output - before.output);
-      const cached = Math.max(0, after.cacheRead - before.cacheRead);
-      const day = new Date().toISOString().slice(0, 10);
+      after = await this.#sumUsage();
+    } catch {
+      after = before;
+    }
+    const inputTokens = Math.max(0, after.input - before.input);
+    const outputTokens = Math.max(0, after.output - before.output);
+    const cachedTokens = Math.max(0, after.cacheRead - before.cacheRead);
+    const costDelta = Math.max(0, after.costTotal - before.costTotal);
+    const providerDelta = Math.max(0, after.providerCostTotal - before.providerCostTotal);
+    let reportedCostUsd: number | null = null;
+    if (run.connection_kind === "custom_openai" || run.connection_kind === "chatgpt_legacy") {
+      // These providers are configured with zero catalog cost, so a nonzero
+      // usage cost can only come from the service's own reported charge.
+      if (costDelta > 0) reportedCostUsd = costDelta;
+    } else if (providerDelta > 0) {
+      reportedCostUsd = providerDelta;
+    }
+    const snapshot: UsageRecordSnapshot = {
+      inputTokens,
+      outputTokens,
+      cachedTokens,
+      reportedCostUsd,
+      finishedAt,
+    };
+    try {
+      this.ctx.storage.sql.exec(
+        "UPDATE bot_runs SET usage_record_json = ? WHERE id = ?",
+        JSON.stringify(snapshot),
+        run.id,
+      );
+    } catch {
+      // Never fail the reply because usage snapshotting failed.
+    }
+    await this.#sendUsageRecord(run.id);
+  }
+
+  async #sendUsageRecord(runId: string): Promise<void> {
+    try {
+      const run = this.#runRow(runId);
+      if (!run || run.usage_recorded === 1) return;
+      const snapshot = parseUsageSnapshot(run.usage_record_json);
+      if (!snapshot) return;
+      const failRemaining = Number(this.#getKv("test_fail_usage_save") ?? "0");
+      if (Number.isFinite(failRemaining) && failRemaining > 0) {
+        this.#setKv("test_fail_usage_save", String(failRemaining - 1));
+        return;
+      }
+      const day = new Date(snapshot.finishedAt).toISOString().slice(0, 10);
       await this.#hub().recordUsage({
         dayUtc: day,
         botId: run.bot_id,
         runId: run.id,
         connectionKind: run.connection_kind,
         modelId: run.model_id,
-        inputTokens: input,
-        outputTokens: output,
-        cachedTokens: cached,
+        inputTokens: snapshot.inputTokens,
+        outputTokens: snapshot.outputTokens,
+        cachedTokens: snapshot.cachedTokens,
+        reportedCostUsd: snapshot.reportedCostUsd,
+        estimatedCostUsd: snapshot.reportedCostUsd ?? 0,
+        origin: run.origin === "routine" ? "routine" : "chat",
+        createdAt: snapshot.finishedAt,
       });
+      this.ctx.storage.sql.exec(
+        "UPDATE bot_runs SET usage_recorded = 1 WHERE id = ?",
+        run.id,
+      );
     } catch {
-      // Usage accounting must never fail a completed reply.
+      // Usage accounting must never fail a completed reply; the startup sweep
+      // retries terminal runs with their saved usage snapshot after a restart.
+    }
+  }
+
+  async #sweepUnrecordedUsage(): Promise<void> {
+    try {
+      const pending = this.ctx.storage.sql
+        .exec<RunRow>(
+          `SELECT * FROM bot_runs
+           WHERE status IN ('done', 'failed', 'stopped', 'unanswered')
+             AND usage_recorded = 0
+             AND usage_record_json IS NOT NULL
+           ORDER BY updated_at ASC
+           LIMIT 20`,
+        )
+        .toArray();
+      for (const run of pending) {
+        await this.#sendUsageRecord(run.id);
+      }
+    } catch {
+      // Never block startup on usage bookkeeping.
     }
   }
 
@@ -1815,6 +1965,14 @@ export class BotDO extends DurableObject<Env> {
   /** Test-only hook to simulate a temporary start failure a few times. */
   async failNextRoutineStarts(count: number): Promise<void> {
     this.#setKv("test_routine_start_fail", String(Math.max(0, Math.floor(count))));
+  }
+
+  async failNextUsageSaves(count: number): Promise<void> {
+    this.#setKv("test_fail_usage_save", String(Math.max(0, Math.floor(count))));
+  }
+
+  async failNextMessagesPages(count: number): Promise<void> {
+    this.#setKv("test_fail_messages_page", String(Math.max(0, Math.floor(count))));
   }
 
   async #startRoutineRunLocked(
@@ -2063,9 +2221,10 @@ export class BotDO extends DurableObject<Env> {
       await piSession.submit(input.text, { operationId: runId, whenBusy: "reject" });
     } catch {
       const reason = "The run could not start.";
+      const finishedAt = this.#now();
       this.ctx.storage.sql.exec(
         "UPDATE bot_runs SET status = 'failed', updated_at = ? WHERE id = ?",
-        this.#now(),
+        finishedAt,
         runId,
       );
       this.#setRunOutcome(runId, { status: "failed", text: reason });
@@ -2077,6 +2236,14 @@ export class BotDO extends DurableObject<Env> {
         status: "failed",
         text: reason,
       });
+      const failedRun = this.#runRow(runId);
+      if (failedRun) {
+        await this.#captureUsage(
+          failedRun,
+          parseUsageTotals(failedRun.usage_before_json),
+          finishedAt,
+        );
+      }
       if (meta.routine) {
         this.ctx.storage.sql.exec(
           "DELETE FROM bot_routine_occurrences WHERE occurrence_key = ?",
@@ -2134,9 +2301,10 @@ export class BotDO extends DurableObject<Env> {
           const current = this.#runRow(run.id);
           if (current && !["done", "stopped", "failed"].includes(current.status)) {
             const reason = failureText(this.#runFailures.get(run.id) ?? message);
+            const finishedAt = this.#now();
             this.ctx.storage.sql.exec(
               "UPDATE bot_runs SET status = 'failed', updated_at = ? WHERE id = ?",
-              this.#now(),
+              finishedAt,
               run.id,
             );
             this.#setRunOutcome(run.id, { status: "failed", text: reason });
@@ -2146,6 +2314,14 @@ export class BotDO extends DurableObject<Env> {
               status: "failed",
               text: reason,
             });
+            const failedRun = this.#runRow(run.id);
+            if (failedRun) {
+              await this.#captureUsage(
+                failedRun,
+                parseUsageTotals(failedRun.usage_before_json),
+                finishedAt,
+              );
+            }
             await this.#reportRoutineOutcome(run, "failed", reason);
           }
         }
@@ -2277,16 +2453,17 @@ export class BotDO extends DurableObject<Env> {
       : result.status === "done"
         ? "done"
         : "failed";
+    const finishedAt = this.#now();
     const updated = this.ctx.storage.sql.exec(
       `UPDATE bot_runs SET status = ?, updated_at = ? WHERE id = ? AND status IN ${ACTIVE_STATUSES}`,
       status,
-      this.#now(),
+      finishedAt,
       runId,
     );
     if (updated.rowsWritten === 0) return;
 
-    const before = JSON.parse(run.usage_before_json) as UsageTotals;
-    await this.#recordUsage(run, before);
+    const before = parseUsageTotals(run.usage_before_json);
+    await this.#captureUsage(run, before, finishedAt);
 
     if (status === "done") {
       try {
@@ -2476,6 +2653,34 @@ export class BotDO extends DurableObject<Env> {
       memoryReceipts: this.#memoryReceiptsForSession(session.id),
       approvals: approvals.map(toApiApproval),
     };
+  }
+
+  async getMessagesPage(
+    botId: string,
+    sessionId: string,
+    offset: number,
+    limit: number,
+  ): Promise<ApiMessage[]> {
+    void botId;
+    await this.#ensureReady();
+    const failRemaining = Number(this.#getKv("test_fail_messages_page") ?? "0");
+    if (Number.isFinite(failRemaining) && failRemaining > 0) {
+      this.#setKv("test_fail_messages_page", String(failRemaining - 1));
+      throw new Error("temporary messages page failure");
+    }
+    this.#flushAllDeltas();
+    return this.ctx.storage.sql
+      .exec<MessageRow>(
+        `SELECT * FROM bot_messages
+         WHERE session_id = ?
+         ORDER BY created_at ASC, id ASC
+         LIMIT ? OFFSET ?`,
+        sessionId,
+        Math.max(1, Math.min(200, Math.floor(limit))),
+        Math.max(0, Math.floor(offset)),
+      )
+      .toArray()
+      .map((row) => this.#messageRow(row));
   }
 
   async clickReply(input: {

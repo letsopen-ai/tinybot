@@ -1056,7 +1056,7 @@ function SettingsRowLive({
   sub,
   onPress,
 }: {
-  icon: "memory" | "model" | "screen" | "theme" | "link" | "chat" | "plus";
+  icon: "memory" | "model" | "screen" | "theme" | "link" | "chat" | "plus" | "clock" | "note" | "up";
   title: string;
   sub?: string;
   onPress: () => void;
@@ -1124,6 +1124,24 @@ export function LiveSettingsScreen() {
         title="Theme"
         sub={theme.label}
         onPress={() => store.openScreen({ name: "theme" })}
+      />
+      <SettingsRowLive
+        icon="clock"
+        title="Routines"
+        sub={`Scheduled tasks for ${bot.name}`}
+        onPress={() => store.openScreen({ name: "routines", botId: bot.id })}
+      />
+      <SettingsRowLive
+        icon="model"
+        title="Usage"
+        sub="Today, 7 days and 30 days of tokens"
+        onPress={() => store.openScreen({ name: "usage" })}
+      />
+      <SettingsRowLive
+        icon="up"
+        title="Export data"
+        sub="Download chats, memories, routines, notes and bot settings"
+        onPress={() => store.openScreen({ name: "export" })}
       />
       <SettingsRowLive
         icon="chat"

@@ -32,6 +32,32 @@ function Toast() {
   );
 }
 
+function UsageNotices() {
+  const state = useAppState();
+  const store = useAppStore();
+  const notices = state.usageNotices ?? [];
+  if (notices.length === 0) return null;
+  return (
+    <div className="usageNotices" aria-label="Usage notices">
+      {notices.map((notice) => (
+        <div className="usageNotice" role="status" key={notice.id}>
+          <span>
+            <b>Usage notice</b> Today reached {notice.level}% of your daily{" "}
+            {notice.kind === "tokens" ? "token" : "cost"} limit. Runs are never blocked.
+          </span>
+          <button
+            type="button"
+            aria-label="Dismiss usage notice"
+            onClick={() => void store.acknowledgeUsageNotices([notice.id])}
+          >
+            Dismiss
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function AppView() {
   const state = useAppState();
   const bot = getActiveBot(state);
@@ -55,6 +81,7 @@ function AppView() {
         <Sidebar />
         <main>
           <Header />
+          <UsageNotices />
           <Thread />
           <footer>
             <Composer />

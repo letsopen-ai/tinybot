@@ -419,4 +419,54 @@ describe("live web approval card", () => {
     expect(within(waitingCard).getByRole("button", { name: "Always allow" })).toBeTruthy();
     expect(within(waitingCard).getByRole("button", { name: "Deny" })).toBeTruthy();
   });
+
+  it("keeps messages in array order when the phone clock is behind and inserts approvals by time", async () => {
+    const { server } = serverWithBot();
+    server.messages.set("sess_1", [
+      {
+        id: "m_reply",
+        sessionId: "sess_1",
+        role: "assistant",
+        text: "Earlier server reply",
+        createdAt: 200,
+      },
+      {
+        id: "m_phone",
+        sessionId: "sess_1",
+        role: "user",
+        text: "Just sent from phone",
+        createdAt: 100,
+      },
+    ]);
+    const early = approval({
+      id: "apr_early",
+      createdAt: 150,
+      resolvedAt: 160,
+      status: "approved",
+      decision: "allow_once",
+    });
+    const late = approval({
+      id: "apr_late",
+      createdAt: 250,
+      toolName: "append",
+      connectorName: "Notes",
+    });
+    server.approvals.set(early.id, early);
+    server.approvals.set(late.id, late);
+    const { store } = renderLive(server);
+    await waitReady(store);
+
+    const entries = [...document.querySelectorAll("#thread .entry")];
+    const order = entries.map((entry) => {
+      if (entry.querySelector('[data-approval-id="apr_early"]')) return "early";
+      if (entry.querySelector('[data-approval-id="apr_late"]')) return "late";
+      return (entry.textContent ?? "").trim().slice(0, 24);
+    });
+    expect(order).toEqual([
+      "early",
+      "Earlier server reply",
+      "Just sent from phone",
+      "late",
+    ]);
+  });
 });

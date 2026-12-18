@@ -39,6 +39,8 @@ import {
 import { decryptSecret } from "../models/crypto";
 import { validateRemoteUrl } from "../connectors/address";
 import { handleConnectorApi } from "../connectors/api";
+import { handleUsageApi } from "../usage/api";
+import { createExportResponse } from "../export";
 
 /**
  * The authenticated API surface. The Worker authenticates the device first and
@@ -455,6 +457,18 @@ export async function handleApi(
   try {
     const connectorResponse = await handleConnectorApi(request, env, ctx, parts, method);
     if (connectorResponse) return connectorResponse;
+
+    // /api/usage[/settings|/notices/ack]
+    const usageResponse = await handleUsageApi(request, url, hub, parts);
+    if (usageResponse) return usageResponse;
+
+    // /api/export streams a zip of owner data page by page.
+    if (parts[1] === "export" && parts.length === 2) {
+      if (method !== "GET") {
+        return json(errorBody("method_not_allowed", "method not allowed"), 405);
+      }
+      return createExportResponse(env, ctx);
+    }
 
     // /api/bots
     if (parts[1] === "bots" && parts.length === 2) {

@@ -1,3 +1,8 @@
+import type {
+  ApiCreateRoutineRequest,
+  ApiUpdateRoutineRequest,
+  ApiUsageSettingsPatch,
+} from "@tinybot/protocol";
 import { createLiveStore } from "./live-store";
 import { LiveClient, type LiveTransport } from "./live";
 import {
@@ -166,6 +171,17 @@ export interface AppActions {
     approvalId: string,
     decision: ApiApprovalDecision,
   ): Promise<void>;
+  loadRoutines(botId?: string): void;
+  createRoutine(botId: string, input: ApiCreateRoutineRequest): Promise<string | null>;
+  updateRoutine(id: string, patch: ApiUpdateRoutineRequest): Promise<string | null>;
+  deleteRoutine(id: string): Promise<boolean>;
+  pauseRoutine(id: string): Promise<boolean>;
+  resumeRoutine(id: string): Promise<boolean>;
+  runRoutine(id: string): Promise<string | null>;
+  openRoutineChat(botId: string, sessionId: string): void;
+  loadUsage(): void;
+  saveUsageSettings(patch: ApiUsageSettingsPatch): Promise<string | null>;
+  acknowledgeUsageNotices(ids: string[]): Promise<void>;
 }
 
 export interface AppStore extends AppActions {
@@ -1287,6 +1303,50 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
     },
 
     decideApproval() {
+      return Promise.resolve();
+    },
+
+    loadRoutines() {
+      // Routines are available in the live app.
+    },
+
+    createRoutine() {
+      return Promise.resolve("Routines are available in the live app.");
+    },
+
+    updateRoutine() {
+      return Promise.resolve("Routines are available in the live app.");
+    },
+
+    deleteRoutine() {
+      return Promise.resolve(false);
+    },
+
+    pauseRoutine() {
+      return Promise.resolve(false);
+    },
+
+    resumeRoutine() {
+      return Promise.resolve(false);
+    },
+
+    runRoutine() {
+      return Promise.resolve("Routines are available in the live app.");
+    },
+
+    openRoutineChat() {
+      // Routine chats are available in the live app.
+    },
+
+    loadUsage() {
+      // Usage is available in the live app.
+    },
+
+    saveUsageSettings() {
+      return Promise.resolve("Usage is available in the live app.");
+    },
+
+    acknowledgeUsageNotices() {
       return Promise.resolve();
     },
 

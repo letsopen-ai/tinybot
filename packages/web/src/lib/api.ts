@@ -7,9 +7,12 @@ import type {
   ApiConnectionStatus,
   ApiConnector,
   ApiMessageOutcome,
+  ApiRoutine,
   ApiRunStatus,
   ConnectorAuthKind,
   ConnectorToolPolicy,
+  ApiUsageNotice,
+  ApiUsageSummary,
 } from "@tinybot/protocol";
 import type { BotThemeToken } from "./theme";
 
@@ -207,7 +210,11 @@ export type Screen =
   | { name: "approval" }
   | { name: "createBot" }
   | { name: "session" }
-  | { name: "devices" };
+  | { name: "devices" }
+  | { name: "routines"; botId?: string }
+  | { name: "routineEdit"; botId: string; routineId?: string }
+  | { name: "usage" }
+  | { name: "export" };
 
 export interface PairingState {
   code: string;
@@ -251,6 +258,11 @@ export interface AppState {
   devices?: DeviceInfo[];
   invite?: DeviceInvite | null;
   connectors?: ApiConnector[];
+  routines?: ApiRoutine[];
+  routinesAvailable?: boolean;
+  usage?: ApiUsageSummary | null;
+  usageAvailable?: boolean;
+  usageNotices?: ApiUsageNotice[];
 }
 
 export type { ApiApproval, ApiApprovalDecision, ApiConnector, ConnectorAuthKind, ConnectorToolPolicy };

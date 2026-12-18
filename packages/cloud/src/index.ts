@@ -121,6 +121,20 @@ const worker: ExportedHandler<Env> = {
       }
       const authenticated = await authenticateRequest(request, env);
       if (!authenticated) {
+        if (url.pathname === "/api/export" && request.method === "GET") {
+          return withSecurityHeaders(
+            new Response(
+              "Sign in to tinyBot to download your data export. Open the app, sign in again, then press Download export.\n",
+              {
+                status: 401,
+                headers: {
+                  "content-type": "text/plain; charset=utf-8",
+                  "cache-control": "no-store",
+                },
+              },
+            ),
+          );
+        }
         return withSecurityHeaders(jsonError(401, "unauthorized"));
       }
       const machineApiResponse = await handleMachineApi(request, env, ctx, {
