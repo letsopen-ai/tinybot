@@ -503,6 +503,22 @@ async function botStorageContains(stub: ReturnType<typeof env.BOT.get>, needle: 
   });
 }
 
+async function hubStorageContains(needle: string): Promise<boolean> {
+  return runInDurableObject(hubStub("hub"), (_instance, state) => {
+    const tables = state.storage.sql
+      .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'")
+      .toArray();
+    for (const { name } of tables) {
+      if (name.startsWith("_cf_") || name === "sqlite_sequence") continue;
+      const rows = state.storage.sql.exec(`SELECT * FROM ${name}`).toArray();
+      for (const row of rows) {
+        if (JSON.stringify(row).includes(needle)) return true;
+      }
+    }
+    return false;
+  });
+}
+
 beforeEach(async () => {
   await resetHub();
 });
@@ -960,8 +976,42 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
     const calls = await s.stub.getToolCalls(s.botId);
     const outputs = calls.map((call) => call.output ?? "").join("\n");
     expect(outputs).not.toContain(imageData);
+    expect(outputs).toContain("Captured the screen.");
+    expect(outputs).toContain("[screenshot image]");
+    // Neither the Bot DO (including Pi session tables) nor the Hub stores
+    // the image bytes. Only the text and a small marker are persisted.
     expect(await botStorageContains(s.rawStub, imageData)).toBe(false);
+    expect(await hubStorageContains(imageData)).toBe(false);
     expect(await botStorageContains(s.rawStub, "Captured the screen.")).toBe(true);
+    expect(await botStorageContains(s.rawStub, "[[tinybot-image:")).toBe(true);
+
+    const entries = await runInDurableObject(s.rawStub as never, async (bot: BotDO, state) => {
+      const session = state.storage.sql
+        .exec<{ pi_id: string }>("SELECT pi_id FROM bot_sessions ORDER BY created_at ASC LIMIT 1")
+        .toArray()[0]!;
+      return bot.pi.session(session.pi_id).messages();
+    });
+    const storedEntries = JSON.stringify(entries);
+    expect(storedEntries).not.toContain(imageData);
+    expect(storedEntries).not.toContain('"type":"image"');
+    expect(storedEntries).toContain("Captured the screen.");
+    expect(storedEntries).toContain("[[tinybot-image:");
+
+    // A restart drops the in-memory screenshot cache. The stored text marker
+    // remains valid history for the next model call, with no image bytes.
+    const freshRaw = await restartBotDo(s.rawStub, s.botId);
+    const freshStub = freshRaw as unknown as BotRpc;
+    await freshStub.scriptTurns([{ kind: "text", text: "History is still readable." }]);
+    await sendAndWait({ ...s, stub: freshStub, rawStub: freshRaw }, "What did you see?", 2);
+    expect(await botStorageContains(freshRaw, imageData)).toBe(false);
+    expect(await hubStorageContains(imageData)).toBe(false);
+    const history = await freshStub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.map((message) => message.text)).toEqual([
+      "Take a screenshot",
+      "I saw the screen.",
+      "What did you see?",
+      "History is still readable.",
+    ]);
   });
 
   it("keeps the newest 3 screenshots in custom_openai requests, even after another step", async () => {
