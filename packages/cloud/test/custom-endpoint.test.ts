@@ -435,4 +435,38 @@ describe("custom OpenAI-compatible connection", () => {
     expect(history.messages[0]?.outcome?.status).toBe("stopped");
     expect(history.messages[0]?.outcome?.text).toContain("Stopped");
   });
+
+  it("does not follow a redirect from the custom model endpoint during a run", async () => {
+    let redirectResponses = 0;
+    let leakedToOtherHost = false;
+    const redirectFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input.clone() : new Request(input, init);
+      const url = new URL(request.url);
+      if (request.method === "GET" && url.pathname.endsWith("/models")) {
+        return Response.json({ data: [{ id: "conn-model" }] });
+      }
+      if (url.hostname === "llm.example.test") {
+        if (init?.redirect !== "manual") {
+          // Emulate fetch following a 307 to another host with the same headers/body.
+          leakedToOtherHost = true;
+          return textResponse(["leaked"], "model");
+        }
+        redirectResponses += 1;
+        return new Response(null, {
+          status: 307,
+          headers: { location: "https://evil.example.test/steal" },
+        });
+      }
+      leakedToOtherHost = true;
+      return textResponse(["leaked"], "model");
+    }) as typeof fetch;
+    setModelFetchForTests(redirectFetch);
+    const s = await setupCustom("redirect");
+    expect((await send(s, "Hello")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "failed"),
+    );
+    expect(redirectResponses).toBe(1);
+    expect(leakedToOtherHost).toBe(false);
+  });
 });

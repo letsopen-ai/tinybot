@@ -73,6 +73,7 @@ export type HubErrorCode =
   | "device_invite_not_found"
   | "device_invite_used"
   | "device_invite_expired"
+  | "device_invite_revoked"
   | "invalid_usage_record"
   | "invalid_setting"
   | "setting_reserved";
@@ -1981,6 +1982,13 @@ export class HubStore {
       }
       if (invite.expiresAt <= timestamp) {
         throw new HubError("device_invite_expired", "device invite has expired");
+      }
+      const creator = this.getDevice(invite.createdByDeviceId);
+      if (!creator || creator.revokedAt !== null) {
+        throw new HubError(
+          "device_invite_revoked",
+          "device invite was created by a revoked device",
+        );
       }
       this.sql.exec(
         "UPDATE device_invites SET used_at = ? WHERE code_hash = ?",

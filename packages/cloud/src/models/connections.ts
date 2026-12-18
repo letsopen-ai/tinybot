@@ -85,6 +85,16 @@ function activeFetch(explicit?: typeof fetch): typeof fetch {
   return explicit ?? testFetch ?? fetch;
 }
 
+/**
+ * Model requests carry the custom API key or ChatGPT token. Never let fetch
+ * follow a redirect: a 3xx response fails the request instead of forwarding
+ * credentials or conversation content to another host.
+ */
+function noRedirectFetch(baseFetch: typeof fetch): typeof fetch {
+  return ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
+    baseFetch(input, { ...(init ?? {}), redirect: "manual" })) as typeof fetch;
+}
+
 function effectiveModelId(config: ConnectionConfig, options: ConnectionCheckOptions): string | undefined {
   const override = options.modelId?.trim();
   return override && override.length > 0 ? override : config.modelId;
@@ -271,6 +281,7 @@ export async function refreshChatGptSecret(
       grant_type: "refresh_token",
       refresh_token: secret.refreshToken,
     }),
+    redirect: "manual",
   });
   if (!response.ok) {
     throw new Error(`chatgpt refresh failed with ${response.status}`);
@@ -483,12 +494,12 @@ export function createModelRuntime(
           stream: (model, context, streamOptions) =>
             completionsStream(model as Model<"openai-completions">, context, {
               ...streamOptions,
-              fetch: activeFetch(streamOptions?.fetch),
+              fetch: noRedirectFetch(activeFetch(streamOptions?.fetch)),
             }),
           streamSimple: (model, context, streamOptions) =>
             completionsStreamSimple(model as Model<"openai-completions">, context, {
               ...streamOptions,
-              fetch: activeFetch(streamOptions?.fetch),
+              fetch: noRedirectFetch(activeFetch(streamOptions?.fetch)),
             }),
         },
       },
@@ -538,12 +549,12 @@ export function createModelRuntime(
         stream: (model, context, streamOptions) =>
           codexStream(model as Model<"openai-codex-responses">, context, {
             ...streamOptions,
-            fetch: activeFetch(streamOptions?.fetch),
+            fetch: noRedirectFetch(activeFetch(streamOptions?.fetch)),
           }),
         streamSimple: (model, context, streamOptions) =>
           codexStreamSimple(model as Model<"openai-codex-responses">, context, {
             ...streamOptions,
-            fetch: activeFetch(streamOptions?.fetch),
+            fetch: noRedirectFetch(activeFetch(streamOptions?.fetch)),
           }),
       },
     },

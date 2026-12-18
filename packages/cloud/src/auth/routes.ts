@@ -226,6 +226,34 @@ async function handleListDevices(env: Env, currentDeviceId: string): Promise<Res
   });
 }
 
+interface EventStreamBotRpc {
+  closeEventStreamsForDevice(deviceId: string): Promise<number>;
+}
+
+/**
+ * A signed-in browser's event WebSocket is authenticated only at upgrade.
+ * Revocation must also close any already-open streams for that device so it
+ * stops receiving new messages, approvals and tool output immediately.
+ */
+async function closeDeviceEventStreams(env: Env, deviceId: string): Promise<void> {
+  try {
+    const hub = getHub(env);
+    const bots = await hub.listBots();
+    await Promise.all(
+      bots.map(async (bot) => {
+        try {
+          const stub = env.BOT.get(env.BOT.idFromName(bot.id)) as unknown as EventStreamBotRpc;
+          await stub.closeEventStreamsForDevice(deviceId);
+        } catch {
+          // Best effort: failing to reach one bot must not undo the revocation.
+        }
+      }),
+    );
+  } catch {
+    // The device row is already revoked, so every new request fails closed.
+  }
+}
+
 async function handleRevokeDevice(
   env: Env,
   currentDeviceId: string,
@@ -240,6 +268,7 @@ async function handleRevokeDevice(
     return jsonError(404, "device_not_found");
   }
   const revoked = await hub.revokeDevice(deviceId, Date.now());
+  await closeDeviceEventStreams(env, deviceId);
   const headers: Record<string, string> = {};
   if (deviceId === currentDeviceId) {
     headers["set-cookie"] = clearDeviceCookie();
@@ -251,6 +280,7 @@ async function handleLogout(request: Request, env: Env): Promise<Response> {
   const authenticated = await authenticateRequest(request, env);
   if (authenticated) {
     await getHub(env).revokeDevice(authenticated.device.id, Date.now());
+    await closeDeviceEventStreams(env, authenticated.device.id);
   }
   return jsonResponse(
     { ok: true },
