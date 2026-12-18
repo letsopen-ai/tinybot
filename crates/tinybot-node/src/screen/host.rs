@@ -285,6 +285,15 @@ impl ScreenHost {
         self.inner.paused.load(Ordering::SeqCst)
     }
 
+    /// Whether the background supervisor is still running (started and not shut down).
+    pub fn is_started(&self) -> bool {
+        self.inner
+            .supervisor
+            .lock()
+            .map(|guard| guard.is_some())
+            .unwrap_or(false)
+    }
+
     pub fn set_paused(&self, paused: bool) {
         self.inner.paused.store(paused, Ordering::SeqCst);
         if paused {

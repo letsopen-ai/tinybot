@@ -331,16 +331,40 @@ async fn accept_handshake(
     (ws, status)
 }
 
-fn call_frame(machine_id: &str, id: &str, bot: &str, tool: &str, args: Value) -> Frame {
+fn call_frame_named(
+    machine_id: &str,
+    id: &str,
+    bot: &str,
+    bot_name: Option<&str>,
+    tool: &str,
+    args: Value,
+) -> Frame {
     let map = args.as_object().cloned().unwrap_or_default();
     Frame::Call {
         m: machine_id.to_string(),
         id: id.to_string(),
         bot: bot.to_string(),
+        bot_name: bot_name.map(str::to_string),
         origin: Origin::Chat,
         deadline_ms: None,
         mcp: dummy_call_request(tool, map),
     }
+}
+
+fn call_frame(machine_id: &str, id: &str, bot: &str, tool: &str, args: Value) -> Frame {
+    call_frame_named(machine_id, id, bot, None, tool, args)
+}
+
+fn daemon_pids(events_path: &Path) -> Vec<i32> {
+    fs::read_to_string(events_path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let rest = line.strip_prefix("daemon_start ")?;
+            rest.split_whitespace()
+                .find_map(|part| part.strip_prefix("pid=")?.parse::<i32>().ok())
+        })
+        .collect()
 }
 
 async fn wait_for_status_paused(ws: &mut Ws, expected: bool, timeout: Duration) -> bool {
@@ -789,10 +813,11 @@ async fn stop_kills_running_command_agent_and_fake_screen_driver_then_resume_res
 
     send_frame(
         &mut ws,
-        &call_frame(
+        &call_frame_named(
             "m_test",
             "run:cmd",
-            "sunny",
+            "bot_c198_cmd",
+            Some("Sunny"),
             "run_exec",
             json!({"cmd": "slowcmd", "args": [], "cwd": "proj:/"}),
         ),
@@ -800,10 +825,11 @@ async fn stop_kills_running_command_agent_and_fake_screen_driver_then_resume_res
     .await;
     send_frame(
         &mut ws,
-        &call_frame(
+        &call_frame_named(
             "m_test",
             "run:codex",
-            "pip",
+            "bot_c198_codex",
+            Some("Pip"),
             "agent_codex",
             json!({"task": "say hi", "cwd": "proj:/"}),
         ),
@@ -837,8 +863,8 @@ async fn stop_kills_running_command_agent_and_fake_screen_driver_then_resume_res
     }
     wait_until_async(Duration::from_secs(3), || async {
         let snapshot = app.snapshot().await;
-        snapshot.working_bots.contains(&"sunny".to_string())
-            && snapshot.working_bots.contains(&"pip".to_string())
+        snapshot.working_bots.contains(&"Sunny".to_string())
+            && snapshot.working_bots.contains(&"Pip".to_string())
     })
     .await;
 
@@ -891,6 +917,16 @@ async fn stop_kills_running_command_agent_and_fake_screen_driver_then_resume_res
         wait_for_results(&mut ws, &["run:while-paused-cmd"], Duration::from_secs(2)).await;
     assert_eq!(paused_results.len(), 1);
     assert_eq!(paused_results[0].1, ResultStatus::Paused);
+    let activity = app.recent_activity().expect("recent activity");
+    assert!(
+        activity.iter().any(|item| item.bot == "Sunny"),
+        "activity must show the Hub-provided bot name"
+    );
+    assert!(activity.iter().any(|item| item.bot == "Pip"));
+    assert!(
+        activity.iter().any(|item| item.bot == "sunny"),
+        "activity must fall back to the bot id when no name is sent"
+    );
 
     // Resume starts a fresh screen driver generation.
     app.resume().await.expect("resume");
@@ -1271,5 +1307,184 @@ async fn recent_activity_reads_newest_200_and_skips_damaged_lines() {
         "activity must be newest first"
     );
     assert_eq!(activity.last().expect("oldest kept").timestamp_ms, 1005);
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn stop_stops_everything_even_when_pause_cannot_be_saved_and_resume_requires_file_removal() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_temp, paths, home, _project, fake_bin, control_dir) = create_paths("unwritable");
+    let key_store = Arc::new(FileKeyStore::new(paths.config_dir.join("node.key")));
+    let settings = Settings {
+        screen: ScreenSettings { enabled: true },
+        ..Default::default()
+    };
+    write_settings_atomic(&paths.settings_path, &settings).expect("write settings");
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+    let ws_port = listener.local_addr().expect("addr").port();
+    write_pairing(
+        &paths,
+        &key_store,
+        format!("ws://127.0.0.1:{ws_port}/ws/node"),
+    );
+
+    let app = DesktopApp::new(test_config(
+        paths.clone(),
+        key_store,
+        home,
+        FakeRequester::granted(),
+        FakeAutostart::new(),
+        FakePicker::new(),
+        Some(default_search_path(&fake_bin)),
+        ScreenHostConfig::new(None, "ai.letsopen.tinybot.test")
+            .with_isolated_home_dir(control_dir.clone()),
+    ));
+    app.start().await.expect("start");
+    let (mut ws, _status) = accept_handshake(&listener, "m_test", "hub_main", "n_unwritable").await;
+    wait_until_async(Duration::from_secs(5), || async {
+        app.snapshot().await.screen.state == "ready"
+    })
+    .await;
+    let events_path = control_dir.join("events.log");
+    let daemon_pid1 = *daemon_pids(&events_path).last().expect("daemon pid");
+
+    let set_config_mode = |mode: u32| {
+        let mut perms = fs::metadata(&paths.config_dir)
+            .expect("config metadata")
+            .permissions();
+        perms.set_mode(mode);
+        fs::set_permissions(&paths.config_dir, perms).expect("chmod config dir");
+    };
+
+    // Stop must stop the node and screen driver even when the pause file cannot be saved.
+    set_config_mode(0o500);
+    let err = app
+        .stop()
+        .await
+        .expect_err("saving the pause state must fail in an unwritable folder");
+    assert!(
+        err.contains("Stopped everything on this computer"),
+        "error was {err}"
+    );
+    assert!(
+        err.contains("could not save the pause state"),
+        "error was {err}"
+    );
+    assert!(!paths.paused_path.exists());
+    let stopped = app.snapshot().await;
+    assert!(stopped.paused);
+    assert_eq!(stopped.tray_state, "paused");
+    assert_eq!(stopped.screen.state, "off");
+    assert!(
+        wait_for_status_paused(&mut ws, true, Duration::from_secs(2)).await,
+        "node must report paused even if saving the pause file failed"
+    );
+    wait_pid_dead(daemon_pid1, "fake screen driver daemon after failed save").await;
+
+    // Save a real pause file, then make it impossible to remove. Resume must refuse to clear pause.
+    set_config_mode(0o700);
+    app.stop().await.expect("stop with writable folder");
+    assert!(paths.paused_path.is_file());
+    set_config_mode(0o500);
+    let err = app
+        .resume()
+        .await
+        .expect_err("resume must fail when the pause file cannot be removed");
+    assert!(err.contains("stays paused"), "error was {err}");
+    let still_paused = app.snapshot().await;
+    assert!(still_paused.paused);
+    assert_eq!(still_paused.tray_state, "paused");
+    assert_eq!(still_paused.screen.state, "off");
+    let deadline = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let Some(frame) = recv_frame(&mut ws, remaining).await else {
+            break;
+        };
+        if let Frame::Status { paused: false, .. } = frame {
+            panic!("node reported resumed even though the pause file could not be removed");
+        }
+    }
+
+    // After the folder is writable again, Resume works.
+    set_config_mode(0o700);
+    app.resume().await.expect("resume after fixing folder");
+    assert!(!app.snapshot().await.paused);
+    assert!(
+        wait_for_status_paused(&mut ws, false, Duration::from_secs(2)).await,
+        "node did not report resumed after fixing the pause file"
+    );
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn revocation_stops_node_and_driver_even_if_snapshot_clears_paired_first() {
+    let (_temp, paths, home, _project, fake_bin, control_dir) = create_paths("revoked");
+    let key_store = Arc::new(FileKeyStore::new(paths.config_dir.join("node.key")));
+    let settings = Settings {
+        screen: ScreenSettings { enabled: true },
+        ..Default::default()
+    };
+    write_settings_atomic(&paths.settings_path, &settings).expect("write settings");
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+    let ws_port = listener.local_addr().expect("addr").port();
+    write_pairing(
+        &paths,
+        &key_store,
+        format!("ws://127.0.0.1:{ws_port}/ws/node"),
+    );
+
+    let app = DesktopApp::new(test_config(
+        paths.clone(),
+        Arc::clone(&key_store),
+        home,
+        FakeRequester::granted(),
+        FakeAutostart::new(),
+        FakePicker::new(),
+        Some(default_search_path(&fake_bin)),
+        ScreenHostConfig::new(None, "ai.letsopen.tinybot.test")
+            .with_isolated_home_dir(control_dir.clone()),
+    ));
+    app.start().await.expect("start");
+    let (mut ws, _status) = accept_handshake(&listener, "m_test", "hub_main", "n_revoked").await;
+    wait_until_async(Duration::from_secs(5), || async {
+        app.snapshot().await.screen.state == "ready"
+    })
+    .await;
+    let events_path = control_dir.join("events.log");
+    let daemon_pid = *daemon_pids(&events_path).last().expect("daemon pid");
+
+    send_frame(
+        &mut ws,
+        &Frame::Revoked {
+            m: "m_test".to_string(),
+        },
+    )
+    .await;
+
+    // The settings window's snapshot can win the race and clear the paired flag
+    // before the tray poller reconciles the revocation.
+    wait_until_async(Duration::from_secs(3), || async {
+        let snapshot = app.snapshot().await;
+        !snapshot.connected && !snapshot.paired
+    })
+    .await;
+    assert!(!paths.credentials_path.exists());
+    assert!(
+        pid_alive(daemon_pid),
+        "driver is still up before reconciliation"
+    );
+
+    app.reconcile_revocation().await;
+    assert!(!app.is_paired_now());
+    wait_pid_dead(daemon_pid, "fake screen driver daemon after revocation").await;
+    let snapshot = app.snapshot().await;
+    assert!(!snapshot.paired);
+    assert!(!snapshot.connected);
+    assert_eq!(snapshot.screen.state, "off");
+    assert!(key_store.load_private_key().expect("key").is_none());
     app.shutdown().await;
 }

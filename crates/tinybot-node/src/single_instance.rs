@@ -1,10 +1,11 @@
 //! Single-instance guard for the one-process desktop app. The first launch
-//! listens on a loopback port written to a small port file; a second launch
-//! sends `show`, causing the running app to open and focus its settings window.
+//! listens on a loopback port written to a small port file in the app's config
+//! folder; a second launch sends `show`, waits for the tinyBot reply, and only
+//! then exits. A crash or another program on a stale port does not stop launch.
 
 use std::fs;
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,12 +14,15 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 const SHOW_COMMAND: &[u8] = b"show\n";
+const TINYBOT_REPLY: &[u8] = b"tinybot\n";
+const IO_TIMEOUT: Duration = Duration::from_millis(400);
 
 pub struct SingleInstance {
     is_primary: bool,
     show_rx: Option<Receiver<()>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    port: Option<u16>,
     port_path: Option<PathBuf>,
 }
 
@@ -27,20 +31,18 @@ impl SingleInstance {
         let port_path = port_path.into();
 
         if let Some(port) = read_port_file(&port_path)
-            && let Ok(mut stream) = connect_loopback(port)
+            && signal_existing(port)
         {
-            let _ = stream.write_all(SHOW_COMMAND);
-            let _ = stream.shutdown(std::net::Shutdown::Write);
             return Ok(Self {
                 is_primary: false,
                 show_rx: None,
                 stop: Arc::new(AtomicBool::new(false)),
                 thread: None,
+                port: None,
                 port_path: None,
             });
         }
 
-        let _ = fs::remove_file(&port_path);
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let port = listener.local_addr()?.port();
         if let Some(parent) = port_path.parent()
@@ -49,7 +51,6 @@ impl SingleInstance {
             fs::create_dir_all(parent)?;
         }
         fs::write(&port_path, format!("{port}\n"))?;
-        listener.set_nonblocking(true)?;
 
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = Arc::clone(&stop);
@@ -57,20 +58,24 @@ impl SingleInstance {
         let thread = thread::Builder::new()
             .name("tinybot-single-instance".to_string())
             .spawn(move || {
-                while !stop_thread.load(Ordering::SeqCst) {
-                    match listener.accept() {
-                        Ok((mut stream, _)) => {
-                            let _ = stream.set_read_timeout(Some(Duration::from_millis(150)));
-                            let mut buf = [0u8; 64];
-                            let n = stream.read(&mut buf).unwrap_or(0);
-                            if buf[..n].starts_with(b"show") {
-                                let _ = show_tx.send(());
-                            }
+                loop {
+                    let Ok((mut stream, _)) = listener.accept() else {
+                        break;
+                    };
+                    if stop_thread.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+                    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+                    let mut buf = [0u8; 64];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    if buf[..n].starts_with(b"show") {
+                        if stop_thread.load(Ordering::SeqCst) {
+                            break;
                         }
-                        Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                            thread::sleep(Duration::from_millis(10));
-                        }
-                        Err(_) => break,
+                        let _ = stream.write_all(TINYBOT_REPLY);
+                        let _ = stream.flush();
+                        let _ = show_tx.send(());
                     }
                 }
             })?;
@@ -80,6 +85,7 @@ impl SingleInstance {
             show_rx: Some(show_rx),
             stop,
             thread: Some(thread),
+            port: Some(port),
             port_path: Some(port_path),
         })
     }
@@ -96,6 +102,10 @@ impl SingleInstance {
 impl Drop for SingleInstance {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        if let Some(port) = self.port.take() {
+            let addr = SocketAddr::from(([127, 0, 0, 1], port));
+            let _ = TcpStream::connect_timeout(&addr, Duration::from_millis(200));
+        }
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
@@ -112,7 +122,24 @@ fn read_port_file(path: &Path) -> Option<u16> {
 
 fn connect_loopback(port: u16) -> io::Result<TcpStream> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    TcpStream::connect_timeout(&addr, Duration::from_millis(400))
+    TcpStream::connect_timeout(&addr, IO_TIMEOUT)
+}
+
+/// Asks an existing tinyBot on `port` to show its window. Any other program
+/// (or no reply) returns false so this launch becomes the primary instance.
+fn signal_existing(port: u16) -> bool {
+    let Ok(mut stream) = connect_loopback(port) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+    if stream.write_all(SHOW_COMMAND).is_err() {
+        return false;
+    }
+    let _ = stream.shutdown(Shutdown::Write);
+    let mut buf = [0u8; 64];
+    let n = stream.read(&mut buf).unwrap_or(0);
+    buf[..n].starts_with(TINYBOT_REPLY)
 }
 
 #[cfg(test)]
@@ -134,7 +161,9 @@ mod tests {
             .recv_timeout(Duration::from_secs(2))
             .expect("primary received show");
         drop(second);
+        let started = std::time::Instant::now();
         drop(primary);
+        assert!(started.elapsed() < Duration::from_secs(1));
         assert!(!path.exists(), "port file is removed on exit");
     }
 
@@ -148,5 +177,27 @@ mod tests {
         fs::write(&path, format!("{port}\n")).expect("stale port file");
         let primary = SingleInstance::acquire(&path).expect("primary");
         assert!(primary.is_primary());
+    }
+
+    #[test]
+    fn foreign_program_on_port_does_not_make_second_launch_exit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("instance.port");
+        let foreign = TcpListener::bind(("127.0.0.1", 0)).expect("foreign port");
+        let port = foreign.local_addr().expect("addr").port();
+        fs::write(&path, format!("{port}\n")).expect("port file");
+        let foreign_thread = thread::spawn(move || {
+            let (mut stream, _) = foreign.accept().expect("foreign accept");
+            let mut buf = [0u8; 64];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(b"not tinybot\n");
+        });
+
+        let primary = SingleInstance::acquire(&path).expect("primary");
+        foreign_thread.join().expect("foreign thread");
+        assert!(
+            primary.is_primary(),
+            "second launch must wait for a tinyBot reply and not exit on a foreign port"
+        );
     }
 }

@@ -5,6 +5,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// Passed by login items so a paired computer starts in the tray only.
+pub const HIDDEN_FLAG: &str = "--hidden";
+
 pub trait Autostart: Send + Sync {
     fn is_enabled(&self) -> Result<bool, String>;
     fn set_enabled(&self, enabled: bool) -> Result<(), String>;
@@ -106,6 +109,7 @@ mod platform {
   <key>ProgramArguments</key>\n\
   <array>\n\
     <string>{program}</string>\n\
+    <string>{hidden}</string>\n\
   </array>\n\
   <key>RunAtLoad</key>\n\
   <true/>\n\
@@ -114,7 +118,8 @@ mod platform {
 </dict>\n\
 </plist>\n",
             label = LAUNCH_AGENT_LABEL,
-            program = xml_escape(program)
+            program = xml_escape(program),
+            hidden = HIDDEN_FLAG
         )
     }
 }
@@ -207,10 +212,11 @@ mod platform {
 Type=Application\n\
 Name=tinyBot\n\
 Comment=tinyBot desktop node\n\
-Exec={}\n\
+Exec={} {}\n\
 Terminal=false\n\
 X-GNOME-Autostart-enabled=true\n",
-            quote_exec(program)
+            quote_exec(program),
+            HIDDEN_FLAG
         )
     }
 }
@@ -222,6 +228,10 @@ mod platform {
 
     const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
     const VALUE_NAME: &str = "tinyBot";
+
+    pub fn windows_run_value(program: &str) -> String {
+        format!("\"{program}\" {HIDDEN_FLAG}")
+    }
 
     #[derive(Debug, Clone, Default)]
     pub struct SystemAutostart {
@@ -251,10 +261,11 @@ mod platform {
 
         fn set_enabled(&self, enabled: bool) -> Result<(), String> {
             if enabled {
-                let program = self.program.to_string_lossy().into_owned();
+                let program = self.program.to_string_lossy();
+                let value = windows_run_value(&program);
                 let status = Command::new("reg")
                     .args([
-                        "add", RUN_KEY, "/v", VALUE_NAME, "/t", "REG_SZ", "/d", &program, "/f",
+                        "add", RUN_KEY, "/v", VALUE_NAME, "/t", "REG_SZ", "/d", &value, "/f",
                     ])
                     .status()
                     .map_err(|err| format!("could not write the Windows login item: {err}"))?;
@@ -357,10 +368,20 @@ mod tests {
         let content = std::fs::read_to_string(&path).expect("plist");
         assert!(content.contains("ai.letsopen.tinybot"));
         assert!(content.contains("/Applications/tinyBot.app/Contents/MacOS/tinyBot"));
+        assert!(content.contains("--hidden"));
         assert!(content.contains("RunAtLoad"));
         manager.set_enabled(false).expect("disable");
         assert!(!manager.is_enabled().expect("disabled"));
         assert!(!path.exists());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_run_value_quotes_program_and_passes_hidden() {
+        assert_eq!(
+            platform::windows_run_value(r"C:\Program Files\tinyBot\tinyBot.exe"),
+            "\"C:\\Program Files\\tinyBot\\tinyBot.exe\" --hidden"
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -375,6 +396,7 @@ mod tests {
         let content = std::fs::read_to_string(&path).expect("desktop");
         assert!(content.contains("X-GNOME-Autostart-enabled=true"));
         assert!(content.contains("/opt/tinybot/tinybot-node"));
+        assert!(content.contains("--hidden"));
         manager.set_enabled(false).expect("disable");
         assert!(!manager.is_enabled().expect("disabled"));
     }

@@ -2,8 +2,6 @@
   "use strict";
 
   const $ = (id) => document.getElementById(id);
-  const UNPAIR_CONFIRMATION =
-    "Unpair this computer?\n\nThis stops the node and removes its local credentials. Also remove this computer in the tinyBot web app; otherwise it will stay listed there.";
 
   const sectionCache = new Map();
   let state = null;
@@ -83,6 +81,38 @@
     else showError(text);
   }
 
+  function confirmAction({ title, message, confirmLabel, danger = false }) {
+    return new Promise((resolve) => {
+      const dialog = $("confirmDialog");
+      if (!dialog || typeof dialog.showModal !== "function") {
+        resolve(false);
+        return;
+      }
+      $("confirmTitle").textContent = title;
+      $("confirmMessage").textContent = message;
+      const okButton = $("confirmOkBtn");
+      okButton.textContent = confirmLabel || "Confirm";
+      okButton.className = `btn ${danger ? "danger" : "primary"}`;
+      let settled = false;
+      const finish = (confirmed) => {
+        if (settled) return;
+        settled = true;
+        if (dialog.open) dialog.close();
+        resolve(confirmed);
+      };
+      $("confirmCancelBtn").onclick = () => finish(false);
+      okButton.onclick = () => finish(true);
+      dialog.oncancel = () => {
+        if (!settled) {
+          settled = true;
+          resolve(false);
+        }
+      };
+      dialog.showModal();
+      $("confirmCancelBtn").focus();
+    });
+  }
+
   async function withBusy(fn, errorTarget) {
     if (busy) return undefined;
     busy = true;
@@ -126,6 +156,7 @@
   function applyState(next) {
     if (!next) return;
     state = next;
+    if (next.notice) showError(next.notice);
     renderHeader();
     renderConnection();
     renderBroken();
@@ -451,11 +482,13 @@
       const text = errorText(err);
       if (!overwriteBroken && text.startsWith("broken_settings:")) {
         const reason = text.replace(/^broken_settings:\s*/, "");
-        if (
-          window.confirm(
-            `${reason}\n\nOverwrite settings.toml with your changes? The broken file will be replaced.`
-          )
-        ) {
+        const overwrite = await confirmAction({
+          title: "Overwrite broken settings?",
+          message: `${reason}\n\nOverwrite settings.toml with your changes? The broken file will be replaced.`,
+          confirmLabel: "Overwrite settings",
+          danger: true,
+        });
+        if (overwrite) {
           return await commitSettings(next, true, errorEl);
         }
         sectionCache.clear();
@@ -571,31 +604,54 @@
 
     $("unpairBtn").addEventListener("click", () => {
       if (busy) return;
-      if (!window.confirm(UNPAIR_CONFIRMATION)) return;
-      void withBusy(async () => {
-        const updated = await invoke("unpair");
-        applyState(updated);
-        showStatusMessage(
-          "This computer is unpaired. Remove it in the tinyBot web app too."
-        );
-      });
+      void (async () => {
+        const confirmed = await confirmAction({
+          title: "Unpair this computer?",
+          message:
+            "This stops the node and removes its local credentials. Also remove this computer in the tinyBot web app; otherwise it will stay listed there.",
+          confirmLabel: "Unpair",
+          danger: true,
+        });
+        if (!confirmed) return;
+        await withBusy(async () => {
+          const updated = await invoke("unpair");
+          applyState(updated);
+          showStatusMessage(
+            "This computer is unpaired. Remove it in the tinyBot web app too."
+          );
+        });
+      })();
     });
 
     $("stopBtn").addEventListener("click", () => {
       void withBusy(async () => {
-        const updated = await invoke("stop");
-        applyState(updated);
-        showStatusMessage(
-          "Stopped. Everything is paused on this computer. Press Resume to allow calls again."
-        );
+        try {
+          const updated = await invoke("stop");
+          applyState(updated);
+          showStatusMessage(
+            "Stopped. Everything is paused on this computer. Press Resume to allow calls again."
+          );
+        } catch (err) {
+          try {
+            applyState(await invoke("get_state"));
+          } catch (_) {}
+          handleActionError(err);
+        }
       });
     });
 
     $("resumeBtn").addEventListener("click", () => {
       void withBusy(async () => {
-        const updated = await invoke("resume");
-        applyState(updated);
-        showStatusMessage("Resumed. This computer can accept calls again.");
+        try {
+          const updated = await invoke("resume");
+          applyState(updated);
+          showStatusMessage("Resumed. This computer can accept calls again.");
+        } catch (err) {
+          try {
+            applyState(await invoke("get_state"));
+          } catch (_) {}
+          handleActionError(err);
+        }
       });
     });
 

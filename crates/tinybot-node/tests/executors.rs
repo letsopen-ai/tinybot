@@ -264,6 +264,7 @@ async fn call_tool(node: &mut RunningNode, id: &str, tool: &str, args: Value) ->
         m: node.machine_id.clone(),
         id: id.to_string(),
         bot: "bot_main".to_string(),
+        bot_name: None,
         origin: Origin::Chat,
         deadline_ms: None,
         mcp: dummy_call_request(tool, arguments),
@@ -897,6 +898,7 @@ async fn cancel_kills_grandchild_process_tree_through_node() {
         m: node.machine_id.clone(),
         id: "c:cancel".to_string(),
         bot: "bot_main".to_string(),
+        bot_name: None,
         origin: Origin::Chat,
         deadline_ms: None,
         mcp: dummy_call_request(

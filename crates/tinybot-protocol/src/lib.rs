@@ -185,6 +185,8 @@ pub enum Frame {
         m: String,
         id: String,
         bot: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bot_name: Option<String>,
         origin: Origin,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         deadline_ms: Option<u64>,

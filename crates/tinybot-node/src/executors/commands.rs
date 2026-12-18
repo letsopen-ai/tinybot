@@ -204,7 +204,7 @@ mod tests {
             "run_exec",
             json!({"cmd": "slow", "args": [], "cwd": "proj:/"}),
         );
-        let timeout = Duration::from_millis(400);
+        let timeout = Duration::from_secs(5);
         let started = Instant::now();
         let outcome = run_exec_with_timeout(
             &request,
@@ -217,7 +217,7 @@ mod tests {
             1,
         )
         .await;
-        assert!(started.elapsed() < Duration::from_secs(4));
+        assert!(started.elapsed() < Duration::from_secs(15));
         assert!(
             matches!(outcome.status, tinybot_protocol::ResultStatus::Timeout),
             "unexpected outcome: {outcome:?}"

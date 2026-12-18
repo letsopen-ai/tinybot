@@ -35,7 +35,7 @@
 
         <div id="pairPane">
           <p class="lead">
-            In the tinyBot web app, choose <strong>Add machine</strong> to get a pairing code. Enter the
+            In the tinyBot web app, choose <strong>Add computer</strong> to get a pairing code. Enter the
             Hub address and that code here.
           </p>
           <form id="pairForm" class="pairForm" novalidate>
@@ -71,7 +71,7 @@
             The code is valid for 10 minutes and can be used once. The Hub address is the same site
             you use in your browser.
           </p>
-          <p id="pairMessage" class="message" role="status"></p>
+          <p id="pairMessage" class="message" role="alert"></p>
         </div>
 
         <div id="pairedPane" hidden>
@@ -192,7 +192,7 @@
               />
               <button id="addCommandBtn" class="btn small" type="submit">Add</button>
             </form>
-            <p id="commandsMessage" class="message" role="status"></p>
+            <p id="commandsMessage" class="message" role="alert"></p>
           </section>
         </div>
 
@@ -297,5 +297,21 @@
 
       <p class="footerHint">Changes save automatically on this computer.</p>
     </div>
+
+    <dialog
+      id="confirmDialog"
+      class="confirmDialog"
+      aria-labelledby="confirmTitle"
+      aria-describedby="confirmMessage"
+    >
+      <div class="confirmForm">
+        <h2 id="confirmTitle">Confirm</h2>
+        <p id="confirmMessage" class="confirmMessage"></p>
+        <div class="confirmActions">
+          <button id="confirmCancelBtn" class="btn" type="button">Cancel</button>
+          <button id="confirmOkBtn" class="btn primary" type="button">Confirm</button>
+        </div>
+      </div>
+    </dialog>
   </body>
 </html>

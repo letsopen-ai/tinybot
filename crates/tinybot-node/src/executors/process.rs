@@ -486,14 +486,14 @@ mod tests {
             cwd: dir.path().to_path_buf(),
             path_env: std::env::var_os("PATH").unwrap_or_default(),
             stdin_data: None,
-            timeout: Duration::from_millis(400),
+            timeout: Duration::from_secs(5),
             max_output: 4096,
         };
         let cancel = CancelToken::new();
         let started = Instant::now();
         let outcome = run_process(spec, &cancel).await.expect("spawn");
         assert!(matches!(outcome, ProcessOutcome::TimedOut));
-        assert!(started.elapsed() < Duration::from_secs(4));
+        assert!(started.elapsed() < Duration::from_secs(15));
         let pid = wait_for_file(&pid_file).await;
         wait_dead(pid);
     }

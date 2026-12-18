@@ -1,8 +1,8 @@
 //! Thin Tauri v2 shell: commands forward to `DesktopApp`, tray menu refreshes
 //! from the pure tray model, and window/quit events keep one process alive.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use tauri::image::Image;
@@ -11,7 +11,8 @@ use tauri::tray::{TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, WindowEvent};
 // The functions below stay intentionally tiny: each one reads arguments, calls
 // `DesktopApp`, and returns a fresh snapshot for the settings window.
-use crate::desktop::{AboutInfo, ActivityItem, AppSnapshot, DesktopApp};
+use crate::autostart::HIDDEN_FLAG;
+use crate::desktop::{AboutInfo, ActivityItem, AppPaths, AppSnapshot, DesktopApp};
 use crate::permissions::settings::Settings;
 use crate::single_instance::SingleInstance;
 use crate::tray::{TrayModel, tray_icon_rgba};
@@ -20,12 +21,32 @@ pub struct AppState {
     pub core: Arc<DesktopApp>,
     pub runtime: tokio::runtime::Handle,
     pub quitting: Arc<AtomicBool>,
+    pub pending_notice: Arc<StdMutex<Option<String>>>,
+}
+
+fn take_pending_notice(pending_notice: &Arc<StdMutex<Option<String>>>) -> Option<String> {
+    pending_notice
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.take())
+}
+
+fn attach_pending_notice(
+    pending_notice: &Arc<StdMutex<Option<String>>>,
+    snapshot: &mut AppSnapshot,
+) {
+    if let Some(message) = take_pending_notice(pending_notice) {
+        snapshot.notice = Some(message);
+    }
 }
 
 #[tauri::command]
 async fn get_state(state: tauri::State<'_, AppState>) -> Result<AppSnapshot, String> {
     let core = state.core.clone();
-    Ok(core.snapshot().await)
+    let pending_notice = state.pending_notice.clone();
+    let mut snapshot = core.snapshot().await;
+    attach_pending_notice(&pending_notice, &mut snapshot);
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -81,8 +102,11 @@ async fn reload_settings(state: tauri::State<'_, AppState>) -> Result<AppSnapsho
 #[tauri::command]
 async fn refresh_permissions(state: tauri::State<'_, AppState>) -> Result<AppSnapshot, String> {
     let core = state.core.clone();
+    let pending_notice = state.pending_notice.clone();
     let _ = core.refresh_permissions();
-    Ok(core.snapshot().await)
+    let mut snapshot = core.snapshot().await;
+    attach_pending_notice(&pending_notice, &mut snapshot);
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -164,14 +188,36 @@ fn shutdown_now(core: &DesktopApp, runtime: &tokio::runtime::Handle, quitting: &
 }
 
 fn default_instance_path() -> std::path::PathBuf {
-    let raw_user = std::env::var("USER")
-        .or_else(|_| std::env::var("USERNAME"))
-        .unwrap_or_else(|_| "user".to_string());
-    let user: String = raw_user
-        .chars()
-        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
-        .collect();
-    std::env::temp_dir().join(format!("tinybot-{user}-single-instance.port"))
+    AppPaths::system().instance_path()
+}
+
+pub fn should_show_window_on_start(args: &[String], paired: bool) -> bool {
+    let hidden = args.iter().any(|arg| arg == HIDDEN_FLAG);
+    !hidden || !paired
+}
+
+fn spawn_pause_action(
+    core: Arc<DesktopApp>,
+    runtime: tokio::runtime::Handle,
+    pending_notice: Arc<StdMutex<Option<String>>>,
+    app: AppHandle,
+    resume: bool,
+) {
+    runtime.spawn(async move {
+        let result = if resume {
+            core.resume().await
+        } else {
+            core.stop().await
+        };
+        if let Err(err) = result {
+            if let Ok(mut guard) = pending_notice.lock() {
+                *guard = Some(err);
+            }
+            let handle = app.clone();
+            let main_handle = handle.clone();
+            let _ = handle.run_on_main_thread(move || show_settings_window(&main_handle));
+        }
+    });
 }
 
 pub fn run() {
@@ -202,15 +248,20 @@ pub fn run() {
     }
     let runtime_handle = runtime.handle().clone();
     let quitting = Arc::new(AtomicBool::new(false));
+    let pending_notice = Arc::new(StdMutex::new(None));
+    let show_window_on_start =
+        should_show_window_on_start(&std::env::args().collect::<Vec<_>>(), core.is_paired_now());
     let state = AppState {
         core: Arc::clone(&core),
         runtime: runtime_handle.clone(),
         quitting: Arc::clone(&quitting),
+        pending_notice: Arc::clone(&pending_notice),
     };
 
     let setup_core = Arc::clone(&core);
     let setup_runtime = runtime_handle.clone();
     let setup_quitting = Arc::clone(&quitting);
+    let setup_notice = Arc::clone(&pending_notice);
     let window_quitting = Arc::clone(&quitting);
     let event_core = Arc::clone(&core);
     let event_runtime = runtime_handle.clone();
@@ -219,7 +270,9 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .manage(state)
         .setup(move |app| {
-            show_settings_window(app.handle());
+            if show_window_on_start {
+                show_settings_window(app.handle());
+            }
             let model = setup_core.tray_model();
             let status_text = menu_status_text(&model);
             let status_item = MenuItem::with_id(app, "status", status_text, false, None::<&str>)?;
@@ -248,24 +301,27 @@ pub fn run() {
             let menu_core = Arc::clone(&setup_core);
             let menu_runtime = setup_runtime.clone();
             let menu_quitting = Arc::clone(&setup_quitting);
+            let menu_notice = Arc::clone(&setup_notice);
             let tray = TrayIconBuilder::with_id("tinybot")
                 .icon(tray_image(&model))
                 .tooltip(model.tooltip.clone())
                 .menu(&menu)
                 .show_menu_on_left_click(true)
                 .on_menu_event(move |app, event| match event.id().as_ref() {
-                    "stop" => {
-                        let core = Arc::clone(&menu_core);
-                        menu_runtime.spawn(async move {
-                            let _ = core.stop().await;
-                        });
-                    }
-                    "resume" => {
-                        let core = Arc::clone(&menu_core);
-                        menu_runtime.spawn(async move {
-                            let _ = core.resume().await;
-                        });
-                    }
+                    "stop" => spawn_pause_action(
+                        Arc::clone(&menu_core),
+                        menu_runtime.clone(),
+                        Arc::clone(&menu_notice),
+                        app.clone(),
+                        false,
+                    ),
+                    "resume" => spawn_pause_action(
+                        Arc::clone(&menu_core),
+                        menu_runtime.clone(),
+                        Arc::clone(&menu_notice),
+                        app.clone(),
+                        true,
+                    ),
                     "settings" => show_settings_window(app),
                     "quit" => {
                         shutdown_now(&menu_core, &menu_runtime, &menu_quitting);
@@ -368,4 +424,31 @@ pub fn run() {
 
     runtime.shutdown_timeout(Duration::from_millis(300));
     drop(instance);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_tray_error_is_delivered_to_the_window_once() {
+        let pending = Arc::new(StdMutex::new(Some(
+            "Could not clear the paused state. tinyBot stays paused.".to_string(),
+        )));
+        assert_eq!(
+            take_pending_notice(&pending).as_deref(),
+            Some("Could not clear the paused state. tinyBot stays paused.")
+        );
+        assert_eq!(take_pending_notice(&pending), None);
+    }
+
+    #[test]
+    fn login_start_flag_hides_only_when_paired() {
+        let hidden = vec!["tinybot-node".to_string(), HIDDEN_FLAG.to_string()];
+        assert!(!should_show_window_on_start(&hidden, true));
+        assert!(should_show_window_on_start(&hidden, false));
+        let normal = vec!["tinybot-node".to_string()];
+        assert!(should_show_window_on_start(&normal, true));
+        assert!(should_show_window_on_start(&normal, false));
+    }
 }

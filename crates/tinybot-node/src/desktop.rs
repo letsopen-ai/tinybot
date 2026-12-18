@@ -82,6 +82,10 @@ impl AppPaths {
     pub fn fallback_key_path(&self) -> PathBuf {
         self.config_dir.join("node.key")
     }
+
+    pub fn instance_path(&self) -> PathBuf {
+        self.config_dir.join("instance.port")
+    }
 }
 
 pub struct DesktopAppConfig {
@@ -185,6 +189,7 @@ pub struct AppSnapshot {
     pub codex_found: bool,
     pub claude_found: bool,
     pub autostart_enabled: bool,
+    pub notice: Option<String>,
 }
 
 pub struct DesktopApp {
@@ -394,38 +399,40 @@ impl DesktopApp {
     }
 
     /// Stop: kill everything running on this computer at once (commands,
-    /// Codex, Claude and the screen driver) and pause until Resume.
+    /// Codex, Claude and the screen driver) and pause until Resume. The pause
+    /// state is saved afterwards so a save failure never leaves work running.
     pub async fn stop(&self) -> Result<(), String> {
-        self.apply_paused(true)?;
-        Ok(())
+        self.paused.store(true, Ordering::SeqCst);
+        self.set_node_paused(true);
+        self.screen_host.stop_now();
+        write_paused_file(&self.paths.paused_path, true).map_err(|err| {
+            format!(
+                "Stopped everything on this computer, but could not save the pause state: {err}. It may not stay paused after an app restart."
+            )
+        })
     }
 
     /// Resume is the only way to clear the pause; it is available only from
-    /// this computer and survives an app restart until pressed.
+    /// this computer and survives an app restart until pressed. If the saved
+    /// pause cannot be cleared, nothing is resumed.
     pub async fn resume(&self) -> Result<(), String> {
-        self.apply_paused(false)?;
+        write_paused_file(&self.paths.paused_path, false).map_err(|err| {
+            format!("Could not clear the paused state: {err}. tinyBot stays paused.")
+        })?;
+        self.paused.store(false, Ordering::SeqCst);
+        self.set_node_paused(false);
+        self.screen_host.set_paused(false);
         Ok(())
     }
 
-    fn apply_paused(&self, paused: bool) -> Result<(), String> {
-        self.paused.store(paused, Ordering::SeqCst);
-        write_paused_file(&self.paths.paused_path, paused)
-            .map_err(|err| format!("could not save the pause state: {err}"))?;
-        {
-            let guard = self
-                .node
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(node) = guard.as_ref() {
-                node.set_paused(paused);
-            }
+    fn set_node_paused(&self, paused: bool) {
+        let guard = self
+            .node
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(node) = guard.as_ref() {
+            node.set_paused(paused);
         }
-        if paused {
-            self.screen_host.stop_now();
-        } else {
-            self.screen_host.set_paused(false);
-        }
-        Ok(())
     }
 
     pub fn save_settings(&self, settings: &Settings, overwrite_broken: bool) -> Result<(), String> {
@@ -636,18 +643,34 @@ impl DesktopApp {
             codex_found,
             claude_found,
             autostart_enabled,
+            notice: None,
         }
     }
 
     /// If the Hub revoked this computer, stop the node and embedded driver and
-    /// show it as not paired. Called by the tray poller.
+    /// show it as not paired. Called by the tray poller. Shutdown deliberately
+    /// depends on a node or driver still existing, because the window's
+    /// `get_state` may have already cleared the paired flag.
     pub async fn reconcile_revocation(&self) {
         let revoked = self
             .current_metrics()
             .is_some_and(|metrics| metrics.revoked.load(Ordering::SeqCst));
-        if revoked && self.paired.load(Ordering::SeqCst) {
-            self.paired.store(false, Ordering::SeqCst);
+        if !revoked {
+            return;
+        }
+        self.paired.store(false, Ordering::SeqCst);
+        let has_node = {
+            let guard = self
+                .node
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.is_some()
+        };
+        let has_driver = self.screen_host.is_started();
+        if has_node {
             self.shutdown_node().await;
+        }
+        if has_driver {
             self.screen_host.shutdown().await;
         }
     }
@@ -780,7 +803,39 @@ pub fn read_paused_file(path: &Path) -> bool {
 
 pub fn write_paused_file(path: &Path, paused: bool) -> io::Result<()> {
     if paused {
-        crate::fsutil::write_private_file(path, b"1\n")
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            fs::create_dir_all(parent)?;
+        }
+        let file_name = path.file_name().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "pause path has no file name")
+        })?;
+        let temp_path = path.with_file_name(format!(
+            "{}.tmp-{}",
+            file_name.to_string_lossy(),
+            std::process::id()
+        ));
+        let result = (|| -> io::Result<()> {
+            fs::write(&temp_path, b"1\n")?;
+            match fs::rename(&temp_path, path) {
+                Ok(()) => Ok(()),
+                Err(first_error) => {
+                    // Windows rename does not replace an existing file.
+                    if path.is_file() {
+                        fs::remove_file(path)?;
+                        fs::rename(&temp_path, path)
+                    } else {
+                        Err(first_error)
+                    }
+                }
+            }
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temp_path);
+        }
+        result
     } else {
         match fs::remove_file(path) {
             Ok(()) => Ok(()),
@@ -887,6 +942,15 @@ mod tests {
             "My-Project-2"
         );
         assert_eq!(suggest_folder_alias("/", &[]), "folder");
+    }
+
+    #[test]
+    fn instance_path_lives_in_the_config_folder() {
+        let paths = AppPaths::in_dir("/tmp/tinybot-config-test");
+        assert_eq!(
+            paths.instance_path(),
+            PathBuf::from("/tmp/tinybot-config-test/instance.port")
+        );
     }
 
     #[test]
