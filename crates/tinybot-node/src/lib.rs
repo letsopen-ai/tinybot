@@ -4,6 +4,9 @@
 //! the private `cua-driver` daemon) are spawned directly from Rust without
 //! `tauri-plugin-shell`.
 
+pub mod permissions;
+pub mod policy;
+
 use tinybot_protocol::{Frame, Platform};
 
 pub const NODE_VERSION: &str = env!("CARGO_PKG_VERSION");
