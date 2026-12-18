@@ -294,7 +294,7 @@ CREATE TABLE IF NOT EXISTS memory_tool_calls (
   replaced_id  TEXT,
   outcome_text TEXT NOT NULL,
   created_at   INTEGER NOT NULL,
-  PRIMARY KEY (bot_id, call_id, request_key)
+  PRIMARY KEY (run_id, bot_id, call_id, request_key)
 );
 `;
 

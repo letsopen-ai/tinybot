@@ -237,6 +237,71 @@ describe("memory storage, Chinese search and limits", () => {
     );
   });
 
+  it("scopes memory tool call ids to the run for save and forget", async () => {
+    const stub = hubStub("store-memory-run-scope");
+    await stub.createBot({ id: "bot_runs", name: "Runs" });
+    const sessionId = "sess_runs";
+
+    const firstSave = await stub.applyMemorySave({
+      callId: "memory_save:0",
+      runId: "run_1",
+      botId: "bot_runs",
+      sessionId,
+      scope: "bot",
+      kind: "preference",
+      text: "I like tea",
+    });
+    await stub.deleteMemory(firstSave.memory.id);
+    const secondSave = await stub.applyMemorySave({
+      callId: "memory_save:0",
+      runId: "run_2",
+      botId: "bot_runs",
+      sessionId,
+      scope: "bot",
+      kind: "preference",
+      text: "I like tea",
+    });
+    expect(secondSave.memory.id).not.toBe(firstSave.memory.id);
+    expect(secondSave.outcomeText).toContain(secondSave.memory.id);
+    expect((await stub.getMemory(secondSave.memory.id))?.deletedAt).toBeNull();
+    expect(
+      (await stub.listMemories({ scope: "bot", botId: "bot_runs" })).map((m) => m.id),
+    ).toEqual([secondSave.memory.id]);
+
+    const firstMemory = await stub.createMemory({
+      scope: "bot",
+      botId: "bot_runs",
+      kind: "fact",
+      text: "First forget target",
+    });
+    const firstForget = await stub.applyMemoryForget({
+      callId: "memory_forget:0",
+      runId: "run_1",
+      botId: "bot_runs",
+      sessionId,
+      id: firstMemory.id,
+    });
+    expect(firstForget.memory.id).toBe(firstMemory.id);
+    expect((await stub.getMemory(firstMemory.id))?.deletedAt).not.toBeNull();
+
+    const secondMemory = await stub.createMemory({
+      scope: "bot",
+      botId: "bot_runs",
+      kind: "fact",
+      text: "Second forget target",
+    });
+    const secondForget = await stub.applyMemoryForget({
+      callId: "memory_forget:0",
+      runId: "run_2",
+      botId: "bot_runs",
+      sessionId,
+      id: secondMemory.id,
+    });
+    expect(secondForget.memory.id).toBe(secondMemory.id);
+    expect((await stub.getMemory(secondMemory.id))?.deletedAt).not.toBeNull();
+    expect((await stub.getMemory(firstMemory.id))?.deletedAt).not.toBeNull();
+  });
+
   it("purges soft-deleted memories older than 30 days on Hub startup", async () => {
     const stub = hubStub("store-memory-purge");
     await stub.createBot({ id: "bot_purge", name: "Purge" });

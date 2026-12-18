@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
+import {
+  env,
+  evictDurableObject,
+  runDurableObjectAlarm,
+  runInDurableObject,
+} from "cloudflare:test";
 import { createExecutionContext } from "cloudflare:test";
 import type { ApiEvent, ApiHistory, ApiMemory, ApiMemoryReceipt } from "@tinybot/protocol";
 import type { BotDO } from "../src/bot-do";
@@ -25,14 +30,22 @@ interface BotRpc {
     botId: string,
     runId?: string,
   ): Promise<Array<{ tool_name: string; status: string; output: string | null }>>;
+  setHoldTool(runId: string | null, hold: boolean): Promise<void>;
+  releaseHeldTool(runId: string): Promise<void>;
+  getDebugState(botId: string): Promise<{ parkedTools: unknown[] }>;
   fetch(request: Request): Promise<Response>;
 }
 
 const encoder = new TextEncoder();
 
+type ScriptStep =
+  | { kind: "tool"; id: string; name: string; args: Record<string, unknown> }
+  | { kind: "text"; text: string };
+
 type MockScenario =
   | { kind: "text"; text: string }
-  | { kind: "tool"; name: string; args: Record<string, unknown>; afterText: string };
+  | { kind: "tool"; name: string; args: Record<string, unknown>; afterText: string }
+  | { kind: "script"; steps: ScriptStep[] };
 
 let scenario: MockScenario = { kind: "text", text: "Hello." };
 let requests: Array<Record<string, unknown>> = [];
@@ -63,7 +76,11 @@ function textResponse(text: string): Response {
   });
 }
 
-function toolResponse(name: string, args: Record<string, unknown>): Response {
+function toolResponse(
+  name: string,
+  args: Record<string, unknown>,
+  id = "call_memory_tool",
+): Response {
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       controller.enqueue(encoder.encode(sseChunk({ role: "assistant" })));
@@ -73,7 +90,7 @@ function toolResponse(name: string, args: Record<string, unknown>): Response {
             tool_calls: [
               {
                 index: 0,
-                id: "call_memory_tool",
+                id,
                 type: "function",
                 function: { name, arguments: JSON.stringify(args) },
               },
@@ -101,13 +118,25 @@ const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise
   const rawBody = await request.text();
   const body = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
   requests.push(body);
+  const messages = Array.isArray(body.messages)
+    ? (body.messages as Array<Record<string, unknown>>)
+    : [];
   if (scenario.kind === "tool") {
-    const messages = Array.isArray(body.messages)
-      ? (body.messages as Array<Record<string, unknown>>)
-      : [];
     const hasToolResult = messages.at(-1)?.role === "tool";
     if (hasToolResult) return textResponse(scenario.afterText);
     return toolResponse(scenario.name, scenario.args);
+  }
+  if (scenario.kind === "script") {
+    const used = messages.filter(
+      (message) =>
+        message.role === "assistant" &&
+        Array.isArray(message.tool_calls) &&
+        message.tool_calls.length > 0,
+    ).length;
+    const step = scenario.steps[Math.min(used, scenario.steps.length - 1)]!;
+    return step.kind === "text"
+      ? textResponse(step.text)
+      : toolResponse(step.name, step.args, step.id);
   }
   return textResponse(scenario.text);
 }) as typeof fetch;
@@ -185,6 +214,32 @@ async function send(s: Setup, text: string, sessionId = s.sessionId) {
 
 async function events(s: Setup): Promise<ApiEvent[]> {
   return s.stub.listEvents(s.botId, 0);
+}
+
+async function startHeldRun(s: Setup, text: string): Promise<string> {
+  await s.stub.setHoldTool(null, true);
+  const accepted = await s.stub.sendMessage({
+    botId: s.botId,
+    sessionId: s.sessionId,
+    sessionTitle: s.sessionTitle,
+    text,
+  });
+  expect(accepted.accepted).toBe(true);
+  await waitUntil(async () => (await s.stub.getDebugState(s.botId)).parkedTools.length > 0);
+  return accepted.run.id as string;
+}
+
+async function resumeAfterEviction(s: Setup, runId: string): Promise<void> {
+  await evictDurableObject(s.stub as never);
+  await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+    await bot.releaseHeldTool(runId);
+  });
+  await runDurableObjectAlarm(s.stub as never);
+  await waitUntil(async () =>
+    (await s.stub.listEvents(s.botId, 0)).some(
+      (event) => event.type === "run.finished" && event.runId === runId,
+    ),
+  );
 }
 
 function requestBodyText(body: Record<string, unknown>): string {
@@ -528,12 +583,26 @@ describe("automatic memory tools and prompt injection", () => {
     ).toBe(true);
   });
 
-  it("replays save after a restart without duplicating the memory or receipt", async () => {
+  it("replays save within the same run after a restart without duplicating the receipt", async () => {
     setModelFetchForTests(mockFetch);
     const s = await setupBot("restart-save");
+    scenario = {
+      kind: "script",
+      steps: [
+        { kind: "tool", id: "call_hold", name: "current_time", args: {} },
+        {
+          kind: "tool",
+          id: "call_memory_tool",
+          name: "memory_save",
+          args: { text: "Reply in Chinese", kind: "preference", scope: "bot" },
+        },
+        { kind: "text", text: "Saved." },
+      ],
+    };
+    const runId = await startHeldRun(s, "Remember to reply in Chinese.");
     const pre = await s.hub.applyMemorySave({
       callId: "call_memory_tool",
-      runId: "run_restart_save",
+      runId,
       botId: s.botId,
       sessionId: s.sessionId,
       scope: "bot",
@@ -541,37 +610,26 @@ describe("automatic memory tools and prompt injection", () => {
       text: "Reply in Chinese",
     });
     expect((await s.hub.listMemories({ scope: "bot", botId: s.botId })).length).toBe(1);
-    await evictDurableObject(s.stub as never);
+    await resumeAfterEviction(s, runId);
 
-    scenario = {
-      kind: "tool",
-      name: "memory_save",
-      args: { text: "Reply in Chinese", kind: "preference", scope: "bot" },
-      afterText: "Saved.",
-    };
-    const first = await send(s, "Remember to reply in Chinese.");
     const stored = await s.hub.listMemories({ scope: "bot", botId: s.botId });
     expect(stored.map((memory) => memory.id)).toEqual([pre.memory.id]);
     const changed = (await events(s)).filter((event) => event.type === "memory.changed");
     expect(changed).toHaveLength(1);
     expect(changed[0]).toMatchObject({
+      runId,
       action: "saved",
       memory: { id: pre.memory.id, text: "Reply in Chinese" },
     });
-    const calls = await s.stub.getToolCalls(s.botId, first.run.id);
+    const calls = await s.stub.getToolCalls(s.botId, runId);
     expect(calls.some((call) => call.status === "finished" && call.output === pre.outcomeText)).toBe(
       true,
     );
     const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
     expect(history.memoryReceipts).toHaveLength(1);
-
-    // Replaying the same call after the event was stored still adds no receipt.
-    await send(s, "Remember to reply in Chinese.");
-    expect((await events(s)).filter((event) => event.type === "memory.changed")).toHaveLength(1);
-    expect((await s.hub.listMemories({ scope: "bot", botId: s.botId })).length).toBe(1);
   });
 
-  it("replays replace after a restart without losing the old memory or duplicating the receipt", async () => {
+  it("replays replace within the same run after a restart without losing the old memory", async () => {
     setModelFetchForTests(mockFetch);
     const s = await setupBot("restart-replace");
     const old = await s.hub.createMemory({
@@ -580,9 +638,28 @@ describe("automatic memory tools and prompt injection", () => {
       kind: "preference",
       text: "User likes tea",
     });
+    scenario = {
+      kind: "script",
+      steps: [
+        { kind: "tool", id: "call_hold", name: "current_time", args: {} },
+        {
+          kind: "tool",
+          id: "call_memory_tool",
+          name: "memory_save",
+          args: {
+            text: "User likes coffee",
+            kind: "preference",
+            scope: "bot",
+            replaces: old.id,
+          },
+        },
+        { kind: "text", text: "Replaced." },
+      ],
+    };
+    const runId = await startHeldRun(s, "Actually I like coffee.");
     const pre = await s.hub.applyMemorySave({
       callId: "call_memory_tool",
-      runId: "run_restart_replace",
+      runId,
       botId: s.botId,
       sessionId: s.sessionId,
       scope: "bot",
@@ -592,31 +669,20 @@ describe("automatic memory tools and prompt injection", () => {
     });
     expect(pre.action).toBe("replaced");
     expect((await s.hub.getMemory(old.id))?.deletedAt).not.toBeNull();
-    await evictDurableObject(s.stub as never);
+    await resumeAfterEviction(s, runId);
 
-    scenario = {
-      kind: "tool",
-      name: "memory_save",
-      args: {
-        text: "User likes coffee",
-        kind: "preference",
-        scope: "bot",
-        replaces: old.id,
-      },
-      afterText: "Replaced.",
-    };
-    const result = await send(s, "Actually I like coffee.");
     const active = await s.hub.listMemories({ scope: "bot", botId: s.botId });
     expect(active.map((memory) => memory.id)).toEqual([pre.memory.id]);
     expect((await s.hub.getMemory(old.id))?.deletedAt).not.toBeNull();
     const changed = (await events(s)).filter((event) => event.type === "memory.changed");
     expect(changed).toHaveLength(1);
     expect(changed[0]).toMatchObject({
+      runId,
       action: "replaced",
       memory: { id: pre.memory.id },
       replaced: { id: old.id },
     });
-    const calls = await s.stub.getToolCalls(s.botId, result.run.id);
+    const calls = await s.stub.getToolCalls(s.botId, runId);
     expect(calls.some((call) => call.status === "finished" && call.output === pre.outcomeText)).toBe(
       true,
     );
@@ -624,7 +690,7 @@ describe("automatic memory tools and prompt injection", () => {
     expect(history.memoryReceipts).toHaveLength(1);
   });
 
-  it("replays forget after a restart and stores its receipt once", async () => {
+  it("replays forget within the same run after a restart and stores its receipt once", async () => {
     setModelFetchForTests(mockFetch);
     const s = await setupBot("restart-forget");
     const memory = await s.hub.createMemory({
@@ -633,30 +699,38 @@ describe("automatic memory tools and prompt injection", () => {
       kind: "fact",
       text: "User lives in Shanghai",
     });
+    scenario = {
+      kind: "script",
+      steps: [
+        { kind: "tool", id: "call_hold", name: "current_time", args: {} },
+        {
+          kind: "tool",
+          id: "call_memory_tool",
+          name: "memory_forget",
+          args: { id: memory.id },
+        },
+        { kind: "text", text: "Forgotten." },
+      ],
+    };
+    const runId = await startHeldRun(s, "Forget where I live.");
     const pre = await s.hub.applyMemoryForget({
       callId: "call_memory_tool",
-      runId: "run_restart_forget",
+      runId,
       botId: s.botId,
       sessionId: s.sessionId,
       id: memory.id,
     });
     expect(pre.action).toBe("forgotten");
-    await evictDurableObject(s.stub as never);
+    await resumeAfterEviction(s, runId);
 
-    scenario = {
-      kind: "tool",
-      name: "memory_forget",
-      args: { id: memory.id },
-      afterText: "Forgotten.",
-    };
-    const result = await send(s, "Forget where I live.");
     const changed = (await events(s)).filter((event) => event.type === "memory.changed");
     expect(changed).toHaveLength(1);
     expect(changed[0]).toMatchObject({
+      runId,
       action: "forgotten",
       memory: { id: memory.id },
     });
-    const calls = await s.stub.getToolCalls(s.botId, result.run.id);
+    const calls = await s.stub.getToolCalls(s.botId, runId);
     expect(calls.some((call) => call.status === "finished" && call.output === pre.outcomeText)).toBe(
       true,
     );

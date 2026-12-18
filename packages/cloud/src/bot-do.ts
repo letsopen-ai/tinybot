@@ -868,8 +868,9 @@ export class BotDO extends DurableObject<Env> {
     if (input.callId) {
       const existingRows = this.ctx.storage.sql
         .exec<EventRow & { created_at: number }>(
-          "SELECT seq, data_json, created_at FROM bot_events WHERE event_type = 'memory.changed' AND call_id = ? ORDER BY seq ASC",
+          "SELECT seq, data_json, created_at FROM bot_events WHERE event_type = 'memory.changed' AND call_id = ? AND run_id = ? ORDER BY seq ASC",
           input.callId,
+          input.runId,
         )
         .toArray();
       for (const existing of existingRows) {

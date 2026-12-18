@@ -2061,13 +2061,15 @@ export class HubStore {
   }
 
   private readMemoryToolCall(
+    runId: string,
     botId: string,
     callId: string,
     requestKey: string,
   ): MemoryToolWriteResult | null {
     const row = this.sql
       .exec<MemoryToolCallRow>(
-        "SELECT * FROM memory_tool_calls WHERE bot_id = ? AND call_id = ? AND request_key = ?",
+        "SELECT * FROM memory_tool_calls WHERE run_id = ? AND bot_id = ? AND call_id = ? AND request_key = ?",
+        runId,
         botId,
         callId,
         requestKey,
@@ -2134,7 +2136,12 @@ export class HubStore {
         text: input.text.trim(),
         replaces: input.replaces ?? null,
       });
-      const existing = this.readMemoryToolCall(input.botId, input.callId, requestKey);
+      const existing = this.readMemoryToolCall(
+        input.runId,
+        input.botId,
+        input.callId,
+        requestKey,
+      );
       if (existing) return existing;
 
       let replaced: MemoryRecord | null = null;
@@ -2188,7 +2195,12 @@ export class HubStore {
   }): MemoryToolWriteResult {
     return this.tx(() => {
       const requestKey = `forget:${input.id}`;
-      const existing = this.readMemoryToolCall(input.botId, input.callId, requestKey);
+      const existing = this.readMemoryToolCall(
+        input.runId,
+        input.botId,
+        input.callId,
+        requestKey,
+      );
       if (existing) return existing;
       const memory = this.getMemory(input.id);
       if (
