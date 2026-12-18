@@ -1,0 +1,30 @@
+[workspace]
+
+[package]
+name = "tinybot-g-net-wss-node"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Phase 0 Gate G-net spike: Rust outbound WSS node client with Ed25519 challenge-response, proxy detection, and heartbeat state machine"
+
+[dependencies]
+anyhow = "1.0"
+base64 = "0.22"
+ed25519-dalek = { version = "2.1", features = ["rand_core"] }
+futures-util = "0.3"
+rand = "0.8"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+tinybot-protocol = { path = "../../../crates/tinybot-protocol" }
+tokio = { version = "1.45", features = ["full"] }
+tokio-rustls = "0.26"
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+url = "2.5"
+webpki-roots = "0.26"
+
+[dev-dependencies]
+libc = "0.2"
+rcgen = "0.13"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

@@ -1,0 +1,20 @@
+{
+  "name": "tinybot-g-net-wss-spike",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "HUB_DO",
+        "class_name": "HubDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["HubDO"]
+    }
+  ]
+}
