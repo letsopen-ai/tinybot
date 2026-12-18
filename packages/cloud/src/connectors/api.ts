@@ -238,15 +238,37 @@ export async function handleConnectorApi(
         if (!existing || existing.botId !== botId) {
           return json(errorBody("approval_not_found", `approval ${approvalId} does not exist`), 404);
         }
-        const approval = await hub.decideApproval(approvalId, {
-          decision,
-          decisionBy: "owner",
-        });
         const botStub = env.BOT.get(env.BOT.idFromName(botId)) as unknown as {
           applyApprovalDecision(botId: string, approvalId: string): Promise<void>;
         };
-        await botStub.applyApprovalDecision(botId, approvalId);
-        return json({ approval: toApiApproval(approval) });
+        const wakeAndReturn = async (approval: typeof existing) => {
+          await botStub.applyApprovalDecision(botId, approvalId);
+          return json({ approval: toApiApproval(approval) });
+        };
+        if (existing.status !== "pending") {
+          if (existing.decision === decision) return wakeAndReturn(existing);
+          return json(
+            errorBody("approval_already_resolved", `approval ${approvalId} is already resolved`),
+            409,
+          );
+        }
+        let approval;
+        try {
+          approval = await hub.decideApproval(approvalId, {
+            decision,
+            decisionBy: "owner",
+          });
+        } catch (error) {
+          // A concurrent answer may have won between the read and the update.
+          const latest = await hub.getApproval(approvalId).catch(() => null);
+          if (latest && latest.status !== "pending" && latest.decision === decision) {
+            return wakeAndReturn(latest);
+          }
+          const known = statusForError(error);
+          if (known) return json(errorBody(known.code, known.message), known.status);
+          throw error;
+        }
+        return wakeAndReturn(approval);
       }
     }
 

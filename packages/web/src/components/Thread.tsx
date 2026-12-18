@@ -152,6 +152,9 @@ export function Thread() {
   const lastSessionRef = useRef<string | null>(null);
   const lastMessageCountRef = useRef(0);
   const lastStreamTextRef = useRef<string | undefined>(undefined);
+  const lastPendingApprovalRef = useRef<string | null>(null);
+  const pendingApprovalId =
+    session.approvals?.find((approval) => approval.status === "pending")?.id ?? null;
 
   useEffect(() => {
     const element = threadRef.current;
@@ -161,6 +164,7 @@ export function Thread() {
       followRef.current = true;
       lastMessageCountRef.current = session.messages.length;
       lastStreamTextRef.current = session.streamText;
+      lastPendingApprovalRef.current = pendingApprovalId;
       element.scrollTop = element.scrollHeight;
       return;
     }
@@ -168,13 +172,21 @@ export function Thread() {
     const lastMessage = session.messages.at(-1);
     const sentByUser = countIncreased && lastMessage?.role === "user";
     const streamChanged = session.streamText !== lastStreamTextRef.current;
+    const pendingChanged = pendingApprovalId !== lastPendingApprovalRef.current;
     lastMessageCountRef.current = session.messages.length;
     lastStreamTextRef.current = session.streamText;
-    if (sentByUser) followRef.current = true;
-    if (followRef.current && (countIncreased || streamChanged || session.loaded === true)) {
+    lastPendingApprovalRef.current = pendingApprovalId;
+    if (sentByUser || (pendingChanged && pendingApprovalId)) followRef.current = true;
+    if (
+      followRef.current &&
+      (countIncreased ||
+        streamChanged ||
+        session.loaded === true ||
+        (pendingChanged && pendingApprovalId !== null))
+    ) {
       element.scrollTop = element.scrollHeight;
     }
-  }, [session.id, session.messages, session.streamText, session.loaded]);
+  }, [session.id, session.messages, session.streamText, session.loaded, pendingApprovalId]);
 
   const handleThreadScroll = () => {
     const element = threadRef.current;
@@ -187,6 +199,21 @@ export function Thread() {
     (receipt) => !session.messages.some((message) => message.id === receipt.afterMessageId),
   );
   const showMemoryReceipts = !(state.mode === "live" && state.memoriesAvailable === false);
+  const orderedEntries = [
+    ...session.messages.map((message, index) => ({
+      kind: "message" as const,
+      at: message.createdAt,
+      tie: index,
+      message,
+      index,
+    })),
+    ...(session.approvals ?? []).map((approval, index) => ({
+      kind: "approval" as const,
+      at: approval.createdAt,
+      tie: session.messages.length + index,
+      approval,
+    })),
+  ].sort((a, b) => a.at - b.at || a.tie - b.tie);
 
   const sampleLabel = bot.delegateToCodex
     ? "Ask Codex to review my project"
@@ -232,32 +259,34 @@ export function Thread() {
           {state.online === false ? "Offline — reconnecting when your connection returns." : "Reconnecting to the live stream…"}
         </div>
       ) : null}
-      {session.messages.map((message, index) => {
-        const receipts = showMemoryReceipts
-          ? session.memoryReceipts.filter((receipt) => receipt.afterMessageId === message.id)
-          : [];
+      {orderedEntries.map((entry) => {
+        if (entry.kind === "message") {
+          const { message, index } = entry;
+          const receipts = showMemoryReceipts
+            ? session.memoryReceipts.filter((receipt) => receipt.afterMessageId === message.id)
+            : [];
+          return (
+            <MessageEntry
+              key={message.id}
+              message={message}
+              isLast={index === lastMessageIndex}
+              sessionId={session.id}
+              onReplyAction={(text) => store.sendMessage(text, session.id)}
+              onReplyClick={
+                state.mode === "live"
+                  ? (elementId) => store.clickReply(session.id, message.id, elementId)
+                  : undefined
+              }
+              receipts={receipts}
+            />
+          );
+        }
         return (
-          <MessageEntry
-            key={message.id}
-            message={message}
-            isLast={index === lastMessageIndex}
-            sessionId={session.id}
-            onReplyAction={(text) => store.sendMessage(text, session.id)}
-            onReplyClick={
-              state.mode === "live"
-                ? (elementId) => store.clickReply(session.id, message.id, elementId)
-                : undefined
-            }
-            receipts={receipts}
-          />
+          <div className="entry approvalEntry" key={approvalKey(entry.approval.id)}>
+            <ApprovalCard approval={entry.approval} />
+          </div>
         );
       })}
-
-      {(session.approvals ?? []).map((approval) => (
-        <div className="entry approvalEntry" key={approval.id}>
-          <ApprovalCard approval={approval} />
-        </div>
-      ))}
 
       {session.streamText ? (
         <div className="entry streamingEntry" aria-live="polite">
@@ -334,6 +363,10 @@ export function Thread() {
       ) : null}
     </div>
   );
+}
+
+function approvalKey(id: string): string {
+  return `approval-${id}`;
 }
 
 function httpSampleIcon(botId: string): "plane" | "folder" {

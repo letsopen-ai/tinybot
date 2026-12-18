@@ -380,8 +380,19 @@ export class BotDO extends DurableObject<Env> {
           taskId: number,
           approvalId: string,
           decision: ApiApprovalDecision,
-        ): Promise<void> => {
-          await this.pi.signal(taskId as never, ApprovalSignal, approvalId, { decision });
+        ): Promise<boolean> => {
+          const remaining = Number(this.#getKv("test_approval_wake_fail") ?? "0");
+          if (Number.isFinite(remaining) && remaining > 0) {
+            this.#setKv("test_approval_wake_fail", String(remaining - 1));
+            throw new Error("forced approval wake failure");
+          }
+          const result = await this.pi.signal(
+            taskId as never,
+            ApprovalSignal,
+            approvalId,
+            { decision },
+          );
+          return result === "delivered" || result === "duplicate";
         },
         approvalTtlMs: () => this.#approvalTtlMs(),
         connectorDeadlineMs: () => this.#connectorDeadlineMs(),
@@ -419,6 +430,7 @@ export class BotDO extends DurableObject<Env> {
       await this.lifecycle.start();
       this.#started = true;
       await this.#recoverActiveRun();
+      await this.#connectors.reconcileParkedApprovals().catch(() => undefined);
       await this.#broker
         .clearStaleUsage(this.#activeRunRow()?.id ?? null)
         .catch(() => undefined);
@@ -2542,10 +2554,18 @@ export class BotDO extends DurableObject<Env> {
     const hub = this.#hub();
     const approval = await hub.getApproval(approvalId).catch(() => null);
     if (!approval || approval.botId !== this.botId || approval.kind !== "connector") return;
-    this.#emitApprovalEvent("resolved", toApiApproval(approval));
     if (approval.decision) {
-      await this.#connectors.wakeApproval(approvalId, approval.decision).catch(() => undefined);
+      const outcome = await this.#connectors.wakeApproval(approvalId, approval.decision);
+      if (outcome === "failed") {
+        throw new Error("The approval was saved but the waiting tool could not be woken.");
+      }
     }
+    this.#emitApprovalEvent("resolved", toApiApproval(approval));
+  }
+
+  async failNextApprovalWakesForTests(count: number): Promise<void> {
+    if (count <= 0) this.#deleteKv("test_approval_wake_fail");
+    else this.#setKv("test_approval_wake_fail", String(Math.floor(count)));
   }
 
   async setApprovalTtlForTests(ms: number | null): Promise<void> {

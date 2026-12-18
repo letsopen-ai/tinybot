@@ -123,6 +123,8 @@ interface FakeCallResult {
   isError?: boolean;
   raw?: unknown;
   delayMs?: number;
+  /** Return response headers immediately while the body never finishes. */
+  streamBody?: "sse" | "json";
 }
 
 class FakeMcpServer {
@@ -303,6 +305,17 @@ class FakeMcpServer {
         : { text: `called ${name}` };
       if (result.delayMs) {
         await new Promise((resolve) => setTimeout(resolve, result.delayMs));
+      }
+      if (result.streamBody) {
+        const stream = new ReadableStream<Uint8Array>({ start() {} });
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            ...this.#headers({}, requestSession),
+            "content-type":
+              result.streamBody === "sse" ? "text/event-stream" : "application/json",
+          },
+        });
       }
       const responseResult =
         result.raw !== undefined
@@ -988,7 +1001,7 @@ describe("connector tool execution and approvals", () => {
       decide(s.botId, requested.approval.id, "allow_once"),
       decide(s.botId, requested.approval.id, "allow_once"),
     ]);
-    expect([first.status, second.status].sort()).toEqual([200, 409]);
+    expect([first.status, second.status]).toEqual([200, 200]);
     await waitUntil(async () =>
       (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
     );
@@ -1043,6 +1056,194 @@ describe("connector tool execution and approvals", () => {
     const timeoutCalls = await s.stub.getToolCalls(s.botId);
     expect(timeoutCalls.some((call) => call.output?.includes("timed out"))).toBe(true);
     expect(server.cancelled.length).toBeGreaterThan(0);
+  });
+
+  it("times out and sends cancellation when event-stream headers arrive but the body never finishes", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("deadline-body");
+    server.token = "deadline-body-token";
+    server.tools = [{ name: "echo", description: "Echo" }];
+    server.callOverride = () => ({ streamBody: "sse" });
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { token: "deadline-body-token" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    await setPolicy(connector.id, s.botId, "echo", "allow");
+    await runInDurableObject(s.rawStub as never, async (bot) => {
+      await (bot as unknown as BotDO).setConnectorDeadlineForTests(150);
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "echo", args: {}, id: "call_deadline_body_1" },
+      { kind: "text", text: "After slow timeout." },
+    ]);
+    expect((await send(s, "slow stream")).accepted).toBe(true);
+    await waitUntil(
+      async () =>
+        (await events(s)).some(
+          (event) => event.type === "run.finished" && event.status === "done",
+        ),
+      10_000,
+    );
+    const calls = await s.stub.getToolCalls(s.botId);
+    const timedOut = calls.find(
+      (call) => call.status === "error" && call.output?.includes("timed out"),
+    );
+    expect(timedOut).toBeTruthy();
+    expect(timedOut?.output).toContain("may or may not have completed");
+    expect(timedOut?.output).not.toContain("event stream ended");
+    await waitUntil(async () =>
+      server.cancelled.some((entry) => entry.reason === "deadline"),
+    );
+    expect(server.toolCalls).toHaveLength(1);
+  });
+
+  it("cancels a Stop while a JSON response body is still being read and tells the server", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("stop-body");
+    server.token = "stop-body-token";
+    server.tools = [{ name: "echo", description: "Echo" }];
+    server.callOverride = () => ({ streamBody: "json" });
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { token: "stop-body-token" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    await setPolicy(connector.id, s.botId, "echo", "allow");
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "echo", args: {}, id: "call_stop_body_1" },
+      { kind: "text", text: "Must not appear." },
+    ]);
+    expect((await send(s, "slow body")).accepted).toBe(true);
+    await waitUntil(async () => server.toolCalls.length === 1);
+    await waitUntil(async () =>
+      (await events(s)).some(
+        (event) => event.type === "run.tool" && event.toolName === "echo",
+      ),
+    );
+    const stopped = await s.stub.stop(s.botId, s.sessionId);
+    expect(stopped.stopped).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some(
+        (event) => event.type === "run.finished" && event.status === "stopped",
+      ),
+    );
+    await waitUntil(async () =>
+      server.cancelled.some((entry) => entry.reason === "cancelled"),
+    );
+    const calls = await s.stub.getToolCalls(s.botId);
+    const cancelledCall = calls.find((call) => call.status === "error");
+    expect(cancelledCall?.output).toContain("Run was stopped");
+    expect(cancelledCall?.output).not.toContain("event stream ended");
+    expect(server.toolCalls).toHaveLength(1);
+  });
+
+  it("reports a dropped tools/call connection as maybe run and not repeated", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("dropped-call");
+    server.token = "dropped-call-token";
+    server.tools = [{ name: "write_page", description: "Write a page" }];
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { token: "dropped-call-token" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    await setPolicy(connector.id, s.botId, "write_page", "allow");
+    server.callOverride = () => {
+      throw new TypeError("socket dropped");
+    };
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "write_page", args: { path: "x" }, id: "call_drop_1" },
+      { kind: "text", text: "After dropped connection." },
+    ]);
+    expect((await send(s, "write")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    const calls = await s.stub.getToolCalls(s.botId);
+    const error = calls.find((call) => call.status === "error");
+    expect(error?.output).toContain("may or may not have run");
+    expect(error?.output).toContain("not repeated");
+    expect(error?.output).not.toContain("Could not reach");
+    expect(server.toolCalls).toHaveLength(1);
+  });
+
+  it("recovers an approval whose wake failed by restarting the Bot DO", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("wake-restart");
+    server.token = "wake-restart-token";
+    server.tools = [{ name: "echo", description: "Echo" }];
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { token: "wake-restart-token" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "echo", args: {}, id: "call_wake_restart_1" },
+      { kind: "text", text: "Woken after restart." },
+    ]);
+    expect((await send(s, "ask")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "approval.requested"),
+    );
+    const requested = (await events(s)).find(
+      (event): event is Extract<ApiEvent, { type: "approval.requested" }> =>
+        event.type === "approval.requested",
+    )!;
+    await runInDurableObject(s.rawStub as never, async (bot) => {
+      await (bot as unknown as BotDO).failNextApprovalWakesForTests(1);
+    });
+    const first = await decide(s.botId, requested.approval.id, "allow_once");
+    expect(first.status).toBe(500);
+    expect(server.toolCalls).toHaveLength(0);
+    const stored = await s.hub.getApproval(requested.approval.id);
+    expect(stored?.status).toBe("approved");
+
+    const freshRaw = await restartBotDo(s.rawStub, s.botId);
+    const fresh = freshRaw as unknown as BotRpc;
+    await fresh.getDebugState(s.botId);
+    await runDurableObjectAlarm(freshRaw as never).catch(() => undefined);
+    await waitUntil(async () =>
+      (await fresh.listEvents(s.botId, 0)).some(
+        (event) => event.type === "run.finished" && event.status === "done",
+      ),
+    );
+    expect(server.toolCalls).toHaveLength(1);
+    const resolved = (await fresh.listEvents(s.botId, 0)).filter(
+      (event) => event.type === "approval.resolved",
+    );
+    expect(resolved).toHaveLength(1);
+  });
+
+  it("sends the wake again when an already answered approval is answered again", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("wake-second-press");
+    server.token = "wake-second-token";
+    server.tools = [{ name: "echo", description: "Echo" }];
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { token: "wake-second-token" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "echo", args: {}, id: "call_wake_second_1" },
+      { kind: "text", text: "Woken by second press." },
+    ]);
+    expect((await send(s, "ask")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "approval.requested"),
+    );
+    const requested = (await events(s)).find(
+      (event): event is Extract<ApiEvent, { type: "approval.requested" }> =>
+        event.type === "approval.requested",
+    )!;
+    await runInDurableObject(s.rawStub as never, async (bot) => {
+      await (bot as unknown as BotDO).failNextApprovalWakesForTests(1);
+    });
+    const first = await decide(s.botId, requested.approval.id, "allow_once");
+    expect(first.status).toBe(500);
+    const second = await decide(s.botId, requested.approval.id, "allow_once");
+    expect(second.status).toBe(200);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    expect(server.toolCalls).toHaveLength(1);
+    expect((await events(s)).filter((event) => event.type === "approval.resolved")).toHaveLength(1);
   });
 
   it("marks an unsafe connector call interrupted by a restart as outcome unknown without repeating it", async () => {

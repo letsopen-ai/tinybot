@@ -29,6 +29,7 @@ export type ConnectorClientErrorCode =
   | "oauth_required"
   | "token_refused"
   | "unreachable"
+  | "connection_lost"
   | "redirect_blocked"
   | "http_error"
   | "protocol_error"
@@ -137,10 +138,76 @@ interface RpcResponse {
   error?: { code?: number; message?: string; data?: unknown };
 }
 
+function abortErrorFor(signal: AbortSignal, deadlineMs: number): ConnectorClientError {
+  if (signal.reason === "deadline") {
+    return new ConnectorClientError(
+      "timeout",
+      `Connector call timed out after ${Math.max(1, Math.round(deadlineMs / 1000))}s.`,
+    );
+  }
+  return new ConnectorClientError("cancelled", "Connector call was cancelled.");
+}
+
+async function readChunkWithAbort(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  signal: AbortSignal,
+): Promise<ReadableStreamReadResult<Uint8Array> | "aborted"> {
+  if (signal.aborted) return "aborted";
+  return new Promise((resolve, reject) => {
+    const onAbort = () => resolve("aborted");
+    signal.addEventListener("abort", onAbort, { once: true });
+    reader.read().then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+async function readResponseText(
+  response: Response,
+  signal: AbortSignal,
+  deadlineMs: number,
+): Promise<string> {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const onAbort = () => {
+    void reader.cancel().catch(() => undefined);
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+  const decoder = new TextDecoder();
+  let text = "";
+  try {
+    for (;;) {
+      if (signal.aborted) {
+        void reader.cancel().catch(() => undefined);
+        throw abortErrorFor(signal, deadlineMs);
+      }
+      const result = await readChunkWithAbort(reader, signal);
+      if (result === "aborted") {
+        void reader.cancel().catch(() => undefined);
+        throw abortErrorFor(signal, deadlineMs);
+      }
+      if (result.done) break;
+      text += decoder.decode(result.value, { stream: true });
+    }
+    text += decoder.decode();
+    return text;
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
 async function readSseResponse(
   response: Response,
   requestId: number,
   signal: AbortSignal,
+  deadlineMs: number,
 ): Promise<RpcResponse> {
   if (!response.body) {
     throw new ConnectorClientError("protocol_error", "Connector event stream was empty.");
@@ -167,13 +234,20 @@ async function readSseResponse(
     }
     return null;
   };
-  const onAbort = () => {
+  const cancel = () => {
     void reader.cancel().catch(() => undefined);
   };
-  signal.addEventListener("abort", onAbort, { once: true });
   try {
     for (;;) {
-      const chunk = await reader.read();
+      if (signal.aborted) {
+        cancel();
+        throw abortErrorFor(signal, deadlineMs);
+      }
+      const chunk = await readChunkWithAbort(reader, signal);
+      if (chunk === "aborted") {
+        cancel();
+        throw abortErrorFor(signal, deadlineMs);
+      }
       if (chunk.done) break;
       buffered += decoder.decode(chunk.value, { stream: true });
       let index = buffered.indexOf("\n");
@@ -183,7 +257,7 @@ async function readSseResponse(
         if (line === "") {
           const found = handleData();
           if (found) {
-            void reader.cancel().catch(() => undefined);
+            cancel();
             return found;
           }
         } else if (line.startsWith("data:")) {
@@ -191,6 +265,10 @@ async function readSseResponse(
         }
         index = buffered.indexOf("\n");
       }
+    }
+    if (signal.aborted) {
+      cancel();
+      throw abortErrorFor(signal, deadlineMs);
     }
     buffered += decoder.decode();
     if (buffered.startsWith("data:")) {
@@ -203,7 +281,7 @@ async function readSseResponse(
       "Connector event stream ended without a response.",
     );
   } finally {
-    signal.removeEventListener("abort", onAbort);
+    cancel();
   }
 }
 
@@ -306,107 +384,124 @@ export class StreamableHttpMcpClient {
       ...(method === "initialize" ? {} : { "mcp-protocol-version": this.#protocolVersion }),
     });
     const { signal } = options;
+    let cancelSent = false;
+    let requestStarted = false;
     const onAbort = () => {
-      if (id !== null && !notification) {
-        void this.#sendCancelled(id, String(signal.reason ?? "cancelled"));
-      }
+      if (!requestStarted || cancelSent || id === null || notification) return;
+      cancelSent = true;
+      void this.#sendCancelled(id, signal.reason === "deadline" ? "deadline" : "cancelled");
     };
     signal.addEventListener("abort", onAbort, { once: true });
-    let response: Response;
     try {
+      if (signal.aborted) throw abortErrorFor(signal, this.#deadlineMs);
+      requestStarted = true;
+      let response: Response;
+      try {
+        response = await this.#fetch()(this.#url, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(body),
+          redirect: "manual",
+          signal,
+        });
+      } catch (error) {
+        if (signal.aborted) {
+          onAbort();
+          throw abortErrorFor(signal, this.#deadlineMs);
+        }
+        if (error instanceof ConnectorClientError) throw error;
+        if (method === "tools/call") {
+          throw new ConnectorClientError(
+            "connection_lost",
+            "The connection to the connector server was lost during the tool call.",
+          );
+        }
+        throw new ConnectorClientError("unreachable", "The connector server could not be reached.");
+      }
+      const sessionHeader = response.headers.get("mcp-session-id");
+      if (sessionHeader) this.#pendingSessionId = sessionHeader;
       if (signal.aborted) {
         onAbort();
+        throw abortErrorFor(signal, this.#deadlineMs);
+      }
+      if (response.status >= 300 && response.status < 400) {
         throw new ConnectorClientError(
-          signal.reason === "deadline" ? "timeout" : "cancelled",
-          signal.reason === "deadline"
-            ? `Connector call timed out after ${Math.round(this.#deadlineMs / 1000)}s.`
-            : "Connector call was cancelled.",
+          "redirect_blocked",
+          "The connector server redirected the request; redirects are not permitted for safety.",
         );
       }
-      response = await this.#fetch()(this.#url, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(body),
-        redirect: "manual",
-        signal,
-      });
-    } catch (error) {
-      if (error instanceof ConnectorClientError) throw error;
-      if (signal.aborted) {
+      if (response.status === 401 || response.status === 403) {
+        throw this.#authError();
+      }
+      if (
+        response.status === 404 &&
+        options.allowSessionExpired !== false &&
+        this.#sessionId !== null &&
+        method !== "initialize"
+      ) {
+        throw new SessionExpiredError();
+      }
+      if (response.status >= 400) {
         throw new ConnectorClientError(
-          signal.reason === "deadline" ? "timeout" : "cancelled",
-          signal.reason === "deadline"
-            ? `Connector call timed out after ${Math.round(this.#deadlineMs / 1000)}s.`
-            : "Connector call was cancelled.",
+          "http_error",
+          `Connector server returned HTTP ${response.status}.`,
+        );
+      }
+      if (notification) {
+        void response.body?.cancel().catch(() => undefined);
+        return null;
+      }
+      const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+      if (contentType.includes("text/event-stream")) {
+        return await readSseResponse(response, id!, signal, this.#deadlineMs);
+      }
+      if (response.status === 202 || response.status === 204) {
+        return null;
+      }
+      const text = await readResponseText(response, signal, this.#deadlineMs);
+      if (!text.trim()) {
+        return null;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        throw new ConnectorClientError("protocol_error", "Connector returned invalid JSON.");
+      }
+      if (Array.isArray(parsed)) {
+        for (const candidate of parsed) {
+          if (
+            candidate &&
+            typeof candidate === "object" &&
+            (candidate as RpcResponse).id === id
+          ) {
+            return candidate as RpcResponse;
+          }
+        }
+        throw new ConnectorClientError("protocol_error", "Connector returned no matching response.");
+      }
+      if (!parsed || typeof parsed !== "object") {
+        throw new ConnectorClientError("protocol_error", "Connector returned an invalid response.");
+      }
+      return parsed as RpcResponse;
+    } catch (error) {
+      if (error instanceof ConnectorClientError || error instanceof SessionExpiredError) {
+        throw error;
+      }
+      if (signal.aborted) {
+        onAbort();
+        throw abortErrorFor(signal, this.#deadlineMs);
+      }
+      if (method === "tools/call") {
+        throw new ConnectorClientError(
+          "connection_lost",
+          "The connection to the connector server was lost during the tool call.",
         );
       }
       throw new ConnectorClientError("unreachable", "The connector server could not be reached.");
     } finally {
       signal.removeEventListener("abort", onAbort);
     }
-
-    const sessionHeader = response.headers.get("mcp-session-id");
-    if (sessionHeader) this.#pendingSessionId = sessionHeader;
-    if (response.status >= 300 && response.status < 400) {
-      throw new ConnectorClientError(
-        "redirect_blocked",
-        "The connector server redirected the request; redirects are not permitted for safety.",
-      );
-    }
-    if (response.status === 401 || response.status === 403) {
-      throw this.#authError();
-    }
-    if (
-      response.status === 404 &&
-      options.allowSessionExpired !== false &&
-      this.#sessionId !== null &&
-      method !== "initialize"
-    ) {
-      throw new SessionExpiredError();
-    }
-    if (response.status >= 400) {
-      throw new ConnectorClientError(
-        "http_error",
-        `Connector server returned HTTP ${response.status}.`,
-      );
-    }
-    if (notification) {
-      void response.body?.cancel().catch(() => undefined);
-      return null;
-    }
-    const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
-    if (contentType.includes("text/event-stream")) {
-      return readSseResponse(response, id!, signal);
-    }
-    if (response.status === 202 || response.status === 204) {
-      return null;
-    }
-    const text = await response.text();
-    if (!text.trim()) {
-      return null;
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      throw new ConnectorClientError("protocol_error", "Connector returned invalid JSON.");
-    }
-    if (Array.isArray(parsed)) {
-      for (const candidate of parsed) {
-        if (
-          candidate &&
-          typeof candidate === "object" &&
-          (candidate as RpcResponse).id === id
-        ) {
-          return candidate as RpcResponse;
-        }
-      }
-      throw new ConnectorClientError("protocol_error", "Connector returned no matching response.");
-    }
-    if (!parsed || typeof parsed !== "object") {
-      throw new ConnectorClientError("protocol_error", "Connector returned an invalid response.");
-    }
-    return parsed as RpcResponse;
   }
 
   async #connect(signal: AbortSignal): Promise<void> {
@@ -435,9 +530,7 @@ export class StreamableHttpMcpClient {
       const version = (result as Record<string, unknown>).protocolVersion;
       if (typeof version === "string" && version.length > 0) this.#protocolVersion = version;
     }
-    // A new session id came back on a plain Response header; response headers
-    // were already consumed, so fetch it through the wrapper below.
-    // (The header is captured in #postRpc via a side channel.)
+    // The mcp-session-id response header was captured by #postRpc.
     if (this.#pendingSessionId !== undefined) {
       this.#sessionId = this.#pendingSessionId;
       this.#pendingSessionId = undefined;
@@ -451,7 +544,6 @@ export class StreamableHttpMcpClient {
   }
 
   #pendingSessionId: string | undefined;
-
 
   async #run<T>(
     external: AbortSignal | undefined,

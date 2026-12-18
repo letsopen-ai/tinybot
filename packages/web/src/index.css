@@ -2028,6 +2028,58 @@ ol.mdList {
   border-color: var(--accent);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
 }
+.approvalCard.collapsed {
+  padding: 4px 8px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ink) 3%, var(--paper));
+}
+.approvalLine {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  padding: 5px 2px;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.approvalLine .tile {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  background: var(--frost);
+  color: var(--ink);
+}
+.approvalLine .grow {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+.approvalLine b {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.approvalState {
+  color: color-mix(in srgb, var(--ink) 65%, var(--paper));
+  font-size: 12px;
+  font-weight: 650;
+}
+.approvalState.approved {
+  color: var(--accent);
+}
+.approvalState.denied,
+.approvalState.cancelled,
+.approvalState.expired {
+  color: color-mix(in srgb, var(--ink) 55%, var(--paper));
+}
 .approvalHead {
   display: flex;
   align-items: center;

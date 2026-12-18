@@ -50,6 +50,8 @@ export interface ConnectorRunLike {
   origin?: string;
 }
 
+export type ApprovalWakeResult = "signaled" | "missing" | "failed";
+
 export interface ConnectorRuntimeDeps {
   now(): Date;
   currentRun(): ConnectorRunLike | null;
@@ -67,7 +69,7 @@ export interface ConnectorRuntimeDeps {
     machineName?: string;
   }): void;
   appendApprovalEvent(kind: "requested" | "resolved", approval: ApiApproval): void;
-  signalApprovalTask(taskId: number, approvalId: string, decision: ApiApprovalDecision): Promise<void>;
+  signalApprovalTask(taskId: number, approvalId: string, decision: ApiApprovalDecision): Promise<boolean>;
   approvalTtlMs(): number;
   connectorDeadlineMs?(): number;
   sql: SqlDatabase;
@@ -610,7 +612,13 @@ export class ConnectorRuntime {
         };
       }
       if (!result.ok) {
-        const text = this.#formatCallError(connectorName, result.code, result.error, control.aborted);
+        const text = this.#formatCallError(
+          connectorName,
+          result.code,
+          result.error,
+          control.aborted,
+          spec.readonly,
+        );
         this.deps.recordToolCall({
           runId: run.id,
           callId: api.callId,
@@ -705,12 +713,23 @@ export class ConnectorRuntime {
     return { error: approvalErrorMessage(spec.name, approval?.status ?? null) };
   }
 
-  #formatCallError(connectorName: string, code: string, error: string, stopped: boolean): string {
+  #formatCallError(
+    connectorName: string,
+    code: string,
+    error: string,
+    stopped: boolean,
+    readonly: boolean,
+  ): string {
     if (code === "cancelled" || stopped) {
       return `Run was stopped; the connector call on '${connectorName}' was cancelled.`;
     }
     if (code === "timeout") {
       return `Call to connector '${connectorName}' timed out after 60s. The action may or may not have completed; it was not retried.`;
+    }
+    if (code === "connection_lost") {
+      return readonly
+        ? `The connection to connector '${connectorName}' was lost during the read-only call; no result was returned.`
+        : `The connection to connector '${connectorName}' was lost during the call. The action may or may not have run and was not repeated automatically.`;
     }
     if (code === "unreachable") {
       return `Could not reach connector '${connectorName}'. The run continues without its result.`;
@@ -862,15 +881,44 @@ export class ConnectorRuntime {
   }
 
   /** Called by the Bot DO when an owner decision is already stored in the Hub. */
-  async wakeApproval(approvalId: string, decision: ApiApprovalDecision): Promise<boolean> {
+  async wakeApproval(approvalId: string, decision: ApiApprovalDecision): Promise<ApprovalWakeResult> {
     const row = this.#parkedApprovalRow(approvalId);
-    if (!row) return false;
+    if (!row) return "missing";
     try {
-      await this.deps.signalApprovalTask(row.task_id, approvalId, decision);
-    } finally {
+      const worked = await this.deps.signalApprovalTask(row.task_id, approvalId, decision);
+      if (!worked) return "failed";
       this.#forgetParkedApproval(approvalId);
+      return "signaled";
+    } catch {
+      return "failed";
     }
-    return true;
+  }
+
+  /** On Bot startup, wake parked tools whose approval the Hub already answered. */
+  async reconcileParkedApprovals(): Promise<void> {
+    const rows = this.deps.sql
+      .exec<ParkedApprovalRow>(
+        "SELECT * FROM connector_parked_approvals ORDER BY created_at ASC",
+      )
+      .toArray();
+    for (const row of rows) {
+      const approval = await this.hub.getApproval(row.approval_id).catch(() => null);
+      if (!approval) continue;
+      if (
+        (approval.status === "approved" || approval.status === "denied") &&
+        approval.decision
+      ) {
+        const outcome = await this.wakeApproval(row.approval_id, approval.decision);
+        if (outcome !== "failed") {
+          this.deps.appendApprovalEvent("resolved", toApiApproval(approval));
+        }
+        continue;
+      }
+      if (approval.status === "cancelled" || approval.status === "expired") {
+        this.#forgetParkedApproval(row.approval_id);
+        this.deps.clearParkedTool(row.call_id);
+      }
+    }
   }
 
   async #cancelTool(

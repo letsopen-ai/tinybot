@@ -204,6 +204,12 @@ describe("live web connectors screen", () => {
     expect(document.body.textContent).not.toContain(token);
 
     await user.click(within(detail).getByRole("button", { name: "Remove connector" }));
+    expect(within(detail).getByText(/Remove Docs search renamed\?/)).toBeTruthy();
+    expect(server.calls.some((call) => call.method === "deleteConnector")).toBe(false);
+    await user.click(within(detail).getByRole("button", { name: "Cancel" }));
+    expect(within(detail).queryByText(/Remove Docs search renamed\?/)).toBeNull();
+    await user.click(within(detail).getByRole("button", { name: "Remove connector" }));
+    await user.click(within(detail).getByRole("button", { name: "Remove connector" }));
     await waitFor(() =>
       expect(server.calls.some((call) => call.method === "deleteConnector")).toBe(true),
     );
@@ -229,6 +235,7 @@ describe("live web connectors screen", () => {
     await user.click(within(detail).getByRole("button", { name: "Test and refresh tools" }));
     await within(detail).findByText("The connector server could not be reached.");
     expect(store.getState().connectors?.[0]?.status).toBe("error");
+    expect(within(detail).queryByText(/Test finished/)).toBeNull();
   });
 });
 
@@ -331,5 +338,85 @@ describe("live web approval card", () => {
     expect(
       within(screen.getByLabelText("Approval for Notes append")).getByText("Always allowed"),
     ).toBeTruthy();
+  });
+
+  it("places answered approvals in time order among messages as short openable lines and keeps pending cards visible", async () => {
+    const { server } = serverWithBot();
+    server.messages.set("sess_1", [
+      {
+        id: "m_first",
+        sessionId: "sess_1",
+        role: "user",
+        text: "First message",
+        runId: "run_order",
+        createdAt: 10,
+      },
+      {
+        id: "m_answer",
+        sessionId: "sess_1",
+        role: "assistant",
+        text: "Newer answer after the approval",
+        runId: "run_order",
+        createdAt: 30,
+      },
+      {
+        id: "m_later",
+        sessionId: "sess_1",
+        role: "user",
+        text: "A later message",
+        createdAt: 40,
+      },
+    ]);
+    const answered = approval({
+      id: "apr_ordered",
+      createdAt: 20,
+      resolvedAt: 25,
+      status: "approved",
+      decision: "allow_once",
+      arguments: { query: "ordered arguments" },
+    });
+    const waiting = approval({
+      id: "apr_waiting",
+      toolName: "append",
+      createdAt: 35,
+      arguments: { note: "waiting now" },
+    });
+    server.approvals.set(answered.id, answered);
+    server.approvals.set(waiting.id, waiting);
+    const { store } = renderLive(server);
+    await waitReady(store);
+
+    const entries = [...document.querySelectorAll("#thread .entry")];
+    const order = entries.map((entry) => {
+      if (entry.querySelector('[data-approval-id="apr_ordered"]')) return "answered";
+      if (entry.querySelector('[data-approval-id="apr_waiting"]')) return "waiting";
+      return (entry.textContent ?? "").trim().slice(0, 20);
+    });
+    expect(order).toEqual([
+      "First message",
+      "answered",
+      "Newer answer after t",
+      "waiting",
+      "A later message",
+    ]);
+
+    const answeredCard = screen.getByLabelText("Approval for Docs search search");
+    expect(answeredCard.className).toContain("collapsed");
+    expect(answeredCard.querySelector("pre")).toBeNull();
+    const line = within(answeredCard).getByRole("button");
+    expect(line.getAttribute("aria-expanded")).toBe("false");
+    expect(within(answeredCard).getByText("Allowed once")).toBeTruthy();
+    await userEvent.click(line);
+    expect(within(answeredCard).getByRole("button").getAttribute("aria-expanded")).toBe("true");
+    expect(answeredCard.querySelector("pre")?.textContent).toContain("ordered arguments");
+    expect(
+      entries.indexOf(answeredCard.closest(".entry")!),
+    ).toBeLessThan(entries.findIndex((entry) => entry.textContent?.includes("Newer answer")));
+
+    const waitingCard = screen.getByLabelText("Approval for Docs search append");
+    expect(within(waitingCard).getByText("Approval needed")).toBeTruthy();
+    expect(within(waitingCard).getByRole("button", { name: "Allow once" })).toBeTruthy();
+    expect(within(waitingCard).getByRole("button", { name: "Always allow" })).toBeTruthy();
+    expect(within(waitingCard).getByRole("button", { name: "Deny" })).toBeTruthy();
   });
 });

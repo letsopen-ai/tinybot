@@ -289,6 +289,7 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
 
   useEffect(() => {
     if (!connector) return;
@@ -346,7 +347,10 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
       setError(failure);
       return;
     }
-    setMessage("Test finished. The tool list is updated below.");
+    const updated = store.getState().connectors?.find((entry) => entry.id === current.id);
+    setMessage(
+      updated?.status === "ready" ? "Test finished. The tool list is updated below." : "",
+    );
   }
 
   async function remove(): Promise<void> {
@@ -496,9 +500,31 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
 
       <h3>Remove</h3>
       <p>Removing the connector deletes its stored secret, tools and per-bot switches.</p>
-      <Button className="pill wide danger" onPress={() => void remove()} isDisabled={busy}>
-        Remove connector
-      </Button>
+      {confirmRemove ? (
+        <div className="notice" role="alert">
+          <b>Remove {current.name}?</b> This deletes its stored secret, tools and per-bot switches.
+          <div className="actions">
+            <Button className="pill danger" onPress={() => void remove()} isDisabled={busy}>
+              Remove connector
+            </Button>
+            <Button
+              className="pill"
+              onPress={() => setConfirmRemove(false)}
+              isDisabled={busy}
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <Button
+          className="pill wide danger"
+          onPress={() => setConfirmRemove(true)}
+          isDisabled={busy}
+        >
+          Remove connector
+        </Button>
+      )}
     </>
   );
 }
