@@ -1,0 +1,1273 @@
+//! Native local executor tests through the real node client and live
+//! `PermissionEngine` against a loopback fake Hub. Only temporary directories
+//! and fake child programs are used.
+
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tinybot_node::audit::AuditLog;
+use tinybot_node::client::{NodeConfig, NodeHandle, dummy_call_request, spawn_node};
+use tinybot_node::clock::SystemClock;
+use tinybot_node::executor::{CancelToken, ExecutionRequest, ExecutorFuture, ToolExecutor};
+use tinybot_node::executors::{AppExecutor, LocalExecutor};
+use tinybot_node::identity::{MemoryKeyStore, NodeIdentity};
+use tinybot_node::permissions::engine::{EngineOptions, PermissionEngine};
+use tinybot_node::permissions::settings::{
+    AgentsSettings, FolderMode, FolderSettings, RunSettings, Settings, write_settings_atomic,
+};
+use tinybot_node::policy::{Decision, LocalPolicy, ToolSnapshot};
+use tinybot_node::proxy::ProxyMode;
+use tinybot_protocol::{Frame, McpToolsCallRequest, Origin, Platform, ResultStatus};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::accept_async;
+use tokio_tungstenite::tungstenite::Message;
+
+// ---- fixtures and helpers ----
+
+struct Fixture {
+    temp: tempfile::TempDir,
+    home: PathBuf,
+    proj: PathBuf,
+    ro: PathBuf,
+    settings_path: PathBuf,
+    fake_bin: PathBuf,
+}
+
+impl Fixture {
+    fn new(label: &str) -> Self {
+        let temp = tempfile::Builder::new()
+            .prefix(&format!("tinybot-exec-{label}-"))
+            .tempdir()
+            .expect("tempdir");
+        let home = temp.path().join("home");
+        let proj = temp.path().join("proj");
+        let ro = temp.path().join("readonly");
+        let fake_bin = temp.path().join("bin");
+        fs::create_dir_all(home.join(".ssh")).expect("home");
+        fs::create_dir_all(proj.join("sub")).expect("proj");
+        fs::create_dir_all(&ro).expect("ro");
+        fs::create_dir_all(&fake_bin).expect("bin");
+        fs::write(proj.join("inside.txt"), "inside content").expect("write inside");
+        fs::write(ro.join("secret.txt"), "read-only content").expect("write ro");
+        fs::write(home.join(".ssh").join("id_test"), "PRIVATE KEY").expect("fake key");
+        let settings_path = temp.path().join("config").join("settings.toml");
+        Self {
+            temp,
+            home,
+            proj,
+            ro,
+            settings_path,
+            fake_bin,
+        }
+    }
+
+    fn folders_settings(&self) -> Settings {
+        Settings {
+            folders: vec![
+                FolderSettings {
+                    alias: "proj".to_string(),
+                    path: self.proj.to_string_lossy().into_owned(),
+                    mode: FolderMode::Rw,
+                },
+                FolderSettings {
+                    alias: "ro".to_string(),
+                    path: self.ro.to_string_lossy().into_owned(),
+                    mode: FolderMode::Ro,
+                },
+            ],
+            ..Default::default()
+        }
+    }
+
+    fn write_settings(&self, settings: &Settings) {
+        write_settings_atomic(&self.settings_path, settings).expect("write settings");
+    }
+
+    fn engine(&self) -> PermissionEngine {
+        PermissionEngine::with_options(
+            EngineOptions::new(&self.settings_path)
+                .with_home_dir(Some(self.home.clone()))
+                .without_watcher(),
+        )
+    }
+
+    fn local_with_engine(
+        &self,
+        engine: &PermissionEngine,
+        search_path: Option<OsString>,
+    ) -> Arc<LocalExecutor> {
+        match search_path {
+            Some(path) => Arc::new(LocalExecutor::from_engine_with_search_path(engine, path)),
+            None => Arc::new(LocalExecutor::from_engine(engine)),
+        }
+    }
+
+    fn test_search_path(&self, extra: &[&str]) -> OsString {
+        let mut dirs: Vec<PathBuf> = vec![self.fake_bin.clone()];
+        for path in extra {
+            dirs.push(PathBuf::from(path));
+        }
+        for path in ["/usr/bin", "/bin"] {
+            let path = PathBuf::from(path);
+            if !dirs.contains(&path) {
+                dirs.push(path);
+            }
+        }
+        std::env::join_paths(dirs).expect("join test PATH")
+    }
+
+    fn fake_bin_only(&self) -> OsString {
+        std::env::join_paths([self.fake_bin.clone()]).expect("join fake bin PATH")
+    }
+}
+
+fn write_script(path: &Path, body: &str) {
+    fs::write(path, body).expect("write fake program");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod fake program");
+    }
+}
+
+struct RunningNode {
+    handle: NodeHandle,
+    ws: WebSocketStream<TcpStream>,
+    machine_id: String,
+}
+
+async fn spawn_and_connect(
+    fixture: &Fixture,
+    policy: Arc<dyn LocalPolicy>,
+    executor: Arc<dyn ToolExecutor>,
+) -> RunningNode {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+    let port = listener.local_addr().expect("addr").port();
+    let identity = NodeIdentity::generate();
+    let audit = Arc::new(AuditLog::new(
+        fixture.temp.path().join("audit.jsonl"),
+        Arc::new(SystemClock),
+    ));
+    let mut config = NodeConfig::new(
+        "m_exec",
+        "hub_main",
+        Platform::Macos,
+        format!("ws://127.0.0.1:{port}/ws/node"),
+    );
+    config.proxy_mode = ProxyMode::Direct;
+    config.reconnect_initial_backoff = Duration::from_millis(30);
+    config.reconnect_max_backoff = Duration::from_millis(120);
+    config.connect_timeout = Duration::from_secs(3);
+    config.handshake_timeout = Duration::from_secs(3);
+    let handle = spawn_node(
+        config,
+        identity.clone(),
+        policy,
+        executor,
+        audit,
+        Arc::new(MemoryKeyStore::new()),
+    );
+
+    let (tcp, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+        .await
+        .expect("accept timed out")
+        .expect("accept");
+    let mut ws = accept_async(tcp).await.expect("websocket accept");
+    let hello = next_frame(&mut ws, Duration::from_secs(2), true)
+        .await
+        .expect("hello");
+    match hello {
+        Frame::Hello { m, .. } => assert_eq!(m, "m_exec"),
+        other => panic!("expected hello, got {other:?}"),
+    }
+    send_frame(
+        &mut ws,
+        &Frame::Challenge {
+            nonce: "n1".to_string(),
+        },
+    )
+    .await;
+    let auth = next_frame(&mut ws, Duration::from_secs(2), true)
+        .await
+        .expect("auth");
+    match auth {
+        Frame::Auth { sig } => {
+            assert!(identity.verify_challenge("n1", "m_exec", "hub_main", &sig));
+        }
+        other => panic!("expected auth, got {other:?}"),
+    }
+    let status = next_frame(&mut ws, Duration::from_secs(2), true)
+        .await
+        .expect("status");
+    assert!(
+        matches!(status, Frame::Status { .. }),
+        "expected status, got {status:?}"
+    );
+    RunningNode {
+        handle,
+        ws,
+        machine_id: "m_exec".to_string(),
+    }
+}
+
+async fn send_frame(ws: &mut WebSocketStream<TcpStream>, frame: &Frame) {
+    let json = frame.to_json_string().expect("serialize frame");
+    ws.send(Message::Text(json.into())).await.expect("send");
+}
+
+async fn next_frame(
+    ws: &mut WebSocketStream<TcpStream>,
+    timeout: Duration,
+    _auto_pong: bool,
+) -> Option<Frame> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        match tokio::time::timeout(remaining, ws.next()).await {
+            Err(_) | Ok(None) | Ok(Some(Err(_))) => return None,
+            Ok(Some(Ok(Message::Close(_)))) => return None,
+            Ok(Some(Ok(Message::Ping(payload)))) => {
+                let _ = ws.send(Message::Pong(payload)).await;
+            }
+            Ok(Some(Ok(Message::Text(text)))) => {
+                if let Ok(frame) = Frame::from_json_str(&text) {
+                    if let Frame::Ping { ts } = &frame {
+                        let pong = Frame::Pong { ts: *ts }.to_json_string().expect("pong");
+                        let _ = ws.send(Message::Text(pong.into())).await;
+                        continue;
+                    }
+                    if matches!(frame, Frame::Pong { .. }) {
+                        continue;
+                    }
+                    return Some(frame);
+                }
+            }
+            Ok(Some(Ok(_))) => {}
+        }
+    }
+}
+
+async fn call_tool(node: &mut RunningNode, id: &str, tool: &str, args: Value) -> Frame {
+    let arguments = args.as_object().cloned().unwrap_or_default();
+    let call = Frame::Call {
+        m: node.machine_id.clone(),
+        id: id.to_string(),
+        bot: "bot_main".to_string(),
+        origin: Origin::Chat,
+        deadline_ms: None,
+        mcp: dummy_call_request(tool, arguments),
+    };
+    send_frame(&mut node.ws, &call).await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let frame = next_frame(&mut node.ws, remaining, true)
+            .await
+            .expect("result frame");
+        if let Frame::Result { id: result_id, .. } = &frame
+            && result_id == id
+        {
+            return frame;
+        }
+    }
+}
+
+fn assert_ok_result(frame: &Frame) -> (String, bool) {
+    match frame {
+        Frame::Result {
+            status, mcp, error, ..
+        } => {
+            assert_eq!(
+                *status,
+                ResultStatus::Ok,
+                "unexpected result: {frame:?} error={error:?}"
+            );
+            let response = mcp.as_ref().expect("mcp response");
+            let result = response.result.as_ref().expect("mcp result");
+            let is_error = result
+                .get("isError")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut text = String::new();
+            if let Some(content) = result.get("content").and_then(Value::as_array) {
+                for block in content {
+                    if let Some(chunk) = block.get("text").and_then(Value::as_str) {
+                        text.push_str(chunk);
+                    }
+                }
+            }
+            (text, is_error)
+        }
+        other => panic!("expected result frame, got {other:?}"),
+    }
+}
+
+fn result_error(frame: &Frame) -> String {
+    match frame {
+        Frame::Result { error, .. } => error.clone().unwrap_or_default(),
+        other => panic!("expected result frame, got {other:?}"),
+    }
+}
+
+fn result_status(frame: &Frame) -> ResultStatus {
+    match frame {
+        Frame::Result { status, .. } => *status,
+        other => panic!("expected result frame, got {other:?}"),
+    }
+}
+
+// ---- folder tests ----
+
+#[tokio::test]
+async fn folder_tools_work_through_node_client() {
+    let fixture = Fixture::new("folders");
+    let mut settings = fixture.folders_settings();
+    settings.folders[0].mode = FolderMode::Rw;
+    fixture.write_settings(&settings);
+    let engine = fixture.engine();
+    let local = fixture.local_with_engine(&engine, Some(fixture.test_search_path(&[])));
+    let policy: Arc<dyn LocalPolicy> = Arc::new(engine);
+    let mut node = spawn_and_connect(&fixture, policy, local).await;
+
+    // fs_list without path lists aliases and modes only, no filesystem paths.
+    let frame = call_tool(&mut node, "c:list", "fs_list", json!({})).await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(!is_error, "{text}");
+    assert!(text.contains("proj (rw)"), "{text}");
+    assert!(text.contains("ro (ro)"), "{text}");
+    assert!(!text.contains(&fixture.proj.to_string_lossy().to_string()));
+
+    // fs_list with a path lists entries.
+    let frame = call_tool(&mut node, "c:list2", "fs_list", json!({"path": "proj:/"})).await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(!is_error, "{text}");
+    assert!(text.contains("inside.txt"), "{text}");
+    assert!(text.contains("sub/"), "{text}");
+
+    // fs_read returns text as text.
+    let frame = call_tool(
+        &mut node,
+        "c:read",
+        "fs_read",
+        json!({"path": "proj:/inside.txt"}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(!is_error, "{text}");
+    assert_eq!(text, "inside content");
+
+    // fs_write writes through temp + rename and is readable afterwards.
+    let frame = call_tool(
+        &mut node,
+        "c:write",
+        "fs_write",
+        json!({"path": "proj:/new.txt", "content": "written by bot"}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(!is_error, "{text}");
+    assert_eq!(
+        fs::read_to_string(fixture.proj.join("new.txt")).expect("written file"),
+        "written by bot"
+    );
+    let leftovers: Vec<_> = fs::read_dir(&fixture.proj)
+        .expect("read proj")
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().contains("tinybot-"))
+        .collect();
+    assert!(leftovers.is_empty(), "temporary files left behind");
+    let frame = call_tool(
+        &mut node,
+        "c:read2",
+        "fs_read",
+        json!({"path": "proj:/new.txt"}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(!is_error, "{text}");
+    assert_eq!(text, "written by bot");
+
+    // Binary content gets a clear message.
+    fs::write(fixture.proj.join("bin.dat"), [0u8, 159, 146, 150]).expect("binary");
+    let frame = call_tool(
+        &mut node,
+        "c:bin",
+        "fs_read",
+        json!({"path": "proj:/bin.dat"}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(is_error, "binary read should report an error: {text}");
+    assert!(text.contains("binary"), "{text}");
+
+    // Files over 1 MiB are refused rather than truncated silently.
+    fs::write(fixture.proj.join("big.txt"), vec![b'a'; 1024 * 1024 + 1]).expect("big file");
+    let frame = call_tool(
+        &mut node,
+        "c:big",
+        "fs_read",
+        json!({"path": "proj:/big.txt"}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(is_error, "oversized read should report an error: {text}");
+    assert!(text.contains("1 MiB"), "{text}");
+
+    // Credential directory is a hard reject.
+    let secret = fixture.home.join(".ssh").join("id_test");
+    let frame = call_tool(
+        &mut node,
+        "c:ssh",
+        "fs_read",
+        json!({"path": secret.to_string_lossy()}),
+    )
+    .await;
+    assert_eq!(result_status(&frame), ResultStatus::RejectedLocal);
+    assert!(result_error(&frame).contains("credential"));
+
+    node.handle.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fs_write_preserves_existing_permissions_and_default_for_new_files() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new("fs-perms");
+    // Start with only the rw project folder.
+    let settings = Settings {
+        folders: vec![FolderSettings {
+            alias: "proj".to_string(),
+            path: fixture.proj.to_string_lossy().into_owned(),
+            mode: FolderMode::Rw,
+        }],
+        ..Default::default()
+    };
+    fixture.write_settings(&settings);
+    let engine = fixture.engine();
+    let local = fixture.local_with_engine(&engine, Some(fixture.test_search_path(&[])));
+    let policy: Arc<dyn LocalPolicy> = Arc::new(engine);
+    let mut node = spawn_and_connect(&fixture, policy, local).await;
+
+    let executable = fixture.proj.join("run.sh");
+    fs::write(&executable, "old script").expect("write executable");
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).expect("chmod 0755");
+    let private = fixture.proj.join("private.txt");
+    fs::write(&private, "old private").expect("write private");
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
+
+    for (id, path, content) in [
+        ("c:write-exec", "proj:/run.sh", "new script"),
+        ("c:write-priv", "proj:/private.txt", "new private"),
+    ] {
+        let frame = call_tool(
+            &mut node,
+            id,
+            "fs_write",
+            json!({"path": path, "content": content}),
+        )
+        .await;
+        let (text, is_error) = assert_ok_result(&frame);
+        assert!(!is_error, "{text}");
+    }
+    assert_eq!(
+        fs::metadata(&executable)
+            .expect("executable meta")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o755
+    );
+    assert_eq!(
+        fs::metadata(&private)
+            .expect("private meta")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+
+    // New files keep the normal default mode dictated by the process umask.
+    let control = fixture.proj.join("control-default");
+    fs::write(&control, "control").expect("write control");
+    let control_mode = fs::metadata(&control)
+        .expect("control meta")
+        .permissions()
+        .mode()
+        & 0o777;
+
+    let frame = call_tool(
+        &mut node,
+        "c:write-new",
+        "fs_write",
+        json!({"path": "proj:/fresh.txt", "content": "fresh"}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(!is_error, "{text}");
+    let fresh_mode = fs::metadata(fixture.proj.join("fresh.txt"))
+        .expect("fresh meta")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(fresh_mode, control_mode);
+
+    node.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn read_only_folder_refuses_writes_through_node() {
+    let fixture = Fixture::new("readonly");
+    let settings = Settings {
+        folders: vec![FolderSettings {
+            alias: "ro".to_string(),
+            path: fixture.ro.to_string_lossy().into_owned(),
+            mode: FolderMode::Ro,
+        }],
+        ..Default::default()
+    };
+    fixture.write_settings(&settings);
+    let engine = fixture.engine();
+    let local = fixture.local_with_engine(&engine, Some(fixture.test_search_path(&[])));
+    let policy: Arc<dyn LocalPolicy> = Arc::new(engine);
+    let mut node = spawn_and_connect(&fixture, policy, local).await;
+
+    let frame = call_tool(
+        &mut node,
+        "c:ro-write",
+        "fs_write",
+        json!({"path": "ro:/new.txt", "content": "nope"}),
+    )
+    .await;
+    assert_eq!(result_status(&frame), ResultStatus::RejectedLocal);
+    assert!(!fixture.ro.join("new.txt").exists());
+
+    // Reading the read-only folder still works.
+    let frame = call_tool(
+        &mut node,
+        "c:ro-read",
+        "fs_read",
+        json!({"path": "ro:/secret.txt"}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(!is_error, "{text}");
+    assert_eq!(text, "read-only content");
+
+    node.handle.shutdown().await;
+}
+
+#[cfg(unix)]
+struct SwapSymlinkPolicy {
+    inner: Arc<PermissionEngine>,
+    link_dir: PathBuf,
+    outside_dir: PathBuf,
+    swapped: AtomicBool,
+}
+
+#[cfg(unix)]
+impl LocalPolicy for SwapSymlinkPolicy {
+    fn evaluate(
+        &self,
+        tool_name: &str,
+        arguments: Option<&serde_json::Map<String, Value>>,
+    ) -> Decision {
+        let decision = self.inner.evaluate(tool_name, arguments);
+        if tool_name == "fs_read"
+            && matches!(decision, Decision::Allow)
+            && !self.swapped.swap(true, Ordering::SeqCst)
+        {
+            let _ = fs::remove_dir_all(&self.link_dir);
+            std::os::unix::fs::symlink(&self.outside_dir, &self.link_dir)
+                .expect("swap directory for symlink");
+        }
+        decision
+    }
+
+    fn snapshot(&self) -> ToolSnapshot {
+        self.inner.snapshot()
+    }
+
+    fn concurrency(&self) -> usize {
+        self.inner.concurrency()
+    }
+
+    fn subscribe(&self) -> watch::Receiver<u64> {
+        self.inner.subscribe()
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn folder_escape_through_symlink_swapped_after_policy_check_is_rejected() {
+    let fixture = Fixture::new("symlink");
+    let link_dir = fixture.proj.join("link");
+    let outside_dir = fixture.temp.path().join("outside");
+    fs::create_dir_all(&link_dir).expect("safe dir");
+    fs::create_dir_all(&outside_dir).expect("outside dir");
+    fs::write(link_dir.join("secret.txt"), "safe inside content").expect("safe file");
+    fs::write(outside_dir.join("secret.txt"), "OUTSIDE SECRET").expect("outside file");
+
+    fixture.write_settings(&fixture.folders_settings());
+    let engine = Arc::new(fixture.engine());
+    let local = fixture.local_with_engine(&engine, Some(fixture.test_search_path(&[])));
+    let policy: Arc<dyn LocalPolicy> = Arc::new(SwapSymlinkPolicy {
+        inner: Arc::clone(&engine),
+        link_dir: link_dir.clone(),
+        outside_dir: outside_dir.clone(),
+        swapped: AtomicBool::new(false),
+    });
+    let mut node = spawn_and_connect(&fixture, policy, local).await;
+
+    let frame = call_tool(
+        &mut node,
+        "c:symlink",
+        "fs_read",
+        json!({"path": "proj:/link/secret.txt"}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(is_error, "escaped symlink must be rejected: {text}");
+    assert!(!text.contains("OUTSIDE SECRET"), "{text}");
+    assert!(
+        text.contains("outside") || text.contains("authorized"),
+        "expected escape error, got: {text}"
+    );
+    assert!(
+        !text.contains(&fixture.temp.path().to_string_lossy().to_string()),
+        "hub error leaked an absolute path: {text}"
+    );
+    assert!(text.contains("proj:/link/secret.txt"), "{text}");
+
+    node.handle.shutdown().await;
+}
+
+struct CloseSettingsAfterPolicy {
+    inner: Arc<PermissionEngine>,
+    settings_path: PathBuf,
+    closed: AtomicBool,
+}
+
+impl LocalPolicy for CloseSettingsAfterPolicy {
+    fn evaluate(
+        &self,
+        tool_name: &str,
+        arguments: Option<&serde_json::Map<String, Value>>,
+    ) -> Decision {
+        let decision = self.inner.evaluate(tool_name, arguments);
+        if matches!(decision, Decision::Allow) && !self.closed.swap(true, Ordering::SeqCst) {
+            write_settings_atomic(&self.settings_path, &Settings::default())
+                .expect("close settings");
+        }
+        decision
+    }
+
+    fn snapshot(&self) -> ToolSnapshot {
+        self.inner.snapshot()
+    }
+
+    fn concurrency(&self) -> usize {
+        self.inner.concurrency()
+    }
+
+    fn subscribe(&self) -> watch::Receiver<u64> {
+        self.inner.subscribe()
+    }
+}
+
+#[tokio::test]
+async fn executor_reads_live_settings_on_each_call() {
+    let fixture = Fixture::new("livesettings");
+    fixture.write_settings(&fixture.folders_settings());
+    let engine = Arc::new(fixture.engine());
+    let local = fixture.local_with_engine(&engine, Some(fixture.test_search_path(&[])));
+    let policy: Arc<dyn LocalPolicy> = Arc::new(CloseSettingsAfterPolicy {
+        inner: Arc::clone(&engine),
+        settings_path: fixture.settings_path.clone(),
+        closed: AtomicBool::new(false),
+    });
+    let mut node = spawn_and_connect(&fixture, policy, local).await;
+
+    // Policy allowed the call, then settings were closed before execution.
+    let frame = call_tool(
+        &mut node,
+        "c:live-close",
+        "fs_read",
+        json!({"path": "proj:/inside.txt"}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(is_error, "executor must use live settings: {text}");
+    assert!(!text.contains("inside content"), "{text}");
+    assert!(
+        !text.contains(&fixture.temp.path().to_string_lossy().to_string()),
+        "hub error leaked an absolute path: {text}"
+    );
+
+    // The next call is rejected by the live permission engine.
+    let frame = call_tool(
+        &mut node,
+        "c:live-next",
+        "fs_read",
+        json!({"path": "proj:/inside.txt"}),
+    )
+    .await;
+    assert_eq!(result_status(&frame), ResultStatus::RejectedLocal);
+
+    node.handle.shutdown().await;
+}
+
+// ---- command tests ----
+
+#[tokio::test]
+async fn run_exec_returns_exit_code_truncated_tails_and_nonzero_normally() {
+    let fixture = Fixture::new("runexec");
+    write_script(
+        &fixture.fake_bin.join("longcmd"),
+        "#!/bin/sh\n\
+         dd if=/dev/zero bs=1024 count=80 2>/dev/null | tr '\\0' 'A'\n\
+         printf 'STDOUT-TAIL-MARK'\n\
+         dd if=/dev/zero bs=1024 count=80 2>/dev/null | tr '\\0' 'B' >&2\n\
+         printf 'STDERR-TAIL-MARK' >&2\n\
+         exit 0\n",
+    );
+    write_script(
+        &fixture.fake_bin.join("failcmd"),
+        "#!/bin/sh\necho out-fail\necho err-fail >&2\nexit 7\n",
+    );
+    write_script(
+        &fixture.fake_bin.join("readstdin"),
+        "#!/bin/sh\nif read line; then echo GOT:$line; else echo EOF; fi\n",
+    );
+    write_script(
+        &fixture.fake_bin.join("argcmd"),
+        "#!/bin/sh\nprintf 'ARG1=%s\\n' \"$1\"\nprintf 'ARG2=%s\\n' \"$2\"\n",
+    );
+
+    let mut settings = fixture.folders_settings();
+    settings.run = RunSettings {
+        enabled: true,
+        allow: vec![
+            "longcmd".to_string(),
+            "failcmd".to_string(),
+            "readstdin".to_string(),
+            "argcmd".to_string(),
+        ],
+        timeout_min: 10,
+    };
+    fixture.write_settings(&settings);
+    let engine = fixture.engine();
+    let local = fixture.local_with_engine(&engine, Some(fixture.test_search_path(&[])));
+    let policy: Arc<dyn LocalPolicy> = Arc::new(engine);
+    let mut node = spawn_and_connect(&fixture, policy, local).await;
+
+    let frame = call_tool(
+        &mut node,
+        "c:long",
+        "run_exec",
+        json!({"cmd": "longcmd", "args": [], "cwd": "proj:/"}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(!is_error, "{text}");
+    assert!(text.contains("exit_code: 0"), "{text}");
+    assert!(text.contains("[truncated:"), "expected truncation marker");
+    assert!(
+        text.contains("STDOUT-TAIL-MARK"),
+        "stdout tail was not kept"
+    );
+    assert!(
+        text.contains("STDERR-TAIL-MARK"),
+        "stderr tail was not kept"
+    );
+    assert!(
+        text.len() < 140_000,
+        "output was not bounded: {}",
+        text.len()
+    );
+
+    let frame = call_tool(
+        &mut node,
+        "c:fail",
+        "run_exec",
+        json!({"cmd": "failcmd", "args": [], "cwd": "proj:/"}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(!is_error, "non-zero exit is a normal result: {text}");
+    assert!(text.contains("exit_code: 7"), "{text}");
+    assert!(text.contains("out-fail"), "{text}");
+    assert!(text.contains("err-fail"), "{text}");
+
+    // stdin is closed.
+    let frame = call_tool(
+        &mut node,
+        "c:stdin",
+        "run_exec",
+        json!({"cmd": "readstdin", "args": [], "cwd": "proj:/"}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(!is_error, "{text}");
+    assert!(text.contains("EOF"), "{text}");
+
+    // Arguments are passed unchanged, including shell characters.
+    let frame = call_tool(
+        &mut node,
+        "c:args",
+        "run_exec",
+        json!({
+            "cmd": "argcmd",
+            "args": ["$(touch pwn); echo hi", "second arg"],
+            "cwd": "proj:/",
+        }),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(!is_error, "{text}");
+    assert!(text.contains("ARG1=$(touch pwn); echo hi"), "{text}");
+    assert!(text.contains("ARG2=second arg"), "{text}");
+    assert!(!fixture.proj.join("pwn").exists());
+
+    // cwd must be inside an rw folder.
+    let frame = call_tool(
+        &mut node,
+        "c:outside",
+        "run_exec",
+        json!({"cmd": "failcmd", "args": [], "cwd": "ro:/"}),
+    )
+    .await;
+    assert_eq!(result_status(&frame), ResultStatus::RejectedLocal);
+
+    node.handle.shutdown().await;
+}
+
+#[cfg(unix)]
+fn pid_is_alive(pid: i32) -> bool {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    // SAFETY: signal 0 only probes process existence.
+    let rc = unsafe { kill(pid, 0) };
+    if rc == 0 {
+        true
+    } else {
+        std::io::Error::last_os_error().raw_os_error() != Some(3) // ESRCH on macOS and Linux
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancel_kills_grandchild_process_tree_through_node() {
+    let fixture = Fixture::new("cancel");
+    write_script(
+        &fixture.fake_bin.join("spawner"),
+        "#!/bin/sh\nsleep 60 &\necho $! > \"$1\"\nwait\n",
+    );
+    let mut settings = fixture.folders_settings();
+    settings.run = RunSettings {
+        enabled: true,
+        allow: vec!["spawner".to_string()],
+        timeout_min: 10,
+    };
+    fixture.write_settings(&settings);
+    let engine = fixture.engine();
+    let local = fixture.local_with_engine(&engine, Some(fixture.test_search_path(&[])));
+    let policy: Arc<dyn LocalPolicy> = Arc::new(engine);
+    let mut node = spawn_and_connect(&fixture, policy, local).await;
+
+    let pid_file = fixture.temp.path().join("grandchild.pid");
+    let arguments = json!({
+        "cmd": "spawner",
+        "args": [pid_file.to_string_lossy()],
+        "cwd": "proj:/",
+    });
+    let call = Frame::Call {
+        m: node.machine_id.clone(),
+        id: "c:cancel".to_string(),
+        bot: "bot_main".to_string(),
+        origin: Origin::Chat,
+        deadline_ms: None,
+        mcp: dummy_call_request(
+            "run_exec",
+            arguments.as_object().cloned().unwrap_or_default(),
+        ),
+    };
+    send_frame(&mut node.ws, &call).await;
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut pid: Option<i32> = None;
+    while Instant::now() < deadline {
+        if let Ok(raw) = fs::read_to_string(&pid_file)
+            && let Ok(parsed) = raw.trim().parse::<i32>()
+        {
+            pid = Some(parsed);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let pid = pid.expect("grandchild pid was not written");
+
+    send_frame(
+        &mut node.ws,
+        &Frame::Cancel {
+            m: node.machine_id.clone(),
+            id: "c:cancel".to_string(),
+        },
+    )
+    .await;
+    let mut saw_cancel = false;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if let Some(Frame::Result { id, status, .. }) =
+            next_frame(&mut node.ws, Duration::from_millis(200), true).await
+        {
+            assert_eq!(id, "c:cancel");
+            assert_eq!(status, ResultStatus::Cancelled);
+            saw_cancel = true;
+            break;
+        }
+    }
+    assert!(saw_cancel, "no cancelled result");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if !pid_is_alive(pid) {
+            node.handle.shutdown().await;
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("grandchild {pid} survived cancel");
+}
+
+// ---- agent tests ----
+
+fn codex_success_script() -> &'static str {
+    "#!/bin/sh\n\
+     out=\"\"\n\
+     prev=\"\"\n\
+     for arg in \"$@\"; do\n\
+       if [ \"$prev\" = \"-o\" ]; then out=\"$arg\"; fi\n\
+       prev=\"$arg\"\n\
+     done\n\
+     printf '%s\\n' \"$*\" > codex-args.txt\n\
+     cat > codex-stdin.txt\n\
+     printf 'LOG LINE\\n'\n\
+     if [ -n \"$out\" ]; then printf 'codex final answer' > \"$out\"; fi\n\
+     exit 0\n"
+}
+
+fn claude_success_script() -> &'static str {
+    "#!/bin/sh\n\
+     printf '%s\\n' \"$*\" > claude-args.txt\n\
+     cat > claude-stdin.txt\n\
+     printf 'claude final answer'\n\
+     exit 0\n"
+}
+
+#[tokio::test]
+async fn agent_codex_and_claude_use_fixed_templates_and_stdin_prompt() {
+    let fixture = Fixture::new("agents");
+    write_script(&fixture.fake_bin.join("codex"), codex_success_script());
+    write_script(&fixture.fake_bin.join("claude"), claude_success_script());
+
+    let mut settings = fixture.folders_settings();
+    settings.agents = AgentsSettings {
+        codex: true,
+        claude: true,
+        timeout_min: 30,
+    };
+    fixture.write_settings(&settings);
+    let engine = fixture.engine();
+    let local = fixture.local_with_engine(&engine, Some(fixture.test_search_path(&[])));
+    let policy: Arc<dyn LocalPolicy> = Arc::new(engine);
+    let mut node = spawn_and_connect(&fixture, policy, local).await;
+
+    let task = "--version; $(touch pwn) --dangerously-bypass-approvals-and-sandbox";
+    let frame = call_tool(
+        &mut node,
+        "c:codex",
+        "agent_codex",
+        json!({"task": task, "cwd": "proj:/"}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(!is_error, "{text}");
+    assert!(text.contains("succeeded: true"), "{text}");
+    assert!(text.contains("exit_code: 0"), "{text}");
+    assert!(text.contains("codex final answer"), "{text}");
+
+    let args_log = fs::read_to_string(fixture.proj.join("codex-args.txt")).expect("codex args");
+    let stdin_log = fs::read_to_string(fixture.proj.join("codex-stdin.txt")).expect("codex stdin");
+    assert_eq!(stdin_log, task);
+    assert!(
+        !args_log.contains("--version"),
+        "task leaked into argv: {args_log}"
+    );
+    assert!(
+        !args_log.contains("$(touch"),
+        "task leaked into argv: {args_log}"
+    );
+    assert!(args_log.contains("exec"), "{args_log}");
+    assert!(args_log.contains("--sandbox workspace-write"), "{args_log}");
+    assert!(args_log.contains("--ignore-user-config"), "{args_log}");
+    assert!(args_log.contains("--ignore-rules"), "{args_log}");
+    assert!(args_log.contains("approval_policy=\"never\""), "{args_log}");
+    assert!(
+        args_log.contains("sandbox_workspace_write.exclude_slash_tmp=true"),
+        "{args_log}"
+    );
+    assert!(
+        args_log.contains("sandbox_workspace_write.exclude_tmpdir_env_var=true"),
+        "{args_log}"
+    );
+    assert!(args_log.contains("-o"), "{args_log}");
+    assert!(args_log.trim_end().ends_with('-'), "{args_log}");
+    assert!(!fixture.proj.join("pwn").exists());
+
+    let claude_task = "hello claude --version";
+    let frame = call_tool(
+        &mut node,
+        "c:claude",
+        "agent_claude",
+        json!({"task": claude_task, "cwd": "proj:/"}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(!is_error, "{text}");
+    assert!(text.contains("succeeded: true"), "{text}");
+    assert!(text.contains("claude final answer"), "{text}");
+    let args_log = fs::read_to_string(fixture.proj.join("claude-args.txt")).expect("claude args");
+    let stdin_log =
+        fs::read_to_string(fixture.proj.join("claude-stdin.txt")).expect("claude stdin");
+    assert_eq!(stdin_log, claude_task);
+    assert!(!args_log.contains("hello claude"), "{args_log}");
+    assert!(args_log.contains("-p"), "{args_log}");
+    assert!(args_log.contains("--restricted"), "{args_log}");
+    assert!(args_log.contains("--permission-prompts none"), "{args_log}");
+    assert!(args_log.contains("--strict-mcp-config"), "{args_log}");
+    assert!(args_log.contains("--input-format text"), "{args_log}");
+    assert!(args_log.contains("--output-format text"), "{args_log}");
+
+    node.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn agent_not_signed_in_returns_short_actionable_message() {
+    let fixture = Fixture::new("unauth");
+    write_script(
+        &fixture.fake_bin.join("codex"),
+        "#!/bin/sh\necho 'Error: Not logged in. Run `codex login` or set CODEX_API_KEY.' >&2\nexit 1\n",
+    );
+    write_script(
+        &fixture.fake_bin.join("claude"),
+        "#!/bin/sh\necho 'Not logged in · Please run /login'\nexit 1\n",
+    );
+    let mut settings = fixture.folders_settings();
+    settings.agents = AgentsSettings {
+        codex: true,
+        claude: true,
+        timeout_min: 30,
+    };
+    fixture.write_settings(&settings);
+    let engine = fixture.engine();
+    let local = fixture.local_with_engine(&engine, Some(fixture.test_search_path(&[])));
+    let policy: Arc<dyn LocalPolicy> = Arc::new(engine);
+    let mut node = spawn_and_connect(&fixture, policy, local).await;
+
+    let frame = call_tool(
+        &mut node,
+        "c:codex-unauth",
+        "agent_codex",
+        json!({"task": "hello", "cwd": "proj:/"}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(
+        is_error,
+        "unauthenticated codex should be an actionable tool error"
+    );
+    assert!(
+        text.to_ascii_lowercase().contains("not signed in"),
+        "{text}"
+    );
+    assert!(text.contains("codex login"), "{text}");
+    assert!(text.len() < 300, "message should be short: {text}");
+
+    let frame = call_tool(
+        &mut node,
+        "c:claude-unauth",
+        "agent_claude",
+        json!({"task": "hello", "cwd": "proj:/"}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(
+        is_error,
+        "unauthenticated claude should be an actionable tool error"
+    );
+    assert!(
+        text.to_ascii_lowercase().contains("not signed in"),
+        "{text}"
+    );
+    assert!(text.contains("claude"), "{text}");
+    assert!(text.len() < 300, "message should be short: {text}");
+
+    node.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn agent_missing_program_returns_install_message() {
+    let fixture = Fixture::new("agentmissing");
+    let mut settings = fixture.folders_settings();
+    settings.agents = AgentsSettings {
+        codex: true,
+        claude: true,
+        timeout_min: 30,
+    };
+    fixture.write_settings(&settings);
+    let engine = fixture.engine();
+    let local = fixture.local_with_engine(&engine, Some(fixture.fake_bin_only()));
+    let policy: Arc<dyn LocalPolicy> = Arc::new(engine);
+    let mut node = spawn_and_connect(&fixture, policy, local).await;
+
+    for (id, tool, name) in [
+        ("c:codex-missing", "agent_codex", "codex"),
+        ("c:claude-missing", "agent_claude", "claude"),
+    ] {
+        let frame = call_tool(
+            &mut node,
+            id,
+            tool,
+            json!({"task": "hello", "cwd": "proj:/"}),
+        )
+        .await;
+        let (text, is_error) = assert_ok_result(&frame);
+        assert!(
+            is_error,
+            "{tool} missing binary should be a tool error: {text}"
+        );
+        assert!(text.contains("not installed"), "{text}");
+        assert!(text.contains("Install"), "{text}");
+        assert!(text.contains(name), "{text}");
+        assert!(text.len() < 300, "message should be short: {text}");
+    }
+
+    node.handle.shutdown().await;
+}
+
+// ---- routing test ----
+
+struct RecordingExecutor {
+    called: std::sync::Mutex<Vec<String>>,
+}
+
+impl ToolExecutor for RecordingExecutor {
+    fn execute(&self, request: ExecutionRequest) -> ExecutorFuture {
+        self.called
+            .lock()
+            .expect("lock")
+            .push(request.tool_name.clone());
+        Box::pin(async move {
+            let response = tinybot_protocol::McpJsonRpcResponse {
+                jsonrpc: "2.0".to_string(),
+                id: Some(request.mcp.id),
+                result: Some(json!({
+                    "content": [{"type": "text", "text": request.tool_name}],
+                    "isError": false
+                })),
+                error: None,
+                extra: Default::default(),
+            };
+            tinybot_node::executor::ExecutionOutcome::ok(response)
+        })
+    }
+}
+
+#[tokio::test]
+async fn app_executor_routes_native_tools_to_native_and_others_to_screen() {
+    let native = Arc::new(RecordingExecutor {
+        called: std::sync::Mutex::new(Vec::new()),
+    });
+    let screen = Arc::new(RecordingExecutor {
+        called: std::sync::Mutex::new(Vec::new()),
+    });
+    let app = AppExecutor::new(
+        native.clone() as Arc<dyn ToolExecutor>,
+        screen.clone() as Arc<dyn ToolExecutor>,
+    );
+    for (tool, expect_native) in [
+        ("fs_list", true),
+        ("fs_read", true),
+        ("fs_write", true),
+        ("run_exec", true),
+        ("agent_codex", true),
+        ("agent_claude", true),
+        ("screenshot", false),
+        ("click", false),
+    ] {
+        let arguments = serde_json::Map::new();
+        let request = ExecutionRequest {
+            call_id: format!("c:{tool}"),
+            bot: "b".to_string(),
+            origin: Origin::Chat,
+            tool_name: tool.to_string(),
+            arguments: Some(arguments.clone()),
+            mcp: McpToolsCallRequest {
+                jsonrpc: "2.0".to_string(),
+                id: tinybot_protocol::JsonRpcId::Number(1),
+                method: "tools/call".to_string(),
+                params: tinybot_protocol::McpToolsCallParams {
+                    name: tool.to_string(),
+                    arguments: Some(arguments),
+                    extra: Default::default(),
+                },
+                extra: Default::default(),
+            },
+            cancel: CancelToken::new(),
+        };
+        let outcome = app.execute(request).await;
+        assert_eq!(outcome.status, ResultStatus::Ok);
+        let n = native.called.lock().unwrap().len();
+        let s = screen.called.lock().unwrap().len();
+        if expect_native {
+            assert_eq!(n, 1, "{tool}");
+            assert_eq!(s, 0, "{tool}");
+            native.called.lock().unwrap().clear();
+            screen.called.lock().unwrap().clear();
+        } else {
+            assert_eq!(n, 0, "{tool}");
+            assert_eq!(s, 1, "{tool}");
+            native.called.lock().unwrap().clear();
+            screen.called.lock().unwrap().clear();
+        }
+    }
+
+    // NoToolsExecutor remains a valid placeholder screen executor.
+    let fallback = AppExecutor::with_no_screen(native as Arc<dyn ToolExecutor>);
+    let outcome = fallback
+        .execute(ExecutionRequest {
+            call_id: "c:fallback".to_string(),
+            bot: "b".to_string(),
+            origin: Origin::Chat,
+            tool_name: "screenshot".to_string(),
+            arguments: None,
+            mcp: dummy_call_request("screenshot", serde_json::Map::new()),
+            cancel: CancelToken::new(),
+        })
+        .await;
+    let mcp = outcome.mcp.expect("mcp error response");
+    assert!(mcp.error.is_some());
+}

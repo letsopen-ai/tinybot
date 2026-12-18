@@ -196,10 +196,7 @@ pub fn load_settings(path: &Path) -> SettingsState {
     let raw = match fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return SettingsState::closed(format!(
-                "settings file not found at {}; all groups are off",
-                path.display()
-            ));
+            return SettingsState::closed("settings file not found; all groups are off");
         }
         Err(err) => {
             return SettingsState::closed(format!(

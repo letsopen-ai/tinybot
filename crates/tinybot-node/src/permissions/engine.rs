@@ -21,7 +21,7 @@ use super::tools::{
 };
 use super::watcher::{SettingsWatcher, WatcherOptions};
 
-fn default_home_dir() -> Option<PathBuf> {
+pub(crate) fn default_home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
@@ -110,6 +110,10 @@ impl PermissionEngine {
 
     pub fn settings_path(&self) -> &Path {
         &self.settings_path
+    }
+
+    pub fn home_dir(&self) -> Option<&Path> {
+        self.home_dir.as_deref()
     }
 
     pub fn settings_state(&self) -> SettingsState {
@@ -273,8 +277,7 @@ impl PermissionEngine {
                     .unwrap_or(false)
                 {
                     return reject(format!(
-                        "path {} is a directory; fs_write requires a file",
-                        resolved.display()
+                        "path {raw_path} is a directory; fs_write requires a file"
                     ));
                 }
                 Decision::Allow

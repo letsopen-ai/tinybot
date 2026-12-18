@@ -83,11 +83,10 @@ pub fn credential_roots(home_dir: Option<&Path>) -> Vec<PathBuf> {
 pub fn reject_credential_path(candidate: &Path, home_dir: Option<&Path>) -> Result<(), String> {
     for protected in credential_roots(home_dir) {
         if candidate.starts_with(&protected) || protected.starts_with(candidate) {
-            return Err(format!(
-                "credential directory hard reject: {} overlaps protected path {}",
-                candidate.display(),
-                protected.display()
-            ));
+            return Err(
+                "credential directory hard reject: path overlaps a protected credential directory"
+                    .to_string(),
+            );
         }
     }
     Ok(())
@@ -106,10 +105,7 @@ fn expand_home(raw: &str, home_dir: Option<&Path>) -> Result<PathBuf, String> {
     }
     let path = PathBuf::from(raw);
     if !path.is_absolute() {
-        return Err(format!(
-            "folder path {} must be absolute or start with ~/",
-            path.display()
-        ));
+        return Err("folder path must be absolute or start with ~/".to_string());
     }
     Ok(path)
 }
@@ -206,13 +202,13 @@ fn canonicalize_deepest_existing_ancestor(path: &Path) -> Result<PathBuf, String
                 }
             }
             Err(err) => {
-                return Err(format!("cannot inspect path {}: {err}", current.display()));
+                return Err(format!("cannot inspect path: {err}"));
             }
         }
     }
 
-    let canonical = fs::canonicalize(&current)
-        .map_err(|err| format!("cannot canonicalize {}: {err}", current.display()))?;
+    let canonical =
+        fs::canonicalize(&current).map_err(|err| format!("cannot canonicalize path: {err}"))?;
     let mut real = real_on_disk_path(&canonical);
     for component in tail.into_iter().rev() {
         real.push(component);
@@ -376,11 +372,10 @@ fn resolve_input_components(
     validate_relative_segments(raw_relative)?;
     let expanded_root = expand_home(&folder.path, home_dir)?;
     let canonical_root = canonicalize_deepest_existing_ancestor(&expanded_root)
-        .map_err(|err| format!("authorized root {} cannot be resolved: {err}", folder.path))?;
+        .map_err(|err| format!("authorized root for folder '{alias}' cannot be resolved: {err}"))?;
     if !canonical_root.is_dir() {
         return Err(format!(
-            "authorized root {} is not a directory",
-            folder.path
+            "authorized root for folder '{alias}' is not a directory"
         ));
     }
     reject_credential_path(&canonical_root, home_dir)?;
@@ -408,15 +403,15 @@ pub fn authorize_path(
 
     if must_exist {
         let metadata = fs::metadata(&resolved)
-            .map_err(|err| format!("path {} is not accessible: {err}", resolved.display()))?;
+            .map_err(|err| format!("path {raw_path} is not accessible: {err}"))?;
         if require_dir && !metadata.is_dir() {
-            return Err(format!("path {} is not a directory", resolved.display()));
+            return Err(format!("path {raw_path} is not a directory"));
         }
     } else if require_dir {
         let metadata = fs::metadata(&resolved)
-            .map_err(|err| format!("path {} is not accessible: {err}", resolved.display()))?;
+            .map_err(|err| format!("path {raw_path} is not accessible: {err}"))?;
         if !metadata.is_dir() {
-            return Err(format!("path {} is not a directory", resolved.display()));
+            return Err(format!("path {raw_path} is not a directory"));
         }
     }
 
@@ -431,8 +426,7 @@ pub fn authorize_path(
         .collect();
     if matches.is_empty() {
         return Err(format!(
-            "path {} is outside every authorized folder",
-            resolved.display()
+            "path {raw_path} is outside every authorized folder"
         ));
     }
 
@@ -448,8 +442,7 @@ pub fn authorize_path(
         FolderAccess::Write => {
             if matches.iter().any(|root| root.mode != FolderMode::Rw) {
                 return Err(format!(
-                    "folder containing {} is read-only for write access",
-                    resolved.display()
+                    "folder containing {raw_path} is read-only for write access"
                 ));
             }
             Ok(resolved)
