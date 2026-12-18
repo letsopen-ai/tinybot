@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Minimum entitlements for tinyBot and its bundled cua-driver helper under the
+  hardened runtime. The app is not sandboxed; Accessibility and Screen
+  Recording are TCC permissions, not entitlements, and neither process needs
+  JIT, camera, microphone or Apple Events access.
+-->
+<plist version="1.0">
+  <dict/>
+</plist>

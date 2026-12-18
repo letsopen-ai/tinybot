@@ -50,6 +50,19 @@ cargo test --workspace
 
 Both `packages/protocol` and `crates/tinybot-protocol` validate and round-trip the shared vectors in `packages/protocol/test-vectors/frames.json`.
 
+### macOS desktop app
+
+On an Apple silicon Mac with Rust, Node.js 22+ and pnpm 10+, one command builds
+`tinyBot.app` and a `.dmg` with the pinned `cua-driver` inside, then runs the
+self-check:
+
+```sh
+pnpm run package:macos
+```
+
+See [docs/install-macos.md](docs/install-macos.md) for installing the ad-hoc
+build, turning on Accessibility and Screen Recording, and uninstalling it.
+
 ## Pinned UI & desktop versions
 
 - `react-aria-components`: `1.23.0` (shadcn/ui on React Aria base)

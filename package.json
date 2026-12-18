@@ -16,9 +16,11 @@
     "build:web": "pnpm --filter @tinybot/web build",
     "dev:cloud": "pnpm --filter @tinybot/cloud dev",
     "dev:web": "pnpm --filter @tinybot/web dev",
+    "package:macos": "node scripts/package-macos.mjs",
     "deploy": "node scripts/deploy.mjs"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "2.13.1",
     "@types/node": "^24.0.0",
     "cf": "1.2.0",
     "typescript": "^7.1.2",

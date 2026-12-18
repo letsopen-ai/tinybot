@@ -1478,3 +1478,43 @@ fn tool_error_text(result: &Value) -> String {
         })
         .unwrap_or_else(|| result.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PIN_FILE: &str = include_str!("../../cua-driver.pin.json");
+
+    #[test]
+    fn pinned_cua_driver_pin_matches_host_constants() {
+        let pin: Value = serde_json::from_str(PIN_FILE).expect("pin file must be valid JSON");
+        assert_eq!(pin["tag"].as_str(), Some(PINNED_CUA_TAG));
+        assert_eq!(pin["version"].as_str(), Some(PINNED_DRIVER_VERSION));
+        assert_eq!(pin["commit"].as_str(), Some(PINNED_CUA_SHA));
+        assert_eq!(
+            pin["tag"].as_str(),
+            Some(format!("cua-driver-rs-v{PINNED_DRIVER_VERSION}").as_str())
+        );
+        assert_eq!(pin["platform"].as_str(), Some("darwin"));
+        assert_eq!(pin["arch"].as_str(), Some("arm64"));
+        assert_eq!(
+            pin["archive"].as_str(),
+            Some(
+                format!(
+                    "cua-driver-rs-{}-darwin-arm64.tar.gz",
+                    PINNED_DRIVER_VERSION
+                )
+                .as_str()
+            )
+        );
+        assert_eq!(PINNED_CUA_SHA.len(), 40);
+        assert!(PINNED_CUA_SHA.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        let checksum = pin["sha256"].as_str().expect("pin sha256 must be a string");
+        assert_eq!(checksum.len(), 64);
+        assert!(
+            checksum
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        );
+    }
+}

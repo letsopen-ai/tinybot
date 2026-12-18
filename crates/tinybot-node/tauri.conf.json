@@ -11,7 +11,36 @@
     "windows": []
   },
   "bundle": {
-    "active": false,
-    "icon": ["icons/icon.png"]
+    "active": true,
+    "targets": ["app", "dmg"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "publisher": "tinyBot",
+    "copyright": "Copyright © 2026 tinyBot",
+    "category": "Productivity",
+    "shortDescription": "Your agent. Your machine.",
+    "macOS": {
+      "minimumSystemVersion": "13.0",
+      "entitlements": "packaging/macos/entitlements.plist",
+      "dmg": {
+        "appPosition": {
+          "x": 180,
+          "y": 170
+        },
+        "applicationFolderPosition": {
+          "x": 480,
+          "y": 170
+        },
+        "windowSize": {
+          "width": 660,
+          "height": 400
+        }
+      }
+    }
   }
 }

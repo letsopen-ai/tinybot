@@ -79,6 +79,7 @@ Recommendations not adopted by the addendum or the [Phase 0 decisions](decisions
 docs/
   README.md                          this index
   deploy.md                          self-host deploy and device sign-in guide
+  install-macos.md                   build, install, permissions and uninstall the macOS app
   design/
     prd.md                           product requirements
     prd.pdf                          delivered rendering of the PRD
@@ -111,6 +112,8 @@ The PRD and addendum PDFs are the delivered renderings. The Markdown next to the
 Open the prototype at [prototype/app/index.html](prototype/app/index.html). It runs in the current tab. Reload to reset it.
 
 To deploy tinyBot to your own Cloudflare account and sign in from your phone, follow [deploy.md](deploy.md).
+
+To build the macOS desktop app from source, install an ad-hoc build, grant Accessibility and Screen Recording, or uninstall it, follow [install-macos.md](install-macos.md).
 
 ### UI library reports
 

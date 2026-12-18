@@ -1,0 +1,129 @@
+# Install tinyBot on macOS
+
+This page is for building and trying the macOS desktop app from source. The
+build produces `tinyBot.app` and a `.dmg` for Apple silicon Macs (arm64). The
+pinned `cua-driver` is built into the app, so there is nothing else to install.
+
+The app is not signed with an Apple Developer ID yet. The build signs it
+ad-hoc by default, which is enough to try it on the Mac that built it. macOS
+may ask for confirmation the first time the app opens.
+
+## Build
+
+You need:
+
+- macOS 13 or newer
+- an Apple silicon Mac (M-series)
+- Rust (`cargo` and `rustc`)
+- Node.js 22 or newer and pnpm 10 or newer
+
+From the repository root, run:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm run package:macos
+```
+
+This one command downloads the official pinned `cua-driver` macOS release,
+checks its SHA-256 against the value committed in
+`crates/tinybot-node/cua-driver.pin.json`, and stops if it does not match. It
+then builds the Tauri app, puts the `arm64` driver at
+`tinyBot.app/Contents/Helpers/cua-driver`, signs the driver first and the app
+second, creates the dmg, and checks the result. A failed check prints a plain
+message and exits non-zero.
+
+The outputs are:
+
+- `target/release/bundle/macos/tinyBot.app`
+- `target/release/bundle/dmg/tinyBot_0.1.0_aarch64.dmg`
+
+Plain `cargo build`, `cargo test` and the Linux CI job do not need the driver
+and do not run this packaging step.
+
+### Signing and notarization (for maintainers)
+
+By default the build uses an ad-hoc signature. To sign with a real identity,
+set `APPLE_SIGNING_IDENTITY` in the environment; the build then signs the
+driver and app with the hardened runtime and the minimum entitlements in
+`crates/tinybot-node/packaging/macos/entitlements.plist`. If notarization
+credentials are also present in the environment, the build notarizes and
+staples the app and the dmg. Otherwise it prints a message saying notarization
+was skipped. Credentials are never printed.
+
+Supported notarization environment variables are `APPLE_KEYCHAIN_PROFILE`, or
+`APPLE_ID` with `APPLE_PASSWORD` and `APPLE_TEAM_ID`, or `APPLE_API_KEY` with
+`APPLE_API_ISSUER` (and optionally `APPLE_API_KEY_PATH`).
+
+Downloading the official pinned `cua-driver` release and verifying its
+checksum is a deliberate v1 choice. Building the driver from source in every
+package build is left for later.
+
+## Install an ad-hoc build
+
+1. Open `target/release/bundle/dmg/tinyBot_0.1.0_aarch64.dmg`.
+2. Drag `tinyBot` into `Applications`.
+3. Open `tinyBot` from `Applications`. If macOS blocks it because it is not
+   from an identified developer, open **System Settings → Privacy & Security**,
+   scroll to the security message and choose **Open Anyway**.
+
+Do not move the app out of `Applications` after granting permissions; macOS
+records permissions against the app at that location.
+
+## Turn on Accessibility and Screen Recording
+
+tinyBot starts with screen control off. Turn it on from the app:
+
+1. Open the tinyBot settings window from the tray and turn on the **Screen**
+   switch.
+2. Under the macOS permissions section, click **Request Accessibility** and
+   **Request Screen Recording**, and follow the prompts. You can also open
+   **System Settings → Privacy & Security** yourself:
+   - under **Accessibility**, turn on `tinyBot`;
+   - under **Screen Recording**, turn on `tinyBot`.
+3. Return to the tinyBot window. It checks permissions again when it comes to
+   the front and starts the driver once both are granted. If a permission still
+   says **Missing**, click its request button again.
+
+Only `tinyBot` should appear in those lists. If a permission was granted before
+you rebuilt the app, it may show as enabled but still not work until you turn
+it off and on again or grant it again.
+
+## Permissions after an ad-hoc rebuild
+
+An ad-hoc signature changes every time the app is rebuilt. macOS ties
+Accessibility and Screen Recording permission to the code signature, so after
+each ad-hoc rebuild you may have to grant both permissions to `tinyBot`
+again. Move the app to `Applications`, open it, and repeat the permission steps
+above.
+
+## Uninstall
+
+1. Open the tinyBot settings window from the tray and click **Unpair…**, then
+   confirm. Unpair stops the node and the embedded screen driver on this
+   computer. It deletes the node private key from the login keychain (service
+   `ai.letsopen.tinybot`, account `node-ed25519-private-key`) and any file
+   fallback at `~/Library/Application Support/tinyBot/node.key`, and it deletes
+   `~/Library/Application Support/tinyBot/credentials.json`. It does not delete
+   the rest of that folder: `settings.toml`, the audit log and the pause file
+   stay. Also remove this computer in the tinyBot web app; otherwise it will
+   stay listed there.
+2. If you turned on the login item in tinyBot, turn it off now. Then choose
+   **Quit** from the tray menu.
+3. Drag `tinyBot` from `Applications` to the Bin.
+4. If you want to remove the remaining local files, delete
+   `~/Library/Application Support/tinyBot` (this removes settings, the audit
+   log and any leftover credentials). To clear leftover permission entries,
+   open **System Settings → Privacy & Security**, select **Accessibility** and
+   **Screen Recording**, and remove the old `tinyBot` entry if macOS still lists
+   it.
+
+If you already deleted the app without clicking **Unpair…**, its private key
+may still be in your login keychain. Open **Keychain Access**, find the login
+keychain item with service `ai.letsopen.tinybot` and account
+`node-ed25519-private-key`, and delete it. Then delete
+`~/Library/Application Support/tinyBot` if it still exists, and remove the
+computer in the tinyBot web app. If you had turned on the login item, also
+remove `~/Library/LaunchAgents/ai.letsopen.tinybot.plist` if it is still there.
+
+The app does not install a login item by default; if you turned it on in
+tinyBot, turn it off before deleting the app.
