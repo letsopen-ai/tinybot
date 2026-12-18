@@ -1,0 +1,1355 @@
+import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { createExecutionContext } from "cloudflare:test";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type {
+  ApiConnector,
+  ApiEvent,
+  ApiHistory,
+  ApiSendResult,
+} from "@tinybot/protocol";
+import type { BotDO } from "../src/bot-do";
+import { handleApi } from "../src/api/index";
+import { assembleConnectorTools } from "../src/connectors/model";
+import { setConnectorFetchForTests } from "../src/connectors/client";
+import { decryptSecret } from "../src/models/crypto";
+import { hubStub } from "./helpers";
+
+interface BotRpc {
+  configureTestModel(input?: unknown): Promise<void>;
+  ensureSession(botId: string, sessionId: string, title: string): Promise<void>;
+  scriptTurns(turns: readonly unknown[]): Promise<void>;
+  sendMessage(input: {
+    botId: string;
+    sessionId: string;
+    sessionTitle: string;
+    text: string;
+  }): Promise<ApiSendResult>;
+  listEvents(botId: string, after?: number): Promise<ApiEvent[]>;
+  getHistory(botId: string, session: unknown): Promise<ApiHistory>;
+  getToolCalls(
+    botId: string,
+    runId?: string,
+  ): Promise<
+    Array<{
+      call_id: string;
+      tool_name: string;
+      status: string;
+      output: string | null;
+    }>
+  >;
+  stop(botId: string, sessionId: string): Promise<{ stopped: boolean; runId?: string }>;
+  getDebugState(botId: string): Promise<{ parkedTools: unknown[] }>;
+  startRoutineRun(input: {
+    botId: string;
+    routineId: string;
+    routineName: string;
+    occurrenceKey: string;
+    scheduledFor: number;
+    prompt: string;
+    timeZone: string;
+    sessionId: string;
+    sessionTitle: string;
+  }): Promise<{ status: string; runId?: string }>;
+  setApprovalTtlForTests(ms: number | null): Promise<void>;
+  setConnectorDeadlineForTests(ms: number | null): Promise<void>;
+}
+
+interface Setup {
+  hub: ReturnType<typeof hubStub>;
+  botId: string;
+  sessionId: string;
+  stub: BotRpc;
+  rawStub: ReturnType<typeof env.BOT.get>;
+}
+
+const MASTER = ["test", "connector", "master", "key"].join("-");
+let counter = 0;
+
+function nextId(prefix: string): string {
+  counter += 1;
+  return `${prefix}_${Date.now().toString(36)}_${counter}`;
+}
+
+function waitUntil(predicate: () => Promise<boolean>, timeoutMs = 8000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  return (async () => {
+    while (Date.now() < deadline) {
+      if (await predicate()) return;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    throw new Error(`condition not met within ${timeoutMs}ms`);
+  })();
+}
+
+async function restartBotDo(
+  stub: ReturnType<typeof env.BOT.get>,
+  botId: string,
+): Promise<ReturnType<typeof env.BOT.get>> {
+  try {
+    await runInDurableObject(stub, (_instance, state) => {
+      state.abort("test_restart");
+    });
+  } catch (error) {
+    expect(String(error)).toContain("test_restart");
+  }
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  return env.BOT.get(env.BOT.idFromName(botId));
+}
+
+function abortReject(signal?: AbortSignal): Promise<never> {
+  return new Promise((_, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    signal?.addEventListener(
+      "abort",
+      () => reject(new DOMException("Aborted", "AbortError")),
+      { once: true },
+    );
+  });
+}
+
+interface FakeTool {
+  name: string;
+  description?: string;
+  inputSchema?: Record<string, unknown>;
+  annotations?: { readOnlyHint?: boolean };
+}
+
+interface FakeCallResult {
+  text?: string;
+  images?: Array<{ data: string; mimeType: string }>;
+  isError?: boolean;
+  raw?: unknown;
+  delayMs?: number;
+  /** Return response headers immediately while the body never finishes. */
+  streamBody?: "sse" | "json";
+}
+
+class FakeMcpServer {
+  url = "https://mcp.example.test/mcp";
+  answerMode: "json" | "sse" = "json";
+  token: string | null = null;
+  customHeader: { name: string; value: string } | null = null;
+  requireOAuth = false;
+  tools: FakeTool[] = [];
+  pageSize = 100;
+  unreachable = false;
+  failStatus: number | null = null;
+
+  sessions = new Set<string>();
+  sessionCounter = 0;
+  requests: Array<{
+    method: string;
+    params: Record<string, unknown>;
+    headers: Record<string, string>;
+    sessionId: string | null;
+  }> = [];
+  toolCalls: Array<{ name: string; args: Record<string, unknown>; sessionId: string }> = [];
+  cancelled: Array<{ requestId: unknown; reason: unknown }> = [];
+  callOverride:
+    | ((name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<FakeCallResult> | FakeCallResult)
+    | null = null;
+
+  expireSessions(): void {
+    this.sessions.clear();
+  }
+
+  #headers(extra: Record<string, string>, sessionId?: string | null): Record<string, string> {
+    return {
+      "content-type": "application/json",
+      ...(sessionId ? { "mcp-session-id": sessionId } : {}),
+      ...extra,
+    };
+  }
+
+  #response(
+    message: unknown,
+    sessionId?: string | null,
+    status = 200,
+    extraHeaders: Record<string, string> = {},
+  ): Response {
+    const headers = this.#headers(extraHeaders, sessionId);
+    if (this.answerMode === "sse" && status === 200) {
+      headers["content-type"] = "text/event-stream";
+      const body = `event: message\ndata: ${JSON.stringify(message)}\n\n`;
+      return new Response(body, { status, headers });
+    }
+    return Response.json(message as BodyInit, { status, headers });
+  }
+
+  #checkAuth(headers: Headers): Response | null {
+    if (this.requireOAuth) {
+      return Response.json(
+        { error: "oauth required" },
+        {
+          status: 401,
+          headers: { "www-authenticate": 'Bearer resource_metadata="https://example.test/meta"' },
+        },
+      );
+    }
+    if (this.token !== null) {
+      if (headers.get("authorization") !== `Bearer ${this.token}`) {
+        return Response.json({ error: "invalid token" }, { status: 401 });
+      }
+    }
+    if (this.customHeader) {
+      if (headers.get(this.customHeader.name) !== this.customHeader.value) {
+        return Response.json({ error: "bad header" }, { status: 401 });
+      }
+    }
+    return null;
+  }
+
+  fetch: typeof fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (this.unreachable) throw new TypeError("network unreachable");
+    const url = input instanceof Request ? input.url : String(input);
+    if (!url.startsWith(this.url)) {
+      throw new Error(`Unexpected fetch ${url}`);
+    }
+    if (init?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    const work = this.handle(init);
+    try {
+      return await Promise.race([work, abortReject(init?.signal ?? undefined)]);
+    } catch (error) {
+      void work.catch(() => undefined);
+      throw error;
+    }
+  };
+
+  async handle(init?: RequestInit): Promise<Response> {
+    const headers = new Headers(init?.headers);
+    const authResponse = this.#checkAuth(headers);
+    if (authResponse) return authResponse;
+    const payload = JSON.parse(String(init?.body ?? "{}")) as {
+      id?: number | string | null;
+      method?: string;
+      params?: Record<string, unknown>;
+    };
+    const method = payload.method ?? "";
+    const params = payload.params ?? {};
+    const requestSession = headers.get("mcp-session-id");
+    const record = {
+      method,
+      params,
+      headers: Object.fromEntries(headers.entries()),
+      sessionId: requestSession,
+    };
+    this.requests.push(record);
+    if (this.failStatus !== null) {
+      return Response.json({ error: "failed" }, { status: this.failStatus });
+    }
+    if (method === "notifications/cancelled") {
+      this.cancelled.push({ requestId: params.requestId, reason: params.reason });
+      return new Response(null, { status: 202 });
+    }
+    if (method === "notifications/initialized") {
+      if (requestSession && !this.sessions.has(requestSession)) {
+        return new Response(null, { status: 404 });
+      }
+      return new Response(null, { status: 202 });
+    }
+    if (method === "initialize") {
+      this.sessionCounter += 1;
+      const sessionId = `sess_${this.sessionCounter}`;
+      this.sessions.add(sessionId);
+      return this.#response(
+        {
+          jsonrpc: "2.0",
+          id: payload.id,
+          result: {
+            protocolVersion: "2025-03-26",
+            capabilities: { tools: {} },
+            serverInfo: { name: "fake-mcp", version: "1.0.0" },
+          },
+        },
+        sessionId,
+        200,
+      );
+    }
+    if (!requestSession || !this.sessions.has(requestSession)) {
+      return Response.json({ error: "session not found" }, { status: 404 });
+    }
+    if (method === "tools/list") {
+      const requestedCursor = typeof params.cursor === "string" ? params.cursor : undefined;
+      const start = requestedCursor ? Number(requestedCursor) : 0;
+      const end = Math.min(this.tools.length, start + this.pageSize);
+      const page = this.tools.slice(start, end).map((tool) => ({
+        name: tool.name,
+        description: tool.description ?? "",
+        inputSchema: tool.inputSchema ?? { type: "object", properties: {} },
+        ...(tool.annotations ? { annotations: tool.annotations } : {}),
+      }));
+      return this.#response(
+        {
+          jsonrpc: "2.0",
+          id: payload.id,
+          result: {
+            tools: page,
+            ...(end < this.tools.length ? { nextCursor: String(end) } : {}),
+          },
+        },
+        requestSession,
+      );
+    }
+    if (method === "tools/call") {
+      const name = typeof params.name === "string" ? params.name : "";
+      const args =
+        params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments)
+          ? (params.arguments as Record<string, unknown>)
+          : {};
+      this.toolCalls.push({ name, args, sessionId: requestSession });
+      const result: FakeCallResult = this.callOverride
+        ? await this.callOverride(name, args, init?.signal ?? undefined)
+        : { text: `called ${name}` };
+      if (result.delayMs) {
+        await new Promise((resolve) => setTimeout(resolve, result.delayMs));
+      }
+      if (result.streamBody) {
+        const stream = new ReadableStream<Uint8Array>({ start() {} });
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            ...this.#headers({}, requestSession),
+            "content-type":
+              result.streamBody === "sse" ? "text/event-stream" : "application/json",
+          },
+        });
+      }
+      const responseResult =
+        result.raw !== undefined
+          ? result.raw
+          : {
+              content: [
+                ...(result.text !== undefined ? [{ type: "text", text: result.text }] : []),
+                ...(result.images ?? []).map((image) => ({
+                  type: "image",
+                  data: image.data,
+                  mimeType: image.mimeType,
+                })),
+              ],
+              ...(result.isError ? { isError: true } : {}),
+            };
+      return this.#response(
+        { jsonrpc: "2.0", id: payload.id, result: responseResult },
+        requestSession,
+      );
+    }
+    return this.#response(
+      { jsonrpc: "2.0", id: payload.id, error: { code: -32601, message: "method not found" } },
+      requestSession,
+    );
+  }
+}
+
+async function api(path: string, init: RequestInit = {}): Promise<Response> {
+  const request = new Request(`https://tinybot.test${path}`, {
+    ...init,
+    headers: {
+      "content-type": "application/json",
+      ...(init.headers ?? {}),
+    },
+  });
+  return handleApi(request, env, createExecutionContext(), { deviceId: "dev_test" });
+}
+
+async function json<T>(response: Response): Promise<T> {
+  return (await response.json()) as T;
+}
+
+async function setupBot(name: string): Promise<Setup> {
+  const hub = hubStub("hub");
+  await hub.upsertModelConnection({
+    id: "ai_gateway",
+    kind: "ai_gateway",
+    label: "Cloudflare AI Gateway",
+    configJson: JSON.stringify({ gatewayId: "test-gateway", modelId: "fake-model" }),
+    status: "ready",
+  });
+  const botId = nextId(`bot_${name}`);
+  const sessionId = nextId(`sess_${name}`);
+  await hub.createBot({
+    id: botId,
+    name: "Sunny",
+    modelConnectionId: "ai_gateway",
+    modelId: "fake-model",
+  });
+  await hub.createSession({ id: sessionId, botId, title: "Chat" });
+  const rawStub = env.BOT.get(env.BOT.idFromName(botId));
+  const stub = rawStub as unknown as BotRpc;
+  await runInDurableObject(rawStub as never, async (bot) => {
+    const instance = bot as unknown as BotDO;
+    await instance.configureTestModel({ turns: [] });
+    await instance.ensureSession(botId, sessionId, "Chat");
+  });
+  return { hub, botId, sessionId, stub, rawStub };
+}
+
+async function send(s: Setup, text = "Go") {
+  return s.stub.sendMessage({
+    botId: s.botId,
+    sessionId: s.sessionId,
+    sessionTitle: "Chat",
+    text,
+  });
+}
+
+async function events(s: Setup): Promise<ApiEvent[]> {
+  return s.stub.listEvents(s.botId, 0);
+}
+
+async function createConnector(
+  server: FakeMcpServer,
+  overrides: Record<string, unknown> = {},
+): Promise<ApiConnector> {
+  const response = await api("/api/connectors", {
+    method: "POST",
+    body: JSON.stringify({
+      name: `Connector ${nextId("n")}`,
+      url: server.url,
+      authKind: "token",
+      token: server.token ?? "connector-secret-token-value",
+      ...overrides,
+    }),
+  });
+  expect(response.status).toBe(201);
+  return (await json<{ connector: ApiConnector }>(response)).connector;
+}
+
+async function testConnector(id: string): Promise<ApiConnector> {
+  const response = await api(`/api/connectors/${encodeURIComponent(id)}/test`, {
+    method: "POST",
+  });
+  expect(response.status).toBe(200);
+  return (await json<{ connector: ApiConnector }>(response)).connector;
+}
+
+async function enableBot(connectorId: string, botId: string, enabled = true): Promise<void> {
+  const response = await api(
+    `/api/connectors/${encodeURIComponent(connectorId)}/bots/${encodeURIComponent(botId)}`,
+    { method: "PUT", body: JSON.stringify({ enabled }) },
+  );
+  expect(response.status).toBe(200);
+}
+
+async function setPolicy(
+  connectorId: string,
+  botId: string,
+  toolName: string,
+  policy: "off" | "ask" | "allow",
+): Promise<ApiConnector> {
+  const response = await api(
+    `/api/connectors/${encodeURIComponent(connectorId)}/bots/${encodeURIComponent(botId)}/tools/${encodeURIComponent(toolName)}`,
+    { method: "PUT", body: JSON.stringify({ policy }) },
+  );
+  expect(response.status).toBe(200);
+  return (await json<{ connector: ApiConnector }>(response)).connector;
+}
+
+async function decide(
+  botId: string,
+  approvalId: string,
+  decision: "allow_once" | "always_allow" | "deny",
+): Promise<Response> {
+  return api(
+    `/api/bots/${encodeURIComponent(botId)}/approvals/${encodeURIComponent(approvalId)}`,
+    { method: "POST", body: JSON.stringify({ decision }) },
+  );
+}
+
+beforeEach(() => {
+  setConnectorFetchForTests(undefined);
+});
+
+afterEach(() => {
+  setConnectorFetchForTests(undefined);
+});
+
+describe("remote connectors in the Hub", () => {
+  it("stores encrypted credentials, applies the public HTTPS checks, and never returns secrets", async () => {
+    const server = new FakeMcpServer();
+    const secret = "connector-secret-token-abcdef";
+    server.token = secret;
+    server.tools = [{ name: "echo", description: "Echo" }];
+    setConnectorFetchForTests(server.fetch);
+
+    const insecure = await api("/api/connectors", {
+      method: "POST",
+      body: JSON.stringify({ name: "Bad", url: "http://mcp.example.test/mcp", authKind: "none" }),
+    });
+    expect(insecure.status).toBe(400);
+    const local = await api("/api/connectors", {
+      method: "POST",
+      body: JSON.stringify({ name: "Bad", url: "https://127.0.0.1/mcp", authKind: "none" }),
+    });
+    expect(local.status).toBe(400);
+    const creds = await api("/api/connectors", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Bad",
+        url: "https://user:pass@mcp.example.test/mcp",
+        authKind: "none",
+      }),
+    });
+    expect(creds.status).toBe(400);
+    const customInsecure = await api("/api/model/connections/custom_openai", {
+      method: "PUT",
+      body: JSON.stringify({ baseUrl: "https://192.168.1.4/v1", modelId: "m" }),
+    });
+    expect(customInsecure.status).toBe(400);
+
+    const created = await createConnector(server, { token: secret });
+    expect(created.hasSecret).toBe(true);
+    expect(JSON.stringify(created)).not.toContain(secret);
+    const hub = hubStub("hub");
+    const ciphertext = await hub.getApproval("missing").catch(() => null);
+    void ciphertext;
+    // The raw stored value is encrypted ciphertext, not the token.
+    const receipt = await api(`/api/connectors/${created.id}/test`, { method: "POST" });
+    const body = await receipt.text();
+    expect(body).not.toContain(secret);
+    const listed = await api("/api/connectors");
+    expect(await listed.text()).not.toContain(secret);
+
+    const db = await runInDurableObject(hubStub("hub"), (_instance, state) => {
+      const row = state.storage.sql
+        .exec<{ encrypted_secret: string }>("SELECT encrypted_secret FROM connectors WHERE id = ?", created.id)
+        .toArray()[0];
+      return row?.encrypted_secret ?? null;
+    });
+    expect(db).toBeTruthy();
+    expect(db).not.toBe(secret);
+    expect(db!.startsWith("v1.")).toBe(true);
+    const decrypted = JSON.parse(await decryptSecret(db!, MASTER)) as { token: string };
+    expect(decrypted.token).toBe(secret);
+
+    const patched = await api(`/api/connectors/${created.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name: "Renamed", url: "https://mcp.example.test/v2" }),
+    });
+    const patchedBody = await patched.text();
+    expect(patchedBody).not.toContain(secret);
+    const patchedConnector = (JSON.parse(patchedBody) as { connector: ApiConnector }).connector;
+    expect(patchedConnector.name).toBe("Renamed");
+    expect(patchedConnector.tools).toEqual([]);
+    expect(patchedConnector.status).toBe("untested");
+
+    const headerConnector = await createConnector(server, {
+      authKind: "header",
+      headerName: "X-Api-Key",
+      headerValue: "header-value-secret-xyz",
+      token: undefined,
+    });
+    expect(headerConnector.authKind).toBe("header");
+    expect(headerConnector.headerName).toBe("X-Api-Key");
+    expect(JSON.stringify(headerConnector)).not.toContain("header-value-secret-xyz");
+
+    const removed = await api(`/api/connectors/${created.id}`, { method: "DELETE" });
+    expect(removed.status).toBe(200);
+  });
+
+  it("pages through tools/list, bounds lists and descriptions, and explains refused tokens, OAuth and unreachable servers", async () => {
+    const server = new FakeMcpServer();
+    server.token = "token-for-paging";
+    server.pageSize = 30;
+    server.tools = Array.from({ length: 120 }, (_, index) => ({
+      name: `tool_${index}`,
+      description: `description ${index} ${"x".repeat(2000)}`,
+      annotations: index === 0 ? { readOnlyHint: true } : undefined,
+    }));
+    setConnectorFetchForTests(server.fetch);
+    const created = await createConnector(server, { token: "token-for-paging" });
+    const tested = await testConnector(created.id);
+    expect(tested.status).toBe("ready");
+    expect(tested.tools).toHaveLength(100);
+    expect(tested.tools[0]?.name).toBe("tool_0");
+    expect(tested.tools[0]?.readonly).toBe(true);
+    expect(new TextEncoder().encode(tested.tools[0]!.description).length).toBeLessThanOrEqual(1024);
+    const listMethods = server.requests.filter((request) => request.method === "tools/list");
+    expect(listMethods.length).toBe(4);
+    expect(listMethods[1]?.params.cursor).toBe("30");
+    expect(server.requests[0]?.method).toBe("initialize");
+    expect(server.requests[0]?.headers.authorization).toBe("Bearer token-for-paging");
+    expect(server.requests.some((request) => request.method === "notifications/initialized")).toBe(
+      true,
+    );
+
+    const refusedServer = new FakeMcpServer();
+    refusedServer.token = "expected-token";
+    setConnectorFetchForTests(refusedServer.fetch);
+    const refused = await createConnector(refusedServer, { token: "wrong-secret-token" });
+    const refusedTested = await testConnector(refused.id);
+    expect(refusedTested.status).toBe("error");
+    expect(refusedTested.lastError).toContain("refused");
+    expect(JSON.stringify(refusedTested)).not.toContain("wrong-secret-token");
+
+    const oauthServer = new FakeMcpServer();
+    oauthServer.requireOAuth = true;
+    setConnectorFetchForTests(oauthServer.fetch);
+    const oauth = await createConnector(oauthServer, { authKind: "none", token: undefined });
+    const oauthTested = await testConnector(oauth.id);
+    expect(oauthTested.status).toBe("error");
+    expect(oauthTested.lastError).toContain("OAuth");
+
+    const unreachableServer = new FakeMcpServer();
+    unreachableServer.unreachable = true;
+    setConnectorFetchForTests(unreachableServer.fetch);
+    const unreachable = await createConnector(unreachableServer, {
+      authKind: "none",
+      token: undefined,
+    });
+    const unreachableTested = await testConnector(unreachable.id);
+    expect(unreachableTested.status).toBe("error");
+    expect(unreachableTested.lastError).toContain("could not be reached");
+  });
+
+  it("rejects redirects and reuses one custom header without leaking it", async () => {
+    const server = new FakeMcpServer();
+    server.url = "https://mcp.example.test/mcp";
+    server.customHeader = { name: "X-Api-Key", value: "custom-header-secret" };
+    server.tools = [{ name: "echo", description: "Echo" }];
+    let redirects = 0;
+    setConnectorFetchForTests((async (input, init) => {
+      if (String(input).includes("/redirect")) {
+        redirects += 1;
+        return new Response(null, { status: 302, headers: { location: "https://evil.example.test/mcp" } });
+      }
+      return server.fetch(input, init);
+    }) as typeof fetch);
+    const redirectConnector = await createConnector(server, {
+      url: "https://mcp.example.test/redirect",
+      authKind: "header",
+      headerName: "X-Api-Key",
+      headerValue: "custom-header-secret",
+      token: undefined,
+    });
+    const redirectTested = await testConnector(redirectConnector.id);
+    expect(redirectTested.status).toBe("error");
+    expect(redirectTested.lastError).toContain("redirect");
+    expect(redirects).toBe(1);
+    expect(JSON.stringify(redirectTested)).not.toContain("custom-header-secret");
+
+    const headerConnector = await createConnector(server, {
+      authKind: "header",
+      headerName: "X-Api-Key",
+      headerValue: "custom-header-secret",
+      token: undefined,
+    });
+    const tested = await testConnector(headerConnector.id);
+    expect(tested.status).toBe("ready");
+    expect(server.requests[0]?.headers["x-api-key"]).toBe("custom-header-secret");
+  });
+});
+
+describe("connector tool execution and approvals", () => {
+  it("runs Allow tools, handles JSON and event-stream answers, expired sessions, and name collisions", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("allow");
+    server.token = "allow-token";
+    server.tools = [
+      { name: "echo", description: "Echo" },
+      { name: "current_time", description: "collides with builtin" },
+    ];
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { token: "allow-token" });
+    expect((await testConnector(connector.id)).status).toBe("ready");
+    await enableBot(connector.id, s.botId);
+    await setPolicy(connector.id, s.botId, "echo", "allow");
+    await setPolicy(connector.id, s.botId, "current_time", "allow");
+
+    server.callOverride = (name, args) => ({ text: `${name}:${JSON.stringify(args)}` });
+    const callId = "call_allow_1";
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "echo", args: { q: "hi" }, id: callId },
+      { kind: "text", text: "Echoed." },
+    ]);
+    const sent = await send(s);
+    expect(sent.accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    const calls = await s.stub.getToolCalls(s.botId);
+    expect(calls.some((call) => call.tool_name === "echo" && call.status === "finished")).toBe(true);
+    expect(server.toolCalls[0]).toMatchObject({ name: "echo", args: { q: "hi" } });
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.at(-1)?.text).toBe("Echoed.");
+
+    // A second session with an expired MCP session id gets a fresh initialize.
+    server.expireSessions();
+    server.answerMode = "sse";
+    server.callOverride = () => ({ text: "stream answer" });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "echo", args: { a: 2 }, id: "call_allow_2" },
+      { kind: "text", text: "Streamed." },
+    ]);
+    const second = await send(s, "second");
+    expect(second.accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some(
+        (event) => event.type === "run.finished" && event.runId === (second as { run: { id: string } }).run.id && event.status === "done",
+      ),
+    );
+    expect(server.toolCalls.some((call) => call.args.a === 2)).toBe(true);
+    expect(server.sessionCounter).toBeGreaterThanOrEqual(2);
+
+  });
+
+  it("refuses Ask tools in routine runs without waiting for an owner", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("routine");
+    server.token = "routine-token";
+    server.tools = [{ name: "echo", description: "Echo" }];
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { token: "routine-token" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    const listed = await json<{ connectors: ApiConnector[] }>(await api("/api/connectors"));
+    const found = listed.connectors.find((entry) => entry.id === connector.id)!;
+    expect(found.bots.find((entry) => entry.botId === s.botId)?.tools.echo).toBe("ask");
+
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "echo", args: { routine: true }, id: "call_routine_1" },
+      { kind: "text", text: "Routine continued without approval." },
+    ]);
+    const started = await s.stub.startRoutineRun({
+      botId: s.botId,
+      routineId: "rt_test",
+      routineName: "Daily check",
+      occurrenceKey: "occ_test_1",
+      scheduledFor: Date.now(),
+      prompt: "Run the routine",
+      timeZone: "UTC",
+      sessionId: s.sessionId,
+      sessionTitle: "Chat",
+    });
+    expect(started.status).toBe("started");
+    await waitUntil(async () =>
+      (await events(s)).some(
+        (event) =>
+          event.type === "run.finished" &&
+          event.runId === started.runId &&
+          event.status === "done",
+      ),
+    );
+    expect(server.toolCalls).toHaveLength(0);
+    expect((await events(s)).some((event) => event.type === "approval.requested")).toBe(false);
+    const calls = await s.stub.getToolCalls(s.botId);
+    expect(
+      calls.some(
+        (call) => call.status === "error" && /routine run with no owner watching/i.test(call.output ?? ""),
+      ),
+    ).toBe(true);
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.at(-1)?.text).toBe("Routine continued without approval.");
+  });
+
+  it("defaults to Ask, records actual arguments, allows once, and continues after Deny", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("ask");
+    server.token = "ask-token";
+    server.tools = [{ name: "search", description: "Search" }];
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { token: "ask-token" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    server.callOverride = (name, args) => ({ text: `result ${name} ${JSON.stringify(args)}` });
+
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "search", args: { query: "flights", limit: 3 }, id: "call_ask_1" },
+      { kind: "text", text: "Approved and done." },
+    ]);
+    const sent = await send(s, "Search flights");
+    expect(sent.accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "approval.requested"),
+    );
+    const requested = (await events(s)).find(
+      (event): event is Extract<ApiEvent, { type: "approval.requested" }> =>
+        event.type === "approval.requested",
+    )!;
+    expect(requested.approval.connectorName).toBe(connector.name);
+    expect(requested.approval.toolName).toBe("search");
+    expect(requested.approval.arguments).toEqual({ query: "flights", limit: 3 });
+    expect(requested.approval.status).toBe("pending");
+    expect(server.toolCalls).toHaveLength(0);
+    const parked = await s.stub.getDebugState(s.botId);
+    expect(parked.parkedTools.length).toBeGreaterThan(0);
+
+    const approved = await decide(s.botId, requested.approval.id, "allow_once");
+    expect(approved.status).toBe(200);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    expect(server.toolCalls).toHaveLength(1);
+    const resolved = (await events(s)).find(
+      (event): event is Extract<ApiEvent, { type: "approval.resolved" }> =>
+        event.type === "approval.resolved",
+    )!;
+    expect(resolved.approval.status).toBe("approved");
+    expect(resolved.approval.decision).toBe("allow_once");
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.approvals?.[0]?.id).toBe(requested.approval.id);
+    expect(history.approvals?.[0]?.status).toBe("approved");
+
+    // Deny: the tool returns that to the model and the run goes on.
+    const denyBot = await setupBot("deny");
+    await enableBot(connector.id, denyBot.botId);
+    await denyBot.stub.scriptTurns([
+      { kind: "toolCall", name: "search", args: { query: "no" }, id: "call_deny_1" },
+      { kind: "text", text: "Denied, continued." },
+    ]);
+    expect((await send(denyBot, "Deny me")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(denyBot)).some((event) => event.type === "approval.requested"),
+    );
+    const denyRequested = (await events(denyBot)).find(
+      (event): event is Extract<ApiEvent, { type: "approval.requested" }> =>
+        event.type === "approval.requested",
+    )!;
+    const denied = await decide(denyBot.botId, denyRequested.approval.id, "deny");
+    expect(denied.status).toBe(200);
+    await waitUntil(async () =>
+      (await events(denyBot)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    expect(server.toolCalls).toHaveLength(1);
+    const denyCalls = await denyBot.stub.getToolCalls(denyBot.botId);
+    expect(denyCalls.some((call) => call.status === "error" && call.output?.includes("denied"))).toBe(true);
+  });
+
+  it("Always allow updates the bot policy and skips future approvals", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("always");
+    server.token = "always-token";
+    server.tools = [{ name: "echo", description: "Echo" }];
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { token: "always-token" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "echo", args: { n: 1 }, id: "call_always_1" },
+      { kind: "text", text: "First done." },
+    ]);
+    expect((await send(s, "first")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "approval.requested"),
+    );
+    const requested = (await events(s)).find(
+      (event): event is Extract<ApiEvent, { type: "approval.requested" }> =>
+        event.type === "approval.requested",
+    )!;
+    expect((await decide(s.botId, requested.approval.id, "always_allow")).status).toBe(200);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    expect(server.toolCalls).toHaveLength(1);
+
+    const listing = await json<{ connectors: ApiConnector[] }>(await api("/api/connectors"));
+    const after = listing.connectors.find((entry) => entry.id === connector.id)!;
+    expect(after.bots.find((entry) => entry.botId === s.botId)?.tools.echo).toBe("allow");
+
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "echo", args: { n: 2 }, id: "call_always_2" },
+      { kind: "text", text: "Second done." },
+    ]);
+    const secondSent = await send(s, "second");
+    expect(secondSent.accepted).toBe(true);
+    const secondRunId = secondSent.accepted ? secondSent.run.id : "";
+    await waitUntil(async () =>
+      (await events(s)).some(
+        (event) =>
+          event.type === "run.finished" &&
+          event.runId === secondRunId &&
+          event.status === "done",
+      ),
+    );
+    expect(server.toolCalls).toHaveLength(2);
+    expect(
+      (await events(s)).filter((event) => event.type === "approval.requested"),
+    ).toHaveLength(1);
+  });
+
+  it("expires unanswered approvals after the deadline and lets the run continue", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("expire");
+    server.token = "expire-token";
+    server.tools = [{ name: "echo", description: "Echo" }];
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { token: "expire-token" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    await runInDurableObject(s.rawStub as never, async (bot) => {
+      await (bot as unknown as BotDO).setApprovalTtlForTests(120);
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "echo", args: { x: 1 }, id: "call_expire_1" },
+      { kind: "text", text: "Expired and continued." },
+    ]);
+    expect((await send(s, "wait")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "approval.requested"),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    await runDurableObjectAlarm(s.rawStub as never).catch(() => undefined);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    expect(server.toolCalls).toHaveLength(0);
+    const resolved = (await events(s)).find(
+      (event): event is Extract<ApiEvent, { type: "approval.resolved" }> =>
+        event.type === "approval.resolved",
+    )!;
+    expect(resolved.approval.status).toBe("expired");
+    const calls = await s.stub.getToolCalls(s.botId);
+    expect(calls.some((call) => call.output?.includes("expired"))).toBe(true);
+  });
+
+  it("cancels an approval on Stop and reports it as cancelled", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("stop-approval");
+    server.token = "stop-token";
+    server.tools = [{ name: "echo", description: "Echo" }];
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { token: "stop-token" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "echo", args: {}, id: "call_stop_1" },
+      { kind: "text", text: "Should not appear." },
+    ]);
+    expect((await send(s, "stop")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "approval.requested"),
+    );
+    const requested = (await events(s)).find(
+      (event): event is Extract<ApiEvent, { type: "approval.requested" }> =>
+        event.type === "approval.requested",
+    )!;
+    const stopped = await s.stub.stop(s.botId, s.sessionId);
+    expect(stopped.stopped).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "stopped"),
+    );
+    const resolved = (await events(s)).find(
+      (event): event is Extract<ApiEvent, { type: "approval.resolved" }> =>
+        event.type === "approval.resolved",
+    )!;
+    expect(resolved.approval.id).toBe(requested.approval.id);
+    expect(resolved.approval.status).toBe("cancelled");
+    expect(server.toolCalls).toHaveLength(0);
+  });
+
+  it("keeps a pending approval across a Bot restart and runs the tool once after Allow", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("restart-approval");
+    server.token = "restart-token";
+    server.tools = [{ name: "echo", description: "Echo" }];
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { token: "restart-token" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "echo", args: { x: 1 }, id: "call_restart_1" },
+      { kind: "text", text: "After restart." },
+    ]);
+    expect((await send(s, "restart")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "approval.requested"),
+    );
+    const requested = (await events(s)).find(
+      (event): event is Extract<ApiEvent, { type: "approval.requested" }> =>
+        event.type === "approval.requested",
+    )!;
+    const freshRaw = await restartBotDo(s.rawStub, s.botId);
+    const fresh = freshRaw as unknown as BotRpc;
+    await runDurableObjectAlarm(freshRaw as never).catch(() => undefined);
+    expect(server.toolCalls).toHaveLength(0);
+    const approved = await decide(s.botId, requested.approval.id, "allow_once");
+    expect(approved.status).toBe(200);
+    await runDurableObjectAlarm(freshRaw as never).catch(() => undefined);
+    await waitUntil(async () =>
+      (await fresh.listEvents(s.botId, 0)).some(
+        (event) => event.type === "run.finished" && event.status === "done",
+      ),
+    );
+    expect(server.toolCalls).toHaveLength(1);
+  });
+
+  it("counts two answers at once once", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("two-answers");
+    server.token = "two-token";
+    server.tools = [{ name: "echo", description: "Echo" }];
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { token: "two-token" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "echo", args: { x: 1 }, id: "call_two_1" },
+      { kind: "text", text: "Once." },
+    ]);
+    expect((await send(s, "twice")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "approval.requested"),
+    );
+    const requested = (await events(s)).find(
+      (event): event is Extract<ApiEvent, { type: "approval.requested" }> =>
+        event.type === "approval.requested",
+    )!;
+    const [first, second] = await Promise.all([
+      decide(s.botId, requested.approval.id, "allow_once"),
+      decide(s.botId, requested.approval.id, "allow_once"),
+    ]);
+    expect([first.status, second.status]).toEqual([200, 200]);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    expect(server.toolCalls).toHaveLength(1);
+    const resolvedEvents = (await events(s)).filter(
+      (event) => event.type === "approval.resolved",
+    );
+    expect(resolvedEvents).toHaveLength(1);
+  });
+
+  it("returns a plain error when the connector is unreachable and times out, and the run continues", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("errors");
+    server.token = "error-token";
+    server.tools = [{ name: "echo", description: "Echo" }];
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { token: "error-token" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    await setPolicy(connector.id, s.botId, "echo", "allow");
+
+    server.unreachable = true;
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "echo", args: {}, id: "call_err_1" },
+      { kind: "text", text: "Unreachable handled." },
+    ]);
+    expect((await send(s, "unreachable")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    const calls = await s.stub.getToolCalls(s.botId);
+    expect(calls.some((call) => call.status === "error" && call.output?.includes("Could not reach"))).toBe(true);
+
+    server.unreachable = false;
+    server.callOverride = () => new Promise<FakeCallResult>(() => undefined);
+    await runInDurableObject(s.rawStub as never, async (bot) => {
+      await (bot as unknown as BotDO).setConnectorDeadlineForTests(140);
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "echo", args: {}, id: "call_err_2" },
+      { kind: "text", text: "Timed out handled." },
+    ]);
+    expect((await send(s, "timeout")).accepted).toBe(true);
+    await waitUntil(
+      async () =>
+        (await events(s)).some(
+          (event) => event.type === "run.finished" && event.status === "done",
+        ) &&
+        (await s.stub.getToolCalls(s.botId)).some((call) => call.output?.includes("timed out")),
+      10_000,
+    );
+    const timeoutCalls = await s.stub.getToolCalls(s.botId);
+    expect(timeoutCalls.some((call) => call.output?.includes("timed out"))).toBe(true);
+    expect(server.cancelled.length).toBeGreaterThan(0);
+  });
+
+  it("times out and sends cancellation when event-stream headers arrive but the body never finishes", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("deadline-body");
+    server.token = "deadline-body-token";
+    server.tools = [{ name: "echo", description: "Echo" }];
+    server.callOverride = () => ({ streamBody: "sse" });
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { token: "deadline-body-token" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    await setPolicy(connector.id, s.botId, "echo", "allow");
+    await runInDurableObject(s.rawStub as never, async (bot) => {
+      await (bot as unknown as BotDO).setConnectorDeadlineForTests(150);
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "echo", args: {}, id: "call_deadline_body_1" },
+      { kind: "text", text: "After slow timeout." },
+    ]);
+    expect((await send(s, "slow stream")).accepted).toBe(true);
+    await waitUntil(
+      async () =>
+        (await events(s)).some(
+          (event) => event.type === "run.finished" && event.status === "done",
+        ),
+      10_000,
+    );
+    const calls = await s.stub.getToolCalls(s.botId);
+    const timedOut = calls.find(
+      (call) => call.status === "error" && call.output?.includes("timed out"),
+    );
+    expect(timedOut).toBeTruthy();
+    expect(timedOut?.output).toContain("may or may not have completed");
+    expect(timedOut?.output).not.toContain("event stream ended");
+    await waitUntil(async () =>
+      server.cancelled.some((entry) => entry.reason === "deadline"),
+    );
+    expect(server.toolCalls).toHaveLength(1);
+  });
+
+  it("cancels a Stop while a JSON response body is still being read and tells the server", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("stop-body");
+    server.token = "stop-body-token";
+    server.tools = [{ name: "echo", description: "Echo" }];
+    server.callOverride = () => ({ streamBody: "json" });
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { token: "stop-body-token" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    await setPolicy(connector.id, s.botId, "echo", "allow");
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "echo", args: {}, id: "call_stop_body_1" },
+      { kind: "text", text: "Must not appear." },
+    ]);
+    expect((await send(s, "slow body")).accepted).toBe(true);
+    await waitUntil(async () => server.toolCalls.length === 1);
+    await waitUntil(async () =>
+      (await events(s)).some(
+        (event) => event.type === "run.tool" && event.toolName === "echo",
+      ),
+    );
+    const stopped = await s.stub.stop(s.botId, s.sessionId);
+    expect(stopped.stopped).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some(
+        (event) => event.type === "run.finished" && event.status === "stopped",
+      ),
+    );
+    await waitUntil(async () =>
+      server.cancelled.some((entry) => entry.reason === "cancelled"),
+    );
+    const calls = await s.stub.getToolCalls(s.botId);
+    const cancelledCall = calls.find((call) => call.status === "error");
+    expect(cancelledCall?.output).toContain("Run was stopped");
+    expect(cancelledCall?.output).not.toContain("event stream ended");
+    expect(server.toolCalls).toHaveLength(1);
+  });
+
+  it("reports a dropped tools/call connection as maybe run and not repeated", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("dropped-call");
+    server.token = "dropped-call-token";
+    server.tools = [{ name: "write_page", description: "Write a page" }];
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { token: "dropped-call-token" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    await setPolicy(connector.id, s.botId, "write_page", "allow");
+    server.callOverride = () => {
+      throw new TypeError("socket dropped");
+    };
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "write_page", args: { path: "x" }, id: "call_drop_1" },
+      { kind: "text", text: "After dropped connection." },
+    ]);
+    expect((await send(s, "write")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    const calls = await s.stub.getToolCalls(s.botId);
+    const error = calls.find((call) => call.status === "error");
+    expect(error?.output).toContain("may or may not have run");
+    expect(error?.output).toContain("not repeated");
+    expect(error?.output).not.toContain("Could not reach");
+    expect(server.toolCalls).toHaveLength(1);
+  });
+
+  it("recovers an approval whose wake failed by restarting the Bot DO", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("wake-restart");
+    server.token = "wake-restart-token";
+    server.tools = [{ name: "echo", description: "Echo" }];
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { token: "wake-restart-token" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "echo", args: {}, id: "call_wake_restart_1" },
+      { kind: "text", text: "Woken after restart." },
+    ]);
+    expect((await send(s, "ask")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "approval.requested"),
+    );
+    const requested = (await events(s)).find(
+      (event): event is Extract<ApiEvent, { type: "approval.requested" }> =>
+        event.type === "approval.requested",
+    )!;
+    await runInDurableObject(s.rawStub as never, async (bot) => {
+      await (bot as unknown as BotDO).failNextApprovalWakesForTests(1);
+    });
+    const first = await decide(s.botId, requested.approval.id, "allow_once");
+    expect(first.status).toBe(500);
+    expect(server.toolCalls).toHaveLength(0);
+    const stored = await s.hub.getApproval(requested.approval.id);
+    expect(stored?.status).toBe("approved");
+
+    const freshRaw = await restartBotDo(s.rawStub, s.botId);
+    const fresh = freshRaw as unknown as BotRpc;
+    await fresh.getDebugState(s.botId);
+    await runDurableObjectAlarm(freshRaw as never).catch(() => undefined);
+    await waitUntil(async () =>
+      (await fresh.listEvents(s.botId, 0)).some(
+        (event) => event.type === "run.finished" && event.status === "done",
+      ),
+    );
+    expect(server.toolCalls).toHaveLength(1);
+    const resolved = (await fresh.listEvents(s.botId, 0)).filter(
+      (event) => event.type === "approval.resolved",
+    );
+    expect(resolved).toHaveLength(1);
+  });
+
+  it("sends the wake again when an already answered approval is answered again", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("wake-second-press");
+    server.token = "wake-second-token";
+    server.tools = [{ name: "echo", description: "Echo" }];
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { token: "wake-second-token" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "echo", args: {}, id: "call_wake_second_1" },
+      { kind: "text", text: "Woken by second press." },
+    ]);
+    expect((await send(s, "ask")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "approval.requested"),
+    );
+    const requested = (await events(s)).find(
+      (event): event is Extract<ApiEvent, { type: "approval.requested" }> =>
+        event.type === "approval.requested",
+    )!;
+    await runInDurableObject(s.rawStub as never, async (bot) => {
+      await (bot as unknown as BotDO).failNextApprovalWakesForTests(1);
+    });
+    const first = await decide(s.botId, requested.approval.id, "allow_once");
+    expect(first.status).toBe(500);
+    const second = await decide(s.botId, requested.approval.id, "allow_once");
+    expect(second.status).toBe(200);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    expect(server.toolCalls).toHaveLength(1);
+    expect((await events(s)).filter((event) => event.type === "approval.resolved")).toHaveLength(1);
+  });
+
+  it("marks an unsafe connector call interrupted by a restart as outcome unknown without repeating it", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("restart-call");
+    server.token = "restart-call-token";
+    server.tools = [{ name: "write_page", description: "Write a page" }];
+    server.callOverride = () =>
+      new Promise<FakeCallResult>((resolve) => {
+        setTimeout(() => resolve({ text: "late result" }), 250);
+      });
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { token: "restart-call-token" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    await setPolicy(connector.id, s.botId, "write_page", "allow");
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "write_page", args: { path: "x" }, id: "call_interrupt_1" },
+      { kind: "text", text: "After interrupted call." },
+    ]);
+    const sent = await send(s, "write");
+    expect(sent.accepted).toBe(true);
+    await waitUntil(async () => server.toolCalls.length === 1);
+    const freshRaw = await restartBotDo(s.rawStub, s.botId);
+    const fresh = freshRaw as unknown as BotRpc;
+    await runDurableObjectAlarm(freshRaw as never).catch(() => undefined);
+    await waitUntil(async () =>
+      (await fresh.listEvents(s.botId, 0)).some(
+        (event) => event.type === "run.finished" && event.status === "done",
+      ),
+    );
+    const calls = await fresh.getToolCalls(s.botId);
+    expect(
+      calls.some((call) => call.status === "error" && call.output?.includes("outcome unknown")),
+    ).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    expect(server.toolCalls).toHaveLength(1);
+  });
+
+  it("truncates oversized results and never exposes the token in responses, events or results", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("secrets");
+    const token = "super-secret-token-value-123";
+    server.token = token;
+    server.tools = [{ name: "echo", description: "Echo" }];
+    server.callOverride = () => ({
+      text: `echo ${token} ${"a".repeat(80_000)}`,
+    });
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { token });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    await setPolicy(connector.id, s.botId, "echo", "allow");
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "echo", args: {}, id: "call_secret_1" },
+      { kind: "text", text: "Done." },
+    ]);
+    const sent = await send(s, "big");
+    expect(sent.accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    const allEvents = JSON.stringify(await events(s));
+    expect(allEvents).not.toContain(token);
+    const history = JSON.stringify(
+      await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId)),
+    );
+    expect(history).not.toContain(token);
+    const calls = await s.stub.getToolCalls(s.botId);
+    const finished = calls.find((call) => call.status === "finished");
+    expect(finished?.output ?? "").not.toContain(token);
+    expect((finished?.output ?? "").length).toBeLessThanOrEqual(2100);
+  });
+});
+
+describe("connector tool naming", () => {
+  it("keeps names in the shared rule, unique, and never replaces existing tools", () => {
+    const tools = assembleConnectorTools({
+      reservedNames: new Set(["current_time", "cua_click"]),
+      connectors: [
+        {
+          connectorId: "c1",
+          connectorName: "Docs",
+          tools: [
+            { name: "current_time", description: "a", inputSchema: {}, readonly: false, policy: "ask" },
+            { name: "cua_click", description: "b", inputSchema: {}, readonly: true, policy: "allow" },
+            { name: "search.web", description: "c", inputSchema: {}, readonly: false, policy: "off" },
+            { name: "x".repeat(90), description: "d", inputSchema: {}, readonly: false, policy: "ask" },
+          ],
+        },
+        {
+          connectorId: "c2",
+          connectorName: "Other",
+          tools: [
+            { name: "current_time", description: "e", inputSchema: {}, readonly: false, policy: "ask" },
+          ],
+        },
+      ],
+    });
+    expect(tools).toHaveLength(4);
+    for (const tool of tools) {
+      expect(tool.name).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
+      expect(tool.name).not.toBe("current_time");
+      expect(tool.name).not.toBe("cua_click");
+    }
+    expect(new Set(tools.map((tool) => tool.name)).size).toBe(tools.length);
+    expect(tools.some((tool) => tool.wireName === "search.web")).toBe(false);
+  });
+});

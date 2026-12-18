@@ -1114,6 +1114,12 @@ export function LiveSettingsScreen() {
         onPress={() => store.openScreen({ name: "computers" })}
       />
       <SettingsRowLive
+        icon="link"
+        title="Connectors"
+        sub={`${state.connectors?.length ?? 0} configured`}
+        onPress={() => store.openScreen({ name: "connectors" })}
+      />
+      <SettingsRowLive
         icon="theme"
         title="Theme"
         sub={theme.label}

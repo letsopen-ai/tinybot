@@ -32,12 +32,13 @@ import type { HubDO } from "../hub-do";
 import {
   describeConnection,
   encryptChatGptSecret,
-  isBaseUrlHttps,
   parseConnectionConfig,
   refreshChatGptSecret,
   type ChatGptSecret,
 } from "../models/connections";
 import { decryptSecret } from "../models/crypto";
+import { validateRemoteUrl } from "../connectors/address";
+import { handleConnectorApi } from "../connectors/api";
 
 /**
  * The authenticated API surface. The Worker authenticates the device first and
@@ -378,8 +379,11 @@ async function updateConnection(
   if (kind === "custom_openai") {
     const baseUrl = stringField(body.baseUrl);
     const modelId = stringField(body.modelId);
-    if (baseUrl && !isBaseUrlHttps(baseUrl)) {
-      return json(errorBody("invalid_setting", "custom baseUrl must be HTTPS"), 400);
+    if (baseUrl) {
+      const checkedUrl = validateRemoteUrl(baseUrl);
+      if (!checkedUrl.ok) {
+        return json(errorBody("invalid_setting", `custom baseUrl: ${checkedUrl.message}`), 400);
+      }
     }
     const nextConfig = { ...config, baseUrl, modelId };
     const configured = Boolean(baseUrl && modelId);
@@ -449,6 +453,9 @@ export async function handleApi(
   const hub = getHub(env);
 
   try {
+    const connectorResponse = await handleConnectorApi(request, env, ctx, parts, method);
+    if (connectorResponse) return connectorResponse;
+
     // /api/bots
     if (parts[1] === "bots" && parts.length === 2) {
       if (method === "GET") {

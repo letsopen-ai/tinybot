@@ -1,0 +1,86 @@
+/**
+ * Shared remote connector and approval types (Part of #13).
+ *
+ * Deliberately Worker-free so the Hub API, Bot DO and web app agree on what
+ * crosses the wire. Secrets (tokens and custom header values) never appear in
+ * these shapes.
+ */
+
+export const CONNECTOR_AUTH_KINDS = ["none", "token", "header"] as const;
+export type ConnectorAuthKind = (typeof CONNECTOR_AUTH_KINDS)[number];
+
+export const CONNECTOR_STATUSES = ["untested", "ready", "error"] as const;
+export type ConnectorStatus = (typeof CONNECTOR_STATUSES)[number];
+
+export const CONNECTOR_TOOL_POLICIES = ["off", "ask", "allow"] as const;
+export type ConnectorToolPolicy = (typeof CONNECTOR_TOOL_POLICIES)[number];
+
+export interface ApiConnectorTool {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  readonly: boolean;
+  /** Effective policy for the bot whose connector settings are returned. */
+  policy?: ConnectorToolPolicy;
+}
+
+export interface ApiConnectorBotSetting {
+  botId: string;
+  enabled: boolean;
+  /** Tool name -> Off/Ask/Allow; missing entries default to Ask. */
+  tools: Record<string, ConnectorToolPolicy>;
+}
+
+export interface ApiConnector {
+  id: string;
+  name: string;
+  url: string;
+  authKind: ConnectorAuthKind;
+  /** Name of the single optional custom header; its value is never returned. */
+  headerName: string | null;
+  hasSecret: boolean;
+  status: ConnectorStatus;
+  lastError: string | null;
+  toolsSyncedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+  tools: ApiConnectorTool[];
+  /** Per-bot switches and tool policies for every bot in the account. */
+  bots: ApiConnectorBotSetting[];
+}
+
+export interface ApiConnectorList {
+  connectors: ApiConnector[];
+}
+
+export type ApiApprovalStatus =
+  | "pending"
+  | "approved"
+  | "denied"
+  | "expired"
+  | "cancelled";
+
+export type ApiApprovalDecision = "allow_once" | "always_allow" | "deny";
+
+/** A trusted connector approval record; cards are built only from these. */
+export interface ApiApproval {
+  id: string;
+  runId: string;
+  botId: string;
+  sessionId: string;
+  connectorId: string;
+  connectorName: string;
+  toolName: string;
+  /** The actual tool arguments the model asked for, as JSON data. */
+  arguments: Record<string, unknown>;
+  argsSummary: string;
+  status: ApiApprovalStatus;
+  decision: ApiApprovalDecision | null;
+  createdAt: number;
+  expiresAt: number;
+  resolvedAt: number | null;
+}
+
+export interface ApiApprovalDecisionRequest {
+  decision: ApiApprovalDecision;
+}

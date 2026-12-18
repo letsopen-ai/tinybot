@@ -1,10 +1,15 @@
 import type {
+  ApiApproval,
+  ApiApprovalDecision,
   ApiBlocked,
   ApiConnection,
   ApiConnectionKind,
   ApiConnectionStatus,
+  ApiConnector,
   ApiMessageOutcome,
   ApiRunStatus,
+  ConnectorAuthKind,
+  ConnectorToolPolicy,
 } from "@tinybot/protocol";
 import type { BotThemeToken } from "./theme";
 
@@ -127,6 +132,7 @@ export interface Session {
   lastOpenedAt: number;
   memoryReceipts: MemoryReceipt[];
   taskReceipts: TaskReceipt[];
+  approvals?: ApiApproval[];
   streamText?: string;
   streamRunId?: string;
   loaded?: boolean;
@@ -190,6 +196,8 @@ export type Screen =
   | { name: "memory" }
   | { name: "model" }
   | { name: "theme" }
+  | { name: "connectors" }
+  | { name: "connector"; connectorId: string }
   | { name: "cloud"; connectionId: CloudConnectionId }
   | { name: "chatgptSignIn" }
   | { name: "customReplace" }
@@ -242,7 +250,10 @@ export interface AppState {
   machinesAvailable?: boolean;
   devices?: DeviceInfo[];
   invite?: DeviceInvite | null;
+  connectors?: ApiConnector[];
 }
+
+export type { ApiApproval, ApiApprovalDecision, ApiConnector, ConnectorAuthKind, ConnectorToolPolicy };
 
 /** Trusted Hub DO events. Controls, receipts and notices derive from these. */
 export type HubEvent =

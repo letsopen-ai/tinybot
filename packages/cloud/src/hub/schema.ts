@@ -27,6 +27,10 @@ export const SCHEMA_TABLES = [
   "machine_notes",
   "machine_usage_marks",
   "model_connections",
+  "connectors",
+  "connector_tools",
+  "bot_connectors",
+  "bot_connector_tools",
   "routines",
   "routine_occurrences",
   "routine_tool_calls",
@@ -550,6 +554,65 @@ export function initializeSchema(
         );
       `);
       recordMigration(5, "routines_v1");
+    });
+  }
+
+  // v6 (Part of #13): remote HTTP connectors, per-bot switches/tool policies
+  // and connector approval metadata on the existing approvals table.
+  if (!applied.has(6)) {
+    transaction(() => {
+      sql.exec(`
+        CREATE TABLE IF NOT EXISTS connectors (
+          id               TEXT PRIMARY KEY,
+          name             TEXT NOT NULL,
+          url              TEXT NOT NULL,
+          auth_kind        TEXT NOT NULL DEFAULT 'none'
+                           CHECK (auth_kind IN ('none', 'token', 'header')),
+          header_name      TEXT,
+          encrypted_secret TEXT,
+          status           TEXT NOT NULL DEFAULT 'untested'
+                           CHECK (status IN ('untested', 'ready', 'error')),
+          last_error       TEXT,
+          tools_synced_at  INTEGER,
+          created_at       INTEGER NOT NULL,
+          updated_at       INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS connector_tools (
+          connector_id      TEXT NOT NULL REFERENCES connectors(id) ON DELETE CASCADE,
+          name              TEXT NOT NULL,
+          description       TEXT NOT NULL DEFAULT '',
+          input_schema_json TEXT NOT NULL DEFAULT '{}',
+          readonly          INTEGER NOT NULL DEFAULT 0 CHECK (readonly IN (0, 1)),
+          ordinal           INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY (connector_id, name)
+        );
+        CREATE TABLE IF NOT EXISTS bot_connectors (
+          connector_id TEXT NOT NULL REFERENCES connectors(id) ON DELETE CASCADE,
+          bot_id       TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+          enabled      INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+          PRIMARY KEY (connector_id, bot_id)
+        );
+        CREATE TABLE IF NOT EXISTS bot_connector_tools (
+          connector_id TEXT NOT NULL,
+          bot_id       TEXT NOT NULL,
+          tool_name    TEXT NOT NULL,
+          policy       TEXT NOT NULL CHECK (policy IN ('off', 'ask', 'allow')),
+          PRIMARY KEY (connector_id, bot_id, tool_name)
+        );
+      `);
+      sql.exec("ALTER TABLE approvals ADD COLUMN kind TEXT NOT NULL DEFAULT 'computer'");
+      sql.exec("ALTER TABLE approvals ADD COLUMN connector_id TEXT");
+      sql.exec("ALTER TABLE approvals ADD COLUMN connector_name TEXT");
+      sql.exec("ALTER TABLE approvals ADD COLUMN session_id TEXT");
+      sql.exec("ALTER TABLE approvals ADD COLUMN call_id TEXT");
+      sql.exec("ALTER TABLE approvals ADD COLUMN arguments_json TEXT");
+      sql.exec("ALTER TABLE approvals ADD COLUMN decision TEXT");
+      sql.exec("ALTER TABLE approvals ADD COLUMN expires_at INTEGER");
+      sql.exec(`
+        CREATE INDEX IF NOT EXISTS idx_approvals_session
+          ON approvals (session_id, created_at ASC);
+      `);
+      recordMigration(6, "connectors_v1");
     });
   }
 

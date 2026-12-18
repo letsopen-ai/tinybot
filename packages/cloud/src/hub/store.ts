@@ -1,4 +1,4 @@
-import type { ApiRoutineOutcome, ApiRoutineSchedule, Origin, Platform, ToolDescriptor } from "@tinybot/protocol";
+import type { ApiApprovalDecision, ApiRoutineOutcome, ApiRoutineSchedule, Origin, Platform, ToolDescriptor } from "@tinybot/protocol";
 import {
   THEME_COLORS,
   deriveCapabilitiesFromToolSet,
@@ -58,6 +58,11 @@ export type HubErrorCode =
   | "memory_limit"
   | "routine_not_found"
   | "routine_invalid"
+  | "connector_not_found"
+  | "connector_invalid"
+  | "connector_tool_not_found"
+  | "connector_secret_missing"
+  | "approval_invalid_decision"
   | "approval_not_found"
   | "approval_already_resolved"
   | "approval_invalid_status"
@@ -306,6 +311,8 @@ type RoutineToolCallRow = {
   created_at: number;
 } & Record<string, SqlStorageValue>;
 
+export type ApprovalKind = "computer" | "connector";
+
 export interface ApprovalRecord {
   id: string;
   runId: string;
@@ -317,6 +324,14 @@ export interface ApprovalRecord {
   decisionBy: string | null;
   createdAt: number;
   resolvedAt: number | null;
+  kind: ApprovalKind;
+  connectorId: string | null;
+  connectorName: string | null;
+  sessionId: string | null;
+  callId: string | null;
+  argumentsJson: string | null;
+  decision: ApiApprovalDecision | null;
+  expiresAt: number | null;
 }
 
 export interface ActionRecord {
@@ -521,6 +536,14 @@ type ApprovalRow = {
   decision_by: string | null;
   created_at: number;
   resolved_at: number | null;
+  kind: string | null;
+  connector_id: string | null;
+  connector_name: string | null;
+  session_id: string | null;
+  call_id: string | null;
+  arguments_json: string | null;
+  decision: string | null;
+  expires_at: number | null;
 } & Record<string, SqlStorageValue>;
 
 type ActionRow = {
@@ -766,6 +789,17 @@ function rowToApproval(row: ApprovalRow): ApprovalRecord {
     decisionBy: row.decision_by,
     createdAt: row.created_at,
     resolvedAt: row.resolved_at,
+    kind: row.kind === "connector" ? "connector" : "computer",
+    connectorId: row.connector_id ?? null,
+    connectorName: row.connector_name ?? null,
+    sessionId: row.session_id ?? null,
+    callId: row.call_id ?? null,
+    argumentsJson: row.arguments_json ?? null,
+    decision:
+      row.decision === "allow_once" || row.decision === "always_allow" || row.decision === "deny"
+        ? row.decision
+        : null,
+    expiresAt: row.expires_at ?? null,
   };
 }
 
@@ -3150,28 +3184,46 @@ export class HubStore {
     id?: string;
     runId: string;
     botId: string;
-    machineId: string;
+    machineId?: string;
     toolName: string;
     argsSummary: string;
     createdAt?: number;
+    kind?: ApprovalKind;
+    connectorId?: string | null;
+    connectorName?: string | null;
+    sessionId?: string | null;
+    callId?: string | null;
+    argumentsJson?: string | null;
+    expiresAt?: number | null;
   }): ApprovalRecord {
-    if (!input.runId || !input.botId || !input.machineId || !input.toolName) {
+    const kind = input.kind ?? "computer";
+    const machineId = input.machineId ?? input.connectorId ?? "";
+    if (!input.runId || !input.botId || (!machineId && !input.connectorId) || !input.toolName) {
       throw new HubError("approval_invalid", "approval requires run, bot, machine, tool");
     }
     const id = input.id ?? newId("apr_");
     const createdAt = input.createdAt ?? this.now();
+    const expiresAt = input.expiresAt ?? createdAt + 24 * 60 * 60 * 1000;
     this.sql.exec(
       `INSERT INTO approvals
          (id, run_id, bot_id, machine_id, tool_name, args_summary, status,
-          decision_by, created_at, resolved_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, ?, NULL)`,
+          decision_by, created_at, resolved_at, kind, connector_id, connector_name,
+          session_id, call_id, arguments_json, decision, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, ?, NULL, ?, ?, ?, ?, ?, ?, NULL, ?)`,
       id,
       input.runId,
       input.botId,
-      input.machineId,
+      machineId,
       input.toolName,
       input.argsSummary,
       createdAt,
+      kind,
+      input.connectorId ?? null,
+      input.connectorName ?? null,
+      input.sessionId ?? null,
+      input.callId ?? null,
+      input.argumentsJson ?? null,
+      expiresAt,
     );
     return this.getApproval(id)!;
   }
@@ -3181,7 +3233,15 @@ export class HubStore {
     return row ? rowToApproval(row) : null;
   }
 
-  listApprovals(filter: { runId?: string; status?: ApprovalStatus } = {}): ApprovalRecord[] {
+  listApprovals(
+    filter: {
+      runId?: string;
+      status?: ApprovalStatus;
+      botId?: string;
+      sessionId?: string;
+      connectorId?: string;
+    } = {},
+  ): ApprovalRecord[] {
     const conditions: string[] = [];
     const params: Array<string | number | null> = [];
     if (filter.runId !== undefined) {
@@ -3191,6 +3251,18 @@ export class HubStore {
     if (filter.status !== undefined) {
       conditions.push("status = ?");
       params.push(filter.status);
+    }
+    if (filter.botId !== undefined) {
+      conditions.push("bot_id = ?");
+      params.push(filter.botId);
+    }
+    if (filter.sessionId !== undefined) {
+      conditions.push("session_id = ?");
+      params.push(filter.sessionId);
+    }
+    if (filter.connectorId !== undefined) {
+      conditions.push("connector_id = ?");
+      params.push(filter.connectorId);
     }
     const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
     return this.sql
@@ -3208,11 +3280,21 @@ export class HubStore {
     input: {
       status: Exclude<ApprovalStatus, "pending">;
       decisionBy?: string | null;
+      decision?: ApiApprovalDecision | null;
       resolvedAt?: number;
     },
   ): ApprovalRecord {
     if (!["approved", "denied", "expired", "cancelled"].includes(input.status)) {
       throw new HubError("approval_invalid_status", `invalid approval status ${input.status}`);
+    }
+    if (
+      input.decision !== undefined &&
+      input.decision !== null &&
+      input.decision !== "allow_once" &&
+      input.decision !== "always_allow" &&
+      input.decision !== "deny"
+    ) {
+      throw new HubError("approval_invalid_decision", "invalid approval decision");
     }
     return this.tx(() => {
       const current = this.getApproval(id);
@@ -3225,13 +3307,65 @@ export class HubStore {
       const timestamp = input.resolvedAt ?? this.now();
       this.sql.exec(
         `UPDATE approvals
-           SET status = ?, decision_by = ?, resolved_at = ?
+           SET status = ?, decision_by = ?, decision = ?, resolved_at = ?
          WHERE id = ?`,
         input.status,
+        input.decisionBy ?? null,
+        input.decision ?? null,
+        timestamp,
+        id,
+      );
+      return this.getApproval(id)!;
+    });
+  }
+
+  /** Resolves a connector approval once and, for Always allow, updates that bot's tool policy. */
+  decideApproval(
+    id: string,
+    input: {
+      decision: ApiApprovalDecision;
+      decisionBy?: string | null;
+      resolvedAt?: number;
+    },
+  ): ApprovalRecord {
+    const decision = input.decision;
+    if (decision !== "allow_once" && decision !== "always_allow" && decision !== "deny") {
+      throw new HubError("approval_invalid_decision", "decision must be allow_once, always_allow, or deny");
+    }
+    return this.tx(() => {
+      const current = this.getApproval(id);
+      if (!current) {
+        throw new HubError("approval_not_found", `approval ${id} does not exist`);
+      }
+      if (current.status !== "pending") {
+        throw new HubError("approval_already_resolved", `approval ${id} is already resolved`);
+      }
+      if (current.kind !== "connector" || !current.connectorId) {
+        throw new HubError("approval_invalid", "approval is not a connector approval");
+      }
+      const status: ApprovalStatus = decision === "deny" ? "denied" : "approved";
+      const timestamp = input.resolvedAt ?? this.now();
+      this.sql.exec(
+        `UPDATE approvals
+           SET status = ?, decision = ?, decision_by = ?, resolved_at = ?
+         WHERE id = ? AND status = 'pending'`,
+        status,
+        decision,
         input.decisionBy ?? null,
         timestamp,
         id,
       );
+      if (decision === "always_allow") {
+        this.sql.exec(
+          `INSERT INTO bot_connector_tools (connector_id, bot_id, tool_name, policy)
+           VALUES (?, ?, ?, 'allow')
+           ON CONFLICT(connector_id, bot_id, tool_name)
+           DO UPDATE SET policy = 'allow'`,
+          current.connectorId,
+          current.botId,
+          current.toolName,
+        );
+      }
       return this.getApproval(id)!;
     });
   }

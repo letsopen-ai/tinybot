@@ -1,0 +1,515 @@
+import type {
+  ConnectorAuthKind,
+  ConnectorStatus,
+  ConnectorToolPolicy,
+} from "@tinybot/protocol";
+import type { SqlDatabase } from "../hub/schema";
+import type {
+  ConnectorToolsForBot,
+  StoredConnectorTool,
+} from "./model";
+
+export interface ConnectorRecord {
+  id: string;
+  name: string;
+  url: string;
+  authKind: ConnectorAuthKind;
+  headerName: string | null;
+  hasSecret: boolean;
+  status: ConnectorStatus;
+  lastError: string | null;
+  toolsSyncedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ConnectorRow extends Record<string, SqlStorageValue> {
+  id: string;
+  name: string;
+  url: string;
+  auth_kind: string;
+  header_name: string | null;
+  encrypted_secret: string | null;
+  status: string;
+  last_error: string | null;
+  tools_synced_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+interface ConnectorToolRow extends Record<string, SqlStorageValue> {
+  connector_id: string;
+  name: string;
+  description: string;
+  input_schema_json: string;
+  readonly: number;
+  ordinal: number;
+}
+
+export interface ConnectorBotSettingsRow {
+  botId: string;
+  enabled: boolean;
+  tools: Record<string, ConnectorToolPolicy>;
+}
+
+export interface ConnectorToolAccess {
+  connector: ConnectorRecord;
+  tool: StoredConnectorTool;
+  policy: ConnectorToolPolicy;
+}
+
+function newId(): string {
+  return `conn_${crypto.randomUUID()}`;
+}
+
+function parsePolicy(value: unknown): ConnectorToolPolicy {
+  return value === "off" || value === "allow" ? value : "ask";
+}
+
+function parseSchema(json: string): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(json);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : { type: "object", properties: {} };
+  } catch {
+    return { type: "object", properties: {} };
+  }
+}
+
+function rowToConnector(row: ConnectorRow): ConnectorRecord {
+  const authKind: ConnectorAuthKind =
+    row.auth_kind === "token" || row.auth_kind === "header" ? row.auth_kind : "none";
+  const status: ConnectorStatus =
+    row.status === "ready" || row.status === "error" ? row.status : "untested";
+  return {
+    id: row.id,
+    name: row.name,
+    url: row.url,
+    authKind,
+    headerName: row.header_name,
+    hasSecret: Boolean(row.encrypted_secret),
+    status,
+    lastError: row.last_error,
+    toolsSyncedAt: row.tools_synced_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export class ConnectorStore {
+  constructor(
+    private readonly sql: SqlDatabase,
+    private readonly options: {
+      now?: () => number;
+      transactionSync?: <T>(fn: () => T) => T;
+    } = {},
+  ) {}
+
+  #now(): number {
+    return this.options.now ? this.options.now() : Date.now();
+  }
+
+  #tx<T>(fn: () => T): T {
+    return this.options.transactionSync ? this.options.transactionSync(fn) : fn();
+  }
+
+  createConnector(input: {
+    id?: string;
+    name: string;
+    url: string;
+    authKind: ConnectorAuthKind;
+    headerName?: string | null;
+    encryptedSecret?: string | null;
+    status?: ConnectorStatus;
+  }): ConnectorRecord {
+    const name = input.name.trim();
+    if (!name || name.length > 80) {
+      throw new Error("connector name must be 1-80 characters");
+    }
+    const id = input.id ?? newId();
+    const now = this.#now();
+    this.sql.exec(
+      `INSERT INTO connectors
+         (id, name, url, auth_kind, header_name, encrypted_secret, status,
+          last_error, tools_synced_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
+      id,
+      name,
+      input.url,
+      input.authKind,
+      input.headerName ?? null,
+      input.encryptedSecret ?? null,
+      input.status ?? "untested",
+      now,
+      now,
+    );
+    return this.getConnector(id)!;
+  }
+
+  getConnector(id: string): ConnectorRecord | null {
+    const row = this.sql
+      .exec<ConnectorRow>("SELECT * FROM connectors WHERE id = ?", id)
+      .toArray()[0];
+    return row ? rowToConnector(row) : null;
+  }
+
+  getConnectorRow(id: string): ConnectorRow | null {
+    return (
+      this.sql.exec<ConnectorRow>("SELECT * FROM connectors WHERE id = ?", id).toArray()[0] ?? null
+    );
+  }
+
+  getConnectorSecret(id: string): string | null {
+    return this.getConnectorRow(id)?.encrypted_secret ?? null;
+  }
+
+  listConnectors(): ConnectorRecord[] {
+    return this.sql
+      .exec<ConnectorRow>("SELECT * FROM connectors ORDER BY created_at ASC, rowid ASC")
+      .toArray()
+      .map(rowToConnector);
+  }
+
+  updateConnector(
+    id: string,
+    patch: {
+      name?: string;
+      url?: string;
+      authKind?: ConnectorAuthKind;
+      headerName?: string | null;
+      encryptedSecret?: string | null;
+      status?: ConnectorStatus;
+      lastError?: string | null;
+      toolsSyncedAt?: number | null;
+    },
+  ): ConnectorRecord {
+    const current = this.getConnector(id);
+    if (!current) throw new Error("connector does not exist");
+    const row = this.getConnectorRow(id)!;
+    const name = patch.name === undefined ? current.name : patch.name.trim();
+    if (!name || name.length > 80) {
+      throw new Error("connector name must be 1-80 characters");
+    }
+    const url = patch.url ?? current.url;
+    const authKind = patch.authKind ?? current.authKind;
+    const headerName = patch.headerName === undefined ? current.headerName : patch.headerName;
+    const encryptedSecret =
+      patch.encryptedSecret === undefined ? row.encrypted_secret : patch.encryptedSecret;
+    const status = patch.status ?? current.status;
+    const lastError = patch.lastError === undefined ? current.lastError : patch.lastError;
+    const toolsSyncedAt =
+      patch.toolsSyncedAt === undefined ? current.toolsSyncedAt : patch.toolsSyncedAt;
+    this.sql.exec(
+      `UPDATE connectors
+         SET name = ?, url = ?, auth_kind = ?, header_name = ?, encrypted_secret = ?,
+             status = ?, last_error = ?, tools_synced_at = ?, updated_at = ?
+       WHERE id = ?`,
+      name,
+      url,
+      authKind,
+      headerName,
+      encryptedSecret,
+      status,
+      lastError,
+      toolsSyncedAt,
+      this.#now(),
+      id,
+    );
+    return this.getConnector(id)!;
+  }
+
+  deleteConnector(id: string): boolean {
+    if (!this.getConnector(id)) return false;
+    return this.#tx(() => {
+      this.sql.exec("DELETE FROM connector_tools WHERE connector_id = ?", id);
+      this.sql.exec("DELETE FROM bot_connectors WHERE connector_id = ?", id);
+      this.sql.exec("DELETE FROM bot_connector_tools WHERE connector_id = ?", id);
+      this.sql.exec("DELETE FROM connectors WHERE id = ?", id);
+      return true;
+    });
+  }
+
+  clearConnectorTools(id: string, status: ConnectorStatus = "untested"): void {
+    this.#tx(() => {
+      this.sql.exec("DELETE FROM connector_tools WHERE connector_id = ?", id);
+      this.sql.exec("DELETE FROM bot_connector_tools WHERE connector_id = ?", id);
+      this.sql.exec(
+        "UPDATE connectors SET status = ?, last_error = NULL, tools_synced_at = NULL, updated_at = ? WHERE id = ?",
+        status,
+        this.#now(),
+        id,
+      );
+    });
+  }
+
+  replaceConnectorTools(
+    connectorId: string,
+    tools: readonly StoredConnectorTool[],
+    result: { status: ConnectorStatus; lastError: string | null },
+  ): void {
+    const now = this.#now();
+    this.#tx(() => {
+      this.sql.exec("DELETE FROM connector_tools WHERE connector_id = ?", connectorId);
+      const kept = new Set<string>();
+      for (let index = 0; index < tools.length; index += 1) {
+        const tool = tools[index]!;
+        kept.add(tool.name);
+        this.sql.exec(
+          `INSERT INTO connector_tools
+             (connector_id, name, description, input_schema_json, readonly, ordinal)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          connectorId,
+          tool.name,
+          tool.description,
+          JSON.stringify(tool.inputSchema),
+          tool.readonly ? 1 : 0,
+          index,
+        );
+      }
+      const policies = this.sql
+        .exec<{ tool_name: string }>(
+          "SELECT tool_name FROM bot_connector_tools WHERE connector_id = ?",
+          connectorId,
+        )
+        .toArray();
+      for (const policy of policies) {
+        if (!kept.has(policy.tool_name)) {
+          this.sql.exec(
+            "DELETE FROM bot_connector_tools WHERE connector_id = ? AND tool_name = ?",
+            connectorId,
+            policy.tool_name,
+          );
+        }
+      }
+      this.sql.exec(
+        `UPDATE connectors
+           SET status = ?, last_error = ?, tools_synced_at = ?, updated_at = ?
+         WHERE id = ?`,
+        result.status,
+        result.lastError,
+        result.status === "ready" ? now : null,
+        now,
+        connectorId,
+      );
+    });
+  }
+
+  setConnectorStatus(
+    connectorId: string,
+    result: { status: ConnectorStatus; lastError: string | null },
+  ): void {
+    this.sql.exec(
+      `UPDATE connectors
+         SET status = ?, last_error = ?, updated_at = ?
+       WHERE id = ?`,
+      result.status,
+      result.lastError,
+      this.#now(),
+      connectorId,
+    );
+  }
+
+  getConnectorTools(connectorId: string): StoredConnectorTool[] {
+    return this.sql
+      .exec<ConnectorToolRow>(
+        `SELECT * FROM connector_tools WHERE connector_id = ?
+         ORDER BY ordinal ASC, name ASC`,
+        connectorId,
+      )
+      .toArray()
+      .map((row) => ({
+        name: row.name,
+        description: row.description,
+        inputSchema: parseSchema(row.input_schema_json),
+        readonly: row.readonly === 1,
+      }));
+  }
+
+  getConnectorTool(connectorId: string, toolName: string): StoredConnectorTool | null {
+    const row = this.sql
+      .exec<ConnectorToolRow>(
+        "SELECT * FROM connector_tools WHERE connector_id = ? AND name = ?",
+        connectorId,
+        toolName,
+      )
+      .toArray()[0];
+    return row
+      ? {
+          name: row.name,
+          description: row.description,
+          inputSchema: parseSchema(row.input_schema_json),
+          readonly: row.readonly === 1,
+        }
+      : null;
+  }
+
+  #policyFor(connectorId: string, botId: string, toolName: string): ConnectorToolPolicy {
+    const row = this.sql
+      .exec<{ policy: string }>(
+        "SELECT policy FROM bot_connector_tools WHERE connector_id = ? AND bot_id = ? AND tool_name = ?",
+        connectorId,
+        botId,
+        toolName,
+      )
+      .toArray()[0];
+    return parsePolicy(row?.policy);
+  }
+
+  isBotConnectorEnabled(connectorId: string, botId: string): boolean {
+    const row = this.sql
+      .exec<{ enabled: number }>(
+        "SELECT enabled FROM bot_connectors WHERE connector_id = ? AND bot_id = ?",
+        connectorId,
+        botId,
+      )
+      .toArray()[0];
+    return row?.enabled === 1;
+  }
+
+  listConnectorToolsForBot(botId: string): ConnectorToolsForBot[] {
+    const connectors = this.sql
+      .exec<ConnectorRow & { enabled: number }>(
+        `SELECT c.*, bc.enabled AS enabled
+           FROM bot_connectors bc
+           JOIN connectors c ON c.id = bc.connector_id
+          WHERE bc.bot_id = ? AND bc.enabled = 1
+          ORDER BY c.created_at ASC, c.rowid ASC`,
+        botId,
+      )
+      .toArray();
+    const out: ConnectorToolsForBot[] = [];
+    for (const row of connectors) {
+      const connector = rowToConnector(row);
+      const tools = this.getConnectorTools(connector.id).map((tool) => ({
+        ...tool,
+        policy: this.#policyFor(connector.id, botId, tool.name),
+      }));
+      out.push({
+        connectorId: connector.id,
+        connectorName: connector.name,
+        tools,
+      });
+    }
+    return out;
+  }
+
+  getConnectorToolAccess(
+    connectorId: string,
+    botId: string,
+    toolName: string,
+  ):
+    | { ok: true; access: ConnectorToolAccess }
+    | { ok: false; code: string; message: string } {
+    const connector = this.getConnector(connectorId);
+    if (!connector) {
+      return { ok: false, code: "connector_not_found", message: "connector does not exist" };
+    }
+    const tool = this.getConnectorTool(connectorId, toolName);
+    if (!tool) {
+      return {
+        ok: false,
+        code: "connector_tool_not_found",
+        message: `tool '${toolName}' does not exist on connector '${connector.name}'`,
+      };
+    }
+    if (!this.isBotConnectorEnabled(connectorId, botId)) {
+      return {
+        ok: false,
+        code: "connector_disabled",
+        message: `connector '${connector.name}' is off for this bot`,
+      };
+    }
+    const policy = this.#policyFor(connectorId, botId, toolName);
+    if (policy === "off") {
+      return {
+        ok: false,
+        code: "connector_tool_off",
+        message: `tool '${toolName}' is off for this bot`,
+      };
+    }
+    return { ok: true, access: { connector, tool, policy } };
+  }
+
+  listConnectorBotSettings(connectorId: string): ConnectorBotSettingsRow[] {
+    const enabledRows = this.sql
+      .exec<{ bot_id: string; enabled: number }>(
+        "SELECT bot_id, enabled FROM bot_connectors WHERE connector_id = ?",
+        connectorId,
+      )
+      .toArray();
+    const enabledByBot = new Map(enabledRows.map((row) => [row.bot_id, row.enabled === 1]));
+    const policyRows = this.sql
+      .exec<{ bot_id: string; tool_name: string; policy: string }>(
+        "SELECT bot_id, tool_name, policy FROM bot_connector_tools WHERE connector_id = ?",
+        connectorId,
+      )
+      .toArray();
+    const byBot = new Map<string, Record<string, ConnectorToolPolicy>>();
+    for (const row of policyRows) {
+      const tools = byBot.get(row.bot_id) ?? {};
+      tools[row.tool_name] = parsePolicy(row.policy);
+      byBot.set(row.bot_id, tools);
+    }
+    const botIds = new Set<string>([...enabledByBot.keys(), ...byBot.keys()]);
+    return [...botIds].map((botId) => ({
+      botId,
+      enabled: enabledByBot.get(botId) ?? false,
+      tools: byBot.get(botId) ?? {},
+    }));
+  }
+
+  setBotConnectorEnabled(connectorId: string, botId: string, enabled: boolean): void {
+    if (!this.getConnector(connectorId)) throw new Error("connector does not exist");
+    this.sql.exec(
+      `INSERT INTO bot_connectors (connector_id, bot_id, enabled)
+       VALUES (?, ?, ?)
+       ON CONFLICT(connector_id, bot_id) DO UPDATE SET enabled = excluded.enabled`,
+      connectorId,
+      botId,
+      enabled ? 1 : 0,
+    );
+  }
+
+  setBotConnectorToolPolicy(
+    connectorId: string,
+    botId: string,
+    toolName: string,
+    policy: ConnectorToolPolicy,
+  ): void {
+    if (!this.getConnector(connectorId)) throw new Error("connector does not exist");
+    if (!this.getConnectorTool(connectorId, toolName)) {
+      throw new Error(`connector tool '${toolName}' does not exist`);
+    }
+    this.sql.exec(
+      `INSERT INTO bot_connector_tools (connector_id, bot_id, tool_name, policy)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(connector_id, bot_id, tool_name) DO UPDATE SET policy = excluded.policy`,
+      connectorId,
+      botId,
+      toolName,
+      policy,
+    );
+  }
+
+  getBotConnectorToolPolicy(
+    connectorId: string,
+    botId: string,
+    toolName: string,
+  ): ConnectorToolPolicy {
+    return this.#policyFor(connectorId, botId, toolName);
+  }
+
+  listBotIds(): string[] {
+    return this.sql
+      .exec<{ id: string }>("SELECT id FROM bots ORDER BY created_at ASC, rowid ASC")
+      .toArray()
+      .map((row) => row.id);
+  }
+
+  botExists(botId: string): boolean {
+    return (
+      this.sql.exec<{ id: string }>("SELECT id FROM bots WHERE id = ?", botId).toArray().length > 0
+    );
+  }
+}

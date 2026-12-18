@@ -26,7 +26,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
     };
     expect(body.ok).toBe(true);
     expect(body.object).toBe("HubDO");
-    expect(body.schemaVersion).toBe(5);
+    expect(body.schemaVersion).toBe(6);
     expect(typeof body.fts5).toBe("boolean");
     expect(body.cachedToolSets).toBe(0);
   });
@@ -43,7 +43,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
       for (const table of SCHEMA_TABLES) {
         expect(tableNames, `missing table ${table}`).toContain(table);
       }
-      expect(getSchemaVersion(sql)).toBe(5);
+      expect(getSchemaVersion(sql)).toBe(6);
 
       const migrations = sql
         .exec<{
@@ -51,13 +51,14 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
           name: string;
         }>("SELECT version, name FROM schema_migrations ORDER BY version")
         .toArray();
-      expect(migrations.map((row) => row.version)).toEqual([1, 2, 3, 4, 5]);
+      expect(migrations.map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6]);
       expect(["memories_fts5", "memories_fts5_skipped"]).toContain(migrations[1]!.name);
       expect(migrations[2]!.name).toBe("machine_connection_state");
       expect(["memories_fts5_trigram", "memories_fts5_trigram_skipped"]).toContain(
         migrations[3]!.name,
       );
       expect(migrations[4]!.name).toBe("routines_v1");
+      expect(migrations[5]!.name).toBe("connectors_v1");
     });
   });
 
@@ -95,7 +96,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
       expect(result.appliedVersions).toEqual([]);
-      expect(result.version).toBe(5);
+      expect(result.version).toBe(6);
     });
 
     expect((await stub.getBot(bot.id))?.name).toBe("Sunny");
@@ -213,7 +214,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         forceFtsFallback: true,
       });
       expect(result.fts5).toBe(false);
-      expect(result.appliedVersions).toEqual([1, 2, 3, 4, 5]);
+      expect(result.appliedVersions).toEqual([1, 2, 3, 4, 5, 6]);
       expect(hasMemoriesFts(sql)).toBe(false);
 
       const skipped = sql
@@ -286,7 +287,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
       expect(result.appliedVersions).toEqual([4]);
-      expect(result.version).toBe(5);
+      expect(result.version).toBe(6);
       expect(result.fts5).toBe(true);
       const migrations = sql
         .exec<{ version: number; name: string }>(
@@ -299,6 +300,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         [3, "machine_connection_state"],
         [4, "memories_fts5_trigram"],
         [5, "routines_v1"],
+        [6, "connectors_v1"],
       ]);
       const ftsSql = sql
         .exec<{ sql: string }>(
