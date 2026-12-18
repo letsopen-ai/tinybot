@@ -1,0 +1,41 @@
+[
+  {
+    "name": "click",
+    "description": "Click a target pid.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pid": {
+          "type": "integer"
+        },
+        "x": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "pid"
+      ]
+    }
+  },
+  {
+    "name": "get_desktop_state",
+    "description": "Capture the full display.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "max_image_dimension": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "removed_tool",
+    "description": "Will disappear.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  }
+]

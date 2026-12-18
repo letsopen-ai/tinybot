@@ -20,6 +20,8 @@
     "deploy": "node scripts/deploy.mjs",
     "notices": "node scripts/notices.mjs",
     "notices:check": "node scripts/notices.mjs --check",
+    "test:scripts": "node --test scripts/test/*.test.mjs",
+    "cua-followup": "node scripts/cua-driver-followup.mjs",
     "rehearse": "node scripts/rehearse.mjs"
   },
   "devDependencies": {

@@ -1,0 +1,64 @@
+name: Dependency audit
+
+on:
+  schedule:
+    # Once a day, 04:43 UTC.
+    - cron: "43 4 * * *"
+  pull_request:
+    paths:
+      - "Cargo.lock"
+      - "pnpm-lock.yaml"
+      - ".cargo/audit.toml"
+      - ".github/workflows/audit.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: audit-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  pnpm-audit:
+    name: pnpm audit (high and critical)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run pnpm audit
+        run: pnpm audit --audit-level=high
+
+  cargo-audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      - name: Run cargo audit
+        # .cargo/audit.toml ignores RUSTSEC-2026-0620 with the reason from
+        # docs/validation/security-review-v1.md. Any other vulnerability,
+        # including new high or critical advisories, fails this step.
+        run: cargo audit

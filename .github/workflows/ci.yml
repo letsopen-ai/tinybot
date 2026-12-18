@@ -33,6 +33,9 @@ jobs:
       - name: Check third-party notices match the lockfiles
         run: pnpm run notices:check
 
+      - name: Run maintenance script tests
+        run: pnpm run test:scripts
+
       - name: Typecheck all TypeScript packages
         run: pnpm run typecheck
 

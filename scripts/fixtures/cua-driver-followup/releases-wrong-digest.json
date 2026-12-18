@@ -1,0 +1,20 @@
+{
+  "release": {
+    "tag_name": "cua-driver-rs-v0.76.8",
+    "name": "cua-driver 0.76.8",
+    "draft": false,
+    "prerelease": true,
+    "target_commitish": "0768000000000000000000000000000000000000",
+    "body": "## Why GitHub says “Pre-release”\n\nGitHub's label is used only to keep this monorepo's repository-wide “Latest” pointer from switching between independently released products. A plain Cua Driver SemVer is a stable release.",
+    "html_url": "https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.76.8",
+    "assets": [
+      {
+        "name": "cua-driver-rs-0.76.8-darwin-arm64.tar.gz",
+        "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "size": 1234,
+        "browser_download_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.76.8/cua-driver-rs-0.76.8-darwin-arm64.tar.gz"
+      }
+    ]
+  },
+  "archiveSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+}

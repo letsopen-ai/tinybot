@@ -1,0 +1,56 @@
+name: cua-driver follow-up
+
+on:
+  schedule:
+    # Once a day, 04:23 UTC.
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Check and summarize without building the package or writing the issue"
+        type: boolean
+        default: false
+
+concurrency:
+  group: cua-driver-followup
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  followup:
+    name: Check stable cua-driver release (Apple silicon)
+    runs-on: macos-15
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check cua-driver release, tools, and package build
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            node scripts/cua-driver-followup.mjs --dry-run
+          else
+            node scripts/cua-driver-followup.mjs
+          fi

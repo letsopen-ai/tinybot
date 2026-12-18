@@ -83,6 +83,7 @@ docs/
   upgrade.md                         upgrade, export and rollback guide, pinned versions
   rehearsal.md                       local Worker + web + Rust node rehearsal script
   install-macos.md                   build, install, permissions and uninstall the macOS app
+  cua-driver-followup.md             daily cua-driver update check and dependency audits
   design/
     prd.md                           product requirements
     prd.pdf                          delivered rendering of the PRD
@@ -123,6 +124,8 @@ To upgrade the cloud Worker or the Mac app, export your data, understand rollbac
 To build the macOS desktop app from source, install an ad-hoc build, grant Accessibility and Screen Recording, or uninstall it, follow [install-macos.md](install-macos.md).
 
 To run the cloud Worker, web app and real headless Rust node together on localhost before deploying, follow [rehearsal.md](rehearsal.md).
+
+For the daily cua-driver update check, its local dry-run, and the dependency audit workflows, follow [cua-driver-followup.md](cua-driver-followup.md).
 
 Third-party notices, including license identifiers and texts, are in [crates/tinybot-node/THIRD_PARTY_NOTICES.md](../crates/tinybot-node/THIRD_PARTY_NOTICES.md), [packages/web/THIRD_PARTY_NOTICES.md](../packages/web/THIRD_PARTY_NOTICES.md) (also served by the web app at `/THIRD_PARTY_NOTICES.md`), and [packages/cloud/THIRD_PARTY_NOTICES.md](../packages/cloud/THIRD_PARTY_NOTICES.md). They are generated from `Cargo.lock`, `pnpm-lock.yaml`, and the installed package metadata with `pnpm run notices`; run `pnpm run notices:check` to check package coverage and license identifiers without writing, building Rust, or reading `node_modules`.
 

@@ -1,0 +1,48 @@
+[
+  {
+    "name": "click",
+    "description": "Click a target pid or element token.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pid": {
+          "type": "integer"
+        },
+        "element_token": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pid"
+      ]
+    }
+  },
+  {
+    "name": "get_desktop_state",
+    "description": "Capture the full display.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "max_image_dimension": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "added_tool",
+    "description": "New in this release.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target"
+      ]
+    }
+  }
+]
