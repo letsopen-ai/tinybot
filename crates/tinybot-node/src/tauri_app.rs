@@ -147,6 +147,11 @@ fn recent_activity(state: tauri::State<'_, AppState>) -> Result<Vec<ActivityItem
 }
 
 #[tauri::command]
+fn get_version() -> String {
+    crate::NODE_VERSION.to_string()
+}
+
+#[tauri::command]
 fn get_about(state: tauri::State<'_, AppState>) -> Result<AboutInfo, String> {
     Ok(state.core.about())
 }
@@ -399,6 +404,7 @@ pub fn run() {
             set_autostart,
             pick_folder,
             recent_activity,
+            get_version,
             get_about,
         ]);
 
@@ -440,6 +446,11 @@ mod tests {
             Some("Could not clear the paused state. tinyBot stays paused.")
         );
         assert_eq!(take_pending_notice(&pending), None);
+    }
+
+    #[test]
+    fn version_command_returns_the_crate_version() {
+        assert_eq!(get_version(), env!("CARGO_PKG_VERSION"));
     }
 
     #[test]

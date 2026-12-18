@@ -557,16 +557,46 @@
     }
   }
 
-  async function loadAbout() {
-    if (noticesLoaded) return;
-    noticesLoaded = true;
+  async function loadVersion() {
+    const version = $("aboutVersion");
+    try {
+      const value = await invoke("get_version");
+      if (typeof value !== "string" || !value.trim()) {
+        throw new Error("The version was not returned.");
+      }
+      version.textContent = value;
+      version.title = "";
+    } catch (err) {
+      version.textContent = "Version unavailable";
+      version.title = errorText(err);
+    }
+  }
+
+  async function loadNotices() {
+    if (noticesLoaded) return true;
+    const notices = $("aboutNotices");
+    const button = $("showNoticesBtn");
+    notices.hidden = false;
+    notices.textContent = "Loading notices…";
+    button.textContent = "Loading…";
+    button.disabled = true;
+    button.setAttribute("aria-expanded", "true");
     try {
       const about = await invoke("get_about");
-      $("aboutVersion").textContent = about.version;
-      $("aboutNotices").textContent = about.notices;
+      noticesLoaded = true;
+      notices.textContent = about.notices;
+      if (typeof about.version === "string" && about.version.trim()) {
+        $("aboutVersion").textContent = about.version;
+      }
+      button.textContent = "Hide notices";
+      button.disabled = false;
+      return true;
     } catch (err) {
       noticesLoaded = false;
-      $("aboutNotices").textContent = errorText(err);
+      notices.textContent = `Third-party notices could not be loaded: ${errorText(err)}`;
+      button.textContent = "Retry notices";
+      button.disabled = false;
+      return false;
     }
   }
 
@@ -779,11 +809,14 @@
     $("showNoticesBtn").addEventListener("click", () => {
       const notices = $("aboutNotices");
       const button = $("showNoticesBtn");
+      if (!noticesLoaded) {
+        void loadNotices();
+        return;
+      }
       const show = notices.hidden;
       notices.hidden = !show;
       button.textContent = show ? "Hide notices" : "Show notices";
       button.setAttribute("aria-expanded", String(show));
-      if (show) void loadAbout();
     });
 
     window.addEventListener("focus", () => {
@@ -805,6 +838,7 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     bindEvents();
+    void loadVersion();
     void refreshAll();
     startPolling();
   });
