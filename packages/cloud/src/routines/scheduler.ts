@@ -371,8 +371,12 @@ export class RoutineScheduler {
   }
 
   async tick(now = this.#now()): Promise<void> {
-    const routines = this.#store.listRoutines().filter((routine) => routine.enabled);
-    for (const routine of routines) {
+    const candidates = this.#store.listRoutines().filter((routine) => routine.enabled);
+    for (const candidate of candidates) {
+      // Re-read just before processing: a routine may have been paused, edited
+      // or deleted while an earlier bot call was awaited.
+      const routine = this.#store.getRoutine(candidate.id);
+      if (!routine || !routine.enabled || routine.nextRunAt === null) continue;
       try {
         await this.#processRoutine(routine, now);
       } catch {

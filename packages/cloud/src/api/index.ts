@@ -513,11 +513,6 @@ export async function handleApi(
         });
         return json({ bot: toApiBot(updated) });
       }
-      if (method === "DELETE") {
-        await getBotOrThrow(hub, botId);
-        await hub.deleteBot(botId);
-        return json({ deleted: true });
-      }
       return json(errorBody("method_not_allowed", "method not allowed"), 405);
     }
 

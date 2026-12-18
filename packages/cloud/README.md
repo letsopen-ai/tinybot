@@ -127,7 +127,8 @@ connection's model id, which is only the default.
 
 A routine belongs to one bot and runs its prompt on a schedule without the
 owner present. Schedules are stored as structured JSON in the `routines` table
-with the owner's IANA time zone: `once` at an epoch time, `daily` at `HH:MM`,
+with the owner's IANA time zone: `once` at a local `YYYY-MM-DDTHH:MM` in that
+zone or an ISO time with an offset, `daily` at `HH:MM`,
 `weekdays` on chosen days (0 = Sunday), `monthly` on a day from 1 to 31, or
 `every` N minutes (minimum 15; hours are accepted as a convenience and stored as
 minutes). A day that does not exist in a month is skipped. Next runs are
@@ -143,7 +144,10 @@ run. If the Hub was down, an occurrence less than an hour late runs once; an
 older one is skipped with a reason and no backlog is replayed. A busy bot is
 retried about every 30 seconds for up to 30 minutes, then the occurrence is
 skipped. Temporary start errors retry a few times before recording a failure.
-A paused routine does not fire; deleting a bot removes its routines.
+A paused routine does not fire; deleting a bot removes its routines. Finished
+one-off routines do not count toward the limit, while paused routines do.
+Occurrence and routine tool-call bookkeeping older than 30 days is purged with
+old soft-deleted memories on Hub startup.
 
 The first run creates a Hub session and Pi session titled with the routine's
 name; later runs reuse it. The run is an ordinary run with `origin: "routine"`,

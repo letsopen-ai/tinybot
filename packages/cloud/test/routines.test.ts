@@ -10,7 +10,10 @@ import type {
 import { handleApi } from "../src/api/index";
 import type { BotDO } from "../src/bot-do";
 import type { HubDO } from "../src/hub-do";
+import type { Env } from "../src/env";
+import { HubStore } from "../src/hub/store";
 import { buildSystemPrompt } from "../src/bot/system-prompt";
+import { RoutineScheduler } from "../src/routines/scheduler";
 import {
   describeRoutineSchedule,
   nextRoutineRun,
@@ -198,6 +201,30 @@ describe("routine schedule calculation", () => {
     });
     expect(() => normalizeRoutineSchedule({ kind: "monthly", day: 32, time: "09:00" })).toThrow();
     expect(() => normalizeRoutineSchedule({ kind: "daily", time: "25:00" })).toThrow();
+  });
+
+  it("reads one-off local times in the routine time zone and refuses seconds values", () => {
+    expect(
+      normalizeRoutineSchedule({ kind: "once", at: "2026-12-19T15:00" }, "Asia/Shanghai"),
+    ).toEqual({ kind: "once", at: Date.parse("2026-12-19T07:00:00Z") });
+    expect(
+      normalizeRoutineSchedule({ kind: "once", at: "2026-12-19T15:00+08:00" }, "UTC"),
+    ).toEqual({ kind: "once", at: Date.parse("2026-12-19T07:00:00Z") });
+    expect(
+      normalizeRoutineSchedule({ kind: "once", at: "2026-12-19T15:00Z" }, "Asia/Shanghai"),
+    ).toEqual({ kind: "once", at: Date.parse("2026-12-19T15:00:00Z") });
+    expect(
+      normalizeRoutineSchedule(
+        { kind: "once", at: Date.parse("2026-12-19T07:00:00Z") },
+        "Asia/Shanghai",
+      ),
+    ).toEqual({ kind: "once", at: Date.parse("2026-12-19T07:00:00Z") });
+    expect(() =>
+      normalizeRoutineSchedule({ kind: "once", at: 1_766_000_000 }, "Asia/Shanghai"),
+    ).toThrow(/10\^12|milliseconds/);
+    expect(() =>
+      normalizeRoutineSchedule({ kind: "once", at: "2026-12-19T15:00" }, "Not/AZone"),
+    ).toThrow(/time zone/i);
   });
 
   it("handles both DST changes in two time zones", () => {
@@ -754,6 +781,128 @@ describe("routines in workerd with the fake model and controlled time", () => {
     });
   });
 
+  it("counts only active or paused routines toward the 50-routine limit", async () => {
+    const s = await setupBot("limit-counted");
+    await s.hub.setTestNow(T0);
+    for (let i = 0; i < 49; i += 1) {
+      await createRoutine(s.hub, s.botId, {
+        id: `rt_counted_${i}`,
+        name: `Counted ${i}`,
+        prompt: "Count me.",
+        schedule: { kind: "daily", time: "09:00" },
+      });
+    }
+    const due = Date.parse("2026-12-18T08:00:00Z");
+    const once = await createRoutine(s.hub, s.botId, {
+      id: "rt_counted_once",
+      name: "One off",
+      schedule: { kind: "once", at: due },
+    });
+    await s.stub.scriptTurns([{ kind: "text", text: "One-off done." }]);
+    await s.hub.setTestNow(due);
+    await fireAlarm(s.hub);
+    await waitForRoutineOutcome(s.hub, once.id, "finished");
+    expect((await s.hub.getRoutine(once.id))?.nextRunAt).toBeNull();
+
+    // The finished one-off does not count, so a new active routine fits.
+    await createRoutine(s.hub, s.botId, {
+      id: "rt_counted_new",
+      name: "New",
+      prompt: "New routine.",
+      schedule: { kind: "daily", time: "09:00" },
+    });
+    expect((await s.hub.listRoutines(s.botId)).length).toBe(51);
+    await runInDurableObject(s.hub as never, async (instance) => {
+      await expect(
+        (instance as HubDO).createRoutine({
+          botId: s.botId,
+          name: "Over",
+          prompt: "Too many",
+          schedule: { kind: "daily", time: "09:00" },
+          timezone: "UTC",
+        }),
+      ).rejects.toThrow(/50 routines/);
+    });
+
+    // A paused routine still counts toward the limit.
+    await s.hub.updateRoutine("rt_counted_0", { enabled: false, nextRunAt: null });
+    await runInDurableObject(s.hub as never, async (instance) => {
+      await expect(
+        (instance as HubDO).createRoutine({
+          botId: s.botId,
+          name: "Over paused",
+          prompt: "Too many",
+          schedule: { kind: "daily", time: "09:00" },
+          timezone: "UTC",
+        }),
+      ).rejects.toThrow(/50 routines/);
+    });
+  });
+
+  it("re-reads routines just before processing so waits do not fire stale copies", async () => {
+    const hub = hubStub("hub");
+    const now = Date.parse("2026-12-18T08:00:00Z");
+    await runInDurableObject(hub as never, async (_instance, state) => {
+      const store = new HubStore(state.storage.sql, {
+        transactionSync: (fn) => state.storage.transactionSync(fn),
+        now: () => now,
+      });
+      store.createBot({ id: "bot_tick_reread", name: "Tick reread" });
+      const schedule: ApiRoutineSchedule = { kind: "daily", time: "08:00" };
+      for (const suffix of ["a", "b", "c", "d"]) {
+        store.createSession({
+          id: `sess_reread_${suffix}`,
+          botId: "bot_tick_reread",
+          title: `Session ${suffix}`,
+        });
+        store.createRoutine({
+          id: `rt_reread_${suffix}`,
+          botId: "bot_tick_reread",
+          sessionId: `sess_reread_${suffix}`,
+          name: `Routine ${suffix}`,
+          prompt: "Do the work.",
+          schedule,
+          timezone: "UTC",
+          nextRunAt: now,
+        });
+      }
+      const started: string[] = [];
+      const fakeEnv = {
+        BOT: {
+          idFromName: (name: string) => name,
+          get: () => ({
+            startRoutineRun: async (input: { routineId: string; sessionId: string }) => {
+              started.push(input.routineId);
+              if (input.routineId === "rt_reread_a") {
+                store.updateRoutine("rt_reread_b", { enabled: false, nextRunAt: null });
+                store.updateRoutine("rt_reread_c", { nextRunAt: now + 86_400_000 });
+                store.deleteRoutine("rt_reread_d");
+              }
+              return {
+                status: "started",
+                runId: `run_${input.routineId}`,
+                sessionId: input.sessionId,
+              };
+            },
+            recordRoutineEvent: async () => undefined,
+          }),
+        },
+      } as unknown as Env;
+      const scheduler = new RoutineScheduler({
+        store,
+        env: fakeEnv,
+        storage: state.storage,
+        now: () => now,
+      });
+      await scheduler.tick(now);
+      expect(started).toEqual(["rt_reread_a"]);
+      expect(store.getRoutine("rt_reread_b")?.enabled).toBe(false);
+      expect(store.getRoutine("rt_reread_c")?.nextRunAt).toBe(now + 86_400_000);
+      expect(store.getRoutine("rt_reread_d")).toBeNull();
+      expect(store.getRoutine("rt_reread_a")?.nextRunAt).toBe(now + 86_400_000);
+    });
+  });
+
   it("stores and computes every schedule kind through the Hub", async () => {
     const s = await setupBot("all-kinds");
     await s.hub.setTestNow(T0);
@@ -900,6 +1049,125 @@ describe("routines in workerd with the fake model and controlled time", () => {
     expect(allEvents.some((e) => e.type === "routine.changed" && e.action === "deleted")).toBe(true);
   });
 
+  it("creates and updates one-off routines from local times through tools", async () => {
+    const s = await setupBot("once-tool");
+    await s.hub.setTestNow(Date.parse("2026-12-18T06:00:00Z"));
+    const session = await s.hub.createSession({ botId: s.botId, title: "Once tool" });
+    await s.stub.scriptTurns([
+      {
+        kind: "toolCall",
+        name: "routine_create",
+        args: {
+          name: "Call Anna",
+          prompt: "Call Anna at 15:00.",
+          schedule: { kind: "once", at: "2026-12-19T15:00" },
+          timeZone: "Asia/Shanghai",
+        },
+        id: "call_once_tool_create",
+      },
+      { kind: "text", text: "Created." },
+    ]);
+    const sent = await s.stub.sendMessage({
+      botId: s.botId,
+      sessionId: session.id,
+      sessionTitle: session.title,
+      text: "Remind me tomorrow at 15:00 to call Anna",
+      timeZone: "UTC",
+    });
+    expect(sent.accepted).toBe(true);
+    await waitUntil(async () =>
+      (await s.stub.listEvents(s.botId, 0)).some(
+        (event) => event.type === "run.finished" && event.status === "done",
+      ),
+    );
+    const created = (await s.hub.listRoutines(s.botId))[0]!;
+    expect(created.timezone).toBe("Asia/Shanghai");
+    expect(created.schedule).toEqual({
+      kind: "once",
+      at: Date.parse("2026-12-19T07:00:00Z"),
+    });
+    expect(created.nextRunAt).toBe(Date.parse("2026-12-19T07:00:00Z"));
+    const createCall = (await s.stub.getToolCalls(s.botId))
+      .filter((call) => call.call_id === "call_once_tool_create")
+      .at(-1)!;
+    expect(createCall.status).toBe("finished");
+    expect(createCall.output).toContain("2026-12-19 15:00");
+    expect(createCall.output).toContain("Asia/Shanghai");
+
+    const session2 = await s.hub.createSession({ botId: s.botId, title: "Once tool 2" });
+    await s.stub.scriptTurns([
+      {
+        kind: "toolCall",
+        name: "routine_update",
+        args: {
+          id: created.id,
+          timeZone: "America/New_York",
+          schedule: { kind: "once", at: "2026-12-20T15:00" },
+        },
+        id: "call_once_tool_update",
+      },
+      { kind: "text", text: "Updated." },
+    ]);
+    await s.stub.sendMessage({
+      botId: s.botId,
+      sessionId: session2.id,
+      sessionTitle: session2.title,
+      text: "Move the reminder to 15:00 New York time",
+      timeZone: "UTC",
+    });
+    await waitUntil(async () =>
+      (await s.stub.listEvents(s.botId, 0)).filter(
+        (event) => event.type === "run.finished" && event.status === "done",
+      ).length === 2,
+    );
+    const updated = (await s.hub.getRoutine(created.id))!;
+    expect(updated.timezone).toBe("America/New_York");
+    expect(updated.schedule).toEqual({
+      kind: "once",
+      at: Date.parse("2026-12-20T20:00:00Z"),
+    });
+    expect(updated.nextRunAt).toBe(Date.parse("2026-12-20T20:00:00Z"));
+    const updateCall = (await s.stub.getToolCalls(s.botId))
+      .filter((call) => call.call_id === "call_once_tool_update")
+      .at(-1)!;
+    expect(updateCall.status).toBe("finished");
+    expect(updateCall.output).toContain("2026-12-20 15:00");
+    expect(updateCall.output).toContain("America/New_York");
+
+    // An update without timeZone keeps the routine's stored zone.
+    const session3 = await s.hub.createSession({ botId: s.botId, title: "Once tool 3" });
+    await s.stub.scriptTurns([
+      {
+        kind: "toolCall",
+        name: "routine_update",
+        args: {
+          id: created.id,
+          schedule: { kind: "once", at: "2026-12-21T15:00" },
+        },
+        id: "call_once_tool_update_keep_zone",
+      },
+      { kind: "text", text: "Updated again." },
+    ]);
+    await s.stub.sendMessage({
+      botId: s.botId,
+      sessionId: session3.id,
+      sessionTitle: session3.title,
+      text: "Move it one more day",
+      timeZone: "UTC",
+    });
+    await waitUntil(async () =>
+      (await s.stub.listEvents(s.botId, 0)).filter(
+        (event) => event.type === "run.finished" && event.status === "done",
+      ).length === 3,
+    );
+    const kept = (await s.hub.getRoutine(created.id))!;
+    expect(kept.timezone).toBe("America/New_York");
+    expect(kept.schedule).toEqual({
+      kind: "once",
+      at: Date.parse("2026-12-21T20:00:00Z"),
+    });
+  });
+
   it("keeps routine tool effects idempotent by run id and call id", async () => {
     const s = await setupBot("idempotent-tool");
     await s.hub.setTestNow(T0);
@@ -969,6 +1237,72 @@ describe("routines in workerd with the fake model and controlled time", () => {
     expect(createCall.output).toMatch(/cannot be created or changed/i);
     expect(deleteCall.status).toBe("error");
     expect(deleteCall.output).toMatch(/cannot be created or changed/i);
+  });
+
+  it("purges routine occurrences and tool calls older than 30 days on Hub startup", async () => {
+    const stub = hubStub("store-routine-purge");
+    await stub.createBot({ id: "bot_routine_purge", name: "Routine purge" });
+    await stub.createRoutine({
+      id: "rt_purge",
+      botId: "bot_routine_purge",
+      name: "Purge",
+      prompt: "Purge bookkeeping.",
+      schedule: { kind: "daily", time: "08:00" },
+      timezone: "UTC",
+    });
+    const now = Date.now();
+    const old = now - 31 * 24 * 60 * 60 * 1000;
+    const recent = now - 1 * 24 * 60 * 60 * 1000;
+    await runInDurableObject(stub as never, (_instance, state) => {
+      const sql = state.storage.sql;
+      for (const [key, updatedAt] of [
+        ["old_occ", old],
+        ["fresh_occ", recent],
+      ] as const) {
+        sql.exec(
+          `INSERT INTO routine_occurrences
+             (occurrence_key, routine_id, bot_id, scheduled_for, status, reason, run_id,
+              attempts, first_attempt_at, retry_at, updated_at)
+           VALUES (?, 'rt_purge', 'bot_routine_purge', ?, 'finished', NULL, NULL, 1, ?, NULL, ?)`,
+          key,
+          updatedAt,
+          updatedAt,
+          updatedAt,
+        );
+      }
+      for (const [callId, createdAt] of [
+        ["old_call", old],
+        ["fresh_call", recent],
+      ] as const) {
+        sql.exec(
+          `INSERT INTO routine_tool_calls
+             (call_id, run_id, bot_id, session_id, request_key, action, routine_id,
+              outcome_text, created_at)
+           VALUES (?, 'run_purge', 'bot_routine_purge', 'sess_purge', ?, 'created', 'rt_purge', 'ok', ?)`,
+          callId,
+          callId,
+          createdAt,
+        );
+      }
+    });
+    await evictDurableObject(stub as never);
+    await runInDurableObject(stub as never, async () => undefined);
+    const remaining = await runInDurableObject(stub as never, (_instance, state) => ({
+      occurrences: state.storage.sql
+        .exec<{ occurrence_key: string }>(
+          "SELECT occurrence_key FROM routine_occurrences WHERE routine_id = 'rt_purge' ORDER BY occurrence_key",
+        )
+        .toArray()
+        .map((row) => row.occurrence_key),
+      calls: state.storage.sql
+        .exec<{ call_id: string }>(
+          "SELECT call_id FROM routine_tool_calls WHERE routine_id = 'rt_purge' ORDER BY call_id",
+        )
+        .toArray()
+        .map((row) => row.call_id),
+    }));
+    expect(remaining.occurrences).toEqual(["fresh_occ"]);
+    expect(remaining.calls).toEqual(["fresh_call"]);
   });
 
   it("runs the HTTP routine routes and emits events", async () => {
@@ -1045,6 +1379,63 @@ describe("routines in workerd with the fake model and controlled time", () => {
     expect(events.some((e) => e.type === "routine.changed" && e.action === "paused")).toBe(true);
     expect(events.some((e) => e.type === "routine.changed" && e.action === "resumed")).toBe(true);
     expect(events.some((e) => e.type === "routine.fired" && e.status === "started")).toBe(true);
+
+    // One-off local times through HTTP use the supplied time zone and keep an
+    // explicit offset unchanged.
+    const onceLocalRes = await api(`/api/bots/${s.botId}/routines`, {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Local once",
+        prompt: "One-off HTTP.",
+        schedule: { kind: "once", at: "2026-12-19T15:00" },
+        timeZone: "Asia/Shanghai",
+      }),
+    });
+    expect(onceLocalRes.status).toBe(201);
+    const onceLocal = (await json<{ routine: ApiRoutine }>(onceLocalRes)).routine;
+    expect(onceLocal.schedule).toEqual({
+      kind: "once",
+      at: Date.parse("2026-12-19T07:00:00Z"),
+    });
+    expect(onceLocal.nextRunAt).toBe(Date.parse("2026-12-19T07:00:00Z"));
+    const onceUpdateRes = await api(`/api/routines/${onceLocal.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        schedule: { kind: "once", at: "2026-12-20T15:00" },
+        timeZone: "America/New_York",
+      }),
+    });
+    expect(onceUpdateRes.status).toBe(200);
+    const onceUpdated = (await json<{ routine: ApiRoutine }>(onceUpdateRes)).routine;
+    expect(onceUpdated.schedule).toEqual({
+      kind: "once",
+      at: Date.parse("2026-12-20T20:00:00Z"),
+    });
+    const offsetRes = await api(`/api/bots/${s.botId}/routines`, {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Offset once",
+        prompt: "Offset HTTP.",
+        schedule: { kind: "once", at: "2026-12-19T15:00+08:00" },
+        timeZone: "UTC",
+      }),
+    });
+    expect(offsetRes.status).toBe(201);
+    expect((await json<{ routine: ApiRoutine }>(offsetRes)).routine.nextRunAt).toBe(
+      Date.parse("2026-12-19T07:00:00Z"),
+    );
+    const secondsRes = await api(`/api/bots/${s.botId}/routines`, {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Seconds once",
+        prompt: "Bad number.",
+        schedule: { kind: "once", at: 1_766_000_000 },
+        timeZone: "UTC",
+      }),
+    });
+    expect(secondsRes.status).toBe(400);
+    const deleteBotRes = await api(`/api/bots/${s.botId}`, { method: "DELETE" });
+    expect(deleteBotRes.status).toBe(405);
 
     const deleteRes = await api(`/api/routines/${routine.id}`, { method: "DELETE" });
     expect(deleteRes.status).toBe(200);

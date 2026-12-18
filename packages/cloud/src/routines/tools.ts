@@ -4,7 +4,7 @@ import {
   type ToolPark,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
-import { arr, bool, num, obj, oneOf, opt, str, unknown as anyValue } from "@earendil-works/pi-schema";
+import { arr, bool, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import type { Origin } from "@tinybot/protocol";
 import type { MemoryToolOutcome } from "../bot/tools";
 
@@ -83,7 +83,12 @@ export const ROUTINE_MUTATION_TOOL_NAMES: readonly RoutineToolName[] = [
 
 const scheduleParameters = obj({
   kind: oneOf(["once", "daily", "weekdays", "monthly", "every"] as const),
-  at: opt(anyValue()),
+  at: opt(
+    str({
+      description:
+        "For once: YYYY-MM-DDTHH:MM in the routine's time zone, or an ISO time with an offset.",
+    }),
+  ),
   time: opt(str()),
   days: opt(arr(num())),
   day: opt(num()),
@@ -147,7 +152,7 @@ export function createRoutineTools(
   const routineCreate = defineTool({
     name: "routine_create",
     description:
-      "Create a scheduled routine for this bot. The bot runs the prompt on schedule without the owner present. Schedule kinds: once {kind:'once',at:<epoch ms or ISO>}, daily {kind:'daily',time:'HH:MM'}, weekdays {kind:'weekdays',days:[0..6],time:'HH:MM'} (0=Sunday), monthly {kind:'monthly',day:1..31,time:'HH:MM'}, or every {kind:'every',minutes:>=15} (or hours). timeZone defaults to the owner's time zone.",
+      "Create a scheduled routine for this bot. The bot runs the prompt on schedule without the owner present. For relative times like 'in 10 minutes', call current_time first to get the current time before computing the schedule. Schedule kinds: once {kind:'once',at:'YYYY-MM-DDTHH:MM'} in the routine's time zone or with an offset, daily {kind:'daily',time:'HH:MM'}, weekdays {kind:'weekdays',days:[0..6],time:'HH:MM'} (0=Sunday), monthly {kind:'monthly',day:1..31,time:'HH:MM'}, or every {kind:'every',minutes:>=15} (or hours). timeZone defaults to the owner's time zone.",
     replay: "safe",
     parameters: obj({
       name: str(),

@@ -2352,6 +2352,31 @@ export class HubStore {
     return count;
   }
 
+  /** Delete routine occurrence and tool-call bookkeeping older than the cutoff. */
+  purgeRoutineHistory(olderThan: number): number {
+    const occurrenceCount =
+      this.sql
+        .exec<{ count: number }>(
+          "SELECT COUNT(*) AS count FROM routine_occurrences WHERE updated_at < ?",
+          olderThan,
+        )
+        .toArray()[0]?.count ?? 0;
+    const toolCallCount =
+      this.sql
+        .exec<{ count: number }>(
+          "SELECT COUNT(*) AS count FROM routine_tool_calls WHERE created_at < ?",
+          olderThan,
+        )
+        .toArray()[0]?.count ?? 0;
+    if (occurrenceCount > 0) {
+      this.sql.exec("DELETE FROM routine_occurrences WHERE updated_at < ?", olderThan);
+    }
+    if (toolCallCount > 0) {
+      this.sql.exec("DELETE FROM routine_tool_calls WHERE created_at < ?", olderThan);
+    }
+    return occurrenceCount + toolCallCount;
+  }
+
   searchMemories(
     query: string,
     filter: { scope?: MemoryScope; botId?: string | null; limit?: number } = {},
@@ -2532,9 +2557,9 @@ export class HubStore {
   // Routines
   // -------------------------------------------------------------------------
 
-  private normalizeRoutineInputSchedule(value: unknown): ApiRoutineSchedule {
+  private normalizeRoutineInputSchedule(value: unknown, timezone?: string): ApiRoutineSchedule {
     try {
-      return normalizeRoutineSchedule(value);
+      return normalizeRoutineSchedule(value, timezone);
     } catch (error) {
       if (error instanceof RoutineScheduleError) {
         throw new HubError("routine_invalid", error.message);
@@ -2566,7 +2591,10 @@ export class HubStore {
   }): RoutineRecord {
     this.assertBotExists(input.botId);
     const count = this.sql
-      .exec<{ count: number }>("SELECT COUNT(*) AS count FROM routines WHERE bot_id = ?", input.botId)
+      .exec<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM routines WHERE bot_id = ? AND (next_run_at IS NOT NULL OR enabled = 0)",
+        input.botId,
+      )
       .toArray()[0]?.count ?? 0;
     if (count >= MAX_ROUTINES_PER_BOT) {
       throw new HubError(
@@ -2576,9 +2604,11 @@ export class HubStore {
     }
     const name = input.name.trim();
     const prompt = input.prompt.trim();
+    const timezone =
+      input.timezone === undefined ? "UTC" : this.validateRoutineTimezone(input.timezone);
     const schedule =
       input.schedule !== undefined
-        ? this.normalizeRoutineInputSchedule(input.schedule)
+        ? this.normalizeRoutineInputSchedule(input.schedule, timezone)
         : input.scheduleCron
           ? parseLegacyCron(input.scheduleCron)
           : null;
@@ -2591,8 +2621,6 @@ export class HubStore {
     if (!name || !scheduleCron || !prompt) {
       throw new HubError("routine_invalid", "routine requires name, schedule, and prompt");
     }
-    const timezone =
-      input.timezone === undefined ? "UTC" : this.validateRoutineTimezone(input.timezone);
     const enabled = input.enabled !== false;
     const createdNow = this.now();
     if (
@@ -2673,14 +2701,14 @@ export class HubStore {
       throw new HubError("routine_not_found", `routine ${id} does not exist`);
     }
     const name = patch.name === undefined ? current.name : patch.name.trim();
+    const timezone =
+      patch.timezone === undefined ? current.timezone : this.validateRoutineTimezone(patch.timezone);
     const schedule =
       patch.schedule !== undefined
-        ? this.normalizeRoutineInputSchedule(patch.schedule)
+        ? this.normalizeRoutineInputSchedule(patch.schedule, timezone)
         : patch.scheduleCron !== undefined
           ? (parseLegacyCron(patch.scheduleCron) ?? current.schedule)
           : current.schedule;
-    const timezone =
-      patch.timezone === undefined ? current.timezone : this.validateRoutineTimezone(patch.timezone);
     const scheduleCron =
       patch.scheduleCron !== undefined
         ? patch.scheduleCron.trim()
@@ -2965,9 +2993,9 @@ export class HubStore {
         requestKey,
       );
       if (existing) return existing;
-      const schedule = this.normalizeRoutineInputSchedule(input.schedule);
       const timezone =
         input.timeZone === undefined ? "UTC" : this.validateRoutineTimezone(input.timeZone);
+      const schedule = this.normalizeRoutineInputSchedule(input.schedule, timezone);
       const routine = this.createRoutine({
         botId: input.botId,
         name: input.name,
@@ -3029,8 +3057,12 @@ export class HubStore {
       if (!current || current.botId !== input.botId) {
         throw new HubError("routine_not_found", `routine ${input.id} does not exist`);
       }
+      const effectiveTimezone =
+        input.timeZone === undefined
+          ? current.timezone
+          : this.validateRoutineTimezone(input.timeZone);
       if (input.schedule !== undefined) {
-        const schedule = this.normalizeRoutineInputSchedule(input.schedule);
+        const schedule = this.normalizeRoutineInputSchedule(input.schedule, effectiveTimezone);
         const enabled = input.enabled === undefined ? current.enabled : input.enabled;
         if (
           schedule.kind === "once" &&

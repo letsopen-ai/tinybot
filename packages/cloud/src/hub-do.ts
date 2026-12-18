@@ -155,6 +155,7 @@ export class HubDO extends DurableObject<Env> {
     ctx.blockConcurrencyWhile(async () => {
       this.schemaInfo = initializeSchema(ctx.storage.sql, { transactionSync });
       this.store.purgeDeletedMemories(this.now() - MEMORY_RETENTION_MS);
+      this.store.purgeRoutineHistory(this.now() - MEMORY_RETENTION_MS);
       await this.routines.rearm();
     });
     ctx.setWebSocketAutoResponse(
@@ -597,6 +598,10 @@ export class HubDO extends DurableObject<Env> {
 
   async purgeDeletedMemories(olderThan: number): Promise<number> {
     return this.store.purgeDeletedMemories(olderThan);
+  }
+
+  async purgeRoutineHistory(olderThan: number): Promise<number> {
+    return this.store.purgeRoutineHistory(olderThan);
   }
 
   async applyMemorySave(input: {

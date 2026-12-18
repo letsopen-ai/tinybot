@@ -144,21 +144,84 @@ function parseTime(value: unknown): { hour: number; minute: number; text: string
   return { hour, minute, text: `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}` };
 }
 
+const LOCAL_DATE_TIME_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/;
+const OFFSET_SUFFIX_RE = /(?:[zZ]|[+-]\d{2}:?\d{2})$/;
+
+function parseOnceAt(rawAt: unknown, timeZone: string): number {
+  if (typeof rawAt === "number") {
+    if (!Number.isFinite(rawAt) || rawAt <= 0) {
+      throw new RoutineScheduleError(
+        "once schedule requires at as YYYY-MM-DDTHH:MM in the routine's time zone, an ISO date with an offset, or epoch milliseconds",
+      );
+    }
+    if (rawAt < 1_000_000_000_000) {
+      throw new RoutineScheduleError(
+        "once schedule at numbers must be epoch milliseconds; numbers below 10^12 look like seconds, use a string time instead",
+      );
+    }
+    return Math.floor(rawAt);
+  }
+  if (typeof rawAt !== "string" || rawAt.trim().length === 0) {
+    throw new RoutineScheduleError(
+      "once schedule requires at as YYYY-MM-DDTHH:MM in the routine's time zone, an ISO date with an offset, or epoch milliseconds",
+    );
+  }
+  const text = rawAt.trim();
+  const hasOffset = OFFSET_SUFFIX_RE.test(text);
+  if (!hasOffset) {
+    const local = text.match(LOCAL_DATE_TIME_RE);
+    if (!local) {
+      throw new RoutineScheduleError(
+        "once schedule at must be YYYY-MM-DDTHH:MM in the routine's time zone, or include Z or an offset",
+      );
+    }
+    const year = Number(local[1]);
+    const month = Number(local[2]);
+    const day = Number(local[3]);
+    const hour = Number(local[4]);
+    const minute = Number(local[5]);
+    const second = local[6] === undefined ? 0 : Number(local[6]);
+    if (
+      month < 1 ||
+      month > 12 ||
+      hour < 0 ||
+      hour > 23 ||
+      minute < 0 ||
+      minute > 59 ||
+      second < 0 ||
+      second > 59
+    ) {
+      throw new RoutineScheduleError("once schedule at has an invalid date or time");
+    }
+    const calendar = new Date(Date.UTC(year, month - 1, day));
+    if (
+      calendar.getUTCFullYear() !== year ||
+      calendar.getUTCMonth() !== month - 1 ||
+      calendar.getUTCDate() !== day
+    ) {
+      throw new RoutineScheduleError("once schedule at has an invalid date or time");
+    }
+    if (!isValidTimeZone(timeZone)) {
+      throw new RoutineScheduleError(`unknown time zone: ${timeZone}`);
+    }
+    return zonedLocalToUtc(year, month, day, hour, minute, timeZone) + second * 1000;
+  }
+  const at = Date.parse(text);
+  if (!Number.isFinite(at) || at <= 0) {
+    throw new RoutineScheduleError("once schedule at is not a valid date");
+  }
+  return Math.floor(at);
+}
+
 /** Validates and normalises a schedule input for storage and API use. */
-export function normalizeRoutineSchedule(value: unknown): ApiRoutineSchedule {
+export function normalizeRoutineSchedule(value: unknown, timeZone = "UTC"): ApiRoutineSchedule {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new RoutineScheduleError("schedule must be an object");
   }
   const raw = value as Record<string, unknown>;
   const kind = raw.kind ?? raw.type;
   if (kind === "once") {
-    const rawAt = raw.at;
-    const at =
-      typeof rawAt === "string" ? Date.parse(rawAt) : typeof rawAt === "number" ? rawAt : NaN;
-    if (!Number.isFinite(at) || at <= 0) {
-      throw new RoutineScheduleError("once schedule requires at (epoch milliseconds or ISO date)");
-    }
-    return { kind: "once", at: Math.floor(at) };
+    return { kind: "once", at: parseOnceAt(raw.at, timeZone) };
   }
   if (kind === "daily") {
     return { kind: "daily", time: parseTime(raw.time).text };
