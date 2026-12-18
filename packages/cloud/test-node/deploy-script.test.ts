@@ -8,10 +8,19 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 const ROOT = path.resolve(import.meta.dirname, "../../..");
 const DEPLOY_SCRIPT = path.join(ROOT, "scripts/deploy.mjs");
 
+interface DeployRecord {
+  args: string[];
+  publicHost: string | null;
+  secretsFile: string | null;
+  secretsFileMode: string | null;
+}
+
 interface FakeState {
+  workerExists: boolean;
   secrets: Record<string, string>;
   calls: string[][];
-  deploys: string[][];
+  deploys: DeployRecord[];
+  secretsFiles: string[];
 }
 
 function sha256Hex(text: string): string {
@@ -20,87 +29,135 @@ function sha256Hex(text: string): string {
 
 let tempDir: string;
 let statePath: string;
-let fakeWrangler: string;
+let fakeCf: string;
 let fakePnpm: string;
 let pnpmLog: string;
 
 function writeFakeTools(): void {
-  fakeWrangler = path.join(tempDir, "fake-wrangler.cjs");
+  fakeCf = path.join(tempDir, "fake-cf.cjs");
   writeFileSync(
-    fakeWrangler,
+    fakeCf,
     `#!/usr/bin/env node
 const fs = require("node:fs");
-const statePath = process.env.FAKE_WRANGLER_STATE;
-const mode = process.env.FAKE_WRANGLER_MODE || "ok";
+const statePath = process.env.FAKE_CF_STATE;
+const mode = process.env.FAKE_CF_MODE || "ok";
 const args = process.argv.slice(2);
 const state = fs.existsSync(statePath)
   ? JSON.parse(fs.readFileSync(statePath, "utf8"))
-  : { secrets: {}, calls: [], deploys: [] };
+  : { workerExists: true, secrets: {}, calls: [], deploys: [], secretsFiles: [] };
 state.calls.push(args);
 const save = () => fs.writeFileSync(statePath, JSON.stringify(state));
 
+function findFlag(flag) {
+  const index = args.indexOf(flag);
+  return index >= 0 ? args[index + 1] : undefined;
+}
+
+async function readStdin() {
+  let input = "";
+  process.stdin.setEncoding("utf8");
+  for await (const chunk of process.stdin) input += chunk;
+  return input.endsWith("\\n") ? input.slice(0, -1) : input;
+}
+
 async function main() {
-  if (args[0] === "whoami") {
+  if (args[0] === "auth" && args[1] === "whoami") {
     if (mode === "logged-out") {
-      console.error("not logged in");
-      process.exit(1);
+      console.log(JSON.stringify({ authenticated: false, error: "Not logged in" }));
+      save();
+      return;
     }
-    if (args.includes("--json")) {
-      const accounts = mode === "multiple-accounts"
-        ? [
-            { id: "acc_one", name: "First Account" },
-            { id: "acc_two", name: "Second Account" }
-          ]
-        : [{ id: "acc_test", name: "Example Account" }];
-      console.log(JSON.stringify({
-        loggedIn: true,
-        email: "owner@example.com",
-        authType: "OAuth Token",
-        accounts
-      }));
-    } else {
-      console.log("owner@example.com");
-    }
+    const accounts = mode === "multiple-accounts"
+      ? [
+          { id: "acc_one", name: "First Account" },
+          { id: "acc_two", name: "Second Account" }
+        ]
+      : [{ id: "acc_test", name: "Example Account" }];
+    console.log(JSON.stringify({
+      authenticated: true,
+      authSource: "OAuth token from test",
+      tokenValid: true,
+      email: "owner@example.com",
+      accounts
+    }));
     save();
     return;
   }
-  if (args[0] === "secret" && args[1] === "list") {
+  if (args[0] === "workers" && args[1] === "secrets" && args[2] === "list") {
+    if (!state.workerExists) {
+      save();
+      console.error("Worker not found (code 10007)");
+      process.exit(1);
+    }
+    if (mode === "list-fails") {
+      save();
+      console.error("list failed");
+      process.exit(1);
+    }
     console.log(JSON.stringify(Object.keys(state.secrets).map((name) => ({ name, type: "secret_text" }))));
     save();
     return;
   }
-  if (args[0] === "secret" && args[1] === "put") {
-    const name = args[2];
-    let input = "";
-    process.stdin.setEncoding("utf8");
-    for await (const chunk of process.stdin) input += chunk;
-    if (mode === "bootstrap-put-fails" && name === "BOOTSTRAP_CODE_HASH") {
+  if (args[0] === "workers" && args[1] === "secrets" && args[2] === "update") {
+    const name = args[3];
+    const type = findFlag("--type");
+    if (!findFlag("--worker") || type !== "secret_text") {
       save();
-      console.error("secret put failed");
+      console.error("missing --worker or --type secret_text");
       process.exit(1);
     }
-    state.secrets[name] = input.trim();
+    const value = await readStdin();
+    if (!state.workerExists) {
+      save();
+      console.error("Worker does not exist");
+      process.exit(1);
+    }
+    if ((mode === "bootstrap-put-fails" && name === "BOOTSTRAP_CODE_HASH") ||
+        (mode === "session-put-fails" && name === "SESSION_SIGNING_KEY")) {
+      save();
+      console.error("secret upload failed");
+      process.exit(1);
+    }
+    state.secrets[name] = value;
     save();
-    console.log("stored");
+    console.log("Updated");
     return;
   }
   if (args[0] === "deploy") {
-    state.deploys.push(args);
-    save();
+    let secretsFile = findFlag("--secrets-file") || null;
+    let secretsFileMode = null;
+    let uploaded = {};
+    if (secretsFile) {
+      const stat = fs.statSync(secretsFile);
+      secretsFileMode = (stat.mode & 0o777).toString(8);
+      uploaded = JSON.parse(fs.readFileSync(secretsFile, "utf8"));
+      state.secretsFiles.push(secretsFile);
+    }
+    state.deploys.push({
+      args,
+      publicHost: process.env.PUBLIC_HOST ?? null,
+      secretsFile,
+      secretsFileMode
+    });
     if (mode === "deploy-fails") {
+      save();
       console.error("domain is not on this account");
       process.exit(1);
     }
-    console.log("deployed");
+    state.workerExists = true;
+    Object.assign(state.secrets, uploaded);
+    save();
+    console.log("Deployed");
     return;
   }
-  console.error("unexpected wrangler command: " + args.join(" "));
+  save();
+  console.error("unexpected cf command: " + args.join(" "));
   process.exit(1);
 }
 main().catch((error) => { console.error(error); process.exit(1); });
 `,
   );
-  chmodSync(fakeWrangler, 0o755);
+  chmodSync(fakeCf, 0o755);
 
   fakePnpm = path.join(tempDir, "fake-pnpm.cjs");
   writeFileSync(
@@ -114,8 +171,17 @@ fs.appendFileSync(process.env.FAKE_PNPM_LOG, process.argv.slice(2).join(" ") + "
   pnpmLog = path.join(tempDir, "pnpm.log");
 }
 
-function resetState(secrets: Record<string, string> = {}): FakeState {
-  const state: FakeState = { secrets: { ...secrets }, calls: [], deploys: [] };
+function resetState(
+  secrets: Record<string, string> = {},
+  workerExists = true,
+): FakeState {
+  const state: FakeState = {
+    workerExists,
+    secrets: { ...secrets },
+    calls: [],
+    deploys: [],
+    secretsFiles: [],
+  };
   writeFileSync(statePath, JSON.stringify(state));
   writeFileSync(pnpmLog, "");
   return state;
@@ -131,13 +197,15 @@ function runDeploy(
 ): ReturnType<typeof spawnSync> {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
-    WRANGLER_BIN: fakeWrangler,
-    FAKE_WRANGLER_STATE: statePath,
-    FAKE_WRANGLER_MODE: options.mode ?? "ok",
+    CF_BIN: fakeCf,
+    FAKE_CF_STATE: statePath,
+    FAKE_CF_MODE: options.mode ?? "ok",
     PNPM_BIN: fakePnpm,
     FAKE_PNPM_LOG: pnpmLog,
   };
   delete env.CLOUDFLARE_ACCOUNT_ID;
+  delete env.CUSTOM_API_KEY;
+  delete env.PUBLIC_HOST;
   if (options.env) {
     Object.assign(env, options.env);
   }
@@ -150,7 +218,9 @@ function runDeploy(
 }
 
 function secretPutCalls(state: FakeState): string[][] {
-  return state.calls.filter((args) => args[0] === "secret" && args[1] === "put");
+  return state.calls.filter(
+    (args) => args[0] === "workers" && args[1] === "secrets" && args[2] === "update",
+  );
 }
 
 function setupLink(stdout: string): { url: string; code: string } | null {
@@ -159,6 +229,23 @@ function setupLink(stdout: string): { url: string; code: string } | null {
     return null;
   }
   return { url: match[0], code: match[2]! };
+}
+
+function expectNoSecretsInArgumentsOrOutput(
+  state: FakeState,
+  result: ReturnType<typeof spawnSync>,
+  secrets: { value: string; allowInLink?: boolean }[],
+): void {
+  const callText = JSON.stringify(state.calls);
+  const stdout = String(result.stdout ?? "");
+  const stderr = String(result.stderr ?? "");
+  for (const secret of secrets) {
+    expect(callText).not.toContain(secret.value);
+    expect(stderr).not.toContain(secret.value);
+    if (!secret.allowInLink) {
+      expect(stdout).not.toContain(secret.value);
+    }
+  }
 }
 
 beforeEach(() => {
@@ -215,23 +302,96 @@ describe("deploy script", () => {
     expect(state.secrets.SESSION_SIGNING_KEY!.length).toBeGreaterThanOrEqual(40);
     expect(state.secrets.CONNECTOR_MASTER_KEY!.length).toBeGreaterThanOrEqual(40);
     expect(JSON.stringify(state.secrets)).not.toContain(link!.code);
-    expect(stdout).not.toContain(state.secrets.SESSION_SIGNING_KEY!);
-    expect(stdout).not.toContain(state.secrets.CONNECTOR_MASTER_KEY!);
-    expect(stdout).not.toContain("custom-key-value-123");
     expect(stdout).toContain("spending limit");
+    expectNoSecretsInArgumentsOrOutput(state, result, [
+      { value: "custom-key-value-123" },
+      { value: state.secrets.SESSION_SIGNING_KEY! },
+      { value: state.secrets.CONNECTOR_MASTER_KEY! },
+      { value: state.secrets.BOOTSTRAP_CODE_HASH! },
+      { value: link!.code, allowInLink: true },
+    ]);
 
     expect(readFileSync(pnpmLog, "utf8").trim()).toBe("run build:web");
     expect(state.deploys).toHaveLength(1);
-    const deployArgs = state.deploys[0]!;
-    expect(deployArgs).toContain("deploy");
-    expect(deployArgs).toContain("--domain");
-    expect(deployArgs).toContain("hub.example.test");
-    expect(deployArgs).toContain("--var");
-    expect(deployArgs).toContain("PUBLIC_HOST:hub.example.test");
-    expect(deployArgs).toContain("packages/cloud/wrangler.jsonc");
+    const deployRecord = state.deploys[0]!;
+    expect(deployRecord.args).toEqual(["deploy"]);
+    expect(deployRecord.publicHost).toBe("hub.example.test");
+    expect(deployRecord.secretsFile).toBeNull();
+    expect(stdout).toContain("Deployed hub.example.test with workers.dev disabled.");
   });
 
-  it("deploys before storing the bootstrap hash, so a failed first deploy can be retried normally", () => {
+  it("makes the first deploy work when the Worker does not exist yet", () => {
+    resetState({}, false);
+    const result = runDeploy([
+      "--host",
+      "hub.example.test",
+      "--custom-api-key",
+      "custom-key-value-123",
+    ]);
+    expect(result.status).toBe(0);
+    const stdout = String(result.stdout);
+    const link = setupLink(stdout);
+    expect(link).not.toBeNull();
+    const state = readState();
+    expect(state.workerExists).toBe(true);
+    expect(Object.keys(state.secrets).sort()).toEqual([
+      "BOOTSTRAP_CODE_HASH",
+      "CONNECTOR_MASTER_KEY",
+      "CUSTOM_API_KEY",
+      "SESSION_SIGNING_KEY",
+    ]);
+    expect(state.secrets.BOOTSTRAP_CODE_HASH).toBe(sha256Hex(link!.code));
+    expect(state.deploys).toHaveLength(1);
+    const deployRecord = state.deploys[0]!;
+    expect(deployRecord.publicHost).toBe("hub.example.test");
+    expect(deployRecord.secretsFile).not.toBeNull();
+    expect(deployRecord.args).toContain("--secrets-file");
+    expect(deployRecord.secretsFileMode).toBe("600");
+    expect(existsSync(deployRecord.secretsFile!)).toBe(false);
+    expect(state.secretsFiles.every((file) => !existsSync(file))).toBe(true);
+    expectNoSecretsInArgumentsOrOutput(state, result, [
+      { value: "custom-key-value-123" },
+      { value: state.secrets.SESSION_SIGNING_KEY! },
+      { value: state.secrets.CONNECTOR_MASTER_KEY! },
+      { value: state.secrets.BOOTSTRAP_CODE_HASH! },
+      { value: link!.code, allowInLink: true },
+    ]);
+    const deployIndex = state.calls.findIndex((call) => call[0] === "deploy");
+    const bootstrapPutIndex = state.calls.findLastIndex(
+      (call) =>
+        call[0] === "workers" &&
+        call[1] === "secrets" &&
+        call[2] === "update" &&
+        call[3] === "BOOTSTRAP_CODE_HASH",
+    );
+    expect(deployIndex).toBeGreaterThan(-1);
+    expect(bootstrapPutIndex).toBeGreaterThan(deployIndex);
+  });
+
+  it("does not store secrets or leave a file when the first deploy fails, and can retry", () => {
+    resetState({}, false);
+    const failed = runDeploy(["--host", "hub.example.test"], { mode: "deploy-fails" });
+    expect(failed.status).not.toBe(0);
+    expect(String(failed.stderr)).toContain("Deployment failed.");
+    expect(setupLink(String(failed.stdout))).toBeNull();
+    const afterFailure = readState();
+    expect(afterFailure.workerExists).toBe(false);
+    expect(afterFailure.secrets).toEqual({});
+    expect(afterFailure.secretsFiles).toHaveLength(1);
+    expect(existsSync(afterFailure.secretsFiles[0]!)).toBe(false);
+    expect(secretPutCalls(afterFailure)).toHaveLength(0);
+
+    const rerun = runDeploy(["--host", "hub.example.test"]);
+    expect(rerun.status).toBe(0);
+    const stdout = String(rerun.stdout);
+    const link = setupLink(stdout);
+    expect(link).not.toBeNull();
+    const state = readState();
+    expect(state.workerExists).toBe(true);
+    expect(state.secrets.BOOTSTRAP_CODE_HASH).toBe(sha256Hex(link!.code));
+  });
+
+  it("deploys before storing the bootstrap hash, so a failed deploy can be retried normally", () => {
     resetState();
     const failed = runDeploy(["--host", "hub.example.test"], { mode: "deploy-fails" });
     expect(failed.status).not.toBe(0);
@@ -254,7 +414,11 @@ describe("deploy script", () => {
     expect(state.secrets.BOOTSTRAP_CODE_HASH).toBe(sha256Hex(link!.code));
     const deployIndex = state.calls.findLastIndex((call) => call[0] === "deploy");
     const bootstrapPutIndex = state.calls.findLastIndex(
-      (call) => call[0] === "secret" && call[1] === "put" && call[2] === "BOOTSTRAP_CODE_HASH",
+      (call) =>
+        call[0] === "workers" &&
+        call[1] === "secrets" &&
+        call[2] === "update" &&
+        call[3] === "BOOTSTRAP_CODE_HASH",
     );
     expect(deployIndex).toBeGreaterThan(-1);
     expect(bootstrapPutIndex).toBeGreaterThan(deployIndex);
@@ -271,11 +435,27 @@ describe("deploy script", () => {
     expect(state.secrets.BOOTSTRAP_CODE_HASH).toBeUndefined();
   });
 
+  it("stops before deploying when a secret upload fails", () => {
+    resetState();
+    const result = runDeploy(["--host", "hub.example.test"], { mode: "session-put-fails" });
+    expect(result.status).not.toBe(0);
+    expect(String(result.stderr)).toContain("Failed to store secret SESSION_SIGNING_KEY");
+    const state = readState();
+    expect(state.deploys).toHaveLength(0);
+    expect(state.secrets.SESSION_SIGNING_KEY).toBeUndefined();
+    expect(state.secrets.BOOTSTRAP_CODE_HASH).toBeUndefined();
+  });
+
   it("stops early when the login has several accounts and CLOUDFLARE_ACCOUNT_ID is not set", () => {
     const state = resetState();
     const result = runDeploy(["--host", "hub.example.test"], { mode: "multiple-accounts" });
     expect(result.status).not.toBe(0);
-    expect(String(result.stderr)).toContain("CLOUDFLARE_ACCOUNT_ID");
+    const stderr = String(result.stderr);
+    expect(stderr).toContain("CLOUDFLARE_ACCOUNT_ID");
+    expect(stderr).toContain("First Account");
+    expect(stderr).toContain("acc_one");
+    expect(stderr).toContain("Second Account");
+    expect(stderr).toContain("acc_two");
     expect(String(result.stdout)).not.toContain("Building the web app");
     expect(secretPutCalls(state)).toHaveLength(0);
     expect(state.deploys).toHaveLength(0);
@@ -351,6 +531,7 @@ describe("deploy script", () => {
     expect(ignored.status).toBe(0);
     expect(readState().secrets.CUSTOM_API_KEY).toBe(original);
     expect(String(ignored.stdout)).toContain("--replace-custom-api-key");
+    expect(String(ignored.stdout)).not.toContain("new-key-without-flag");
 
     const replaced = runDeploy([
       "--host",
@@ -364,11 +545,11 @@ describe("deploy script", () => {
     expect(String(replaced.stdout)).not.toContain("replacement-key");
   });
 
-  it("stops when wrangler is not logged in and rejects invalid hostnames", () => {
+  it("stops when cf is not logged in and rejects invalid hostnames", () => {
     const state = resetState();
     const loggedOut = runDeploy(["--host", "hub.example.test"], { mode: "logged-out" });
     expect(loggedOut.status).not.toBe(0);
-    expect(String(loggedOut.stderr)).toContain("wrangler login");
+    expect(String(loggedOut.stderr)).toContain("cf auth login");
     expect(secretPutCalls(state)).toHaveLength(0);
     expect(state.deploys).toHaveLength(0);
 
@@ -381,5 +562,14 @@ describe("deploy script", () => {
     expect(workersDev.status).not.toBe(0);
     expect(String(workersDev.stderr)).toContain("workers.dev");
     expect(existsSync(statePath)).toBe(true);
+  });
+
+  it("rejects a failed secret listing unless it means the Worker does not exist yet", () => {
+    const state = resetState();
+    const result = runDeploy(["--host", "hub.example.test"], { mode: "list-fails" });
+    expect(result.status).not.toBe(0);
+    expect(String(result.stderr)).toContain("Could not list existing Worker secrets");
+    expect(secretPutCalls(state)).toHaveLength(0);
+    expect(state.deploys).toHaveLength(0);
   });
 });

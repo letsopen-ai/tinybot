@@ -980,7 +980,7 @@ function CustomBodyLive({ connection }: { connection: ModelConnection }) {
         <small>
           Set it outside tinyBot, for example with{" "}
           <code>pnpm run deploy -- --custom-api-key &lt;key&gt;</code> or{" "}
-          <code>wrangler secret put CUSTOM_API_KEY</code>. It is never shown or entered here.
+          <code>cf workers secrets update CUSTOM_API_KEY --worker tinybot-cloud</code>. It is never shown or entered here.
         </small>
       </div>
       {connection.apiStatus === "unreachable" ? (

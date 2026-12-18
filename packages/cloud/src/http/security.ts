@@ -26,7 +26,7 @@ export function jsonError(
 
 /**
  * Public-entry host and Origin checks (v7 §9.3). Production requires
- * PUBLIC_HOST; plain `wrangler dev` without it allows only localhost.
+ * PUBLIC_HOST; plain `cf dev` without it allows only localhost.
  */
 export function checkHostAndOrigin(request: Request, env: Env): Response | null {
   const url = new URL(request.url);

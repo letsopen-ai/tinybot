@@ -5,13 +5,21 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const CLOUD_CONFIG = "packages/cloud/wrangler.jsonc";
+const CLOUD_DIR = path.join(ROOT, "packages/cloud");
+const WORKER_NAME = "tinybot-cloud";
 
 const SECRETS = {
   session: "SESSION_SIGNING_KEY",
@@ -86,11 +94,19 @@ function parseArgs(argv) {
   return options;
 }
 
-function resolveWrangler() {
-  if (process.env.WRANGLER_BIN) {
-    return process.env.WRANGLER_BIN;
+function resolveCf() {
+  if (process.env.CF_BIN) {
+    return process.env.CF_BIN;
   }
-  const executable = process.platform === "win32" ? "wrangler.cmd" : "wrangler";
+  const executable = process.platform === "win32" ? "cf.cmd" : "cf";
+  for (const local of [
+    path.join(ROOT, "node_modules/.bin", executable),
+    path.join(CLOUD_DIR, "node_modules/.bin", executable),
+  ]) {
+    if (existsSync(local)) {
+      return local;
+    }
+  }
   for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
     if (!dir) {
       continue;
@@ -100,22 +116,18 @@ function resolveWrangler() {
       return candidate;
     }
   }
-  const local = path.join(ROOT, "packages/cloud/node_modules/.bin", executable);
-  if (existsSync(local)) {
-    return local;
-  }
-  return "wrangler";
+  return "cf";
 }
 
-const wranglerBin = resolveWrangler();
+const cfBin = resolveCf();
 
-function runWrangler(args, { input, withConfig = true } = {}) {
-  const fullArgs = withConfig ? [...args, "--config", CLOUD_CONFIG] : [...args];
-  return spawnSync(wranglerBin, fullArgs, {
-    cwd: ROOT,
+function runCf(args, { input, env } = {}) {
+  return spawnSync(cfBin, args, {
+    cwd: CLOUD_DIR,
     input,
     encoding: "utf8",
     stdio: input === undefined ? ["ignore", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
+    env: { ...process.env, ...env },
   });
 }
 
@@ -191,9 +203,9 @@ function sha256Hex(text) {
 }
 
 function checkAccount() {
-  const result = runWrangler(["whoami", "--json"], { withConfig: false });
+  const result = runCf(["auth", "whoami", "--json"]);
   if (result.error || result.status !== 0) {
-    console.error("Cloudflare login check failed. Run `pnpm --filter @tinybot/cloud exec wrangler login` first.");
+    console.error("Cloudflare login check failed. Run `cf auth login` first.");
     const detail = String(result.stderr ?? "").trim();
     if (detail) {
       console.error(detail);
@@ -204,11 +216,11 @@ function checkAccount() {
   try {
     info = JSON.parse(String(result.stdout ?? "").trim());
   } catch {
-    console.error("Could not read `wrangler whoami --json` output.");
+    console.error("Could not read `cf auth whoami --json` output.");
     process.exit(1);
   }
-  if (!info || info.loggedIn !== true) {
-    console.error("Not logged in to Cloudflare. Run `pnpm --filter @tinybot/cloud exec wrangler login` first.");
+  if (!info || info.authenticated !== true) {
+    console.error("Not logged in to Cloudflare. Run `cf auth login` first.");
     process.exit(1);
   }
   const accounts = Array.isArray(info.accounts) ? info.accounts : [];
@@ -216,14 +228,14 @@ function checkAccount() {
     console.error("No Cloudflare account is available for this login.");
     process.exit(1);
   }
-  const label = [info.email, info.authType].filter(Boolean).join(" · ");
+  const label = [info.email, info.authSource ?? info.authType].filter(Boolean).join(" · ");
   const names = accounts
     .map((account) => [account?.name, account?.id ? `(${account.id})` : null].filter(Boolean).join(" "))
     .filter(Boolean)
     .join(", ");
   if (accounts.length > 1 && !String(process.env.CLOUDFLARE_ACCOUNT_ID ?? "").trim()) {
     console.error(
-      `This Cloudflare login has several accounts: ${names}. Set CLOUDFLARE_ACCOUNT_ID to the account ID you want to deploy to; wrangler cannot ask which account to use in this mode.`,
+      `This Cloudflare login has several accounts: ${names}. Set CLOUDFLARE_ACCOUNT_ID to the account ID you want to deploy to; cf cannot ask which account to use in this mode.`,
     );
     process.exit(1);
   }
@@ -231,17 +243,17 @@ function checkAccount() {
 }
 
 function listExistingSecrets() {
-  const result = runWrangler(["secret", "list", "--format", "json"]);
+  const result = runCf(["workers", "secrets", "list", "--worker", WORKER_NAME]);
   if (result.error || result.status !== 0) {
     const detail = `${String(result.stdout ?? "")}\n${String(result.stderr ?? "")}`;
     if (
       !result.error &&
-      /not found|doesn't seem to be a worker|does not exist|new worker|not deployed|10007/i.test(
+      /not found|doesn't seem to be a worker|does not exist|new worker|not deployed|10007|no such worker|script_not_found/i.test(
         detail,
       )
     ) {
       console.log("No existing Worker secrets found (first deploy).");
-      return new Set();
+      return { exists: false, names: new Set() };
     }
     console.error(
       "Could not list existing Worker secrets; stopping before any secret could be replaced.",
@@ -254,21 +266,29 @@ function listExistingSecrets() {
   }
   try {
     const parsed = JSON.parse(String(result.stdout ?? "").trim() || "[]");
-    if (!Array.isArray(parsed)) {
-      return new Set();
-    }
-    return new Set(
-      parsed
-        .map((entry) => (entry && typeof entry.name === "string" ? entry.name : null))
-        .filter(Boolean),
-    );
+    const entries = Array.isArray(parsed)
+      ? parsed
+      : parsed && Array.isArray(parsed.result)
+        ? parsed.result
+        : [];
+    return {
+      exists: true,
+      names: new Set(
+        entries
+          .map((entry) => (entry && typeof entry.name === "string" ? entry.name : null))
+          .filter(Boolean),
+      ),
+    };
   } catch {
-    return new Set();
+    return { exists: true, names: new Set() };
   }
 }
 
 function putSecret(name, value, failureHint) {
-  const result = runWrangler(["secret", "put", name], { input: `${value}\n` });
+  const result = runCf(
+    ["workers", "secrets", "update", name, "--worker", WORKER_NAME, "--type", "secret_text"],
+    { input: `${value}\n` },
+  );
   if (result.error || result.status !== 0) {
     console.error(`Failed to store secret ${name}.`);
     if (failureHint) {
@@ -283,23 +303,37 @@ function putSecret(name, value, failureHint) {
   console.log(`Stored secret ${name}.`);
 }
 
-function deploy(host) {
-  const result = runWrangler([
-    "deploy",
-    "--domain",
-    host,
-    "--var",
-    `PUBLIC_HOST:${host}`,
-  ]);
-  if (result.error || result.status !== 0) {
-    console.error("Deployment failed.");
-    const detail = String(result.stderr ?? "").trim();
-    if (detail) {
-      console.error(detail);
-    }
-    process.exit(1);
+function writeSecretsFile(secrets) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "tinybot-deploy-"));
+  const file = path.join(dir, "secrets.json");
+  writeFileSync(file, JSON.stringify(secrets), { mode: 0o600 });
+  chmodSync(file, 0o600);
+  return {
+    file,
+    cleanup() {
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+let pendingCleanup = null;
+process.on("exit", () => {
+  if (pendingCleanup) {
+    pendingCleanup();
+    pendingCleanup = null;
   }
-  console.log(`Deployed ${host} with workers.dev disabled.`);
+});
+
+function deploy(host, secretsFile) {
+  const args = ["deploy"];
+  if (secretsFile) {
+    args.push("--secrets-file", secretsFile);
+  }
+  const result = runCf(args, { env: { PUBLIC_HOST: host } });
+  return {
+    ok: !result.error && result.status === 0,
+    stderr: String(result.stderr ?? "").trim(),
+  };
 }
 
 function printSpendingReminder() {
@@ -346,7 +380,7 @@ async function main() {
   }
 
   if (options.dryRun) {
-    const existing = listExistingSecrets();
+    const existing = listExistingSecrets().names;
     console.log("");
     console.log("Dry run: nothing will be built, stored, or deployed.");
     console.log(`- Host: ${host}`);
@@ -384,7 +418,8 @@ async function main() {
   console.log("Building the web app...");
   runBuild();
 
-  const existing = listExistingSecrets();
+  const existingInfo = listExistingSecrets();
+  const existing = existingInfo.names;
 
   let customApiKey = options.customApiKey;
   if (customApiKey === undefined && process.env.CUSTOM_API_KEY) {
@@ -407,37 +442,76 @@ async function main() {
     }
   }
 
-  let newBootstrapCode = null;
-
+  const newSecrets = {};
   if (!existing.has(SECRETS.session) || options.rotateSessionKey) {
     if (options.rotateSessionKey && existing.has(SECRETS.session)) {
       console.log("Rotating SESSION_SIGNING_KEY signs out every signed-in device.");
     }
-    putSecret(SECRETS.session, randomBase64Url(32));
-  } else {
-    console.log(`Keeping existing ${SECRETS.session}.`);
+    newSecrets[SECRETS.session] = randomBase64Url(32);
   }
-
   if (!existing.has(SECRETS.connector) || options.rotateConnectorKey) {
-    putSecret(SECRETS.connector, randomBase64Url(32));
-  } else {
-    console.log(`Keeping existing ${SECRETS.connector}.`);
+    newSecrets[SECRETS.connector] = randomBase64Url(32);
   }
-
   if (customApiKey !== undefined && (!customExists || options.replaceCustomApiKey)) {
-    putSecret(SECRETS.customApi, customApiKey);
-  } else if (customExists) {
-    console.log(
-      `Keeping existing ${SECRETS.customApi}${customApiKey !== undefined ? " (pass --replace-custom-api-key to replace it)." : "."}`,
-    );
-  } else {
-    console.log(`Skipping optional ${SECRETS.customApi}.`);
+    newSecrets[SECRETS.customApi] = customApiKey;
   }
 
-  deploy(host);
+  let deployResult;
+  if (existingInfo.exists) {
+    for (const name of [SECRETS.session, SECRETS.connector, SECRETS.customApi]) {
+      if (Object.hasOwn(newSecrets, name)) {
+        putSecret(name, newSecrets[name]);
+      }
+    }
+    if (!Object.hasOwn(newSecrets, SECRETS.session)) {
+      console.log(`Keeping existing ${SECRETS.session}.`);
+    }
+    if (!Object.hasOwn(newSecrets, SECRETS.connector)) {
+      console.log(`Keeping existing ${SECRETS.connector}.`);
+    }
+    if (Object.hasOwn(newSecrets, SECRETS.customApi)) {
+      // Already stored above.
+    } else if (customExists) {
+      console.log(
+        `Keeping existing ${SECRETS.customApi}${customApiKey !== undefined ? " (pass --replace-custom-api-key to replace it)." : "."}`,
+      );
+    } else {
+      console.log(`Skipping optional ${SECRETS.customApi}.`);
+    }
+    deployResult = deploy(host);
+  } else {
+    if (!Object.hasOwn(newSecrets, SECRETS.customApi)) {
+      console.log(`Skipping optional ${SECRETS.customApi}.`);
+    }
+    const secretsFile = writeSecretsFile(newSecrets);
+    pendingCleanup = secretsFile.cleanup;
+    try {
+      deployResult = deploy(host, secretsFile.file);
+    } finally {
+      secretsFile.cleanup();
+      pendingCleanup = null;
+    }
+    if (deployResult.ok) {
+      for (const name of [SECRETS.session, SECRETS.connector, SECRETS.customApi]) {
+        if (Object.hasOwn(newSecrets, name)) {
+          console.log(`Stored secret ${name}.`);
+        }
+      }
+    }
+  }
+
+  if (!deployResult.ok) {
+    console.error("Deployment failed.");
+    if (deployResult.stderr) {
+      console.error(deployResult.stderr);
+    }
+    process.exit(1);
+  }
+  console.log(`Deployed ${host} with workers.dev disabled.`);
   printSpendingReminder();
 
   const bootstrapExists = existing.has(SECRETS.bootstrap);
+  let newBootstrapCode = null;
   if (!bootstrapExists || options.newBootstrap) {
     const code = randomBase64Url(32);
     const hash = sha256Hex(code);
