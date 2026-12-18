@@ -1,0 +1,50 @@
+{
+  "pin": {
+    "tag": "cua-driver-rs-v0.76.7",
+    "version": "0.76.7",
+    "commit": "7c2380af8973b8359ef0691e505696370fcb0272",
+    "sha256": "9ac855b5a9d3f850b0f6d9c594a5b54aba282cfd920bfc4be61f3f4dd90148e2"
+  },
+  "releases": [
+    {
+      "tag_name": "cua-driver-rs-v0.76.8",
+      "name": "cua-driver 0.76.8",
+      "draft": false,
+      "prerelease": true,
+      "target_commitish": "0768000000000000000000000000000000000000",
+      "body": "## Why GitHub says “Pre-release”\n\nGitHub's label is used only to keep this monorepo's repository-wide “Latest” pointer from switching between independently released products. A plain Cua Driver SemVer is a stable release.",
+      "html_url": "https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.76.8",
+      "assets": [
+        {
+          "name": "cua-driver-rs-0.76.8-darwin-arm64.tar.gz",
+          "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "size": 1234,
+          "browser_download_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.76.8/cua-driver-rs-0.76.8-darwin-arm64.tar.gz"
+        }
+      ]
+    },
+    {
+      "tag_name": "cua-driver-rs-v0.76.7",
+      "name": "cua-driver 0.76.7",
+      "draft": false,
+      "prerelease": true,
+      "target_commitish": "0767000000000000000000000000000000000000",
+      "body": "## Why GitHub says “Pre-release”\n\nGitHub's label is used only to keep this monorepo's repository-wide “Latest” pointer from switching between independently released products. A plain Cua Driver SemVer is a stable release.",
+      "html_url": "https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.76.7",
+      "assets": [
+        {
+          "name": "cua-driver-rs-0.76.7-darwin-arm64.tar.gz",
+          "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "size": 1234,
+          "browser_download_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.76.7/cua-driver-rs-0.76.7-darwin-arm64.tar.gz"
+        }
+      ]
+    }
+  ],
+  "expected": {
+    "tag": "cua-driver-rs-v0.76.8",
+    "version": "0.76.8",
+    "asset": "cua-driver-rs-0.76.8-darwin-arm64.tar.gz",
+    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  }
+}

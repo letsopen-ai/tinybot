@@ -1,0 +1,78 @@
+{
+  "pin": {
+    "tag": "cua-driver-rs-v0.76.7",
+    "version": "0.76.7",
+    "commit": "7c2380af8973b8359ef0691e505696370fcb0272",
+    "sha256": "9ac855b5a9d3f850b0f6d9c594a5b54aba282cfd920bfc4be61f3f4dd90148e2"
+  },
+  "releases": [
+    {
+      "tag_name": "cua-driver-rs-v0.77.0-rc.1",
+      "name": "cua-driver 0.77.0-rc.1",
+      "draft": false,
+      "prerelease": true,
+      "target_commitish": "0770-rc100000000000000000000000000000000",
+      "body": "## Why GitHub says “Pre-release”\n\nGitHub's label is used only to keep this monorepo's repository-wide “Latest” pointer from switching between independently released products. A plain Cua Driver SemVer is a stable release.",
+      "html_url": "https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.77.0-rc.1",
+      "assets": [
+        {
+          "name": "cua-driver-rs-0.77.0-rc.1-darwin-arm64.tar.gz",
+          "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "size": 1234,
+          "browser_download_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.77.0-rc.1/cua-driver-rs-0.77.0-rc.1-darwin-arm64.tar.gz"
+        }
+      ]
+    },
+    {
+      "tag_name": "cua-driver-rs-v0.77.0",
+      "name": "cua-driver 0.77.0",
+      "draft": false,
+      "prerelease": true,
+      "target_commitish": "0770000000000000000000000000000000000000",
+      "body": "Normal notes without the monorepo pre-release explanation.",
+      "html_url": "https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.77.0",
+      "assets": [
+        {
+          "name": "cua-driver-rs-0.77.0-darwin-arm64.tar.gz",
+          "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "size": 1234,
+          "browser_download_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.77.0/cua-driver-rs-0.77.0-darwin-arm64.tar.gz"
+        }
+      ]
+    },
+    {
+      "tag_name": "cua-driver-rs-v0.76.9",
+      "name": "cua-driver 0.76.9",
+      "draft": true,
+      "prerelease": false,
+      "target_commitish": "0769000000000000000000000000000000000000",
+      "body": "## Why GitHub says “Pre-release”\n\nGitHub's label is used only to keep this monorepo's repository-wide “Latest” pointer from switching between independently released products. A plain Cua Driver SemVer is a stable release.",
+      "html_url": "https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.76.9",
+      "assets": [
+        {
+          "name": "cua-driver-rs-0.76.9-darwin-arm64.tar.gz",
+          "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "size": 1234,
+          "browser_download_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.76.9/cua-driver-rs-0.76.9-darwin-arm64.tar.gz"
+        }
+      ]
+    },
+    {
+      "tag_name": "cua-driver-rs-v0.76.7",
+      "name": "cua-driver 0.76.7",
+      "draft": false,
+      "prerelease": true,
+      "target_commitish": "0767000000000000000000000000000000000000",
+      "body": "## Why GitHub says “Pre-release”\n\nGitHub's label is used only to keep this monorepo's repository-wide “Latest” pointer from switching between independently released products. A plain Cua Driver SemVer is a stable release.",
+      "html_url": "https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.76.7",
+      "assets": [
+        {
+          "name": "cua-driver-rs-0.76.7-darwin-arm64.tar.gz",
+          "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "size": 1234,
+          "browser_download_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.76.7/cua-driver-rs-0.76.7-darwin-arm64.tar.gz"
+        }
+      ]
+    }
+  ]
+}
