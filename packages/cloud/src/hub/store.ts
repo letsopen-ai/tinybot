@@ -1,0 +1,2626 @@
+import type { Origin, Platform, ToolDescriptor } from "@tinybot/protocol";
+import {
+  THEME_COLORS,
+  deriveCapabilitiesFromToolSet,
+  deriveMachineCapabilities,
+  getToolSet,
+  upsertToolSet,
+  type MachineCapabilities,
+  type StoredToolSet,
+  type ThemeColor,
+} from "./capabilities";
+import { RUN_TOKEN_SETTING_KEY } from "./rpc-auth";
+import { hasMemoriesFts, type SqlDatabase } from "./schema";
+
+export type HubErrorCode =
+  | "bot_not_found"
+  | "invalid_bot_name"
+  | "invalid_theme_color"
+  | "invalid_session_title"
+  | "model_connection_not_found"
+  | "invalid_model_connection_kind"
+  | "session_not_found"
+  | "machine_not_found"
+  | "machine_name_invalid"
+  | "machine_name_taken"
+  | "machine_not_pending"
+  | "machine_revoked"
+  | "machine_access_denied"
+  | "invalid_machine_bots"
+  | "invalid_platform"
+  | "invalid_device"
+  | "device_token_exists"
+  | "pairing_code_not_found"
+  | "pairing_code_used"
+  | "pairing_code_expired"
+  | "tool_hash_invalid"
+  | "note_empty"
+  | "note_too_long"
+  | "usage_mark_invalid_state"
+  | "memory_not_found"
+  | "memory_invalid_scope"
+  | "memory_invalid_kind"
+  | "memory_invalid_text"
+  | "memory_invalid_bot_scope"
+  | "memory_duplicate"
+  | "routine_not_found"
+  | "routine_invalid"
+  | "approval_not_found"
+  | "approval_already_resolved"
+  | "approval_invalid_status"
+  | "approval_invalid"
+  | "action_not_found"
+  | "action_invalid"
+  | "device_not_found"
+  | "device_invite_not_found"
+  | "device_invite_used"
+  | "device_invite_expired"
+  | "invalid_usage_record"
+  | "invalid_setting"
+  | "setting_reserved";
+
+export class HubError extends Error {
+  readonly code: HubErrorCode;
+
+  constructor(code: HubErrorCode, message: string) {
+    super(message);
+    this.name = "HubError";
+    this.code = code;
+  }
+}
+
+export const RESERVED_SETTING_PREFIX = "__";
+
+export function isReservedSettingKey(key: string): boolean {
+  return key === RUN_TOKEN_SETTING_KEY || key.startsWith(RESERVED_SETTING_PREFIX);
+}
+
+export const MACHINE_NAME_PATTERN = /^[a-z][a-z0-9-]{0,15}$/;
+export const MAX_MEMORY_TEXT_CHARS = 300;
+export const MAX_NOTE_TEXT_CHARS = 2000;
+
+export const PLATFORMS: readonly Platform[] = ["macos", "windows", "linux"];
+export const MODEL_CONNECTION_KINDS = ["ai_gateway", "chatgpt_legacy", "custom_openai"] as const;
+export type ModelConnectionKind = (typeof MODEL_CONNECTION_KINDS)[number];
+
+export const MODEL_CONNECTION_STATUSES = [
+  "not_configured",
+  "ready",
+  "connected",
+  "expired",
+  "disconnected",
+  "key_missing",
+  "key_stored",
+  "unreachable",
+  "key_rejected",
+] as const;
+export type ModelConnectionStatus = (typeof MODEL_CONNECTION_STATUSES)[number];
+
+export const MEMORY_SCOPES = ["bot", "global"] as const;
+export type MemoryScope = (typeof MEMORY_SCOPES)[number];
+
+export const MEMORY_KINDS = ["preference", "fact", "convention"] as const;
+export type MemoryKind = (typeof MEMORY_KINDS)[number];
+
+export const USAGE_MARK_STATES = ["working", "paused"] as const;
+export type UsageMarkState = (typeof USAGE_MARK_STATES)[number];
+
+export const APPROVAL_STATUSES = ["pending", "approved", "denied", "expired", "cancelled"] as const;
+export type ApprovalStatus = (typeof APPROVAL_STATUSES)[number];
+
+export type MachineState = "pending" | "active" | "revoked";
+
+export interface BotRecord {
+  id: string;
+  name: string;
+  themeColor: ThemeColor;
+  modelConnectionId: string | null;
+  modelId: string | null;
+  autoMemory: boolean;
+  pinnedMachineId: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SessionRecord {
+  id: string;
+  botId: string;
+  title: string;
+  lastOpenedAt: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MachineRecord {
+  id: string;
+  name: string;
+  state: MachineState;
+  pubkey: string | null;
+  platform: Platform;
+  /** `null` means all current and future bots; array is an explicit allowlist. */
+  bots: string[] | null;
+  toolsHash: string | null;
+  lastSeen: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MachineForBot extends MachineRecord {
+  lastUsedAt: number | null;
+  capabilities: MachineCapabilities;
+}
+
+export interface PairingCodeRecord {
+  codeHash: string;
+  expiresAt: number;
+  usedAt: number | null;
+  createdAt: number;
+}
+
+export interface MachineNoteRecord {
+  id: string;
+  machineId: string;
+  authorBotId: string;
+  text: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface UsageMarkRecord {
+  machineId: string;
+  botId: string;
+  sessionId: string;
+  runId: string;
+  state: UsageMarkState;
+  summary: string | null;
+  updatedAt: number;
+}
+
+export interface MemoryRecord {
+  id: string;
+  scope: MemoryScope;
+  botId: string | null;
+  kind: MemoryKind;
+  text: string;
+  canonicalText: string;
+  sourceMsgId: string | null;
+  createdAt: number;
+  updatedAt: number;
+  deletedAt: number | null;
+}
+
+export interface DeviceRecord {
+  id: string;
+  label: string;
+  tokenHash: string;
+  createdAt: number;
+  lastSeenAt: number | null;
+  revokedAt: number | null;
+}
+
+export interface DeviceInviteRecord {
+  codeHash: string;
+  createdByDeviceId: string;
+  expiresAt: number;
+  usedAt: number | null;
+  createdAt: number;
+}
+
+export interface ModelConnectionRecord {
+  id: string;
+  kind: ModelConnectionKind;
+  label: string;
+  configJson: string;
+  hasSecret: boolean;
+  status: ModelConnectionStatus;
+  updatedAt: number;
+}
+
+export interface RoutineRecord {
+  id: string;
+  botId: string;
+  sessionId: string | null;
+  name: string;
+  scheduleCron: string;
+  prompt: string;
+  enabled: boolean;
+  nextRunAt: number | null;
+  lastRunAt: number | null;
+  lastStatus: string | null;
+  createdAt: number;
+}
+
+export interface ApprovalRecord {
+  id: string;
+  runId: string;
+  botId: string;
+  machineId: string;
+  toolName: string;
+  argsSummary: string;
+  status: ApprovalStatus;
+  decisionBy: string | null;
+  createdAt: number;
+  resolvedAt: number | null;
+}
+
+export interface ActionRecord {
+  callId: string;
+  runId: string;
+  botId: string;
+  machineId: string;
+  origin: Origin;
+  toolName: string;
+  status: string;
+  durationMs: number | null;
+  resultJson: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface UsageRecord {
+  id: string;
+  dayUtc: string;
+  botId: string;
+  runId: string | null;
+  connectionKind: ModelConnectionKind;
+  modelId: string;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  estimatedCostUsd: number;
+  createdAt: number;
+}
+
+export interface UsageSummary {
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  estimatedCostUsd: number;
+  recordCount: number;
+}
+
+export interface HubStoreOptions {
+  now?: () => number;
+  transactionSync?: <T>(fn: () => T) => T;
+  forceFtsFallback?: boolean;
+}
+
+type BotRow = {
+  id: string;
+  name: string;
+  theme_color: string;
+  model_connection_id: string | null;
+  model_id: string | null;
+  auto_memory: number;
+  pinned_machine_id: string | null;
+  created_at: number;
+  updated_at: number;
+} & Record<string, SqlStorageValue>;
+
+type SessionRow = {
+  id: string;
+  bot_id: string;
+  title: string;
+  last_opened_at: number;
+  created_at: number;
+  updated_at: number;
+} & Record<string, SqlStorageValue>;
+
+type MachineRow = {
+  id: string;
+  name: string;
+  state: string;
+  pubkey: string | null;
+  platform: string;
+  bots: string | null;
+  tools_hash: string | null;
+  last_seen: number | null;
+  created_at: number;
+  updated_at: number;
+} & Record<string, SqlStorageValue>;
+
+type MachineForBotRow = MachineRow & { last_used_at: number | null };
+
+type PairingCodeRow = {
+  code_hash: string;
+  expires_at: number;
+  used_at: number | null;
+  created_at: number;
+} & Record<string, SqlStorageValue>;
+
+type MachineNoteRow = {
+  id: string;
+  machine_id: string;
+  author_bot_id: string;
+  text: string;
+  created_at: number;
+  updated_at: number;
+} & Record<string, SqlStorageValue>;
+
+type UsageMarkRow = {
+  machine_id: string;
+  bot_id: string;
+  session_id: string;
+  run_id: string;
+  state: string;
+  summary: string | null;
+  updated_at: number;
+} & Record<string, SqlStorageValue>;
+
+type MemoryRow = {
+  id: string;
+  scope: string;
+  bot_id: string | null;
+  kind: string;
+  text: string;
+  canonical_text: string;
+  source_msg_id: string | null;
+  created_at: number;
+  updated_at: number;
+  deleted_at: number | null;
+} & Record<string, SqlStorageValue>;
+
+type DeviceRow = {
+  id: string;
+  label: string;
+  token_hash: string;
+  created_at: number;
+  last_seen_at: number | null;
+  revoked_at: number | null;
+} & Record<string, SqlStorageValue>;
+
+type DeviceInviteRow = {
+  code_hash: string;
+  created_by_device_id: string;
+  expires_at: number;
+  used_at: number | null;
+  created_at: number;
+} & Record<string, SqlStorageValue>;
+
+type ModelConnectionRow = {
+  id: string;
+  kind: string;
+  label: string;
+  config_json: string;
+  encrypted_secret: string | null;
+  status: string;
+  updated_at: number;
+} & Record<string, SqlStorageValue>;
+
+type RoutineRow = {
+  id: string;
+  bot_id: string;
+  session_id: string | null;
+  name: string;
+  schedule_cron: string;
+  prompt: string;
+  enabled: number;
+  next_run_at: number | null;
+  last_run_at: number | null;
+  last_status: string | null;
+  created_at: number;
+} & Record<string, SqlStorageValue>;
+
+type ApprovalRow = {
+  id: string;
+  run_id: string;
+  bot_id: string;
+  machine_id: string;
+  tool_name: string;
+  args_summary: string;
+  status: string;
+  decision_by: string | null;
+  created_at: number;
+  resolved_at: number | null;
+} & Record<string, SqlStorageValue>;
+
+type ActionRow = {
+  call_id: string;
+  run_id: string;
+  bot_id: string;
+  machine_id: string;
+  origin: string;
+  tool_name: string;
+  status: string;
+  duration_ms: number | null;
+  result_json: string | null;
+  created_at: number;
+  updated_at: number;
+} & Record<string, SqlStorageValue>;
+
+type UsageRow = {
+  id: string;
+  day_utc: string;
+  bot_id: string;
+  run_id: string | null;
+  connection_kind: string;
+  model_id: string;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  estimated_cost_usd: number;
+  created_at: number;
+} & Record<string, SqlStorageValue>;
+
+function newId(prefix: string): string {
+  return `${prefix}${crypto.randomUUID().replace(/-/g, "")}`;
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
+  return error instanceof Error && /UNIQUE constraint failed/i.test(error.message);
+}
+
+function isThemeColor(value: string): value is ThemeColor {
+  return (THEME_COLORS as readonly string[]).includes(value);
+}
+
+export function isValidMachineName(name: string): boolean {
+  return MACHINE_NAME_PATTERN.test(name);
+}
+
+export function normalizeCanonicalMemory(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .replace(/[\s.!?,;:]+$/u, "");
+}
+
+function rowToBot(row: BotRow): BotRecord {
+  return {
+    id: row.id,
+    name: row.name,
+    themeColor: row.theme_color as ThemeColor,
+    modelConnectionId: row.model_connection_id,
+    modelId: row.model_id,
+    autoMemory: row.auto_memory === 1,
+    pinnedMachineId: row.pinned_machine_id,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function rowToSession(row: SessionRow): SessionRecord {
+  return {
+    id: row.id,
+    botId: row.bot_id,
+    title: row.title,
+    lastOpenedAt: row.last_opened_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function parseBotsColumn(value: string | null): string[] | null {
+  if (value === null) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (Array.isArray(parsed) && parsed.every((item) => typeof item === "string")) {
+      return parsed;
+    }
+  } catch {
+    // fall through to conservative explicit empty allowlist
+  }
+  return [];
+}
+
+function rowToMachine(row: MachineRow): MachineRecord {
+  return {
+    id: row.id,
+    name: row.name,
+    state: row.state as MachineState,
+    pubkey: row.pubkey,
+    platform: row.platform as Platform,
+    bots: parseBotsColumn(row.bots),
+    toolsHash: row.tools_hash,
+    lastSeen: row.last_seen,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function rowToPairingCode(row: PairingCodeRow): PairingCodeRecord {
+  return {
+    codeHash: row.code_hash,
+    expiresAt: row.expires_at,
+    usedAt: row.used_at,
+    createdAt: row.created_at,
+  };
+}
+
+function rowToMachineNote(row: MachineNoteRow): MachineNoteRecord {
+  return {
+    id: row.id,
+    machineId: row.machine_id,
+    authorBotId: row.author_bot_id,
+    text: row.text,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function rowToUsageMark(row: UsageMarkRow): UsageMarkRecord {
+  return {
+    machineId: row.machine_id,
+    botId: row.bot_id,
+    sessionId: row.session_id,
+    runId: row.run_id,
+    state: row.state as UsageMarkState,
+    summary: row.summary,
+    updatedAt: row.updated_at,
+  };
+}
+
+function rowToMemory(row: MemoryRow): MemoryRecord {
+  return {
+    id: row.id,
+    scope: row.scope as MemoryScope,
+    botId: row.bot_id,
+    kind: row.kind as MemoryKind,
+    text: row.text,
+    canonicalText: row.canonical_text,
+    sourceMsgId: row.source_msg_id,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    deletedAt: row.deleted_at,
+  };
+}
+
+function rowToDevice(row: DeviceRow): DeviceRecord {
+  return {
+    id: row.id,
+    label: row.label,
+    tokenHash: row.token_hash,
+    createdAt: row.created_at,
+    lastSeenAt: row.last_seen_at,
+    revokedAt: row.revoked_at,
+  };
+}
+
+function rowToDeviceInvite(row: DeviceInviteRow): DeviceInviteRecord {
+  return {
+    codeHash: row.code_hash,
+    createdByDeviceId: row.created_by_device_id,
+    expiresAt: row.expires_at,
+    usedAt: row.used_at,
+    createdAt: row.created_at,
+  };
+}
+
+function rowToModelConnection(row: ModelConnectionRow): ModelConnectionRecord {
+  return {
+    id: row.id,
+    kind: row.kind as ModelConnectionKind,
+    label: row.label,
+    configJson: row.config_json,
+    hasSecret: row.encrypted_secret !== null,
+    status: row.status as ModelConnectionStatus,
+    updatedAt: row.updated_at,
+  };
+}
+
+function rowToRoutine(row: RoutineRow): RoutineRecord {
+  return {
+    id: row.id,
+    botId: row.bot_id,
+    sessionId: row.session_id,
+    name: row.name,
+    scheduleCron: row.schedule_cron,
+    prompt: row.prompt,
+    enabled: row.enabled === 1,
+    nextRunAt: row.next_run_at,
+    lastRunAt: row.last_run_at,
+    lastStatus: row.last_status,
+    createdAt: row.created_at,
+  };
+}
+
+function rowToApproval(row: ApprovalRow): ApprovalRecord {
+  return {
+    id: row.id,
+    runId: row.run_id,
+    botId: row.bot_id,
+    machineId: row.machine_id,
+    toolName: row.tool_name,
+    argsSummary: row.args_summary,
+    status: row.status as ApprovalStatus,
+    decisionBy: row.decision_by,
+    createdAt: row.created_at,
+    resolvedAt: row.resolved_at,
+  };
+}
+
+function rowToAction(row: ActionRow): ActionRecord {
+  return {
+    callId: row.call_id,
+    runId: row.run_id,
+    botId: row.bot_id,
+    machineId: row.machine_id,
+    origin: row.origin as Origin,
+    toolName: row.tool_name,
+    status: row.status,
+    durationMs: row.duration_ms,
+    resultJson: row.result_json,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function rowToUsage(row: UsageRow): UsageRecord {
+  return {
+    id: row.id,
+    dayUtc: row.day_utc,
+    botId: row.bot_id,
+    runId: row.run_id,
+    connectionKind: row.connection_kind as ModelConnectionKind,
+    modelId: row.model_id,
+    inputTokens: row.input_tokens,
+    outputTokens: row.output_tokens,
+    cachedTokens: row.cached_tokens,
+    estimatedCostUsd: row.estimated_cost_usd,
+    createdAt: row.created_at,
+  };
+}
+
+export class HubStore {
+  private readonly now: () => number;
+  private readonly transaction: <T>(fn: () => T) => T;
+  private readonly forceFtsFallback: boolean;
+
+  constructor(
+    private readonly sql: SqlDatabase,
+    options: HubStoreOptions = {},
+  ) {
+    this.now = options.now ?? (() => Date.now());
+    this.transaction = options.transactionSync ?? (<T>(fn: () => T): T => fn());
+    this.forceFtsFallback = options.forceFtsFallback ?? false;
+  }
+
+  private tx<T>(fn: () => T): T {
+    return this.transaction(fn);
+  }
+
+  // -------------------------------------------------------------------------
+  // Bots & sessions
+  // -------------------------------------------------------------------------
+
+  private validateThemeColor(themeColor: string): ThemeColor {
+    if (!isThemeColor(themeColor)) {
+      throw new HubError(
+        "invalid_theme_color",
+        `themeColor must be one of ${THEME_COLORS.join(", ")}`,
+      );
+    }
+    return themeColor;
+  }
+
+  private assertBotExists(botId: string): void {
+    const rows = this.sql.exec<{ id: string }>("SELECT id FROM bots WHERE id = ?", botId).toArray();
+    if (rows.length === 0) {
+      throw new HubError("bot_not_found", `bot ${botId} does not exist`);
+    }
+  }
+
+  private assertModelConnectionExists(connectionId: string): void {
+    const rows = this.sql
+      .exec<{ id: string }>("SELECT id FROM model_connections WHERE id = ?", connectionId)
+      .toArray();
+    if (rows.length === 0) {
+      throw new HubError(
+        "model_connection_not_found",
+        `model connection ${connectionId} does not exist`,
+      );
+    }
+  }
+
+  createBot(input: {
+    id?: string;
+    name: string;
+    themeColor?: ThemeColor | string;
+    modelConnectionId?: string | null;
+    modelId?: string | null;
+    autoMemory?: boolean;
+    createdAt?: number;
+  }): BotRecord {
+    const name = input.name.trim();
+    if (name.length === 0 || name.length > 80) {
+      throw new HubError("invalid_bot_name", "bot name must be 1–80 characters");
+    }
+    const themeColor = this.validateThemeColor(input.themeColor ?? "mint-deep");
+    if (input.modelConnectionId) {
+      this.assertModelConnectionExists(input.modelConnectionId);
+    }
+    const id = input.id ?? newId("bot_");
+    const timestamp = input.createdAt ?? this.now();
+    this.sql.exec(
+      `INSERT INTO bots
+         (id, name, theme_color, model_connection_id, model_id, auto_memory,
+          pinned_machine_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+      id,
+      name,
+      themeColor,
+      input.modelConnectionId ?? null,
+      input.modelId ?? null,
+      input.autoMemory === false ? 0 : 1,
+      timestamp,
+      timestamp,
+    );
+    return this.getBot(id)!;
+  }
+
+  getBot(botId: string): BotRecord | null {
+    const row = this.sql.exec<BotRow>("SELECT * FROM bots WHERE id = ?", botId).toArray()[0];
+    return row ? rowToBot(row) : null;
+  }
+
+  listBots(): BotRecord[] {
+    return this.sql
+      .exec<BotRow>("SELECT * FROM bots ORDER BY created_at ASC, rowid ASC")
+      .toArray()
+      .map(rowToBot);
+  }
+
+  updateBot(
+    botId: string,
+    patch: {
+      name?: string;
+      themeColor?: ThemeColor | string;
+      modelConnectionId?: string | null;
+      modelId?: string | null;
+      autoMemory?: boolean;
+    },
+  ): BotRecord {
+    const current = this.getBot(botId);
+    if (!current) {
+      throw new HubError("bot_not_found", `bot ${botId} does not exist`);
+    }
+    const name = patch.name === undefined ? current.name : patch.name.trim();
+    if (name.length === 0 || name.length > 80) {
+      throw new HubError("invalid_bot_name", "bot name must be 1–80 characters");
+    }
+    const themeColor =
+      patch.themeColor === undefined
+        ? current.themeColor
+        : this.validateThemeColor(patch.themeColor);
+    const modelConnectionId =
+      patch.modelConnectionId === undefined ? current.modelConnectionId : patch.modelConnectionId;
+    if (modelConnectionId) {
+      this.assertModelConnectionExists(modelConnectionId);
+    }
+    const modelId = patch.modelId === undefined ? current.modelId : patch.modelId;
+    const autoMemory = patch.autoMemory === undefined ? current.autoMemory : patch.autoMemory;
+    const updatedAt = this.now();
+    this.sql.exec(
+      `UPDATE bots
+         SET name = ?, theme_color = ?, model_connection_id = ?, model_id = ?,
+             auto_memory = ?, updated_at = ?
+       WHERE id = ?`,
+      name,
+      themeColor,
+      modelConnectionId,
+      modelId,
+      autoMemory ? 1 : 0,
+      updatedAt,
+      botId,
+    );
+    return this.getBot(botId)!;
+  }
+
+  createSession(input: {
+    id?: string;
+    botId: string;
+    title?: string;
+    lastOpenedAt?: number;
+    createdAt?: number;
+  }): SessionRecord {
+    this.assertBotExists(input.botId);
+    const title = (input.title ?? "New chat").trim();
+    if (title.length === 0) {
+      throw new HubError("invalid_session_title", "session title must be non-empty");
+    }
+    const id = input.id ?? newId("sess_");
+    const timestamp = input.createdAt ?? this.now();
+    const lastOpenedAt = input.lastOpenedAt ?? timestamp;
+    this.sql.exec(
+      `INSERT INTO sessions (id, bot_id, title, last_opened_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      id,
+      input.botId,
+      title,
+      lastOpenedAt,
+      timestamp,
+      timestamp,
+    );
+    return this.getSession(id)!;
+  }
+
+  getSession(sessionId: string): SessionRecord | null {
+    const row = this.sql
+      .exec<SessionRow>("SELECT * FROM sessions WHERE id = ?", sessionId)
+      .toArray()[0];
+    return row ? rowToSession(row) : null;
+  }
+
+  listSessions(botId: string): SessionRecord[] {
+    this.assertBotExists(botId);
+    return this.sql
+      .exec<SessionRow>(
+        `SELECT * FROM sessions
+         WHERE bot_id = ?
+         ORDER BY last_opened_at DESC, rowid DESC`,
+        botId,
+      )
+      .toArray()
+      .map(rowToSession);
+  }
+
+  touchSession(sessionId: string, at?: number): SessionRecord {
+    const current = this.getSession(sessionId);
+    if (!current) {
+      throw new HubError("session_not_found", `session ${sessionId} does not exist`);
+    }
+    const timestamp = at ?? this.now();
+    this.sql.exec(
+      "UPDATE sessions SET last_opened_at = ?, updated_at = ? WHERE id = ?",
+      timestamp,
+      timestamp,
+      sessionId,
+    );
+    return this.getSession(sessionId)!;
+  }
+
+  updateSessionTitle(sessionId: string, title: string): SessionRecord {
+    const current = this.getSession(sessionId);
+    if (!current) {
+      throw new HubError("session_not_found", `session ${sessionId} does not exist`);
+    }
+    const trimmed = title.trim();
+    if (trimmed.length === 0) {
+      throw new HubError("invalid_session_title", "session title must be non-empty");
+    }
+    this.sql.exec(
+      "UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?",
+      trimmed,
+      this.now(),
+      sessionId,
+    );
+    return this.getSession(sessionId)!;
+  }
+
+  // -------------------------------------------------------------------------
+  // Pins, machines & access
+  // -------------------------------------------------------------------------
+
+  private getMachineRow(machineId: string): MachineRow | null {
+    return (
+      this.sql.exec<MachineRow>("SELECT * FROM machines WHERE id = ?", machineId).toArray()[0] ??
+      null
+    );
+  }
+
+  private isBotAllowedOnMachineRow(machine: MachineRow, botId: string): boolean {
+    const bots = parseBotsColumn(machine.bots);
+    return bots === null || bots.includes(botId);
+  }
+
+  hasMachineAccess(machineId: string, botId: string): boolean {
+    const row = this.getMachineRow(machineId);
+    if (!row || row.state !== "active") {
+      return false;
+    }
+    return this.isBotAllowedOnMachineRow(row, botId);
+  }
+
+  private assertMachineAccess(machineId: string, botId: string): MachineRow {
+    this.assertBotExists(botId);
+    const machine = this.getMachineRow(machineId);
+    if (!machine) {
+      throw new HubError("machine_not_found", `machine ${machineId} does not exist`);
+    }
+    if (machine.state === "revoked") {
+      throw new HubError("machine_access_denied", `machine ${machine.name} is revoked`);
+    }
+    if (machine.state !== "active" || !this.isBotAllowedOnMachineRow(machine, botId)) {
+      throw new HubError(
+        "machine_access_denied",
+        `bot ${botId} does not have access to machine ${machine.name}`,
+      );
+    }
+    return machine;
+  }
+
+  pinMachine(botId: string, machineId: string): BotRecord {
+    const bot = this.getBot(botId);
+    if (!bot) {
+      throw new HubError("bot_not_found", `bot ${botId} does not exist`);
+    }
+    const machine = this.getMachineRow(machineId);
+    if (!machine) {
+      throw new HubError("machine_not_found", `machine ${machineId} does not exist`);
+    }
+    if (machine.state === "revoked") {
+      throw new HubError("machine_access_denied", `machine ${machine.name} is revoked`);
+    }
+    if (machine.state !== "active" || !this.isBotAllowedOnMachineRow(machine, botId)) {
+      throw new HubError(
+        "machine_access_denied",
+        `bot ${botId} is not allowed to pin machine ${machine.name}`,
+      );
+    }
+    this.sql.exec(
+      "UPDATE bots SET pinned_machine_id = ?, updated_at = ? WHERE id = ?",
+      machineId,
+      this.now(),
+      botId,
+    );
+    return this.getBot(botId)!;
+  }
+
+  unpinMachine(botId: string): BotRecord {
+    const bot = this.getBot(botId);
+    if (!bot) {
+      throw new HubError("bot_not_found", `bot ${botId} does not exist`);
+    }
+    this.sql.exec(
+      "UPDATE bots SET pinned_machine_id = NULL, updated_at = ? WHERE id = ?",
+      this.now(),
+      botId,
+    );
+    return this.getBot(botId)!;
+  }
+
+  private normalizeMachineBots(botIds: readonly string[] | null): string[] | null {
+    if (botIds === null) {
+      return null;
+    }
+    const unique: string[] = [];
+    const seen = new Set<string>();
+    for (const botId of botIds) {
+      if (typeof botId !== "string" || botId.length === 0) {
+        throw new HubError("invalid_machine_bots", "machine bot IDs must be strings");
+      }
+      if (seen.has(botId)) {
+        continue;
+      }
+      const exists = this.sql
+        .exec<{ id: string }>("SELECT id FROM bots WHERE id = ?", botId)
+        .toArray();
+      if (exists.length === 0) {
+        throw new HubError("bot_not_found", `bot ${botId} does not exist`);
+      }
+      seen.add(botId);
+      unique.push(botId);
+    }
+    return unique;
+  }
+
+  createPairingCode(input: {
+    codeHash: string;
+    expiresAt: number;
+    createdAt?: number;
+  }): PairingCodeRecord {
+    if (!input.codeHash) {
+      throw new HubError("pairing_code_not_found", "codeHash must be non-empty");
+    }
+    const createdAt = input.createdAt ?? this.now();
+    this.sql.exec(
+      `INSERT INTO pairing_codes (code_hash, expires_at, used_at, created_at)
+       VALUES (?, ?, NULL, ?)`,
+      input.codeHash,
+      input.expiresAt,
+      createdAt,
+    );
+    return this.getPairingCode(input.codeHash)!;
+  }
+
+  getPairingCode(codeHash: string): PairingCodeRecord | null {
+    const row = this.sql
+      .exec<PairingCodeRow>("SELECT * FROM pairing_codes WHERE code_hash = ?", codeHash)
+      .toArray()[0];
+    return row ? rowToPairingCode(row) : null;
+  }
+
+  consumePairingCode(codeHash: string, at?: number): PairingCodeRecord {
+    const timestamp = at ?? this.now();
+    return this.tx(() => {
+      const code = this.getPairingCode(codeHash);
+      if (!code) {
+        throw new HubError("pairing_code_not_found", "pairing code not found");
+      }
+      if (code.usedAt !== null) {
+        throw new HubError("pairing_code_used", "pairing code was already used");
+      }
+      if (code.expiresAt <= timestamp) {
+        throw new HubError("pairing_code_expired", "pairing code has expired");
+      }
+      this.sql.exec(
+        "UPDATE pairing_codes SET used_at = ? WHERE code_hash = ?",
+        timestamp,
+        codeHash,
+      );
+      return this.getPairingCode(codeHash)!;
+    });
+  }
+
+  private assertValidPlatform(platform: string): asserts platform is Platform {
+    if (!(PLATFORMS as readonly string[]).includes(platform)) {
+      throw new HubError("invalid_platform", `unsupported platform ${platform}`);
+    }
+  }
+
+  pairMachine(input: {
+    pairingCodeHash: string;
+    id?: string;
+    name: string;
+    pubkey: string;
+    platform: Platform;
+    bots?: readonly string[] | null;
+    now?: number;
+  }): MachineRecord {
+    if (!isValidMachineName(input.name)) {
+      throw new HubError("machine_name_invalid", "machine name must match ^[a-z][a-z0-9-]{0,15}$");
+    }
+    this.assertValidPlatform(input.platform);
+    if (!input.pubkey) {
+      throw new HubError("invalid_platform", "machine public key must be non-empty");
+    }
+    const timestamp = input.now ?? this.now();
+    return this.tx(() => {
+      this.consumePairingCode(input.pairingCodeHash, timestamp);
+      const bots = this.normalizeMachineBots(input.bots ?? null);
+      const id = input.id ?? `m_${crypto.randomUUID().replace(/-/g, "")}`;
+      try {
+        this.sql.exec(
+          `INSERT INTO machines
+             (id, name, state, pubkey, platform, bots, tools_hash, last_seen,
+              created_at, updated_at)
+           VALUES (?, ?, 'pending', ?, ?, ?, NULL, NULL, ?, ?)`,
+          id,
+          input.name,
+          input.pubkey,
+          input.platform,
+          bots === null ? null : JSON.stringify(bots),
+          timestamp,
+          timestamp,
+        );
+      } catch (error) {
+        if (isUniqueConstraintError(error)) {
+          throw new HubError("machine_name_taken", `machine name ${input.name} is taken`);
+        }
+        throw error;
+      }
+      return this.getMachine(id)!;
+    });
+  }
+
+  getMachine(machineId: string): MachineRecord | null {
+    const row = this.getMachineRow(machineId);
+    return row ? rowToMachine(row) : null;
+  }
+
+  getMachineByName(name: string): MachineRecord | null {
+    const row = this.sql
+      .exec<MachineRow>("SELECT * FROM machines WHERE name = ? AND state <> 'revoked'", name)
+      .toArray()[0];
+    return row ? rowToMachine(row) : null;
+  }
+
+  listMachines(): MachineRecord[] {
+    return this.sql
+      .exec<MachineRow>("SELECT * FROM machines ORDER BY created_at ASC, rowid ASC")
+      .toArray()
+      .map(rowToMachine);
+  }
+
+  approveMachine(
+    machineId: string,
+    input: { name?: string; bots?: readonly string[] | null } = {},
+  ): MachineRecord {
+    return this.tx(() => {
+      const machine = this.getMachineRow(machineId);
+      if (!machine) {
+        throw new HubError("machine_not_found", `machine ${machineId} does not exist`);
+      }
+      if (machine.state === "revoked") {
+        throw new HubError("machine_revoked", `machine ${machine.name} is revoked`);
+      }
+      if (machine.state !== "pending") {
+        throw new HubError("machine_not_pending", `machine ${machine.name} is not pending`);
+      }
+      let name = machine.name;
+      if (input.name !== undefined) {
+        if (!isValidMachineName(input.name)) {
+          throw new HubError(
+            "machine_name_invalid",
+            "machine name must match ^[a-z][a-z0-9-]{0,15}$",
+          );
+        }
+        name = input.name;
+      }
+      if (name !== machine.name) {
+        const taken = this.sql
+          .exec<{
+            id: string;
+          }>(
+            "SELECT id FROM machines WHERE name = ? AND id <> ? AND state <> 'revoked'",
+            name,
+            machineId,
+          )
+          .toArray();
+        if (taken.length > 0) {
+          throw new HubError("machine_name_taken", `machine name ${name} is taken`);
+        }
+      }
+      const bots =
+        input.bots === undefined
+          ? machine.bots
+          : (() => {
+              const normalized = this.normalizeMachineBots(input.bots);
+              return normalized === null ? null : JSON.stringify(normalized);
+            })();
+      const updatedAt = this.now();
+      this.sql.exec(
+        `UPDATE machines
+           SET name = ?, state = 'active', bots = ?, updated_at = ?
+         WHERE id = ?`,
+        name,
+        bots,
+        updatedAt,
+        machineId,
+      );
+      return this.getMachine(machineId)!;
+    });
+  }
+
+  renameMachine(machineId: string, name: string): MachineRecord {
+    if (!isValidMachineName(name)) {
+      throw new HubError("machine_name_invalid", "machine name must match ^[a-z][a-z0-9-]{0,15}$");
+    }
+    return this.tx(() => {
+      const machine = this.getMachineRow(machineId);
+      if (!machine) {
+        throw new HubError("machine_not_found", `machine ${machineId} does not exist`);
+      }
+      if (machine.state === "revoked") {
+        throw new HubError("machine_revoked", `machine ${machine.name} is revoked`);
+      }
+      if (machine.name !== name) {
+        const taken = this.sql
+          .exec<{
+            id: string;
+          }>(
+            "SELECT id FROM machines WHERE name = ? AND id <> ? AND state <> 'revoked'",
+            name,
+            machineId,
+          )
+          .toArray();
+        if (taken.length > 0) {
+          throw new HubError("machine_name_taken", `machine name ${name} is taken`);
+        }
+      }
+      this.sql.exec(
+        "UPDATE machines SET name = ?, updated_at = ? WHERE id = ?",
+        name,
+        this.now(),
+        machineId,
+      );
+      return this.getMachine(machineId)!;
+    });
+  }
+
+  revokeMachine(machineId: string): MachineRecord {
+    return this.tx(() => {
+      const machine = this.getMachineRow(machineId);
+      if (!machine) {
+        throw new HubError("machine_not_found", `machine ${machineId} does not exist`);
+      }
+      const timestamp = this.now();
+      this.sql.exec(
+        `UPDATE machines
+           SET state = 'revoked', pubkey = NULL, updated_at = ?
+         WHERE id = ?`,
+        timestamp,
+        machineId,
+      );
+      this.sql.exec(
+        `UPDATE bots
+           SET pinned_machine_id = NULL, updated_at = ?
+         WHERE pinned_machine_id = ?`,
+        timestamp,
+        machineId,
+      );
+      this.sql.exec("DELETE FROM machine_usage_marks WHERE machine_id = ?", machineId);
+      return this.getMachine(machineId)!;
+    });
+  }
+
+  setMachineAllowedBots(
+    machineId: string,
+    botIds: readonly string[] | null,
+  ): { machine: MachineRecord; clearedPins: Array<{ botId: string; machineId: string }> } {
+    return this.tx(() => {
+      const machine = this.getMachineRow(machineId);
+      if (!machine) {
+        throw new HubError("machine_not_found", `machine ${machineId} does not exist`);
+      }
+      const normalized = this.normalizeMachineBots(botIds);
+      const timestamp = this.now();
+      this.sql.exec(
+        "UPDATE machines SET bots = ?, updated_at = ? WHERE id = ?",
+        normalized === null ? null : JSON.stringify(normalized),
+        timestamp,
+        machineId,
+      );
+
+      const clearedPins: Array<{ botId: string; machineId: string }> = [];
+      if (normalized !== null) {
+        const allowed = new Set(normalized);
+        const pinned = this.sql
+          .exec<{ id: string }>("SELECT id FROM bots WHERE pinned_machine_id = ?", machineId)
+          .toArray();
+        for (const row of pinned) {
+          if (!allowed.has(row.id)) {
+            this.sql.exec(
+              "UPDATE bots SET pinned_machine_id = NULL, updated_at = ? WHERE id = ?",
+              timestamp,
+              row.id,
+            );
+            clearedPins.push({ botId: row.id, machineId });
+          }
+        }
+        const marks = this.sql
+          .exec<{
+            bot_id: string;
+          }>("SELECT bot_id FROM machine_usage_marks WHERE machine_id = ?", machineId)
+          .toArray();
+        for (const row of marks) {
+          if (!allowed.has(row.bot_id)) {
+            this.sql.exec(
+              "DELETE FROM machine_usage_marks WHERE machine_id = ? AND bot_id = ?",
+              machineId,
+              row.bot_id,
+            );
+          }
+        }
+      }
+      return { machine: this.getMachine(machineId)!, clearedPins };
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Tool-set cache & capabilities
+  // -------------------------------------------------------------------------
+
+  upsertToolSet(
+    hash: string,
+    tools: readonly ToolDescriptor[],
+    options: { now?: () => number; maxTools?: number; maxDescriptionBytes?: number } = {},
+  ): StoredToolSet {
+    return upsertToolSet(this.sql, hash, tools, {
+      now: options.now ?? this.now,
+      maxTools: options.maxTools,
+      maxDescriptionBytes: options.maxDescriptionBytes,
+    });
+  }
+
+  getToolSet(hash: string): StoredToolSet | null {
+    return getToolSet(this.sql, hash);
+  }
+
+  reportMachineTools(
+    machineId: string,
+    hash: string,
+    tools: readonly ToolDescriptor[],
+  ): { machine: MachineRecord; toolSet: StoredToolSet } {
+    return this.tx(() => {
+      const machine = this.getMachineRow(machineId);
+      if (!machine) {
+        throw new HubError("machine_not_found", `machine ${machineId} does not exist`);
+      }
+      if (machine.state === "revoked") {
+        throw new HubError("machine_revoked", `machine ${machine.name} is revoked`);
+      }
+      const toolSet = this.upsertToolSet(hash, tools);
+      const timestamp = this.now();
+      this.sql.exec(
+        `UPDATE machines
+           SET tools_hash = ?, last_seen = ?, updated_at = ?
+         WHERE id = ?`,
+        toolSet.hash,
+        timestamp,
+        timestamp,
+        machineId,
+      );
+      return { machine: this.getMachine(machineId)!, toolSet };
+    });
+  }
+
+  touchMachine(machineId: string, at?: number): MachineRecord {
+    const machine = this.getMachine(machineId);
+    if (!machine) {
+      throw new HubError("machine_not_found", `machine ${machineId} does not exist`);
+    }
+    const timestamp = at ?? this.now();
+    this.sql.exec(
+      "UPDATE machines SET last_seen = ?, updated_at = ? WHERE id = ?",
+      timestamp,
+      timestamp,
+      machineId,
+    );
+    return this.getMachine(machineId)!;
+  }
+
+  getMachineCapabilities(machineId: string): MachineCapabilities {
+    const machine = this.getMachine(machineId);
+    if (!machine) {
+      throw new HubError("machine_not_found", `machine ${machineId} does not exist`);
+    }
+    return deriveCapabilitiesFromToolSet(this.sql, machine.toolsHash);
+  }
+
+  /**
+   * Lists active machines this bot may access, ordered by this bot's own
+   * recency of use from `actions`. Never-used machines come last in pairing
+   * order (addendum 2026-12-16, BOT-COMPUTER-ICONS).
+   */
+  listMachinesForBot(botId: string): MachineForBot[] {
+    this.assertBotExists(botId);
+    const rows = this.sql
+      .exec<MachineForBotRow>(
+        `SELECT m.*, (
+           SELECT MAX(a.created_at) FROM actions a
+           WHERE a.machine_id = m.id AND a.bot_id = ?
+         ) AS last_used_at
+         FROM machines m
+         WHERE m.state = 'active'
+         ORDER BY
+           (last_used_at IS NULL) ASC,
+           last_used_at DESC,
+           m.created_at ASC,
+           m.rowid ASC`,
+        botId,
+      )
+      .toArray();
+    const result: MachineForBot[] = [];
+    for (const row of rows) {
+      const machine = rowToMachine(row);
+      if (machine.bots !== null && !machine.bots.includes(botId)) {
+        continue;
+      }
+      result.push({
+        ...machine,
+        lastUsedAt: row.last_used_at,
+        capabilities: deriveCapabilitiesFromToolSet(this.sql, machine.toolsHash),
+      });
+    }
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
+  // Machine notes (access-checked on every read and write)
+  // -------------------------------------------------------------------------
+
+  listMachineNotes(machineId: string, requestingBotId: string): MachineNoteRecord[] {
+    this.assertMachineAccess(machineId, requestingBotId);
+    return this.sql
+      .exec<MachineNoteRow>(
+        `SELECT * FROM machine_notes
+         WHERE machine_id = ?
+         ORDER BY created_at ASC, rowid ASC`,
+        machineId,
+      )
+      .toArray()
+      .map(rowToMachineNote);
+  }
+
+  addMachineNote(
+    machineId: string,
+    authorBotId: string,
+    text: string,
+    at?: number,
+  ): MachineNoteRecord {
+    this.assertMachineAccess(machineId, authorBotId);
+    const trimmed = text.trim();
+    if (trimmed.length === 0) {
+      throw new HubError("note_empty", "machine note must be non-empty");
+    }
+    if ([...trimmed].length > MAX_NOTE_TEXT_CHARS) {
+      throw new HubError(
+        "note_too_long",
+        `machine note must be at most ${MAX_NOTE_TEXT_CHARS} characters`,
+      );
+    }
+    const id = newId("note_");
+    const timestamp = at ?? this.now();
+    this.sql.exec(
+      `INSERT INTO machine_notes
+         (id, machine_id, author_bot_id, text, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      id,
+      machineId,
+      authorBotId,
+      trimmed,
+      timestamp,
+      timestamp,
+    );
+    return this.getMachineNote(id)!;
+  }
+
+  getMachineNote(noteId: string): MachineNoteRecord | null {
+    const row = this.sql
+      .exec<MachineNoteRow>("SELECT * FROM machine_notes WHERE id = ?", noteId)
+      .toArray()[0];
+    return row ? rowToMachineNote(row) : null;
+  }
+
+  // -------------------------------------------------------------------------
+  // Shared usage marks (multi-bot; never blocking)
+  // -------------------------------------------------------------------------
+
+  setUsageMark(input: {
+    machineId: string;
+    botId: string;
+    sessionId: string;
+    runId: string;
+    state: UsageMarkState;
+    summary?: string | null;
+    updatedAt?: number;
+  }): UsageMarkRecord {
+    this.assertMachineAccess(input.machineId, input.botId);
+    if (!(USAGE_MARK_STATES as readonly string[]).includes(input.state)) {
+      throw new HubError("usage_mark_invalid_state", "usage mark state must be working or paused");
+    }
+    if (!input.sessionId || !input.runId) {
+      throw new HubError("usage_mark_invalid_state", "usage mark requires sessionId and runId");
+    }
+    const timestamp = input.updatedAt ?? this.now();
+    this.sql.exec(
+      `INSERT INTO machine_usage_marks
+         (machine_id, bot_id, session_id, run_id, state, summary, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(machine_id, bot_id) DO UPDATE SET
+         session_id = excluded.session_id,
+         run_id = excluded.run_id,
+         state = excluded.state,
+         summary = excluded.summary,
+         updated_at = excluded.updated_at`,
+      input.machineId,
+      input.botId,
+      input.sessionId,
+      input.runId,
+      input.state,
+      input.summary ?? null,
+      timestamp,
+    );
+    return this.getUsageMark(input.machineId, input.botId)!;
+  }
+
+  clearUsageMark(machineId: string, botId: string, runId?: string): boolean {
+    return this.tx(() => {
+      const existing = this.getUsageMark(machineId, botId);
+      if (!existing) {
+        return false;
+      }
+      if (runId !== undefined && existing.runId !== runId) {
+        return false;
+      }
+      this.sql.exec(
+        "DELETE FROM machine_usage_marks WHERE machine_id = ? AND bot_id = ?",
+        machineId,
+        botId,
+      );
+      return true;
+    });
+  }
+
+  getUsageMark(machineId: string, botId: string): UsageMarkRecord | null {
+    const row = this.sql
+      .exec<UsageMarkRow>(
+        "SELECT * FROM machine_usage_marks WHERE machine_id = ? AND bot_id = ?",
+        machineId,
+        botId,
+      )
+      .toArray()[0];
+    return row ? rowToUsageMark(row) : null;
+  }
+
+  listUsageMarks(machineId?: string, filter: { botId?: string } = {}): UsageMarkRecord[] {
+    const conditions: string[] = [];
+    const params: Array<string | number | null> = [];
+    if (machineId !== undefined) {
+      conditions.push("machine_id = ?");
+      params.push(machineId);
+    }
+    if (filter.botId !== undefined) {
+      conditions.push("bot_id = ?");
+      params.push(filter.botId);
+    }
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    return this.sql
+      .exec<UsageMarkRow>(
+        `SELECT * FROM machine_usage_marks ${where}
+         ORDER BY updated_at DESC, machine_id ASC, bot_id ASC`,
+        ...params,
+      )
+      .toArray()
+      .map(rowToUsageMark);
+  }
+
+  // -------------------------------------------------------------------------
+  // Devices & device invites
+  // -------------------------------------------------------------------------
+
+  createDevice(input: {
+    id?: string;
+    label: string;
+    tokenHash: string;
+    createdAt?: number;
+  }): DeviceRecord {
+    const label = input.label.trim();
+    if (!label || !input.tokenHash) {
+      throw new HubError("invalid_device", "device requires a label and token hash");
+    }
+    const id = input.id ?? newId("dev_");
+    const timestamp = input.createdAt ?? this.now();
+    try {
+      this.sql.exec(
+        `INSERT INTO devices
+           (id, label, token_hash, created_at, last_seen_at, revoked_at)
+         VALUES (?, ?, ?, ?, ?, NULL)`,
+        id,
+        label,
+        input.tokenHash,
+        timestamp,
+        timestamp,
+      );
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        throw new HubError("device_token_exists", "device token hash already exists");
+      }
+      throw error;
+    }
+    return this.getDevice(id)!;
+  }
+
+  getDevice(deviceId: string): DeviceRecord | null {
+    const row = this.sql
+      .exec<DeviceRow>("SELECT * FROM devices WHERE id = ?", deviceId)
+      .toArray()[0];
+    return row ? rowToDevice(row) : null;
+  }
+
+  getDeviceByTokenHash(tokenHash: string): DeviceRecord | null {
+    const row = this.sql
+      .exec<DeviceRow>("SELECT * FROM devices WHERE token_hash = ?", tokenHash)
+      .toArray()[0];
+    return row ? rowToDevice(row) : null;
+  }
+
+  listDevices(): DeviceRecord[] {
+    return this.sql
+      .exec<DeviceRow>("SELECT * FROM devices ORDER BY created_at ASC, rowid ASC")
+      .toArray()
+      .map(rowToDevice);
+  }
+
+  touchDevice(deviceId: string, at?: number): DeviceRecord {
+    if (!this.getDevice(deviceId)) {
+      throw new HubError("device_not_found", `device ${deviceId} does not exist`);
+    }
+    this.sql.exec("UPDATE devices SET last_seen_at = ? WHERE id = ?", at ?? this.now(), deviceId);
+    return this.getDevice(deviceId)!;
+  }
+
+  revokeDevice(deviceId: string, at?: number): DeviceRecord {
+    if (!this.getDevice(deviceId)) {
+      throw new HubError("device_not_found", `device ${deviceId} does not exist`);
+    }
+    this.sql.exec("UPDATE devices SET revoked_at = ? WHERE id = ?", at ?? this.now(), deviceId);
+    return this.getDevice(deviceId)!;
+  }
+
+  createDeviceInvite(input: {
+    codeHash: string;
+    createdByDeviceId: string;
+    expiresAt: number;
+    createdAt?: number;
+  }): DeviceInviteRecord {
+    if (!input.codeHash) {
+      throw new HubError("device_invite_not_found", "invite code hash is required");
+    }
+    if (!this.getDevice(input.createdByDeviceId)) {
+      throw new HubError("device_not_found", `device ${input.createdByDeviceId} does not exist`);
+    }
+    const createdAt = input.createdAt ?? this.now();
+    this.sql.exec(
+      `INSERT INTO device_invites
+         (code_hash, created_by_device_id, expires_at, used_at, created_at)
+       VALUES (?, ?, ?, NULL, ?)`,
+      input.codeHash,
+      input.createdByDeviceId,
+      input.expiresAt,
+      createdAt,
+    );
+    return this.getDeviceInvite(input.codeHash)!;
+  }
+
+  getDeviceInvite(codeHash: string): DeviceInviteRecord | null {
+    const row = this.sql
+      .exec<DeviceInviteRow>("SELECT * FROM device_invites WHERE code_hash = ?", codeHash)
+      .toArray()[0];
+    return row ? rowToDeviceInvite(row) : null;
+  }
+
+  consumeDeviceInvite(codeHash: string, at?: number): DeviceInviteRecord {
+    const timestamp = at ?? this.now();
+    return this.tx(() => {
+      const invite = this.getDeviceInvite(codeHash);
+      if (!invite) {
+        throw new HubError("device_invite_not_found", "device invite not found");
+      }
+      if (invite.usedAt !== null) {
+        throw new HubError("device_invite_used", "device invite was already used");
+      }
+      if (invite.expiresAt <= timestamp) {
+        throw new HubError("device_invite_expired", "device invite has expired");
+      }
+      this.sql.exec(
+        "UPDATE device_invites SET used_at = ? WHERE code_hash = ?",
+        timestamp,
+        codeHash,
+      );
+      return this.getDeviceInvite(codeHash)!;
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Memories (+ FTS5 with clean LIKE fallback)
+  // -------------------------------------------------------------------------
+
+  private assertNoActiveMemoryDuplicate(
+    scope: MemoryScope,
+    botId: string | null,
+    canonicalText: string,
+    excludeId?: string,
+  ): void {
+    const conditions = ["scope = ?", "deleted_at IS NULL", "canonical_text = ?"];
+    const params: Array<string | null> = [scope, canonicalText];
+    if (botId === null) {
+      conditions.push("bot_id IS NULL");
+    } else {
+      conditions.push("bot_id = ?");
+      params.push(botId);
+    }
+    if (excludeId !== undefined) {
+      conditions.push("id <> ?");
+      params.push(excludeId);
+    }
+    const duplicate = this.sql
+      .exec<{
+        id: string;
+      }>(`SELECT id FROM memories WHERE ${conditions.join(" AND ")} LIMIT 1`, ...params)
+      .toArray();
+    if (duplicate.length > 0) {
+      throw new HubError("memory_duplicate", `memory already exists as ${duplicate[0]!.id}`);
+    }
+  }
+
+  createMemory(input: {
+    id?: string;
+    scope: MemoryScope;
+    botId?: string | null;
+    kind: MemoryKind;
+    text: string;
+    canonicalText?: string;
+    sourceMsgId?: string | null;
+    createdAt?: number;
+  }): MemoryRecord {
+    if (!(MEMORY_SCOPES as readonly string[]).includes(input.scope)) {
+      throw new HubError("memory_invalid_scope", "memory scope must be bot or global");
+    }
+    if (!(MEMORY_KINDS as readonly string[]).includes(input.kind)) {
+      throw new HubError("memory_invalid_kind", "invalid memory kind");
+    }
+    const normalizedText = input.text.trim();
+    if (normalizedText.length === 0 || [...normalizedText].length > MAX_MEMORY_TEXT_CHARS) {
+      throw new HubError(
+        "memory_invalid_text",
+        `memory text must be 1–${MAX_MEMORY_TEXT_CHARS} characters`,
+      );
+    }
+    const botId = input.scope === "global" ? null : (input.botId ?? null);
+    if (input.scope === "bot") {
+      if (!botId) {
+        throw new HubError("memory_invalid_bot_scope", "bot-scoped memory requires botId");
+      }
+      this.assertBotExists(botId);
+    } else if (input.botId !== undefined && input.botId !== null) {
+      throw new HubError("memory_invalid_bot_scope", "global memory must not specify a botId");
+    }
+    const canonicalText = normalizeCanonicalMemory(input.canonicalText ?? normalizedText);
+    const timestamp = input.createdAt ?? this.now();
+    const id = input.id ?? newId("mem_");
+    return this.tx(() => {
+      this.assertNoActiveMemoryDuplicate(input.scope, botId, canonicalText);
+      this.sql.exec(
+        `INSERT INTO memories
+           (id, scope, bot_id, kind, text, canonical_text, source_msg_id,
+            created_at, updated_at, deleted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+        id,
+        input.scope,
+        botId,
+        input.kind,
+        normalizedText,
+        canonicalText,
+        input.sourceMsgId ?? null,
+        timestamp,
+        timestamp,
+      );
+      return this.getMemory(id)!;
+    });
+  }
+
+  getMemory(memoryId: string): MemoryRecord | null {
+    const row = this.sql
+      .exec<MemoryRow>("SELECT * FROM memories WHERE id = ?", memoryId)
+      .toArray()[0];
+    return row ? rowToMemory(row) : null;
+  }
+
+  listMemories(
+    filter: {
+      scope?: MemoryScope;
+      botId?: string | null;
+      kind?: MemoryKind;
+      includeDeleted?: boolean;
+    } = {},
+  ): MemoryRecord[] {
+    const conditions: string[] = [];
+    const params: Array<string | number | null> = [];
+    if (filter.scope !== undefined) {
+      conditions.push("scope = ?");
+      params.push(filter.scope);
+    }
+    if (filter.botId !== undefined) {
+      if (filter.botId === null) {
+        conditions.push("bot_id IS NULL");
+      } else {
+        conditions.push("bot_id = ?");
+        params.push(filter.botId);
+      }
+    }
+    if (filter.kind !== undefined) {
+      conditions.push("kind = ?");
+      params.push(filter.kind);
+    }
+    if (!filter.includeDeleted) {
+      conditions.push("deleted_at IS NULL");
+    }
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    return this.sql
+      .exec<MemoryRow>(
+        `SELECT * FROM memories ${where}
+         ORDER BY created_at DESC, rowid DESC`,
+        ...params,
+      )
+      .toArray()
+      .map(rowToMemory);
+  }
+
+  updateMemory(
+    memoryId: string,
+    patch: { text?: string; kind?: MemoryKind; canonicalText?: string },
+  ): MemoryRecord {
+    const current = this.getMemory(memoryId);
+    if (!current) {
+      throw new HubError("memory_not_found", `memory ${memoryId} does not exist`);
+    }
+    const kind = patch.kind ?? current.kind;
+    if (!(MEMORY_KINDS as readonly string[]).includes(kind)) {
+      throw new HubError("memory_invalid_kind", "invalid memory kind");
+    }
+    const text = patch.text === undefined ? current.text : patch.text.trim();
+    if (text.length === 0 || [...text].length > MAX_MEMORY_TEXT_CHARS) {
+      throw new HubError(
+        "memory_invalid_text",
+        `memory text must be 1–${MAX_MEMORY_TEXT_CHARS} characters`,
+      );
+    }
+    const canonicalText =
+      patch.canonicalText !== undefined
+        ? normalizeCanonicalMemory(patch.canonicalText)
+        : patch.text !== undefined
+          ? normalizeCanonicalMemory(text)
+          : current.canonicalText;
+    return this.tx(() => {
+      if (current.deletedAt === null) {
+        this.assertNoActiveMemoryDuplicate(current.scope, current.botId, canonicalText, memoryId);
+      }
+      this.sql.exec(
+        `UPDATE memories
+           SET kind = ?, text = ?, canonical_text = ?, updated_at = ?
+         WHERE id = ?`,
+        kind,
+        text,
+        canonicalText,
+        this.now(),
+        memoryId,
+      );
+      return this.getMemory(memoryId)!;
+    });
+  }
+
+  deleteMemory(memoryId: string, at?: number): MemoryRecord {
+    if (!this.getMemory(memoryId)) {
+      throw new HubError("memory_not_found", `memory ${memoryId} does not exist`);
+    }
+    const timestamp = at ?? this.now();
+    this.sql.exec(
+      "UPDATE memories SET deleted_at = ?, updated_at = ? WHERE id = ?",
+      timestamp,
+      timestamp,
+      memoryId,
+    );
+    return this.getMemory(memoryId)!;
+  }
+
+  restoreMemory(memoryId: string): MemoryRecord {
+    return this.tx(() => {
+      const current = this.getMemory(memoryId);
+      if (!current) {
+        throw new HubError("memory_not_found", `memory ${memoryId} does not exist`);
+      }
+      this.assertNoActiveMemoryDuplicate(
+        current.scope,
+        current.botId,
+        current.canonicalText,
+        memoryId,
+      );
+      this.sql.exec(
+        "UPDATE memories SET deleted_at = NULL, updated_at = ? WHERE id = ?",
+        this.now(),
+        memoryId,
+      );
+      return this.getMemory(memoryId)!;
+    });
+  }
+
+  purgeDeletedMemories(olderThan: number): number {
+    const rows = this.sql
+      .exec<{
+        count: number;
+      }>(
+        "SELECT COUNT(*) AS count FROM memories WHERE deleted_at IS NOT NULL AND deleted_at < ?",
+        olderThan,
+      )
+      .toArray();
+    const count = rows[0]?.count ?? 0;
+    if (count > 0) {
+      this.sql.exec(
+        "DELETE FROM memories WHERE deleted_at IS NOT NULL AND deleted_at < ?",
+        olderThan,
+      );
+    }
+    return count;
+  }
+
+  searchMemories(
+    query: string,
+    filter: { scope?: MemoryScope; botId?: string | null; limit?: number } = {},
+  ): MemoryRecord[] {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      return [];
+    }
+    const limit = Math.max(1, Math.min(filter.limit ?? 20, 200));
+    const conditions: string[] = ["m.deleted_at IS NULL"];
+    const params: Array<string | number | null> = [];
+    if (filter.scope !== undefined) {
+      conditions.push("m.scope = ?");
+      params.push(filter.scope);
+    }
+    if (filter.botId !== undefined) {
+      if (filter.botId === null) {
+        conditions.push("m.bot_id IS NULL");
+      } else {
+        conditions.push("m.bot_id = ?");
+        params.push(filter.botId);
+      }
+    }
+
+    const useFts = !this.forceFtsFallback && hasMemoriesFts(this.sql);
+    if (useFts) {
+      const ftsQuery = trimmed
+        .split(/\s+/u)
+        .filter((term) => term.length > 0)
+        .map((term) => `"${term.replace(/"/g, '""')}"`)
+        .join(" AND ");
+      try {
+        return this.sql
+          .exec<MemoryRow>(
+            `SELECT m.* FROM memories_fts
+             JOIN memories m ON m.id = memories_fts.memory_id
+             WHERE memories_fts MATCH ?
+               AND ${conditions.join(" AND ")}
+             ORDER BY m.created_at DESC, m.rowid DESC
+             LIMIT ?`,
+            ftsQuery,
+            ...params,
+            limit,
+          )
+          .toArray()
+          .map(rowToMemory);
+      } catch {
+        // Fall through to the LIKE fallback if the FTS query cannot parse.
+      }
+    }
+
+    return this.sql
+      .exec<MemoryRow>(
+        `SELECT m.* FROM memories m
+         WHERE ${conditions.join(" AND ")}
+           AND lower(m.text) LIKE '%' || lower(?) || '%'
+         ORDER BY m.created_at DESC, m.rowid DESC
+         LIMIT ?`,
+        ...params,
+        trimmed,
+        limit,
+      )
+      .toArray()
+      .map(rowToMemory);
+  }
+
+  // -------------------------------------------------------------------------
+  // Model connections
+  // -------------------------------------------------------------------------
+
+  upsertModelConnection(input: {
+    id: string;
+    kind: ModelConnectionKind;
+    label: string;
+    configJson?: string;
+    encryptedSecret?: string | null;
+    status: ModelConnectionStatus;
+    updatedAt?: number;
+  }): ModelConnectionRecord {
+    if (!(MODEL_CONNECTION_KINDS as readonly string[]).includes(input.kind)) {
+      throw new HubError(
+        "invalid_model_connection_kind",
+        `unsupported model connection kind ${input.kind}`,
+      );
+    }
+    if (!(MODEL_CONNECTION_STATUSES as readonly string[]).includes(input.status)) {
+      throw new HubError(
+        "invalid_model_connection_kind",
+        `unsupported model connection status ${input.status}`,
+      );
+    }
+    if (!input.id || !input.label) {
+      throw new HubError("invalid_model_connection_kind", "model connection requires id and label");
+    }
+    if (input.configJson !== undefined) {
+      try {
+        JSON.parse(input.configJson);
+      } catch {
+        throw new HubError("invalid_model_connection_kind", "configJson must be valid JSON");
+      }
+    }
+    return this.tx(() => {
+      const existing = this.sql
+        .exec<ModelConnectionRow>("SELECT * FROM model_connections WHERE id = ?", input.id)
+        .toArray()[0];
+      const timestamp = input.updatedAt ?? this.now();
+      if (existing) {
+        // Omitted fields preserve stored state; explicit null clears secrets.
+        const configJson = input.configJson === undefined ? existing.config_json : input.configJson;
+        const encryptedSecret =
+          input.encryptedSecret === undefined ? existing.encrypted_secret : input.encryptedSecret;
+        this.sql.exec(
+          `UPDATE model_connections
+             SET kind = ?, label = ?, config_json = ?, encrypted_secret = ?,
+                 status = ?, updated_at = ?
+           WHERE id = ?`,
+          input.kind,
+          input.label,
+          configJson,
+          encryptedSecret,
+          input.status,
+          timestamp,
+          input.id,
+        );
+      } else {
+        this.sql.exec(
+          `INSERT INTO model_connections
+             (id, kind, label, config_json, encrypted_secret, status, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          input.id,
+          input.kind,
+          input.label,
+          input.configJson ?? "{}",
+          input.encryptedSecret ?? null,
+          input.status,
+          timestamp,
+        );
+      }
+      return this.getModelConnection(input.id)!;
+    });
+  }
+
+  getModelConnection(id: string): ModelConnectionRecord | null {
+    const row = this.sql
+      .exec<ModelConnectionRow>("SELECT * FROM model_connections WHERE id = ?", id)
+      .toArray()[0];
+    return row ? rowToModelConnection(row) : null;
+  }
+
+  /**
+   * Dedicated internal accessor for decrypted-ciphertext/secret handling.
+   * Generic model connection records only expose `hasSecret`.
+   */
+  getModelConnectionSecret(id: string): string | null {
+    const row = this.sql
+      .exec<{
+        encrypted_secret: string | null;
+      }>("SELECT encrypted_secret FROM model_connections WHERE id = ?", id)
+      .toArray()[0];
+    return row?.encrypted_secret ?? null;
+  }
+
+  listModelConnections(): ModelConnectionRecord[] {
+    return this.sql
+      .exec<ModelConnectionRow>("SELECT * FROM model_connections ORDER BY rowid ASC")
+      .toArray()
+      .map(rowToModelConnection);
+  }
+
+  // -------------------------------------------------------------------------
+  // Routines
+  // -------------------------------------------------------------------------
+
+  createRoutine(input: {
+    id?: string;
+    botId: string;
+    sessionId?: string | null;
+    name: string;
+    scheduleCron: string;
+    prompt: string;
+    enabled?: boolean;
+    nextRunAt?: number | null;
+    createdAt?: number;
+  }): RoutineRecord {
+    this.assertBotExists(input.botId);
+    const name = input.name.trim();
+    const scheduleCron = input.scheduleCron.trim();
+    const prompt = input.prompt.trim();
+    if (!name || !scheduleCron || !prompt) {
+      throw new HubError("routine_invalid", "routine requires name, cron, and prompt");
+    }
+    const id = input.id ?? newId("rt_");
+    const createdAt = input.createdAt ?? this.now();
+    this.sql.exec(
+      `INSERT INTO routines
+         (id, bot_id, session_id, name, schedule_cron, prompt, enabled,
+          next_run_at, last_run_at, last_status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
+      id,
+      input.botId,
+      input.sessionId ?? null,
+      name,
+      scheduleCron,
+      prompt,
+      input.enabled === false ? 0 : 1,
+      input.nextRunAt ?? null,
+      createdAt,
+    );
+    return this.getRoutine(id)!;
+  }
+
+  getRoutine(id: string): RoutineRecord | null {
+    const row = this.sql.exec<RoutineRow>("SELECT * FROM routines WHERE id = ?", id).toArray()[0];
+    return row ? rowToRoutine(row) : null;
+  }
+
+  listRoutines(botId?: string): RoutineRecord[] {
+    if (botId !== undefined) {
+      return this.sql
+        .exec<RoutineRow>(
+          "SELECT * FROM routines WHERE bot_id = ? ORDER BY created_at ASC, rowid ASC",
+          botId,
+        )
+        .toArray()
+        .map(rowToRoutine);
+    }
+    return this.sql
+      .exec<RoutineRow>("SELECT * FROM routines ORDER BY created_at ASC, rowid ASC")
+      .toArray()
+      .map(rowToRoutine);
+  }
+
+  updateRoutine(
+    id: string,
+    patch: {
+      name?: string;
+      scheduleCron?: string;
+      prompt?: string;
+      enabled?: boolean;
+      nextRunAt?: number | null;
+      sessionId?: string | null;
+    },
+  ): RoutineRecord {
+    const current = this.getRoutine(id);
+    if (!current) {
+      throw new HubError("routine_not_found", `routine ${id} does not exist`);
+    }
+    const name = patch.name === undefined ? current.name : patch.name.trim();
+    const scheduleCron =
+      patch.scheduleCron === undefined ? current.scheduleCron : patch.scheduleCron.trim();
+    const prompt = patch.prompt === undefined ? current.prompt : patch.prompt.trim();
+    if (!name || !scheduleCron || !prompt) {
+      throw new HubError("routine_invalid", "routine requires name, cron, and prompt");
+    }
+    const enabled = patch.enabled === undefined ? current.enabled : patch.enabled;
+    const nextRunAt = patch.nextRunAt === undefined ? current.nextRunAt : patch.nextRunAt;
+    const sessionId = patch.sessionId === undefined ? current.sessionId : patch.sessionId;
+    this.sql.exec(
+      `UPDATE routines
+         SET name = ?, schedule_cron = ?, prompt = ?, enabled = ?,
+             next_run_at = ?, session_id = ?
+       WHERE id = ?`,
+      name,
+      scheduleCron,
+      prompt,
+      enabled ? 1 : 0,
+      nextRunAt,
+      sessionId,
+      id,
+    );
+    return this.getRoutine(id)!;
+  }
+
+  markRoutineRun(
+    id: string,
+    input: { lastRunAt: number; lastStatus: string; nextRunAt?: number | null },
+  ): RoutineRecord {
+    const current = this.getRoutine(id);
+    if (!current) {
+      throw new HubError("routine_not_found", `routine ${id} does not exist`);
+    }
+    this.sql.exec(
+      `UPDATE routines
+         SET last_run_at = ?, last_status = ?, next_run_at = ?
+       WHERE id = ?`,
+      input.lastRunAt,
+      input.lastStatus,
+      input.nextRunAt === undefined ? current.nextRunAt : input.nextRunAt,
+      id,
+    );
+    return this.getRoutine(id)!;
+  }
+
+  deleteRoutine(id: string): boolean {
+    if (!this.getRoutine(id)) {
+      return false;
+    }
+    this.sql.exec("DELETE FROM routines WHERE id = ?", id);
+    return true;
+  }
+
+  // -------------------------------------------------------------------------
+  // Approvals
+  // -------------------------------------------------------------------------
+
+  createApproval(input: {
+    id?: string;
+    runId: string;
+    botId: string;
+    machineId: string;
+    toolName: string;
+    argsSummary: string;
+    createdAt?: number;
+  }): ApprovalRecord {
+    if (!input.runId || !input.botId || !input.machineId || !input.toolName) {
+      throw new HubError("approval_invalid", "approval requires run, bot, machine, tool");
+    }
+    const id = input.id ?? newId("apr_");
+    const createdAt = input.createdAt ?? this.now();
+    this.sql.exec(
+      `INSERT INTO approvals
+         (id, run_id, bot_id, machine_id, tool_name, args_summary, status,
+          decision_by, created_at, resolved_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, ?, NULL)`,
+      id,
+      input.runId,
+      input.botId,
+      input.machineId,
+      input.toolName,
+      input.argsSummary,
+      createdAt,
+    );
+    return this.getApproval(id)!;
+  }
+
+  getApproval(id: string): ApprovalRecord | null {
+    const row = this.sql.exec<ApprovalRow>("SELECT * FROM approvals WHERE id = ?", id).toArray()[0];
+    return row ? rowToApproval(row) : null;
+  }
+
+  listApprovals(filter: { runId?: string; status?: ApprovalStatus } = {}): ApprovalRecord[] {
+    const conditions: string[] = [];
+    const params: Array<string | number | null> = [];
+    if (filter.runId !== undefined) {
+      conditions.push("run_id = ?");
+      params.push(filter.runId);
+    }
+    if (filter.status !== undefined) {
+      conditions.push("status = ?");
+      params.push(filter.status);
+    }
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    return this.sql
+      .exec<ApprovalRow>(
+        `SELECT * FROM approvals ${where}
+         ORDER BY created_at ASC, rowid ASC`,
+        ...params,
+      )
+      .toArray()
+      .map(rowToApproval);
+  }
+
+  resolveApproval(
+    id: string,
+    input: {
+      status: Exclude<ApprovalStatus, "pending">;
+      decisionBy?: string | null;
+      resolvedAt?: number;
+    },
+  ): ApprovalRecord {
+    if (!["approved", "denied", "expired", "cancelled"].includes(input.status)) {
+      throw new HubError("approval_invalid_status", `invalid approval status ${input.status}`);
+    }
+    return this.tx(() => {
+      const current = this.getApproval(id);
+      if (!current) {
+        throw new HubError("approval_not_found", `approval ${id} does not exist`);
+      }
+      if (current.status !== "pending") {
+        throw new HubError("approval_already_resolved", `approval ${id} is already resolved`);
+      }
+      const timestamp = input.resolvedAt ?? this.now();
+      this.sql.exec(
+        `UPDATE approvals
+           SET status = ?, decision_by = ?, resolved_at = ?
+         WHERE id = ?`,
+        input.status,
+        input.decisionBy ?? null,
+        timestamp,
+        id,
+      );
+      return this.getApproval(id)!;
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Actions (also power per-bot machine recency ordering)
+  // -------------------------------------------------------------------------
+
+  createAction(input: {
+    callId: string;
+    runId: string;
+    botId: string;
+    machineId: string;
+    origin: Origin;
+    toolName: string;
+    status: string;
+    durationMs?: number | null;
+    resultJson?: string | null;
+    createdAt?: number;
+  }): ActionRecord {
+    if (!input.callId || !input.runId || !input.botId || !input.machineId || !input.toolName) {
+      throw new HubError("action_invalid", "action requires call, run, bot, machine, tool");
+    }
+    if (input.origin !== "chat" && input.origin !== "routine") {
+      throw new HubError("action_invalid", "action origin must be chat or routine");
+    }
+    const createdAt = input.createdAt ?? this.now();
+    this.sql.exec(
+      `INSERT INTO actions
+         (call_id, run_id, bot_id, machine_id, origin, tool_name, status,
+          duration_ms, result_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      input.callId,
+      input.runId,
+      input.botId,
+      input.machineId,
+      input.origin,
+      input.toolName,
+      input.status,
+      input.durationMs ?? null,
+      input.resultJson ?? null,
+      createdAt,
+      createdAt,
+    );
+    return this.getAction(input.callId)!;
+  }
+
+  getAction(callId: string): ActionRecord | null {
+    const row = this.sql
+      .exec<ActionRow>("SELECT * FROM actions WHERE call_id = ?", callId)
+      .toArray()[0];
+    return row ? rowToAction(row) : null;
+  }
+
+  updateAction(
+    callId: string,
+    patch: {
+      status?: string;
+      durationMs?: number | null;
+      resultJson?: string | null;
+      updatedAt?: number;
+    },
+  ): ActionRecord {
+    const current = this.getAction(callId);
+    if (!current) {
+      throw new HubError("action_not_found", `action ${callId} does not exist`);
+    }
+    this.sql.exec(
+      `UPDATE actions
+         SET status = ?, duration_ms = ?, result_json = ?, updated_at = ?
+       WHERE call_id = ?`,
+      patch.status ?? current.status,
+      patch.durationMs === undefined ? current.durationMs : patch.durationMs,
+      patch.resultJson === undefined ? current.resultJson : patch.resultJson,
+      patch.updatedAt ?? this.now(),
+      callId,
+    );
+    return this.getAction(callId)!;
+  }
+
+  listActions(
+    filter: {
+      runId?: string;
+      botId?: string;
+      machineId?: string;
+      limit?: number;
+    } = {},
+  ): ActionRecord[] {
+    const conditions: string[] = [];
+    const params: Array<string | number | null> = [];
+    if (filter.runId !== undefined) {
+      conditions.push("run_id = ?");
+      params.push(filter.runId);
+    }
+    if (filter.botId !== undefined) {
+      conditions.push("bot_id = ?");
+      params.push(filter.botId);
+    }
+    if (filter.machineId !== undefined) {
+      conditions.push("machine_id = ?");
+      params.push(filter.machineId);
+    }
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    const limit = filter.limit ?? 100;
+    return this.sql
+      .exec<ActionRow>(
+        `SELECT * FROM actions ${where}
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT ?`,
+        ...params,
+        limit,
+      )
+      .toArray()
+      .map(rowToAction);
+  }
+
+  // -------------------------------------------------------------------------
+  // Usage records
+  // -------------------------------------------------------------------------
+
+  recordUsage(input: {
+    id?: string;
+    dayUtc: string;
+    botId: string;
+    runId?: string | null;
+    connectionKind: ModelConnectionKind;
+    modelId: string;
+    inputTokens?: number;
+    outputTokens?: number;
+    cachedTokens?: number;
+    estimatedCostUsd?: number;
+    createdAt?: number;
+  }): UsageRecord {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(input.dayUtc)) {
+      throw new HubError("invalid_usage_record", "dayUtc must be YYYY-MM-DD");
+    }
+    if (!input.botId || !input.modelId) {
+      throw new HubError("invalid_usage_record", "usage requires botId and modelId");
+    }
+    if (!(MODEL_CONNECTION_KINDS as readonly string[]).includes(input.connectionKind)) {
+      throw new HubError("invalid_usage_record", "invalid usage connectionKind");
+    }
+    const inputTokens = input.inputTokens ?? 0;
+    const outputTokens = input.outputTokens ?? 0;
+    const cachedTokens = input.cachedTokens ?? 0;
+    const estimatedCostUsd = input.estimatedCostUsd ?? 0;
+    for (const value of [inputTokens, outputTokens, cachedTokens]) {
+      if (!Number.isInteger(value) || value < 0) {
+        throw new HubError("invalid_usage_record", "token counts must be non-negative integers");
+      }
+    }
+    if (!Number.isFinite(estimatedCostUsd) || estimatedCostUsd < 0) {
+      throw new HubError("invalid_usage_record", "estimatedCostUsd must be non-negative");
+    }
+    const id = input.id ?? newId("usg_");
+    const createdAt = input.createdAt ?? this.now();
+    this.sql.exec(
+      `INSERT INTO usage_records
+         (id, day_utc, bot_id, run_id, connection_kind, model_id,
+          input_tokens, output_tokens, cached_tokens, estimated_cost_usd, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      input.dayUtc,
+      input.botId,
+      input.runId ?? null,
+      input.connectionKind,
+      input.modelId,
+      inputTokens,
+      outputTokens,
+      cachedTokens,
+      estimatedCostUsd,
+      createdAt,
+    );
+    return this.getUsageRecord(id)!;
+  }
+
+  getUsageRecord(id: string): UsageRecord | null {
+    const row = this.sql
+      .exec<UsageRow>("SELECT * FROM usage_records WHERE id = ?", id)
+      .toArray()[0];
+    return row ? rowToUsage(row) : null;
+  }
+
+  listUsage(filter: { dayUtc?: string; botId?: string } = {}): UsageRecord[] {
+    const conditions: string[] = [];
+    const params: Array<string | number | null> = [];
+    if (filter.dayUtc !== undefined) {
+      conditions.push("day_utc = ?");
+      params.push(filter.dayUtc);
+    }
+    if (filter.botId !== undefined) {
+      conditions.push("bot_id = ?");
+      params.push(filter.botId);
+    }
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    return this.sql
+      .exec<UsageRow>(
+        `SELECT * FROM usage_records ${where}
+         ORDER BY created_at DESC, rowid DESC`,
+        ...params,
+      )
+      .toArray()
+      .map(rowToUsage);
+  }
+
+  sumUsage(filter: { dayUtc?: string; botId?: string } = {}): UsageSummary {
+    const conditions: string[] = [];
+    const params: Array<string | number | null> = [];
+    if (filter.dayUtc !== undefined) {
+      conditions.push("day_utc = ?");
+      params.push(filter.dayUtc);
+    }
+    if (filter.botId !== undefined) {
+      conditions.push("bot_id = ?");
+      params.push(filter.botId);
+    }
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    const row = this.sql
+      .exec<{
+        input_tokens: number | null;
+        output_tokens: number | null;
+        cached_tokens: number | null;
+        estimated_cost_usd: number | null;
+        record_count: number;
+      }>(
+        `SELECT
+           SUM(input_tokens) AS input_tokens,
+           SUM(output_tokens) AS output_tokens,
+           SUM(cached_tokens) AS cached_tokens,
+           SUM(estimated_cost_usd) AS estimated_cost_usd,
+           COUNT(*) AS record_count
+         FROM usage_records ${where}`,
+        ...params,
+      )
+      .toArray()[0];
+    return {
+      inputTokens: row?.input_tokens ?? 0,
+      outputTokens: row?.output_tokens ?? 0,
+      cachedTokens: row?.cached_tokens ?? 0,
+      estimatedCostUsd: row?.estimated_cost_usd ?? 0,
+      recordCount: row?.record_count ?? 0,
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // Hub settings (daily soft budget, bootstrap state, ...)
+  // -------------------------------------------------------------------------
+
+  private assertSettingKeyAllowed(key: string): void {
+    if (isReservedSettingKey(key)) {
+      throw new HubError("setting_reserved", `setting ${key} is reserved for internal use`);
+    }
+  }
+
+  getSetting(key: string): unknown | null {
+    this.assertSettingKeyAllowed(key);
+    const row = this.sql
+      .exec<{ value_json: string }>("SELECT value_json FROM hub_settings WHERE key = ?", key)
+      .toArray()[0];
+    if (!row) {
+      return null;
+    }
+    try {
+      return JSON.parse(row.value_json);
+    } catch {
+      return null;
+    }
+  }
+
+  setSetting(key: string, value: unknown): void {
+    if (!key) {
+      throw new HubError("invalid_setting", "setting key must be non-empty");
+    }
+    this.assertSettingKeyAllowed(key);
+    const valueJson = JSON.stringify(value);
+    if (valueJson === undefined) {
+      throw new HubError("invalid_setting", "setting value must be JSON-serializable");
+    }
+    this.sql.exec(
+      `INSERT INTO hub_settings (key, value_json, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         value_json = excluded.value_json,
+         updated_at = excluded.updated_at`,
+      key,
+      valueJson,
+      this.now(),
+    );
+  }
+
+  deleteSetting(key: string): boolean {
+    this.assertSettingKeyAllowed(key);
+    const existing = this.sql
+      .exec<{ key: string }>("SELECT key FROM hub_settings WHERE key = ?", key)
+      .toArray();
+    if (existing.length === 0) {
+      return false;
+    }
+    this.sql.exec("DELETE FROM hub_settings WHERE key = ?", key);
+    return true;
+  }
+
+  getDailySoftBudgetUsd(): number | null {
+    const value = this.getSetting("daily_soft_budget_usd");
+    return typeof value === "number" && Number.isFinite(value) ? value : null;
+  }
+
+  setDailySoftBudgetUsd(amount: number | null): void {
+    if (amount === null) {
+      this.deleteSetting("daily_soft_budget_usd");
+      return;
+    }
+    if (!Number.isFinite(amount) || amount < 0) {
+      throw new HubError("invalid_setting", "daily soft budget must be a non-negative number");
+    }
+    this.setSetting("daily_soft_budget_usd", amount);
+  }
+
+  /**
+   * Convenience helper mirroring deriveMachineCapabilities for callers that
+   * already hold a tool list (used by system-prompt + Computers UI paths).
+   */
+  static deriveCapabilities(tools: readonly ToolDescriptor[]): MachineCapabilities {
+    return deriveMachineCapabilities(tools);
+  }
+}

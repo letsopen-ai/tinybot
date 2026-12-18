@@ -5,3 +5,12 @@ export interface Env {
   HUB: DurableObjectNamespace<HubDO>;
   BOT: DurableObjectNamespace<BotDO>;
 }
+
+declare global {
+  namespace Cloudflare {
+    interface Env {
+      HUB: DurableObjectNamespace<HubDO>;
+      BOT: DurableObjectNamespace<BotDO>;
+    }
+  }
+}

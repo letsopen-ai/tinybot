@@ -1,6 +1,5 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import wranglerSource from "../wrangler.jsonc?raw";
 import worker, { BotDO, HubDO } from "../src/index";
 import type { Env } from "../src/env";
 
@@ -45,11 +44,7 @@ describe("@tinybot/cloud Worker skeleton", () => {
   });
 
   it("configures only HubDO and BotDO SQLite bindings in wrangler.jsonc (v7 §3.1)", () => {
-    const wranglerPath = resolve(import.meta.dirname, "../wrangler.jsonc");
-    const config = JSON.parse(stripJsonComments(readFileSync(wranglerPath, "utf8"))) as Record<
-      string,
-      unknown
-    >;
+    const config = JSON.parse(stripJsonComments(wranglerSource)) as Record<string, unknown>;
 
     const durableObjects = config.durable_objects as {
       bindings: Array<{ name: string; class_name: string }>;
