@@ -38,6 +38,7 @@ import { initializeSchema, type InitializeSchemaResult } from "./hub/schema";
 import {
   HubError,
   HubStore,
+  MEMORY_RETENTION_MS,
   type ActionRecord,
   type ApprovalRecord,
   type ApprovalStatus,
@@ -140,6 +141,7 @@ export class HubDO extends DurableObject<Env> {
     this.runTokens = new RunTokenService({ sql: ctx.storage.sql });
     ctx.blockConcurrencyWhile(async () => {
       this.schemaInfo = initializeSchema(ctx.storage.sql, { transactionSync });
+      this.store.purgeDeletedMemories(Date.now() - MEMORY_RETENTION_MS);
     });
     ctx.setWebSocketAutoResponse(
       new WebSocketRequestResponsePair(AUTO_PING_REQUEST, AUTO_PONG_RESPONSE),

@@ -11,6 +11,7 @@ import {
 } from "./capabilities";
 import { RUN_TOKEN_SETTING_KEY } from "./rpc-auth";
 import { hasMemoriesFts, type SqlDatabase } from "./schema";
+import { filterMemoryText } from "../memory/filter";
 
 export type HubErrorCode =
   | "bot_not_found"
@@ -43,6 +44,8 @@ export type HubErrorCode =
   | "memory_invalid_text"
   | "memory_invalid_bot_scope"
   | "memory_duplicate"
+  | "memory_secret"
+  | "memory_limit"
   | "routine_not_found"
   | "routine_invalid"
   | "approval_not_found"
@@ -77,6 +80,8 @@ export function isReservedSettingKey(key: string): boolean {
 
 export const MACHINE_NAME_PATTERN = /^[a-z][a-z0-9-]{0,15}$/;
 export const MAX_MEMORY_TEXT_CHARS = 300;
+export const MAX_MEMORIES_PER_SCOPE = 200;
+export const MEMORY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const MAX_NOTE_TEXT_CHARS = 2000;
 
 export const PLATFORMS: readonly Platform[] = ["macos", "windows", "linux"];
@@ -1842,11 +1847,35 @@ export class HubStore {
     } else if (input.botId !== undefined && input.botId !== null) {
       throw new HubError("memory_invalid_bot_scope", "global memory must not specify a botId");
     }
+    const filtered = filterMemoryText(normalizedText);
+    if (!filtered.allowed) {
+      throw new HubError("memory_secret", `memory text was rejected: ${filtered.reason ?? "sensitive content"}`);
+    }
     const canonicalText = normalizeCanonicalMemory(input.canonicalText ?? normalizedText);
     const timestamp = input.createdAt ?? this.now();
     const id = input.id ?? newId("mem_");
     return this.tx(() => {
       this.assertNoActiveMemoryDuplicate(input.scope, botId, canonicalText);
+      const countConditions = ["scope = ?", "deleted_at IS NULL"];
+      const countParams: Array<string | null> = [input.scope];
+      if (botId === null) {
+        countConditions.push("bot_id IS NULL");
+      } else {
+        countConditions.push("bot_id = ?");
+        countParams.push(botId);
+      }
+      const countRow = this.sql
+        .exec<{ count: number }>(
+          `SELECT COUNT(*) AS count FROM memories WHERE ${countConditions.join(" AND ")}`,
+          ...countParams,
+        )
+        .toArray()[0];
+      if ((countRow?.count ?? 0) >= MAX_MEMORIES_PER_SCOPE) {
+        throw new HubError(
+          "memory_limit",
+          `scope already has ${MAX_MEMORIES_PER_SCOPE} memories`,
+        );
+      }
       this.sql.exec(
         `INSERT INTO memories
            (id, scope, bot_id, kind, text, canonical_text, source_msg_id,
@@ -1931,6 +1960,15 @@ export class HubStore {
         "memory_invalid_text",
         `memory text must be 1–${MAX_MEMORY_TEXT_CHARS} characters`,
       );
+    }
+    if (patch.text !== undefined) {
+      const filtered = filterMemoryText(text);
+      if (!filtered.allowed) {
+        throw new HubError(
+          "memory_secret",
+          `memory text was rejected: ${filtered.reason ?? "sensitive content"}`,
+        );
+      }
     }
     const canonicalText =
       patch.canonicalText !== undefined
@@ -2034,11 +2072,14 @@ export class HubStore {
       }
     }
 
-    const useFts = !this.forceFtsFallback && hasMemoriesFts(this.sql);
+    const terms = trimmed.split(/\s+/u).filter((term) => term.length > 0);
+    // The trigram tokenizer only indexes 3+ character sequences. Any shorter
+    // term (including common two-character Chinese words) uses the LIKE
+    // fallback below.
+    const canUseTrigram = terms.every((term) => [...term].length >= 3);
+    const useFts = canUseTrigram && !this.forceFtsFallback && hasMemoriesFts(this.sql);
     if (useFts) {
-      const ftsQuery = trimmed
-        .split(/\s+/u)
-        .filter((term) => term.length > 0)
+      const ftsQuery = terms
         .map((term) => `"${term.replace(/"/g, '""')}"`)
         .join(" AND ");
       try {
@@ -2048,7 +2089,7 @@ export class HubStore {
              JOIN memories m ON m.id = memories_fts.memory_id
              WHERE memories_fts MATCH ?
                AND ${conditions.join(" AND ")}
-             ORDER BY m.created_at DESC, m.rowid DESC
+             ORDER BY bm25(memories_fts), m.created_at DESC, m.rowid DESC
              LIMIT ?`,
             ftsQuery,
             ...params,
@@ -2061,15 +2102,19 @@ export class HubStore {
       }
     }
 
+    const likeConditions = [...conditions];
+    const likeParams: Array<string | number | null> = [...params];
+    for (const term of terms) {
+      likeConditions.push("lower(m.text) LIKE '%' || lower(?) || '%'");
+      likeParams.push(term);
+    }
     return this.sql
       .exec<MemoryRow>(
         `SELECT m.* FROM memories m
-         WHERE ${conditions.join(" AND ")}
-           AND lower(m.text) LIKE '%' || lower(?) || '%'
+         WHERE ${likeConditions.join(" AND ")}
          ORDER BY m.created_at DESC, m.rowid DESC
          LIMIT ?`,
-        ...params,
-        trimmed,
+        ...likeParams,
         limit,
       )
       .toArray()

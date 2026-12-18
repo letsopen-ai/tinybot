@@ -14,16 +14,39 @@ import type {
   ApiBlocked,
   ApiConnectionKind,
   ApiEvent,
+  ApiMemory,
+  ApiMemoryAction,
+  ApiMemoryReceipt,
   ApiMessage,
   ApiMessageOutcome,
   ApiRun,
 } from "@tinybot/protocol";
 import type { Env } from "./env";
 import { getHub } from "./auth/session";
-import type { BotRecord, ModelConnectionRecord, SessionRecord } from "./hub/store";
+import {
+  normalizeCanonicalMemory,
+  type BotRecord,
+  type MemoryKind,
+  type MemoryRecord,
+  type MemoryScope,
+  type ModelConnectionRecord,
+  type SessionRecord,
+} from "./hub/store";
 import { buildSystemPrompt } from "./bot/system-prompt";
 import { validateReply, validateReplyClick } from "./bot/reply";
-import { createToolRegistry, PauseSignal, type BotToolRegistry, type ToolRun } from "./bot/tools";
+import {
+  createToolRegistry,
+  MEMORY_TOOL_NAMES,
+  PauseSignal,
+  type BotToolRegistry,
+  type MemoryToolOutcome,
+  type ToolRun,
+} from "./bot/tools";
+import {
+  memoryReceiptFromEvent,
+  selectPromptMemories,
+  toApiMemory,
+} from "./memory";
 import {
   blockedResult,
   checkConnection,
@@ -251,6 +274,8 @@ export class BotDO extends DurableObject<Env> {
       parkTool: (input) => this.#parkTool(input.runId, input.taskId, input.callId, input.toolName),
       clearParkedTool: (callId) => this.#clearParkedTool(callId),
       recordToolCall: (input) => this.#recordToolCall(input),
+      saveMemory: (input) => this.#saveMemoryFromTool(input),
+      forgetMemory: (input) => this.#forgetMemoryFromTool(input),
     });
     this.#registry.install(this.#tools.extension);
 
@@ -796,6 +821,225 @@ export class BotDO extends DurableObject<Env> {
   }
 
   // -------------------------------------------------------------------------
+  // Memory tools, events & receipts
+  // -------------------------------------------------------------------------
+
+  #memoryErrorText(error: unknown): string {
+    const raw = error as { message?: unknown } | null;
+    if (raw && typeof raw.message === "string" && raw.message.length > 0) {
+      return raw.message;
+    }
+    return "Memory could not be saved.";
+  }
+
+  #isDuplicateMemoryError(error: unknown): boolean {
+    const raw = error as { code?: unknown; message?: unknown } | null;
+    return (
+      raw?.code === "memory_duplicate" ||
+      (typeof raw?.message === "string" && /memory already exists as/i.test(raw.message))
+    );
+  }
+
+  #userMessageIdForRun(runId: string): string | undefined {
+    if (!runId) return undefined;
+    return (
+      this.ctx.storage.sql
+        .exec<{ id: string }>(
+          "SELECT id FROM bot_messages WHERE run_id = ? AND role = 'user' ORDER BY created_at ASC LIMIT 1",
+          runId,
+        )
+        .toArray()[0]?.id ?? undefined
+    );
+  }
+
+  #emitMemoryChanged(input: {
+    sessionId: string;
+    runId: string;
+    messageId?: string;
+    action: ApiMemoryAction;
+    memory: ApiMemory;
+    replaced?: ApiMemory;
+  }): ApiMemoryReceipt {
+    const messageId = input.messageId ?? this.#userMessageIdForRun(input.runId);
+    const event = this.#appendEvent("memory.changed", {
+      sessionId: input.sessionId,
+      runId: input.runId,
+      ...(messageId ? { messageId } : {}),
+      action: input.action,
+      memory: input.memory,
+      ...(input.replaced ? { replaced: input.replaced } : {}),
+    });
+    return {
+      sessionId: input.sessionId,
+      runId: input.runId,
+      ...(messageId ? { messageId } : {}),
+      action: input.action,
+      memory: input.memory,
+      ...(input.replaced ? { replaced: input.replaced } : {}),
+      at: event.at,
+    };
+  }
+
+  #memoryReceiptsForSession(sessionId: string): ApiMemoryReceipt[] {
+    return this.ctx.storage.sql
+      .exec<EventRow & { created_at: number }>(
+        "SELECT seq, data_json, created_at FROM bot_events WHERE event_type = 'memory.changed' ORDER BY seq ASC",
+      )
+      .toArray()
+      .map((row) => {
+        try {
+          const data = JSON.parse(row.data_json) as Record<string, unknown>;
+          return memoryReceiptFromEvent(data, row.created_at);
+        } catch {
+          return null;
+        }
+      })
+      .filter((receipt): receipt is ApiMemoryReceipt => receipt !== null)
+      .filter((receipt) => receipt.sessionId === sessionId);
+  }
+
+  async recordMemoryEvent(input: {
+    sessionId: string;
+    runId: string;
+    messageId?: string;
+    action: ApiMemoryAction;
+    memory: ApiMemory;
+    replaced?: ApiMemory;
+  }): Promise<ApiMemoryReceipt> {
+    await this.#ensureReady();
+    return this.#emitMemoryChanged(input);
+  }
+
+  async #findDuplicateMemory(
+    scope: MemoryScope,
+    botId: string | null,
+    text: string,
+  ): Promise<MemoryRecord | null> {
+    const canonical = normalizeCanonicalMemory(text);
+    const memories = await this.#hub().listMemories({ scope, botId });
+    return memories.find((memory) => memory.canonicalText === canonical) ?? null;
+  }
+
+  async #saveMemoryFromTool(input: {
+    text: string;
+    kind: MemoryKind;
+    scope: MemoryScope;
+    replaces?: string;
+    runId: string;
+    sessionId: string;
+  }): Promise<MemoryToolOutcome> {
+    const hub = this.#hub();
+    const bot = await hub.getBot(this.botId);
+    if (!bot || !bot.autoMemory) {
+      return { ok: false, text: "Automatic memory is off for this bot." };
+    }
+    const text = input.text.trim();
+    if (text.length === 0) {
+      return { ok: false, text: "Memory text must not be empty." };
+    }
+    if ([...text].length > 300) {
+      return { ok: false, text: "Memory text must be at most 300 characters." };
+    }
+    let replacedRecord: MemoryRecord | null = null;
+    if (input.replaces) {
+      const candidate = await hub.getMemory(input.replaces);
+      if (
+        !candidate ||
+        candidate.deletedAt !== null ||
+        (candidate.scope === "bot" && candidate.botId !== this.botId)
+      ) {
+        return { ok: false, text: `Memory ${input.replaces} was not found.` };
+      }
+      replacedRecord = candidate;
+    }
+    const create = () =>
+      hub.createMemory({
+        scope: input.scope,
+        botId: input.scope === "bot" ? this.botId : null,
+        kind: input.kind,
+        text,
+        sourceMsgId: input.sessionId,
+      });
+    if (replacedRecord) {
+      const replacedApi = toApiMemory(replacedRecord);
+      await hub.deleteMemory(replacedRecord.id);
+      let created: MemoryRecord;
+      try {
+        created = await create();
+      } catch (error) {
+        try {
+          await hub.restoreMemory(replacedRecord.id);
+        } catch {
+          // Best effort rollback; the old memory remains recoverable if possible.
+        }
+        return { ok: false, text: this.#memoryErrorText(error) };
+      }
+      const memory = toApiMemory(created);
+      this.#emitMemoryChanged({
+        sessionId: input.sessionId,
+        runId: input.runId,
+        action: "replaced",
+        memory,
+        replaced: replacedApi,
+      });
+      return { ok: true, text: `Memory replaced (id ${created.id}).` };
+    }
+    let created: MemoryRecord;
+    try {
+      created = await create();
+    } catch (error) {
+      if (this.#isDuplicateMemoryError(error)) {
+        const existing = await this.#findDuplicateMemory(
+          input.scope,
+          input.scope === "bot" ? this.botId : null,
+          text,
+        );
+        return {
+          ok: true,
+          text: existing ? `Already remembered (id ${existing.id}).` : "Already remembered.",
+        };
+      }
+      return { ok: false, text: this.#memoryErrorText(error) };
+    }
+    const memory = toApiMemory(created);
+    this.#emitMemoryChanged({
+      sessionId: input.sessionId,
+      runId: input.runId,
+      action: "saved",
+      memory,
+    });
+    return { ok: true, text: `Remembered (id ${created.id}).` };
+  }
+
+  async #forgetMemoryFromTool(input: {
+    id: string;
+    runId: string;
+    sessionId: string;
+  }): Promise<MemoryToolOutcome> {
+    const hub = this.#hub();
+    const bot = await hub.getBot(this.botId);
+    if (!bot || !bot.autoMemory) {
+      return { ok: false, text: "Automatic memory is off for this bot." };
+    }
+    const memory = await hub.getMemory(input.id);
+    if (
+      !memory ||
+      memory.deletedAt !== null ||
+      (memory.scope === "bot" && memory.botId !== this.botId)
+    ) {
+      return { ok: false, text: `Memory ${input.id} was not found.` };
+    }
+    const deleted = await hub.deleteMemory(input.id);
+    this.#emitMemoryChanged({
+      sessionId: input.sessionId,
+      runId: input.runId,
+      action: "forgotten",
+      memory: toApiMemory(deleted),
+    });
+    return { ok: true, text: `Forgotten (id ${deleted.id}).` };
+  }
+
+  // -------------------------------------------------------------------------
   // Model connection & pre-turn check
   // -------------------------------------------------------------------------
 
@@ -887,17 +1131,32 @@ export class BotDO extends DurableObject<Env> {
     bot: BotRecord,
     modelRef: ModelRef,
     timeZone: string,
+    userText: string,
   ): Promise<void> {
-    const machines = await this.#hub().listMachinesForBot(bot.id);
+    const hub = this.#hub();
+    const machines = await hub.listMachinesForBot(bot.id);
+    let memories: ApiMemory[] = [];
+    if (bot.autoMemory) {
+      const [global, own] = await Promise.all([
+        hub.listMemories({ scope: "global", botId: null }),
+        hub.listMemories({ scope: "bot", botId: bot.id }),
+      ]);
+      memories = selectPromptMemories([...global, ...own].map(toApiMemory), userText);
+    }
     const prompt = buildSystemPrompt({
       now: new Date(),
       timeZone,
       machines,
       pinnedMachineId: bot.pinnedMachineId,
+      memoryEnabled: bot.autoMemory,
+      memories,
     });
     await piSession.setModel(modelRef);
     const conversation = await this.pi.conversation(piSession.id);
     if (!conversation) return;
+    const allowedNames = this.#tools.names.filter(
+      (name) => bot.autoMemory || !MEMORY_TOOL_NAMES.includes(name),
+    );
     await conversation.configure(
       {
         model: { provider: modelRef.provider, modelId: modelRef.id },
@@ -906,7 +1165,7 @@ export class BotDO extends DurableObject<Env> {
           .snapshot()
           .tools()
           .map((entry) => entry.tool)
-          .filter((tool) => this.#tools.names.includes(tool.name as never)),
+          .filter((tool) => allowedNames.includes(tool.name as never)),
       },
       BACKGROUND_CONTEXT,
     );
@@ -938,12 +1197,16 @@ export class BotDO extends DurableObject<Env> {
     if (!run) return null;
     try {
       const machines = await this.#hub().listMachinesForBot(run.bot_id);
+      const bot = await this.#hub().getBot(run.bot_id);
+      const allowedTools = this.#tools.names.filter(
+        (name) => bot?.autoMemory !== false || !MEMORY_TOOL_NAMES.includes(name),
+      );
       const token = await this.#hub().issueRunToken({
         runId: run.id,
         botId: run.bot_id,
         sessionId: run.session_id,
         allowedMachineIds: machines.map((machine) => machine.id),
-        allowedTools: [...this.#tools.names],
+        allowedTools,
       });
       this.#runTokens.set(runId, token);
       return token;
@@ -1104,7 +1367,7 @@ export class BotDO extends DurableObject<Env> {
     this.#appendEvent("session.message", { sessionId: input.sessionId, message: userMessage });
 
     const machines = await hub.listMachinesForBot(input.botId);
-    await this.#configureSession(piSession, bot, checked.modelRef, timeZone);
+    await this.#configureSession(piSession, bot, checked.modelRef, timeZone, text);
 
     const usageBefore = await this.#sumUsage();
     const startedAt = this.#now();
@@ -1128,12 +1391,15 @@ export class BotDO extends DurableObject<Env> {
       timeZone,
     );
     try {
+      const allowedTools = this.#tools.names.filter(
+        (name) => bot.autoMemory || !MEMORY_TOOL_NAMES.includes(name),
+      );
       const token = await hub.issueRunToken({
         runId,
         botId: input.botId,
         sessionId: input.sessionId,
         allowedMachineIds: machines.map((machine) => machine.id),
-        allowedTools: [...this.#tools.names],
+        allowedTools,
       });
       this.#runTokens.set(runId, token);
     } catch {
@@ -1494,7 +1760,13 @@ export class BotDO extends DurableObject<Env> {
       )
       .toArray()
       .map((row) => this.#messageRow(row));
-    return { session, messages, activeRun: this.#activeRun(), lastSeq: this.#lastSeq() };
+    return {
+      session,
+      messages,
+      activeRun: this.#activeRun(),
+      lastSeq: this.#lastSeq(),
+      memoryReceipts: this.#memoryReceiptsForSession(session.id),
+    };
   }
 
   async clickReply(input: {

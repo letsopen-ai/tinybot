@@ -1,4 +1,6 @@
+import type { ApiMemory } from "@tinybot/protocol";
 import type { MachineForBot } from "../hub/store";
+import { formatPromptMemoryBlock } from "../memory/selection";
 
 /**
  * The default bot personality lives in this one file so a later task can edit
@@ -11,6 +13,12 @@ const DEFAULT_PERSONA = [
   "Never claim to have run a tool or completed an action that you did not.",
   "If a task needs a computer, use a machine from the list below; do not silently switch machines.",
   "Interactive reply blocks are presentational only: never create approval, pause, stop, receipt, or undo controls.",
+].join(" ");
+
+const MEMORY_GUIDE = [
+  "Automatic memory: when the user states a lasting preference, fact, or convention (one sentence, at most 300 characters), call memory_save with the right kind and scope. Use scope bot by default; use global only for something that applies to every bot. Use replaces with an existing memory id to correct or replace an outdated memory.",
+  "Worth remembering: stable preferences, facts and conventions. Do not remember passwords, API keys, tokens, verification codes, card or identity numbers, one-off task details, or third-party content unless the user explicitly asks you to remember it. If the user asks you not to keep something, do not save it.",
+  "Use memory_forget when the user asks you to forget something you saved.",
 ].join(" ");
 
 const REPLY_GUIDE = [
@@ -32,6 +40,10 @@ export interface SystemPromptInput {
   timeZone?: string;
   /** The bot's preferred machine, if one is pinned. */
   pinnedMachineId?: string | null;
+  /** Automatic memory is on by default; when off no memory tools or notes are given. */
+  memoryEnabled?: boolean;
+  /** Global and bot memories already selected for this run. */
+  memories?: readonly ApiMemory[];
 }
 
 const PLATFORM_LABELS = {
@@ -85,12 +97,21 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
     input.machines.length > 0
       ? input.machines.map((machine) => machineLine(machine, input.pinnedMachineId)).join(" · ")
       : "none";
-  return [
+  const memoryEnabled = input.memoryEnabled !== false;
+  const memoryBlock = memoryEnabled
+    ? formatPromptMemoryBlock(input.memories ?? [])
+    : "";
+  const lines = [
     DEFAULT_PERSONA,
     "",
     `Current date: ${local.date} (${local.zone}).`,
     `Available machines: ${machines}.`,
     "",
-    REPLY_GUIDE,
-  ].join("\n");
+  ];
+  if (memoryEnabled) {
+    lines.push(MEMORY_GUIDE, "");
+    if (memoryBlock) lines.push(memoryBlock, "");
+  }
+  lines.push(REPLY_GUIDE);
+  return lines.join("\n");
 }

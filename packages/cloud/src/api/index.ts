@@ -4,6 +4,11 @@ import type {
   ApiConnectionKind,
   ApiErrorBody,
   ApiHistory,
+  ApiMemory,
+  ApiMemoryAction,
+  ApiMemoryKind,
+  ApiMemoryReceipt,
+  ApiMemoryScope,
   ApiRun,
   ApiSendRequest,
   ApiSendResult,
@@ -11,8 +16,9 @@ import type {
 } from "@tinybot/protocol";
 import type { Env } from "../env";
 import { getHub } from "../auth/session";
-import type { BotRecord, ModelConnectionKind, SessionRecord } from "../hub/store";
+import type { BotRecord, MemoryRecord, ModelConnectionKind, SessionRecord } from "../hub/store";
 import { HubError, type HubStore } from "../hub/store";
+import { toApiMemory } from "../memory";
 import { THEME_COLORS } from "../hub/capabilities";
 import type { HubDO } from "../hub-do";
 import {
@@ -63,6 +69,14 @@ interface BotRpc {
   stop(botId: string, sessionId: string): Promise<{ stopped: boolean; runId?: string }>;
   pause(botId: string, sessionId: string): Promise<{ paused: boolean; runId?: string }>;
   resume(botId: string, sessionId: string): Promise<{ resumed: boolean; runId?: string }>;
+  recordMemoryEvent(input: {
+    sessionId: string;
+    runId: string;
+    messageId?: string;
+    action: ApiMemoryAction;
+    memory: ApiMemory;
+    replaced?: ApiMemory;
+  }): Promise<ApiMemoryReceipt>;
   fetch(request: Request): Promise<Response>;
 }
 
@@ -76,6 +90,47 @@ function errorBody(code: string, message: string): ApiErrorBody {
 
 function botStub(env: Env, botId: string): BotRpc {
   return env.BOT.get(env.BOT.idFromName(botId)) as unknown as BotRpc;
+}
+
+async function emitMemoryChanged(
+  env: Env,
+  botIds: readonly string[],
+  input: {
+    sessionId: string;
+    runId: string;
+    messageId?: string;
+    action: ApiMemoryAction;
+    memory: ApiMemory;
+    replaced?: ApiMemory;
+  },
+): Promise<void> {
+  for (const botId of new Set(botIds)) {
+    try {
+      await botStub(env, botId).recordMemoryEvent(input);
+    } catch {
+      // A missing bot DO must not fail the memory write itself.
+    }
+  }
+}
+
+function memoryRouteInput(input: {
+  action: ApiMemoryAction;
+  memory: MemoryRecord;
+  replaced?: MemoryRecord;
+}): {
+  sessionId: string;
+  runId: string;
+  action: ApiMemoryAction;
+  memory: ApiMemory;
+  replaced?: ApiMemory;
+} {
+  return {
+    sessionId: input.memory.sourceMsgId ?? "",
+    runId: "",
+    action: input.action,
+    memory: toApiMemory(input.memory),
+    ...(input.replaced ? { replaced: toApiMemory(input.replaced) } : {}),
+  };
 }
 
 function toApiBot(bot: BotRecord, activeRun?: ApiBot["activeRun"]): ApiBot {
@@ -130,13 +185,15 @@ interface HubErrorLike {
   status: number;
 }
 
+function codeStatus(code: string): number {
+  if (code.endsWith("_not_found")) return 404;
+  if (code === "memory_duplicate") return 409;
+  return 400;
+}
+
 export function hubErrorFrom(error: unknown): HubErrorLike | null {
   if (error instanceof HubError) {
-    return {
-      code: error.code,
-      message: error.message,
-      status: error.code.endsWith("_not_found") ? 404 : 400,
-    };
+    return { code: error.code, message: error.message, status: codeStatus(error.code) };
   }
   const raw = error as { code?: unknown; message?: unknown } | null;
   if (raw && typeof raw.code === "string") {
@@ -144,7 +201,7 @@ export function hubErrorFrom(error: unknown): HubErrorLike | null {
     return {
       code,
       message: typeof raw.message === "string" ? raw.message : code,
-      status: code.endsWith("_not_found") ? 404 : 400,
+      status: codeStatus(code),
     };
   }
   const message = error instanceof Error ? error.message : "";
@@ -165,6 +222,30 @@ export function hubErrorFrom(error: unknown): HubErrorLike | null {
   }
   if (/model connection .* does not exist/i.test(message)) {
     return { code: "model_connection_not_found", message, status: 404 };
+  }
+  if (/memory .* does not exist/i.test(message)) {
+    return { code: "memory_not_found", message, status: 404 };
+  }
+  if (/memory text was rejected/i.test(message)) {
+    return { code: "memory_secret", message, status: 400 };
+  }
+  if (/already has \d+ memories/i.test(message)) {
+    return { code: "memory_limit", message, status: 400 };
+  }
+  if (/memory already exists/i.test(message)) {
+    return { code: "memory_duplicate", message, status: 409 };
+  }
+  if (/memory text must be/i.test(message)) {
+    return { code: "memory_invalid_text", message, status: 400 };
+  }
+  if (/memory scope must be/i.test(message)) {
+    return { code: "memory_invalid_scope", message, status: 400 };
+  }
+  if (/invalid memory kind/i.test(message)) {
+    return { code: "memory_invalid_kind", message, status: 400 };
+  }
+  if (/bot-scoped memory|global memory must not/i.test(message)) {
+    return { code: "memory_invalid_bot_scope", message, status: 400 };
   }
   if (/machine .* does not exist/i.test(message)) {
     return { code: "machine_not_found", message, status: 404 };
@@ -370,6 +451,43 @@ export async function handleApi(
       return json(errorBody("method_not_allowed", "method not allowed"), 405);
     }
 
+    // /api/bots/:botId/memories
+    if (parts[1] === "bots" && parts[3] === "memories" && parts.length === 4) {
+      const botId = parts[2]!;
+      await getBotOrThrow(hub, botId);
+      if (method === "GET") {
+        const [global, own] = await Promise.all([
+          hub.listMemories({ scope: "global", botId: null }),
+          hub.listMemories({ scope: "bot", botId }),
+        ]);
+        const memories = [...global, ...own]
+          .map(toApiMemory)
+          .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt);
+        return json({ memories });
+      }
+      if (method === "POST") {
+        const body = await readJson<Record<string, unknown>>(request);
+        const kind = body.kind;
+        const scope = body.scope;
+        if (kind !== "preference" && kind !== "fact" && kind !== "convention") {
+          return json(errorBody("memory_invalid_kind", "kind must be preference, fact, or convention"), 400);
+        }
+        if (scope !== "bot" && scope !== "global") {
+          return json(errorBody("memory_invalid_scope", "scope must be bot or global"), 400);
+        }
+        const text = typeof body.text === "string" ? body.text : "";
+        const created = await hub.createMemory({
+          scope: scope as ApiMemoryScope,
+          botId: scope === "bot" ? botId : null,
+          kind: kind as ApiMemoryKind,
+          text,
+        });
+        await emitMemoryChanged(env, [botId], memoryRouteInput({ action: "saved", memory: created }));
+        return json({ memory: toApiMemory(created) }, 201);
+      }
+      return json(errorBody("method_not_allowed", "method not allowed"), 405);
+    }
+
     // /api/bots/:botId/sessions
     if (parts[1] === "bots" && parts[3] === "sessions" && parts.length === 4) {
       const botId = parts[2]!;
@@ -501,6 +619,50 @@ export async function handleApi(
       const botId = parts[2]!;
       await getBotOrThrow(hub, botId);
       return botStub(env, botId).fetch(request);
+    }
+
+    // /api/memories/:id
+    if (parts[1] === "memories" && parts.length === 3) {
+      const memoryId = parts[2]!;
+      const existing = await hub.getMemory(memoryId);
+      if (!existing) {
+        throw new HubError("memory_not_found", `memory ${memoryId} does not exist`);
+      }
+      if (method === "PATCH" || method === "PUT") {
+        const body = await readJson<Record<string, unknown>>(request);
+        if (typeof body.text !== "string") {
+          return json(errorBody("memory_invalid_text", "text is required"), 400);
+        }
+        const updated = await hub.updateMemory(memoryId, { text: body.text });
+        return json({ memory: toApiMemory(updated) });
+      }
+      if (method === "DELETE") {
+        const deleted = await hub.deleteMemory(memoryId);
+        const botIds = existing.botId
+          ? [existing.botId]
+          : (await hub.listBots()).map((bot) => bot.id);
+        await emitMemoryChanged(env, botIds, memoryRouteInput({ action: "forgotten", memory: deleted }));
+        return json({ deleted: true, memory: toApiMemory(deleted) });
+      }
+      return json(errorBody("method_not_allowed", "method not allowed"), 405);
+    }
+
+    // /api/memories/:id/restore
+    if (parts[1] === "memories" && parts.length === 4 && parts[3] === "restore") {
+      if (method !== "POST") {
+        return json(errorBody("method_not_allowed", "method not allowed"), 405);
+      }
+      const memoryId = parts[2]!;
+      const existing = await hub.getMemory(memoryId);
+      if (!existing) {
+        throw new HubError("memory_not_found", `memory ${memoryId} does not exist`);
+      }
+      const restored = await hub.restoreMemory(memoryId);
+      const botIds = existing.botId
+        ? [existing.botId]
+        : (await hub.listBots()).map((bot) => bot.id);
+      await emitMemoryChanged(env, botIds, memoryRouteInput({ action: "restored", memory: restored }));
+      return json({ memory: toApiMemory(restored) });
     }
 
     // /api/model/connections

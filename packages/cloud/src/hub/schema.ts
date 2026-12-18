@@ -281,6 +281,29 @@ END;
 INSERT INTO memories_fts (memory_id, text) SELECT id, text FROM memories;
 `;
 
+const MEMORY_TRIGRAM_FTS_SQL = `
+DROP TRIGGER IF EXISTS memories_ai;
+DROP TRIGGER IF EXISTS memories_au;
+DROP TRIGGER IF EXISTS memories_ad;
+DROP TABLE IF EXISTS memories_fts;
+CREATE VIRTUAL TABLE memories_fts USING fts5(
+  memory_id UNINDEXED,
+  text,
+  tokenize = 'trigram'
+);
+CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
+  INSERT INTO memories_fts (memory_id, text) VALUES (NEW.id, NEW.text);
+END;
+CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE OF text ON memories BEGIN
+  DELETE FROM memories_fts WHERE memory_id = OLD.id;
+  INSERT INTO memories_fts (memory_id, text) VALUES (NEW.id, NEW.text);
+END;
+CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
+  DELETE FROM memories_fts WHERE memory_id = OLD.id;
+END;
+INSERT INTO memories_fts (memory_id, text) SELECT id, text FROM memories;
+`;
+
 export interface InitializeSchemaOptions {
   now?: () => number;
   transactionSync?: <T>(fn: () => T) => T;
@@ -309,6 +332,23 @@ function probeFts5(sql: SqlDatabase): boolean {
       sql.exec(`DROP TABLE IF EXISTS ${probeTable}`);
     } catch {
       // ignore cleanup failure if FTS5 is unsupported
+    }
+    return false;
+  }
+}
+
+function probeTrigramFts5(sql: SqlDatabase): boolean {
+  const probeTable = "__tinybot_trigram_probe";
+  try {
+    sql.exec(`DROP TABLE IF EXISTS ${probeTable}`);
+    sql.exec(`CREATE VIRTUAL TABLE ${probeTable} USING fts5(x, tokenize = 'trigram')`);
+    sql.exec(`DROP TABLE ${probeTable}`);
+    return true;
+  } catch {
+    try {
+      sql.exec(`DROP TABLE IF EXISTS ${probeTable}`);
+    } catch {
+      // ignore cleanup failure
     }
     return false;
   }
@@ -423,6 +463,32 @@ export function initializeSchema(
           ON machine_calls (machine_id, status);
       `);
       recordMigration(3, "machine_connection_state");
+    });
+  }
+
+  // v4: trigram tokenizer so Chinese text is searchable with FTS5. If the
+  // environment cannot create a trigram table, drop the old tokenizer and
+  // rely on the LIKE fallback in searchMemories.
+  if (!applied.has(4)) {
+    const trigramSupported =
+      !options.forceFtsFallback && hasMemoriesFts(sql) && probeTrigramFts5(sql);
+    transaction(() => {
+      if (trigramSupported) {
+        sql.exec(MEMORY_TRIGRAM_FTS_SQL);
+        recordMigration(4, "memories_fts5_trigram");
+      } else {
+        if (hasMemoriesFts(sql)) {
+          sql.exec(`
+            DROP TRIGGER IF EXISTS memories_ai;
+            DROP TRIGGER IF EXISTS memories_au;
+            DROP TRIGGER IF EXISTS memories_ad;
+            DROP TABLE IF EXISTS memories_fts;
+          `);
+        }
+        recordMigration(4, "memories_fts5_trigram_skipped");
+      }
+    });
+  }
     });
   }
 

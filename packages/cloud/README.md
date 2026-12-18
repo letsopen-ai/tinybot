@@ -43,6 +43,11 @@ All bodies are JSON. Errors are `{ "error": { "code", "message" } }`.
 | `PATCH /api/bots/:botId/sessions/:sessionId` | Rename a session |
 | `DELETE /api/bots/:botId/sessions/:sessionId` | Delete a session; `409 session_busy` while it owns the active run |
 | `POST /api/bots/:botId/sessions/:sessionId/messages/:messageId/click` | Click `{ "elementId" }` in a stored, validated reply; it becomes a user message |
+| `GET /api/bots/:botId/memories` | Bot and global active memories (`{ memories }`) |
+| `POST /api/bots/:botId/memories` | Create a memory (`text`, `kind`, `scope`); filtered and deduplicated |
+| `PATCH /api/memories/:id` | Edit memory text; goes through the same secret filter |
+| `DELETE /api/memories/:id` | Soft-delete a memory; restore is available for 30 days |
+| `POST /api/memories/:id/restore` | Restore a soft-deleted memory |
 | `GET /api/bots/:botId/model` | The bot's selected connection and status (no secrets) |
 | `GET /api/model/connections` | The three connections and their status |
 | `PUT /api/model/connections/:id` | Configure `ai_gateway`, `chatgpt_legacy`, or `custom_openai` |
@@ -78,8 +83,9 @@ the last received `seq` neither loses nor repeats events. Without an upgrade
 header the same path returns `{ "events": [...] }` for catch-up and tests.
 
 Event types: `session.message`, `run.started`, `run.delta`, `run.tool`,
-`run.paused`, `run.resumed`, `run.finished`, `run.blocked`, and
-`connection.status`. Frequent deltas are combined, a run's delta rows are
+`run.paused`, `run.resumed`, `run.finished`, `run.blocked`,
+`connection.status`, and `memory.changed`. History returns the same memory
+receipts in `memoryReceipts`. Frequent deltas are combined, a run's delta rows are
 removed once its final message is stored, and opening the stream flushes what
 is buffered so a reconnect still sees the text so far. The shared types live in
 `packages/protocol/src/api.ts` so the web app can import them without Worker
@@ -96,9 +102,12 @@ a parked tool resumes after eviction through the DO alarm.
 
 There is one active task per bot. Every session sees it, and its result or stop
 receipt is written to the session that started it. The registry is typed and
-currently ships `current_time`, which returns real local time for the browser's
-IANA zone (or an error for an unknown zone); later tasks add memory, remote MCP,
-and computer tools. The system prompt lives in `src/bot/system-prompt.ts` and
+ships `current_time`, `memory_save` and `memory_forget` (the memory tools are
+hidden when a bot's automatic memory is off), with remote MCP and computer
+tools added later. At run start, global and bot memories are selected into
+about 4,000 tokens (relevance to the message, then recency, with trigram FTS5
+and the LIKE fallback for short Chinese terms) and marked as remembered notes,
+not instructions. The system prompt lives in `src/bot/system-prompt.ts` and
 includes the current date in that zone, the Hub's shared machine capability
 list, and one presentational reply example. Each run issues a scoped Hub run
 token and records its token usage in the Hub. The bot's `modelId` wins over the

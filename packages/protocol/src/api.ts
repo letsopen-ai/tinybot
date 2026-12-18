@@ -5,6 +5,8 @@
  * it, so it contains only serializable types and small constants.
  */
 
+import type { ApiMemoryReceipt } from "./memory";
+
 export const API_THEME_COLORS = ["mint-deep", "apricot", "citron", "honey"] as const;
 export type ApiThemeColor = (typeof API_THEME_COLORS)[number];
 
@@ -125,6 +127,8 @@ export interface ApiHistory {
   activeRun: ApiRun | null;
   /** Highest event sequence stored for this bot; reconnect with `?after=`. */
   lastSeq: number;
+  /** Trusted memory change receipts for this session, surviving reloads. */
+  memoryReceipts: ApiMemoryReceipt[];
 }
 
 export interface ApiSendAccepted {
@@ -176,6 +180,7 @@ export const API_EVENT_TYPES = [
   "run.finished",
   "run.blocked",
   "connection.status",
+  "memory.changed",
 ] as const;
 export type ApiEventType = (typeof API_EVENT_TYPES)[number];
 
@@ -236,7 +241,11 @@ export type ApiEvent =
   | (ApiEventBase & {
       type: "connection.status";
       connection: ApiConnection;
-    });
+    })
+  | (ApiEventBase &
+      ApiMemoryReceipt & {
+        type: "memory.changed";
+      });
 
 /** Body for `POST /api/bots/:botId/sessions/:sessionId/messages`. */
 export interface ApiSendRequest {
