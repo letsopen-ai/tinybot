@@ -32,14 +32,16 @@ All bodies are JSON. Errors are `{ "error": { "code", "message" } }`.
 | `GET /api/bots` | List bots |
 | `POST /api/bots` | Create a bot (`name`, optional `themeColor`, `modelConnectionId`, `modelId`, `autoMemory`) |
 | `GET /api/bots/:botId` | One bot, including `activeRun` |
-| `PATCH /api/bots/:botId` | Update name, theme, model connection/model, auto-memory |
+| `PATCH /api/bots/:botId` | Update name, theme, model connection/model, auto-memory, `pinnedMachineId` |
 | `GET /api/bots/:botId/sessions` | Sessions in last-opened order |
-| `POST /api/bots/:botId/sessions` | Create a session (`title`) |
-| `GET /api/bots/:botId/sessions/:sessionId/messages` | History plus the bot's active run |
-| `POST /api/bots/:botId/sessions/:sessionId/messages` | Send `{ "text", "clientId"? }`; `202` accepted, `409` refused with a structured `blocked` result |
+| `POST /api/bots/:botId/sessions` | Create a session (`title`); `"New chat"` takes a short title from its first message |
+| `GET /api/bots/:botId/sessions/:sessionId/messages` | History, the bot's active run, and `lastSeq` for reconnect |
+| `POST /api/bots/:botId/sessions/:sessionId/messages` | Send `{ "text", "clientId"?, "timeZone"? }`; `202` accepted, `409` refused with a structured `blocked` result. A repeated `clientId` returns the original result |
 | `POST /api/bots/:botId/sessions/:sessionId/stop` | Stop the active run |
 | `POST /api/bots/:botId/sessions/:sessionId/pause` | Pause between steps |
 | `POST /api/bots/:botId/sessions/:sessionId/resume` | Resume a paused run |
+| `PATCH /api/bots/:botId/sessions/:sessionId` | Rename a session |
+| `DELETE /api/bots/:botId/sessions/:sessionId` | Delete a session; `409 session_busy` while it owns the active run |
 | `POST /api/bots/:botId/sessions/:sessionId/messages/:messageId/click` | Click `{ "elementId" }` in a stored, validated reply; it becomes a user message |
 | `GET /api/bots/:botId/model` | The bot's selected connection and status (no secrets) |
 | `GET /api/model/connections` | The three connections and their status |
@@ -77,8 +79,12 @@ header the same path returns `{ "events": [...] }` for catch-up and tests.
 
 Event types: `session.message`, `run.started`, `run.delta`, `run.tool`,
 `run.paused`, `run.resumed`, `run.finished`, `run.blocked`, and
-`connection.status`. The shared types live in `packages/protocol/src/api.ts` so
-the web app can import them without Worker code.
+`connection.status`. Frequent deltas are combined, a run's delta rows are
+removed once its final message is stored, and opening the stream flushes what
+is buffered so a reconnect still sees the text so far. The shared types live in
+`packages/protocol/src/api.ts` so the web app can import them without Worker
+code. A failed or stopped run stores a short `outcome` on the user message
+instead of inventing assistant prose.
 
 ## Bot DO loop
 
@@ -90,10 +96,18 @@ a parked tool resumes after eviction through the DO alarm.
 
 There is one active task per bot. Every session sees it, and its result or stop
 receipt is written to the session that started it. The registry is typed and
-currently ships `current_time`; later tasks add memory, remote MCP, and computer
-tools. The system prompt lives in `src/bot/system-prompt.ts` and includes the
-current date and the Hub's shared machine capability list. Each run issues a
-scoped Hub run token and records its token usage in the Hub.
+currently ships `current_time`, which returns real local time for the browser's
+IANA zone (or an error for an unknown zone); later tasks add memory, remote MCP,
+and computer tools. The system prompt lives in `src/bot/system-prompt.ts` and
+includes the current date in that zone, the Hub's shared machine capability
+list, and one presentational reply example. Each run issues a scoped Hub run
+token and records its token usage in the Hub. The bot's `modelId` wins over the
+connection's model id, which is only the default.
+
+The presentational reply catalog and validator live in
+`packages/protocol/src/reply.ts`, so the Bot DO and the web app accept exactly
+the same Card, Stack, Text, Badge, KeyValue, List, Divider and ActionButton
+trees, with the reserved-button-label check kept on the server and client.
 
 ## Tests
 

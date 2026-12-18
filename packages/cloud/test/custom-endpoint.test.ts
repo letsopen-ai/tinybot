@@ -1,0 +1,364 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { env } from "cloudflare:workers";
+import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import type { ApiEvent, ApiHistory } from "@tinybot/protocol";
+import type { BotDO } from "../src/bot-do";
+import { setModelFetchForTests } from "../src/models/connections";
+import { hubStub } from "./helpers";
+
+interface BotRpc {
+  configureTestModel(input?: unknown): Promise<void>;
+  ensureSession(botId: string, sessionId: string, title: string): Promise<void>;
+  setHoldTool(runId: string | null, hold: boolean): Promise<void>;
+  releaseHeldTool(runId: string): Promise<void>;
+  sendMessage(input: {
+    botId: string;
+    sessionId: string;
+    sessionTitle: string;
+    text: string;
+    clientId?: string;
+    timeZone?: string;
+  }): Promise<any>;
+  listEvents(botId: string, after?: number): Promise<ApiEvent[]>;
+  getHistory(botId: string, session: unknown): Promise<ApiHistory>;
+  getToolCalls(botId: string, runId?: string): Promise<Array<{ tool_name: string; status: string; output: string | null }>>;
+  getDebugState(botId: string): Promise<{ parkedTools: unknown[]; activeRun: unknown }>;
+  stop(botId: string, sessionId: string): Promise<unknown>;
+  pause(botId: string, sessionId: string): Promise<unknown>;
+  resume(botId: string, sessionId: string): Promise<unknown>;
+  fetch(request: Request): Promise<Response>;
+}
+
+interface Setup {
+  hub: ReturnType<typeof hubStub>;
+  botId: string;
+  sessionId: string;
+  stub: BotRpc;
+}
+
+type Scenario =
+  | { kind: "text"; chunks: string[] }
+  | { kind: "tool"; prefix?: string; toolArgs?: string; afterTool: string }
+  | { kind: "error"; status: number; body?: string };
+
+let scenario: Scenario = { kind: "text", chunks: ["Hello."] };
+let requests: Array<{ url: string; model?: string; body?: Record<string, unknown> }> = [];
+
+const encoder = new TextEncoder();
+
+function sseChunk(delta: Record<string, unknown>, finishReason: string | null = null): string {
+  return `data: ${JSON.stringify({
+    id: "chatcmpl-test",
+    object: "chat.completion.chunk",
+    created: Math.floor(Date.now() / 1000),
+    model: "bot-model",
+    choices: [{ index: 0, delta, finish_reason: finishReason }],
+  })}\n\n`;
+}
+
+function textResponse(chunks: readonly string[], model: string): Response {
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(sseChunk({ role: "assistant" })));
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(sseChunk({ content: chunk })));
+      }
+      controller.enqueue(encoder.encode(sseChunk({}, "stop")));
+      controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: { "content-type": "text/event-stream", "x-model": model },
+  });
+}
+
+function toolResponse(prefix: string, toolArgs: string): Response {
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(sseChunk({ role: "assistant" })));
+      if (prefix) controller.enqueue(encoder.encode(sseChunk({ content: prefix })));
+      controller.enqueue(
+        encoder.encode(
+          sseChunk({
+            tool_calls: [
+              {
+                index: 0,
+                id: "call_custom_time",
+                type: "function",
+                function: { name: "current_time", arguments: toolArgs },
+              },
+            ],
+          }),
+        ),
+      );
+      controller.enqueue(encoder.encode(sseChunk({}, "tool_calls")));
+      controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: { "content-type": "text/event-stream" },
+  });
+}
+
+const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+  const request = input instanceof Request ? input.clone() : new Request(input, init);
+  const url = new URL(request.url);
+  if (request.method === "GET" && url.pathname.endsWith("/models")) {
+    requests.push({ url: request.url });
+    return Response.json({ data: [{ id: "conn-model" }] });
+  }
+  const rawBody = await request.text();
+  const body = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
+  const model = typeof body.model === "string" ? body.model : undefined;
+  requests.push({ url: request.url, model, body });
+  if (scenario.kind === "error") {
+    return Response.json(
+      { error: { message: scenario.body ?? "unauthorized", type: "invalid_request_error" } },
+      { status: scenario.status },
+    );
+  }
+  if (scenario.kind === "tool") {
+    const messages = Array.isArray(body.messages) ? (body.messages as Array<Record<string, unknown>>) : [];
+    const hasToolResult = messages.some((message) => message.role === "tool");
+    if (hasToolResult) return textResponse([scenario.afterTool], model ?? "bot-model");
+    return toolResponse(scenario.prefix ?? "", scenario.toolArgs ?? "{}");
+  }
+  return textResponse(scenario.chunks, model ?? "bot-model");
+}) as typeof fetch;
+
+async function waitUntil(predicate: () => Promise<boolean>, timeoutMs = 10000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+  throw new Error(`condition not met within ${timeoutMs}ms`);
+}
+
+async function setupCustom(name: string, botModelId = "bot-model"): Promise<Setup> {
+  const hub = hubStub("hub");
+  const botId = `bot_custom_${name}`;
+  const sessionId = `sess_custom_${name}`;
+  await hub.upsertModelConnection({
+    id: "custom_openai",
+    kind: "custom_openai",
+    label: "Custom OpenAI-compatible API",
+    configJson: JSON.stringify({
+      baseUrl: "https://llm.example.test/v1",
+      modelId: "conn-model",
+    }),
+    status: "key_stored",
+  });
+  await hub.createBot({
+    id: botId,
+    name: "Custom",
+    modelConnectionId: "custom_openai",
+    modelId: botModelId,
+  });
+  await hub.createSession({ id: sessionId, botId, title: "Chat" });
+  const stub = env.BOT.get(env.BOT.idFromName(botId)) as unknown as BotRpc;
+  await runInDurableObject(stub as never, async (bot: BotDO) => {
+    await bot.ensureSession(botId, sessionId, "Chat");
+  });
+  return { hub, botId, sessionId, stub };
+}
+
+async function events(setup: Setup): Promise<ApiEvent[]> {
+  return setup.stub.listEvents(setup.botId, 0);
+}
+
+async function send(setup: Setup, text: string, extra: { clientId?: string; timeZone?: string } = {}) {
+  return setup.stub.sendMessage({
+    botId: setup.botId,
+    sessionId: setup.sessionId,
+    sessionTitle: "Chat",
+    text,
+    ...extra,
+  });
+}
+
+afterEach(() => {
+  setModelFetchForTests(undefined);
+  scenario = { kind: "text", chunks: ["Hello."] };
+  requests = [];
+});
+
+describe("custom OpenAI-compatible connection", () => {
+  it("uses the bot's model override and records that model in Hub usage", async () => {
+    setModelFetchForTests(mockFetch);
+    scenario = { kind: "text", chunks: ["Model reply."] };
+    const s = await setupCustom("model");
+    const result = await send(s, "Which model?");
+    expect(result.accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    expect(requests.find((request) => request.model)?.model).toBe("bot-model");
+    await waitUntil(async () => (await s.hub.listUsage({ botId: s.botId })).length > 0);
+    const usage = await s.hub.listUsage({ botId: s.botId });
+    expect(usage[0]?.modelId).toBe("bot-model");
+  });
+
+  it("rebuilds the custom provider after eviction and resumes a parked tool", async () => {
+    setModelFetchForTests(mockFetch);
+    scenario = { kind: "tool", prefix: "Let me check. ", afterTool: "It is time." };
+    const s = await setupCustom("evict");
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.setHoldTool(null, true);
+    });
+    const result = await send(s, "Check the time", { timeZone: "Asia/Shanghai" });
+    expect(result.accepted).toBe(true);
+    if (!result.accepted) return;
+    await waitUntil(async () => (await s.stub.getDebugState(s.botId)).parkedTools.length > 0);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const midRun = await events(s);
+    expect(
+      midRun.some(
+        (event) => event.type === "run.delta" && event.text.includes("Let me check."),
+      ),
+    ).toBe(true);
+    await evictDurableObject(s.stub as never);
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.releaseHeldTool(result.run.id);
+    });
+    await runDurableObjectAlarm(s.stub as never);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    const calls = await s.stub.getToolCalls(s.botId, result.run.id);
+    expect(calls.filter((call) => call.status === "started")).toHaveLength(1);
+    const output = JSON.parse(calls.find((call) => call.status === "finished")?.output ?? "{}") as {
+      timeZone?: string;
+      local?: string;
+    };
+    expect(output.timeZone).toBe("Asia/Shanghai");
+    expect(output.local).toBeDefined();
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.at(-1)?.text).toBe("Let me check.\n\nIt is time.");
+  });
+
+  it("returns an error for an unknown current_time zone", async () => {
+    setModelFetchForTests(mockFetch);
+    scenario = {
+      kind: "tool",
+      toolArgs: '{"timezone":"Not/AZone"}',
+      afterTool: "I could not read that zone.",
+    };
+    const s = await setupCustom("bad-zone");
+    const result = await send(s, "Check an unknown zone");
+    expect(result.accepted).toBe(true);
+    if (!result.accepted) return;
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    const calls = await s.stub.getToolCalls(s.botId, result.run.id);
+    expect(calls.some((call) => call.status === "error" && call.output?.includes("Unknown time zone"))).toBe(
+      true,
+    );
+  });
+
+  it("holds back a spec block while streaming and keeps text before and after a tool call", async () => {
+    setModelFetchForTests(mockFetch);
+    const spec = [
+      "Here is the card.",
+      "```spec",
+      '{"op":"add","path":"/root","value":"card"}',
+      '{"op":"add","path":"/elements/card","value":{"type":"Card","props":{"title":"Flight"},"children":["text"]}}',
+      '{"op":"add","path":"/elements/text","value":{"type":"Text","props":{"text":"Seat 14A"},"children":[]}}',
+      "```",
+      "Done.",
+    ].join("\n");
+    scenario = { kind: "text", chunks: [spec.slice(0, 20), spec.slice(20, 60), spec.slice(60)] };
+    const s = await setupCustom("stream");
+    const streamResponse = await s.stub.fetch(
+      new Request("https://bot.test/api/bots/x/events", { headers: { upgrade: "websocket" } }),
+    );
+    const socket = streamResponse.webSocket!;
+    socket.accept();
+    const streamed: ApiEvent[] = [];
+    socket.addEventListener("message", (event) => {
+      streamed.push(JSON.parse(String(event.data)) as ApiEvent);
+    });
+    expect((await send(s, "Show the card")).accepted).toBe(true);
+    await waitUntil(async () => streamed.some((event) => event.type === "run.finished"));
+    const deltaText = streamed
+      .filter((event): event is Extract<ApiEvent, { type: "run.delta" }> => event.type === "run.delta")
+      .map((event) => event.text)
+      .join("");
+    expect(deltaText).toContain("Here is the card.");
+    expect(deltaText).toContain("Done.");
+    expect(deltaText).not.toContain("```spec");
+    socket.close();
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.at(-1)?.text).toBe("Here is the card.\n\nDone.");
+    expect(history.messages.at(-1)?.rich).toBeDefined();
+    expect(history.lastSeq).toBeGreaterThan(0);
+    const stored = await events(s);
+    expect(stored.some((event) => event.type === "run.delta")).toBe(false);
+  });
+
+  it("returns the original result for a duplicate clientId without a second run", async () => {
+    setModelFetchForTests(mockFetch);
+    scenario = { kind: "text", chunks: ["Only once."] };
+    const s = await setupCustom("idempotent");
+    const first = await send(s, "Once", { clientId: "client-1" });
+    expect(first.accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    const requestCount = requests.filter((request) => request.model).length;
+    const second = await send(s, "Once", { clientId: "client-1" });
+    expect(second.accepted).toBe(true);
+    if (first.accepted && second.accepted) {
+      expect(second.message.id).toBe(first.message.id);
+      expect(second.run.id).toBe(first.run.id);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(requests.filter((request) => request.model).length).toBe(requestCount);
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.map((message) => message.role)).toEqual(["user", "assistant"]);
+  });
+
+  it("stores a readable failed outcome on the user message", async () => {
+    setModelFetchForTests(mockFetch);
+    scenario = { kind: "error", status: 401, body: "invalid api key {{no-secret}}" };
+    const s = await setupCustom("failed");
+    expect((await send(s, "This will fail")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "failed"),
+    );
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages).toHaveLength(1);
+    expect(history.messages[0]?.outcome?.status).toBe("failed");
+    expect(history.messages[0]?.outcome?.text).toContain("rejected the key");
+    expect(JSON.stringify(history)).not.toContain("no-secret");
+  });
+
+  it("keeps a stopped run outcome separate from assistant text", async () => {
+    setModelFetchForTests(mockFetch);
+    scenario = { kind: "tool", afterTool: "Never shown." };
+    const s = await setupCustom("stopped");
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.setHoldTool(null, true);
+    });
+    expect((await send(s, "Stop")).accepted).toBe(true);
+    await waitUntil(async () => (await s.stub.getDebugState(s.botId)).parkedTools.length > 0);
+    const stop = (await s.stub.stop(s.botId, s.sessionId)) as { stopped: boolean };
+    expect(stop.stopped).toBe(true);
+    const pause = (await s.stub.pause(s.botId, s.sessionId)) as { paused: boolean };
+    const resume = (await s.stub.resume(s.botId, s.sessionId)) as { resumed: boolean };
+    expect(pause.paused).toBe(false);
+    expect(resume.resumed).toBe(false);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "stopped"),
+    );
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages).toHaveLength(1);
+    expect(history.messages[0]?.outcome?.status).toBe("stopped");
+    expect(history.messages[0]?.outcome?.text).toContain("Stopped");
+  });
+});

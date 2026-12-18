@@ -63,10 +63,30 @@ export interface ConnectionCheckOptions {
   now?: number;
   fetchImpl?: typeof fetch;
   probe?: ConnectionProbe;
+  /** Per-bot model override; the connection's modelId is only the default. */
+  modelId?: string | null;
+  /** Recovery rebuilds the provider without a fresh reachability probe. */
+  skipProbe?: boolean;
   /** Tests use a fake provider and do not touch the network or AI binding. */
   testMode?: boolean;
   testModels?: Models;
   testModel?: ModelRef;
+}
+
+let testFetch: typeof fetch | undefined;
+
+/** Test-only hook so a custom endpoint can be mocked inside workerd. */
+export function setModelFetchForTests(fetchImpl?: typeof fetch): void {
+  testFetch = fetchImpl;
+}
+
+function activeFetch(explicit?: typeof fetch): typeof fetch {
+  return explicit ?? testFetch ?? fetch;
+}
+
+function effectiveModelId(config: ConnectionConfig, options: ConnectionCheckOptions): string | undefined {
+  const override = options.modelId?.trim();
+  return override && override.length > 0 ? override : config.modelId;
 }
 
 const CHATGPT_DEFAULT_MODEL = "gpt-5.6-luna";
@@ -187,14 +207,18 @@ function trimTrailingSlash(value: string): string {
   return value.replace(/\/+$/, "");
 }
 
-async function defaultProbe(config: CustomConfig, apiKey: string): Promise<"ok" | "unreachable" | "rejected"> {
+async function defaultProbe(
+  config: CustomConfig,
+  apiKey: string,
+  fetchImpl?: typeof fetch,
+): Promise<"ok" | "unreachable" | "rejected"> {
   if (!config.baseUrl) {
     return "unreachable";
   }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 2_500);
   try {
-    const response = await fetch(`${trimTrailingSlash(config.baseUrl)}/models`, {
+    const response = await activeFetch(fetchImpl)(`${trimTrailingSlash(config.baseUrl)}/models`, {
       method: "GET",
       headers: { authorization: `Bearer ${apiKey}` },
       signal: controller.signal,
@@ -304,7 +328,7 @@ export async function checkConnection(
   const config = parseConnectionConfig(record);
 
   if (record.kind === "ai_gateway") {
-    if (!config.gatewayId || !config.modelId) {
+    if (!config.gatewayId || !effectiveModelId(config, options)) {
       return { ok: false, blocked: blockedResult("gateway_missing") };
     }
     if (record.status === "unreachable") {
@@ -320,7 +344,7 @@ export async function checkConnection(
   }
 
   if (record.kind === "custom_openai") {
-    if (!config.baseUrl || !config.modelId || !isBaseUrlHttps(config.baseUrl)) {
+    if (!config.baseUrl || !effectiveModelId(config, options) || !isBaseUrlHttps(config.baseUrl)) {
       return { ok: false, blocked: blockedResult("custom_missing_settings") };
     }
     if (!env.CUSTOM_API_KEY) {
@@ -332,8 +356,8 @@ export async function checkConnection(
     if (record.status === "unreachable") {
       return { ok: false, blocked: blockedResult("endpoint_unreachable") };
     }
-    if (!testMode) {
-      const probe = options.probe ?? defaultProbe;
+    if (!testMode && !options.skipProbe) {
+      const probe = options.probe ?? ((probeConfig, key) => defaultProbe(probeConfig, key, options.fetchImpl));
       const result = await probe(config, env.CUSTOM_API_KEY);
       if (result === "rejected") {
         return { ok: false, blocked: blockedResult("key_rejected") };
@@ -362,7 +386,7 @@ export async function checkConnection(
       return { ok: false, blocked: blockedResult("chatgpt_expired") };
     }
     try {
-      const refreshed = await refreshChatGptSecret(secret, options.fetchImpl ?? fetch);
+      const refreshed = await refreshChatGptSecret(secret, activeFetch(options.fetchImpl));
       return { ok: true, connection: { record, config, chatGptSecret: refreshed, refreshed: true } };
     } catch {
       return { ok: false, blocked: blockedResult("chatgpt_expired") };
@@ -418,7 +442,7 @@ export function createModelRuntime(
     if (!env.AI) {
       throw new Error("AI binding is not configured");
     }
-    const modelId = config.modelId!;
+    const modelId = effectiveModelId(config, options)!;
     const gatewayId = config.gatewayId!;
     const ai = createAI({ binding: env.AI, id: gatewayId });
     const models = createModels();
@@ -433,7 +457,7 @@ export function createModelRuntime(
   }
 
   if (record.kind === "custom_openai") {
-    const modelId = config.modelId!;
+    const modelId = effectiveModelId(config, options)!;
     const baseUrl = trimTrailingSlash(config.baseUrl!);
     const apiKey = env.CUSTOM_API_KEY ?? "";
     const provider = createProvider({
@@ -454,7 +478,20 @@ export function createModelRuntime(
           api: "openai-completions",
         }),
       ],
-      api: { "openai-completions": { stream: completionsStream, streamSimple: completionsStreamSimple } },
+      api: {
+        "openai-completions": {
+          stream: (model, context, streamOptions) =>
+            completionsStream(model as Model<"openai-completions">, context, {
+              ...streamOptions,
+              fetch: activeFetch(streamOptions?.fetch),
+            }),
+          streamSimple: (model, context, streamOptions) =>
+            completionsStreamSimple(model as Model<"openai-completions">, context, {
+              ...streamOptions,
+              fetch: activeFetch(streamOptions?.fetch),
+            }),
+        },
+      },
     });
     const models = createModels();
     models.setProvider(provider);
@@ -470,7 +507,7 @@ export function createModelRuntime(
   if (!secret) {
     throw new Error("ChatGPT token is missing");
   }
-  const modelId = config.modelId ?? CHATGPT_DEFAULT_MODEL;
+  const modelId = effectiveModelId(config, options) ?? CHATGPT_DEFAULT_MODEL;
   const baseUrl = CHATGPT_BASE_URL;
   const accountId = secret.accountId ?? config.accountId;
   const provider = createProvider({
@@ -497,7 +534,18 @@ export function createModelRuntime(
       }),
     ],
     api: {
-      "openai-codex-responses": { stream: codexStream, streamSimple: codexStreamSimple },
+      "openai-codex-responses": {
+        stream: (model, context, streamOptions) =>
+          codexStream(model as Model<"openai-codex-responses">, context, {
+            ...streamOptions,
+            fetch: activeFetch(streamOptions?.fetch),
+          }),
+        streamSimple: (model, context, streamOptions) =>
+          codexStreamSimple(model as Model<"openai-codex-responses">, context, {
+            ...streamOptions,
+            fetch: activeFetch(streamOptions?.fetch),
+          }),
+      },
     },
   });
   const models = createModels();

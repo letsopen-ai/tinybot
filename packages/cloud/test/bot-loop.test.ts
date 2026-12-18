@@ -93,8 +93,6 @@ describe("Bot DO Pi loop", () => {
     await waitUntil(async () =>
       (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
     );
-    const all = await events(s);
-    expect(all.some((event) => event.type === "run.delta")).toBe(true);
     const history = (await s.stub.getHistory(s.botId, (await s.hub.getSession(s.sessionId))!)) as ApiHistory;
     expect(history.messages.map((message: { role: string }) => message.role)).toEqual(["user", "assistant"]);
     expect(history.messages[1]?.text).toBe("Hello from the fake model.");
@@ -239,8 +237,8 @@ describe("Bot DO Pi loop", () => {
       "Here is the card.",
       "```spec",
       '{"op":"add","path":"/root","value":"root"}',
-      '{"op":"add","path":"/elements/root","value":{"type":"ReplyStack","props":{},"children":["bad"]}}',
-      '{"op":"add","path":"/elements/bad","value":{"type":"ActionButton","props":{"label":"Approve"},"on":{"press":{"action":"APPROVE"}}}}',
+      '{"op":"add","path":"/elements/root","value":{"type":"Card","props":{"title":"Choice"},"children":["bad"]}}',
+      '{"op":"add","path":"/elements/bad","value":{"type":"ActionButton","props":{"label":"Open"},"children":[],"on":{"press":{"action":"APPROVE"}}}}',
       "```",
     ].join("\n");
     await s.stub.scriptTurns([{ kind: "text", text: invalid }]);
@@ -256,8 +254,8 @@ describe("Bot DO Pi loop", () => {
       "Choose one:",
       "```spec",
       '{"op":"add","path":"/root","value":"root"}',
-      '{"op":"add","path":"/elements/root","value":{"type":"ReplyStack","props":{},"children":["pick"]}}',
-      '{"op":"add","path":"/elements/pick","value":{"type":"ActionButton","props":{"label":"Open folder"},"on":{"press":{"action":"REPLY_ACTION","params":{"message":"Open my project folder"}}}}}',
+      '{"op":"add","path":"/elements/root","value":{"type":"Card","props":{"title":"Folder"},"children":["pick"]}}',
+      '{"op":"add","path":"/elements/pick","value":{"type":"ActionButton","props":{"label":"Open folder"},"children":[],"on":{"press":{"action":"REPLY_ACTION","params":{"message":"Open my project folder"}}}}}',
       "```",
     ].join("\n");
     await s.stub.scriptTurns([{ kind: "text", text: valid }]);

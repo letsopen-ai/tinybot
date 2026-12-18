@@ -85,6 +85,12 @@ export interface ApiInteractive {
   spec: unknown;
 }
 
+/** A short, trusted record of how a failed or stopped run ended. */
+export interface ApiMessageOutcome {
+  status: "failed" | "stopped";
+  text: string;
+}
+
 export interface ApiMessage {
   id: string;
   sessionId: string;
@@ -92,6 +98,8 @@ export interface ApiMessage {
   text: string;
   /** Validated, presentational-only json-render spec. Never an authority control. */
   rich?: unknown;
+  /** Set on the user message when its run failed or was stopped. */
+  outcome?: ApiMessageOutcome;
   runId?: string;
   createdAt: number;
 }
@@ -115,6 +123,8 @@ export interface ApiHistory {
   session: ApiSession;
   messages: ApiMessage[];
   activeRun: ApiRun | null;
+  /** Highest event sequence stored for this bot; reconnect with `?after=`. */
+  lastSeq: number;
 }
 
 export interface ApiSendAccepted {
@@ -233,6 +243,8 @@ export interface ApiSendRequest {
   text: string;
   /** Optional client idempotency key; becomes the stored user message id. */
   clientId?: string;
+  /** Browser IANA time zone, used for the prompt date and current_time. */
+  timeZone?: string;
 }
 
 /** Body for clicking a validated REPLY_ACTION in a stored reply. */

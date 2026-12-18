@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { createExecutionContext, runInDurableObject } from "cloudflare:test";
 import type { ApiEvent } from "@tinybot/protocol";
-import { handleApi } from "../src/api/index";
+import { handleApi, hubErrorFrom } from "../src/api/index";
 import type { HubDO } from "../src/hub-do";
-import { hubStub } from "./helpers";
+import { addActiveMachine, hubStub } from "./helpers";
 
 const TEST_ACCESS = ["test", "access"].join("-");
 const TEST_REFRESH = ["test", "refresh"].join("-");
@@ -208,6 +208,152 @@ describe("authenticated /api surface", () => {
     const clearedBody = await json<{ connection: { status: string; hasSecret: boolean } }>(cleared);
     expect(clearedBody.connection.status).toBe("not_configured");
     expect(clearedBody.connection.hasSecret).toBe(false);
+  });
+
+
+  it("returns the right 400/404 codes for bot validation and unknown ids", async () => {
+    const botId = await createBot("api-errors");
+    const badTheme = await api(`/api/bots/${botId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ themeColor: "blue" }),
+    });
+    expect(badTheme.status).toBe(400);
+    expect((await json<{ error: { code: string } }>(badTheme)).error.code).toBe(
+      "invalid_theme_color",
+    );
+
+    const unknown = await api("/api/bots/bot_missing", {
+      method: "PATCH",
+      body: JSON.stringify({ name: "Missing" }),
+    });
+    expect(unknown.status).toBe(404);
+    expect((await json<{ error: { code: string } }>(unknown)).error.code).toBe("bot_not_found");
+
+  });
+
+  it("maps Hub errors that lost their class across RPC", () => {
+    const plain = Object.assign(new Error("model connection missing does not exist"), {
+      code: "model_connection_not_found",
+    });
+    expect(hubErrorFrom(plain)).toEqual({
+      code: "model_connection_not_found",
+      message: "model connection missing does not exist",
+      status: 404,
+    });
+    expect(hubErrorFrom(new Error("bot b1 does not exist"))?.status).toBe(404);
+    expect(hubErrorFrom(new Error("unsupported model connection kind"))?.status).toBe(400);
+    expect(hubErrorFrom(new Error("unexpected internal detail"))).toBeNull();
+  });
+
+  it("patches a pinned machine and renames or deletes sessions", async () => {
+    const botId = await createBot("api-sessions");
+    const machine = await addActiveMachine(hubStub("hub"), {
+      id: "m_api_pin",
+      name: "mbp-pin",
+      bots: null,
+    });
+    const pinned = await api(`/api/bots/${botId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ pinnedMachineId: machine.id }),
+    });
+    expect(pinned.status).toBe(200);
+    expect((await json<{ bot: { pinnedMachineId: string | null } }>(pinned)).bot.pinnedMachineId).toBe(
+      machine.id,
+    );
+    const unpinned = await api(`/api/bots/${botId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ pinnedMachineId: null }),
+    });
+    expect((await json<{ bot: { pinnedMachineId: string | null } }>(unpinned)).bot.pinnedMachineId).toBeNull();
+
+    const created = await json<{ session: { id: string; title: string } }>(
+      await api(`/api/bots/${botId}/sessions`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      }),
+    );
+    expect(created.session.title).toBe("New chat");
+    const renamed = await api(`/api/bots/${botId}/sessions/${created.session.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ title: "Renamed" }),
+    });
+    expect((await json<{ session: { title: string } }>(renamed)).session.title).toBe("Renamed");
+    const deleted = await api(`/api/bots/${botId}/sessions/${created.session.id}`, {
+      method: "DELETE",
+    });
+    expect(deleted.status).toBe(200);
+    const sessions = await json<{ sessions: Array<{ id: string }> }>(
+      await api(`/api/bots/${botId}/sessions`),
+    );
+    expect(sessions.sessions.some((session) => session.id === created.session.id)).toBe(false);
+  });
+
+  it("titles a New chat from its first message without a model call", async () => {
+    const botId = await createBot("api-title");
+    const created = await json<{ session: { id: string } }>(
+      await api(`/api/bots/${botId}/sessions`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      }),
+    );
+    await runInDurableObject(botRpc(botId) as never, async (bot: unknown) => {
+      await (bot as { configureTestModel: (input: unknown) => Promise<void> }).configureTestModel({
+        turns: [{ kind: "text", text: "Planned." }],
+      });
+    });
+    const sent = await api(`/api/bots/${botId}/sessions/${created.session.id}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ text: "Plan a Tokyo trip" }),
+    });
+    expect(sent.status).toBe(202);
+    const sessions = await json<{ sessions: Array<{ id: string; title: string }> }>(
+      await api(`/api/bots/${botId}/sessions`),
+    );
+    expect(sessions.sessions.find((session) => session.id === created.session.id)?.title).toBe(
+      "Plan a Tokyo trip",
+    );
+    await waitUntil(async () => {
+      const history = await json<{ lastSeq: number; messages: Array<{ role: string }> }>(
+        await api(`/api/bots/${botId}/sessions/${created.session.id}/messages`),
+      );
+      expect(history.lastSeq).toBeGreaterThan(0);
+      return history.messages.some((message) => message.role === "assistant");
+    });
+  });
+
+  it("refuses to delete a session with the active run", async () => {
+    const botId = await createBot("api-delete-active");
+    const created = await json<{ session: { id: string } }>(
+      await api(`/api/bots/${botId}/sessions`, {
+        method: "POST",
+        body: JSON.stringify({ title: "Active" }),
+      }),
+    );
+    await runInDurableObject(botRpc(botId) as never, async (bot: unknown) => {
+      await (bot as { configureTestModel: (input: unknown) => Promise<void> }).configureTestModel({
+        holdTool: true,
+        turns: [
+          { kind: "toolCall", name: "current_time", args: {}, id: "call_delete_active" },
+          { kind: "text", text: "Done." },
+        ],
+      });
+    });
+    expect(
+      (await api(`/api/bots/${botId}/sessions/${created.session.id}/messages`, {
+        method: "POST",
+        body: JSON.stringify({ text: "Stay active" }),
+      })).status,
+    ).toBe(202);
+    await waitUntil(async () => {
+      const bot = await json<{ bot: { activeRun: unknown } }>(await api(`/api/bots/${botId}`));
+      return bot.bot.activeRun !== null;
+    });
+    const refused = await api(`/api/bots/${botId}/sessions/${created.session.id}`, {
+      method: "DELETE",
+    });
+    expect(refused.status).toBe(409);
+    expect((await json<{ error: { code: string } }>(refused)).error.code).toBe("session_busy");
+    await api(`/api/bots/${botId}/sessions/${created.session.id}/stop`, { method: "POST" });
   });
 
   it("refuses a second submit while another session owns the active task", async () => {

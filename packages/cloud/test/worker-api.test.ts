@@ -137,16 +137,6 @@ describe("Worker-authenticated Bot API", () => {
       });
     });
 
-    const send = await call(
-      testEnvironment,
-      request(`/api/bots/${botId}/sessions/${sessionId}/messages`, {
-        method: "POST",
-        cookie,
-        body: { text: "Hello from the phone" },
-      }),
-    );
-    expect(send.status).toBe(202);
-
     // The event stream goes through withSecurityHeaders untouched, so the
     // response still carries its WebSocket handle and no buffered body.
     const stream = await call(
@@ -164,6 +154,17 @@ describe("Worker-authenticated Bot API", () => {
     socket.addEventListener("message", (event) => {
       events.push(JSON.parse(String(event.data)) as ApiEvent);
     });
+
+    const send = await call(
+      testEnvironment,
+      request(`/api/bots/${botId}/sessions/${sessionId}/messages`, {
+        method: "POST",
+        cookie,
+        body: { text: "Hello from the phone", timeZone: "Asia/Shanghai" },
+      }),
+    );
+    expect(send.status).toBe(202);
+
     await waitUntil(async () =>
       events.some((event) => event.type === "run.finished" && event.status === "done"),
     );

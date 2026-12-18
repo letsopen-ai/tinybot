@@ -13,6 +13,7 @@ import type { Env } from "../env";
 import { getHub } from "../auth/session";
 import type { BotRecord, ModelConnectionKind, SessionRecord } from "../hub/store";
 import { HubError, type HubStore } from "../hub/store";
+import { THEME_COLORS } from "../hub/capabilities";
 import type { HubDO } from "../hub-do";
 import {
   describeConnection,
@@ -43,12 +44,15 @@ interface BotRpc {
   getActiveRun(botId: string): Promise<ApiRun | null>;
   ensureSession(botId: string, sessionId: string, title: string): Promise<void>;
   getHistory(botId: string, session: SessionRecord): Promise<ApiHistory>;
+  renameSession(botId: string, sessionId: string, title: string): Promise<void>;
+  deleteSession(botId: string, sessionId: string): Promise<void>;
   sendMessage(input: {
     botId: string;
     sessionId: string;
     sessionTitle: string;
     text: string;
     clientId?: string;
+    timeZone?: string;
   }): Promise<ApiSendResult>;
   clickReply(input: {
     botId: string;
@@ -114,6 +118,67 @@ function stringField(value: unknown): string | undefined {
 
 function numberField(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function isThemeColor(value: string | undefined): boolean {
+  return value === undefined || (THEME_COLORS as readonly string[]).includes(value);
+}
+
+interface HubErrorLike {
+  code: string;
+  message: string;
+  status: number;
+}
+
+export function hubErrorFrom(error: unknown): HubErrorLike | null {
+  if (error instanceof HubError) {
+    return {
+      code: error.code,
+      message: error.message,
+      status: error.code.endsWith("_not_found") ? 404 : 400,
+    };
+  }
+  const raw = error as { code?: unknown; message?: unknown } | null;
+  if (raw && typeof raw.code === "string") {
+    const code = raw.code;
+    return {
+      code,
+      message: typeof raw.message === "string" ? raw.message : code,
+      status: code.endsWith("_not_found") ? 404 : 400,
+    };
+  }
+  const message = error instanceof Error ? error.message : "";
+  if (/theme color/i.test(message)) {
+    return { code: "invalid_theme_color", message, status: 400 };
+  }
+  if (/bot name must/i.test(message)) {
+    return { code: "invalid_bot_name", message, status: 400 };
+  }
+  if (/session title must/i.test(message)) {
+    return { code: "invalid_session_title", message, status: 400 };
+  }
+  if (/bot .* does not exist/i.test(message)) {
+    return { code: "bot_not_found", message, status: 404 };
+  }
+  if (/session .* does not exist/i.test(message)) {
+    return { code: "session_not_found", message, status: 404 };
+  }
+  if (/model connection .* does not exist/i.test(message)) {
+    return { code: "model_connection_not_found", message, status: 404 };
+  }
+  if (/machine .* does not exist/i.test(message)) {
+    return { code: "machine_not_found", message, status: 404 };
+  }
+  if (/not allowed to pin/i.test(message)) {
+    return { code: "machine_access_denied", message, status: 400 };
+  }
+  if (/unsupported model connection/i.test(message)) {
+    return { code: "invalid_model_connection_kind", message, status: 400 };
+  }
+  if (/must be valid JSON/i.test(message)) {
+    return { code: "invalid_setting", message, status: 400 };
+  }
+  return null;
 }
 
 function connectionKind(id: string): ModelConnectionKind | null {
@@ -250,9 +315,13 @@ export async function handleApi(
         if (!name) {
           return json(errorBody("invalid_bot_name", "bot name is required"), 400);
         }
+        const themeColor = stringField(body.themeColor);
+        if (!isThemeColor(themeColor)) {
+          return json(errorBody("invalid_theme_color", "unsupported theme color"), 400);
+        }
         const created = await hub.createBot({
           name,
-          themeColor: stringField(body.themeColor),
+          themeColor,
           modelConnectionId: stringField(body.modelConnectionId) ?? null,
           modelId: stringField(body.modelId) ?? null,
           autoMemory: body.autoMemory === false ? false : true,
@@ -271,16 +340,30 @@ export async function handleApi(
         return json({ bot: toApiBot(bot, activeRun) });
       }
       if (method === "PATCH" || method === "PUT") {
+        await getBotOrThrow(hub, botId);
         const body = await readJson<Record<string, unknown>>(request);
+        const themeColor = stringField(body.themeColor);
+        if (!isThemeColor(themeColor)) {
+          return json(errorBody("invalid_theme_color", "unsupported theme color"), 400);
+        }
+        const pinnedMachineId = Object.hasOwn(body, "pinnedMachineId")
+          ? body.pinnedMachineId === null
+            ? null
+            : (stringField(body.pinnedMachineId) ?? undefined)
+          : undefined;
+        if (Object.hasOwn(body, "pinnedMachineId") && body.pinnedMachineId !== null && pinnedMachineId === undefined) {
+          return json(errorBody("invalid_setting", "pinnedMachineId must be a string or null"), 400);
+        }
         const updated = await hub.updateBot(botId, {
           name: stringField(body.name),
-          themeColor: stringField(body.themeColor),
+          themeColor,
           modelConnectionId:
             body.modelConnectionId === null
               ? null
               : stringField(body.modelConnectionId),
           modelId: body.modelId === null ? null : stringField(body.modelId),
           autoMemory: typeof body.autoMemory === "boolean" ? body.autoMemory : undefined,
+          pinnedMachineId,
         });
         return json({ bot: toApiBot(updated) });
       }
@@ -307,6 +390,33 @@ export async function handleApi(
       return json(errorBody("method_not_allowed", "method not allowed"), 405);
     }
 
+    // /api/bots/:botId/sessions/:sessionId
+    if (parts[1] === "bots" && parts[3] === "sessions" && parts.length === 5) {
+      const botId = parts[2]!;
+      const sessionId = parts[4]!;
+      await getBotOrThrow(hub, botId);
+      await getSessionOrThrow(hub, botId, sessionId);
+      const stub = botStub(env, botId);
+      if (method === "PATCH" || method === "PUT") {
+        const body = await readJson<Record<string, unknown>>(request);
+        const title = stringField(body.title);
+        if (!title) return json(errorBody("invalid_session_title", "title is required"), 400);
+        const updated = await hub.updateSessionTitle(sessionId, title);
+        await stub.renameSession(botId, sessionId, title);
+        return json({ session: toApiSession(updated) });
+      }
+      if (method === "DELETE") {
+        const activeRun = await stub.getActiveRun(botId);
+        if (activeRun && activeRun.sessionId === sessionId) {
+          return json(errorBody("session_busy", "cannot delete a session with an active run"), 409);
+        }
+        await hub.deleteSession(sessionId);
+        await stub.deleteSession(botId, sessionId);
+        return json({ deleted: true });
+      }
+      return json(errorBody("method_not_allowed", "method not allowed"), 405);
+    }
+
     // /api/bots/:botId/sessions/:sessionId[/messages|stop|pause|resume]
     if (parts[1] === "bots" && parts[3] === "sessions" && parts.length >= 6) {
       const botId = parts[2]!;
@@ -328,6 +438,7 @@ export async function handleApi(
             sessionTitle: session.title,
             text: typeof body.text === "string" ? body.text : "",
             clientId: stringField(body.clientId),
+            timeZone: stringField(body.timeZone),
           });
           if (!result.accepted) {
             return json(result, result.blocked.reason === "invalid_request" ? 400 : 409);
@@ -480,17 +591,11 @@ export async function handleApi(
 
     return json(errorBody("not_found", "not found"), 404);
   } catch (error) {
-    if (error instanceof HubError) {
-      const status = error.code.endsWith("_not_found") ? 404 : 400;
-      return json(errorBody(error.code, error.message), status);
+    const known = hubErrorFrom(error);
+    if (known) {
+      return json(errorBody(known.code, known.message), known.status);
     }
-    return json(
-      errorBody(
-        "internal_error",
-        error instanceof Error ? error.message : "internal error",
-      ),
-      500,
-    );
+    return json(errorBody("internal_error", "internal error"), 500);
   }
 }
 

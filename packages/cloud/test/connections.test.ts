@@ -9,6 +9,7 @@ import {
 } from "../src/models/connections";
 import { decryptSecret, encryptSecret } from "../src/models/crypto";
 import { buildSystemPrompt } from "../src/bot/system-prompt";
+import { parseReplyText, REPLY_ACTION, validateReplyPayload } from "@tinybot/protocol";
 
 const NOW = 1_800_000_000_000;
 const TEST_ACCESS = ["test", "access"].join("-");
@@ -223,8 +224,35 @@ describe("model connections", () => {
       ],
       pinnedMachineId: "m1",
     });
-    expect(prompt).toContain("Current date: 2026-12-18.");
+    expect(prompt).toContain("Current date: 2026-12-18 (UTC).");
+    const shanghai = buildSystemPrompt({
+      now: new Date("2026-12-18T20:00:00Z"),
+      timeZone: "Asia/Shanghai",
+      machines: [],
+    });
+    expect(shanghai).toContain("Current date: 2026-12-19 (Asia/Shanghai).");
+    expect(shanghai).toContain("Available machines: none.");
     expect(prompt).toContain("helpful personal assistant");
     expect(prompt).toContain("mbp (macOS; screen · file read · commands · pinned)");
+    const example = parseReplyText(prompt);
+    expect(example.valid).toBe(true);
+    expect(example.spec).toBeDefined();
+    expect(validateReplyPayload(example.spec).ok).toBe(true);
+  });
+
+  it("keeps the reserved-button-label check", () => {
+    const payload = {
+      root: "card",
+      elements: {
+        card: { type: "Card", props: {}, children: ["stop"] },
+        stop: {
+          type: "ActionButton",
+          props: { label: "Stop" },
+          children: [],
+          on: { press: { action: REPLY_ACTION, params: { message: "Stop" } } },
+        },
+      },
+    };
+    expect(validateReplyPayload(payload).ok).toBe(false);
   });
 });

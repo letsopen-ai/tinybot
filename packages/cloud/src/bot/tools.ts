@@ -21,6 +21,8 @@ export interface ToolRun {
   id: string;
   sessionId: string;
   paused: boolean;
+  /** The browser's IANA time zone for this run, or UTC. */
+  timeZone: string;
 }
 
 /**
@@ -57,7 +59,7 @@ export interface BotToolRegistry {
 const currentTimeTool = (deps: ToolDeps): ToolRegistration =>
   defineTool({
     name: "current_time",
-    description: "Return the current date and time as ISO-8601, plus the server timezone.",
+    description: "Return the current local date and time for a named IANA time zone.",
     replay: "safe",
     parameters: obj({
       timezone: opt(str()),
@@ -121,9 +123,42 @@ const currentTimeTool = (deps: ToolDeps): ToolRegistration =>
         status: "started",
       });
       const now = deps.now();
+      const timeZone = args.timezone ?? run?.timeZone ?? "UTC";
+      let local: string;
+      let zoneName: string;
+      try {
+        const formatter = new Intl.DateTimeFormat("en-CA", {
+          timeZone,
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+          hour12: false,
+          timeZoneName: "short",
+        });
+        const parts = formatter.formatToParts(now);
+        const get = (type: Intl.DateTimeFormatPartTypes): string =>
+          parts.find((part) => part.type === type)?.value ?? "";
+        local = `${get("year")}-${get("month")}-${get("day")} ${get("hour")}:${get("minute")}:${get("second")}`;
+        zoneName = get("timeZoneName");
+      } catch {
+        const text = `Unknown time zone: ${timeZone}`;
+        deps.recordToolCall({
+          runId,
+          callId: api.callId,
+          toolName: "current_time",
+          status: "error",
+          output: text,
+        });
+        return { isError: true, output: [{ type: "text", text }] };
+      }
       const text = JSON.stringify({
-        iso: now.toISOString(),
-        timezone: args.timezone ?? "UTC",
+        local,
+        timeZone,
+        timeZoneName: zoneName,
+        utc: now.toISOString(),
         epochMs: now.getTime(),
       });
       deps.recordToolCall({

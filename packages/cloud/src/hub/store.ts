@@ -771,6 +771,7 @@ export class HubStore {
       modelConnectionId?: string | null;
       modelId?: string | null;
       autoMemory?: boolean;
+      pinnedMachineId?: string | null;
     },
   ): BotRecord {
     const current = this.getBot(botId);
@@ -792,17 +793,34 @@ export class HubStore {
     }
     const modelId = patch.modelId === undefined ? current.modelId : patch.modelId;
     const autoMemory = patch.autoMemory === undefined ? current.autoMemory : patch.autoMemory;
+    let pinnedMachineId = current.pinnedMachineId;
+    if (patch.pinnedMachineId !== undefined) {
+      pinnedMachineId = patch.pinnedMachineId;
+      if (pinnedMachineId !== null) {
+        const machine = this.getMachineRow(pinnedMachineId);
+        if (!machine) {
+          throw new HubError("machine_not_found", `machine ${pinnedMachineId} does not exist`);
+        }
+        if (machine.state !== "active" || !this.isBotAllowedOnMachineRow(machine, botId)) {
+          throw new HubError(
+            "machine_access_denied",
+            `bot ${botId} is not allowed to pin machine ${machine.name}`,
+          );
+        }
+      }
+    }
     const updatedAt = this.now();
     this.sql.exec(
       `UPDATE bots
          SET name = ?, theme_color = ?, model_connection_id = ?, model_id = ?,
-             auto_memory = ?, updated_at = ?
+             auto_memory = ?, pinned_machine_id = ?, updated_at = ?
        WHERE id = ?`,
       name,
       themeColor,
       modelConnectionId,
       modelId,
       autoMemory ? 1 : 0,
+      pinnedMachineId,
       updatedAt,
       botId,
     );
@@ -888,6 +906,15 @@ export class HubStore {
       sessionId,
     );
     return this.getSession(sessionId)!;
+  }
+
+  deleteSession(sessionId: string): boolean {
+    const current = this.getSession(sessionId);
+    if (!current) {
+      throw new HubError("session_not_found", `session ${sessionId} does not exist`);
+    }
+    this.sql.exec("DELETE FROM sessions WHERE id = ?", sessionId);
+    return true;
   }
 
   // -------------------------------------------------------------------------
