@@ -18,6 +18,7 @@ pub mod pairing;
 pub mod permissions;
 pub mod policy;
 pub mod proxy;
+pub mod screen;
 pub mod service;
 
 use tinybot_protocol::{Frame, Platform};
