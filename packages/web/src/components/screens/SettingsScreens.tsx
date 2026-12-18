@@ -288,7 +288,7 @@ export function ModelScreen() {
         const connection = state.cloud[id];
         const selected = bot.model === id;
         const issue = cloudIssue(connection);
-        const sub = issue ? "" : (connection.model ?? "legacy token");
+        const sub = issue ? "" : (connection.model ?? connection.short);
         return (
           <div className="row cloudRow" key={id}>
             <button
@@ -699,7 +699,7 @@ export function ThemeScreen() {
     <>
       <SettingsTabs current="theme" />
       <div className="preview">
-        <Stamp bot={bot} size={31} />
+        <Stamp bot={bot} size={29} />
         <h2>{bot.name}</h2>
         <small>{bot.role}</small>
       </div>
@@ -719,11 +719,6 @@ export function ThemeScreen() {
               onClick={() => store.setTheme(bot.id, theme.id)}
             >
               {selected ? <Icon name="check" size={17} /> : null}
-              <span
-                className="swatch"
-                style={{ backgroundColor: theme.hex }}
-                aria-hidden="true"
-              />
               {theme.label}
             </button>
           );

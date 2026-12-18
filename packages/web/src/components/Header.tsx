@@ -18,7 +18,7 @@ export function Header() {
         onClick={() => store.openRoot({ name: "bots" })}
       >
         <Stamp bot={bot} size={25} />
-        <span>
+        <span className="botText">
           <b>
             {bot.name} <Icon name="down" size={17} />
           </b>

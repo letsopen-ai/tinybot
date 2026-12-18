@@ -131,24 +131,30 @@ export const { registry: tinybotReplyRegistry } = defineRegistry(tinybotReplyCat
 });
 
 const FORBIDDEN_KEYS = new Set(["watch", "onSuccess", "onError"]);
+const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const ALLOWED_ELEMENT_KEYS = new Set(["type", "props", "children", "on"]);
 const ALLOWED_BINDING_KEYS = new Set(["action", "params"]);
 const ALLOWED_SPEC_KEYS = new Set(["root", "elements"]);
 const MAX_ELEMENTS = 80;
+const MAX_DEPTH = 12;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function hasForbiddenKey(value: unknown, depth = 0): boolean {
-  if (depth > 12) return true;
+  if (depth > MAX_DEPTH) return true;
   if (Array.isArray(value)) return value.some((entry) => hasForbiddenKey(entry, depth + 1));
   if (!isPlainObject(value)) return false;
   for (const [key, entry] of Object.entries(value)) {
-    if (FORBIDDEN_KEYS.has(key)) return true;
+    if (FORBIDDEN_KEYS.has(key) || DANGEROUS_KEYS.has(key)) return true;
     if (hasForbiddenKey(entry, depth + 1)) return true;
   }
   return false;
+}
+
+function own(obj: Record<string, unknown>, key: string): boolean {
+  return Object.hasOwn(obj, key);
 }
 
 export interface ValidatedReply {
@@ -168,13 +174,7 @@ function invalid(reason: string): InvalidReply {
   return { ok: false, reason };
 }
 
-/**
- * Validates an untrusted json-render payload before it reaches the Renderer.
- * Any structural issue, unknown component, disallowed action, or control-plane
- * key (watch/onSuccess/onError) rejects the whole payload so ReplyContent can
- * fall back safely to plain prose.
- */
-export function validateReplyPayload(payload: unknown): ReplyValidation {
+function validateReplyPayloadUnsafe(payload: unknown): ReplyValidation {
   let raw: unknown = payload;
   if (typeof raw === "string") {
     try {
@@ -189,17 +189,20 @@ export function validateReplyPayload(payload: unknown): ReplyValidation {
     if (!ALLOWED_SPEC_KEYS.has(key)) return invalid(`unsupported spec key: ${key}`);
   }
   if (typeof raw.root !== "string" || !raw.root) return invalid("missing root");
+  if (DANGEROUS_KEYS.has(raw.root)) return invalid("disallowed root key");
   if (!isPlainObject(raw.elements)) return invalid("missing elements");
   const elementEntries = Object.entries(raw.elements);
   if (elementEntries.length === 0 || elementEntries.length > MAX_ELEMENTS) {
     return invalid("invalid element count");
   }
-  if (!(raw.root in raw.elements)) return invalid("root element is missing");
+  if (!own(raw.elements, raw.root)) return invalid("root element is missing");
 
   const allowedMessages = new Set<string>();
-  const validatedElements: Record<string, UIElement> = {};
+  const validatedElements = Object.create(null) as Record<string, UIElement>;
+  const parentByChild = new Map<string, string>();
 
   for (const [key, candidate] of elementEntries) {
+    if (DANGEROUS_KEYS.has(key)) return invalid("disallowed element key");
     if (!isPlainObject(candidate)) return invalid(`element ${key} must be an object`);
     for (const field of Object.keys(candidate)) {
       if (!ALLOWED_ELEMENT_KEYS.has(field)) {
@@ -207,21 +210,35 @@ export function validateReplyPayload(payload: unknown): ReplyValidation {
       }
     }
     const type = candidate.type;
-    if (typeof type !== "string" || !(type in componentSchemas)) {
+    if (
+      typeof type !== "string" ||
+      DANGEROUS_KEYS.has(type) ||
+      !own(componentSchemas as unknown as Record<string, unknown>, type)
+    ) {
+      return invalid(`unknown component type: ${String(type)}`);
+    }
+    const schemaForType = componentSchemas[type as ReplyComponentName];
+    if (!schemaForType || typeof schemaForType.safeParse !== "function") {
       return invalid(`unknown component type: ${String(type)}`);
     }
     if (!isPlainObject(candidate.props)) return invalid(`element ${key} props must be an object`);
-    const propsResult = componentSchemas[type as ReplyComponentName].safeParse(candidate.props);
+    const propsResult = schemaForType.safeParse(candidate.props);
     if (!propsResult.success) return invalid(`invalid props for ${type}`);
 
     let children: string[] | undefined;
     if (candidate.children !== undefined) {
       if (!Array.isArray(candidate.children)) return invalid(`element ${key} children must be an array`);
       if (candidate.children.length > MAX_ELEMENTS) return invalid(`element ${key} has too many children`);
+      const seenChildren = new Set<string>();
       for (const child of candidate.children) {
-        if (typeof child !== "string" || !(child in raw.elements)) {
+        if (typeof child !== "string" || DANGEROUS_KEYS.has(child) || !own(raw.elements, child)) {
           return invalid(`element ${key} references a missing child`);
         }
+        if (seenChildren.has(child)) return invalid(`element ${key} lists a duplicate child`);
+        seenChildren.add(child);
+        if (child === raw.root) return invalid("root cannot be a child");
+        if (parentByChild.has(child)) return invalid("element has more than one parent");
+        parentByChild.set(child, key);
       }
       children = candidate.children as string[];
     }
@@ -263,30 +280,51 @@ export function validateReplyPayload(payload: unknown): ReplyValidation {
     validatedElements[key] = element;
   }
 
-  // Ensure the reachable tree is acyclic and every child exists.
-  const visiting = new Set<string>();
+  // Require a real rooted tree: every non-root element has exactly one parent,
+  // every element is reachable from the root, and nesting is depth-capped.
+  for (const [key] of elementEntries) {
+    if (key === raw.root) continue;
+    if (!parentByChild.has(key)) return invalid("element is not reachable from the root");
+  }
   const visited = new Set<string>();
-  const visit = (key: string): boolean => {
-    if (visiting.has(key)) return false;
-    if (visited.has(key)) return true;
-    visiting.add(key);
-    const element = validatedElements[key];
-    if (!element) return false;
-    for (const child of element.children ?? []) {
-      if (!validatedElements[child] || !visit(child)) return false;
+  const stack: Array<{ key: string; depth: number }> = [{ key: raw.root, depth: 1 }];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current) break;
+    if (current.depth > MAX_DEPTH) return invalid("element tree is too deep");
+    if (visited.has(current.key)) return invalid("element tree contains a cycle");
+    visited.add(current.key);
+    const element = validatedElements[current.key];
+    if (!element) return invalid("element tree is incomplete");
+    const children = element.children ?? [];
+    for (let index = children.length - 1; index >= 0; index -= 1) {
+      const child = children[index];
+      if (child !== undefined) stack.push({ key: child, depth: current.depth + 1 });
     }
-    visiting.delete(key);
-    visited.add(key);
-    return true;
-  };
-  if (!visit(raw.root)) return invalid("element tree contains a cycle or missing child");
-  if (!visited.has(raw.root)) return invalid("root not reachable");
+  }
+  if (visited.size !== elementEntries.length) {
+    return invalid("element tree contains unreachable elements");
+  }
 
   const spec: Spec = { root: raw.root, elements: validatedElements };
   const catalogResult = tinybotReplyCatalog.validate(spec);
   if (!catalogResult.success) return invalid("catalog validation failed");
 
   return { ok: true, spec, allowedMessages };
+}
+
+/**
+ * Validates an untrusted json-render payload before it reaches the Renderer.
+ * Any structural issue, unknown component, disallowed action, control-plane
+ * key (watch/onSuccess/onError), non-tree or unexpected exception rejects the
+ * whole payload so ReplyContent can fall back safely to plain prose.
+ */
+export function validateReplyPayload(payload: unknown): ReplyValidation {
+  try {
+    return validateReplyPayloadUnsafe(payload);
+  } catch {
+    return invalid("reply payload validation failed");
+  }
 }
 
 export const SAMPLE_REPLY_SPEC: Spec = {

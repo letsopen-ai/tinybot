@@ -80,6 +80,115 @@ describe("restricted json-render validation", () => {
   }
 });
 
+
+  function exponentialStackSpec(count = 40): unknown {
+    const elements: Record<string, unknown> = {};
+    for (let index = 0; index < count; index += 1) {
+      elements[`s${index}`] =
+        index === count - 1
+          ? { type: "Text", props: { text: "leaf" }, children: [] }
+          : { type: "Stack", props: {}, children: [`s${index + 1}`, `s${index + 1}`] };
+    }
+    return { root: "s0", elements };
+  }
+
+  function chainSpec(length: number): unknown {
+    const elements: Record<string, unknown> = {};
+    for (let index = 0; index < length; index += 1) {
+      elements[`n${index}`] =
+        index === length - 1
+          ? { type: "Text", props: { text: "leaf" }, children: [] }
+          : { type: "Stack", props: {}, children: [`n${index + 1}`] };
+    }
+    return { root: "n0", elements };
+  }
+
+  function prototypeBombSpec(): unknown {
+    return JSON.parse(
+      '{"root":"__proto__","elements":{"__proto__":{"type":"Text","props":{"text":"x"},"children":[]}}}',
+    );
+  }
+
+  it("rejects prototype-chain component types and element keys without throwing", () => {
+    for (const type of ["constructor", "toString", "hasOwnProperty", "__proto__"]) {
+      const payload = {
+        root: "a",
+        elements: { a: { type, props: {}, children: [] } },
+      };
+      expect(() => validateReplyPayload(payload)).not.toThrow();
+      expect(validateReplyPayload(payload).ok).toBe(false);
+    }
+    expect(() => validateReplyPayload(prototypeBombSpec())).not.toThrow();
+    expect(validateReplyPayload(prototypeBombSpec()).ok).toBe(false);
+    const childBomb = {
+      root: "a",
+      elements: { a: { type: "Stack", props: {}, children: ["__proto__"] } },
+    };
+    expect(validateReplyPayload(childBomb).ok).toBe(false);
+    const ownProtoBomb = JSON.parse(
+      '{"root":"a","elements":{"a":{"type":"Stack","props":{},"children":["__proto__"]},"__proto__":{"type":"Text","props":{"text":"x"},"children":[]}}}',
+    );
+    expect(validateReplyPayload(ownProtoBomb).ok).toBe(false);
+  });
+
+  it("rejects exponential duplicate-child DAGs, multiple parents, orphans and excessive depth", () => {
+    expect(validateReplyPayload(exponentialStackSpec(40)).ok).toBe(false);
+    expect(validateReplyPayload(chainSpec(12 + 1)).ok).toBe(false);
+    expect(validateReplyPayload(chainSpec(12)).ok).toBe(true);
+    const sharedChild = {
+      root: "root",
+      elements: {
+        root: { type: "Stack", props: {}, children: ["a", "b"] },
+        a: { type: "Stack", props: {}, children: ["leaf"] },
+        b: { type: "Stack", props: {}, children: ["leaf"] },
+        leaf: { type: "Text", props: { text: "shared" }, children: [] },
+      },
+    };
+    expect(validateReplyPayload(sharedChild).ok).toBe(false);
+    const duplicateChild = {
+      root: "root",
+      elements: {
+        root: { type: "Stack", props: {}, children: ["leaf", "leaf"] },
+        leaf: { type: "Text", props: { text: "duplicate" }, children: [] },
+      },
+    };
+    expect(validateReplyPayload(duplicateChild).ok).toBe(false);
+    const orphan = {
+      root: "root",
+      elements: {
+        root: { type: "Text", props: { text: "root" }, children: [] },
+        orphan: { type: "Text", props: { text: "orphan" }, children: [] },
+      },
+    };
+    expect(validateReplyPayload(orphan).ok).toBe(false);
+    const cycle = {
+      root: "root",
+      elements: {
+        root: { type: "Stack", props: {}, children: ["a"] },
+        a: { type: "Stack", props: {}, children: ["b"] },
+        b: { type: "Stack", props: {}, children: ["a"] },
+      },
+    };
+    expect(validateReplyPayload(cycle).ok).toBe(false);
+  });
+
+  it("renders prose fallback for prototype-chain and exponential payloads without hanging", () => {
+    const payloads: unknown[] = [
+      { root: "a", elements: { a: { type: "constructor", props: {}, children: [] } } },
+      exponentialStackSpec(40),
+      prototypeBombSpec(),
+    ];
+    for (const payload of payloads) {
+      const start = performance.now();
+      const { unmount } = render(
+        <ReplyContent payload={payload} prose="Safe fallback prose" />,
+      );
+      expect(screen.getByText("Safe fallback prose")).toBeTruthy();
+      expect(performance.now() - start).toBeLessThan(500);
+      unmount();
+    }
+  });
+
 describe("ReplyContent", () => {
   it("renders a valid reply and turns a clicked REPLY_ACTION into an ordinary message", async () => {
     const user = userEvent.setup();

@@ -241,32 +241,6 @@ export function createDemoSnapshot(now: number = Date.now()): AppSnapshot {
   const sunnyId = "sunny";
   const pipId = "pip";
 
-  const tokyoRich = {
-    root: "flight-card",
-    elements: {
-      "flight-card": {
-        type: "Card",
-        props: { title: "Flight to Tokyo" },
-        children: ["flight-route", "flight-seat", "flight-status"],
-      },
-      "flight-route": {
-        type: "KeyValue",
-        props: { label: "Route", value: "SFO → HND" },
-        children: [],
-      },
-      "flight-seat": {
-        type: "KeyValue",
-        props: { label: "Seat", value: "14A · Window" },
-        children: [],
-      },
-      "flight-status": {
-        type: "Badge",
-        props: { label: "Check-in open" },
-        children: [],
-      },
-    },
-  };
-
   const projectRich = {
     root: "project-card",
     elements: {
@@ -436,7 +410,6 @@ export function createDemoSnapshot(now: number = Date.now()): AppSnapshot {
           id: "tokyo-a1",
           role: "assistant",
           text: "You’re flying nonstop to Haneda. Check-in is open.",
-          rich: tokyoRich,
           ticket: true,
           createdAt: minutesAgo(now, 1),
         },

@@ -70,10 +70,12 @@ function MessageEntry({
   message,
   isLast,
   onReplyAction,
+  receipts,
 }: {
   message: Message;
   isLast: boolean;
   onReplyAction: (message: string) => void;
+  receipts: MemoryReceipt[];
 }) {
   const mine = message.role === "user";
   return (
@@ -90,6 +92,9 @@ function MessageEntry({
         )}
       </div>
       {message.ticket && isLast ? <FlightTicket /> : null}
+      {receipts.map((receipt) => (
+        <MemoryReceiptStrip key={receipt.id} receipt={receipt} />
+      ))}
     </div>
   );
 }
@@ -126,18 +131,13 @@ export function Thread() {
           (receipt) => receipt.afterMessageId === message.id,
         );
         return (
-          <div key={message.id}>
-            <MessageEntry
-              message={message}
-              isLast={index === lastMessageIndex}
-              onReplyAction={(text) => store.sendMessage(text, session.id)}
-            />
-            {receipts.map((receipt) => (
-              <div className="entry receiptEntry" key={receipt.id}>
-                <MemoryReceiptStrip receipt={receipt} />
-              </div>
-            ))}
-          </div>
+          <MessageEntry
+            key={message.id}
+            message={message}
+            isLast={index === lastMessageIndex}
+            onReplyAction={(text) => store.sendMessage(text, session.id)}
+            receipts={receipts}
+          />
         );
       })}
 

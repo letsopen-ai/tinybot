@@ -1,6 +1,14 @@
 @import "tailwindcss";
 @import "./styles/tokens.css";
 
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  src: url("/fonts/jakarta.woff2") format("woff2");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
+
 @theme inline {
   --color-mint-deep: var(--tinybot-mint-deep);
   --color-apricot: var(--tinybot-apricot);
@@ -251,9 +259,6 @@ nav button,
   color: var(--ink);
   padding: 6px 9px;
 }
-.botCard.selected .botRunStatus {
-  background: color-mix(in srgb, var(--bot-accent) 55%, white);
-}
 .session {
   width: 100%;
   border-radius: 15px;
@@ -483,7 +488,7 @@ header {
   gap: 13px;
   margin-right: auto;
 }
-.bot > span {
+.bot > .botText {
   display: block;
   text-align: left;
 }
@@ -647,9 +652,7 @@ header {
   border: 1px solid var(--line);
 }
 .scene {
-  background:
-    radial-gradient(circle at 78% 35%, rgb(255 255 255 / 55%) 0 8%, transparent 9%),
-    linear-gradient(160deg, var(--accent), color-mix(in srgb, var(--accent) 55%, white));
+  background: var(--accent) url("/tokyo.svg") center bottom / cover no-repeat;
   aspect-ratio: 480/110;
 }
 .route,
@@ -761,7 +764,6 @@ header {
   background: var(--accent);
   width: 9px;
   height: 9px;
-  border-radius: 50%;
   display: block;
 }
 .live span {
@@ -1231,6 +1233,11 @@ button.active:hover {
   width: 61px;
   height: 61px;
 }
+.preview h2 {
+  font-size: 1.5em;
+  font-weight: 750;
+  letter-spacing: -0.5px;
+}
 .choices {
   flex-wrap: wrap;
   gap: 9px;
@@ -1337,7 +1344,7 @@ input[type="checkbox"] {
     width: 41px;
     height: 41px;
   }
-  .bot > span .stamp svg {
+  .bot .stamp svg {
     width: 25px;
     height: 25px;
   }
