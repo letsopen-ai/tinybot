@@ -2,7 +2,8 @@
 
 This guide covers the one-command Worker deploy, the first-device sign-in link,
 and optional Cloudflare Access. The deploy script runs from the repository root
-and is safe to run again.
+and is safe to run again. Everything Cloudflare-related uses the official
+`cf` CLI, pinned as a repository development dependency.
 
 ## Before you start
 
@@ -14,9 +15,9 @@ and is safe to run again.
 - Optionally, a custom OpenAI-compatible API endpoint and key.
 - If your Cloudflare login has more than one account, set
   `CLOUDFLARE_ACCOUNT_ID` to the account ID you want to deploy to. The deploy
-  script stops early without it because `wrangler` cannot prompt for an account
-  in this mode. Run
-  `pnpm --filter @tinybot/cloud exec wrangler whoami` to see account IDs.
+  script stops early without it because `cf` cannot prompt for an account in
+  this mode. Run
+  `pnpm exec cf auth whoami` to see account IDs.
 
 ## Deploy
 
@@ -24,7 +25,7 @@ and is safe to run again.
 
    ```sh
    pnpm install --frozen-lockfile
-   pnpm --filter @tinybot/cloud exec wrangler login
+   pnpm exec cf auth login
    ```
 
 2. Run the deploy script from the repository root:
@@ -39,6 +40,11 @@ and is safe to run again.
    pass `--host hub.example.com` instead of typing it, and optionally pass
    `--custom-api-key` (or set `CUSTOM_API_KEY` in the environment) to store the
    custom OpenAI-compatible API key.
+
+   Secrets are sent to `cf` through standard input or a private temporary
+   secrets file that is always deleted; they are never passed in `cf` command
+   arguments. On the first deploy, the new Worker is created with its initial
+   required secrets in the same deploy.
 
    After the deploy succeeds, the script generates the one-time bootstrap code
    locally, stores `BOOTSTRAP_CODE_HASH` on the live Worker (no second deploy is
@@ -101,7 +107,7 @@ design v7 §9.3), so it should not be required for the owner to reach tinyBot.
 
 ## Local development only
 
-`wrangler dev` runs on localhost without a custom domain or `PUBLIC_HOST`. The
+`cf dev` runs on localhost without a custom domain or `PUBLIC_HOST`. The
 Worker accepts localhost hosts in that case and refuses other hosts. Build the
 web app first so static assets exist:
 
@@ -110,7 +116,9 @@ pnpm run build:web
 pnpm run dev:cloud
 ```
 
-For local sign-in testing, put development-only values in
-`packages/cloud/.dev.vars` (never commit it), including `SESSION_SIGNING_KEY`,
-`CONNECTOR_MASTER_KEY`, and the SHA-256 hex digest of a test bootstrap code as
-`BOOTSTRAP_CODE_HASH`.
+The `dev:cloud` script runs `cf dev` for `@tinybot/cloud`; it runs locally
+without signing in to Cloudflare. For local sign-in testing, put
+development-only values in `packages/cloud/.dev.vars` (never commit it),
+including `SESSION_SIGNING_KEY`, `CONNECTOR_MASTER_KEY`, the SHA-256 hex digest
+of a test bootstrap code as `BOOTSTRAP_CODE_HASH`, and optionally
+`CUSTOM_API_KEY`.

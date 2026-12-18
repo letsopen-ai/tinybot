@@ -10,8 +10,8 @@ build/
 # Vite & local configs
 *.local
 
-# Cloudflare Wrangler
-.wrangler/
+# Cloudflare cf
+.cloudflare/
 .dev.vars
 .dev.vars.*
 

@@ -169,6 +169,52 @@ The presentational reply catalog and validator live in
 the same Card, Stack, Text, Badge, KeyValue, List, Divider and ActionButton
 trees, with the reserved-button-label check kept on the server and client.
 
+## Run locally
+
+Build the web app first so the Worker serves the real static assets:
+
+```sh
+pnpm run build:web
+pnpm --filter @tinybot/cloud exec cf dev
+```
+
+`cf dev` reads development-only variables from `packages/cloud/.dev.vars`
+(never commit it). For local sign-in, set `SESSION_SIGNING_KEY`,
+`CONNECTOR_MASTER_KEY`, `BOOTSTRAP_CODE_HASH` (the SHA-256 hex digest of a
+test bootstrap code), and optionally `CUSTOM_API_KEY`. `PUBLIC_HOST` is not
+needed on localhost.
+
+To run the app with the fake model and no AI binding, create a temporary entry
+file `packages/cloud/dev-entry.ts` (do not commit it):
+
+```ts
+import worker, { BotDO as BaseBotDO, HubDO, type Env } from "./src/index";
+
+export class BotDO extends BaseBotDO {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    ctx.blockConcurrencyWhile(async () => {
+      await this.configureTestModel({
+        turns: [{ kind: "text", text: "Hello from the fake model." }],
+      });
+    });
+  }
+}
+
+export { HubDO };
+export default worker;
+```
+
+Then start with that entry file:
+
+```sh
+TINYBOT_ENTRY=dev-entry.ts pnpm --filter @tinybot/cloud exec cf dev
+```
+
+`cloudflare.config.ts` uses `TINYBOT_ENTRY` only for local development; the
+default entry is `src/index.ts`, and production keeps the `AI` binding for AI
+Gateway.
+
 ## Tests
 
 ```sh
