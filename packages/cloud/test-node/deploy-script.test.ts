@@ -94,6 +94,16 @@ async function main() {
       console.error("list failed");
       process.exit(1);
     }
+    if (mode === "list-invalid-json") {
+      save();
+      console.log("not valid json");
+      return;
+    }
+    if (mode === "list-unknown-shape") {
+      save();
+      console.log(JSON.stringify({ unexpected: true }));
+      return;
+    }
     console.log(JSON.stringify(Object.keys(state.secrets).map((name) => ({ name, type: "secret_text" }))));
     save();
     return;
@@ -571,5 +581,18 @@ describe("deploy script", () => {
     expect(String(result.stderr)).toContain("Could not list existing Worker secrets");
     expect(secretPutCalls(state)).toHaveLength(0);
     expect(state.deploys).toHaveLength(0);
+  });
+
+  it("stops when the existing secrets list is invalid JSON or an unknown shape", () => {
+    for (const mode of ["list-invalid-json", "list-unknown-shape"]) {
+      const state = resetState();
+      const result = runDeploy(["--host", "hub.example.test"], { mode });
+      expect(result.status).not.toBe(0);
+      expect(String(result.stderr)).toContain(
+        "Could not read the existing Worker secrets list; stopping before any secret could be replaced.",
+      );
+      expect(secretPutCalls(state)).toHaveLength(0);
+      expect(state.deploys).toHaveLength(0);
+    }
   });
 });

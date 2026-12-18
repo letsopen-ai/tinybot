@@ -2,8 +2,8 @@ import { bindings, defineConfig, exports } from "cf/config";
 
 export default defineConfig(({ mode }) => {
 	const publicHost = process.env.PUBLIC_HOST?.trim();
-	const entrypoint = process.env.TINYBOT_ENTRY?.trim() || "src/index.ts";
 	const localDev = mode === "development";
+	const entrypoint = (localDev ? process.env.TINYBOT_ENTRY?.trim() : undefined) || "src/index.ts";
 
 	return {
 		worker: {

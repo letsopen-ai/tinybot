@@ -264,24 +264,34 @@ function listExistingSecrets() {
     }
     process.exit(1);
   }
+  const unreadable = () => {
+    console.error(
+      "Could not read the existing Worker secrets list; stopping before any secret could be replaced.",
+    );
+    process.exit(1);
+  };
+  let parsed;
   try {
-    const parsed = JSON.parse(String(result.stdout ?? "").trim() || "[]");
-    const entries = Array.isArray(parsed)
-      ? parsed
-      : parsed && Array.isArray(parsed.result)
-        ? parsed.result
-        : [];
-    return {
-      exists: true,
-      names: new Set(
-        entries
-          .map((entry) => (entry && typeof entry.name === "string" ? entry.name : null))
-          .filter(Boolean),
-      ),
-    };
+    parsed = JSON.parse(String(result.stdout ?? "").trim());
   } catch {
-    return { exists: true, names: new Set() };
+    unreadable();
   }
+  const entries = Array.isArray(parsed)
+    ? parsed
+    : parsed && typeof parsed === "object" && Array.isArray(parsed.result)
+      ? parsed.result
+      : null;
+  if (entries === null) {
+    unreadable();
+  }
+  const names = new Set();
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object" || typeof entry.name !== "string") {
+      unreadable();
+    }
+    names.add(entry.name);
+  }
+  return { exists: true, names };
 }
 
 function putSecret(name, value, failureHint) {

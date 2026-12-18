@@ -116,4 +116,13 @@ describe("cloudflare.config.ts", () => {
     expect(config.worker.env.CUSTOM_API_KEY).toEqual({ type: "secret" });
     expect(config.worker.env.BOOTSTRAP_CODE_HASH).toEqual({ type: "secret" });
   });
+
+  it("ignores TINYBOT_ENTRY outside local development", async () => {
+    const production = await loadConfig({ TINYBOT_ENTRY: "dev-entry.ts" }, "production");
+    expect(production.worker.entrypoint).toBe("src/index.ts");
+    const tests = await loadConfig({ TINYBOT_ENTRY: "dev-entry.ts" }, "test");
+    expect(tests.worker.entrypoint).toBe("src/index.ts");
+    const development = await loadConfig({ TINYBOT_ENTRY: "dev-entry.ts" }, "development");
+    expect(development.worker.entrypoint).toBe("dev-entry.ts");
+  });
 });
