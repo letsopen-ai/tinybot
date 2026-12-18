@@ -1,0 +1,219 @@
+# Upgrade, export and roll back tinyBot
+
+tinyBot has two parts that are upgraded separately: the cloud Worker in your
+Cloudflare account and the Mac desktop app. You can upgrade either one first;
+paired Macs may run different tinyBot versions. Before you upgrade, read the
+export and rollback limits below.
+
+## Pinned versions
+
+These are the exact versions in this repository. They are not ranges.
+
+| Component | Pinned version | Source |
+| --- | --- | --- |
+| `agents` | `0.37.1` | `packages/cloud/package.json` and `pnpm-lock.yaml` |
+| `@earendil-works/pi-durable` | `1.10.0` | `packages/cloud/package.json` and `pnpm-lock.yaml` |
+| `@earendil-works/pi-ai` | `1.10.0` | `packages/cloud/package.json` and `pnpm-lock.yaml` |
+| `@earendil-works/pi-schema` | `1.10.0` | `packages/cloud/package.json` and `pnpm-lock.yaml` |
+| `@earendil-works/pi-telemetry` | `1.10.0` | `packages/cloud/package.json` and `pnpm-lock.yaml` |
+| `@earendil-works/chord` | `1.10.0` | `packages/cloud/package.json` and `pnpm-lock.yaml` |
+| `cua-driver` | `0.76.7`, tag `cua-driver-rs-v0.76.7`, commit `7c2380af8973b8359ef0691e505696370fcb0272` | `crates/tinybot-node/cua-driver.pin.json` and `crates/tinybot-node/src/screen/host.rs` |
+
+The Mac app puts the pinned `cua-driver` inside `tinyBot.app`; you do not update
+the driver separately. `pnpm run package:macos` downloads that exact release,
+checks its SHA-256 against `cua-driver.pin.json`, checks its reported version,
+and fails if either does not match.
+
+For maintainers: change exact versions in `packages/cloud/package.json` and the
+lockfile together, and rerun the G-pi checks described in
+[validation/g-pi-deepseek-report.md](validation/g-pi-deepseek-report.md) before
+upgrading `agents` or `@earendil-works/pi-durable`. A `cua-driver` change also
+updates `cua-driver.pin.json` and the pinned constants in
+`crates/tinybot-node/src/screen/host.rs`, then runs the macOS packaging
+self-check.
+
+## Export before you upgrade
+
+In the web app open **Settings → Export data** and click **Download export**.
+The browser downloads a file named like
+`tinybot-export-YYYY-MM-DD.zip`. The screen also lists what is in it.
+
+The zip contains:
+
+- `README.txt`
+- `bots.json`: bot settings (ID, name, colour, selected model connection and
+  model ID, automatic memory, pinned computer, timestamps)
+- `chats/<bot>/<chat>.md` and `chats/<bot>/<chat>.json`: every chat's messages
+  and session details, one file per chat under its bot's folder
+- `memories.json`: saved memories with scope, kind, text and timestamps
+- `routines.json`: routines with schedule, time zone, prompt, state and last
+  result
+- `machine-notes.json`: computer notes with their computer and authoring bot
+
+Secrets, device data, connection keys and tokens are never included. The export
+also does not include model connection settings or keys, connector settings or
+secrets, usage records and limits, action history, the computer registry or
+tool cache, or the Mac's local settings, pairing key and audit log.
+
+**There is no restore or import feature.** The code has an export download only;
+there is no route or screen that reads a zip back into tinyBot. Treat the export
+as a readable copy for your records or for moving data by hand, not as a backup
+that can be loaded back. To restore individual memories or chats you would have
+to recreate them yourself.
+
+## Upgrade the cloud Worker
+
+1. Update your copy of the repository to the newer version.
+2. From the repository root, run:
+
+   ```sh
+   pnpm install --frozen-lockfile
+   ```
+
+3. Sign in to Cloudflare if needed:
+
+   ```sh
+   pnpm exec cf auth login
+   ```
+
+   If your login has more than one account, set `CLOUDFLARE_ACCOUNT_ID` to the
+   account you deploy to. `pnpm exec cf auth whoami` lists the account IDs.
+
+4. Deploy with the same hostname as before:
+
+   ```sh
+   pnpm run deploy -- --host hub.example.com
+   ```
+
+   Re-running the deploy keeps existing secrets, including the bootstrap hash,
+   and does not sign devices out. It builds the web app, deploys the Worker on
+   the same custom domain, and prints no setup link. See
+   [deploy.md](deploy.md) for the deploy flags and details.
+
+5. Open `https://hub.example.com/healthz`. A working Worker returns JSON with
+   `"ok": true`. Reload the web app. Existing bots, chats and paired computers
+   stay in your Cloudflare account.
+
+### What happens to the database during an upgrade
+
+You do not run a migration command. The Durable Objects migrate their own
+SQLite storage when new code first opens them:
+
+- The Hub Durable Object runs `initializeSchema` in
+  `packages/cloud/src/hub/schema.ts`. It records applied migrations in the
+  `schema_migrations` table and applies each missing numbered migration once.
+  The migrations in this repository are additive in the data they keep: they
+  create tables with `CREATE TABLE IF NOT EXISTS` and add columns with `ALTER
+  TABLE ... ADD COLUMN`. The only drop is the optional full-text search table
+  `memories_fts`, which is rebuilt from the `memories` table when the trigram
+  tokenizer changes or is unavailable. They do not delete chats, bots,
+  memories, routines, machines or connectors.
+- Each Bot Durable Object runs `#ensureSchema` in
+  `packages/cloud/src/bot-do.ts`. It keeps no schema version table. It creates
+  missing tables with `CREATE TABLE IF NOT EXISTS` and tries a short list of
+  additive `ALTER TABLE ... ADD COLUMN` statements, ignoring the error when a
+  column already exists.
+
+Both paths keep your data in place. Running newer migrations is a one-way change
+to the database; there are no down migrations.
+
+### Deploy flags that change state
+
+Use these only when you mean to (see [deploy.md](deploy.md)):
+
+- `--new-bootstrap` prints a new one-time setup link and replaces the stored
+  bootstrap hash.
+- `--rotate-session-key` replaces `SESSION_SIGNING_KEY`, signing every browser
+  device out.
+- `--rotate-connector-key` replaces `CONNECTOR_MASTER_KEY`. Stored ChatGPT
+  tokens and connector secrets were encrypted with the old key and can no
+  longer be read; reconnect ChatGPT and re-enter connector secrets afterwards.
+- `--replace-custom-api-key` replaces `CUSTOM_API_KEY` when you provide a new
+  key in the `CUSTOM_API_KEY` environment variable. Fill it from a hidden
+  prompt (`read -rs CUSTOM_API_KEY; export CUSTOM_API_KEY`) instead of passing a
+  key argument, then `unset CUSTOM_API_KEY` after the deploy.
+
+## Upgrade the Mac app
+
+1. Quit tinyBot from the tray with **Quit** so the node and embedded driver
+   stop.
+2. Update your copy of the repository to the newer version. From the repository
+   root, run:
+
+   ```sh
+   pnpm install --frozen-lockfile
+   pnpm run package:macos
+   ```
+
+   This builds `target/release/bundle/macos/tinyBot.app` and a dmg such as
+   `target/release/bundle/dmg/tinyBot_0.1.0_aarch64.dmg`. See
+   [install-macos.md](install-macos.md) for the build requirements, signing and
+   notarization options. The build checks that the bundled `cua-driver` matches
+   the pin and runs its self-check.
+
+3. Open the new dmg, drag `tinyBot` into **Applications**, and choose
+   **Replace** when macOS asks.
+4. Open tinyBot. If the build is ad-hoc signed, macOS may treat it as a new
+   app and require **Accessibility** and **Screen Recording** again. Follow the
+   permission steps in [install-macos.md](install-macos.md). The pairing key in
+   the login keychain and the files in
+   `~/Library/Application Support/tinyBot` are kept; you do not need to pair
+   again unless you unpair or remove this computer.
+5. Open **About** in the window to confirm the version. Check that the Mac
+   shows **Online** in the web app's **Computers** screen.
+
+There is no automatic updater. Each upgrade is a new build or dmg that you
+install yourself.
+
+## Roll back
+
+Read this part before you need it. tinyBot does not have an automatic rollback
+command, a database downgrade, or a data restore feature.
+
+### Rolling back the cloud Worker
+
+The repository has no rollback script. To put older Worker code online you
+would deploy an older copy of the repository with `pnpm run deploy`. The
+database is **not** rolled back.
+
+What the code does if older Worker code runs against a newer database:
+
+- The Hub Durable Object's `initializeSchema` reads the versions already in
+  `schema_migrations`. It only applies migrations that are missing from its own
+  list. A newer database has newer version rows and newer tables or columns; the
+  older code skips its known migrations, leaves the newer tables and columns in
+  place, and does not refuse to start because the database is newer.
+- Each Bot Durable Object's `#ensureSchema` only creates missing tables and
+  adds missing columns, ignoring errors for columns that already exist. It also
+  leaves newer tables and columns in place.
+- Because the migrations are additive, older code may start and keep serving
+  old features. But it does not know about newer fields or tables, so newer
+  features disappear from the old code, newer records may not be shown, and
+  writes from the older code omit newer fields. Data written by newer code is
+  not deleted just by running older code, but the code has no schema
+  compatibility check and this is not a supported rollback path.
+
+There is **no down migration** in the code. Do not delete the Durable Objects,
+their storage, or your Cloudflare account to "reset" a rollback; that destroys
+your data. The supported way to recover from a bad Worker release is to fix the
+problem and deploy a corrected Worker version forward. An export zip cannot
+restore the database because there is no import feature.
+
+### Rolling back the Mac app
+
+There is no built-in rollback or automatic updater. Keep the previous dmg or
+`tinyBot.app` before you upgrade. To roll back, quit tinyBot from the tray and
+replace `Applications/tinyBot.app` with the older copy. An ad-hoc rebuild may
+need **Accessibility** and **Screen Recording** granted again. Local settings,
+the audit log and the pairing key stay on the Mac.
+
+An older Mac app may not understand newer features on the Hub, and a much older
+app may need to be unpaired and paired again. If you also roll the Worker back,
+the database stays at the newer schema as described above.
+
+### Memory restore window
+
+Turning memory off or deleting a memory in the web app is separate from export
+and upgrade. A deleted memory can be restored from its chat receipt or from the
+memory list for 30 days; old deleted memories are purged on Hub startup. This is
+not a backup of chats, settings or the database.

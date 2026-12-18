@@ -4,6 +4,8 @@ Your agent. Your machine.
 
 Design documents, the prototype, research reports, and open questions are in [docs/](docs/README.md).
 
+To set up tinyBot in your own Cloudflare account and use it with a Mac, start with [docs/self-hosting.md](docs/self-hosting.md). For upgrading, data export, rollback limits, and pinned versions, see [docs/upgrade.md](docs/upgrade.md). Third-party notices (including license identifiers and texts) are generated with `pnpm run notices` and checked with `pnpm run notices:check`.
+
 ## Workspace layout
 
 ```text

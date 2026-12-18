@@ -978,9 +978,10 @@ function CustomBodyLive({ connection }: { connection: ModelConnection }) {
             : "Key not detected in Workers Secrets"}
         </b>
         <small>
-          Set it outside tinyBot, for example with{" "}
-          <code>pnpm run deploy -- --custom-api-key &lt;key&gt;</code> or{" "}
-          <code>cf workers secrets update CUSTOM_API_KEY --worker tinybot-cloud</code>. It is never shown or entered here.
+          Set it outside tinyBot. Fill <code>CUSTOM_API_KEY</code> from a hidden prompt and run{" "}
+          <code>pnpm run deploy -- --host hub.example.com</code>, or run{" "}
+          <code>pnpm exec cf workers secrets update CUSTOM_API_KEY --worker tinybot-cloud</code>.
+          It is never shown or entered here.
         </small>
       </div>
       {connection.apiStatus === "unreachable" ? (
@@ -1164,6 +1165,11 @@ export function LiveSettingsScreen() {
       <p>
         Open source · No tinyBot subscription. Your Cloudflare account stores your data. The
         selected model service receives task content, including any screenshots used.
+      </p>
+      <p>
+        <a href="/THIRD_PARTY_NOTICES.md" target="_blank" rel="noreferrer">
+          Third-party notices and license texts
+        </a>
       </p>
     </>
   );

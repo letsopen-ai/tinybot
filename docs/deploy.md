@@ -7,15 +7,18 @@ and is safe to run again. Everything Cloudflare-related uses the official
 
 ## Before you start
 
-- A Cloudflare account with **Workers Paid** (required for SQLite Durable
-  Objects) and a domain hosted on Cloudflare. `*.workers.dev` is disabled and is
-  blocked in some regions.
+- A Cloudflare account with **Workers Paid** and a domain hosted on Cloudflare.
+  Workers Free allows SQLite-backed Durable Objects, but caps CPU time at 10 ms
+  per invocation and has daily Durable Object request and duration limits;
+  tinyBot's agent loop and Durable Objects need the paid limits (30-second
+  default CPU per invocation, up to 5 minutes, and higher request/subrequest
+  allocations). `*.workers.dev` is disabled and is blocked in some regions.
 - A spending limit set in the Cloudflare dashboard under **Billing → Limits**.
 - Node.js 22+ and pnpm 10 installed.
 - Optionally, a custom OpenAI-compatible API endpoint and key.
 - If your Cloudflare login has more than one account, set
   `CLOUDFLARE_ACCOUNT_ID` to the account ID you want to deploy to. The deploy
-  script stops early without it because `cf` cannot prompt for an account in
+  script stops early without it because the CLI cannot prompt for an account in
   this mode. Run
   `pnpm exec cf auth whoami` to see account IDs.
 
@@ -37,13 +40,23 @@ and is safe to run again. Everything Cloudflare-related uses the official
    The script checks your login and account, asks for the public hostname (for
    example `hub.example.com`), builds the web app, stores the generated Worker
    secrets, and deploys on that custom domain with `workers.dev` off. You can
-   pass `--host hub.example.com` instead of typing it, and optionally pass
-   `--custom-api-key` (or set `CUSTOM_API_KEY` in the environment) to store the
-   custom OpenAI-compatible API key.
+   pass `--host hub.example.com` instead of typing it.
 
-   Secrets are sent to `cf` through standard input or a private temporary
-   secrets file that is always deleted; they are never passed in `cf` command
-   arguments. On the first deploy, the new Worker is created with its initial
+   To store an optional custom OpenAI-compatible API key, fill the
+   `CUSTOM_API_KEY` environment variable from a hidden prompt instead of putting
+   the key on the command line (flags appear in shell history and the process
+   list). These commands work in bash and zsh:
+
+   ```sh
+   read -rs CUSTOM_API_KEY
+   export CUSTOM_API_KEY
+   pnpm run deploy -- --host hub.example.com
+   unset CUSTOM_API_KEY
+   ```
+
+   Secrets are sent to the Cloudflare CLI through standard input or a private
+   temporary secrets file that is always deleted; they are never passed in
+   command arguments. On the first deploy, the new Worker is created with its initial
    required secrets in the same deploy.
 
    After the deploy succeeds, the script generates the one-time bootstrap code
@@ -94,7 +107,7 @@ when you mean to change state:
   out.
 - `--rotate-connector-key` replaces `CONNECTOR_MASTER_KEY`.
 - `--replace-custom-api-key` replaces an existing `CUSTOM_API_KEY` when a new
-  key is provided.
+  key is provided in the environment (use the hidden-prompt recipe above).
 
 ## Optional Cloudflare Access
 
@@ -107,17 +120,17 @@ design v7 §9.3), so it should not be required for the owner to reach tinyBot.
 
 ## Local development only
 
-`cf dev` runs on localhost without a custom domain or `PUBLIC_HOST`. The
-Worker accepts localhost hosts in that case and refuses other hosts. Build the
-web app first so static assets exist:
+`pnpm exec cf dev` runs on localhost without a custom domain or `PUBLIC_HOST`.
+The Worker accepts localhost hosts in that case and refuses other hosts. Build
+the web app first so static assets exist:
 
 ```sh
 pnpm run build:web
 pnpm run dev:cloud
 ```
 
-The `dev:cloud` script runs `cf dev` for `@tinybot/cloud`; it runs locally
-without signing in to Cloudflare. For local sign-in testing, put
+The `dev:cloud` script runs `pnpm exec cf dev` for `@tinybot/cloud`; it runs
+locally without signing in to Cloudflare. For local sign-in testing, put
 development-only values in `packages/cloud/.dev.vars` (never commit it),
 including `SESSION_SIGNING_KEY`, `CONNECTOR_MASTER_KEY`, the SHA-256 hex digest
 of a test bootstrap code as `BOOTSTRAP_CODE_HASH`, and optionally

@@ -1,0 +1,522 @@
+# Self-host tinyBot and use it with a Mac
+
+This is one complete path from an empty setup to a bot doing useful work on your
+Mac. tinyBot runs in your own Cloudflare account. The project runs no service,
+receives no data, and has no subscription.
+
+## 1. What you need and what costs money
+
+You need:
+
+- A Cloudflare account with **Workers Paid**. Workers Free now allows
+  SQLite-backed Durable Objects, but it caps CPU time at 10 ms per invocation
+  and has daily Durable Object request and duration limits (100,000 requests
+  and 13,000 GB-s per day). tinyBot runs its agent loop and other work in
+  Workers and Durable Objects and needs more: Workers Paid gives a 30-second
+  default CPU limit per invocation (up to 5 minutes), 10,000 subrequests per
+  request, and the paid monthly allocations. Cloudflare documents these limits
+  at <https://developers.cloudflare.com/workers/platform/limits/> and
+  <https://developers.cloudflare.com/durable-objects/platform/pricing/>.
+- A domain that you own and that is hosted on Cloudflare, for example
+  `hub.example.com`. Do not use `*.workers.dev`: it is turned off and is blocked
+  in some regions.
+- An account or key with at least one model provider (Cloudflare AI Gateway,
+  Cloudflare Workers AI or a custom OpenAI-compatible API), or a ChatGPT legacy
+  token.
+- A computer for the deploy steps with Node.js 22 or newer and pnpm 10 or
+  newer.
+- For the Mac app: an Apple silicon Mac with macOS 13 or newer, Rust (`cargo`
+  and `rustc`), Node.js 22 or newer and pnpm 10 or newer. The Mac app is built
+  from source today and signed ad-hoc, which is enough for your own Mac. A
+  signed and notarized build needs an Apple Developer ID and a paid Apple
+  Developer Program membership, but that is optional for self-hosting.
+
+What costs money:
+
+- Cloudflare bills your account for the Worker, Durable Objects and any AI
+  usage on your plan. Set a spending limit in the Cloudflare dashboard under
+  **Billing → Limits**.
+- Your domain registrar bills you for the domain.
+- Your model provider bills you for your chosen connection: Cloudflare AI
+  Gateway or Workers AI uses your Cloudflare credits or provider keys; a
+  custom API is billed by its operator; the ChatGPT legacy token uses your
+  ChatGPT plan.
+- tinyBot itself is free and open source under the MIT License. The project
+  receives no payment and operates no service.
+
+### If you use a proxy such as Clash
+
+The PWA and every Mac need to reach your own domain, not `*.workers.dev`. Add
+your domain to the proxy rules. For example, in a Clash rule list:
+
+```text
+DOMAIN-SUFFIX,<domain>,PROXY
+```
+
+For `hub.example.com` that is:
+
+```text
+DOMAIN-SUFFIX,hub.example.com,PROXY
+```
+
+Use either a system proxy or TUN. Only TCP 443 is needed. tinyBot only gives
+this example; it does not change Clash or any other proxy for you.
+
+## 2. Deploy the cloud Worker
+
+Follow **[deploy.md](deploy.md)** for the deploy details. In short, it signs in
+with `pnpm exec cf auth login`, asks for a hostname such as `hub.example.com`,
+builds the web app, stores the generated secrets, binds that custom domain,
+disables `workers.dev`, and checks the account. It prints a one-time setup link like this:
+
+```text
+https://hub.example.com/setup#<one-time-code>
+```
+
+Finish the deploy guide, set the spending limit it reminds you about, and keep
+that setup link. It works once.
+
+## 3. First sign-in
+
+1. Open the setup link on the phone or computer you want to use first.
+2. On the **Sign in to tinyBot** page, enter a **Device name** (for example
+   `My phone`) and check that the **One-time code** field is filled in. If it is
+   empty, paste the part after `#` from the link.
+3. Click **Sign in this device**. The browser is signed in and opens tinyBot.
+   A device invite can be made later from **Settings → Devices**.
+
+The browser now shows **Create your first bot**.
+
+1. Enter a **Bot name**, for example `Sunny`.
+2. Choose a **Colour**: Mint Deep, Apricot, Citron or Honey.
+3. Under **Model connection**, choose the connection you want to set up. You
+   can change it later.
+4. Click **Create bot**.
+
+## 4. Choose a model connection and send a message
+
+Open **Settings → Model**. You have three choices. tinyBot does not fall back
+from one connection to another automatically, so choose the one you configured
+and select it for your bot with **Use for \<bot\>** or the tick next to the
+connection.
+
+### Option A: Cloudflare AI Gateway
+
+1. In the Cloudflare dashboard, create an AI Gateway. Add a provider key under
+   its **default** alias, or enable Unified Billing so Cloudflare credits pay
+   for usage.
+2. In tinyBot open **Settings → Model → Cloudflare AI Gateway**.
+3. Enter **Gateway ID** (for example `default`) and **Model ID** (for example
+   `@cf/deepseek-ai/deepseek-v4.1-flash-1017` or `provider/model`).
+4. Click **Save gateway**. A ready connection shows **Ready**.
+
+The Worker uses its Cloudflare AI binding; you do not need a separate
+Cloudflare API token in tinyBot. `@cf/...` models need no provider key and are
+billed as Workers AI usage on your Cloudflare account. The pinned Pi package
+knows `@cf/deepseek-ai/deepseek-v4.1-flash-1017` as a model that accepts both
+text and images; a model ID it does not recognise is treated as text only, and
+**Screen** needs a model that accepts images so the bot can see screenshots.
+
+### Option B: Custom OpenAI-compatible API
+
+The API key is a Worker secret, not a field in the web app. Do not put it in a
+command-line flag: flags appear in shell history and the process list. Fill
+`CUSTOM_API_KEY` from a hidden prompt, export it for the deploy, then clear it.
+These commands work in both bash and zsh:
+
+```sh
+read -rs CUSTOM_API_KEY
+export CUSTOM_API_KEY
+pnpm run deploy -- --host hub.example.com
+unset CUSTOM_API_KEY
+```
+
+Replace `hub.example.com` with your hostname. `read -rs` does not echo the key,
+and the deploy script passes it to the Cloudflare CLI through standard input or
+a private temporary secrets file, never in command arguments. From the
+repository root you can also run `pnpm exec cf workers secrets update
+CUSTOM_API_KEY --worker tinybot-cloud` to update the Worker secret directly.
+
+1. The endpoint must be a public HTTPS address reachable from Cloudflare.
+   Localhost and private LAN addresses need a public tunnel or proxy.
+2. In tinyBot open **Settings → Model → Custom OpenAI-compatible API**.
+3. Enter **Base endpoint URL** (for example `https://llm.example.com/v1`) and
+   **Model ID**, then click **Save custom API**.
+4. A successful save shows **Saved. Settings stored and CUSTOM_API_KEY is
+   present in Workers Secrets.** with status **Key stored**.
+
+To replace an existing key later, use the same hidden-prompt commands with
+`--replace-custom-api-key` added to `pnpm run deploy` (or update the Worker
+secret as above), then reload the page.
+
+### Option C: ChatGPT (legacy token)
+
+This is marked **Unofficial connection** in the app: terms and availability can
+change, usage counts against your ChatGPT plan, and this remote setup is
+outside OpenAI's supported local sign-in route.
+
+1. In tinyBot open **Settings → Model → ChatGPT (legacy token)**.
+2. Fill in **Access token** (required), and optionally **Refresh token**,
+   **Account ID** and **Model ID**.
+3. Click **Connect ChatGPT**.
+4. A connected connection shows **Connected** and says **Connected. The
+   ChatGPT token is saved encrypted and never shown again.**
+
+Use **Refresh token** to refresh it, **Replace token** to enter a new one, or
+**Reconnect ChatGPT** when it shows **Expired**.
+
+### Send your first message
+
+1. Open your bot's chat. The message box says **Message \<bot\>…**.
+2. Type a short request, such as `Say hello in one short sentence.` and press
+   Enter, or click the round send button (its label is **Send message**).
+   Shift+Enter adds a new line. A message can be up to 20,000 characters.
+3. While the bot works you see **Working**, with **Pause** and **Stop** buttons.
+   If a message cannot run, a **Nothing ran** notice explains why and keeps
+   your text; its button takes you to the place to fix it.
+
+## 5. Install the Mac app
+
+Follow **[install-macos.md](install-macos.md)**. It covers the Apple silicon
+build, installing `tinyBot.app` in `Applications`, the ad-hoc macOS warning,
+Accessibility and Screen Recording, and uninstall. The pinned `cua-driver` is
+built into the app; do not install it separately.
+
+## 6. Pair your Mac
+
+1. In the tinyBot web app, click **Computers** in the sidebar and then
+   **Add computer**.
+2. The **Add computer** sheet shows the **Hub address** with **Copy address**
+   and a six-digit one-time code. The code is valid for 10 minutes and can be
+   used once. If it says **Code expired**, click **Create a new code**.
+3. On the Mac, open tinyBot. The first time, it is not paired and opens the
+   settings window on the **Connect this computer** form. Enter the **Hub
+   address** (for example `https://hub.example.com`) and the **Pairing code**
+   (the spacer is optional), then click **Pair this computer**.
+
+The pairing form is in the tinyBot window on the Mac. The tray menu has
+**Stop**, **Resume**, **Open settings** and **Quit**, not a separate pairing
+entry.
+
+When pairing succeeds the Mac shows **Paired. The node is connecting now.** and
+its status becomes **Online**. Back in the web app the computer appears under
+**Computers** after it pairs; there is no separate approval click in this
+version. Every bot can use every paired computer by default.
+
+Open the computer in the web app to rename it (**Computer name**, then **Save
+name**) or **Remove computer**. A computer name must start with a lowercase
+letter and use at most 16 lowercase letters, numbers or hyphens. If you remove
+it in the web app, also click **Unpair…** on the Mac to clear the local
+credentials.
+
+## 7. Choose what the Mac may do
+
+All local permissions live only on the Mac. Opening the web app or having a
+Cloudflare account cannot change them. Every group starts off. From the tray
+choose **Open settings** (or double-click the tray icon) and turn on only what
+your task needs. Each change saves automatically on that Mac.
+
+### Screen
+
+Turn on the **Screen** switch. When Screen is on, a bot can do anything on this
+computer that you can, so turn it on only when you need it.
+
+On macOS the **Accessibility** and **Screen Recording** rows show **Missing**
+or **Granted**. Click **Request Accessibility** and **Request Screen
+Recording**, and follow the prompts. You can also open **System Settings →
+Privacy & Security** and turn on `tinyBot` under both lists. Return to the
+tinyBot window; it checks again when it comes to the front. The status line
+shows one of:
+
+- **Screen driver is ready.**
+- **Screen driver is starting…**
+- **Screen driver needs macOS permissions.**
+- **Screen driver failed.**
+- **Screen driver is off.**
+- **Screen is off while paused. Press Resume to start it again.**
+
+Only `tinyBot` should appear in those two macOS lists. After rebuilding the
+ad-hoc app you may need to grant both permissions again.
+
+### Folders
+
+Click **Add folder…** and choose a folder. New folders start as **Read-only**;
+change the dropdown to **Read-write** if the bot may change files. The alias is
+the short name the bot uses for the folder; it cannot be empty, contain spaces
+or `:` `/` `\`, or duplicate another alias. Click **Remove** to take a folder
+out. Read-write folders can also be working directories for commands and local
+agents.
+
+File reads, writes and listings return at most 1 MiB per call, and binary files
+are not returned as text. Tool calls that touch credential folders such as
+`~/.ssh`, `~/.codex` and `~/.claude` are rejected with **credential directory
+hard reject: path overlaps a protected credential directory**.
+
+### Commands
+
+Turn on the **Commands** switch, type a command name in **Command name, e.g.
+git**, and click **Add**. Only names on this list can run, and they run
+directly without a shell; paths and shell characters are rejected. Click
+**Remove** to remove a name. The app warns:
+
+> Warning: python, npm, git, cargo and similar tools can run any code as you.
+> Only allow commands you trust.
+
+A command runs in a read-write folder and stops after 10 minutes by default.
+Output is capped at 64 KiB. If a name is not found, the result says
+**command '\<name\>' was not found on PATH. Check that it is installed on this
+computer.**
+
+### Codex and Claude
+
+**Codex** and **Claude** are separate switches. Each card says **Found on this
+computer** or **Not found on this computer** for the `codex` or `claude`
+command on your PATH. tinyBot never reads or stores their login; install and
+sign in to the CLI yourself. Both use your own subscription and quota. Codex
+writes stay in the working folder, but Codex can still read files you can read.
+A local agent runs in a read-write folder and stops after 30 minutes by
+default; its output text is capped at 64 KiB.
+
+### Start at login, activity, and About
+
+- **Start at login** is off by default. Turn it on if you want tinyBot to open
+  when you sign in to the Mac.
+- **Recent activity** is newest-first from this computer's local audit log. It
+  is never uploaded. Click **Refresh** to reload it.
+- **About** shows the desktop node version and the MIT License line. Click
+  **Show notices** to load the full third-party notices and license texts in a
+  scrollable, selectable box, and **Hide notices** to close it.
+
+### Stop, Resume and Unpair
+
+The tray status is **Not paired**, **Offline**, **Online**, **Working**, or
+**Paused**. The tray menu has **Stop**, **Resume**, **Open settings** and
+**Quit**. **Stop** kills running work on this Mac at once and pauses it until
+you click **Resume** on the same Mac; the web app cannot resume it. **Quit**
+stops the node and the embedded driver. **Unpair…** in the window stops the
+node, removes the local key and credentials, and leaves the rest of the local
+settings file in place; also remove the computer in the web app.
+
+## 8. Try one useful task
+
+1. Add the folder you want the bot to work with and choose **Read-only** or
+   **Read-write**.
+2. In the web app, open your bot and make sure it uses your configured model
+   connection and that the Mac shows **Online** under **Computers**.
+3. Send a request such as `List the files in my project folder and summarize
+   what this project is.` or `Create a notes.txt file in my project folder with
+   three next steps.`
+
+For a task that needs more, turn on the matching group on the Mac first:
+**Folders** for files, **Commands** for an allowlisted program, **Codex** or
+**Claude** for a local agent CLI, and **Screen** for clicking and typing in
+apps. The model chooses which paired computer to use. If a pinned computer is
+offline, the app says `\<computer\> is offline. It stays pinned for \<bot\>.`
+Every tool call is still checked against the Mac's local settings; a rejected
+call is recorded in **Recent activity**.
+
+## 9. Add a routine
+
+Open **Routines** from the sidebar, from the **Routines** button in the header,
+or from **Settings → Routines**. If you have more than one bot, choose its tab.
+
+1. Click **New routine for \<bot\>**.
+2. Enter **Routine name** and **Prompt**.
+3. Choose a schedule: **Once**, **Every day**, **Chosen weekdays**, **Day of
+   month**, or **Every N minutes or hours**. Fill in the date/time, weekday
+   buttons or interval. The shortest interval is 15 minutes.
+4. **Time zone** defaults to this browser's time zone. Keep it or enter an IANA
+   name such as `Europe/Berlin`.
+5. Click **Create routine**. Use **Edit** and **Save routine** to change it.
+
+Each routine has its own chat. The list shows **Active**, **Paused**, or
+**Done** (for a finished one-off), its schedule in words, its next run, and
+**Last result** with a reason when one exists. Use **Open chat**, **Run now**,
+**Pause**/**Resume**, **Edit**, or **Delete** (then **Delete routine**; its
+chat stays in the Hub).
+
+Limits and behaviour:
+
+- A bot can have up to 50 routines. A one-off time must be in the future.
+- A routine runs without you present. If the Hub was down, an occurrence less
+  than an hour late runs once; an older one is skipped and shown with a reason.
+- If the bot is busy, the occurrence retries about every 30 seconds for up to
+  30 minutes, then is skipped.
+- Routine runs cannot create or change routines, and they refuse connector
+  tools that are set to **Ask**.
+
+If **Run now** finds the bot busy, the app says **This bot is busy, so the
+routine did not run. Try again when the bot is free.**
+
+## 10. Add a connector
+
+Remote HTTP MCP connectors are available from **Settings → Connectors**.
+
+1. Under **Add connector**, enter **Connector name** (1–80 characters) and
+   **Connector address** (a public HTTPS address such as
+   `https://mcp.example.com/mcp`). OAuth sign-in is not supported in this
+   version.
+2. Choose **No auth**, **Access token**, or **Custom header**. For **Access
+   token**, enter the token. For **Custom header**, enter **Header name** and
+   **Header value**. Secrets are encrypted in the Hub and never shown again.
+3. Click **Add connector**. The app says **Connector saved. Open it to test and
+   refresh its tools.**
+4. Open the connector you saved and click **Test and refresh tools**. It lists
+   up to 100 tools; descriptions are shortened to 1 KB. If the test fails, the
+   error appears at the top of the connector.
+5. Under **Bots and tools**, switch the connector **On** for the bot you want.
+   Each tool has three choices: **Off**, **Ask**, or **Allow**. Every tool,
+   including read-only tools, starts at **Ask**. If the tool list has not been
+   tested yet, the app asks you to test and refresh first.
+6. When a bot calls an **Ask** tool, the chat shows an **Approval needed** card
+   with **Allow once**, **Always allow**, and **Deny**. Always allow changes
+   that bot's tool setting to **Allow**. Pending approvals expire after 24
+   hours or when the run is stopped. Connector results return at most 64 KB of
+   text, and a request has a 60-second deadline.
+
+Click **Remove connector** (then **Remove connector** again to confirm) to
+delete its stored secret, tools, and per-bot switches.
+
+## 11. Troubleshooting
+
+These are messages the app really shows. Check the page or the Mac window
+named in the message first.
+
+**Sign-in and connection**
+
+- **That setup code is invalid or already used.** The setup link is one-time.
+  Run `pnpm run deploy -- --new-bootstrap` to print a fresh one-time link.
+- **That invite is invalid, expired or already used.** Invites last 10 minutes
+  and work once. Create a new one in **Settings → Devices → Create invite
+  link**.
+- **Too many attempts. Try again shortly.** Wait a minute, then try the sign-in
+  again.
+- **Open this page on the tinyBot address.** Open the page on your custom
+  domain (`https://hub.example.com`), not another host or `workers.dev`.
+- **Network error. Try again.** or **Can’t reach tinyBot** / **Network error.
+  Check your connection.** Check your internet, your proxy rule and the custom
+  domain, then click **Reload** or **Try again**.
+- **Offline — reconnecting when your connection returns.** or **Reconnecting to
+  the live stream…** The chat reconnects by itself; check your proxy or network
+  if it stays there.
+
+**Pairing the Mac**
+
+- **Enter the Hub address, for example https://tinybot.example.com.** or **The
+  Hub address must start with http:// or https://.** or **The Hub address must
+  not include a query string or fragment.** Enter only the base address, for
+  example `https://hub.example.com`.
+- **That pairing code is wrong or has already been used. Create a new code in
+  the tinyBot web app and try again.** Codes are one-time. Create a new code.
+- **That pairing code has expired. Create a new code in the tinyBot web app
+  and try again.** Codes last 10 minutes. Create a new code.
+- **Too many pairing attempts. Wait a minute and try again.** Wait a minute.
+- **Could not reach the Hub at \<address\>. Check the address and your
+  connection, then try again.** Check the address, proxy rule and that the site
+  opens in a browser on the same Mac.
+- **This computer is already paired. Unpair it first to pair again.** Click
+  **Unpair…** in the Mac window, then pair again.
+- **The Hub at \<address\> did not accept pairing. Check the Hub address and
+  try again.** Check that you are using the same address as the web app.
+
+**Model connections and sending**
+
+- **No cloud connection is configured. Set one up in Settings → Model, then
+  send again.** or **No cloud connection is ready. Open one below to configure
+  it, then choose it for \<bot\>.** Configure one of the three connections and
+  select it for the bot.
+- **Configure Cloudflare AI Gateway in Settings → Model, then send again.**
+  Enter a Gateway ID and Model ID, then click **Save gateway**.
+- **Cloudflare AI Gateway is unreachable. Check the gateway ID in Settings →
+  Model, then send again.** Check that the Worker has its `AI` binding and that
+  the Gateway ID exists in your Cloudflare account.
+- **Cloudflare AI Gateway rejected the request. Check the gateway model and
+  provider keys, then send again.** Check that the model ID is allowed and the
+  provider key is stored under the Gateway's `default` alias (or credits are
+  available).
+- **Connect ChatGPT in Settings → Model, then send again.** Enter a token and
+  click **Connect ChatGPT**.
+- **Your ChatGPT connection expired. Reconnect ChatGPT in Settings → Model,
+  then send again.** Enter a fresh token with **Replace token** / **Reconnect
+  ChatGPT**, or click **Refresh token**.
+- **Configure the custom API in Settings → Model, then send again.** Enter both
+  a public HTTPS **Base endpoint URL** and **Model ID**.
+- **Save a key for the custom API in Settings → Model, then send again.** or
+  **Saved. CUSTOM_API_KEY is missing. Set it as a Worker secret: fill
+  CUSTOM_API_KEY from a hidden prompt and run
+  `pnpm run deploy -- --host hub.example.com`, or run
+  `pnpm exec cf workers secrets update CUSTOM_API_KEY --worker tinybot-cloud`,
+  then reload.** Store the secret with the hidden-prompt recipe above, then
+  reload the page.
+- **The custom endpoint is unreachable. Check the endpoint in Settings →
+  Model, then send again.** or **Saved, but the endpoint is unreachable from
+  Cloudflare.** Check that the URL is public HTTPS and reachable from
+  Cloudflare.
+- **The custom endpoint rejected the key. Replace it in Settings → Model, then
+  send again.** or **Saved, but the endpoint rejected the key. Replace the
+  Worker secret.** Replace `CUSTOM_API_KEY`.
+- **This bot is already running a task. Stop it or wait for it to finish.**
+  Click **Open the running session**, then wait or press **Stop**.
+
+**Mac permissions and local tools**
+
+- **Screen driver needs macOS permissions.** Grant **Accessibility** and
+  **Screen Recording** as in step 7. If a row still says **Missing**, click
+  **Request Accessibility** or **Request Screen Recording** again.
+- **cua-driver needs permission: Accessibility, Screen Recording** or
+  **cua-driver is starting or restarting; retry shortly**. Grant the missing
+  permission or wait a few seconds for the driver to start.
+- **cua-driver binary not found next to the app** means the app was built
+  without the bundled helper. Rebuild with `pnpm run package:macos` as described
+  in [install-macos.md](install-macos.md).
+- **settings.toml could not be read.** Everything is off until the file is
+  fixed. Fix the file, click **Reload**, or change a control and confirm
+  **Overwrite settings.toml** (which replaces the broken file with your
+  changes).
+- **credential directory hard reject: path overlaps a protected credential
+  directory**. Remove the credential folder (or its parent) from the allowed
+  folders.
+- **folders group is off (fs_read is not open)** or **folders group has no rw
+  folder (fs_write is not open)**. Add a folder, and for writes set it to
+  **Read-write**.
+- **commands group is off (run_exec is not open)** or **command '\<name\>' is
+  not in the local allowlist (allowed: …)**. Turn on **Commands** and add that
+  exact command name.
+- **command '\<name\>' was not found on PATH. Check that it is installed on
+  this computer.** Install it, or open a new terminal and check the name.
+- **command timed out after 10 minute(s) and was killed**. The command hit the
+  default timeout; split the work or run a shorter command.
+- **codex is not installed on this computer or not found on PATH. Install
+  Codex CLI on this computer, then try again.** or **claude is not installed on
+  this computer or not found on PATH. Install Claude Code on this computer,
+  then try again.** Install the CLI on the Mac and make sure it is on PATH; the
+  Codex and Claude cards must say **Found on this computer**.
+- **codex is not signed in on this computer. Open a terminal and run `codex
+  login`, then try again.** or **claude is not signed in on this computer.
+  Open a terminal and run `claude` and sign in, then try again.** Sign in to
+  that CLI yourself, then retry.
+
+**Routines and connectors**
+
+- **The shortest interval is 15 minutes.** or **every schedule must be at
+  least 15 minutes**. Choose an interval of 15 minutes or more.
+- **once schedule must be in the future**. Pick a later date and time.
+- **bot already has 50 routines**. Delete or finish an active routine first.
+  Finished one-off routines do not count.
+- **The connector server requires OAuth sign-in, which is not supported in
+  this version. Add an access token or one custom header instead.** Choose
+  **Access token** or **Custom header** on the connector and save a new secret.
+- **The connector server refused the saved access token or header.** Check or
+  replace the connector's token or header value.
+- **The connector server could not be reached.** Check the public HTTPS
+  address and that the server is online.
+- **Connector call timed out after 60s.** The connector server took longer
+  than the 60-second deadline.
+- **connector address: address must be a public HTTPS address, not localhost or
+  a private network**. Use a public HTTPS address.
+- **Test and refresh tools before choosing an Off, Ask, or Allow policy.** Run
+  **Test and refresh tools** first; the tool list appears after that.
+
+For local problems, open **Recent activity** on the Mac and click **Refresh** to
+see the latest tool result. The full local log is
+`~/Library/Application Support/tinyBot/audit.jsonl`.

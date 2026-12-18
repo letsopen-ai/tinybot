@@ -278,6 +278,8 @@ describe("deploy script", () => {
     expect(stdout).toContain("- Host: hub.example.test");
     expect(stdout).toContain("Would build the web app");
     expect(stdout).toContain("BOOTSTRAP_CODE_HASH");
+    expect(stdout).toContain("Workers Paid");
+    expect(stdout).toContain("10 ms");
     expect(stdout).toContain("spending limit");
     expect(setupLink(stdout)).toBeNull();
     const state = readState();
@@ -328,6 +330,20 @@ describe("deploy script", () => {
     expect(deployRecord.publicHost).toBe("hub.example.test");
     expect(deployRecord.secretsFile).toBeNull();
     expect(stdout).toContain("Deployed hub.example.test with workers.dev disabled.");
+  });
+
+  it("reads the custom API key from the CUSTOM_API_KEY environment", () => {
+    resetState();
+    const envKey = "env-key-12345";
+    const result = runDeploy(["--host", "hub.example.test"], {
+      env: { CUSTOM_API_KEY: envKey },
+    });
+    expect(result.status).toBe(0);
+    const state = readState();
+    expect(state.secrets.CUSTOM_API_KEY).toBe(envKey);
+    expect(String(result.stdout)).not.toContain(envKey);
+    expect(String(result.stderr)).not.toContain(envKey);
+    expect(secretPutCalls(state).every((args) => !args.includes(envKey))).toBe(true);
   });
 
   it("makes the first deploy work when the Worker does not exist yet", () => {
