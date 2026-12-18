@@ -4103,6 +4103,7 @@ dependencies = [
  "ed25519-dalek",
  "futures-util",
  "keyring",
+ "libc",
  "rand 0.8.8",
  "rcgen",
  "reqwest 0.12.28",
@@ -4120,6 +4121,7 @@ dependencies = [
  "toml",
  "url",
  "webpki-roots 0.26.11",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
