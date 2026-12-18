@@ -14,8 +14,7 @@ use crate::policy::{Decision, LocalPolicy, ToolSnapshot};
 use super::cua::{CuaAvailability, CuaTool};
 use super::folders::{FolderAccess, authorize_path, authorize_rw_directory};
 use super::settings::{
-    FolderMode, ScreenSettings, Settings, SettingsState, SettingsStatus, contains_shell_control,
-    load_settings, validate_command_name,
+    FolderMode, Settings, SettingsState, SettingsStatus, load_settings, validate_command_name,
 };
 use super::tools::{
     AGENT_CLAUDE, AGENT_CODEX, FS_LIST, FS_READ, FS_WRITE, RUN_EXEC, build_snapshot,
@@ -196,6 +195,9 @@ impl PermissionEngine {
         if settings.folders.is_empty() {
             return reject("folders group is off (fs_list is not open)");
         }
+        if let Err(reason) = reject_unknown_keys(args, &["path"]) {
+            return reject(reason);
+        }
         match optional_string(args, "path") {
             Ok(None) => Decision::Allow,
             Ok(Some(raw_path)) => {
@@ -218,6 +220,9 @@ impl PermissionEngine {
     fn evaluate_fs_read(&self, settings: &Settings, args: &Map<String, Value>) -> Decision {
         if settings.folders.is_empty() {
             return reject("folders group is off (fs_read is not open)");
+        }
+        if let Err(reason) = reject_unknown_keys(args, &["path"]) {
+            return reject(reason);
         }
         let raw_path = match required_string(args, "path") {
             Ok(path) => path,
@@ -244,14 +249,15 @@ impl PermissionEngine {
         {
             return reject("folders group has no rw folder (fs_write is not open)");
         }
+        if let Err(reason) = reject_unknown_keys(args, &["path", "content"]) {
+            return reject(reason);
+        }
         let raw_path = match required_string(args, "path") {
             Ok(path) => path,
             Err(reason) => return reject(reason),
         };
-        if let Some(content) = args.get("content")
-            && !content.is_string()
-        {
-            return reject("argument 'content' must be a string");
+        if let Err(reason) = required_string(args, "content") {
+            return reject(reason);
         }
         match authorize_path(
             &settings.folders,
@@ -300,10 +306,8 @@ impl PermissionEngine {
         match optional_string_array(args, "args") {
             Ok(argv) => {
                 for argument in &argv {
-                    if argument.contains('\0') || contains_shell_control(argument) {
-                        return reject(
-                            "argument contains shell metacharacters; argv is never shell-interpreted",
-                        );
+                    if argument.contains('\0') {
+                        return reject("argument contains a NUL byte");
                     }
                 }
             }
@@ -352,7 +356,7 @@ impl PermissionEngine {
         &self,
         settings: &Settings,
         tool_name: &str,
-        args: &Map<String, Value>,
+        _args: &Map<String, Value>,
     ) -> Decision {
         if !settings.screen.enabled {
             return reject(format!(
@@ -366,9 +370,6 @@ impl PermissionEngine {
             .any(|tool| tool.name == tool_name && !tool.is_filtered_out())
         {
             return reject(format!("unknown or closed tool '{tool_name}'"));
-        }
-        if let Err(reason) = evaluate_app_policy(&settings.screen, tool_name, args) {
-            return reject(reason);
         }
         Decision::Allow
     }
@@ -445,80 +446,6 @@ fn reject_unknown_keys(args: &Map<String, Value>, allowed: &[&str]) -> Result<()
     for key in args.keys() {
         if !allowed.contains(&key.as_str()) {
             return Err(format!("unexpected argument '{key}'"));
-        }
-    }
-    Ok(())
-}
-
-const TARGET_APP_KEYS: &[&str] = &[
-    "app",
-    "app_name",
-    "application",
-    "bundle_id",
-    "bundle_identifier",
-    "target_app",
-    "process_name",
-];
-
-fn extract_target_app(args: &Map<String, Value>) -> Result<Option<&str>, String> {
-    for key in TARGET_APP_KEYS {
-        match args.get(*key) {
-            None | Some(Value::Null) => {}
-            Some(Value::String(value)) if value.trim().is_empty() => {}
-            Some(Value::String(value)) => return Ok(Some(value.as_str())),
-            Some(_) => {
-                return Err(format!(
-                    "argument '{key}' must be a string when identifying a target app"
-                ));
-            }
-        }
-    }
-    Ok(None)
-}
-
-fn evaluate_app_policy(
-    screen: &ScreenSettings,
-    tool_name: &str,
-    args: &Map<String, Value>,
-) -> Result<(), String> {
-    let target = extract_target_app(args)?;
-    if screen.apps_allow.is_empty() && screen.apps_deny.is_empty() {
-        return Ok(());
-    }
-    // run_script targets arbitrary apps through opaque JavaScript; it cannot be
-    // checked against a top-level target app (G-cua report §4.4).
-    if tool_name == "run_script" {
-        return Err(
-            "run_script is not available while screen apps_allow/apps_deny is configured"
-                .to_string(),
-        );
-    }
-    let Some(target) = target else {
-        if !screen.apps_allow.is_empty() {
-            return Err(format!(
-                "cannot identify a target app for '{tool_name}' while apps_allow is configured"
-            ));
-        }
-        return Ok(());
-    };
-    let normalized = target.to_ascii_lowercase();
-    for denied in &screen.apps_deny {
-        let denied_lower = denied.to_ascii_lowercase();
-        if normalized == denied_lower || normalized.contains(&denied_lower) {
-            return Err(format!(
-                "target app '{target}' matches apps_deny entry '{denied}'"
-            ));
-        }
-    }
-    if !screen.apps_allow.is_empty() {
-        let allowed = screen.apps_allow.iter().any(|entry| {
-            let entry_lower = entry.to_ascii_lowercase();
-            normalized == entry_lower || normalized.contains(&entry_lower)
-        });
-        if !allowed {
-            return Err(format!(
-                "target app '{target}' is not in the local apps_allow list"
-            ));
         }
     }
     Ok(())

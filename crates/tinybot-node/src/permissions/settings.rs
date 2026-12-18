@@ -18,7 +18,6 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_CONCURRENCY: usize = 1;
 pub const DEFAULT_RUN_TIMEOUT_MIN: u32 = 10;
 pub const DEFAULT_AGENT_TIMEOUT_MIN: u32 = 30;
-pub const DEFAULT_APPS_DENY: &[&str] = &["1Password", "Keychain Access"];
 
 const SETTINGS_FILE_NAME: &str = "settings.toml";
 
@@ -48,29 +47,10 @@ impl Default for LimitsSettings {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ScreenSettings {
     pub enabled: bool,
-    pub apps_allow: Vec<String>,
-    pub apps_deny: Vec<String>,
-}
-
-impl Default for ScreenSettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            apps_allow: Vec::new(),
-            apps_deny: default_apps_deny(),
-        }
-    }
-}
-
-fn default_apps_deny() -> Vec<String> {
-    DEFAULT_APPS_DENY
-        .iter()
-        .map(|value| (*value).to_string())
-        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -251,20 +231,6 @@ pub fn validate_settings(settings: &Settings) -> Result<(), String> {
         return Err("settings file is invalid: agents.timeout_min must be at least 1".to_string());
     }
 
-    for app in settings
-        .screen
-        .apps_allow
-        .iter()
-        .chain(settings.screen.apps_deny.iter())
-    {
-        if app.trim().is_empty() || app.contains('\0') {
-            return Err(
-                "settings file is invalid: screen app entries must be non-empty strings"
-                    .to_string(),
-            );
-        }
-    }
-
     let mut aliases = BTreeSet::new();
     for (index, folder) in settings.folders.iter().enumerate() {
         validate_folder_entry(index, folder, &mut aliases)?;
@@ -349,18 +315,6 @@ pub fn is_shell_metachar(ch: char) -> bool {
             | '\n'
             | '\r'
     )
-}
-
-/// Shell control characters rejected in `run_exec` argv elements. Arguments
-/// are already passed as separate argv entries without a shell; rejecting
-/// these as well keeps the malicious-caller gate fail-closed.
-pub fn contains_shell_control(value: &str) -> bool {
-    value.chars().any(|ch| {
-        matches!(
-            ch,
-            ';' | '&' | '|' | '$' | '`' | '<' | '>' | '(' | ')' | '{' | '}' | '\n' | '\r' | '\0'
-        )
-    })
 }
 
 /// A command name in `run.allow` (and the `cmd` argument) must be a plain

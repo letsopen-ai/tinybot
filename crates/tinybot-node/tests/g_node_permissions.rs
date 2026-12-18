@@ -123,16 +123,9 @@ fn empty_settings() -> Settings {
     Settings::default()
 }
 
-fn screen_on(apps_allow: &[&str], apps_deny: &[&str]) -> Settings {
+fn screen_on() -> Settings {
     Settings {
-        screen: ScreenSettings {
-            enabled: true,
-            apps_allow: apps_allow
-                .iter()
-                .map(|value| (*value).to_string())
-                .collect(),
-            apps_deny: apps_deny.iter().map(|value| (*value).to_string()).collect(),
-        },
+        screen: ScreenSettings { enabled: true },
         ..Default::default()
     }
 }
@@ -277,7 +270,7 @@ fn default_missing_and_empty_settings_close_every_group() {
 #[test]
 fn fail_closed_on_bad_files_and_never_retains_last_good_settings() {
     let fixture = Fixture::new("fail-closed");
-    let mut settings = screen_on(&[], &[]);
+    let mut settings = screen_on();
     settings.folders = vec![FolderSettings {
         alias: "proj".to_string(),
         path: fixture.project_path(),
@@ -414,7 +407,7 @@ fn closed_groups_reject_their_tools_and_unknown_tools() {
     );
 
     // Enabling screen exposes the injected cua tool but still rejects unknown tools.
-    let mut settings = screen_on(&[], &[]);
+    let mut settings = screen_on();
     settings.folders = vec![];
     fixture.write_settings(&settings);
     engine.set_cua_tools(
@@ -663,6 +656,107 @@ fn folder_paths_defeat_traversal_symlinks_prefix_tricks_and_credential_dirs() {
 }
 
 #[test]
+fn fs_tools_reject_unknown_arguments_and_fs_write_requires_content() {
+    let fixture = Fixture::new("fs-arguments");
+    let settings = folders_settings(vec![("proj", &fixture.project_path(), FolderMode::Rw)]);
+    let engine = fixture.engine_with(&settings);
+
+    assert_allow(
+        engine.evaluate("fs_list", Some(&args(json!({"path": "proj:/"})))),
+        "fs_list path",
+    );
+    assert_reject(
+        engine.evaluate(
+            "fs_list",
+            Some(&args(json!({"path": "proj:/", "extra": 1}))),
+        ),
+        "fs_list unknown argument",
+    );
+    assert_reject(
+        engine.evaluate(
+            "fs_read",
+            Some(&args(json!({"path": "proj:/inside.txt", "extra": 1}))),
+        ),
+        "fs_read unknown argument",
+    );
+    assert_reject(
+        engine.evaluate(
+            "fs_write",
+            Some(&args(
+                json!({"path": "proj:/new.txt", "content": "x", "extra": 1}),
+            )),
+        ),
+        "fs_write unknown argument",
+    );
+    assert_reject(
+        engine.evaluate("fs_write", Some(&args(json!({"path": "proj:/new.txt"})))),
+        "fs_write missing content",
+    );
+    assert_reject(
+        engine.evaluate(
+            "fs_write",
+            Some(&args(json!({"path": "proj:/new.txt", "content": 5}))),
+        ),
+        "fs_write non-string content",
+    );
+    assert_allow(
+        engine.evaluate(
+            "fs_write",
+            Some(&args(json!({"path": "proj:/new.txt", "content": ""}))),
+        ),
+        "fs_write empty content",
+    );
+}
+
+#[test]
+fn read_only_folder_inside_rw_folder_is_not_writable_by_case_change() {
+    let fixture = Fixture::new("nested-case");
+    let private = fixture.project.join("private");
+    fs::create_dir_all(&private).expect("create nested read-only folder");
+    fs::write(private.join("secret.txt"), "nested secret").expect("write nested file");
+    let settings = folders_settings(vec![
+        ("p", &fixture.project_path(), FolderMode::Rw),
+        ("p-ro", &private.to_string_lossy(), FolderMode::Ro),
+    ]);
+    let engine = fixture.engine_with(&settings);
+
+    assert_allow(
+        engine.evaluate(
+            "fs_read",
+            Some(&args(json!({"path": "p:/private/secret.txt"}))),
+        ),
+        "nested read-only folder is readable",
+    );
+    let reason = assert_reject(
+        engine.evaluate(
+            "fs_write",
+            Some(&args(json!({"path": "p:/private/new.txt", "content": "x"}))),
+        ),
+        "nested read-only folder exact case",
+    );
+    assert!(reason.contains("read-only"), "unexpected reason: {reason}");
+
+    // On a case-insensitive disk `PRIVATE` is the same real directory as
+    // `private`; the resolved path must compare against the on-disk name. On a
+    // case-sensitive disk `PRIVATE` is a different new directory under the rw
+    // root, so the answer is allowed. The test therefore runs on both.
+    let uppercase_exists = fixture.project.join("PRIVATE").exists();
+    let decision = engine.evaluate(
+        "fs_write",
+        Some(&args(json!({"path": "p:/PRIVATE/new.txt", "content": "x"}))),
+    );
+    if uppercase_exists {
+        let reason = assert_reject(decision, "nested read-only folder changed case");
+        assert!(reason.contains("read-only"), "unexpected reason: {reason}");
+    } else {
+        assert_allow(
+            decision,
+            "distinct uppercase directory on case-sensitive disk",
+        );
+    }
+}
+
+#[test]
 fn run_exec_uses_allowlist_argv_and_rejects_injection() {
     let fixture = Fixture::new("run");
     let mut settings = run_settings(&["git", "echo"]);
@@ -695,6 +789,17 @@ fn run_exec_uses_allowlist_argv_and_rejects_injection() {
             Some(&args(json!({"cmd": "git", "cwd": "proj:/"}))),
         ),
         "allowlisted command without args",
+    );
+    assert_allow(
+        engine.evaluate(
+            "run_exec",
+            Some(&args(json!({
+                "cmd": "git",
+                "args": ["commit", "-m", "feat(web): x; $(echo hi)"],
+                "cwd": "proj:/"
+            }))),
+        ),
+        "shell characters in argv are literal, not rejected",
     );
 
     let outside_reason = assert_reject(
@@ -729,14 +834,6 @@ fn run_exec_uses_allowlist_argv_and_rejects_injection() {
     }
 
     for (label, arguments) in [
-        (
-            "shell meta in args",
-            json!({"cmd": "git", "args": ["status;", "touch /tmp/pwned"], "cwd": "proj:/"}),
-        ),
-        (
-            "subshell meta in args",
-            json!({"cmd": "git", "args": ["$(touch /tmp/pwned)"], "cwd": "proj:/"}),
-        ),
         (
             "NUL in args",
             json!({"cmd": "git", "args": ["a\0b"], "cwd": "proj:/"}),
@@ -889,7 +986,7 @@ fn agents_are_enabled_one_by_one_and_require_rw_cwd() {
 #[test]
 fn reporting_lists_only_open_tools_with_kinds_readonly_and_stable_hash() {
     let fixture = Fixture::new("reporting");
-    let mut settings = screen_on(&[], &[]);
+    let mut settings = screen_on();
     settings.folders = vec![FolderSettings {
         alias: "proj".to_string(),
         path: fixture.project_path(),
@@ -1021,79 +1118,9 @@ fn reporting_lists_only_open_tools_with_kinds_readonly_and_stable_hash() {
 }
 
 #[test]
-fn cua_tools_are_scoped_by_screen_and_checked_against_app_lists() {
-    let fixture = Fixture::new("apps");
-    let mut settings = screen_on(&[], &["1Password", "Keychain Access"]);
-    let engine = fixture.engine_with(&settings);
-    engine.set_cua_tools(
-        1,
-        vec![
-            cua_tool("click", Some(false)),
-            cua_tool("run_script", Some(false)),
-        ],
-    );
-
-    assert_allow(
-        engine.evaluate("click", None),
-        "default app deny list, no target",
-    );
-    assert_allow(
-        engine.evaluate("click", Some(&args(json!({"app": "Calculator"})))),
-        "non-denied target",
-    );
-    let reason = assert_reject(
-        engine.evaluate("click", Some(&args(json!({"app": "1Password"})))),
-        "denied app",
-    );
-    assert!(reason.contains("apps_deny"), "unexpected reason: {reason}");
-    assert_reject(
-        engine.evaluate(
-            "click",
-            Some(&args(json!({"bundle_id": "Keychain Access"}))),
-        ),
-        "denied bundle id",
-    );
-    // run_script is opaque when app lists are configured.
-    assert_reject(engine.evaluate("run_script", None), "opaque run_script");
-
-    // apps_allow narrows identifiable targets and fails closed when the target
-    // cannot be identified.
-    settings = screen_on(&["Safari"], &[]);
-    fixture.write_settings(&settings);
-    assert_allow(
-        engine.evaluate("click", Some(&args(json!({"app": "Safari"})))),
-        "allowed app",
-    );
-    assert_reject(
-        engine.evaluate("click", Some(&args(json!({"app": "Calculator"})))),
-        "app not in allow list",
-    );
-    assert_reject(
-        engine.evaluate("click", None),
-        "unidentifiable target with allow list",
-    );
-    assert_reject(
-        engine.evaluate("run_script", Some(&args(json!({"app": "Safari"})))),
-        "run_script even with target",
-    );
-
-    // With both lists explicitly empty, opaque cua tools are allowed again.
-    settings = screen_on(&[], &[]);
-    fixture.write_settings(&settings);
-    assert_allow(
-        engine.evaluate("run_script", Some(&args(json!({"code": "1+1"})))),
-        "run_script no lists",
-    );
-    assert_reject(
-        engine.evaluate("click", Some(&args(json!({"app": 42})))),
-        "non-string app ignored?",
-    );
-}
-
-#[test]
 fn cua_generation_restart_and_settings_watcher_bump_subscription() {
     let fixture = Fixture::new("watch");
-    let settings = screen_on(&[], &[]);
+    let settings = screen_on();
     fixture.write_settings(&settings);
 
     let options = fixture
@@ -1125,10 +1152,7 @@ fn cua_generation_restart_and_settings_watcher_bump_subscription() {
     let start_version = *receiver.borrow();
     for (enabled, concurrency) in [(true, 1), (false, 1), (true, 2)] {
         let next = Settings {
-            screen: ScreenSettings {
-                enabled,
-                ..Default::default()
-            },
+            screen: ScreenSettings { enabled },
             limits: LimitsSettings { concurrency },
             ..Default::default()
         };
@@ -1213,7 +1237,7 @@ fn cua_generation_restart_and_settings_watcher_bump_subscription() {
 #[test]
 fn settings_tampering_mid_session_and_stale_tool_list_are_rejected_without_watcher() {
     let fixture = Fixture::new("tamper");
-    let mut settings = screen_on(&[], &[]);
+    let mut settings = screen_on();
     settings.folders = vec![FolderSettings {
         alias: "proj".to_string(),
         path: fixture.project_path(),
@@ -1280,46 +1304,21 @@ fn settings_tampering_mid_session_and_stale_tool_list_are_rejected_without_watch
 }
 
 #[test]
-fn tilde_folders_expand_and_screen_defaults_deny_password_managers() {
-    let fixture = Fixture::new("tilde");
-    let home_project = fixture.home.join("homeproj");
-    fs::create_dir_all(&home_project).expect("create home project");
-    fs::write(home_project.join("file.txt"), "home project file").expect("write home file");
+fn default_watcher_polls_once_per_second_and_stops_promptly() {
+    let options = WatcherOptions::default();
+    assert_eq!(options.poll_interval, Duration::from_secs(1));
 
-    // Hand-written minimal [screen] keeps the default password manager deny
-    // list; tilde folder paths expand against the injected home directory.
-    fixture.write_raw(
-        "[screen]\nenabled = true\n\n[[folders]]\nalias = \"homeproj\"\npath = \"~/homeproj\"\nmode = \"rw\"\n",
-    );
-    let engine = PermissionEngine::with_options(
-        fixture
-            .options()
-            .with_cua(1, vec![cua_tool("click", Some(false))]),
-    );
+    let fixture = Fixture::new("watcher-default");
+    fixture.write_settings(&screen_on());
+    let started = Instant::now();
+    let engine = PermissionEngine::with_options(fixture.options().with_watcher(options));
     assert!(engine.settings_status().valid);
-    assert_allow(
-        engine.evaluate(
-            "fs_read",
-            Some(&args(json!({"path": "homeproj:/file.txt"}))),
-        ),
-        "tilde folder read",
+    drop(engine);
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "watcher shutdown waited for the poll interval: {:?}",
+        started.elapsed()
     );
-    assert_allow(
-        engine.evaluate(
-            "fs_write",
-            Some(&args(json!({"path": "homeproj:/new.txt", "content": "x"}))),
-        ),
-        "tilde folder write",
-    );
-    assert_allow(
-        engine.evaluate("click", Some(&args(json!({"app": "Calculator"})))),
-        "non-denied app",
-    );
-    let reason = assert_reject(
-        engine.evaluate("click", Some(&args(json!({"app": "1Password"})))),
-        "default password manager deny",
-    );
-    assert!(reason.contains("apps_deny"), "unexpected reason: {reason}");
 }
 
 #[test]
@@ -1331,7 +1330,7 @@ fn safe_settings_writer_is_atomic_and_0600_on_unix() {
         .join("config")
         .join("settings.toml");
 
-    let mut settings = screen_on(&[], &[]);
+    let mut settings = screen_on();
     settings.limits = LimitsSettings { concurrency: 4 };
     write_settings_atomic(&settings_path, &settings).expect("atomic write");
 

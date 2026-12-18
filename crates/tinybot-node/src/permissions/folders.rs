@@ -123,7 +123,7 @@ fn resolve_authorized_roots(
         let Ok(expanded) = expand_home(&folder.path, home_dir) else {
             continue;
         };
-        let Ok(canonical) = fs::canonicalize(&expanded) else {
+        let Ok(canonical) = canonicalize_deepest_existing_ancestor(&expanded) else {
             continue;
         };
         if !canonical.is_dir() {
@@ -138,6 +138,86 @@ fn resolve_authorized_roots(
         });
     }
     roots
+}
+
+/// Finds the real on-disk spelling for an existing canonical path by reading
+/// parent directories. `canonicalize` preserves the caller's letter case on
+/// case-insensitive filesystems, so e.g. `proj/PRIVATE` can otherwise compare
+/// as different from the actual read-only `proj/private` directory.
+fn real_on_disk_path(canonical: &Path) -> PathBuf {
+    let mut real = PathBuf::new();
+    for component in canonical.components() {
+        match component {
+            Component::Prefix(prefix) => real.push(prefix.as_os_str()),
+            Component::RootDir => real.push(std::path::MAIN_SEPARATOR_STR),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                real.pop();
+            }
+            Component::Normal(name) => {
+                let parent = if real.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    real.as_path()
+                };
+                let actual_name = match fs::read_dir(parent) {
+                    Ok(entries) => {
+                        let wanted = name.to_string_lossy().to_lowercase();
+                        let mut case_match = None;
+                        let mut exact = None;
+                        for entry in entries.flatten() {
+                            let entry_name = entry.file_name();
+                            if entry_name == name {
+                                exact = Some(entry_name);
+                                break;
+                            }
+                            if case_match.is_none()
+                                && entry_name.to_string_lossy().to_lowercase() == wanted
+                            {
+                                case_match = Some(entry_name);
+                            }
+                        }
+                        exact.or(case_match).unwrap_or_else(|| name.to_os_string())
+                    }
+                    Err(_) => name.to_os_string(),
+                };
+                real.push(actual_name);
+            }
+        }
+    }
+    real
+}
+
+/// Resolves the deepest existing ancestor and rewrites its components to their
+/// real on-disk names, then appends the (not yet existing) tail unchanged.
+fn canonicalize_deepest_existing_ancestor(path: &Path) -> Result<PathBuf, String> {
+    let mut tail: Vec<OsString> = Vec::new();
+    let mut current = path.to_path_buf();
+    loop {
+        match fs::symlink_metadata(&current) {
+            Ok(_) => break,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                let Some(name) = current.file_name() else {
+                    return Ok(path.to_path_buf());
+                };
+                tail.push(name.to_os_string());
+                if !current.pop() {
+                    return Ok(path.to_path_buf());
+                }
+            }
+            Err(err) => {
+                return Err(format!("cannot inspect path {}: {err}", current.display()));
+            }
+        }
+    }
+
+    let canonical = fs::canonicalize(&current)
+        .map_err(|err| format!("cannot canonicalize {}: {err}", current.display()))?;
+    let mut real = real_on_disk_path(&canonical);
+    for component in tail.into_iter().rev() {
+        real.push(component);
+    }
+    Ok(real)
 }
 
 fn validate_relative_segments(raw_relative: &str) -> Result<(), String> {
@@ -295,7 +375,7 @@ fn resolve_input_components(
         .ok_or_else(|| format!("unknown folder alias '{alias}'"))?;
     validate_relative_segments(raw_relative)?;
     let expanded_root = expand_home(&folder.path, home_dir)?;
-    let canonical_root = fs::canonicalize(&expanded_root)
+    let canonical_root = canonicalize_deepest_existing_ancestor(&expanded_root)
         .map_err(|err| format!("authorized root {} cannot be resolved: {err}", folder.path))?;
     if !canonical_root.is_dir() {
         return Err(format!(
@@ -323,6 +403,7 @@ pub fn authorize_path(
     require_dir: bool,
 ) -> Result<PathBuf, String> {
     let resolved = resolve_input_components(folders, home_dir, raw_path)?;
+    let resolved = canonicalize_deepest_existing_ancestor(&resolved)?;
     reject_credential_path(&resolved, home_dir)?;
 
     if must_exist {
