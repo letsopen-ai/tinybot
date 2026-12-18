@@ -30,4 +30,14 @@ describe("@tinybot/web Card Studio & json-render configuration", () => {
     const result = tinybotReplyCatalog.validate(SAMPLE_REPLY_SPEC);
     expect(result.success).toBe(true);
   });
+
+  it("ships the web third-party notices with license texts from public", () => {
+    const notices = readFileSync(
+      resolve(import.meta.dirname, "../public/THIRD_PARTY_NOTICES.md"),
+      "utf8",
+    );
+    expect(notices).toContain("# @tinybot/web third-party notices");
+    expect(notices).toContain("## Packages");
+    expect(notices).toContain("## License texts");
+  });
 });

@@ -121,7 +121,7 @@ To upgrade the cloud Worker or the Mac app, export your data, understand rollbac
 
 To build the macOS desktop app from source, install an ad-hoc build, grant Accessibility and Screen Recording, or uninstall it, follow [install-macos.md](install-macos.md).
 
-Third-party notices are in [crates/tinybot-node/THIRD_PARTY_NOTICES.md](../crates/tinybot-node/THIRD_PARTY_NOTICES.md), [packages/web/THIRD_PARTY_NOTICES.md](../packages/web/THIRD_PARTY_NOTICES.md), and [packages/cloud/THIRD_PARTY_NOTICES.md](../packages/cloud/THIRD_PARTY_NOTICES.md). They are generated from `Cargo.lock` and `pnpm-lock.yaml` with `pnpm run notices`; run `pnpm run notices:check` to check them without writing.
+Third-party notices, including license identifiers and texts, are in [crates/tinybot-node/THIRD_PARTY_NOTICES.md](../crates/tinybot-node/THIRD_PARTY_NOTICES.md), [packages/web/THIRD_PARTY_NOTICES.md](../packages/web/THIRD_PARTY_NOTICES.md) (also served by the web app at `/THIRD_PARTY_NOTICES.md`), and [packages/cloud/THIRD_PARTY_NOTICES.md](../packages/cloud/THIRD_PARTY_NOTICES.md). They are generated from `Cargo.lock`, `pnpm-lock.yaml`, and the installed package metadata with `pnpm run notices`; run `pnpm run notices:check` to check package coverage and license identifiers without writing, building Rust, or reading `node_modules`.
 
 ### UI library reports
 

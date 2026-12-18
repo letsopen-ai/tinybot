@@ -129,7 +129,9 @@ Use these only when you mean to (see [deploy.md](deploy.md)):
   tokens and connector secrets were encrypted with the old key and can no
   longer be read; reconnect ChatGPT and re-enter connector secrets afterwards.
 - `--replace-custom-api-key` replaces `CUSTOM_API_KEY` when you provide a new
-  key.
+  key in the `CUSTOM_API_KEY` environment variable. Fill it from a hidden
+  prompt (`read -rs CUSTOM_API_KEY; export CUSTOM_API_KEY`) instead of passing a
+  key argument, then `unset CUSTOM_API_KEY` after the deploy.
 
 ## Upgrade the Mac app
 

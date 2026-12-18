@@ -290,8 +290,11 @@
           <section class="card" aria-labelledby="aboutTitle">
             <h2 id="aboutTitle">About</h2>
             <p class="lead">tinyBot desktop node <span id="aboutVersion">0.1.0</span> · MIT License</p>
-            <p class="hint">Third-party notices for this app and the bundled cua-driver. Scroll inside the box to read all entries.</p>
-            <pre id="aboutNotices" class="notices" aria-label="Third-party notices" tabindex="0">Loading…</pre>
+            <div class="aboutNoticesHead">
+              <p class="hint">Third-party notices and license texts for this app, including the bundled cua-driver and font.</p>
+              <button id="showNoticesBtn" class="btn small" type="button" aria-expanded="false" aria-controls="aboutNotices">Show notices</button>
+            </div>
+            <pre id="aboutNotices" class="notices" aria-label="Third-party notices" tabindex="0" hidden></pre>
           </section>
         </div>
       </div>

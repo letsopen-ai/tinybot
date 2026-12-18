@@ -125,6 +125,11 @@ export function SettingsScreen() {
         Open source · No tinyBot subscription. Your Cloudflare account stores your data. The
         selected model service receives task content, including any screenshots used.
       </p>
+      <p>
+        <a href="/THIRD_PARTY_NOTICES.md" target="_blank" rel="noreferrer">
+          Third-party notices and license texts
+        </a>
+      </p>
     </>
   );
 }

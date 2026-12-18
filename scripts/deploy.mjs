@@ -33,7 +33,7 @@ function usage() {
 
 Options:
   --host <hostname>            Public hostname (for example hub.example.com)
-  --custom-api-key <key>       Optional custom OpenAI-compatible API key
+  --custom-api-key <key>       Optional API key (prefer the CUSTOM_API_KEY env)
   --dry-run                    Check and print the plan without changing anything
   --new-bootstrap              Generate and store a new one-time bootstrap code
   --rotate-session-key         Replace SESSION_SIGNING_KEY (signs devices out)
@@ -348,7 +348,7 @@ function deploy(host, secretsFile) {
 
 function printSpendingReminder() {
   console.log(
-    "Reminder: Workers Paid is required for SQLite Durable Objects. Set a spending limit in the Cloudflare dashboard under Billing → Limits.",
+    "Reminder: tinyBot expects Workers Paid. Workers Free caps CPU time at 10 ms per invocation and has daily Durable Object limits, while the agent loop runs in Workers and Durable Objects. Set a spending limit in the Cloudflare dashboard under Billing → Limits.",
   );
 }
 

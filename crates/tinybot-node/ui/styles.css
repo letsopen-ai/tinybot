@@ -684,11 +684,25 @@ td.timeCell {
   color: var(--danger);
 }
 
+.aboutNoticesHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.aboutNoticesHead .hint {
+  margin-top: 0;
+}
+
 .notices {
   margin: 10px 0 0;
   padding: 12px 14px;
-  max-height: 360px;
+  max-height: min(420px, 50vh);
   overflow: auto;
+  overscroll-behavior: contain;
+  contain: content;
   background: var(--frost);
   border-radius: 12px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;

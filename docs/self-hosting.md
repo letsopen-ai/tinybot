@@ -8,9 +8,15 @@ receives no data, and has no subscription.
 
 You need:
 
-- A Cloudflare account with **Workers Paid**. SQLite Durable Objects need the
-  paid plan; the Free plan has only 10 ms of CPU per invocation and is not
-  enough.
+- A Cloudflare account with **Workers Paid**. Workers Free now allows
+  SQLite-backed Durable Objects, but it caps CPU time at 10 ms per invocation
+  and has daily Durable Object request and duration limits (100,000 requests
+  and 13,000 GB-s per day). tinyBot runs its agent loop and other work in
+  Workers and Durable Objects and needs more: Workers Paid gives a 30-second
+  default CPU limit per invocation (up to 5 minutes), 10,000 subrequests per
+  request, and the paid monthly allocations. Cloudflare documents these limits
+  at <https://developers.cloudflare.com/workers/platform/limits/> and
+  <https://developers.cloudflare.com/durable-objects/platform/pricing/>.
 - A domain that you own and that is hosted on Cloudflare, for example
   `hub.example.com`. Do not use `*.workers.dev`: it is turned off and is blocked
   in some regions.
@@ -59,9 +65,9 @@ this example; it does not change Clash or any other proxy for you.
 ## 2. Deploy the cloud Worker
 
 Follow **[deploy.md](deploy.md)** for the deploy details. In short, it signs in
-with `cf`, asks for a hostname such as `hub.example.com`, builds the web app,
-stores the generated secrets, binds that custom domain, disables `workers.dev`,
-and checks the account. It prints a one-time setup link like this:
+with `pnpm exec cf auth login`, asks for a hostname such as `hub.example.com`,
+builds the web app, stores the generated secrets, binds that custom domain,
+disables `workers.dev`, and checks the account. It prints a one-time setup link like this:
 
 ```text
 https://hub.example.com/setup#<one-time-code>
@@ -101,38 +107,47 @@ connection.
    for usage.
 2. In tinyBot open **Settings → Model → Cloudflare AI Gateway**.
 3. Enter **Gateway ID** (for example `default`) and **Model ID** (for example
-   `@cf/deepseek-ai/deepseek-v4.1-flash-1214` or `provider/model`).
+   `@cf/deepseek-ai/deepseek-v4.1-flash-1017` or `provider/model`).
 4. Click **Save gateway**. A ready connection shows **Ready**.
 
 The Worker uses its Cloudflare AI binding; you do not need a separate
-Cloudflare API token in tinyBot.
+Cloudflare API token in tinyBot. `@cf/...` models need no provider key and are
+billed as Workers AI usage on your Cloudflare account. The pinned Pi package
+knows `@cf/deepseek-ai/deepseek-v4.1-flash-1017` as a model that accepts both
+text and images; a model ID it does not recognise is treated as text only, and
+**Screen** needs a model that accepts images so the bot can see screenshots.
 
 ### Option B: Custom OpenAI-compatible API
 
-The API key is a Worker secret, not a field in the web app.
+The API key is a Worker secret, not a field in the web app. Do not put it in a
+command-line flag: flags appear in shell history and the process list. Fill
+`CUSTOM_API_KEY` from a hidden prompt, export it for the deploy, then clear it.
+These commands work in both bash and zsh:
 
-1. Store the key once from the repository root:
+```sh
+read -rs CUSTOM_API_KEY
+export CUSTOM_API_KEY
+pnpm run deploy -- --host hub.example.com
+unset CUSTOM_API_KEY
+```
 
-   ```sh
-   pnpm run deploy -- --custom-api-key <key>
-   ```
+Replace `hub.example.com` with your hostname. `read -rs` does not echo the key,
+and the deploy script passes it to the Cloudflare CLI through standard input or
+a private temporary secrets file, never in command arguments. From the
+repository root you can also run `pnpm exec cf workers secrets update
+CUSTOM_API_KEY --worker tinybot-cloud` to update the Worker secret directly.
 
-   Or update it later with:
-
-   ```sh
-   cf workers secrets update CUSTOM_API_KEY --worker tinybot-cloud
-   ```
-
-2. The endpoint must be a public HTTPS address reachable from Cloudflare.
+1. The endpoint must be a public HTTPS address reachable from Cloudflare.
    Localhost and private LAN addresses need a public tunnel or proxy.
-3. In tinyBot open **Settings → Model → Custom OpenAI-compatible API**.
-4. Enter **Base endpoint URL** (for example `https://llm.example.com/v1`) and
+2. In tinyBot open **Settings → Model → Custom OpenAI-compatible API**.
+3. Enter **Base endpoint URL** (for example `https://llm.example.com/v1`) and
    **Model ID**, then click **Save custom API**.
-5. A successful save shows **Saved. Settings stored and CUSTOM_API_KEY is
+4. A successful save shows **Saved. Settings stored and CUSTOM_API_KEY is
    present in Workers Secrets.** with status **Key stored**.
 
-To replace a key later, re-run the deploy guide or replace the Worker secret,
-then reload the page.
+To replace an existing key later, use the same hidden-prompt commands with
+`--replace-custom-api-key` added to `pnpm run deploy` (or update the Worker
+secret as above), then reload the page.
 
 ### Option C: ChatGPT (legacy token)
 
@@ -268,8 +283,9 @@ default; its output text is capped at 64 KiB.
   when you sign in to the Mac.
 - **Recent activity** is newest-first from this computer's local audit log. It
   is never uploaded. Click **Refresh** to reload it.
-- **About** shows the desktop node version, the MIT License line, and the full
-  third-party notices in a scrollable, selectable box.
+- **About** shows the desktop node version and the MIT License line. Click
+  **Show notices** to load the full third-party notices and license texts in a
+  scrollable, selectable box, and **Hide notices** to close it.
 
 ### Stop, Resume and Unpair
 
@@ -426,10 +442,12 @@ named in the message first.
 - **Configure the custom API in Settings → Model, then send again.** Enter both
   a public HTTPS **Base endpoint URL** and **Model ID**.
 - **Save a key for the custom API in Settings → Model, then send again.** or
-  **Saved. CUSTOM_API_KEY is missing. Set it as a Worker secret, for example
-  with `pnpm run deploy -- --custom-api-key <key>` or `cf workers secrets update
-  CUSTOM_API_KEY --worker tinybot-cloud`, then reload.** Store the secret as
-  above and reload the page.
+  **Saved. CUSTOM_API_KEY is missing. Set it as a Worker secret: fill
+  CUSTOM_API_KEY from a hidden prompt and run
+  `pnpm run deploy -- --host hub.example.com`, or run
+  `pnpm exec cf workers secrets update CUSTOM_API_KEY --worker tinybot-cloud`,
+  then reload.** Store the secret with the hidden-prompt recipe above, then
+  reload the page.
 - **The custom endpoint is unreachable. Check the endpoint in Settings →
   Model, then send again.** or **Saved, but the endpoint is unreachable from
   Cloudflare.** Check that the URL is public HTTPS and reachable from

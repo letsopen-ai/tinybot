@@ -7,6 +7,7 @@
   let state = null;
   let busy = false;
   let statusTimer = null;
+  let noticesLoaded = false;
 
   function invoke(command, args) {
     const core = window.__TAURI__ && window.__TAURI__.core;
@@ -557,11 +558,16 @@
   }
 
   async function loadAbout() {
+    if (noticesLoaded) return;
+    noticesLoaded = true;
     try {
       const about = await invoke("get_about");
       $("aboutVersion").textContent = about.version;
       $("aboutNotices").textContent = about.notices;
-    } catch (_) {}
+    } catch (err) {
+      noticesLoaded = false;
+      $("aboutNotices").textContent = errorText(err);
+    }
   }
 
   async function refreshPermissionsOnFocus() {
@@ -580,7 +586,6 @@
       showError(errorText(err));
     }
     await loadActivity();
-    await loadAbout();
   }
 
   function bindEvents() {
@@ -769,6 +774,16 @@
       void withBusy(async () => {
         await loadActivity();
       });
+    });
+
+    $("showNoticesBtn").addEventListener("click", () => {
+      const notices = $("aboutNotices");
+      const button = $("showNoticesBtn");
+      const show = notices.hidden;
+      notices.hidden = !show;
+      button.textContent = show ? "Hide notices" : "Show notices";
+      button.setAttribute("aria-expanded", String(show));
+      if (show) void loadAbout();
     });
 
     window.addEventListener("focus", () => {
