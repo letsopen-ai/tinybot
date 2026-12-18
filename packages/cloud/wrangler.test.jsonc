@@ -1,0 +1,33 @@
+{
+  // Test-only copy of wrangler.jsonc pointing assets at committed fixtures so
+  // tests do not depend on a prior web build.
+  "name": "tinybot-cloud",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "assets": {
+    "directory": "./test/fixtures/assets",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": true
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "HUB",
+        "class_name": "HubDO"
+      },
+      {
+        "name": "BOT",
+        "class_name": "BotDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["HubDO", "BotDO"]
+    }
+  ]
+}
