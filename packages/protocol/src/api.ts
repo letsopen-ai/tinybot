@@ -6,6 +6,7 @@
  */
 
 import type { ApiMemoryReceipt } from "./memory";
+import type { ApiRoutine, ApiRoutineAction } from "./routines";
 
 export const API_THEME_COLORS = ["mint-deep", "apricot", "citron", "honey"] as const;
 export type ApiThemeColor = (typeof API_THEME_COLORS)[number];
@@ -111,6 +112,8 @@ export type ApiRunStatus = "running" | "paused" | "stopping";
 export interface ApiRun {
   id: string;
   botId: string;
+  /** How this run started. Present on runs created after routines shipped. */
+  origin?: "chat" | "routine";
   sessionId: string;
   sessionTitle: string;
   /** The session that started the task. */
@@ -183,6 +186,8 @@ export const API_EVENT_TYPES = [
   "run.blocked",
   "connection.status",
   "memory.changed",
+  "routine.changed",
+  "routine.fired",
 ] as const;
 export type ApiEventType = (typeof API_EVENT_TYPES)[number];
 
@@ -249,7 +254,22 @@ export type ApiEvent =
   | (ApiEventBase &
       ApiMemoryReceipt & {
         type: "memory.changed";
-      });
+      })
+  | (ApiEventBase & {
+      type: "routine.changed";
+      action: ApiRoutineAction;
+      routineId: string;
+      routine: ApiRoutine | null;
+    })
+  | (ApiEventBase & {
+      type: "routine.fired";
+      routineId: string;
+      sessionId: string | null;
+      scheduledFor: number;
+      status: "started" | "finished" | "failed" | "skipped";
+      runId?: string;
+      reason?: string;
+    });
 
 /** Body for `POST /api/bots/:botId/sessions/:sessionId/messages`. */
 export interface ApiSendRequest {

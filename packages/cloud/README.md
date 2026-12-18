@@ -48,6 +48,15 @@ All bodies are JSON. Errors are `{ "error": { "code", "message" } }`.
 | `PATCH /api/memories/:id` | Edit memory text; goes through the same secret filter |
 | `DELETE /api/memories/:id` | Soft-delete a memory; restore is available for 30 days |
 | `POST /api/memories/:id/restore` | Restore a soft-deleted memory |
+| `GET /api/routines` | List all routines, or one bot's with `?botId=` |
+| `GET /api/bots/:botId/routines` | List one bot's routines |
+| `POST /api/bots/:botId/routines` | Create a routine (`name`, `schedule`, `prompt`, optional `timeZone`); `201` |
+| `GET /api/routines/:routineId` | Read one routine |
+| `PATCH /api/routines/:routineId` | Update name, schedule, prompt, time zone, or `enabled` |
+| `DELETE /api/routines/:routineId` | Delete a routine |
+| `POST /api/routines/:routineId/pause` | Pause a routine and clear its next run |
+| `POST /api/routines/:routineId/resume` | Resume a routine and compute its next run |
+| `POST /api/routines/:routineId/run` | Run a routine now (`202`, or `409` when the bot is busy) |
 | `GET /api/bots/:botId/model` | The bot's selected connection and status (no secrets) |
 | `GET /api/model/connections` | The three connections and their status |
 | `PUT /api/model/connections/:id` | Configure `ai_gateway`, `chatgpt_legacy`, or `custom_openai` |
@@ -84,7 +93,8 @@ header the same path returns `{ "events": [...] }` for catch-up and tests.
 
 Event types: `session.message`, `run.started`, `run.delta`, `run.tool`,
 `run.paused`, `run.resumed`, `run.finished`, `run.blocked`,
-`connection.status`, and `memory.changed`. History returns the same memory
+`connection.status`, `memory.changed`, `routine.changed`, and
+`routine.fired`. History returns the same memory
 receipts in `memoryReceipts`. Frequent deltas are combined, a run's delta rows are
 removed once its final message is stored, and opening the stream flushes what
 is buffered so a reconnect still sees the text so far. The shared types live in
@@ -112,6 +122,47 @@ includes the current date in that zone, the Hub's shared machine capability
 list, and one presentational reply example. Each run issues a scoped Hub run
 token and records its token usage in the Hub. The bot's `modelId` wins over the
 connection's model id, which is only the default.
+
+## Routines
+
+A routine belongs to one bot and runs its prompt on a schedule without the
+owner present. Schedules are stored as structured JSON in the `routines` table
+with the owner's IANA time zone: `once` at a local `YYYY-MM-DDTHH:MM` in that
+zone or an ISO time with an offset, `daily` at `HH:MM`,
+`weekdays` on chosen days (0 = Sunday), `monthly` on a day from 1 to 31, or
+`every` N minutes (minimum 15; hours are accepted as a convenience and stored as
+minutes). A day that does not exist in a month is skipped. Next runs are
+calculated in the stored time zone: a time skipped by daylight saving runs at
+the transition's next valid moment, and a repeated time runs once at its first
+occurrence. At most 50 routines exist per bot.
+
+The Hub DO alarm starts due routines and re-arms for the earliest next run.
+Each occurrence has a stable key of routine id plus scheduled time in
+`routine_occurrences`, and the Bot DO also records it in
+`bot_routine_occurrences`, so duplicate alarms and restarts start at most one
+run. If the Hub was down, an occurrence less than an hour late runs once; an
+older one is skipped with a reason and no backlog is replayed. A busy bot is
+retried about every 30 seconds for up to 30 minutes, then the occurrence is
+skipped. Temporary start errors retry a few times before recording a failure.
+A paused routine does not fire; deleting a bot removes its routines. Finished
+one-off routines do not count toward the limit, while paused routines do.
+Occurrence and routine tool-call bookkeeping older than 30 days is purged with
+old soft-deleted memories on Hub startup.
+
+The first run creates a Hub session and Pi session titled with the routine's
+name; later runs reuse it. The run is an ordinary run with `origin: "routine"`,
+so history, events, memory, Stop and the tool broker (which receives
+`origin: "routine"`) work as usual. In a routine run the system prompt states
+that nobody is watching, to finish the task, not ask questions, and reply with
+only the useful result. Routine runs cannot create or change routines.
+
+The owner can also manage routines from chat with `routine_create`,
+`routine_list`, `routine_update` (including `enabled: true/false` to resume or
+pause) and `routine_delete`. Tools only see that bot's routines, return the
+schedule in plain words plus the next run in the owner's time zone, and record
+their effects through `routine_tool_calls` keyed by run id and call id so a
+restart does not repeat them. Routine changes and fires emit `routine.changed`
+and `routine.fired` events on the bot's existing event stream.
 
 The presentational reply catalog and validator live in
 `packages/protocol/src/reply.ts`, so the Bot DO and the web app accept exactly

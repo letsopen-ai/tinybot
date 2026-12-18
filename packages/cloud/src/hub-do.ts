@@ -35,6 +35,7 @@ import {
   type VerifyRunTokenRequirements,
 } from "./hub/rpc-auth";
 import { initializeSchema, type InitializeSchemaResult } from "./hub/schema";
+import { RoutineScheduler } from "./routines/scheduler";
 import {
   HubError,
   HubStore,
@@ -127,7 +128,9 @@ export interface RpcMachineInfo {
  */
 export class HubDO extends DurableObject<Env> {
   private readonly store: HubStore;
+  private readonly routines: RoutineScheduler;
   private readonly runTokens: RunTokenService;
+  private testNowOverride: number | null = null;
   private readonly pendingCalls = new Map<string, PendingCall>();
   private schemaInfo: InitializeSchemaResult = {
     version: 0,
@@ -138,11 +141,22 @@ export class HubDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const transactionSync = <T>(fn: () => T): T => ctx.storage.transactionSync(fn);
-    this.store = new HubStore(ctx.storage.sql, { transactionSync });
+    this.store = new HubStore(ctx.storage.sql, {
+      transactionSync,
+      now: () => this.now(),
+    });
+    this.routines = new RoutineScheduler({
+      store: this.store,
+      env,
+      storage: ctx.storage,
+      now: () => this.now(),
+    });
     this.runTokens = new RunTokenService({ sql: ctx.storage.sql });
     ctx.blockConcurrencyWhile(async () => {
       this.schemaInfo = initializeSchema(ctx.storage.sql, { transactionSync });
-      this.store.purgeDeletedMemories(Date.now() - MEMORY_RETENTION_MS);
+      this.store.purgeDeletedMemories(this.now() - MEMORY_RETENTION_MS);
+      this.store.purgeRoutineHistory(this.now() - MEMORY_RETENTION_MS);
+      await this.routines.rearm();
     });
     ctx.setWebSocketAutoResponse(
       new WebSocketRequestResponsePair(AUTO_PING_REQUEST, AUTO_PONG_RESPONSE),
@@ -151,6 +165,18 @@ export class HubDO extends DurableObject<Env> {
 
   private get hubId(): string {
     return this.env.HUB_ID ?? DEFAULT_HUB_ID;
+  }
+
+  now(): number {
+    return this.testNowOverride ?? Date.now();
+  }
+
+  setTestNow(now: number | null): void {
+    this.testNowOverride = now;
+  }
+
+  async alarm(): Promise<void> {
+    await this.routines.alarm();
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -211,6 +237,12 @@ export class HubDO extends DurableObject<Env> {
 
   async updateBot(botId: string, patch: Parameters<HubStore["updateBot"]>[1]): Promise<BotRecord> {
     return this.store.updateBot(botId, patch);
+  }
+
+  async deleteBot(botId: string): Promise<boolean> {
+    const deleted = this.store.deleteBot(botId);
+    await this.routines.rearm();
+    return deleted;
   }
 
   async createSession(input: Parameters<HubStore["createSession"]>[0]): Promise<SessionRecord> {
@@ -568,6 +600,10 @@ export class HubDO extends DurableObject<Env> {
     return this.store.purgeDeletedMemories(olderThan);
   }
 
+  async purgeRoutineHistory(olderThan: number): Promise<number> {
+    return this.store.purgeRoutineHistory(olderThan);
+  }
+
   async applyMemorySave(input: {
     callId: string;
     runId: string;
@@ -625,7 +661,9 @@ export class HubDO extends DurableObject<Env> {
   // -------------------------------------------------------------------------
 
   async createRoutine(input: Parameters<HubStore["createRoutine"]>[0]): Promise<RoutineRecord> {
-    return this.store.createRoutine(input);
+    const routine = this.store.createRoutine(input);
+    await this.routines.rearm();
+    return routine;
   }
 
   async getRoutine(id: string): Promise<RoutineRecord | null> {
@@ -640,18 +678,118 @@ export class HubDO extends DurableObject<Env> {
     id: string,
     patch: Parameters<HubStore["updateRoutine"]>[1],
   ): Promise<RoutineRecord> {
-    return this.store.updateRoutine(id, patch);
+    const routine = this.store.updateRoutine(id, patch);
+    await this.routines.rearm();
+    return routine;
   }
 
   async markRoutineRun(
     id: string,
     input: Parameters<HubStore["markRoutineRun"]>[1],
   ): Promise<RoutineRecord> {
-    return this.store.markRoutineRun(id, input);
+    const routine = this.store.markRoutineRun(id, input);
+    await this.routines.rearm();
+    return routine;
   }
 
   async deleteRoutine(id: string): Promise<boolean> {
-    return this.store.deleteRoutine(id);
+    const deleted = this.store.deleteRoutine(id);
+    await this.routines.rearm();
+    return deleted;
+  }
+
+  async recordRoutineOutcome(input: {
+    occurrenceKey: string;
+    routineId?: string;
+    runId?: string;
+    status: "finished" | "failed" | "skipped";
+    reason?: string | null;
+  }): Promise<RoutineRecord | null> {
+    const routine = this.store.finishRoutineOccurrence(input);
+    await this.routines.rearm();
+    return routine;
+  }
+
+  async runRoutineNow(routineId: string): Promise<ReturnType<RoutineScheduler["runNow"]>> {
+    return this.routines.runNow(routineId);
+  }
+
+  async applyRoutineCreate(
+    input: Parameters<HubStore["applyRoutineCreate"]>[0],
+  ): Promise<ReturnType<HubStore["applyRoutineCreate"]>> {
+    const result = this.store.applyRoutineCreate(input);
+    await this.routines.rearm();
+    return result;
+  }
+
+  async applyRoutineUpdate(
+    input: Parameters<HubStore["applyRoutineUpdate"]>[0],
+  ): Promise<ReturnType<HubStore["applyRoutineUpdate"]>> {
+    const result = this.store.applyRoutineUpdate(input);
+    await this.routines.rearm();
+    return result;
+  }
+
+  async applyRoutineDelete(
+    input: Parameters<HubStore["applyRoutineDelete"]>[0],
+  ): Promise<ReturnType<HubStore["applyRoutineDelete"]>> {
+    const result = this.store.applyRoutineDelete(input);
+    await this.routines.rearm();
+    return result;
+  }
+
+  async tryApplyRoutineCreate(
+    input: Parameters<HubStore["applyRoutineCreate"]>[0],
+  ): Promise<
+    | { ok: true; result: ReturnType<HubStore["applyRoutineCreate"]> }
+    | { ok: false; error: string }
+  > {
+    try {
+      const result = this.store.applyRoutineCreate(input);
+      await this.routines.rearm();
+      return { ok: true, result };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : "The routine could not be created.",
+      };
+    }
+  }
+
+  async tryApplyRoutineUpdate(
+    input: Parameters<HubStore["applyRoutineUpdate"]>[0],
+  ): Promise<
+    | { ok: true; result: ReturnType<HubStore["applyRoutineUpdate"]> }
+    | { ok: false; error: string }
+  > {
+    try {
+      const result = this.store.applyRoutineUpdate(input);
+      await this.routines.rearm();
+      return { ok: true, result };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : "The routine could not be updated.",
+      };
+    }
+  }
+
+  async tryApplyRoutineDelete(
+    input: Parameters<HubStore["applyRoutineDelete"]>[0],
+  ): Promise<
+    | { ok: true; result: ReturnType<HubStore["applyRoutineDelete"]> }
+    | { ok: false; error: string }
+  > {
+    try {
+      const result = this.store.applyRoutineDelete(input);
+      await this.routines.rearm();
+      return { ok: true, result };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : "The routine could not be deleted.",
+      };
+    }
   }
 
   // -------------------------------------------------------------------------

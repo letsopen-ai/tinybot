@@ -9,7 +9,14 @@ import {
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import type { Origin } from "@tinybot/protocol";
 import type { MemoryKind, MemoryScope } from "../hub/store";
+import {
+  createRoutineTools,
+  ROUTINE_TOOL_NAMES,
+  type RoutineToolDeps,
+  type RoutineToolName,
+} from "../routines/tools";
 
 /** Delivered when a paused run resumes, or a test releases a held tool call. */
 export const PauseSignal = defineSignal({
@@ -24,6 +31,8 @@ export interface ToolRun {
   paused: boolean;
   /** The browser's IANA time zone for this run, or UTC. */
   timeZone: string;
+  /** Chat runs and scheduled routine runs share the loop; tools see the origin. */
+  origin: Origin;
 }
 
 /**
@@ -36,7 +45,7 @@ export interface MemoryToolOutcome {
   text: string;
 }
 
-export interface ToolDeps {
+export interface ToolDeps extends RoutineToolDeps {
   now(): Date;
   currentRun(): ToolRun | null;
   isPaused(runId: string): boolean;
@@ -69,9 +78,14 @@ export interface ToolDeps {
   }): Promise<MemoryToolOutcome>;
 }
 
-export type BotToolName = "current_time" | "memory_save" | "memory_forget";
+export type BotToolName =
+  | "current_time"
+  | "memory_save"
+  | "memory_forget"
+  | RoutineToolName;
 
 export const MEMORY_TOOL_NAMES: readonly BotToolName[] = ["memory_save", "memory_forget"];
+export { ROUTINE_TOOL_NAMES };
 
 /** Typed registry that later tasks extend with memory, MCP and computer tools. */
 export interface BotToolRegistry {
@@ -354,6 +368,7 @@ export function createToolRegistry(deps: ToolDeps): BotToolRegistry {
     current_time: currentTimeTool(deps),
     memory_save: memorySaveTool(deps),
     memory_forget: memoryForgetTool(deps),
+    ...createRoutineTools(deps),
   } as const;
   return {
     names: Object.keys(tools) as BotToolName[],

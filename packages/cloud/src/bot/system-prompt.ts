@@ -1,4 +1,4 @@
-import type { ApiMemory } from "@tinybot/protocol";
+import type { ApiMemory, Origin } from "@tinybot/protocol";
 import type { MachineForBot } from "../hub/store";
 import { formatPromptMemoryBlock } from "../memory/selection";
 
@@ -46,6 +46,10 @@ export interface SystemPromptInput {
   memories?: readonly ApiMemory[];
   /** Broker-built computer status, notes and usage guidance. */
   computerPrompt?: string;
+  /** Chat by default, or routine for a scheduled run. */
+  origin?: Origin;
+  /** The routine's name when origin is routine. */
+  routineName?: string;
 }
 
 const PLATFORM_LABELS = {
@@ -114,6 +118,14 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
   if (memoryEnabled) {
     lines.push(MEMORY_GUIDE, "");
     if (memoryBlock) lines.push(memoryBlock, "");
+  }
+  if (input.origin === "routine") {
+    lines.push(
+      input.routineName
+        ? `This is a scheduled routine run ("${input.routineName}"). Nobody is watching: finish the task on your own, do not ask questions, and reply with only the useful result.`
+        : "This is a scheduled routine run. Nobody is watching: finish the task on your own, do not ask questions, and reply with only the useful result.",
+      "",
+    );
   }
   lines.push(REPLY_GUIDE);
   return lines.join("\n");

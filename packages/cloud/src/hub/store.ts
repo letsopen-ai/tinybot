@@ -1,4 +1,4 @@
-import type { Origin, Platform, ToolDescriptor } from "@tinybot/protocol";
+import type { ApiRoutineOutcome, ApiRoutineSchedule, Origin, Platform, ToolDescriptor } from "@tinybot/protocol";
 import {
   THEME_COLORS,
   deriveCapabilitiesFromToolSet,
@@ -12,6 +12,16 @@ import {
 import { RUN_TOKEN_SETTING_KEY } from "./rpc-auth";
 import { hasMemoriesFts, type SqlDatabase } from "./schema";
 import { filterMemoryText } from "../memory/filter";
+import {
+  describeNextRun,
+  describeRoutineSchedule,
+  isValidTimeZone,
+  nextRoutineRun,
+  normalizeRoutineSchedule,
+  parseLegacyCron,
+  parseStoredSchedule,
+  RoutineScheduleError,
+} from "../routines/schedule";
 
 export type HubErrorCode =
   | "bot_not_found"
@@ -83,6 +93,11 @@ export const MAX_MEMORY_TEXT_CHARS = 300;
 export const MAX_MEMORIES_PER_SCOPE = 200;
 export const MEMORY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const MAX_NOTE_TEXT_CHARS = 2000;
+export const MAX_ROUTINES_PER_BOT = 50;
+export const BUSY_RETRY_MS = 30_000;
+export const BUSY_WAIT_LIMIT_MS = 30 * 60 * 1000;
+export const START_RETRY_LIMIT = 3;
+export const START_RETRY_MS = 5_000;
 
 export const PLATFORMS: readonly Platform[] = ["macos", "windows", "linux"];
 export const MODEL_CONNECTION_KINDS = ["ai_gateway", "chatgpt_legacy", "custom_openai"] as const;
@@ -236,13 +251,60 @@ export interface RoutineRecord {
   sessionId: string | null;
   name: string;
   scheduleCron: string;
+  schedule: ApiRoutineSchedule | null;
+  timezone: string;
   prompt: string;
   enabled: boolean;
   nextRunAt: number | null;
   lastRunAt: number | null;
   lastStatus: string | null;
+  lastOutcome: ApiRoutineOutcome | null;
+  lastReason: string | null;
   createdAt: number;
 }
+
+export type RoutineOccurrenceStatus =
+  | "pending"
+  | "waiting_busy"
+  | "retrying"
+  | "started"
+  | "finished"
+  | "failed"
+  | "skipped";
+
+export interface RoutineOccurrenceRecord {
+  occurrenceKey: string;
+  routineId: string;
+  botId: string;
+  scheduledFor: number;
+  status: RoutineOccurrenceStatus;
+  reason: string | null;
+  runId: string | null;
+  attempts: number;
+  firstAttemptAt: number;
+  retryAt: number | null;
+  updatedAt: number;
+}
+
+export interface RoutineToolWriteResult {
+  action: "created" | "updated" | "deleted";
+  routine: RoutineRecord | null;
+  routineId: string;
+  outcomeText: string;
+  replayed: boolean;
+}
+
+type RoutineToolCallRow = {
+  call_id: string;
+  run_id: string;
+  bot_id: string;
+  session_id: string;
+  request_key: string;
+  action: string;
+  routine_id: string;
+  outcome_text: string;
+  created_at: number;
+} & Record<string, SqlStorageValue>;
 
 export interface ApprovalRecord {
   id: string;
@@ -422,12 +484,30 @@ type RoutineRow = {
   session_id: string | null;
   name: string;
   schedule_cron: string;
+  schedule_json: string | null;
+  timezone: string;
   prompt: string;
   enabled: number;
   next_run_at: number | null;
   last_run_at: number | null;
   last_status: string | null;
+  last_outcome: string | null;
+  last_reason: string | null;
   created_at: number;
+} & Record<string, SqlStorageValue>;
+
+type RoutineOccurrenceRow = {
+  occurrence_key: string;
+  routine_id: string;
+  bot_id: string;
+  scheduled_for: number;
+  status: string;
+  reason: string | null;
+  run_id: string | null;
+  attempts: number;
+  first_attempt_at: number;
+  retry_at: number | null;
+  updated_at: number;
 } & Record<string, SqlStorageValue>;
 
 type ApprovalRow = {
@@ -633,18 +713,44 @@ function rowToModelConnection(row: ModelConnectionRow): ModelConnectionRecord {
 }
 
 function rowToRoutine(row: RoutineRow): RoutineRecord {
+  const lastOutcome =
+    row.last_outcome === "finished" || row.last_outcome === "failed" || row.last_outcome === "skipped"
+      ? row.last_outcome
+      : null;
   return {
     id: row.id,
     botId: row.bot_id,
     sessionId: row.session_id,
     name: row.name,
     scheduleCron: row.schedule_cron,
+    schedule:
+      parseStoredSchedule(row.schedule_json ?? null) ??
+      parseLegacyCron(row.schedule_cron),
+    timezone: row.timezone ?? "UTC",
     prompt: row.prompt,
     enabled: row.enabled === 1,
     nextRunAt: row.next_run_at,
     lastRunAt: row.last_run_at,
     lastStatus: row.last_status,
+    lastOutcome,
+    lastReason: row.last_reason ?? null,
     createdAt: row.created_at,
+  };
+}
+
+function rowToRoutineOccurrence(row: RoutineOccurrenceRow): RoutineOccurrenceRecord {
+  return {
+    occurrenceKey: row.occurrence_key,
+    routineId: row.routine_id,
+    botId: row.bot_id,
+    scheduledFor: row.scheduled_for,
+    status: row.status as RoutineOccurrenceStatus,
+    reason: row.reason,
+    runId: row.run_id,
+    attempts: row.attempts,
+    firstAttemptAt: row.first_attempt_at,
+    retryAt: row.retry_at,
+    updatedAt: row.updated_at,
   };
 }
 
@@ -2246,6 +2352,31 @@ export class HubStore {
     return count;
   }
 
+  /** Delete routine occurrence and tool-call bookkeeping older than the cutoff. */
+  purgeRoutineHistory(olderThan: number): number {
+    const occurrenceCount =
+      this.sql
+        .exec<{ count: number }>(
+          "SELECT COUNT(*) AS count FROM routine_occurrences WHERE updated_at < ?",
+          olderThan,
+        )
+        .toArray()[0]?.count ?? 0;
+    const toolCallCount =
+      this.sql
+        .exec<{ count: number }>(
+          "SELECT COUNT(*) AS count FROM routine_tool_calls WHERE created_at < ?",
+          olderThan,
+        )
+        .toArray()[0]?.count ?? 0;
+    if (occurrenceCount > 0) {
+      this.sql.exec("DELETE FROM routine_occurrences WHERE updated_at < ?", olderThan);
+    }
+    if (toolCallCount > 0) {
+      this.sql.exec("DELETE FROM routine_tool_calls WHERE created_at < ?", olderThan);
+    }
+    return occurrenceCount + toolCallCount;
+  }
+
   searchMemories(
     query: string,
     filter: { scope?: MemoryScope; botId?: string | null; limit?: number } = {},
@@ -2426,39 +2557,104 @@ export class HubStore {
   // Routines
   // -------------------------------------------------------------------------
 
+  private normalizeRoutineInputSchedule(value: unknown, timezone?: string): ApiRoutineSchedule {
+    try {
+      return normalizeRoutineSchedule(value, timezone);
+    } catch (error) {
+      if (error instanceof RoutineScheduleError) {
+        throw new HubError("routine_invalid", error.message);
+      }
+      throw error;
+    }
+  }
+
+  private validateRoutineTimezone(value: unknown): string {
+    const timezone = typeof value === "string" ? value.trim() : "";
+    if (!isValidTimeZone(timezone)) {
+      throw new HubError("routine_invalid", "timeZone must be a valid IANA time zone");
+    }
+    return timezone;
+  }
+
   createRoutine(input: {
     id?: string;
     botId: string;
     sessionId?: string | null;
     name: string;
-    scheduleCron: string;
+    scheduleCron?: string;
+    schedule?: unknown;
+    timezone?: string;
     prompt: string;
     enabled?: boolean;
     nextRunAt?: number | null;
     createdAt?: number;
   }): RoutineRecord {
     this.assertBotExists(input.botId);
-    const name = input.name.trim();
-    const scheduleCron = input.scheduleCron.trim();
-    const prompt = input.prompt.trim();
-    if (!name || !scheduleCron || !prompt) {
-      throw new HubError("routine_invalid", "routine requires name, cron, and prompt");
+    const count = this.sql
+      .exec<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM routines WHERE bot_id = ? AND (next_run_at IS NOT NULL OR enabled = 0)",
+        input.botId,
+      )
+      .toArray()[0]?.count ?? 0;
+    if (count >= MAX_ROUTINES_PER_BOT) {
+      throw new HubError(
+        "routine_invalid",
+        `bot already has ${MAX_ROUTINES_PER_BOT} routines`,
+      );
     }
+    const name = input.name.trim();
+    const prompt = input.prompt.trim();
+    const timezone =
+      input.timezone === undefined ? "UTC" : this.validateRoutineTimezone(input.timezone);
+    const schedule =
+      input.schedule !== undefined
+        ? this.normalizeRoutineInputSchedule(input.schedule, timezone)
+        : input.scheduleCron
+          ? parseLegacyCron(input.scheduleCron)
+          : null;
+    const scheduleCron =
+      input.scheduleCron !== undefined && input.scheduleCron.trim().length > 0
+        ? input.scheduleCron.trim()
+        : schedule
+          ? JSON.stringify(schedule)
+          : "";
+    if (!name || !scheduleCron || !prompt) {
+      throw new HubError("routine_invalid", "routine requires name, schedule, and prompt");
+    }
+    const enabled = input.enabled !== false;
+    const createdNow = this.now();
+    if (
+      schedule?.kind === "once" &&
+      input.nextRunAt === undefined &&
+      enabled &&
+      schedule.at <= createdNow
+    ) {
+      throw new HubError("routine_invalid", "once schedule must be in the future");
+    }
+    const nextRunAt =
+      input.nextRunAt !== undefined
+        ? input.nextRunAt
+        : enabled && schedule
+          ? nextRoutineRun(schedule, timezone, createdNow)
+          : null;
     const id = input.id ?? newId("rt_");
-    const createdAt = input.createdAt ?? this.now();
+    const createdAt = input.createdAt ?? createdNow;
     this.sql.exec(
       `INSERT INTO routines
-         (id, bot_id, session_id, name, schedule_cron, prompt, enabled,
-          next_run_at, last_run_at, last_status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
+         (id, bot_id, session_id, name, schedule_cron, schedule_json, timezone,
+          prompt, enabled, next_run_at, last_run_at, last_status, last_outcome,
+          last_reason, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?)`,
       id,
       input.botId,
       input.sessionId ?? null,
       name,
       scheduleCron,
+      schedule ? JSON.stringify(schedule) : null,
+      timezone,
       prompt,
-      input.enabled === false ? 0 : 1,
-      input.nextRunAt ?? null,
+      enabled ? 1 : 0,
+      nextRunAt,
       createdAt,
     );
     return this.getRoutine(id)!;
@@ -2490,10 +2686,14 @@ export class HubStore {
     patch: {
       name?: string;
       scheduleCron?: string;
+      schedule?: unknown;
+      timezone?: string;
       prompt?: string;
       enabled?: boolean;
       nextRunAt?: number | null;
       sessionId?: string | null;
+      lastOutcome?: ApiRoutineOutcome | null;
+      lastReason?: string | null;
     },
   ): RoutineRecord {
     const current = this.getRoutine(id);
@@ -2501,26 +2701,66 @@ export class HubStore {
       throw new HubError("routine_not_found", `routine ${id} does not exist`);
     }
     const name = patch.name === undefined ? current.name : patch.name.trim();
+    const timezone =
+      patch.timezone === undefined ? current.timezone : this.validateRoutineTimezone(patch.timezone);
+    const schedule =
+      patch.schedule !== undefined
+        ? this.normalizeRoutineInputSchedule(patch.schedule, timezone)
+        : patch.scheduleCron !== undefined
+          ? (parseLegacyCron(patch.scheduleCron) ?? current.schedule)
+          : current.schedule;
     const scheduleCron =
-      patch.scheduleCron === undefined ? current.scheduleCron : patch.scheduleCron.trim();
+      patch.scheduleCron !== undefined
+        ? patch.scheduleCron.trim()
+        : patch.schedule !== undefined
+          ? JSON.stringify(schedule)
+          : current.scheduleCron;
     const prompt = patch.prompt === undefined ? current.prompt : patch.prompt.trim();
     if (!name || !scheduleCron || !prompt) {
-      throw new HubError("routine_invalid", "routine requires name, cron, and prompt");
+      throw new HubError("routine_invalid", "routine requires name, schedule, and prompt");
     }
     const enabled = patch.enabled === undefined ? current.enabled : patch.enabled;
-    const nextRunAt = patch.nextRunAt === undefined ? current.nextRunAt : patch.nextRunAt;
+    const now = this.now();
+    if (
+      patch.schedule !== undefined &&
+      schedule?.kind === "once" &&
+      enabled &&
+      patch.nextRunAt === undefined &&
+      schedule.at <= now
+    ) {
+      throw new HubError("routine_invalid", "once schedule must be in the future");
+    }
+    const scheduleChanged = patch.schedule !== undefined;
+    const timezoneChanged = patch.timezone !== undefined && timezone !== current.timezone;
+    const resumed = patch.enabled === true && !current.enabled;
+    let nextRunAt: number | null;
+    if (patch.nextRunAt !== undefined) {
+      nextRunAt = patch.nextRunAt;
+    } else if (!enabled) {
+      nextRunAt = null;
+    } else if (schedule && (scheduleChanged || timezoneChanged || resumed)) {
+      nextRunAt = nextRoutineRun(schedule, timezone, now);
+    } else {
+      nextRunAt = current.nextRunAt;
+    }
+    const lastOutcome = patch.lastOutcome === undefined ? current.lastOutcome : patch.lastOutcome;
+    const lastReason = patch.lastReason === undefined ? current.lastReason : patch.lastReason;
     const sessionId = patch.sessionId === undefined ? current.sessionId : patch.sessionId;
     this.sql.exec(
       `UPDATE routines
-         SET name = ?, schedule_cron = ?, prompt = ?, enabled = ?,
-             next_run_at = ?, session_id = ?
+         SET name = ?, schedule_cron = ?, schedule_json = ?, timezone = ?, prompt = ?,
+             enabled = ?, next_run_at = ?, session_id = ?, last_outcome = ?, last_reason = ?
        WHERE id = ?`,
       name,
       scheduleCron,
+      schedule ? JSON.stringify(schedule) : null,
+      timezone,
       prompt,
       enabled ? 1 : 0,
       nextRunAt,
       sessionId,
+      lastOutcome,
+      lastReason,
       id,
     );
     return this.getRoutine(id)!;
@@ -2528,18 +2768,29 @@ export class HubStore {
 
   markRoutineRun(
     id: string,
-    input: { lastRunAt: number; lastStatus: string; nextRunAt?: number | null },
+    input: {
+      lastRunAt: number;
+      lastStatus: string;
+      nextRunAt?: number | null;
+      lastOutcome?: ApiRoutineOutcome | null;
+      lastReason?: string | null;
+    },
   ): RoutineRecord {
     const current = this.getRoutine(id);
     if (!current) {
       throw new HubError("routine_not_found", `routine ${id} does not exist`);
     }
+    const lastOutcome =
+      input.lastOutcome === undefined ? current.lastOutcome : input.lastOutcome;
+    const lastReason = input.lastReason === undefined ? current.lastReason : input.lastReason;
     this.sql.exec(
       `UPDATE routines
-         SET last_run_at = ?, last_status = ?, next_run_at = ?
+         SET last_run_at = ?, last_status = ?, last_outcome = ?, last_reason = ?, next_run_at = ?
        WHERE id = ?`,
       input.lastRunAt,
       input.lastStatus,
+      lastOutcome,
+      lastReason,
       input.nextRunAt === undefined ? current.nextRunAt : input.nextRunAt,
       id,
     );
@@ -2550,8 +2801,345 @@ export class HubStore {
     if (!this.getRoutine(id)) {
       return false;
     }
+    this.sql.exec("DELETE FROM routine_occurrences WHERE routine_id = ?", id);
     this.sql.exec("DELETE FROM routines WHERE id = ?", id);
     return true;
+  }
+
+  deleteBot(botId: string): boolean {
+    const bot = this.getBot(botId);
+    if (!bot) return false;
+    this.tx(() => {
+      this.sql.exec("DELETE FROM routine_occurrences WHERE bot_id = ?", botId);
+      this.sql.exec("DELETE FROM routines WHERE bot_id = ?", botId);
+      this.sql.exec("DELETE FROM sessions WHERE bot_id = ?", botId);
+      this.sql.exec("DELETE FROM machine_usage_marks WHERE bot_id = ?", botId);
+      this.sql.exec("DELETE FROM machine_notes WHERE author_bot_id = ?", botId);
+      this.sql.exec("DELETE FROM bots WHERE id = ?", botId);
+    });
+    return true;
+  }
+
+  getRoutineOccurrence(occurrenceKey: string): RoutineOccurrenceRecord | null {
+    const row = this.sql
+      .exec<RoutineOccurrenceRow>(
+        "SELECT * FROM routine_occurrences WHERE occurrence_key = ?",
+        occurrenceKey,
+      )
+      .toArray()[0];
+    return row ? rowToRoutineOccurrence(row) : null;
+  }
+
+  createRoutineOccurrence(input: {
+    occurrenceKey: string;
+    routineId: string;
+    botId: string;
+    scheduledFor: number;
+    status: RoutineOccurrenceStatus;
+    firstAttemptAt: number;
+  }): RoutineOccurrenceRecord {
+    const now = this.now();
+    this.sql.exec(
+      `INSERT INTO routine_occurrences
+         (occurrence_key, routine_id, bot_id, scheduled_for, status, reason, run_id,
+          attempts, first_attempt_at, retry_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, NULL, NULL, 0, ?, NULL, ?)`,
+      input.occurrenceKey,
+      input.routineId,
+      input.botId,
+      input.scheduledFor,
+      input.status,
+      input.firstAttemptAt,
+      now,
+    );
+    return this.getRoutineOccurrence(input.occurrenceKey)!;
+  }
+
+  updateRoutineOccurrence(
+    occurrenceKey: string,
+    patch: {
+      status?: RoutineOccurrenceStatus;
+      reason?: string | null;
+      runId?: string | null;
+      attempts?: number;
+      retryAt?: number | null;
+      firstAttemptAt?: number;
+    },
+  ): RoutineOccurrenceRecord {
+    const current = this.getRoutineOccurrence(occurrenceKey);
+    if (!current) {
+      throw new HubError("routine_not_found", `routine occurrence ${occurrenceKey} does not exist`);
+    }
+    this.sql.exec(
+      `UPDATE routine_occurrences
+         SET status = ?, reason = ?, run_id = ?, attempts = ?, first_attempt_at = ?, retry_at = ?, updated_at = ?
+       WHERE occurrence_key = ?`,
+      patch.status ?? current.status,
+      patch.reason === undefined ? current.reason : patch.reason,
+      patch.runId === undefined ? current.runId : patch.runId,
+      patch.attempts === undefined ? current.attempts : patch.attempts,
+      patch.firstAttemptAt === undefined ? current.firstAttemptAt : patch.firstAttemptAt,
+      patch.retryAt === undefined ? current.retryAt : patch.retryAt,
+      this.now(),
+      occurrenceKey,
+    );
+    return this.getRoutineOccurrence(occurrenceKey)!;
+  }
+
+  finishRoutineOccurrence(input: {
+    occurrenceKey: string;
+    routineId?: string;
+    runId?: string;
+    status: "finished" | "failed" | "skipped";
+    reason?: string | null;
+  }): RoutineRecord | null {
+    return this.tx(() => {
+      const occurrence = this.getRoutineOccurrence(input.occurrenceKey);
+      if (occurrence) {
+        this.updateRoutineOccurrence(input.occurrenceKey, {
+          status: input.status,
+          reason: input.reason ?? occurrence.reason,
+          ...(input.runId ? { runId: input.runId } : {}),
+        });
+      }
+      const routineId = occurrence?.routineId ?? input.routineId;
+      if (!routineId) return null;
+      const routine = this.getRoutine(routineId);
+      if (!routine) return null;
+      this.sql.exec(
+        `UPDATE routines SET last_outcome = ?, last_reason = ?, last_status = ? WHERE id = ?`,
+        input.status,
+        input.reason ?? null,
+        input.status,
+        routineId,
+      );
+      return this.getRoutine(routineId)!;
+    });
+  }
+
+  private readRoutineToolCall(
+    runId: string,
+    botId: string,
+    callId: string,
+    requestKey: string,
+  ): RoutineToolWriteResult | null {
+    const row = this.sql
+      .exec<RoutineToolCallRow>(
+        "SELECT * FROM routine_tool_calls WHERE run_id = ? AND bot_id = ? AND call_id = ? AND request_key = ?",
+        runId,
+        botId,
+        callId,
+        requestKey,
+      )
+      .toArray()[0];
+    if (!row) return null;
+    return {
+      action: row.action as RoutineToolWriteResult["action"],
+      routine: this.getRoutine(row.routine_id),
+      routineId: row.routine_id,
+      outcomeText: row.outcome_text,
+      replayed: true,
+    };
+  }
+
+  private insertRoutineToolCall(input: {
+    callId: string;
+    runId: string;
+    botId: string;
+    sessionId: string;
+    requestKey: string;
+    action: RoutineToolWriteResult["action"];
+    routineId: string;
+    outcomeText: string;
+  }): void {
+    this.sql.exec(
+      `INSERT INTO routine_tool_calls
+         (call_id, run_id, bot_id, session_id, request_key, action, routine_id, outcome_text, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      input.callId,
+      input.runId,
+      input.botId,
+      input.sessionId,
+      input.requestKey,
+      input.action,
+      input.routineId,
+      input.outcomeText,
+      this.now(),
+    );
+  }
+
+  applyRoutineCreate(input: {
+    callId: string;
+    runId: string;
+    botId: string;
+    sessionId: string;
+    name: string;
+    schedule: unknown;
+    timeZone?: string;
+    prompt: string;
+  }): RoutineToolWriteResult {
+    return this.tx(() => {
+      const requestKey = JSON.stringify({
+        action: "create",
+        name: input.name.trim(),
+        schedule: input.schedule,
+        timeZone: input.timeZone ?? null,
+        prompt: input.prompt.trim(),
+      });
+      const existing = this.readRoutineToolCall(
+        input.runId,
+        input.botId,
+        input.callId,
+        requestKey,
+      );
+      if (existing) return existing;
+      const timezone =
+        input.timeZone === undefined ? "UTC" : this.validateRoutineTimezone(input.timeZone);
+      const schedule = this.normalizeRoutineInputSchedule(input.schedule, timezone);
+      const routine = this.createRoutine({
+        botId: input.botId,
+        name: input.name,
+        prompt: input.prompt,
+        schedule,
+        timezone,
+      });
+      const outcomeText = `Created routine "${routine.name}" (id ${routine.id}). ${describeRoutineSchedule(routine.schedule, routine.timezone)}. Next run: ${describeNextRun(routine.nextRunAt, routine.timezone)}.`;
+      this.insertRoutineToolCall({
+        callId: input.callId,
+        runId: input.runId,
+        botId: input.botId,
+        sessionId: input.sessionId,
+        requestKey,
+        action: "created",
+        routineId: routine.id,
+        outcomeText,
+      });
+      return {
+        action: "created",
+        routine,
+        routineId: routine.id,
+        outcomeText,
+        replayed: false,
+      };
+    });
+  }
+
+  applyRoutineUpdate(input: {
+    callId: string;
+    runId: string;
+    botId: string;
+    sessionId: string;
+    id: string;
+    name?: string;
+    schedule?: unknown;
+    prompt?: string;
+    timeZone?: string;
+    enabled?: boolean;
+  }): RoutineToolWriteResult {
+    return this.tx(() => {
+      const requestKey = JSON.stringify({
+        action: "update",
+        id: input.id,
+        name: input.name ?? null,
+        schedule: input.schedule ?? null,
+        prompt: input.prompt ?? null,
+        timeZone: input.timeZone ?? null,
+        enabled: input.enabled ?? null,
+      });
+      const existing = this.readRoutineToolCall(
+        input.runId,
+        input.botId,
+        input.callId,
+        requestKey,
+      );
+      if (existing) return existing;
+      const current = this.getRoutine(input.id);
+      if (!current || current.botId !== input.botId) {
+        throw new HubError("routine_not_found", `routine ${input.id} does not exist`);
+      }
+      const effectiveTimezone =
+        input.timeZone === undefined
+          ? current.timezone
+          : this.validateRoutineTimezone(input.timeZone);
+      if (input.schedule !== undefined) {
+        const schedule = this.normalizeRoutineInputSchedule(input.schedule, effectiveTimezone);
+        const enabled = input.enabled === undefined ? current.enabled : input.enabled;
+        if (
+          schedule.kind === "once" &&
+          enabled &&
+          schedule.at <= this.now()
+        ) {
+          throw new HubError("routine_invalid", "once schedule must be in the future");
+        }
+      }
+      const updated = this.updateRoutine(input.id, {
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.schedule !== undefined ? { schedule: input.schedule } : {}),
+        ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
+        ...(input.timeZone !== undefined ? { timezone: input.timeZone } : {}),
+        ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+      });
+      const outcomeText = `Updated routine "${updated.name}" (id ${updated.id}). ${describeRoutineSchedule(updated.schedule, updated.timezone)}. ${updated.enabled ? `Next run: ${describeNextRun(updated.nextRunAt, updated.timezone)}.` : "Paused."}`;
+      this.insertRoutineToolCall({
+        callId: input.callId,
+        runId: input.runId,
+        botId: input.botId,
+        sessionId: input.sessionId,
+        requestKey,
+        action: "updated",
+        routineId: updated.id,
+        outcomeText,
+      });
+      return {
+        action: "updated",
+        routine: updated,
+        routineId: updated.id,
+        outcomeText,
+        replayed: false,
+      };
+    });
+  }
+
+  applyRoutineDelete(input: {
+    callId: string;
+    runId: string;
+    botId: string;
+    sessionId: string;
+    id: string;
+  }): RoutineToolWriteResult {
+    return this.tx(() => {
+      const requestKey = `delete:${input.id}`;
+      const existing = this.readRoutineToolCall(
+        input.runId,
+        input.botId,
+        input.callId,
+        requestKey,
+      );
+      if (existing) return existing;
+      const current = this.getRoutine(input.id);
+      if (!current || current.botId !== input.botId) {
+        throw new HubError("routine_not_found", `routine ${input.id} does not exist`);
+      }
+      this.deleteRoutine(input.id);
+      const outcomeText = `Deleted routine "${current.name}" (id ${current.id}).`;
+      this.insertRoutineToolCall({
+        callId: input.callId,
+        runId: input.runId,
+        botId: input.botId,
+        sessionId: input.sessionId,
+        requestKey,
+        action: "deleted",
+        routineId: current.id,
+        outcomeText,
+      });
+      return {
+        action: "deleted",
+        routine: current,
+        routineId: current.id,
+        outcomeText,
+        replayed: false,
+      };
+    });
   }
 
   // -------------------------------------------------------------------------

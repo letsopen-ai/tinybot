@@ -48,6 +48,8 @@ async function resetHub(): Promise<void> {
       "machine_notes",
       "actions",
       "approvals",
+      "routine_occurrences",
+      "routine_tool_calls",
       "routines",
       "usage_records",
       "sessions",
@@ -1521,6 +1523,48 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
     await s.stub.pause(s.botId, s.sessionId);
     await s.stub.resume(s.botId, s.sessionId);
     await waitUntil(async () => node.calls().length === 1);
+    await waitUntil(async () =>
+      (await s.stub.listEvents(s.botId, 0)).some(
+        (event) => event.type === "run.finished" && event.status === "done",
+      ),
+    );
+  });
+
+  it("passes origin=routine to the fake node for a scheduled run", async () => {
+    const s = await setupBot("routine-origin");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "routine.local");
+    let received: CallFrame | null = null;
+    const node = await connectNode(identity, pair.machine_id, { tools: [CLICK] }, (frame) => {
+      received = frame;
+      node.ok(frame.id, "routine clicked");
+    });
+    const routine = await s.hub.createRoutine({
+      botId: s.botId,
+      name: "Routine click",
+      prompt: "Click the button.",
+      schedule: { kind: "daily", time: "08:00" },
+      timezone: "UTC",
+      nextRunAt: Date.now() - 1_000,
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "cua_click", args: { x: 7 }, id: "call_routine_click" },
+      { kind: "text", text: "Routine clicked." },
+    ]);
+    await runInDurableObject(s.hub as never, async (instance) => {
+      await (instance as unknown as { alarm(): Promise<void> }).alarm();
+    });
+    await waitUntil(async () => received !== null);
+    expect(received!.t).toBe("call");
+    if (received!.t === "call") {
+      expect(received!.origin).toBe("routine");
+      expect(received!.bot).toBe(s.botId);
+      expect(received!.mcp.params.name).toBe("click");
+    }
+    await waitUntil(async () => {
+      const current = await s.hub.getRoutine(routine.id);
+      return current?.lastOutcome === "finished";
+    });
     await waitUntil(async () =>
       (await s.stub.listEvents(s.botId, 0)).some(
         (event) => event.type === "run.finished" && event.status === "done",

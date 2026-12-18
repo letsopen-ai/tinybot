@@ -20,6 +20,7 @@ import type {
   ApiMessage,
   ApiMessageOutcome,
   ApiRun,
+  Origin,
 } from "@tinybot/protocol";
 import type { Env } from "./env";
 import { getHub } from "./auth/session";
@@ -30,6 +31,7 @@ import {
   type MemoryRecord,
   type MemoryScope,
   type ModelConnectionRecord,
+  type RoutineRecord,
   type SessionRecord,
 } from "./hub/store";
 import { buildSystemPrompt } from "./bot/system-prompt";
@@ -48,6 +50,8 @@ import {
   toApiMemory,
 } from "./memory";
 import { BROKER_EXTENSION_NAME, MachineBroker, type BrokerHub } from "./broker";
+import { toApiRoutine, routineToolText } from "./routines/api";
+import type { RoutineStartInput, RoutineStartResult } from "./routines/scheduler";
 import {
   blockedResult,
   checkConnection,
@@ -94,6 +98,10 @@ interface RunRow extends Record<string, SqlStorageValue> {
   connection_kind: ApiConnectionKind;
   model_id: string;
   timezone: string;
+  origin: string;
+  routine_id: string | null;
+  routine_occurrence_key: string | null;
+  routine_scheduled_for: number | null;
 }
 
 interface MessageRow extends Record<string, SqlStorageValue> {
@@ -310,6 +318,40 @@ export class BotDO extends DurableObject<Env> {
       }) => this.#saveMemoryFromTool(input),
       forgetMemory: (input: { callId: string; id: string; runId: string; sessionId: string }) =>
         this.#forgetMemoryFromTool(input),
+      createRoutineFromTool: (input: {
+        callId: string;
+        runId: string;
+        sessionId: string;
+        name: string;
+        prompt: string;
+        schedule: unknown;
+        timeZone?: string;
+        ownerTimeZone: string;
+      }) => this.#createRoutineFromTool(input),
+      listRoutinesFromTool: (input: {
+        callId: string;
+        runId: string;
+        sessionId: string;
+        ownerTimeZone: string;
+      }) => this.#listRoutinesFromTool(input),
+      updateRoutineFromTool: (input: {
+        callId: string;
+        runId: string;
+        sessionId: string;
+        id: string;
+        name?: string;
+        prompt?: string;
+        schedule?: unknown;
+        timeZone?: string;
+        enabled?: boolean;
+        ownerTimeZone: string;
+      }) => this.#updateRoutineFromTool(input),
+      deleteRoutineFromTool: (input: {
+        callId: string;
+        runId: string;
+        sessionId: string;
+        id: string;
+      }) => this.#deleteRoutineFromTool(input),
     };
     this.#tools = createToolRegistry(toolDeps);
     this.#broker = new MachineBroker(
@@ -396,7 +438,18 @@ export class BotDO extends DurableObject<Env> {
         connection_id TEXT NOT NULL,
         connection_kind TEXT NOT NULL,
         model_id TEXT NOT NULL,
-        timezone TEXT NOT NULL DEFAULT 'UTC'
+        timezone TEXT NOT NULL DEFAULT 'UTC',
+        origin TEXT NOT NULL DEFAULT 'chat',
+        routine_id TEXT,
+        routine_occurrence_key TEXT,
+        routine_scheduled_for INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS bot_routine_occurrences (
+        occurrence_key TEXT PRIMARY KEY,
+        routine_id TEXT NOT NULL,
+        scheduled_for INTEGER NOT NULL,
+        run_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS bot_events (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -446,6 +499,10 @@ export class BotDO extends DurableObject<Env> {
       "ALTER TABLE bot_runs ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'",
       "ALTER TABLE bot_events ADD COLUMN call_id TEXT",
       "ALTER TABLE bot_tool_calls ADD COLUMN machine_name TEXT",
+      "ALTER TABLE bot_runs ADD COLUMN origin TEXT NOT NULL DEFAULT 'chat'",
+      "ALTER TABLE bot_runs ADD COLUMN routine_id TEXT",
+      "ALTER TABLE bot_runs ADD COLUMN routine_occurrence_key TEXT",
+      "ALTER TABLE bot_runs ADD COLUMN routine_scheduled_for INTEGER",
     ]) {
       try {
         this.ctx.storage.sql.exec(statement);
@@ -815,6 +872,7 @@ export class BotDO extends DurableObject<Env> {
     return {
       id: row.id,
       botId: row.bot_id,
+      origin: row.origin === "routine" ? "routine" : "chat",
       sessionId: row.session_id,
       sessionTitle: row.session_title,
       sourceSessionId: row.session_id,
@@ -833,6 +891,7 @@ export class BotDO extends DurableObject<Env> {
       sessionId: row.session_id,
       paused: row.paused === 1 || row.status === "paused",
       timeZone: row.timezone,
+      origin: row.origin === "routine" ? "routine" : "chat",
     };
   }
 
@@ -1145,6 +1204,203 @@ export class BotDO extends DurableObject<Env> {
   }
 
   // -------------------------------------------------------------------------
+  // Routine tools, events & outcome reporting
+  // -------------------------------------------------------------------------
+
+  #routineErrorText(error: unknown): string {
+    const raw = error as { message?: unknown } | null;
+    if (raw && typeof raw.message === "string" && raw.message.length > 0) {
+      return raw.message;
+    }
+    return "The routine could not be changed.";
+  }
+
+  #emitRoutineChangedEvent(
+    action: "created" | "updated" | "paused" | "resumed" | "deleted",
+    routine: RoutineRecord | null,
+    routineId?: string,
+  ): void {
+    const id = routineId ?? routine?.id;
+    if (!id) return;
+    this.#appendEvent("routine.changed", {
+      action,
+      routineId: id,
+      routine: routine ? toApiRoutine(routine) : null,
+    });
+  }
+
+  async recordRoutineEvent(input: Record<string, unknown>): Promise<void> {
+    await this.#ensureReady();
+    if (input.type === "routine.fired") {
+      this.#appendEvent("routine.fired", {
+        routineId: String(input.routineId ?? ""),
+        sessionId: typeof input.sessionId === "string" ? input.sessionId : null,
+        scheduledFor: Number(input.scheduledFor ?? 0),
+        status: input.status === "started" || input.status === "finished" || input.status === "failed" || input.status === "skipped"
+          ? input.status
+          : "started",
+        ...(typeof input.runId === "string" ? { runId: input.runId } : {}),
+        ...(typeof input.reason === "string" ? { reason: input.reason } : {}),
+      });
+      return;
+    }
+    if (input.type === "routine.changed") {
+      const action = input.action;
+      if (
+        action !== "created" &&
+        action !== "updated" &&
+        action !== "paused" &&
+        action !== "resumed" &&
+        action !== "deleted"
+      ) {
+        return;
+      }
+      this.#appendEvent("routine.changed", {
+        action,
+        routineId: String(input.routineId ?? ""),
+        routine: input.routine ?? null,
+      });
+    }
+  }
+
+  async #createRoutineFromTool(input: {
+    callId: string;
+    runId: string;
+    sessionId: string;
+    name: string;
+    prompt: string;
+    schedule: unknown;
+    timeZone?: string;
+    ownerTimeZone: string;
+  }): Promise<MemoryToolOutcome> {
+    const timeZone = input.timeZone ?? input.ownerTimeZone;
+    try {
+      const applied = await this.#hub().tryApplyRoutineCreate({
+        callId: input.callId,
+        runId: input.runId,
+        botId: this.botId,
+        sessionId: input.sessionId,
+        name: input.name,
+        prompt: input.prompt,
+        schedule: input.schedule,
+        timeZone,
+      });
+      if (!applied.ok) return { ok: false, text: applied.error };
+      const result = applied.result;
+      if (!result.replayed) {
+        this.#emitRoutineChangedEvent("created", result.routine, result.routineId);
+      }
+      return { ok: true, text: result.outcomeText };
+    } catch (error) {
+      return { ok: false, text: this.#routineErrorText(error) };
+    }
+  }
+
+  async #listRoutinesFromTool(input: {
+    callId: string;
+    runId: string;
+    sessionId: string;
+    ownerTimeZone: string;
+  }): Promise<MemoryToolOutcome> {
+    void input;
+    try {
+      const routines = await this.#hub().listRoutines(this.botId);
+      if (routines.length === 0) {
+        return { ok: true, text: "No routines for this bot." };
+      }
+      return {
+        ok: true,
+        text: routines.map((routine) => routineToolText(routine)).join("\n"),
+      };
+    } catch (error) {
+      return { ok: false, text: this.#routineErrorText(error) };
+    }
+  }
+
+  async #updateRoutineFromTool(input: {
+    callId: string;
+    runId: string;
+    sessionId: string;
+    id: string;
+    name?: string;
+    prompt?: string;
+    schedule?: unknown;
+    timeZone?: string;
+    enabled?: boolean;
+    ownerTimeZone: string;
+  }): Promise<MemoryToolOutcome> {
+    try {
+      const applied = await this.#hub().tryApplyRoutineUpdate({
+        callId: input.callId,
+        runId: input.runId,
+        botId: this.botId,
+        sessionId: input.sessionId,
+        id: input.id,
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
+        ...(input.schedule !== undefined ? { schedule: input.schedule } : {}),
+        ...(input.timeZone !== undefined ? { timeZone: input.timeZone } : {}),
+        ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+      });
+      if (!applied.ok) return { ok: false, text: applied.error };
+      const result = applied.result;
+      if (!result.replayed) {
+        const action =
+          input.enabled === false ? "paused" : input.enabled === true ? "resumed" : "updated";
+        this.#emitRoutineChangedEvent(action, result.routine, result.routineId);
+      }
+      return { ok: true, text: result.outcomeText };
+    } catch (error) {
+      return { ok: false, text: this.#routineErrorText(error) };
+    }
+  }
+
+  async #deleteRoutineFromTool(input: {
+    callId: string;
+    runId: string;
+    sessionId: string;
+    id: string;
+  }): Promise<MemoryToolOutcome> {
+    try {
+      const applied = await this.#hub().tryApplyRoutineDelete({
+        callId: input.callId,
+        runId: input.runId,
+        botId: this.botId,
+        sessionId: input.sessionId,
+        id: input.id,
+      });
+      if (!applied.ok) return { ok: false, text: applied.error };
+      const result = applied.result;
+      if (!result.replayed) {
+        this.#emitRoutineChangedEvent("deleted", null, result.routineId);
+      }
+      return { ok: true, text: result.outcomeText };
+    } catch (error) {
+      return { ok: false, text: this.#routineErrorText(error) };
+    }
+  }
+
+  async #reportRoutineOutcome(
+    run: RunRow,
+    status: "finished" | "failed" | "skipped",
+    reason: string | null,
+  ): Promise<void> {
+    if (!run.routine_id || !run.routine_occurrence_key) return;
+    try {
+      const routine = await this.#hub().recordRoutineOutcome({
+        occurrenceKey: run.routine_occurrence_key,
+        routineId: run.routine_id,
+        runId: run.id,
+        status,
+        reason,
+      });
+      if (routine) this.#emitRoutineChangedEvent("updated", routine);
+    } catch {
+      // The run finished even if the Hub could not record the routine outcome.
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // Model connection & pre-turn check
   // -------------------------------------------------------------------------
 
@@ -1249,6 +1505,8 @@ export class BotDO extends DurableObject<Env> {
     userText: string,
     runId: string,
     sessionId: string,
+    origin: Origin = "chat",
+    routineName?: string,
   ): Promise<string[]> {
     const hub = this.#hub();
     let memories: ApiMemory[] = [];
@@ -1281,6 +1539,8 @@ export class BotDO extends DurableObject<Env> {
       computerPrompt: setup.promptText,
       memoryEnabled: bot.autoMemory,
       memories,
+      origin,
+      ...(routineName ? { routineName } : {}),
     });
     await piSession.setModel(modelRef);
     const conversation = await this.pi.conversation(piSession.id);
@@ -1409,6 +1669,20 @@ export class BotDO extends DurableObject<Env> {
    * Admit at most one send at a time, so two concurrent requests cannot both
    * pass the one-active-task check before either writes its run row.
    */
+  async #withSendLock<T>(fn: () => Promise<T>): Promise<T> {
+    const previous = this.#sendLock;
+    let release!: () => void;
+    this.#sendLock = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
   async sendMessage(input: {
     botId: string;
     sessionId: string;
@@ -1417,27 +1691,115 @@ export class BotDO extends DurableObject<Env> {
     clientId?: string;
     timeZone?: string;
   }): Promise<any> {
-    const previous = this.#sendLock;
-    let release!: () => void;
-    this.#sendLock = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    await previous;
-    try {
-      return await this.#sendMessage(input);
-    } finally {
-      release();
-    }
+    return this.#withSendLock(() =>
+      this.#sendMessage(input, { origin: "chat" }),
+    );
   }
 
-  async #sendMessage(input: {
-    botId: string;
-    sessionId: string;
-    sessionTitle: string;
-    text: string;
-    clientId?: string;
-    timeZone?: string;
-  }): Promise<any> {
+  /** Hub-facing entry point for a scheduled routine occurrence. */
+  async startRoutineRun(input: RoutineStartInput): Promise<RoutineStartResult> {
+    return this.#withSendLock(() => this.#startRoutineRunLocked(input));
+  }
+
+  /** Test-only hook to simulate a temporary start failure a few times. */
+  async failNextRoutineStarts(count: number): Promise<void> {
+    this.#setKv("test_routine_start_fail", String(Math.max(0, Math.floor(count))));
+  }
+
+  async #startRoutineRunLocked(
+    input: RoutineStartInput,
+  ): Promise<RoutineStartResult> {
+    await this.#ensureReady();
+    const failRemaining = Number(this.#getKv("test_routine_start_fail") ?? "0");
+    if (Number.isFinite(failRemaining) && failRemaining > 0) {
+      this.#setKv("test_routine_start_fail", String(failRemaining - 1));
+      return { status: "temporary", reason: "temporary start failure" };
+    }
+    const existing = this.ctx.storage.sql
+      .exec<{ run_id: string }>(
+        "SELECT run_id FROM bot_routine_occurrences WHERE occurrence_key = ?",
+        input.occurrenceKey,
+      )
+      .toArray()[0];
+    if (existing) {
+      const existingRun = this.#runRow(existing.run_id);
+      if (existingRun) {
+        return {
+          status: "started",
+          runId: existingRun.id,
+          sessionId: existingRun.session_id,
+        };
+      }
+      this.ctx.storage.sql.exec(
+        "DELETE FROM bot_routine_occurrences WHERE occurrence_key = ?",
+        input.occurrenceKey,
+      );
+    }
+    const result = await this.#sendMessage(
+      {
+        botId: input.botId,
+        sessionId: input.sessionId,
+        sessionTitle: input.sessionTitle,
+        text: input.prompt,
+        timeZone: input.timeZone,
+      },
+      {
+        origin: "routine",
+        routine: {
+          id: input.routineId,
+          name: input.routineName,
+          occurrenceKey: input.occurrenceKey,
+          scheduledFor: input.scheduledFor,
+        },
+      },
+    );
+    if (result.accepted) {
+      return {
+        status: "started",
+        runId: result.run.id as string,
+        sessionId: result.run.sessionId as string,
+      };
+    }
+    if (result.blocked?.reason === "bot_busy") {
+      return { status: "busy" };
+    }
+    if (result.temporary) {
+      return {
+        status: "temporary",
+        reason:
+          typeof result.blocked?.message === "string"
+            ? result.blocked.message
+            : "The run could not start.",
+      };
+    }
+    return {
+      status: "failed",
+      reason:
+        typeof result.blocked?.message === "string"
+          ? result.blocked.message
+          : "The run could not start.",
+    };
+  }
+
+  async #sendMessage(
+    input: {
+      botId: string;
+      sessionId: string;
+      sessionTitle: string;
+      text: string;
+      clientId?: string;
+      timeZone?: string;
+    },
+    meta: {
+      origin: Origin;
+      routine?: {
+        id: string;
+        name: string;
+        occurrenceKey: string;
+        scheduledFor: number;
+      };
+    } = { origin: "chat" },
+  ): Promise<any> {
     await this.#ensureReady();
     const text = input.text.trim();
     if (!text) {
@@ -1506,6 +1868,18 @@ export class BotDO extends DurableObject<Env> {
     const timeZone = normalizedTimeZone(input.timeZone);
     const piSession = await this.#ensureSession(input.sessionId, sessionTitle);
     const runId = `run_${crypto.randomUUID()}`;
+    if (meta.routine) {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO bot_routine_occurrences
+           (occurrence_key, routine_id, scheduled_for, run_id, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+        meta.routine.occurrenceKey,
+        meta.routine.id,
+        meta.routine.scheduledFor,
+        runId,
+        this.#now(),
+      );
+    }
     const userMessage = this.#insertMessage({
       id: input.clientId,
       sessionId: input.sessionId,
@@ -1524,6 +1898,8 @@ export class BotDO extends DurableObject<Env> {
       text,
       runId,
       input.sessionId,
+      meta.origin,
+      meta.routine?.name,
     );
 
     const usageBefore = await this.#sumUsage();
@@ -1532,8 +1908,9 @@ export class BotDO extends DurableObject<Env> {
       `INSERT INTO bot_runs
          (id, bot_id, session_id, session_title, operation_id, status, paused,
           started_at, updated_at, usage_before_json, connection_id, connection_kind,
-          model_id, timezone)
-       VALUES (?, ?, ?, ?, ?, 'running', 0, ?, ?, ?, ?, ?, ?, ?)`,
+          model_id, timezone, origin, routine_id, routine_occurrence_key,
+          routine_scheduled_for)
+       VALUES (?, ?, ?, ?, ?, 'running', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       runId,
       input.botId,
       input.sessionId,
@@ -1546,6 +1923,10 @@ export class BotDO extends DurableObject<Env> {
       checked.connectionKind,
       checked.modelId,
       timeZone,
+      meta.origin,
+      meta.routine?.id ?? null,
+      meta.routine?.occurrenceKey ?? null,
+      meta.routine?.scheduledFor ?? null,
     );
     try {
       const allowedTools = this.#tools.names.filter(
@@ -1585,7 +1966,18 @@ export class BotDO extends DurableObject<Env> {
         status: "failed",
         text: reason,
       });
-      return { accepted: false, blocked: blockedResult("invalid_request"), draft: input.text };
+      if (meta.routine) {
+        this.ctx.storage.sql.exec(
+          "DELETE FROM bot_routine_occurrences WHERE occurrence_key = ?",
+          meta.routine.occurrenceKey,
+        );
+      }
+      return {
+        accepted: false,
+        blocked: blockedResult("invalid_request"),
+        draft: input.text,
+        ...(meta.routine ? { temporary: true } : {}),
+      };
     }
 
     this.#trackRun(run, piSession);
@@ -1643,6 +2035,7 @@ export class BotDO extends DurableObject<Env> {
               status: "failed",
               text: reason,
             });
+            await this.#reportRoutineOutcome(run, "failed", reason);
           }
         }
       } finally {
@@ -1822,6 +2215,7 @@ export class BotDO extends DurableObject<Env> {
           text: message.text,
           message,
         });
+        await this.#reportRoutineOutcome(run, "finished", null);
         return;
       } catch {
         const reason = "The reply could not be saved.";
@@ -1838,6 +2232,7 @@ export class BotDO extends DurableObject<Env> {
           status: "failed",
           text: reason,
         });
+        await this.#reportRoutineOutcome(run, "failed", reason);
         return;
       }
     }
@@ -1852,6 +2247,7 @@ export class BotDO extends DurableObject<Env> {
         status: "stopped",
         text: reason,
       });
+      await this.#reportRoutineOutcome(run, "failed", reason);
       return;
     }
 
@@ -1864,6 +2260,7 @@ export class BotDO extends DurableObject<Env> {
       status: "failed",
       text: reason,
     });
+    await this.#reportRoutineOutcome(run, "failed", reason);
   }
 
   async stop(botId: string, sessionId: string): Promise<{ stopped: boolean; runId?: string }> {

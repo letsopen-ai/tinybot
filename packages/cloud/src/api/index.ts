@@ -13,12 +13,20 @@ import type {
   ApiSendRequest,
   ApiSendResult,
   ApiSession,
+  ApiRoutineAction,
 } from "@tinybot/protocol";
 import type { Env } from "../env";
 import { getHub } from "../auth/session";
-import type { BotRecord, MemoryRecord, ModelConnectionKind, SessionRecord } from "../hub/store";
+import type {
+  BotRecord,
+  MemoryRecord,
+  ModelConnectionKind,
+  RoutineRecord,
+  SessionRecord,
+} from "../hub/store";
 import { HubError, type HubStore } from "../hub/store";
 import { toApiMemory } from "../memory";
+import { toApiRoutine } from "../routines/api";
 import { THEME_COLORS } from "../hub/capabilities";
 import type { HubDO } from "../hub-do";
 import {
@@ -77,6 +85,7 @@ interface BotRpc {
     memory: ApiMemory;
     replaced?: ApiMemory;
   }): Promise<ApiMemoryReceipt>;
+  recordRoutineEvent(input: Record<string, unknown>): Promise<void>;
   fetch(request: Request): Promise<Response>;
 }
 
@@ -111,6 +120,62 @@ async function emitMemoryChanged(
       // A missing bot DO must not fail the memory write itself.
     }
   }
+}
+
+async function emitRoutineChanged(
+  env: Env,
+  botId: string,
+  action: ApiRoutineAction,
+  routine: RoutineRecord | null,
+  routineId?: string,
+): Promise<void> {
+  try {
+    await botStub(env, botId).recordRoutineEvent({
+      type: "routine.changed",
+      action,
+      routineId: routineId ?? routine?.id ?? "",
+      routine: routine ? toApiRoutine(routine) : null,
+    });
+  } catch {
+    // A missing bot DO must not fail the routine change itself.
+  }
+}
+
+async function getRoutineOrThrow(hub: HubStub, routineId: string): Promise<RoutineRecord> {
+  const routine = await hub.getRoutine(routineId);
+  if (!routine) {
+    throw new HubError("routine_not_found", `routine ${routineId} does not exist`);
+  }
+  return routine;
+}
+
+function routineTimestamps(input: Record<string, unknown>): {
+  name?: string;
+  prompt?: string;
+  schedule?: unknown;
+  timezone?: string;
+  enabled?: boolean;
+} {
+  const patch: {
+    name?: string;
+    prompt?: string;
+    schedule?: unknown;
+    timezone?: string;
+    enabled?: boolean;
+  } = {};
+  if (Object.hasOwn(input, "name")) patch.name = typeof input.name === "string" ? input.name : "";
+  if (Object.hasOwn(input, "prompt")) patch.prompt = typeof input.prompt === "string" ? input.prompt : "";
+  if (Object.hasOwn(input, "schedule")) patch.schedule = input.schedule;
+  if (Object.hasOwn(input, "timeZone")) {
+    patch.timezone = typeof input.timeZone === "string" ? input.timeZone : "";
+  }
+  if (Object.hasOwn(input, "enabled")) {
+    if (typeof input.enabled !== "boolean") {
+      throw new HubError("routine_invalid", "enabled must be a boolean");
+    }
+    patch.enabled = input.enabled;
+  }
+  return patch;
 }
 
 function memoryRouteInput(input: {
@@ -447,6 +512,147 @@ export async function handleApi(
           pinnedMachineId,
         });
         return json({ bot: toApiBot(updated) });
+      }
+      return json(errorBody("method_not_allowed", "method not allowed"), 405);
+    }
+
+    // /api/routines (list all, optionally by ?botId=; create with botId)
+    if (parts[1] === "routines" && parts.length === 2) {
+      if (method === "GET") {
+        const botId = stringField(url.searchParams.get("botId") ?? undefined);
+        if (botId) await getBotOrThrow(hub, botId);
+        const routines = await hub.listRoutines(botId);
+        return json({ routines: routines.map(toApiRoutine) });
+      }
+      if (method === "POST") {
+        const body = await readJson<Record<string, unknown>>(request);
+        const botId = stringField(body.botId);
+        if (!botId) return json(errorBody("bot_not_found", "botId is required"), 404);
+        await getBotOrThrow(hub, botId);
+        const created = await hub.createRoutine({
+          botId,
+          name: typeof body.name === "string" ? body.name : "",
+          prompt: typeof body.prompt === "string" ? body.prompt : "",
+          schedule: body.schedule,
+          ...(Object.hasOwn(body, "timeZone")
+            ? {
+                timezone:
+                  typeof body.timeZone === "string" ? body.timeZone : ("" as string),
+              }
+            : {}),
+        });
+        await emitRoutineChanged(env, botId, "created", created);
+        return json({ routine: toApiRoutine(created) }, 201);
+      }
+      return json(errorBody("method_not_allowed", "method not allowed"), 405);
+    }
+
+    // /api/bots/:botId/routines
+    if (parts[1] === "bots" && parts[3] === "routines" && parts.length === 4) {
+      const botId = parts[2]!;
+      await getBotOrThrow(hub, botId);
+      if (method === "GET") {
+        const routines = await hub.listRoutines(botId);
+        return json({ routines: routines.map(toApiRoutine) });
+      }
+      if (method === "POST") {
+        const body = await readJson<Record<string, unknown>>(request);
+        const created = await hub.createRoutine({
+          botId,
+          name: typeof body.name === "string" ? body.name : "",
+          prompt: typeof body.prompt === "string" ? body.prompt : "",
+          schedule: body.schedule,
+          ...(Object.hasOwn(body, "timeZone")
+            ? {
+                timezone:
+                  typeof body.timeZone === "string" ? body.timeZone : ("" as string),
+              }
+            : {}),
+        });
+        await emitRoutineChanged(env, botId, "created", created);
+        return json({ routine: toApiRoutine(created) }, 201);
+      }
+      return json(errorBody("method_not_allowed", "method not allowed"), 405);
+    }
+
+    // /api/bots/:botId/routines/:routineId and /api/routines/:routineId[/action]
+    if (
+      (parts[1] === "routines" && parts.length >= 3) ||
+      (parts[1] === "bots" && parts[3] === "routines" && parts.length >= 5)
+    ) {
+      const nested = parts[1] === "bots";
+      const botId = nested ? parts[2]! : undefined;
+      const routineId = nested ? parts[4]! : parts[2]!;
+      const action = nested
+        ? parts[5]
+        : parts.length === 3
+          ? undefined
+          : parts[3];
+      if (nested && botId) await getBotOrThrow(hub, botId);
+      const existing = await getRoutineOrThrow(hub, routineId);
+      if (botId && existing.botId !== botId) {
+        throw new HubError(
+          "routine_not_found",
+          `routine ${routineId} does not exist for this bot`,
+        );
+      }
+
+      if (action === "pause" || action === "resume") {
+        if (method !== "POST") {
+          return json(errorBody("method_not_allowed", "method not allowed"), 405);
+        }
+        const paused = action === "pause";
+        const updated = await hub.updateRoutine(routineId, {
+          enabled: !paused,
+          ...(paused ? { nextRunAt: null } : {}),
+        });
+        await emitRoutineChanged(
+          env,
+          updated.botId,
+          paused ? "paused" : "resumed",
+          updated,
+        );
+        return json({ routine: toApiRoutine(updated) });
+      }
+
+      if (action === "run") {
+        if (method !== "POST") {
+          return json(errorBody("method_not_allowed", "method not allowed"), 405);
+        }
+        const result = await hub.runRoutineNow(routineId);
+        const body = {
+          started: result.started,
+          routine: toApiRoutine(result.routine),
+          ...(result.runId ? { runId: result.runId } : {}),
+          ...(result.sessionId ? { sessionId: result.sessionId } : {}),
+          ...(result.reason ? { reason: result.reason } : {}),
+        };
+        return json(body, result.started ? 202 : 409);
+      }
+
+      if (action !== undefined) {
+        return json(errorBody("not_found", "not found"), 404);
+      }
+
+      if (method === "GET") {
+        return json({ routine: toApiRoutine(existing) });
+      }
+      if (method === "PATCH" || method === "PUT") {
+        const body = await readJson<Record<string, unknown>>(request);
+        const patch = routineTimestamps(body);
+        const updated = await hub.updateRoutine(routineId, patch);
+        await emitRoutineChanged(
+          env,
+          updated.botId,
+          patch.enabled === false ? "paused" : patch.enabled === true ? "resumed" : "updated",
+          updated,
+        );
+        return json({ routine: toApiRoutine(updated) });
+      }
+      if (method === "DELETE") {
+        await hub.deleteRoutine(routineId);
+        await emitRoutineChanged(env, existing.botId, "deleted", null, routineId);
+        return json({ deleted: true, routine: toApiRoutine(existing) });
       }
       return json(errorBody("method_not_allowed", "method not allowed"), 405);
     }
