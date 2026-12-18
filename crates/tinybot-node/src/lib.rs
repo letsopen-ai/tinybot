@@ -4,8 +4,20 @@
 //! the private `cua-driver` daemon) are spawned directly from Rust without
 //! `tauri-plugin-shell`.
 
+pub mod audit;
+pub mod client;
+pub mod clock;
+pub mod dedup;
+pub mod default_policy;
+pub mod executor;
+pub mod fsutil;
+pub mod gate;
+pub mod identity;
+pub mod pairing;
 pub mod permissions;
 pub mod policy;
+pub mod proxy;
+pub mod service;
 
 use tinybot_protocol::{Frame, Platform};
 

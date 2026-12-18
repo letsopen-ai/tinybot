@@ -1,0 +1,460 @@
+//! Ed25519 node identity, OS keystore storage with a 0600-file fallback, and
+//! canonical challenge signing (`nonce || machine_id || hub_id`, design v7 §6.2).
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
+use rand::rngs::OsRng;
+use sha2::{Digest, Sha256};
+use tinybot_protocol::ToolDescriptor;
+
+use crate::fsutil::{set_private_file_permissions, write_private_file};
+
+pub const PRIVATE_KEY_LEN: usize = 32;
+pub const KEYCHAIN_SERVICE: &str = "ai.letsopen.tinybot";
+pub const KEYCHAIN_ACCOUNT: &str = "node-ed25519-private-key";
+
+#[derive(Clone)]
+pub struct NodeIdentity {
+    signing_key: SigningKey,
+}
+
+impl fmt::Debug for NodeIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NodeIdentity")
+            .field("pubkey", &self.pubkey_b64url())
+            .finish_non_exhaustive()
+    }
+}
+
+impl NodeIdentity {
+    pub fn generate() -> Self {
+        Self {
+            signing_key: SigningKey::generate(&mut OsRng),
+        }
+    }
+
+    pub fn from_private_bytes(bytes: &[u8; PRIVATE_KEY_LEN]) -> Self {
+        Self {
+            signing_key: SigningKey::from_bytes(bytes),
+        }
+    }
+
+    pub fn private_bytes(&self) -> [u8; PRIVATE_KEY_LEN] {
+        self.signing_key.to_bytes()
+    }
+
+    pub fn verifying_key(&self) -> VerifyingKey {
+        self.signing_key.verifying_key()
+    }
+
+    /// 32-byte raw Ed25519 public key encoded as unpadded base64url.
+    pub fn pubkey_b64url(&self) -> String {
+        URL_SAFE_NO_PAD.encode(self.verifying_key().to_bytes())
+    }
+
+    /// Signs `nonce || machine_id || hub_id` and returns unpadded base64url.
+    pub fn sign_challenge(&self, nonce: &str, machine_id: &str, hub_id: &str) -> String {
+        let payload = challenge_payload(nonce, machine_id, hub_id);
+        let sig = self.signing_key.sign(&payload);
+        URL_SAFE_NO_PAD.encode(sig.to_bytes())
+    }
+
+    pub fn verify_challenge(
+        &self,
+        nonce: &str,
+        machine_id: &str,
+        hub_id: &str,
+        sig_b64url: &str,
+    ) -> bool {
+        self.verifying_key()
+            .verify_challenge(nonce, machine_id, hub_id, sig_b64url)
+    }
+}
+
+fn challenge_payload(nonce: &str, machine_id: &str, hub_id: &str) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(nonce.len() + machine_id.len() + hub_id.len());
+    payload.extend_from_slice(nonce.as_bytes());
+    payload.extend_from_slice(machine_id.as_bytes());
+    payload.extend_from_slice(hub_id.as_bytes());
+    payload
+}
+
+pub trait ChallengeVerifier {
+    fn verify_challenge(
+        &self,
+        nonce: &str,
+        machine_id: &str,
+        hub_id: &str,
+        sig_b64url: &str,
+    ) -> bool;
+}
+
+impl ChallengeVerifier for VerifyingKey {
+    fn verify_challenge(
+        &self,
+        nonce: &str,
+        machine_id: &str,
+        hub_id: &str,
+        sig_b64url: &str,
+    ) -> bool {
+        let Ok(sig_bytes) = URL_SAFE_NO_PAD.decode(sig_b64url) else {
+            return false;
+        };
+        let Ok(sig) = ed25519_dalek::Signature::from_slice(&sig_bytes) else {
+            return false;
+        };
+        self.verify(&challenge_payload(nonce, machine_id, hub_id), &sig)
+            .is_ok()
+    }
+}
+
+/// Deterministic `sha256:<hex>` hash for a machine's reported tool list.
+pub fn compute_tools_hash(tools: &[ToolDescriptor]) -> String {
+    let serialized = serde_json::to_string(tools).unwrap_or_else(|_| "[]".to_string());
+    let mut hasher = Sha256::new();
+    hasher.update(serialized.as_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(71);
+    hex.push_str("sha256:");
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+#[derive(Debug)]
+pub enum KeyStoreError {
+    Io(std::io::Error),
+    Keychain(String),
+    InvalidKeyLength(usize),
+    Unsupported(String),
+}
+
+impl fmt::Display for KeyStoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(err) => write!(f, "keystore I/O error: {err}"),
+            Self::Keychain(msg) => write!(f, "OS keychain error: {msg}"),
+            Self::InvalidKeyLength(len) => write!(f, "invalid private key length {len}"),
+            Self::Unsupported(msg) => write!(f, "keystore unsupported: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for KeyStoreError {}
+
+impl From<std::io::Error> for KeyStoreError {
+    fn from(value: std::io::Error) -> Self {
+        Self::Io(value)
+    }
+}
+
+/// Private-key persistence boundary. Tests inject an in-memory fake.
+pub trait KeyStore: Send + Sync {
+    fn store_private_key(&self, key: &[u8; PRIVATE_KEY_LEN]) -> Result<(), KeyStoreError>;
+    fn load_private_key(&self) -> Result<Option<[u8; PRIVATE_KEY_LEN]>, KeyStoreError>;
+    fn delete_private_key(&self) -> Result<(), KeyStoreError>;
+}
+
+/// 0600-file fallback (used when the OS keystore is unavailable).
+#[derive(Debug, Clone)]
+pub struct FileKeyStore {
+    path: PathBuf,
+}
+
+impl FileKeyStore {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl KeyStore for FileKeyStore {
+    fn store_private_key(&self, key: &[u8; PRIVATE_KEY_LEN]) -> Result<(), KeyStoreError> {
+        write_private_file(&self.path, key)?;
+        Ok(())
+    }
+
+    fn load_private_key(&self) -> Result<Option<[u8; PRIVATE_KEY_LEN]>, KeyStoreError> {
+        match std::fs::read(&self.path) {
+            Ok(bytes) => {
+                let arr: [u8; PRIVATE_KEY_LEN] = bytes
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| KeyStoreError::InvalidKeyLength(bytes.len()))?;
+                Ok(Some(arr))
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    fn delete_private_key(&self) -> Result<(), KeyStoreError> {
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err.into()),
+        }
+    }
+}
+
+/// Operating-system keychain store (macOS Keychain, Windows Credential Manager,
+/// Linux Secret Service via `keyring`).
+#[derive(Debug, Clone)]
+pub struct OsKeyStore {
+    service: String,
+    account: String,
+}
+
+impl Default for OsKeyStore {
+    fn default() -> Self {
+        Self::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
+    }
+}
+
+impl OsKeyStore {
+    pub fn new(service: impl Into<String>, account: impl Into<String>) -> Self {
+        Self {
+            service: service.into(),
+            account: account.into(),
+        }
+    }
+
+    fn entry(&self) -> Result<keyring::Entry, KeyStoreError> {
+        keyring::Entry::new(&self.service, &self.account)
+            .map_err(|err| KeyStoreError::Keychain(err.to_string()))
+    }
+}
+
+impl KeyStore for OsKeyStore {
+    fn store_private_key(&self, key: &[u8; PRIVATE_KEY_LEN]) -> Result<(), KeyStoreError> {
+        let entry = self.entry()?;
+        entry
+            .set_secret(key)
+            .map_err(|err| KeyStoreError::Keychain(err.to_string()))
+    }
+
+    fn load_private_key(&self) -> Result<Option<[u8; PRIVATE_KEY_LEN]>, KeyStoreError> {
+        let entry = self.entry()?;
+        match entry.get_secret() {
+            Ok(bytes) => {
+                let arr: [u8; PRIVATE_KEY_LEN] = bytes
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| KeyStoreError::InvalidKeyLength(bytes.len()))?;
+                Ok(Some(arr))
+            }
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(err) => Err(KeyStoreError::Keychain(err.to_string())),
+        }
+    }
+
+    fn delete_private_key(&self) -> Result<(), KeyStoreError> {
+        let entry = self.entry()?;
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(err) => Err(KeyStoreError::Keychain(err.to_string())),
+        }
+    }
+}
+
+/// OS keystore first, 0600 file fallback behind the same `KeyStore` trait.
+pub struct FallbackKeyStore {
+    primary: Arc<dyn KeyStore>,
+    fallback: Arc<dyn KeyStore>,
+}
+
+impl fmt::Debug for FallbackKeyStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FallbackKeyStore").finish_non_exhaustive()
+    }
+}
+
+impl FallbackKeyStore {
+    pub fn new(primary: Arc<dyn KeyStore>, fallback: Arc<dyn KeyStore>) -> Self {
+        Self { primary, fallback }
+    }
+
+    /// Use the OS keystore with a 0600 file at `fallback_path`.
+    pub fn system(fallback_path: impl Into<PathBuf>) -> Self {
+        Self {
+            primary: Arc::new(OsKeyStore::default()),
+            fallback: Arc::new(FileKeyStore::new(fallback_path)),
+        }
+    }
+
+    pub fn file_fallback(fallback_path: impl Into<PathBuf>) -> Self {
+        Self {
+            primary: Arc::new(OsKeyStore::default()),
+            fallback: Arc::new(FileKeyStore::new(fallback_path)),
+        }
+    }
+}
+
+impl KeyStore for FallbackKeyStore {
+    fn store_private_key(&self, key: &[u8; PRIVATE_KEY_LEN]) -> Result<(), KeyStoreError> {
+        match self.primary.store_private_key(key) {
+            Ok(()) => {
+                // If a previous fallback copy exists, remove it so there is one copy.
+                let _ = self.fallback.delete_private_key();
+                Ok(())
+            }
+            Err(_) => self.fallback.store_private_key(key),
+        }
+    }
+
+    fn load_private_key(&self) -> Result<Option<[u8; PRIVATE_KEY_LEN]>, KeyStoreError> {
+        match self.primary.load_private_key() {
+            Ok(Some(key)) => Ok(Some(key)),
+            Ok(None) | Err(_) => self.fallback.load_private_key(),
+        }
+    }
+
+    fn delete_private_key(&self) -> Result<(), KeyStoreError> {
+        let primary_result = self.primary.delete_private_key();
+        let fallback_result = self.fallback.delete_private_key();
+        primary_result.and(fallback_result)
+    }
+}
+
+/// In-memory keystore for tests and injected fakes; never touches the real keychain.
+#[derive(Debug, Default)]
+pub struct MemoryKeyStore {
+    key: Mutex<Option<[u8; PRIVATE_KEY_LEN]>>,
+}
+
+impl MemoryKeyStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn contains_key(&self) -> bool {
+        self.key.lock().map(|k| k.is_some()).unwrap_or(false)
+    }
+}
+
+impl KeyStore for MemoryKeyStore {
+    fn store_private_key(&self, key: &[u8; PRIVATE_KEY_LEN]) -> Result<(), KeyStoreError> {
+        let mut guard = self
+            .key
+            .lock()
+            .map_err(|_| KeyStoreError::Keychain("memory keystore poisoned".to_string()))?;
+        *guard = Some(*key);
+        Ok(())
+    }
+
+    fn load_private_key(&self) -> Result<Option<[u8; PRIVATE_KEY_LEN]>, KeyStoreError> {
+        let guard = self
+            .key
+            .lock()
+            .map_err(|_| KeyStoreError::Keychain("memory keystore poisoned".to_string()))?;
+        Ok(*guard)
+    }
+
+    fn delete_private_key(&self) -> Result<(), KeyStoreError> {
+        let mut guard = self
+            .key
+            .lock()
+            .map_err(|_| KeyStoreError::Keychain("memory keystore poisoned".to_string()))?;
+        *guard = None;
+        Ok(())
+    }
+}
+
+pub fn load_identity(store: &dyn KeyStore) -> Result<Option<NodeIdentity>, KeyStoreError> {
+    Ok(store
+        .load_private_key()?
+        .map(|bytes| NodeIdentity::from_private_bytes(&bytes)))
+}
+
+pub fn generate_and_store_identity(store: &dyn KeyStore) -> Result<NodeIdentity, KeyStoreError> {
+    let identity = NodeIdentity::generate();
+    store.store_private_key(&identity.private_bytes())?;
+    Ok(identity)
+}
+
+/// Ensure an existing file has private 0600 permissions (used by tests and diagnostics).
+pub fn harden_private_file(path: &Path) -> Result<(), KeyStoreError> {
+    Ok(set_private_file_permissions(path)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn challenge_signature_binds_nonce_machine_and_hub() {
+        let identity = NodeIdentity::from_private_bytes(&[7u8; 32]);
+        let sig = identity.sign_challenge("nonce_abc", "m_mbp", "hub_main");
+        assert!(identity.verify_challenge("nonce_abc", "m_mbp", "hub_main", &sig));
+        assert!(!identity.verify_challenge("nonce_other", "m_mbp", "hub_main", &sig));
+        assert!(!identity.verify_challenge("nonce_abc", "m_win", "hub_main", &sig));
+        assert!(!identity.verify_challenge("nonce_abc", "m_mbp", "hub_other", &sig));
+        assert!(sig.len() <= 86 && !sig.ends_with('='));
+    }
+
+    #[test]
+    fn private_bytes_round_trip_and_pubkey_is_base64url() {
+        let identity = NodeIdentity::generate();
+        let bytes = identity.private_bytes();
+        let restored = NodeIdentity::from_private_bytes(&bytes);
+        assert_eq!(identity.pubkey_b64url(), restored.pubkey_b64url());
+        assert_eq!(identity.pubkey_b64url().len(), 43);
+        assert!(URL_SAFE_NO_PAD.decode(identity.pubkey_b64url()).is_ok());
+    }
+
+    #[test]
+    fn file_keystore_round_trip_permissions_and_delete() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("nested").join("node.key");
+        let store = FileKeyStore::new(&path);
+        assert!(store.load_private_key().expect("load").is_none());
+
+        let key = [9u8; PRIVATE_KEY_LEN];
+        store.store_private_key(&key).expect("store");
+        assert_eq!(store.load_private_key().expect("load"), Some(key));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        store.delete_private_key().expect("delete");
+        assert!(!path.exists());
+        assert!(store.load_private_key().expect("load").is_none());
+        store.delete_private_key().expect("idempotent delete");
+    }
+
+    #[test]
+    fn memory_keystore_lifecycle() {
+        let store = MemoryKeyStore::new();
+        assert!(!store.contains_key());
+        let key = [3u8; PRIVATE_KEY_LEN];
+        store.store_private_key(&key).expect("store");
+        assert_eq!(store.load_private_key().expect("load"), Some(key));
+        store.delete_private_key().expect("delete");
+        assert!(!store.contains_key());
+    }
+
+    #[test]
+    fn tools_hash_is_deterministic() {
+        let empty = compute_tools_hash(&[]);
+        assert_eq!(empty, compute_tools_hash(&[]));
+        assert!(empty.starts_with("sha256:"));
+        assert_eq!(empty.len(), 7 + 64);
+    }
+}
