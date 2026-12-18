@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "identifier": "default",
+  "description": "Minimal capability for tinyBot G-cua spike (no shell plugin)",
+  "windows": ["main"],
+  "permissions": [
+    "core:default"
+  ]
+}
