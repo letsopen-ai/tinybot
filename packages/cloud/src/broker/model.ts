@@ -149,11 +149,40 @@ function definitionKey(descriptor: ToolDescriptor): string {
   });
 }
 
-function safeName(base: string, reserved: ReadonlySet<string>, used: Set<string>): string {
-  let candidate = base;
+export const MODEL_TOOL_NAME_MAX = 64;
+
+function cleanModelName(name: string): string {
+  const cleaned = name.replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/^_+|_+$/g, "");
+  return cleaned.length > 0 ? cleaned : "tool";
+}
+
+function shortHash(text: string): string {
+  let hash = 2166136261;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+export function fitModelToolName(name: string, max = MODEL_TOOL_NAME_MAX): string {
+  const cleaned = cleanModelName(name);
+  if (cleaned.length <= max) return cleaned;
+  const hash = shortHash(name);
+  const room = Math.max(1, max - hash.length - 1);
+  const head = cleaned.slice(0, room).replace(/_+$/g, "") || "t";
+  return `${head}_${hash}`;
+}
+
+function uniqueModelToolName(
+  base: string,
+  reserved: ReadonlySet<string>,
+  used: Set<string>,
+): string {
+  let candidate = fitModelToolName(base);
   let suffix = 2;
   while (reserved.has(candidate) || used.has(candidate)) {
-    candidate = `${base}_${suffix}`;
+    candidate = fitModelToolName(`${base}_${suffix}`);
     suffix += 1;
   }
   return candidate;
@@ -209,18 +238,14 @@ export function assembleMachineTools(input: {
 
     for (const { descriptor, machines: owners } of byDefinition.values()) {
       const availableOn = Array.from(new Set(owners.map((m) => m.name))).sort();
-      let exposedName = modelName;
-      if (split) {
-        const suffix = availableOn.join("_");
-        exposedName = `${modelName}__${suffix}`;
+      let desiredName = split ? `${modelName}__${availableOn.join("_")}` : modelName;
+      if (
+        reservedNames.has(fitModelToolName(desiredName)) ||
+        (!split && reservedNames.has(fitModelToolName(modelName)))
+      ) {
+        desiredName = `computer_${desiredName}`;
       }
-      if (reservedNames.has(exposedName) || reservedNames.has(modelName) && !split) {
-        exposedName = `computer_${exposedName}`;
-      }
-      if (reservedNames.has(exposedName)) {
-        exposedName = `computer_${exposedName}`;
-      }
-      exposedName = safeName(exposedName, reservedNames, used);
+      const exposedName = uniqueModelToolName(desiredName, reservedNames, used);
       used.add(exposedName);
 
       const isPartial = availableOn.length < allMachineNames.length;

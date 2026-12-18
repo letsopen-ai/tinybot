@@ -1,4 +1,4 @@
-import { env, runInDurableObject } from "cloudflare:test";
+import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   parseFrameJson,
@@ -14,6 +14,7 @@ import type { Env } from "../src/env";
 import type { BotDO } from "../src/bot-do";
 import { handleMachineApi, handleMachinePublic } from "../src/machines";
 import { assembleMachineTools, sanitizeToolsForBroker, type BrokerMachine } from "../src/broker/model";
+import { setModelFetchForTests } from "../src/models/connections";
 import { hubStub } from "./helpers";
 
 const ctx = {
@@ -175,13 +176,25 @@ const openClients: NodeClient[] = [];
 class FakeNode {
   readonly machineId: string;
   readonly client: NodeClient;
+  readonly #seenCallIds: Set<string>;
   handler: ((frame: CallFrame, node: FakeNode) => void | Promise<void>) | null = null;
 
-  constructor(machineId: string, client: NodeClient) {
+  constructor(machineId: string, client: NodeClient, seenCallIds = new Set<string>()) {
     this.machineId = machineId;
     this.client = client;
+    this.#seenCallIds = seenCallIds;
     this.client.onFrame = (frame) => {
-      if (frame.t === "call") void this.handler?.(frame, this);
+      if (frame.t !== "call") return;
+      if (this.#seenCallIds.has(frame.id)) {
+        this.result({
+          id: frame.id,
+          status: "rejected_local",
+          error: "Duplicate call_id: call_id already used",
+        });
+        return;
+      }
+      this.#seenCallIds.add(frame.id);
+      void this.handler?.(frame, this);
     };
   }
 
@@ -249,6 +262,7 @@ function tool(
 }
 
 const CLICK = tool("click", "screen", false, "Click at coordinates.");
+const TYPE_TEXT = tool("type_text", "screen", false, "Type text.");
 const SCREENSHOT = tool("screenshot", "screen", true, "Take a screenshot.");
 const FS_READ = tool("fs_read", "fs", true, "Read a file.");
 const RUN_EXEC = tool("run_exec", "run", false, "Run a command.");
@@ -286,6 +300,7 @@ async function connectNode(
     tools?: ToolDescriptor[];
     paused?: boolean;
     platform?: "macos" | "windows" | "linux";
+    seenCallIds?: Set<string>;
   } = {},
   handler?: (frame: CallFrame, node: FakeNode) => void | Promise<void>,
 ): Promise<FakeNode> {
@@ -311,7 +326,7 @@ async function connectNode(
     t: "auth",
     sig: await signChallenge(identity.privateKey, challenge.nonce, machineId, "hub_main"),
   });
-  const node = new FakeNode(machineId, client);
+  const node = new FakeNode(machineId, client, options.seenCallIds);
   node.handler = handler ? (frame, current) => handler(frame, current) : null;
   const status: StatusFrame = {
     t: "status",
@@ -435,6 +450,21 @@ async function waitUntil(predicate: () => Promise<boolean>, timeoutMs = 3000): P
   throw new Error(`condition not met within ${timeoutMs}ms`);
 }
 
+async function restartBotDo(
+  stub: ReturnType<typeof env.BOT.get>,
+  botId: string,
+): Promise<ReturnType<typeof env.BOT.get>> {
+  try {
+    await runInDurableObject(stub, (_instance, state) => {
+      state.abort("test_restart");
+    });
+  } catch (error) {
+    expect(String(error)).toContain("test_restart");
+  }
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  return env.BOT.get(env.BOT.idFromName(botId));
+}
+
 async function botStorageContains(stub: ReturnType<typeof env.BOT.get>, needle: string): Promise<boolean> {
   return runInDurableObject(stub, (_instance, state) => {
     const tables = state.storage.sql
@@ -456,6 +486,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  setModelFetchForTests(undefined);
   for (const client of openClients.splice(0)) client.close();
   await new Promise((resolve) => setTimeout(resolve, 20));
 });
@@ -679,7 +710,8 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
     ]);
     await sendAndWait(s, "Click while busy");
     expect(attempts).toBe(2);
-    expect(seenIds[0]).toBe(seenIds[1]);
+    expect(seenIds[0]).not.toBe(seenIds[1]);
+    expect(seenIds[1]).toBe(`${seenIds[0]}:2`);
     const calls = await s.stub.getToolCalls(s.botId);
     expect(calls.map((call) => call.status)).toEqual(["started", "finished"]);
     expect(node.calls()).toHaveLength(2);
@@ -716,18 +748,24 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
     let firstCall: CallFrame | null = null;
     let firstNode!: FakeNode;
     let secondNode: FakeNode | null = null;
+    const processSeenIds = new Set<string>();
     firstNode = await connectNode(
       identity,
       pair.machine_id,
-      { tools: [FS_READ] },
+      { tools: [FS_READ], seenCallIds: processSeenIds },
       (frame) => {
         firstCall = frame;
         firstNode.close();
         setTimeout(() => {
-          void connectNode(identity, pair.machine_id, { tools: [FS_READ] }, (retry, retryNode) => {
-            secondNode = retryNode;
-            retryNode.ok(retry.id, "read after restart");
-          });
+          void connectNode(
+            identity,
+            pair.machine_id,
+            { tools: [FS_READ], seenCallIds: processSeenIds },
+            (retry, retryNode) => {
+              secondNode = retryNode;
+              retryNode.ok(retry.id, "read after restart");
+            },
+          );
         }, 150);
       },
     );
@@ -739,7 +777,8 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
     expect(firstCall).not.toBeNull();
     await waitUntil(async () => secondNode !== null && secondNode.calls().length > 0);
     const retry = secondNode!.calls()[0]!;
-    expect(retry.id).toBe(firstCall!.id);
+    expect(retry.id).not.toBe(firstCall!.id);
+    expect(retry.id).toBe(`${firstCall!.id}:2`);
     const calls = await s.stub.getToolCalls(s.botId);
     expect(calls.some((call) => call.status === "finished")).toBe(true);
     expect(calls.every((call) => call.status !== "error")).toBe(true);
@@ -821,7 +860,7 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
     const mac = await pairMachine(macId, "mbp.local", "macos");
     const win = await pairMachine(winId, "winbox.local", "windows");
     const responded = new Set<string>();
-    const macNode = await connectNode(macId, mac.machine_id, { tools: [CLICK] });
+    const macNode = await connectNode(macId, mac.machine_id, { tools: [CLICK, FS_READ] });
     const winNode = await connectNode(winId, win.machine_id, {
       tools: [FS_READ],
       platform: "windows",
@@ -840,11 +879,11 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
       {
         kind: "toolCalls",
         calls: [
-          { name: "cua_click", args: { machine: mac.name, x: 1 }, id: "call_if_1" },
-          { name: "cua_click", args: { machine: mac.name, x: 2 }, id: "call_if_2" },
-          { name: "cua_click", args: { machine: mac.name, x: 3 }, id: "call_if_3" },
-          { name: "fs_read", args: { machine: win.name, path: "a:/1" }, id: "call_if_4" },
-          { name: "fs_read", args: { machine: win.name, path: "a:/2" }, id: "call_if_5" },
+          { name: "fs_read", args: { machine: mac.name, path: "a:/1" }, id: "call_if_1" },
+          { name: "fs_read", args: { machine: mac.name, path: "a:/2" }, id: "call_if_2" },
+          { name: "fs_read", args: { machine: mac.name, path: "a:/3" }, id: "call_if_3" },
+          { name: "fs_read", args: { machine: win.name, path: "a:/4" }, id: "call_if_4" },
+          { name: "fs_read", args: { machine: win.name, path: "a:/5" }, id: "call_if_5" },
         ],
       },
       { kind: "text", text: "All five done." },
@@ -903,6 +942,166 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
     expect(await botStorageContains(s.rawStub, "Captured the screen.")).toBe(true);
   });
 
+  it("keeps the newest 3 screenshots in custom_openai requests, even after another step", async () => {
+    const hub = hubStub("hub");
+    const botId = "bot_custom_shot";
+    const sessionId = "sess_custom_shot";
+    await hub.upsertModelConnection({
+      id: "custom_openai",
+      kind: "custom_openai",
+      label: "Custom OpenAI-compatible API",
+      configJson: JSON.stringify({
+        baseUrl: "https://llm.example.test/v1",
+        modelId: "conn-model",
+      }),
+      status: "key_stored",
+    });
+    await hub.createBot({
+      id: botId,
+      name: "Custom Shot",
+      modelConnectionId: "custom_openai",
+      modelId: "bot-model",
+    });
+    await hub.createSession({ id: sessionId, botId, title: "Chat" });
+    const rawStub = env.BOT.get(env.BOT.idFromName(botId));
+    const stub = rawStub as unknown as BotRpc;
+    await runInDurableObject(rawStub as never, async (bot: BotDO) => {
+      await bot.ensureSession(botId, sessionId, "Chat");
+    });
+
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    const imageData =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/l8K0WQAAAABJRU5ErkJggg==";
+    const node = await connectNode(
+      identity,
+      pair.machine_id,
+      { tools: [SCREENSHOT, CLICK] },
+      (frame, current) => {
+        if (frame.mcp.params.name === "screenshot") {
+          current.result({
+            id: frame.id,
+            mcp: {
+              jsonrpc: "2.0",
+              id: frame.id,
+              result: {
+                content: [{ type: "image", data: imageData, mimeType: "image/png" }],
+              },
+            },
+          });
+        } else {
+          current.ok(frame.id, "clicked");
+        }
+      },
+    );
+
+    const encoder = new TextEncoder();
+    const sseChunk = (delta: Record<string, unknown>, finishReason: string | null = null) =>
+      `data: ${JSON.stringify({
+        id: "chatcmpl-test",
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "bot-model",
+        choices: [{ index: 0, delta, finish_reason: finishReason }],
+      })}\n\n`;
+    const streamText = (text: string) =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(sseChunk({ role: "assistant" })));
+            controller.enqueue(encoder.encode(sseChunk({ content: text })));
+            controller.enqueue(encoder.encode(sseChunk({}, "stop")));
+            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+            controller.close();
+          },
+        }),
+        { status: 200, headers: { "content-type": "text/event-stream" } },
+      );
+    const streamToolCalls = (calls: Array<{ id: string; name: string; args: string }>) =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(sseChunk({ role: "assistant" })));
+            for (let index = 0; index < calls.length; index += 1) {
+              const call = calls[index]!;
+              controller.enqueue(
+                encoder.encode(
+                  sseChunk({
+                    tool_calls: [
+                      {
+                        index,
+                        id: call.id,
+                        type: "function",
+                        function: { name: call.name, arguments: call.args },
+                      },
+                    ],
+                  }),
+                ),
+              );
+            }
+            controller.enqueue(encoder.encode(sseChunk({}, "tool_calls")));
+            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+            controller.close();
+          },
+        }),
+        { status: 200, headers: { "content-type": "text/event-stream" } },
+      );
+
+    const postBodies: string[] = [];
+    let postCount = 0;
+    const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const request = input instanceof Request ? input.clone() : new Request(input, init);
+      const url = new URL(request.url);
+      if (request.method === "GET" && url.pathname.endsWith("/models")) {
+        return Response.json({ data: [{ id: "conn-model" }] });
+      }
+      const rawBody = await request.text();
+      const body = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
+      const model = typeof body.model === "string" ? body.model : "bot-model";
+      postCount += 1;
+      postBodies.push(rawBody);
+      void model;
+      if (postCount === 1) {
+        return streamToolCalls([
+          { id: "shot_1", name: "cua_screenshot", args: "{}" },
+          { id: "shot_2", name: "cua_screenshot", args: "{}" },
+          { id: "shot_3", name: "cua_screenshot", args: "{}" },
+          { id: "shot_4", name: "cua_screenshot", args: "{}" },
+        ]);
+      }
+      if (postCount === 2) {
+        return streamToolCalls([{ id: "click_after_shots", name: "cua_click", args: '{"x":1}' }]);
+      }
+      return streamText("Saw the screens and clicked.");
+    }) as typeof fetch;
+    setModelFetchForTests(mockFetch);
+
+    const result = await stub.sendMessage({
+      botId,
+      sessionId,
+      sessionTitle: "Chat",
+      text: "Take screenshots then click",
+    });
+    expect(result.accepted).toBe(true);
+    const run = result.accepted ? result.run : null;
+    if (!run) return;
+    await waitUntil(async () =>
+      (await stub.listEvents(botId, 0)).some(
+        (event) => event.type === "run.finished" && event.runId === run.id && event.status === "done",
+      ),
+      10000,
+    );
+    expect(node.calls().filter((call) => call.mcp.params.name === "screenshot")).toHaveLength(4);
+    expect(postBodies.length).toBeGreaterThanOrEqual(3);
+    const afterScreenshots = postBodies[1]!;
+    const afterClick = postBodies[2]!;
+    expect(afterScreenshots).toContain("data:image/png;base64,");
+    expect(afterScreenshots.split(imageData).length - 1).toBe(3);
+    expect(afterScreenshots).toContain("earlier screenshot omitted");
+    expect(afterClick.split(imageData).length - 1).toBe(3);
+    expect(afterClick).toContain("earlier screenshot omitted");
+  });
+
   it("truncates very long text with a clear note", async () => {
     const s = await setupBot("long");
     const identity = await generateIdentity();
@@ -919,6 +1118,62 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
     expect(await botStorageContains(s.rawStub, "Output truncated")).toBe(true);
     const calls = await s.stub.getToolCalls(s.botId);
     expect(calls.every((call) => (call.output ?? "").length <= 2500)).toBe(true);
+  });
+
+  it("runs non-read-only calls on one computer one after another in model order, including busy retry", async () => {
+    const s = await setupBot("order");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    const log: string[] = [];
+    let clickAttempts = 0;
+    const node = await connectNode(
+      identity,
+      pair.machine_id,
+      { tools: [CLICK, TYPE_TEXT] },
+      async (frame) => {
+        const wire = frame.mcp.params.name;
+        if (wire === "click") {
+          clickAttempts += 1;
+          if (clickAttempts === 1) {
+            log.push("busy:click");
+            node.result({ id: frame.id, status: "busy", error: "Local concurrency limit reached" });
+            return;
+          }
+          log.push("start:click");
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          node.ok(frame.id, "clicked");
+          log.push("end:click");
+        } else {
+          log.push(`start:${wire}`);
+          node.ok(frame.id, "typed");
+          log.push(`end:${wire}`);
+        }
+      },
+    );
+    await s.stub.scriptTurns([
+      {
+        kind: "toolCalls",
+        calls: [
+          { name: "cua_click", args: { x: 1 }, id: "call_order_1" },
+          { name: "cua_type_text", args: { x: 2, text: "hello" }, id: "call_order_2" },
+        ],
+      },
+      { kind: "text", text: "Ordered." },
+    ]);
+    await sendAndWait(s, "Click then type");
+    expect(log).toEqual([
+      "busy:click",
+      "start:click",
+      "end:click",
+      "start:type_text",
+      "end:type_text",
+    ]);
+    expect(node.calls().map((call) => call.mcp.params.name)).toEqual([
+      "click",
+      "click",
+      "type_text",
+    ]);
+    expect(new Set(node.calls().map((call) => call.id)).size).toBe(3);
   });
 
   it("passes sensible deadlines by tool (files < screen < commands < Codex)", async () => {
@@ -949,9 +1204,111 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
     const byTool = new Map(node.calls().map((call) => [call.mcp.params.name, call.deadline_ms]));
     expect(byTool.get("fs_read")).toBe(30_000);
     expect(byTool.get("click")).toBe(60_000);
-    expect(byTool.get("run_exec")).toBe(120_000);
-    expect(byTool.get("agent_codex")).toBe(300_000);
+    expect(byTool.get("run_exec")).toBe(660_000);
+    expect(byTool.get("agent_codex")).toBe(1_860_000);
     expect([...byTool.values()].every((value) => typeof value === "number" && value > 0)).toBe(true);
+  });
+
+  it("repeats a read-only call with a new id and completes after a bot restart, clearing its mark", async () => {
+    const s = await setupBot("restart-ro");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    const seen: CallFrame[] = [];
+    const node = await connectNode(identity, pair.machine_id, { tools: [FS_READ] }, (frame, current) => {
+      seen.push(frame);
+      if (seen.length === 2) {
+        current.ok(frame.id, "read after bot restart");
+      }
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "fs_read", args: { path: "a:/x" }, id: "call_restart_ro_1" },
+      { kind: "text", text: "Read after bot restart." },
+    ]);
+    const result = await s.stub.sendMessage({
+      botId: s.botId,
+      sessionId: s.sessionId,
+      sessionTitle: "Chat",
+      text: "Read through a bot restart",
+    });
+    expect(result.accepted).toBe(true);
+    if (!result.accepted) return;
+    await waitUntil(async () => seen.length >= 1);
+    await waitUntil(async () => (await s.hub.listUsageMarks(pair.machine_id)).length === 1);
+    const freshRaw = await restartBotDo(s.rawStub, s.botId);
+    const fresh = freshRaw as unknown as BotRpc;
+    await runDurableObjectAlarm(freshRaw as never).catch(() => undefined);
+    await waitUntil(async () =>
+      (await fresh.listEvents(s.botId, 0)).some(
+        (event) =>
+          event.type === "run.finished" &&
+          event.runId === result.run.id &&
+          event.status === "done",
+      ),
+      10000,
+    );
+    await waitUntil(async () => seen.length >= 2, 5000);
+    expect(seen[0]!.id).toBe(`${result.run.id}:call_restart_ro_1`);
+    expect(seen[1]!.id).toBe(`${result.run.id}:call_restart_ro_1:2`);
+    expect(node.calls().filter((call) => call.id === seen[0]!.id)).toHaveLength(1);
+    const history = await fresh.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.at(-1)?.text).toBe("Read after bot restart.");
+    await waitUntil(async () => (await s.hub.listUsageMarks(pair.machine_id)).length === 0);
+  });
+
+  it("does not repeat an unsafe call after a bot restart, reports outcome unknown, and clears marks", async () => {
+    const s = await setupBot("restart-unsafe");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    const node = await connectNode(identity, pair.machine_id, { tools: [CLICK] }, () => {
+      // Hold the call open across the bot restart.
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "cua_click", args: { x: 1 }, id: "call_restart_unsafe_1" },
+      { kind: "text", text: "After unsafe restart." },
+    ]);
+    const result = await s.stub.sendMessage({
+      botId: s.botId,
+      sessionId: s.sessionId,
+      sessionTitle: "Chat",
+      text: "Click through a bot restart",
+    });
+    expect(result.accepted).toBe(true);
+    if (!result.accepted) return;
+    await waitUntil(async () => node.calls().length === 1);
+    await waitUntil(async () => (await s.hub.listUsageMarks(pair.machine_id)).length === 1);
+    const freshRaw = await restartBotDo(s.rawStub, s.botId);
+    const fresh = freshRaw as unknown as BotRpc;
+    await runDurableObjectAlarm(freshRaw as never).catch(() => undefined);
+    await waitUntil(async () =>
+      (await fresh.listEvents(s.botId, 0)).some(
+        (event) =>
+          event.type === "run.finished" &&
+          event.runId === result.run.id &&
+          event.status === "done",
+      ),
+      10000,
+    );
+    expect(node.calls()).toHaveLength(1);
+    const calls = await fresh.getToolCalls(s.botId, result.run.id);
+    expect(calls.some((call) => call.status === "error" && call.output?.includes("outcome unknown"))).toBe(
+      true,
+    );
+    await waitUntil(async () => (await s.hub.listUsageMarks(pair.machine_id)).length === 0);
+
+    // A later bot start with no active run clears any mark left by an old run.
+    await s.hub.setUsageMark({
+      machineId: pair.machine_id,
+      botId: s.botId,
+      sessionId: s.sessionId,
+      runId: "run_stale",
+      state: "working",
+      summary: "stale",
+    });
+    expect(await s.hub.listUsageMarks(pair.machine_id)).toHaveLength(1);
+    const restartedRaw = await restartBotDo(freshRaw, s.botId);
+    const restarted = restartedRaw as unknown as BotRpc;
+    await restarted.getDebugState(s.botId);
+    await waitUntil(async () => (await s.hub.listUsageMarks(pair.machine_id)).length === 0);
   });
 
   it("lists computers with status and other bots using them, and adds machine notes", async () => {
@@ -1105,6 +1462,29 @@ describe("Machine tool union assembly", () => {
       expect(new TextEncoder().encode(entry.description).length).toBeLessThanOrEqual(1024);
     }
     expect(sanitizeToolsForBroker(many)).toHaveLength(100);
+  });
+
+  it("produces unique API-safe model tool names from long computer names and dotted tools", () => {
+    const longNames = [
+      "one-computer-abc",
+      "two-computer-def",
+      "three-computer-ghi",
+    ].map((name, index) =>
+      machine(name, [
+        tool("get.window.state", "screen", false, `variant ${index}`),
+        tool("cua_click", "screen", false, `click variant ${index}`),
+      ]),
+    );
+    const assembled = assembleMachineTools({
+      machines: longNames,
+      reservedNames: new Set(["current_time"]),
+    });
+    const names = assembled.map((entry) => entry.name);
+    expect(names.length).toBeGreaterThanOrEqual(6);
+    const valid = /^[a-zA-Z0-9_-]{1,64}$/;
+    expect(names.every((name) => valid.test(name))).toBe(true);
+    expect(new Set(names).size).toBe(names.length);
+    expect(names.some((name) => name.includes("."))).toBe(false);
   });
 
   it("merges identical definitions and renames collisions with bot tools", () => {

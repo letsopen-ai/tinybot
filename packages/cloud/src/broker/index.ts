@@ -3,6 +3,7 @@ import {
   defineTool,
   GenerationTask,
   hook,
+  ToolTask,
   type ToolExecutionResult,
   type ToolPark,
   type ToolRegistration,
@@ -76,13 +77,17 @@ const BUSY_MAX_WAIT_MS = 5_000;
 const BUSY_INITIAL_DELAY_MS = 150;
 const BUSY_MAX_DELAY_MS = 750;
 const READONLY_RETRY_WAIT_MS = 1_500;
+const READONLY_RETRY_ATTEMPTS = 2;
 const LOCAL_DEADLINE_GRACE_MS = 15_000;
+const MAX_CACHED_IMAGES = 8;
 
 const DEADLINES = {
   screen: 60_000,
   fs: 30_000,
-  run: 120_000,
-  agent: 300_000,
+  // The node's own limits are 10/30 minutes; leave a minute of headroom so
+  // the computer answers with its own timeout first.
+  run: 11 * 60_000,
+  agent: 31 * 60_000,
   other: 30_000,
 } as const;
 
@@ -214,6 +219,66 @@ class Semaphore {
   }
 }
 
+interface WriteWaiter {
+  order: number;
+  resolve: (release: () => void) => void;
+  reject: (error: unknown) => void;
+  signal?: AbortSignal;
+  onAbort?: () => void;
+}
+
+/** Serializes non-read-only calls to one computer in model call order. */
+class WriteOrderQueue {
+  #active = false;
+  readonly #waiters: WriteWaiter[] = [];
+
+  acquire(order: number, signal?: AbortSignal): Promise<() => void> {
+    if (signal?.aborted) {
+      return Promise.reject(new DOMException("aborted", "AbortError"));
+    }
+    if (!this.#active && this.#waiters.length === 0) {
+      this.#active = true;
+      return Promise.resolve(this.#releaseOnce());
+    }
+    return new Promise((resolve, reject) => {
+      const waiter: WriteWaiter = { order, resolve, reject, signal };
+      if (signal) {
+        const onAbort = () => {
+          const index = this.#waiters.indexOf(waiter);
+          if (index >= 0) this.#waiters.splice(index, 1);
+          reject(new DOMException("aborted", "AbortError"));
+        };
+        waiter.onAbort = onAbort;
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      this.#waiters.push(waiter);
+      this.#waiters.sort((a, b) => a.order - b.order);
+    });
+  }
+
+  #releaseOnce(): () => void {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.#active = false;
+      while (this.#waiters.length > 0) {
+        const waiter = this.#waiters.shift()!;
+        if (waiter.onAbort && waiter.signal) {
+          waiter.signal.removeEventListener("abort", waiter.onAbort);
+        }
+        if (waiter.signal?.aborted) {
+          waiter.reject(new DOMException("aborted", "AbortError"));
+          continue;
+        }
+        this.#active = true;
+        waiter.resolve(this.#releaseOnce());
+        break;
+      }
+    };
+  }
+}
+
 function deadlineForTool(spec: AssembledMachineTool): number {
   if (spec.kind === "agent" || spec.wireName === "agent_codex" || spec.wireName === "agent_claude") {
     return DEADLINES.agent;
@@ -327,8 +392,10 @@ export class MachineBroker {
   readonly #controls = new Map<string, AbortController>();
   readonly #activeCalls = new Map<string, ActiveCall>();
   readonly #dispatchers = new Map<string, MachineDispatcher>();
+  readonly #writeOrder = new Map<string, WriteOrderQueue>();
   readonly #semaphore = new Semaphore(MAX_IN_FLIGHT);
   #seq = 0;
+  #orderSeq = 0;
   #latestPreparedRunId: string | null = null;
 
   constructor(botId: string, deps: ToolDeps, hub: BrokerHub) {
@@ -433,8 +500,17 @@ export class MachineBroker {
           parameters: spec.inputSchema,
           replay: spec.readonly ? "safe" : "unsafe",
           executionMode: "parallel",
-          execute: async (args, api, context) =>
-            this.#executeMachineTool(prepared, specByName.get(spec.name) ?? spec, args, api, context),
+          execute: (args, api, context) => {
+            const order = ++this.#orderSeq;
+            return this.#executeMachineTool(
+              prepared,
+              specByName.get(spec.name) ?? spec,
+              args,
+              api,
+              context,
+              order,
+            );
+          },
           cancel: async (_args, api) => {
             await this.#cancelToolCall(runId, api.callId);
           },
@@ -490,6 +566,40 @@ export class MachineBroker {
           beforeRequest: ({ messages }) => {
             const next = this.#attachImages(prepared, messages);
             return next === messages ? undefined : { messages: next };
+          },
+        }),
+        hook(ToolTask, {
+          afterTool: (call, result) => {
+            if (!prepared.specs.some((spec) => spec.name === call.name)) return undefined;
+            const interrupted = result.diagnostics?.some(
+              (diagnostic) => diagnostic.code === "interrupted",
+            );
+            if (!interrupted) return undefined;
+            const text =
+              "Result: outcome unknown. The bot restarted during the call; the action may or may not have run and was not repeated automatically.";
+            const machineName =
+              typeof call.arguments.machine === "string" && call.arguments.machine.length > 0
+                ? call.arguments.machine
+                : prepared.machines.length === 1
+                  ? prepared.machines[0]!.name
+                  : undefined;
+            this.#deps.recordToolCall({
+              runId: prepared.runId,
+              callId: call.id,
+              toolName: call.name,
+              status: "error",
+              output: text,
+              ...(machineName ? { machineName } : {}),
+            });
+            return {
+              ...result,
+              isError: true,
+              output: [{ type: "text", text }],
+              diagnostics: [
+                ...(result.diagnostics ?? []),
+                { severity: "warn", code: "outcome_unknown", message: text },
+              ],
+            };
           },
         }),
       ],
@@ -582,6 +692,15 @@ export class MachineBroker {
     ].join("\n");
   }
 
+  #writeQueueFor(machineId: string): WriteOrderQueue {
+    let queue = this.#writeOrder.get(machineId);
+    if (!queue) {
+      queue = new WriteOrderQueue();
+      this.#writeOrder.set(machineId, queue);
+    }
+    return queue;
+  }
+
   async #maybePark(
     toolName: string,
     api: Parameters<ToolRegistration["execute"]>[1],
@@ -631,6 +750,7 @@ export class MachineBroker {
     rawArgs: unknown,
     api: Parameters<ToolRegistration["execute"]>[1],
     context: Parameters<ToolRegistration["execute"]>[2],
+    order: number,
   ): Promise<ToolExecutionResult | ToolPark> {
     const toolName = spec.name;
     const park = await this.#maybePark(toolName, api, context);
@@ -640,7 +760,13 @@ export class MachineBroker {
     const runId = run?.id ?? prepared.runId;
     if (run && !(await this.#deps.verifyRunToken(run.id, toolName))) {
       const text = "Run credential is missing or expired.";
-      this.#deps.recordToolCall({ runId: run.id, callId: api.callId, toolName, status: "error", output: text });
+      this.#deps.recordToolCall({
+        runId: run.id,
+        callId: api.callId,
+        toolName,
+        status: "error",
+        output: text,
+      });
       return { isError: true, output: [{ type: "text", text }] };
     }
     const control = this.#controlFor(runId);
@@ -657,7 +783,7 @@ export class MachineBroker {
       if (key !== "machine") wireArgs[key] = value;
     }
 
-    const resolved = await this.#resolveTarget(prepared, spec, explicitMachine);
+    const resolved = this.#resolveTarget(prepared, spec, explicitMachine);
     if ("error" in resolved) {
       this.#deps.recordToolCall({
         runId,
@@ -671,33 +797,7 @@ export class MachineBroker {
     }
     const target = resolved.machine;
 
-    const liveInfo = await this.#hub.getMachineInfo(target.id).catch(() => null);
-    if (!liveInfo) {
-      const text = `Computer '${target.name}' is no longer available (it was removed or revoked). Nothing was sent.`;
-      this.#recordFinished(runId, api.callId, toolName, target.name, "error", text);
-      return { isError: true, output: [{ type: "text", text }] };
-    }
-    if (!liveInfo.online) {
-      const text = await this.#offlineMessage(prepared, target.name, liveInfo.lastSeen ?? target.lastSeen);
-      this.#recordFinished(runId, api.callId, toolName, target.name, "error", text);
-      return { isError: true, output: [{ type: "text", text }] };
-    }
-    if (liveInfo.paused) {
-      const text = `Computer '${target.name}' is paused by its user; nothing was sent.`;
-      this.#recordFinished(runId, api.callId, toolName, target.name, "error", text);
-      return { isError: true, output: [{ type: "text", text }] };
-    }
-
-    this.#deps.recordToolCall({
-      runId,
-      callId: api.callId,
-      toolName,
-      status: "started",
-      machineName: target.name,
-    });
-
-    const deadlineMs = deadlineForTool(spec);
-    const callId = `${runId}:${api.callId}`;
+    const toolKey = `${runId}:${api.callId}`;
     const controller = new AbortController();
     if (control.aborted) controller.abort();
     const onRunAbort = () => controller.abort();
@@ -705,35 +805,86 @@ export class MachineBroker {
     const active: ActiveCall = {
       runId,
       machineId: target.id,
-      callId,
+      callId: toolKey,
       toolName,
       controller,
     };
-    this.#activeCalls.set(callId, active);
+    this.#activeCalls.set(toolKey, active);
 
-    void this.#markMachineUsed(prepared, target, spec.wireName);
-    let release: (() => void) | undefined;
+    let releaseWrite: (() => void) | undefined;
+    let releasePermit: (() => void) | undefined;
     try {
-      if (control.aborted || controller.signal.aborted) {
+      const stoppedEarly = () => {
         const text = "Run was stopped; the call was cancelled.";
+        this.#recordFinished(runId, api.callId, toolName, target.name, "error", text);
+        return { isError: true as const, output: [{ type: "text" as const, text }] };
+      };
+      if (control.aborted || controller.signal.aborted) {
+        return stoppedEarly();
+      }
+      if (!spec.readonly) {
+        try {
+          releaseWrite = await this.#writeQueueFor(target.id).acquire(order, controller.signal);
+        } catch {
+          return stoppedEarly();
+        }
+        if (control.aborted || controller.signal.aborted) {
+          return stoppedEarly();
+        }
+      }
+
+      const liveInfo = await this.#hub.getMachineInfo(target.id).catch(() => null);
+      if (!liveInfo) {
+        const text = `Computer '${target.name}' is no longer available (it was removed or revoked). Nothing was sent.`;
         this.#recordFinished(runId, api.callId, toolName, target.name, "error", text);
         return { isError: true, output: [{ type: "text", text }] };
       }
-      try {
-        release = await this.#semaphore.acquire(controller.signal);
-      } catch {
-        const text = "Run was stopped; the call was cancelled.";
+      if (!liveInfo.online) {
+        const text = await this.#offlineMessage(
+          prepared,
+          target.name,
+          liveInfo.lastSeen ?? target.lastSeen,
+        );
         this.#recordFinished(runId, api.callId, toolName, target.name, "error", text);
         return { isError: true, output: [{ type: "text", text }] };
       }
-      if (control.aborted || controller.signal.aborted) {
-        const text = "Run was stopped; the call was cancelled.";
+      if (liveInfo.paused) {
+        const text = `Computer '${target.name}' is paused by its user; nothing was sent.`;
         this.#recordFinished(runId, api.callId, toolName, target.name, "error", text);
         return { isError: true, output: [{ type: "text", text }] };
       }
 
-      const attempt = () =>
-        this.#callWithDeadline({
+      this.#deps.recordToolCall({
+        runId,
+        callId: api.callId,
+        toolName,
+        status: "started",
+        machineName: target.name,
+      });
+
+      const deadlineMs = deadlineForTool(spec);
+      void this.#markMachineUsed(prepared, target, spec.wireName);
+      try {
+        releasePermit = await this.#semaphore.acquire(controller.signal);
+      } catch {
+        return stoppedEarly();
+      }
+      if (control.aborted || controller.signal.aborted) {
+        return stoppedEarly();
+      }
+
+      let attemptCounter = 0;
+      const nextAttemptId = () => {
+        attemptCounter += 1;
+        return attemptCounter === 1 ? toolKey : `${toolKey}:${attemptCounter}`;
+      };
+      const attempt = async () => {
+        if (controller.signal.aborted) {
+          return syntheticCancelled(target.id, active.callId);
+        }
+        const callId = nextAttemptId();
+        active.callId = callId;
+        return this.#callWithDeadline({
           prepared,
           machine: target,
           spec,
@@ -742,18 +893,43 @@ export class MachineBroker {
           deadlineMs,
           controller,
         });
-      let result = await this.#dispatchOnMachine(target.id, callId, controller, attempt);
+      };
 
-      if (
-        !result.ok &&
-        result.code === "unknown" &&
-        spec.readonly &&
-        !control.aborted &&
-        !controller.signal.aborted
-      ) {
-        const online = await this.#waitForOnline(target.id, READONLY_RETRY_WAIT_MS, controller.signal);
-        if (online && !control.aborted && !controller.signal.aborted) {
-          result = await this.#dispatchOnMachine(target.id, callId, controller, attempt);
+      let result = await this.#dispatchOnMachine(target.id, toolKey, controller, attempt);
+      if (spec.readonly && !control.aborted && !controller.signal.aborted) {
+        let retries = 0;
+        while (retries < READONLY_RETRY_ATTEMPTS && !controller.signal.aborted) {
+          if (!result.ok && result.code === "unknown") {
+            retries += 1;
+            const online = await this.#waitForOnline(
+              target.id,
+              READONLY_RETRY_WAIT_MS,
+              controller.signal,
+            );
+            if (!online) break;
+            result = await this.#dispatchOnMachine(target.id, toolKey, controller, attempt);
+            continue;
+          }
+          if (
+            !result.ok &&
+            result.code === "invalid_call" &&
+            /already in flight/i.test(result.error)
+          ) {
+            retries += 1;
+            await this.#hub.cancelMachineCall(target.id, active.callId).catch(() => undefined);
+            result = await this.#dispatchOnMachine(target.id, toolKey, controller, attempt);
+            continue;
+          }
+          if (
+            result.ok &&
+            result.status === "rejected_local" &&
+            /call_id|duplicate/i.test(result.error ?? "")
+          ) {
+            retries += 1;
+            result = await this.#dispatchOnMachine(target.id, toolKey, controller, attempt);
+            continue;
+          }
+          break;
         }
       }
 
@@ -772,8 +948,9 @@ export class MachineBroker {
       };
     } finally {
       control.removeEventListener("abort", onRunAbort);
-      this.#activeCalls.delete(callId);
-      release?.();
+      this.#activeCalls.delete(toolKey);
+      releasePermit?.();
+      releaseWrite?.();
     }
   }
 
@@ -795,11 +972,11 @@ export class MachineBroker {
     });
   }
 
-  async #resolveTarget(
+  #resolveTarget(
     prepared: PreparedRun,
     spec: AssembledMachineTool,
     explicitMachine: string | null,
-  ): Promise<ResolvedTarget | { error: string; machineName?: string }> {
+  ): ResolvedTarget | { error: string; machineName?: string } {
     const candidates = prepared.machines.map((machine) => machine.name).sort();
     const allowed = new Map(prepared.machines.map((machine) => [machine.name, machine]));
 
@@ -1122,8 +1299,8 @@ export class MachineBroker {
             data: image.data,
             mimeType: image.mimeType,
           });
-          // Keep the in-memory image cache small; older screenshots are already in earlier turns.
-          while (prepared.images.size > 4) {
+          // Keep the in-memory image cache bounded; only the newest three are sent.
+          while (prepared.images.size > MAX_CACHED_IMAGES) {
             const oldest = prepared.images.keys().next().value as string | undefined;
             if (oldest === undefined) break;
             prepared.images.delete(oldest);
@@ -1166,13 +1343,20 @@ export class MachineBroker {
   }
 
   #attachImages(prepared: PreparedRun, messages: readonly Message[]): readonly Message[] {
-    if (prepared.images.size === 0) return messages;
-    let trailingStart = messages.length;
-    while (trailingStart > 0 && messages[trailingStart - 1]!.role === "toolResult") {
-      trailingStart -= 1;
+    const allMarkerIds: string[] = [];
+    for (const message of messages) {
+      if (message.role !== "toolResult") continue;
+      for (const block of message.content) {
+        if (block.type !== "text" || !block.text.includes(IMAGE_MARKER_PREFIX)) continue;
+        for (const match of block.text.matchAll(IMAGE_MARKER_RE)) {
+          allMarkerIds.push(match[1]!);
+        }
+      }
     }
+    if (allMarkerIds.length === 0) return messages;
+    const keep = new Set(allMarkerIds.slice(-3));
     let changed = false;
-    const next = messages.map((message, index) => {
+    const next = messages.map((message) => {
       if (message.role !== "toolResult") return message;
       let messageChanged = false;
       const content: (TextContent | ImageContent)[] = [];
@@ -1190,7 +1374,7 @@ export class MachineBroker {
           }
           const id = match[1]!;
           const image = prepared.images.get(id);
-          if (index >= trailingStart && image) {
+          if (keep.has(id) && image) {
             content.push(image);
           } else {
             content.push({ type: "text", text: "[earlier screenshot omitted]" });
@@ -1390,11 +1574,11 @@ export class MachineBroker {
   }
 
   async #cancelToolCall(runId: string, toolCallId: string): Promise<void> {
-    const callId = `${runId}:${toolCallId}`;
-    const active = this.#activeCalls.get(callId);
+    const toolKey = `${runId}:${toolCallId}`;
+    const active = this.#activeCalls.get(toolKey);
     if (!active) return;
     active.controller.abort();
-    await this.#hub.cancelMachineCall(active.machineId, callId).catch(() => undefined);
+    await this.#hub.cancelMachineCall(active.machineId, active.callId).catch(() => undefined);
   }
 
   async cancelRun(runId: string): Promise<void> {
@@ -1403,11 +1587,6 @@ export class MachineBroker {
     for (const call of active) {
       call.controller.abort();
       await this.#hub.cancelMachineCall(call.machineId, call.callId).catch(() => undefined);
-    }
-    for (const dispatcher of this.#dispatchers.values()) {
-      if (dispatcher.queue.some((item) => item.controller.signal.aborted)) {
-        // Drain loop notices aborted items and resolves them promptly.
-      }
     }
   }
 
@@ -1432,11 +1611,47 @@ export class MachineBroker {
 
   async clearUsage(runId: string): Promise<void> {
     const usage = this.#usage.get(runId);
-    if (!usage) return;
     this.#usage.delete(runId);
-    for (const machineId of usage.machines.keys()) {
+    let marks: UsageMarkRecord[] = [];
+    try {
+      marks = await this.#hub.listUsageMarks(undefined, { botId: this.#botId });
+    } catch {
+      marks = [];
+    }
+    const cleared = new Set<string>();
+    for (const mark of marks) {
+      if (mark.runId !== runId) continue;
       try {
-        await this.#hub.clearUsageMark(machineId, usage.botId, runId);
+        await this.#hub.clearUsageMark(mark.machineId, mark.botId, mark.runId);
+        cleared.add(mark.machineId);
+      } catch {
+        // Ignore cleanup errors.
+      }
+    }
+    if (usage) {
+      for (const machineId of usage.machines.keys()) {
+        if (cleared.has(machineId)) continue;
+        try {
+          await this.#hub.clearUsageMark(machineId, usage.botId, runId);
+        } catch {
+          // Ignore cleanup errors.
+        }
+      }
+    }
+  }
+
+  /** Clears usage marks left by earlier runs after a Bot DO restart. */
+  async clearStaleUsage(activeRunId: string | null): Promise<void> {
+    let marks: UsageMarkRecord[] = [];
+    try {
+      marks = await this.#hub.listUsageMarks(undefined, { botId: this.#botId });
+    } catch {
+      return;
+    }
+    for (const mark of marks) {
+      if (activeRunId !== null && mark.runId === activeRunId) continue;
+      try {
+        await this.#hub.clearUsageMark(mark.machineId, mark.botId, mark.runId);
       } catch {
         // Ignore cleanup errors.
       }

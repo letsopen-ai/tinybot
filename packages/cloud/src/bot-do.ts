@@ -342,9 +342,14 @@ export class BotDO extends DurableObject<Env> {
 
     ctx.blockConcurrencyWhile(async () => {
       await this.#prepareActiveRunModels();
+      const activeRun = this.#activeRunRow();
+      if (activeRun) await this.#prepareBrokerForRun(activeRun);
       await this.lifecycle.start();
       this.#started = true;
       await this.#recoverActiveRun();
+      await this.#broker
+        .clearStaleUsage(this.#activeRunRow()?.id ?? null)
+        .catch(() => undefined);
     });
   }
 
@@ -540,28 +545,31 @@ export class BotDO extends DurableObject<Env> {
     }
     const piSession = this.#piSession(run.session_id);
     if (!piSession) return;
+    await this.#prepareBrokerForRun(run);
+    this.#trackRun(run, piSession);
+  }
+
+  async #prepareBrokerForRun(run: RunRow): Promise<void> {
+    if (this.#broker.toolNamesForRun(run.id).length > 0) return;
     try {
-      if (this.#broker.toolNamesForRun(run.id).length === 0) {
-        const bot = await this.#hub().getBot(run.bot_id).catch(() => null);
-        const reservedToolNames = this.#registry
-          .snapshot()
-          .tools()
-          .filter((entry) => entry.extension.name !== BROKER_EXTENSION_NAME)
-          .map((entry) => entry.tool.name);
-        const setup = await this.#broker.prepareRunInput({
-          runId: run.id,
-          sessionId: run.session_id,
-          pinnedMachineId: bot?.pinnedMachineId ?? null,
-          reservedToolNames,
-          supportsImages: this.#modelSupportsImagesForId(run.model_id),
-          now: new Date(),
-        });
-        this.#registry.install(setup.extension);
-      }
+      const bot = await this.#hub().getBot(run.bot_id).catch(() => null);
+      const reservedToolNames = this.#registry
+        .snapshot()
+        .tools()
+        .filter((entry) => entry.extension.name !== BROKER_EXTENSION_NAME)
+        .map((entry) => entry.tool.name);
+      const setup = await this.#broker.prepareRunInput({
+        runId: run.id,
+        sessionId: run.session_id,
+        pinnedMachineId: bot?.pinnedMachineId ?? null,
+        reservedToolNames,
+        supportsImages: this.#modelSupportsImagesForId(run.model_id),
+        now: new Date(),
+      });
+      this.#registry.install(setup.extension);
     } catch {
       // Recovery continues; computer tools fail closed if unavailable.
     }
-    this.#trackRun(run, piSession);
   }
 
   // -------------------------------------------------------------------------
@@ -1695,6 +1703,7 @@ export class BotDO extends DurableObject<Env> {
     const current = run.status as ApiRun["status"] | "done" | "stopped" | "failed";
     if (current === "done" || current === "stopped" || current === "failed") return;
 
+    await this.#broker.clearUsage(runId).catch(() => undefined);
     this.#flushDelta(runId);
     const stopped = current === "stopping";
     const status: "done" | "stopped" | "failed" = stopped
@@ -1808,11 +1817,11 @@ export class BotDO extends DurableObject<Env> {
       run.id,
     );
     await this.#broker.cancelRun(run.id).catch(() => undefined);
+    await this.#broker.clearUsage(run.id).catch(() => undefined);
     const piSession = this.#piSession(run.session_id);
     if (piSession) {
       await this.pi.abort({ session: piSession.id, operationId: run.id });
     }
-    await this.#broker.clearUsage(run.id).catch(() => undefined);
     return { stopped: true, runId: run.id };
   }
 
