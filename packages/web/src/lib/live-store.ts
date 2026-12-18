@@ -21,8 +21,11 @@ import {
   type LiveTransport,
 } from "./live";
 import type {
+  ApiApproval,
+  ApiApprovalDecision,
   ApiBot,
   ApiConnection,
+  ApiConnector,
   ApiEvent,
   ApiHistory,
   ApiMachine,
@@ -203,6 +206,7 @@ function mapApiSession(session: ApiSession, draft: string, existing?: Session): 
     lastOpenedAt: session.lastOpenedAt,
     memoryReceipts: existing?.memoryReceipts ?? [],
     taskReceipts: existing?.taskReceipts ?? [],
+    approvals: existing?.approvals ?? [],
     ...(existing?.streamText !== undefined ? { streamText: existing.streamText } : {}),
     ...(existing?.streamRunId !== undefined ? { streamRunId: existing.streamRunId } : {}),
     loaded: existing?.loaded ?? false,
@@ -329,6 +333,13 @@ function upsertMessage(session: Session, message: Message): void {
   }
 }
 
+function upsertApproval(session: Session, approval: ApiApproval): void {
+  const list = session.approvals ?? (session.approvals = []);
+  const index = list.findIndex((candidate) => candidate.id === approval.id);
+  if (index === -1) list.push(approval);
+  else list[index] = { ...list[index], ...approval };
+}
+
 function statusMessageForConnection(connection: ApiConnection): string {
   switch (connection.kind) {
     case "ai_gateway":
@@ -427,6 +438,7 @@ export function createLiveStore(
     machinesAvailable: false,
     devices: [],
     invite: null,
+    connectors: [],
   };
 
   const listeners = new Set<() => void>();
@@ -535,6 +547,7 @@ export function createLiveStore(
       memoryReceiptFromHistory(receipt, index, session),
     );
     session.memoryReceipts = receipts;
+    session.approvals = (history.approvals ?? []).slice();
     const activeRun = history.activeRun;
     if (activeRun && activeRun.sourceSessionId === session.id) {
       session.streamRunId = activeRun.id;
@@ -721,6 +734,28 @@ export function createLiveStore(
           }
           break;
         }
+        case "approval.requested": {
+          const session = ensureSession(draft, botId, event.sessionId);
+          upsertApproval(session, event.approval);
+          if (bot?.run) {
+            bot.run = {
+              ...bot.run,
+              currentTool: `Approval: ${event.approval.connectorName} · ${event.approval.toolName}`,
+            };
+          }
+          break;
+        }
+        case "approval.resolved": {
+          const session = ensureSession(draft, botId, event.sessionId);
+          upsertApproval(session, event.approval);
+          if (bot?.run && bot.run.id === event.runId) {
+            bot.run = {
+              ...bot.run,
+              currentTool: `${event.approval.connectorName} · ${event.approval.toolName}`,
+            };
+          }
+          break;
+        }
         default:
           break;
       }
@@ -887,6 +922,7 @@ export function createLiveStore(
       emitChange();
 
       await loadMemories(activeBotId);
+      void loadConnectors();
     } catch (error) {
       if (handleAuthError(error)) return;
       const message =
@@ -979,6 +1015,33 @@ export function createLiveStore(
       if (handleAuthError(error)) return;
       updateToast(error instanceof Error ? error.message : "Could not load devices.");
     }
+  }
+
+  async function loadConnectors(): Promise<void> {
+    try {
+      const result = await transport.getConnectors();
+      setState((draft) => {
+        draft.connectors = result.connectors;
+      });
+    } catch (error) {
+      if (handleAuthError(error)) return;
+      if (error instanceof LiveApiError && error.status === 404) {
+        setState((draft) => {
+          draft.connectors = [];
+        });
+        return;
+      }
+      updateToast(error instanceof Error ? error.message : "Could not load connectors.");
+    }
+  }
+
+  function replaceConnector(connector: ApiConnector): void {
+    setState((draft) => {
+      const existing = draft.connectors ?? [];
+      const index = existing.findIndex((candidate) => candidate.id === connector.id);
+      if (index === -1) draft.connectors = [...existing, connector];
+      else draft.connectors = existing.map((candidate, at) => (at === index ? connector : candidate));
+    });
   }
 
   function handleSendResult(
@@ -1380,6 +1443,7 @@ export function createLiveStore(
         draft.modalNotice = "";
       });
       if (screen.name === "devices") void loadDevices();
+      if (screen.name === "connectors" || screen.name === "connector") void loadConnectors();
       if (screen.name === "computers" || screen.name === "botComputers") void loadMachines();
       if (screen.name === "memory") void loadMemories();
     },
@@ -1391,6 +1455,7 @@ export function createLiveStore(
         draft.modalNotice = "";
       });
       if (screen.name === "devices") void loadDevices();
+      if (screen.name === "connectors" || screen.name === "connector") void loadConnectors();
       if (screen.name === "computers") void loadMachines();
     },
 
@@ -1405,6 +1470,7 @@ export function createLiveStore(
         draft.modalNotice = "";
       });
       if (screen.name === "devices") void loadDevices();
+      if (screen.name === "connectors" || screen.name === "connector") void loadConnectors();
     },
 
     backScreen() {
@@ -1799,6 +1865,7 @@ export function createLiveStore(
             draft.memories = [];
             draft.devices = [];
             draft.invite = null;
+            draft.connectors = [];
             draft.cloud = defaultCloud();
             draft.activeBotId = "";
             draft.openSessionByBot = {};
@@ -1939,6 +2006,103 @@ export function createLiveStore(
           if (handleAuthError(error)) return "Signed out.";
           return error instanceof Error ? error.message : "Could not refresh ChatGPT.";
         });
+    },
+
+    loadConnectors() {
+      void loadConnectors();
+    },
+
+    async createConnector(input) {
+      try {
+        const result = await transport.createConnector(input);
+        replaceConnector(result.connector);
+        return null;
+      } catch (error) {
+        if (handleAuthError(error)) return "Signed out.";
+        return error instanceof Error ? error.message : "Could not add the connector.";
+      }
+    },
+
+    async updateConnector(connectorId, patch) {
+      try {
+        const result = await transport.updateConnector(connectorId, patch);
+        replaceConnector(result.connector);
+        return null;
+      } catch (error) {
+        if (handleAuthError(error)) return "Signed out.";
+        return error instanceof Error ? error.message : "Could not save the connector.";
+      }
+    },
+
+    async deleteConnector(connectorId) {
+      try {
+        await transport.deleteConnector(connectorId);
+        setState((draft) => {
+          draft.connectors = (draft.connectors ?? []).filter(
+            (connector) => connector.id !== connectorId,
+          );
+        });
+        return null;
+      } catch (error) {
+        if (handleAuthError(error)) return "Signed out.";
+        return error instanceof Error ? error.message : "Could not remove the connector.";
+      }
+    },
+
+    async testConnector(connectorId) {
+      try {
+        const result = await transport.testConnector(connectorId);
+        replaceConnector(result.connector);
+        return null;
+      } catch (error) {
+        if (handleAuthError(error)) return "Signed out.";
+        return error instanceof Error ? error.message : "Could not test the connector.";
+      }
+    },
+
+    async setConnectorBotEnabled(connectorId, botId, enabled) {
+      try {
+        const result = await transport.setConnectorBotEnabled(connectorId, botId, enabled);
+        replaceConnector(result.connector);
+      } catch (error) {
+        if (handleAuthError(error)) return;
+        updateToast(error instanceof Error ? error.message : "Could not change connector access.");
+      }
+    },
+
+    async setConnectorToolPolicy(connectorId, botId, toolName, policy) {
+      try {
+        const result = await transport.setConnectorToolPolicy(
+          connectorId,
+          botId,
+          toolName,
+          policy,
+        );
+        replaceConnector(result.connector);
+      } catch (error) {
+        if (handleAuthError(error)) return;
+        updateToast(error instanceof Error ? error.message : "Could not save the tool policy.");
+      }
+    },
+
+    async decideApproval(botId, approvalId, decision: ApiApprovalDecision) {
+      try {
+        const result = await transport.decideApproval(botId, approvalId, decision);
+        setState((draft) => {
+          for (const session of draft.sessions) {
+            if (session.botId !== botId) continue;
+            const approval = session.approvals?.find((candidate) => candidate.id === approvalId);
+            if (approval) upsertApproval(session, result.approval);
+          }
+        });
+      } catch (error) {
+        if (handleAuthError(error)) return;
+        if (error instanceof LiveApiError && error.status === 409) {
+          void loadHistory(botId, state.openSessionByBot[botId] ?? "");
+          return;
+        }
+        updateToast(error instanceof Error ? error.message : "Could not record the approval.");
+      }
     },
 
     saveCustomConnection(baseUrl, modelId) {

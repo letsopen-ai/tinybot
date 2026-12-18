@@ -83,6 +83,45 @@ automatic fallback.
    `CONNECTOR_MASTER_KEY`, refresh in the API, and an explicit `expired` state
    that requires reconnecting.
 
+## Remote connectors and approvals
+
+Remote HTTP MCP connectors live in Hub SQLite (`connectors`, `connector_tools`,
+`bot_connectors`, `bot_connector_tools`). A connector has a name, a public HTTPS
+address, and optionally one access token or one custom header. Secrets are
+encrypted with `CONNECTOR_MASTER_KEY`, never returned or logged. Address checks
+reuse the custom OpenAI rules: HTTPS only, no credentials in the URL, no
+private or local addresses, and redirects are not followed. OAuth sign-in is
+not supported; a server asking for it gets a clear error instead.
+
+- `GET /api/connectors`, `POST /api/connectors` — list or add
+  (`name`, `url`, `authKind: none|token|header`, `token`, or
+  `headerName` + `headerValue`).
+- `GET|PATCH|DELETE /api/connectors/:id` — inspect, edit, or remove.
+- `POST /api/connectors/:id/test` — connect, page through `tools/list`, and
+  store at most 100 tools with descriptions truncated to 1 KB.
+- `PUT /api/connectors/:id/bots/:botId` — switch the connector on or off for
+  one bot (`{ "enabled": true }`). Connectors start off.
+- `PUT /api/connectors/:id/bots/:botId/tools/:tool` — set `Off`, `Ask`, or
+  `Allow` (`{ "policy": "off"|"ask"|"allow" }`); every tool defaults to `Ask`,
+  including read-only tools.
+- `GET /api/bots/:botId/approvals` and
+  `POST /api/bots/:botId/approvals/:approvalId` — list or decide
+  (`{ "decision": "allow_once"|"always_allow"|"deny" }`). Always allow updates
+  that bot's tool policy to `Allow`.
+
+The Hub's Streamable HTTP MCP client handles JSON and event-stream responses,
+cursor paging, `mcp-session-id`, reinitializing an expired session once, a 60 s
+deadline, and `notifications/cancelled`. Bot DO tools call connectors through
+the Hub, truncate text at 64 KB, keep result images like computer tools, and
+report a plain error (continuing the run) when a connector cannot be reached.
+Ask tools park until the owner decides or 24 hours pass; Stop cancels pending
+approvals; routine runs (`origin: "routine"`) refuse Ask tools at once. A
+restart while waiting keeps the approval and never runs the tool twice.
+Approval cards in the web app come only from `approval.requested` and
+`approval.resolved` Bot events and persisted history, never from model prose.
+Optional per-bot Ask for computer tools is not included in this change;
+computer tools keep their existing default Allow.
+
 ## Event stream
 
 `GET /api/bots/:botId/events?after=<lastSeq>` upgrades to a WebSocket on the

@@ -5,6 +5,7 @@
  * it, so it contains only serializable types and small constants.
  */
 
+import type { ApiApproval } from "./connectors";
 import type { ApiMemoryReceipt } from "./memory";
 import type { ApiRoutine, ApiRoutineAction } from "./routines";
 
@@ -134,6 +135,8 @@ export interface ApiHistory {
   lastSeq: number;
   /** Trusted memory change receipts for this session, surviving reloads. */
   memoryReceipts: ApiMemoryReceipt[];
+  /** Trusted connector approvals for this session, surviving reloads. */
+  approvals?: ApiApproval[];
 }
 
 export interface ApiSendAccepted {
@@ -188,6 +191,8 @@ export const API_EVENT_TYPES = [
   "memory.changed",
   "routine.changed",
   "routine.fired",
+  "approval.requested",
+  "approval.resolved",
 ] as const;
 export type ApiEventType = (typeof API_EVENT_TYPES)[number];
 
@@ -269,6 +274,18 @@ export type ApiEvent =
       status: "started" | "finished" | "failed" | "skipped";
       runId?: string;
       reason?: string;
+    })
+  | (ApiEventBase & {
+      type: "approval.requested";
+      sessionId: string;
+      runId: string;
+      approval: ApiApproval;
+    })
+  | (ApiEventBase & {
+      type: "approval.resolved";
+      sessionId: string;
+      runId: string;
+      approval: ApiApproval;
     });
 
 /** Body for `POST /api/bots/:botId/sessions/:sessionId/messages`. */

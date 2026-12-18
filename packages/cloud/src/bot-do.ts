@@ -19,6 +19,8 @@ import type {
   ApiMemoryReceipt,
   ApiMessage,
   ApiMessageOutcome,
+  ApiApproval,
+  ApiApprovalDecision,
   ApiRun,
   Origin,
 } from "@tinybot/protocol";
@@ -52,6 +54,14 @@ import {
 import { BROKER_EXTENSION_NAME, MachineBroker, type BrokerHub } from "./broker";
 import { toApiRoutine, routineToolText } from "./routines/api";
 import type { RoutineStartInput, RoutineStartResult } from "./routines/scheduler";
+import {
+  APPROVAL_TTL_MS,
+  ApprovalSignal,
+  CONNECTOR_EXTENSION_NAME,
+  ConnectorRuntime,
+  toApiApproval,
+  type ConnectorHub,
+} from "./connectors";
 import {
   blockedResult,
   checkConnection,
@@ -260,6 +270,7 @@ export class BotDO extends DurableObject<Env> {
   readonly #registry = createRegistry();
   readonly #tools: BotToolRegistry;
   readonly #broker: MachineBroker;
+  readonly #connectors: ConnectorRuntime;
   readonly #runTokens = new Map<string, string>();
   readonly #loops = new Map<string, Promise<void>>();
   readonly #runFailures = new Map<string, string>();
@@ -358,6 +369,25 @@ export class BotDO extends DurableObject<Env> {
       this.botId,
       toolDeps,
       this.#hub() as unknown as BrokerHub,
+    );
+    this.#connectors = new ConnectorRuntime(
+      this.botId,
+      {
+        ...toolDeps,
+        appendApprovalEvent: (kind: "requested" | "resolved", approval: ApiApproval) =>
+          this.#emitApprovalEvent(kind, approval),
+        signalApprovalTask: async (
+          taskId: number,
+          approvalId: string,
+          decision: ApiApprovalDecision,
+        ): Promise<void> => {
+          await this.pi.signal(taskId as never, ApprovalSignal, approvalId, { decision });
+        },
+        approvalTtlMs: () => this.#approvalTtlMs(),
+        connectorDeadlineMs: () => this.#connectorDeadlineMs(),
+        sql: this.ctx.storage.sql,
+      },
+      this.#hub() as unknown as ConnectorHub,
     );
     this.#registry.install(this.#tools.extension);
 
@@ -538,6 +568,39 @@ export class BotDO extends DurableObject<Env> {
     return Date.now();
   }
 
+  #approvalTtlMs(): number {
+    const raw = this.#getKv("approval_ttl_ms");
+    const value = raw ? Number(raw) : NaN;
+    return Number.isFinite(value) && value > 0 ? value : APPROVAL_TTL_MS;
+  }
+
+  #connectorDeadlineMs(): number {
+    const raw = this.#getKv("connector_deadline_ms");
+    const value = raw ? Number(raw) : NaN;
+    return Number.isFinite(value) && value > 0 ? value : 60_000;
+  }
+
+  #emitApprovalEvent(kind: "requested" | "resolved", approval: ApiApproval): void {
+    const type = kind === "requested" ? "approval.requested" : "approval.resolved";
+    const existing = this.ctx.storage.sql
+      .exec<{ seq: number }>(
+        "SELECT seq FROM bot_events WHERE event_type = ? AND call_id = ? LIMIT 1",
+        type,
+        approval.id,
+      )
+      .toArray();
+    if (existing.length > 0) return;
+    this.#appendEvent(
+      type,
+      {
+        sessionId: approval.sessionId,
+        runId: approval.runId,
+        approval,
+      },
+      approval.id,
+    );
+  }
+
   // -------------------------------------------------------------------------
   // Lifecycle / recovery
   // -------------------------------------------------------------------------
@@ -632,25 +695,42 @@ export class BotDO extends DurableObject<Env> {
   }
 
   async #prepareBrokerForRun(run: RunRow): Promise<void> {
-    if (this.#broker.toolNamesForRun(run.id).length > 0) return;
     try {
       const bot = await this.#hub().getBot(run.bot_id).catch(() => null);
-      const reservedToolNames = this.#registry
+      const baseReserved = this.#registry
         .snapshot()
         .tools()
-        .filter((entry) => entry.extension.name !== BROKER_EXTENSION_NAME)
+        .filter(
+          (entry) =>
+            entry.extension.name !== BROKER_EXTENSION_NAME &&
+            entry.extension.name !== CONNECTOR_EXTENSION_NAME,
+        )
         .map((entry) => entry.tool.name);
-      const setup = await this.#broker.prepareRunInput({
-        runId: run.id,
-        sessionId: run.session_id,
-        pinnedMachineId: bot?.pinnedMachineId ?? null,
-        reservedToolNames,
-        supportsImages: this.#modelSupportsImagesForId(run.model_id),
-        now: new Date(),
-      });
-      this.#registry.install(setup.extension);
+      let brokerToolNames = this.#broker.toolNamesForRun(run.id);
+      if (brokerToolNames.length === 0) {
+        const setup = await this.#broker.prepareRunInput({
+          runId: run.id,
+          sessionId: run.session_id,
+          pinnedMachineId: bot?.pinnedMachineId ?? null,
+          reservedToolNames: baseReserved,
+          supportsImages: this.#modelSupportsImagesForId(run.model_id),
+          now: new Date(),
+        });
+        this.#registry.install(setup.extension);
+        brokerToolNames = setup.modelToolNames;
+      }
+      if (!this.#connectors.isPrepared(run.id)) {
+        const connectorSetup = await this.#connectors.prepareRunInput({
+          runId: run.id,
+          sessionId: run.session_id,
+          reservedToolNames: [...baseReserved, ...brokerToolNames],
+          supportsImages: this.#modelSupportsImagesForId(run.model_id),
+          now: new Date(),
+        });
+        this.#registry.install(connectorSetup.extension);
+      }
     } catch {
-      // Recovery continues; computer tools fail closed if unavailable.
+      // Recovery continues; computer and connector tools fail closed if unavailable.
     }
   }
 
@@ -1520,23 +1600,37 @@ export class BotDO extends DurableObject<Env> {
     const reservedToolNames = this.#registry
       .snapshot()
       .tools()
-      .filter((entry) => entry.extension.name !== BROKER_EXTENSION_NAME)
+      .filter(
+        (entry) =>
+          entry.extension.name !== BROKER_EXTENSION_NAME &&
+          entry.extension.name !== CONNECTOR_EXTENSION_NAME,
+      )
       .map((entry) => entry.tool.name);
+    const supportsImages = this.#modelSupportsImages(modelRef.provider, modelRef.id);
     const setup = await this.#broker.prepareRunInput({
       runId,
       sessionId,
       pinnedMachineId: bot.pinnedMachineId,
       reservedToolNames,
-      supportsImages: this.#modelSupportsImages(modelRef.provider, modelRef.id),
+      supportsImages,
       now: new Date(),
     });
     this.#registry.install(setup.extension);
+    const connectorSetup = await this.#connectors.prepareRunInput({
+      runId,
+      sessionId,
+      reservedToolNames: [...reservedToolNames, ...setup.modelToolNames],
+      supportsImages,
+      now: new Date(),
+    });
+    this.#registry.install(connectorSetup.extension);
+    const connectorPrompt = connectorSetup.promptText;
     const prompt = buildSystemPrompt({
       now: new Date(),
       timeZone,
       machines: setup.machines,
       pinnedMachineId: bot.pinnedMachineId,
-      computerPrompt: setup.promptText,
+      computerPrompt: [setup.promptText, connectorPrompt].filter(Boolean).join("\n"),
       memoryEnabled: bot.autoMemory,
       memories,
       origin,
@@ -1544,11 +1638,12 @@ export class BotDO extends DurableObject<Env> {
     });
     await piSession.setModel(modelRef);
     const conversation = await this.pi.conversation(piSession.id);
-    if (!conversation) return setup.modelToolNames;
+    const modelToolNames = [...setup.modelToolNames, ...connectorSetup.modelToolNames];
+    if (!conversation) return modelToolNames;
     const allowedNames = this.#tools.names.filter(
       (name) => bot.autoMemory || !MEMORY_TOOL_NAMES.includes(name),
     );
-    const allowed = new Set<string>([...allowedNames, ...setup.modelToolNames]);
+    const allowed = new Set<string>([...allowedNames, ...modelToolNames]);
     await conversation.configure(
       {
         model: { provider: modelRef.provider, modelId: modelRef.id },
@@ -1561,7 +1656,7 @@ export class BotDO extends DurableObject<Env> {
       },
       BACKGROUND_CONTEXT,
     );
-    return setup.modelToolNames;
+    return modelToolNames;
   }
 
   async #sumUsage(): Promise<UsageTotals> {
@@ -1599,7 +1694,11 @@ export class BotDO extends DurableObject<Env> {
         botId: run.bot_id,
         sessionId: run.session_id,
         allowedMachineIds: machines.map((machine) => machine.id),
-        allowedTools: [...allowedTools, ...this.#broker.toolNamesForRun(run.id)],
+        allowedTools: [
+          ...allowedTools,
+          ...this.#broker.toolNamesForRun(run.id),
+          ...this.#connectors.toolNamesForRun(run.id),
+        ],
       });
       this.#runTokens.set(runId, token);
       return token;
@@ -2043,6 +2142,7 @@ export class BotDO extends DurableObject<Env> {
           await watch.stop().catch(() => undefined);
         }
         await this.#broker.endRun(run.id).catch(() => undefined);
+        this.#connectors.endRun(run.id);
         this.#runTokens.delete(run.id);
         this.#runFailures.delete(run.id);
         this.#loops.delete(run.id);
@@ -2275,6 +2375,7 @@ export class BotDO extends DurableObject<Env> {
       run.id,
     );
     await this.#broker.cancelRun(run.id).catch(() => undefined);
+    await this.#connectors.cancelRun(run.id).catch(() => undefined);
     await this.#broker.clearUsage(run.id).catch(() => undefined);
     const piSession = this.#piSession(run.session_id);
     if (piSession) {
@@ -2352,12 +2453,16 @@ export class BotDO extends DurableObject<Env> {
           return streamText.length > 0 ? { ...run, streamText } : run;
         })()
       : null;
+    const approvals = await this.#hub()
+      .listApprovals({ sessionId: session.id })
+      .catch(() => []);
     return {
       session,
       messages,
       activeRun,
       lastSeq: this.#lastSeq(),
       memoryReceipts: this.#memoryReceiptsForSession(session.id),
+      approvals: approvals.map(toApiApproval),
     };
   }
 
@@ -2429,6 +2534,28 @@ export class BotDO extends DurableObject<Env> {
       });
     });
     this.#faux.setResponses(steps);
+  }
+
+  async applyApprovalDecision(botId: string, approvalId: string): Promise<void> {
+    void botId;
+    await this.#ensureReady();
+    const hub = this.#hub();
+    const approval = await hub.getApproval(approvalId).catch(() => null);
+    if (!approval || approval.botId !== this.botId || approval.kind !== "connector") return;
+    this.#emitApprovalEvent("resolved", toApiApproval(approval));
+    if (approval.decision) {
+      await this.#connectors.wakeApproval(approvalId, approval.decision).catch(() => undefined);
+    }
+  }
+
+  async setApprovalTtlForTests(ms: number | null): Promise<void> {
+    if (ms === null) this.#deleteKv("approval_ttl_ms");
+    else this.#setKv("approval_ttl_ms", String(Math.max(0, Math.floor(ms))));
+  }
+
+  async setConnectorDeadlineForTests(ms: number | null): Promise<void> {
+    if (ms === null) this.#deleteKv("connector_deadline_ms");
+    else this.#setKv("connector_deadline_ms", String(Math.max(1, Math.floor(ms))));
   }
 
   async configureTestModel(input: {

@@ -1934,3 +1934,170 @@ ol.mdList {
   max-height: 12em;
   overflow-y: auto;
 }
+
+/* Remote connectors and approval cards (Part of #13). */
+.connectorForm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 16px;
+}
+.connectorForm h3 {
+  margin-bottom: 0;
+}
+.connectorAuth {
+  margin: 2px 0 4px;
+}
+.connectorSummary {
+  margin-bottom: 8px;
+}
+.connectorBot {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+.connectorBotHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.connectionSwitch {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 6px 10px;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.connectionSwitch[aria-checked="true"] {
+  border-color: var(--accent);
+  background: var(--tint);
+}
+.connectionSwitch .switch {
+  width: 28px;
+  height: 16px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 18%, white);
+  position: relative;
+}
+.connectionSwitch .switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 20%);
+  transition: transform 0.15s ease;
+}
+.connectionSwitch[aria-checked="true"] .switch {
+  background: var(--accent);
+}
+.connectionSwitch[aria-checked="true"] .switch::after {
+  transform: translateX(12px);
+}
+.toolPolicy {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.toolChoices {
+  flex-wrap: wrap;
+}
+.approvalCard {
+  width: 100%;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  border-radius: 16px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.approvalCard.pending {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.approvalHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.approvalHead .grow {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.approvalHead b {
+  overflow-wrap: anywhere;
+}
+.approvalArgsWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.approvalArgs {
+  margin: 0;
+  padding: 8px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ink) 6%, white);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 40vh;
+  overflow: auto;
+}
+.approvalExpand {
+  align-self: flex-start;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 700;
+  font-size: 12px;
+  padding: 2px 0;
+  cursor: pointer;
+}
+.approvalActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.approvalFinal {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--ink);
+}
+.approvalFinal.denied,
+.approvalFinal.cancelled,
+.approvalFinal.expired {
+  color: color-mix(in srgb, var(--ink) 70%, var(--paper));
+}
+.approvalEntry {
+  align-items: stretch;
+}
+@media (max-width: 800px) {
+  .approvalActions .pill {
+    flex: 1 1 auto;
+  }
+  .approvalCard {
+    padding: 10px;
+  }
+}

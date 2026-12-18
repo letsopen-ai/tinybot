@@ -110,6 +110,12 @@ export function SettingsScreen() {
         onPress={() => store.openScreen({ name: "computers" })}
       />
       <SettingsRow
+        icon="link"
+        title="Connectors"
+        sub={`${state.connectors?.length ?? 0} configured`}
+        onPress={() => store.openScreen({ name: "connectors" })}
+      />
+      <SettingsRow
         icon="theme"
         title="Theme"
         sub={theme.label}

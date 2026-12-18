@@ -9,6 +9,7 @@ import { stream as codexStream, streamSimple as codexStreamSimple } from "@earen
 import { createAI } from "agents/models/pi-ai";
 import type { ApiBlocked, ApiConnection } from "@tinybot/protocol";
 import type { ModelConnectionRecord } from "../hub/store";
+import { validateRemoteUrl } from "../connectors/address";
 import { decryptSecret, encryptSecret } from "./crypto";
 
 export interface GatewayConfig {
@@ -195,12 +196,7 @@ export function blockedResult(
 }
 
 export function isBaseUrlHttps(value: string): boolean {
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:";
-  } catch {
-    return false;
-  }
+  return validateRemoteUrl(value).ok;
 }
 
 function trimTrailingSlash(value: string): string {
@@ -221,8 +217,12 @@ async function defaultProbe(
     const response = await activeFetch(fetchImpl)(`${trimTrailingSlash(config.baseUrl)}/models`, {
       method: "GET",
       headers: { authorization: `Bearer ${apiKey}` },
+      redirect: "manual",
       signal: controller.signal,
     });
+    if (response.status >= 300 && response.status < 400) {
+      return "unreachable";
+    }
     if (response.status === 401 || response.status === 403) {
       return "rejected";
     }

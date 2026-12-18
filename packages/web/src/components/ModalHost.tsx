@@ -23,6 +23,7 @@ import {
   ThemeScreen,
 } from "./screens/SettingsScreens";
 import { CreateBotScreen, DevicesScreen, SessionScreen } from "./LiveScreens";
+import { ConnectorDetailScreen, ConnectorListScreen } from "./ConnectorScreens";
 import { Icon } from "./Icon";
 
 function titleForScreen(screen: Screen, state: AppState): string {
@@ -44,6 +45,13 @@ function titleForScreen(screen: Screen, state: AppState): string {
     case "model":
     case "theme":
       return "Settings";
+    case "connectors":
+      return "Connectors";
+    case "connector":
+      return (
+        state.connectors?.find((connector) => connector.id === screen.connectorId)?.name ??
+        "Connector"
+      );
     case "cloud":
       return state.cloud[screen.connectionId].name;
     case "chatgptSignIn":
@@ -91,6 +99,10 @@ function bodyForScreen(screen: Screen) {
       return <ModelScreen />;
     case "theme":
       return <ThemeScreen />;
+    case "connectors":
+      return <ConnectorListScreen />;
+    case "connector":
+      return <ConnectorDetailScreen connectorId={screen.connectorId} />;
     case "cloud":
       return <CloudScreen connectionId={screen.connectionId} />;
     case "chatgptSignIn":

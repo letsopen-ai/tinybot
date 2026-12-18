@@ -1,7 +1,11 @@
 import type {
+  ApiApproval,
+  ApiApprovalDecision,
   ApiBot,
   ApiBlocked,
   ApiConnection,
+  ApiConnector,
+  ApiConnectorTool,
   ApiEvent,
   ApiHistory,
   ApiMachine,
@@ -65,6 +69,9 @@ export class FakeLiveServer implements LiveTransport {
     },
   ];
   memories: ApiMemory[] = [];
+  connectors: ApiConnector[] = [];
+  connectorTools: ApiConnectorTool[] = [];
+  approvals = new Map<string, ApiApproval>();
   machines: ApiMachine[] = [];
   devices: LiveDevice[] = [];
   invites: LiveInvite[] = [];
@@ -81,6 +88,7 @@ export class FakeLiveServer implements LiveTransport {
     failSend: false,
     tokenExpired: false,
     finishBeforeResponse: null as { status: "done" | "failed" | "stopped"; text: string } | null,
+    connectorTestError: null as string | null,
   };
 
   private id(prefix: string): string {
@@ -250,6 +258,9 @@ export class FakeLiveServer implements LiveTransport {
         : null,
       lastSeq: (this.events.get(botId) ?? []).at(-1)?.seq ?? 0,
       memoryReceipts: receipts,
+      approvals: [...this.approvals.values()]
+        .filter((approval) => approval.sessionId === sessionId && approval.botId === botId)
+        .sort((a, b) => a.createdAt - b.createdAt),
     };
   }
 
@@ -622,6 +633,185 @@ export class FakeLiveServer implements LiveTransport {
     const memory = this.memories.find((item) => item.id === memoryId);
     if (!memory) throw new LiveApiError(404, "memory_not_found", "memory not found");
     return { memory: { ...memory } };
+  }
+
+  async getConnectors(): Promise<{ connectors: ApiConnector[] }> {
+    this.record("getConnectors");
+    this.requireAuth();
+    return { connectors: this.connectors.map((connector) => structuredClone(connector)) };
+  }
+
+  async createConnector(input: {
+    name: string;
+    url: string;
+    authKind: string;
+    token?: string;
+    headerName?: string;
+    headerValue?: string;
+  }): Promise<{ connector: ApiConnector }> {
+    this.record("createConnector", input);
+    this.requireAuth();
+    if (!input.url.startsWith("https://")) {
+      throw new LiveApiError(400, "connector_invalid", "address must use HTTPS");
+    }
+    const now = Date.now();
+    const connector: ApiConnector = {
+      id: this.id("conn"),
+      name: input.name,
+      url: input.url,
+      authKind: input.authKind as ApiConnector["authKind"],
+      headerName: input.authKind === "header" ? (input.headerName ?? null) : null,
+      hasSecret: input.authKind !== "none",
+      status: "untested",
+      lastError: null,
+      toolsSyncedAt: null,
+      createdAt: now,
+      updatedAt: now,
+      tools: [],
+      bots: this.bots.map((bot) => ({ botId: bot.id, enabled: false, tools: {} })),
+    };
+    this.connectors.push(connector);
+    return { connector: structuredClone(connector) };
+  }
+
+  async updateConnector(
+    connectorId: string,
+    patch: {
+      name?: string;
+      url?: string;
+      authKind?: string;
+      token?: string;
+      headerName?: string;
+      headerValue?: string;
+    },
+  ): Promise<{ connector: ApiConnector }> {
+    this.record("updateConnector", connectorId, patch);
+    this.requireAuth();
+    const connector = this.connectors.find((item) => item.id === connectorId);
+    if (!connector) throw new LiveApiError(404, "connector_not_found", "connector not found");
+    if (patch.url && !patch.url.startsWith("https://")) {
+      throw new LiveApiError(400, "connector_invalid", "address must use HTTPS");
+    }
+    const changed =
+      (patch.url !== undefined && patch.url !== connector.url) ||
+      (patch.authKind !== undefined && patch.authKind !== connector.authKind) ||
+      (patch.headerName !== undefined &&
+        patch.headerName !== (connector.headerName ?? "")) ||
+      Boolean(patch.token) ||
+      Boolean(patch.headerValue);
+    if (patch.name !== undefined) connector.name = patch.name;
+    if (patch.url !== undefined) connector.url = patch.url;
+    if (patch.authKind !== undefined) connector.authKind = patch.authKind as ApiConnector["authKind"];
+    if (patch.headerName !== undefined) connector.headerName = patch.headerName || null;
+    if (patch.token || patch.headerValue) connector.hasSecret = true;
+    if (connector.authKind === "none") {
+      connector.headerName = null;
+      connector.hasSecret = false;
+    }
+    if (changed) {
+      connector.status = "untested";
+      connector.lastError = null;
+      connector.toolsSyncedAt = null;
+      connector.tools = [];
+      for (const bot of connector.bots) bot.tools = {};
+    }
+    connector.updatedAt = Date.now();
+    return { connector: structuredClone(connector) };
+  }
+
+  async deleteConnector(connectorId: string): Promise<{ deleted: boolean }> {
+    this.record("deleteConnector", connectorId);
+    this.requireAuth();
+    this.connectors = this.connectors.filter((item) => item.id !== connectorId);
+    return { deleted: true };
+  }
+
+  async testConnector(connectorId: string): Promise<{ connector: ApiConnector }> {
+    this.record("testConnector", connectorId);
+    this.requireAuth();
+    const connector = this.connectors.find((item) => item.id === connectorId);
+    if (!connector) throw new LiveApiError(404, "connector_not_found", "connector not found");
+    if (this.config.connectorTestError) {
+      connector.status = "error";
+      connector.lastError = this.config.connectorTestError;
+    } else {
+      connector.status = "ready";
+      connector.lastError = null;
+      connector.tools = structuredClone(this.connectorTools);
+      connector.toolsSyncedAt = Date.now();
+      for (const bot of connector.bots) {
+        for (const tool of connector.tools) {
+          if (!bot.tools[tool.name]) bot.tools[tool.name] = "ask";
+        }
+      }
+    }
+    connector.updatedAt = Date.now();
+    return { connector: structuredClone(connector) };
+  }
+
+  async setConnectorBotEnabled(
+    connectorId: string,
+    botId: string,
+    enabled: boolean,
+  ): Promise<{ connector: ApiConnector }> {
+    this.record("setConnectorBotEnabled", connectorId, botId, enabled);
+    this.requireAuth();
+    const connector = this.connectors.find((item) => item.id === connectorId);
+    if (!connector) throw new LiveApiError(404, "connector_not_found", "connector not found");
+    let setting = connector.bots.find((entry) => entry.botId === botId);
+    if (!setting) {
+      setting = { botId, enabled: false, tools: {} };
+      connector.bots.push(setting);
+    }
+    setting.enabled = enabled;
+    for (const tool of connector.tools) {
+      if (!setting.tools[tool.name]) setting.tools[tool.name] = "ask";
+    }
+    connector.updatedAt = Date.now();
+    return { connector: structuredClone(connector) };
+  }
+
+  async setConnectorToolPolicy(
+    connectorId: string,
+    botId: string,
+    toolName: string,
+    policy: string,
+  ): Promise<{ connector: ApiConnector }> {
+    this.record("setConnectorToolPolicy", connectorId, botId, toolName, policy);
+    this.requireAuth();
+    const connector = this.connectors.find((item) => item.id === connectorId);
+    if (!connector) throw new LiveApiError(404, "connector_not_found", "connector not found");
+    const setting = connector.bots.find((entry) => entry.botId === botId);
+    if (!setting) throw new LiveApiError(404, "bot_not_found", "bot not found");
+    setting.tools[toolName] = policy as "off" | "ask" | "allow";
+    connector.updatedAt = Date.now();
+    return { connector: structuredClone(connector) };
+  }
+
+  async decideApproval(
+    botId: string,
+    approvalId: string,
+    decision: ApiApprovalDecision,
+  ): Promise<{ approval: ApiApproval }> {
+    this.record("decideApproval", botId, approvalId, decision);
+    this.requireAuth();
+    const approval = this.approvals.get(approvalId);
+    if (!approval || approval.botId !== botId) {
+      throw new LiveApiError(404, "approval_not_found", "approval not found");
+    }
+    if (approval.status !== "pending") {
+      throw new LiveApiError(409, "approval_already_resolved", "approval already resolved");
+    }
+    approval.status = decision === "deny" ? "denied" : "approved";
+    approval.decision = decision;
+    approval.resolvedAt = Date.now();
+    this.emit(botId, {
+      type: "approval.resolved",
+      sessionId: approval.sessionId,
+      runId: approval.runId,
+      approval: { ...approval },
+    });
+    return { approval: { ...approval } };
   }
 
   connectEvents(

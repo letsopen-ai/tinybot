@@ -36,6 +36,9 @@ import {
 } from "./hub/rpc-auth";
 import { initializeSchema, type InitializeSchemaResult } from "./hub/schema";
 import { RoutineScheduler } from "./routines/scheduler";
+import { ConnectorService } from "./connectors/service";
+import { ConnectorStore } from "./connectors/store";
+import type { ApiApprovalDecision } from "@tinybot/protocol";
 import {
   HubError,
   HubStore,
@@ -129,6 +132,7 @@ export interface RpcMachineInfo {
 export class HubDO extends DurableObject<Env> {
   private readonly store: HubStore;
   private readonly routines: RoutineScheduler;
+  private readonly connectors: ConnectorService;
   private readonly runTokens: RunTokenService;
   private testNowOverride: number | null = null;
   private readonly pendingCalls = new Map<string, PendingCall>();
@@ -145,6 +149,11 @@ export class HubDO extends DurableObject<Env> {
       transactionSync,
       now: () => this.now(),
     });
+    this.connectors = new ConnectorService(
+      new ConnectorStore(ctx.storage.sql, { transactionSync }),
+      env,
+      { getApproval: (id) => this.store.getApproval(id) },
+    );
     this.routines = new RoutineScheduler({
       store: this.store,
       env,
@@ -805,7 +814,13 @@ export class HubDO extends DurableObject<Env> {
   }
 
   async listApprovals(
-    filter: { runId?: string; status?: ApprovalStatus } = {},
+    filter: {
+      runId?: string;
+      status?: ApprovalStatus;
+      botId?: string;
+      sessionId?: string;
+      connectorId?: string;
+    } = {},
   ): Promise<ApprovalRecord[]> {
     return this.store.listApprovals(filter);
   }
@@ -815,6 +830,87 @@ export class HubDO extends DurableObject<Env> {
     input: Parameters<HubStore["resolveApproval"]>[1],
   ): Promise<ApprovalRecord> {
     return this.store.resolveApproval(id, input);
+  }
+
+  async decideApproval(
+    id: string,
+    input: { decision: ApiApprovalDecision; decisionBy?: string | null; resolvedAt?: number },
+  ): Promise<ApprovalRecord> {
+    return this.store.decideApproval(id, input);
+  }
+
+  // -------------------------------------------------------------------------
+  // Remote connectors (Part of #13)
+  // -------------------------------------------------------------------------
+
+  async listConnectors(): Promise<ReturnType<ConnectorService["listConnectors"]>> {
+    return this.connectors.listConnectors();
+  }
+
+  async getConnector(id: string): Promise<ReturnType<ConnectorService["getConnector"]>> {
+    return this.connectors.getConnector(id);
+  }
+
+  async createConnector(
+    input: Parameters<ConnectorService["createConnector"]>[0],
+  ): Promise<Awaited<ReturnType<ConnectorService["createConnector"]>>> {
+    return this.connectors.createConnector(input);
+  }
+
+  async updateConnector(
+    id: string,
+    patch: Parameters<ConnectorService["updateConnector"]>[1],
+  ): Promise<Awaited<ReturnType<ConnectorService["updateConnector"]>>> {
+    return this.connectors.updateConnector(id, patch);
+  }
+
+  async deleteConnector(id: string): Promise<boolean> {
+    return this.connectors.deleteConnector(id);
+  }
+
+  async refreshConnector(id: string): Promise<Awaited<ReturnType<ConnectorService["refreshConnector"]>>> {
+    return this.connectors.refreshConnector(id);
+  }
+
+  async setConnectorBotEnabled(
+    connectorId: string,
+    botId: string,
+    enabled: boolean,
+  ): Promise<ReturnType<ConnectorService["setBotEnabled"]>> {
+    return this.connectors.setBotEnabled(connectorId, botId, enabled);
+  }
+
+  async setConnectorToolPolicy(
+    connectorId: string,
+    botId: string,
+    toolName: string,
+    policy: unknown,
+  ): Promise<ReturnType<ConnectorService["setToolPolicy"]>> {
+    return this.connectors.setToolPolicy(connectorId, botId, toolName, policy);
+  }
+
+  async listConnectorToolsForBot(
+    botId: string,
+  ): Promise<ReturnType<ConnectorService["listToolsForBot"]>> {
+    return this.connectors.listToolsForBot(botId);
+  }
+
+  async getConnectorToolAccess(input: {
+    connectorId: string;
+    botId: string;
+    toolName: string;
+  }): Promise<ReturnType<ConnectorService["getToolAccess"]>> {
+    return this.connectors.getToolAccess(input.connectorId, input.botId, input.toolName);
+  }
+
+  async callConnectorTool(
+    input: Parameters<ConnectorService["callTool"]>[0],
+  ): Promise<Awaited<ReturnType<ConnectorService["callTool"]>>> {
+    return this.connectors.callTool(input);
+  }
+
+  async cancelConnectorCall(callId: string): Promise<void> {
+    this.connectors.cancelCall(callId);
   }
 
   // -------------------------------------------------------------------------

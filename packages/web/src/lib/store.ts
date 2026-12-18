@@ -1,6 +1,8 @@
 import { createLiveStore } from "./live-store";
 import { LiveClient, type LiveTransport } from "./live";
 import {
+  type ApiApprovalDecision,
+  type ApiConnector,
   type AppSnapshot,
   type AppState,
   type Bot,
@@ -130,12 +132,48 @@ export interface AppActions {
   }): Promise<string> | string;
   refreshChatGptConnection(): Promise<string> | string;
   saveCustomConnection(baseUrl: string, modelId: string): Promise<string> | string;
+  loadConnectors(): void;
+  createConnector(input: {
+    name: string;
+    url: string;
+    authKind: string;
+    token?: string;
+    headerName?: string;
+    headerValue?: string;
+  }): Promise<string | null>;
+  updateConnector(
+    connectorId: string,
+    patch: {
+      name?: string;
+      url?: string;
+      authKind?: string;
+      token?: string;
+      headerName?: string;
+      headerValue?: string;
+    },
+  ): Promise<string | null>;
+  deleteConnector(connectorId: string): Promise<string | null>;
+  testConnector(connectorId: string): Promise<string | null>;
+  setConnectorBotEnabled(connectorId: string, botId: string, enabled: boolean): Promise<void>;
+  setConnectorToolPolicy(
+    connectorId: string,
+    botId: string,
+    toolName: string,
+    policy: string,
+  ): Promise<void>;
+  decideApproval(
+    botId: string,
+    approvalId: string,
+    decision: ApiApprovalDecision,
+  ): Promise<void>;
 }
 
 export interface AppStore extends AppActions {
   getState(): AppState;
   subscribe(listener: () => void): () => void;
 }
+
+export type { ApiConnector };
 
 export {
   getBot,
@@ -1218,6 +1256,38 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
 
     saveCustomConnection() {
       return "";
+    },
+
+    loadConnectors() {
+      // Connectors are available in the live app.
+    },
+
+    createConnector() {
+      return Promise.resolve("Connectors are available in the live app.");
+    },
+
+    updateConnector() {
+      return Promise.resolve("Connectors are available in the live app.");
+    },
+
+    deleteConnector() {
+      return Promise.resolve("Connectors are available in the live app.");
+    },
+
+    testConnector() {
+      return Promise.resolve("Connectors are available in the live app.");
+    },
+
+    setConnectorBotEnabled() {
+      return Promise.resolve();
+    },
+
+    setConnectorToolPolicy() {
+      return Promise.resolve();
+    },
+
+    decideApproval() {
+      return Promise.resolve();
     },
 
     destroy() {

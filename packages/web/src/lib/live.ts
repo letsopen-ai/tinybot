@@ -1,7 +1,10 @@
 import type {
+  ApiApproval,
+  ApiApprovalDecision,
   ApiBlocked,
   ApiBot,
   ApiConnection,
+  ApiConnector,
   ApiEvent,
   ApiHistory,
   ApiMemory,
@@ -99,6 +102,44 @@ export interface LiveTransport {
   renameMachine(machineId: string, name: string): Promise<MachineResponse>;
   deleteMachine(machineId: string): Promise<MachineDeleteResponse>;
   getMemories(botId: string): Promise<{ memories: ApiMemory[] }>;
+  getConnectors(): Promise<{ connectors: ApiConnector[] }>;
+  createConnector(input: {
+    name: string;
+    url: string;
+    authKind: string;
+    token?: string;
+    headerName?: string;
+    headerValue?: string;
+  }): Promise<{ connector: ApiConnector }>;
+  updateConnector(
+    connectorId: string,
+    patch: {
+      name?: string;
+      url?: string;
+      authKind?: string;
+      token?: string;
+      headerName?: string;
+      headerValue?: string;
+    },
+  ): Promise<{ connector: ApiConnector }>;
+  deleteConnector(connectorId: string): Promise<{ deleted: boolean }>;
+  testConnector(connectorId: string): Promise<{ connector: ApiConnector }>;
+  setConnectorBotEnabled(
+    connectorId: string,
+    botId: string,
+    enabled: boolean,
+  ): Promise<{ connector: ApiConnector }>;
+  setConnectorToolPolicy(
+    connectorId: string,
+    botId: string,
+    toolName: string,
+    policy: string,
+  ): Promise<{ connector: ApiConnector }>;
+  decideApproval(
+    botId: string,
+    approvalId: string,
+    decision: ApiApprovalDecision,
+  ): Promise<{ approval: ApiApproval }>;
   createMemory(
     botId: string,
     input: { text: string; kind: string; scope: string },
@@ -374,6 +415,84 @@ export class LiveClient implements LiveTransport {
     return this.request(`/api/memories/${encodeURIComponent(memoryId)}/restore`, {
       method: "POST",
     });
+  }
+
+  getConnectors(): Promise<{ connectors: ApiConnector[] }> {
+    return this.request("/api/connectors");
+  }
+
+  createConnector(input: {
+    name: string;
+    url: string;
+    authKind: string;
+    token?: string;
+    headerName?: string;
+    headerValue?: string;
+  }): Promise<{ connector: ApiConnector }> {
+    return this.request("/api/connectors", { method: "POST", body: this.jsonBody(input) });
+  }
+
+  updateConnector(
+    connectorId: string,
+    patch: {
+      name?: string;
+      url?: string;
+      authKind?: string;
+      token?: string;
+      headerName?: string;
+      headerValue?: string;
+    },
+  ): Promise<{ connector: ApiConnector }> {
+    return this.request(`/api/connectors/${encodeURIComponent(connectorId)}`, {
+      method: "PATCH",
+      body: this.jsonBody(patch),
+    });
+  }
+
+  deleteConnector(connectorId: string): Promise<{ deleted: boolean }> {
+    return this.request(`/api/connectors/${encodeURIComponent(connectorId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  testConnector(connectorId: string): Promise<{ connector: ApiConnector }> {
+    return this.request(`/api/connectors/${encodeURIComponent(connectorId)}/test`, {
+      method: "POST",
+    });
+  }
+
+  setConnectorBotEnabled(
+    connectorId: string,
+    botId: string,
+    enabled: boolean,
+  ): Promise<{ connector: ApiConnector }> {
+    return this.request(
+      `/api/connectors/${encodeURIComponent(connectorId)}/bots/${encodeURIComponent(botId)}`,
+      { method: "PUT", body: this.jsonBody({ enabled }) },
+    );
+  }
+
+  setConnectorToolPolicy(
+    connectorId: string,
+    botId: string,
+    toolName: string,
+    policy: string,
+  ): Promise<{ connector: ApiConnector }> {
+    return this.request(
+      `/api/connectors/${encodeURIComponent(connectorId)}/bots/${encodeURIComponent(botId)}/tools/${encodeURIComponent(toolName)}`,
+      { method: "PUT", body: this.jsonBody({ policy }) },
+    );
+  }
+
+  decideApproval(
+    botId: string,
+    approvalId: string,
+    decision: ApiApprovalDecision,
+  ): Promise<{ approval: ApiApproval }> {
+    return this.request(
+      `/api/bots/${encodeURIComponent(botId)}/approvals/${encodeURIComponent(approvalId)}`,
+      { method: "POST", body: this.jsonBody({ decision }) },
+    );
   }
 
   connectEvents(

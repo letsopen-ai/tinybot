@@ -1,0 +1,504 @@
+import { useEffect, useState } from "react";
+import type { ConnectorAuthKind, ConnectorToolPolicy } from "@tinybot/protocol";
+import { Button } from "@/components/ui/button";
+import { useAppState, useAppStore } from "@/lib/AppContext";
+import { Icon } from "./Icon";
+
+const AUTH_OPTIONS: ReadonlyArray<{ kind: ConnectorAuthKind; label: string }> = [
+  { kind: "none", label: "No auth" },
+  { kind: "token", label: "Access token" },
+  { kind: "header", label: "Custom header" },
+];
+
+const POLICIES: ReadonlyArray<{ value: ConnectorToolPolicy; label: string }> = [
+  { value: "off", label: "Off" },
+  { value: "ask", label: "Ask" },
+  { value: "allow", label: "Allow" },
+];
+
+function ConnectorFields({
+  name,
+  url,
+  authKind,
+  token,
+  headerName,
+  headerValue,
+  hasSecret,
+  onName,
+  onUrl,
+  onAuthKind,
+  onToken,
+  onHeaderName,
+  onHeaderValue,
+}: {
+  name: string;
+  url: string;
+  authKind: ConnectorAuthKind;
+  token: string;
+  headerName: string;
+  headerValue: string;
+  hasSecret?: boolean;
+  onName: (value: string) => void;
+  onUrl: (value: string) => void;
+  onAuthKind: (value: ConnectorAuthKind) => void;
+  onToken: (value: string) => void;
+  onHeaderName: (value: string) => void;
+  onHeaderValue: (value: string) => void;
+}) {
+  return (
+    <>
+      <label>
+        Connector name
+        <input
+          aria-label="Connector name"
+          value={name}
+          maxLength={80}
+          placeholder="e.g. Docs search"
+          onChange={(event) => onName(event.target.value)}
+        />
+      </label>
+      <label>
+        Connector address
+        <input
+          aria-label="Connector address"
+          value={url}
+          autoComplete="off"
+          placeholder="https://mcp.example.com/mcp"
+          onChange={(event) => onUrl(event.target.value)}
+        />
+      </label>
+      <div className="choices connectorAuth" role="group" aria-label="Connector authentication">
+        {AUTH_OPTIONS.map((option) => (
+          <button
+            type="button"
+            key={option.kind}
+            className={`pill${authKind === option.kind ? " primary" : ""}`}
+            aria-pressed={authKind === option.kind}
+            onClick={() => onAuthKind(option.kind)}
+          >
+            {option.label}
+          </button>
+        ))}
+      </div>
+      {authKind === "token" ? (
+        <label>
+          Access token
+          <input
+            type="password"
+            aria-label="Access token"
+            autoComplete="off"
+            value={token}
+            placeholder={hasSecret ? "Leave blank to keep the saved token" : "Bearer token"}
+            onChange={(event) => onToken(event.target.value)}
+          />
+        </label>
+      ) : null}
+      {authKind === "header" ? (
+        <>
+          <label>
+            Header name
+            <input
+              aria-label="Header name"
+              autoComplete="off"
+              value={headerName}
+              placeholder="X-Api-Key"
+              onChange={(event) => onHeaderName(event.target.value)}
+            />
+          </label>
+          <label>
+            Header value
+            <input
+              type="password"
+              aria-label="Header value"
+              autoComplete="off"
+              value={headerValue}
+              placeholder={hasSecret ? "Leave blank to keep the saved value" : "Header value"}
+              onChange={(event) => onHeaderValue(event.target.value)}
+            />
+          </label>
+        </>
+      ) : null}
+    </>
+  );
+}
+
+function AddConnectorForm() {
+  const store = useAppStore();
+  const [name, setName] = useState("");
+  const [url, setUrl] = useState("");
+  const [authKind, setAuthKind] = useState<ConnectorAuthKind>("none");
+  const [token, setToken] = useState("");
+  const [headerName, setHeaderName] = useState("");
+  const [headerValue, setHeaderValue] = useState("");
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(): Promise<void> {
+    if (!name.trim() || !url.trim()) {
+      setError("Enter a connector name and HTTPS address.");
+      return;
+    }
+    if (authKind === "token" && !token.trim()) {
+      setError("Enter the access token.");
+      return;
+    }
+    if (authKind === "header" && (!headerName.trim() || !headerValue)) {
+      setError("Enter the custom header name and value.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setMessage("");
+    const failure = await store.createConnector({
+      name: name.trim(),
+      url: url.trim(),
+      authKind,
+      ...(authKind === "token" ? { token } : {}),
+      ...(authKind === "header" ? { headerName: headerName.trim(), headerValue } : {}),
+    });
+    setBusy(false);
+    if (failure) {
+      setError(failure);
+      return;
+    }
+    setName("");
+    setUrl("");
+    setAuthKind("none");
+    setToken("");
+    setHeaderName("");
+    setHeaderValue("");
+    setMessage("Connector saved. Open it to test and refresh its tools.");
+  }
+
+  return (
+    <form
+      className="connectorForm"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit();
+      }}
+    >
+      <h3>Add connector</h3>
+      <p>
+        Add a public HTTPS remote MCP server. Tokens and header values are encrypted in the Hub
+        and never shown again. OAuth sign-in is not supported in this version.
+      </p>
+      <ConnectorFields
+        name={name}
+        url={url}
+        authKind={authKind}
+        token={token}
+        headerName={headerName}
+        headerValue={headerValue}
+        onName={setName}
+        onUrl={setUrl}
+        onAuthKind={setAuthKind}
+        onToken={setToken}
+        onHeaderName={setHeaderName}
+        onHeaderValue={setHeaderValue}
+      />
+      {error ? (
+        <p id="error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {message ? <p role="status">{message}</p> : null}
+      <Button type="submit" className="pill primary wide" isDisabled={busy}>
+        Add connector
+      </Button>
+    </form>
+  );
+}
+
+export function ConnectorListScreen() {
+  const state = useAppState();
+  const store = useAppStore();
+  const connectors = state.connectors ?? [];
+
+  useEffect(() => {
+    store.loadConnectors();
+  }, [store]);
+
+  if (state.mode !== "live") {
+    return (
+      <>
+        <p>
+          Remote connectors connect a public HTTPS MCP server to your bots. Tokens are encrypted
+          in the Hub and tools start off for each bot.
+        </p>
+        <div className="notice">Connectors are available in the live app.</div>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <p>
+        Remote connectors are off for every bot until you switch one on. Each tool can be Off,
+        Ask, or Allow; Ask waits for your approval in the chat.
+      </p>
+      {connectors.length === 0 ? (
+        <p>No connectors yet.</p>
+      ) : (
+        connectors.map((connector) => (
+          <button
+            type="button"
+            className="row connectorRow"
+            key={connector.id}
+            onClick={() => store.openScreen({ name: "connector", connectorId: connector.id })}
+          >
+            <span className="tile">
+              <Icon name="link" size={21} />
+            </span>
+            <span className="grow">
+              <b>{connector.name}</b>
+              <small>
+                {connector.status === "ready"
+                  ? `Ready · ${connector.tools.length} tools`
+                  : connector.status === "error"
+                    ? `Error · ${connector.lastError ?? "could not connect"}`
+                    : "Not tested"}{" "}
+                ·{" "}
+                {connector.authKind === "none"
+                  ? "No auth"
+                  : connector.authKind === "token"
+                    ? "Access token"
+                    : "Custom header"}
+              </small>
+            </span>
+            <Icon name="right" size={17} />
+          </button>
+        ))
+      )}
+      <AddConnectorForm />
+    </>
+  );
+}
+
+export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) {
+  const state = useAppState();
+  const store = useAppStore();
+  const connector = (state.connectors ?? []).find((candidate) => candidate.id === connectorId);
+  const [name, setName] = useState(connector?.name ?? "");
+  const [url, setUrl] = useState(connector?.url ?? "");
+  const [authKind, setAuthKind] = useState<ConnectorAuthKind>(connector?.authKind ?? "none");
+  const [token, setToken] = useState("");
+  const [headerName, setHeaderName] = useState(connector?.headerName ?? "");
+  const [headerValue, setHeaderValue] = useState("");
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!connector) return;
+    setName(connector.name);
+    setUrl(connector.url);
+    setAuthKind(connector.authKind);
+    setHeaderName(connector.headerName ?? "");
+  }, [connector?.id]);
+
+  if (!connector) {
+    return <p>Connector not found.</p>;
+  }
+  const current = connector;
+  const secretMissing =
+    (authKind === "token" && !token.trim() && (!current.hasSecret || current.authKind !== "token")) ||
+    (authKind === "header" &&
+      (!headerName.trim() ||
+        (!headerValue && (!current.hasSecret || current.authKind !== "header"))));
+  const showTools = current.tools.length > 0;
+
+  async function save(): Promise<void> {
+    if (secretMissing) {
+      setError("Enter the connector's secret for this authentication type.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setMessage("");
+    const failure = await store.updateConnector(current.id, {
+      name: name.trim(),
+      url: url.trim(),
+      authKind,
+      ...(authKind === "token" && token.trim() ? { token } : {}),
+      ...(authKind === "header"
+        ? { headerName: headerName.trim(), ...(headerValue ? { headerValue } : {}) }
+        : {}),
+    });
+    setBusy(false);
+    if (failure) {
+      setError(failure);
+      return;
+    }
+    setToken("");
+    setHeaderValue("");
+    setMessage("Saved. Run Test and refresh tools if the address or auth changed.");
+  }
+
+  async function test(): Promise<void> {
+    setBusy(true);
+    setError("");
+    setMessage("");
+    const failure = await store.testConnector(current.id);
+    setBusy(false);
+    if (failure) {
+      setError(failure);
+      return;
+    }
+    setMessage("Test finished. The tool list is updated below.");
+  }
+
+  async function remove(): Promise<void> {
+    setBusy(true);
+    setError("");
+    const failure = await store.deleteConnector(current.id);
+    setBusy(false);
+    if (failure) {
+      setError(failure);
+      return;
+    }
+    store.backScreen();
+  }
+
+  return (
+    <>
+      <div className="item connectorSummary">
+        <small>Remote MCP connector · {current.status === "ready" ? "Ready" : current.status === "error" ? "Error" : "Not tested"}</small>
+        <b>{current.name}</b>
+        <small>{current.url}</small>
+      </div>
+      {current.status === "error" && current.lastError ? (
+        <div className="notice" role="alert">
+          {current.lastError}
+        </div>
+      ) : null}
+
+      <ConnectorFields
+        name={name}
+        url={url}
+        authKind={authKind}
+        token={token}
+        headerName={headerName}
+        headerValue={headerValue}
+        hasSecret={current.hasSecret}
+        onName={setName}
+        onUrl={setUrl}
+        onAuthKind={setAuthKind}
+        onToken={setToken}
+        onHeaderName={setHeaderName}
+        onHeaderValue={setHeaderValue}
+      />
+      {error ? (
+        <p id="error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {message ? <p role="status">{message}</p> : null}
+      <Button className="pill primary wide" onPress={() => void save()} isDisabled={busy}>
+        Save changes
+      </Button>
+      <Button className="pill wide" onPress={() => void test()} isDisabled={busy}>
+        <Icon name="link" size={17} />
+        Test and refresh tools
+      </Button>
+
+      <h3>Tools</h3>
+      {!showTools ? (
+        <p>No tools stored yet. Run Test and refresh tools to connect and list them.</p>
+      ) : (
+        <div className="list connectorTools">
+          {current.tools.map((tool) => (
+            <div className="row" key={tool.name}>
+              <span className="grow">
+                <b>{tool.name}</b>
+                <small>
+                  {tool.readonly ? "Read-only · " : ""}
+                  {tool.description || "No description"}
+                </small>
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <h3>Bots and tools</h3>
+      <p>
+        Each bot has its own switch. Ask tools wait for your approval; Allow tools run directly.
+        Read-only tools also start at Ask.
+      </p>
+      {state.bots.length === 0 ? <p>Create a bot before enabling connectors.</p> : null}
+      {state.bots.map((bot) => {
+        const setting = current.bots.find((entry) => entry.botId === bot.id);
+        const enabled = setting?.enabled ?? false;
+        return (
+          <div className="item connectorBot" key={bot.id}>
+            <div className="connectorBotHead">
+              <span className="grow">
+                <b>{bot.name}</b>
+                <small>{enabled ? "Connector on for this bot" : "Connector off for this bot"}</small>
+              </span>
+              <button
+                type="button"
+                className="connectionSwitch"
+                role="switch"
+                aria-checked={enabled}
+                aria-label={`Enable ${current.name} for ${bot.name}`}
+                onClick={() => void store.setConnectorBotEnabled(current.id, bot.id, !enabled)}
+              >
+                <span className="switch" aria-hidden="true" />
+                <span>{enabled ? "On" : "Off"}</span>
+              </button>
+            </div>
+            {enabled && showTools ? (
+              current.tools.map((tool) => {
+                const policy = setting?.tools[tool.name] ?? "ask";
+                return (
+                  <div className="toolPolicy" key={tool.name}>
+                    <span className="grow">
+                      <b>{tool.name}</b>
+                      <small>{tool.description || "Connector tool"}</small>
+                    </span>
+                    <div
+                      className="choices toolChoices"
+                      role="group"
+                      aria-label={`${tool.name} policy for ${bot.name}`}
+                    >
+                      {POLICIES.map((option) => (
+                        <button
+                          type="button"
+                          key={option.value}
+                          className={`pill${policy === option.value ? " primary" : ""}`}
+                          aria-pressed={policy === option.value}
+                          onClick={() =>
+                            void store.setConnectorToolPolicy(
+                              current.id,
+                              bot.id,
+                              tool.name,
+                              option.value,
+                            )
+                          }
+                        >
+                          {option.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })
+            ) : null}
+            {enabled && !showTools ? (
+              <small>Test and refresh tools before choosing an Off, Ask, or Allow policy.</small>
+            ) : null}
+          </div>
+        );
+      })}
+
+      <h3>Remove</h3>
+      <p>Removing the connector deletes its stored secret, tools and per-bot switches.</p>
+      <Button className="pill wide danger" onPress={() => void remove()} isDisabled={busy}>
+        Remove connector
+      </Button>
+    </>
+  );
+}

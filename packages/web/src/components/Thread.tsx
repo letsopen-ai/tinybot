@@ -7,6 +7,7 @@ import { ActivityPanel } from "./ActivityPanel";
 import { Markdown } from "./Markdown";
 import { ReplyContent } from "./ReplyContent";
 import { Icon } from "./Icon";
+import { ApprovalCard } from "./ApprovalCard";
 
 function MemoryReceiptStrip({ receipt }: { receipt: MemoryReceipt }) {
   const state = useAppState();
@@ -251,6 +252,12 @@ export function Thread() {
           />
         );
       })}
+
+      {(session.approvals ?? []).map((approval) => (
+        <div className="entry approvalEntry" key={approval.id}>
+          <ApprovalCard approval={approval} />
+        </div>
+      ))}
 
       {session.streamText ? (
         <div className="entry streamingEntry" aria-live="polite">
