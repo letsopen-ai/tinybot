@@ -11,11 +11,12 @@
   "scripts": {
     "typecheck": "pnpm -r run typecheck",
     "test": "pnpm -r run test",
-    "build": "pnpm -r run build",
+    "build": "pnpm --filter @tinybot/protocol build && pnpm --filter @tinybot/web build && pnpm --filter @tinybot/cloud build",
     "test:protocol": "pnpm --filter @tinybot/protocol test",
     "build:web": "pnpm --filter @tinybot/web build",
     "dev:cloud": "pnpm --filter @tinybot/cloud dev",
-    "dev:web": "pnpm --filter @tinybot/web dev"
+    "dev:web": "pnpm --filter @tinybot/web dev",
+    "deploy": "node scripts/deploy.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

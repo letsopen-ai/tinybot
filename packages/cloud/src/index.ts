@@ -1,7 +1,16 @@
 import { FRAME_TYPES } from "@tinybot/protocol";
+import { handleApi } from "./api";
+import { authenticateRequest } from "./auth/session";
+import { handleAuthRequest } from "./auth/routes";
 import { BotDO } from "./bot-do";
 import type { Env } from "./env";
 import { HubDO } from "./hub-do";
+import {
+  checkHostAndOrigin,
+  jsonError,
+  withSecurityHeaders,
+} from "./http/security";
+import { renderSetupPage } from "./http/setup-page";
 
 export { BotDO, HubDO };
 export type { Env };
@@ -14,13 +23,107 @@ export function createHealthResponse(): Response {
   });
 }
 
-const worker: ExportedHandler<Env> = {
-  async fetch(request: Request, _env: Env, _ctx: ExecutionContext): Promise<Response> {
-    const url = new URL(request.url);
-    if (request.method === "GET" && url.pathname === "/healthz") {
-      return createHealthResponse();
-    }
+function isSetupPagePath(pathname: string): boolean {
+  return (
+    pathname === "/setup" ||
+    pathname === "/setup/" ||
+    pathname === "/invite" ||
+    pathname === "/invite/"
+  );
+}
+
+function isApiPath(pathname: string): boolean {
+  return pathname === "/api" || pathname.startsWith("/api/");
+}
+
+function isAuthPath(pathname: string): boolean {
+  return pathname === "/api/auth" || pathname.startsWith("/api/auth/");
+}
+
+async function serveWebAsset(request: Request, env: Env): Promise<Response> {
+  if (!env.ASSETS) {
     return new Response("Not Found", { status: 404 });
+  }
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return new Response("Method Not Allowed", {
+      status: 405,
+      headers: { allow: "GET, HEAD" },
+    });
+  }
+  const assetResponse = await env.ASSETS.fetch(request);
+  if (assetResponse.status !== 404) {
+    return assetResponse;
+  }
+  const indexUrl = new URL(request.url);
+  indexUrl.pathname = "/index.html";
+  indexUrl.search = "";
+  const fallback = await env.ASSETS.fetch(
+    new Request(indexUrl.toString(), {
+      method: request.method,
+      headers: request.headers,
+    }),
+  );
+  return fallback.status === 404 ? assetResponse : fallback;
+}
+
+const worker: ExportedHandler<Env> = {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const guard = checkHostAndOrigin(request, env);
+    if (guard) {
+      return withSecurityHeaders(guard);
+    }
+
+    const url = new URL(request.url);
+
+    if (url.pathname === "/healthz") {
+      if (request.method !== "GET") {
+        return withSecurityHeaders(
+          new Response("Method Not Allowed", {
+            status: 405,
+            headers: { allow: "GET" },
+          }),
+        );
+      }
+      return withSecurityHeaders(createHealthResponse());
+    }
+
+    if (isSetupPagePath(url.pathname)) {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return withSecurityHeaders(
+          new Response("Method Not Allowed", {
+            status: 405,
+            headers: { allow: "GET, HEAD" },
+          }),
+        );
+      }
+      const page = renderSetupPage();
+      return withSecurityHeaders(
+        new Response(request.method === "HEAD" ? null : page.html, {
+          status: 200,
+          headers: {
+            "content-type": "text/html; charset=utf-8",
+            "cache-control": "no-store",
+          },
+        }),
+        { scriptNonce: page.nonce },
+      );
+    }
+
+    if (isApiPath(url.pathname)) {
+      if (isAuthPath(url.pathname)) {
+        return withSecurityHeaders(await handleAuthRequest(request, env, url));
+      }
+      const authenticated = await authenticateRequest(request, env);
+      if (!authenticated) {
+        return withSecurityHeaders(jsonError(401, "unauthorized"));
+      }
+      const response = await handleApi(request, env, ctx, {
+        deviceId: authenticated.device.id,
+      });
+      return withSecurityHeaders(response);
+    }
+
+    return withSecurityHeaders(await serveWebAsset(request, env));
   },
 };
 

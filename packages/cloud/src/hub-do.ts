@@ -10,6 +10,7 @@ import {
 } from "./hub/rpc-auth";
 import { initializeSchema, type InitializeSchemaResult } from "./hub/schema";
 import {
+  HubError,
   HubStore,
   type ActionRecord,
   type ApprovalRecord,
@@ -305,6 +306,18 @@ export class HubDO extends DurableObject<Env> {
   async createDevice(input: Parameters<HubStore["createDevice"]>[0]): Promise<DeviceRecord> {
     return this.store.createDevice(input);
   }
+  async getDevice(deviceId: string): Promise<DeviceRecord | null> {
+    return this.store.getDevice(deviceId);
+  }
+
+  async listDevices(): Promise<DeviceRecord[]> {
+    return this.store.listDevices();
+  }
+
+  async claimBootstrapCode(codeHash: string, at?: number): Promise<boolean> {
+    return this.store.claimBootstrapCode(codeHash, at);
+  }
+
 
   async getDeviceByTokenHash(tokenHash: string): Promise<DeviceRecord | null> {
     return this.store.getDeviceByTokenHash(tokenHash);
@@ -326,6 +339,21 @@ export class HubDO extends DurableObject<Env> {
 
   async consumeDeviceInvite(codeHash: string, at?: number): Promise<DeviceInviteRecord> {
     return this.store.consumeDeviceInvite(codeHash, at);
+  }
+
+  /** Null on missing, used or expired invite; avoids throwing across RPC. */
+  async redeemDeviceInvite(
+    codeHash: string,
+    at?: number,
+  ): Promise<DeviceInviteRecord | null> {
+    try {
+      return this.store.consumeDeviceInvite(codeHash, at);
+    } catch (error) {
+      if (error instanceof HubError) {
+        return null;
+      }
+      throw error;
+    }
   }
 
   // -------------------------------------------------------------------------

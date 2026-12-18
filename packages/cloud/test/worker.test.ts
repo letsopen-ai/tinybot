@@ -15,7 +15,7 @@ describe("@tinybot/cloud Worker skeleton", () => {
     const request = new Request("https://tinybot.example/healthz");
     const response = await worker.fetch!(
       request as unknown as Parameters<NonNullable<typeof worker.fetch>>[0],
-      {} as Env,
+      { PUBLIC_HOST: "tinybot.example" } as Env,
       {} as ExecutionContext,
     );
 
@@ -31,11 +31,22 @@ describe("@tinybot/cloud Worker skeleton", () => {
     const request = new Request("https://tinybot.example/unknown");
     const response = await worker.fetch!(
       request as unknown as Parameters<NonNullable<typeof worker.fetch>>[0],
-      {} as Env,
+      { PUBLIC_HOST: "tinybot.example" } as Env,
       {} as ExecutionContext,
     );
 
     expect(response.status).toBe(404);
+  });
+
+  it("serves the built web app as static assets with SPA fallback and workers.dev off", () => {
+    const config = JSON.parse(stripJsonComments(wranglerSource)) as Record<string, unknown>;
+    expect(config.workers_dev).toBe(false);
+    expect(config.assets).toEqual({
+      directory: "../web/dist",
+      binding: "ASSETS",
+      not_found_handling: "single-page-application",
+      run_worker_first: true,
+    });
   });
 
   it("exports HubDO and BotDO classes", () => {

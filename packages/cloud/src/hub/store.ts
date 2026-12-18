@@ -1591,6 +1591,43 @@ export class HubStore {
       .toArray()[0];
     return row ? rowToDevice(row) : null;
   }
+  /**
+   * Atomically records that a bootstrap code hash was consumed. The current
+   * hash is stored in hub_settings so only that code can be claimed once; a
+   * later deploy that rotates BOOTSTRAP_CODE_HASH can claim the new hash.
+   */
+  claimBootstrapCode(codeHash: string, at?: number): boolean {
+    if (!codeHash) {
+      throw new HubError("invalid_device", "bootstrap code hash is required");
+    }
+    const key = "__bootstrap_code_claimed";
+    const timestamp = at ?? this.now();
+    return this.tx(() => {
+      const row = this.sql
+        .exec<{ value_json: string }>("SELECT value_json FROM hub_settings WHERE key = ?", key)
+        .toArray()[0];
+      if (row) {
+        try {
+          if (JSON.parse(row.value_json) === codeHash) {
+            return false;
+          }
+        } catch {
+          // overwrite corrupt internal state
+        }
+      }
+      this.sql.exec(
+        `INSERT INTO hub_settings (key, value_json, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET
+           value_json = excluded.value_json,
+           updated_at = excluded.updated_at`,
+        key,
+        JSON.stringify(codeHash),
+        timestamp,
+      );
+      return true;
+    });
+  }
+
 
   getDeviceByTokenHash(tokenHash: string): DeviceRecord | null {
     const row = this.sql

@@ -78,6 +78,7 @@ Recommendations not adopted by the addendum or the [Phase 0 decisions](decisions
 ```text
 docs/
   README.md                          this index
+  deploy.md                          self-host deploy and device sign-in guide
   design/
     prd.md                           product requirements
     prd.pdf                          delivered rendering of the PRD
@@ -108,6 +109,8 @@ docs/
 The PRD and addendum PDFs are the delivered renderings. The Markdown next to them is the text in this repository, with links pointed at these files. A PDF of the English v7 translation is generated from `design/v7/design-v7.md`.
 
 Open the prototype at [prototype/app/index.html](prototype/app/index.html). It runs in the current tab. Reload to reset it.
+
+To deploy tinyBot to your own Cloudflare account and sign in from your phone, follow [deploy.md](deploy.md).
 
 ### UI library reports
 
