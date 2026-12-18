@@ -445,7 +445,6 @@ export async function handleApi(
   auth: ApiAuth,
 ): Promise<Response> {
   void ctx;
-  void auth;
   const url = new URL(request.url);
   const parts = url.pathname.split("/").filter((part) => part.length > 0);
   if (parts[0] !== "api") {
@@ -845,7 +844,9 @@ export async function handleApi(
     if (parts[1] === "bots" && parts[3] === "events" && parts.length === 4) {
       const botId = parts[2]!;
       await getBotOrThrow(hub, botId);
-      return botStub(env, botId).fetch(request);
+      const headers = new Headers(request.headers);
+      headers.set("x-tinybot-device-id", auth.deviceId);
+      return botStub(env, botId).fetch(new Request(request, { headers }));
     }
 
     // /api/memories/:id

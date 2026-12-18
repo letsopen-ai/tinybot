@@ -2863,6 +2863,7 @@ export class BotDO extends DurableObject<Env> {
     this.#flushAllDeltas();
     const url = new URL(request.url);
     const after = Math.max(0, Number(url.searchParams.get("after") ?? 0) || 0);
+    const deviceId = request.headers.get("x-tinybot-device-id")?.trim() || null;
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
       return Response.json({ events: this.#listEventRows(after) });
     }
@@ -2870,15 +2871,32 @@ export class BotDO extends DurableObject<Env> {
     const client = pair[0];
     const server = pair[1];
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ lastSeq: after });
+    server.serializeAttachment({ lastSeq: after, deviceId });
     const events = this.#listEventRows(after);
     let lastSeq = after;
     for (const event of events) {
       server.send(JSON.stringify(event));
       lastSeq = event.seq;
     }
-    server.serializeAttachment({ lastSeq });
+    server.serializeAttachment({ lastSeq, deviceId });
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** Closes already-open browser event streams for a revoked device. */
+  async closeEventStreamsForDevice(deviceId: string): Promise<number> {
+    if (!deviceId) return 0;
+    let closed = 0;
+    for (const ws of this.ctx.getWebSockets()) {
+      const attachment = ws.deserializeAttachment() as { deviceId?: unknown } | null;
+      if (!attachment || attachment.deviceId !== deviceId) continue;
+      try {
+        ws.close(1008, "device_revoked");
+      } catch {
+        // Socket may already be closing.
+      }
+      closed += 1;
+    }
+    return closed;
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {

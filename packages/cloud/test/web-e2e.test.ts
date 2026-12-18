@@ -204,4 +204,61 @@ describe("live web end-to-end flow against workerd with the fake model", () => {
         .map((event) => event.message.id),
     );
   });
+
+  it("closes an already-open browser event stream when its device is revoked", async () => {
+    const code = "web-e2e-revoked-stream";
+    const testEnvironment = testEnv(await sha256Hex(code));
+
+    const bootstrap = await call(
+      testEnvironment,
+      request("/api/auth/bootstrap", { body: { code, label: "Phone" } }),
+    );
+    expect(bootstrap.status).toBe(200);
+    const cookie = bootstrap.headers.get("set-cookie")!.split(";")[0]!;
+    const deviceId = ((await json<{ device: { id: string } }>(bootstrap)).device).id;
+
+    const created = await call(
+      testEnvironment,
+      request("/api/bots", {
+        method: "POST",
+        cookie,
+        body: { name: "Revoked Stream Bot", modelConnectionId: "ai_gateway", modelId: "fake" },
+      }),
+    );
+    expect(created.status).toBe(201);
+    const bot = (await json<{ bot: ApiBot }>(created)).bot;
+
+    const stream = await call(
+      testEnvironment,
+      request(`/api/bots/${bot.id}/events?after=0`, { cookie, upgrade: true }),
+    );
+    expect(stream.status).toBe(101);
+    const socket = stream.webSocket!;
+    socket.accept();
+    const closed = new Promise<{ code: number; reason: string }>((resolve) => {
+      socket.addEventListener("close", (event) => {
+        resolve({ code: event.code, reason: event.reason });
+      });
+    });
+
+    const revoke = await call(
+      testEnvironment,
+      request(`/api/auth/devices/${deviceId}`, { method: "DELETE", cookie }),
+    );
+    expect(revoke.status).toBe(200);
+
+    const outcome = await Promise.race([
+      closed,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("event stream stayed open after device revocation")), 1000),
+      ),
+    ]);
+    expect(outcome).toMatchObject({ code: 1008, reason: "device_revoked" });
+
+    const reconnect = await call(
+      testEnvironment,
+      request(`/api/bots/${bot.id}/events?after=0`, { cookie, upgrade: true }),
+    );
+    expect(reconnect.status).toBe(401);
+  });
 });

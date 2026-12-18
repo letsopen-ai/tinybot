@@ -729,10 +729,24 @@ pub fn normalize_hub_address(input: &str) -> Result<String, String> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err("The Hub address must start with http:// or https://.".to_string());
     }
-    if url.host_str().is_none() {
+    let Some(host) = url.host_str() else {
         return Err(
             "Enter a valid Hub address, for example https://tinybot.example.com.".to_string(),
         );
+    };
+    if url.scheme() == "http" {
+        let plain_host = host.trim_matches(['[', ']']);
+        let loopback = plain_host.eq_ignore_ascii_case("localhost")
+            || plain_host
+                .parse::<std::net::IpAddr>()
+                .map(|ip| ip.is_loopback())
+                .unwrap_or(false);
+        if !loopback {
+            return Err(
+                "The Hub address must use https:// (http:// is allowed only for localhost)."
+                    .to_string(),
+            );
+        }
     }
     if url.query().is_some() || url.fragment().is_some() {
         return Err("The Hub address must not include a query string or fragment.".to_string());
@@ -919,6 +933,16 @@ mod tests {
             normalize_hub_address("http://127.0.0.1:8787").expect("loopback"),
             "http://127.0.0.1:8787"
         );
+        assert_eq!(
+            normalize_hub_address("http://[::1]:8787").expect("IPv6 loopback"),
+            "http://[::1]:8787"
+        );
+        assert_eq!(
+            normalize_hub_address("http://localhost:8787").expect("localhost"),
+            "http://localhost:8787"
+        );
+        assert!(normalize_hub_address("http://tinybot.example.com").is_err());
+        assert!(normalize_hub_address("http://192.168.1.20:8787").is_err());
         assert!(normalize_hub_address("").is_err());
         assert!(normalize_hub_address("ftp://example.com").is_err());
         assert!(normalize_hub_address("https://example.com/path?x=1").is_err());

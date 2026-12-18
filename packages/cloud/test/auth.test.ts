@@ -323,6 +323,37 @@ describe("Worker authentication", () => {
     expect(afterLogout.status).toBe(401);
   });
 
+  it("rejects an invite created by a device that is later revoked", async () => {
+    const bootstrapCode = "bootstrap-revoked-invite";
+    const testEnv = makeEnv({ BOOTSTRAP_CODE_HASH: await sha256Hex(bootstrapCode) });
+    const deviceA = await signInWithBootstrap(testEnv, bootstrapCode, "Compromised phone");
+
+    const inviteResponse = await call(
+      testEnv,
+      makeRequest("/api/auth/invites", { method: "POST", cookie: deviceA.cookie }),
+    );
+    expect(inviteResponse.status).toBe(201);
+    const invite = (await inviteResponse.json()) as { code: string };
+
+    const revokeResponse = await call(
+      testEnv,
+      makeRequest(`/api/auth/devices/${deviceA.deviceId}`, {
+        method: "DELETE",
+        cookie: deviceA.cookie,
+      }),
+    );
+    expect(revokeResponse.status).toBe(200);
+
+    const redeemResponse = await call(
+      testEnv,
+      makeRequest("/api/auth/invite", {
+        body: { code: invite.code, label: "Attacker" },
+      }),
+    );
+    expect(redeemResponse.status).toBe(401);
+    expect(redeemResponse.headers.get("set-cookie")).toBeNull();
+  });
+
   it("rejects wrong Host and Origin, and allows localhost development only without PUBLIC_HOST", async () => {
     const code = "bootstrap-host-origin";
     const testEnv = makeEnv({ BOOTSTRAP_CODE_HASH: await sha256Hex(code) });

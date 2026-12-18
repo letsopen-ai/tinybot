@@ -45,16 +45,71 @@ function isPrivateIpv4(host: string): boolean {
   return false;
 }
 
-function isPrivateIpv6(rawHost: string): boolean {
+function parseIpv6Groups(rawHost: string): number[] | null {
   const host = rawHost.replace(/^\[|\]$/g, "").toLowerCase();
-  if (!host.includes(":")) return false;
-  if (host === "::" || host === "::1") return true;
-  // Unique local (fc00::/7) and link-local (fe80::/10).
-  if (/^f[cd][0-9a-f]{0,2}:/.test(host)) return true;
-  if (/^fe[89ab][0-9a-f]?:/.test(host)) return true;
-  // IPv4-mapped addresses such as ::ffff:127.0.0.1.
-  const mapped = host.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped && isPrivateIpv4(mapped[1]!)) return true;
+  if (!host.includes(":")) return null;
+  const parts = host.split("::");
+  if (parts.length > 2) return null;
+  const parseSide = (side: string): number[] | null => {
+    if (!side) return [];
+    const groups: number[] = [];
+    for (const raw of side.split(":")) {
+      // Support a dotted IPv4 tail if a non-canonical caller passes one.
+      if (raw.includes(".")) {
+        const ipv4 = parseIpv4(raw);
+        if (ipv4 === null) return null;
+        groups.push((ipv4 >>> 16) & 0xffff, ipv4 & 0xffff);
+        continue;
+      }
+      if (!/^[0-9a-f]{1,4}$/.test(raw)) return null;
+      groups.push(parseInt(raw, 16));
+    }
+    return groups;
+  };
+  const head = parseSide(parts[0]!);
+  const tail = parts.length === 2 ? parseSide(parts[1]!) : [];
+  if (!head || !tail) return null;
+  if (parts.length === 1 && head.length !== 8) return null;
+  if (parts.length === 2 && head.length + tail.length >= 8) return null;
+  const zeros = parts.length === 2 ? 8 - head.length - tail.length : 0;
+  return [...head, ...Array<number>(zeros).fill(0), ...tail];
+}
+
+function ipv4FromGroups(high: number, low: number): string {
+  return `${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}`;
+}
+
+function isPrivateIpv6(rawHost: string): boolean {
+  const groups = parseIpv6Groups(rawHost);
+  if (!groups) return false;
+  const first = groups[0]!;
+  // Unspecified (::) and loopback (::1).
+  if (groups.every((group) => group === 0)) return true;
+  if (groups.slice(0, 7).every((group) => group === 0) && groups[7] === 1) return true;
+  // Unique local (fc00::/7), link-local (fe80::/10), site-local (fec0::/10)
+  // and multicast (ff00::/8).
+  if ((first & 0xfe00) === 0xfc00) return true;
+  if ((first & 0xffc0) === 0xfe80 || (first & 0xffc0) === 0xfec0) return true;
+  if ((first & 0xff00) === 0xff00) return true;
+  // IPv4-mapped (::ffff:a.b.c.d) canonicalizes to ::ffff:hhhh:hhhh.
+  if (groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff) {
+    return isPrivateIpv4(ipv4FromGroups(groups[6]!, groups[7]!));
+  }
+  // IPv4-compatible (deprecated ::a.b.c.d).
+  if (groups.slice(0, 6).every((group) => group === 0)) {
+    return isPrivateIpv4(ipv4FromGroups(groups[6]!, groups[7]!));
+  }
+  // NAT64 (64:ff9b::/96) and 6to4 (2002::/16) can embed private IPv4 targets.
+  if (
+    first === 0x64 &&
+    groups[1] === 0xff9b &&
+    groups.slice(2, 6).every((group) => group === 0)
+  ) {
+    return isPrivateIpv4(ipv4FromGroups(groups[6]!, groups[7]!));
+  }
+  if (first === 0x2002) {
+    return isPrivateIpv4(ipv4FromGroups(groups[1]!, groups[2]!));
+  }
   return false;
 }
 

@@ -105,6 +105,24 @@ describe("model connections", () => {
     expect(refreshed.refreshToken).toBe(TEST_REFRESH);
   });
 
+  it("refuses redirects when refreshing the ChatGPT token", async () => {
+    const secret: ChatGptSecret = {
+      accessToken: TEST_ACCESS,
+      refreshToken: TEST_REFRESH,
+    };
+    let sawManualRedirect = false;
+    await expect(
+      refreshChatGptSecret(secret, (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        sawManualRedirect = init?.redirect === "manual";
+        return new Response(null, {
+          status: 307,
+          headers: { location: "https://evil.example.test/steal" },
+        });
+      }) as typeof fetch),
+    ).rejects.toThrow(/307/);
+    expect(sawManualRedirect).toBe(true);
+  });
+
   it("returns a structured blocked reason for every missing or failed state", async () => {
     const gatewayMissing = await checkConnection(record("ai_gateway", {}), { AI: fakeAi }, null);
     expect(gatewayMissing.ok ? null : gatewayMissing.blocked.reason).toBe("gateway_missing");
