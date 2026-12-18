@@ -139,6 +139,25 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         .exec<{ bots: string | null }>("SELECT bots FROM machines WHERE id = 'm_ok'")
         .toArray();
       expect(bots[0]?.bots).toBeNull();
+
+      // Names are unique only among non-revoked machines.
+      expect(() =>
+        sql.exec(
+          `INSERT INTO machines
+             (id, name, state, platform, created_at, updated_at)
+           VALUES ('m_dup_live', 'mac-mini', 'active', 'macos', 1, 1)`,
+        ),
+      ).toThrow();
+      sql.exec(
+        `INSERT INTO machines
+           (id, name, state, platform, created_at, updated_at)
+         VALUES ('m_revoked_old', 'old-mac', 'revoked', 'macos', 1, 1)`,
+      );
+      sql.exec(
+        `INSERT INTO machines
+           (id, name, state, platform, created_at, updated_at)
+         VALUES ('m_resurrected', 'old-mac', 'pending', 'macos', 1, 1)`,
+      );
     });
   });
 

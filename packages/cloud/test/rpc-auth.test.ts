@@ -7,7 +7,7 @@ import {
   issueRunToken,
   verifyRunToken,
 } from "../src/hub/rpc-auth";
-import { expectHubError, hubStub } from "./helpers";
+import { addActiveMachine, expectHubError, hubStub } from "./helpers";
 
 async function expectTokenError(promise: Promise<unknown>, code: string): Promise<void> {
   try {
@@ -173,6 +173,8 @@ describe("Scoped per-run Bot DO → Hub DO RPC tokens", () => {
 
   it("persists its signing key in Hub SQLite and works across service instances and HubDO RPC", async () => {
     const stub = hubStub("rpc-token-persistence");
+    await stub.createBot({ id: "bot_a", name: "A" });
+    await addActiveMachine(stub, { id: "m_1", name: "mac-one", bots: ["bot_a"] });
     let issued = "";
 
     const base = Date.now();
@@ -239,5 +241,84 @@ describe("Scoped per-run Bot DO → Hub DO RPC tokens", () => {
       requiredBotId: "b",
     });
     expect(helperClaims.runId).toBe("r");
+  });
+
+  it("rejects a scoped token once machine access is removed or the machine is revoked", async () => {
+    const stub = hubStub("rpc-token-live-access");
+    await stub.createBot({ id: "bot_a", name: "A" });
+    await addActiveMachine(stub, {
+      id: "m_1",
+      name: "mac-one",
+      bots: ["bot_a"],
+    });
+
+    const token = await stub.issueRunToken({
+      runId: "run_live",
+      botId: "bot_a",
+      sessionId: "sess_1",
+      allowedMachineIds: ["m_1"],
+      allowedTools: ["click"],
+      ttlMs: 60_000,
+    });
+    await expect(
+      stub.verifyRunToken(token, {
+        requiredBotId: "bot_a",
+        machineId: "m_1",
+        toolName: "click",
+      }),
+    ).resolves.toMatchObject({ runId: "run_live" });
+
+    // Removing the bot's access invalidates live machine-scoped checks.
+    await stub.setMachineAllowedBots("m_1", []);
+    await expectHubError(
+      stub,
+      (hub) =>
+        hub.verifyRunToken(token, {
+          requiredBotId: "bot_a",
+          machineId: "m_1",
+          toolName: "click",
+        }),
+      /no longer has access/,
+    );
+
+    // Restoring access makes the unexpired token usable again.
+    await stub.setMachineAllowedBots("m_1", ["bot_a"]);
+    await expect(
+      stub.verifyRunToken(token, { requiredBotId: "bot_a", machineId: "m_1" }),
+    ).resolves.toMatchObject({ runId: "run_live" });
+
+    // Revoking the machine also fails closed.
+    await stub.revokeMachine("m_1");
+    await expectHubError(
+      stub,
+      (hub) => hub.verifyRunToken(token, { requiredBotId: "bot_a", machineId: "m_1" }),
+      /no longer has access/,
+    );
+  });
+
+  it("reserves the run-token signing key and internal settings from generic setting RPCs", async () => {
+    const stub = hubStub("rpc-token-reserved-settings");
+    const token = await stub.issueRunToken({
+      runId: "run_reserved",
+      botId: "bot_a",
+      sessionId: "sess_1",
+      allowedMachineIds: [],
+      allowedTools: [],
+      ttlMs: 60_000,
+    });
+
+    await expectHubError(stub, (hub) => hub.getSetting(RUN_TOKEN_SETTING_KEY), /reserved/);
+    await expectHubError(
+      stub,
+      (hub) => hub.setSetting(RUN_TOKEN_SETTING_KEY, "attacker-secret"),
+      /reserved/,
+    );
+    await expectHubError(stub, (hub) => hub.deleteSetting(RUN_TOKEN_SETTING_KEY), /reserved/);
+    await expectHubError(stub, (hub) => hub.setSetting("__internal_test", 1), /reserved/);
+
+    // The original signing key still verifies the previously issued token.
+    await expect(stub.verifyRunToken(token, { requiredBotId: "bot_a" })).resolves.toMatchObject({
+      runId: "run_reserved",
+    });
   });
 });

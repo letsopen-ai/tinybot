@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { parseFrameJson, type Frame, type ToolDescriptor } from "@tinybot/protocol";
 import { countToolSets, type MachineCapabilities, type RpcStoredToolSet } from "./hub/capabilities";
 import {
+  RunTokenError,
   RunTokenService,
   type IssueRunTokenInput,
   type VerifiedRunToken,
@@ -281,7 +282,20 @@ export class HubDO extends DurableObject<Env> {
     token: string,
     requirements: VerifyRunTokenRequirements,
   ): Promise<VerifiedRunToken> {
-    return this.runTokens.verifyRunToken(token, requirements);
+    const verified = await this.runTokens.verifyRunToken(token, requirements);
+    if (requirements.machineId !== undefined) {
+      const allowed = await this.hasMachineAccess(
+        requirements.machineId,
+        requirements.requiredBotId,
+      );
+      if (!allowed) {
+        throw new RunTokenError(
+          "machine_not_allowed",
+          "bot no longer has access to the requested machine",
+        );
+      }
+    }
+    return verified;
   }
 
   // -------------------------------------------------------------------------
@@ -379,6 +393,10 @@ export class HubDO extends DurableObject<Env> {
 
   async getModelConnection(id: string): Promise<ModelConnectionRecord | null> {
     return this.store.getModelConnection(id);
+  }
+
+  async getModelConnectionSecret(id: string): Promise<string | null> {
+    return this.store.getModelConnectionSecret(id);
   }
 
   async listModelConnections(): Promise<ModelConnectionRecord[]> {

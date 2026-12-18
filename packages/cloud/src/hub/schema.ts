@@ -127,7 +127,7 @@ CREATE INDEX IF NOT EXISTS idx_memories_canonical
 -- derived from the reported tool list in tool_sets.
 CREATE TABLE IF NOT EXISTS machines (
   id         TEXT PRIMARY KEY,
-  name       TEXT NOT NULL UNIQUE
+  name       TEXT NOT NULL
              CHECK (
                length(name) BETWEEN 1 AND 16
                AND name GLOB '[a-z]*'
@@ -142,6 +142,10 @@ CREATE TABLE IF NOT EXISTS machines (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+-- Short names are unique among non-revoked machines so an unpaired computer
+-- can be paired again under its old name once it is removed.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_machines_name_live
+  ON machines (name) WHERE state <> 'revoked';
 
 CREATE TABLE IF NOT EXISTS pairing_codes (
   code_hash  TEXT PRIMARY KEY,

@@ -1,7 +1,14 @@
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import type { ToolDescriptor } from "@tinybot/protocol";
-import { countToolSets, utf8ByteLength } from "../src/hub/capabilities";
+import {
+  MAX_TOOL_INPUT_SCHEMA_BYTES,
+  MAX_TOOL_SET_JSON_BYTES,
+  computeToolSetHash,
+  countToolSets,
+  sha256Hex,
+  utf8ByteLength,
+} from "../src/hub/capabilities";
 import { HubStore } from "../src/hub/store";
 import { addActiveMachine, expectHubError, hubStub } from "./helpers";
 
@@ -251,6 +258,34 @@ describe("HubStore: machines, pairing and access", () => {
     expect((await stub.getBot("bot_b"))?.pinnedMachineId).toBeNull();
   });
 
+  it("allows re-pairing a revoked machine name and ignores revoked rows in name lookup", async () => {
+    const stub = hubStub("store-repair-revoked-name");
+    const oldMachine = await addActiveMachine(stub, {
+      id: "m_old",
+      name: "mbp",
+      codeHash: "pair_old",
+    });
+    await stub.revokeMachine(oldMachine.id);
+    expect(await stub.getMachineByName("mbp")).toBeNull();
+
+    const newMachine = await addActiveMachine(stub, {
+      id: "m_new",
+      name: "mbp",
+      codeHash: "pair_new",
+    });
+    expect(newMachine.id).toBe("m_new");
+    expect(newMachine.name).toBe("mbp");
+    expect((await stub.getMachineByName("mbp"))?.id).toBe("m_new");
+    expect((await stub.getMachine("m_old"))?.state).toBe("revoked");
+
+    const other = await addActiveMachine(stub, {
+      id: "m_other",
+      name: "other",
+      codeHash: "pair_other",
+    });
+    await expectHubError(stub, (hub) => hub.renameMachine(newMachine.id, other.name), /taken/);
+  });
+
   it("treats machines.bots = NULL as all current and future bots, and preserves explicit lists", async () => {
     const stub = hubStub("store-default-access");
     await stub.createBot({ id: "bot_a", name: "A" });
@@ -455,10 +490,55 @@ describe("HubStore: machine notes and shared usage marks", () => {
       /access/,
     );
   });
+
+  it("clears only affected usage marks when access is removed or a machine is revoked", async () => {
+    const stub = hubStub("store-usage-mark-cleanup");
+    await stub.createBot({ id: "bot_a", name: "A" });
+    await stub.createBot({ id: "bot_b", name: "B" });
+    await addActiveMachine(stub, { id: "m_1", name: "mac-one" });
+    await addActiveMachine(stub, { id: "m_2", name: "mac-two" });
+
+    await stub.setUsageMark({
+      machineId: "m_1",
+      botId: "bot_a",
+      sessionId: "s_a",
+      runId: "run_a1",
+      state: "working",
+    });
+    await stub.setUsageMark({
+      machineId: "m_1",
+      botId: "bot_b",
+      sessionId: "s_b",
+      runId: "run_b1",
+      state: "paused",
+    });
+    await stub.setUsageMark({
+      machineId: "m_2",
+      botId: "bot_a",
+      sessionId: "s_a",
+      runId: "run_a2",
+      state: "working",
+    });
+
+    // Removing A's access clears A's mark on m_1, leaving B's mark and m_2 alone.
+    await stub.setMachineAllowedBots("m_1", ["bot_b"]);
+    expect(await stub.getUsageMark("m_1", "bot_a")).toBeNull();
+    expect((await stub.getUsageMark("m_1", "bot_b"))?.state).toBe("paused");
+    expect((await stub.getUsageMark("m_2", "bot_a"))?.state).toBe("working");
+
+    // Empty allowlist clears all remaining marks on that machine.
+    await stub.setMachineAllowedBots("m_1", []);
+    expect(await stub.listUsageMarks("m_1")).toEqual([]);
+    expect(await stub.getUsageMark("m_2", "bot_a")).not.toBeNull();
+
+    // Revoking m_2 clears its marks too.
+    await stub.revokeMachine("m_2");
+    expect(await stub.listUsageMarks("m_2")).toEqual([]);
+  });
 });
 
 describe("HubStore: tool-set cache, capabilities and per-bot ordering", () => {
-  it("sanitizes untrusted tool sets and deduplicates content-addressed hashes", async () => {
+  it("sanitizes untrusted tool sets and deduplicates Hub-computed content hashes", async () => {
     const stub = hubStub("store-toolsets");
     await addActiveMachine(stub, { id: "m_a", name: "mac-a" });
     await addActiveMachine(stub, { id: "m_b", name: "mac-b" });
@@ -472,6 +552,7 @@ describe("HubStore: tool-set cache, capabilities and per-bot ordering", () => {
           inputSchema: { type: "object", properties: { x: { type: "number" } } },
           outputSchema: { type: "object" },
           annotations: { readOnlyHint: false },
+          evilField: "must be dropped",
         } as ToolDescriptor["def"],
         kind: "screen",
         readonly: false,
@@ -481,31 +562,198 @@ describe("HubStore: tool-set cache, capabilities and per-bot ordering", () => {
       ),
     ];
 
-    const reportedA = await stub.reportMachineTools("m_a", "hash_shared", rawTools);
+    const reportedA = await stub.reportMachineTools("m_a", "untrusted-node-hash", rawTools);
     expect(reportedA.toolSet.created).toBe(true);
     expect(reportedA.toolSet.inputCount).toBe(105);
     expect(reportedA.toolSet.droppedCount).toBe(5);
     expect(reportedA.toolSet.truncatedDescriptionCount).toBe(1);
     expect(reportedA.toolSet.tools).toHaveLength(100);
+    expect(reportedA.toolSet.hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(reportedA.toolSet.hash).not.toBe("untrusted-node-hash");
 
     const storedFirst = reportedA.toolSet.tools[0]!;
     expect(utf8ByteLength(storedFirst.def.description ?? "")).toBeLessThanOrEqual(1024);
     expect("outputSchema" in storedFirst.def).toBe(false);
     expect("annotations" in storedFirst.def).toBe(false);
+    expect("evilField" in storedFirst.def).toBe(false);
+    expect(Object.keys(storedFirst.def).sort()).toEqual(["description", "inputSchema", "name"]);
     expect(Object.keys(storedFirst).sort()).toEqual(["def", "kind", "readonly"]);
 
-    // The same content hash shares one tool_sets row across machines.
-    const reportedB = await stub.reportMachineTools("m_b", "hash_shared", rawTools);
+    // The same sanitized list shares one tool_sets row across machines.
+    const reportedB = await stub.reportMachineTools("m_b", "another-node-hash", rawTools);
     expect(reportedB.toolSet.created).toBe(false);
-    expect((await stub.getMachine("m_a"))?.toolsHash).toBe("hash_shared");
-    expect((await stub.getMachine("m_b"))?.toolsHash).toBe("hash_shared");
+    expect(reportedB.toolSet.hash).toBe(reportedA.toolSet.hash);
+    expect((await stub.getMachine("m_a"))?.toolsHash).toBe(reportedA.toolSet.hash);
+    expect((await stub.getMachine("m_b"))?.toolsHash).toBe(reportedA.toolSet.hash);
     await runInDurableObject(stub, (_instance, state) => {
       expect(countToolSets(state.storage.sql)).toBe(1);
       const stored = state.storage.sql
-        .exec<{ tools_json: string }>("SELECT tools_json FROM tool_sets WHERE hash = 'hash_shared'")
+        .exec<{ hash: string; tools_json: string }>("SELECT hash, tools_json FROM tool_sets")
         .toArray()[0]!;
+      expect(stored.hash).toBe(reportedA.toolSet.hash);
       expect(stored.tools_json).not.toContain("outputSchema");
       expect(stored.tools_json).not.toContain("annotations");
+      expect(stored.tools_json).not.toContain("evilField");
+    });
+  });
+
+  it("computes canonical hashes itself and never lets one machine poison another machine's tools", async () => {
+    const stub = hubStub("store-toolsets-poison");
+    await addActiveMachine(stub, { id: "m_a", name: "mac-a" });
+    await addActiveMachine(stub, { id: "m_b", name: "mac-b" });
+
+    const click = screenTool("click", "click description");
+    const reorderedClick = {
+      readonly: false,
+      kind: "screen",
+      def: {
+        inputSchema: { properties: {}, type: "object" },
+        description: "click description",
+        name: "click",
+      },
+    } as ToolDescriptor;
+
+    expect(sha256Hex("abc")).toBe(
+      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    );
+
+    // Canonical hashing ignores property order, so key-order variants share a row.
+    expect(computeToolSetHash([click])).toBe(computeToolSetHash([reorderedClick]));
+
+    const reportedA = await stub.reportMachineTools("m_a", "shared-attacker-hash", [click]);
+    expect(reportedA.toolSet.hash).toMatch(/^[0-9a-f]{64}$/);
+    const reportedB = await stub.reportMachineTools("m_b", "shared-attacker-hash", [
+      reorderedClick,
+    ]);
+    expect(reportedB.toolSet.hash).toBe(reportedA.toolSet.hash);
+    expect(reportedB.toolSet.created).toBe(false);
+
+    // Machine A later reports different tools while reusing B's/its own old hash.
+    const fsRead = nativeTool("fs_read", "fs", true);
+    const reportedDifferent = await stub.reportMachineTools("m_a", "shared-attacker-hash", [
+      fsRead,
+    ]);
+    expect(reportedDifferent.toolSet.hash).not.toBe(reportedA.toolSet.hash);
+    expect(reportedDifferent.machine.toolsHash).toBe(reportedDifferent.toolSet.hash);
+
+    // Machine B's cache row and capabilities are untouched by A's report.
+    expect((await stub.getMachine("m_b"))?.toolsHash).toBe(reportedA.toolSet.hash);
+    expect(await stub.getMachineCapabilities("m_a")).toEqual({
+      screen: false,
+      fsRead: true,
+      fsWrite: false,
+      run: false,
+      agentCodex: false,
+      agentClaude: false,
+    });
+    expect(await stub.getMachineCapabilities("m_b")).toEqual({
+      screen: true,
+      fsRead: false,
+      fsWrite: false,
+      run: false,
+      agentCodex: false,
+      agentClaude: false,
+    });
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(countToolSets(state.storage.sql)).toBe(2);
+    });
+
+    // Existing content-addressed rows are never updated even on repeat reports.
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE tool_sets SET tools_json = ? WHERE hash = ?",
+        "[]",
+        reportedA.toolSet.hash,
+      );
+    });
+    const repeat = await stub.reportMachineTools("m_b", "whatever", [click]);
+    expect(repeat.toolSet.created).toBe(false);
+    await runInDurableObject(stub, (_instance, state) => {
+      const row = state.storage.sql
+        .exec<{
+          tools_json: string;
+        }>("SELECT tools_json FROM tool_sets WHERE hash = ?", reportedA.toolSet.hash)
+        .toArray()[0]!;
+      expect(row.tools_json).toBe("[]");
+    });
+  });
+
+  it("drops malformed, duplicate and oversize-schema tools without blocking valid ones", async () => {
+    const stub = hubStub("store-tool-bounds");
+    await addActiveMachine(stub, { id: "m_bounds", name: "bounds-mac" });
+
+    const validFirst = screenTool("good");
+    const malformed = [
+      validFirst,
+      screenTool("good"), // duplicate name
+      { def: { name: "", description: "empty", inputSchema: {} }, kind: "screen", readonly: false },
+      {
+        def: { name: "bad name", description: "space", inputSchema: {} },
+        kind: "fs",
+        readonly: true,
+      },
+      {
+        def: { name: "x".repeat(129), description: "long", inputSchema: {} },
+        kind: "fs",
+        readonly: true,
+      },
+      {
+        def: {
+          name: "huge_schema",
+          description: "huge",
+          inputSchema: { payload: "x".repeat(MAX_TOOL_INPUT_SCHEMA_BYTES + 1) },
+        },
+        kind: "fs",
+        readonly: true,
+      },
+      {
+        def: { name: "bad_kind", description: "kind", inputSchema: {} },
+        kind: "unknown",
+        readonly: true,
+      },
+      {
+        def: { name: "ok_after_bad", description: "ok", inputSchema: {} },
+        kind: "fs",
+        readonly: true,
+      },
+    ] as unknown as ToolDescriptor[];
+
+    const reported = await stub.reportMachineTools("m_bounds", "ignored", malformed);
+    expect(reported.toolSet.tools.map((tool) => tool.def.name)).toEqual(["good", "ok_after_bad"]);
+    expect(reported.toolSet.inputCount).toBe(malformed.length);
+    expect(reported.toolSet.droppedCount).toBe(malformed.length - 2);
+  });
+
+  it("caps total stored tool-set bytes and counts every dropped tool", async () => {
+    const stub = hubStub("store-tool-total-cap");
+    await addActiveMachine(stub, { id: "m_total", name: "total-mac" });
+
+    // Each schema is valid per-tool but a large batch would exceed the row cap.
+    const payload = "x".repeat(MAX_TOOL_INPUT_SCHEMA_BYTES - 2_000);
+    const tools: ToolDescriptor[] = Array.from({ length: 22 }, (_, index) => ({
+      def: {
+        name: `big_${index}`,
+        description: "big tool",
+        inputSchema: { payload },
+      },
+      kind: "fs",
+      readonly: true,
+    }));
+
+    const reported = await stub.reportMachineTools("m_total", "ignored", tools);
+    expect(reported.toolSet.tools.length).toBeGreaterThan(0);
+    expect(reported.toolSet.tools.length).toBeLessThan(tools.length);
+    expect(reported.toolSet.droppedCount).toBe(tools.length - reported.toolSet.tools.length);
+    expect(utf8ByteLength(JSON.stringify(reported.toolSet.tools))).toBeLessThanOrEqual(
+      MAX_TOOL_SET_JSON_BYTES,
+    );
+    await runInDurableObject(stub, (_instance, state) => {
+      const row = state.storage.sql
+        .exec<{
+          byte_len: number;
+        }>("SELECT length(CAST(tools_json AS BLOB)) AS byte_len FROM tool_sets")
+        .toArray()[0]!;
+      expect(row.byte_len).toBeLessThanOrEqual(MAX_TOOL_SET_JSON_BYTES);
     });
   });
 
@@ -739,5 +987,45 @@ describe("HubStore: memories", () => {
       const found = fallback.searchMemories("mbp", { scope: "global" });
       expect(found.map((m) => m.id)).toEqual(["mem_global"]);
     });
+  });
+
+  it("enforces the same active duplicate rule on updateMemory and restoreMemory", async () => {
+    const stub = hubStub("store-memory-duplicates");
+    await stub.createBot({ id: "bot_m", name: "Memory Bot" });
+    await stub.createMemory({
+      id: "mem_a",
+      scope: "bot",
+      botId: "bot_m",
+      kind: "fact",
+      text: "Alpha",
+    });
+    await stub.createMemory({
+      id: "mem_b",
+      scope: "bot",
+      botId: "bot_m",
+      kind: "fact",
+      text: "Beta",
+    });
+
+    await expectHubError(
+      stub,
+      (hub) => hub.updateMemory("mem_b", { text: "  alpha " }),
+      /already exists/,
+    );
+    expect((await stub.getMemory("mem_b"))?.text).toBe("Beta");
+
+    // Once the conflicting entry is soft-deleted, update may reuse its canonical text.
+    await stub.deleteMemory("mem_a");
+    const updated = await stub.updateMemory("mem_b", { text: "alpha" });
+    expect(updated.canonicalText).toBe("alpha");
+
+    // Restoring the earlier deleted entry now conflicts with the active entry.
+    await expectHubError(stub, (hub) => hub.restoreMemory("mem_a"), /already exists/);
+    expect((await stub.getMemory("mem_a"))?.deletedAt).not.toBeNull();
+
+    // Deleting the active duplicate allows restore.
+    await stub.deleteMemory("mem_b");
+    const restored = await stub.restoreMemory("mem_a");
+    expect(restored.deletedAt).toBeNull();
   });
 });

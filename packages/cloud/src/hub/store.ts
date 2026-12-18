@@ -9,6 +9,7 @@ import {
   type StoredToolSet,
   type ThemeColor,
 } from "./capabilities";
+import { RUN_TOKEN_SETTING_KEY } from "./rpc-auth";
 import { hasMemoriesFts, type SqlDatabase } from "./schema";
 
 export type HubErrorCode =
@@ -55,7 +56,8 @@ export type HubErrorCode =
   | "device_invite_used"
   | "device_invite_expired"
   | "invalid_usage_record"
-  | "invalid_setting";
+  | "invalid_setting"
+  | "setting_reserved";
 
 export class HubError extends Error {
   readonly code: HubErrorCode;
@@ -65,6 +67,12 @@ export class HubError extends Error {
     this.name = "HubError";
     this.code = code;
   }
+}
+
+export const RESERVED_SETTING_PREFIX = "__";
+
+export function isReservedSettingKey(key: string): boolean {
+  return key === RUN_TOKEN_SETTING_KEY || key.startsWith(RESERVED_SETTING_PREFIX);
 }
 
 export const MACHINE_NAME_PATTERN = /^[a-z][a-z0-9-]{0,15}$/;
@@ -203,7 +211,7 @@ export interface ModelConnectionRecord {
   kind: ModelConnectionKind;
   label: string;
   configJson: string;
-  encryptedSecret: string | null;
+  hasSecret: boolean;
   status: ModelConnectionStatus;
   updatedAt: number;
 }
@@ -587,7 +595,7 @@ function rowToModelConnection(row: ModelConnectionRow): ModelConnectionRecord {
     kind: row.kind as ModelConnectionKind,
     label: row.label,
     configJson: row.config_json,
-    encryptedSecret: row.encrypted_secret,
+    hasSecret: row.encrypted_secret !== null,
     status: row.status as ModelConnectionStatus,
     updatedAt: row.updated_at,
   };
@@ -1095,7 +1103,7 @@ export class HubStore {
 
   getMachineByName(name: string): MachineRecord | null {
     const row = this.sql
-      .exec<MachineRow>("SELECT * FROM machines WHERE name = ?", name)
+      .exec<MachineRow>("SELECT * FROM machines WHERE name = ? AND state <> 'revoked'", name)
       .toArray()[0];
     return row ? rowToMachine(row) : null;
   }
@@ -1136,7 +1144,11 @@ export class HubStore {
         const taken = this.sql
           .exec<{
             id: string;
-          }>("SELECT id FROM machines WHERE name = ? AND id <> ?", name, machineId)
+          }>(
+            "SELECT id FROM machines WHERE name = ? AND id <> ? AND state <> 'revoked'",
+            name,
+            machineId,
+          )
           .toArray();
         if (taken.length > 0) {
           throw new HubError("machine_name_taken", `machine name ${name} is taken`);
@@ -1179,7 +1191,11 @@ export class HubStore {
         const taken = this.sql
           .exec<{
             id: string;
-          }>("SELECT id FROM machines WHERE name = ? AND id <> ?", name, machineId)
+          }>(
+            "SELECT id FROM machines WHERE name = ? AND id <> ? AND state <> 'revoked'",
+            name,
+            machineId,
+          )
           .toArray();
         if (taken.length > 0) {
           throw new HubError("machine_name_taken", `machine name ${name} is taken`);
@@ -1216,6 +1232,7 @@ export class HubStore {
         timestamp,
         machineId,
       );
+      this.sql.exec("DELETE FROM machine_usage_marks WHERE machine_id = ?", machineId);
       return this.getMachine(machineId)!;
     });
   }
@@ -1252,6 +1269,20 @@ export class HubStore {
               row.id,
             );
             clearedPins.push({ botId: row.id, machineId });
+          }
+        }
+        const marks = this.sql
+          .exec<{
+            bot_id: string;
+          }>("SELECT bot_id FROM machine_usage_marks WHERE machine_id = ?", machineId)
+          .toArray();
+        for (const row of marks) {
+          if (!allowed.has(row.bot_id)) {
+            this.sql.exec(
+              "DELETE FROM machine_usage_marks WHERE machine_id = ? AND bot_id = ?",
+              machineId,
+              row.bot_id,
+            );
           }
         }
       }
@@ -1298,7 +1329,7 @@ export class HubStore {
         `UPDATE machines
            SET tools_hash = ?, last_seen = ?, updated_at = ?
          WHERE id = ?`,
-        hash,
+        toolSet.hash,
         timestamp,
         timestamp,
         machineId,
@@ -1649,6 +1680,34 @@ export class HubStore {
   // Memories (+ FTS5 with clean LIKE fallback)
   // -------------------------------------------------------------------------
 
+  private assertNoActiveMemoryDuplicate(
+    scope: MemoryScope,
+    botId: string | null,
+    canonicalText: string,
+    excludeId?: string,
+  ): void {
+    const conditions = ["scope = ?", "deleted_at IS NULL", "canonical_text = ?"];
+    const params: Array<string | null> = [scope, canonicalText];
+    if (botId === null) {
+      conditions.push("bot_id IS NULL");
+    } else {
+      conditions.push("bot_id = ?");
+      params.push(botId);
+    }
+    if (excludeId !== undefined) {
+      conditions.push("id <> ?");
+      params.push(excludeId);
+    }
+    const duplicate = this.sql
+      .exec<{
+        id: string;
+      }>(`SELECT id FROM memories WHERE ${conditions.join(" AND ")} LIMIT 1`, ...params)
+      .toArray();
+    if (duplicate.length > 0) {
+      throw new HubError("memory_duplicate", `memory already exists as ${duplicate[0]!.id}`);
+    }
+  }
+
   createMemory(input: {
     id?: string;
     scope: MemoryScope;
@@ -1685,21 +1744,7 @@ export class HubStore {
     const timestamp = input.createdAt ?? this.now();
     const id = input.id ?? newId("mem_");
     return this.tx(() => {
-      const duplicate = this.sql
-        .exec<{ id: string }>(
-          botId === null
-            ? `SELECT id FROM memories
-               WHERE scope = 'global' AND bot_id IS NULL
-                 AND canonical_text = ? AND deleted_at IS NULL LIMIT 1`
-            : `SELECT id FROM memories
-               WHERE scope = 'bot' AND bot_id = ?
-                 AND canonical_text = ? AND deleted_at IS NULL LIMIT 1`,
-          ...(botId === null ? [canonicalText] : [botId, canonicalText]),
-        )
-        .toArray();
-      if (duplicate.length > 0) {
-        throw new HubError("memory_duplicate", `memory already exists as ${duplicate[0]!.id}`);
-      }
+      this.assertNoActiveMemoryDuplicate(input.scope, botId, canonicalText);
       this.sql.exec(
         `INSERT INTO memories
            (id, scope, bot_id, kind, text, canonical_text, source_msg_id,
@@ -1791,17 +1836,22 @@ export class HubStore {
         : patch.text !== undefined
           ? normalizeCanonicalMemory(text)
           : current.canonicalText;
-    this.sql.exec(
-      `UPDATE memories
-         SET kind = ?, text = ?, canonical_text = ?, updated_at = ?
-       WHERE id = ?`,
-      kind,
-      text,
-      canonicalText,
-      this.now(),
-      memoryId,
-    );
-    return this.getMemory(memoryId)!;
+    return this.tx(() => {
+      if (current.deletedAt === null) {
+        this.assertNoActiveMemoryDuplicate(current.scope, current.botId, canonicalText, memoryId);
+      }
+      this.sql.exec(
+        `UPDATE memories
+           SET kind = ?, text = ?, canonical_text = ?, updated_at = ?
+         WHERE id = ?`,
+        kind,
+        text,
+        canonicalText,
+        this.now(),
+        memoryId,
+      );
+      return this.getMemory(memoryId)!;
+    });
   }
 
   deleteMemory(memoryId: string, at?: number): MemoryRecord {
@@ -1819,15 +1869,24 @@ export class HubStore {
   }
 
   restoreMemory(memoryId: string): MemoryRecord {
-    if (!this.getMemory(memoryId)) {
-      throw new HubError("memory_not_found", `memory ${memoryId} does not exist`);
-    }
-    this.sql.exec(
-      "UPDATE memories SET deleted_at = NULL, updated_at = ? WHERE id = ?",
-      this.now(),
-      memoryId,
-    );
-    return this.getMemory(memoryId)!;
+    return this.tx(() => {
+      const current = this.getMemory(memoryId);
+      if (!current) {
+        throw new HubError("memory_not_found", `memory ${memoryId} does not exist`);
+      }
+      this.assertNoActiveMemoryDuplicate(
+        current.scope,
+        current.botId,
+        current.canonicalText,
+        memoryId,
+      );
+      this.sql.exec(
+        "UPDATE memories SET deleted_at = NULL, updated_at = ? WHERE id = ?",
+        this.now(),
+        memoryId,
+      );
+      return this.getMemory(memoryId)!;
+    });
   }
 
   purgeDeletedMemories(olderThan: number): number {
@@ -1943,33 +2002,52 @@ export class HubStore {
     if (!input.id || !input.label) {
       throw new HubError("invalid_model_connection_kind", "model connection requires id and label");
     }
-    const configJson = input.configJson ?? "{}";
-    try {
-      JSON.parse(configJson);
-    } catch {
-      throw new HubError("invalid_model_connection_kind", "configJson must be valid JSON");
+    if (input.configJson !== undefined) {
+      try {
+        JSON.parse(input.configJson);
+      } catch {
+        throw new HubError("invalid_model_connection_kind", "configJson must be valid JSON");
+      }
     }
-    const timestamp = input.updatedAt ?? this.now();
-    this.sql.exec(
-      `INSERT INTO model_connections
-         (id, kind, label, config_json, encrypted_secret, status, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET
-         kind = excluded.kind,
-         label = excluded.label,
-         config_json = excluded.config_json,
-         encrypted_secret = excluded.encrypted_secret,
-         status = excluded.status,
-         updated_at = excluded.updated_at`,
-      input.id,
-      input.kind,
-      input.label,
-      configJson,
-      input.encryptedSecret ?? null,
-      input.status,
-      timestamp,
-    );
-    return this.getModelConnection(input.id)!;
+    return this.tx(() => {
+      const existing = this.sql
+        .exec<ModelConnectionRow>("SELECT * FROM model_connections WHERE id = ?", input.id)
+        .toArray()[0];
+      const timestamp = input.updatedAt ?? this.now();
+      if (existing) {
+        // Omitted fields preserve stored state; explicit null clears secrets.
+        const configJson = input.configJson === undefined ? existing.config_json : input.configJson;
+        const encryptedSecret =
+          input.encryptedSecret === undefined ? existing.encrypted_secret : input.encryptedSecret;
+        this.sql.exec(
+          `UPDATE model_connections
+             SET kind = ?, label = ?, config_json = ?, encrypted_secret = ?,
+                 status = ?, updated_at = ?
+           WHERE id = ?`,
+          input.kind,
+          input.label,
+          configJson,
+          encryptedSecret,
+          input.status,
+          timestamp,
+          input.id,
+        );
+      } else {
+        this.sql.exec(
+          `INSERT INTO model_connections
+             (id, kind, label, config_json, encrypted_secret, status, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          input.id,
+          input.kind,
+          input.label,
+          input.configJson ?? "{}",
+          input.encryptedSecret ?? null,
+          input.status,
+          timestamp,
+        );
+      }
+      return this.getModelConnection(input.id)!;
+    });
   }
 
   getModelConnection(id: string): ModelConnectionRecord | null {
@@ -1977,6 +2055,19 @@ export class HubStore {
       .exec<ModelConnectionRow>("SELECT * FROM model_connections WHERE id = ?", id)
       .toArray()[0];
     return row ? rowToModelConnection(row) : null;
+  }
+
+  /**
+   * Dedicated internal accessor for decrypted-ciphertext/secret handling.
+   * Generic model connection records only expose `hasSecret`.
+   */
+  getModelConnectionSecret(id: string): string | null {
+    const row = this.sql
+      .exec<{
+        encrypted_secret: string | null;
+      }>("SELECT encrypted_secret FROM model_connections WHERE id = ?", id)
+      .toArray()[0];
+    return row?.encrypted_secret ?? null;
   }
 
   listModelConnections(): ModelConnectionRecord[] {
@@ -2456,7 +2547,14 @@ export class HubStore {
   // Hub settings (daily soft budget, bootstrap state, ...)
   // -------------------------------------------------------------------------
 
+  private assertSettingKeyAllowed(key: string): void {
+    if (isReservedSettingKey(key)) {
+      throw new HubError("setting_reserved", `setting ${key} is reserved for internal use`);
+    }
+  }
+
   getSetting(key: string): unknown | null {
+    this.assertSettingKeyAllowed(key);
     const row = this.sql
       .exec<{ value_json: string }>("SELECT value_json FROM hub_settings WHERE key = ?", key)
       .toArray()[0];
@@ -2474,6 +2572,7 @@ export class HubStore {
     if (!key) {
       throw new HubError("invalid_setting", "setting key must be non-empty");
     }
+    this.assertSettingKeyAllowed(key);
     const valueJson = JSON.stringify(value);
     if (valueJson === undefined) {
       throw new HubError("invalid_setting", "setting value must be JSON-serializable");
@@ -2490,6 +2589,7 @@ export class HubStore {
   }
 
   deleteSetting(key: string): boolean {
+    this.assertSettingKeyAllowed(key);
     const existing = this.sql
       .exec<{ key: string }>("SELECT key FROM hub_settings WHERE key = ?", key)
       .toArray();

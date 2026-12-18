@@ -64,28 +64,82 @@ describe("HubStore: devices, invites, model connections and settings", () => {
     expect(revoked.revokedAt).toBe(4_000);
   });
 
-  it("seeds exactly three cloud model connections and supports encrypted config updates", async () => {
+  it("seeds three cloud model connections, preserves omitted fields and protects secrets", async () => {
     const stub = hubStub("tables-model-connections");
     const seeded = await stub.listModelConnections();
     expect(seeded.map((c) => c.id)).toEqual(["ai_gateway", "chatgpt_legacy", "custom_openai"]);
     expect(seeded.map((c) => c.kind)).toEqual(["ai_gateway", "chatgpt_legacy", "custom_openai"]);
     expect(seeded.every((c) => c.status === "not_configured")).toBe(true);
+    expect(seeded.every((c) => c.hasSecret === false)).toBe(true);
+    for (const connection of seeded) {
+      expect(connection).not.toHaveProperty("encryptedSecret");
+    }
 
+    const initialConfig = JSON.stringify({
+      baseUrl: "https://llm.example.com/v1",
+      modelId: "sample-model",
+    });
     const updated = await stub.upsertModelConnection({
       id: "custom_openai",
       kind: "custom_openai",
       label: "Custom API",
-      configJson: JSON.stringify({
-        baseUrl: "https://llm.example.com/v1",
-        modelId: "sample-model",
-      }),
-      encryptedSecret: "encrypted-secret-blob",
+      configJson: initialConfig,
+      encryptedSecret: "initial-encrypted-secret",
       status: "key_stored",
       updatedAt: 5_000,
     });
     expect(updated.status).toBe("key_stored");
-    expect(updated.encryptedSecret).toBe("encrypted-secret-blob");
+    expect(updated.hasSecret).toBe(true);
+    expect(updated).not.toHaveProperty("encryptedSecret");
     expect(JSON.parse(updated.configJson).baseUrl).toBe("https://llm.example.com/v1");
+    expect(await stub.getModelConnectionSecret("custom_openai")).toBe("initial-encrypted-secret");
+
+    // Omitted encryptedSecret and configJson preserve stored values on status updates.
+    const statusOnly = await stub.upsertModelConnection({
+      id: "custom_openai",
+      kind: "custom_openai",
+      label: "Custom API",
+      status: "connected",
+      updatedAt: 6_000,
+    });
+    expect(statusOnly.hasSecret).toBe(true);
+    expect(statusOnly.configJson).toBe(initialConfig);
+    expect(await stub.getModelConnectionSecret("custom_openai")).toBe("initial-encrypted-secret");
+
+    // Explicit configJson updates config while omitted secret still preserves the secret.
+    const nextConfig = JSON.stringify({ baseUrl: "https://new.example/v1", modelId: "m2" });
+    const configChanged = await stub.upsertModelConnection({
+      id: "custom_openai",
+      kind: "custom_openai",
+      label: "Custom API",
+      configJson: nextConfig,
+      status: "connected",
+      updatedAt: 7_000,
+    });
+    expect(configChanged.configJson).toBe(nextConfig);
+    expect(configChanged.hasSecret).toBe(true);
+    expect(await stub.getModelConnectionSecret("custom_openai")).toBe("initial-encrypted-secret");
+
+    // Explicit null clears the secret while omitted configJson preserves config.
+    const cleared = await stub.upsertModelConnection({
+      id: "custom_openai",
+      kind: "custom_openai",
+      label: "Custom API",
+      encryptedSecret: null,
+      status: "key_missing",
+      updatedAt: 8_000,
+    });
+    expect(cleared.hasSecret).toBe(false);
+    expect(cleared.configJson).toBe(nextConfig);
+    expect(await stub.getModelConnectionSecret("custom_openai")).toBeNull();
+
+    // listModelConnections only exposes hasSecret, never the stored secret.
+    const listed = await stub.listModelConnections();
+    expect(listed.length).toBe(3);
+    for (const connection of listed) {
+      expect(connection).not.toHaveProperty("encryptedSecret");
+      expect(typeof connection.hasSecret).toBe("boolean");
+    }
 
     await expectHubError(
       stub,
@@ -105,7 +159,7 @@ describe("HubStore: devices, invites, model connections and settings", () => {
       label: "Cloudflare AI Gateway",
       configJson: JSON.stringify({ gatewayId: "default", model: "deepseek/flash" }),
       status: "connected",
-      updatedAt: 6_000,
+      updatedAt: 9_000,
     });
     expect(gateway.status).toBe("connected");
     expect((await stub.listModelConnections()).length).toBe(3);
