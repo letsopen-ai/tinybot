@@ -1,0 +1,27 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tinybot-cloud",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  // v7 §3.1: Only Worker + HubDO + BotDO (SQLite-backed Durable Objects).
+  // Explicitly no Container, Sandbox, Workspace, D1, KV, Queues, R2, or Cron Triggers.
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "HUB",
+        "class_name": "HubDO"
+      },
+      {
+        "name": "BOT",
+        "class_name": "BotDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["HubDO", "BotDO"]
+    }
+  ]
+}

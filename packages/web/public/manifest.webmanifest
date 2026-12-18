@@ -1,0 +1,17 @@
+{
+  "name": "tinyBot",
+  "short_name": "tinyBot",
+  "description": "Your agent. Your machine.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F3F5F7",
+  "theme_color": "#17A673",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

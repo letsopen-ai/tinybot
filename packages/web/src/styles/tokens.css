@@ -1,0 +1,24 @@
+/* Card Studio visual baseline tokens (design addendum 2026-12-16) */
+:root {
+  /* Bot theme palette */
+  --tinybot-mint-deep: #17A673;
+  --tinybot-apricot: #F6A35D;
+  --tinybot-citron: #C0D956;
+  --tinybot-honey: #E8BE47;
+
+  /* Surfaces & neutrals */
+  --tinybot-ink: #1D2228;
+  --tinybot-paper: #FFFFFF;
+  --tinybot-frost: #F3F5F7;
+  --tinybot-tiny-grey: #6E7781;
+  --tinybot-line: #E5E9ED;
+
+  /* Active theme aliases */
+  --accent: var(--tinybot-mint-deep);
+  --ink: var(--tinybot-ink);
+  --paper: var(--tinybot-paper);
+  --frost: var(--tinybot-frost);
+  --tiny-grey: var(--tinybot-tiny-grey);
+  --line: var(--tinybot-line);
+  --tint: color-mix(in srgb, var(--accent) 14%, var(--paper));
+}

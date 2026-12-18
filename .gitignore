@@ -1,0 +1,40 @@
+# Dependencies & package managers
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+build/
+*.tsbuildinfo
+
+# Vite & local configs
+*.local
+
+# Cloudflare Wrangler
+.wrangler/
+.dev.vars
+.dev.vars.*
+
+# Rust & Cargo
+/target/
+**/target/
+**/*.rs.bk
+
+# Tauri generated artifacts
+crates/tinybot-node/gen/schemas/
+
+# Test & coverage outputs
+coverage/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# macOS
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes

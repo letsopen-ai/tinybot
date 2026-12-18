@@ -1,0 +1,33 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import { SAMPLE_REPLY_SPEC, tinybotReplyCatalog } from "../src/lib/json-render";
+import { BOT_THEMES, CARD_STUDIO_TOKENS } from "../src/lib/theme";
+
+describe("@tinybot/web Card Studio & json-render configuration", () => {
+  it("defines the exact Card Studio design tokens", () => {
+    expect(CARD_STUDIO_TOKENS).toEqual({
+      mintDeep: "#17A673",
+      apricot: "#F6A35D",
+      citron: "#C0D956",
+      honey: "#E8BE47",
+      ink: "#1D2228",
+      paper: "#FFFFFF",
+      frost: "#F3F5F7",
+      tinyGrey: "#6E7781",
+    });
+    expect(BOT_THEMES[0]?.hex).toBe("#17A673");
+  });
+
+  it("includes all Card Studio CSS variables in tokens.css", () => {
+    const css = readFileSync(resolve(import.meta.dirname, "../src/styles/tokens.css"), "utf8");
+    for (const hex of Object.values(CARD_STUDIO_TOKENS)) {
+      expect(css).toContain(hex);
+    }
+  });
+
+  it("validates the sample json-render reply spec against the catalog", () => {
+    const result = tinybotReplyCatalog.validate(SAMPLE_REPLY_SPEC);
+    expect(result.success).toBe(true);
+  });
+});

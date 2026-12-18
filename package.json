@@ -1,0 +1,25 @@
+{
+  "name": "tinybot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "tinyBot — Your agent. Your machine.",
+  "packageManager": "pnpm@10.33.0",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "typecheck": "pnpm -r run typecheck",
+    "test": "pnpm -r run test",
+    "build": "pnpm -r run build",
+    "test:protocol": "pnpm --filter @tinybot/protocol test",
+    "build:web": "pnpm --filter @tinybot/web build",
+    "dev:cloud": "pnpm --filter @tinybot/cloud dev",
+    "dev:web": "pnpm --filter @tinybot/web dev"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,471 @@
+{
+  "version": 1,
+  "valid": [
+    {
+      "name": "hello_macos",
+      "direction": "node_to_hub",
+      "frame": {
+        "t": "hello",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ",
+        "hub_id": "hub_main",
+        "platform": "macos",
+        "node_version": "0.1.0"
+      }
+    },
+    {
+      "name": "hello_windows",
+      "direction": "node_to_hub",
+      "frame": {
+        "t": "hello",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YA",
+        "hub_id": "hub_main",
+        "platform": "windows",
+        "node_version": "0.1.0"
+      }
+    },
+    {
+      "name": "hello_linux",
+      "direction": "node_to_hub",
+      "frame": {
+        "t": "hello",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YB",
+        "hub_id": "hub_main",
+        "platform": "linux",
+        "node_version": "0.1.0"
+      }
+    },
+    {
+      "name": "challenge",
+      "direction": "hub_to_node",
+      "frame": {
+        "t": "challenge",
+        "nonce": "b64url_random_nonce_32_bytes_here"
+      }
+    },
+    {
+      "name": "auth",
+      "direction": "node_to_hub",
+      "frame": {
+        "t": "auth",
+        "sig": "b64url_ed25519_signature_over_nonce_machine_hub"
+      }
+    },
+    {
+      "name": "status_all_tool_kinds",
+      "direction": "node_to_hub",
+      "frame": {
+        "t": "status",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ",
+        "paused": false,
+        "tools_hash": "sha256:9f86d081884c7d659a2feaa0c55ad015",
+        "tools": [
+          {
+            "def": {
+              "name": "screenshot",
+              "description": "Capture the current screen.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "display": { "type": "integer" }
+                }
+              }
+            },
+            "kind": "screen",
+            "readonly": true
+          },
+          {
+            "def": {
+              "name": "fs_read",
+              "description": "Read a file inside a permitted folder.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "path": { "type": "string" }
+                },
+                "required": ["path"]
+              }
+            },
+            "kind": "fs",
+            "readonly": true
+          },
+          {
+            "def": {
+              "name": "run_exec",
+              "description": "Execute an allowlisted command without a shell.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "cmd": { "type": "string" },
+                  "args": { "type": "array", "items": { "type": "string" } },
+                  "cwd": { "type": "string" }
+                },
+                "required": ["cmd", "cwd"]
+              }
+            },
+            "kind": "run",
+            "readonly": false
+          },
+          {
+            "def": {
+              "name": "agent_codex",
+              "description": "Delegate a coding task to the local Codex CLI.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "task": { "type": "string" },
+                  "cwd": { "type": "string" }
+                },
+                "required": ["task", "cwd"]
+              }
+            },
+            "kind": "agent",
+            "readonly": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "status_paused_empty",
+      "direction": "node_to_hub",
+      "frame": {
+        "t": "status",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ",
+        "paused": true,
+        "tools_hash": "sha256:empty",
+        "tools": []
+      }
+    },
+    {
+      "name": "ping_minimal",
+      "direction": "both",
+      "frame": {
+        "t": "ping"
+      }
+    },
+    {
+      "name": "ping_with_ts",
+      "direction": "both",
+      "frame": {
+        "t": "ping",
+        "ts": 1797600000000
+      }
+    },
+    {
+      "name": "pong_minimal",
+      "direction": "both",
+      "frame": {
+        "t": "pong"
+      }
+    },
+    {
+      "name": "pong_with_ts",
+      "direction": "both",
+      "frame": {
+        "t": "pong",
+        "ts": 1797600000042
+      }
+    },
+    {
+      "name": "call_chat_with_deadline",
+      "direction": "hub_to_node",
+      "frame": {
+        "t": "call",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ",
+        "id": "run_01JFK:tc_01",
+        "bot": "bot_main",
+        "origin": "chat",
+        "deadline_ms": 60000,
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": "1",
+          "method": "tools/call",
+          "params": {
+            "name": "screenshot",
+            "arguments": {
+              "display": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "call_routine_without_deadline",
+      "direction": "hub_to_node",
+      "frame": {
+        "t": "call",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ",
+        "id": "run_02JFK:tc_07",
+        "bot": "bot_ops",
+        "origin": "routine",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 7,
+          "method": "tools/call",
+          "params": {
+            "name": "run_exec",
+            "arguments": {
+              "cmd": "git",
+              "args": ["status", "--short"],
+              "cwd": "proj:/"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "result_ok_with_mcp_result",
+      "direction": "node_to_hub",
+      "frame": {
+        "t": "result",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ",
+        "id": "run_01JFK:tc_01",
+        "status": "ok",
+        "ms": 245,
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": "1",
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "captured"
+              }
+            ],
+            "isError": false
+          }
+        }
+      }
+    },
+    {
+      "name": "result_ok_with_jsonrpc_error",
+      "direction": "node_to_hub",
+      "frame": {
+        "t": "result",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ",
+        "id": "run_02JFK:tc_07",
+        "status": "ok",
+        "ms": 18,
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 7,
+          "error": {
+            "code": -32602,
+            "message": "Invalid params"
+          }
+        }
+      }
+    },
+    {
+      "name": "result_rejected_local",
+      "direction": "node_to_hub",
+      "frame": {
+        "t": "result",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ",
+        "id": "run_03:tc_01",
+        "status": "rejected_local",
+        "ms": 2,
+        "error": "Screen group is disabled in local settings.toml"
+      }
+    },
+    {
+      "name": "result_paused",
+      "direction": "node_to_hub",
+      "frame": {
+        "t": "result",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ",
+        "id": "run_03:tc_02",
+        "status": "paused",
+        "ms": 1
+      }
+    },
+    {
+      "name": "result_busy",
+      "direction": "node_to_hub",
+      "frame": {
+        "t": "result",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ",
+        "id": "run_03:tc_03",
+        "status": "busy",
+        "ms": 1
+      }
+    },
+    {
+      "name": "result_too_large",
+      "direction": "node_to_hub",
+      "frame": {
+        "t": "result",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ",
+        "id": "run_03:tc_04",
+        "status": "too_large",
+        "ms": 120,
+        "error": "Payload exceeded 1 MiB frame limit"
+      }
+    },
+    {
+      "name": "result_cancelled",
+      "direction": "node_to_hub",
+      "frame": {
+        "t": "result",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ",
+        "id": "run_03:tc_05",
+        "status": "cancelled",
+        "ms": 430
+      }
+    },
+    {
+      "name": "result_timeout",
+      "direction": "node_to_hub",
+      "frame": {
+        "t": "result",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ",
+        "id": "run_03:tc_06",
+        "status": "timeout",
+        "ms": 60000,
+        "error": "Local command exceeded timeout_min"
+      }
+    },
+    {
+      "name": "cancel",
+      "direction": "hub_to_node",
+      "frame": {
+        "t": "cancel",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ",
+        "id": "run_03:tc_05"
+      }
+    },
+    {
+      "name": "revoked",
+      "direction": "hub_to_node",
+      "frame": {
+        "t": "revoked",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "forbidden_settings_mutation",
+      "reason": "Protocol explicitly forbids settings mutation frames",
+      "frame": {
+        "t": "set_settings",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ",
+        "screen": { "enabled": true }
+      }
+    },
+    {
+      "name": "forbidden_allowlist_edit",
+      "reason": "Protocol explicitly forbids remote allowlist mutation",
+      "frame": {
+        "t": "update_allowlist",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ",
+        "allow": ["sh"]
+      }
+    },
+    {
+      "name": "forbidden_resume_from_pause",
+      "reason": "Protocol explicitly forbids remote resume from pause",
+      "frame": {
+        "t": "resume",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ"
+      }
+    },
+    {
+      "name": "unknown_result_status",
+      "reason": "Invalid result status enum",
+      "frame": {
+        "t": "result",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ",
+        "id": "run_01:tc_01",
+        "status": "unknown_status",
+        "ms": 10
+      }
+    },
+    {
+      "name": "unknown_tool_kind",
+      "reason": "Invalid tool kind enum",
+      "frame": {
+        "t": "status",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ",
+        "paused": false,
+        "tools_hash": "sha256:abc",
+        "tools": [
+          {
+            "def": { "name": "shell", "inputSchema": { "type": "object" } },
+            "kind": "shell",
+            "readonly": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "unknown_origin",
+      "reason": "Invalid origin enum",
+      "frame": {
+        "t": "call",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ",
+        "id": "run_01:tc_01",
+        "bot": "bot_main",
+        "origin": "cron",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": "1",
+          "method": "tools/call",
+          "params": { "name": "screenshot" }
+        }
+      }
+    },
+    {
+      "name": "missing_machine_id_on_hello",
+      "reason": "Required machine_id missing",
+      "frame": {
+        "t": "hello",
+        "hub_id": "hub_main",
+        "platform": "macos",
+        "node_version": "0.1.0"
+      }
+    },
+    {
+      "name": "unexpected_extra_envelope_field",
+      "reason": "Envelope frames reject unknown top-level fields",
+      "frame": {
+        "t": "revoked",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ",
+        "reason": "not_allowed_in_envelope"
+      }
+    },
+    {
+      "name": "invalid_mcp_method",
+      "reason": "Call frame only carries MCP tools/call requests",
+      "frame": {
+        "t": "call",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ",
+        "id": "run_01:tc_01",
+        "bot": "bot_main",
+        "origin": "chat",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": "1",
+          "method": "tools/list",
+          "params": { "name": "noop" }
+        }
+      }
+    },
+    {
+      "name": "invalid_jsonrpc_response_both_result_and_error",
+      "reason": "JSON-RPC response cannot contain both result and error",
+      "frame": {
+        "t": "result",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ",
+        "id": "run_01:tc_01",
+        "status": "ok",
+        "ms": 10,
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": "1",
+          "result": {},
+          "error": { "code": -1, "message": "conflict" }
+        }
+      }
+    }
+  ]
+}
