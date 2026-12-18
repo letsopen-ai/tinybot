@@ -38,6 +38,7 @@ import { initializeSchema, type InitializeSchemaResult } from "./hub/schema";
 import {
   HubError,
   HubStore,
+  MEMORY_RETENTION_MS,
   type ActionRecord,
   type ApprovalRecord,
   type ApprovalStatus,
@@ -50,6 +51,7 @@ import {
   type MemoryKind,
   type MemoryRecord,
   type MemoryScope,
+  type MemoryToolWriteResult,
   type ModelConnectionRecord,
   type PairingCodeRecord,
   type RoutineRecord,
@@ -140,6 +142,7 @@ export class HubDO extends DurableObject<Env> {
     this.runTokens = new RunTokenService({ sql: ctx.storage.sql });
     ctx.blockConcurrencyWhile(async () => {
       this.schemaInfo = initializeSchema(ctx.storage.sql, { transactionSync });
+      this.store.purgeDeletedMemories(Date.now() - MEMORY_RETENTION_MS);
     });
     ctx.setWebSocketAutoResponse(
       new WebSocketRequestResponsePair(AUTO_PING_REQUEST, AUTO_PONG_RESPONSE),
@@ -563,6 +566,29 @@ export class HubDO extends DurableObject<Env> {
 
   async purgeDeletedMemories(olderThan: number): Promise<number> {
     return this.store.purgeDeletedMemories(olderThan);
+  }
+
+  async applyMemorySave(input: {
+    callId: string;
+    runId: string;
+    botId: string;
+    sessionId: string;
+    scope: MemoryScope;
+    kind: MemoryKind;
+    text: string;
+    replaces?: string | null;
+  }): Promise<MemoryToolWriteResult> {
+    return this.store.applyMemorySave(input);
+  }
+
+  async applyMemoryForget(input: {
+    callId: string;
+    runId: string;
+    botId: string;
+    sessionId: string;
+    id: string;
+  }): Promise<MemoryToolWriteResult> {
+    return this.store.applyMemoryForget(input);
   }
 
   async searchMemories(

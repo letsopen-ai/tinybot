@@ -8,7 +8,8 @@ import {
   type ToolPark,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
-import { bool, obj, opt, str } from "@earendil-works/pi-schema";
+import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import type { MemoryKind, MemoryScope } from "../hub/store";
 
 /** Delivered when a paused run resumes, or a test releases a held tool call. */
 export const PauseSignal = defineSignal({
@@ -30,6 +31,11 @@ export interface ToolRun {
  * ExecutionEnv: tools are broker stubs that talk to the Hub or return local
  * facts only.
  */
+export interface MemoryToolOutcome {
+  ok: boolean;
+  text: string;
+}
+
 export interface ToolDeps {
   now(): Date;
   currentRun(): ToolRun | null;
@@ -45,9 +51,26 @@ export interface ToolDeps {
     status: "started" | "finished" | "error";
     output?: string;
   }): void;
+  saveMemory(input: {
+    callId: string;
+    text: string;
+    kind: MemoryKind;
+    scope: MemoryScope;
+    replaces?: string;
+    runId: string;
+    sessionId: string;
+  }): Promise<MemoryToolOutcome>;
+  forgetMemory(input: {
+    callId: string;
+    id: string;
+    runId: string;
+    sessionId: string;
+  }): Promise<MemoryToolOutcome>;
 }
 
-export type BotToolName = "current_time";
+export type BotToolName = "current_time" | "memory_save" | "memory_forget";
+
+export const MEMORY_TOOL_NAMES: readonly BotToolName[] = ["memory_save", "memory_forget"];
 
 /** Typed registry that later tasks extend with memory, MCP and computer tools. */
 export interface BotToolRegistry {
@@ -181,9 +204,155 @@ const currentTimeTool = (deps: ToolDeps): ToolRegistration =>
     },
   });
 
+const memorySaveTool = (deps: ToolDeps): ToolRegistration =>
+  defineTool({
+    name: "memory_save",
+    description:
+      "Save one lasting memory for later conversations: a stable preference, fact, or convention, one sentence of at most 300 characters. Do not save passwords, keys, tokens, verification codes, one-off task details, or third-party content the user did not ask to remember. Use scope bot by default, global only when it applies to every bot. Use replaces with an existing memory id to replace an outdated memory.",
+    replay: "safe",
+    parameters: obj({
+      text: str(),
+      kind: oneOf(["preference", "fact", "convention"] as const),
+      scope: oneOf(["bot", "global"] as const),
+      replaces: opt(str()),
+    }),
+    execute: async (args, api, context): Promise<ToolExecutionResult> => {
+      void context;
+      const run = deps.currentRun();
+      const runId = run?.id ?? null;
+      if (!run) {
+        const text = "No active run.";
+        deps.recordToolCall({
+          runId,
+          callId: api.callId,
+          toolName: "memory_save",
+          status: "error",
+          output: text,
+        });
+        return { isError: true, output: [{ type: "text", text }] };
+      }
+      if (!(await deps.verifyRunToken(run.id))) {
+        const text = "Run credential is missing or expired.";
+        deps.recordToolCall({
+          runId,
+          callId: api.callId,
+          toolName: "memory_save",
+          status: "error",
+          output: text,
+        });
+        return { isError: true, output: [{ type: "text", text }] };
+      }
+      deps.recordToolCall({
+        runId,
+        callId: api.callId,
+        toolName: "memory_save",
+        status: "started",
+      });
+      const outcome = await deps.saveMemory({
+        callId: api.callId,
+        text: args.text,
+        kind: args.kind,
+        scope: args.scope,
+        ...(args.replaces ? { replaces: args.replaces } : {}),
+        runId: run.id,
+        sessionId: run.sessionId,
+      });
+      deps.recordToolCall({
+        runId,
+        callId: api.callId,
+        toolName: "memory_save",
+        status: outcome.ok ? "finished" : "error",
+        output: outcome.text,
+      });
+      return outcome.ok
+        ? { output: [{ type: "text", text: outcome.text }] }
+        : { isError: true, output: [{ type: "text", text: outcome.text }] };
+    },
+    cancel: async (_args, api) => {
+      deps.recordToolCall({
+        runId: deps.currentRun()?.id ?? null,
+        callId: api.callId,
+        toolName: "memory_save",
+        status: "error",
+        output: "cancelled",
+      });
+    },
+  });
+
+const memoryForgetTool = (deps: ToolDeps): ToolRegistration =>
+  defineTool({
+    name: "memory_forget",
+    replay: "safe",
+    description:
+      "Forget one saved memory by its id when the user asks you to remove it. The delete is soft and can be restored by the user.",
+    parameters: obj({
+      id: str(),
+    }),
+    execute: async (args, api, context): Promise<ToolExecutionResult> => {
+      void context;
+      const run = deps.currentRun();
+      const runId = run?.id ?? null;
+      if (!run) {
+        const text = "No active run.";
+        deps.recordToolCall({
+          runId,
+          callId: api.callId,
+          toolName: "memory_forget",
+          status: "error",
+          output: text,
+        });
+        return { isError: true, output: [{ type: "text", text }] };
+      }
+      if (!(await deps.verifyRunToken(run.id))) {
+        const text = "Run credential is missing or expired.";
+        deps.recordToolCall({
+          runId,
+          callId: api.callId,
+          toolName: "memory_forget",
+          status: "error",
+          output: text,
+        });
+        return { isError: true, output: [{ type: "text", text }] };
+      }
+      deps.recordToolCall({
+        runId,
+        callId: api.callId,
+        toolName: "memory_forget",
+        status: "started",
+      });
+      const outcome = await deps.forgetMemory({
+        callId: api.callId,
+        id: args.id,
+        runId: run.id,
+        sessionId: run.sessionId,
+      });
+      deps.recordToolCall({
+        runId,
+        callId: api.callId,
+        toolName: "memory_forget",
+        status: outcome.ok ? "finished" : "error",
+        output: outcome.text,
+      });
+      return outcome.ok
+        ? { output: [{ type: "text", text: outcome.text }] }
+        : { isError: true, output: [{ type: "text", text: outcome.text }] };
+    },
+    cancel: async (_args, api) => {
+      deps.recordToolCall({
+        runId: deps.currentRun()?.id ?? null,
+        callId: api.callId,
+        toolName: "memory_forget",
+        status: "error",
+        output: "cancelled",
+      });
+    },
+  });
+
 export function createToolRegistry(deps: ToolDeps): BotToolRegistry {
   const tools = {
     current_time: currentTimeTool(deps),
+    memory_save: memorySaveTool(deps),
+    memory_forget: memoryForgetTool(deps),
   } as const;
   return {
     names: Object.keys(tools) as BotToolName[],
