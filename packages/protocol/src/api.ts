@@ -1,0 +1,260 @@
+/**
+ * Shared HTTP and WebSocket API types for the tinyBot cloud Worker.
+ *
+ * This module is deliberately Worker-free: the web app and Worker both import
+ * it, so it contains only serializable types and small constants.
+ */
+
+export const API_THEME_COLORS = ["mint-deep", "apricot", "citron", "honey"] as const;
+export type ApiThemeColor = (typeof API_THEME_COLORS)[number];
+
+export const API_CONNECTION_KINDS = [
+  "ai_gateway",
+  "chatgpt_legacy",
+  "custom_openai",
+] as const;
+export type ApiConnectionKind = (typeof API_CONNECTION_KINDS)[number];
+
+export const API_CONNECTION_STATUSES = [
+  "not_configured",
+  "ready",
+  "connected",
+  "expired",
+  "disconnected",
+  "key_missing",
+  "key_stored",
+  "unreachable",
+  "key_rejected",
+] as const;
+export type ApiConnectionStatus = (typeof API_CONNECTION_STATUSES)[number];
+
+/** Why a turn did not start. The draft is always kept by the client. */
+export type ApiBlockedReason =
+  | "no_connection"
+  | "gateway_missing"
+  | "gateway_unreachable"
+  | "gateway_rejected"
+  | "chatgpt_missing"
+  | "chatgpt_expired"
+  | "custom_missing_settings"
+  | "custom_missing_key"
+  | "endpoint_unreachable"
+  | "key_rejected"
+  | "bot_busy"
+  | "invalid_request";
+
+/**
+ * Structured blocked result. `nothingRan` is always true: no run, memory write
+ * or tool dispatch happens for a blocked turn.
+ */
+export interface ApiBlocked {
+  reason: ApiBlockedReason;
+  message: string;
+  recovery: string;
+  nothingRan: true;
+  /** Present for `bot_busy`: the run currently occupying the bot. */
+  activeRun?: ApiRun;
+}
+
+export interface ApiBot {
+  id: string;
+  name: string;
+  themeColor: ApiThemeColor;
+  modelConnectionId: string | null;
+  modelId: string | null;
+  autoMemory: boolean;
+  pinnedMachineId: string | null;
+  createdAt: number;
+  updatedAt: number;
+  /** Only on a single-bot response. */
+  activeRun?: ApiRun | null;
+}
+
+export interface ApiSession {
+  id: string;
+  botId: string;
+  title: string;
+  lastOpenedAt: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** A presentational json-render document, validated by the Bot DO. */
+export interface ApiInteractive {
+  id: string;
+  spec: unknown;
+}
+
+/** A short, trusted record of how a failed or stopped run ended. */
+export interface ApiMessageOutcome {
+  status: "failed" | "stopped";
+  text: string;
+}
+
+export interface ApiMessage {
+  id: string;
+  sessionId: string;
+  role: "user" | "assistant";
+  text: string;
+  /** Validated, presentational-only json-render spec. Never an authority control. */
+  rich?: unknown;
+  /** Set on the user message when its run failed or was stopped. */
+  outcome?: ApiMessageOutcome;
+  runId?: string;
+  createdAt: number;
+}
+
+export type ApiRunStatus = "running" | "paused" | "stopping";
+
+export interface ApiRun {
+  id: string;
+  botId: string;
+  sessionId: string;
+  sessionTitle: string;
+  /** The session that started the task. */
+  sourceSessionId: string;
+  sourceSessionTitle: string;
+  status: ApiRunStatus;
+  startedAt: number;
+  updatedAt: number;
+}
+
+export interface ApiHistory {
+  session: ApiSession;
+  messages: ApiMessage[];
+  activeRun: ApiRun | null;
+  /** Highest event sequence stored for this bot; reconnect with `?after=`. */
+  lastSeq: number;
+}
+
+export interface ApiSendAccepted {
+  accepted: true;
+  message: ApiMessage;
+  run: ApiRun;
+}
+
+export interface ApiSendRefused {
+  accepted: false;
+  blocked: ApiBlocked;
+  /** Echoed so the client can keep the composer text. */
+  draft: string;
+}
+
+export type ApiSendResult = ApiSendAccepted | ApiSendRefused;
+
+export interface ApiConnection {
+  id: string;
+  kind: ApiConnectionKind;
+  label: string;
+  status: ApiConnectionStatus;
+  /** Never contains a token or API key. */
+  config: {
+    gatewayId?: string;
+    modelId?: string;
+    baseUrl?: string;
+    accountId?: string;
+    expiresAt?: number;
+  };
+  hasSecret: boolean;
+  updatedAt: number;
+}
+
+export interface ApiBotModel {
+  botId: string;
+  connectionId: string | null;
+  modelId: string | null;
+  connection: ApiConnection | null;
+}
+
+export const API_EVENT_TYPES = [
+  "session.message",
+  "run.started",
+  "run.delta",
+  "run.tool",
+  "run.paused",
+  "run.resumed",
+  "run.finished",
+  "run.blocked",
+  "connection.status",
+] as const;
+export type ApiEventType = (typeof API_EVENT_TYPES)[number];
+
+interface ApiEventBase {
+  /** Monotonic per bot. Reconnect with `?after=<last seq>`. */
+  seq: number;
+  botId: string;
+  at: number;
+}
+
+export type ApiEvent =
+  | (ApiEventBase & {
+      type: "session.message";
+      sessionId: string;
+      message: ApiMessage;
+    })
+  | (ApiEventBase & {
+      type: "run.started";
+      sessionId: string;
+      run: ApiRun;
+    })
+  | (ApiEventBase & {
+      type: "run.delta";
+      sessionId: string;
+      runId: string;
+      text: string;
+    })
+  | (ApiEventBase & {
+      type: "run.tool";
+      sessionId: string;
+      runId: string;
+      toolName: string;
+      status: "started" | "finished" | "error";
+    })
+  | (ApiEventBase & {
+      type: "run.paused";
+      sessionId: string;
+      runId: string;
+    })
+  | (ApiEventBase & {
+      type: "run.resumed";
+      sessionId: string;
+      runId: string;
+    })
+  | (ApiEventBase & {
+      type: "run.finished";
+      sessionId: string;
+      runId: string;
+      status: "done" | "stopped" | "failed";
+      text?: string;
+      message?: ApiMessage;
+    })
+  | (ApiEventBase & {
+      type: "run.blocked";
+      sessionId: string;
+      blocked: ApiBlocked;
+    })
+  | (ApiEventBase & {
+      type: "connection.status";
+      connection: ApiConnection;
+    });
+
+/** Body for `POST /api/bots/:botId/sessions/:sessionId/messages`. */
+export interface ApiSendRequest {
+  text: string;
+  /** Optional client idempotency key; becomes the stored user message id. */
+  clientId?: string;
+  /** Browser IANA time zone, used for the prompt date and current_time. */
+  timeZone?: string;
+}
+
+/** Body for clicking a validated REPLY_ACTION in a stored reply. */
+export interface ApiReplyClickRequest {
+  elementId: string;
+}
+
+export interface ApiErrorBody {
+  error: {
+    code: string;
+    message: string;
+  };
+}

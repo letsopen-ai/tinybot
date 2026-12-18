@@ -71,6 +71,9 @@ describe("@tinybot/cloud Worker skeleton", () => {
     }>;
     expect(migrations).toEqual([{ tag: "v1", new_sqlite_classes: ["HubDO", "BotDO"] }]);
 
+    // The AI binding is required by the Cloudflare AI Gateway connection.
+    expect(config.ai).toEqual({ binding: "AI" });
+
     const forbiddenBindings = [
       "d1_databases",
       "kv_namespaces",
@@ -79,7 +82,6 @@ describe("@tinybot/cloud Worker skeleton", () => {
       "triggers",
       "containers",
       "workflows",
-      "ai",
       "vectorize",
     ];
     for (const key of forbiddenBindings) {

@@ -1,23 +1,1671 @@
 import { DurableObject } from "cloudflare:workers";
-import type { Origin } from "@tinybot/protocol";
+import { Lifecycle } from "agents/lifecycle";
+import { PiHarness, type PiSession } from "agents/harness/pi";
+import { createRegistry, Harness, type EntryRecord } from "@earendil-works/pi-durable";
+import {
+  createModels,
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxToolCall,
+  type MutableModels,
+} from "@earendil-works/pi-ai";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type {
+  ApiBlocked,
+  ApiConnectionKind,
+  ApiEvent,
+  ApiMessage,
+  ApiMessageOutcome,
+  ApiRun,
+} from "@tinybot/protocol";
 import type { Env } from "./env";
+import { getHub } from "./auth/session";
+import type { BotRecord, ModelConnectionRecord, SessionRecord } from "./hub/store";
+import { buildSystemPrompt } from "./bot/system-prompt";
+import { validateReply, validateReplyClick } from "./bot/reply";
+import { createToolRegistry, PauseSignal, type BotToolRegistry, type ToolRun } from "./bot/tools";
+import {
+  blockedResult,
+  checkConnection,
+  createModelRuntime,
+  encryptChatGptSecret,
+  type CheckedConnection,
+  type ModelEnv,
+  type ModelRef,
+} from "./models/connections";
 
-/**
- * Per-bot Durable Object (v7 §3, addendum 2026-12-16).
- *
- * Hosts the TypeScript Pi harness agent loop for a single bot and isolates
- * its SQLite transcript, sessions, and execution context.
- */
+const ACTIVE_STATUSES = "('running', 'paused', 'stopping')";
+
+type ScriptedTurn =
+  | { readonly kind: "text"; readonly text: string }
+  | {
+      readonly kind: "toolCall";
+      readonly name: string;
+      readonly args: Record<string, string | number | boolean | null>;
+      readonly id: string;
+    };
+
+interface RunRow extends Record<string, SqlStorageValue> {
+  id: string;
+  bot_id: string;
+  session_id: string;
+  session_title: string;
+  operation_id: string;
+  status: string;
+  paused: number;
+  started_at: number;
+  updated_at: number;
+  usage_before_json: string;
+  connection_id: string;
+  connection_kind: ApiConnectionKind;
+  model_id: string;
+  timezone: string;
+}
+
+interface MessageRow extends Record<string, SqlStorageValue> {
+  id: string;
+  session_id: string;
+  role: string;
+  text: string;
+  rich_json: string | null;
+  outcome_json: string | null;
+  run_id: string | null;
+  created_at: number;
+}
+
+interface SessionRow extends Record<string, SqlStorageValue> {
+  hub_id: string;
+  pi_id: string;
+  title: string;
+  created_at: number;
+  last_used_at: number;
+}
+
+interface EventRow extends Record<string, SqlStorageValue> {
+  seq: number;
+  data_json: string;
+}
+
+interface ToolCallRow extends Record<string, SqlStorageValue> {
+  run_id: string;
+  call_id: string;
+  tool_name: string;
+  status: string;
+  output: string | null;
+  created_at: number;
+}
+
+interface ParkedToolRow extends Record<string, SqlStorageValue> {
+  task_id: number;
+  run_id: string;
+  call_id: string;
+  tool_name: string;
+}
+
+interface UsageTotals {
+  input: number;
+  output: number;
+  cacheRead: number;
+}
+
+function own(object: object, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(object, key)
+    ? (object as Record<string, unknown>)[key]
+    : undefined;
+}
+
+function liveAssistantText(live: unknown): string {
+  if (!live || typeof live !== "object") return "";
+  const generation = own(live, "generation");
+  if (!generation || typeof generation !== "object") return "";
+  const message = own(generation, "message");
+  if (!message || typeof message !== "object") return "";
+  const content = own(message, "content");
+  if (!Array.isArray(content)) return "";
+  let text = "";
+  for (const block of content) {
+    if (!block || typeof block !== "object") continue;
+    if (own(block, "type") === "text" && typeof own(block, "text") === "string") {
+      text += own(block, "text") as string;
+    }
+  }
+  return text;
+}
+
+function assistantTextFromEntries(entries: readonly EntryRecord[], since: number): string {
+  const parts: string[] = [];
+  for (const entry of entries) {
+    if (!entry.model) continue;
+    for (const message of entry.model) {
+      if (message.role !== "assistant" || message.timestamp < since) continue;
+      const text = message.content
+        .filter((block): block is { type: "text"; text: string } => block.type === "text")
+        .map((block) => block.text)
+        .join("");
+      const trimmed = text.trim();
+      if (trimmed.length > 0) parts.push(trimmed);
+    }
+  }
+  return parts.join("\n\n");
+}
+
+function joinAssistantText(completed: string, live: string): string {
+  if (!completed) return live;
+  if (!live) return completed;
+  if (completed.endsWith(live)) return completed;
+  return `${completed}\n\n${live}`;
+}
+
+/** Hide an unclosed or complete ```spec block from the streamed prose. */
+function visibleStreamText(text: string): string {
+  let visible = text.replace(/```spec\b[\s\S]*?```/g, "");
+  const start = visible.indexOf("```spec");
+  if (start !== -1) visible = visible.slice(0, start);
+  else {
+    // Hold a partial fence so the raw block never flickers into the stream.
+    const partial = visible.match(/`{1,3}(?:s(?:p(?:e)?)?)?$/);
+    if (partial?.index !== undefined) visible = visible.slice(0, partial.index);
+  }
+  return visible.replace(/\s+$/, "");
+}
+
+function failureText(raw: string | undefined): string {
+  const detail = (raw ?? "").toLowerCase();
+  if (!detail) return "The model could not complete the reply.";
+  if (/401|403|unauthor|invalid.{0,20}key|key.{0,20}reject|api key/.test(detail)) {
+    return "The model connection rejected the key.";
+  }
+  if (/404|model.{0,20}not found|unknown model|no such model/.test(detail)) {
+    return "The model was not found on this connection.";
+  }
+  if (/429|rate.?limit|quota|too many requests/.test(detail)) {
+    return "The model provider rate-limited the request.";
+  }
+  if (/timeout|timed out|network|fetch failed|unreachable|connection/.test(detail)) {
+    return "The model connection could not be reached.";
+  }
+  return "The model could not complete the reply.";
+}
+
+function normalizedTimeZone(value: string | undefined): string {
+  if (!value) return "UTC";
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: value }).format(new Date());
+    return value;
+  } catch {
+    return "UTC";
+  }
+}
+
 export class BotDO extends DurableObject<Env> {
-  async fetch(request: Request): Promise<Response> {
-    const url = new URL(request.url);
-    if (url.pathname === "/healthz") {
-      return Response.json({
-        ok: true,
-        object: "BotDO",
-        supportedOrigins: ["chat", "routine"] satisfies readonly Origin[],
+  readonly botId: string;
+  readonly instanceId = crypto.randomUUID();
+
+  readonly #faux = fauxProvider({
+    provider: "tinybot-fake",
+    models: [
+      {
+        id: "tinybot-fake",
+        name: "Fake model",
+        reasoning: false,
+        input: ["text"],
+        contextWindow: 100_000,
+        maxTokens: 8_000,
+      },
+    ],
+  });
+  readonly #models: MutableModels = createModels();
+  readonly #registry = createRegistry();
+  readonly #tools: BotToolRegistry;
+  readonly #runTokens = new Map<string, string>();
+  readonly #loops = new Map<string, Promise<void>>();
+  readonly #runFailures = new Map<string, string>();
+  readonly #deltaBuffers = new Map<string, { sessionId: string; text: string }>();
+  readonly #deltaTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  #recoveryBlockedReason: string | null = null;
+  #sendLock: Promise<void> = Promise.resolve();
+  readonly #sessionPromises = new Map<string, Promise<PiSession>>();
+
+  readonly pi: PiHarness;
+  readonly lifecycle: Lifecycle<Env>;
+
+  #started = false;
+  #recovered = false;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.botId = ctx.id.name ?? "";
+    this.#ensureSchema();
+
+    if (this.#getKv("test_mode") === "1") {
+      this.#models.setProvider(this.#faux.provider);
+    }
+    this.#bindScriptQueue();
+
+    this.#tools = createToolRegistry({
+      now: () => new Date(),
+      currentRun: () => this.#currentToolRun(),
+      isPaused: (runId) => this.#isRunPaused(runId),
+      shouldHoldTool: (runId) => this.#shouldHoldTool(runId),
+      verifyRunToken: (runId) => this.#verifyRunToken(runId),
+      parkTool: (input) => this.#parkTool(input.runId, input.taskId, input.callId, input.toolName),
+      clearParkedTool: (callId) => this.#clearParkedTool(callId),
+      recordToolCall: (input) => this.#recordToolCall(input),
+    });
+    this.#registry.install(this.#tools.extension);
+
+    this.pi = new PiHarness({
+      defaults: {
+        model: { provider: "tinybot-fake", id: "tinybot-fake" },
+        thinkingLevel: "off",
+      },
+      harness: ({ storage, context, instrument }) =>
+        Harness.open(
+          storage,
+          instrument({
+            models: this.#models,
+            registry: this.#registry,
+            settings: {
+              toolExecution: "sequential",
+              retry: { enabled: false, maxRetries: 0, baseDelayMs: 10 },
+            },
+          }),
+          context,
+        ),
+    });
+    this.lifecycle = Lifecycle.install(this).use(this.pi);
+
+    ctx.blockConcurrencyWhile(async () => {
+      await this.#prepareActiveRunModels();
+      await this.lifecycle.start();
+      this.#started = true;
+      await this.#recoverActiveRun();
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Durable storage
+  // -------------------------------------------------------------------------
+
+  #ensureSchema(): void {
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS bot_kv (
+        k TEXT PRIMARY KEY,
+        v TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS bot_sessions (
+        hub_id TEXT PRIMARY KEY,
+        pi_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        last_used_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS bot_messages (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        text TEXT NOT NULL,
+        rich_json TEXT,
+        outcome_json TEXT,
+        run_id TEXT,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_bot_messages_session
+        ON bot_messages (session_id, created_at ASC, id ASC);
+      CREATE TABLE IF NOT EXISTS bot_runs (
+        id TEXT PRIMARY KEY,
+        bot_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        session_title TEXT NOT NULL,
+        operation_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        paused INTEGER NOT NULL DEFAULT 0,
+        started_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        usage_before_json TEXT NOT NULL DEFAULT '{}',
+        connection_id TEXT NOT NULL,
+        connection_kind TEXT NOT NULL,
+        model_id TEXT NOT NULL,
+        timezone TEXT NOT NULL DEFAULT 'UTC'
+      );
+      CREATE TABLE IF NOT EXISTS bot_events (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_type TEXT NOT NULL,
+        run_id TEXT,
+        data_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_bot_events_run
+        ON bot_events (run_id, event_type, seq);
+      CREATE TABLE IF NOT EXISTS bot_replies (
+        message_id TEXT PRIMARY KEY,
+        spec_json TEXT NOT NULL,
+        text TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS bot_tool_calls (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id TEXT,
+        call_id TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        status TEXT NOT NULL,
+        output TEXT,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS bot_parked_tools (
+        task_id INTEGER PRIMARY KEY,
+        run_id TEXT NOT NULL,
+        call_id TEXT NOT NULL,
+        tool_name TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS bot_script_queue (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        turn_json TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS bot_model_requests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        request_json TEXT NOT NULL
+      );
+    `);
+    // Additive migration for objects created by the first Bot DO version.
+    for (const statement of [
+      "ALTER TABLE bot_messages ADD COLUMN outcome_json TEXT",
+      "ALTER TABLE bot_runs ADD COLUMN connection_id TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE bot_runs ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'",
+    ]) {
+      try {
+        this.ctx.storage.sql.exec(statement);
+      } catch {
+        // Column already exists.
+      }
+    }
+  }
+
+  #getKv(key: string): string | undefined {
+    return this.ctx.storage.sql
+      .exec<{ v: string }>("SELECT v FROM bot_kv WHERE k = ?", key)
+      .toArray()[0]?.v;
+  }
+
+  #setKv(key: string, value: string): void {
+    this.ctx.storage.sql.exec(
+      "INSERT INTO bot_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+      key,
+      value,
+    );
+  }
+
+  #deleteKv(key: string): void {
+    this.ctx.storage.sql.exec("DELETE FROM bot_kv WHERE k = ?", key);
+  }
+
+  #hub(): ReturnType<typeof getHub> {
+    return getHub(this.env);
+  }
+
+  #now(): number {
+    return Date.now();
+  }
+
+  // -------------------------------------------------------------------------
+  // Lifecycle / recovery
+  // -------------------------------------------------------------------------
+
+  async #ensureReady(): Promise<void> {
+    if (!this.#started) {
+      await this.lifecycle.start();
+      this.#started = true;
+    }
+  }
+
+  async #prepareActiveRunModels(): Promise<void> {
+    const run = this.#activeRunRow();
+    if (!run) return;
+    if (this.#getKv("test_mode") === "1") {
+      this.#models.clearProviders();
+      this.#models.setProvider(this.#faux.provider);
+      return;
+    }
+    if (!run.connection_id) {
+      this.#recoveryBlockedReason = "The model connection is missing.";
+      return;
+    }
+    try {
+      const hub = this.#hub();
+      const record = await hub.getModelConnection(run.connection_id);
+      const secret = await hub.getModelConnectionSecret(run.connection_id);
+      const checked = await checkConnection(record, this.#modelEnv(), secret, {
+        modelId: run.model_id,
+        skipProbe: true,
+      });
+      if (!checked.ok) {
+        this.#recoveryBlockedReason = checked.blocked.message;
+        return;
+      }
+      const runtime = createModelRuntime(checked.connection, this.#modelEnv(), {
+        modelId: run.model_id,
+      });
+      this.#models.clearProviders();
+      const provider = runtime.models.getProviders()[0];
+      if (!provider) {
+        this.#recoveryBlockedReason = "The model connection could not be rebuilt.";
+        return;
+      }
+      this.#models.setProvider(provider);
+    } catch {
+      this.#recoveryBlockedReason = "The model connection could not be rebuilt.";
+    }
+  }
+
+  async #recoverActiveRun(): Promise<void> {
+    if (this.#recovered) return;
+    this.#recovered = true;
+    const run = this.#activeRunRow();
+    if (!run || this.#loops.has(run.id)) return;
+    if (this.#recoveryBlockedReason) {
+      await this.#finalizeRun(run.id, {
+        status: "unanswered",
+        reason: this.#recoveryBlockedReason,
+      });
+      return;
+    }
+    const piSession = this.#piSession(run.session_id);
+    if (!piSession) return;
+    this.#trackRun(run, piSession);
+  }
+
+  // -------------------------------------------------------------------------
+  // Sessions
+  // -------------------------------------------------------------------------
+
+  async #ensureSession(hubSessionId: string, title: string): Promise<PiSession> {
+    const existing = this.ctx.storage.sql
+      .exec<SessionRow>("SELECT * FROM bot_sessions WHERE hub_id = ?", hubSessionId)
+      .toArray()[0];
+    if (existing) {
+      this.ctx.storage.sql.exec(
+        "UPDATE bot_sessions SET last_used_at = ? WHERE hub_id = ?",
+        this.#now(),
+        hubSessionId,
+      );
+      return this.pi.session(existing.pi_id);
+    }
+    const pending = this.#sessionPromises.get(hubSessionId);
+    if (pending) return pending;
+    const promise = (async () => {
+      const session = await this.pi.sessions.create({
+        agent: { model: { provider: "tinybot-fake", modelId: "tinybot-fake" } },
+      });
+      const now = this.#now();
+      this.ctx.storage.sql.exec(
+        "INSERT OR IGNORE INTO bot_sessions (hub_id, pi_id, title, created_at, last_used_at) VALUES (?, ?, ?, ?, ?)",
+        hubSessionId,
+        session.id,
+        title,
+        now,
+        now,
+      );
+      const stored = this.ctx.storage.sql
+        .exec<SessionRow>("SELECT * FROM bot_sessions WHERE hub_id = ?", hubSessionId)
+        .toArray()[0]!;
+      return this.pi.session(stored.pi_id);
+    })();
+    this.#sessionPromises.set(hubSessionId, promise);
+    try {
+      return await promise;
+    } finally {
+      this.#sessionPromises.delete(hubSessionId);
+    }
+  }
+
+  #piSession(hubSessionId: string): PiSession | null {
+    const row = this.ctx.storage.sql
+      .exec<SessionRow>("SELECT * FROM bot_sessions WHERE hub_id = ?", hubSessionId)
+      .toArray()[0];
+    return row ? this.pi.session(row.pi_id) : null;
+  }
+
+  /** Public RPC used by the API when a Hub session is created. */
+  async ensureSession(botId: string, sessionId: string, title: string): Promise<void> {
+    void botId;
+    await this.#ensureReady();
+    await this.#ensureSession(sessionId, title);
+  }
+
+  async renameSession(botId: string, sessionId: string, title: string): Promise<void> {
+    void botId;
+    await this.#ensureReady();
+    this.ctx.storage.sql.exec(
+      "UPDATE bot_sessions SET title = ? WHERE hub_id = ?",
+      title,
+      sessionId,
+    );
+  }
+
+  async deleteSession(botId: string, sessionId: string): Promise<void> {
+    void botId;
+    await this.#ensureReady();
+    this.ctx.storage.sql.exec(
+      "DELETE FROM bot_replies WHERE message_id IN (SELECT id FROM bot_messages WHERE session_id = ?)",
+      sessionId,
+    );
+    this.ctx.storage.sql.exec("DELETE FROM bot_messages WHERE session_id = ?", sessionId);
+    this.ctx.storage.sql.exec("DELETE FROM bot_sessions WHERE hub_id = ?", sessionId);
+  }
+
+  async getActiveRun(botId: string): Promise<any> {
+    void botId;
+    await this.#ensureReady();
+    return this.#activeRun();
+  }
+
+  // -------------------------------------------------------------------------
+  // Messages, runs & events
+  // -------------------------------------------------------------------------
+
+  #insertMessage(input: {
+    id?: string;
+    sessionId: string;
+    role: "user" | "assistant";
+    text: string;
+    rich?: unknown;
+    runId?: string;
+  }): ApiMessage {
+    const id = input.id ?? `msg_${crypto.randomUUID()}`;
+    const createdAt = this.#now();
+    this.ctx.storage.sql.exec(
+      "INSERT INTO bot_messages (id, session_id, role, text, rich_json, outcome_json, run_id, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)",
+      id,
+      input.sessionId,
+      input.role,
+      input.text,
+      input.rich === undefined ? null : JSON.stringify(input.rich),
+      input.runId ?? null,
+      createdAt,
+    );
+    return {
+      id,
+      sessionId: input.sessionId,
+      role: input.role,
+      text: input.text,
+      ...(input.rich === undefined ? {} : { rich: input.rich }),
+      ...(input.runId ? { runId: input.runId } : {}),
+      createdAt,
+    };
+  }
+
+  #messageRow(row: MessageRow): ApiMessage {
+    return {
+      id: row.id,
+      sessionId: row.session_id,
+      role: row.role as "user" | "assistant",
+      text: row.text,
+      ...(row.rich_json ? { rich: JSON.parse(row.rich_json) as unknown } : {}),
+      ...(row.outcome_json ? { outcome: JSON.parse(row.outcome_json) as ApiMessageOutcome } : {}),
+      ...(row.run_id ? { runId: row.run_id } : {}),
+      createdAt: row.created_at,
+    };
+  }
+
+  #appendEvent(
+    type: ApiEvent["type"],
+    data: Record<string, unknown>,
+  ): ApiEvent {
+    const at = this.#now();
+    const runId =
+      typeof data.runId === "string"
+        ? data.runId
+        : typeof data.run === "object" && data.run !== null && typeof (data.run as { id?: unknown }).id === "string"
+          ? ((data.run as { id: string }).id)
+          : null;
+    this.ctx.storage.sql.exec(
+      "INSERT INTO bot_events (event_type, run_id, data_json, created_at) VALUES (?, ?, ?, ?)",
+      type,
+      runId,
+      JSON.stringify({ type, ...data }),
+      at,
+    );
+    const seq = this.ctx.storage.sql
+      .exec<{ id: number }>("SELECT last_insert_rowid() AS id")
+      .toArray()[0]!.id;
+    const event = { seq, botId: this.botId, at, type, ...data } as unknown as ApiEvent;
+    this.#broadcast(event);
+    return event;
+  }
+
+  #listEventRows(after: number): ApiEvent[] {
+    return this.ctx.storage.sql
+      .exec<EventRow>("SELECT seq, data_json FROM bot_events WHERE seq > ? ORDER BY seq ASC", after)
+      .toArray()
+      .map((row) => {
+        const data = JSON.parse(row.data_json) as Record<string, unknown>;
+        return { seq: row.seq, botId: this.botId, ...data } as unknown as ApiEvent;
+      });
+  }
+
+  async listEvents(botId: string, after = 0): Promise<any[]> {
+    void botId;
+    await this.#ensureReady();
+    return this.#listEventRows(Math.max(0, Math.floor(after)));
+  }
+
+  #broadcast(event: ApiEvent): void {
+    for (const socket of this.ctx.getWebSockets()) {
+      const attachment = socket.deserializeAttachment() as { lastSeq?: number } | null;
+      const lastSeq = attachment?.lastSeq ?? 0;
+      if (event.seq <= lastSeq) continue;
+      try {
+        socket.send(JSON.stringify(event));
+        socket.serializeAttachment({ lastSeq: event.seq });
+      } catch {
+        // A closed socket is dropped by the runtime.
+      }
+    }
+  }
+
+  #activeRunRow(): RunRow | null {
+    return (
+      this.ctx.storage.sql
+        .exec<RunRow>(
+          `SELECT * FROM bot_runs WHERE status IN ${ACTIVE_STATUSES} ORDER BY started_at DESC LIMIT 1`,
+        )
+        .toArray()[0] ?? null
+    );
+  }
+
+  #runRow(runId: string): RunRow | null {
+    return (
+      this.ctx.storage.sql
+        .exec<RunRow>("SELECT * FROM bot_runs WHERE id = ?", runId)
+        .toArray()[0] ?? null
+    );
+  }
+
+  #activeRun(): ApiRun | null {
+    const row = this.#activeRunRow();
+    return row ? this.#runRecord(row) : null;
+  }
+
+  #runRecord(row: RunRow): ApiRun {
+    return {
+      id: row.id,
+      botId: row.bot_id,
+      sessionId: row.session_id,
+      sessionTitle: row.session_title,
+      sourceSessionId: row.session_id,
+      sourceSessionTitle: row.session_title,
+      status: row.status as ApiRun["status"],
+      startedAt: row.started_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  #currentToolRun(): ToolRun | null {
+    const row = this.#activeRunRow();
+    if (!row) return null;
+    return {
+      id: row.id,
+      sessionId: row.session_id,
+      paused: row.paused === 1 || row.status === "paused",
+      timeZone: row.timezone,
+    };
+  }
+
+  #isRunPaused(runId: string): boolean {
+    const row = this.#runRow(runId);
+    return row?.paused === 1 || row?.status === "paused";
+  }
+
+  #shouldHoldTool(runId: string): boolean {
+    const hold = this.#getKv("hold_tool") === "1";
+    const heldRun = this.#getKv("hold_tool_run");
+    if (hold && (!heldRun || heldRun === runId)) return true;
+    return this.#getKv("pause_next_tool") === "1";
+  }
+
+  #parkTool(runId: string, taskId: number, callId: string, toolName: string): void {
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO bot_parked_tools (task_id, run_id, call_id, tool_name) VALUES (?, ?, ?, ?)",
+      taskId,
+      runId,
+      callId,
+      toolName,
+    );
+  }
+
+  #clearParkedTool(callId: string): void {
+    this.ctx.storage.sql.exec("DELETE FROM bot_parked_tools WHERE call_id = ?", callId);
+  }
+
+  #recordToolCall(input: {
+    runId: string | null;
+    callId: string;
+    toolName: string;
+    status: "started" | "finished" | "error";
+    output?: string;
+  }): void {
+    const createdAt = this.#now();
+    this.ctx.storage.sql.exec(
+      "INSERT INTO bot_tool_calls (run_id, call_id, tool_name, status, output, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      input.runId,
+      input.callId,
+      input.toolName,
+      input.status,
+      input.output ?? null,
+      createdAt,
+    );
+    const run = input.runId ? this.#runRow(input.runId) : null;
+    if (run) {
+      this.#appendEvent("run.tool", {
+        sessionId: run.session_id,
+        runId: run.id,
+        toolName: input.toolName,
+        status: input.status === "started" ? "started" : input.status,
       });
     }
+  }
+
+  async getDebugState(botId: string): Promise<any> {
+    void botId;
+    await this.#ensureReady();
+    return {
+      activeRun: this.#activeRun(),
+      parkedTools: this.ctx.storage.sql
+        .exec<ParkedToolRow>("SELECT * FROM bot_parked_tools ORDER BY task_id ASC")
+        .toArray()
+        .map((row) => ({
+          taskId: row.task_id,
+          runId: row.run_id,
+          callId: row.call_id,
+          toolName: row.tool_name,
+        })),
+    };
+  }
+
+  getToolCalls(botId: string, runId?: string): any[] {
+    void botId;
+    return runId
+      ? this.ctx.storage.sql
+          .exec<ToolCallRow>("SELECT * FROM bot_tool_calls WHERE run_id = ? ORDER BY id ASC", runId)
+          .toArray()
+          .map((row) => ({ ...row }))
+      : this.ctx.storage.sql
+          .exec<ToolCallRow>("SELECT * FROM bot_tool_calls ORDER BY id ASC")
+          .toArray()
+          .map((row) => ({ ...row }));
+  }
+
+  // -------------------------------------------------------------------------
+  // Model connection & pre-turn check
+  // -------------------------------------------------------------------------
+
+  #modelEnv(): ModelEnv {
+    return {
+      AI: this.env.AI,
+      CUSTOM_API_KEY: this.env.CUSTOM_API_KEY,
+      CONNECTOR_MASTER_KEY: this.env.CONNECTOR_MASTER_KEY,
+    };
+  }
+
+  async #checkAndConfigure(
+    bot: BotRecord,
+    options: { modelId?: string | null; skipProbe?: boolean } = {},
+  ): Promise<
+    | {
+        ok: true;
+        checked: CheckedConnection;
+        modelRef: ModelRef;
+        connectionId: string;
+        connectionKind: ApiConnectionKind;
+        modelId: string;
+      }
+    | { ok: false; blocked: ApiBlocked }
+  > {
+    const hub = this.#hub();
+    const connectionId = bot.modelConnectionId;
+    const record: ModelConnectionRecord | null = connectionId
+      ? await hub.getModelConnection(connectionId)
+      : null;
+    const secret = connectionId ? await hub.getModelConnectionSecret(connectionId) : null;
+    const testMode = this.#getKv("test_mode") === "1";
+    const checked = await checkConnection(record, this.#modelEnv(), secret, {
+      modelId: options.modelId ?? bot.modelId,
+      skipProbe: options.skipProbe,
+      testMode,
+      testModels: this.#models,
+      testModel: { provider: "tinybot-fake", id: "tinybot-fake" },
+    });
+    if (!checked.ok) {
+      return checked;
+    }
+    if (
+      checked.connection.refreshed &&
+      checked.connection.chatGptSecret &&
+      this.env.CONNECTOR_MASTER_KEY
+    ) {
+      try {
+        const ciphertext = await encryptChatGptSecret(
+          checked.connection.chatGptSecret,
+          this.env.CONNECTOR_MASTER_KEY,
+        );
+        await hub.upsertModelConnection({
+          id: checked.connection.record.id,
+          kind: checked.connection.record.kind,
+          label: checked.connection.record.label,
+          configJson: JSON.stringify({
+            ...checked.connection.config,
+            expiresAt: checked.connection.chatGptSecret.expiresAt,
+          }),
+          encryptedSecret: ciphertext,
+          status: "connected",
+        });
+      } catch {
+        // A failed save keeps the in-memory refreshed token for this turn.
+      }
+    }
+    const runtime = createModelRuntime(checked.connection, this.#modelEnv(), {
+      modelId: options.modelId ?? bot.modelId,
+      testMode,
+      testModels: this.#models,
+      testModel: { provider: "tinybot-fake", id: "tinybot-fake" },
+    });
+    this.#models.clearProviders();
+    const provider = testMode ? this.#faux.provider : runtime.models.getProviders()[0];
+    if (provider) this.#models.setProvider(provider);
+    return {
+      ok: true,
+      checked: checked.connection,
+      modelRef: runtime.model,
+      connectionId: connectionId ?? "",
+      connectionKind: runtime.kind,
+      modelId: runtime.modelId,
+    };
+  }
+
+  async #configureSession(
+    piSession: PiSession,
+    bot: BotRecord,
+    modelRef: ModelRef,
+    timeZone: string,
+  ): Promise<void> {
+    const machines = await this.#hub().listMachinesForBot(bot.id);
+    const prompt = buildSystemPrompt({
+      now: new Date(),
+      timeZone,
+      machines,
+      pinnedMachineId: bot.pinnedMachineId,
+    });
+    await piSession.setModel(modelRef);
+    const conversation = await this.pi.conversation(piSession.id);
+    if (!conversation) return;
+    await conversation.configure(
+      {
+        model: { provider: modelRef.provider, modelId: modelRef.id },
+        instructions: prompt,
+        modelTools: this.#registry
+          .snapshot()
+          .tools()
+          .map((entry) => entry.tool)
+          .filter((tool) => this.#tools.names.includes(tool.name as never)),
+      },
+      BACKGROUND_CONTEXT,
+    );
+  }
+
+  async #sumUsage(): Promise<UsageTotals> {
+    const harness = await this.pi.pi();
+    const state = await harness.usage(BACKGROUND_CONTEXT);
+    const totals: UsageTotals = { input: 0, output: 0, cacheRead: 0 };
+    for (const usage of Object.values(state.models)) {
+      const raw = usage as Record<string, unknown>;
+      if (typeof raw.input === "number") totals.input += raw.input;
+      if (typeof raw.output === "number") totals.output += raw.output;
+      if (typeof raw.cacheRead === "number") totals.cacheRead += raw.cacheRead;
+    }
+    for (const usage of Object.values(state.tools)) {
+      const raw = usage as Record<string, unknown>;
+      if (typeof raw.input === "number") totals.input += raw.input;
+      if (typeof raw.output === "number") totals.output += raw.output;
+      if (typeof raw.cacheRead === "number") totals.cacheRead += raw.cacheRead;
+    }
+    return totals;
+  }
+
+  async #ensureRunToken(runId: string): Promise<string | null> {
+    const existing = this.#runTokens.get(runId);
+    if (existing) return existing;
+    const run = this.#runRow(runId);
+    if (!run) return null;
+    try {
+      const machines = await this.#hub().listMachinesForBot(run.bot_id);
+      const token = await this.#hub().issueRunToken({
+        runId: run.id,
+        botId: run.bot_id,
+        sessionId: run.session_id,
+        allowedMachineIds: machines.map((machine) => machine.id),
+        allowedTools: [...this.#tools.names],
+      });
+      this.#runTokens.set(runId, token);
+      return token;
+    } catch {
+      return null;
+    }
+  }
+
+  async #verifyRunToken(runId: string, toolName = "current_time"): Promise<boolean> {
+    const token = await this.#ensureRunToken(runId);
+    if (!token) return false;
+    try {
+      await this.#hub().verifyRunToken(token, {
+        requiredBotId: this.botId,
+        toolName,
+      });
+      return true;
+    } catch {
+      this.#runTokens.delete(runId);
+      return false;
+    }
+  }
+
+  async #recordUsage(run: RunRow, before: UsageTotals): Promise<void> {
+    try {
+      const after = await this.#sumUsage();
+      const input = Math.max(0, after.input - before.input);
+      const output = Math.max(0, after.output - before.output);
+      const cached = Math.max(0, after.cacheRead - before.cacheRead);
+      const day = new Date().toISOString().slice(0, 10);
+      await this.#hub().recordUsage({
+        dayUtc: day,
+        botId: run.bot_id,
+        runId: run.id,
+        connectionKind: run.connection_kind,
+        modelId: run.model_id,
+        inputTokens: input,
+        outputTokens: output,
+        cachedTokens: cached,
+      });
+    } catch {
+      // Usage accounting must never fail a completed reply.
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Send / stop / pause / resume
+  // -------------------------------------------------------------------------
+
+  /**
+   * Admit at most one send at a time, so two concurrent requests cannot both
+   * pass the one-active-task check before either writes its run row.
+   */
+  async sendMessage(input: {
+    botId: string;
+    sessionId: string;
+    sessionTitle: string;
+    text: string;
+    clientId?: string;
+    timeZone?: string;
+  }): Promise<any> {
+    const previous = this.#sendLock;
+    let release!: () => void;
+    this.#sendLock = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      return await this.#sendMessage(input);
+    } finally {
+      release();
+    }
+  }
+
+  async #sendMessage(input: {
+    botId: string;
+    sessionId: string;
+    sessionTitle: string;
+    text: string;
+    clientId?: string;
+    timeZone?: string;
+  }): Promise<any> {
+    await this.#ensureReady();
+    const text = input.text.trim();
+    if (!text) {
+      return { accepted: false, blocked: blockedResult("invalid_request"), draft: input.text };
+    }
+
+    // Idempotent retry: the same client id returns the original accepted result.
+    if (input.clientId) {
+      const existing = this.ctx.storage.sql
+        .exec<MessageRow>("SELECT * FROM bot_messages WHERE id = ?", input.clientId)
+        .toArray()[0];
+      if (existing) {
+        if (existing.role !== "user" || !existing.run_id) {
+          return { accepted: false, blocked: blockedResult("invalid_request"), draft: input.text };
+        }
+        const originalRun = this.#runRow(existing.run_id);
+        if (originalRun) {
+          return {
+            accepted: true,
+            message: this.#messageRow(existing),
+            run: this.#runRecord(originalRun),
+          };
+        }
+      }
+    }
+
+    const active = this.#activeRun();
+    if (active) {
+      return {
+        accepted: false,
+        blocked: blockedResult("bot_busy", active),
+        draft: input.text,
+      };
+    }
+
+    const hub = this.#hub();
+    const bot = await hub.getBot(input.botId);
+    if (!bot) {
+      return { accepted: false, blocked: blockedResult("invalid_request"), draft: input.text };
+    }
+    const session = await hub.getSession(input.sessionId);
+    if (!session || session.botId !== input.botId) {
+      return { accepted: false, blocked: blockedResult("invalid_request"), draft: input.text };
+    }
+
+    const checked = await this.#checkAndConfigure(bot);
+    if (!checked.ok) {
+      this.#appendEvent("run.blocked", { sessionId: input.sessionId, blocked: checked.blocked });
+      return { accepted: false, blocked: checked.blocked, draft: input.text };
+    }
+
+    let sessionTitle = session.title;
+    if (sessionTitle === "New chat") {
+      const title = text.replace(/\s+/g, " ").trim().slice(0, 60);
+      if (title) {
+        await hub.updateSessionTitle(input.sessionId, title);
+        this.ctx.storage.sql.exec(
+          "UPDATE bot_sessions SET title = ? WHERE hub_id = ?",
+          title,
+          input.sessionId,
+        );
+        sessionTitle = title;
+      }
+    }
+
+    const timeZone = normalizedTimeZone(input.timeZone);
+    const piSession = await this.#ensureSession(input.sessionId, sessionTitle);
+    const runId = `run_${crypto.randomUUID()}`;
+    const userMessage = this.#insertMessage({
+      id: input.clientId,
+      sessionId: input.sessionId,
+      role: "user",
+      text,
+      runId,
+    });
+    this.#appendEvent("session.message", { sessionId: input.sessionId, message: userMessage });
+
+    const machines = await hub.listMachinesForBot(input.botId);
+    await this.#configureSession(piSession, bot, checked.modelRef, timeZone);
+
+    const usageBefore = await this.#sumUsage();
+    const startedAt = this.#now();
+    this.ctx.storage.sql.exec(
+      `INSERT INTO bot_runs
+         (id, bot_id, session_id, session_title, operation_id, status, paused,
+          started_at, updated_at, usage_before_json, connection_id, connection_kind,
+          model_id, timezone)
+       VALUES (?, ?, ?, ?, ?, 'running', 0, ?, ?, ?, ?, ?, ?, ?)`,
+      runId,
+      input.botId,
+      input.sessionId,
+      sessionTitle,
+      piSession.id,
+      startedAt,
+      startedAt,
+      JSON.stringify(usageBefore),
+      checked.connectionId,
+      checked.connectionKind,
+      checked.modelId,
+      timeZone,
+    );
+    try {
+      const token = await hub.issueRunToken({
+        runId,
+        botId: input.botId,
+        sessionId: input.sessionId,
+        allowedMachineIds: machines.map((machine) => machine.id),
+        allowedTools: [...this.#tools.names],
+      });
+      this.#runTokens.set(runId, token);
+    } catch {
+      // A run may still chat; tools will fail closed without a token.
+    }
+
+    const run = this.#runRow(runId)!;
+    const runRecord = this.#runRecord(run);
+    this.#appendEvent("run.started", { sessionId: input.sessionId, run: runRecord });
+
+    try {
+      await piSession.submit(input.text, { operationId: runId, whenBusy: "reject" });
+    } catch {
+      const reason = "The run could not start.";
+      this.ctx.storage.sql.exec(
+        "UPDATE bot_runs SET status = 'failed', updated_at = ? WHERE id = ?",
+        this.#now(),
+        runId,
+      );
+      this.#setRunOutcome(runId, { status: "failed", text: reason });
+      this.#runTokens.delete(runId);
+      this.#appendEvent("run.finished", {
+        sessionId: input.sessionId,
+        runId,
+        status: "failed",
+        text: reason,
+      });
+      return { accepted: false, blocked: blockedResult("invalid_request"), draft: input.text };
+    }
+
+    this.#trackRun(run, piSession);
+    return { accepted: true, message: userMessage, run: runRecord };
+  }
+
+  #trackRun(run: RunRow, piSession: PiSession): void {
+    if (this.#loops.has(run.id)) return;
+    const loop = (async () => {
+      let watch: Awaited<ReturnType<PiSession["watch"]>> | undefined;
+      let emitted = "";
+      try {
+        watch = await piSession.watch({ min: 20, max: 50 }, BACKGROUND_CONTEXT);
+        watch.start(async (call) => {
+          if (call.kind !== "value") return;
+          const current = this.#runRow(run.id);
+          if (!current || current.status === "stopping") return;
+          const live = call.value.docs["pi.live"];
+          const failure = own(own(live ?? {}, "runFailure") ?? {}, "detail");
+          if (typeof failure === "string" && failure.length > 0) {
+            this.#runFailures.set(run.id, failure);
+          }
+          const completed = assistantTextFromEntries(call.value.entries, run.started_at);
+          const combined = joinAssistantText(completed, liveAssistantText(live));
+          const visible = visibleStreamText(combined);
+          if (visible.length > emitted.length && visible.startsWith(emitted)) {
+            const delta = visible.slice(emitted.length);
+            emitted = visible;
+            if (delta.length > 0) this.#queueDelta(run.id, run.session_id, delta);
+          }
+        });
+        const result = await piSession.wait(run.id);
+        this.#flushDelta(run.id);
+        await this.#finalizeRun(run.id, result);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "run failed";
+        this.#flushDelta(run.id);
+        try {
+          await this.#finalizeRun(run.id, { status: "unanswered", reason: message });
+        } catch {
+          const current = this.#runRow(run.id);
+          if (current && !["done", "stopped", "failed"].includes(current.status)) {
+            const reason = failureText(this.#runFailures.get(run.id) ?? message);
+            this.ctx.storage.sql.exec(
+              "UPDATE bot_runs SET status = 'failed', updated_at = ? WHERE id = ?",
+              this.#now(),
+              run.id,
+            );
+            this.#setRunOutcome(run.id, { status: "failed", text: reason });
+            this.#appendEvent("run.finished", {
+              sessionId: run.session_id,
+              runId: run.id,
+              status: "failed",
+              text: reason,
+            });
+          }
+        }
+      } finally {
+        if (watch) {
+          await watch.stop().catch(() => undefined);
+        }
+        this.#runTokens.delete(run.id);
+        this.#runFailures.delete(run.id);
+        this.#loops.delete(run.id);
+      }
+    })();
+    this.#loops.set(run.id, loop);
+    // The Pi lifecycle alarm keeps the object alive while work is active. If
+    // it is evicted, the constructor reattaches this loop on the next wake.
+    void loop.catch(() => undefined);
+  }
+
+  #queueDelta(runId: string, sessionId: string, text: string): void {
+    const existing = this.#deltaBuffers.get(runId);
+    if (existing) existing.text += text;
+    else this.#deltaBuffers.set(runId, { sessionId, text });
+    const combined = this.#deltaBuffers.get(runId)?.text.length ?? 0;
+    if (combined >= 80) {
+      this.#flushDelta(runId);
+      return;
+    }
+    if (!this.#deltaTimers.has(runId)) {
+      this.#deltaTimers.set(
+        runId,
+        setTimeout(() => {
+          this.#deltaTimers.delete(runId);
+          this.#flushDelta(runId);
+        }, 80),
+      );
+    }
+  }
+
+  #flushDelta(runId: string): void {
+    const timer = this.#deltaTimers.get(runId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.#deltaTimers.delete(runId);
+    }
+    const buffered = this.#deltaBuffers.get(runId);
+    if (!buffered || buffered.text.length === 0) return;
+    this.#deltaBuffers.delete(runId);
+    this.#appendEvent("run.delta", {
+      sessionId: buffered.sessionId,
+      runId,
+      text: buffered.text,
+    });
+  }
+
+  #flushAllDeltas(): void {
+    for (const runId of [...this.#deltaBuffers.keys()]) {
+      this.#flushDelta(runId);
+    }
+  }
+
+  #deleteRunDeltas(runId: string): void {
+    this.ctx.storage.sql.exec(
+      "DELETE FROM bot_events WHERE event_type = 'run.delta' AND run_id = ?",
+      runId,
+    );
+  }
+
+  #lastSeq(): number {
+    return (
+      this.ctx.storage.sql
+        .exec<{ seq: number | null }>("SELECT MAX(seq) AS seq FROM bot_events")
+        .toArray()[0]?.seq ?? 0
+    );
+  }
+
+  #setRunOutcome(runId: string, outcome: { status: "failed" | "stopped"; text: string }): void {
+    this.ctx.storage.sql.exec(
+      "UPDATE bot_messages SET outcome_json = ? WHERE run_id = ? AND role = 'user'",
+      JSON.stringify(outcome),
+      runId,
+    );
+  }
+
+  #hasRunDelta(runId: string): boolean {
+    return (
+      (this.ctx.storage.sql
+        .exec<{ count: number }>(
+          "SELECT COUNT(*) AS count FROM bot_events WHERE event_type = 'run.delta' AND run_id = ?",
+          runId,
+        )
+        .toArray()[0]?.count ?? 0) > 0
+    );
+  }
+
+  async #finalizeRun(
+    runId: string,
+    result: { status: "done" | "unanswered"; text?: string; reason?: string },
+  ): Promise<void> {
+    const run = this.#runRow(runId);
+    if (!run) return;
+    const current = run.status as ApiRun["status"] | "done" | "stopped" | "failed";
+    if (current === "done" || current === "stopped" || current === "failed") return;
+
+    this.#flushDelta(runId);
+    const stopped = current === "stopping";
+    const status: "done" | "stopped" | "failed" = stopped
+      ? "stopped"
+      : result.status === "done"
+        ? "done"
+        : "failed";
+    const updated = this.ctx.storage.sql.exec(
+      `UPDATE bot_runs SET status = ?, updated_at = ? WHERE id = ? AND status IN ${ACTIVE_STATUSES}`,
+      status,
+      this.#now(),
+      runId,
+    );
+    if (updated.rowsWritten === 0) return;
+
+    const before = JSON.parse(run.usage_before_json) as UsageTotals;
+    await this.#recordUsage(run, before);
+
+    if (status === "done") {
+      try {
+        const piSession = this.#piSession(run.session_id);
+        const entries = piSession ? await piSession.messages() : [];
+        const accumulated = assistantTextFromEntries(entries, run.started_at);
+        const rawText = accumulated || result.text || "";
+        const validated = validateReply(rawText);
+        if (validated.text.length > 0 && !this.#hasRunDelta(runId)) {
+          this.#appendEvent("run.delta", {
+            sessionId: run.session_id,
+            runId,
+            text: validated.text,
+          });
+        }
+        const message = this.#insertMessage({
+          sessionId: run.session_id,
+          role: "assistant",
+          text: validated.text,
+          rich: validated.rich,
+          runId,
+        });
+        if (validated.rich !== undefined) {
+          this.ctx.storage.sql.exec(
+            "INSERT OR REPLACE INTO bot_replies (message_id, spec_json, text, created_at) VALUES (?, ?, ?, ?)",
+            message.id,
+            JSON.stringify(validated.rich),
+            validated.text,
+            message.createdAt,
+          );
+        }
+        this.#deleteRunDeltas(runId);
+        this.#appendEvent("session.message", { sessionId: run.session_id, message });
+        this.#appendEvent("run.finished", {
+          sessionId: run.session_id,
+          runId,
+          status: "done",
+          text: message.text,
+          message,
+        });
+        return;
+      } catch {
+        const reason = "The reply could not be saved.";
+        this.ctx.storage.sql.exec(
+          "UPDATE bot_runs SET status = 'failed', updated_at = ? WHERE id = ?",
+          this.#now(),
+          runId,
+        );
+        this.#deleteRunDeltas(runId);
+        this.#setRunOutcome(runId, { status: "failed", text: reason });
+        this.#appendEvent("run.finished", {
+          sessionId: run.session_id,
+          runId,
+          status: "failed",
+          text: reason,
+        });
+        return;
+      }
+    }
+
+    if (status === "stopped") {
+      const reason = "Stopped before an answer.";
+      this.#deleteRunDeltas(runId);
+      this.#setRunOutcome(runId, { status: "stopped", text: reason });
+      this.#appendEvent("run.finished", {
+        sessionId: run.session_id,
+        runId,
+        status: "stopped",
+        text: reason,
+      });
+      return;
+    }
+
+    const reason = failureText(this.#runFailures.get(runId) ?? result.reason);
+    this.#deleteRunDeltas(runId);
+    this.#setRunOutcome(runId, { status: "failed", text: reason });
+    this.#appendEvent("run.finished", {
+      sessionId: run.session_id,
+      runId,
+      status: "failed",
+      text: reason,
+    });
+  }
+
+  async stop(botId: string, sessionId: string): Promise<{ stopped: boolean; runId?: string }> {
+    void botId;
+    void sessionId;
+    await this.#ensureReady();
+    const run = this.#activeRunRow();
+    if (!run || run.status === "stopping") return { stopped: false };
+    this.ctx.storage.sql.exec(
+      "UPDATE bot_runs SET status = 'stopping', updated_at = ? WHERE id = ?",
+      this.#now(),
+      run.id,
+    );
+    const piSession = this.#piSession(run.session_id);
+    if (piSession) {
+      await this.pi.abort({ session: piSession.id, operationId: run.id });
+    }
+    return { stopped: true, runId: run.id };
+  }
+
+  async pause(botId: string, sessionId: string): Promise<{ paused: boolean; runId?: string }> {
+    void botId;
+    void sessionId;
+    await this.#ensureReady();
+    const run = this.#activeRunRow();
+    if (!run || run.status === "stopping") return { paused: false };
+    this.ctx.storage.sql.exec(
+      "UPDATE bot_runs SET status = 'paused', paused = 1, updated_at = ? WHERE id = ?",
+      this.#now(),
+      run.id,
+    );
+    this.#appendEvent("run.paused", { sessionId: run.session_id, runId: run.id });
+    return { paused: true, runId: run.id };
+  }
+
+  async resume(botId: string, sessionId: string): Promise<{ resumed: boolean; runId?: string }> {
+    void botId;
+    void sessionId;
+    await this.#ensureReady();
+    const run = this.#activeRunRow();
+    if (!run || run.status === "stopping") return { resumed: false };
+    this.ctx.storage.sql.exec(
+      "UPDATE bot_runs SET status = 'running', paused = 0, updated_at = ? WHERE id = ?",
+      this.#now(),
+      run.id,
+    );
+    this.#setKv("pause_next_tool", "0");
+    await this.#signalParked(run.id);
+    this.#appendEvent("run.resumed", { sessionId: run.session_id, runId: run.id });
+    return { resumed: true, runId: run.id };
+  }
+
+  async #signalParked(runId: string): Promise<void> {
+    const parked = this.ctx.storage.sql
+      .exec<ParkedToolRow>("SELECT * FROM bot_parked_tools WHERE run_id = ?", runId)
+      .toArray();
+    for (const row of parked) {
+      await this.pi.signal(row.task_id as never, PauseSignal, runId, { resume: true });
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // History & reply clicks
+  // -------------------------------------------------------------------------
+
+  async getHistory(botId: string, session: SessionRecord): Promise<any> {
+    void botId;
+    await this.#ensureReady();
+    await this.#ensureSession(session.id, session.title).catch(() => undefined);
+    const messages = this.ctx.storage.sql
+      .exec<MessageRow>(
+        "SELECT * FROM bot_messages WHERE session_id = ? ORDER BY created_at ASC, id ASC",
+        session.id,
+      )
+      .toArray()
+      .map((row) => this.#messageRow(row));
+    return { session, messages, activeRun: this.#activeRun(), lastSeq: this.#lastSeq() };
+  }
+
+  async clickReply(input: {
+    botId: string;
+    session: SessionRecord;
+    messageId: string;
+    elementId: string;
+  }): Promise<any> {
+    await this.#ensureReady();
+    const row = this.ctx.storage.sql
+      .exec<{ spec_json: string }>("SELECT spec_json FROM bot_replies WHERE message_id = ?", input.messageId)
+      .toArray()[0];
+    if (!row) {
+      return { accepted: false, blocked: blockedResult("invalid_request"), draft: "" };
+    }
+    let spec: unknown;
+    try {
+      spec = JSON.parse(row.spec_json);
+    } catch {
+      return { accepted: false, blocked: blockedResult("invalid_request"), draft: "" };
+    }
+    const click = validateReplyClick(spec, input.elementId);
+    if (!click) {
+      return { accepted: false, blocked: blockedResult("invalid_request"), draft: "" };
+    }
+    return this.sendMessage({
+      botId: input.botId,
+      sessionId: input.session.id,
+      sessionTitle: input.session.title,
+      text: click.message,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Test model scripting (no effect unless test_mode is on)
+  // -------------------------------------------------------------------------
+
+  #bindScriptQueue(): void {
+    if (this.#getKv("test_mode") !== "1") return;
+    const count =
+      this.ctx.storage.sql
+        .exec<{ count: number }>("SELECT COUNT(*) AS count FROM bot_script_queue")
+        .toArray()[0]?.count ?? 0;
+    const steps = Array.from({ length: count }, () => () => {
+      const row = this.ctx.storage.sql
+        .exec<{ id: number; turn_json: string }>(
+          "SELECT id, turn_json FROM bot_script_queue ORDER BY id ASC LIMIT 1",
+        )
+        .toArray()[0];
+      if (!row) {
+        return fauxAssistantMessage("No scripted response remaining.");
+      }
+      this.ctx.storage.sql.exec("DELETE FROM bot_script_queue WHERE id = ?", row.id);
+      this.ctx.storage.sql.exec(
+        "INSERT INTO bot_model_requests (request_json) VALUES (?)",
+        JSON.stringify({ at: this.#now() }),
+      );
+      const turn = JSON.parse(row.turn_json) as ScriptedTurn;
+      return turn.kind === "text"
+        ? fauxAssistantMessage(turn.text)
+        : fauxAssistantMessage([fauxToolCall(turn.name, turn.args, { id: turn.id })], {
+            stopReason: "toolUse",
+          });
+    });
+    this.#faux.setResponses(steps);
+  }
+
+  async configureTestModel(input: {
+    turns?: readonly ScriptedTurn[];
+    holdTool?: boolean;
+  } = {}): Promise<void> {
+    this.#setKv("test_mode", "1");
+    this.#models.clearProviders();
+    this.#models.setProvider(this.#faux.provider);
+    if (input.holdTool !== undefined) {
+      this.#setKv("hold_tool", input.holdTool ? "1" : "0");
+    }
+    if (input.turns) {
+      await this.scriptTurns(input.turns);
+    } else {
+      this.#bindScriptQueue();
+    }
+  }
+
+  async scriptTurns(turns: readonly ScriptedTurn[]): Promise<void> {
+    this.ctx.storage.sql.exec("DELETE FROM bot_script_queue");
+    for (const turn of turns) {
+      this.ctx.storage.sql.exec(
+        "INSERT INTO bot_script_queue (turn_json) VALUES (?)",
+        JSON.stringify(turn),
+      );
+    }
+    this.#bindScriptQueue();
+  }
+
+  async setHoldTool(runId: string | null, hold: boolean): Promise<void> {
+    if (hold) {
+      this.#setKv("hold_tool", "1");
+      if (runId) this.#setKv("hold_tool_run", runId);
+      else this.#deleteKv("hold_tool_run");
+    } else {
+      this.#setKv("hold_tool", "0");
+      this.#deleteKv("hold_tool_run");
+    }
+  }
+
+  async releaseHeldTool(runId: string): Promise<void> {
+    await this.setHoldTool(runId, false);
+    await this.#signalParked(runId);
+  }
+
+  async setPauseOnNextTool(enabled: boolean): Promise<void> {
+    this.#setKv("pause_next_tool", enabled ? "1" : "0");
+  }
+
+  async simulateEviction(): Promise<void> {
+    await this.pi.dispose();
+  }
+
+  getBotRecordForTests(botId: string): Promise<BotRecord | null> {
+    return this.#hub().getBot(botId);
+  }
+
+  // -------------------------------------------------------------------------
+  // HTTP / WebSocket
+  // -------------------------------------------------------------------------
+
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/events")) {
+      return this.#openEvents(request);
+    }
+    if (url.pathname === "/healthz") {
+      return Response.json({ ok: true, object: "BotDO", botId: this.botId, pi: true });
+    }
     return new Response("Not Found", { status: 404 });
+  }
+
+  #openEvents(request: Request): Response {
+    this.#flushAllDeltas();
+    const url = new URL(request.url);
+    const after = Math.max(0, Number(url.searchParams.get("after") ?? 0) || 0);
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+      return Response.json({ events: this.#listEventRows(after) });
+    }
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    this.ctx.acceptWebSocket(server);
+    server.serializeAttachment({ lastSeq: after });
+    const events = this.#listEventRows(after);
+    let lastSeq = after;
+    for (const event of events) {
+      server.send(JSON.stringify(event));
+      lastSeq = event.seq;
+    }
+    server.serializeAttachment({ lastSeq });
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (message === "ping") {
+      ws.send("pong");
+    }
+  }
+
+  async webSocketClose(ws: WebSocket): Promise<void> {
+    ws.close();
+  }
+
+  async webSocketError(ws: WebSocket): Promise<void> {
+    ws.close();
   }
 }

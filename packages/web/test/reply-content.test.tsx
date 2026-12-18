@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { CURRENT_TIMING_LARGE } from "./test-helpers";
 import type { Spec } from "@json-render/core";
+import { parseReplyText } from "@tinybot/protocol";
 import { REPLY_ACTION, SAMPLE_REPLY_SPEC, validateReplyPayload } from "../src/lib/json-render";
 import { ReplyContent } from "../src/components/ReplyContent";
 import { render, screen } from "@testing-library/react";
@@ -27,6 +28,25 @@ function validSpec(message = "Check me in. I prefer window seats on evening flig
 }
 
 describe("restricted json-render validation", () => {
+  it("accepts a block parsed by the server-side reply parser", () => {
+    const reply = [
+      "Here is the card.",
+      "```spec",
+      '{"op":"add","path":"/root","value":"card"}',
+      '{"op":"add","path":"/elements/card","value":{"type":"Card","props":{"title":"Flight"},"children":["text","action"]}}',
+      '{"op":"add","path":"/elements/text","value":{"type":"Text","props":{"text":"Seat 14A"},"children":[]}}',
+      '{"op":"add","path":"/elements/action","value":{"type":"ActionButton","props":{"label":"Check in"},"children":[],"on":{"press":{"action":"REPLY_ACTION","params":{"message":"Check me in"}}}}}',
+      "```",
+    ].join("\n");
+    const parsed = parseReplyText(reply);
+    expect(parsed.valid).toBe(true);
+    expect(parsed.text).toBe("Here is the card.");
+    expect(parsed.spec).toBeDefined();
+    const validated = validateReplyPayload(parsed.spec);
+    expect(validated.ok).toBe(true);
+    if (validated.ok) expect(validated.allowedMessages.has("Check me in")).toBe(true);
+  });
+
   it("validates the sample and a valid REPLY_ACTION reply", () => {
     expect(validateReplyPayload(SAMPLE_REPLY_SPEC).ok).toBe(true);
     const result = validateReplyPayload(validSpec());

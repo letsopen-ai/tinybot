@@ -123,6 +123,10 @@ export class HubDO extends DurableObject<Env> {
     return this.store.updateSessionTitle(sessionId, title);
   }
 
+  async deleteSession(sessionId: string): Promise<boolean> {
+    return this.store.deleteSession(sessionId);
+  }
+
   // -------------------------------------------------------------------------
   // Pins, machines & access
   // -------------------------------------------------------------------------
