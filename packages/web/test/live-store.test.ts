@@ -308,6 +308,189 @@ describe("live store", () => {
     await waitFor(() => store.getState().pairing?.code === "123456");
   });
 
+  it("does not resurrect a run that finished before the send or click response arrives", async () => {
+    const { server } = serverWithBot();
+    server.config.autoReply = false;
+    server.config.finishBeforeResponse = {
+      status: "failed",
+      text: "The model connection rejected the key.",
+    };
+    const store = await liveStore(server);
+    store.sendMessage("Fail at once", "sess_1");
+    await waitFor(() => server.calls.some((call) => call.method === "sendMessage"));
+    await waitFor(() => store.getState().sessions[0]?.sending === false);
+    expect(store.getState().bots[0]?.run).toBeNull();
+    const user = store.getState().sessions[0]?.messages.find((message) => message.role === "user");
+    expect(user?.outcome?.status).toBe("failed");
+    expect(user?.outcome?.text).toContain("rejected the key");
+
+    // clickReply uses the same send result path.
+    const { server: clickServer, session } = serverWithBot();
+    const spec = {
+      root: "card",
+      elements: {
+        card: { type: "Card", props: { title: "Pick" }, children: ["action"] },
+        action: {
+          type: "ActionButton",
+          props: { label: "Pick" },
+          children: [],
+          on: { press: { action: "REPLY_ACTION", params: { message: "Clicked" } } },
+        },
+      },
+    };
+    clickServer.messages.set(session.id, [
+      {
+        id: "assistant_click",
+        sessionId: session.id,
+        role: "assistant",
+        text: "Pick one",
+        rich: spec,
+        createdAt: 1,
+      },
+    ]);
+    clickServer.config.autoReply = false;
+    clickServer.config.finishBeforeResponse = {
+      status: "failed",
+      text: "The model connection rejected the key.",
+    };
+    const clickStore = await liveStore(clickServer);
+    clickStore.clickReply(session.id, "assistant_click", "action");
+    await waitFor(() => clickServer.calls.some((call) => call.method === "clickReply"));
+    await waitFor(() => clickStore.getState().sessions[0]?.sending === false);
+    expect(clickStore.getState().bots[0]?.run).toBeNull();
+  });
+
+  it("does not drop another session's queued event when a chat history loads", async () => {
+    const server = new FakeLiveServer();
+    server.connections[0] = {
+      ...server.connections[0]!,
+      status: "ready",
+      config: { gatewayId: "gw", modelId: "fake-model" },
+    };
+    server.bots.push({
+      id: "bot_1",
+      name: "Sunny",
+      themeColor: "apricot",
+      modelConnectionId: "ai_gateway",
+      modelId: "fake-model",
+      autoMemory: true,
+      pinnedMachineId: null,
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    const makeSession = (id: string, title: string, lastOpenedAt: number) => ({
+      id,
+      botId: "bot_1",
+      title,
+      lastOpenedAt,
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    server.sessions.set("bot_1", [
+      makeSession("sess_a", "A", 300),
+      makeSession("sess_b", "B", 200),
+      makeSession("sess_c", "C", 100),
+    ]);
+    for (const id of ["sess_a", "sess_b", "sess_c"]) server.messages.set(id, []);
+    const store = await liveStore(server);
+    await waitFor(() => store.getState().sessions.find((item) => item.id === "sess_a")?.loaded === true);
+
+    const deferred = server.emit(
+      "bot_1",
+      {
+        type: "session.message",
+        sessionId: "sess_b",
+        message: {
+          id: "b_msg",
+          sessionId: "sess_b",
+          role: "user",
+          text: "Queued B event",
+          createdAt: 2,
+        },
+      },
+      false,
+    );
+
+    // Loading C's history advances past the B event's seq globally, but the
+    // queued B event must still be applied when it arrives.
+    store.selectSession("sess_c");
+    await waitFor(() => store.getState().sessions.find((item) => item.id === "sess_c")?.loaded === true);
+    server.deliverEvent("bot_1", deferred);
+    await waitFor(() =>
+      store
+        .getState()
+        .sessions.find((item) => item.id === "sess_b")
+        ?.messages.some((message) => message.id === "b_msg") === true,
+    );
+  });
+
+  it("marks older chats as unloaded after refresh so they load again when opened", async () => {
+    const { server } = serverWithBot();
+    const second = {
+      id: "sess_2",
+      botId: "bot_1",
+      title: "Older chat",
+      lastOpenedAt: 0,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    server.sessions.get("bot_1")!.push(second);
+    server.messages.set("sess_2", []);
+    const store = await liveStore(server);
+    store.selectSession("sess_2");
+    await waitFor(() => store.getState().sessions.find((item) => item.id === "sess_2")?.loaded === true);
+    store.selectSession("sess_1");
+    await waitFor(() => store.getState().sessions.find((item) => item.id === "sess_1")?.loaded === true);
+
+    store.refresh();
+    await waitFor(() => store.getState().sessions.find((item) => item.id === "sess_2")?.loaded === false);
+    const before = server.calls.filter((call) => call.method === "getHistory" && call.args[1] === "sess_2").length;
+    store.selectSession("sess_2");
+    await waitFor(() => store.getState().sessions.find((item) => item.id === "sess_2")?.loaded === true);
+    const after = server.calls.filter((call) => call.method === "getHistory" && call.args[1] === "sess_2").length;
+    expect(after).toBe(before + 1);
+  });
+
+  it("keeps an empty-session user memory receipt visible and shows machineName next to a tool", async () => {
+    const { server } = serverWithBot();
+    server.config.autoReply = false;
+    const store = await liveStore(server);
+    server.emit("bot_1", {
+      type: "memory.changed",
+      sessionId: "",
+      runId: "",
+      action: "saved",
+      memory: {
+        id: "mem_user",
+        botId: "bot_1",
+        scope: "bot",
+        kind: "fact",
+        text: "User added fact.",
+        sourceSessionId: null,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+    });
+    await waitFor(() => store.getState().sessions[0]?.memoryReceipts.length === 1);
+    expect(store.getState().sessions[0]?.memoryReceipts[0]?.afterMessageId).toBe("");
+
+    store.sendMessage("Use a tool", "sess_1");
+    await waitFor(() => store.getState().bots[0]?.run !== null);
+    const run = store.getState().bots[0]!.run!;
+    server.emit("bot_1", {
+      type: "run.tool",
+      sessionId: "sess_1",
+      runId: run.id,
+      toolName: "current_time",
+      status: "started",
+      machineName: "MacBook Pro",
+    });
+    await waitFor(() =>
+      store.getState().bots[0]?.run?.currentTool?.includes("MacBook Pro") === true,
+    );
+    expect(store.getState().bots[0]?.run?.currentTool).toContain("current_time");
+  });
+
   it("loads devices, invites and signs out", async () => {
     const { server } = serverWithBot();
     server.devices = [

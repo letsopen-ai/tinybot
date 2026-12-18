@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { Markdown } from "../src/components/Markdown";
 
 describe("safe Markdown replies", () => {
@@ -48,5 +50,13 @@ describe("safe Markdown replies", () => {
     expect(links).toHaveLength(1);
     expect(links[0]?.getAttribute("href")).toBe("https://example.com");
     expect(container.textContent).toContain("javascript:alert(1)");
+  });
+});
+
+describe("Markdown list marker styles", () => {
+  it("keeps bullets and numbers visible despite the CSS preflight reset", () => {
+    const css = readFileSync(resolve(import.meta.dirname, "../src/index.css"), "utf8");
+    expect(css).toContain("list-style: disc outside");
+    expect(css).toContain("list-style: decimal outside");
   });
 });

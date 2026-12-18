@@ -348,7 +348,8 @@ describe("chat, activity, receipts and blocked sends", () => {
     expect(
       within(sunnyCard).getByRole("button", { name: "MacBook Pro for Sunny · In use · Working" }),
     ).toBeTruthy();
-    expect((screen.getByLabelText("Message") as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Message") as HTMLInputElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement).disabled).toBe(true);
 
     await user.click(screen.getByRole("button", { name: "Pause" }));
     expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
@@ -363,7 +364,8 @@ describe("chat, activity, receipts and blocked sends", () => {
     expect(screen.getByRole("log", { name: "Passport renewal with Sunny" })).toBeTruthy();
     expect(screen.getByLabelText("Task progress")).toBeTruthy();
     expect(screen.getByText("Task from Tokyo flight")).toBeTruthy();
-    expect((screen.getByLabelText("Message") as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Message") as HTMLInputElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement).disabled).toBe(true);
 
     await user.click(screen.getByRole("button", { name: "Stop" }));
     expect(screen.queryByLabelText("Task progress")).toBeNull();

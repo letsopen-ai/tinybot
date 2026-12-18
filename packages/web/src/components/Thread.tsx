@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import { cloudIssue, noneConnected, type MemoryReceipt, type Message } from "@/lib/api";
@@ -145,6 +146,42 @@ export function Thread() {
   const noCloud = noneConnected(state.cloud);
   const lastMessageIndex = session.messages.length - 1;
   const blocked = session.blockedResult;
+  const threadRef = useRef<HTMLDivElement>(null);
+  const followRef = useRef(true);
+  const lastSessionRef = useRef<string | null>(null);
+  const lastMessageCountRef = useRef(0);
+  const lastStreamTextRef = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    const element = threadRef.current;
+    if (!element) return;
+    if (lastSessionRef.current !== session.id) {
+      lastSessionRef.current = session.id;
+      followRef.current = true;
+      lastMessageCountRef.current = session.messages.length;
+      lastStreamTextRef.current = session.streamText;
+      element.scrollTop = element.scrollHeight;
+      return;
+    }
+    const countIncreased = session.messages.length > lastMessageCountRef.current;
+    const lastMessage = session.messages.at(-1);
+    const sentByUser = countIncreased && lastMessage?.role === "user";
+    const streamChanged = session.streamText !== lastStreamTextRef.current;
+    lastMessageCountRef.current = session.messages.length;
+    lastStreamTextRef.current = session.streamText;
+    if (sentByUser) followRef.current = true;
+    if (followRef.current && (countIncreased || streamChanged || session.loaded === true)) {
+      element.scrollTop = element.scrollHeight;
+    }
+  }, [session.id, session.messages, session.streamText, session.loaded]);
+
+  const handleThreadScroll = () => {
+    const element = threadRef.current;
+    if (!element) return;
+    followRef.current =
+      element.scrollHeight - element.scrollTop - element.clientHeight <= 80;
+  };
+
   const orphanReceipts = session.memoryReceipts.filter(
     (receipt) => !session.messages.some((message) => message.id === receipt.afterMessageId),
   );
@@ -181,7 +218,13 @@ export function Thread() {
   }
 
   return (
-    <div id="thread" role="log" aria-label={`${session.title} with ${bot.name}`}>
+    <div
+      id="thread"
+      role="log"
+      aria-label={`${session.title} with ${bot.name}`}
+      ref={threadRef}
+      onScroll={handleThreadScroll}
+    >
       <div className="today">Today</div>
       {state.mode === "live" && (state.online === false || state.reconnecting) ? (
         <div className="offlineNotice" role="status">

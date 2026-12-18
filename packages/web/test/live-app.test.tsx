@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "../src/App";
 import { REPLY_ACTION } from "../src/lib/json-render";
@@ -98,6 +98,7 @@ describe("live app: sign-in, onboarding and chat", () => {
     await first.user.click(screen.getByRole("button", { name: "Create bot" }));
 
     await screen.findByRole("log", { name: "New chat with Sunny" });
+    expect(screen.getByText("No computers yet")).toBeTruthy();
     const input = screen.getByLabelText("Message") as HTMLInputElement;
     await first.user.type(input, "Hello from the browser");
     await first.user.click(screen.getByRole("button", { name: "Send message" }));
@@ -262,6 +263,25 @@ describe("live app: memory, model, devices and computers", () => {
     });
     await screen.findByText(/Remembered:/);
     expect(screen.getByText(/Lives in Shanghai\./)).toBeTruthy();
+
+    server.emit("bot_1", {
+      type: "memory.changed",
+      sessionId: "",
+      runId: "",
+      action: "saved",
+      memory: {
+        id: "mem_user",
+        botId: "bot_1",
+        scope: "bot",
+        kind: "fact",
+        text: "Added from settings.",
+        sourceSessionId: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+    });
+    await screen.findByText(/Added from settings\./);
+    expect(screen.getAllByRole("button", { name: "Undo" }).length).toBeGreaterThan(0);
   });
 
   it("saves real model settings with readable results and never shows saved tokens or asks for CUSTOM_API_KEY", async () => {
@@ -362,7 +382,9 @@ describe("live app: memory, model, devices and computers", () => {
     await user.click(within(sheet).getByRole("button", { name: "Add computer" }));
     sheet = dialog("Add computer");
     await within(sheet).findByText("123 456");
-    expect(within(sheet).getByText(/Valid for \d+:\d\d/)).toBeTruthy();
+    expect(within(sheet).getByText("Valid for 10:00")).toBeTruthy();
+    expect(within(sheet).getByText(window.location.origin)).toBeTruthy();
+    expect(within(sheet).getByRole("button", { name: "Copy address" })).toBeTruthy();
     expect(within(sheet).queryByRole("button", { name: "Simulate code entry" })).toBeNull();
     await user.click(within(sheet).getByRole("button", { name: "Close" }));
 
@@ -379,5 +401,124 @@ describe("live app: memory, model, devices and computers", () => {
     expect(within(sheet).getByRole("button", { name: "Remove computer" })).toBeTruthy();
     expect(within(sheet).queryByText("Manage agent access")).toBeNull();
     expect(within(sheet).queryByText("Machine notes")).toBeNull();
+  });
+
+  it("scrolls to the newest message, goes to the bottom after sending, and follows streamed text unless scrolled up", async () => {
+    const { server } = serverWithBot();
+    server.config.autoReply = false;
+    server.messages.set("sess_1", [
+      {
+        id: "m1",
+        sessionId: "sess_1",
+        role: "user",
+        text: "Earlier question",
+        createdAt: 1,
+      },
+      {
+        id: "m2",
+        sessionId: "sess_1",
+        role: "assistant",
+        text: "Earlier answer",
+        createdAt: 2,
+      },
+    ]);
+    const scrollHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
+    const clientHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+      configurable: true,
+      get() {
+        return this.id === "thread" ? 1000 : 100;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get() {
+        return this.id === "thread" ? 400 : 100;
+      },
+    });
+    try {
+      const { user, store } = renderLive(server);
+      await waitReady();
+      const thread = screen.getByRole("log");
+      await waitFor(() => expect(thread.scrollTop).toBe(1000));
+
+      // Sending a new message forces the view to the bottom.
+      const input = screen.getByLabelText("Message") as HTMLTextAreaElement;
+      await user.type(input, "New message");
+      await user.click(screen.getByRole("button", { name: "Send message" }));
+      await waitFor(() => expect(thread.scrollTop).toBe(1000));
+      const run = store.getState().bots[0]!.run!;
+
+      // If the user scrolls up, streamed text must not yank them down.
+      thread.scrollTop = 200;
+      fireEvent.scroll(thread);
+      server.emit("bot_1", {
+        type: "run.delta",
+        sessionId: "sess_1",
+        runId: run.id,
+        text: "First chunk",
+      });
+      await waitFor(() => expect(store.getState().sessions[0]?.streamText).toBe("First chunk"));
+      expect(thread.scrollTop).toBe(200);
+
+      // Returning to the bottom resumes following the stream.
+      thread.scrollTop = 600;
+      fireEvent.scroll(thread);
+      server.emit("bot_1", {
+        type: "run.delta",
+        sessionId: "sess_1",
+        runId: run.id,
+        text: " second chunk",
+      });
+      await waitFor(() =>
+        expect(store.getState().sessions[0]?.streamText).toBe("First chunk second chunk"),
+      );
+      expect(thread.scrollTop).toBe(1000);
+    } finally {
+      if (scrollHeightDescriptor) {
+        Object.defineProperty(HTMLElement.prototype, "scrollHeight", scrollHeightDescriptor);
+      }
+      if (clientHeightDescriptor) {
+        Object.defineProperty(HTMLElement.prototype, "clientHeight", clientHeightDescriptor);
+      }
+    }
+  });
+
+  it("uses a growing textarea with lines, IME-safe Enter, 20k limit and typing allowed during a run", async () => {
+    const { server } = serverWithBot();
+    server.config.autoReply = false;
+    const { user, store } = renderLive(server);
+    await waitReady();
+    const input = screen.getByLabelText("Message") as HTMLTextAreaElement;
+    expect(input.tagName).toBe("TEXTAREA");
+    expect(input.maxLength).toBe(20_000);
+
+    await user.click(input);
+    await user.paste("line one\nline two");
+    expect(input.value).toBe("line one\nline two");
+    expect(store.getState().sessions[0]?.draft).toBe("line one\nline two");
+
+    // Enter confirming an IME composition and Shift+Enter do not send.
+    fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(server.calls.some((call) => call.method === "sendMessage")).toBe(false);
+    fireEvent.compositionEnd(input);
+    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+    expect(server.calls.some((call) => call.method === "sendMessage")).toBe(false);
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(server.calls.some((call) => call.method === "sendMessage")).toBe(true));
+    await waitFor(() => expect(store.getState().bots[0]?.run !== null).toBe(true));
+    expect(input.disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement).disabled).toBe(true);
+
+    await user.click(input);
+    await user.type(input, " more");
+    expect(input.value).toContain("more");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(server.calls.filter((call) => call.method === "sendMessage")).toHaveLength(1);
+
+    fireEvent.change(input, { target: { value: "x".repeat(20_000) } });
+    expect(store.getState().sessions[0]?.draft).toHaveLength(20_000);
   });
 });

@@ -80,6 +80,7 @@ export class FakeLiveServer implements LiveTransport {
     nextBlocked: null as ApiBlocked | null,
     failSend: false,
     tokenExpired: false,
+    finishBeforeResponse: null as { status: "done" | "failed" | "stopped"; text: string } | null,
   };
 
   private id(prefix: string): string {
@@ -224,10 +225,20 @@ export class FakeLiveServer implements LiveTransport {
     const session = (this.sessions.get(botId) ?? []).find((item) => item.id === sessionId);
     if (!session) throw new LiveApiError(404, "session_not_found", "session not found");
     const activeRun = this.activeRuns.get(botId) ?? null;
-    const receipts = (this.events.get(botId) ?? []).filter(
-      (event): event is Extract<ApiEvent, { type: "memory.changed" }> =>
-        event.type === "memory.changed" && event.sessionId === sessionId,
-    );
+    const receipts = (this.events.get(botId) ?? [])
+      .filter(
+        (event): event is Extract<ApiEvent, { type: "memory.changed" }> =>
+          event.type === "memory.changed" && event.sessionId === sessionId,
+      )
+      .map((event) => ({
+        sessionId: event.sessionId,
+        runId: event.runId,
+        ...(event.messageId ? { messageId: event.messageId } : {}),
+        action: event.action,
+        memory: event.memory,
+        ...(event.replaced ? { replaced: event.replaced } : {}),
+        at: event.at,
+      }));
     return {
       session,
       messages: (this.messages.get(sessionId) ?? []).slice(),
@@ -242,16 +253,24 @@ export class FakeLiveServer implements LiveTransport {
     };
   }
 
-  emit(botId: string, event: DistributiveOmit<ApiEvent, "seq" | "botId" | "at"> & { at?: number }): ApiEvent {
+  emit(
+    botId: string,
+    event: DistributiveOmit<ApiEvent, "seq" | "botId" | "at"> & { at?: number },
+    deliver = true,
+  ): ApiEvent {
     const list = this.events.get(botId) ?? [];
     const seq = (list.at(-1)?.seq ?? 0) + 1;
     const full = { ...event, seq, botId, at: event.at ?? Date.now() } as ApiEvent;
     list.push(full);
     this.events.set(botId, list);
-    for (const listener of this.listeners.get(botId) ?? []) {
-      if (full.seq > listener.getAfter()) listener.handlers.onEvent(full);
-    }
+    if (deliver) this.deliverEvent(botId, full);
     return full;
+  }
+
+  deliverEvent(botId: string, event: ApiEvent): void {
+    for (const listener of this.listeners.get(botId) ?? []) {
+      if (event.seq > listener.getAfter()) listener.handlers.onEvent(event);
+    }
   }
 
   setActiveRun(run: ApiRun): void {
@@ -338,6 +357,22 @@ export class FakeLiveServer implements LiveTransport {
     this.activeRuns.set(botId, run);
     this.emit(botId, { type: "session.message", sessionId, message: userMessage });
     this.emit(botId, { type: "run.started", sessionId, run });
+    const finishEarly = this.config.finishBeforeResponse;
+    if (finishEarly) {
+      if (finishEarly.status === "done") {
+        this.completeReply(botId, sessionId, runId, finishEarly.text);
+      } else {
+        userMessage.outcome = { status: finishEarly.status, text: finishEarly.text };
+        this.activeRuns.delete(botId);
+        this.emit(botId, {
+          type: "run.finished",
+          sessionId,
+          runId,
+          status: finishEarly.status,
+          text: finishEarly.text,
+        });
+      }
+    }
     const replyChunks = this.config.replyChunks;
     if (this.config.autoReply) {
       for (const chunk of replyChunks) {

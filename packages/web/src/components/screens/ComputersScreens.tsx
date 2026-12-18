@@ -452,6 +452,9 @@ export function PairScreen() {
   const pairing = state.pairing;
   const live = state.mode === "live";
   const [currentTime, setCurrentTime] = useState(() => Date.now());
+  const [copiedAddress, setCopiedAddress] = useState(false);
+  const hubAddress =
+    typeof window !== "undefined" && window.location?.origin ? window.location.origin : "";
 
   useEffect(() => {
     if (!live) return;
@@ -475,16 +478,37 @@ export function PairScreen() {
 
   if (live) {
     const remainingMs = pairing ? pairing.expiresAt - currentTime : 0;
-    const remaining = Math.max(0, Math.ceil(remainingMs / 1000));
+    const remaining = Math.min(600, Math.max(0, Math.ceil(remainingMs / 1000)));
     const minutes = Math.floor(remaining / 60);
     const seconds = String(remaining % 60).padStart(2, "0");
     const expired = !pairing || remaining <= 0;
+
+    async function copyHubAddress(): Promise<void> {
+      if (!hubAddress) return;
+      try {
+        await navigator.clipboard.writeText(hubAddress);
+        setCopiedAddress(true);
+        window.setTimeout(() => setCopiedAddress(false), 1800);
+      } catch {
+        setCopiedAddress(false);
+      }
+    }
+
     return (
       <>
         <p>
-          Install tinyBot on the new computer. In its tray menu, choose Pair and enter this
-          one-time code. It is valid for 10 minutes and can be used once.
+          Install tinyBot on the new computer. In its tray menu, choose Pair, enter the Hub
+          address and this one-time code. The code is valid for 10 minutes and can be used once.
         </p>
+        <div className="item inviteItem">
+          <small>Hub address</small>
+          <code>{hubAddress}</code>
+          <div className="links">
+            <button type="button" onClick={() => void copyHubAddress()}>
+              {copiedAddress ? "Copied" : "Copy address"}
+            </button>
+          </div>
+        </div>
         <div className="code">
           {pairing ? `${pairing.code.slice(0, 3)} ${pairing.code.slice(3)}` : "------"}
           <small>

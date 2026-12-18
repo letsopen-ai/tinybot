@@ -1903,3 +1903,34 @@ h6.mdHeading {
     font-size: 12px;
   }
 }
+
+/* Lists in safe Markdown replies must show markers (Tailwind preflight resets them). */
+ul.mdList {
+  list-style: disc outside;
+  padding-left: 22px;
+}
+ol.mdList {
+  list-style: decimal outside;
+  padding-left: 24px;
+}
+.mdList li {
+  display: list-item;
+}
+#composer {
+  align-items: flex-end;
+}
+#message {
+  display: block;
+  width: auto;
+  min-height: 24px;
+  margin: 0;
+  padding: 7px 0;
+  border-radius: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 16px;
+  line-height: 1.5;
+  resize: none;
+  max-height: 12em;
+  overflow-y: auto;
+}

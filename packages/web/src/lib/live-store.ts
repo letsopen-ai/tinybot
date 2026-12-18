@@ -27,7 +27,7 @@ import type {
   ApiHistory,
   ApiMachine,
   ApiMemory,
-  ApiMemoryChangedEvent,
+  ApiMemoryReceipt,
   ApiMessage,
   ApiRun,
   ApiSendResult,
@@ -284,10 +284,14 @@ function memoryReceiptFromEvent(
   event: Extract<ApiEvent, { type: "memory.changed" }>,
   session: Session,
 ): MemoryReceipt {
+  // User actions from Settings have an empty run id and no message id; keep
+  // those receipts as standalone entries at the end of the open chat.
+  const afterMessageId =
+    event.messageId ?? (event.runId ? session.messages.at(-1)?.id : undefined) ?? "";
   return {
     id: `mr-${event.seq}`,
     memoryId: event.memory.id,
-    afterMessageId: event.messageId ?? session.messages.at(-1)?.id ?? "",
+    afterMessageId,
     createdAt: event.at,
     action: event.action,
     memoryText: event.memory.text,
@@ -295,15 +299,17 @@ function memoryReceiptFromEvent(
 }
 
 function memoryReceiptFromHistory(
-  receipt: ApiMemoryChangedEvent,
+  receipt: ApiMemoryReceipt,
   index: number,
   session: Session,
 ): MemoryReceipt {
-  const at = (receipt as { at?: number }).at ?? receipt.memory.updatedAt;
+  const at = receipt.at ?? receipt.memory.updatedAt;
+  const afterMessageId =
+    receipt.messageId ?? (receipt.runId ? session.messages.at(-1)?.id : undefined) ?? "";
   return {
     id: `mr-hist-${index}-${receipt.memory.id}-${receipt.action}`,
     memoryId: receipt.memory.id,
-    afterMessageId: receipt.messageId ?? session.messages.at(-1)?.id ?? "",
+    afterMessageId,
     createdAt: at,
     action: receipt.action,
     memoryText: receipt.memory.text,
@@ -424,7 +430,9 @@ export function createLiveStore(
   };
 
   const listeners = new Set<() => void>();
-  const lastSeqByBot = new Map<string, number>();
+  const cursorByBot = new Map<string, number>();
+  const includedSeqBySession = new Map<string, number>();
+  const finishedRunIds = new Set<string>();
   const streamClosers = new Map<string, () => void>();
   const streamStatusByBot = new Map<string, "connecting" | "open" | "closed">();
   let hadOpenStream = false;
@@ -505,9 +513,15 @@ export function createLiveStore(
     draft: AppState,
     botId: string,
     history: ApiHistory,
+    options: { initial?: boolean } = {},
   ): void {
-    const lastSeq = lastSeqByBot.get(botId) ?? 0;
-    lastSeqByBot.set(botId, Math.max(lastSeq, history.lastSeq));
+    if (options.initial || !streamClosers.has(botId)) {
+      cursorByBot.set(botId, Math.max(cursorByBot.get(botId) ?? 0, history.lastSeq));
+    }
+    includedSeqBySession.set(
+      history.session.id,
+      Math.max(includedSeqBySession.get(history.session.id) ?? 0, history.lastSeq),
+    );
     const session = ensureSession(draft, botId, history.session.id, history.session.title);
     const existingStreamRunId = session.streamRunId;
     session.title = history.session.title;
@@ -520,7 +534,7 @@ export function createLiveStore(
     const receipts = (history.memoryReceipts ?? []).map((receipt, index) =>
       memoryReceiptFromHistory(receipt, index, session),
     );
-    if (history.memoryReceipts !== undefined) session.memoryReceipts = receipts;
+    session.memoryReceipts = receipts;
     const activeRun = history.activeRun;
     if (activeRun && activeRun.sourceSessionId === session.id) {
       session.streamRunId = activeRun.id;
@@ -541,9 +555,18 @@ export function createLiveStore(
 
   function handleEvent(botId: string, event: ApiEvent): void {
     if (destroyed) return;
-    const lastSeq = lastSeqByBot.get(botId) ?? 0;
-    if (event.seq <= lastSeq) return;
-    lastSeqByBot.set(botId, event.seq);
+    if (event.type === "run.finished") finishedRunIds.add(event.runId);
+    const cursor = cursorByBot.get(botId) ?? 0;
+    const eventSessionId = "sessionId" in event ? event.sessionId : undefined;
+    if (eventSessionId && streamClosers.has(botId)) {
+      const included = includedSeqBySession.get(eventSessionId) ?? 0;
+      if (event.seq <= included) {
+        cursorByBot.set(botId, Math.max(cursor, event.seq));
+        return;
+      }
+    }
+    if (event.seq <= cursor) return;
+    cursorByBot.set(botId, event.seq);
 
     if (event.type === "connection.status") {
       setState((draft) => {
@@ -555,8 +578,36 @@ export function createLiveStore(
 
     if (event.type === "memory.changed") {
       setState((draft) => {
-        const session = ensureSession(draft, botId, event.sessionId);
-        session.memoryReceipts.push(memoryReceiptFromEvent(event, session));
+        // Memory route receipts use an empty sessionId for user actions. Show
+        // those as standalone receipts in the bot's open (or first) chat.
+        const existingReceipts = draft.sessions.filter((candidate) =>
+          candidate.memoryReceipts.some((receipt) => receipt.memoryId === event.memory.id),
+        );
+        if (
+          (event.action === "forgotten" || event.action === "restored") &&
+          existingReceipts.length > 0
+        ) {
+          for (const candidate of existingReceipts) {
+            for (const receipt of candidate.memoryReceipts) {
+              if (receipt.memoryId === event.memory.id) {
+                receipt.action = event.action;
+                receipt.memoryText = event.memory.text;
+              }
+            }
+          }
+        } else {
+          const openId = draft.openSessionByBot[botId];
+          const targetSessionId =
+            event.sessionId ||
+            (openId && draft.sessions.some((candidate) => candidate.id === openId)
+              ? openId
+              : undefined) ||
+            draft.sessions.find((candidate) => candidate.botId === botId)?.id;
+          if (targetSessionId) {
+            const session = ensureSession(draft, botId, targetSessionId);
+            session.memoryReceipts.push(memoryReceiptFromEvent(event, session));
+          }
+        }
         const mapped = mapApiMemory(event.memory);
         const memory: MemoryItem = { ...mapped, deleted: event.action === "forgotten" };
         const index = draft.memories.findIndex((candidate) => candidate.id === event.memory.id);
@@ -613,10 +664,10 @@ export function createLiveStore(
         }
         case "run.tool": {
           if (bot?.run) {
-            const label =
-              event.status === "started"
-                ? event.toolName
-                : `${event.toolName} (${event.status})`;
+            const base = event.machineName
+              ? `${event.toolName} · ${event.machineName}`
+              : event.toolName;
+            const label = event.status === "started" ? base : `${base} (${event.status})`;
             bot.run = { ...bot.run, currentTool: label, toolLabel: label };
           }
           break;
@@ -634,6 +685,7 @@ export function createLiveStore(
           break;
         }
         case "run.finished": {
+          finishedRunIds.add(event.runId);
           const session = ensureSession(draft, botId, event.sessionId);
           if (event.message) upsertMessage(session, mapApiMessage(event.message));
           delete session.streamText;
@@ -680,7 +732,7 @@ export function createLiveStore(
       if (streamClosers.has(botId)) continue;
       const close = transport.connectEvents(
         botId,
-        () => lastSeqByBot.get(botId) ?? 0,
+        () => cursorByBot.get(botId) ?? 0,
         {
           onEvent: (event) => handleEvent(botId, event),
           onStatus: (status) => {
@@ -740,6 +792,8 @@ export function createLiveStore(
 
       if (apiBots.length === 0) {
         closeStreams();
+        cursorByBot.clear();
+        includedSeqBySession.clear();
         setState((draft) => {
           draft.cloud = cloud;
           draft.machines = machines;
@@ -783,6 +837,7 @@ export function createLiveStore(
         for (const apiSession of sorted) {
           const existing = existingSessions.get(apiSession.id);
           const mapped = mapApiSession(apiSession, draftFor(apiSession.id), existing);
+          mapped.loaded = false;
           nextSessions.push(mapped);
         }
         const preferred = state.openSessionByBot[entry.detail.id];
@@ -816,10 +871,12 @@ export function createLiveStore(
         auth: "ready",
         bootError: null,
       };
+      cursorByBot.clear();
+      includedSeqBySession.clear();
       for (const { botId, history } of histories) {
         // Build against a temporary state so the shared reducer stays consistent.
         const draft = structuredClone(nextState);
-        applyHistoryToDraft(draft, botId, history);
+        applyHistoryToDraft(draft, botId, history, { initial: true });
         nextState.bots = draft.bots;
         nextState.sessions = draft.sessions;
       }
@@ -947,8 +1004,10 @@ export function createLiveStore(
         }
         session.draft = "";
         setDraftValue(sessionId, "");
-        session.streamRunId = result.run.id;
-        if (bot) bot.run = mapApiRun(result.run, bot.run);
+        if (!finishedRunIds.has(result.run.id)) {
+          session.streamRunId = result.run.id;
+          if (bot) bot.run = mapApiRun(result.run, bot.run);
+        }
       } else {
         session.blocked = true;
         session.blockedResult = result.blocked;
@@ -1560,7 +1619,7 @@ export function createLiveStore(
             loaded: true,
             blocked: false,
           };
-          lastSeqByBot.set(bot.id, 0);
+          cursorByBot.set(bot.id, 0);
           setState((draft) => {
             draft.bots = [...draft.bots, mappedBot];
             draft.sessions = [...draft.sessions, mappedSession];
@@ -1729,7 +1788,9 @@ export function createLiveStore(
         .catch(() => undefined)
         .finally(() => {
           closeStreams();
-          lastSeqByBot.clear();
+          cursorByBot.clear();
+          includedSeqBySession.clear();
+          finishedRunIds.clear();
           setState((draft) => {
             draft.auth = "signin";
             draft.bots = [];

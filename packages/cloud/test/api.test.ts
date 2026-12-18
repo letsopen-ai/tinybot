@@ -125,6 +125,39 @@ describe("authenticated /api surface", () => {
     });
   });
 
+  it("accepts and stores a 20,000 character message", async () => {
+    const botId = await createBot("api-long");
+    const sessionResponse = await api(`/api/bots/${botId}/sessions`, {
+      method: "POST",
+      body: JSON.stringify({ title: "Long message" }),
+    });
+    expect(sessionResponse.status).toBe(201);
+    const { session } = await json<{ session: { id: string } }>(sessionResponse);
+    await runInDurableObject(botRpc(botId) as never, async (bot: unknown) => {
+      await (bot as { configureTestModel: (input: unknown) => Promise<void> }).configureTestModel({
+        turns: [{ kind: "text", text: "Noted." }],
+      });
+    });
+    const text = "a".repeat(20_000);
+    const sent = await api(`/api/bots/${botId}/sessions/${session.id}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ text, clientId: "long-message-1", timeZone: "UTC" }),
+    });
+    expect(sent.status).toBe(202);
+    expect((await json<{ accepted: boolean }>(sent)).accepted).toBe(true);
+    await waitUntil(async () => {
+      const history = await json<{ messages: Array<{ role: string }> }>(
+        await api(`/api/bots/${botId}/sessions/${session.id}/messages`),
+      );
+      return history.messages.some((message) => message.role === "assistant");
+    });
+    const history = await json<{ messages: Array<{ text: string }> }>(
+      await api(`/api/bots/${botId}/sessions/${session.id}/messages`),
+    );
+    expect(history.messages[0]?.text).toBe(text);
+    expect(history.messages[0]?.text.length).toBe(20_000);
+  });
+
   it("blocks before a run when no connection is configured and keeps the draft", async () => {
     const botId = await createBot("api-blocked", false);
     const sessionResponse = await api(`/api/bots/${botId}/sessions`, {

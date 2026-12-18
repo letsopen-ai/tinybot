@@ -93,7 +93,9 @@ export function BotCard({ bot }: { bot: Bot }) {
       </div>
 
       {computers.length === 0 ? (
-        <small className="noComputers">No computer access</small>
+        <small className="noComputers">
+          {state.machines.length === 0 ? "No computers yet" : "No computer access"}
+        </small>
       ) : (
         <div
           className="computerIcons"
