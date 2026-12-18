@@ -1,0 +1,1126 @@
+import {
+  type AppSnapshot,
+  type AppState,
+  type Bot,
+  type CloudConnectionId,
+  type Machine,
+  type MemoryItem,
+  type MemoryReceipt,
+  type ModelConnection,
+  type Screen,
+  type Session,
+  type TaskMode,
+  type TaskReceipt,
+  type TaskRun,
+  type ThemeId,
+  type TinyBotApi,
+  type TinyBotEvent,
+  canUseMachine,
+  cloudIssue,
+  computersForBot,
+  createApiAdapter,
+  createDemoSnapshot,
+  hasCliAccess,
+  sortedSessionsForBot,
+  statusOf,
+  updateCloudConnection,
+} from "./api";
+
+export interface TaskTiming {
+  step1: number;
+  step2: number;
+  step3: number;
+}
+
+export interface Scheduler {
+  setTimeout: (callback: () => void, delay: number) => ReturnType<typeof setTimeout>;
+  clearTimeout: (handle: ReturnType<typeof setTimeout>) => void;
+}
+
+export interface CreateAppStoreOptions {
+  api?: TinyBotApi;
+  now?: () => number;
+  timing?: Partial<TaskTiming>;
+  scheduler?: Scheduler;
+  snapshot?: AppSnapshot;
+}
+
+const DEFAULT_TIMING: TaskTiming = { step1: 1500, step2: 40000, step3: 6000 };
+
+const DEFAULT_SCHEDULER: Scheduler = {
+  setTimeout: (callback, delay) => setTimeout(callback, delay),
+  clearTimeout: (handle) => clearTimeout(handle),
+};
+
+export interface AppActions {
+  selectSession(sessionId: string): void;
+  selectBotTopSession(botId: string): void;
+  setDraft(sessionId: string, draft: string): void;
+  toggleSessions(botId: string): void;
+  sendMessage(text: string, sessionId?: string): void;
+  pauseRun(botId?: string): void;
+  resumeRun(botId?: string): void;
+  stopRun(botId?: string): void;
+  togglePin(botId: string, machineId: string): void;
+  setTheme(botId: string, theme: ThemeId): void;
+  selectModel(botId: string, connectionId: CloudConnectionId): boolean;
+  setAutoMemory(botId: string, enabled: boolean): void;
+  setDelegateToCodex(botId: string, enabled: boolean): void;
+  undoMemory(memoryId: string): void;
+  restoreMemory(memoryId: string): void;
+  deleteMemory(memoryId: string): void;
+  editMemory(memoryId: string, text: string): boolean;
+  openScreen(screen: Screen, options?: { replace?: boolean }): void;
+  openRoot(screen: Screen): void;
+  replaceScreen(screen: Screen): void;
+  backScreen(): void;
+  closeModal(): void;
+  openSettingsSection(section: "memory" | "model" | "theme", root?: boolean): void;
+  openBotComputers(botId?: string): void;
+  openMachineFromComputers(machineId: string): void;
+  openMachineFromBot(botId: string, machineId: string): void;
+  saveMachineAccess(machineId: string, botAccess: string[] | null): void;
+  addMachineNote(machineId: string, text: string): string | null;
+  startPairing(): void;
+  simulateCodeEntry(): boolean;
+  approveComputer(shortName: string, botAccess: string[] | null): string | null;
+  setGatewayBilling(billing: "keys" | "credits"): void;
+  setGatewayId(gatewayId: string): void;
+  setGatewayModel(model: string): void;
+  setChatGptState(state: "connected" | "expired" | "off"): void;
+  setCustomState(state: "off" | "settings" | "stored" | "unreachable" | "rejected"): void;
+  disconnectConnection(id: CloudConnectionId): void;
+  setToast(text: string | null): void;
+  dispatch(event: TinyBotEvent): void;
+  destroy(): void;
+}
+
+export interface AppStore extends AppActions {
+  getState(): AppState;
+  subscribe(listener: () => void): () => void;
+}
+
+export function getBot(state: AppState, botId: string): Bot {
+  const bot = state.bots.find((candidate) => candidate.id === botId);
+  if (!bot) throw new Error(`Unknown bot: ${botId}`);
+  return bot;
+}
+
+export function getSession(state: AppState, sessionId: string): Session | undefined {
+  return state.sessions.find((session) => session.id === sessionId);
+}
+
+export function getTopSessionForBot(state: AppState, botId: string): Session {
+  const sessions = sortedSessionsForBot(state.sessions, botId);
+  const preferredId = state.openSessionByBot[botId];
+  const preferred = preferredId ? sessions.find((session) => session.id === preferredId) : undefined;
+  const top = preferred ?? sessions[0];
+  if (!top) throw new Error(`No sessions for bot: ${botId}`);
+  return top;
+}
+
+export function getActiveBot(state: AppState): Bot {
+  return getBot(state, state.activeBotId);
+}
+
+export function getActiveSession(state: AppState): Session {
+  return getTopSessionForBot(state, state.activeBotId);
+}
+
+export function getPinnedMachine(state: AppState, bot: Bot): Machine | undefined {
+  if (!bot.pin) return undefined;
+  return state.machines.find((machine) => machine.id === bot.pin);
+}
+
+export function getBotComputers(state: AppState, botId: string): Machine[] {
+  return computersForBot(state.machines, state.bots, botId);
+}
+
+const looksSensitive = (text: string): boolean =>
+  /\bsk-[\w-]{10,}|\bbearer\s+\S{10,}|(?:api[ _-]?key|token|password|secret)\s*[:=]\s*\S|\beyJ[\w-]+\.[\w-]+\.[\w-]+/i.test(
+    text,
+  );
+
+const memoryBlocked = (text: string): boolean =>
+  /password|token|secret|api.key|\d{4}|sk-|[a-z0-9]{25}/i.test(text);
+
+function formatMachineNames(machines: readonly Machine[], ids: readonly string[]): string {
+  const names = ids
+    .map((id) => machines.find((machine) => machine.id === id)?.name ?? id)
+    .filter(Boolean);
+  if (names.length === 0) return "";
+  if (names.length === 1) return names[0] ?? "";
+  try {
+    return new Intl.ListFormat("en").format(names);
+  } catch {
+    return names.join(", ");
+  }
+}
+
+function cloneState(state: AppState): AppState {
+  return structuredClone(state);
+}
+
+function nextIdFactory(initial = 0): () => number {
+  let value = initial;
+  return () => {
+    value += 1;
+    return value;
+  };
+}
+
+function addTaskReceipt(session: Session, kind: TaskReceipt["kind"], text: string, now: number): void {
+  const lastMessage = session.messages[session.messages.length - 1];
+  session.taskReceipts.push({
+    id: `tr-${now}-${session.taskReceipts.length + 1}`,
+    kind,
+    text,
+    afterMessageId: lastMessage?.id,
+    createdAt: now,
+  });
+}
+
+const TASK_COPY: Record<
+  TaskMode,
+  { title: string; toolLabel: string; steps: [string, string, string]; completion: string }
+> = {
+  flight: {
+    title: "Checking in",
+    toolLabel: "Safari",
+    steps: ["Opening your booking", "Selecting window seat 14A", "Confirming check-in"],
+    completion: "Checked in for Tokyo. You’re in 14A, a window seat.",
+  },
+  folder: {
+    title: "Finding files",
+    toolLabel: "Folders",
+    steps: ["Opening the folder", "Looking for matches", "Reviewing files"],
+    completion: "I found the latest draft in the project folder.",
+  },
+  cli: {
+    title: "Running Codex",
+    toolLabel: "Local agent CLI",
+    steps: ["Starting Codex", "Working in the project folder", "Collecting the result"],
+    completion: "Codex finished the sample task.",
+  },
+  screen: {
+    title: "Working",
+    toolLabel: "Screen",
+    steps: ["Opening the app", "Reviewing the screen", "Finishing up"],
+    completion: "The desktop preview is complete. No real changes were made.",
+  },
+};
+
+type ChooseResult =
+  | { targets: string[] }
+  | { error: string }
+  | { plain: true; memory?: boolean };
+
+function chooseForTask(
+  state: AppState,
+  bot: Bot,
+  text: string,
+  cli: boolean,
+  folder: boolean,
+): ChooseResult {
+  const words = ` ${text.toLowerCase().replace(/[^a-z0-9-]+/g, " ")} `;
+  const mentions = (name: string): boolean => words.includes(` ${name} `);
+  const named = state.machines.filter(
+    (machine) => mentions(machine.name.toLowerCase()) || mentions(machine.id),
+  );
+  const pin = state.machines.find((machine) => machine.id === bot.pin);
+  const needsPin = /\bpinned (computer|machine|device)\b/i.test(text);
+  const unclear = /\b(that|other|which) (computer|machine|device)\b/i.test(text);
+  const ask: ChooseResult = {
+    error: "Which computer should I use? Send the request again with its name.",
+  };
+  if (named.length === 0 && unclear) return ask;
+  if (needsPin && !pin) return ask;
+  if (needsPin && pin && !named.includes(pin)) named.push(pin);
+
+  const capable = (machine: Machine): boolean =>
+    cli ? hasCliAccess(machine) : folder ? machine.tools.folders : machine.tools.screen;
+
+  const unavailable = (machine: Machine): ChooseResult => {
+    if (!canUseMachine(machine, bot.id)) {
+      return { error: `${bot.name} can’t access ${machine.name}. Nothing ran.` };
+    }
+    if (!machine.online) {
+      return {
+        error: `${machine.name} is offline. Last seen ${machine.lastSeenHoursAgo ?? 4} hours ago. Nothing ran or queued. Send the request again when it reconnects.`,
+      };
+    }
+    const tools = cli
+      ? "Local agent CLI and a writable folder"
+      : folder
+        ? "Folders"
+        : "Screen";
+    return {
+      error: `Enable ${tools} in the tinyBot desktop app on ${machine.name} first. Nothing ran.`,
+    };
+  };
+
+  if (named.length > 0) {
+    const blocked = named.find((machine) => !canUseMachine(machine, bot.id) || !machine.online || !capable(machine));
+    return blocked ? unavailable(blocked) : { targets: named.map((machine) => machine.id) };
+  }
+
+  const pc = mentions("pc") || /\b(on windows|windows computer)\b/i.test(text);
+  const mac = mentions("mac") || mentions("macbook") || mentions("macos");
+  if (pc && mac) return ask;
+  const platform = pc ? "Windows" : mac ? "macOS" : null;
+  const allowed = state.machines.filter(
+    (machine) => canUseMachine(machine, bot.id) && (!platform || machine.os === platform),
+  );
+  if (allowed.length === 0 && platform) {
+    return { error: `${bot.name} has no access to a ${platform} computer. Nothing ran.` };
+  }
+  if (allowed.length === 0) {
+    return { error: `No computers are available to ${bot.name}. Check agent access in Computers.` };
+  }
+  const equipped = allowed.filter(capable);
+  const ready = equipped.filter((machine) => machine.online);
+  if (pin && ready.includes(pin)) return { targets: [pin.id] };
+  if (ready.length === 1 && ready[0]) return { targets: [ready[0].id] };
+  const projectMac = ready.find((machine) => machine.id === "mbp");
+  if (projectMac && folder && /draft|project folder/i.test(text)) {
+    return { targets: [projectMac.id] };
+  }
+  if (ready.length > 1) return ask;
+  const candidates = equipped.length ? equipped : allowed;
+  if (candidates.length > 1) return ask;
+  const only = candidates[0];
+  return only ? unavailable(only) : ask;
+}
+
+function saveMemoryIfNeeded(
+  state: AppState,
+  bot: Bot,
+  text: string,
+  now: number,
+): MemoryItem | null {
+  if (!bot.autoMemory || memoryBlocked(text)) return null;
+  const match = text.match(/(?:remember(?: that)?[,:]? |i (?:prefer|like|always) )([^.!?\n]+)/i);
+  if (!match) return null;
+  const raw = match[0] ?? "";
+  let fact = /window seat/i.test(raw)
+    ? `Prefers window seats${/evening/i.test(raw) ? " on evening flights" : ""}`
+    : raw.replace(/^remember(?: that)?[,:]? /i, "").trim();
+  fact = fact.trim();
+  if (!fact || fact.length > 300) return null;
+  const duplicate = state.memories.some(
+    (memory) =>
+      !memory.deleted &&
+      (memory.ownerBotId === bot.id || memory.ownerBotId === null) &&
+      memory.text.toLowerCase() === fact.toLowerCase(),
+  );
+  if (duplicate) return null;
+  const memory: MemoryItem = {
+    id: `mem-${now}-${state.memories.length + 1}`,
+    ownerBotId: bot.id,
+    text: fact,
+    source: text,
+    deleted: false,
+    createdAt: now,
+  };
+  state.memories.push(memory);
+  return memory;
+}
+
+export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
+  const api = options.api ?? createApiAdapter();
+  const now = options.now ?? (() => Date.now());
+  const timing: TaskTiming = { ...DEFAULT_TIMING, ...options.timing };
+  const scheduler = options.scheduler ?? DEFAULT_SCHEDULER;
+  const nextId = nextIdFactory();
+
+  const snapshot = options.snapshot ?? api.loadSnapshot() ?? createDemoSnapshot(now());
+  let state: AppState = {
+    ...structuredClone(snapshot),
+    modalStack: [],
+    modalNotice: "",
+    toast: null,
+    pairing: null,
+  };
+  const listeners = new Set<() => void>();
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  function emitChange(): void {
+    for (const listener of listeners) listener();
+  }
+
+  function setState(updater: (draft: AppState) => void): void {
+    const draft = cloneState(state);
+    updater(draft);
+    state = draft;
+    emitChange();
+  }
+
+  function clearRunTimer(runId: string): void {
+    const timer = timers.get(runId);
+    if (timer !== undefined) {
+      scheduler.clearTimeout(timer);
+      timers.delete(runId);
+    }
+  }
+
+  function durationForStep(step: number): number {
+    return step === 1 ? timing.step1 : step === 2 ? timing.step2 : timing.step3;
+  }
+
+  function scheduleRun(botId: string, runId: string, delay: number): void {
+    clearRunTimer(runId);
+    const timer = scheduler.setTimeout(() => {
+      timers.delete(runId);
+      onRunTimer(botId, runId);
+    }, delay);
+    timers.set(runId, timer);
+  }
+
+  function onRunTimer(botId: string, runId: string): void {
+    let nextSchedule: { botId: string; runId: string; delay: number } | null = null;
+    setState((draft) => {
+      const bot = draft.bots.find((candidate) => candidate.id === botId);
+      const run = bot?.run;
+      if (!bot || !run || run.id !== runId || run.paused) return;
+      const currentTime = now();
+      if (run.step < 3) {
+        run.step += 1;
+        const delay = durationForStep(run.step);
+        run.dueAt = currentTime + delay;
+        run.remainingMs = delay;
+        nextSchedule = { botId, runId, delay };
+        return;
+      }
+      const copy = TASK_COPY[run.mode];
+      const session = draft.sessions.find((candidate) => candidate.id === run.sessionId);
+      if (session) addTaskReceipt(session, "completed", copy.completion, currentTime);
+      bot.run = null;
+    });
+    if (nextSchedule) {
+      const { botId: nextBotId, runId: nextRunId, delay } = nextSchedule;
+      scheduleRun(nextBotId, nextRunId, delay);
+    }
+  }
+
+  function ensurePairing(draft: AppState): void {
+    const currentTime = now();
+    if (!draft.pairing || currentTime >= draft.pairing.expiresAt) {
+      draft.pairing = {
+        code: String(Math.floor(100000 + Math.random() * 900000)),
+        expiresAt: currentTime + 600000,
+      };
+    }
+  }
+
+  function resolveBlocked(draft: AppState): void {
+    for (const bot of draft.bots) {
+      const connection = draft.cloud[bot.model];
+      if (cloudIssue(connection)) continue;
+      for (const session of draft.sessions) {
+        if (session.botId === bot.id) session.blocked = false;
+      }
+    }
+  }
+
+  function activateBotTopSession(draft: AppState, botId: string): void {
+    const top = getTopSessionForBot(draft, botId);
+    draft.activeBotId = botId;
+    draft.openSessionByBot[botId] = top.id;
+  }
+
+  function openScreenInternal(draft: AppState, screen: Screen, replace: boolean): void {
+    if (screen.name === "pair") ensurePairing(draft);
+    if (replace && draft.modalStack.length > 0) {
+      draft.modalStack = [...draft.modalStack.slice(0, -1), screen];
+    } else {
+      draft.modalStack = [...draft.modalStack, screen];
+    }
+    draft.modalNotice = "";
+  }
+
+  const actions: AppActions = {
+    selectSession(sessionId) {
+      setState((draft) => {
+        const session = draft.sessions.find((candidate) => candidate.id === sessionId);
+        if (!session) return;
+        const currentTime = now();
+        const maxOpened = draft.sessions.reduce(
+          (max, candidate) => Math.max(max, candidate.lastOpenedAt),
+          0,
+        );
+        session.lastOpenedAt = Math.max(currentTime, maxOpened + 1);
+        draft.activeBotId = session.botId;
+        draft.openSessionByBot[session.botId] = session.id;
+        const top = draft.modalStack.at(-1);
+        if (top?.name === "bots") draft.modalStack = [];
+      });
+    },
+
+    selectBotTopSession(botId) {
+      setState((draft) => {
+        if (!draft.bots.some((bot) => bot.id === botId)) return;
+        activateBotTopSession(draft, botId);
+      });
+    },
+
+    setDraft(sessionId, draftText) {
+      setState((draft) => {
+        const session = draft.sessions.find((candidate) => candidate.id === sessionId);
+        if (session) session.draft = draftText;
+      });
+    },
+
+    toggleSessions(botId) {
+      setState((draft) => {
+        const bot = draft.bots.find((candidate) => candidate.id === botId);
+        if (bot) bot.expanded = !bot.expanded;
+      });
+    },
+
+    sendMessage(rawText, explicitSessionId) {
+      const text = rawText.trim();
+      if (!text) return;
+      let started: { botId: string; runId: string; delay: number } | null = null;
+      setState((draft) => {
+        const activeBot = draft.bots.find((bot) => bot.id === draft.activeBotId);
+        if (!activeBot) return;
+        const session = explicitSessionId
+          ? draft.sessions.find((candidate) => candidate.id === explicitSessionId)
+          : getTopSessionForBot(draft, activeBot.id);
+        if (!session) return;
+        const bot = draft.bots.find((candidate) => candidate.id === session.botId);
+        if (!bot || bot.run) return;
+
+        if (looksSensitive(text)) {
+          session.draft = "";
+          draft.toast = "Keep credentials out of this demo.";
+          return;
+        }
+
+        const issue = cloudIssue(draft.cloud[bot.model]);
+        if (issue) {
+          session.blocked = true;
+          session.draft = text;
+          return;
+        }
+
+        session.blocked = false;
+        session.draft = "";
+        draft.toast = null;
+        const currentTime = now();
+
+        const memory = saveMemoryIfNeeded(draft, bot, text, currentTime);
+
+        session.messages.push({
+          id: `msg-${nextId()}`,
+          role: "user",
+          text,
+          createdAt: currentTime,
+        });
+
+        const cli = bot.delegateToCodex;
+        const flight = !cli && /flight|check(?: me)?[ -]?in|seat|boarding/i.test(text);
+        const folder = !cli && !flight && /file|folder|draft|document/i.test(text);
+        const plain =
+          !cli &&
+          !flight &&
+          !folder &&
+          (/^(hi|hello|hey|thanks)[!. ]*$/i.test(text) ||
+            /^(remember|i prefer|i like|i always)\b/i.test(text));
+
+        let replyText = "";
+        let targets: string[] | null = null;
+
+        if (plain) {
+          replyText =
+            memory !== null
+              ? "I’ll keep that in mind."
+              : /^remember\b/i.test(text)
+                ? "No new memory saved. Check your memory settings or use a short, non-sensitive preference."
+                : "I’m here. What would you like to do?";
+        } else {
+          const result = chooseForTask(draft, bot, text, cli, folder);
+          if ("error" in result) {
+            replyText = result.error;
+          } else if ("targets" in result) {
+            targets = result.targets;
+          }
+        }
+
+        let mode: TaskMode = cli ? "cli" : flight ? "flight" : folder ? "folder" : "screen";
+        if (targets) {
+          const names = formatMachineNames(draft.machines, targets);
+          replyText = flight
+            ? `I’ll check you in on ${names} and look for a window seat.`
+            : cli
+              ? `I’ll send this task to Codex on ${names}.`
+              : folder
+                ? `I’ll look in the folders shared on ${names}.`
+                : `I’ll take a look on ${names}.`;
+          const pin = draft.machines.find((machine) => machine.id === bot.pin);
+          if (pin && !targets.includes(pin.id)) {
+            replyText += ` ${pin.name} stays pinned${pin.online ? "." : " but is offline."}`;
+          }
+        } else if (!plain) {
+          mode = "screen";
+        }
+
+        const assistantId = `msg-${nextId()}`;
+        session.messages.push({
+          id: assistantId,
+          role: "assistant",
+          text: replyText,
+          createdAt: currentTime,
+        });
+
+        if (memory) {
+          const receipt: MemoryReceipt = {
+            id: `mr-${nextId()}`,
+            memoryId: memory.id,
+            afterMessageId: assistantId,
+            createdAt: currentTime,
+          };
+          session.memoryReceipts.push(receipt);
+        }
+
+        if (targets) {
+          const copy = TASK_COPY[mode];
+          const runId = `run-${nextId()}`;
+          const delay = durationForStep(1);
+          const run: TaskRun = {
+            id: runId,
+            botId: bot.id,
+            sessionId: session.id,
+            machines: targets,
+            mode,
+            title: copy.title,
+            toolLabel: copy.toolLabel,
+            steps: copy.steps,
+            step: 1,
+            totalSteps: 3,
+            paused: false,
+            startedAt: currentTime,
+            dueAt: currentTime + delay,
+            remainingMs: delay,
+          };
+          for (const machineId of targets) {
+            bot.lastUsed = { ...bot.lastUsed, [machineId]: currentTime };
+          }
+          bot.run = run;
+          started = { botId: bot.id, runId, delay };
+        }
+      });
+      if (started) {
+        const { botId, runId, delay } = started;
+        scheduleRun(botId, runId, delay);
+      }
+    },
+
+    pauseRun(botId) {
+      let clearId: string | null = null;
+      setState((draft) => {
+        const bot = draft.bots.find((candidate) => candidate.id === (botId ?? draft.activeBotId));
+        const run = bot?.run;
+        if (!bot || !run || run.paused) return;
+        const remaining = Math.max(0, run.dueAt - now());
+        run.paused = true;
+        run.remainingMs = remaining;
+        run.dueAt = now();
+        clearId = run.id;
+      });
+      if (clearId) clearRunTimer(clearId);
+    },
+
+    resumeRun(botId) {
+      let resume: { botId: string; runId: string; delay: number } | null = null;
+      setState((draft) => {
+        const bot = draft.bots.find((candidate) => candidate.id === (botId ?? draft.activeBotId));
+        const run = bot?.run;
+        if (!bot || !run || !run.paused) return;
+        const currentTime = now();
+        run.paused = false;
+        run.dueAt = currentTime + run.remainingMs;
+        resume = { botId: bot.id, runId: run.id, delay: run.remainingMs };
+      });
+      if (resume) {
+        const { botId: resumeBotId, runId, delay } = resume;
+        scheduleRun(resumeBotId, runId, delay);
+      }
+    },
+
+    stopRun(botId) {
+      let clearId: string | null = null;
+      setState((draft) => {
+        const bot = draft.bots.find((candidate) => candidate.id === (botId ?? draft.activeBotId));
+        const run = bot?.run;
+        if (!bot || !run) return;
+        clearId = run.id;
+        const session = draft.sessions.find((candidate) => candidate.id === run.sessionId);
+        if (session) {
+          const names = formatMachineNames(draft.machines, run.machines);
+          addTaskReceipt(
+            session,
+            "stopped",
+            `Stopped on ${names}. Any completed steps may still apply.`,
+            now(),
+          );
+        }
+        bot.run = null;
+      });
+      if (clearId) clearRunTimer(clearId);
+    },
+
+    togglePin(botId, machineId) {
+      setState((draft) => {
+        const bot = draft.bots.find((candidate) => candidate.id === botId);
+        const machine = draft.machines.find((candidate) => candidate.id === machineId);
+        if (!bot || !machine || !canUseMachine(machine, botId)) return;
+        bot.pin = bot.pin === machineId ? null : machineId;
+      });
+    },
+
+    setTheme(botId, theme) {
+      setState((draft) => {
+        const bot = draft.bots.find((candidate) => candidate.id === botId);
+        if (bot) bot.theme = theme;
+      });
+    },
+
+    selectModel(botId, connectionId) {
+      const connection = state.cloud[connectionId];
+      if (!connection || cloudIssue(connection)) return false;
+      setState((draft) => {
+        const bot = draft.bots.find((candidate) => candidate.id === botId);
+        if (!bot) return;
+        bot.model = connectionId;
+        for (const session of draft.sessions) {
+          if (session.botId === botId) session.blocked = false;
+        }
+      });
+      return true;
+    },
+
+    setAutoMemory(botId, enabled) {
+      setState((draft) => {
+        const bot = draft.bots.find((candidate) => candidate.id === botId);
+        if (bot) bot.autoMemory = enabled;
+      });
+    },
+
+    setDelegateToCodex(botId, enabled) {
+      setState((draft) => {
+        const bot = draft.bots.find((candidate) => candidate.id === botId);
+        if (!bot) return;
+        if (enabled) {
+          const available = draft.machines.some(
+            (machine) => canUseMachine(machine, botId) && machine.online && hasCliAccess(machine),
+          );
+          if (!available) return;
+        }
+        bot.delegateToCodex = enabled;
+      });
+    },
+
+    undoMemory(memoryId) {
+      setState((draft) => {
+        const memory = draft.memories.find((candidate) => candidate.id === memoryId);
+        if (memory) memory.deleted = true;
+      });
+    },
+
+    deleteMemory(memoryId) {
+      setState((draft) => {
+        const memory = draft.memories.find((candidate) => candidate.id === memoryId);
+        if (memory) memory.deleted = true;
+      });
+    },
+
+    restoreMemory(memoryId) {
+      setState((draft) => {
+        const memory = draft.memories.find((candidate) => candidate.id === memoryId);
+        if (memory) memory.deleted = false;
+      });
+    },
+
+    editMemory(memoryId, rawText) {
+      const text = rawText.trim();
+      if (!text || text.length > 300 || memoryBlocked(text)) return false;
+      let edited = false;
+      setState((draft) => {
+        const memory = draft.memories.find((candidate) => candidate.id === memoryId);
+        if (!memory) return;
+        memory.text = text;
+        edited = true;
+      });
+      return edited;
+    },
+
+    openScreen(screen, openOptions) {
+      setState((draft) => {
+        openScreenInternal(draft, screen, openOptions?.replace ?? false);
+      });
+    },
+
+    openRoot(screen) {
+      setState((draft) => {
+        if (screen.name === "pair") ensurePairing(draft);
+        draft.modalStack = [screen];
+        draft.modalNotice = "";
+      });
+    },
+
+    replaceScreen(screen) {
+      setState((draft) => {
+        openScreenInternal(draft, screen, true);
+      });
+    },
+
+    backScreen() {
+      setState((draft) => {
+        draft.modalStack = draft.modalStack.slice(0, -1);
+        draft.modalNotice = "";
+      });
+    },
+
+    closeModal() {
+      setState((draft) => {
+        draft.modalStack = [];
+        draft.modalNotice = "";
+      });
+    },
+
+    openSettingsSection(section, root = false) {
+      setState((draft) => {
+        if (root) {
+          draft.modalStack = [{ name: "settings" }, { name: section }];
+          draft.modalNotice = "";
+          return;
+        }
+        const top = draft.modalStack.at(-1);
+        if (top && (top.name === "memory" || top.name === "model" || top.name === "theme")) {
+          draft.modalStack = [...draft.modalStack.slice(0, -1), { name: section }];
+        } else {
+          draft.modalStack = [...draft.modalStack, { name: section }];
+        }
+        draft.modalNotice = "";
+      });
+    },
+
+    openBotComputers(botId) {
+      setState((draft) => {
+        const targetId = botId ?? draft.activeBotId;
+        if (!draft.bots.some((bot) => bot.id === targetId)) return;
+        activateBotTopSession(draft, targetId);
+        draft.modalStack = [{ name: "botComputers", botId: targetId }];
+        draft.modalNotice = "";
+      });
+    },
+
+    openMachineFromComputers(machineId) {
+      setState((draft) => {
+        const top = draft.modalStack.at(-1);
+        if (top?.name === "computers") {
+          draft.modalStack = [...draft.modalStack, { name: "machine", machineId }];
+        } else {
+          draft.modalStack = [{ name: "computers" }, { name: "machine", machineId }];
+        }
+        draft.modalNotice = "";
+      });
+    },
+
+    openMachineFromBot(botId, machineId) {
+      setState((draft) => {
+        if (!draft.bots.some((bot) => bot.id === botId)) return;
+        if (!draft.machines.some((machine) => machine.id === machineId)) return;
+        activateBotTopSession(draft, botId);
+        draft.modalStack = [
+          { name: "botComputers", botId },
+          { name: "machine", machineId },
+        ];
+        draft.modalNotice = "";
+      });
+    },
+
+    saveMachineAccess(machineId, botAccess) {
+      setState((draft) => {
+        const machine = draft.machines.find((candidate) => candidate.id === machineId);
+        if (!machine) return;
+        const before = new Set(
+          draft.bots.filter((bot) => canUseMachine(machine, bot.id)).map((bot) => bot.id),
+        );
+        machine.botAccess = botAccess;
+        const after = new Set(
+          botAccess === null ? draft.bots.map((bot) => bot.id) : botAccess,
+        );
+        const currentTime = now();
+        for (const bot of draft.bots) {
+          if (!before.has(bot.id) || after.has(bot.id)) continue;
+          if (bot.pin === machineId) {
+            bot.pin = null;
+            const session = sortedSessionsForBot(draft.sessions, bot.id)[0];
+            if (session) {
+              addTaskReceipt(
+                session,
+                "info",
+                `${machine.name} was unpinned because ${bot.name} lost access.`,
+                currentTime,
+              );
+            }
+          }
+          if (bot.run?.machines.includes(machineId)) {
+            const run = bot.run;
+            const remaining = run.machines.filter((id) => id !== machineId);
+            const origin = draft.sessions.find((session) => session.id === run.sessionId);
+            if (remaining.length > 0) {
+              run.machines = remaining;
+              if (origin) {
+                addTaskReceipt(
+                  origin,
+                  "info",
+                  `${bot.name} stopped using ${machine.name}. The task ${run.paused ? "remains paused" : "continues"} on ${formatMachineNames(draft.machines, remaining)}.`,
+                  currentTime,
+                );
+              }
+            } else {
+              clearRunTimer(run.id);
+              if (origin) {
+                addTaskReceipt(
+                  origin,
+                  "stopped",
+                  `${bot.name}’s task stopped because it has no remaining computers.`,
+                  currentTime,
+                );
+              }
+              bot.run = null;
+            }
+          }
+          const available = draft.machines.some(
+            (candidate) =>
+              canUseMachine(candidate, bot.id) && candidate.online && hasCliAccess(candidate),
+          );
+          if (!available) bot.delegateToCodex = false;
+        }
+        draft.modalNotice = "Agent access updated. Local tool permissions are unchanged.";
+        const top = draft.modalStack.at(-1);
+        if (top?.name === "manageAccess") {
+          draft.modalStack = draft.modalStack.slice(0, -1);
+          const below = draft.modalStack.at(-1);
+          if (!below || below.name !== "machine") {
+            draft.modalStack = [...draft.modalStack, { name: "machine", machineId }];
+          }
+        }
+      });
+    },
+
+    addMachineNote(machineId, rawText) {
+      const machine = state.machines.find((candidate) => candidate.id === machineId);
+      const bot = getActiveBot(state);
+      if (!machine || !canUseMachine(machine, bot.id)) return `Unavailable to ${bot.name}`;
+      const text = rawText.trim();
+      if (!text || text.length > 300 || looksSensitive(text)) {
+        return "Enter a short note without credentials.";
+      }
+      setState((draft) => {
+        const target = draft.machines.find((candidate) => candidate.id === machineId);
+        if (!target) return;
+        target.notes.unshift({
+          id: `note-${nextId()}`,
+          machineId,
+          authorBotId: bot.id,
+          text,
+          createdAt: now(),
+        });
+      });
+      return null;
+    },
+
+    startPairing() {
+      setState((draft) => {
+        draft.pairing = {
+          code: String(Math.floor(100000 + Math.random() * 900000)),
+          expiresAt: now() + 600000,
+        };
+      });
+    },
+
+    simulateCodeEntry() {
+      const pairing = state.pairing;
+      if (!pairing || now() >= pairing.expiresAt) {
+        actions.startPairing();
+        return false;
+      }
+      setState((draft) => {
+        draft.pairing = null;
+        const top = draft.modalStack.at(-1);
+        if (top?.name === "pair") {
+          draft.modalStack = [...draft.modalStack.slice(0, -1), { name: "approval" }];
+        } else {
+          draft.modalStack = [...draft.modalStack, { name: "approval" }];
+        }
+        draft.modalNotice = "";
+      });
+      return true;
+    },
+
+    approveComputer(rawShortName, botAccess) {
+      const shortName = rawShortName.trim();
+      if (!/^[a-z][a-z0-9-]{0,15}$/.test(shortName)) {
+        return "Choose a unique, valid short name.";
+      }
+      if (state.machines.some((machine) => machine.id === shortName)) {
+        return "Choose a unique, valid short name.";
+      }
+      let normalizedAccess = botAccess;
+      if (botAccess !== null && state.bots.every((bot) => botAccess.includes(bot.id))) {
+        normalizedAccess = null;
+      }
+      setState((draft) => {
+        if (draft.machines.some((machine) => machine.id === shortName)) return;
+        const machine: Machine = {
+          id: shortName,
+          name: shortName,
+          os: "macOS",
+          online: true,
+          tools: { screen: false, folders: false, commands: false, agentCli: false },
+          botAccess: normalizedAccess,
+          notes: [],
+        };
+        draft.machines.push(machine);
+        const top = draft.modalStack.at(-1);
+        if (top?.name === "approval") {
+          draft.modalStack = [
+            ...draft.modalStack.slice(0, -1),
+            { name: "machine", machineId: shortName },
+          ];
+        } else {
+          draft.modalStack = [...draft.modalStack, { name: "machine", machineId: shortName }];
+        }
+        draft.modalNotice = "";
+      });
+      return null;
+    },
+
+    setGatewayBilling(billing) {
+      setState((draft) => {
+        draft.cloud = updateCloudConnection(draft.cloud, "gateway", { state: billing });
+        resolveBlocked(draft);
+      });
+    },
+
+    setGatewayId(gatewayId) {
+      setState((draft) => {
+        draft.cloud = updateCloudConnection(draft.cloud, "gateway", { gatewayId });
+      });
+    },
+
+    setGatewayModel(model) {
+      setState((draft) => {
+        draft.cloud = updateCloudConnection(draft.cloud, "gateway", {
+          model,
+          gatewayModel: model,
+        });
+      });
+    },
+
+    setChatGptState(nextState) {
+      setState((draft) => {
+        draft.cloud = updateCloudConnection(draft.cloud, "chatgpt", { state: nextState });
+        resolveBlocked(draft);
+      });
+    },
+
+    setCustomState(nextState) {
+      setState((draft) => {
+        const patch: Partial<ModelConnection> = { state: nextState };
+        if (nextState === "stored") patch.keyStored = true;
+        if (nextState === "settings" || nextState === "off") patch.keyStored = false;
+        draft.cloud = updateCloudConnection(draft.cloud, "custom", patch);
+        resolveBlocked(draft);
+      });
+    },
+
+    disconnectConnection(id) {
+      setState((draft) => {
+        const patch: Partial<ModelConnection> =
+          id === "custom" ? { state: "off", keyStored: false } : { state: "off" };
+        draft.cloud = updateCloudConnection(draft.cloud, id, patch);
+        resolveBlocked(draft);
+      });
+    },
+
+    setToast(text) {
+      setState((draft) => {
+        draft.toast = text;
+      });
+    },
+
+    dispatch(event) {
+      if (event.type === "task.paused") actions.pauseRun(event.botId);
+      else if (event.type === "task.resumed") actions.resumeRun(event.botId);
+      else if (event.type === "task.stopped" || event.type === "task.completed") {
+        actions.stopRun(event.botId);
+      } else if (event.type === "memory.undone") actions.undoMemory(event.memoryId);
+      else if (event.type === "memory.restored") actions.restoreMemory(event.memoryId);
+      else if (event.type === "cloud.updated") {
+        setState((draft) => {
+          draft.cloud = { ...draft.cloud, [event.connection.id]: event.connection };
+          resolveBlocked(draft);
+        });
+      } else if (event.type === "machine.status") {
+        setState((draft) => {
+          const machine = draft.machines.find((candidate) => candidate.id === event.machineId);
+          if (machine) machine.online = event.online;
+        });
+      } else if (event.type === "machine.note.added") {
+        setState((draft) => {
+          const machine = draft.machines.find((candidate) => candidate.id === event.machineId);
+          if (machine) machine.notes.unshift(event.note);
+        });
+      } else if (event.type === "machine.access") {
+        actions.saveMachineAccess(event.machineId, event.botAccess);
+      } else if (event.type === "machine.paired") {
+        setState((draft) => {
+          if (!draft.machines.some((machine) => machine.id === event.machine.id)) {
+            draft.machines.push(event.machine);
+          }
+        });
+      }
+    },
+
+    destroy() {
+      for (const timer of timers.values()) scheduler.clearTimeout(timer);
+      timers.clear();
+      listeners.clear();
+    },
+  };
+
+  return {
+    ...actions,
+    getState: () => state,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
+
+export function usageStateForBot(bot: Bot, machineId: string): "working" | "paused" | null {
+  if (!bot.run || !bot.run.machines.includes(machineId)) return null;
+  return bot.run.paused ? "paused" : "working";
+}
+
+export function modelStatusForConnection(connection: ModelConnection): string {
+  return statusOf(connection);
+}
+
+export function machineById(state: AppState, machineId: string): Machine | undefined {
+  return state.machines.find((machine) => machine.id === machineId);
+}
+
+export function memoryById(state: AppState, memoryId: string): MemoryItem | undefined {
+  return state.memories.find((memory) => memory.id === memoryId);
+}
+
+export function issueForBot(state: AppState, bot: Bot): string {
+  return cloudIssue(state.cloud[bot.model]);
+}

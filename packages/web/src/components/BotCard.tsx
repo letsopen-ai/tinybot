@@ -1,0 +1,122 @@
+import type { CSSProperties } from "react";
+import { Button } from "@/components/ui/button";
+import { useAppState, useAppStore } from "@/lib/AppContext";
+import {
+  computersForBot,
+  sortedSessionsForBot,
+  type Bot,
+} from "@/lib/api";
+import { usageStateForBot } from "@/lib/store";
+import { getBotTheme } from "@/lib/theme";
+import { cn } from "@/lib/utils";
+import { Icon } from "./Icon";
+import { computerGlyph, Stamp } from "./BotBits";
+
+export const COMPUTER_ICON_LIMIT = 4;
+
+export function BotCard({ bot }: { bot: Bot }) {
+  const store = useAppStore();
+  const state = useAppState();
+  const selected = state.activeBotId === bot.id;
+  const sessions = sortedSessionsForBot(state.sessions, bot.id);
+  const preferredSessionId = state.openSessionByBot[bot.id];
+  const activeSessionId = selected ? (preferredSessionId ?? sessions[0]?.id) : undefined;
+  const visibleSessions = bot.expanded ? sessions : sessions.slice(0, 1);
+  const moreCount = Math.max(0, sessions.length - 1);
+  const computers = computersForBot(state.machines, state.bots, bot.id);
+  const shown = computers.slice(0, COMPUTER_ICON_LIMIT);
+  const extra = computers.length - shown.length;
+  const accent = getBotTheme(bot.theme).hex;
+
+  return (
+    <section
+      className={cn("botCard", selected && "selected")}
+      aria-label={bot.name}
+      style={{ "--bot-accent": accent } as CSSProperties}
+    >
+      <div className="botInfo">
+        <Stamp bot={bot} size={25} />
+        <div className="grow">
+          <b>{bot.name}</b>
+          <small>{bot.role}</small>
+        </div>
+        {bot.run ? (
+          <small className="botRunStatus" data-status={bot.id}>
+            {bot.run.paused ? "Paused" : "Working"}
+          </small>
+        ) : null}
+      </div>
+
+      <div data-sessions={bot.id}>
+        {visibleSessions.map((session) => {
+          const open = selected && session.id === activeSessionId;
+          return (
+            <Button
+              key={session.id}
+              className="session"
+              aria-label={`Open ${session.title} with ${bot.name}`}
+              aria-current={open ? "true" : undefined}
+              onPress={() => store.selectSession(session.id)}
+            >
+              <Icon name="chat" size={18} />
+              <span className="grow">{session.title}</span>
+              {open ? <Icon name="check" size={17} /> : null}
+            </Button>
+          );
+        })}
+        {moreCount > 0 ? (
+          <Button
+            key="expand"
+            className="expandSessions"
+            aria-expanded={bot.expanded}
+            aria-label={`${bot.expanded ? "Show fewer" : "Show all"} sessions for ${bot.name}`}
+            onPress={() => store.toggleSessions(bot.id)}
+          >
+            <Icon name="down" size={17} />
+            <span>
+              {bot.expanded
+                ? "Show fewer"
+                : `${moreCount} more session${moreCount === 1 ? "" : "s"}`}
+            </span>
+          </Button>
+        ) : null}
+      </div>
+
+      {computers.length === 0 ? (
+        <small className="noComputers">No computer access</small>
+      ) : (
+        <div
+          className="computerIcons"
+          role="group"
+          aria-label={`Computers for ${bot.name}`}
+          style={{ "--use-accent": accent } as CSSProperties}
+        >
+          {shown.map((machine) => {
+            const usage = usageStateForBot(bot, machine.id);
+            const usageLabel = usage === "paused" ? "Paused" : usage === "working" ? "Working" : "";
+            return (
+              <Button
+                key={machine.id}
+                className="computerIcon"
+                data-use={usageLabel}
+                aria-label={`${machine.name} for ${bot.name}${usageLabel ? ` · In use · ${usageLabel}` : ""}`}
+                onPress={() => store.openMachineFromBot(bot.id, machine.id)}
+              >
+                <Icon name={computerGlyph(machine)} size={20} />
+              </Button>
+            );
+          })}
+          {extra > 0 ? (
+            <Button
+              className="computerIcon moreComputers"
+              aria-label={`Show all computers for ${bot.name} (+${extra} more)`}
+              onPress={() => store.openBotComputers(bot.id)}
+            >
+              +{extra}
+            </Button>
+          ) : null}
+        </div>
+      )}
+    </section>
+  );
+}

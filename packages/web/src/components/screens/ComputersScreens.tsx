@@ -1,0 +1,475 @@
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { useAppState, useAppStore } from "@/lib/AppContext";
+import {
+  accessHint,
+  accessSummary,
+  canUseMachine,
+  GROUPS,
+  GROUP_ICONS,
+  machineToolSummary,
+} from "@/lib/api";
+import { getActiveBot, getBot, getBotComputers } from "@/lib/store";
+import { BotCard } from "../BotCard";
+import { computerGlyph, Stamp, UsageMarks } from "../BotBits";
+import { Icon, type IconName } from "../Icon";
+
+export function BotsSheetBody() {
+  const state = useAppState();
+  return (
+    <div className="sheetCards">
+      {state.bots.map((bot) => (
+        <BotCard key={bot.id} bot={bot} />
+      ))}
+    </div>
+  );
+}
+
+export function ConnectionsScreen({ forBotId }: { forBotId?: string }) {
+  const state = useAppState();
+  const store = useAppStore();
+  const bot = forBotId ? getBot(state, forBotId) : null;
+  const list = bot ? getBotComputers(state, bot.id) : state.machines;
+  const pinned = bot ? state.machines.find((machine) => machine.id === bot.pin) : undefined;
+
+  function openMachine(machineId: string): void {
+    if (bot) store.openMachineFromBot(bot.id, machineId);
+    else store.openMachineFromComputers(machineId);
+  }
+
+  return (
+    <>
+      <p>
+        {bot
+          ? `${bot.name} can use several computers per task. A pin marks ${bot.name}’s preference; the bot may still use another allowed computer when a task needs it.`
+          : "All bots can use paired computers by default. Each bot picks its preferred computer in its own list."}
+      </p>
+      {bot && pinned ? (
+        <div className="pinStatus">
+          <Icon name="pin" size={15} />
+          <span>
+            Pinned for {bot.name}: <b>{pinned.name}</b>
+          </span>
+        </div>
+      ) : null}
+
+      {list.map((machine) => {
+        const pinnedThis = bot ? bot.pin === machine.id : false;
+        const status = `${machine.online ? "Online" : `Offline · ${machine.lastSeenHoursAgo ?? 4}h ago`} · ${machine.os}`;
+        return (
+          <div className="connection" key={machine.id}>
+            <div className="computerRow">
+              <button
+                type="button"
+                className="row"
+                aria-label={`${machine.name}, ${
+                  machine.online
+                    ? "Online"
+                    : `Offline, last seen ${machine.lastSeenHoursAgo ?? 4} hours ago`
+                }, ${machine.os}`}
+                onClick={() => openMachine(machine.id)}
+              >
+                <span className="tile">
+                  <Icon name={computerGlyph(machine)} size={21} />
+                </span>
+                <span className="grow">
+                  <b>{machine.name}</b>
+                  <small>{status}</small>
+                  <UsageMarks machineId={machine.id} />
+                </span>
+              </button>
+              {bot ? (
+                <Button
+                  className={`pill pin${pinnedThis ? " on" : ""}`}
+                  aria-label={
+                    pinnedThis
+                      ? `Unpin ${machine.name} for ${bot.name}`
+                      : `Pin ${machine.name} for ${bot.name}`
+                  }
+                  onPress={() => store.togglePin(bot.id, machine.id)}
+                >
+                  <Icon name="pin" size={16} />
+                  <span>{pinnedThis ? "Pinned" : "Pin"}</span>
+                </Button>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              className="accessLine"
+              onClick={() => openMachine(machine.id)}
+            >
+              <Icon name="lock" size={15} />
+              <span className="grow">{accessSummary(machine.botAccess, state.bots)}</span>
+              <Icon name="right" size={15} />
+            </button>
+            <button
+              type="button"
+              className="tools"
+              aria-label={`View ${machine.name} permissions`}
+              onClick={() => openMachine(machine.id)}
+            >
+              <span className="grow">{machineToolSummary(machine)}</span>
+              <Icon name="right" size={15} />
+            </button>
+          </div>
+        );
+      })}
+
+      {bot && list.length === 0 ? (
+        <div className="notice">{bot.name} has no computer access.</div>
+      ) : null}
+
+      {bot ? (
+        <Button className="pill wide" onPress={() => store.openRoot({ name: "computers" })}>
+          All computers
+          <Icon name="right" size={16} />
+        </Button>
+      ) : (
+        <Button
+          className="pill primary wide"
+          onPress={() => store.openScreen({ name: "pair" })}
+        >
+          <Icon name="plus" size={18} />
+          Add computer
+        </Button>
+      )}
+    </>
+  );
+}
+
+const TOOL_KEYS = ["screen", "folders", "commands", "agentCli"] as const;
+
+function toolBadge(machine: { tools: Record<(typeof TOOL_KEYS)[number], boolean> }, index: number): string {
+  const key = TOOL_KEYS[index]!;
+  const on = machine.tools[key];
+  if (!on) return "Off";
+  if (index === 1) return machine.tools.agentCli ? "Read & write" : "Read only";
+  if (index === 3) return "Codex";
+  return "On";
+}
+
+export function MachineDetailScreen({ machineId }: { machineId: string }) {
+  const state = useAppState();
+  const store = useAppStore();
+  const machine = state.machines.find((candidate) => candidate.id === machineId);
+  const bot = getActiveBot(state);
+  if (!machine) return null;
+  const allowed = canUseMachine(machine, bot.id);
+
+  return (
+    <>
+      {state.modalNotice ? (
+        <div className="notice" role="status">
+          {state.modalNotice}
+        </div>
+      ) : null}
+      <p>
+        {machine.os} · {machine.id} ·{" "}
+        {machine.online
+          ? "Online"
+          : `Offline · Last report ${machine.lastSeenHoursAgo ?? 4}h ago`}
+      </p>
+      <UsageMarks machineId={machine.id} />
+      {allowed ? (
+        <button
+          type="button"
+          className="row"
+          onClick={() => store.openScreen({ name: "machineNotes", machineId: machine.id })}
+        >
+          <span className="tile">
+            <Icon name="note" size={21} />
+          </span>
+          <span className="grow">
+            <b>Machine notes</b>
+            <small>Shared with agents that can use {machine.name}</small>
+          </span>
+          <Icon name="right" size={17} />
+        </button>
+      ) : (
+        <p>Unavailable to {bot.name}</p>
+      )}
+      <button
+        type="button"
+        className="row"
+        onClick={() => store.openScreen({ name: "manageAccess", machineId: machine.id })}
+      >
+        <span className="tile">
+          <Icon name="lock" size={21} />
+        </span>
+        <span className="grow">
+          <b>Manage agent access</b>
+          <small>{accessSummary(machine.botAccess, state.bots)}</small>
+        </span>
+        <Icon name="right" size={17} />
+      </button>
+
+      <h3>Local permissions</h3>
+      <p>
+        Read-only here. All four groups start off. Change them only in the tinyBot desktop app on{" "}
+        {machine.name}.
+      </p>
+      <div className="list">
+        {GROUPS.map((group, index) => {
+          const badge = toolBadge(machine, index);
+          const on = machine.tools[TOOL_KEYS[index]!];
+          return (
+            <div className="row" key={group}>
+              <Icon name={GROUP_ICONS[index] as IconName} size={21} />
+              <b className="grow">{group}</b>
+              <span className={`badge${on ? " on" : ""}`}>{badge}</span>
+            </div>
+          );
+        })}
+      </div>
+      <p>
+        {machine.online
+          ? "Derived from tools reported by the desktop app."
+          : "Showing the last reported tools. Offline actions are never queued."}{" "}
+        Paths, app rules and command lists stay on this computer.
+      </p>
+    </>
+  );
+}
+
+export function MachineNotesScreen({ machineId }: { machineId: string }) {
+  const state = useAppState();
+  const store = useAppStore();
+  const machine = state.machines.find((candidate) => candidate.id === machineId);
+  const bot = getActiveBot(state);
+  const [text, setText] = useState("");
+  const [error, setError] = useState("");
+
+  if (!machine) return null;
+  if (!canUseMachine(machine, bot.id)) return <p>Unavailable to {bot.name}</p>;
+
+  function submit(): void {
+    if (!machine) return;
+    const result = store.addMachineNote(machine.id, text);
+    if (result) {
+      setError(result);
+    } else {
+      setError("");
+      setText("");
+    }
+  }
+
+  return (
+    <>
+      <h3>{machine.name}</h3>
+      <p>
+        Agents with access to this computer can read and add notes here. Keep credentials out of
+        notes.
+      </p>
+      {machine.notes.length === 0 ? <p>No notes yet.</p> : null}
+      {machine.notes.map((note) => {
+        const author = state.bots.find((candidate) => candidate.id === note.authorBotId);
+        return (
+          <div className="item" key={note.id}>
+            <div className="author">
+              {author ? (
+                <span className="authorStamp">
+                  <Stamp bot={author} size={14} />
+                </span>
+              ) : null}
+              <b>{author?.name ?? note.authorBotId}</b>
+              {note.example ? <small>Example</small> : null}
+            </div>
+            {note.text}
+          </div>
+        );
+      })}
+      <label className="newNote">
+        New note as {bot.name}
+        <textarea
+          id="note"
+          maxLength={300}
+          placeholder="What’s on this computer?"
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+        />
+      </label>
+      {error ? (
+        <p id="error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      <Button className="pill primary wide" onPress={submit}>
+        Add note
+      </Button>
+    </>
+  );
+}
+
+export function ManageAccessScreen({ machineId }: { machineId: string }) {
+  const state = useAppState();
+  const store = useAppStore();
+  const machine = state.machines.find((candidate) => candidate.id === machineId);
+  const [selected, setSelected] = useState<Set<string>>(() => {
+    if (!machine) return new Set();
+    return new Set(
+      state.bots.filter((bot) => canUseMachine(machine, bot.id)).map((bot) => bot.id),
+    );
+  });
+
+  if (!machine) return null;
+
+  const access =
+    selected.size === state.bots.length
+      ? null
+      : state.bots.filter((bot) => selected.has(bot.id)).map((bot) => bot.id);
+
+  function toggle(botId: string): void {
+    setSelected((previous) => {
+      const next = new Set(previous);
+      if (next.has(botId)) next.delete(botId);
+      else next.add(botId);
+      return next;
+    });
+  }
+
+  return (
+    <>
+      <p>{machine.name} · Selecting everyone includes future agents.</p>
+      <h3>Allowed agents</h3>
+      <p id="accessHint" role="status">
+        {accessHint(access)}
+      </p>
+      {state.bots.map((bot) => (
+        <label className="row" key={bot.id}>
+          <input
+            type="checkbox"
+            name="agent"
+            value={bot.id}
+            checked={selected.has(bot.id)}
+            onChange={() => toggle(bot.id)}
+          />
+          {bot.name}
+        </label>
+      ))}
+      <p>
+        Removing access clears that agent’s pin and ends access to machine notes. Local tool
+        permissions stay unchanged.
+      </p>
+      {state.bots.some((bot) => bot.run?.machines.includes(machine.id)) ? (
+        <p>
+          Removing access stops that agent’s work here. The task continues on any remaining
+          computers.
+        </p>
+      ) : null}
+      <Button
+        className="pill primary wide"
+        onPress={() => store.saveMachineAccess(machine.id, access)}
+      >
+        Save access
+      </Button>
+    </>
+  );
+}
+
+export function PairScreen() {
+  const state = useAppState();
+  const store = useAppStore();
+  const pairing = state.pairing;
+  return (
+    <>
+      <p>
+        Install tinyBot on the new computer. In its tray menu, choose Pair and enter this one-time
+        code.
+      </p>
+      {pairing ? (
+        <div className="code">
+          {pairing.code.slice(0, 3)} {pairing.code.slice(3)}
+          <small>Valid for 10 minutes</small>
+        </div>
+      ) : (
+        <div className="code">
+          ------
+          <small>Valid for 10 minutes</small>
+        </div>
+      )}
+      <p>This demo simulates entering the code in the desktop app on a new Mac.</p>
+      <Button
+        className="pill primary wide"
+        onPress={() => {
+          if (!pairing) store.startPairing();
+          else store.simulateCodeEntry();
+        }}
+      >
+        Simulate code entry
+      </Button>
+    </>
+  );
+}
+
+export function ApprovalScreen() {
+  const state = useAppState();
+  const store = useAppStore();
+  const [shortName, setShortName] = useState(`mac${Math.max(0, state.machines.length - 1)}`);
+  const [selected, setSelected] = useState<Set<string>>(
+    () => new Set(state.bots.map((bot) => bot.id)),
+  );
+  const [error, setError] = useState("");
+
+  const access =
+    selected.size === state.bots.length
+      ? null
+      : state.bots.filter((bot) => selected.has(bot.id)).map((bot) => bot.id);
+
+  function toggle(botId: string): void {
+    setSelected((previous) => {
+      const next = new Set(previous);
+      if (next.has(botId)) next.delete(botId);
+      else next.add(botId);
+      return next;
+    });
+  }
+
+  return (
+    <>
+      <p>Pending · macOS desktop app</p>
+      <label>
+        Short name
+        <input
+          id="shortname"
+          value={shortName}
+          maxLength={16}
+          onChange={(event) => setShortName(event.target.value)}
+        />
+      </label>
+      <p>Start with a lowercase letter. Use up to 16 lowercase letters, numbers or hyphens.</p>
+      <h3>Allowed agents</h3>
+      <p id="accessHint" role="status">
+        {accessHint(access)}
+      </p>
+      {state.bots.map((bot) => (
+        <label className="row" key={bot.id}>
+          <input
+            type="checkbox"
+            name="agent"
+            value={bot.id}
+            checked={selected.has(bot.id)}
+            onChange={() => toggle(bot.id)}
+          />
+          {bot.name}
+        </label>
+      ))}
+      <p>
+        All four tool groups stay off until you enable them in the tinyBot desktop app on this Mac.
+      </p>
+      {error ? (
+        <p id="error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      <Button
+        className="pill primary wide"
+        onPress={() => {
+          const result = store.approveComputer(shortName, access);
+          setError(result ?? "");
+        }}
+      >
+        Approve computer
+      </Button>
+    </>
+  );
+}

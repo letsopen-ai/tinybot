@@ -1,0 +1,147 @@
+import { useAppState, useAppStore } from "@/lib/AppContext";
+import type { AppState, Screen } from "@/lib/api";
+import { getBot } from "@/lib/store";
+import { Sheet } from "./ui/sheet";
+import {
+  ApprovalScreen,
+  BotsSheetBody,
+  ConnectionsScreen,
+  MachineDetailScreen,
+  MachineNotesScreen,
+  ManageAccessScreen,
+  PairScreen,
+} from "./screens/ComputersScreens";
+import {
+  ChatGptSignInScreen,
+  CloudScreen,
+  CustomReplaceScreen,
+  MemoryEditScreen,
+  MemoryScreen,
+  MemorySourceScreen,
+  ModelScreen,
+  SettingsScreen,
+  ThemeScreen,
+} from "./screens/SettingsScreens";
+import { Icon } from "./Icon";
+
+function titleForScreen(screen: Screen, state: AppState): string {
+  switch (screen.name) {
+    case "bots":
+      return "Bots and sessions";
+    case "computers":
+      return "Computers";
+    case "botComputers":
+      return `Computers for ${getBot(state, screen.botId).name}`;
+    case "machine":
+      return state.machines.find((machine) => machine.id === screen.machineId)?.name ?? "Computer";
+    case "machineNotes":
+      return "Machine notes";
+    case "manageAccess":
+      return "Manage agent access";
+    case "settings":
+    case "memory":
+    case "model":
+    case "theme":
+      return "Settings";
+    case "cloud":
+      return state.cloud[screen.connectionId].name;
+    case "chatgptSignIn":
+      return state.cloud.chatgpt.name;
+    case "customReplace":
+      return state.cloud.custom.name;
+    case "memorySource":
+      return "Source message";
+    case "memoryEdit":
+      return "Edit memory";
+    case "pair":
+      return "Add computer";
+    case "approval":
+      return "Approve computer";
+    default:
+      return "tinyBot";
+  }
+}
+
+function bodyForScreen(screen: Screen) {
+  switch (screen.name) {
+    case "bots":
+      return <BotsSheetBody />;
+    case "computers":
+      return <ConnectionsScreen />;
+    case "botComputers":
+      return <ConnectionsScreen forBotId={screen.botId} />;
+    case "machine":
+      return <MachineDetailScreen machineId={screen.machineId} />;
+    case "machineNotes":
+      return <MachineNotesScreen machineId={screen.machineId} />;
+    case "manageAccess":
+      return <ManageAccessScreen machineId={screen.machineId} />;
+    case "settings":
+      return <SettingsScreen />;
+    case "memory":
+      return <MemoryScreen />;
+    case "model":
+      return <ModelScreen />;
+    case "theme":
+      return <ThemeScreen />;
+    case "cloud":
+      return <CloudScreen connectionId={screen.connectionId} />;
+    case "chatgptSignIn":
+      return <ChatGptSignInScreen />;
+    case "customReplace":
+      return <CustomReplaceScreen />;
+    case "memorySource":
+      return <MemorySourceScreen memoryId={screen.memoryId} />;
+    case "memoryEdit":
+      return <MemoryEditScreen memoryId={screen.memoryId} />;
+    case "pair":
+      return <PairScreen />;
+    case "approval":
+      return <ApprovalScreen />;
+    default:
+      return null;
+  }
+}
+
+export function ModalHost() {
+  const state = useAppState();
+  const store = useAppStore();
+  const screen = state.modalStack.at(-1);
+  if (!screen) return null;
+  const showBack = state.modalStack.length > 1;
+  const isCloudDetail =
+    screen.name === "cloud" || screen.name === "chatgptSignIn" || screen.name === "customReplace";
+
+  return (
+    <Sheet
+      isOpen
+      onOpenChange={(open) => {
+        if (!open) store.closeModal();
+      }}
+      className={isCloudDetail ? "cloudDetail" : undefined}
+    >
+      <div className="modalHead">
+        {showBack ? (
+          <button
+            type="button"
+            className="round"
+            aria-label="Back"
+            onClick={() => store.backScreen()}
+          >
+            <Icon name="back" size={19} />
+          </button>
+        ) : null}
+        <h2 id="modal-title">{titleForScreen(screen, state)}</h2>
+        <button
+          type="button"
+          className="round"
+          aria-label="Close"
+          onClick={() => store.closeModal()}
+        >
+          <Icon name="x" size={19} />
+        </button>
+      </div>
+      <div className="content">{bodyForScreen(screen)}</div>
+    </Sheet>
+  );
+}
