@@ -1,6 +1,6 @@
 # tinyBot documentation
 
-Design, the clickable prototype, research, and questions that are still open. Dates below use Asia/Shanghai.
+Design, the clickable prototype, research, Phase 0 validation reports, and the decision record. Dates below use Asia/Shanghai.
 
 ## How to read this
 
@@ -9,8 +9,9 @@ Read the documents in this order. A later decision does not rewrite an earlier d
 1. **[Design v7](design/v7/design-v7.md)** (locked 10 December 2026) is the architecture. The file in this repository is a complete English translation. The Chinese source is not stored here. The translation does not change v7’s decisions.
 2. **[Product requirements](design/prd.md)** carry the product through 15 December 2026, including the prototype.
 3. **[Addendum, 16 December 2026](design/addendum-2026-12-16.md)** records Chen’s decisions since v7. Where a decision changes v7, the addendum takes precedence for that point only.
+4. **[Phase 0 decisions](decisions/phase0-decisions.md)** (locked 18 December 2026) records the four decision groups adopted after the [Phase 0 validation reports](#validation-reports).
 
-Research recommendations are not decisions. SkyDive v3 says Chen has made no decisions on those proposals.
+Research recommendations are not decisions unless a dated decision record adopts them. SkyDive v3 says Chen has made no decisions on its proposals; [Phase 0 decisions](decisions/phase0-decisions.md) later adopts only the v1 scope choice and keeps SkyDive v3 Phase 1 proposals staged for post-v1 and Live Mode in research.
 
 ## Decisions Chen has made
 
@@ -35,6 +36,15 @@ The v7 text is left as it was locked. These points in the addendum win:
 | Which computer a chat uses | v7 can omit `machine` when only one machine is allowed, and a bot may set a default machine | The bot chooses for each task. A pin is a preference, not a lock. From 15 December the pin, theme colour, model and memory belong to the bot across its sessions. See the [addendum](design/addendum-2026-12-16.md) |
 | One timeline per bot | [v7 L-timeline](design/v7/design-v7.md) locks one timeline per bot | On 15 December each bot can have several sessions. See [Bot sessions](prototype/notes/BOT-SESSIONS.md) and the [addendum](design/addendum-2026-12-16.md) |
 
+### Phase 0 decisions (18 December 2026)
+
+The owner authorized four locked decision groups in [Phase 0 decisions](decisions/phase0-decisions.md):
+
+- **Interactive reply and control authority (Phase 1).** Approvals, Pause/Stop, Undo/Restore, blocked-send notices, task cards, and receipts render only from Bot DO and Hub DO events. The presentational-only `json-render` catalog is enforced in the Bot DO with prose fallback.
+- **Desktop window, UI shell details, and platform order (Phase 2).** Tray-only Tauri v2 (`2.13.x`) single-process node with **Open tinyBot** launching the owner’s live URL; direct Rust `cua-driver` host with hardened environment flags; React Aria `Sheet`; 4 icons + `+N`; macOS first, Windows second, Linux in preview.
+- **Model connections and wire defaults (Phase 0 and Phase 1).** Allow `@cf/...` IDs; reserve the ChatGPT legacy token for OpenAI only; keep the 1 MiB pre-base64 and 1.6 MiB post-JSON screenshot caps; use static idle pings and trimmed tool-union schemas; harden the Codex CLI template and warn about its read-side scope.
+- **SkyDive v3 scope for v1.** Ship v7, the addendum, and the Phase 0 locks first; stage SkyDive v3 Phase 1 proposals for immediate post-v1; keep Live Mode in research.
+
 ### Other decisions in the addendum
 
 - **Main model.** DeepSeek 4.1 Flash 1214, including interactive replies. The three connections stay.
@@ -49,15 +59,15 @@ The v7 text is left as it was locked. These points in the addendum win:
 
 ## Recommendations, not decisions
 
-Chen has not adopted these.
+Recommendations not adopted by the addendum or the [Phase 0 decisions](decisions/phase0-decisions.md) remain recommendations.
 
-- **UI details still open in the [addendum](design/addendum-2026-12-16.md).** Opus round 6 recommends React Aria’s own `Sheet` on mobile, Tauri v2 `2.13.x`, an **Open tinyBot** tray item instead of a desktop chat window for v1, loading chat from the owner’s live URL, and launching `cua-driver` from the Rust process without Tauri’s shell plugin. Opus also recommends an authority rule for approvals, Pause/Stop, Undo/Restore, notices, task cards and receipts, and a restricted `json-render` catalog checked in the Bot DO.
-- **SkyDive research.** [v3](research/skydive/tinybot-skydive-research-v3.md) (17 December 2026) is the latest report. Its status line says the contents are recommendations only and that Chen has made no decisions on them. [v1](research/skydive/tinybot-skydive-research.md) and [v2](research/skydive/tinybot-skydive-research-v2.md) are earlier versions of that discussion.
+- **Adopted Phase 0 recommendations.** Opus round 6’s UI details (React Aria `Sheet`, Tauri v2 `2.13.x`, **Open tinyBot** launching the live URL, direct Rust `cua-driver` hosting) and Opus’s authority rule and Bot DO reply validation are now decisions, recorded in [Phase 0 decisions](decisions/phase0-decisions.md). They are no longer open recommendations.
+- **SkyDive research.** [v3](research/skydive/tinybot-skydive-research-v3.md) (17 December 2026) is the latest report. Its contents remain recommendations only except where [Phase 0 decisions §4](decisions/phase0-decisions.md#4-skydive-v3-scope-for-v1) locks the v1 scope: v7 plus addendum plus Phase 0 locks ship first, SkyDive v3 Phase 1 proposals are staged for immediate post-v1, and Live Mode stays in research. [v1](research/skydive/tinybot-skydive-research.md) and [v2](research/skydive/tinybot-skydive-research-v2.md) are earlier versions of that discussion.
 - **UI library history.** Files under [research/ui-library/history/](research/ui-library/history/) and [research/skydive/history/](research/skydive/history/) are earlier working papers. The six `tinybot-*.md` reports are the final UI-library reports. Where Chen later chose a library, that choice is in the addendum above, not in the research paper.
 
 ## Open questions
 
-[Open questions](decisions/open-questions.md) collects what the addendum and SkyDive v3 still mark as undecided. Nothing in that list is an accepted decision.
+[Open questions](decisions/open-questions.md) separates items resolved by [Phase 0 decisions](decisions/phase0-decisions.md) from the secondary items that remain genuinely open. Resolved items are listed only as cross-references, not as open questions.
 
 ## What is in this tree
 
@@ -81,7 +91,13 @@ docs/
       history/                       discussion rounds
       sources/                       source snapshots used by the research
   decisions/
-    open-questions.md
+    phase0-decisions.md              locked decisions from the Phase 0 reports
+    open-questions.md                 resolved cross-references and still-open items
+  validation/
+    g-pi-deepseek-report.md           Gate G-pi and DeepSeek three-route matrix
+    g-cua-macos-report.md             Gate G-cua embedded cua-driver on macOS
+    g-net-wss-report.md               Gate G-net outbound WSS and tool union
+    g-agent-cli-report.md             Gate G-agent local CLI delegation
 ```
 
 The PRD and addendum PDFs are the delivered renderings. The Markdown next to them is the text in this repository, with links pointed at these files. A PDF of the English v7 translation is generated from `design/v7/design-v7.md`.
@@ -102,6 +118,13 @@ Open the prototype at [prototype/app/index.html](prototype/app/index.html). It r
 - [v3, latest](research/skydive/tinybot-skydive-research-v3.md)
 - [v2, earlier](research/skydive/tinybot-skydive-research-v2.md)
 - [v1, earlier](research/skydive/tinybot-skydive-research.md)
+
+## Validation reports
+
+- [G-pi and DeepSeek 4.1 Flash 1214](validation/g-pi-deepseek-report.md) — package audit, Gate `G-pi` real-`workerd` results, and the three-route benchmark harness.
+- [G-cua embedded cua-driver on macOS](validation/g-cua-macos-report.md) — direct Rust host, hardened environment, and macOS packaging findings.
+- [G-net outbound WSS and tool union](validation/g-net-wss-report.md) — WebSocket ceiling, DO Hibernation heartbeats, proxying, and two-machine schema measurements.
+- [G-agent local CLI delegation](validation/g-agent-cli-report.md) — `codex exec` and `claude -p` templates, confinement results, and subscription terms notes.
 
 ## Left out of this repository
 

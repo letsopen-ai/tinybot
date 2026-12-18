@@ -1,107 +1,91 @@
 # Open questions
 
-Collected from the [16 December 2026 addendum](../design/addendum-2026-12-16.md) and from [SkyDive research v3](../research/skydive/tinybot-skydive-research-v3.md). Each item is still undecided. A recommendation is not a decision, and nothing below is marked accepted.
+Updated 18 December 2026 (Asia/Shanghai). The four high-impact decision groups from the [16 December 2026 addendum](../design/addendum-2026-12-16.md) and [SkyDive research v3](../research/skydive/tinybot-skydive-research-v3.md) are now locked in [Phase 0 decisions](phase0-decisions.md). This page records which questions those locks resolved and which secondary questions remain genuinely open. A recommendation that was not part of the four locked groups is still not a decision.
 
-SkyDive v3 states: “Recommendations only. Chen has made no decisions on these proposals. Design v7 stays locked.”
+## Resolved by Phase 0 decisions
 
-## From the 16 December 2026 addendum
+The authoritative record, rationale, and Phase 0 report citations are in [Phase 0 decisions](phase0-decisions.md).
 
-### Prototype behaviour awaiting confirmation
+### Interactive reply and control authority (Phase 1)
 
-The addendum says these describe the prototype and that Chen has not confirmed the details. Source: [addendum, “Implementation choices awaiting confirmation”](../design/addendum-2026-12-16.md#implementation-choices-awaiting-confirmation).
+Resolved in [Phase 0 decisions §1](phase0-decisions.md#1-interactive-reply-and-control-authority-phase-1):
 
-- The prototype shows up to four computer icons, then `+N`. Chen asked for a cap and did not specify the number or the overflow control.
-- The demo places never-used computers last in pairing order and counts paused work as active.
-- The prototype sorts sessions by last opened time and keeps separate drafts and blocked-send notices.
-- The demo allows one task per bot, shows it in every session, and returns receipts to the starting session.
+- Opus’s authority rule is adopted. Approvals, Pause/Stop, Undo/Restore, blocked-send notices, task cards, and receipts render only from Bot DO and Hub DO events and never come from the model.
+- The `json-render` catalog is restricted to presentational content. The Bot DO rejects `watch`, `onSuccess`, `onError` action chains, and every action except `REPLY_ACTION`; clicks are checked against the stored reply and treated as user messages; failures fall back to prose.
 
-### Recommendations Chen has not adopted
+This resolves the corresponding “Interactive replies” questions in the [addendum](../design/addendum-2026-12-16.md#open-questions-for-chen) and the Opus authority and reply-validation recommendations in [addendum, “Open recommendations (not decisions)”](../design/addendum-2026-12-16.md#open-recommendations-not-decisions).
 
-Source: [addendum, “Open recommendations (not decisions)”](../design/addendum-2026-12-16.md#open-recommendations-not-decisions). These are Opus recommendations, not decisions.
+### Desktop window, UI shell details, and platform order (Phase 2)
 
-- Use React Aria’s own `Sheet` for the mobile bottom sheet. The shadcn Aria `Drawer` uses Base UI. The Radix `Drawer` uses Vaul, which the review found unmaintained. Opus measured about 9 KB more gzipped JavaScript for the Aria chat and sheet components than for Radix with Vaul (54.3 versus 45.8 KB).
-- Pin the node’s GUI layer to Tauri v2 `2.13.x`.
-- For v1, the tray could offer **Open tinyBot** in the browser or the installed PWA. An optional desktop chat window would have no native permissions. Keep phones on the PWA.
-- Load chat from the owner’s live tinyBot URL learned at pairing, rather than bundling the chat UI.
-- Have the Rust main process launch `cua-driver` directly, without Tauri’s shell plugin.
-- Render approvals, Pause/Stop, Undo/Restore, blocked-send notices, task cards and receipts only from Bot DO and Hub events. Do not let the model generate those controls or records. Opus, round 1, repeated in round 4.
-- Limit the `json-render` catalog to presentational content. In the Bot DO, reject `watch`, `onSuccess` and `onError` action chains, and every action except `REPLY_ACTION`. Check clicks against the stored reply and treat them as user messages. Fall back to prose if the interactive content fails.
+Resolved in [Phase 0 decisions §2](phase0-decisions.md#2-desktop-window-ui-shell-details-and-platform-order-phase-2):
 
-### Questions for Chen
+- Desktop v1 is a tray-only Tauri v2 (`2.13.x`) single-process node. **Open tinyBot** launches the owner’s live tinyBot URL in the browser or installed PWA; there is no bundled chat UI and no v1 desktop chat window.
+- The Rust host launches `cua-driver` directly, without `cua-driver-sdk::EmbeddedCuaDriverHost` and without Tauri’s shell plugin, and passes `CUA_DRIVER_RS_UPDATE_CHECK=0` alongside `DO_NOT_TRACK=1` and `CUA_DRIVER_RS_TELEMETRY_ENABLED=0`.
+- The mobile bottom sheet uses React Aria’s own `Sheet` (not Vaul or Base UI).
+- The computer icon row cap is locked at **4 icons + `+N`** overflow.
+- Platform order is **macOS first**, **Windows second**, **Linux in preview**.
 
-Source: [addendum, “Open questions for Chen”](../design/addendum-2026-12-16.md#open-questions-for-chen).
+This resolves the addendum interface and desktop questions on Tauri version, live-site versus bundled UI, tray item versus desktop chat window, icon cap and overflow, mobile picker implementation, and platform order. It does not settle the unasked secondary details listed under [Still open](#still-open).
 
-**Interface and desktop**
+### Model connections and wire defaults (Phase 0 and Phase 1)
 
-- Should the icon cap be four with `+N` for overflow?
-- Should the mobile picker use React Aria `Sheet` or shadcn’s Aria `Drawer`?
-- Does v1 need a desktop chat window, or is the **Open tinyBot** tray item enough?
-- Should a chat window load the owner’s live site or bundled UI assets?
+Resolved in [Phase 0 decisions §3](phase0-decisions.md#3-model-connections-and-wire-defaults-phase-0-and-phase-1):
+
+- Cloudflare AI Gateway settings allow `@cf/...` model IDs alongside `provider/model`.
+- The ChatGPT legacy subscription token is reserved for OpenAI models only, as a separate fallback.
+- The screenshot downsampler cap stays at `<= 1 MiB` pre-base64 raw bytes plus a `<= 1.6 MiB` post-JSON frame guard.
+- Idle 30-second heartbeats MUST send static `{"t":"ping"}` with no `ts` for zero-wakeup DO Hibernation (`setWebSocketAutoResponse`), and Hub union assembly strips `outputSchema` and `annotations` and truncates tool descriptions to `<= 1 KiB`.
+- The Codex local CLI template passes `-c 'approval_policy="never"'`, `-c 'sandbox_workspace_write.exclude_slash_tmp=true'`, `-c 'sandbox_workspace_write.exclude_tmpdir_env_var=true'`, and `--ignore-user-config --ignore-rules`; the tray UI warns about Codex Seatbelt’s read-side scope.
+
+This resolves SkyDive v3’s `@cf/...` and legacy-token Phase 0 questions and the associated Phase 0 measurement-driven defaults, with citations in [G-pi](../validation/g-pi-deepseek-report.md), [G-net](../validation/g-net-wss-report.md), and [G-agent](../validation/g-agent-cli-report.md).
+
+### SkyDive v3 scope for v1
+
+Resolved in [Phase 0 decisions §4](phase0-decisions.md#4-skydive-v3-scope-for-v1):
+
+- v1 ships v7 plus the 16 December addendum plus the Phase 0 engineering locks first.
+- SkyDive v3’s Phase 1 proposals — short 3–5 action `cua_act` batches, phone and desktop pill approvals, read-only Guide, and labelled Background cursors — are staged as the immediate post-v1 iteration.
+- Live Mode remains in research.
+
+This resolves the v1 scope question. It does not adopt the staged SkyDive proposals as v1 requirements or settle their detailed designs.
+
+## Still open
+
+These secondary items were outside the four locked groups and are not decided by [Phase 0 decisions](phase0-decisions.md).
+
+### Owner validation and release sign-off
+
+- **Consumer CLI subscription terms before public release.** Confirm whether interactive tinyBot-triggered `claude -p` and `codex exec` use fits Anthropic’s and OpenAI’s current terms, including the higher risk of unattended scheduled Routines calling `agent_claude`; see [G-agent report, §5 “Policy, Terms & Subscription Compliance Notes for Owner Review”](../validation/g-agent-cli-report.md) and the addendum’s local CLI delegation note.
+- **Live DeepSeek 4.1 Flash 1214 peak/off-peak measurements.** The three live routes were skipped for missing credentials. Run the documented benchmark with real keys during Shanghai peak and off-peak windows to capture latency, served model version, vision, native `tool_calls`, `parallel_tool_calls: false`, streaming, and `json-render` compliance; see [G-pi report, §3 “Three-Route Matrix Table”](../validation/g-pi-deepseek-report.md) and [§4 item 3](../validation/g-pi-deepseek-report.md).
+- **Post-deploy live-domain Clash soak.** After deploying `HubDO` to the owner’s Cloudflare custom domain, soak 1–2 nodes under Clash (`DOMAIN-SUFFIX,<domain>,PROXY`) across a macOS sleep/wake cycle and verify automatic reconnect plus `status` re-sync within the backoff window; see [G-net report, §6.3 “Remaining Owner-Side Live Verification”](../validation/g-net-wss-report.md) and criterion 11 in [§2](../validation/g-net-wss-report.md).
+- **macOS production packaging sign-off.** After building and notarizing the Developer ID-signed `tinyBot.app`, grant Accessibility and Screen Recording once to `tinyBot.app`, verify only tinyBot appears in System Settings, and confirm live pixels and the agent cursor; see [G-cua report, §4.6 “Self-Check Raw JSON Outputs”](../validation/g-cua-macos-report.md).
+
+### Prototype details not covered by the locks
+
+- Should never-used computers stay last in pairing order, and should paused work count as active? See [addendum, “Implementation choices awaiting confirmation”](../design/addendum-2026-12-16.md#implementation-choices-awaiting-confirmation) and [computer icons note](../prototype/notes/BOT-COMPUTER-ICONS.md).
+- Should sessions sort by last opened time, and should drafts and blocked-send notices stay separate per session? See [bot sessions note](../prototype/notes/BOT-SESSIONS.md).
+- Should the demo’s one-task-per-bot behaviour, task visibility across every session, and receipts returning to the starting session remain the product rule? See [addendum, “Implementation choices awaiting confirmation”](../design/addendum-2026-12-16.md#implementation-choices-awaiting-confirmation) and [notes](../prototype/notes/NOTES.md).
+
+### Product and model-connection questions
+
+These were listed in the addendum’s [“Open questions for Chen”](../design/addendum-2026-12-16.md#open-questions-for-chen) and [model connection note](../prototype/notes/MODEL-CONNECTIONS.md), and the Phase 0 locks did not answer them:
+
 - Must the node also support running headless, without a GUI?
-- Which platforms come first? Should the order be macOS, Windows, then Linux in preview?
 - Does “lighter” mean a smaller download, lower memory use, or both?
-
-**Interactive replies**
-
-- Should tinyBot adopt the authority rule for controls, notices and receipts?
-- Should the Bot DO enforce the proposed `json-render` catalog, single-action restriction, validation and text fallback?
-
-**Computers and model connections**
-
-- What should happen to a desktop action already in progress when the owner removes that bot’s access? The addendum points at [Agents and machines](../prototype/notes/AGENTS-AND-MACHINES.md).
-- Should a future release offer “use only this computer” as a separate option alongside the preference pin? The addendum points at [Chat pin and machine notes](../prototype/notes/CHAT-PIN-AND-MACHINE-NOTES.md).
+- What should happen to a desktop action already in progress when the owner removes that bot’s access? See [Agents and machines](../prototype/notes/AGENTS-AND-MACHINES.md).
+- Should a future release offer “use only this computer” as a separate option alongside the preference pin? See [Chat pin and machine notes](../prototype/notes/CHAT-PIN-AND-MACHINE-NOTES.md).
 - Should users be able to opt into automatic fallback between connections?
 - Should one account support multiple gateways or key aliases beyond `default`?
 - Which token refresh failures should be retried before requiring reconnection?
 - Should tunnels ever allow plain HTTP? What rules should govern private addresses and redirects for custom endpoints?
 - Should custom headers vary by bot? How should tinyBot choose between Responses and Chat Completions?
 
-The last five are left open by the [model connection note](../prototype/notes/MODEL-CONNECTIONS.md), as the addendum says.
+### SkyDive v3 proposals deferred to post-v1
 
-## From SkyDive research v3
+The v1 scope is settled, but the detailed SkyDive v3 proposals are not v1 requirements. These remain staged for the immediate post-v1 iteration or, for Live Mode, research; see [SkyDive research v3, §7–§9](../research/skydive/tinybot-skydive-research-v3.md):
 
-Source: [tinybot-skydive-research-v3.md](../research/skydive/tinybot-skydive-research-v3.md), 17 December 2026. Section 7 uses **[needs Chen]** for open decisions. Section 9 lists seven decisions for Chen. None of them is recorded as made.
-
-### Phase 0
-
-- Allow `@cf/...` IDs alongside `provider/model` in Gateway settings. (§7, route B)
-- Test the ChatGPT legacy token only with an OpenAI model, as a separate fallback. (§7)
-- If no DeepSeek route supports a workable loop, reopen the model question. (§7)
-
-### Phase 1
-
-- Approval and control: key screenshots in `json-render` cards, receipts, and Pause/Stop, shown on the desktop pill and the phone PWA, with the Hub arbitrating explicit approvals. (§7)
-- Hold until the owner responds or the task times out, then fail closed. Without push, work may stall until the PWA reopens. Task-scoped pre-authorization is a separate consideration, not a decision. (§7)
-- Return an optional observation with the action result. Cache frames locally during active work and send no unsolicited frames. Add a coordinate-space field only if testing warrants it. (§7)
-- Short `cua_act` batches, capped at 3–5 actions, with the Bot DO checks and the node rules in §7.
-- Local safety rules: deny dangerous commands, always ask for sensitive shortcuts, use local heuristics if scoring fails, and check risk words in multiple languages, including Chinese. Keep approvals mandatory for send, pay, delete and credential actions. (§7)
-- Guide and modes: if accessible, extend the macOS driver overlay. Background bots get labelled, coloured cursors. Only the user’s selected read-only Guide may point, label, highlight and clear annotations. (§7)
-
-### Phase 1b and Live Mode
-
-- Apply one rule to local speech and vision: in-process Rust with pinned, checksummed models, or a user-installed loopback service that tinyBot never starts. Review any new bundled non-Rust helper separately. (§7)
-- Let Bot DO TypeScript match fixed commands before inference only with an explicit target or one unambiguous accessible or pinned online machine, preserving Hub dispatch. (§7)
-- Live Mode stays research until five conditions hold. Three of them are marked needs Chen: define desktop collaboration scope given the PRD’s remote-streaming exclusion; approve a realtime connection if the existing one cannot carry it; reconcile the realtime model with the bot-level model rule. (§7)
-
-### Seven decisions v3 leaves with Chen
-
-Source: [v3 §9](../research/skydive/tinybot-skydive-research-v3.md). Quoted as questions, not as outcomes.
-
-1. Accept an OpenAI-only legacy token and allow `@cf/...` Gateway IDs?
-2. Lead Phase 1 and public positioning with the phone owner, omit Drive, and keep shared use with user-selected Guide and voice focus?
-3. Review the v7 tool changes together or separately? The proposed changes are observations with action results, rechecked accessibility numbers, short batches, a coordinate field if justified, explicit Background scope changes, and node-enforced read-only Guide.
-4. Hold approvals until task timeout and accept the no-push stall, or add bounded pre-authorization? Require send, pay, delete and credential prompts? Allow tested URL cues and escalation-only model input?
-5. Can tinyBot modify `cua-driver` and its overlay, and port small MIT Freefall checks and tables with attribution and a pinned commit?
-6. Allow fixed Bot DO commands with a clear machine target and Hub dispatch? Keep vision in the cloud, or allow the local speech options for both, reviewing each bundled non-Rust helper separately?
-7. Keep local desktop collaboration on the five-condition research track, or rule it out permanently?
-
-### Shared recommendations that remain proposals
-
-Source: [v3 §8](../research/skydive/tinybot-skydive-research-v3.md). v3 presents these as overlap between Neon and Opus, not as Chen’s decisions.
-
-- Lead with remote control of paired machines. Keep planning in Pi, dispatch in the Hub, and screen capture tied to steps.
-- Test the two DeepSeek connections first. Keep the legacy token for OpenAI.
-- Put phone approvals, Background, read-only Guide and short checked batches ahead of voice and fixed commands. Keep irreversible actions protected. Models can only add a pause.
-- Prefer the same two local options for speech and vision. Keep Live Mode in research.
-
-v3 also records points the reviewers did not settle with each other: bundled non-Rust helpers, whether Background is one app per session or may switch apps through a checked change of scope, and Round E details that Opus had not yet reviewed. Those remain reviewer positions.
+- Short `cua_act` batches capped at 3–5 actions, with Bot DO checks and node rules.
+- Phone and desktop pill approvals, including the approval hold/timeout policy and whether to add bounded task-scoped pre-authorization; local safety checks and guaranteed prompts for send, pay, delete, and credential actions.
+- Optional observation with action results, coordinate-space field if justified, read-only Guide and its overlay approach, and labelled Background cursors; the G-cua report notes native labelled multi-cursors already exist while Guide drawings would need a separate same-process overlay.
+- Local speech and vision options, fixed Bot DO commands with a clear machine target and Hub dispatch, and permission to modify `cua-driver` or port MIT Freefall checks.
+- Live Mode’s open conditions: desktop collaboration scope, realtime transport choice, and reconciliation with the bot-level model rule.
