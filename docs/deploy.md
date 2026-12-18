@@ -12,6 +12,11 @@ and is safe to run again.
 - A spending limit set in the Cloudflare dashboard under **Billing → Limits**.
 - Node.js 22+ and pnpm 10 installed.
 - Optionally, a custom OpenAI-compatible API endpoint and key.
+- If your Cloudflare login has more than one account, set
+  `CLOUDFLARE_ACCOUNT_ID` to the account ID you want to deploy to. The deploy
+  script stops early without it because `wrangler` cannot prompt for an account
+  in this mode. Run
+  `pnpm --filter @tinybot/cloud exec wrangler whoami` to see account IDs.
 
 ## Deploy
 
@@ -29,11 +34,18 @@ and is safe to run again.
    ```
 
    The script checks your login and account, asks for the public hostname (for
-   example `hub.example.com`), builds the web app, generates and stores the
-   Worker secrets, and deploys on that custom domain with `workers.dev` off.
-   You can pass `--host hub.example.com` instead of typing it, and optionally
-   pass `--custom-api-key` (or set `CUSTOM_API_KEY` in the environment) to store
-   the custom OpenAI-compatible API key.
+   example `hub.example.com`), builds the web app, stores the generated Worker
+   secrets, and deploys on that custom domain with `workers.dev` off. You can
+   pass `--host hub.example.com` instead of typing it, and optionally pass
+   `--custom-api-key` (or set `CUSTOM_API_KEY` in the environment) to store the
+   custom OpenAI-compatible API key.
+
+   After the deploy succeeds, the script generates the one-time bootstrap code
+   locally, stores `BOOTSTRAP_CODE_HASH` on the live Worker (no second deploy is
+   needed), and prints the setup link. If the deploy fails, no bootstrap hash is
+   stored, so you can rerun the same command normally and it will generate and
+   print the link. If storing the bootstrap hash fails, rerun with
+   `--new-bootstrap` to generate and store a fresh code.
 
    The generated secrets are `SESSION_SIGNING_KEY`, `CONNECTOR_MASTER_KEY`,
    optionally `CUSTOM_API_KEY`, and `BOOTSTRAP_CODE_HASH`. Only the bootstrap
@@ -63,14 +75,15 @@ uses the same signed-in cookie:
 
 ## Run it again
 
-Running `pnpm run deploy` again keeps existing secrets and does not sign devices
-out. It deploys the current code on the same custom domain. Use these flags only
+Running `pnpm run deploy` again keeps existing secrets, including
+`BOOTSTRAP_CODE_HASH`, and does not sign devices out. It deploys the current
+code on the same custom domain and prints no setup link. Use these flags only
 when you mean to change state:
 
 - `--dry-run` checks and prints the plan without building, storing secrets, or
   deploying.
-- `--new-bootstrap` stores a new bootstrap hash and prints a new one-time setup
-  link.
+- `--new-bootstrap` stores a new bootstrap hash after the deploy succeeds and
+  prints a new one-time setup link.
 - `--rotate-session-key` replaces `SESSION_SIGNING_KEY` and signs every device
   out.
 - `--rotate-connector-key` replaces `CONNECTOR_MASTER_KEY`.
