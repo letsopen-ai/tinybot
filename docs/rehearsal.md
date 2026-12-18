@@ -9,8 +9,9 @@ table and screenshots.
 
 `pnpm run rehearse` starts everything on `127.0.0.1` only:
 
-- the Worker and web app through `cf dev` (Vite dev server), with throwaway
-  development secrets written to the ignored `packages/cloud/.dev.vars` file;
+- the Worker and web app through `cf dev` in its own `rehearsal` mode, with
+  throwaway development secrets written to the ignored
+  `packages/cloud/.dev.vars.rehearsal` file;
 - a small fake OpenAI-compatible model server on a loopback port, returning
   scripted text and tool calls;
 - a small fake remote MCP server on a loopback port;
@@ -19,15 +20,27 @@ table and screenshots.
   directory, temporary home and file key store;
 - headless Chrome driven over the DevTools protocol for the web steps.
 
-The production address checks are not weakened. A temporary dev entry file,
-generated at `packages/cloud/dev-entry.ts` and selected with `TINYBOT_ENTRY`,
-uses the existing test fetch hooks to redirect two placeholder public HTTPS
-test origins (`https://rehearsal-model.tinybot.test` and
+The production address checks are not weakened. A temporary dev entry file at
+`packages/cloud/rehearsal-dev-entry.ts`, selected with `TINYBOT_ENTRY`, uses
+the existing test fetch hooks to redirect two placeholder public HTTPS test
+origins (`https://rehearsal-model.tinybot.test` and
 `https://rehearsal-mcp.tinybot.test`) to the loopback fake servers. Production
-keeps `src/index.ts` and its public HTTPS-only checks. The generated file and
-`.dev.vars` are ignored by git and removed (or restored) after the run.
+keeps `src/index.ts` and its public HTTPS-only checks, and its `production`
+mode still ignores `TINYBOT_ENTRY`.
 `TINYBOT_PERSIST_STATE` points the Cloudflare Vite plugin at a temporary state
 directory so the repository's `.cloudflare/state` is untouched.
+
+The rehearsal never reads, overwrites or restores a developer's own
+`packages/cloud/.dev.vars` or `dev-entry.ts`. Its secrets and entry files are
+ignored by git, owned only by the rehearsal, and created exclusively; if either
+one already exists the script refuses to start with a clear message instead of
+overwriting it. Cleanup removes only files this run created.
+
+`SIGINT` (Ctrl-C), `SIGTERM` and `SIGHUP` (a closed terminal) run the same
+idempotent cleanup as a normal exit: child process groups (Vite/workerd,
+headless Chrome and the Rust node) are stopped, the rehearsal's own secrets and
+entry files and temporary directory are removed, and the script exits
+non-zero.
 
 The script never launches the tray app, touches the real OS keychain or real
 tinyBot settings folder, starts the real `cua-driver`, installs a login item,

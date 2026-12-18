@@ -122,7 +122,10 @@ export async function startFakeMcpServer({ host = "127.0.0.1", port = 0 } = {}) 
       return calls.slice();
     },
     async close() {
-      await new Promise((resolve) => server.close(resolve));
+      await new Promise((resolve) => {
+        server.close(resolve);
+        server.closeAllConnections?.();
+      });
     },
   };
 }

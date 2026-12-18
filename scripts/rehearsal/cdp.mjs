@@ -25,7 +25,7 @@ export function chromeBinary() {
   throw new Error("No Chrome or Chromium found. Set CHROME_PATH to run the rehearsal.");
 }
 
-export async function launchChrome({ port, userDataDir, width = 1280, height = 900 }) {
+export async function launchChrome({ port, userDataDir, width = 1280, height = 900, onSpawn }) {
   const binary = chromeBinary();
   fs.mkdirSync(userDataDir, { recursive: true });
   const child = spawn(
@@ -51,6 +51,7 @@ export async function launchChrome({ port, userDataDir, width = 1280, height = 9
     ],
     { stdio: ["ignore", "ignore", "pipe"], detached: process.platform !== "win32" },
   );
+  onSpawn?.(child);
   let stderr = "";
   child.stderr.on("data", (chunk) => {
     stderr += chunk.toString();

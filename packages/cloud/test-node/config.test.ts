@@ -117,6 +117,16 @@ describe("cloudflare.config.ts", () => {
     expect(config.worker.env.BOOTSTRAP_CODE_HASH).toEqual({ type: "secret" });
   });
 
+  it("allows the local rehearsal mode to use its own entry and optional secrets", async () => {
+    const config = await loadConfig({ TINYBOT_ENTRY: "rehearsal-dev-entry.ts" }, "rehearsal");
+    expect(config.worker.entrypoint).toBe("rehearsal-dev-entry.ts");
+    expect(config.worker.env.AI).toBeUndefined();
+    expect(config.worker.env.SESSION_SIGNING_KEY).toEqual({ type: "secret" });
+    expect(config.worker.env.CONNECTOR_MASTER_KEY).toEqual({ type: "secret" });
+    expect(config.worker.env.CUSTOM_API_KEY).toEqual({ type: "secret" });
+    expect(config.worker.env.BOOTSTRAP_CODE_HASH).toEqual({ type: "secret" });
+  });
+
   it("ignores TINYBOT_ENTRY outside local development", async () => {
     const production = await loadConfig({ TINYBOT_ENTRY: "dev-entry.ts" }, "production");
     expect(production.worker.entrypoint).toBe("src/index.ts");

@@ -250,10 +250,13 @@ Then start with that entry file:
 TINYBOT_ENTRY=dev-entry.ts pnpm --filter @tinybot/cloud exec cf dev
 ```
 
-`cloudflare.config.ts` uses `TINYBOT_ENTRY` only for local development; the
-default entry is `src/index.ts`, and production keeps the `AI` binding for AI
-Gateway. The full local walk-through with a fake loopback model/MCP server and
-the headless Rust node is in [docs/rehearsal.md](../../docs/rehearsal.md).
+`cloudflare.config.ts` uses `TINYBOT_ENTRY` only for local development and the
+rehearsal mode; the default entry is `src/index.ts`, and production keeps the
+`AI` binding for AI Gateway. The rehearsal script uses a separate
+`.dev.vars.rehearsal` file and `rehearsal-dev-entry.ts` so it never touches
+`.dev.vars` or `dev-entry.ts`. The full local walk-through with a fake loopback
+model/MCP server and the headless Rust node is in
+[docs/rehearsal.md](../../docs/rehearsal.md).
 
 ## Usage, limits and export
 

@@ -204,7 +204,10 @@ export async function startFakeModelServer({ host = "127.0.0.1", port = 0 } = {}
       return requestLog;
     },
     async close() {
-      await new Promise((resolve) => server.close(resolve));
+      await new Promise((resolve) => {
+        server.close(resolve);
+        server.closeAllConnections?.();
+      });
     },
   };
 }

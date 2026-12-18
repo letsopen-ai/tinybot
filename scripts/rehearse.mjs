@@ -44,6 +44,11 @@ const MCP_PUBLIC_URL = `${MCP_PUBLIC_ORIGIN}/mcp`;
 const MEMORY_TEXT = "Rehearsal fact: the bot should use metric units.";
 const BOT_NAME = "Sunny";
 const MACHINE_NAME = "rehearsal-mac";
+const DEV_VARS_MODE = "rehearsal";
+const DEV_VARS_FILE_NAME = `.dev.vars.${DEV_VARS_MODE}`;
+const DEV_ENTRY_FILE_NAME = "rehearsal-dev-entry.ts";
+
+let interruptedBySignal = null;
 
 function log(message) {
   console.log(`[rehearsal] ${message}`);
@@ -89,6 +94,20 @@ function runCommand(command, args, { cwd = ROOT, env = process.env, timeout = 30
 function writeExecutable(file, body) {
   fs.writeFileSync(file, body, { mode: 0o755 });
   fs.chmodSync(file, 0o755);
+}
+
+function writeExclusive(file, content, mode = 0o644) {
+  try {
+    fs.writeFileSync(file, content, { flag: "wx", mode });
+  } catch (error) {
+    if (error && typeof error === "object" && error.code === "EEXIST") {
+      throw new Error(
+        `Rehearsal will not overwrite existing ${path.relative(ROOT, file)}. ` +
+          `Remove it and run again; the rehearsal only owns its own ignored files.`,
+      );
+    }
+    throw error;
+  }
 }
 
 function makeDevEntry({ modelPort, mcpPort }) {
@@ -143,44 +162,165 @@ export default worker;
 
 async function main() {
   const startedAt = Date.now();
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "tinybot-rehearsal-"));
-  const configDir = path.join(tempRoot, "config");
-  const homeDir = path.join(tempRoot, "home");
-  const binDir = path.join(tempRoot, "bin");
-  const projectDir = path.join(tempRoot, "project");
-  const outsideDir = path.join(tempRoot, "outside");
-  const chromeDir = path.join(tempRoot, "chrome");
-  const downloadsDir = path.join(tempRoot, "downloads");
-  const stateDir = path.join(tempRoot, "cloudflare-state");
+  let tempRoot = null;
+  let configDir = null;
+  let homeDir = null;
+  let binDir = null;
+  let projectDir = null;
+  let outsideDir = null;
+  let chromeDir = null;
+  let downloadsDir = null;
+  let stateDir = null;
   const cloudflareGeneratedDir = path.join(CLOUD_DIR, ".cloudflare");
-  const hadCloudflareGeneratedDir = fs.existsSync(cloudflareGeneratedDir);
-  for (const dir of [configDir, homeDir, binDir, projectDir, outsideDir, downloadsDir]) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-  if (SCREENSHOTS_DIR) fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
-
-  const nodeBinary = path.join(
-    process.env.CARGO_TARGET_DIR
-      ? path.resolve(ROOT, process.env.CARGO_TARGET_DIR)
-      : path.join(ROOT, "target"),
-    "debug",
-    "examples",
-    process.platform === "win32" ? "headless.exe" : "headless",
-  );
-  const devVarsPath = path.join(CLOUD_DIR, ".dev.vars");
-  const devEntryPath = path.join(CLOUD_DIR, "dev-entry.ts");
-  const originalDevVars = fs.existsSync(devVarsPath) ? fs.readFileSync(devVarsPath, "utf8") : null;
-  const originalDevEntry = fs.existsSync(devEntryPath) ? fs.readFileSync(devEntryPath, "utf8") : null;
+  let hadCloudflareGeneratedDir = false;
+  const devVarsPath = path.join(CLOUD_DIR, DEV_VARS_FILE_NAME);
+  const devEntryPath = path.join(CLOUD_DIR, DEV_ENTRY_FILE_NAME);
+  let createdDevVars = false;
+  let createdDevEntry = false;
   let cfDev = null;
   let cfLog = "";
   let logFd = null;
   let chrome = null;
+  let chromeChild = null;
   let node = null;
   let modelServer = null;
   let mcpServer = null;
   let page = null;
   let cookie = "";
+  let webUrl = "";
+  let nodeBinary = "";
   const results = [];
+  let cleanupPromise = null;
+
+  async function cleanup() {
+    if (cleanupPromise) return cleanupPromise;
+    cleanupPromise = (async () => {
+      try {
+        if (node) {
+          try {
+            await Promise.race([node.quit(), sleep(2000)]);
+          } catch {
+            // Best effort.
+          }
+          try {
+            await node.kill("SIGKILL");
+          } catch {
+            // Best effort.
+          }
+          node = null;
+        }
+      } catch {
+        // Best effort.
+      }
+      try {
+        if (chrome) await Promise.race([chrome.close(), sleep(2500)]);
+      } catch {
+        // Best effort.
+      }
+      if (chromeChild && chromeChild.exitCode === null) {
+        try {
+          if (process.platform !== "win32") process.kill(-chromeChild.pid, "SIGKILL");
+          else chromeChild.kill("SIGKILL");
+        } catch {
+          // Already gone.
+        }
+      }
+      for (const server of [modelServer, mcpServer]) {
+        try {
+          if (server) await Promise.race([server.close(), sleep(1000)]);
+        } catch {
+          // Best effort.
+        }
+      }
+      if (cfDev) {
+        if (process.platform !== "win32") {
+          try {
+            process.kill(-cfDev.pid, "SIGTERM");
+          } catch {
+            // Already gone.
+          }
+        } else {
+          try {
+            cfDev.kill("SIGTERM");
+          } catch {
+            // Already gone.
+          }
+        }
+        const deadline = Date.now() + 1200;
+        while (cfDev.exitCode === null && Date.now() < deadline) await sleep(50);
+        if (process.platform !== "win32") {
+          try {
+            process.kill(-cfDev.pid, "SIGKILL");
+          } catch {
+            // Already gone.
+          }
+        } else if (cfDev.exitCode === null) {
+          try {
+            cfDev.kill("SIGKILL");
+          } catch {
+            // Already gone.
+          }
+        }
+      }
+      if (logFd !== null) {
+        try {
+          fs.closeSync(logFd);
+        } catch {
+          // Ignore.
+        }
+        logFd = null;
+      }
+      if (createdDevVars) {
+        try {
+          fs.rmSync(devVarsPath, { force: true });
+        } catch {
+          // Best effort.
+        }
+        createdDevVars = false;
+      }
+      if (createdDevEntry) {
+        try {
+          fs.rmSync(devEntryPath, { force: true });
+        } catch {
+          // Best effort.
+        }
+        createdDevEntry = false;
+      }
+      try {
+        if (!hadCloudflareGeneratedDir) {
+          fs.rmSync(cloudflareGeneratedDir, { recursive: true, force: true });
+        }
+      } catch {
+        // Best effort.
+      }
+      try {
+        if (tempRoot) fs.rmSync(tempRoot, { recursive: true, force: true });
+      } catch {
+        // Best effort.
+      }
+    })();
+    return cleanupPromise;
+  }
+
+  async function handleSignal(signal, exitCode) {
+    if (interruptedBySignal) return;
+    interruptedBySignal = signal;
+    log(`received ${signal}; stopping child processes and cleaning up`);
+    try {
+      await cleanup();
+    } finally {
+      process.exit(exitCode);
+    }
+  }
+  process.on("SIGINT", () => {
+    void handleSignal("SIGINT", 130);
+  });
+  process.on("SIGTERM", () => {
+    void handleSignal("SIGTERM", 143);
+  });
+  process.on("SIGHUP", () => {
+    void handleSignal("SIGHUP", 129);
+  });
 
   function record(step, status, note) {
     results.push({ step, status, note });
@@ -206,8 +346,6 @@ async function main() {
       return { status: response.status, data };
     });
   }
-
-  let webUrl = "";
 
   async function refreshCookie() {
     const cookies = await page.cookies();
@@ -293,6 +431,28 @@ async function main() {
   }
 
   try {
+    tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "tinybot-rehearsal-"));
+    configDir = path.join(tempRoot, "config");
+    homeDir = path.join(tempRoot, "home");
+    binDir = path.join(tempRoot, "bin");
+    projectDir = path.join(tempRoot, "project");
+    outsideDir = path.join(tempRoot, "outside");
+    chromeDir = path.join(tempRoot, "chrome");
+    downloadsDir = path.join(tempRoot, "downloads");
+    stateDir = path.join(tempRoot, "cloudflare-state");
+    hadCloudflareGeneratedDir = fs.existsSync(cloudflareGeneratedDir);
+    for (const dir of [configDir, homeDir, binDir, projectDir, outsideDir, downloadsDir]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    if (SCREENSHOTS_DIR) fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
+    nodeBinary = path.join(
+      process.env.CARGO_TARGET_DIR
+        ? path.resolve(ROOT, process.env.CARGO_TARGET_DIR)
+        : path.join(ROOT, "target"),
+      "debug",
+      "examples",
+      process.platform === "win32" ? "headless.exe" : "headless",
+    );
     if (!SKIP_BUILD) {
       log("building web app");
       runCommand("pnpm", ["--filter", "@tinybot/web", "build"], { timeout: 180000 });
@@ -329,23 +489,39 @@ async function main() {
     fs.writeFileSync(path.join(projectDir, "read-me.txt"), "hello from allowed folder\n");
     fs.writeFileSync(path.join(outsideDir, "secret.txt"), "secret outside\n");
 
-    // Throwaway development secrets live only in an ignored file and are restored after.
+    // Never touch a developer's .dev.vars or dev-entry.ts. The rehearsal owns
+    // only its own ignored mode-specific secrets file and entry file, created
+    // exclusively so an existing file makes it refuse to start.
+    for (const owned of [devVarsPath, devEntryPath]) {
+      if (fs.existsSync(owned)) {
+        throw new Error(
+          `Refusing to overwrite existing ${path.relative(ROOT, owned)}. ` +
+            `Remove it and run again; the rehearsal only creates its own ignored files.`,
+        );
+      }
+    }
     const devSecrets = {
       SESSION_SIGNING_KEY: `rehearsal-session-${crypto.randomBytes(24).toString("hex")}`,
       CONNECTOR_MASTER_KEY: `rehearsal-connector-${crypto.randomBytes(24).toString("hex")}`,
       CUSTOM_API_KEY: `rehearsal-custom-${crypto.randomBytes(24).toString("hex")}`,
       BOOTSTRAP_CODE_HASH: sha256Hex(BOOTSTRAP_CODE),
     };
-    fs.writeFileSync(
+    writeExclusive(
       devVarsPath,
       Object.entries(devSecrets)
         .map(([key, value]) => `${key}=${value}`)
         .join("\n") + "\n",
+      0o600,
     );
+    createdDevVars = true;
 
     modelServer = await startFakeModelServer();
     mcpServer = await startFakeMcpServer();
-    fs.writeFileSync(devEntryPath, makeDevEntry({ modelPort: modelServer.port, mcpPort: mcpServer.port }));
+    writeExclusive(
+      devEntryPath,
+      makeDevEntry({ modelPort: modelServer.port, mcpPort: mcpServer.port }),
+    );
+    createdDevEntry = true;
 
     const webPort = await freePort();
     webUrl = `http://${LOCAL_HOST}:${webPort}`;
@@ -361,12 +537,24 @@ async function main() {
     logFd = fs.openSync(cfLogPath, "a");
     cfDev = spawn(
       cfBin,
-      ["dev", "--", "--host", LOCAL_HOST, "--port", String(webPort), "--strictPort"],
+      [
+        "dev",
+        "--mode",
+        DEV_VARS_MODE,
+        "--",
+        "--host",
+        LOCAL_HOST,
+        "--port",
+        String(webPort),
+        "--strictPort",
+        "--mode",
+        DEV_VARS_MODE,
+      ],
       {
         cwd: CLOUD_DIR,
         env: {
           ...process.env,
-          TINYBOT_ENTRY: "dev-entry.ts",
+          TINYBOT_ENTRY: DEV_ENTRY_FILE_NAME,
           TINYBOT_PERSIST_STATE: stateDir,
         },
         stdio: ["ignore", logFd, logFd],
@@ -403,6 +591,9 @@ async function main() {
       userDataDir: chromeDir,
       width: 1280,
       height: 900,
+      onSpawn: (child) => {
+        chromeChild = child;
+      },
     });
     page = await chrome.newPage({ width: 1280, height: 900 });
 
@@ -968,73 +1159,12 @@ async function main() {
     if (SCREENSHOTS_DIR) log(`screenshots written to ${SCREENSHOTS_DIR}`);
     for (const entry of results) log(`${entry.step}. ${entry.status}: ${entry.note}`);
   } finally {
-    try {
-      if (node) await node.quit();
-    } catch {
-      // Best effort.
-    }
-    try {
-      if (chrome) await chrome.close();
-    } catch {
-      // Best effort.
-    }
-    for (const server of [modelServer, mcpServer]) {
-      try {
-        if (server) await server.close();
-      } catch {
-        // Best effort.
-      }
-    }
-    if (cfDev && cfDev.exitCode === null) {
-      try {
-        if (process.platform !== "win32") process.kill(-cfDev.pid, "SIGTERM");
-        else cfDev.kill("SIGTERM");
-      } catch {
-        // Already gone.
-      }
-      await sleep(600);
-      if (cfDev.exitCode === null) {
-        try {
-          if (process.platform !== "win32") process.kill(-cfDev.pid, "SIGKILL");
-          else cfDev.kill("SIGKILL");
-        } catch {
-          // Already gone.
-        }
-      }
-    }
-    if (logFd !== null) {
-      try {
-        fs.closeSync(logFd);
-      } catch {
-        // Ignore.
-      }
-    }
-    try {
-      if (originalDevVars === null) fs.rmSync(devVarsPath, { force: true });
-      else fs.writeFileSync(devVarsPath, originalDevVars);
-    } catch {
-      // Best effort.
-    }
-    try {
-      if (originalDevEntry === null) fs.rmSync(devEntryPath, { force: true });
-      else fs.writeFileSync(devEntryPath, originalDevEntry);
-    } catch {
-      // Best effort.
-    }
-    try {
-      if (!hadCloudflareGeneratedDir) fs.rmSync(cloudflareGeneratedDir, { recursive: true, force: true });
-    } catch {
-      // Best effort.
-    }
-    try {
-      fs.rmSync(tempRoot, { recursive: true, force: true });
-    } catch {
-      // Best effort.
-    }
+    await cleanup();
   }
 }
 
 main().catch((error) => {
+  if (interruptedBySignal) return;
   console.error(`[rehearsal] FAILED: ${error.message}`);
   if (process.env.TINYBOT_REHEARSAL_DEBUG && error.stack) console.error(error.stack);
   process.exitCode = 1;

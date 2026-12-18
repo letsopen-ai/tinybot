@@ -14,7 +14,11 @@ export function startHeadlessNode({
   const child = spawn(
     binary,
     ["--config-dir", configDir, "--home", homeDir, "--bin-dir", binDir, "--hostname", hostname],
-    { cwd, stdio: ["pipe", "pipe", "pipe"] },
+    {
+      cwd,
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: process.platform !== "win32",
+    },
   );
   const lines = [];
   let stderr = "";
@@ -88,10 +92,30 @@ export function startHeadlessNode({
     }
   }
 
+  function killGroup(signal) {
+    if (process.platform !== "win32") {
+      try {
+        process.kill(-child.pid, signal);
+        return;
+      } catch {
+        // Process group is already gone; fall through to the direct child.
+      }
+    }
+    try {
+      child.kill(signal);
+    } catch {
+      // Already gone.
+    }
+  }
+
   async function kill(signal = "SIGKILL") {
     if (child.exitCode === null) {
-      child.kill(signal);
-      await exited;
+      killGroup(signal);
+      await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 1500))]);
+      if (child.exitCode === null) {
+        killGroup("SIGKILL");
+        await exited;
+      }
     }
   }
 
@@ -104,7 +128,7 @@ export function startHeadlessNode({
     }
     await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 1500))]);
     if (child.exitCode === null) {
-      child.kill("SIGKILL");
+      killGroup("SIGKILL");
       await exited;
     }
   }
