@@ -90,13 +90,22 @@ pub async fn execute(
         );
     }
 
-    let resolved_cwd = match authorize_rw_directory(&settings.folders, home_dir, &cwd) {
-        Ok(path) => path,
-        Err(reason) => return tool_error(request, reason),
+    let folders = settings.folders.clone();
+    let home = home_dir.map(Path::to_path_buf);
+    let cwd_for_auth = cwd.clone();
+    let resolved_cwd = match tokio::task::spawn_blocking(move || {
+        authorize_rw_directory(&folders, home.as_deref(), &cwd_for_auth)
+    })
+    .await
+    {
+        Ok(Ok(path)) => path,
+        Ok(Err(reason)) => return tool_error(request, reason),
+        Err(_) => return tool_error(request, "could not authorize working directory"),
     };
-    let Some(program) = resolver.resolve(kind.binary_name()) else {
+    let Some(program) = resolver.resolve_async(kind.binary_name()).await else {
         return tool_error(request, missing_message(kind));
     };
+    let path_env = resolver.path_env();
 
     let timeout_min = settings.agents.timeout_min.max(1);
     let timeout = Duration::from_secs(u64::from(timeout_min) * 60);
@@ -104,14 +113,15 @@ pub async fn execute(
     // Created before the process guard so dropping/aborting the future kills
     // the child first, then removes the temporary output directory.
     let temp = if kind == AgentKind::Codex {
-        match AgentTemp::new() {
-            Ok(temp) => Some(temp),
-            Err(err) => {
+        match tokio::task::spawn_blocking(AgentTemp::new).await {
+            Ok(Ok(temp)) => Some(temp),
+            Ok(Err(err)) => {
                 return tool_error(
                     request,
                     format!("could not create temporary output file for codex: {err}"),
                 );
             }
+            Err(_) => return tool_error(request, "could not create temporary output file"),
         }
     } else {
         None
@@ -126,14 +136,14 @@ pub async fn execute(
         program,
         args,
         cwd: resolved_cwd.clone(),
-        path_env: resolver.path_env(),
+        path_env,
         stdin_data: Some(task.into_bytes()),
         timeout,
         max_output: DEFAULT_MAX_OUTPUT_BYTES,
     };
 
     match run_process(spec, &request.cancel).await {
-        Err(ProcessError::Spawn { source, .. }) => tool_error(
+        Err(ProcessError::Spawn { source }) => tool_error(
             request,
             format!(
                 "could not start {}: {source}. Check that {} is installed and usable on this computer.",
@@ -162,12 +172,17 @@ pub async fn execute(
                 return tool_error(request, unauthenticated_message(kind));
             }
 
-            let final_answer = final_answer(
-                temp.as_ref().map(|temp| temp.path.as_path()),
-                &stdout,
-                &stderr,
-                DEFAULT_MAX_OUTPUT_BYTES,
-            );
+            let codex_output = temp.as_ref().map(|temp| temp.path.clone());
+            let final_answer = tokio::task::spawn_blocking(move || {
+                final_answer(
+                    codex_output.as_deref(),
+                    &stdout,
+                    &stderr,
+                    DEFAULT_MAX_OUTPUT_BYTES,
+                )
+            })
+            .await
+            .unwrap_or_else(|_| "could not read final answer".to_string());
             let code = exit_code
                 .map(|code| code.to_string())
                 .unwrap_or_else(|| "terminated by signal".to_string());

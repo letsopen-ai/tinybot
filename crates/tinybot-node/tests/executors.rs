@@ -104,11 +104,10 @@ impl Fixture {
         engine: &PermissionEngine,
         search_path: Option<OsString>,
     ) -> Arc<LocalExecutor> {
-        let mut local = LocalExecutor::from_engine(engine);
-        if let Some(path) = search_path {
-            local = local.with_search_path(path);
+        match search_path {
+            Some(path) => Arc::new(LocalExecutor::from_engine_with_search_path(engine, path)),
+            None => Arc::new(LocalExecutor::from_engine(engine)),
         }
-        Arc::new(local)
     }
 
     fn test_search_path(&self, extra: &[&str]) -> OsString {
@@ -337,7 +336,7 @@ async fn folder_tools_work_through_node_client() {
     settings.folders[0].mode = FolderMode::Rw;
     fixture.write_settings(&settings);
     let engine = fixture.engine();
-    let local = fixture.local_with_engine(&engine, None);
+    let local = fixture.local_with_engine(&engine, Some(fixture.test_search_path(&[])));
     let policy: Arc<dyn LocalPolicy> = Arc::new(engine);
     let mut node = spawn_and_connect(&fixture, policy, local).await;
 
@@ -385,7 +384,7 @@ async fn folder_tools_work_through_node_client() {
     let leftovers: Vec<_> = fs::read_dir(&fixture.proj)
         .expect("read proj")
         .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().contains("tinybot-tmp"))
+        .filter(|entry| entry.file_name().to_string_lossy().contains("tinybot-"))
         .collect();
     assert!(leftovers.is_empty(), "temporary files left behind");
     let frame = call_tool(
@@ -440,6 +439,93 @@ async fn folder_tools_work_through_node_client() {
     node.handle.shutdown().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn fs_write_preserves_existing_permissions_and_default_for_new_files() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new("fs-perms");
+    // Start with only the rw project folder.
+    let settings = Settings {
+        folders: vec![FolderSettings {
+            alias: "proj".to_string(),
+            path: fixture.proj.to_string_lossy().into_owned(),
+            mode: FolderMode::Rw,
+        }],
+        ..Default::default()
+    };
+    fixture.write_settings(&settings);
+    let engine = fixture.engine();
+    let local = fixture.local_with_engine(&engine, Some(fixture.test_search_path(&[])));
+    let policy: Arc<dyn LocalPolicy> = Arc::new(engine);
+    let mut node = spawn_and_connect(&fixture, policy, local).await;
+
+    let executable = fixture.proj.join("run.sh");
+    fs::write(&executable, "old script").expect("write executable");
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).expect("chmod 0755");
+    let private = fixture.proj.join("private.txt");
+    fs::write(&private, "old private").expect("write private");
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
+
+    for (id, path, content) in [
+        ("c:write-exec", "proj:/run.sh", "new script"),
+        ("c:write-priv", "proj:/private.txt", "new private"),
+    ] {
+        let frame = call_tool(
+            &mut node,
+            id,
+            "fs_write",
+            json!({"path": path, "content": content}),
+        )
+        .await;
+        let (text, is_error) = assert_ok_result(&frame);
+        assert!(!is_error, "{text}");
+    }
+    assert_eq!(
+        fs::metadata(&executable)
+            .expect("executable meta")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o755
+    );
+    assert_eq!(
+        fs::metadata(&private)
+            .expect("private meta")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+
+    // New files keep the normal default mode dictated by the process umask.
+    let control = fixture.proj.join("control-default");
+    fs::write(&control, "control").expect("write control");
+    let control_mode = fs::metadata(&control)
+        .expect("control meta")
+        .permissions()
+        .mode()
+        & 0o777;
+
+    let frame = call_tool(
+        &mut node,
+        "c:write-new",
+        "fs_write",
+        json!({"path": "proj:/fresh.txt", "content": "fresh"}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(!is_error, "{text}");
+    let fresh_mode = fs::metadata(fixture.proj.join("fresh.txt"))
+        .expect("fresh meta")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(fresh_mode, control_mode);
+
+    node.handle.shutdown().await;
+}
+
 #[tokio::test]
 async fn read_only_folder_refuses_writes_through_node() {
     let fixture = Fixture::new("readonly");
@@ -453,7 +539,7 @@ async fn read_only_folder_refuses_writes_through_node() {
     };
     fixture.write_settings(&settings);
     let engine = fixture.engine();
-    let local = fixture.local_with_engine(&engine, None);
+    let local = fixture.local_with_engine(&engine, Some(fixture.test_search_path(&[])));
     let policy: Arc<dyn LocalPolicy> = Arc::new(engine);
     let mut node = spawn_and_connect(&fixture, policy, local).await;
 
@@ -535,7 +621,7 @@ async fn folder_escape_through_symlink_swapped_after_policy_check_is_rejected() 
 
     fixture.write_settings(&fixture.folders_settings());
     let engine = Arc::new(fixture.engine());
-    let local = fixture.local_with_engine(&engine, None);
+    let local = fixture.local_with_engine(&engine, Some(fixture.test_search_path(&[])));
     let policy: Arc<dyn LocalPolicy> = Arc::new(SwapSymlinkPolicy {
         inner: Arc::clone(&engine),
         link_dir: link_dir.clone(),
@@ -558,6 +644,11 @@ async fn folder_escape_through_symlink_swapped_after_policy_check_is_rejected() 
         text.contains("outside") || text.contains("authorized"),
         "expected escape error, got: {text}"
     );
+    assert!(
+        !text.contains(&fixture.temp.path().to_string_lossy().to_string()),
+        "hub error leaked an absolute path: {text}"
+    );
+    assert!(text.contains("proj:/link/secret.txt"), "{text}");
 
     node.handle.shutdown().await;
 }
@@ -600,7 +691,7 @@ async fn executor_reads_live_settings_on_each_call() {
     let fixture = Fixture::new("livesettings");
     fixture.write_settings(&fixture.folders_settings());
     let engine = Arc::new(fixture.engine());
-    let local = fixture.local_with_engine(&engine, None);
+    let local = fixture.local_with_engine(&engine, Some(fixture.test_search_path(&[])));
     let policy: Arc<dyn LocalPolicy> = Arc::new(CloseSettingsAfterPolicy {
         inner: Arc::clone(&engine),
         settings_path: fixture.settings_path.clone(),
@@ -619,6 +710,10 @@ async fn executor_reads_live_settings_on_each_call() {
     let (text, is_error) = assert_ok_result(&frame);
     assert!(is_error, "executor must use live settings: {text}");
     assert!(!text.contains("inside content"), "{text}");
+    assert!(
+        !text.contains(&fixture.temp.path().to_string_lossy().to_string()),
+        "hub error leaked an absolute path: {text}"
+    );
 
     // The next call is rejected by the live permission engine.
     let frame = call_tool(

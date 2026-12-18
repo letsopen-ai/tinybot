@@ -74,7 +74,7 @@ pub enum ProcessOutcome {
 
 #[derive(Debug)]
 pub enum ProcessError {
-    Spawn { program: PathBuf, source: io::Error },
+    Spawn { source: io::Error },
 }
 
 /// Runs one program directly (never through a shell), capturing the end of
@@ -110,14 +110,10 @@ pub async fn run_process(
         }
     }
 
-    let child = command.spawn().map_err(|source| ProcessError::Spawn {
-        program: spec.program.clone(),
-        source,
-    })?;
-    let mut guard = ProcessGuard::new(child).map_err(|source| ProcessError::Spawn {
-        program: spec.program.clone(),
-        source,
-    })?;
+    let child = command
+        .spawn()
+        .map_err(|source| ProcessError::Spawn { source })?;
+    let mut guard = ProcessGuard::new(child).map_err(|source| ProcessError::Spawn { source })?;
 
     let cap = spec.max_output.max(1);
     let stdin_pipe = guard.child_mut().stdin.take();
@@ -334,10 +330,9 @@ impl ProcessTree {
         {
             let pid = pgid as libc::pid_t;
             // SAFETY: signals are sent only to the process group created for
-            // this child and to the child itself; both are in our session.
+            // this child. The group kill already covers the child itself.
             unsafe {
                 let _ = libc::kill(-pid, libc::SIGKILL);
-                let _ = libc::kill(pid, libc::SIGKILL);
             }
         }
     }

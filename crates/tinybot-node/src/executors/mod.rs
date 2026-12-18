@@ -41,8 +41,9 @@ pub const NATIVE_TOOL_NAMES: &[&str] = &[
 /// Native executor for folders, commands and local agent CLIs.
 ///
 /// Construct with `LocalExecutor::from_engine` to share the live
-/// `PermissionEngine`'s settings path and home directory. In tests or isolated
-/// callers, `new` + `with_home_dir` + `with_search_path` give full control.
+/// `PermissionEngine`'s settings path and home directory and warm the login
+/// PATH in the background. Isolated callers and tests can use
+/// `new_with_search_path` / `from_engine_with_search_path` for an explicit PATH.
 pub struct LocalExecutor {
     settings_path: PathBuf,
     home_dir: Option<PathBuf>,
@@ -51,19 +52,47 @@ pub struct LocalExecutor {
 
 impl LocalExecutor {
     pub fn new(settings_path: impl Into<PathBuf>) -> Self {
+        let resolver = ProgramResolver::login_default();
+        resolver.start_warmup();
         Self {
             settings_path: settings_path.into(),
             home_dir: default_home_dir(),
-            resolver: ProgramResolver::login_default(),
+            resolver,
+        }
+    }
+
+    /// Explicit PATH variant of `new`, mainly for tests and isolated callers.
+    pub fn new_with_search_path(
+        settings_path: impl Into<PathBuf>,
+        path: impl Into<OsString>,
+    ) -> Self {
+        Self {
+            settings_path: settings_path.into(),
+            home_dir: default_home_dir(),
+            resolver: ProgramResolver::explicit(path.into()),
         }
     }
 
     /// Uses the same settings file and home directory as a live engine.
     pub fn from_engine(engine: &PermissionEngine) -> Self {
+        let resolver = ProgramResolver::login_default();
+        resolver.start_warmup();
         Self {
             settings_path: engine.settings_path().to_path_buf(),
             home_dir: engine.home_dir().map(PathBuf::from),
-            resolver: ProgramResolver::login_default(),
+            resolver,
+        }
+    }
+
+    /// Explicit PATH variant of `from_engine`, mainly for tests and isolated callers.
+    pub fn from_engine_with_search_path(
+        engine: &PermissionEngine,
+        path: impl Into<OsString>,
+    ) -> Self {
+        Self {
+            settings_path: engine.settings_path().to_path_buf(),
+            home_dir: engine.home_dir().map(PathBuf::from),
+            resolver: ProgramResolver::explicit(path.into()),
         }
     }
 
@@ -90,15 +119,30 @@ impl ToolExecutor for LocalExecutor {
         let home_dir = self.home_dir.clone();
         let resolver = self.resolver.clone();
         Box::pin(async move {
-            let state = load_settings(&settings_path);
-            let settings = if state.valid {
-                state.settings
-            } else {
-                Settings::default()
-            };
+            let settings =
+                match tokio::task::spawn_blocking(move || load_settings(&settings_path)).await {
+                    Ok(state) if state.valid => state.settings,
+                    _ => Settings::default(),
+                };
             let home = home_dir.as_deref();
             match request.tool_name.as_str() {
-                FS_LIST | FS_READ | FS_WRITE => folders::execute(&request, &settings, home),
+                FS_LIST | FS_READ | FS_WRITE => {
+                    let blocking_request = request.clone();
+                    let blocking_settings = settings.clone();
+                    let blocking_home = home_dir.clone();
+                    match tokio::task::spawn_blocking(move || {
+                        folders::execute(
+                            &blocking_request,
+                            &blocking_settings,
+                            blocking_home.as_deref(),
+                        )
+                    })
+                    .await
+                    {
+                        Ok(outcome) => outcome,
+                        Err(_) => tool_error(&request, "folder operation failed"),
+                    }
+                }
                 RUN_EXEC => commands::execute(&request, &settings, home, &resolver).await,
                 AGENT_CODEX | AGENT_CLAUDE => {
                     agents::execute(&request, &settings, home, &resolver).await

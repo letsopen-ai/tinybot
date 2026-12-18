@@ -277,8 +277,7 @@ impl PermissionEngine {
                     .unwrap_or(false)
                 {
                     return reject(format!(
-                        "path {} is a directory; fs_write requires a file",
-                        resolved.display()
+                        "path {raw_path} is a directory; fs_write requires a file"
                     ));
                 }
                 Decision::Allow

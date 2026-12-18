@@ -75,10 +75,7 @@ fn fs_list(
             let entries = match fs::read_dir(&resolved) {
                 Ok(entries) => entries,
                 Err(err) => {
-                    return tool_error(
-                        request,
-                        format!("cannot list {}: {err}", resolved.display()),
-                    );
+                    return tool_error(request, format!("cannot list {raw_path}: {err}"));
                 }
             };
             let mut names: Vec<(String, &'static str)> = Vec::new();
@@ -138,17 +135,11 @@ fn fs_read(
     let metadata = match fs::metadata(&resolved) {
         Ok(metadata) => metadata,
         Err(err) => {
-            return tool_error(
-                request,
-                format!("cannot inspect {}: {err}", resolved.display()),
-            );
+            return tool_error(request, format!("cannot inspect {raw_path}: {err}"));
         }
     };
     if metadata.is_dir() {
-        return tool_error(
-            request,
-            format!("{} is a directory; use fs_list", resolved.display()),
-        );
+        return tool_error(request, format!("{raw_path} is a directory; use fs_list"));
     }
     if metadata.len() > MAX_FOLDER_BYTES as u64 {
         return tool_error(
@@ -163,10 +154,7 @@ fn fs_read(
     let file = match fs::File::open(&resolved) {
         Ok(file) => file,
         Err(err) => {
-            return tool_error(
-                request,
-                format!("cannot open {}: {err}", resolved.display()),
-            );
+            return tool_error(request, format!("cannot open {raw_path}: {err}"));
         }
     };
     let mut bytes = Vec::new();
@@ -174,10 +162,7 @@ fn fs_read(
         .take((MAX_FOLDER_BYTES as u64) + 1)
         .read_to_end(&mut bytes)
     {
-        return tool_error(
-            request,
-            format!("cannot read {}: {err}", resolved.display()),
-        );
+        return tool_error(request, format!("cannot read {raw_path}: {err}"));
     }
     if bytes.len() > MAX_FOLDER_BYTES {
         return tool_error(request, "file grew past the 1 MiB read limit");
@@ -232,18 +217,18 @@ fn fs_write(
     if resolved.is_dir() {
         return tool_error(
             request,
-            format!(
-                "{} is a directory; fs_write requires a file",
-                resolved.display()
-            ),
+            format!("{raw_path} is a directory; fs_write requires a file"),
         );
     }
+    let existing_permissions = fs::metadata(&resolved)
+        .ok()
+        .map(|metadata| metadata.permissions());
     let parent = match resolved.parent() {
         Some(parent) if parent.is_dir() => parent,
         _ => {
             return tool_error(
                 request,
-                format!("parent directory of {} does not exist", resolved.display()),
+                format!("parent directory of {raw_path} does not exist"),
             );
         }
     };
@@ -253,16 +238,49 @@ fn fs_write(
     };
 
     let nonce = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp_name = format!(".{file_name}.tinybot-tmp-{}-{nonce}", std::process::id());
+    let pid = std::process::id();
+    let temp_name = format!(".{file_name}.tinybot-tmp-{pid}-{nonce}");
     let temp_path = parent.join(temp_name);
     let write_result = (|| -> io::Result<()> {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
         let mut file = options.open(&temp_path)?;
         file.write_all(content.as_bytes())?;
         file.flush()?;
         file.sync_all()?;
         drop(file);
+
+        #[cfg(unix)]
+        {
+            if let Some(permissions) = existing_permissions {
+                fs::set_permissions(&temp_path, permissions)?;
+            } else {
+                // Determine the normal default mode under the current umask
+                // without leaving the write temporary world-readable.
+                let probe_path = parent.join(format!(".{file_name}.tinybot-mode-{pid}-{nonce}"));
+                let probe = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&probe_path)?;
+                let default_permissions = probe.metadata().map(|meta| meta.permissions());
+                drop(probe);
+                let _ = fs::remove_file(&probe_path);
+                fs::set_permissions(&temp_path, default_permissions?)?;
+            }
+        }
+
+        #[cfg(not(unix))]
+        {
+            if let Some(permissions) = existing_permissions {
+                fs::set_permissions(&temp_path, permissions)?;
+            }
+        }
+
         fs::rename(&temp_path, &resolved)
     })();
     if let Err(err) = write_result {

@@ -1,6 +1,7 @@
 //! `run_exec`: run one allowlisted command directly (no shell) inside an
 //! authorized read-write folder with a process-tree timeout.
 
+use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
 
@@ -56,11 +57,19 @@ pub async fn execute(
         }
     }
 
-    let resolved_cwd = match authorize_rw_directory(&settings.folders, home_dir, &cwd) {
-        Ok(path) => path,
-        Err(reason) => return tool_error(request, reason),
+    let folders = settings.folders.clone();
+    let home = home_dir.map(Path::to_path_buf);
+    let cwd_for_auth = cwd.clone();
+    let resolved_cwd = match tokio::task::spawn_blocking(move || {
+        authorize_rw_directory(&folders, home.as_deref(), &cwd_for_auth)
+    })
+    .await
+    {
+        Ok(Ok(path)) => path,
+        Ok(Err(reason)) => return tool_error(request, reason),
+        Err(_) => return tool_error(request, "could not authorize working directory"),
     };
-    let Some(program) = resolver.resolve(&cmd) else {
+    let Some(program) = resolver.resolve_async(&cmd).await else {
         return tool_error(
             request,
             format!(
@@ -68,27 +77,31 @@ pub async fn execute(
             ),
         );
     };
+    let path_env = resolver.path_env();
 
     let timeout_min = settings.run.timeout_min.max(1);
     let timeout = Duration::from_secs(u64::from(timeout_min) * 60);
     run_exec_with_timeout(
         request,
+        &cmd,
         program,
         args,
         resolved_cwd,
-        resolver,
+        path_env,
         timeout,
         timeout_min,
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_exec_with_timeout(
     request: &ExecutionRequest,
+    cmd: &str,
     program: std::path::PathBuf,
     args: Vec<String>,
     cwd: std::path::PathBuf,
-    resolver: &ProgramResolver,
+    path_env: OsString,
     timeout: Duration,
     timeout_min: u32,
 ) -> ExecutionOutcome {
@@ -96,16 +109,15 @@ async fn run_exec_with_timeout(
         program,
         args,
         cwd,
-        path_env: resolver.path_env(),
+        path_env,
         stdin_data: None,
         timeout,
         max_output: DEFAULT_MAX_OUTPUT_BYTES,
     };
     match run_process(spec, &request.cancel).await {
-        Err(ProcessError::Spawn { program, source }) => tool_error(
-            request,
-            format!("could not start '{}': {source}", program.display()),
-        ),
+        Err(ProcessError::Spawn { source }) => {
+            tool_error(request, format!("could not start '{cmd}': {source}"))
+        }
         Ok(ProcessOutcome::TimedOut) => ExecutionOutcome::error(
             ResultStatus::Timeout,
             format!("command timed out after {timeout_min} minute(s) and was killed"),
@@ -196,10 +208,11 @@ mod tests {
         let started = Instant::now();
         let outcome = run_exec_with_timeout(
             &request,
+            "slow",
             script,
             Vec::new(),
             dir.path().to_path_buf(),
-            &resolver,
+            resolver.path_env(),
             timeout,
             1,
         )
