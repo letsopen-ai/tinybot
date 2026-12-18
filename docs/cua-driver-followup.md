@@ -21,6 +21,16 @@ runs once a day and by hand on a macOS Apple silicon runner. It runs
 6. creates or updates one open issue titled **cua-driver update available** with
    the digest result, build result, and added/removed/changed tools.
 
+The package build runs asynchronously so the GitHub client stays alive during
+the long build. GitHub reads retry transient network errors and 5xx responses a
+few times with a short wait, and failures include the underlying `error.cause`.
+If an issue create fails after GitHub may have accepted it, the script looks
+for the open issue again before retrying the create, and after retrying it
+updates that issue instead, so it never duplicates the issue. The complete
+result is written to the Actions step summary before the issue call; if the
+issue still cannot be written, the job fails with that result already in the
+summary.
+
 The job never opens pull requests, changes the committed pin, or merges. A
 person decides. Release names and notes are treated as untrusted data and are
 never passed to a shell command.
@@ -33,7 +43,8 @@ node scripts/cua-driver-followup.mjs --dry-run
 
 The script tests use saved fixtures under
 `scripts/fixtures/cua-driver-followup/` (no update, update, pre-release
-ignored, wrong digest, changed tools):
+ignored, wrong digest, changed tools) and a local fake HTTP server for the
+network failure, lost create response, and step-summary cases:
 
 ```sh
 pnpm run test:scripts

@@ -11,7 +11,7 @@
 // merges.
 
 import { createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -49,6 +49,8 @@ const DRIVER_ENV_ALLOW = [
   "LC_ALL",
   "LC_CTYPE",
 ];
+const DEFAULT_MAX_ATTEMPTS = 4;
+const DEFAULT_RETRY_DELAY_MS = 500;
 
 function fail(message) {
   throw new Error(message);
@@ -56,6 +58,50 @@ function fail(message) {
 
 function log(message) {
   console.log(message);
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function describeErrorCause(error) {
+  const parts = [];
+  const seen = new Set();
+  let current = error?.cause;
+  while (current && !seen.has(current) && parts.length < 5) {
+    seen.add(current);
+    let text = "";
+    if (
+      current instanceof AggregateError &&
+      Array.isArray(current.errors) &&
+      current.errors.length > 0
+    ) {
+      text = current.errors
+        .map((item) => `${item?.code ? `${item.code}: ` : ""}${item?.message ?? String(item)}`)
+        .join("; ");
+    } else {
+      const message = current.message ?? String(current);
+      const code = current.code ? String(current.code) : "";
+      text = code && !message.includes(code) ? `${code}: ${message}` : message;
+    }
+    if (text) parts.push(text);
+    current = current.cause;
+  }
+  return parts.length > 0 ? ` (cause: ${parts.join(" -> ")})` : "";
+}
+
+function makeRequestError(message, { cause, status, retryable } = {}) {
+  const canRetry =
+    retryable ?? (status === undefined ? true : status >= 500 && status < 600);
+  const error = new Error(message, cause ? { cause } : undefined);
+  error.status = status;
+  error.retryable = canRetry;
+  return error;
+}
+
+function apiBase(options = {}) {
+  return String(options.apiBase ?? process.env.GITHUB_API_BASE_URL ?? "https://api.github.com")
+    .replace(/\/+$/, "");
 }
 
 export function readPin(pinPath = PIN_PATH) {
@@ -172,58 +218,100 @@ async function sha256File(filePath) {
   return hash.digest("hex");
 }
 
-async function fetchJson(url, token) {
+async function githubRequestOnce(url, options = {}) {
+  const { token, method = "GET", body, headers: extraHeaders } = options;
   const headers = {
     Accept: "application/vnd.github+json",
     "User-Agent": "tinybot-cua-driver-followup",
     "X-GitHub-Api-Version": "2022-11-28",
+    ...extraHeaders,
   };
-  if (token) headers.Authorization = `Bearer ${token}`;
-  let response;
-  try {
-    response = await fetch(url, { headers, signal: AbortSignal.timeout(30_000) });
-  } catch (error) {
-    fail(`Could not fetch ${url}: ${error.message}`);
-  }
-  if (!response.ok) {
-    const detail = await response.text().catch(() => "");
-    fail(`GitHub API ${response.status} for ${url}${detail ? `: ${detail.slice(0, 300)}` : ""}`);
-  }
-  return response.json();
-}
-
-async function writeJson(url, token, method, payload) {
-  const headers = {
-    Accept: "application/vnd.github+json",
-    "Content-Type": "application/json",
-    "User-Agent": "tinybot-cua-driver-followup",
-    "X-GitHub-Api-Version": "2022-11-28",
-  };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
   if (token) headers.Authorization = `Bearer ${token}`;
   let response;
   try {
     response = await fetch(url, {
       method,
       headers,
-      body: JSON.stringify(payload),
+      body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(30_000),
     });
   } catch (error) {
-    fail(`Could not call ${method} ${url}: ${error.message}`);
+    const action = method === "GET" ? "fetch" : `call ${method}`;
+    throw makeRequestError(
+      `Could not ${action} ${url}: ${error.message}${describeErrorCause(error)}`,
+      { cause: error },
+    );
+  }
+  let text;
+  try {
+    text = await response.text();
+  } catch (error) {
+    throw makeRequestError(
+      `Could not read response from ${method} ${url}: ${error.message}${describeErrorCause(error)}`,
+      { cause: error },
+    );
   }
   if (!response.ok) {
-    const detail = await response.text().catch(() => "");
-    fail(`GitHub API ${response.status} for ${method} ${url}${detail ? `: ${detail.slice(0, 300)}` : ""}`);
+    const action = method === "GET" ? "fetch" : `call ${method}`;
+    const detail = text ? `: ${text.slice(0, 300)}` : "";
+    throw makeRequestError(`GitHub API ${response.status} for ${action} ${url}${detail}`, {
+      status: response.status,
+    });
   }
-  return response.json();
+  try {
+    return text ? JSON.parse(text) : null;
+  } catch (error) {
+    throw makeRequestError(
+      `Invalid JSON in GitHub response from ${method} ${url}: ${error.message}`,
+      { cause: error, retryable: false },
+    );
+  }
 }
 
-async function fetchUpstreamReleases(token) {
+export async function githubRequest(url, options = {}) {
+  const {
+    maxAttempts = DEFAULT_MAX_ATTEMPTS,
+    retryDelayMs = DEFAULT_RETRY_DELAY_MS,
+    ...requestOptions
+  } = options;
+  let lastError;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await githubRequestOnce(url, requestOptions);
+    } catch (error) {
+      lastError = error;
+      if (!error.retryable || attempt >= maxAttempts) throw error;
+      const wait = retryDelayMs * attempt;
+      if (wait > 0) await delay(wait);
+    }
+  }
+  throw lastError;
+}
+
+async function fetchJson(url, token, options = {}) {
+  return githubRequest(url, { ...options, token, method: "GET" });
+}
+
+async function writeJson(url, token, method, payload, options = {}) {
+  const attempts =
+    method === "PATCH" ? (options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS) : 1;
+  return githubRequest(url, {
+    ...options,
+    token,
+    method,
+    body: payload,
+    maxAttempts: attempts,
+  });
+}
+
+async function fetchUpstreamReleases(token, options = {}) {
   const releases = [];
   for (let page = 1; page <= 5; page += 1) {
     const batch = await fetchJson(
-      `https://api.github.com/repos/${UPSTREAM_REPO}/releases?per_page=100&page=${page}`,
+      `${apiBase(options)}/repos/${UPSTREAM_REPO}/releases?per_page=100&page=${page}`,
       token,
+      options,
     );
     if (!Array.isArray(batch) || batch.length === 0) break;
     releases.push(...batch);
@@ -245,7 +333,7 @@ async function downloadArchive({ url, dest, expectedSha256, token, label }) {
       signal: AbortSignal.timeout(120_000),
     });
   } catch (error) {
-    fail(`Could not download ${label} from ${url}: ${error.message}`);
+    fail(`Could not download ${label} from ${url}: ${error.message}${describeErrorCause(error)}`);
   }
   if (!response.ok || !response.body) {
     fail(`Could not download ${label} from ${url}: HTTP ${response.status} ${response.statusText}`);
@@ -563,7 +651,7 @@ function updateHostConstants(hostPath, pin) {
   fs.writeFileSync(hostPath, updated);
 }
 
-export function buildPackageWithNewPin(pinPath, hostPath, newPin) {
+export async function buildPackageWithNewPin(pinPath, hostPath, newPin, options = {}) {
   const originalPin = fs.existsSync(pinPath) ? fs.readFileSync(pinPath) : null;
   const originalHost = fs.existsSync(hostPath) ? fs.readFileSync(hostPath) : null;
   try {
@@ -572,27 +660,62 @@ export function buildPackageWithNewPin(pinPath, hostPath, newPin) {
     const env = { ...process.env };
     delete env.GITHUB_TOKEN;
     delete env.GH_TOKEN;
-    const result = spawnSync("pnpm", ["run", "package:macos"], {
-      cwd: ROOT,
-      env,
-      encoding: "utf8",
-      stdio: "inherit",
-      timeout: 35 * 60 * 1000,
+    const command = options.command ?? "pnpm";
+    const args = options.args ?? ["run", "package:macos"];
+    const cwd = options.cwd ?? ROOT;
+    const timeoutMs = options.timeoutMs ?? 35 * 60 * 1000;
+    return await new Promise((resolve) => {
+      let settled = false;
+      let timedOut = false;
+      let timer;
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(result);
+      };
+      let child;
+      try {
+        child = spawn(command, args, { cwd, env, stdio: "inherit" });
+      } catch (error) {
+        finish({ ok: false, detail: error.message });
+        return;
+      }
+      timer = setTimeout(() => {
+        timedOut = true;
+        child.kill("SIGTERM");
+        const killTimer = setTimeout(() => {
+          if (!settled) child.kill("SIGKILL");
+        }, 5000);
+        killTimer.unref();
+      }, timeoutMs);
+      child.once("error", (error) => {
+        finish({ ok: false, detail: error.message });
+      });
+      child.once("close", (code, signal) => {
+        if (timedOut) {
+          finish({ ok: false, detail: `timed out after ${timeoutMs}ms` });
+        } else if (code === 0) {
+          finish({ ok: true, detail: "passed" });
+        } else if (signal) {
+          finish({ ok: false, detail: `package:macos killed by ${signal}` });
+        } else {
+          finish({ ok: false, detail: `package:macos exited ${code}` });
+        }
+      });
     });
-    if (result.error) return { ok: false, detail: result.error.message };
-    if (result.status !== 0) return { ok: false, detail: `package:macos exited ${result.status}` };
-    return { ok: true, detail: "passed" };
   } finally {
     restoreFile(pinPath, originalPin);
     restoreFile(hostPath, originalHost);
   }
 }
 
-export async function findOpenIssue(repo, token, title) {
+export async function findOpenIssue(repo, token, title, options = {}) {
   for (let page = 1; page <= 10; page += 1) {
     const issues = await fetchJson(
-      `https://api.github.com/repos/${repo}/issues?state=open&per_page=100&page=${page}`,
+      `${apiBase(options)}/repos/${repo}/issues?state=open&per_page=100&page=${page}`,
       token,
+      options,
     );
     if (!Array.isArray(issues) || issues.length === 0) break;
     const match = issues.find(
@@ -604,23 +727,51 @@ export async function findOpenIssue(repo, token, title) {
   return null;
 }
 
-export async function upsertIssue(repo, token, title, body) {
+export async function upsertIssue(repo, token, title, body, options = {}) {
   if (!token) fail("GITHUB_TOKEN is required to create or update the issue");
-  const existing = await findOpenIssue(repo, token, title);
+  const base = apiBase(options);
+  const maxCreateAttempts = options.maxCreateAttempts ?? 3;
+  const existing = await findOpenIssue(repo, token, title, options);
   if (existing) {
     const updated = await writeJson(
-      `https://api.github.com/repos/${repo}/issues/${existing.number}`,
+      `${base}/repos/${repo}/issues/${existing.number}`,
       token,
       "PATCH",
       { body },
+      options,
     );
-    return { number: updated.number, created: false };
+    return { number: updated.number ?? existing.number, created: false };
   }
-  const created = await writeJson(`https://api.github.com/repos/${repo}/issues`, token, "POST", {
-    title,
-    body,
-  });
-  return { number: created.number, created: true };
+  for (let attempt = 1; attempt <= maxCreateAttempts; attempt += 1) {
+    try {
+      const created = await writeJson(
+        `${base}/repos/${repo}/issues`,
+        token,
+        "POST",
+        { title, body },
+        options,
+      );
+      return { number: created.number, created: true };
+    } catch (error) {
+      if (!error.retryable || attempt >= maxCreateAttempts) throw error;
+      // A failed POST may still have created the issue. Look again before
+      // retrying the create so the job never opens a duplicate issue.
+      const found = await findOpenIssue(repo, token, title, options);
+      if (found) {
+        const updated = await writeJson(
+          `${base}/repos/${repo}/issues/${found.number}`,
+          token,
+          "PATCH",
+          { body },
+          options,
+        );
+        return { number: updated.number ?? found.number, created: false, recovered: true };
+      }
+      const wait = (options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS) * attempt;
+      if (wait > 0) await delay(wait);
+    }
+  }
+  fail("Could not create the cua-driver update issue");
 }
 
 function parseArgs(argv) {
@@ -651,10 +802,24 @@ package with the new pin in the workspace only and writes one open issue.
 `;
 }
 
-async function appendStepSummary(markdown) {
-  const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+export async function appendStepSummary(markdown, summaryPath = process.env.GITHUB_STEP_SUMMARY) {
   if (!summaryPath) return;
   fs.appendFileSync(summaryPath, `${markdown}\n`);
+}
+
+export async function publishIssue({
+  repo,
+  token,
+  title,
+  body,
+  summaryPath = process.env.GITHUB_STEP_SUMMARY,
+  options = {},
+}) {
+  // Write the full result before attempting the issue call so a failed write
+  // still leaves the complete result in the Actions step summary.
+  await appendStepSummary(body, summaryPath);
+  if (!repo) fail("GITHUB_REPOSITORY or --issue-repo is required to write the issue");
+  return upsertIssue(repo, token, title, body, options);
 }
 
 export async function main(argv = process.argv.slice(2)) {
@@ -757,7 +922,7 @@ export async function main(argv = process.argv.slice(2)) {
       log("Skipping package build because --skip-build was passed.");
     } else {
       log("Building the macOS package with the new pin in the workspace only");
-      const build = buildPackageWithNewPin(PIN_PATH, HOST_CONSTANTS_PATH, newPin);
+      const build = await buildPackageWithNewPin(PIN_PATH, HOST_CONSTANTS_PATH, newPin);
       buildStatus = build.ok ? "passed" : `failed (${build.detail})`;
       log(`Package build: ${buildStatus}`);
     }
@@ -774,14 +939,18 @@ export async function main(argv = process.argv.slice(2)) {
     });
 
     if (!args.dryRun) {
-      if (!issueRepo) fail("GITHUB_REPOSITORY or --issue-repo is required to write the issue");
-      const issue = await upsertIssue(issueRepo, token, ISSUE_TITLE, body);
+      const issue = await publishIssue({
+        repo: issueRepo,
+        token,
+        title: ISSUE_TITLE,
+        body,
+        summaryPath: process.env.GITHUB_STEP_SUMMARY,
+      });
       log(
         issue.created
           ? `Created issue #${issue.number} "${ISSUE_TITLE}" in ${issueRepo}`
           : `Updated issue #${issue.number} "${ISSUE_TITLE}" in ${issueRepo}`,
       );
-      await appendStepSummary(body);
     } else {
       log("Dry run: would write or update the single open issue titled \"cua-driver update available\".");
       log("");
