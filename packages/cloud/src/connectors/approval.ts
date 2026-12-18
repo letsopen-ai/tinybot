@@ -33,6 +33,7 @@ export function toApiApproval(record: ApprovalRecord): ApiApproval {
     sessionId: record.sessionId ?? "",
     connectorId: record.connectorId ?? record.machineId,
     connectorName: record.connectorName ?? "Connector",
+    connectorHost: record.connectorHost ?? "",
     toolName: record.toolName,
     arguments: parseApprovalArguments(record.argumentsJson),
     argsSummary: record.argsSummary,
@@ -46,4 +47,42 @@ export function toApiApproval(record: ApprovalRecord): ApiApproval {
 
 export function isApprovalDecision(value: unknown): value is ApiApprovalDecision {
   return value === "allow_once" || value === "always_allow" || value === "deny";
+}
+
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value) ?? "null";
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+  }
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record)
+    .filter((key) => record[key] !== undefined)
+    .sort();
+  return `{${keys
+    .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
+    .join(",")}}`;
+}
+
+/** True only when the approved arguments JSON matches the arguments being run. */
+export function approvalArgumentsMatch(
+  approvedJson: string | null,
+  actual: Record<string, unknown>,
+): boolean {
+  if (approvedJson === null) return false;
+  let approved: unknown;
+  try {
+    approved = JSON.parse(approvedJson);
+  } catch {
+    return false;
+  }
+  if (!approved || typeof approved !== "object" || Array.isArray(approved)) {
+    return false;
+  }
+  try {
+    return canonicalJson(approved) === canonicalJson(actual);
+  } catch {
+    return false;
+  }
 }

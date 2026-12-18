@@ -10,6 +10,11 @@ import {
 } from "@tinybot/protocol";
 import { computeToolSetHash } from "../src/hub/capabilities";
 import type { Env } from "../src/env";
+import type { HubDO } from "../src/hub-do";
+import {
+  MAX_UNAUTHENTICATED_NODE_SOCKETS,
+  NODE_HANDSHAKE_TIMEOUT_MS,
+} from "../src/hub-do";
 import worker from "../src/index";
 import { base64UrlEncode, sha256Hex } from "../src/machines/crypto";
 import { handleMachineApi, handleMachinePublic } from "../src/machines";
@@ -314,6 +319,7 @@ afterEach(async () => {
   for (const client of openClients.splice(0)) {
     client.close();
   }
+  await hubStub().setTestNow(null);
   await new Promise((resolve) => setTimeout(resolve, 20));
 });
 
@@ -975,5 +981,80 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
       mcp: { jsonrpc: "2.0", id: "run_7:tc_1", result: { ok: true } },
     });
     await expect(callPromise).resolves.toMatchObject({ ok: true, status: "ok" });
+  });
+
+  it("closes an unauthenticated node socket after 15s with the Durable Object alarm, leaving signed-in computers alone", async () => {
+    const hub = hubStub();
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity);
+    const signedIn = await openNodeSocket();
+    await authenticateNode(signedIn, identity, pair.machine_id, { tools: [SAMPLE_TOOL] });
+    await waitUntil(async () => (await hub.getMachineInfo(pair.machine_id))?.online === true);
+
+    const start = Date.now() + 60_000;
+    await hub.setTestNow(start);
+    const idle = await openNodeSocket();
+    const scheduled = await runInDurableObject(hub, (_instance, state) =>
+      state.storage.getAlarm(),
+    );
+    expect(scheduled).toBe(start + NODE_HANDSHAKE_TIMEOUT_MS);
+
+    // Simulate hibernation/wake-up at the deadline: the alarm, not an in-memory
+    // timer, closes only the unauthenticated socket.
+    await hub.setTestNow(start + NODE_HANDSHAKE_TIMEOUT_MS + 1);
+    await runInDurableObject(hub, async (instance) => {
+      await (instance as HubDO).alarm();
+    });
+    expect(await idle.waitClose()).toMatchObject({
+      code: 1008,
+      reason: "handshake_timeout",
+    });
+    expect(signedIn.closed).toBe(false);
+    signedIn.sendRaw('{"t":"ping"}');
+    expect(await signedIn.nextMessage()).toBe('{"t":"pong"}');
+    await hub.setTestNow(null);
+  });
+
+  it("caps unauthenticated node sockets by evicting the oldest so a paired computer can always connect", async () => {
+    const hub = hubStub();
+    const firstIdentity = await generateIdentity();
+    const firstPair = await pairMachine(firstIdentity);
+    const signedIn = await openNodeSocket();
+    await authenticateNode(signedIn, firstIdentity, firstPair.machine_id, {
+      tools: [SAMPLE_TOOL],
+    });
+    await waitUntil(async () => (await hub.getMachineInfo(firstPair.machine_id))?.online === true);
+
+    const flood: TestWsClient[] = [];
+    for (let i = 0; i < MAX_UNAUTHENTICATED_NODE_SOCKETS + 4; i += 1) {
+      flood.push(await openNodeSocket());
+    }
+    // The oldest unauthenticated sockets were closed; at most the fixed cap
+    // remains open.
+    expect(await flood[0]!.waitClose()).toMatchObject({
+      code: 1008,
+      reason: "unauthenticated_limit",
+    });
+    const openUnauthenticated = await runInDurableObject(hub, (_instance, state) =>
+      state.getWebSockets("node").filter((ws) => {
+        const att = ws.deserializeAttachment() as { stage?: string } | null;
+        return att?.stage === "awaiting_hello" || att?.stage === "awaiting_auth";
+      }).length,
+    );
+    expect(openUnauthenticated).toBe(MAX_UNAUTHENTICATED_NODE_SOCKETS);
+    expect(signedIn.closed).toBe(false);
+
+    // A real paired computer can still connect and finish its challenge while
+    // the unauthenticated pool is full.
+    const secondIdentity = await generateIdentity();
+    const secondPair = await pairMachine(secondIdentity, "second-mac.local");
+    const paired = await openNodeSocket();
+    await authenticateNode(paired, secondIdentity, secondPair.machine_id, {
+      tools: [SAMPLE_TOOL],
+    });
+    await waitUntil(async () => (await hub.getMachineInfo(secondPair.machine_id))?.online === true);
+    expect(signedIn.closed).toBe(false);
+    signedIn.sendRaw('{"t":"ping"}');
+    expect(await signedIn.nextMessage()).toBe('{"t":"pong"}');
   });
 });

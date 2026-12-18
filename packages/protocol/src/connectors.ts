@@ -70,6 +70,8 @@ export interface ApiApproval {
   sessionId: string;
   connectorId: string;
   connectorName: string;
+  /** Host only (no scheme or path) of the connector address shown on the card. */
+  connectorHost: string;
   toolName: string;
   /** The actual tool arguments the model asked for, as JSON data. */
   arguments: Record<string, unknown>;

@@ -56,6 +56,7 @@ pub enum PairingError {
     Expired,
     InvalidCode,
     Http(reqwest::Error),
+    Redirect { status: u16 },
     Hub { status: u16, message: String },
     InvalidResponse(String),
     KeyStore(KeyStoreError),
@@ -69,6 +70,9 @@ impl fmt::Display for PairingError {
             Self::Expired => write!(f, "pairing short code expired (10-minute limit)"),
             Self::InvalidCode => write!(f, "pairing short code must be non-empty"),
             Self::Http(err) => write!(f, "pairing HTTP request failed: {err}"),
+            Self::Redirect { status } => {
+                write!(f, "pairing endpoint redirected (HTTP {status})")
+            }
             Self::Hub { status, message } => {
                 write!(f, "pairing rejected by Hub (HTTP {status}): {message}")
             }
@@ -149,7 +153,9 @@ pub struct PairingClient {
 
 impl PairingClient {
     pub fn new(base_url: impl Into<String>) -> Result<Self, PairingError> {
-        let http = reqwest::Client::builder().build()?;
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
         Ok(Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),
             http,
@@ -194,6 +200,11 @@ impl PairingClient {
             .send()
             .await?;
         let status = response.status();
+        if status.is_redirection() {
+            return Err(PairingError::Redirect {
+                status: status.as_u16(),
+            });
+        }
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
             let message = serde_json::from_str::<PairErrorResponse>(&body)
@@ -538,5 +549,157 @@ mod tests {
         assert!(!key_store.contains_key());
         assert!(!dir.path().join("credentials.json").exists());
         server.await.expect("server");
+    }
+
+    #[tokio::test]
+    async fn refuses_redirects_without_contacting_target_or_storing_keys() {
+        let target = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("target listen");
+        let target_port = target.local_addr().expect("target addr").port();
+        let mut target_task = tokio::spawn(async move {
+            if let Ok((mut tcp, _)) = target.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = tcp.read(&mut buf).await;
+                let body = serde_json::json!({
+                    "machine_id": "m_redirected",
+                    "hub_id": "hub_main"
+                })
+                .to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = tcp.write_all(response.as_bytes()).await;
+                let _ = tcp.shutdown().await;
+            }
+        });
+        let redirect_listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("redirect listen");
+        let redirect_port = redirect_listener
+            .local_addr()
+            .expect("redirect addr")
+            .port();
+        let redirect_task = tokio::spawn(async move {
+            let (mut tcp, _) = redirect_listener.accept().await.expect("redirect accept");
+            let mut buf = [0u8; 2048];
+            let _ = tcp.read(&mut buf).await;
+            let response = format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{target_port}/api/machines/pair\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = tcp.write_all(response.as_bytes()).await;
+            let _ = tcp.shutdown().await;
+        });
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let credentials_path = dir.path().join("config").join("credentials.json");
+        let key_store = Arc::new(MemoryKeyStore::new());
+        let clock = Arc::new(ManualClock::new(1_800_000_000_000));
+        let manager = PairingManager::new(
+            format!("http://127.0.0.1:{redirect_port}"),
+            key_store.clone(),
+            &credentials_path,
+            clock,
+        );
+
+        let err = manager
+            .pair_with_code("ABC123", Platform::Macos, "mbp.local")
+            .await
+            .expect_err("redirect must be refused");
+        assert!(matches!(err, PairingError::Redirect { status: 307 }));
+        assert!(!key_store.contains_key());
+        assert!(!credentials_path.exists());
+        redirect_task.await.expect("redirect server");
+        let contacted = tokio::time::timeout(Duration::from_millis(150), &mut target_task).await;
+        target_task.abort();
+        assert!(
+            contacted.is_err(),
+            "redirect target must never be contacted"
+        );
+    }
+
+    struct EnvGuard {
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    }
+
+    impl EnvGuard {
+        fn set(values: &[(&'static str, Option<&str>)]) -> Self {
+            let mut saved = Vec::with_capacity(values.len());
+            for (key, value) in values {
+                saved.push((*key, std::env::var_os(key)));
+                // SAFETY: this test holds ENV_LOCK, and saves/restores every
+                // variable it changes.
+                unsafe {
+                    match value {
+                        Some(value) => std::env::set_var(key, value),
+                        None => std::env::remove_var(key),
+                    }
+                }
+            }
+            Self { saved }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (key, value) in self.saved.drain(..) {
+                // SAFETY: same lock as set(); restoring the original values.
+                unsafe {
+                    match value {
+                        Some(value) => std::env::set_var(key, value),
+                        None => std::env::remove_var(key),
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn pairing_still_uses_the_http_proxy() {
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _lock = ENV_LOCK.lock().expect("env lock");
+
+        let (proxy_url, req_rx, server) = spawn_fake_hub(
+            200,
+            serde_json::json!({
+                "machine_id": "m_proxy",
+                "hub_id": "hub_main"
+            })
+            .to_string(),
+        )
+        .await;
+        let _env = EnvGuard::set(&[
+            ("HTTP_PROXY", Some(&proxy_url)),
+            ("http_proxy", Some(&proxy_url)),
+            ("HTTPS_PROXY", None),
+            ("https_proxy", None),
+            ("ALL_PROXY", None),
+            ("all_proxy", None),
+            ("NO_PROXY", Some("127.0.0.1,localhost")),
+            ("no_proxy", Some("127.0.0.1,localhost")),
+        ]);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let key_store = Arc::new(MemoryKeyStore::new());
+        let clock = Arc::new(ManualClock::new(1_800_000_000_000));
+        let manager = PairingManager::new(
+            "http://hub.example.test:1234",
+            key_store.clone(),
+            dir.path().join("credentials.json"),
+            clock,
+        );
+        let creds = manager
+            .pair_with_code("PROXY1", Platform::Macos, "mbp.local")
+            .await
+            .expect("pair through proxy");
+        assert_eq!(creds.machine_id, "m_proxy");
+        let request = tokio::time::timeout(Duration::from_secs(2), req_rx)
+            .await
+            .expect("proxy request timeout")
+            .expect("proxy request");
+        assert_eq!(request["code"], "PROXY1");
+        server.await.expect("proxy server");
     }
 }

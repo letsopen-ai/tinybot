@@ -12,6 +12,7 @@ import {
 import { RUN_TOKEN_SETTING_KEY } from "./rpc-auth";
 import { hasMemoriesFts, type SqlDatabase } from "./schema";
 import { filterMemoryText } from "../memory/filter";
+import { connectorHostOnly } from "../connectors/address";
 import {
   describeNextRun,
   describeRoutineSchedule,
@@ -328,6 +329,7 @@ export interface ApprovalRecord {
   kind: ApprovalKind;
   connectorId: string | null;
   connectorName: string | null;
+  connectorHost: string | null;
   sessionId: string | null;
   callId: string | null;
   argumentsJson: string | null;
@@ -824,6 +826,7 @@ function rowToApproval(row: ApprovalRow): ApprovalRecord {
     kind: row.kind === "connector" ? "connector" : "computer",
     connectorId: row.connector_id ?? null,
     connectorName: row.connector_name ?? null,
+    connectorHost: null,
     sessionId: row.session_id ?? null,
     callId: row.call_id ?? null,
     argumentsJson: row.arguments_json ?? null,
@@ -3284,9 +3287,17 @@ export class HubStore {
     return this.getApproval(id)!;
   }
 
+  #withConnectorHost(record: ApprovalRecord): ApprovalRecord {
+    if (!record.connectorId) return record;
+    const connector = this.sql
+      .exec<{ url: string }>("SELECT url FROM connectors WHERE id = ?", record.connectorId)
+      .toArray()[0];
+    return { ...record, connectorHost: connector ? connectorHostOnly(connector.url) : null };
+  }
+
   getApproval(id: string): ApprovalRecord | null {
     const row = this.sql.exec<ApprovalRow>("SELECT * FROM approvals WHERE id = ?", id).toArray()[0];
-    return row ? rowToApproval(row) : null;
+    return row ? this.#withConnectorHost(rowToApproval(row)) : null;
   }
 
   listApprovals(
@@ -3328,7 +3339,7 @@ export class HubStore {
         ...params,
       )
       .toArray()
-      .map(rowToApproval);
+      .map((row) => this.#withConnectorHost(rowToApproval(row)));
   }
 
   resolveApproval(

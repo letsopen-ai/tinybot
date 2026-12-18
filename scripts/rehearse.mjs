@@ -1045,6 +1045,10 @@ async function main() {
       label: "approval card",
       timeout: 15000,
     });
+    assert(
+      (await threadText()).includes("rehearsal-mcp.tinybot.test"),
+      "approval card should show the connector host",
+    );
     await shot("10-connector-approval");
     await page.clickByText("Allow once", { exact: true });
     await waitReply("The connector replied.");

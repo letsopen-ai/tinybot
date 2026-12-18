@@ -189,3 +189,13 @@ export function validateHeaderValue(raw: string): { ok: true; value: string } | 
   }
   return { ok: true, value: raw };
 }
+
+/** Host (with optional port, without scheme, path, query or credentials). */
+export function connectorHostOnly(raw: string): string {
+  try {
+    const url = new URL(raw);
+    return url.host;
+  } catch {
+    return "";
+  }
+}

@@ -769,6 +769,7 @@ describe("connector tool execution and approvals", () => {
         event.type === "approval.requested",
     )!;
     expect(requested.approval.connectorName).toBe(connector.name);
+    expect(requested.approval.connectorHost).toBe("mcp.example.test");
     expect(requested.approval.toolName).toBe("search");
     expect(requested.approval.arguments).toEqual({ query: "flights", limit: 3 });
     expect(requested.approval.status).toBe("pending");
@@ -815,6 +816,61 @@ describe("connector tool execution and approvals", () => {
     expect(server.toolCalls).toHaveLength(1);
     const denyCalls = await denyBot.stub.getToolCalls(denyBot.botId);
     expect(denyCalls.some((call) => call.status === "error" && call.output?.includes("denied"))).toBe(true);
+  });
+
+  it("refuses an approved call when the approved arguments differ from the arguments being run", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("argument-mismatch");
+    server.tools = [{ name: "search", description: "Search" }];
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server);
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    server.callOverride = (name, args) => ({ text: `ran ${name} ${JSON.stringify(args)}` });
+
+    await s.stub.scriptTurns([
+      {
+        kind: "toolCall",
+        name: "search",
+        args: { query: "approved query" },
+        id: "call_mismatch_1",
+      },
+      { kind: "text", text: "Mismatch handled." },
+    ]);
+    expect((await send(s, "Search")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "approval.requested"),
+    );
+    const requested = (await events(s)).find(
+      (event): event is Extract<ApiEvent, { type: "approval.requested" }> =>
+        event.type === "approval.requested",
+    )!;
+    expect(requested.approval.arguments).toEqual({ query: "approved query" });
+
+    // The stored approval and the call about to run no longer agree.
+    await runInDurableObject(s.hub as never, (_instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE approvals SET arguments_json = ? WHERE id = ?",
+        JSON.stringify({ query: "different query" }),
+        requested.approval.id,
+      );
+    });
+    expect((await decide(s.botId, requested.approval.id, "allow_once")).status).toBe(200);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+
+    expect(server.toolCalls).toHaveLength(0);
+    const calls = await s.stub.getToolCalls(s.botId);
+    const refusal = calls.find(
+      (call) =>
+        call.status === "error" &&
+        /approved arguments differ/i.test(call.output ?? "") &&
+        /not run/i.test(call.output ?? ""),
+    );
+    expect(refusal).toBeTruthy();
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.at(-1)?.text).toBe("Mismatch handled.");
   });
 
   it("Always allow updates the bot policy and skips future approvals", async () => {

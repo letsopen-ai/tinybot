@@ -77,6 +77,7 @@ function approval(overrides: Partial<ApiApproval> = {}): ApiApproval {
     sessionId: "sess_1",
     connectorId: "conn_1",
     connectorName: "Docs search",
+    connectorHost: "mcp.example.test",
     toolName: "search",
     arguments: { query: "flights", limit: 3 },
     argsSummary: "{\"query\":\"flights\",\"limit\":3}",
@@ -273,7 +274,12 @@ describe("live web approval card", () => {
     });
     const card = await screen.findByLabelText("Approval for Docs search search");
     expect(within(card).getByText("Approval needed")).toBeTruthy();
-    expect(within(card).getByText(/Docs search · search/)).toBeTruthy();
+    expect(card.querySelector(".approvalHead b")?.textContent).toBe(
+      "Docs search · mcp.example.test · search",
+    );
+    expect(card.querySelector(".approvalHost")?.textContent).toContain("mcp.example.test");
+    expect(card.textContent).not.toContain("https://");
+    expect(card.textContent).not.toContain("/mcp");
     const pre = card.querySelector("pre")!;
     expect(pre.textContent).toContain("…");
     expect(pre.textContent).not.toContain(longArg);
@@ -331,6 +337,7 @@ describe("live web approval card", () => {
     await screen.findByLabelText("Approval for Docs search search");
     const reloadedFirst = screen.getByLabelText("Approval for Docs search search");
     expect(within(reloadedFirst).getByText("Allowed once")).toBeTruthy();
+    expect(reloadedFirst.textContent).toContain("mcp.example.test");
     expect(within(reloadedFirst).queryByRole("button", { name: "Allow once" })).toBeNull();
     expect(
       within(screen.getByLabelText("Approval for Docs search delete_page")).getByText("Denied"),
