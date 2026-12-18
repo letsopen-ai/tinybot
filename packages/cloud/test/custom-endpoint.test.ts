@@ -241,6 +241,80 @@ describe("custom OpenAI-compatible connection", () => {
     expect(history.messages.at(-1)?.text).toBe("Let me check.\n\nIt is time.");
   });
 
+  it("returns streamed text with the active run in history without repeating it on reconnect", async () => {
+    setModelFetchForTests(mockFetch);
+    scenario = { kind: "tool", prefix: "Let me check. ", afterTool: "It is time." };
+    const s = await setupCustom("history-stream");
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.setHoldTool(null, true);
+    });
+    const result = await send(s, "Check the time");
+    expect(result.accepted).toBe(true);
+    await waitUntil(async () => (await s.stub.getDebugState(s.botId)).parkedTools.length > 0);
+    await waitUntil(async () =>
+      (await events(s)).some(
+        (event) => event.type === "run.delta" && event.text.includes("Let me check."),
+      ),
+    );
+    const history = await s.stub.getHistory(
+      s.botId,
+      (await s.hub.getSession(s.sessionId))!,
+    );
+    expect(history.activeRun?.streamText).toContain("Let me check.");
+    const missed = await s.stub.listEvents(s.botId, history.lastSeq);
+    expect(
+      missed.some((event) => event.type === "run.delta" && event.text.includes("Let me check.")),
+    ).toBe(false);
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.releaseHeldTool(result.accepted ? result.run.id : "");
+    });
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+  });
+
+  it("continues streaming from stored deltas after a restart without repeating text", async () => {
+    setModelFetchForTests(mockFetch);
+    scenario = { kind: "tool", prefix: "Let me check. ", afterTool: "It is time." };
+    const s = await setupCustom("restart-stream");
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.setHoldTool(null, true);
+    });
+    const streamResponse = await s.stub.fetch(
+      new Request("https://bot.test/api/bots/x/events?after=0", {
+        headers: { upgrade: "websocket" },
+      }),
+    );
+    const socket = streamResponse.webSocket!;
+    socket.accept();
+    const streamed: ApiEvent[] = [];
+    socket.addEventListener("message", (event) => {
+      streamed.push(JSON.parse(String(event.data)) as ApiEvent);
+    });
+    const result = await send(s, "Check the time");
+    expect(result.accepted).toBe(true);
+    if (!result.accepted) return;
+    await waitUntil(async () => (await s.stub.getDebugState(s.botId)).parkedTools.length > 0);
+    await waitUntil(async () =>
+      streamed.some((event) => event.type === "run.delta" && event.text.includes("Let me check.")),
+    );
+    await evictDurableObject(s.stub as never);
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.releaseHeldTool(result.run.id);
+    });
+    await runDurableObjectAlarm(s.stub as never);
+    await waitUntil(async () =>
+      streamed.some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    socket.close();
+    const deltaText = streamed
+      .filter((event): event is Extract<ApiEvent, { type: "run.delta" }> => event.type === "run.delta")
+      .map((event) => event.text)
+      .join("");
+    expect(deltaText.match(/Let me check\./g)).toHaveLength(1);
+    expect(deltaText).toContain("It is time.");
+  });
+
   it("returns an error for an unknown current_time zone", async () => {
     setModelFetchForTests(mockFetch);
     scenario = {

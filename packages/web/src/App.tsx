@@ -8,6 +8,7 @@ import { Thread } from "@/components/Thread";
 import { Composer } from "@/components/Composer";
 import { MobileTabs } from "@/components/MobileTabs";
 import { ModalHost } from "@/components/ModalHost";
+import { BootScreen, OnboardingScreen, SignInPage } from "@/components/LiveScreens";
 
 let defaultStore: AppStore | null = null;
 function getDefaultStore(): AppStore {
@@ -62,16 +63,26 @@ function AppView() {
         </main>
       </div>
       <ModalHost />
-      <Toast />
     </div>
   );
+}
+
+function AppGate() {
+  const state = useAppState();
+  if (state.mode === "live") {
+    if (state.auth === "loading" || state.auth === "error") return <BootScreen />;
+    if (state.auth === "signin") return <SignInPage />;
+    if (state.bots.length === 0) return <OnboardingScreen />;
+  }
+  return <AppView />;
 }
 
 export function App({ store }: { store?: AppStore } = {}) {
   const appStore = store ?? getDefaultStore();
   return (
     <AppStoreContext.Provider value={appStore}>
-      <AppView />
+      <AppGate />
+      <Toast />
     </AppStoreContext.Provider>
   );
 }

@@ -80,10 +80,22 @@ export function BotCard({ bot }: { bot: Bot }) {
             </span>
           </Button>
         ) : null}
+        {state.mode === "live" ? (
+          <Button
+            className="expandSessions newSession"
+            aria-label={`New chat with ${bot.name}`}
+            onPress={() => store.createSession(bot.id)}
+          >
+            <Icon name="plus" size={16} />
+            <span>New chat</span>
+          </Button>
+        ) : null}
       </div>
 
       {computers.length === 0 ? (
-        <small className="noComputers">No computer access</small>
+        <small className="noComputers">
+          {state.machines.length === 0 ? "No computers yet" : "No computer access"}
+        </small>
       ) : (
         <div
           className="computerIcons"

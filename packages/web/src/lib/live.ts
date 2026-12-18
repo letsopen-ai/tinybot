@@ -1,0 +1,535 @@
+import type {
+  ApiBlocked,
+  ApiBot,
+  ApiConnection,
+  ApiEvent,
+  ApiHistory,
+  ApiMemory,
+  ApiSendResult,
+  ApiSession,
+  MachineDeleteResponse,
+  MachineListResponse,
+  MachineResponse,
+  PairingCodeResponse,
+} from "@tinybot/protocol";
+
+export class LiveApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = "LiveApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export interface LiveDevice {
+  id: string;
+  label: string;
+  createdAt: number;
+  lastSeenAt: number | null;
+  revokedAt: number | null;
+  current?: boolean;
+}
+
+export interface LiveInvite {
+  code: string;
+  url: string;
+  expiresAt: number;
+}
+
+export interface LiveEventHandlers {
+  onEvent(event: ApiEvent): void;
+  onStatus(status: "connecting" | "open" | "closed"): void;
+}
+
+export interface LiveTransport {
+  readonly baseUrl?: string;
+  getBots(): Promise<{ bots: ApiBot[] }>;
+  getBot(botId: string): Promise<{ bot: ApiBot }>;
+  createBot(input: {
+    name: string;
+    themeColor?: string;
+    modelConnectionId?: string | null;
+    modelId?: string | null;
+    autoMemory?: boolean;
+  }): Promise<{ bot: ApiBot }>;
+  updateBot(
+    botId: string,
+    patch: {
+      name?: string;
+      themeColor?: string;
+      modelConnectionId?: string | null;
+      modelId?: string | null;
+      autoMemory?: boolean;
+      pinnedMachineId?: string | null;
+    },
+  ): Promise<{ bot: ApiBot }>;
+  getSessions(botId: string): Promise<{ sessions: ApiSession[] }>;
+  createSession(botId: string, title?: string): Promise<{ session: ApiSession }>;
+  renameSession(botId: string, sessionId: string, title: string): Promise<{ session: ApiSession }>;
+  deleteSession(botId: string, sessionId: string): Promise<{ deleted: boolean }>;
+  getHistory(botId: string, sessionId: string): Promise<ApiHistory>;
+  sendMessage(
+    botId: string,
+    sessionId: string,
+    body: { text: string; clientId?: string; timeZone?: string },
+  ): Promise<ApiSendResult>;
+  clickReply(
+    botId: string,
+    sessionId: string,
+    messageId: string,
+    elementId: string,
+  ): Promise<ApiSendResult>;
+  stop(botId: string, sessionId: string): Promise<{ stopped: boolean; runId?: string }>;
+  pause(botId: string, sessionId: string): Promise<{ paused: boolean; runId?: string }>;
+  resume(botId: string, sessionId: string): Promise<{ resumed: boolean; runId?: string }>;
+  getConnections(): Promise<{ connections: ApiConnection[] }>;
+  putConnection(id: string, body: Record<string, unknown>): Promise<{ connection: ApiConnection }>;
+  refreshConnection(id: string): Promise<{ connection: ApiConnection }>;
+  deleteConnection(id: string): Promise<{ connection: ApiConnection }>;
+  getDevices(): Promise<{ devices: LiveDevice[] }>;
+  createInvite(): Promise<LiveInvite>;
+  revokeDevice(deviceId: string): Promise<{ device: LiveDevice }>;
+  logout(): Promise<{ ok: true }>;
+  getMachines(): Promise<MachineListResponse>;
+  createPairingCode(): Promise<PairingCodeResponse>;
+  renameMachine(machineId: string, name: string): Promise<MachineResponse>;
+  deleteMachine(machineId: string): Promise<MachineDeleteResponse>;
+  getMemories(botId: string): Promise<{ memories: ApiMemory[] }>;
+  createMemory(
+    botId: string,
+    input: { text: string; kind: string; scope: string },
+  ): Promise<{ memory?: ApiMemory } & Partial<ApiMemory>>;
+  updateMemory(memoryId: string, text: string): Promise<{ memory?: ApiMemory } & Partial<ApiMemory>>;
+  deleteMemory(memoryId: string): Promise<{ memory?: ApiMemory } & Partial<ApiMemory>>;
+  restoreMemory(memoryId: string): Promise<{ memory?: ApiMemory } & Partial<ApiMemory>>;
+  connectEvents(botId: string, getAfter: () => number, handlers: LiveEventHandlers): () => void;
+}
+
+export class LiveClient implements LiveTransport {
+  readonly baseUrl: string;
+
+  constructor(options: { baseUrl?: string } = {}) {
+    this.baseUrl = options.baseUrl ?? "";
+  }
+
+  private async request<T>(
+    path: string,
+    init: RequestInit = {},
+    tolerateStatuses: readonly number[] = [],
+  ): Promise<T> {
+    const headers = new Headers(init.headers);
+    if (init.body !== undefined && !headers.has("content-type")) {
+      headers.set("content-type", "application/json");
+    }
+    let response: Response;
+    try {
+      response = await fetch(`${this.baseUrl}${path}`, {
+        ...init,
+        headers,
+        credentials: "include",
+      });
+    } catch {
+      throw new LiveApiError(0, "network_error", "Network error. Check your connection.");
+    }
+    if (!response.ok && !tolerateStatuses.includes(response.status)) {
+      let code = `http_${response.status}`;
+      let message = response.statusText || "Request failed";
+      try {
+        const body = (await response.json()) as {
+          error?: { code?: string; message?: string } | string;
+          message?: string;
+          code?: string;
+        };
+        if (body.error && typeof body.error === "object") {
+          code = body.error.code ?? code;
+          message = body.error.message ?? message;
+        } else if (typeof body.error === "string") {
+          code = typeof body.code === "string" ? body.code : code;
+          message = body.error;
+        } else if (typeof body.message === "string") {
+          message = body.message;
+        }
+      } catch {
+        // Keep the status fallback.
+      }
+      throw new LiveApiError(response.status, code, message);
+    }
+    return (await response.json()) as T;
+  }
+
+  private jsonBody(body: unknown): string {
+    return JSON.stringify(body);
+  }
+
+  getBots(): Promise<{ bots: ApiBot[] }> {
+    return this.request("/api/bots");
+  }
+
+  getBot(botId: string): Promise<{ bot: ApiBot }> {
+    return this.request(`/api/bots/${encodeURIComponent(botId)}`);
+  }
+
+  createBot(input: {
+    name: string;
+    themeColor?: string;
+    modelConnectionId?: string | null;
+    modelId?: string | null;
+    autoMemory?: boolean;
+  }): Promise<{ bot: ApiBot }> {
+    return this.request("/api/bots", { method: "POST", body: this.jsonBody(input) });
+  }
+
+  updateBot(
+    botId: string,
+    patch: {
+      name?: string;
+      themeColor?: string;
+      modelConnectionId?: string | null;
+      modelId?: string | null;
+      autoMemory?: boolean;
+      pinnedMachineId?: string | null;
+    },
+  ): Promise<{ bot: ApiBot }> {
+    return this.request(`/api/bots/${encodeURIComponent(botId)}`, {
+      method: "PATCH",
+      body: this.jsonBody(patch),
+    });
+  }
+
+  getSessions(botId: string): Promise<{ sessions: ApiSession[] }> {
+    return this.request(`/api/bots/${encodeURIComponent(botId)}/sessions`);
+  }
+
+  createSession(botId: string, title = "New chat"): Promise<{ session: ApiSession }> {
+    return this.request(`/api/bots/${encodeURIComponent(botId)}/sessions`, {
+      method: "POST",
+      body: this.jsonBody({ title }),
+    });
+  }
+
+  renameSession(botId: string, sessionId: string, title: string): Promise<{ session: ApiSession }> {
+    return this.request(`/api/bots/${encodeURIComponent(botId)}/sessions/${encodeURIComponent(sessionId)}`, {
+      method: "PATCH",
+      body: this.jsonBody({ title }),
+    });
+  }
+
+  deleteSession(botId: string, sessionId: string): Promise<{ deleted: boolean }> {
+    return this.request(`/api/bots/${encodeURIComponent(botId)}/sessions/${encodeURIComponent(sessionId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  getHistory(botId: string, sessionId: string): Promise<ApiHistory> {
+    return this.request(
+      `/api/bots/${encodeURIComponent(botId)}/sessions/${encodeURIComponent(sessionId)}/messages`,
+    );
+  }
+
+  sendMessage(
+    botId: string,
+    sessionId: string,
+    body: { text: string; clientId?: string; timeZone?: string },
+  ): Promise<ApiSendResult> {
+    return this.request(
+      `/api/bots/${encodeURIComponent(botId)}/sessions/${encodeURIComponent(sessionId)}/messages`,
+      { method: "POST", body: this.jsonBody(body) },
+      [400, 409],
+    );
+  }
+
+  clickReply(
+    botId: string,
+    sessionId: string,
+    messageId: string,
+    elementId: string,
+  ): Promise<ApiSendResult> {
+    return this.request(
+      `/api/bots/${encodeURIComponent(botId)}/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/click`,
+      { method: "POST", body: this.jsonBody({ elementId }) },
+      [400, 409],
+    );
+  }
+
+  stop(botId: string, sessionId: string): Promise<{ stopped: boolean; runId?: string }> {
+    return this.request(
+      `/api/bots/${encodeURIComponent(botId)}/sessions/${encodeURIComponent(sessionId)}/stop`,
+      { method: "POST" },
+    );
+  }
+
+  pause(botId: string, sessionId: string): Promise<{ paused: boolean; runId?: string }> {
+    return this.request(
+      `/api/bots/${encodeURIComponent(botId)}/sessions/${encodeURIComponent(sessionId)}/pause`,
+      { method: "POST" },
+    );
+  }
+
+  resume(botId: string, sessionId: string): Promise<{ resumed: boolean; runId?: string }> {
+    return this.request(
+      `/api/bots/${encodeURIComponent(botId)}/sessions/${encodeURIComponent(sessionId)}/resume`,
+      { method: "POST" },
+    );
+  }
+
+  getConnections(): Promise<{ connections: ApiConnection[] }> {
+    return this.request("/api/model/connections");
+  }
+
+  putConnection(id: string, body: Record<string, unknown>): Promise<{ connection: ApiConnection }> {
+    return this.request(`/api/model/connections/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: this.jsonBody(body),
+    });
+  }
+
+  refreshConnection(id: string): Promise<{ connection: ApiConnection }> {
+    return this.request(
+      `/api/model/connections/${encodeURIComponent(id)}/refresh`,
+      { method: "POST" },
+      [409],
+    );
+  }
+
+  deleteConnection(id: string): Promise<{ connection: ApiConnection }> {
+    return this.request(`/api/model/connections/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  }
+
+  getDevices(): Promise<{ devices: LiveDevice[] }> {
+    return this.request("/api/auth/devices");
+  }
+
+  createInvite(): Promise<LiveInvite> {
+    return this.request("/api/auth/invites", { method: "POST" });
+  }
+
+  revokeDevice(deviceId: string): Promise<{ device: LiveDevice }> {
+    return this.request(`/api/auth/devices/${encodeURIComponent(deviceId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  logout(): Promise<{ ok: true }> {
+    return this.request("/api/auth/logout", { method: "POST" });
+  }
+
+  getMachines(): Promise<MachineListResponse> {
+    return this.request("/api/machines");
+  }
+
+  createPairingCode(): Promise<PairingCodeResponse> {
+    return this.request("/api/machines/pairing-codes", { method: "POST" });
+  }
+
+  renameMachine(machineId: string, name: string): Promise<MachineResponse> {
+    return this.request(`/api/machines/${encodeURIComponent(machineId)}`, {
+      method: "PATCH",
+      body: this.jsonBody({ name }),
+    });
+  }
+
+  deleteMachine(machineId: string): Promise<MachineDeleteResponse> {
+    return this.request(`/api/machines/${encodeURIComponent(machineId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  getMemories(botId: string): Promise<{ memories: ApiMemory[] }> {
+    return this.request(`/api/bots/${encodeURIComponent(botId)}/memories`);
+  }
+
+  createMemory(
+    botId: string,
+    input: { text: string; kind: string; scope: string },
+  ): Promise<{ memory?: ApiMemory } & Partial<ApiMemory>> {
+    return this.request(`/api/bots/${encodeURIComponent(botId)}/memories`, {
+      method: "POST",
+      body: this.jsonBody(input),
+    });
+  }
+
+  updateMemory(
+    memoryId: string,
+    text: string,
+  ): Promise<{ memory?: ApiMemory } & Partial<ApiMemory>> {
+    return this.request(`/api/memories/${encodeURIComponent(memoryId)}`, {
+      method: "PATCH",
+      body: this.jsonBody({ text }),
+    });
+  }
+
+  deleteMemory(memoryId: string): Promise<{ memory?: ApiMemory } & Partial<ApiMemory>> {
+    return this.request(`/api/memories/${encodeURIComponent(memoryId)}`, { method: "DELETE" });
+  }
+
+  restoreMemory(
+    memoryId: string,
+  ): Promise<{ memory?: ApiMemory } & Partial<ApiMemory>> {
+    return this.request(`/api/memories/${encodeURIComponent(memoryId)}/restore`, {
+      method: "POST",
+    });
+  }
+
+  connectEvents(
+    botId: string,
+    getAfter: () => number,
+    handlers: LiveEventHandlers,
+  ): () => void {
+    let closed = false;
+    let socket: WebSocket | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
+    let attempt = 0;
+
+    const resolveUrl = (): string => {
+      const base = this.baseUrl
+        ? new URL(this.baseUrl, typeof location !== "undefined" ? location.origin : "http://localhost")
+        : typeof location !== "undefined"
+          ? new URL(location.href)
+          : new URL("http://localhost");
+      const protocol = base.protocol === "https:" ? "wss:" : "ws:";
+      return `${protocol}//${base.host}/api/bots/${encodeURIComponent(botId)}/events?after=${Math.max(0, Math.floor(getAfter()))}`;
+    };
+
+    const clearTimers = () => {
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      if (pingTimer !== null) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
+    };
+
+    const scheduleReconnect = () => {
+      if (closed || retryTimer !== null) return;
+      const delay = Math.min(5000, 500 * 2 ** attempt);
+      attempt += 1;
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        connect();
+      }, delay);
+    };
+
+    const connect = () => {
+      if (closed) return;
+      clearTimers();
+      handlers.onStatus("connecting");
+      let next: WebSocket;
+      try {
+        next = new WebSocket(resolveUrl());
+      } catch {
+        handlers.onStatus("closed");
+        scheduleReconnect();
+        return;
+      }
+      socket = next;
+      next.onopen = () => {
+        if (closed || socket !== next) return;
+        attempt = 0;
+        handlers.onStatus("open");
+        pingTimer = setInterval(() => {
+          if (socket === next && next.readyState === 1) {
+            try {
+              next.send("ping");
+            } catch {
+              // Ignore; close will trigger reconnect.
+            }
+          }
+        }, 25_000);
+      };
+      next.onmessage = (message) => {
+        if (closed || socket !== next) return;
+        const raw = typeof message.data === "string" ? message.data : String(message.data);
+        if (raw === "pong") return;
+        let event: ApiEvent;
+        try {
+          event = JSON.parse(raw) as ApiEvent;
+        } catch {
+          return;
+        }
+        handlers.onEvent(event);
+      };
+      next.onerror = () => {
+        if (socket === next) {
+          try {
+            next.close();
+          } catch {
+            // Ignore.
+          }
+        }
+      };
+      next.onclose = () => {
+        if (socket !== next) return;
+        socket = null;
+        if (closed) return;
+        handlers.onStatus("closed");
+        scheduleReconnect();
+      };
+    };
+
+    const reconnectNow = () => {
+      if (closed) return;
+      clearTimers();
+      const old = socket;
+      socket = null;
+      if (old) {
+        try {
+          old.close();
+        } catch {
+          // Ignore.
+        }
+      }
+      attempt = 0;
+      connect();
+    };
+
+    const onVisible = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        reconnectNow();
+      }
+    };
+    const onPageShow = () => reconnectNow();
+    const onOnline = () => reconnectNow();
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisible);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("pageshow", onPageShow);
+      window.addEventListener("online", onOnline);
+    }
+
+    connect();
+
+    return () => {
+      closed = true;
+      clearTimers();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisible);
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("pageshow", onPageShow);
+        window.removeEventListener("online", onOnline);
+      }
+      const old = socket;
+      socket = null;
+      if (old) {
+        try {
+          old.close();
+        } catch {
+          // Ignore.
+        }
+      }
+    };
+  }
+}
+
+export type { ApiBlocked, ApiEvent };

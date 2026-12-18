@@ -516,6 +516,31 @@ export class BotDO extends DurableObject<Env> {
         this.#recoveryBlockedReason = checked.blocked.message;
         return;
       }
+      if (
+        checked.connection.refreshed &&
+        checked.connection.chatGptSecret &&
+        this.env.CONNECTOR_MASTER_KEY
+      ) {
+        try {
+          const ciphertext = await encryptChatGptSecret(
+            checked.connection.chatGptSecret,
+            this.env.CONNECTOR_MASTER_KEY,
+          );
+          await hub.upsertModelConnection({
+            id: checked.connection.record.id,
+            kind: checked.connection.record.kind,
+            label: checked.connection.record.label,
+            configJson: JSON.stringify({
+              ...checked.connection.config,
+              expiresAt: checked.connection.chatGptSecret.expiresAt,
+            }),
+            encryptedSecret: ciphertext,
+            status: "connected",
+          });
+        } catch {
+          // A failed save keeps the refreshed token in memory for this run.
+        }
+      }
       const runtime = createModelRuntime(checked.connection, this.#modelEnv(), {
         modelId: run.model_id,
       });
@@ -1571,7 +1596,9 @@ export class BotDO extends DurableObject<Env> {
     if (this.#loops.has(run.id)) return;
     const loop = (async () => {
       let watch: Awaited<ReturnType<PiSession["watch"]>> | undefined;
-      let emitted = "";
+      // After recovery, continue from the deltas already stored so a restart
+      // does not repeat text that was streamed before eviction.
+      let emitted = this.#deltaTextForRun(run.id);
       try {
         watch = await piSession.watch({ min: 20, max: 50 }, BACKGROUND_CONTEXT);
         watch.start(async (call) => {
@@ -1681,6 +1708,24 @@ export class BotDO extends DurableObject<Env> {
       "DELETE FROM bot_events WHERE event_type = 'run.delta' AND run_id = ?",
       runId,
     );
+  }
+
+  #deltaTextForRun(runId: string): string {
+    let text = "";
+    for (const row of this.ctx.storage.sql
+      .exec<{ data_json: string }>(
+        "SELECT data_json FROM bot_events WHERE event_type = 'run.delta' AND run_id = ? ORDER BY seq ASC",
+        runId,
+      )
+      .toArray()) {
+      try {
+        const data = JSON.parse(row.data_json) as { text?: unknown };
+        if (typeof data.text === "string") text += data.text;
+      } catch {
+        // Ignore a corrupt historical delta row.
+      }
+    }
+    return text;
   }
 
   #lastSeq(): number {
@@ -1892,6 +1937,9 @@ export class BotDO extends DurableObject<Env> {
     void botId;
     await this.#ensureReady();
     await this.#ensureSession(session.id, session.title).catch(() => undefined);
+    // Flush buffered deltas before taking lastSeq so the returned streamText
+    // matches the event sequence and a reconnect after `lastSeq` never repeats it.
+    this.#flushAllDeltas();
     const messages = this.ctx.storage.sql
       .exec<MessageRow>(
         "SELECT * FROM bot_messages WHERE session_id = ? ORDER BY created_at ASC, id ASC",
@@ -1899,10 +1947,18 @@ export class BotDO extends DurableObject<Env> {
       )
       .toArray()
       .map((row) => this.#messageRow(row));
+    const activeRow = this.#activeRunRow();
+    const activeRun = activeRow
+      ? (() => {
+          const run = this.#runRecord(activeRow);
+          const streamText = this.#deltaTextForRun(activeRow.id);
+          return streamText.length > 0 ? { ...run, streamText } : run;
+        })()
+      : null;
     return {
       session,
       messages,
-      activeRun: this.#activeRun(),
+      activeRun,
       lastSeq: this.#lastSeq(),
       memoryReceipts: this.#memoryReceiptsForSession(session.id),
     };

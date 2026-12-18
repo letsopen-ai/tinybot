@@ -34,9 +34,13 @@ export function MobileTabs() {
     else if (key === "memory") store.openSettingsSection("memory", true);
   }
 
+  const tabs =
+    state.mode === "live" && state.memoriesAvailable === false
+      ? TABS.filter((tab) => tab.key !== "memory")
+      : TABS;
   return (
     <nav className="mobileTabs" aria-label="Workspace">
-      {TABS.map((tab) => (
+      {tabs.map((tab) => (
         <Button
           key={tab.key}
           className={cn("mobileTab", active === tab.key && "active")}

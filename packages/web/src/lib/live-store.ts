@@ -1,0 +1,2014 @@
+import type { AppActions, AppStore } from "./store";
+import {
+  type AppState,
+  type Bot,
+  type CloudConnectionId,
+  type DeviceInfo,
+  type Machine,
+  type MemoryItem,
+  type MemoryReceipt,
+  type Message,
+  type ModelConnection,
+  type Session,
+  type TaskRun,
+  type ThemeId,
+} from "./api";
+import { API_THEME_COLORS } from "@tinybot/protocol";
+import {
+  LiveApiError,
+  type LiveDevice,
+  type LiveInvite,
+  type LiveTransport,
+} from "./live";
+import type {
+  ApiBot,
+  ApiConnection,
+  ApiEvent,
+  ApiHistory,
+  ApiMachine,
+  ApiMemory,
+  ApiMemoryReceipt,
+  ApiMessage,
+  ApiRun,
+  ApiSendResult,
+  ApiSession,
+} from "@tinybot/protocol";
+
+export interface LiveStoreOptions {
+  now?: () => number;
+  storage?: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null;
+}
+
+const DRAFTS_KEY = "tinybot.drafts.v1";
+
+const API_TO_UI: Record<string, CloudConnectionId> = {
+  ai_gateway: "gateway",
+  chatgpt_legacy: "chatgpt",
+  custom_openai: "custom",
+};
+
+const UI_TO_API: Record<CloudConnectionId, string> = {
+  gateway: "ai_gateway",
+  chatgpt: "chatgpt_legacy",
+  custom: "custom_openai",
+};
+
+const SHORT_LABEL: Record<CloudConnectionId, string> = {
+  gateway: "AI Gateway",
+  chatgpt: "ChatGPT plan",
+  custom: "Custom API",
+};
+
+function defaultCloud(): Record<CloudConnectionId, ModelConnection> {
+  return {
+    gateway: {
+      id: "gateway",
+      name: "Cloudflare AI Gateway",
+      short: SHORT_LABEL.gateway,
+      state: "off",
+      apiStatus: "not_configured",
+    },
+    chatgpt: {
+      id: "chatgpt",
+      name: "ChatGPT (legacy token)",
+      short: SHORT_LABEL.chatgpt,
+      state: "off",
+      apiStatus: "not_configured",
+    },
+    custom: {
+      id: "custom",
+      name: "Custom OpenAI-compatible API",
+      short: SHORT_LABEL.custom,
+      state: "off",
+      apiStatus: "not_configured",
+    },
+  };
+}
+
+function mapConnection(connection: ApiConnection): ModelConnection {
+  const id = API_TO_UI[connection.kind] ?? "gateway";
+  const status = connection.status;
+  let state: ModelConnection["state"];
+  if (id === "gateway") {
+    state = status === "not_configured" ? "off" : "keys";
+  } else if (id === "chatgpt") {
+    state = status === "connected" ? "connected" : status === "expired" ? "expired" : "off";
+  } else {
+    state =
+      status === "key_stored"
+        ? "stored"
+        : status === "key_missing"
+          ? "settings"
+          : status === "unreachable"
+            ? "unreachable"
+            : status === "key_rejected"
+              ? "rejected"
+              : "off";
+  }
+  return {
+    id,
+    name: connection.label,
+    short: SHORT_LABEL[id],
+    state,
+    model: connection.config.modelId,
+    gatewayId: connection.config.gatewayId,
+    gatewayModel: connection.config.modelId,
+    baseUrl: connection.config.baseUrl,
+    keyStored: status === "key_stored",
+    apiStatus: status,
+    hasSecret: connection.hasSecret,
+    apiKind: connection.kind,
+    config: connection.config,
+    updatedAt: connection.updatedAt,
+  };
+}
+
+function apiToUiConnection(id: string | null | undefined): CloudConnectionId | null {
+  if (!id) return null;
+  return API_TO_UI[id] ?? null;
+}
+
+function mapApiRun(run: ApiRun, existing?: TaskRun | null): TaskRun {
+  const paused = run.status === "paused";
+  return {
+    id: run.id,
+    botId: run.botId,
+    sessionId: run.sourceSessionId ?? run.sessionId,
+    machines: [],
+    mode: "screen",
+    title: paused ? "Paused" : "Working",
+    toolLabel: existing?.currentTool ?? "tinyBot",
+    steps: ["Working", "Finishing", "Done"],
+    step: 1,
+    totalSteps: 3,
+    paused,
+    startedAt: run.startedAt,
+    dueAt: 0,
+    remainingMs: 0,
+    live: true,
+    status: run.status,
+    sourceSessionTitle: run.sourceSessionTitle ?? run.sessionTitle,
+    currentTool: existing?.currentTool,
+  };
+}
+
+function mapApiBot(
+  bot: ApiBot,
+  existing: Bot | undefined,
+  index: number,
+): Bot {
+  const theme = (API_THEME_COLORS as readonly string[]).includes(bot.themeColor)
+    ? (bot.themeColor as ThemeId)
+    : "mint-deep";
+  const model = apiToUiConnection(bot.modelConnectionId);
+  const activeRun = bot.activeRun === undefined ? existing?.run ?? null : bot.activeRun ? mapApiRun(bot.activeRun, existing?.run) : null;
+  return {
+    id: bot.id,
+    name: bot.name,
+    role: "Assistant",
+    glyph: existing?.glyph ?? (index % 2 === 0 ? "sun" : "cube"),
+    theme,
+    model: model ?? "gateway",
+    modelSet: bot.modelConnectionId !== null,
+    autoMemory: bot.autoMemory,
+    delegateToCodex: false,
+    pin: bot.pinnedMachineId,
+    lastUsed: existing?.lastUsed ?? {},
+    expanded: existing?.expanded ?? false,
+    run: activeRun,
+  };
+}
+
+function mapApiMessage(message: ApiMessage): Message {
+  return {
+    id: message.id,
+    role: message.role,
+    text: message.text,
+    ...(message.rich !== undefined ? { rich: message.rich } : {}),
+    ...(message.outcome ? { outcome: message.outcome } : {}),
+    ...(message.runId ? { runId: message.runId } : {}),
+    createdAt: message.createdAt,
+  };
+}
+
+function mapApiSession(session: ApiSession, draft: string, existing?: Session): Session {
+  return {
+    id: session.id,
+    botId: session.botId,
+    title: session.title,
+    messages: existing?.messages ?? [],
+    draft: existing?.draft ?? draft,
+    blocked: existing?.blocked ?? false,
+    ...(existing?.blockedResult ? { blockedResult: existing.blockedResult } : {}),
+    lastOpenedAt: session.lastOpenedAt,
+    memoryReceipts: existing?.memoryReceipts ?? [],
+    taskReceipts: existing?.taskReceipts ?? [],
+    ...(existing?.streamText !== undefined ? { streamText: existing.streamText } : {}),
+    ...(existing?.streamRunId !== undefined ? { streamRunId: existing.streamRunId } : {}),
+    loaded: existing?.loaded ?? false,
+    sending: existing?.sending ?? false,
+  };
+}
+
+function mapApiMemory(memory: ApiMemory): MemoryItem {
+  return {
+    id: memory.id,
+    ownerBotId: memory.scope === "global" ? null : memory.botId,
+    text: memory.text,
+    source: memory.sourceSessionId ?? "",
+    deleted: false,
+    createdAt: memory.createdAt,
+    kind: memory.kind,
+    scope: memory.scope,
+    sourceSessionId: memory.sourceSessionId,
+    updatedAt: memory.updatedAt,
+  };
+}
+
+function mapApiMachine(machine: ApiMachine, now: number): Machine {
+  const os = machine.platform === "macos" ? "macOS" : machine.platform === "windows" ? "Windows" : "Linux";
+  const kinds = new Set(machine.tools.map((tool) => tool.kind));
+  const names = machine.tools.map((tool) => tool.def.name.toLowerCase());
+  const agentCli =
+    kinds.has("agent") || names.some((name) => name.includes("codex") || name.includes("claude") || name.includes("agent"));
+  const lastSeenHoursAgo =
+    machine.lastSeen === null
+      ? undefined
+      : Math.max(1, Math.round((now - machine.lastSeen) / 3_600_000));
+  return {
+    id: machine.id,
+    name: machine.name,
+    os,
+    online: machine.online,
+    ...(lastSeenHoursAgo !== undefined ? { lastSeenHoursAgo } : {}),
+    lastSeen: machine.lastSeen,
+    tools: {
+      screen: kinds.has("screen"),
+      folders: kinds.has("fs"),
+      commands: kinds.has("run"),
+      agentCli,
+    },
+    botAccess: machine.bots,
+    notes: [],
+    state: machine.state,
+  };
+}
+
+function mapLiveDevice(device: LiveDevice): DeviceInfo {
+  return {
+    id: device.id,
+    label: device.label,
+    createdAt: device.createdAt,
+    lastSeenAt: device.lastSeenAt,
+    revokedAt: device.revokedAt,
+    current: device.current,
+  };
+}
+
+function randomId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
+}
+
+function timeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
+}
+
+function memoryReceiptFromEvent(
+  event: Extract<ApiEvent, { type: "memory.changed" }>,
+  session: Session,
+): MemoryReceipt {
+  // User actions from Settings have an empty run id and no message id; keep
+  // those receipts as standalone entries at the end of the open chat.
+  const afterMessageId =
+    event.messageId ?? (event.runId ? session.messages.at(-1)?.id : undefined) ?? "";
+  return {
+    id: `mr-${event.seq}`,
+    memoryId: event.memory.id,
+    afterMessageId,
+    createdAt: event.at,
+    action: event.action,
+    memoryText: event.memory.text,
+  };
+}
+
+function memoryReceiptFromHistory(
+  receipt: ApiMemoryReceipt,
+  index: number,
+  session: Session,
+): MemoryReceipt {
+  const at = receipt.at ?? receipt.memory.updatedAt;
+  const afterMessageId =
+    receipt.messageId ?? (receipt.runId ? session.messages.at(-1)?.id : undefined) ?? "";
+  return {
+    id: `mr-hist-${index}-${receipt.memory.id}-${receipt.action}`,
+    memoryId: receipt.memory.id,
+    afterMessageId,
+    createdAt: at,
+    action: receipt.action,
+    memoryText: receipt.memory.text,
+  };
+}
+
+function messageMatches(a: Message, b: Message): boolean {
+  return a.id === b.id;
+}
+
+function upsertMessage(session: Session, message: Message): void {
+  const index = session.messages.findIndex((candidate) => messageMatches(candidate, message));
+  if (index === -1) {
+    session.messages.push(message);
+  } else {
+    session.messages[index] = { ...session.messages[index], ...message };
+  }
+}
+
+function statusMessageForConnection(connection: ApiConnection): string {
+  switch (connection.kind) {
+    case "ai_gateway":
+      return connection.status === "ready"
+        ? "Saved. Cloudflare AI Gateway is ready."
+        : "Saved. Add a gateway ID and model ID to make the gateway ready.";
+    case "chatgpt_legacy":
+      if (connection.status === "connected") {
+        return "Connected. The ChatGPT token is saved encrypted and never shown again.";
+      }
+      if (connection.status === "expired") return "The ChatGPT connection expired. Reconnect with a new token.";
+      return "ChatGPT is not connected.";
+    case "custom_openai":
+      if (connection.status === "key_stored") {
+        return "Saved. Settings stored and CUSTOM_API_KEY is present in Workers Secrets.";
+      }
+      if (connection.status === "key_missing") {
+        return "Saved. CUSTOM_API_KEY is missing. Set it as a Worker secret, for example with `pnpm run deploy -- --custom-api-key <key>` or `wrangler secret put CUSTOM_API_KEY`, then reload.";
+      }
+      if (connection.status === "key_rejected") return "Saved, but the endpoint rejected the key. Replace the Worker secret.";
+      if (connection.status === "unreachable") return "Saved, but the endpoint is unreachable from Cloudflare.";
+      return "Saved. The custom API is not configured yet.";
+    default:
+      return "Saved.";
+  }
+}
+
+export function createLiveStore(
+  transport: LiveTransport,
+  options: LiveStoreOptions = {},
+): AppStore {
+  const now = options.now ?? (() => Date.now());
+  const storage = options.storage ?? (typeof localStorage !== "undefined" ? localStorage : null);
+
+  function readDrafts(): Record<string, string> {
+    if (!storage) return {};
+    try {
+      const raw = storage.getItem(DRAFTS_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+      const result: Record<string, string> = {};
+      for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof value === "string") result[key] = value;
+      }
+      return result;
+    } catch {
+      return {};
+    }
+  }
+
+  let drafts = readDrafts();
+
+  function writeDrafts(): void {
+    if (!storage) return;
+    try {
+      if (Object.keys(drafts).length === 0) storage.removeItem(DRAFTS_KEY);
+      else storage.setItem(DRAFTS_KEY, JSON.stringify(drafts));
+    } catch {
+      // Storage can be unavailable in private browsing; drafts stay in memory.
+    }
+  }
+
+  function draftFor(sessionId: string): string {
+    return drafts[sessionId] ?? "";
+  }
+
+  function setDraftValue(sessionId: string, value: string): void {
+    if (value) drafts = { ...drafts, [sessionId]: value };
+    else {
+      const next = { ...drafts };
+      delete next[sessionId];
+      drafts = next;
+    }
+    writeDrafts();
+  }
+
+  let state: AppState = {
+    bots: [],
+    sessions: [],
+    machines: [],
+    memories: [],
+    cloud: defaultCloud(),
+    activeBotId: "",
+    openSessionByBot: {},
+    modalStack: [],
+    modalNotice: "",
+    toast: null,
+    pairing: null,
+    mode: "live",
+    auth: "loading",
+    bootError: null,
+    online: typeof navigator === "undefined" ? true : navigator.onLine,
+    reconnecting: false,
+    memoriesAvailable: false,
+    machinesAvailable: false,
+    devices: [],
+    invite: null,
+  };
+
+  const listeners = new Set<() => void>();
+  const cursorByBot = new Map<string, number>();
+  const includedSeqBySession = new Map<string, number>();
+  const finishedRunIds = new Set<string>();
+  const streamClosers = new Map<string, () => void>();
+  const streamStatusByBot = new Map<string, "connecting" | "open" | "closed">();
+  let hadOpenStream = false;
+  let destroyed = false;
+
+  function emitChange(): void {
+    for (const listener of listeners) listener();
+  }
+
+  function setState(updater: (draft: AppState) => void): void {
+    const draft = structuredClone(state);
+    updater(draft);
+    state = draft;
+    emitChange();
+  }
+
+  function updateReconnecting(): void {
+    const anyClosed = [...streamStatusByBot.values()].some((status) => status !== "open");
+    const reconnecting = hadOpenStream && anyClosed;
+    if (state.reconnecting !== reconnecting) {
+      state = { ...state, reconnecting };
+      emitChange();
+    }
+  }
+
+  function closeStreams(): void {
+    for (const close of streamClosers.values()) close();
+    streamClosers.clear();
+    streamStatusByBot.clear();
+    hadOpenStream = false;
+  }
+
+  function updateToast(text: string | null): void {
+    setState((draft) => {
+      draft.toast = text;
+    });
+  }
+
+  function handleAuthError(error: unknown): boolean {
+    if (error instanceof LiveApiError && error.status === 401) {
+      closeStreams();
+      setState((draft) => {
+        draft.auth = "signin";
+        draft.bots = [];
+        draft.sessions = [];
+        draft.machines = [];
+        draft.memories = [];
+        draft.activeBotId = "";
+        draft.openSessionByBot = {};
+        draft.modalStack = [];
+      });
+      return true;
+    }
+    return false;
+  }
+
+  function ensureSession(draft: AppState, botId: string, sessionId: string, title?: string): Session {
+    let session = draft.sessions.find((candidate) => candidate.id === sessionId);
+    if (!session) {
+      session = {
+        id: sessionId,
+        botId,
+        title: title ?? "New chat",
+        messages: [],
+        draft: draftFor(sessionId),
+        blocked: false,
+        lastOpenedAt: now(),
+        memoryReceipts: [],
+        taskReceipts: [],
+        loaded: false,
+      };
+      draft.sessions.push(session);
+    }
+    return session;
+  }
+
+  function applyHistoryToDraft(
+    draft: AppState,
+    botId: string,
+    history: ApiHistory,
+    options: { initial?: boolean } = {},
+  ): void {
+    if (options.initial || !streamClosers.has(botId)) {
+      cursorByBot.set(botId, Math.max(cursorByBot.get(botId) ?? 0, history.lastSeq));
+    }
+    includedSeqBySession.set(
+      history.session.id,
+      Math.max(includedSeqBySession.get(history.session.id) ?? 0, history.lastSeq),
+    );
+    const session = ensureSession(draft, botId, history.session.id, history.session.title);
+    const existingStreamRunId = session.streamRunId;
+    session.title = history.session.title;
+    session.lastOpenedAt = history.session.lastOpenedAt;
+    session.messages = history.messages.map(mapApiMessage);
+    session.blocked = false;
+    delete session.blockedResult;
+    session.loaded = true;
+    session.sending = false;
+    const receipts = (history.memoryReceipts ?? []).map((receipt, index) =>
+      memoryReceiptFromHistory(receipt, index, session),
+    );
+    session.memoryReceipts = receipts;
+    const activeRun = history.activeRun;
+    if (activeRun && activeRun.sourceSessionId === session.id) {
+      session.streamRunId = activeRun.id;
+      if (activeRun.streamText !== undefined) {
+        session.streamText = activeRun.streamText;
+      } else if (existingStreamRunId !== activeRun.id) {
+        delete session.streamText;
+      }
+    } else {
+      delete session.streamText;
+      delete session.streamRunId;
+    }
+    const bot = draft.bots.find((candidate) => candidate.id === botId);
+    if (bot) {
+      bot.run = activeRun ? mapApiRun(activeRun, bot.run) : null;
+    }
+  }
+
+  function handleEvent(botId: string, event: ApiEvent): void {
+    if (destroyed) return;
+    if (event.type === "run.finished") finishedRunIds.add(event.runId);
+    const cursor = cursorByBot.get(botId) ?? 0;
+    const eventSessionId = "sessionId" in event ? event.sessionId : undefined;
+    if (eventSessionId && streamClosers.has(botId)) {
+      const included = includedSeqBySession.get(eventSessionId) ?? 0;
+      if (event.seq <= included) {
+        cursorByBot.set(botId, Math.max(cursor, event.seq));
+        return;
+      }
+    }
+    if (event.seq <= cursor) return;
+    cursorByBot.set(botId, event.seq);
+
+    if (event.type === "connection.status") {
+      setState((draft) => {
+        const mapped = mapConnection(event.connection);
+        draft.cloud = { ...draft.cloud, [mapped.id]: mapped };
+      });
+      return;
+    }
+
+    if (event.type === "memory.changed") {
+      setState((draft) => {
+        // Memory route receipts use an empty sessionId for user actions. Show
+        // those as standalone receipts in the bot's open (or first) chat.
+        const existingReceipts = draft.sessions.filter((candidate) =>
+          candidate.memoryReceipts.some((receipt) => receipt.memoryId === event.memory.id),
+        );
+        if (
+          (event.action === "forgotten" || event.action === "restored") &&
+          existingReceipts.length > 0
+        ) {
+          for (const candidate of existingReceipts) {
+            for (const receipt of candidate.memoryReceipts) {
+              if (receipt.memoryId === event.memory.id) {
+                receipt.action = event.action;
+                receipt.memoryText = event.memory.text;
+              }
+            }
+          }
+        } else {
+          const openId = draft.openSessionByBot[botId];
+          const targetSessionId =
+            event.sessionId ||
+            (openId && draft.sessions.some((candidate) => candidate.id === openId)
+              ? openId
+              : undefined) ||
+            draft.sessions.find((candidate) => candidate.botId === botId)?.id;
+          if (targetSessionId) {
+            const session = ensureSession(draft, botId, targetSessionId);
+            session.memoryReceipts.push(memoryReceiptFromEvent(event, session));
+          }
+        }
+        const mapped = mapApiMemory(event.memory);
+        const memory: MemoryItem = { ...mapped, deleted: event.action === "forgotten" };
+        const index = draft.memories.findIndex((candidate) => candidate.id === event.memory.id);
+        if (event.action === "forgotten") {
+          memory.deleted = true;
+          if (index === -1) draft.memories.push(memory);
+          else draft.memories[index] = { ...draft.memories[index]!, text: event.memory.text, deleted: true };
+        } else if (event.action === "restored") {
+          memory.deleted = false;
+          if (index === -1) draft.memories.push(memory);
+          else draft.memories[index] = { ...draft.memories[index]!, ...memory, deleted: false };
+        } else {
+          if (event.replaced) {
+            const replacedIndex = draft.memories.findIndex((candidate) => candidate.id === event.replaced!.id);
+            if (replacedIndex !== -1) {
+              draft.memories[replacedIndex] = {
+                ...draft.memories[replacedIndex]!,
+                deleted: true,
+              };
+            }
+          }
+          if (index === -1) draft.memories.push(memory);
+          else draft.memories[index] = { ...draft.memories[index]!, ...memory };
+        }
+      });
+      return;
+    }
+
+    setState((draft) => {
+      const bot = draft.bots.find((candidate) => candidate.id === botId);
+      switch (event.type) {
+        case "session.message": {
+          const session = ensureSession(draft, botId, event.sessionId);
+          upsertMessage(session, mapApiMessage(event.message));
+          break;
+        }
+        case "run.started": {
+          const session = ensureSession(draft, botId, event.sessionId, event.run.sessionTitle);
+          if (session.streamRunId && session.streamRunId !== event.run.id) {
+            delete session.streamText;
+          }
+          session.streamRunId = event.run.id;
+          if (bot) bot.run = mapApiRun(event.run, bot.run);
+          break;
+        }
+        case "run.delta": {
+          const session = ensureSession(draft, botId, event.sessionId);
+          session.streamRunId = event.runId;
+          session.streamText = `${session.streamText ?? ""}${event.text}`;
+          if (bot?.run) {
+            bot.run = { ...bot.run, status: bot.run.paused ? "paused" : "running" };
+          }
+          break;
+        }
+        case "run.tool": {
+          if (bot?.run) {
+            const base = event.machineName
+              ? `${event.toolName} · ${event.machineName}`
+              : event.toolName;
+            const label = event.status === "started" ? base : `${base} (${event.status})`;
+            bot.run = { ...bot.run, currentTool: label, toolLabel: label };
+          }
+          break;
+        }
+        case "run.paused": {
+          if (bot?.run && bot.run.id === event.runId) {
+            bot.run = { ...bot.run, paused: true, status: "paused", title: "Paused" };
+          }
+          break;
+        }
+        case "run.resumed": {
+          if (bot?.run && bot.run.id === event.runId) {
+            bot.run = { ...bot.run, paused: false, status: "running", title: "Working" };
+          }
+          break;
+        }
+        case "run.finished": {
+          finishedRunIds.add(event.runId);
+          const session = ensureSession(draft, botId, event.sessionId);
+          if (event.message) upsertMessage(session, mapApiMessage(event.message));
+          delete session.streamText;
+          delete session.streamRunId;
+          if (event.status !== "done") {
+            const text =
+              event.text ??
+              (event.status === "stopped"
+                ? "Stopped before an answer."
+                : "The model could not complete the reply.");
+            let target: Message | undefined;
+            for (let index = session.messages.length - 1; index >= 0; index -= 1) {
+              const candidate = session.messages[index];
+              if (candidate?.role === "user" && candidate.runId === event.runId) {
+                target = candidate;
+                break;
+              }
+            }
+            target ??= [...session.messages].reverse().find((candidate) => candidate.role === "user");
+            if (target) {
+              target.outcome = { status: event.status, text };
+            }
+          }
+          if (bot?.run && bot.run.id === event.runId) bot.run = null;
+          break;
+        }
+        case "run.blocked": {
+          const session = ensureSession(draft, botId, event.sessionId);
+          session.blocked = true;
+          session.blockedResult = event.blocked;
+          if (event.blocked.reason === "bot_busy" && event.blocked.activeRun && bot) {
+            bot.run = mapApiRun(event.blocked.activeRun, bot.run);
+          }
+          break;
+        }
+        default:
+          break;
+      }
+    });
+  }
+
+  function connectBotStreams(botIds: string[]): void {
+    for (const botId of botIds) {
+      if (streamClosers.has(botId)) continue;
+      const close = transport.connectEvents(
+        botId,
+        () => cursorByBot.get(botId) ?? 0,
+        {
+          onEvent: (event) => handleEvent(botId, event),
+          onStatus: (status) => {
+            streamStatusByBot.set(botId, status);
+            if (status === "open") {
+              hadOpenStream = true;
+            }
+            updateReconnecting();
+          },
+        },
+      );
+      streamClosers.set(botId, close);
+    }
+  }
+
+  async function loadConnectionsIntoState(): Promise<Record<CloudConnectionId, ModelConnection>> {
+    const result = await transport.getConnections();
+    const cloud = defaultCloud();
+    for (const connection of result.connections) {
+      const mapped = mapConnection(connection);
+      cloud[mapped.id] = mapped;
+    }
+    return cloud;
+  }
+
+  async function refresh(): Promise<void> {
+    if (destroyed) return;
+    setState((draft) => {
+      draft.auth = draft.auth === "ready" ? "ready" : "loading";
+      draft.bootError = null;
+    });
+    try {
+      const { bots: apiBots } = await transport.getBots();
+      const [connectionsResult, machinesResult] = await Promise.allSettled([
+        loadConnectionsIntoState(),
+        transport.getMachines(),
+      ]);
+      let cloud = defaultCloud();
+      if (connectionsResult.status === "fulfilled") {
+        cloud = connectionsResult.value;
+      } else if (handleAuthError(connectionsResult.reason)) {
+        return;
+      }
+      let machines: Machine[] = [];
+      let machinesAvailable = false;
+      if (machinesResult.status === "fulfilled") {
+        machinesAvailable = true;
+        const stamp = now();
+        machines = machinesResult.value.machines
+          .filter((machine) => machine.state !== "revoked")
+          .map((machine) => mapApiMachine(machine, stamp));
+      } else if (machinesResult.reason instanceof LiveApiError && machinesResult.reason.status === 404) {
+        machinesAvailable = false;
+      } else if (handleAuthError(machinesResult.reason)) {
+        return;
+      }
+
+      if (apiBots.length === 0) {
+        closeStreams();
+        cursorByBot.clear();
+        includedSeqBySession.clear();
+        setState((draft) => {
+          draft.cloud = cloud;
+          draft.machines = machines;
+          draft.machinesAvailable = machinesAvailable;
+          draft.memoriesAvailable = false;
+          draft.bots = [];
+          draft.sessions = [];
+          draft.activeBotId = "";
+          draft.openSessionByBot = {};
+          draft.auth = "ready";
+          draft.pairing = null;
+        });
+        return;
+      }
+
+      const details = await Promise.all(
+        apiBots.map(async (bot) => {
+          const [detail, sessions] = await Promise.all([
+            transport.getBot(bot.id),
+            transport.getSessions(bot.id),
+          ]);
+          return { detail: detail.bot, sessions: sessions.sessions };
+        }),
+      );
+
+      const nextBots = details.map((entry, index) =>
+        mapApiBot(entry.detail, state.bots.find((candidate) => candidate.id === entry.detail.id), index),
+      );
+      const nextSessions: Session[] = [];
+      const openSessionByBot: Record<string, string> = {};
+      const historyRequests: Array<{ botId: string; sessionId: string }> = [];
+      for (const entry of details) {
+        const existingSessions = new Map(
+          state.sessions
+            .filter((session) => session.botId === entry.detail.id)
+            .map((session) => [session.id, session]),
+        );
+        const sorted = entry.sessions
+          .slice()
+          .sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
+        for (const apiSession of sorted) {
+          const existing = existingSessions.get(apiSession.id);
+          const mapped = mapApiSession(apiSession, draftFor(apiSession.id), existing);
+          mapped.loaded = false;
+          nextSessions.push(mapped);
+        }
+        const preferred = state.openSessionByBot[entry.detail.id];
+        const chosen = sorted.find((session) => session.id === preferred) ?? sorted[0];
+        if (chosen) {
+          openSessionByBot[entry.detail.id] = chosen.id;
+          historyRequests.push({ botId: entry.detail.id, sessionId: chosen.id });
+        }
+      }
+
+      const histories = await Promise.all(
+        historyRequests.map(async (request) => {
+          const history = await transport.getHistory(request.botId, request.sessionId);
+          return { ...request, history };
+        }),
+      );
+
+      let activeBotId = nextBots.some((bot) => bot.id === state.activeBotId)
+        ? state.activeBotId
+        : nextBots[0]!.id;
+
+      const nextState: AppState = {
+        ...structuredClone(state),
+        bots: nextBots,
+        sessions: nextSessions,
+        cloud,
+        machines,
+        machinesAvailable,
+        activeBotId,
+        openSessionByBot,
+        auth: "ready",
+        bootError: null,
+      };
+      cursorByBot.clear();
+      includedSeqBySession.clear();
+      for (const { botId, history } of histories) {
+        // Build against a temporary state so the shared reducer stays consistent.
+        const draft = structuredClone(nextState);
+        applyHistoryToDraft(draft, botId, history, { initial: true });
+        nextState.bots = draft.bots;
+        nextState.sessions = draft.sessions;
+      }
+      activeBotId = nextState.activeBotId;
+      closeStreams();
+      state = nextState;
+      connectBotStreams(nextBots.map((bot) => bot.id));
+      emitChange();
+
+      await loadMemories(activeBotId);
+    } catch (error) {
+      if (handleAuthError(error)) return;
+      const message =
+        error instanceof LiveApiError
+          ? error.message
+          : "Could not reach tinyBot. Check your connection and try again.";
+      setState((draft) => {
+        draft.auth = "error";
+        draft.bootError = message;
+      });
+    }
+  }
+
+  async function loadHistory(botId: string, sessionId: string): Promise<void> {
+    try {
+      const history = await transport.getHistory(botId, sessionId);
+      setState((draft) => {
+        applyHistoryToDraft(draft, botId, history);
+      });
+    } catch (error) {
+      if (handleAuthError(error)) return;
+      updateToast(error instanceof Error ? error.message : "Could not load this chat.");
+    }
+  }
+
+  async function loadMemories(botId?: string): Promise<void> {
+    const targetBotId = botId ?? state.activeBotId;
+    if (!targetBotId) {
+      setState((draft) => {
+        draft.memories = [];
+        draft.memoriesAvailable = false;
+      });
+      return;
+    }
+    try {
+      const { memories } = await transport.getMemories(targetBotId);
+      setState((draft) => {
+        draft.memoriesAvailable = true;
+        const deleted = draft.memories.filter((memory) => memory.deleted);
+        const active = memories.map(mapApiMemory);
+        const merged = active.slice();
+        for (const forgotten of deleted) {
+          if (!merged.some((memory) => memory.id === forgotten.id)) merged.push(forgotten);
+        }
+        draft.memories = merged;
+      });
+    } catch (error) {
+      if (error instanceof LiveApiError && error.status === 404) {
+        setState((draft) => {
+          draft.memoriesAvailable = false;
+          draft.memories = [];
+        });
+        return;
+      }
+      if (handleAuthError(error)) return;
+    }
+  }
+
+  async function loadMachines(): Promise<void> {
+    try {
+      const result = await transport.getMachines();
+      const stamp = now();
+      setState((draft) => {
+        draft.machinesAvailable = true;
+        draft.machines = result.machines
+          .filter((machine) => machine.state !== "revoked")
+          .map((machine) => mapApiMachine(machine, stamp));
+      });
+    } catch (error) {
+      if (error instanceof LiveApiError && error.status === 404) {
+        setState((draft) => {
+          draft.machinesAvailable = false;
+          draft.machines = [];
+          draft.pairing = null;
+        });
+        return;
+      }
+      if (handleAuthError(error)) return;
+      updateToast(error instanceof Error ? error.message : "Could not load computers.");
+    }
+  }
+
+  async function loadDevices(): Promise<void> {
+    try {
+      const result = await transport.getDevices();
+      setState((draft) => {
+        draft.devices = result.devices.map(mapLiveDevice);
+      });
+    } catch (error) {
+      if (handleAuthError(error)) return;
+      updateToast(error instanceof Error ? error.message : "Could not load devices.");
+    }
+  }
+
+  function handleSendResult(
+    botId: string,
+    sessionId: string,
+    result: ApiSendResult,
+    sentText: string,
+    clientId: string,
+  ): void {
+    setState((draft) => {
+      const session = ensureSession(draft, botId, sessionId);
+      const bot = draft.bots.find((candidate) => candidate.id === botId);
+      session.sending = false;
+      if (result.accepted) {
+        session.blocked = false;
+        delete session.blockedResult;
+        const message = mapApiMessage(result.message);
+        if (!result.message.id) message.id = clientId;
+        upsertMessage(session, message);
+        if (session.title === "New chat") {
+          const title = sentText.replace(/\s+/g, " ").trim().slice(0, 60);
+          if (title) session.title = title;
+        }
+        session.draft = "";
+        setDraftValue(sessionId, "");
+        if (!finishedRunIds.has(result.run.id)) {
+          session.streamRunId = result.run.id;
+          if (bot) bot.run = mapApiRun(result.run, bot.run);
+        }
+      } else {
+        session.blocked = true;
+        session.blockedResult = result.blocked;
+        if (result.draft !== undefined) {
+          session.draft = result.draft;
+          setDraftValue(sessionId, result.draft);
+        }
+        if (result.blocked.reason === "bot_busy" && result.blocked.activeRun && bot) {
+          bot.run = mapApiRun(result.blocked.activeRun, bot.run);
+        }
+      }
+    });
+  }
+
+  async function sendToSession(botId: string, sessionId: string, rawText: string): Promise<void> {
+    const text = rawText.trim();
+    if (!text) return;
+    if (state.auth === "signin") return;
+    const clientId = randomId();
+    setState((draft) => {
+      const session = ensureSession(draft, botId, sessionId);
+      session.sending = true;
+    });
+    try {
+      const result = await transport.sendMessage(botId, sessionId, {
+        text,
+        clientId,
+        timeZone: timeZone(),
+      });
+      handleSendResult(botId, sessionId, result, text, clientId);
+    } catch (error) {
+      if (handleAuthError(error)) return;
+      setState((draft) => {
+        const session = ensureSession(draft, botId, sessionId);
+        session.sending = false;
+        session.draft = draftFor(sessionId) || session.draft;
+      });
+      updateToast(error instanceof Error ? error.message : "Could not send. Your draft is kept.");
+    }
+  }
+
+  async function clickReplyInSession(
+    botId: string,
+    sessionId: string,
+    messageId: string,
+    elementId: string,
+  ): Promise<void> {
+    setState((draft) => {
+      const session = ensureSession(draft, botId, sessionId);
+      session.sending = true;
+    });
+    try {
+      const result = await transport.clickReply(botId, sessionId, messageId, elementId);
+      setState((draft) => {
+        const session = ensureSession(draft, botId, sessionId);
+        session.sending = false;
+        if (!result.accepted) {
+          session.blocked = true;
+          session.blockedResult = result.blocked;
+        }
+      });
+      if (result.accepted) {
+        handleSendResult(botId, sessionId, result, result.message.text, result.message.id);
+      }
+    } catch (error) {
+      if (handleAuthError(error)) return;
+      setState((draft) => {
+        const session = ensureSession(draft, botId, sessionId);
+        session.sending = false;
+      });
+      updateToast(error instanceof Error ? error.message : "Could not send that reply.");
+    }
+  }
+
+  async function updateBotPatch(
+    botId: string,
+    patch: Parameters<LiveTransport["updateBot"]>[1],
+  ): Promise<ApiBot | null> {
+    try {
+      const result = await transport.updateBot(botId, patch);
+      return result.bot;
+    } catch (error) {
+      if (handleAuthError(error)) return null;
+      updateToast(error instanceof Error ? error.message : "Could not save the change.");
+      return null;
+    }
+  }
+
+  const actions: AppActions = {
+    selectSession(sessionId) {
+      const session = state.sessions.find((candidate) => candidate.id === sessionId);
+      if (!session) return;
+      const currentTime = now();
+      setState((draft) => {
+        const target = draft.sessions.find((candidate) => candidate.id === sessionId);
+        if (!target) return;
+        const maxOpened = draft.sessions.reduce(
+          (max, candidate) => Math.max(max, candidate.lastOpenedAt),
+          0,
+        );
+        target.lastOpenedAt = Math.max(currentTime, maxOpened + 1);
+        draft.activeBotId = target.botId;
+        draft.openSessionByBot[target.botId] = target.id;
+        if (draft.modalStack.at(-1)?.name === "bots") {
+          draft.modalStack = [];
+        }
+      });
+      if (!session.loaded) {
+        void loadHistory(session.botId, session.id);
+      }
+      if (state.activeBotId !== session.botId) {
+        void loadMemories(session.botId);
+      }
+    },
+
+    selectBotTopSession(botId) {
+      const sessions = state.sessions
+        .filter((session) => session.botId === botId)
+        .sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
+      const preferredId = state.openSessionByBot[botId];
+      const preferred = preferredId
+        ? sessions.find((session) => session.id === preferredId)
+        : undefined;
+      const top = preferred ?? sessions[0];
+      if (top) actions.selectSession(top.id);
+    },
+
+    setDraft(sessionId, draftText) {
+      setDraftValue(sessionId, draftText);
+      setState((draft) => {
+        const session = draft.sessions.find((candidate) => candidate.id === sessionId);
+        if (session) session.draft = draftText;
+      });
+    },
+
+    toggleSessions(botId) {
+      setState((draft) => {
+        const bot = draft.bots.find((candidate) => candidate.id === botId);
+        if (bot) bot.expanded = !bot.expanded;
+      });
+    },
+
+    sendMessage(rawText, explicitSessionId) {
+      const text = rawText.trim();
+      if (!text) return;
+      const bot = state.bots.find((candidate) => candidate.id === state.activeBotId);
+      if (!bot) return;
+      const session = explicitSessionId
+        ? state.sessions.find((candidate) => candidate.id === explicitSessionId)
+        : state.sessions.find((candidate) => candidate.id === state.openSessionByBot[bot.id]);
+      if (!session) return;
+      if (session.sending) return;
+      void sendToSession(session.botId, session.id, text);
+    },
+
+    retryMessage(sessionId, messageId) {
+      const session = state.sessions.find((candidate) => candidate.id === sessionId);
+      const message = session?.messages.find((candidate) => candidate.id === messageId);
+      if (!session || !message || message.role !== "user") return;
+      void sendToSession(session.botId, session.id, message.text);
+    },
+
+    clickReply(sessionId, messageId, elementId) {
+      const session = state.sessions.find((candidate) => candidate.id === sessionId);
+      if (!session) return;
+      void clickReplyInSession(session.botId, session.id, messageId, elementId);
+    },
+
+    pauseRun(botId) {
+      const bot = state.bots.find((candidate) => candidate.id === (botId ?? state.activeBotId));
+      const run = bot?.run;
+      if (!bot || !run) return;
+      if (run.live) {
+        setState((draft) => {
+          const target = draft.bots.find((candidate) => candidate.id === bot.id);
+          if (target?.run) {
+            target.run = { ...target.run, paused: true, status: "paused", title: "Paused" };
+          }
+        });
+        void transport.pause(bot.id, run.sessionId).catch((error) => {
+          if (!handleAuthError(error)) updateToast("Could not pause the run.");
+        });
+        return;
+      }
+      // Demo runs are handled by the mock store.
+    },
+
+    resumeRun(botId) {
+      const bot = state.bots.find((candidate) => candidate.id === (botId ?? state.activeBotId));
+      const run = bot?.run;
+      if (!bot || !run) return;
+      if (run.live) {
+        setState((draft) => {
+          const target = draft.bots.find((candidate) => candidate.id === bot.id);
+          if (target?.run) {
+            target.run = { ...target.run, paused: false, status: "running", title: "Working" };
+          }
+        });
+        void transport.resume(bot.id, run.sessionId).catch((error) => {
+          if (!handleAuthError(error)) updateToast("Could not resume the run.");
+        });
+      }
+    },
+
+    stopRun(botId) {
+      const bot = state.bots.find((candidate) => candidate.id === (botId ?? state.activeBotId));
+      const run = bot?.run;
+      if (!bot || !run) return;
+      if (run.live) {
+        setState((draft) => {
+          const target = draft.bots.find((candidate) => candidate.id === bot.id);
+          if (target?.run) {
+            target.run = { ...target.run, status: "stopping", title: "Stopping…" };
+          }
+        });
+        void transport.stop(bot.id, run.sessionId).catch((error) => {
+          if (!handleAuthError(error)) updateToast("Could not stop the run.");
+        });
+      }
+    },
+
+    togglePin(botId, machineId) {
+      const bot = state.bots.find((candidate) => candidate.id === botId);
+      const machine = state.machines.find((candidate) => candidate.id === machineId);
+      if (!bot || !machine) return;
+      if (machine.botAccess !== null && !machine.botAccess.includes(botId)) return;
+      const next = bot.pin === machineId ? null : machineId;
+      setState((draft) => {
+        const target = draft.bots.find((candidate) => candidate.id === botId);
+        if (target) target.pin = next;
+      });
+      void updateBotPatch(botId, { pinnedMachineId: next }).then((updated) => {
+        if (updated) {
+          setState((draft) => {
+            const target = draft.bots.find((candidate) => candidate.id === botId);
+            if (target) target.pin = updated.pinnedMachineId;
+          });
+        }
+      });
+    },
+
+    setTheme(botId, theme) {
+      setState((draft) => {
+        const bot = draft.bots.find((candidate) => candidate.id === botId);
+        if (bot) bot.theme = theme;
+      });
+      void updateBotPatch(botId, { themeColor: theme });
+    },
+
+    selectModel(botId, connectionId) {
+      const connection = state.cloud[connectionId];
+      if (!connection) return false;
+      setState((draft) => {
+        const bot = draft.bots.find((candidate) => candidate.id === botId);
+        if (!bot) return;
+        bot.model = connectionId;
+        bot.modelSet = true;
+      });
+      void updateBotPatch(botId, { modelConnectionId: UI_TO_API[connectionId] }).then((updated) => {
+        if (!updated) return;
+        setState((draft) => {
+          const bot = draft.bots.find((candidate) => candidate.id === botId);
+          if (bot) {
+            bot.model = apiToUiConnection(updated.modelConnectionId) ?? bot.model;
+            bot.modelSet = updated.modelConnectionId !== null;
+          }
+        });
+      });
+      return true;
+    },
+
+    setAutoMemory(botId, enabled) {
+      setState((draft) => {
+        const bot = draft.bots.find((candidate) => candidate.id === botId);
+        if (bot) bot.autoMemory = enabled;
+      });
+      void updateBotPatch(botId, { autoMemory: enabled });
+    },
+
+    setDelegateToCodex() {
+      // Local CLI delegation has no backend route yet; hidden in live builds.
+    },
+
+    undoMemory(memoryId) {
+      actions.deleteMemory(memoryId);
+    },
+
+    deleteMemory(memoryId) {
+      setState((draft) => {
+        const memory = draft.memories.find((candidate) => candidate.id === memoryId);
+        if (memory) memory.deleted = true;
+      });
+      void transport
+        .deleteMemory(memoryId)
+        .then((result) => {
+          const updated = result.memory ?? (result.id ? (result as ApiMemory) : null);
+          if (updated) {
+            setState((draft) => {
+              const memory = draft.memories.find((candidate) => candidate.id === memoryId);
+              if (memory) {
+                memory.deleted = true;
+                memory.text = updated.text;
+              }
+            });
+          }
+        })
+        .catch((error) => {
+          if (handleAuthError(error)) return;
+          updateToast("Could not forget that memory.");
+        });
+    },
+
+    restoreMemory(memoryId) {
+      setState((draft) => {
+        const memory = draft.memories.find((candidate) => candidate.id === memoryId);
+        if (memory) memory.deleted = false;
+      });
+      void transport
+        .restoreMemory(memoryId)
+        .then((result) => {
+          const updated = result.memory ?? (result.id ? (result as ApiMemory) : null);
+          if (updated) {
+            setState((draft) => {
+              const index = draft.memories.findIndex((candidate) => candidate.id === memoryId);
+              const mapped = mapApiMemory(updated);
+              if (index === -1) draft.memories.push(mapped);
+              else draft.memories[index] = { ...draft.memories[index]!, ...mapped, deleted: false };
+            });
+          }
+        })
+        .catch((error) => {
+          if (handleAuthError(error)) return;
+          updateToast("Could not restore that memory.");
+        });
+    },
+
+    editMemory(memoryId, rawText) {
+      const text = rawText.trim();
+      if (!text) return Promise.resolve(false);
+      setState((draft) => {
+        const memory = draft.memories.find((candidate) => candidate.id === memoryId);
+        if (memory) memory.text = text;
+      });
+      return transport
+        .updateMemory(memoryId, text)
+        .then((result) => {
+          const updated = result.memory ?? (result.id ? (result as ApiMemory) : null);
+          if (updated) {
+            setState((draft) => {
+              const memory = draft.memories.find((candidate) => candidate.id === memoryId);
+              if (memory) memory.text = updated.text;
+            });
+          }
+          return true;
+        })
+        .catch((error) => {
+          if (!handleAuthError(error)) updateToast("Could not save that memory.");
+          return false;
+        });
+    },
+
+    openScreen(screen, openOptions) {
+      setState((draft) => {
+        if (screen.name === "pair") ensurePairingState(draft);
+        if (openOptions?.replace && draft.modalStack.length > 0) {
+          draft.modalStack = [...draft.modalStack.slice(0, -1), screen];
+        } else {
+          draft.modalStack = [...draft.modalStack, screen];
+        }
+        draft.modalNotice = "";
+      });
+      if (screen.name === "devices") void loadDevices();
+      if (screen.name === "computers" || screen.name === "botComputers") void loadMachines();
+      if (screen.name === "memory") void loadMemories();
+    },
+
+    openRoot(screen) {
+      setState((draft) => {
+        if (screen.name === "pair") ensurePairingState(draft);
+        draft.modalStack = [screen];
+        draft.modalNotice = "";
+      });
+      if (screen.name === "devices") void loadDevices();
+      if (screen.name === "computers") void loadMachines();
+    },
+
+    replaceScreen(screen) {
+      setState((draft) => {
+        if (screen.name === "pair") ensurePairingState(draft);
+        if (draft.modalStack.length > 0) {
+          draft.modalStack = [...draft.modalStack.slice(0, -1), screen];
+        } else {
+          draft.modalStack = [screen];
+        }
+        draft.modalNotice = "";
+      });
+      if (screen.name === "devices") void loadDevices();
+    },
+
+    backScreen() {
+      setState((draft) => {
+        draft.modalStack = draft.modalStack.slice(0, -1);
+        draft.modalNotice = "";
+      });
+    },
+
+    closeModal() {
+      setState((draft) => {
+        draft.modalStack = [];
+        draft.modalNotice = "";
+      });
+    },
+
+    openSettingsSection(section, root = false) {
+      setState((draft) => {
+        if (root) {
+          draft.modalStack = [{ name: "settings" }, { name: section }];
+        } else {
+          const top = draft.modalStack.at(-1);
+          if (top && (top.name === "memory" || top.name === "model" || top.name === "theme")) {
+            draft.modalStack = [...draft.modalStack.slice(0, -1), { name: section }];
+          } else {
+            draft.modalStack = [...draft.modalStack, { name: section }];
+          }
+        }
+        draft.modalNotice = "";
+      });
+      if (section === "memory") void loadMemories();
+    },
+
+    openBotComputers(botId) {
+      const targetId = botId ?? state.activeBotId;
+      if (!state.bots.some((bot) => bot.id === targetId)) return;
+      actions.selectBotTopSession(targetId);
+      setState((draft) => {
+        draft.modalStack = [{ name: "botComputers", botId: targetId }];
+        draft.modalNotice = "";
+      });
+      void loadMachines();
+    },
+
+    openMachineFromComputers(machineId) {
+      setState((draft) => {
+        const top = draft.modalStack.at(-1);
+        if (top?.name === "computers") {
+          draft.modalStack = [...draft.modalStack, { name: "machine", machineId }];
+        } else {
+          draft.modalStack = [{ name: "computers" }, { name: "machine", machineId }];
+        }
+        draft.modalNotice = "";
+      });
+    },
+
+    openMachineFromBot(botId, machineId) {
+      if (!state.bots.some((bot) => bot.id === botId)) return;
+      if (!state.machines.some((machine) => machine.id === machineId)) return;
+      actions.selectBotTopSession(botId);
+      setState((draft) => {
+        draft.modalStack = [
+          { name: "botComputers", botId },
+          { name: "machine", machineId },
+        ];
+        draft.modalNotice = "";
+      });
+    },
+
+    saveMachineAccess() {
+      // Access changes have no backend route yet; hidden in live builds.
+    },
+
+    addMachineNote() {
+      return "Machine notes are not available yet.";
+    },
+
+    startPairing() {
+      if (!state.machinesAvailable) {
+        updateToast("Computers are not available on this server yet.");
+        return;
+      }
+      void transport
+        .createPairingCode()
+        .then((result) => {
+          setState((draft) => {
+            draft.pairing = { code: result.code, expiresAt: result.expiresAt };
+            draft.modalNotice = "";
+          });
+        })
+        .catch((error) => {
+          if (error instanceof LiveApiError && error.status === 404) {
+            setState((draft) => {
+              draft.machinesAvailable = false;
+            });
+            return;
+          }
+          if (handleAuthError(error)) return;
+          updateToast("Could not create a pairing code.");
+        });
+    },
+
+    simulateCodeEntry() {
+      return false;
+    },
+
+    approveComputer() {
+      return "Pair from the tinyBot desktop app to add this computer.";
+    },
+
+    setGatewayBilling() {
+      // Cloudflare billing is configured in the Cloudflare dashboard, not Hub.
+    },
+
+    setGatewayId(gatewayId) {
+      setState((draft) => {
+        draft.cloud = {
+          ...draft.cloud,
+          gateway: { ...draft.cloud.gateway, gatewayId },
+        };
+      });
+    },
+
+    setGatewayModel(model) {
+      setState((draft) => {
+        draft.cloud = {
+          ...draft.cloud,
+          gateway: {
+            ...draft.cloud.gateway,
+            model,
+            gatewayModel: model,
+          },
+        };
+      });
+    },
+
+    setChatGptState(nextState) {
+      setState((draft) => {
+        draft.cloud = {
+          ...draft.cloud,
+          chatgpt: { ...draft.cloud.chatgpt, state: nextState },
+        };
+      });
+    },
+
+    setCustomState(nextState) {
+      setState((draft) => {
+        draft.cloud = {
+          ...draft.cloud,
+          custom: { ...draft.cloud.custom, state: nextState },
+        };
+      });
+    },
+
+    disconnectConnection(id) {
+      setState((draft) => {
+        draft.cloud = {
+          ...draft.cloud,
+          [id]: { ...draft.cloud[id], state: "off", apiStatus: "not_configured", config: {}, hasSecret: false },
+        };
+      });
+      void transport
+        .deleteConnection(UI_TO_API[id])
+        .then((result) => {
+          const mapped = mapConnection(result.connection);
+          setState((draft) => {
+            draft.cloud = { ...draft.cloud, [mapped.id]: mapped };
+          });
+        })
+        .catch((error) => {
+          if (handleAuthError(error)) return;
+          updateToast("Could not disconnect the connection.");
+        });
+    },
+
+    setToast(text) {
+      setState((draft) => {
+        draft.toast = text;
+      });
+    },
+
+    dispatch() {
+      // Live events arrive over the Bot DO WebSocket stream.
+    },
+
+    destroy() {
+      destroyed = true;
+      closeStreams();
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", onWindowOnline);
+        window.removeEventListener("offline", onWindowOffline);
+      }
+      listeners.clear();
+    },
+
+    refresh() {
+      void refresh();
+    },
+
+    createBot(input) {
+      void (async () => {
+        try {
+          const { bot } = await transport.createBot({
+            name: input.name.trim(),
+            themeColor: input.theme,
+            modelConnectionId: UI_TO_API[input.connectionId],
+          });
+          const { session } = await transport.createSession(bot.id, "New chat");
+          const mappedBot = mapApiBot(bot, undefined, state.bots.length);
+          const mappedSession: Session = {
+            ...mapApiSession(session, ""),
+            loaded: true,
+            blocked: false,
+          };
+          cursorByBot.set(bot.id, 0);
+          setState((draft) => {
+            draft.bots = [...draft.bots, mappedBot];
+            draft.sessions = [...draft.sessions, mappedSession];
+            draft.activeBotId = bot.id;
+            draft.openSessionByBot = { ...draft.openSessionByBot, [bot.id]: session.id };
+            draft.modalStack = [];
+            draft.auth = "ready";
+            draft.bootError = null;
+          });
+          connectBotStreams([bot.id]);
+          void loadMemories(bot.id);
+        } catch (error) {
+          if (handleAuthError(error)) return;
+          updateToast(error instanceof Error ? error.message : "Could not create the bot.");
+        }
+      })();
+    },
+
+    renameBot(botId, name) {
+      const cleaned = name.trim();
+      if (!cleaned) return Promise.resolve(false);
+      return updateBotPatch(botId, { name: cleaned }).then((updated) => {
+        if (!updated) return false;
+        setState((draft) => {
+          const bot = draft.bots.find((candidate) => candidate.id === botId);
+          if (bot) bot.name = updated.name;
+        });
+        return true;
+      });
+    },
+
+    createSession(botId, title = "New chat") {
+      void (async () => {
+        try {
+          const { session } = await transport.createSession(botId, title);
+          const mapped: Session = { ...mapApiSession(session, ""), loaded: true };
+          setState((draft) => {
+            draft.sessions.push(mapped);
+            draft.activeBotId = botId;
+            draft.openSessionByBot[botId] = session.id;
+            if (draft.modalStack.at(-1)?.name === "bots") draft.modalStack = [];
+            draft.modalNotice = "";
+          });
+        } catch (error) {
+          if (handleAuthError(error)) return;
+          updateToast(error instanceof Error ? error.message : "Could not create a chat.");
+        }
+      })();
+    },
+
+    renameSession(sessionId, title) {
+      const cleaned = title.trim();
+      if (!cleaned) return Promise.resolve("Enter a title.");
+      const session = state.sessions.find((candidate) => candidate.id === sessionId);
+      if (!session) return Promise.resolve("Chat not found.");
+      return transport
+        .renameSession(session.botId, sessionId, cleaned)
+        .then((result) => {
+          setState((draft) => {
+            const target = draft.sessions.find((candidate) => candidate.id === sessionId);
+            if (target) target.title = result.session.title;
+          });
+          return null;
+        })
+        .catch((error) => {
+          if (handleAuthError(error)) return "Signed out.";
+          return error instanceof Error ? error.message : "Could not rename this chat.";
+        });
+    },
+
+    deleteSession(sessionId) {
+      const session = state.sessions.find((candidate) => candidate.id === sessionId);
+      if (!session) return false;
+      return transport
+        .deleteSession(session.botId, sessionId)
+        .then(async () => {
+          setDraftValue(sessionId, "");
+          const remaining = state.sessions
+            .filter((candidate) => candidate.id !== sessionId && candidate.botId === session.botId)
+            .sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
+          let nextSessionId = remaining[0]?.id;
+          if (!nextSessionId) {
+            try {
+              const created = await transport.createSession(session.botId, "New chat");
+              nextSessionId = created.session.id;
+              const mapped: Session = { ...mapApiSession(created.session, ""), loaded: true };
+              setState((draft) => {
+                draft.sessions = draft.sessions.filter((candidate) => candidate.id !== sessionId);
+                draft.sessions.push(mapped);
+                draft.openSessionByBot[session.botId] = mapped.id;
+              });
+            } catch {
+              setState((draft) => {
+                draft.sessions = draft.sessions.filter((candidate) => candidate.id !== sessionId);
+              });
+            }
+            return;
+          }
+          setState((draft) => {
+            draft.sessions = draft.sessions.filter((candidate) => candidate.id !== sessionId);
+            if (draft.openSessionByBot[session.botId] === sessionId) {
+              draft.openSessionByBot[session.botId] = nextSessionId;
+            }
+          });
+          const next = state.sessions.find((candidate) => candidate.id === nextSessionId);
+          if (next && !next.loaded) void loadHistory(next.botId, next.id);
+          return;
+        })
+        .then(() => true)
+        .catch((error) => {
+          if (handleAuthError(error)) return false;
+          throw error;
+        });
+    },
+
+    loadDevices() {
+      void loadDevices();
+    },
+
+    createInvite() {
+      void transport
+        .createInvite()
+        .then((invite: LiveInvite) => {
+          setState((draft) => {
+            draft.invite = { code: invite.code, url: invite.url, expiresAt: invite.expiresAt };
+            draft.devices = draft.devices ?? [];
+          });
+        })
+        .catch((error) => {
+          if (handleAuthError(error)) return;
+          updateToast("Could not create an invite link.");
+        });
+    },
+
+    revokeDevice(deviceId) {
+      void transport
+        .revokeDevice(deviceId)
+        .then((result) => {
+          const current = state.devices?.find((device) => device.id === deviceId)?.current;
+          if (current) {
+            closeStreams();
+            setState((draft) => {
+              draft.auth = "signin";
+              draft.bots = [];
+              draft.sessions = [];
+              draft.devices = [];
+              draft.modalStack = [];
+            });
+            return;
+          }
+          setState((draft) => {
+            draft.devices = (draft.devices ?? []).map((device) =>
+              device.id === deviceId ? { ...device, ...mapLiveDevice(result.device) } : device,
+            );
+          });
+        })
+        .catch((error) => {
+          if (handleAuthError(error)) return;
+          updateToast("Could not remove that device.");
+        });
+    },
+
+    logout() {
+      void transport
+        .logout()
+        .catch(() => undefined)
+        .finally(() => {
+          closeStreams();
+          cursorByBot.clear();
+          includedSeqBySession.clear();
+          finishedRunIds.clear();
+          setState((draft) => {
+            draft.auth = "signin";
+            draft.bots = [];
+            draft.sessions = [];
+            draft.machines = [];
+            draft.memories = [];
+            draft.devices = [];
+            draft.invite = null;
+            draft.cloud = defaultCloud();
+            draft.activeBotId = "";
+            draft.openSessionByBot = {};
+            draft.modalStack = [];
+            draft.pairing = null;
+          });
+        });
+    },
+
+    loadMachines() {
+      void loadMachines();
+    },
+
+    renameMachine(machineId, name) {
+      const cleaned = name.trim();
+      if (!cleaned) return Promise.resolve("Enter a name.");
+      return transport
+        .renameMachine(machineId, cleaned)
+        .then((result) => {
+          const stamp = now();
+          setState((draft) => {
+            const index = draft.machines.findIndex((machine) => machine.id === machineId);
+            const mapped = mapApiMachine(result.machine, stamp);
+            if (index === -1) draft.machines.push(mapped);
+            else draft.machines[index] = mapped;
+          });
+          return null;
+        })
+        .catch((error) => {
+          if (handleAuthError(error)) return "Signed out.";
+          return error instanceof Error ? error.message : "Could not rename this computer.";
+        });
+    },
+
+    removeMachine(machineId) {
+      return transport
+        .deleteMachine(machineId)
+        .then(async () => {
+          const pinnedBots = state.bots.filter((bot) => bot.pin === machineId);
+          setState((draft) => {
+            draft.machines = draft.machines.filter((machine) => machine.id !== machineId);
+            for (const bot of draft.bots) {
+              if (bot.pin === machineId) bot.pin = null;
+            }
+          });
+          await Promise.all(
+            pinnedBots.map((bot) => updateBotPatch(bot.id, { pinnedMachineId: null })),
+          );
+          return true;
+        })
+        .catch((error) => {
+          if (handleAuthError(error)) return false;
+          throw error;
+        });
+    },
+
+    loadMemories(botId) {
+      void loadMemories(botId);
+    },
+
+    addMemory(input) {
+      const text = input.text.trim();
+      if (!text) return Promise.resolve("Enter a memory.");
+      const botId = state.activeBotId;
+      if (!botId) return Promise.resolve("Choose a bot first.");
+      return transport
+        .createMemory(botId, { text, kind: input.kind, scope: input.scope })
+        .then((result) => {
+          const memory = result.memory ?? (result.id ? (result as ApiMemory) : null);
+          if (memory) {
+            setState((draft) => {
+              const mapped = mapApiMemory(memory);
+              const existing = draft.memories.findIndex((candidate) => candidate.id === mapped.id);
+              if (existing === -1) draft.memories.push(mapped);
+              else draft.memories[existing] = mapped;
+            });
+          } else {
+            void loadMemories(botId);
+          }
+          return null;
+        })
+        .catch((error) => {
+          if (handleAuthError(error)) return "Signed out.";
+          return error instanceof Error ? error.message : "Could not save that memory.";
+        });
+    },
+
+    saveGatewayConnection(gatewayId, modelId) {
+      return transport
+        .putConnection("ai_gateway", { gatewayId, modelId })
+        .then((result) => {
+          const mapped = mapConnection(result.connection);
+          setState((draft) => {
+            draft.cloud = { ...draft.cloud, gateway: mapped };
+          });
+          return statusMessageForConnection(result.connection);
+        })
+        .catch((error) => {
+          if (handleAuthError(error)) return "Signed out.";
+          return error instanceof Error ? error.message : "Could not save the gateway.";
+        });
+    },
+
+    saveChatGptConnection(input) {
+      const body: Record<string, unknown> = { accessToken: input.accessToken.trim() };
+      if (input.refreshToken?.trim()) body.refreshToken = input.refreshToken.trim();
+      if (input.modelId?.trim()) body.modelId = input.modelId.trim();
+      if (input.accountId?.trim()) body.accountId = input.accountId.trim();
+      if (input.expiresAt !== undefined) body.expiresAt = input.expiresAt;
+      return transport
+        .putConnection("chatgpt_legacy", body)
+        .then((result) => {
+          const mapped = mapConnection(result.connection);
+          setState((draft) => {
+            draft.cloud = { ...draft.cloud, chatgpt: mapped };
+          });
+          return statusMessageForConnection(result.connection);
+        })
+        .catch((error) => {
+          if (handleAuthError(error)) return "Signed out.";
+          return error instanceof Error ? error.message : "Could not save the ChatGPT connection.";
+        });
+    },
+
+    refreshChatGptConnection() {
+      return transport
+        .refreshConnection("chatgpt_legacy")
+        .then((result) => {
+          const mapped = mapConnection(result.connection);
+          setState((draft) => {
+            draft.cloud = { ...draft.cloud, chatgpt: mapped };
+          });
+          return result.connection.status === "connected"
+            ? "Refreshed. ChatGPT is connected."
+            : "Couldn't refresh. Reconnect ChatGPT with a new token.";
+        })
+        .catch((error) => {
+          if (handleAuthError(error)) return "Signed out.";
+          return error instanceof Error ? error.message : "Could not refresh ChatGPT.";
+        });
+    },
+
+    saveCustomConnection(baseUrl, modelId) {
+      return transport
+        .putConnection("custom_openai", { baseUrl: baseUrl.trim(), modelId: modelId.trim() })
+        .then((result) => {
+          const mapped = mapConnection(result.connection);
+          setState((draft) => {
+            draft.cloud = { ...draft.cloud, custom: mapped };
+          });
+          return statusMessageForConnection(result.connection);
+        })
+        .catch((error) => {
+          if (handleAuthError(error)) return "Signed out.";
+          return error instanceof Error ? error.message : "Could not save the custom API.";
+        });
+    },
+  };
+
+  function ensurePairingState(draft: AppState): void {
+    if (!draft.machinesAvailable) return;
+    const current = draft.pairing;
+    if (current && now() < current.expiresAt) return;
+    draft.pairing = null;
+    // Pairing codes come from POST /api/machines/pairing-codes.
+    void transport
+      .createPairingCode()
+      .then((result) => {
+        setState((inner) => {
+          inner.pairing = { code: result.code, expiresAt: result.expiresAt };
+          inner.modalNotice = "";
+        });
+      })
+      .catch((error) => {
+        if (error instanceof LiveApiError && error.status === 404) {
+          setState((inner) => {
+            inner.machinesAvailable = false;
+          });
+          return;
+        }
+        if (!handleAuthError(error)) updateToast("Could not create a pairing code.");
+      });
+  }
+
+  function onWindowOnline(): void {
+    setState((draft) => {
+      draft.online = true;
+    });
+  }
+
+  function onWindowOffline(): void {
+    setState((draft) => {
+      draft.online = false;
+    });
+  }
+
+  if (typeof window !== "undefined") {
+    window.addEventListener("online", onWindowOnline);
+    window.addEventListener("offline", onWindowOffline);
+  }
+
+  void refresh();
+
+  return {
+    ...actions,
+    getState: () => state,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
+

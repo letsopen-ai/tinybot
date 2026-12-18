@@ -1,5 +1,6 @@
+import { createContext, useContext } from "react";
 import { defineCatalog, type Spec } from "@json-render/core";
-import { defineRegistry, schema } from "@json-render/react";
+import { defineRegistry, schema, type ComponentRenderProps } from "@json-render/react";
 import {
   REPLY_ACTION,
   REPLY_ACTION_PARAMS_SCHEMA,
@@ -37,7 +38,13 @@ export const tinybotReplyCatalog = defineCatalog(schema, {
   },
 });
 
-export const { registry: tinybotReplyRegistry } = defineRegistry(tinybotReplyCatalog, {
+export interface ReplyActionContextValue {
+  pressElement?: (element: unknown) => void;
+}
+
+export const ReplyActionContext = createContext<ReplyActionContextValue | null>(null);
+
+const { registry: baseReplyRegistry } = defineRegistry(tinybotReplyCatalog, {
   components: {
     Card: ({ props, children }) => (
       <div className="replyCard">
@@ -72,16 +79,7 @@ export const { registry: tinybotReplyRegistry } = defineRegistry(tinybotReplyCat
       </ul>
     ),
     Divider: () => <hr className="replyDivider" />,
-    ActionButton: ({ props, emit }) => (
-      <Button
-        size="sm"
-        variant={props.variant === "subtle" ? "surface" : "solid"}
-        className="replyAction self-start rounded-full"
-        onPress={() => emit("press")}
-      >
-        {props.label}
-      </Button>
-    ),
+    ActionButton: () => null,
   },
   actions: {
     REPLY_ACTION: async () => {
@@ -89,5 +87,30 @@ export const { registry: tinybotReplyRegistry } = defineRegistry(tinybotReplyCat
     },
   },
 });
+
+type ReplyActionButtonProps = { label: string; variant?: "primary" | "subtle" };
+
+function ReplyActionButton({ element, emit }: ComponentRenderProps<ReplyActionButtonProps>) {
+  const context = useContext(ReplyActionContext);
+  const props = element.props;
+  return (
+    <Button
+      size="sm"
+      variant={props.variant === "subtle" ? "surface" : "solid"}
+      className="replyAction self-start rounded-full"
+      onPress={() => {
+        if (context?.pressElement) context.pressElement(element);
+        else emit("press");
+      }}
+    >
+      {props.label}
+    </Button>
+  );
+}
+
+export const tinybotReplyRegistry = {
+  ...baseReplyRegistry,
+  ActionButton: ReplyActionButton,
+};
 
 export type ReplySpec = Spec;

@@ -1,3 +1,5 @@
+import { createLiveStore } from "./live-store";
+import { LiveClient, type LiveTransport } from "./live";
 import {
   type AppSnapshot,
   type AppState,
@@ -17,12 +19,10 @@ import {
   type TinyBotEvent,
   canUseMachine,
   cloudIssue,
-  computersForBot,
   createApiAdapter,
   createDemoSnapshot,
   hasCliAccess,
   sortedSessionsForBot,
-  statusOf,
   updateCloudConnection,
 } from "./api";
 
@@ -39,10 +39,12 @@ export interface Scheduler {
 
 export interface CreateAppStoreOptions {
   api?: TinyBotApi;
+  transport?: LiveTransport;
   now?: () => number;
   timing?: Partial<TaskTiming>;
   scheduler?: Scheduler;
   snapshot?: AppSnapshot;
+  storage?: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null;
 }
 
 const DEFAULT_TIMING: TaskTiming = { step1: 1500, step2: 40000, step3: 6000 };
@@ -69,7 +71,7 @@ export interface AppActions {
   undoMemory(memoryId: string): void;
   restoreMemory(memoryId: string): void;
   deleteMemory(memoryId: string): void;
-  editMemory(memoryId: string, text: string): boolean;
+  editMemory(memoryId: string, text: string): boolean | Promise<boolean>;
   openScreen(screen: Screen, options?: { replace?: boolean }): void;
   openRoot(screen: Screen): void;
   replaceScreen(screen: Screen): void;
@@ -93,6 +95,41 @@ export interface AppActions {
   setToast(text: string | null): void;
   dispatch(event: TinyBotEvent): void;
   destroy(): void;
+  refresh(): void;
+  createBot(input: {
+    name: string;
+    theme: ThemeId;
+    connectionId: CloudConnectionId;
+  }): void;
+  renameBot(botId: string, name: string): boolean | Promise<boolean>;
+  createSession(botId: string, title?: string): void;
+  renameSession(sessionId: string, title: string): string | null | Promise<string | null>;
+  deleteSession(sessionId: string): boolean | Promise<boolean>;
+  retryMessage(sessionId: string, messageId: string): void;
+  clickReply(sessionId: string, messageId: string, elementId: string): void;
+  loadDevices(): void;
+  createInvite(): void;
+  revokeDevice(deviceId: string): void;
+  logout(): void;
+  loadMachines(): void;
+  renameMachine(machineId: string, name: string): string | null | Promise<string | null>;
+  removeMachine(machineId: string): boolean | Promise<boolean>;
+  loadMemories(botId?: string): void;
+  addMemory(input: {
+    text: string;
+    kind: "preference" | "fact" | "convention";
+    scope: "bot" | "global";
+  }): string | null | Promise<string | null>;
+  saveGatewayConnection(gatewayId: string, modelId: string): Promise<string> | string;
+  saveChatGptConnection(input: {
+    accessToken: string;
+    refreshToken?: string;
+    modelId?: string;
+    accountId?: string;
+    expiresAt?: number;
+  }): Promise<string> | string;
+  refreshChatGptConnection(): Promise<string> | string;
+  saveCustomConnection(baseUrl: string, modelId: string): Promise<string> | string;
 }
 
 export interface AppStore extends AppActions {
@@ -100,41 +137,24 @@ export interface AppStore extends AppActions {
   subscribe(listener: () => void): () => void;
 }
 
-export function getBot(state: AppState, botId: string): Bot {
-  const bot = state.bots.find((candidate) => candidate.id === botId);
-  if (!bot) throw new Error(`Unknown bot: ${botId}`);
-  return bot;
-}
-
-export function getSession(state: AppState, sessionId: string): Session | undefined {
-  return state.sessions.find((session) => session.id === sessionId);
-}
-
-export function getTopSessionForBot(state: AppState, botId: string): Session {
-  const sessions = sortedSessionsForBot(state.sessions, botId);
-  const preferredId = state.openSessionByBot[botId];
-  const preferred = preferredId ? sessions.find((session) => session.id === preferredId) : undefined;
-  const top = preferred ?? sessions[0];
-  if (!top) throw new Error(`No sessions for bot: ${botId}`);
-  return top;
-}
-
-export function getActiveBot(state: AppState): Bot {
-  return getBot(state, state.activeBotId);
-}
-
-export function getActiveSession(state: AppState): Session {
-  return getTopSessionForBot(state, state.activeBotId);
-}
-
-export function getPinnedMachine(state: AppState, bot: Bot): Machine | undefined {
-  if (!bot.pin) return undefined;
-  return state.machines.find((machine) => machine.id === bot.pin);
-}
-
-export function getBotComputers(state: AppState, botId: string): Machine[] {
-  return computersForBot(state.machines, state.bots, botId);
-}
+export {
+  getBot,
+  getSession,
+  getTopSessionForBot,
+  getActiveBot,
+  getActiveSession,
+  getPinnedMachine,
+  getBotComputers,
+  usageStateForBot,
+  modelStatusForConnection,
+  machineById,
+  memoryById,
+  issueForBot,
+} from "./selectors";
+import {
+  getActiveBot as selectorGetActiveBot,
+  getTopSessionForBot as selectorGetTopSessionForBot,
+} from "./selectors";
 
 const looksSensitive = (text: string): boolean =>
   /\bsk-[\w-]{10,}|\bbearer\s+\S{10,}|(?:api[ _-]?key|token|password|secret)\s*[:=]\s*\S|\beyJ[\w-]+\.[\w-]+\.[\w-]+/i.test(
@@ -327,6 +347,24 @@ function saveMemoryIfNeeded(
 }
 
 export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
+  if (options.transport) {
+    return createLiveStore(options.transport, {
+      now: options.now,
+      storage: options.storage,
+    });
+  }
+  const useDemo =
+    options.api !== undefined ||
+    import.meta.env.MODE === "test" ||
+    (import.meta.env.DEV &&
+      typeof location !== "undefined" &&
+      new URLSearchParams(location.search).get("demo") === "1");
+  if (!options.api && !useDemo) {
+    return createLiveStore(new LiveClient(), {
+      now: options.now,
+      storage: options.storage,
+    });
+  }
   const api = options.api ?? createApiAdapter();
   const now = options.now ?? (() => Date.now());
   const timing: TaskTiming = { ...DEFAULT_TIMING, ...options.timing };
@@ -340,6 +378,14 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
     modalNotice: "",
     toast: null,
     pairing: null,
+    mode: "mock",
+    auth: "ready",
+    online: true,
+    reconnecting: false,
+    memoriesAvailable: true,
+    machinesAvailable: true,
+    devices: [],
+    invite: null,
   };
   const listeners = new Set<() => void>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -423,7 +469,7 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
   }
 
   function activateBotTopSession(draft: AppState, botId: string): void {
-    const top = getTopSessionForBot(draft, botId);
+    const top = selectorGetTopSessionForBot(draft, botId);
     draft.activeBotId = botId;
     draft.openSessionByBot[botId] = top.id;
   }
@@ -486,7 +532,7 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
         if (!activeBot) return;
         const session = explicitSessionId
           ? draft.sessions.find((candidate) => candidate.id === explicitSessionId)
-          : getTopSessionForBot(draft, activeBot.id);
+          : selectorGetTopSessionForBot(draft, activeBot.id);
         if (!session) return;
         const bot = draft.bots.find((candidate) => candidate.id === session.botId);
         if (!bot || bot.run) return;
@@ -914,7 +960,7 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
 
     addMachineNote(machineId, rawText) {
       const machine = state.machines.find((candidate) => candidate.id === machineId);
-      const bot = getActiveBot(state);
+      const bot = selectorGetActiveBot(state);
       if (!machine || !canUseMachine(machine, bot.id)) return `Unavailable to ${bot.name}`;
       const text = rawText.trim();
       if (!text || text.length > 300 || looksSensitive(text)) {
@@ -1087,6 +1133,93 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
       }
     },
 
+    refresh() {
+      // The demo snapshot is already loaded.
+    },
+
+    createBot() {
+      // Creating live bots is available in the live app.
+    },
+
+    renameBot() {
+      return false;
+    },
+
+    createSession() {
+      // Creating live chats is available in the live app.
+    },
+
+    renameSession() {
+      return "Live chats are not connected in the demo.";
+    },
+
+    deleteSession() {
+      return false;
+    },
+
+    retryMessage(sessionId, messageId) {
+      const session = state.sessions.find((candidate) => candidate.id === sessionId);
+      const message = session?.messages.find((candidate) => candidate.id === messageId);
+      if (!session || !message) return;
+      actions.sendMessage(message.text, sessionId);
+    },
+
+    clickReply(sessionId, _messageId, _elementId) {
+      void sessionId;
+    },
+
+    loadDevices() {
+      // Device management is available in the live app.
+    },
+
+    createInvite() {
+      // Device invites are available in the live app.
+    },
+
+    revokeDevice() {
+      // Device removal is available in the live app.
+    },
+
+    logout() {
+      // Sign out is available in the live app.
+    },
+
+    loadMachines() {
+      // Demo computers are already loaded.
+    },
+
+    renameMachine() {
+      return null;
+    },
+
+    removeMachine() {
+      return false;
+    },
+
+    loadMemories() {
+      // Demo memories are already loaded.
+    },
+
+    addMemory() {
+      return null;
+    },
+
+    saveGatewayConnection() {
+      return "";
+    },
+
+    saveChatGptConnection() {
+      return "";
+    },
+
+    refreshChatGptConnection() {
+      return "";
+    },
+
+    saveCustomConnection() {
+      return "";
+    },
+
     destroy() {
       for (const timer of timers.values()) scheduler.clearTimeout(timer);
       timers.clear();
@@ -1102,25 +1235,4 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
       return () => listeners.delete(listener);
     },
   };
-}
-
-export function usageStateForBot(bot: Bot, machineId: string): "working" | "paused" | null {
-  if (!bot.run || !bot.run.machines.includes(machineId)) return null;
-  return bot.run.paused ? "paused" : "working";
-}
-
-export function modelStatusForConnection(connection: ModelConnection): string {
-  return statusOf(connection);
-}
-
-export function machineById(state: AppState, machineId: string): Machine | undefined {
-  return state.machines.find((machine) => machine.id === machineId);
-}
-
-export function memoryById(state: AppState, memoryId: string): MemoryItem | undefined {
-  return state.memories.find((memory) => memory.id === memoryId);
-}
-
-export function issueForBot(state: AppState, bot: Bot): string {
-  return cloudIssue(state.cloud[bot.model]);
 }
