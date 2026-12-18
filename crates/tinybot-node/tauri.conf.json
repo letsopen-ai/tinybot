@@ -1,0 +1,16 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "tinyBot",
+  "version": "0.1.0",
+  "identifier": "ai.letsopen.tinybot",
+  "build": {
+    "frontendDist": "ui"
+  },
+  "app": {
+    "windows": []
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["icons/icon.png"]
+  }
+}

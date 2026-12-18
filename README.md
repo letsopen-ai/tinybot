@@ -1,3 +1,60 @@
-# tinybot
+# tinyBot
 
-Design documents, the prototype, research reports and open questions are in [docs/](docs/README.md).
+Your agent. Your machine.
+
+Design documents, the prototype, research reports, and open questions are in [docs/](docs/README.md).
+
+## Workspace layout
+
+```text
+packages/
+  protocol/           Thin-envelope 10-frame protocol types, Zod schemas, and shared JSON test vectors
+  cloud/              Cloudflare Worker + HubDO + BotDO Durable Objects skeleton
+  web/                React + Vite + Tailwind CSS PWA shell (shadcn/ui on React Aria + Vercel json-render)
+crates/
+  tinybot-protocol/   Rust serde thin-envelope protocol types (wire-parity tested against shared vectors)
+  tinybot-node/       Single-process Rust + Tauri v2 desktop node skeleton
+docs/                 Locked design v7, PRD, addendum, prototype, and research reports
+```
+
+## Developer quickstart
+
+### Prerequisites
+
+- Node.js `>= 22` and `pnpm >= 10` (`corepack enable` or standalone `pnpm`)
+- Rust toolchain (`cargo` / `rustc`)
+
+### TypeScript workspaces
+
+```sh
+pnpm install --frozen-lockfile
+pnpm run typecheck
+pnpm run test
+pnpm run build
+```
+
+Run individual workspaces:
+
+```sh
+pnpm --filter @tinybot/protocol test
+pnpm --filter @tinybot/cloud test
+pnpm --filter @tinybot/web build
+```
+
+### Rust workspaces & cross-language protocol parity
+
+```sh
+cargo check --workspace
+cargo test --workspace
+```
+
+Both `packages/protocol` and `crates/tinybot-protocol` validate and round-trip the shared vectors in `packages/protocol/test-vectors/frames.json`.
+
+## Pinned UI & desktop versions
+
+- `react-aria-components`: `1.23.0` (shadcn/ui on React Aria base)
+- `@json-render/core`: `0.24.0` and `@json-render/react`: `0.24.0` (Vercel `json-render`)
+- `tailwindcss`: `4.3.5` + `@tailwindcss/vite`: `4.3.5`
+- `react`: `19.3.1`, `vite`: `8.4.4`, `zod`: `4.6.7`
+- `tauri`: `2.13.1`, `tauri-build`: `2.8.1` (single-process desktop node, without `tauri-plugin-shell`)
+
