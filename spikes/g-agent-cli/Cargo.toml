@@ -1,0 +1,14 @@
+[workspace]
+
+[package]
+name = "tinybot-g-agent-cli-spike"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Phase 0 Gate G-agent spike: non-interactive local agent CLI delegation (codex exec & claude -p)"
+
+[dependencies]
+libc = "0.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
