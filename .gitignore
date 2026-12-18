@@ -14,6 +14,9 @@ build/
 .cloudflare/
 .dev.vars
 .dev.vars.*
+# Temporary local dev entries used with TINYBOT_ENTRY (never commit)
+packages/cloud/dev-entry.ts
+packages/cloud/rehearsal-dev-entry.ts
 
 # Rust & Cargo
 /target/

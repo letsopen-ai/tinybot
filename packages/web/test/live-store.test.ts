@@ -491,6 +491,85 @@ describe("live store", () => {
     expect(store.getState().bots[0]?.run?.currentTool).toContain("current_time");
   });
 
+  it("names a new routine chat from run.started when session.message arrives first", async () => {
+    const { server } = serverWithBot();
+    const store = await liveStore(server);
+    const now = Date.now();
+    server.routines.push({
+      id: "rt_1",
+      botId: "bot_1",
+      name: "Morning routine",
+      schedule: { kind: "daily", time: "09:00" },
+      scheduleText: "every day at 09:00 (UTC)",
+      timeZone: "UTC",
+      prompt: "Say it",
+      enabled: true,
+      nextRunAt: now + 3_600_000,
+      lastRunAt: null,
+      lastOutcome: null,
+      lastReason: null,
+      sessionId: "sess_r",
+      createdAt: now,
+    });
+    store.loadRoutines("bot_1");
+    await waitFor(() => (store.getState().routines ?? []).some((routine) => routine.id === "rt_1"));
+    server.sessions.get("bot_1")!.push({
+      id: "sess_r",
+      botId: "bot_1",
+      title: "Morning routine",
+      lastOpenedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    });
+    server.messages.set("sess_r", []);
+
+    // The Bot DO appends session.message before run.started, and routine.fired
+    // starts an asynchronous session refresh. All three arrive before that
+    // refresh resolves, so the placeholder title must be corrected from the run.
+    server.emit("bot_1", {
+      type: "routine.fired",
+      routineId: "rt_1",
+      sessionId: "sess_r",
+      scheduledFor: now,
+      status: "started",
+      runId: "run_r",
+    });
+    server.emit("bot_1", {
+      type: "session.message",
+      sessionId: "sess_r",
+      message: {
+        id: "msg_r_user",
+        sessionId: "sess_r",
+        role: "user",
+        text: "Say it",
+        runId: "run_r",
+        createdAt: now,
+      },
+    });
+    server.emit("bot_1", {
+      type: "run.started",
+      sessionId: "sess_r",
+      run: {
+        id: "run_r",
+        botId: "bot_1",
+        origin: "routine",
+        sessionId: "sess_r",
+        sessionTitle: "Morning routine",
+        sourceSessionId: "sess_r",
+        sourceSessionTitle: "Morning routine",
+        status: "running",
+        startedAt: now,
+        updatedAt: now,
+      },
+    });
+    await waitFor(
+      () => store.getState().sessions.find((session) => session.id === "sess_r")?.messages.length === 1,
+    );
+    expect(store.getState().sessions.find((session) => session.id === "sess_r")?.title).toBe(
+      "Morning routine",
+    );
+  });
+
   it("loads devices, invites and signs out", async () => {
     const { server } = serverWithBot();
     server.devices = [

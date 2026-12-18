@@ -1,0 +1,118 @@
+# Local pre-deployment rehearsal
+
+This guide explains how to run the cloud Worker, the web app and the real Rust
+desktop node together on localhost before a first real deployment. It is a
+ten-step walk-through as a new user; see the pull request for the latest result
+table and screenshots.
+
+## What the script runs
+
+`pnpm run rehearse` starts everything on `127.0.0.1` only:
+
+- the Worker and web app through `cf dev` in its own `rehearsal` mode, with
+  throwaway development secrets written to the ignored
+  `packages/cloud/.dev.vars.rehearsal` file;
+- a small fake OpenAI-compatible model server on a loopback port, returning
+  scripted text and tool calls;
+- a small fake remote MCP server on a loopback port;
+- the real Rust `DesktopApp` code through the headless
+  `crates/tinybot-node/examples/headless.rs` example, using a temporary config
+  directory, temporary home and file key store;
+- headless Chrome driven over the DevTools protocol for the web steps.
+
+The production address checks are not weakened. A temporary dev entry file at
+`packages/cloud/rehearsal-dev-entry.ts`, selected with `TINYBOT_ENTRY`, uses
+the existing test fetch hooks to redirect two placeholder public HTTPS test
+origins (`https://rehearsal-model.tinybot.test` and
+`https://rehearsal-mcp.tinybot.test`) to the loopback fake servers. Production
+keeps `src/index.ts` and its public HTTPS-only checks, and its `production`
+mode still ignores `TINYBOT_ENTRY`.
+`TINYBOT_PERSIST_STATE` points the Cloudflare Vite plugin at a temporary state
+directory so the repository's `.cloudflare/state` is untouched.
+
+The rehearsal never reads, overwrites or restores a developer's own
+`packages/cloud/.dev.vars` or `dev-entry.ts`. Its secrets and entry files are
+ignored by git, owned only by the rehearsal, and created exclusively; if either
+one already exists the script refuses to start with a clear message instead of
+overwriting it. Cleanup removes only files this run created.
+
+`SIGINT` (Ctrl-C), `SIGTERM` and `SIGHUP` (a closed terminal) run the same
+idempotent cleanup as a normal exit: child process groups (Vite/workerd,
+headless Chrome and the Rust node) are stopped, the rehearsal's own secrets and
+entry files and temporary directory are removed, and the script exits
+non-zero.
+
+The script never launches the tray app, touches the real OS keychain or real
+tinyBot settings folder, starts the real `cua-driver`, installs a login item,
+or runs real Codex/Claude. Fake executables (`codex`, `claude`, `cua-driver`,
+`tb-echo`, `tb-slow`) live in the temporary `bin` folder and are the only
+programs on the node's `PATH`. No process is left behind and the temporary
+directory is removed at exit.
+
+## Prerequisites
+
+- macOS or Linux with Node.js 22+, pnpm 10+, and the Rust toolchain
+- Chrome or Chromium (set `CHROME_PATH` if it is not in a standard location)
+- Tauri v2 Linux system dependencies if you are on Linux (the same packages as
+  the Rust job in CI; the headless example links the desktop crate)
+
+## Run it
+
+```sh
+pnpm install --frozen-lockfile
+pnpm run rehearse
+```
+
+The first run builds `@tinybot/web` and the headless Rust example, then walks
+all ten steps and exits non-zero on the first failure. With a warm build it
+takes about half a minute; allow a couple of minutes for a cold build. To skip
+the build after building once:
+
+```sh
+pnpm run rehearse -- --skip-build
+```
+
+To refresh the committed desktop and phone-size screenshots from headless
+Chrome:
+
+```sh
+pnpm run rehearse -- --screenshots docs/rehearsal/screenshots
+```
+
+The screenshots under [docs/rehearsal/screenshots](rehearsal/screenshots) use
+only test data (bot "Sunny", computer "rehearsal-mac", the fake model and MCP
+servers, and the temporary localhost port).
+
+## What it walks through
+
+1. Open the one-time setup link and sign in; reload and stay signed in.
+2. Set up the custom model connection, send a message and see a streamed
+   answer; save a memory, start a new chat and verify the memory is in the
+   model prompt.
+3. Create a pairing code in the web app, pair the node and see the computer
+   online.
+4. Allow a temporary folder and command; read and write a file, run the
+   command, and confirm paths outside the folder are refused clearly.
+5. Pause and Resume while a command runs. Stop also cancels a running command,
+   kills its process and leaves a stopped receipt. The web app's Resume is only
+   offered for a Paused run, matching the PRD; Stop is terminal for that run.
+6. Kill the node process, verify the bot reports the computer offline, restart
+   the node and verify it reconnects by itself without pairing again.
+7. Create a routine, run it, see the result in its chat and see its tokens on
+   the Usage screen.
+8. Add a connector to the fake local MCP server, enable it with Ask, approve
+   one call once and deny another.
+9. Download the export from the web app, open the zip and check its contents
+   and that secrets and device data are absent.
+10. Remove the computer in the web app; verify the node is revoked and deletes
+    its local key and credentials.
+
+## What this does not cover
+
+- A real Cloudflare deployment, custom domain, `PUBLIC_HOST` or Cloudflare
+  sign-in.
+- Real model providers, real ChatGPT sign-in, or real AI Gateway.
+- Real `cua-driver` screen control, macOS Accessibility/Screen Recording
+  permission prompts, the tray app settings window or OS login items.
+- Real Codex or Claude CLI runs.
+- A real phone browser; phone screenshots are Chrome with a 390×844 viewport.

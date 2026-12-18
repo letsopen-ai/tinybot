@@ -19,7 +19,8 @@
     "package:macos": "node scripts/package-macos.mjs",
     "deploy": "node scripts/deploy.mjs",
     "notices": "node scripts/notices.mjs",
-    "notices:check": "node scripts/notices.mjs --check"
+    "notices:check": "node scripts/notices.mjs --check",
+    "rehearse": "node scripts/rehearse.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.13.1",

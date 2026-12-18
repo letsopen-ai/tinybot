@@ -2,7 +2,7 @@ import { bindings, defineConfig, exports } from "cf/config";
 
 export default defineConfig(({ mode }) => {
 	const publicHost = process.env.PUBLIC_HOST?.trim();
-	const localDev = mode === "development";
+	const localDev = mode === "development" || mode === "rehearsal";
 	const entrypoint = (localDev ? process.env.TINYBOT_ENTRY?.trim() : undefined) || "src/index.ts";
 
 	return {
