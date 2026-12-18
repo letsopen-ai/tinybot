@@ -25,6 +25,7 @@
     "category": "Productivity",
     "shortDescription": "Your agent. Your machine.",
     "macOS": {
+      "minimumSystemVersion": "13.0",
       "entitlements": "packaging/macos/entitlements.plist",
       "dmg": {
         "appPosition": {

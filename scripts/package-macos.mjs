@@ -534,6 +534,45 @@ function fileArchs(filePath) {
   return result.output.trim();
 }
 
+function parseMacOsVersion(raw, context) {
+  const value = String(raw ?? "").trim();
+  if (!/^\d+(?:\.\d+)*$/.test(value)) {
+    fail(`${context}: invalid macOS version "${raw ?? "missing"}"`);
+  }
+  return value;
+}
+
+function compareMacOsVersions(left, right) {
+  const leftParts = left.split(".").map((part) => Number.parseInt(part, 10));
+  const rightParts = right.split(".").map((part) => Number.parseInt(part, 10));
+  const count = Math.max(leftParts.length, rightParts.length);
+  for (let index = 0; index < count; index += 1) {
+    const a = leftParts[index] ?? 0;
+    const b = rightParts[index] ?? 0;
+    if (a !== b) return a < b ? -1 : 1;
+  }
+  return 0;
+}
+
+function driverMinimumMacOs(driverPath, context) {
+  const result = capture("vtool", ["-show-build", driverPath]);
+  if (!result.ok) {
+    fail(
+      `${context}: could not read the minimum macOS version of cua-driver: ` +
+        `${result.output || "vtool failed"}`,
+    );
+  }
+  const versions = [
+    ...result.output.matchAll(/\bminos\s+(\d+(?:\.\d+)*)/g),
+  ].map((match) => parseMacOsVersion(match[1], context));
+  if (versions.length === 0) {
+    fail(`${context}: vtool did not report a minos version for cua-driver`);
+  }
+  return versions.reduce((highest, version) =>
+    compareMacOsVersions(version, highest) > 0 ? version : highest,
+  );
+}
+
 function checkAppBundle(appPath, pin, context, { checkNotices = true } = {}) {
   if (!fs.existsSync(appPath) || !fs.statSync(appPath).isDirectory()) {
     fail(`${context}: ${PRODUCT_NAME}.app is missing at ${appPath}`);
@@ -565,6 +604,18 @@ function checkAppBundle(appPath, pin, context, { checkNotices = true } = {}) {
   const executablePath = path.join(appPath, "Contents", "MacOS", executableName);
   if (!fs.existsSync(executablePath) || !fs.statSync(executablePath).isFile()) {
     fail(`${context}: app executable ${executableName} is missing`);
+  }
+
+  const minimumSystemVersion = parseMacOsVersion(
+    infoPlistValue(appPath, "LSMinimumSystemVersion"),
+    `${context}: LSMinimumSystemVersion`,
+  );
+  const driverMinOs = driverMinimumMacOs(driverPath, context);
+  if (compareMacOsVersions(minimumSystemVersion, driverMinOs) < 0) {
+    fail(
+      `${context}: LSMinimumSystemVersion ${minimumSystemVersion} is lower than the ` +
+        `bundled cua-driver minimum macOS ${driverMinOs}`,
+    );
   }
 
   const appArchs = fileArchs(executablePath);

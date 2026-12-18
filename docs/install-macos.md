@@ -12,6 +12,7 @@ may ask for confirmation the first time the app opens.
 
 You need:
 
+- macOS 13 or newer
 - an Apple silicon Mac (M-series)
 - Rust (`cargo` and `rustc`)
 - Node.js 22 or newer and pnpm 10 or newer
@@ -63,8 +64,7 @@ package build is left for later.
 2. Drag `tinyBot` into `Applications`.
 3. Open `tinyBot` from `Applications`. If macOS blocks it because it is not
    from an identified developer, open **System Settings → Privacy & Security**,
-   scroll to the security message and choose **Open Anyway**. You can also
-   right-click the app in Finder and choose **Open**.
+   scroll to the security message and choose **Open Anyway**.
 
 Do not move the app out of `Applications` after granting permissions; macOS
 records permissions against the app at that location.
@@ -98,15 +98,32 @@ above.
 
 ## Uninstall
 
-1. Quit tinyBot from the tray menu.
-2. Drag `tinyBot` from `Applications` to the Bin.
-3. If you want to remove its local settings, keys and audit log as well,
-   delete `~/Library/Application Support/tinyBot`. This removes pairing
-   credentials on this computer; remove the computer in the tinyBot web app
-   too if you no longer use it.
-4. To clear leftover permission entries, open **System Settings → Privacy &
-   Security**, select **Accessibility** and **Screen Recording**, and remove
-   the old `tinyBot` entry if macOS still lists it.
+1. Open the tinyBot settings window from the tray and click **Unpair…**, then
+   confirm. Unpair stops the node and the embedded screen driver on this
+   computer. It deletes the node private key from the login keychain (service
+   `ai.letsopen.tinybot`, account `node-ed25519-private-key`) and any file
+   fallback at `~/Library/Application Support/tinyBot/node.key`, and it deletes
+   `~/Library/Application Support/tinyBot/credentials.json`. It does not delete
+   the rest of that folder: `settings.toml`, the audit log and the pause file
+   stay. Also remove this computer in the tinyBot web app; otherwise it will
+   stay listed there.
+2. If you turned on the login item in tinyBot, turn it off now. Then choose
+   **Quit** from the tray menu.
+3. Drag `tinyBot` from `Applications` to the Bin.
+4. If you want to remove the remaining local files, delete
+   `~/Library/Application Support/tinyBot` (this removes settings, the audit
+   log and any leftover credentials). To clear leftover permission entries,
+   open **System Settings → Privacy & Security**, select **Accessibility** and
+   **Screen Recording**, and remove the old `tinyBot` entry if macOS still lists
+   it.
+
+If you already deleted the app without clicking **Unpair…**, its private key
+may still be in your login keychain. Open **Keychain Access**, find the login
+keychain item with service `ai.letsopen.tinybot` and account
+`node-ed25519-private-key`, and delete it. Then delete
+`~/Library/Application Support/tinyBot` if it still exists, and remove the
+computer in the tinyBot web app. If you had turned on the login item, also
+remove `~/Library/LaunchAgents/ai.letsopen.tinybot.plist` if it is still there.
 
 The app does not install a login item by default; if you turned it on in
 tinyBot, turn it off before deleting the app.
