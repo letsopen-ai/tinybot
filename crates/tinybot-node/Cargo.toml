@@ -18,10 +18,26 @@ path = "src/main.rs"
 tauri-build = { version = "2.8", features = [] }
 
 [dependencies]
+anyhow = "1.0"
+base64 = "0.22"
+ed25519-dalek = { version = "2.1", features = ["rand_core"] }
+futures-util = "0.3"
+keyring = "4.2"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
 tauri = { version = "2.13", features = [] }
 tinybot-protocol.workspace = true
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1.45", features = ["full"] }
+tokio-rustls = "0.26"
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+url = "2.5"
+webpki-roots = "0.26"
 toml = "1"
+
+[dev-dependencies]
+rcgen = "0.13"
+tempfile = "3"
