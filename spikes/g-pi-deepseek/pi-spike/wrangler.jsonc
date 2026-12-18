@@ -1,0 +1,20 @@
+{
+  "name": "tinybot-g-pi-spike",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "BOT_DO",
+        "class_name": "BotDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["BotDO"]
+    }
+  ]
+}
