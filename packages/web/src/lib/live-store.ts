@@ -525,6 +525,10 @@ export function createLiveStore(
         loaded: false,
       };
       draft.sessions.push(session);
+    } else if (title && session.title === "New chat") {
+      // Events for a newly created routine chat arrive as session.message
+      // before run.started carries the real title; fill the placeholder.
+      session.title = title;
     }
     return session;
   }
@@ -644,9 +648,17 @@ export function createLiveStore(
     try {
       const { sessions } = await transport.getSessions(botId);
       setState((draft) => {
-        const known = new Set(draft.sessions.filter((s) => s.botId === botId).map((s) => s.id));
         for (const apiSession of sessions) {
-          if (known.has(apiSession.id)) continue;
+          const existing = draft.sessions.find(
+            (candidate) => candidate.id === apiSession.id && candidate.botId === botId,
+          );
+          if (existing) {
+            // Keep titles and recency in sync when a routine or another device
+            // creates or renames a chat before this client fetched the list.
+            existing.title = apiSession.title;
+            existing.lastOpenedAt = apiSession.lastOpenedAt;
+            continue;
+          }
           draft.sessions.push({
             ...mapApiSession(apiSession, draftFor(apiSession.id)),
             loaded: false,
