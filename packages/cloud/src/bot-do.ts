@@ -47,6 +47,7 @@ import {
   selectPromptMemories,
   toApiMemory,
 } from "./memory";
+import { BROKER_EXTENSION_NAME, MachineBroker, type BrokerHub } from "./broker";
 import {
   blockedResult,
   checkConnection,
@@ -59,13 +60,23 @@ import {
 
 const ACTIVE_STATUSES = "('running', 'paused', 'stopping')";
 
+type ScriptedArgs = Record<string, string | number | boolean | null | string[]>;
+
 type ScriptedTurn =
   | { readonly kind: "text"; readonly text: string }
   | {
       readonly kind: "toolCall";
       readonly name: string;
-      readonly args: Record<string, string | number | boolean | null>;
+      readonly args: ScriptedArgs;
       readonly id: string;
+    }
+  | {
+      readonly kind: "toolCalls";
+      readonly calls: readonly {
+        readonly name: string;
+        readonly args: ScriptedArgs;
+        readonly id: string;
+      }[];
     };
 
 interface RunRow extends Record<string, SqlStorageValue> {
@@ -231,7 +242,7 @@ export class BotDO extends DurableObject<Env> {
         id: "tinybot-fake",
         name: "Fake model",
         reasoning: false,
-        input: ["text"],
+        input: ["text", "image"],
         contextWindow: 100_000,
         maxTokens: 8_000,
       },
@@ -240,6 +251,7 @@ export class BotDO extends DurableObject<Env> {
   readonly #models: MutableModels = createModels();
   readonly #registry = createRegistry();
   readonly #tools: BotToolRegistry;
+  readonly #broker: MachineBroker;
   readonly #runTokens = new Map<string, string>();
   readonly #loops = new Map<string, Promise<void>>();
   readonly #runFailures = new Map<string, string>();
@@ -265,18 +277,46 @@ export class BotDO extends DurableObject<Env> {
     }
     this.#bindScriptQueue();
 
-    this.#tools = createToolRegistry({
+    const toolDeps = {
       now: () => new Date(),
       currentRun: () => this.#currentToolRun(),
-      isPaused: (runId) => this.#isRunPaused(runId),
-      shouldHoldTool: (runId) => this.#shouldHoldTool(runId),
-      verifyRunToken: (runId) => this.#verifyRunToken(runId),
-      parkTool: (input) => this.#parkTool(input.runId, input.taskId, input.callId, input.toolName),
-      clearParkedTool: (callId) => this.#clearParkedTool(callId),
-      recordToolCall: (input) => this.#recordToolCall(input),
-      saveMemory: (input) => this.#saveMemoryFromTool(input),
-      forgetMemory: (input) => this.#forgetMemoryFromTool(input),
-    });
+      isPaused: (runId: string) => this.#isRunPaused(runId),
+      shouldHoldTool: (runId: string) => this.#shouldHoldTool(runId),
+      verifyRunToken: (runId: string, toolName?: string) =>
+        this.#verifyRunToken(runId, toolName ?? "current_time"),
+      parkTool: (input: {
+        runId: string;
+        taskId: number;
+        callId: string;
+        toolName: string;
+      }) => this.#parkTool(input.runId, input.taskId, input.callId, input.toolName),
+      clearParkedTool: (callId: string) => this.#clearParkedTool(callId),
+      recordToolCall: (input: {
+        runId: string | null;
+        callId: string;
+        toolName: string;
+        status: "started" | "finished" | "error";
+        output?: string;
+        machineName?: string;
+      }) => this.#recordToolCall(input),
+      saveMemory: (input: {
+        callId: string;
+        text: string;
+        kind: MemoryKind;
+        scope: MemoryScope;
+        replaces?: string;
+        runId: string;
+        sessionId: string;
+      }) => this.#saveMemoryFromTool(input),
+      forgetMemory: (input: { callId: string; id: string; runId: string; sessionId: string }) =>
+        this.#forgetMemoryFromTool(input),
+    };
+    this.#tools = createToolRegistry(toolDeps);
+    this.#broker = new MachineBroker(
+      this.botId,
+      toolDeps,
+      this.#hub() as unknown as BrokerHub,
+    );
     this.#registry.install(this.#tools.extension);
 
     this.pi = new PiHarness({
@@ -291,7 +331,7 @@ export class BotDO extends DurableObject<Env> {
             models: this.#models,
             registry: this.#registry,
             settings: {
-              toolExecution: "sequential",
+              toolExecution: "parallel",
               retry: { enabled: false, maxRetries: 0, baseDelayMs: 10 },
             },
           }),
@@ -376,6 +416,7 @@ export class BotDO extends DurableObject<Env> {
         tool_name TEXT NOT NULL,
         status TEXT NOT NULL,
         output TEXT,
+        machine_name TEXT,
         created_at INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS bot_parked_tools (
@@ -399,6 +440,7 @@ export class BotDO extends DurableObject<Env> {
       "ALTER TABLE bot_runs ADD COLUMN connection_id TEXT NOT NULL DEFAULT ''",
       "ALTER TABLE bot_runs ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'",
       "ALTER TABLE bot_events ADD COLUMN call_id TEXT",
+      "ALTER TABLE bot_tool_calls ADD COLUMN machine_name TEXT",
     ]) {
       try {
         this.ctx.storage.sql.exec(statement);
@@ -498,6 +540,27 @@ export class BotDO extends DurableObject<Env> {
     }
     const piSession = this.#piSession(run.session_id);
     if (!piSession) return;
+    try {
+      if (this.#broker.toolNamesForRun(run.id).length === 0) {
+        const bot = await this.#hub().getBot(run.bot_id).catch(() => null);
+        const reservedToolNames = this.#registry
+          .snapshot()
+          .tools()
+          .filter((entry) => entry.extension.name !== BROKER_EXTENSION_NAME)
+          .map((entry) => entry.tool.name);
+        const setup = await this.#broker.prepareRunInput({
+          runId: run.id,
+          sessionId: run.session_id,
+          pinnedMachineId: bot?.pinnedMachineId ?? null,
+          reservedToolNames,
+          supportsImages: this.#modelSupportsImagesForId(run.model_id),
+          now: new Date(),
+        });
+        this.#registry.install(setup.extension);
+      }
+    } catch {
+      // Recovery continues; computer tools fail closed if unavailable.
+    }
     this.#trackRun(run, piSession);
   }
 
@@ -772,15 +835,17 @@ export class BotDO extends DurableObject<Env> {
     toolName: string;
     status: "started" | "finished" | "error";
     output?: string;
+    machineName?: string;
   }): void {
     const createdAt = this.#now();
     this.ctx.storage.sql.exec(
-      "INSERT INTO bot_tool_calls (run_id, call_id, tool_name, status, output, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      "INSERT INTO bot_tool_calls (run_id, call_id, tool_name, status, output, machine_name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
       input.runId,
       input.callId,
       input.toolName,
       input.status,
       input.output ?? null,
+      input.machineName ?? null,
       createdAt,
     );
     const run = input.runId ? this.#runRow(input.runId) : null;
@@ -790,6 +855,7 @@ export class BotDO extends DurableObject<Env> {
         runId: run.id,
         toolName: input.toolName,
         status: input.status === "started" ? "started" : input.status,
+        ...(input.machineName ? { machineName: input.machineName } : {}),
       });
     }
   }
@@ -1132,15 +1198,26 @@ export class BotDO extends DurableObject<Env> {
     };
   }
 
+  #modelSupportsImages(provider: string, id: string): boolean {
+    const model = this.#models.getModel(provider, id);
+    return model ? model.input.includes("image") : false;
+  }
+
+  #modelSupportsImagesForId(id: string): boolean {
+    const model = this.#models.getModels().find((entry) => entry.id === id);
+    return model ? model.input.includes("image") : false;
+  }
+
   async #configureSession(
     piSession: PiSession,
     bot: BotRecord,
     modelRef: ModelRef,
     timeZone: string,
     userText: string,
-  ): Promise<void> {
+    runId: string,
+    sessionId: string,
+  ): Promise<string[]> {
     const hub = this.#hub();
-    const machines = await hub.listMachinesForBot(bot.id);
     let memories: ApiMemory[] = [];
     if (bot.autoMemory) {
       const [global, own] = await Promise.all([
@@ -1149,20 +1226,36 @@ export class BotDO extends DurableObject<Env> {
       ]);
       memories = selectPromptMemories([...global, ...own].map(toApiMemory), userText);
     }
+    const reservedToolNames = this.#registry
+      .snapshot()
+      .tools()
+      .filter((entry) => entry.extension.name !== BROKER_EXTENSION_NAME)
+      .map((entry) => entry.tool.name);
+    const setup = await this.#broker.prepareRunInput({
+      runId,
+      sessionId,
+      pinnedMachineId: bot.pinnedMachineId,
+      reservedToolNames,
+      supportsImages: this.#modelSupportsImages(modelRef.provider, modelRef.id),
+      now: new Date(),
+    });
+    this.#registry.install(setup.extension);
     const prompt = buildSystemPrompt({
       now: new Date(),
       timeZone,
-      machines,
+      machines: setup.machines,
       pinnedMachineId: bot.pinnedMachineId,
+      computerPrompt: setup.promptText,
       memoryEnabled: bot.autoMemory,
       memories,
     });
     await piSession.setModel(modelRef);
     const conversation = await this.pi.conversation(piSession.id);
-    if (!conversation) return;
+    if (!conversation) return setup.modelToolNames;
     const allowedNames = this.#tools.names.filter(
       (name) => bot.autoMemory || !MEMORY_TOOL_NAMES.includes(name),
     );
+    const allowed = new Set<string>([...allowedNames, ...setup.modelToolNames]);
     await conversation.configure(
       {
         model: { provider: modelRef.provider, modelId: modelRef.id },
@@ -1171,10 +1264,11 @@ export class BotDO extends DurableObject<Env> {
           .snapshot()
           .tools()
           .map((entry) => entry.tool)
-          .filter((tool) => allowedNames.includes(tool.name as never)),
+          .filter((tool) => allowed.has(tool.name)),
       },
       BACKGROUND_CONTEXT,
     );
+    return setup.modelToolNames;
   }
 
   async #sumUsage(): Promise<UsageTotals> {
@@ -1212,7 +1306,7 @@ export class BotDO extends DurableObject<Env> {
         botId: run.bot_id,
         sessionId: run.session_id,
         allowedMachineIds: machines.map((machine) => machine.id),
-        allowedTools,
+        allowedTools: [...allowedTools, ...this.#broker.toolNamesForRun(run.id)],
       });
       this.#runTokens.set(runId, token);
       return token;
@@ -1373,7 +1467,15 @@ export class BotDO extends DurableObject<Env> {
     this.#appendEvent("session.message", { sessionId: input.sessionId, message: userMessage });
 
     const machines = await hub.listMachinesForBot(input.botId);
-    await this.#configureSession(piSession, bot, checked.modelRef, timeZone, text);
+    const brokerToolNames = await this.#configureSession(
+      piSession,
+      bot,
+      checked.modelRef,
+      timeZone,
+      text,
+      runId,
+      input.sessionId,
+    );
 
     const usageBefore = await this.#sumUsage();
     const startedAt = this.#now();
@@ -1405,7 +1507,7 @@ export class BotDO extends DurableObject<Env> {
         botId: input.botId,
         sessionId: input.sessionId,
         allowedMachineIds: machines.map((machine) => machine.id),
-        allowedTools,
+        allowedTools: [...allowedTools, ...brokerToolNames],
       });
       this.#runTokens.set(runId, token);
     } catch {
@@ -1427,6 +1529,7 @@ export class BotDO extends DurableObject<Env> {
       );
       this.#setRunOutcome(runId, { status: "failed", text: reason });
       this.#runTokens.delete(runId);
+      await this.#broker.endRun(runId).catch(() => undefined);
       this.#appendEvent("run.finished", {
         sessionId: input.sessionId,
         runId,
@@ -1495,6 +1598,7 @@ export class BotDO extends DurableObject<Env> {
         if (watch) {
           await watch.stop().catch(() => undefined);
         }
+        await this.#broker.endRun(run.id).catch(() => undefined);
         this.#runTokens.delete(run.id);
         this.#runFailures.delete(run.id);
         this.#loops.delete(run.id);
@@ -1703,10 +1807,12 @@ export class BotDO extends DurableObject<Env> {
       this.#now(),
       run.id,
     );
+    await this.#broker.cancelRun(run.id).catch(() => undefined);
     const piSession = this.#piSession(run.session_id);
     if (piSession) {
       await this.pi.abort({ session: piSession.id, operationId: run.id });
     }
+    await this.#broker.clearUsage(run.id).catch(() => undefined);
     return { stopped: true, runId: run.id };
   }
 
@@ -1721,6 +1827,7 @@ export class BotDO extends DurableObject<Env> {
       this.#now(),
       run.id,
     );
+    await this.#broker.setUsageState(run.id, "paused").catch(() => undefined);
     this.#appendEvent("run.paused", { sessionId: run.session_id, runId: run.id });
     return { paused: true, runId: run.id };
   }
@@ -1737,6 +1844,7 @@ export class BotDO extends DurableObject<Env> {
       run.id,
     );
     this.#setKv("pause_next_tool", "0");
+    await this.#broker.setUsageState(run.id, "working").catch(() => undefined);
     await this.#signalParked(run.id);
     this.#appendEvent("run.resumed", { sessionId: run.session_id, runId: run.id });
     return { resumed: true, runId: run.id };
@@ -1831,11 +1939,16 @@ export class BotDO extends DurableObject<Env> {
         JSON.stringify({ at: this.#now() }),
       );
       const turn = JSON.parse(row.turn_json) as ScriptedTurn;
-      return turn.kind === "text"
-        ? fauxAssistantMessage(turn.text)
-        : fauxAssistantMessage([fauxToolCall(turn.name, turn.args, { id: turn.id })], {
-            stopReason: "toolUse",
-          });
+      if (turn.kind === "text") return fauxAssistantMessage(turn.text);
+      if (turn.kind === "toolCalls") {
+        return fauxAssistantMessage(
+          turn.calls.map((call) => fauxToolCall(call.name, call.args, { id: call.id })),
+          { stopReason: "toolUse" },
+        );
+      }
+      return fauxAssistantMessage([fauxToolCall(turn.name, turn.args, { id: turn.id })], {
+        stopReason: "toolUse",
+      });
     });
     this.#faux.setResponses(steps);
   }
