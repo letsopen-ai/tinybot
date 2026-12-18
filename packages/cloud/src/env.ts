@@ -1,10 +1,15 @@
 import type { BotDO } from "./bot-do";
 import type { HubDO } from "./hub-do";
 
+/**
+ * Secrets are optional in the type and checked where they are used.
+ * Never log or return them.
+ */
 export interface Env {
   HUB: DurableObjectNamespace<HubDO>;
   BOT: DurableObjectNamespace<BotDO>;
   ASSETS?: Fetcher;
+  AI?: Ai;
   SESSION_SIGNING_KEY?: string;
   CONNECTOR_MASTER_KEY?: string;
   CUSTOM_API_KEY?: string;
@@ -18,6 +23,7 @@ declare global {
       HUB: DurableObjectNamespace<HubDO>;
       BOT: DurableObjectNamespace<BotDO>;
       ASSETS?: Fetcher;
+      AI?: Ai;
       SESSION_SIGNING_KEY?: string;
       CONNECTOR_MASTER_KEY?: string;
       CUSTOM_API_KEY?: string;

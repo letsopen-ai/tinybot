@@ -15,6 +15,9 @@
   },
   // v7 §3.1: Only Worker + HubDO + BotDO (SQLite-backed Durable Objects).
   // Explicitly no Container, Sandbox, Workspace, D1, KV, Queues, R2, or Cron Triggers.
+  "ai": {
+    "binding": "AI"
+  },
   "durable_objects": {
     "bindings": [
       {
