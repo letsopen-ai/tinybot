@@ -1,6 +1,7 @@
 //! `ToolExecutor` for cua-driver tools. Forwards to the current generation,
-//! downsamples screenshots, maps resized-screenshot coordinates back to the
-//! daemon's image space, truncates text to 64 KB, and forwards cancellation.
+//! downsamples every image in a result, maps resized-screenshot coordinates
+//! back to the daemon's image space, limits text and structured content, and
+//! forwards cancellation.
 
 use std::sync::{Arc, Mutex as StdMutex};
 
@@ -18,27 +19,50 @@ use super::screenshot::{
 };
 
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
+pub const MAX_STRUCTURED_BYTES: usize = 64 * 1024;
 
-const SCREENSHOT_TOOLS: &[&str] = &["get_desktop_state", "get_window_state"];
+const SCALE_SOURCE_TOOLS: &[&str] = &["get_desktop_state", "get_window_state"];
 
-const COORD_KEYS: &[&str] = &[
-    "x", "y", "from_x", "from_y", "to_x", "to_y", "start_x", "start_y", "end_x", "end_y", "x1",
-    "y1", "x2", "y2", "delta_x", "delta_y", "offset_x", "offset_y",
+const POINTER_KEYBOARD_TOOLS: &[&str] = &[
+    "click",
+    "double_click",
+    "right_click",
+    "drag",
+    "type_text",
+    "press_key",
+    "hotkey",
+    "scroll",
+    "move_cursor",
 ];
+
+const POSITION_KEYS: &[&str] = &["x", "y", "from_x", "from_y", "to_x", "to_y"];
+
+const TEXT_TRUNCATION_NOTE: &str = "\n[truncated to 64 KB]";
+const STRUCTURED_OMISSION_NOTE: &str = "[structuredContent omitted: exceeded the 64 KB limit]";
+
+#[derive(Debug, Clone, Copy)]
+struct CoordinateScale {
+    generation: Option<u64>,
+    scale: f64,
+}
 
 /// Executes screen tools through the live cua-driver generation owned by
 /// `ScreenHost`. Screenshot coordinate scaling uses the ratio between the
-/// original screenshot dimensions and the image returned to the model.
+/// original screenshot dimensions and the image returned to the model, and
+/// resets whenever the daemon generation changes.
 pub struct ScreenExecutor {
     host: Arc<ScreenHost>,
-    scale: Arc<StdMutex<f64>>,
+    scale: Arc<StdMutex<CoordinateScale>>,
 }
 
 impl ScreenExecutor {
     pub fn new(host: Arc<ScreenHost>) -> Arc<Self> {
         Arc::new(Self {
             host,
-            scale: Arc::new(StdMutex::new(1.0)),
+            scale: Arc::new(StdMutex::new(CoordinateScale {
+                generation: None,
+                scale: 1.0,
+            })),
         })
     }
 }
@@ -49,23 +73,34 @@ impl ToolExecutor for ScreenExecutor {
         let scale_state = Arc::clone(&self.scale);
         Box::pin(async move {
             let tool_name = request.tool_name.clone();
-            let is_screenshot = SCREENSHOT_TOOLS.contains(&tool_name.as_str());
-            let current_scale = scale_state.lock().map(|guard| *guard).unwrap_or(1.0);
-            let mut args = Value::Object(request.arguments.clone().unwrap_or_default());
-            if is_screenshot {
-                if let Value::Object(map) = &mut args {
-                    map.insert("max_image_dimension".to_string(), json!(MAX_LONG_EDGE_PX));
-                }
-            } else if current_scale != 1.0 {
-                scale_coordinates(&mut args, current_scale);
-            }
-
             let generation = match host.generation_for_call() {
                 Ok(generation) => generation,
                 Err(reason) => {
                     return mcp_error_outcome(&request, -32603, reason, None);
                 }
             };
+
+            let current_scale = {
+                let mut guard = scale_state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if guard.generation != Some(generation.seq) {
+                    guard.generation = Some(generation.seq);
+                    guard.scale = 1.0;
+                }
+                guard.scale
+            };
+
+            let mut args = Value::Object(request.arguments.clone().unwrap_or_default());
+            if host.tool_accepts_max_image_dimension(&tool_name)
+                && let Value::Object(map) = &mut args
+            {
+                map.insert("max_image_dimension".to_string(), json!(MAX_LONG_EDGE_PX));
+            }
+            if current_scale != 1.0 && POINTER_KEYBOARD_TOOLS.contains(&tool_name.as_str()) {
+                scale_positions(&mut args, current_scale);
+            }
+
             let mcp = Arc::clone(&generation.mcp);
             let result = match mcp
                 .call_tool_cancellable(&tool_name, args, &request.cancel)
@@ -101,14 +136,7 @@ impl ToolExecutor for ScreenExecutor {
                 }
             };
 
-            let processed = if is_screenshot {
-                process_screenshot_result(result, &scale_state)
-            } else {
-                let mut result = result;
-                truncate_text_blocks(&mut result, MAX_TEXT_BYTES);
-                Ok(result)
-            };
-            match processed {
+            match process_result(&tool_name, result, generation.seq, &scale_state) {
                 Ok(result) => {
                     let response = McpJsonRpcResponse {
                         jsonrpc: "2.0".to_string(),
@@ -156,9 +184,11 @@ enum ProcessError {
     Invalid(String),
 }
 
-fn process_screenshot_result(
+fn process_result(
+    tool_name: &str,
     mut result: Value,
-    scale_state: &StdMutex<f64>,
+    generation: u64,
+    scale_state: &StdMutex<CoordinateScale>,
 ) -> Result<Value, ProcessError> {
     let mut observed_scale: Option<f64> = None;
     if let Some(content) = result.get_mut("content").and_then(Value::as_array_mut) {
@@ -170,11 +200,11 @@ fn process_screenshot_result(
                 .get("data")
                 .and_then(Value::as_str)
                 .ok_or_else(|| {
-                    ProcessError::Invalid("screenshot content is missing base64 data".into())
+                    ProcessError::Invalid("image content is missing base64 data".into())
                 })?
                 .to_string();
             let decoded = STANDARD.decode(encoded.as_bytes()).map_err(|err| {
-                ProcessError::Invalid(format!("screenshot base64 could not be decoded: {err}"))
+                ProcessError::Invalid(format!("image base64 could not be decoded: {err}"))
             })?;
             let downsampled = downsample_screenshot(&decoded, MAX_LONG_EDGE_PX, MAX_FRAME_BYTES)
                 .map_err(|err| match err {
@@ -188,7 +218,9 @@ fn process_screenshot_result(
             } else {
                 1.0
             };
-            observed_scale = Some(ratio);
+            if SCALE_SOURCE_TOOLS.contains(&tool_name) {
+                observed_scale = Some(ratio);
+            }
             if let Some(object) = item.as_object_mut() {
                 object.insert(
                     "data".to_string(),
@@ -204,12 +236,16 @@ fn process_screenshot_result(
             }
         }
     }
-    if let Some(ratio) = observed_scale
-        && let Ok(mut guard) = scale_state.lock()
-    {
-        *guard = ratio;
+    if let Some(ratio) = observed_scale {
+        let mut guard = scale_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.generation == Some(generation) {
+            guard.scale = ratio;
+        }
     }
     truncate_text_blocks(&mut result, MAX_TEXT_BYTES);
+    drop_large_structured_content(&mut result, MAX_STRUCTURED_BYTES);
     Ok(result)
 }
 
@@ -227,9 +263,38 @@ fn truncate_text_blocks(result: &mut Value, max_bytes: usize) {
         if text.len() <= max_bytes {
             continue;
         }
-        let truncated = truncate_utf8(text, max_bytes).to_string();
+        let budget = max_bytes.saturating_sub(TEXT_TRUNCATION_NOTE.len());
+        let truncated = format!("{}{}", truncate_utf8(text, budget), TEXT_TRUNCATION_NOTE);
         if let Some(object) = item.as_object_mut() {
             object.insert("text".to_string(), Value::String(truncated));
+        }
+    }
+}
+
+fn drop_large_structured_content(result: &mut Value, max_bytes: usize) {
+    let too_large = result
+        .get("structuredContent")
+        .filter(|value| !value.is_null())
+        .is_some_and(|value| {
+            serde_json::to_string(value)
+                .map(|serialized| serialized.len() > max_bytes)
+                .unwrap_or(true)
+        });
+    if !too_large {
+        return;
+    }
+    let Some(object) = result.as_object_mut() else {
+        return;
+    };
+    object.remove("structuredContent");
+    let block = json!({
+        "type": "text",
+        "text": STRUCTURED_OMISSION_NOTE,
+    });
+    match object.get_mut("content") {
+        Some(Value::Array(content)) => content.push(block),
+        _ => {
+            object.insert("content".to_string(), Value::Array(vec![block]));
         }
     }
 }
@@ -245,22 +310,22 @@ fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
     &text[..end]
 }
 
-fn scale_coordinates(value: &mut Value, scale: f64) {
+fn scale_positions(value: &mut Value, scale: f64) {
     match value {
         Value::Object(map) => {
             for (key, item) in map.iter_mut() {
-                if COORD_KEYS.contains(&key.as_str()) {
+                if POSITION_KEYS.contains(&key.as_str()) {
                     if let Some(number) = item.as_f64() {
                         *item = scaled_number(number * scale, item);
                     }
                 } else {
-                    scale_coordinates(item, scale);
+                    scale_positions(item, scale);
                 }
             }
         }
         Value::Array(items) => {
             for item in items {
-                scale_coordinates(item, scale);
+                scale_positions(item, scale);
             }
         }
         _ => {}

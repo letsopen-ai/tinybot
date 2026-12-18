@@ -5,7 +5,7 @@
 //! process with a strict environment allowlist, a private 0700 socket
 //! directory, liveness pipe, per-generation self-check, and crash backoff.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::permissions::cua::{CuaAvailability, CuaTool};
@@ -43,8 +43,7 @@ const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFAULT_RESTART_DELAY: Duration = Duration::from_millis(300);
 const DEFAULT_CRASH_WINDOW: Duration = Duration::from_secs(10 * 60);
 const DEFAULT_MAX_CRASHES: u32 = 3;
-const SUPERVISOR_TICK: Duration = Duration::from_millis(50);
-const WATCHER_TICK: Duration = Duration::from_millis(20);
+const SUPERVISOR_TICK: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone)]
 pub struct ScreenHostConfig {
@@ -127,6 +126,7 @@ struct HostInner {
     cancel: Notify,
     restart_requested: AtomicBool,
     generation_seq: AtomicU64,
+    image_dimension_tools: StdMutex<HashSet<String>>,
     supervisor: StdMutex<Option<JoinHandle<()>>>,
 }
 
@@ -196,6 +196,19 @@ impl HostInner {
     fn next_generation(&self) -> u64 {
         self.generation_seq.fetch_add(1, Ordering::SeqCst) + 1
     }
+
+    fn set_image_dimension_tools(&self, tools: HashSet<String>) {
+        if let Ok(mut guard) = self.image_dimension_tools.lock() {
+            *guard = tools;
+        }
+    }
+
+    fn tool_accepts_max_image_dimension(&self, tool_name: &str) -> bool {
+        self.image_dimension_tools
+            .lock()
+            .map(|guard| guard.contains(tool_name))
+            .unwrap_or(false)
+    }
 }
 
 /// Shared handle to the embedded `cua-driver` host. The tray watches `watch()`
@@ -235,6 +248,7 @@ impl ScreenHost {
                 cancel: Notify::new(),
                 restart_requested: AtomicBool::new(false),
                 generation_seq: AtomicU64::new(0),
+                image_dimension_tools: StdMutex::new(HashSet::new()),
                 supervisor: StdMutex::new(None),
             }),
         })
@@ -311,6 +325,10 @@ impl ScreenHost {
             self.inner.withdraw_tools(generation.seq);
             generation.stop_now();
         }
+    }
+
+    pub(crate) fn tool_accepts_max_image_dimension(&self, tool_name: &str) -> bool {
+        self.inner.tool_accepts_max_image_dimension(tool_name)
     }
 
     /// Current platform permission state without prompting.
@@ -424,11 +442,52 @@ impl Drop for ScreenHost {
     }
 }
 
+enum DaemonControl {
+    Graceful {
+        timeout: Duration,
+        done: oneshot::Sender<()>,
+    },
+    KillNow,
+}
+
+async fn monitor_daemon(
+    mut child: Child,
+    mut liveness_stdin: Option<ChildStdin>,
+    exited_tx: watch::Sender<bool>,
+    mut control_rx: mpsc::UnboundedReceiver<DaemonControl>,
+) {
+    tokio::select! {
+        _ = child.wait() => {}
+        command = control_rx.recv() => match command {
+            Some(DaemonControl::KillNow) => {
+                drop(liveness_stdin.take());
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+            }
+            Some(DaemonControl::Graceful { timeout, done }) => {
+                drop(liveness_stdin.take());
+                if tokio::time::timeout(timeout, child.wait()).await.is_err() {
+                    let _ = child.start_kill();
+                    let _ = child.wait().await;
+                }
+                let _ = done.send(());
+            }
+            None => {
+                drop(liveness_stdin.take());
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+            }
+        }
+    }
+    drop(liveness_stdin.take());
+    exited_tx.send_replace(true);
+}
+
 pub(crate) struct Generation {
     pub(crate) seq: u64,
     pub(crate) mcp: Arc<McpClient>,
-    daemon: StdMutex<Option<Child>>,
-    liveness_stdin: StdMutex<Option<ChildStdin>>,
+    daemon_control: mpsc::UnboundedSender<DaemonControl>,
+    daemon_exited: watch::Receiver<bool>,
     socket_dir: Option<PathBuf>,
     socket_path: PathBuf,
     cleaned: AtomicBool,
@@ -439,13 +498,19 @@ impl Generation {
         if self.mcp.is_closed() {
             return false;
         }
-        let Ok(mut guard) = self.daemon.lock() else {
-            return false;
-        };
-        let Some(child) = guard.as_mut() else {
-            return false;
-        };
-        matches!(child.try_wait(), Ok(None))
+        !*self.daemon_exited.borrow()
+    }
+
+    async fn wait_daemon_exited(&self) {
+        let mut rx = self.daemon_exited.clone();
+        if *rx.borrow_and_update() {
+            return;
+        }
+        while rx.changed().await.is_ok() {
+            if *rx.borrow_and_update() {
+                return;
+            }
+        }
     }
 
     fn cleanup_socket(&self) {
@@ -459,19 +524,20 @@ impl Generation {
         }
     }
 
-    /// Orderly stop: close the MCP proxy first, close the liveness pipe, then
-    /// wait briefly for the daemon before killing it.
+    /// Orderly stop: close the MCP proxy first, then close the liveness pipe
+    /// and wait briefly for the daemon before killing it.
     async fn shutdown(&self, timeout: Duration) {
         self.mcp.shutdown().await;
-        if let Ok(mut guard) = self.liveness_stdin.lock() {
-            guard.take();
-        }
-        let child = self.daemon.lock().ok().and_then(|mut guard| guard.take());
-        if let Some(mut child) = child
-            && tokio::time::timeout(timeout, child.wait()).await.is_err()
+        let (done_tx, done_rx) = oneshot::channel();
+        if self
+            .daemon_control
+            .send(DaemonControl::Graceful {
+                timeout,
+                done: done_tx,
+            })
+            .is_ok()
         {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
+            let _ = tokio::time::timeout(timeout + Duration::from_secs(1), done_rx).await;
         }
         self.cleanup_socket();
     }
@@ -479,13 +545,7 @@ impl Generation {
     /// Immediate stop for tray Stop and crash cleanup.
     fn stop_now(&self) {
         self.mcp.kill_now();
-        if let Ok(mut guard) = self.liveness_stdin.lock() {
-            guard.take();
-        }
-        let child = self.daemon.lock().ok().and_then(|mut guard| guard.take());
-        if let Some(mut child) = child {
-            let _ = child.start_kill();
-        }
+        let _ = self.daemon_control.send(DaemonControl::KillNow);
         self.cleanup_socket();
     }
 }
@@ -524,26 +584,34 @@ async fn run_supervisor(inner: Arc<HostInner>) {
 
     loop {
         if inner.shutdown.load(Ordering::SeqCst) {
+            let mut transitioned = false;
             if let Some(generation) = inner.take_current() {
                 inner.withdraw_tools(generation.seq);
                 generation.shutdown(inner.config.shutdown_timeout).await;
+                transitioned = true;
             }
-            let permissions = inner.requester.snapshot();
-            inner.set_status_if_changed(ScreenState::Off, permissions, None);
+            if transitioned || !matches!(inner.status().state, ScreenState::Off) {
+                let permissions = inner.requester.snapshot();
+                inner.set_status_if_changed(ScreenState::Off, permissions, None);
+            }
             break;
         }
 
         if !inner.should_run() {
+            let mut transitioned = false;
             if let Some(generation) = inner.take_current() {
                 inner.withdraw_tools(generation.seq);
                 generation.shutdown(inner.config.shutdown_timeout).await;
+                transitioned = true;
             }
             crash_times.clear();
             restart_at = None;
             fuse_reason = None;
             inner.restart_requested.store(false, Ordering::SeqCst);
-            let permissions = inner.requester.snapshot();
-            inner.set_status_if_changed(ScreenState::Off, permissions, None);
+            if transitioned || !matches!(inner.status().state, ScreenState::Off) {
+                let permissions = inner.requester.snapshot();
+                inner.set_status_if_changed(ScreenState::Off, permissions, None);
+            }
             wait_for_event(&inner, &mut policy_rx, &mut watch_open).await;
             continue;
         }
@@ -590,14 +658,19 @@ async fn run_supervisor(inner: Arc<HostInner>) {
         }
 
         if let Some(reason) = &fuse_reason {
-            let permissions = inner.requester.snapshot();
-            inner.set_status_if_changed(
-                ScreenState::Failed {
-                    reason: reason.clone(),
-                },
-                permissions,
-                None,
-            );
+            let current = inner.status();
+            let already =
+                matches!(&current.state, ScreenState::Failed { reason: r } if r == reason);
+            if !already {
+                let permissions = inner.requester.snapshot();
+                inner.set_status_if_changed(
+                    ScreenState::Failed {
+                        reason: reason.clone(),
+                    },
+                    permissions,
+                    None,
+                );
+            }
             wait_for_event(&inner, &mut policy_rx, &mut watch_open).await;
             continue;
         }
@@ -621,8 +694,10 @@ async fn run_supervisor(inner: Arc<HostInner>) {
             }
         };
 
-        let permissions = inner.requester.snapshot();
-        inner.set_status_if_changed(ScreenState::Starting, permissions, None);
+        if !matches!(inner.status().state, ScreenState::Starting) {
+            let permissions = inner.requester.snapshot();
+            inner.set_status_if_changed(ScreenState::Starting, permissions, None);
+        }
         let seq = inner.next_generation();
 
         let mut start_fut = Box::pin(start_generation(&inner, &binary, seq));
@@ -644,7 +719,7 @@ async fn run_supervisor(inner: Arc<HostInner>) {
                         break None;
                     }
                 }
-                _ = tokio::time::sleep(Duration::from_millis(200)) => {
+                _ = tokio::time::sleep(SUPERVISOR_TICK) => {
                     if !inner.should_run() {
                         break None;
                     }
@@ -653,7 +728,10 @@ async fn run_supervisor(inner: Arc<HostInner>) {
         };
 
         let Some(outcome) = outcome else {
-            inner.set_status_if_changed(ScreenState::Off, inner.requester.snapshot(), None);
+            if !matches!(inner.status().state, ScreenState::Off) {
+                let permissions = inner.requester.snapshot();
+                inner.set_status_if_changed(ScreenState::Off, permissions, None);
+            }
             wait_for_event(&inner, &mut policy_rx, &mut watch_open).await;
             continue;
         };
@@ -664,6 +742,7 @@ async fn run_supervisor(inner: Arc<HostInner>) {
                 tools,
                 permissions,
             }) => {
+                inner.set_image_dimension_tools(image_dimension_tools(&tools));
                 inner.set_current(Arc::clone(&generation));
                 inner.engine.set_cua_tools(seq, tools);
                 inner.set_status_if_changed(ScreenState::Ready, permissions, Some(seq));
@@ -674,6 +753,7 @@ async fn run_supervisor(inner: Arc<HostInner>) {
                 generation,
                 permissions,
             }) => {
+                inner.set_image_dimension_tools(HashSet::new());
                 inner.set_current(Arc::clone(&generation));
                 inner.engine.set_cua_tools(seq, Vec::new());
                 inner.set_status_if_changed(ScreenState::NeedsPermission, permissions, Some(seq));
@@ -714,6 +794,19 @@ async fn run_supervisor(inner: Arc<HostInner>) {
     }
 }
 
+fn image_dimension_tools(tools: &[CuaTool]) -> HashSet<String> {
+    tools
+        .iter()
+        .filter(|tool| {
+            tool.input_schema
+                .get("properties")
+                .and_then(Value::as_object)
+                .is_some_and(|properties| properties.contains_key("max_image_dimension"))
+        })
+        .map(|tool| tool.name.clone())
+        .collect()
+}
+
 fn record_failure(inner: &HostInner, crash_times: &mut VecDeque<Instant>, now: Instant) {
     crash_times.push_back(now);
     while let Some(front) = crash_times.front() {
@@ -741,26 +834,21 @@ fn crash_limit_reason(inner: &HostInner, crash_times: &VecDeque<Instant>) -> Str
 
 fn spawn_generation_watcher(inner: Arc<HostInner>, generation: Arc<Generation>) {
     tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(WATCHER_TICK).await;
-            if inner.shutdown.load(Ordering::SeqCst) {
-                return;
-            }
-            let is_current = inner
-                .current
-                .lock()
-                .ok()
-                .map(|guard| guard.as_ref().map(|g| g.seq) == Some(generation.seq))
-                .unwrap_or(false);
-            if !is_current {
-                return;
-            }
-            if !generation.is_alive() || generation.mcp.is_closed() {
-                inner.withdraw_tools(generation.seq);
-                inner.wake.notify_one();
-                return;
-            }
+        tokio::select! {
+            _ = generation.wait_daemon_exited() => {}
+            _ = generation.mcp.wait_closed() => {}
         }
+        let is_current = inner
+            .current
+            .lock()
+            .ok()
+            .map(|guard| guard.as_ref().map(|g| g.seq) == Some(generation.seq))
+            .unwrap_or(false);
+        if !is_current {
+            return;
+        }
+        inner.withdraw_tools(generation.seq);
+        inner.wake.notify_one();
     });
 }
 
@@ -988,12 +1076,20 @@ async fn start_generation(
         }
     };
 
+    let (exited_tx, daemon_exited) = watch::channel(false);
+    let (daemon_control, control_rx) = mpsc::unbounded_channel();
+    tokio::spawn(monitor_daemon(
+        daemon,
+        liveness_stdin.take(),
+        exited_tx,
+        control_rx,
+    ));
     let socket_dir = socket_guard.disarm();
     let generation = Arc::new(Generation {
         seq,
         mcp,
-        daemon: StdMutex::new(Some(daemon)),
-        liveness_stdin: StdMutex::new(liveness_stdin),
+        daemon_control,
+        daemon_exited,
         socket_dir,
         socket_path,
         cleaned: AtomicBool::new(false),

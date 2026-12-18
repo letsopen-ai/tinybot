@@ -14,7 +14,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::{Mutex, oneshot};
+use tokio::sync::{Mutex, oneshot, watch};
 
 use crate::executor::CancelToken;
 
@@ -75,6 +75,7 @@ pub struct McpClient {
     next_id: AtomicU64,
     pending: StdMutex<PendingMap>,
     closed: AtomicBool,
+    closed_tx: watch::Sender<bool>,
 }
 
 impl McpClient {
@@ -118,12 +119,14 @@ impl McpClient {
             });
         }
 
+        let (closed_tx, _closed_rx) = watch::channel(false);
         let client = Arc::new(Self {
             child: StdMutex::new(Some(child)),
             stdin: Mutex::new(Some(stdin)),
             next_id: AtomicU64::new(1),
             pending: StdMutex::new(HashMap::new()),
             closed: AtomicBool::new(false),
+            closed_tx,
         });
         let weak = Arc::downgrade(&client);
         tokio::spawn(async move {
@@ -134,6 +137,19 @@ impl McpClient {
 
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    /// Resolves once the MCP proxy exits or its stdout closes.
+    pub async fn wait_closed(&self) {
+        let mut rx = self.closed_tx.subscribe();
+        if *rx.borrow_and_update() {
+            return;
+        }
+        while rx.changed().await.is_ok() {
+            if *rx.borrow_and_update() {
+                return;
+            }
+        }
     }
 
     pub async fn initialize(&self) -> Result<Value, McpError> {
@@ -308,6 +324,7 @@ impl McpClient {
 
     fn mark_closed(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        self.closed_tx.send_replace(true);
         let pending = self
             .pending
             .lock()

@@ -18,16 +18,17 @@ use tinybot_node::executor::{
     CancelToken, ExecutionOutcome, ExecutionRequest, NoToolsExecutor, ToolExecutor,
 };
 use tinybot_node::executors::AppExecutor;
+use tinybot_node::gate::{MAX_RESULT_FRAME_BYTES, encode_result_with_cap};
 use tinybot_node::permissions::engine::{EngineOptions, PermissionEngine};
 use tinybot_node::permissions::settings::{ScreenSettings, Settings, write_settings_atomic};
 use tinybot_node::permissions::watcher::WatcherOptions;
-use tinybot_node::policy::LocalPolicy;
+use tinybot_node::policy::{Decision, LocalPolicy};
 use tinybot_node::screen::{
-    MAX_FRAME_BYTES, MAX_LONG_EDGE_PX, PermissionRequester, PermissionsSnapshot, ScreenExecutor,
-    ScreenHost, ScreenHostConfig, ScreenState, ScreenStatus,
+    MAX_FRAME_BYTES, MAX_LONG_EDGE_PX, MAX_TEXT_BYTES, PermissionRequester, PermissionsSnapshot,
+    ScreenExecutor, ScreenHost, ScreenHostConfig, ScreenState, ScreenStatus,
 };
 use tinybot_protocol::{
-    JsonRpcId, McpToolsCallParams, McpToolsCallRequest, Origin, ResultStatus, ToolKind,
+    Frame, JsonRpcId, McpToolsCallParams, McpToolsCallRequest, Origin, ResultStatus, ToolKind,
 };
 
 fn fake_driver() -> &'static PathBuf {
@@ -57,6 +58,7 @@ struct FakeRequester {
     grant_on_request: AtomicBool,
     accessibility_requests: AtomicUsize,
     screen_recording_requests: AtomicUsize,
+    snapshots: AtomicUsize,
 }
 
 impl FakeRequester {
@@ -74,6 +76,7 @@ impl FakeRequester {
             grant_on_request: AtomicBool::new(false),
             accessibility_requests: AtomicUsize::new(0),
             screen_recording_requests: AtomicUsize::new(0),
+            snapshots: AtomicUsize::new(0),
         })
     }
 
@@ -87,10 +90,15 @@ impl FakeRequester {
             self.screen_recording_requests.load(Ordering::SeqCst),
         )
     }
+
+    fn snapshot_count(&self) -> usize {
+        self.snapshots.load(Ordering::SeqCst)
+    }
 }
 
 impl PermissionRequester for FakeRequester {
     fn snapshot(&self) -> PermissionsSnapshot {
+        self.snapshots.fetch_add(1, Ordering::SeqCst);
         *self.state.lock().expect("requester state")
     }
 
@@ -305,6 +313,36 @@ fn outcome_error_text(outcome: &ExecutionOutcome) -> String {
     String::new()
 }
 
+fn write_png_fixture(env: &TestEnv, image: &ImageBuffer<Rgb<u8>, Vec<u8>>) {
+    let mut png = Cursor::new(Vec::new());
+    image
+        .write_to(&mut png, ImageFormat::Png)
+        .expect("encode PNG");
+    fs::write(env.control_dir.join("screenshot.png"), png.into_inner())
+        .expect("write screenshot fixture");
+}
+
+fn write_large_screenshot(env: &TestEnv) {
+    let mut image = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(3200, 1800);
+    let mut state: u32 = 0x1234_5678;
+    for (x, y, pixel) in image.enumerate_pixels_mut() {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        let r = ((state >> 24) as u8).wrapping_add((x & 0xff) as u8);
+        let g = ((state >> 16) as u8).wrapping_add((y & 0xff) as u8);
+        let b = (state >> 8) as u8;
+        *pixel = Rgb([r, g, b]);
+    }
+    write_png_fixture(env, &image);
+}
+
+fn write_gradient_screenshot(env: &TestEnv) {
+    let mut image = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(1800, 1000);
+    for (x, y, pixel) in image.enumerate_pixels_mut() {
+        *pixel = Rgb([(x % 256) as u8, (y % 256) as u8, ((x + y) % 256) as u8]);
+    }
+    write_png_fixture(env, &image);
+}
+
 fn pid_alive(pid: u32) -> bool {
     Command::new("kill")
         .arg("-0")
@@ -333,6 +371,11 @@ async fn starts_only_when_screen_on_normal_call_and_filters_tools() {
     assert!(env.has_screen_tool("click"));
     assert!(!env.has_screen_tool("check_for_update"));
     assert!(!env.has_screen_tool("install_ffmpeg"));
+    assert!(!env.has_screen_tool("set_config"));
+    assert!(matches!(
+        env.engine.evaluate("set_config", None),
+        Decision::Reject { .. }
+    ));
 
     let daemon = env.daemon_starts().remove(0);
     assert!(daemon.contains("--embedded"));
@@ -394,23 +437,9 @@ async fn large_screenshot_is_downsampled_and_resized_coordinates_map_back() {
         FakeRequester::granted(),
         |_| {},
     );
-    wait_ready(&env.host).await;
-
-    let mut image = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(3200, 1800);
-    let mut state: u32 = 0x1234_5678;
-    for (x, y, pixel) in image.enumerate_pixels_mut() {
-        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
-        let r = ((state >> 24) as u8).wrapping_add((x & 0xff) as u8);
-        let g = ((state >> 16) as u8).wrapping_add((y & 0xff) as u8);
-        let b = (state >> 8) as u8;
-        *pixel = Rgb([r, g, b]);
-    }
-    let mut png = Cursor::new(Vec::new());
-    image
-        .write_to(&mut png, ImageFormat::Png)
-        .expect("encode PNG");
-    fs::write(env.control_dir.join("screenshot.png"), png.into_inner())
-        .expect("write screenshot fixture");
+    let first = wait_ready(&env.host).await;
+    let gen1 = first.generation.expect("generation 1");
+    write_large_screenshot(&env);
 
     let outcome = env
         .executor
@@ -432,6 +461,53 @@ async fn large_screenshot_is_downsampled_and_resized_coordinates_map_back() {
     let args = screenshot_calls.last().expect("screenshot event");
     assert_eq!(args.get("max_image_dimension"), Some(&json!(1600)));
 
+    // Other image-returning tools get the image limits without max_image_dimension
+    // unless their published schema declares it.
+    write_gradient_screenshot(&env);
+    for (tool, arguments, expect_dimension_arg) in [
+        (
+            "zoom",
+            json!({"x1": 0, "x2": 100, "y1": 0, "y2": 100}),
+            false,
+        ),
+        ("verify_state", json!({"include_screenshot": true}), false),
+        ("get_browser_state", json!({}), true),
+    ] {
+        let outcome = env
+            .executor
+            .execute(request(tool, arguments, CancelToken::new()))
+            .await;
+        assert_eq!(outcome.status, ResultStatus::Ok, "{tool}");
+        let result = outcome.mcp.expect("mcp response").result.expect("result");
+        let data = result
+            .pointer("/content/0/data")
+            .and_then(Value::as_str)
+            .expect("image data");
+        let decoded = STANDARD.decode(data).expect("decode image");
+        assert!(decoded.len() <= MAX_FRAME_BYTES);
+        let loaded = image::load_from_memory(&decoded).expect("decode returned image");
+        assert!(loaded.width().max(loaded.height()) <= MAX_LONG_EDGE_PX);
+        let calls = env.tool_calls(tool);
+        let args = calls.last().expect("tool event");
+        assert_eq!(
+            args.get("max_image_dimension"),
+            expect_dimension_arg.then_some(&json!(1600)),
+            "{tool} args were {args}"
+        );
+    }
+
+    // A small image from another tool must not replace the desktop/window scale.
+    fs::remove_file(env.control_dir.join("screenshot.png")).expect("remove large fixture");
+    let tiny = env
+        .executor
+        .execute(request(
+            "zoom",
+            json!({"x1": 0, "x2": 10, "y1": 0, "y2": 10}),
+            CancelToken::new(),
+        ))
+        .await;
+    assert_eq!(tiny.status, ResultStatus::Ok);
+
     let outcome = env
         .executor
         .execute(request(
@@ -445,6 +521,78 @@ async fn large_screenshot_is_downsampled_and_resized_coordinates_map_back() {
     let args = click_calls.last().expect("click event");
     assert_eq!(args.get("x").and_then(Value::as_f64), Some(1600.0));
     assert_eq!(args.get("y").and_then(Value::as_f64), Some(900.0));
+
+    // Only pointer/keyboard positions are scaled; window frames and scroll deltas are not.
+    let outcome = env
+        .executor
+        .execute(request(
+            "set_window_frame",
+            json!({"x": 100, "y": 200, "width": 300, "height": 400}),
+            CancelToken::new(),
+        ))
+        .await;
+    assert_eq!(outcome.status, ResultStatus::Ok);
+    let frame_args = env
+        .tool_calls("set_window_frame")
+        .pop()
+        .expect("set_window_frame event");
+    assert_eq!(frame_args.get("x").and_then(Value::as_f64), Some(100.0));
+    assert_eq!(frame_args.get("y").and_then(Value::as_f64), Some(200.0));
+
+    let outcome = env
+        .executor
+        .execute(request(
+            "scroll",
+            json!({"x": 10, "y": 20, "delta_x": 30, "delta_y": 40, "direction": "down", "amount": 1}),
+            CancelToken::new(),
+        ))
+        .await;
+    assert_eq!(outcome.status, ResultStatus::Ok);
+    let scroll_args = env.tool_calls("scroll").pop().expect("scroll event");
+    assert_eq!(scroll_args.get("x").and_then(Value::as_f64), Some(20.0));
+    assert_eq!(scroll_args.get("y").and_then(Value::as_f64), Some(40.0));
+    assert_eq!(
+        scroll_args.get("delta_x").and_then(Value::as_f64),
+        Some(30.0)
+    );
+    assert_eq!(
+        scroll_args.get("delta_y").and_then(Value::as_f64),
+        Some(40.0)
+    );
+
+    let outcome = env
+        .executor
+        .execute(request(
+            "type_text",
+            json!({"text": "hi", "x": 5, "y": 6}),
+            CancelToken::new(),
+        ))
+        .await;
+    assert_eq!(outcome.status, ResultStatus::Ok);
+    let text_args = env.tool_calls("type_text").pop().expect("type_text event");
+    assert_eq!(text_args.get("x").and_then(Value::as_f64), Some(10.0));
+    assert_eq!(text_args.get("y").and_then(Value::as_f64), Some(12.0));
+
+    // A new generation resets the stored scale to 1.
+    fs::write(env.control_dir.join("crash_once"), "1").expect("write crash trigger");
+    wait_for_state(&env.host, Duration::from_secs(5), |status| {
+        status.state == ScreenState::Ready
+            && status.generation.is_some()
+            && status.generation != Some(gen1)
+    })
+    .await;
+    let outcome = env
+        .executor
+        .execute(request(
+            "click",
+            json!({"x": 100, "y": 200}),
+            CancelToken::new(),
+        ))
+        .await;
+    assert_eq!(outcome.status, ResultStatus::Ok);
+    let click_args = env.tool_calls("click").pop().expect("click event");
+    assert_eq!(click_args.get("x").and_then(Value::as_f64), Some(100.0));
+    assert_eq!(click_args.get("y").and_then(Value::as_f64), Some(200.0));
 
     env.host.shutdown().await;
 }
@@ -797,6 +945,122 @@ async fn screen_executor_routes_as_the_second_app_executor_argument() {
         .expect("native NoToolsExecutor error");
     assert_eq!(error.code, -32601);
     assert_eq!(env.tool_calls("fs_list").len(), 0);
+
+    env.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn idle_period_queries_permissions_only_on_state_change() {
+    let requester = FakeRequester::granted();
+    let env = TestEnv::new(fake_driver().clone(), false, Arc::clone(&requester), |_| {});
+    assert_eq!(requester.snapshot_count(), 1);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(
+        requester.snapshot_count(),
+        1,
+        "idle supervisor with Screen off must not query permissions"
+    );
+
+    env.set_screen(true);
+    wait_ready(&env.host).await;
+    let after_ready = requester.snapshot_count();
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(
+        requester.snapshot_count(),
+        after_ready,
+        "idle supervisor with a ready driver must not query permissions"
+    );
+    env.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn maximum_size_screenshot_with_large_text_and_structured_content_fits_frame_cap() {
+    let env = TestEnv::new(
+        fake_driver().clone(),
+        true,
+        FakeRequester::granted(),
+        |_| {},
+    );
+    wait_ready(&env.host).await;
+    write_large_screenshot(&env);
+    fs::write(env.control_dir.join("huge_text"), "1").expect("write huge text trigger");
+    fs::write(env.control_dir.join("large_structured"), "1")
+        .expect("write large structured trigger");
+
+    let outcome = env
+        .executor
+        .execute(request("get_desktop_state", json!({}), CancelToken::new()))
+        .await;
+    assert_eq!(outcome.status, ResultStatus::Ok);
+    let response = outcome.mcp.expect("mcp response");
+    let result = response.result.as_ref().expect("result");
+    assert!(result.get("structuredContent").is_none());
+    let content = result
+        .get("content")
+        .and_then(Value::as_array)
+        .expect("content array");
+    let image = content
+        .iter()
+        .find(|item| item.get("type").and_then(Value::as_str) == Some("image"))
+        .expect("image block");
+    let decoded = STANDARD
+        .decode(
+            image
+                .get("data")
+                .and_then(Value::as_str)
+                .expect("image data"),
+        )
+        .expect("decode image");
+    assert!(decoded.len() <= MAX_FRAME_BYTES);
+    let loaded = image::load_from_memory(&decoded).expect("decode image");
+    assert!(loaded.width().max(loaded.height()) <= MAX_LONG_EDGE_PX);
+    assert!(
+        decoded.len() > 300 * 1024,
+        "fixture should be a large screenshot"
+    );
+
+    let texts: Vec<&str> = content
+        .iter()
+        .filter(|item| item.get("type").and_then(Value::as_str) == Some("text"))
+        .filter_map(|item| item.get("text").and_then(Value::as_str))
+        .collect();
+    let truncated = texts
+        .iter()
+        .find(|text| text.starts_with('A'))
+        .expect("truncated text block");
+    assert!(truncated.len() <= MAX_TEXT_BYTES);
+    assert!(truncated.ends_with("[truncated to 64 KB]"));
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("structuredContent omitted"))
+    );
+
+    let frame = Frame::Result {
+        m: "m_test".to_string(),
+        id: "call-1".to_string(),
+        status: outcome.status,
+        ms: 1,
+        mcp: Some(response),
+        error: None,
+    };
+    let (capped, json) = encode_result_with_cap(frame, MAX_RESULT_FRAME_BYTES);
+    assert!(
+        matches!(
+            capped,
+            Frame::Result {
+                status: ResultStatus::Ok,
+                ..
+            }
+        ),
+        "result should fit without being capped: {capped:?}"
+    );
+    assert!(
+        json.len() <= MAX_RESULT_FRAME_BYTES,
+        "frame {} exceeded cap {}",
+        json.len(),
+        MAX_RESULT_FRAME_BYTES
+    );
 
     env.host.shutdown().await;
 }

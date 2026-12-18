@@ -194,10 +194,6 @@ fn handle_daemon_conn(
 fn handle_tool_call(name: &str, arguments: &J, home: &Option<PathBuf>, host_pid: &str) -> String {
     let args_json = arguments.to_json();
     log_event(home, &format!("tool_call {} {}", name, args_json));
-    if ctrl_exists(home, "huge_text") {
-        let text = "A".repeat(100_000);
-        return tool_result_text(&text, Some("{\"ok\":true}"));
-    }
     match name {
         "health_report" => {
             let pid = host_pid.parse::<u64>().unwrap_or(process::id() as u64);
@@ -219,14 +215,19 @@ fn handle_tool_call(name: &str, arguments: &J, home: &Option<PathBuf>, host_pid:
             );
             tool_result_text("permissions ok", Some(&structured))
         }
-        "get_desktop_state" | "get_window_state" => {
+        "get_desktop_state" | "get_window_state" | "zoom" | "verify_state"
+        | "get_browser_state" => {
             let data = home
                 .as_ref()
                 .and_then(|dir| fs::read(dir.join("screenshot.png")).ok())
                 .map(|bytes| base64_encode(&bytes))
                 .unwrap_or_else(|| TINY_PNG_B64.to_string());
+            let text = controlled_text(home, "screenshot ok");
+            let structured = controlled_structured(home, "{\"ok\":true}");
             format!(
-                "{{\"content\":[{{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"{data}\"}},{{\"type\":\"text\",\"text\":\"screenshot ok\"}}],\"structuredContent\":{{\"ok\":true}},\"isError\":false}}"
+                "{{\"content\":[{{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"{data}\"}},{{\"type\":\"text\",\"text\":{}}}],\"structuredContent\":{},\"isError\":false}}",
+                json_string(&text),
+                structured
             )
         }
         "run_script" => {
@@ -234,21 +235,47 @@ fn handle_tool_call(name: &str, arguments: &J, home: &Option<PathBuf>, host_pid:
                 let ms = (*ms).max(0.0).min(60_000.0) as u64;
                 thread::sleep(Duration::from_millis(ms));
             }
-            tool_result_text("script ok", Some("{\"ok\":true}"))
+            let text = controlled_text(home, "script ok");
+            let structured = controlled_structured(home, "{\"ok\":true}");
+            tool_result_text(&text, Some(&structured))
         }
         "click" | "double_click" | "right_click" | "type_text" | "press_key" | "hotkey"
-        | "scroll" | "drag" | "move_cursor" => {
-            let structured = format!(
-                "{{\"ok\":true,\"name\":{},\"args\":{}}}",
-                json_string(name),
-                args_json
+        | "scroll" | "drag" | "move_cursor" | "set_window_frame" | "set_config" => {
+            let structured = controlled_structured(
+                home,
+                &format!(
+                    "{{\"ok\":true,\"name\":{},\"args\":{}}}",
+                    json_string(name),
+                    args_json
+                ),
             );
-            tool_result_text(&format!("ok {name}"), Some(&structured))
+            let text = controlled_text(home, &format!("ok {name}"));
+            tool_result_text(&text, Some(&structured))
         }
-        other => tool_result_text(
-            &format!("ok {other}"),
-            Some(&format!("{{\"ok\":true,\"name\":{}}}", json_string(other))),
-        ),
+        other => {
+            let text = controlled_text(home, &format!("ok {other}"));
+            let structured = controlled_structured(
+                home,
+                &format!("{{\"ok\":true,\"name\":{}}}", json_string(other)),
+            );
+            tool_result_text(&text, Some(&structured))
+        }
+    }
+}
+
+fn controlled_text(home: &Option<PathBuf>, normal: &str) -> String {
+    if ctrl_exists(home, "huge_text") {
+        "A".repeat(100_000)
+    } else {
+        normal.to_string()
+    }
+}
+
+fn controlled_structured(home: &Option<PathBuf>, normal: &str) -> String {
+    if ctrl_exists(home, "large_structured") {
+        format!("{{\"blob\":\"{}\"}}", "B".repeat(70 * 1024))
+    } else {
+        normal.to_string()
     }
 }
 
@@ -261,25 +288,78 @@ fn metadata_response(bundle: &str) -> String {
 }
 
 fn tools_list_json() -> String {
-    let tools = [
-        ("click", "Click a screen point", false),
-        ("double_click", "Double click a screen point", false),
-        ("right_click", "Right click a screen point", false),
-        ("type_text", "Type text", false),
-        ("run_script", "Run a script", false),
-        ("get_desktop_state", "Capture the desktop", true),
-        ("get_window_state", "Capture a window", true),
-        ("health_report", "Driver health report", true),
-        ("check_permissions", "Check permissions", false),
-        ("check_for_update", "Update lookup (filtered out)", true),
-        ("install_ffmpeg", "Install helper (filtered out)", false),
+    let xy = r#""x":{"type":"number"},"y":{"type":"number"}"#;
+    let max_dim = r#""max_image_dimension":{"type":"number"}"#;
+    let tools: Vec<(&str, &str, bool, String)> = vec![
+        ("click", "Click a screen point", false, xy.to_string()),
+        ("double_click", "Double click a screen point", false, xy.to_string()),
+        ("right_click", "Right click a screen point", false, xy.to_string()),
+        ("type_text", "Type text", false, xy.to_string()),
+        ("press_key", "Press a key", false, xy.to_string()),
+        ("hotkey", "Press a hotkey", false, xy.to_string()),
+        ("scroll", "Scroll", false, xy.to_string()),
+        (
+            "drag",
+            "Drag a screen point",
+            false,
+            r#""from_x":{"type":"number"},"from_y":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"}"#.to_string(),
+        ),
+        ("move_cursor", "Move the cursor", false, xy.to_string()),
+        (
+            "set_window_frame",
+            "Set window frame in screen points",
+            false,
+            r#""x":{"type":"number"},"y":{"type":"number"},"width":{"type":"number"},"height":{"type":"number"}"#.to_string(),
+        ),
+        ("run_script", "Run a script", false, r#""sleep_ms":{"type":"number"}"#.to_string()),
+        (
+            "get_desktop_state",
+            "Capture the desktop",
+            true,
+            max_dim.to_string(),
+        ),
+        (
+            "get_window_state",
+            "Capture a window",
+            true,
+            max_dim.to_string(),
+        ),
+        (
+            "get_browser_state",
+            "Capture browser state",
+            true,
+            max_dim.to_string(),
+        ),
+        (
+            "zoom",
+            "Zoom into a screenshot region",
+            true,
+            r#""x1":{"type":"number"},"x2":{"type":"number"},"y1":{"type":"number"},"y2":{"type":"number"}"#.to_string(),
+        ),
+        (
+            "verify_state",
+            "Verify state with optional screenshot",
+            true,
+            r#""include_screenshot":{"type":"boolean"}"#.to_string(),
+        ),
+        (
+            "set_config",
+            "Write global driver configuration (filtered out)",
+            false,
+            max_dim.to_string(),
+        ),
+        ("health_report", "Driver health report", true, String::new()),
+        ("check_permissions", "Check permissions", false, String::new()),
+        ("check_for_update", "Update lookup (filtered out)", true, String::new()),
+        ("install_ffmpeg", "Install helper (filtered out)", false, String::new()),
     ];
     let mut items = Vec::new();
-    for (name, description, readonly) in tools {
+    for (name, description, readonly, properties) in tools {
         items.push(format!(
-            "{{\"name\":{},\"description\":{},\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"x\":{{\"type\":\"number\"}},\"y\":{{\"type\":\"number\"}}}}}},\"annotations\":{{\"readOnlyHint\":{}}}}}",
+            "{{\"name\":{},\"description\":{},\"inputSchema\":{{\"type\":\"object\",\"properties\":{{{}}}}},\"annotations\":{{\"readOnlyHint\":{}}}}}",
             json_string(name),
             json_string(description),
+            properties,
             readonly
         ));
     }

@@ -6,7 +6,7 @@ pub mod mcp;
 pub mod permissions;
 pub mod screenshot;
 
-pub use executor::ScreenExecutor;
+pub use executor::{MAX_STRUCTURED_BYTES, MAX_TEXT_BYTES, ScreenExecutor};
 pub use host::{
     PINNED_CUA_SHA, PINNED_CUA_TAG, PINNED_DRIVER_VERSION, ScreenHost, ScreenHostConfig,
     ScreenState, ScreenStatus,
