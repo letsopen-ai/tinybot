@@ -1,0 +1,52 @@
+name: macOS app package
+
+on:
+  pull_request:
+    paths:
+      - "crates/tinybot-node/**"
+      - "scripts/package-macos.mjs"
+      - ".github/workflows/macos-package.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "package.json"
+  workflow_dispatch:
+
+concurrency:
+  group: macos-package-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Build and self-check tinyBot.app (Apple silicon)
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build ad-hoc tinyBot.app and dmg with the pinned cua-driver
+        run: pnpm run package:macos
+
+      - name: Upload dmg (short-lived artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: tinyBot-macos-arm64-dmg
+          path: target/release/bundle/dmg/*.dmg
+          retention-days: 7
+          if-no-files-found: error

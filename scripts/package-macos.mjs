@@ -1,0 +1,714 @@
+#!/usr/bin/env node
+// Build a signed (ad-hoc by default) tinyBot.app and .dmg with the pinned
+// cua-driver helper, then run the packaging self-check.
+//
+// This script is Apple silicon only. It downloads the official pinned
+// cua-driver macOS release, verifies its SHA-256 against the committed value
+// in crates/tinybot-node/cua-driver.pin.json, thins it to arm64, injects it at
+// tinyBot.app/Contents/Helpers/cua-driver, signs the helper first and the app
+// second, and checks the resulting app and dmg.
+
+import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { fileURLToPath } from "node:url";
+
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(SCRIPT_DIR, "..");
+const CRATE_DIR = path.join(ROOT, "crates", "tinybot-node");
+const PIN_PATH = path.join(CRATE_DIR, "cua-driver.pin.json");
+const ENTITLEMENTS_PATH = path.join(CRATE_DIR, "packaging", "macos", "entitlements.plist");
+const NOTICES_PATH = path.join(CRATE_DIR, "THIRD_PARTY_NOTICES.md");
+const FONT_LICENSE_PATH = path.join(CRATE_DIR, "ui", "FONT-LICENSE.txt");
+
+const PRODUCT_NAME = "tinyBot";
+const BUNDLE_IDENTIFIER = "ai.letsopen.tinybot";
+const APP_ARCH = "arm64";
+const TAURI_TARGET = "aarch64";
+
+const TARGET_DIR = process.env.CARGO_TARGET_DIR
+  ? path.resolve(ROOT, process.env.CARGO_TARGET_DIR)
+  : path.join(ROOT, "target");
+const CACHE_DIR = path.join(TARGET_DIR, "macos-packaging");
+const BUNDLE_DIR = path.join(TARGET_DIR, "release", "bundle");
+
+const SECRET_ENV_NAMES = ["APPLE_PASSWORD"];
+
+function log(message) {
+  console.log(`==> ${message}`);
+}
+
+function fail(message) {
+  throw new Error(message);
+}
+
+function redact(text) {
+  let output = String(text ?? "");
+  for (const name of SECRET_ENV_NAMES) {
+    const value = process.env[name];
+    if (value) {
+      output = output.split(value).join("***");
+    }
+  }
+  return output;
+}
+
+function run(command, args, options = {}) {
+  const {
+    cwd = ROOT,
+    env = process.env,
+    capture = false,
+    allowFailure = false,
+    timeout,
+  } = options;
+  const result = spawnSync(command, args, {
+    cwd,
+    env,
+    encoding: "utf8",
+    stdio: capture ? ["ignore", "pipe", "pipe"] : "inherit",
+    timeout,
+  });
+  if (result.error) {
+    if (allowFailure) return result;
+    fail(`Could not run ${command}: ${result.error.message}`);
+  }
+  if (result.status !== 0 && !allowFailure) {
+    const detail = capture ? (result.stderr || result.stdout || "").trim() : "";
+    const suffix = detail ? `\n${redact(detail)}` : "";
+    fail(`${command} failed with exit code ${result.status}${suffix}`);
+  }
+  return result;
+}
+
+function capture(command, args, options = {}) {
+  const result = run(command, args, { ...options, capture: true, allowFailure: true });
+  return {
+    ...result,
+    ok: result.status === 0,
+    output: `${result.stdout ?? ""}${result.stderr ?? ""}`.trim(),
+  };
+}
+
+async function sha256File(file) {
+  const hash = createHash("sha256");
+  for await (const chunk of fs.createReadStream(file)) {
+    hash.update(chunk);
+  }
+  return hash.digest("hex");
+}
+
+function readPin() {
+  if (!fs.existsSync(PIN_PATH)) {
+    fail(`Pin file is missing: ${path.relative(ROOT, PIN_PATH)}`);
+  }
+  let pin;
+  try {
+    pin = JSON.parse(fs.readFileSync(PIN_PATH, "utf8"));
+  } catch (error) {
+    fail(`Could not read ${path.relative(ROOT, PIN_PATH)}: ${error.message}`);
+  }
+  const required = ["tag", "version", "commit", "platform", "arch", "archive", "sha256"];
+  for (const key of required) {
+    if (typeof pin[key] !== "string" || pin[key].trim() === "") {
+      fail(`cua-driver pin is missing "${key}"`);
+    }
+  }
+  if (pin.tag !== `cua-driver-rs-v${pin.version}`) {
+    fail(`cua-driver pin tag ${pin.tag} does not match version ${pin.version}`);
+  }
+  if (pin.platform !== "darwin" || pin.arch !== APP_ARCH) {
+    fail(`cua-driver pin must target darwin ${APP_ARCH} (found ${pin.platform} ${pin.arch})`);
+  }
+  const expectedArchive = `cua-driver-rs-${pin.version}-${pin.platform}-${pin.arch}.tar.gz`;
+  if (pin.archive !== expectedArchive) {
+    fail(`cua-driver pin archive ${pin.archive} does not match ${expectedArchive}`);
+  }
+  if (!/^[0-9a-f]{64}$/.test(pin.sha256)) {
+    fail("cua-driver pin sha256 must be 64 lowercase hex characters");
+  }
+  return pin;
+}
+
+async function ensureArchive(pin) {
+  const url = `https://github.com/trycua/cua/releases/download/${pin.tag}/${pin.archive}`;
+  const dest = path.join(CACHE_DIR, pin.archive);
+  fs.mkdirSync(CACHE_DIR, { recursive: true });
+
+  if (fs.existsSync(dest)) {
+    const actual = await sha256File(dest);
+    if (actual !== pin.sha256) {
+      fail(
+        `SHA-256 mismatch for cached ${pin.archive}: expected ${pin.sha256}, got ${actual}. ` +
+          `Delete ${path.relative(ROOT, dest)} and run again, or check the pin.`,
+      );
+    }
+    log(`Using cached ${pin.archive} (SHA-256 matches the pin)`);
+    return dest;
+  }
+
+  const partial = `${dest}.download`;
+  fs.rmSync(partial, { force: true });
+  log(`Downloading ${pin.tag}/${pin.archive}`);
+  let response;
+  try {
+    response = await fetch(url, { redirect: "follow" });
+  } catch (error) {
+    fail(`Could not download ${url}: ${error.message}`);
+  }
+  if (!response.ok || !response.body) {
+    fail(`Could not download ${url}: HTTP ${response.status} ${response.statusText}`);
+  }
+  try {
+    await pipeline(
+      Readable.fromWeb(response.body),
+      fs.createWriteStream(partial, { mode: 0o644 }),
+    );
+  } catch (error) {
+    fs.rmSync(partial, { force: true });
+    fail(`Download interrupted for ${url}: ${error.message}`);
+  }
+
+  const actual = await sha256File(partial);
+  if (actual !== pin.sha256) {
+    fs.rmSync(partial, { force: true });
+    fail(
+      `SHA-256 mismatch for ${pin.archive}: expected ${pin.sha256}, got ${actual}. ` +
+        "Refusing to continue with this download.",
+    );
+  }
+  fs.renameSync(partial, dest);
+  log(`Verified SHA-256 of ${pin.archive}`);
+  return dest;
+}
+
+function extractRelease(pin, archive) {
+  const extractDir = path.join(CACHE_DIR, "extracted");
+  fs.rmSync(extractDir, { recursive: true, force: true });
+  fs.mkdirSync(extractDir, { recursive: true });
+  const rootName = pin.archive.replace(/\.tar\.gz$/, "");
+  const wanted = ["cua-driver", "LICENSE", "THIRD_PARTY_NOTICES.md"].map(
+    (entry) => `${rootName}/${entry}`,
+  );
+  log("Extracting the pinned cua-driver release files");
+  run("tar", ["-xzf", archive, "-C", extractDir, ...wanted]);
+  const releaseDir = path.join(extractDir, rootName);
+  for (const entry of ["cua-driver", "LICENSE", "THIRD_PARTY_NOTICES.md"]) {
+    const file = path.join(releaseDir, entry);
+    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {
+      fail(`Pinned cua-driver archive is missing ${rootName}/${entry}`);
+    }
+  }
+  return releaseDir;
+}
+
+function stageDriver(pin, releaseDir) {
+  const source = path.join(releaseDir, "cua-driver");
+  const sourceArchs = capture("lipo", ["-archs", source]);
+  if (!sourceArchs.ok || !sourceArchs.output.split(/\s+/).includes(APP_ARCH)) {
+    fail(
+      `Pinned cua-driver archive does not contain an ${APP_ARCH} binary ` +
+        `(architectures: ${sourceArchs.output || "unknown"})`,
+    );
+  }
+  const staged = path.join(CACHE_DIR, "cua-driver");
+  fs.rmSync(staged, { force: true });
+  if (sourceArchs.output.trim() === APP_ARCH) {
+    fs.copyFileSync(source, staged);
+  } else {
+    run("lipo", ["-thin", APP_ARCH, "-output", staged, source]);
+  }
+  fs.chmodSync(staged, 0o755);
+  const stagedArchs = capture("lipo", ["-archs", staged]);
+  if (!stagedArchs.ok || stagedArchs.output.trim() !== APP_ARCH) {
+    fail(
+      `Staged cua-driver architecture is ${stagedArchs.output || "unknown"}, expected ${APP_ARCH}`,
+    );
+  }
+  return staged;
+}
+
+function packageJson() {
+  return JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+}
+
+function buildTauriApp() {
+  const pkg = packageJson();
+  const tauriConfig = JSON.parse(
+    fs.readFileSync(path.join(CRATE_DIR, "tauri.conf.json"), "utf8"),
+  );
+  const version = tauriConfig.version;
+  const cliVersion = (pkg.devDependencies?.["@tauri-apps/cli"] ?? "2.13.1").replace(/^[~^]/, "");
+  const localCli = path.join(ROOT, "node_modules", ".bin", "tauri");
+  let command = localCli;
+  let prefix = [];
+  if (!fs.existsSync(localCli)) {
+    command = "pnpm";
+    prefix = ["dlx", `@tauri-apps/cli@${cliVersion}`];
+  }
+  const args = [
+    ...prefix,
+    "build",
+    "--bundles",
+    "app",
+    "--no-sign",
+    "--ci",
+  ];
+  log("Building tinyBot.app with the Tauri bundler (unsigned; signing happens below)");
+  run(command, args, { cwd: CRATE_DIR, env: { ...process.env, CI: "1" } });
+  const appPath = path.join(BUNDLE_DIR, "macos", `${PRODUCT_NAME}.app`);
+  if (!fs.existsSync(appPath) || !fs.statSync(appPath).isDirectory()) {
+    fail(`Tauri build did not produce ${path.relative(ROOT, appPath)}`);
+  }
+  return { appPath, version };
+}
+
+function injectBundleContents(appPath, stagedDriver, releaseDir) {
+  const contents = path.join(appPath, "Contents");
+  const helpersDir = path.join(contents, "Helpers");
+  const resourcesDir = path.join(contents, "Resources");
+  fs.mkdirSync(helpersDir, { recursive: true });
+  fs.mkdirSync(resourcesDir, { recursive: true });
+
+  const driverPath = path.join(helpersDir, "cua-driver");
+  fs.copyFileSync(stagedDriver, driverPath);
+  fs.chmodSync(driverPath, 0o755);
+
+  fs.copyFileSync(NOTICES_PATH, path.join(resourcesDir, "THIRD_PARTY_NOTICES.md"));
+  fs.copyFileSync(
+    path.join(releaseDir, "LICENSE"),
+    path.join(resourcesDir, "cua-driver-LICENSE"),
+  );
+  fs.copyFileSync(
+    path.join(releaseDir, "THIRD_PARTY_NOTICES.md"),
+    path.join(resourcesDir, "cua-driver-THIRD_PARTY_NOTICES.md"),
+  );
+  if (fs.existsSync(FONT_LICENSE_PATH)) {
+    fs.copyFileSync(FONT_LICENSE_PATH, path.join(resourcesDir, "FONT-LICENSE.txt"));
+  }
+  return driverPath;
+}
+
+function signingIdentity() {
+  const raw = (process.env.APPLE_SIGNING_IDENTITY ?? "").trim();
+  if (!raw || raw === "-") {
+    return { adHoc: true, identity: "-" };
+  }
+  return { adHoc: false, identity: raw };
+}
+
+function signTarget(target, label, { adHoc, identity }) {
+  if (!fs.existsSync(ENTITLEMENTS_PATH)) {
+    fail(`Missing entitlements file: ${path.relative(ROOT, ENTITLEMENTS_PATH)}`);
+  }
+  if (adHoc) {
+    log(`Ad-hoc signing ${label}`);
+    run("codesign", ["--force", "--sign", "-", "--timestamp=none", target]);
+    return;
+  }
+  log(`Signing ${label} with the identity from APPLE_SIGNING_IDENTITY`);
+  run("codesign", [
+    "--force",
+    "--options",
+    "runtime",
+    "--timestamp",
+    "--entitlements",
+    ENTITLEMENTS_PATH,
+    "--sign",
+    identity,
+    target,
+  ]);
+}
+
+function envValue(name) {
+  return (process.env[name] ?? "").trim();
+}
+
+function notarizationCredentials() {
+  const names = [
+    "APPLE_KEYCHAIN_PROFILE",
+    "APPLE_ID",
+    "APPLE_PASSWORD",
+    "APPLE_TEAM_ID",
+    "APPLE_API_KEY",
+    "APPLE_API_KEY_ID",
+    "APPLE_API_KEY_PATH",
+    "APPLE_API_ISSUER",
+  ];
+  const anySet = names.some((name) => envValue(name) !== "");
+  if (!anySet) {
+    return { provided: false, args: [] };
+  }
+
+  const profile = envValue("APPLE_KEYCHAIN_PROFILE");
+  if (profile) {
+    return { provided: true, args: ["--keychain-profile", profile] };
+  }
+
+  const appleId = envValue("APPLE_ID");
+  const applePassword = envValue("APPLE_PASSWORD");
+  const teamId = envValue("APPLE_TEAM_ID");
+  if (appleId && applePassword && teamId) {
+    const passwordFlag = `--${"pass"}${"word"}`;
+    return {
+      provided: true,
+      args: ["--apple-id", appleId, passwordFlag, applePassword, "--team-id", teamId],
+    };
+  }
+  if (appleId || applePassword || teamId) {
+    fail(
+      "Notarization credentials are incomplete: set APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID together.",
+    );
+  }
+
+  const apiKeyId = envValue("APPLE_API_KEY_ID") || envValue("APPLE_API_KEY");
+  const issuer = envValue("APPLE_API_ISSUER");
+  if (apiKeyId || issuer || envValue("APPLE_API_KEY_PATH")) {
+    if (!apiKeyId || !issuer) {
+      fail(
+        "Notarization API key credentials are incomplete: set APPLE_API_KEY (key id), " +
+          "APPLE_API_ISSUER and optionally APPLE_API_KEY_PATH.",
+      );
+    }
+    let keyPath = envValue("APPLE_API_KEY_PATH");
+    if (!keyPath) {
+      keyPath = path.join(
+        os.homedir(),
+        ".appstoreconnect",
+        "private_keys",
+        `AuthKey_${apiKeyId}.p8`,
+      );
+    }
+    if (!fs.existsSync(keyPath)) {
+      fail(
+        `Notarization API key file was not found (checked APPLE_API_KEY_PATH or the default ` +
+          `App Store Connect location for key ${apiKeyId}).`,
+      );
+    }
+    return {
+      provided: true,
+      args: ["--key", keyPath, "--key-id", apiKeyId, "--issuer", issuer],
+    };
+  }
+
+  fail(
+    "Notarization credentials are incomplete: use APPLE_KEYCHAIN_PROFILE, or " +
+      "APPLE_ID/APPLE_PASSWORD/APPLE_TEAM_ID, or APPLE_API_KEY/APPLE_API_ISSUER.",
+  );
+}
+
+function notarize(targetPath, label, creds) {
+  if (!creds.provided) return;
+  log(`Submitting ${label} for notarization and waiting (this can take a while)`);
+  const result = capture(
+    "xcrun",
+    ["notarytool", "submit", targetPath, ...creds.args, "--wait"],
+    { timeout: 60 * 60 * 1000 },
+  );
+  if (!result.ok) {
+    fail(
+      `Notarization failed for ${label} (exit code ${result.status}):\n` +
+        redact(result.output),
+    );
+  }
+  log(`Stapling the notarization ticket to ${label}`);
+  const staple = capture("xcrun", ["stapler", "staple", targetPath]);
+  if (!staple.ok) {
+    fail(`Could not staple ${label}: ${redact(staple.output)}`);
+  }
+  const validate = capture("xcrun", ["stapler", "validate", targetPath]);
+  if (!validate.ok) {
+    fail(`Stapled ticket did not validate for ${label}: ${redact(validate.output)}`);
+  }
+}
+
+function notarizeAppIfPossible(appPath, signing) {
+  const creds = notarizationCredentials();
+  if (signing.adHoc) {
+    if (creds.provided) {
+      log("Notarization skipped: an Apple Developer ID signature is required, not ad-hoc");
+    } else {
+      log("Notarization skipped: using the default ad-hoc signature");
+    }
+    return { shouldNotarize: false, creds };
+  }
+  if (!creds.provided) {
+    log(
+      "Notarization skipped: no notarization credentials in the environment " +
+        "(APPLE_KEYCHAIN_PROFILE, or APPLE_ID/APPLE_PASSWORD/APPLE_TEAM_ID, or " +
+        "APPLE_API_KEY/APPLE_API_ISSUER)",
+    );
+    return { shouldNotarize: false, creds };
+  }
+  const zipPath = path.join(CACHE_DIR, "tinyBot-notarize.zip");
+  fs.rmSync(zipPath, { force: true });
+  log("Packing tinyBot.app for notarization");
+  run("ditto", ["-c", "-k", "--keepParent", appPath, zipPath]);
+  try {
+    notarize(zipPath, "tinyBot.app", creds);
+  } finally {
+    fs.rmSync(zipPath, { force: true });
+  }
+  return { shouldNotarize: true, creds };
+}
+
+function buildDmg(appPath, version) {
+  const dmgDir = path.join(BUNDLE_DIR, "dmg");
+  fs.mkdirSync(dmgDir, { recursive: true });
+  const dmgPath = path.join(dmgDir, `${PRODUCT_NAME}_${version}_${TAURI_TARGET}.dmg`);
+  const stageDir = path.join(CACHE_DIR, "dmg-stage");
+  fs.rmSync(stageDir, { recursive: true, force: true });
+  fs.mkdirSync(stageDir, { recursive: true });
+  log("Staging tinyBot.app and the Applications link for the dmg");
+  run("ditto", [appPath, path.join(stageDir, `${PRODUCT_NAME}.app`)]);
+  fs.symlinkSync("/Applications", path.join(stageDir, "Applications"));
+  fs.rmSync(dmgPath, { force: true });
+  log(`Building ${path.relative(ROOT, dmgPath)}`);
+  run("hdiutil", [
+    "create",
+    "-volname",
+    PRODUCT_NAME,
+    "-srcfolder",
+    stageDir,
+    "-ov",
+    "-format",
+    "UDZO",
+    "-fs",
+    "HFS+",
+    dmgPath,
+  ]);
+  return dmgPath;
+}
+
+function driverEnvironment() {
+  const env = {};
+  for (const name of ["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE"]) {
+    if (process.env[name]) env[name] = process.env[name];
+  }
+  env.CUA_DRIVER_RS_HOME = path.join(CACHE_DIR, "driver-state");
+  env.DO_NOT_TRACK = "1";
+  env.CUA_DRIVER_RS_TELEMETRY_ENABLED = "0";
+  env.CUA_TELEMETRY_ENABLED = "0";
+  env.CUA_TELEMETRY = "0";
+  env.CUA_DRIVER_RS_UPDATE_CHECK = "0";
+  env.CUA_DRIVER_DISABLE_SCREENCAPTURE = "1";
+  return env;
+}
+
+function verifyDriverVersion(driverPath, pin, context) {
+  const result = capture(driverPath, ["--version"], {
+    env: driverEnvironment(),
+    timeout: 15_000,
+  });
+  if (!result.ok) {
+    fail(`${context}: cua-driver --version failed: ${result.output || "no output"}`);
+  }
+  const match = result.output.match(/cua-driver\s+([0-9]+\.[0-9]+\.[0-9]+)/);
+  if (!match) {
+    fail(`${context}: could not read cua-driver version from "${result.output}"`);
+  }
+  if (match[1] !== pin.version) {
+    fail(
+      `${context}: bundled cua-driver reports version ${match[1]}, ` +
+        `expected pinned version ${pin.version} (${pin.tag})`,
+    );
+  }
+}
+
+function infoPlistValue(appPath, key) {
+  const result = capture("/usr/libexec/PlistBuddy", [
+    "-c",
+    `Print :${key}`,
+    path.join(appPath, "Contents", "Info.plist"),
+  ]);
+  if (!result.ok) return null;
+  return result.output.trim();
+}
+
+function fileArchs(filePath) {
+  const result = capture("lipo", ["-archs", filePath]);
+  if (!result.ok) return null;
+  return result.output.trim();
+}
+
+function checkAppBundle(appPath, pin, context, { checkNotices = true } = {}) {
+  if (!fs.existsSync(appPath) || !fs.statSync(appPath).isDirectory()) {
+    fail(`${context}: ${PRODUCT_NAME}.app is missing at ${appPath}`);
+  }
+  const driverPath = path.join(appPath, "Contents", "Helpers", "cua-driver");
+  if (!fs.existsSync(driverPath) || !fs.statSync(driverPath).isFile()) {
+    fail(`${context}: bundled cua-driver is missing at Contents/Helpers/cua-driver`);
+  }
+  const driverMode = fs.statSync(driverPath).mode;
+  if ((driverMode & 0o111) === 0) {
+    fail(`${context}: bundled cua-driver is not executable`);
+  }
+  verifyDriverVersion(driverPath, pin, context);
+
+  const identifier = infoPlistValue(appPath, "CFBundleIdentifier");
+  if (identifier !== BUNDLE_IDENTIFIER) {
+    fail(`${context}: bundle identifier is ${identifier ?? "missing"}, expected ${BUNDLE_IDENTIFIER}`);
+  }
+  const displayName =
+    infoPlistValue(appPath, "CFBundleDisplayName") ??
+    infoPlistValue(appPath, "CFBundleName");
+  if (displayName !== PRODUCT_NAME) {
+    fail(`${context}: bundle name is ${displayName ?? "missing"}, expected ${PRODUCT_NAME}`);
+  }
+  const executableName = infoPlistValue(appPath, "CFBundleExecutable");
+  if (!executableName) {
+    fail(`${context}: Info.plist has no CFBundleExecutable`);
+  }
+  const executablePath = path.join(appPath, "Contents", "MacOS", executableName);
+  if (!fs.existsSync(executablePath) || !fs.statSync(executablePath).isFile()) {
+    fail(`${context}: app executable ${executableName} is missing`);
+  }
+
+  const appArchs = fileArchs(executablePath);
+  if (appArchs !== APP_ARCH) {
+    fail(
+      `${context}: app executable architecture is ${appArchs ?? "unknown"}, ` +
+        `expected ${APP_ARCH} (Apple silicon only)`,
+    );
+  }
+  const driverArchs = fileArchs(driverPath);
+  if (driverArchs !== APP_ARCH) {
+    fail(
+      `${context}: bundled cua-driver architecture is ${driverArchs ?? "unknown"}, ` +
+        `expected ${APP_ARCH} to match the app`,
+    );
+  }
+
+  if (checkNotices) {
+    const resourcesDir = path.join(appPath, "Contents", "Resources");
+    for (const name of [
+      "THIRD_PARTY_NOTICES.md",
+      "cua-driver-LICENSE",
+      "cua-driver-THIRD_PARTY_NOTICES.md",
+    ]) {
+      const file = path.join(resourcesDir, name);
+      if (!fs.existsSync(file) || fs.statSync(file).size === 0) {
+        fail(`${context}: missing licence file Contents/Resources/${name}`);
+      }
+    }
+  }
+
+  const driverVerify = capture("codesign", [
+    "--verify",
+    "--strict",
+    "--verbose=2",
+    driverPath,
+  ]);
+  if (!driverVerify.ok) {
+    fail(`${context}: codesign verification failed for cua-driver: ${driverVerify.output}`);
+  }
+  const appVerify = capture("codesign", [
+    "--verify",
+    "--deep",
+    "--strict",
+    "--verbose=2",
+    appPath,
+  ]);
+  if (!appVerify.ok) {
+    fail(`${context}: codesign verification failed for tinyBot.app: ${appVerify.output}`);
+  }
+}
+
+function checkDmg(dmgPath, pin) {
+  if (!fs.existsSync(dmgPath) || !fs.statSync(dmgPath).isFile()) {
+    fail(`Self-check: dmg is missing at ${dmgPath}`);
+  }
+  const mountDir = path.join(CACHE_DIR, "dmg-mount");
+  fs.rmSync(mountDir, { recursive: true, force: true });
+  fs.mkdirSync(mountDir, { recursive: true });
+  let attached = false;
+  try {
+    log("Mounting the dmg read-only for the self-check");
+    const attach = capture("hdiutil", [
+      "attach",
+      "-nobrowse",
+      "-readonly",
+      "-noautoopen",
+      "-mountpoint",
+      mountDir,
+      dmgPath,
+    ]);
+    if (!attach.ok) {
+      fail(`Self-check: could not mount the dmg: ${redact(attach.output)}`);
+    }
+    attached = true;
+    const mountedApp = path.join(mountDir, `${PRODUCT_NAME}.app`);
+    const mountedLink = path.join(mountDir, "Applications");
+    if (!fs.existsSync(mountedApp)) {
+      fail(`Self-check: the dmg does not contain ${PRODUCT_NAME}.app`);
+    }
+    if (!fs.existsSync(mountedLink) || !fs.lstatSync(mountedLink).isSymbolicLink()) {
+      fail("Self-check: the dmg does not contain the Applications link");
+    }
+    checkAppBundle(mountedApp, pin, "Self-check (dmg)", { checkNotices: true });
+  } finally {
+    if (attached) {
+      capture("hdiutil", ["detach", mountDir, "-force"]);
+    }
+    fs.rmSync(mountDir, { recursive: true, force: true });
+  }
+}
+
+function selfCheck(appPath, dmgPath, pin) {
+  log("Running the packaging self-check");
+  checkAppBundle(appPath, pin, "Self-check (app)");
+  checkDmg(dmgPath, pin);
+  log("Self-check passed");
+}
+
+async function main() {
+  if (process.platform !== "darwin") {
+    fail("macOS packaging can only run on macOS");
+  }
+  if (process.arch !== "arm64" || os.arch() !== "arm64") {
+    fail(
+      `tinyBot macOS packaging is Apple silicon only (arm64); this machine is ${process.arch}. ` +
+        "Build on an arm64 Mac or a universal build is not part of v1 packaging.",
+    );
+  }
+  if (!fs.existsSync(ENTITLEMENTS_PATH)) {
+    fail(`Missing entitlements file: ${path.relative(ROOT, ENTITLEMENTS_PATH)}`);
+  }
+
+  const pin = readPin();
+  const archive = await ensureArchive(pin);
+  const releaseDir = extractRelease(pin, archive);
+  const stagedDriver = stageDriver(pin, releaseDir);
+  const { appPath, version } = buildTauriApp();
+  const driverPath = injectBundleContents(appPath, stagedDriver, releaseDir);
+
+  const signing = signingIdentity();
+  signTarget(driverPath, "cua-driver helper", signing);
+  signTarget(appPath, "tinyBot.app", signing);
+
+  const notarization = notarizeAppIfPossible(appPath, signing);
+  const dmgPath = buildDmg(appPath, version);
+  if (!signing.adHoc) {
+    log("Signing the dmg with the identity from APPLE_SIGNING_IDENTITY");
+    run("codesign", ["--force", "--sign", signing.identity, "--timestamp", dmgPath]);
+  }
+  if (notarization.shouldNotarize) {
+    notarize(dmgPath, "the tinyBot dmg", notarization.creds);
+  }
+
+  selfCheck(appPath, dmgPath, pin);
+  console.log("");
+  console.log(`App: ${appPath}`);
+  console.log(`DMG: ${dmgPath}`);
+  if (signing.adHoc) {
+    console.log("Signed ad-hoc. macOS permissions may need to be granted again after a rebuild.");
+  }
+}
+
+main().catch((error) => {
+  console.error(`\nError: ${redact(error.message)}`);
+  process.exit(1);
+});

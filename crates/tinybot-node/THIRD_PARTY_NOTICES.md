@@ -4,8 +4,10 @@ tinyBot is licensed under the MIT License. This desktop node embeds the
 following third-party components and assets:
 
 - **cua-driver** (pinned upstream tag `cua-driver-rs-v0.76.7`, commit
-  `7c2380af8973b8359ef0691e505696370fcb0272`), MIT License. When bundled with
-  the desktop app, its `LICENSE` and notices are included with the package.
+  `7c2380af8973b8359ef0691e505696370fcb0272`), MIT License. The macOS package
+  bundles the official pinned release archive for Apple silicon, checked
+  against the SHA-256 in `cua-driver.pin.json`; its `LICENSE` and notices are
+  included in the app's Resources.
 - **Tauri** and its runtime crates, Apache-2.0 OR MIT.
 - **Tokio**, MIT License.
 - **serde** / **serde_json**, Apache-2.0 OR MIT.

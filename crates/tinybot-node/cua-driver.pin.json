@@ -1,0 +1,9 @@
+{
+  "tag": "cua-driver-rs-v0.76.7",
+  "version": "0.76.7",
+  "commit": "7c2380af8973b8359ef0691e505696370fcb0272",
+  "platform": "darwin",
+  "arch": "arm64",
+  "archive": "cua-driver-rs-0.76.7-darwin-arm64.tar.gz",
+  "sha256": "9ac855b5a9d3f850b0f6d9c594a5b54aba282cfd920bfc4be61f3f4dd90148e2"
+}
