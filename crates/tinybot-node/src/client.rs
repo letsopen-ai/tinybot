@@ -3,10 +3,10 @@
 //! time, 10-minute `call_id` dedup, static idle/active heartbeats, exponential
 //! reconnect backoff with jitter, revocation handling and local JSONL auditing.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
@@ -29,6 +29,23 @@ use crate::identity::{KeyStore, NodeIdentity};
 use crate::policy::{Decision, LocalPolicy, ToolSnapshot};
 use crate::proxy::{NodeWsStream, ProxyMode, connect_outbound_ws};
 
+/// Bot names come from the Hub and are shown in tray labels and recent
+/// activity. Keep them short and plain; fall back to the id when absent.
+pub const MAX_BOT_NAME_CHARS: usize = 80;
+
+pub fn display_bot_name(bot_id: &str, bot_name: Option<&str>) -> String {
+    let cleaned = bot_name
+        .unwrap_or("")
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect::<String>();
+    let trimmed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if trimmed.is_empty() {
+        return bot_id.to_string();
+    }
+    trimmed.chars().take(MAX_BOT_NAME_CHARS).collect()
+}
+
 #[derive(Debug, Clone)]
 pub struct NodeConfig {
     pub machine_id: String,
@@ -50,6 +67,8 @@ pub struct NodeConfig {
     pub dedup_max_bytes: usize,
     pub max_result_frame_bytes: usize,
     pub credentials_path: Option<PathBuf>,
+    /// Initial pause state, persisted by the desktop app across restarts.
+    pub paused: bool,
 }
 
 impl NodeConfig {
@@ -79,14 +98,22 @@ impl NodeConfig {
             dedup_max_bytes: DEFAULT_DEDUP_MAX_BYTES,
             max_result_frame_bytes: MAX_RESULT_FRAME_BYTES,
             credentials_path: None,
+            paused: false,
         }
     }
+}
+
+#[derive(Debug, Default)]
+struct ActiveBot {
+    name: String,
+    count: usize,
 }
 
 #[derive(Debug, Default)]
 pub struct NodeMetrics {
     pub connected: AtomicBool,
     pub revoked: AtomicBool,
+    pub paused: AtomicBool,
     pub connect_count: AtomicU64,
     pub pongs_received: AtomicU64,
     pub calls_started: AtomicU64,
@@ -96,13 +123,70 @@ pub struct NodeMetrics {
     pub calls_aborted_heartbeat: AtomicU64,
     pub calls_rejected_local: AtomicU64,
     pub calls_busy: AtomicU64,
+    pub calls_paused: AtomicU64,
     pub calls_too_large: AtomicU64,
     pub security_rejections: AtomicU64,
     pub duplicates_replayed: AtomicU64,
+    active_bots: StdMutex<BTreeMap<String, ActiveBot>>,
+}
+
+impl NodeMetrics {
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::SeqCst);
+    }
+
+    /// Bots with a call in flight right now, sorted for a stable tray label.
+    pub fn active_bots(&self) -> Vec<String> {
+        let guard = self
+            .active_bots
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut names: Vec<String> = guard
+            .values()
+            .filter(|bot| bot.count > 0)
+            .map(|bot| bot.name.clone())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    fn add_active_bot(&self, bot_id: &str, display_name: &str) {
+        let mut guard = self
+            .active_bots
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let bot = guard
+            .entry(bot_id.to_string())
+            .or_insert_with(|| ActiveBot {
+                name: display_name.to_string(),
+                count: 0,
+            });
+        bot.name = display_name.to_string();
+        bot.count += 1;
+    }
+
+    fn remove_active_bot(&self, bot_id: &str) {
+        let mut guard = self
+            .active_bots
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(bot) = guard.get_mut(bot_id) {
+            bot.count = bot.count.saturating_sub(1);
+            if bot.count == 0 {
+                guard.remove(bot_id);
+            }
+        }
+    }
 }
 
 enum ControlCmd {
     ForceDisconnect,
+    SetPaused(bool),
     Shutdown,
 }
 
@@ -144,6 +228,14 @@ impl NodeHandle {
             .map_err(|_| anyhow!("node loop exited"))
     }
 
+    /// Changes the local pause state. New calls are answered with the paused
+    /// result, in-flight calls are stopped, and a fresh status is sent when the
+    /// node is connected.
+    pub fn set_paused(&self, paused: bool) {
+        self.metrics.set_paused(paused);
+        let _ = self.cmd_tx.send(ControlCmd::SetPaused(paused));
+    }
+
     pub fn metrics(&self) -> Arc<NodeMetrics> {
         Arc::clone(&self.metrics)
     }
@@ -173,6 +265,7 @@ pub fn spawn_node(
 ) -> NodeHandle {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let metrics = Arc::new(NodeMetrics::default());
+    metrics.set_paused(config.paused);
     let metrics_clone = Arc::clone(&metrics);
     let join = tokio::spawn(async move {
         run_node_loop(
@@ -290,7 +383,8 @@ async fn run_node_loop(
                                     shutdown = true;
                                     break;
                                 }
-                                Some(ControlCmd::ForceDisconnect) => {}
+                                Some(ControlCmd::ForceDisconnect)
+                                | Some(ControlCmd::SetPaused(_)) => {}
                             }
                         }
                     }
@@ -303,10 +397,10 @@ async fn run_node_loop(
     }
 }
 
-fn build_status_frame(config: &NodeConfig, snapshot: &ToolSnapshot) -> Frame {
+fn build_status_frame(config: &NodeConfig, paused: bool, snapshot: &ToolSnapshot) -> Frame {
     Frame::Status {
         m: config.machine_id.clone(),
-        paused: false,
+        paused,
         tools_hash: snapshot.tools_hash.clone(),
         tools: snapshot.tools.clone(),
     }
@@ -376,13 +470,18 @@ async fn connect_and_authenticate(
     let mut policy_rx = ctx.policy.subscribe();
     let _ = policy_rx.borrow_and_update();
     let snapshot = ctx.policy.snapshot();
-    send_frame(&mut ws, &build_status_frame(&ctx.config, &snapshot)).await?;
+    send_frame(
+        &mut ws,
+        &build_status_frame(&ctx.config, ctx.metrics.is_paused(), &snapshot),
+    )
+    .await?;
 
     Ok((ws, policy_rx))
 }
 
 struct InFlightCall {
     fingerprint: String,
+    bot_id: String,
     bot: String,
     origin: Origin,
     tool_name: String,
@@ -465,6 +564,7 @@ fn finalize_call(
     meta: InFlightCall,
     outcome: ExecutionOutcome,
 ) {
+    ctx.metrics.remove_active_bot(&meta.bot_id);
     let InFlightCall {
         fingerprint,
         bot,
@@ -528,6 +628,34 @@ fn finalize_call(
     }
 }
 
+fn stop_in_flight_paused(
+    ctx: &NodeContext,
+    cache: &mut ResultCache,
+    out_tx: &mpsc::UnboundedSender<Frame>,
+    in_flight: &mut HashMap<String, InFlightCall>,
+) -> usize {
+    let ids: Vec<String> = in_flight.keys().cloned().collect();
+    let mut stopped = 0usize;
+    for id in ids {
+        if let Some(call) = in_flight.remove(&id) {
+            call.cancel.cancel();
+            finalize_call(
+                ctx,
+                cache,
+                out_tx,
+                id,
+                call,
+                ExecutionOutcome::error(
+                    ResultStatus::Paused,
+                    "Stopped and paused on this computer; press Resume to accept calls",
+                ),
+            );
+            stopped += 1;
+        }
+    }
+    stopped
+}
+
 fn abort_in_flight(
     ctx: &NodeContext,
     cache: &mut ResultCache,
@@ -539,6 +667,7 @@ fn abort_in_flight(
     for id in ids {
         if let Some(call) = in_flight.remove(&id) {
             call.cancel.cancel();
+            ctx.metrics.remove_active_bot(&call.bot_id);
             spawn_cancel_reaper(call.join);
             let ms = call.started.elapsed().as_millis() as u64;
             cache.store_tombstone(id.clone(), call.fingerprint.clone(), Instant::now());
@@ -599,6 +728,14 @@ async fn run_single_session(
                         let _ = ws.close(None).await;
                         break SessionExit::Disconnected { was_authenticated: true };
                     }
+                    Some(ControlCmd::SetPaused(paused)) => {
+                        ctx.metrics.set_paused(paused);
+                        if paused {
+                            stop_in_flight_paused(ctx, cache, &out_tx, &mut in_flight);
+                        }
+                        let snapshot = ctx.policy.snapshot();
+                        let _ = out_tx.send(build_status_frame(&ctx.config, paused, &snapshot));
+                    }
                 }
             }
             incoming = ws.next() => {
@@ -653,7 +790,7 @@ async fn run_single_session(
                                     );
                                 }
                             }
-                            Frame::Call { id, bot, origin, deadline_ms, mcp, .. } => {
+                            Frame::Call { id, bot, bot_name, origin, deadline_ms, mcp, .. } => {
                                 handle_call(
                                     ctx,
                                     cache,
@@ -662,6 +799,7 @@ async fn run_single_session(
                                     &mut in_flight,
                                     id,
                                     bot,
+                                    bot_name,
                                     origin,
                                     deadline_ms,
                                     mcp,
@@ -756,7 +894,11 @@ async fn run_single_session(
                 match res {
                     Ok(()) => {
                         let snapshot = ctx.policy.snapshot();
-                        let _ = out_tx.send(build_status_frame(&ctx.config, &snapshot));
+                        let _ = out_tx.send(build_status_frame(
+                            &ctx.config,
+                            ctx.metrics.is_paused(),
+                            &snapshot,
+                        ));
                     }
                     Err(_) => policy_watch_open = false,
                 }
@@ -784,6 +926,7 @@ fn handle_call(
     in_flight: &mut HashMap<String, InFlightCall>,
     id: String,
     bot: String,
+    bot_name: Option<String>,
     origin: Origin,
     deadline_ms: Option<u64>,
     mcp: McpToolsCallRequest,
@@ -794,7 +937,32 @@ fn handle_call(
     let arguments = mcp.params.arguments.clone();
     let summary = argument_summary(arguments.as_ref());
     let fingerprint = call_fingerprint(&bot, origin, deadline_ms, &mcp);
+    let bot_display = display_bot_name(&bot, bot_name.as_deref());
     let now = Instant::now();
+
+    if ctx.metrics.is_paused() {
+        ctx.metrics.calls_paused.fetch_add(1, Ordering::SeqCst);
+        let error = "tinyBot is paused on this computer; press Resume to accept calls".to_string();
+        write_audit(
+            ctx,
+            &bot_display,
+            origin,
+            &id,
+            &tool_name,
+            &summary,
+            "reject",
+            ResultStatus::Paused,
+            0,
+            Some(&error),
+        );
+        let _ = out_tx.send(build_simple_result(
+            ctx,
+            &id,
+            ResultStatus::Paused,
+            Some(error),
+        ));
+        return;
+    }
 
     match cache.lookup(&id, &fingerprint, now) {
         CacheLookup::Cached(frame) => {
@@ -808,7 +976,7 @@ fn handle_call(
             };
             write_audit(
                 ctx,
-                &bot,
+                &bot_display,
                 origin,
                 &id,
                 &tool_name,
@@ -825,7 +993,7 @@ fn handle_call(
             let error = "Duplicate call_id: cached result was evicted from bounded memory; not re-executing".to_string();
             write_audit(
                 ctx,
-                &bot,
+                &bot_display,
                 origin,
                 &id,
                 &tool_name,
@@ -847,7 +1015,7 @@ fn handle_call(
             let error = "call_id already used with different content".to_string();
             write_audit(
                 ctx,
-                &bot,
+                &bot_display,
                 origin,
                 &id,
                 &tool_name,
@@ -873,7 +1041,7 @@ fn handle_call(
             let error = "call_id already in flight with different content".to_string();
             write_audit(
                 ctx,
-                &bot,
+                &bot_display,
                 origin,
                 &id,
                 &tool_name,
@@ -903,7 +1071,7 @@ fn handle_call(
             .fetch_add(1, Ordering::SeqCst);
         write_audit(
             ctx,
-            &bot,
+            &bot_display,
             origin,
             &id,
             &tool_name,
@@ -921,7 +1089,11 @@ fn handle_call(
         ));
         // A stale Hub tool-list cache causes at most one rejected call; report the current list now.
         let snapshot = ctx.policy.snapshot();
-        let _ = out_tx.send(build_status_frame(&ctx.config, &snapshot));
+        let _ = out_tx.send(build_status_frame(
+            &ctx.config,
+            ctx.metrics.is_paused(),
+            &snapshot,
+        ));
         return;
     }
 
@@ -931,7 +1103,7 @@ fn handle_call(
         let error = "Local concurrency limit reached".to_string();
         write_audit(
             ctx,
-            &bot,
+            &bot_display,
             origin,
             &id,
             &tool_name,
@@ -956,7 +1128,7 @@ fn handle_call(
         let error = "Local idempotency cache is full; retry later".to_string();
         write_audit(
             ctx,
-            &bot,
+            &bot_display,
             origin,
             &id,
             &tool_name,
@@ -1002,11 +1174,13 @@ fn handle_call(
         });
     });
     let deadline = deadline_ms.and_then(|ms| now.checked_add(Duration::from_millis(ms)));
+    ctx.metrics.add_active_bot(&bot, &bot_display);
     in_flight.insert(
         id,
         InFlightCall {
             fingerprint,
-            bot,
+            bot_id: bot,
+            bot: bot_display,
             origin,
             tool_name,
             argument_summary: summary,
@@ -1065,6 +1239,19 @@ pub fn dummy_call_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bot_display_name_falls_back_and_limits_length() {
+        assert_eq!(display_bot_name("bot_c198", None), "bot_c198");
+        assert_eq!(display_bot_name("bot_c198", Some("  Sunny  ")), "Sunny");
+        assert_eq!(display_bot_name("bot_c198", Some(" \n\t ")), "bot_c198");
+        assert_eq!(display_bot_name("bot_c198", Some("A\nB\0C")), "A B C");
+        let long = "x".repeat(200);
+        assert_eq!(
+            display_bot_name("bot_c198", Some(&long)).chars().count(),
+            MAX_BOT_NAME_CHARS
+        );
+    }
 
     #[test]
     fn backoff_is_exponential_and_jittered() {

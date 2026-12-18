@@ -285,6 +285,15 @@ impl ScreenHost {
         self.inner.paused.load(Ordering::SeqCst)
     }
 
+    /// Whether the background supervisor is still running (started and not shut down).
+    pub fn is_started(&self) -> bool {
+        self.inner
+            .supervisor
+            .lock()
+            .map(|guard| guard.is_some())
+            .unwrap_or(false)
+    }
+
     pub fn set_paused(&self, paused: bool) {
         self.inner.paused.store(paused, Ordering::SeqCst);
         if paused {
@@ -334,6 +343,12 @@ impl ScreenHost {
     /// Current platform permission state without prompting.
     pub fn platform_permissions(&self) -> PermissionsSnapshot {
         self.inner.requester.snapshot()
+    }
+
+    /// Plain reason why the configured driver binary cannot be found, if any.
+    /// This does not spawn the daemon or prompt for permissions.
+    pub fn driver_error(&self) -> Option<String> {
+        resolve_binary(&self.inner.config).err()
     }
 
     /// Explicit tray request for Accessibility. Never called during start-up.

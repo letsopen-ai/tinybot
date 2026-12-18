@@ -166,6 +166,7 @@ export const CallFrameSchema = z.strictObject({
   m: NonEmptyStringSchema,
   id: NonEmptyStringSchema,
   bot: NonEmptyStringSchema,
+  bot_name: z.string().optional(),
   origin: OriginSchema,
   deadline_ms: z.number().int().positive().optional(),
   mcp: McpToolsCallRequestSchema,

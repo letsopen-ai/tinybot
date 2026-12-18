@@ -173,6 +173,7 @@
         "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ",
         "id": "run_01JFK:tc_01",
         "bot": "bot_main",
+        "bot_name": "Sunny",
         "origin": "chat",
         "deadline_ms": 60000,
         "mcp": {

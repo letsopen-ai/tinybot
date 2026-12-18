@@ -433,12 +433,13 @@ mod tests {
                 pid_file.display()
             ),
         );
+        let timeout = Duration::from_secs(5);
         let started = Instant::now();
-        let result = login_shell_path_for(shell, Duration::from_millis(400));
+        let result = login_shell_path_for(shell, timeout);
         assert!(result.is_none(), "timed-out lookup must not return a path");
         let elapsed = started.elapsed();
         assert!(
-            elapsed >= Duration::from_millis(300) && elapsed < Duration::from_secs(3),
+            elapsed >= Duration::from_secs(4) && elapsed < Duration::from_secs(15),
             "unexpected timeout elapsed: {elapsed:?}"
         );
         let pid: i32 = fs::read_to_string(&pid_file)

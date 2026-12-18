@@ -1228,11 +1228,13 @@ export class HubDO extends DurableObject<Env> {
     }
 
     const deadlineMs = input.deadlineMs !== undefined ? Math.floor(input.deadlineMs) : undefined;
+    const botName = this.store.getBot(botId)?.name;
     const callFrame: CallFrame = {
       t: "call",
       m: machineId,
       id: callId,
       bot: botId,
+      ...(botName !== undefined ? { bot_name: botName } : {}),
       origin,
       ...(deadlineMs !== undefined ? { deadline_ms: deadlineMs } : {}),
       mcp: {

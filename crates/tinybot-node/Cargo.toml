@@ -30,7 +30,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
-tauri = { version = "2.13", features = [] }
+tauri = { version = "2.13", features = ["tray-icon"] }
 tinybot-protocol.workspace = true
 tokio = { version = "1.45", features = ["full"] }
 tokio-rustls = "0.26"

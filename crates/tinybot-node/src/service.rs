@@ -56,6 +56,7 @@ pub struct ServiceConfig {
     pub audit: Arc<AuditLog>,
     pub proxy_mode: ProxyMode,
     pub platform: Platform,
+    pub paused: bool,
 }
 
 impl ServiceConfig {
@@ -89,6 +90,7 @@ impl ServiceConfig {
             audit,
             proxy_mode: ProxyMode::Auto,
             platform: crate::current_platform(),
+            paused: false,
         }
     }
 }
@@ -138,6 +140,7 @@ impl DesktopNodeHandle {
         );
         node_config.proxy_mode = config.proxy_mode;
         node_config.credentials_path = Some(config.credentials_path.clone());
+        node_config.paused = config.paused;
         let handle = spawn_node(
             node_config,
             identity,
@@ -168,6 +171,12 @@ impl DesktopNodeHandle {
 
     pub fn metrics(&self) -> Option<Arc<NodeMetrics>> {
         self.metrics.clone()
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        if let Some(handle) = &self.inner {
+            handle.set_paused(paused);
+        }
     }
 
     pub async fn stop(mut self) {
