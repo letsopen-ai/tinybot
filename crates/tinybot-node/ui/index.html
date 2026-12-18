@@ -3,12 +3,299 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
     <title>tinyBot — Your agent. Your machine.</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script src="main.js" defer></script>
   </head>
-  <body style="font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #F3F5F7; color: #1D2228; display: grid; place-items: center; min-height: 100vh; margin: 0;">
-    <main style="background: #FFFFFF; border-radius: 24px; padding: 32px; text-align: center;">
-      <h1 style="margin: 0; font-size: 24px;">tinyBot</h1>
-      <p style="margin: 8px 0 0; color: #6E7781;">Your agent. Your machine.</p>
-    </main>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <div class="brand">
+          <div class="logo" aria-hidden="true">b</div>
+          <div>
+            <h1>tiny<span>Bot</span></h1>
+            <p>Your agent. Your machine.</p>
+          </div>
+        </div>
+        <div class="statusArea">
+          <span id="statusPill" class="pill status" role="status" aria-live="polite">Loading…</span>
+          <div class="headerActions">
+            <button id="stopBtn" class="btn stop" type="button" disabled>Stop</button>
+            <button id="resumeBtn" class="btn primary" type="button" disabled>Resume</button>
+          </div>
+        </div>
+      </header>
+
+      <div id="globalMessage" class="banner error" role="alert" hidden></div>
+      <div id="statusMessage" class="banner info" role="status" hidden></div>
+
+      <section id="connectionCard" class="card connection-card" aria-labelledby="connectionTitle">
+        <h2 id="connectionTitle">Connect this computer</h2>
+
+        <div id="pairPane">
+          <p class="lead">
+            In the tinyBot web app, choose <strong>Add machine</strong> to get a pairing code. Enter the
+            Hub address and that code here.
+          </p>
+          <form id="pairForm" class="pairForm" novalidate>
+            <div class="field">
+              <label for="hubAddress">Hub address</label>
+              <input
+                id="hubAddress"
+                name="hubAddress"
+                type="text"
+                inputmode="url"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="https://tinybot.example.com"
+                aria-describedby="pairHint"
+              />
+            </div>
+            <div class="field">
+              <label for="pairingCode">Pairing code</label>
+              <input
+                id="pairingCode"
+                name="pairingCode"
+                type="text"
+                inputmode="numeric"
+                autocomplete="one-time-code"
+                spellcheck="false"
+                maxlength="12"
+                placeholder="123 456"
+              />
+            </div>
+            <button id="pairBtn" class="btn primary" type="submit">Pair this computer</button>
+          </form>
+          <p id="pairHint" class="hint">
+            The code is valid for 10 minutes and can be used once. The Hub address is the same site
+            you use in your browser.
+          </p>
+          <p id="pairMessage" class="message" role="status"></p>
+        </div>
+
+        <div id="pairedPane" hidden>
+          <div class="pairedSummary">
+            <div>
+              <p class="label">Hub</p>
+              <p id="pairedHub" class="value"></p>
+            </div>
+            <div>
+              <p class="label">Computer</p>
+              <p id="pairedMachine" class="value"></p>
+            </div>
+            <div>
+              <p class="label">Status</p>
+              <p id="pairedStatus" class="value"></p>
+            </div>
+          </div>
+          <div class="inlineActions">
+            <button id="unpairBtn" class="btn danger" type="button">Unpair…</button>
+            <p class="hint">
+              Unpairing stops the node on this computer and removes its local credentials. Only
+              this computer can resume a pause.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <div id="brokenBanner" class="banner error" role="alert" hidden>
+        <div>
+          <strong>settings.toml could not be read.</strong>
+          <span id="brokenReason"></span> Everything is off. Fix the file and choose Reload, or
+          change a control to be asked before replacing the broken file.
+        </div>
+        <button id="reloadSettingsBtn" class="btn" type="button">Reload</button>
+      </div>
+
+      <div class="layout">
+        <div class="column">
+          <section class="card" aria-labelledby="screenTitle">
+            <div class="sectionHead">
+              <div>
+                <h2 id="screenTitle">Screen</h2>
+                <p class="lead">
+                  When Screen is on, a bot can then do anything on this computer that you can.
+                </p>
+              </div>
+              <button
+                id="screenSwitch"
+                class="switch"
+                type="button"
+                role="switch"
+                aria-checked="false"
+                aria-labelledby="screenTitle"
+              >
+                <span class="thumb"></span>
+              </button>
+            </div>
+            <p id="screenState" class="stateLine" hidden></p>
+            <p id="screenProblem" class="errorText" role="alert" hidden></p>
+            <div id="macPermissions" class="permissionBox" hidden>
+              <div class="permissionRow">
+                <span class="permissionLabel">Accessibility</span>
+                <span id="axStatus" class="tag missing">Missing</span>
+                <button id="axBtn" class="btn small" type="button">Request Accessibility</button>
+              </div>
+              <div class="permissionRow">
+                <span class="permissionLabel">Screen Recording</span>
+                <span id="srStatus" class="tag missing">Missing</span>
+                <button id="srBtn" class="btn small" type="button">Request Screen Recording</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="card" aria-labelledby="foldersTitle">
+            <div class="sectionHead">
+              <div>
+                <h2 id="foldersTitle">Folders</h2>
+                <p class="lead">Folders a bot may read or change. Read-write folders can also be working directories for commands.</p>
+              </div>
+              <button id="addFolderBtn" class="btn small" type="button">Add folder…</button>
+            </div>
+            <p id="foldersEmpty" class="empty">No folders allowed.</p>
+            <div id="folderList" class="list" role="list" aria-label="Allowed folders"></div>
+          </section>
+
+          <section class="card" aria-labelledby="commandsTitle">
+            <div class="sectionHead">
+              <div>
+                <h2 id="commandsTitle">Commands</h2>
+                <p class="lead">Run allowlisted commands directly without a shell.</p>
+              </div>
+              <button
+                id="commandsSwitch"
+                class="switch"
+                type="button"
+                role="switch"
+                aria-checked="false"
+                aria-labelledby="commandsTitle"
+              >
+                <span class="thumb"></span>
+              </button>
+            </div>
+            <p class="warning" id="commandsWarning">
+              Warning: python, npm, git, cargo and similar tools can run any code as you. Only allow
+              commands you trust.
+            </p>
+            <p id="commandsEmpty" class="empty">No command names allowed yet.</p>
+            <div id="commandList" class="list" role="list" aria-label="Allowed command names"></div>
+            <form id="commandForm" class="addRow" novalidate>
+              <label class="sr-only" for="commandInput">Add an allowed command name</label>
+              <input
+                id="commandInput"
+                name="commandInput"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="Command name, e.g. git"
+              />
+              <button id="addCommandBtn" class="btn small" type="submit">Add</button>
+            </form>
+            <p id="commandsMessage" class="message" role="status"></p>
+          </section>
+        </div>
+
+        <div class="column">
+          <section class="card" aria-labelledby="codexTitle">
+            <div class="sectionHead">
+              <div>
+                <h2 id="codexTitle">Codex</h2>
+                <p class="lead">
+                  Uses your own ChatGPT/Codex subscription and quota; tinyBot never reads or stores
+                  your login. Writes stay in the folder, but Codex can still read files you can read.
+                </p>
+              </div>
+              <button
+                id="codexSwitch"
+                class="switch"
+                type="button"
+                role="switch"
+                aria-checked="false"
+                aria-labelledby="codexTitle"
+              >
+                <span class="thumb"></span>
+              </button>
+            </div>
+            <p id="codexFound" class="stateLine">Checking…</p>
+          </section>
+
+          <section class="card" aria-labelledby="claudeTitle">
+            <div class="sectionHead">
+              <div>
+                <h2 id="claudeTitle">Claude</h2>
+                <p class="lead">
+                  Uses your own Claude subscription and quota; tinyBot never reads or stores your
+                  login.
+                </p>
+              </div>
+              <button
+                id="claudeSwitch"
+                class="switch"
+                type="button"
+                role="switch"
+                aria-checked="false"
+                aria-labelledby="claudeTitle"
+              >
+                <span class="thumb"></span>
+              </button>
+            </div>
+            <p id="claudeFound" class="stateLine">Checking…</p>
+          </section>
+
+          <section class="card" aria-labelledby="loginTitle">
+            <div class="sectionHead">
+              <div>
+                <h2 id="loginTitle">Start at login</h2>
+                <p class="lead">Open tinyBot automatically when you sign in to this computer.</p>
+              </div>
+              <button
+                id="autostartSwitch"
+                class="switch"
+                type="button"
+                role="switch"
+                aria-checked="false"
+                aria-labelledby="loginTitle"
+              >
+                <span class="thumb"></span>
+              </button>
+            </div>
+          </section>
+
+          <section class="card" aria-labelledby="activityTitle">
+            <div class="sectionHead">
+              <div>
+                <h2 id="activityTitle">Recent activity</h2>
+                <p class="lead">Newest first, from this computer's local log. Never uploaded.</p>
+              </div>
+              <button id="activityRefreshBtn" class="btn small" type="button">Refresh</button>
+            </div>
+            <p id="activityEmpty" class="empty">No recent activity yet.</p>
+            <div class="tableWrap">
+              <table id="activityTable" hidden>
+                <caption class="sr-only">Recent local actions</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Time</th>
+                    <th scope="col">Bot</th>
+                    <th scope="col">Tool</th>
+                    <th scope="col">Result</th>
+                  </tr>
+                </thead>
+                <tbody id="activityBody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="card" aria-labelledby="aboutTitle">
+            <h2 id="aboutTitle">About</h2>
+            <p class="lead">tinyBot desktop node <span id="aboutVersion">0.1.0</span> · MIT License</p>
+            <pre id="aboutNotices" class="notices" aria-label="Third-party notices">Loading…</pre>
+          </section>
+        </div>
+      </div>
+
+      <p class="footerHint">Changes save automatically on this computer.</p>
+    </div>
   </body>
 </html>

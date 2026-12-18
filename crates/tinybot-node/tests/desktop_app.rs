@@ -1,0 +1,1275 @@
+#![cfg(unix)]
+
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tinybot_node::audit::AuditRecord;
+use tinybot_node::autostart::Autostart;
+use tinybot_node::client::dummy_call_request;
+use tinybot_node::clock::SystemClock;
+use tinybot_node::desktop::{
+    AppPaths, BROKEN_SETTINGS_PREFIX, DesktopApp, DesktopAppConfig, read_paused_file,
+};
+use tinybot_node::identity::{FileKeyStore, KeyStore, NodeIdentity};
+use tinybot_node::pairing::PairedCredentials;
+use tinybot_node::permissions::settings::{
+    AgentsSettings, FolderMode, FolderSettings, LimitsSettings, RunSettings, ScreenSettings,
+    Settings, load_settings, write_settings_atomic,
+};
+use tinybot_node::picker::FolderPicker;
+use tinybot_node::proxy::ProxyMode;
+use tinybot_node::screen::{PermissionRequester, PermissionsSnapshot, ScreenHostConfig};
+use tinybot_protocol::{Frame, Origin, Platform, ResultStatus};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{WebSocketStream, accept_async};
+
+// ---- fake cua driver helper ----
+
+fn fake_driver() -> &'static PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("support")
+            .join("fake_cua_driver.rs");
+        let output = std::env::temp_dir().join(format!(
+            "tinybot-fake-cua-driver-desktop-{}",
+            std::process::id()
+        ));
+        let status = Command::new("rustc")
+            .arg("--edition")
+            .arg("2021")
+            .arg(&source)
+            .arg("-o")
+            .arg(&output)
+            .status()
+            .expect("run rustc for fake cua-driver");
+        assert!(status.success(), "fake cua-driver failed to compile");
+        output
+    })
+}
+
+// ---- fake requester / autostart / picker ----
+
+struct FakeRequester {
+    state: StdMutex<PermissionsSnapshot>,
+    grant_on_request: AtomicBool,
+    accessibility_requests: AtomicUsize,
+    screen_recording_requests: AtomicUsize,
+}
+
+impl FakeRequester {
+    fn new(state: PermissionsSnapshot) -> Arc<Self> {
+        Arc::new(Self {
+            state: StdMutex::new(state),
+            grant_on_request: AtomicBool::new(false),
+            accessibility_requests: AtomicUsize::new(0),
+            screen_recording_requests: AtomicUsize::new(0),
+        })
+    }
+
+    fn granted() -> Arc<Self> {
+        Self::new(PermissionsSnapshot::granted())
+    }
+
+    fn missing() -> Arc<Self> {
+        Self::new(PermissionsSnapshot::default())
+    }
+
+    fn set_grant_on_request(&self, grant: bool) {
+        self.grant_on_request.store(grant, Ordering::SeqCst);
+    }
+}
+
+impl PermissionRequester for FakeRequester {
+    fn snapshot(&self) -> PermissionsSnapshot {
+        *self.state.lock().expect("requester state")
+    }
+
+    fn request_accessibility(&self) -> PermissionsSnapshot {
+        self.accessibility_requests.fetch_add(1, Ordering::SeqCst);
+        if self.grant_on_request.load(Ordering::SeqCst) {
+            self.state.lock().expect("requester state").accessibility = true;
+        }
+        self.snapshot()
+    }
+
+    fn request_screen_recording(&self) -> PermissionsSnapshot {
+        self.screen_recording_requests
+            .fetch_add(1, Ordering::SeqCst);
+        if self.grant_on_request.load(Ordering::SeqCst) {
+            self.state.lock().expect("requester state").screen_recording = true;
+        }
+        self.snapshot()
+    }
+}
+
+struct FakeAutostart {
+    enabled: AtomicBool,
+}
+
+impl FakeAutostart {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            enabled: AtomicBool::new(false),
+        })
+    }
+}
+
+impl Autostart for FakeAutostart {
+    fn is_enabled(&self) -> Result<bool, String> {
+        Ok(self.enabled.load(Ordering::SeqCst))
+    }
+
+    fn set_enabled(&self, enabled: bool) -> Result<(), String> {
+        self.enabled.store(enabled, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+struct FakePicker {
+    picked: StdMutex<Option<String>>,
+}
+
+impl FakePicker {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            picked: StdMutex::new(None),
+        })
+    }
+}
+
+impl FolderPicker for FakePicker {
+    fn pick_folder(&self) -> Result<Option<String>, String> {
+        Ok(self.picked.lock().expect("picker").clone())
+    }
+}
+
+// ---- test app configuration ----
+
+#[allow(clippy::too_many_arguments)]
+fn test_config(
+    paths: AppPaths,
+    key_store: Arc<FileKeyStore>,
+    home: PathBuf,
+    requester: Arc<FakeRequester>,
+    autostart: Arc<FakeAutostart>,
+    picker: Arc<FakePicker>,
+    search_path: Option<OsString>,
+    mut screen_config: ScreenHostConfig,
+) -> DesktopAppConfig {
+    screen_config.binary_path = Some(fake_driver().clone());
+    screen_config.host_bundle_id = "ai.letsopen.tinybot.test".to_string();
+    screen_config.startup_timeout = Duration::from_secs(3);
+    screen_config.shutdown_timeout = Duration::from_millis(500);
+    screen_config.restart_delay = Duration::from_millis(60);
+    DesktopAppConfig {
+        paths,
+        key_store,
+        audit_clock: Arc::new(SystemClock),
+        home_dir: Some(home),
+        start_settings_watcher: false,
+        program_search_path: search_path,
+        screen_host_config: screen_config,
+        permission_requester: Some(requester as Arc<dyn PermissionRequester>),
+        autostart: autostart as Arc<dyn Autostart>,
+        folder_picker: picker as Arc<dyn FolderPicker>,
+        platform: Platform::Macos,
+        proxy_mode: ProxyMode::Direct,
+        hostname: Some("testhost".to_string()),
+    }
+}
+
+fn create_paths(root: &str) -> (TempDir, AppPaths, PathBuf, PathBuf, PathBuf, PathBuf) {
+    let temp = tempfile::Builder::new()
+        .prefix(root)
+        .tempdir()
+        .expect("tempdir");
+    let paths = AppPaths::in_dir(temp.path().join("config"));
+    let home = temp.path().join("home");
+    let project = temp.path().join("project");
+    let fake_bin = temp.path().join("bin");
+    let control_dir = temp.path().join("control");
+    for dir in [&home, &project, &fake_bin, &control_dir] {
+        fs::create_dir_all(dir).expect("create test dir");
+    }
+    (temp, paths, home, project, fake_bin, control_dir)
+}
+
+fn write_pairing(paths: &AppPaths, key_store: &FileKeyStore, ws_url: String) {
+    let identity = NodeIdentity::generate();
+    key_store
+        .store_private_key(&identity.private_bytes())
+        .expect("store key");
+    let credentials = PairedCredentials {
+        machine_id: "m_test".to_string(),
+        hub_id: "hub_main".to_string(),
+        hub_url: "http://127.0.0.1:9".to_string(),
+        ws_url,
+        hostname: "testhost".to_string(),
+    };
+    fs::create_dir_all(&paths.config_dir).expect("config dir");
+    fs::write(
+        &paths.credentials_path,
+        serde_json::to_vec_pretty(&credentials).expect("credentials json"),
+    )
+    .expect("write credentials");
+}
+
+fn default_search_path(fake_bin: &Path) -> OsString {
+    let mut dirs = vec![fake_bin.to_path_buf()];
+    for path in ["/usr/bin", "/bin"] {
+        let path = PathBuf::from(path);
+        if path.is_dir() && !dirs.contains(&path) {
+            dirs.push(path);
+        }
+    }
+    std::env::join_paths(dirs).expect("join test PATH")
+}
+
+fn write_script(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(path, body).expect("write fake program");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod fake program");
+}
+
+// ---- websocket fake Hub helpers ----
+
+type Ws = WebSocketStream<TcpStream>;
+
+async fn send_frame(ws: &mut Ws, frame: &Frame) {
+    let json = frame.to_json_string().expect("serialize frame");
+    ws.send(Message::Text(json.into()))
+        .await
+        .expect("send frame");
+}
+
+async fn recv_frame(ws: &mut Ws, timeout: Duration) -> Option<Frame> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        match tokio::time::timeout(remaining, ws.next()).await {
+            Err(_) | Ok(None) | Ok(Some(Err(_))) => return None,
+            Ok(Some(Ok(Message::Close(_)))) => return None,
+            Ok(Some(Ok(Message::Text(text)))) => {
+                let Ok(frame) = Frame::from_json_str(&text) else {
+                    continue;
+                };
+                match frame {
+                    Frame::Pong { .. } => continue,
+                    Frame::Ping { ts } => {
+                        let pong = Frame::Pong { ts }.to_json_string().expect("pong");
+                        let _ = ws.send(Message::Text(pong.into())).await;
+                        continue;
+                    }
+                    other => return Some(other),
+                }
+            }
+            Ok(Some(Ok(_))) => {}
+        }
+    }
+}
+
+async fn accept_handshake(
+    listener: &TcpListener,
+    machine_id: &str,
+    hub_id: &str,
+    nonce: &str,
+) -> (Ws, Frame) {
+    let (tcp, _) = tokio::time::timeout(Duration::from_secs(4), listener.accept())
+        .await
+        .expect("accept timed out")
+        .expect("accept");
+    let mut ws = accept_async(tcp).await.expect("websocket accept");
+
+    let hello = recv_frame(&mut ws, Duration::from_secs(2))
+        .await
+        .expect("hello frame");
+    match hello {
+        Frame::Hello {
+            m, hub_id: got_hub, ..
+        } => {
+            assert_eq!(m, machine_id);
+            assert_eq!(got_hub, hub_id);
+        }
+        other => panic!("expected hello, got {other:?}"),
+    }
+
+    send_frame(
+        &mut ws,
+        &Frame::Challenge {
+            nonce: nonce.to_string(),
+        },
+    )
+    .await;
+    let auth = recv_frame(&mut ws, Duration::from_secs(2))
+        .await
+        .expect("auth frame");
+    match auth {
+        Frame::Auth { sig } => assert!(!sig.is_empty()),
+        other => panic!("expected auth, got {other:?}"),
+    }
+    let status = recv_frame(&mut ws, Duration::from_secs(2))
+        .await
+        .expect("initial status");
+    assert!(matches!(status, Frame::Status { .. }));
+    (ws, status)
+}
+
+fn call_frame(machine_id: &str, id: &str, bot: &str, tool: &str, args: Value) -> Frame {
+    let map = args.as_object().cloned().unwrap_or_default();
+    Frame::Call {
+        m: machine_id.to_string(),
+        id: id.to_string(),
+        bot: bot.to_string(),
+        origin: Origin::Chat,
+        deadline_ms: None,
+        mcp: dummy_call_request(tool, map),
+    }
+}
+
+async fn wait_for_status_paused(ws: &mut Ws, expected: bool, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let Some(frame) = recv_frame(ws, remaining).await else {
+            return false;
+        };
+        if let Frame::Status { paused, .. } = frame
+            && paused == expected
+        {
+            return true;
+        }
+    }
+    false
+}
+
+async fn wait_for_results(
+    ws: &mut Ws,
+    ids: &[&str],
+    timeout: Duration,
+) -> Vec<(String, ResultStatus, Option<String>)> {
+    let mut wanted: HashSet<String> = ids.iter().map(|id| (*id).to_string()).collect();
+    let mut results = Vec::new();
+    let deadline = Instant::now() + timeout;
+    while !wanted.is_empty() && Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let Some(frame) = recv_frame(ws, remaining).await else {
+            break;
+        };
+        if let Frame::Result {
+            id, status, error, ..
+        } = frame
+            && wanted.remove(&id)
+        {
+            results.push((id, status, error));
+        }
+    }
+    results
+}
+
+async fn wait_until_async<F, Fut>(timeout: Duration, mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if check().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("condition was not met before timeout");
+}
+
+fn pid_alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only probes existence.
+    let rc = unsafe { libc::kill(pid, 0) };
+    if rc == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+async fn wait_pid_dead(pid: i32, label: &str) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while pid_alive(pid) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!pid_alive(pid), "{label} (pid {pid}) is still alive");
+}
+
+fn read_pid_file(path: &Path) -> i32 {
+    fs::read_to_string(path)
+        .expect("pid file")
+        .trim()
+        .parse()
+        .expect("pid")
+}
+
+// ---- fake pairing HTTP server ----
+
+async fn spawn_pair_server(
+    status: u16,
+    body: String,
+) -> (
+    String,
+    oneshot::Receiver<Value>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+    let port = listener.local_addr().expect("addr").port();
+    let (tx, rx) = oneshot::channel();
+    let task = tokio::spawn(async move {
+        let (mut tcp, _) = listener.accept().await.expect("accept");
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 1024];
+        let mut header_end = None;
+        let mut content_length = 0usize;
+        while header_end.is_none() {
+            let n = tcp.read(&mut tmp).await.expect("read");
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                header_end = Some(pos + 4);
+                let headers = String::from_utf8_lossy(&buf[..pos]).to_lowercase();
+                for line in headers.lines() {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim() == "content-length"
+                    {
+                        content_length = v.trim().parse().unwrap_or(0);
+                    }
+                }
+            }
+        }
+        let header_end = header_end.unwrap_or(buf.len());
+        while buf.len() < header_end + content_length {
+            let n = tcp.read(&mut tmp).await.expect("read body");
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+        }
+        let body_bytes = &buf[header_end..buf.len().min(header_end + content_length)];
+        let parsed: Value = serde_json::from_slice(body_bytes).unwrap_or_default();
+        let _ = tx.send(parsed);
+        let reason = if status == 200 { "OK" } else { "Error" };
+        let response = format!(
+            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = tcp.write_all(response.as_bytes()).await;
+        let _ = tcp.shutdown().await;
+    });
+    (format!("http://127.0.0.1:{port}"), rx, task)
+}
+
+// ---- tests ----
+
+#[tokio::test]
+async fn pairing_errors_are_clear_and_success_connects_at_once_then_unpair_cleans_up() {
+    let (_temp, paths, home, _project, fake_bin, control_dir) = create_paths("pairing");
+    let key_store = Arc::new(FileKeyStore::new(paths.config_dir.join("node.key")));
+    let autostart = FakeAutostart::new();
+    let picker = FakePicker::new();
+    let app = DesktopApp::new(test_config(
+        paths.clone(),
+        key_store.clone(),
+        home,
+        FakeRequester::granted(),
+        autostart,
+        picker,
+        Some(default_search_path(&fake_bin)),
+        ScreenHostConfig::new(None, "ai.letsopen.tinybot.test").with_isolated_home_dir(control_dir),
+    ));
+    app.start().await.expect("start unpaired");
+    let initial = app.snapshot().await;
+    assert!(!initial.paired);
+    assert_eq!(initial.tray_state, "not_paired");
+    assert!(!initial.settings.screen.enabled);
+    assert!(!initial.autostart_enabled);
+    assert!(!initial.codex_found && !initial.claude_found);
+
+    // Wrong or already-used code.
+    let (wrong_url, _rx, task) = spawn_pair_server(
+        401,
+        json!({ "error": "pairing code not found" }).to_string(),
+    )
+    .await;
+    let err = app
+        .pair(&wrong_url, "000000")
+        .await
+        .expect_err("wrong code must fail");
+    assert!(
+        err.contains("wrong or has already been used"),
+        "message was {err}"
+    );
+    assert!(!app.is_paired_now());
+    assert!(key_store.load_private_key().expect("key").is_none());
+    task.await.expect("server");
+
+    // Expired code.
+    let (expired_url, _rx, task) =
+        spawn_pair_server(410, json!({ "error": "pairing code expired" }).to_string()).await;
+    let err = app
+        .pair(&expired_url, "123456")
+        .await
+        .expect_err("expired code must fail");
+    assert!(err.contains("expired"), "message was {err}");
+    task.await.expect("server");
+
+    // Unreachable Hub.
+    let closed = TcpListener::bind("127.0.0.1:0").await.expect("ephemeral");
+    let closed_port = closed.local_addr().expect("addr").port();
+    drop(closed);
+    let err = app
+        .pair(&format!("http://127.0.0.1:{closed_port}"), "123456")
+        .await
+        .expect_err("unreachable Hub must fail");
+    assert!(err.contains("Could not reach the Hub"), "message was {err}");
+
+    // Successful pairing connects at once.
+    let ws_listener = TcpListener::bind("127.0.0.1:0").await.expect("ws listener");
+    let ws_port = ws_listener.local_addr().expect("addr").port();
+    let (base_url, request_rx, task) = spawn_pair_server(
+        200,
+        json!({
+            "machine_id": "m_pair_test",
+            "hub_id": "hub_main",
+            "name": "testhost",
+            "ws_url": format!("ws://127.0.0.1:{ws_port}/ws/node")
+        })
+        .to_string(),
+    )
+    .await;
+    app.pair(&base_url, " 123 456 ")
+        .await
+        .expect("pair succeeds");
+    let request = tokio::time::timeout(Duration::from_secs(2), request_rx)
+        .await
+        .expect("request timeout")
+        .expect("request");
+    assert_eq!(request["code"], "123456");
+    assert_eq!(request["hostname"], "testhost");
+    assert_eq!(request["platform"], "macos");
+    assert_eq!(request["pubkey"].as_str().expect("pubkey").len(), 43);
+    task.await.expect("pair server");
+
+    let (mut ws, status) =
+        accept_handshake(&ws_listener, "m_pair_test", "hub_main", "nonce_pair").await;
+    match status {
+        Frame::Status { paused, .. } => assert!(!paused),
+        other => panic!("expected status, got {other:?}"),
+    }
+    let snapshot = app.snapshot().await;
+    assert!(snapshot.paired);
+    assert_eq!(snapshot.hub_address.as_deref(), Some(base_url.as_str()));
+    assert!(app.is_paired_now());
+    assert!(key_store.load_private_key().expect("key").is_some());
+    assert!(paths.credentials_path.is_file());
+
+    // Unpair stops the node and removes local credentials and key.
+    app.unpair().await.expect("unpair");
+    let after = app.snapshot().await;
+    assert!(!after.paired);
+    assert_eq!(after.tray_state, "not_paired");
+    assert!(key_store.load_private_key().expect("key").is_none());
+    assert!(!paths.credentials_path.exists());
+    let closed = tokio::time::timeout(
+        Duration::from_secs(2),
+        recv_frame(&mut ws, Duration::from_secs(1)),
+    )
+    .await
+    .expect("timeout waiting for close");
+    assert!(closed.is_none());
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn pause_survives_restart_reports_status_and_only_resume_clears_it() {
+    let (_temp, paths, home, _project, fake_bin, control_dir) = create_paths("pause");
+    let key_store = Arc::new(FileKeyStore::new(paths.config_dir.join("node.key")));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+    let ws_port = listener.local_addr().expect("addr").port();
+    write_pairing(
+        &paths,
+        &key_store,
+        format!("ws://127.0.0.1:{ws_port}/ws/node"),
+    );
+
+    let make_app = || {
+        DesktopApp::new(test_config(
+            paths.clone(),
+            key_store.clone(),
+            home.clone(),
+            FakeRequester::granted(),
+            FakeAutostart::new(),
+            FakePicker::new(),
+            Some(default_search_path(&fake_bin)),
+            ScreenHostConfig::new(None, "ai.letsopen.tinybot.test")
+                .with_isolated_home_dir(control_dir.clone()),
+        ))
+    };
+
+    // First run: connect, Stop, status paused true.
+    let app1 = make_app();
+    app1.start().await.expect("start 1");
+    let (mut ws1, status1) = accept_handshake(&listener, "m_test", "hub_main", "n1").await;
+    assert!(matches!(status1, Frame::Status { paused: false, .. }));
+    assert!(!read_paused_file(&paths.paused_path));
+    app1.stop().await.expect("stop");
+    assert!(
+        wait_for_status_paused(&mut ws1, true, Duration::from_secs(2)).await,
+        "node did not send paused status after Stop"
+    );
+    let snapshot = app1.snapshot().await;
+    assert!(snapshot.paused);
+    assert_eq!(snapshot.tray_state, "paused");
+    assert!(read_paused_file(&paths.paused_path));
+    drop(ws1);
+    app1.shutdown().await;
+
+    // Second run (simulated app restart): starts paused, server sees paused true.
+    let app2 = make_app();
+    app2.start().await.expect("start 2");
+    let (mut ws2, status2) = accept_handshake(&listener, "m_test", "hub_main", "n2").await;
+    assert!(
+        matches!(status2, Frame::Status { paused: true, .. }),
+        "initial status after restart must be paused, got {status2:?}"
+    );
+    let snapshot = app2.snapshot().await;
+    assert!(snapshot.paused);
+    assert_eq!(snapshot.tray_state, "paused");
+    assert!(snapshot.connected);
+
+    // A call while paused gets the existing paused result and is not executed.
+    send_frame(
+        &mut ws2,
+        &call_frame("m_test", "run:while-paused", "sunny", "click", json!({})),
+    )
+    .await;
+    let results = wait_for_results(&mut ws2, &["run:while-paused"], Duration::from_secs(2)).await;
+    assert_eq!(results.len(), 1, "expected paused result");
+    assert_eq!(results[0].1, ResultStatus::Paused);
+    assert!(
+        results[0]
+            .2
+            .as_deref()
+            .is_some_and(|message| message.contains("paused"))
+    );
+
+    // Resume clears the pause, removes the persisted file and reports paused false.
+    app2.resume().await.expect("resume");
+    assert!(
+        wait_for_status_paused(&mut ws2, false, Duration::from_secs(2)).await,
+        "node did not send resumed status"
+    );
+    assert!(!read_paused_file(&paths.paused_path));
+    let resumed = app2.snapshot().await;
+    assert!(!resumed.paused);
+    assert_ne!(resumed.tray_state, "paused");
+
+    // A call after Resume reaches the policy, not the paused result.
+    send_frame(
+        &mut ws2,
+        &call_frame("m_test", "run:after-resume", "sunny", "click", json!({})),
+    )
+    .await;
+    let results = wait_for_results(&mut ws2, &["run:after-resume"], Duration::from_secs(2)).await;
+    assert_eq!(results.len(), 1, "expected rejected_local result");
+    assert_eq!(results[0].1, ResultStatus::RejectedLocal);
+    app2.shutdown().await;
+}
+
+#[tokio::test]
+async fn stop_kills_running_command_agent_and_fake_screen_driver_then_resume_restarts_driver() {
+    let (temp, paths, home, project, fake_bin, control_dir) = create_paths("stop");
+    let key_store = Arc::new(FileKeyStore::new(paths.config_dir.join("node.key")));
+
+    let cmd_pid_path = temp.path().join("cmd.pid");
+    let codex_pid_path = temp.path().join("codex.pid");
+    write_script(
+        &fake_bin.join("slowcmd"),
+        &format!(
+            "#!/bin/sh\nsleep 60 &\necho $! > '{}'\nwait\n",
+            cmd_pid_path.display()
+        ),
+    );
+    write_script(
+        &fake_bin.join("codex"),
+        &format!(
+            "#!/bin/sh\nsleep 60 &\necho $! > '{}'\nwait\n",
+            codex_pid_path.display()
+        ),
+    );
+
+    let settings = Settings {
+        limits: LimitsSettings { concurrency: 5 },
+        screen: ScreenSettings { enabled: true },
+        folders: vec![FolderSettings {
+            alias: "proj".to_string(),
+            path: project.to_string_lossy().into_owned(),
+            mode: FolderMode::Rw,
+        }],
+        run: RunSettings {
+            enabled: true,
+            allow: vec!["slowcmd".to_string()],
+            timeout_min: 10,
+        },
+        agents: AgentsSettings {
+            codex: true,
+            claude: false,
+            timeout_min: 30,
+        },
+    };
+    write_settings_atomic(&paths.settings_path, &settings).expect("write settings");
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+    let ws_port = listener.local_addr().expect("addr").port();
+    write_pairing(
+        &paths,
+        &key_store,
+        format!("ws://127.0.0.1:{ws_port}/ws/node"),
+    );
+
+    let app = DesktopApp::new(test_config(
+        paths.clone(),
+        key_store,
+        home,
+        FakeRequester::granted(),
+        FakeAutostart::new(),
+        FakePicker::new(),
+        Some(default_search_path(&fake_bin)),
+        ScreenHostConfig::new(None, "ai.letsopen.tinybot.test")
+            .with_isolated_home_dir(control_dir.clone()),
+    ));
+    app.start().await.expect("start");
+    let (mut ws, _status) = accept_handshake(&listener, "m_test", "hub_main", "n_stop").await;
+
+    wait_until_async(Duration::from_secs(5), || async {
+        app.snapshot().await.screen.state == "ready"
+    })
+    .await;
+    wait_until_async(Duration::from_secs(3), || async {
+        app.tools_snapshot()
+            .tools
+            .iter()
+            .any(|tool| tool.def.name == "run_script")
+    })
+    .await;
+
+    let events_path = control_dir.join("events.log");
+    let daemon_pid1: i32 = fs::read_to_string(&events_path)
+        .expect("events log")
+        .lines()
+        .find_map(|line| {
+            let rest = line.strip_prefix("daemon_start ")?;
+            rest.split_whitespace()
+                .find_map(|part| part.strip_prefix("pid=")?.parse::<i32>().ok())
+        })
+        .expect("daemon pid");
+
+    send_frame(
+        &mut ws,
+        &call_frame(
+            "m_test",
+            "run:cmd",
+            "sunny",
+            "run_exec",
+            json!({"cmd": "slowcmd", "args": [], "cwd": "proj:/"}),
+        ),
+    )
+    .await;
+    send_frame(
+        &mut ws,
+        &call_frame(
+            "m_test",
+            "run:codex",
+            "pip",
+            "agent_codex",
+            json!({"task": "say hi", "cwd": "proj:/"}),
+        ),
+    )
+    .await;
+    send_frame(
+        &mut ws,
+        &call_frame(
+            "m_test",
+            "run:screen",
+            "sunny",
+            "run_script",
+            json!({"sleep_ms": 5000}),
+        ),
+    )
+    .await;
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while (!cmd_pid_path.exists() || !codex_pid_path.exists()) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(cmd_pid_path.exists(), "fake command did not start");
+    assert!(codex_pid_path.exists(), "fake codex did not start");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        let events = fs::read_to_string(&events_path).unwrap_or_default();
+        if events.contains("tool_call run_script") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    wait_until_async(Duration::from_secs(3), || async {
+        let snapshot = app.snapshot().await;
+        snapshot.working_bots.contains(&"sunny".to_string())
+            && snapshot.working_bots.contains(&"pip".to_string())
+    })
+    .await;
+
+    let cmd_pid = read_pid_file(&cmd_pid_path);
+    let codex_pid = read_pid_file(&codex_pid_path);
+    assert!(pid_alive(cmd_pid));
+    assert!(pid_alive(codex_pid));
+    assert!(pid_alive(daemon_pid1));
+
+    let stopped_at = Instant::now();
+    app.stop().await.expect("stop");
+    let results = wait_for_results(
+        &mut ws,
+        &["run:cmd", "run:codex", "run:screen"],
+        Duration::from_secs(3),
+    )
+    .await;
+    assert!(
+        stopped_at.elapsed() < Duration::from_secs(3),
+        "Stop did not end running calls promptly"
+    );
+    assert_eq!(
+        results.len(),
+        3,
+        "expected paused results for all calls: {results:?}"
+    );
+    for (id, status, _) in &results {
+        assert_eq!(*status, ResultStatus::Paused, "call {id} was {status:?}");
+    }
+    wait_pid_dead(cmd_pid, "command grandchild").await;
+    wait_pid_dead(codex_pid, "codex grandchild").await;
+    wait_pid_dead(daemon_pid1, "fake screen driver daemon").await;
+    let snapshot = app.snapshot().await;
+    assert!(snapshot.paused);
+    assert_eq!(snapshot.screen.state, "off");
+
+    // Calls while paused get the paused result.
+    send_frame(
+        &mut ws,
+        &call_frame(
+            "m_test",
+            "run:while-paused-cmd",
+            "sunny",
+            "run_exec",
+            json!({"cmd": "slowcmd", "args": [], "cwd": "proj:/"}),
+        ),
+    )
+    .await;
+    let paused_results =
+        wait_for_results(&mut ws, &["run:while-paused-cmd"], Duration::from_secs(2)).await;
+    assert_eq!(paused_results.len(), 1);
+    assert_eq!(paused_results[0].1, ResultStatus::Paused);
+
+    // Resume starts a fresh screen driver generation.
+    app.resume().await.expect("resume");
+    assert!(
+        wait_for_status_paused(&mut ws, false, Duration::from_secs(2)).await,
+        "node did not report resumed"
+    );
+    wait_until_async(Duration::from_secs(5), || async {
+        app.snapshot().await.screen.state == "ready"
+    })
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut daemon_pids = Vec::new();
+    while Instant::now() < deadline {
+        daemon_pids = fs::read_to_string(&events_path)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| {
+                let rest = line.strip_prefix("daemon_start ")?;
+                rest.split_whitespace()
+                    .find_map(|part| part.strip_prefix("pid=")?.parse::<i32>().ok())
+            })
+            .collect();
+        if daemon_pids.len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        daemon_pids.len() >= 2,
+        "resume must start a new driver generation"
+    );
+    let daemon_pid2 = *daemon_pids.last().expect("second daemon pid");
+    assert!(pid_alive(daemon_pid2));
+
+    // Quit stops a running command and the new driver too.
+    fs::remove_file(&cmd_pid_path).expect("remove old pid file");
+    send_frame(
+        &mut ws,
+        &call_frame(
+            "m_test",
+            "run:quit",
+            "sunny",
+            "run_exec",
+            json!({"cmd": "slowcmd", "args": [], "cwd": "proj:/"}),
+        ),
+    )
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !cmd_pid_path.exists() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(cmd_pid_path.exists(), "command after resume did not start");
+    let quit_cmd_pid = read_pid_file(&cmd_pid_path);
+    assert!(pid_alive(quit_cmd_pid));
+
+    app.shutdown().await;
+    wait_pid_dead(quit_cmd_pid, "command after quit").await;
+    wait_pid_dead(daemon_pid2, "fake screen driver daemon after quit").await;
+}
+
+#[tokio::test]
+async fn each_setting_is_saved_by_atomic_writer_and_takes_effect() {
+    let (_temp, paths, home, _project, fake_bin, control_dir) = create_paths("settings");
+    let key_store = Arc::new(FileKeyStore::new(paths.config_dir.join("node.key")));
+    write_script(&fake_bin.join("codex"), "#!/bin/sh\nexit 0\n");
+    write_script(&fake_bin.join("claude"), "#!/bin/sh\nexit 0\n");
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+    let ws_port = listener.local_addr().expect("addr").port();
+    write_pairing(
+        &paths,
+        &key_store,
+        format!("ws://127.0.0.1:{ws_port}/ws/node"),
+    );
+    let autostart = FakeAutostart::new();
+    let app = DesktopApp::new(test_config(
+        paths.clone(),
+        key_store,
+        home,
+        FakeRequester::granted(),
+        Arc::clone(&autostart),
+        FakePicker::new(),
+        Some(default_search_path(&fake_bin)),
+        ScreenHostConfig::new(None, "ai.letsopen.tinybot.test")
+            .with_isolated_home_dir(control_dir.clone()),
+    ));
+    app.start().await.expect("start");
+    let (_ws, _status) = accept_handshake(&listener, "m_test", "hub_main", "n_settings").await;
+
+    let initial = app.snapshot().await;
+    assert!(!initial.settings_broken);
+    assert!(!initial.autostart_enabled);
+    assert!(initial.codex_found);
+    assert!(initial.claude_found);
+    let empty = app.tools_snapshot();
+    assert!(empty.tools.is_empty(), "all groups must start off");
+
+    let folder_ro = paths.config_dir.join("folder-ro");
+    let folder_rw = paths.config_dir.join("folder-rw");
+    fs::create_dir_all(&folder_ro).expect("ro folder");
+    fs::create_dir_all(&folder_rw).expect("rw folder");
+
+    // Screen, a read-only folder, enabled commands with no allowed names,
+    // Codex on and Claude off.
+    let first = Settings {
+        limits: LimitsSettings { concurrency: 2 },
+        screen: ScreenSettings { enabled: true },
+        folders: vec![FolderSettings {
+            alias: "docs".to_string(),
+            path: folder_ro.to_string_lossy().into_owned(),
+            mode: FolderMode::Ro,
+        }],
+        run: RunSettings {
+            enabled: true,
+            allow: Vec::new(),
+            timeout_min: 10,
+        },
+        agents: AgentsSettings {
+            codex: true,
+            claude: false,
+            timeout_min: 30,
+        },
+    };
+    app.save_settings(&first, false)
+        .expect("save first settings");
+    let stored = load_settings(&paths.settings_path);
+    assert!(stored.valid);
+    assert_eq!(stored.settings, first);
+    let names: Vec<String> = app
+        .tools_snapshot()
+        .tools
+        .into_iter()
+        .map(|tool| tool.def.name)
+        .collect();
+    assert!(names.contains(&"fs_list".to_string()));
+    assert!(names.contains(&"fs_read".to_string()));
+    assert!(!names.contains(&"fs_write".to_string()));
+    assert!(!names.contains(&"run_exec".to_string()));
+    assert!(names.contains(&"agent_codex".to_string()));
+    assert!(!names.contains(&"agent_claude".to_string()));
+    wait_until_async(Duration::from_secs(5), || async {
+        app.snapshot().await.screen.state == "ready"
+    })
+    .await;
+    let events_path = control_dir.join("events.log");
+    let daemon_pid: i32 = fs::read_to_string(&events_path)
+        .expect("events log")
+        .lines()
+        .find_map(|line| {
+            let rest = line.strip_prefix("daemon_start ")?;
+            rest.split_whitespace()
+                .find_map(|part| part.strip_prefix("pid=")?.parse::<i32>().ok())
+        })
+        .expect("daemon pid");
+
+    // Read-write folder, allowed command name, Claude on.
+    let second = Settings {
+        folders: vec![FolderSettings {
+            alias: "docs".to_string(),
+            path: folder_rw.to_string_lossy().into_owned(),
+            mode: FolderMode::Rw,
+        }],
+        run: RunSettings {
+            enabled: true,
+            allow: vec!["git".to_string()],
+            timeout_min: 10,
+        },
+        agents: AgentsSettings {
+            codex: true,
+            claude: true,
+            timeout_min: 30,
+        },
+        ..first.clone()
+    };
+    app.save_settings(&second, false)
+        .expect("save second settings");
+    let stored = load_settings(&paths.settings_path);
+    assert!(stored.valid);
+    assert_eq!(stored.settings, second);
+    let names: Vec<String> = app
+        .tools_snapshot()
+        .tools
+        .into_iter()
+        .map(|tool| tool.def.name)
+        .collect();
+    assert!(names.contains(&"fs_write".to_string()));
+    assert!(names.contains(&"run_exec".to_string()));
+    assert!(names.contains(&"agent_claude".to_string()));
+
+    // Turn everything back off; the daemon stops too.
+    let third = Settings::default();
+    app.save_settings(&third, false).expect("save off settings");
+    let stored = load_settings(&paths.settings_path);
+    assert!(stored.valid);
+    assert_eq!(stored.settings, third);
+    assert!(app.tools_snapshot().tools.is_empty());
+    wait_until_async(Duration::from_secs(5), || async {
+        app.snapshot().await.screen.state == "off"
+    })
+    .await;
+    wait_pid_dead(daemon_pid, "fake screen driver daemon after screen off").await;
+
+    // Start at login is off by default and toggles through the injected manager.
+    assert!(!app.snapshot().await.autostart_enabled);
+    app.set_autostart(true).expect("enable autostart");
+    assert!(app.snapshot().await.autostart_enabled);
+    assert!(autostart.enabled.load(Ordering::SeqCst));
+    app.set_autostart(false).expect("disable autostart");
+    assert!(!app.snapshot().await.autostart_enabled);
+    assert!(!autostart.enabled.load(Ordering::SeqCst));
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn screen_permission_buttons_call_existing_request_functions_and_refresh() {
+    let (_temp, paths, home, _project, fake_bin, control_dir) = create_paths("permissions");
+    let key_store = Arc::new(FileKeyStore::new(paths.config_dir.join("node.key")));
+    let requester = FakeRequester::missing();
+    requester.set_grant_on_request(true);
+    let app = DesktopApp::new(test_config(
+        paths,
+        key_store,
+        home,
+        Arc::clone(&requester),
+        FakeAutostart::new(),
+        FakePicker::new(),
+        Some(default_search_path(&fake_bin)),
+        ScreenHostConfig::new(None, "ai.letsopen.tinybot.test").with_isolated_home_dir(control_dir),
+    ));
+    app.start().await.expect("start unpaired");
+    let initial = app.snapshot().await;
+    assert!(initial.is_macos);
+    assert!(!initial.permissions.accessibility);
+    assert!(!initial.permissions.screen_recording);
+
+    let after_ax = app.request_accessibility();
+    assert!(after_ax.accessibility);
+    assert_eq!(requester.accessibility_requests.load(Ordering::SeqCst), 1);
+    let snap = app.snapshot().await;
+    assert!(snap.permissions.accessibility);
+    assert!(!snap.permissions.screen_recording);
+
+    let after_sr = app.request_screen_recording();
+    assert!(after_sr.screen_recording);
+    assert_eq!(
+        requester.screen_recording_requests.load(Ordering::SeqCst),
+        1
+    );
+    let snap = app.snapshot().await;
+    assert!(snap.permissions.accessibility && snap.permissions.screen_recording);
+
+    let refreshed = app.refresh_permissions();
+    assert!(refreshed.accessibility && refreshed.screen_recording);
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn broken_settings_are_shown_closed_and_never_overwritten_without_confirmation() {
+    let (_temp, paths, home, _project, fake_bin, control_dir) = create_paths("broken");
+    let key_store = Arc::new(FileKeyStore::new(paths.config_dir.join("node.key")));
+    fs::create_dir_all(&paths.config_dir).expect("config dir");
+    let broken_text = "screen = [not valid toml\n";
+    fs::write(&paths.settings_path, broken_text).expect("write broken settings");
+
+    let make_app = || {
+        DesktopApp::new(test_config(
+            paths.clone(),
+            key_store.clone(),
+            home.clone(),
+            FakeRequester::granted(),
+            FakeAutostart::new(),
+            FakePicker::new(),
+            Some(default_search_path(&fake_bin)),
+            ScreenHostConfig::new(None, "ai.letsopen.tinybot.test")
+                .with_isolated_home_dir(control_dir.clone()),
+        ))
+    };
+    let app = make_app();
+    app.start().await.expect("start unpaired");
+    let snapshot = app.snapshot().await;
+    assert!(snapshot.settings_broken);
+    assert!(snapshot.settings_error.is_some());
+    assert_eq!(snapshot.settings, Settings::default());
+    assert!(app.tools_snapshot().tools.is_empty());
+
+    let desired = Settings {
+        screen: ScreenSettings { enabled: true },
+        ..Default::default()
+    };
+    let err = app
+        .save_settings(&desired, false)
+        .expect_err("broken file must not be overwritten without confirmation");
+    assert!(err.starts_with(BROKEN_SETTINGS_PREFIX), "error was {err}");
+    assert_eq!(
+        fs::read_to_string(&paths.settings_path).expect("broken file still there"),
+        broken_text
+    );
+
+    app.save_settings(&desired, true)
+        .expect("confirmed overwrite");
+    let snapshot = app.snapshot().await;
+    assert!(!snapshot.settings_broken);
+    assert!(snapshot.settings.screen.enabled);
+    assert_eq!(load_settings(&paths.settings_path).settings, desired);
+
+    // Break it again, then Reload reflects the file as it stands.
+    fs::write(&paths.settings_path, broken_text).expect("break again");
+    app.reload_settings();
+    let snapshot = app.snapshot().await;
+    assert!(snapshot.settings_broken);
+    assert_eq!(snapshot.settings, Settings::default());
+
+    // Fix it by hand and Reload shows the valid settings.
+    write_settings_atomic(&paths.settings_path, &desired).expect("fix settings");
+    app.reload_settings();
+    let snapshot = app.snapshot().await;
+    assert!(!snapshot.settings_broken);
+    assert_eq!(snapshot.settings, desired);
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn recent_activity_reads_newest_200_and_skips_damaged_lines() {
+    let (_temp, paths, home, _project, fake_bin, control_dir) = create_paths("activity");
+    let key_store = Arc::new(FileKeyStore::new(paths.config_dir.join("node.key")));
+    fs::create_dir_all(&paths.config_dir).expect("config dir");
+    let mut content = String::new();
+    content.push_str("not json at all\n");
+    for index in 0..205u64 {
+        let record = AuditRecord {
+            timestamp: 1000 + index,
+            bot: format!("bot_{}", index % 3),
+            origin: Origin::Chat,
+            call_id: format!("run:{index}"),
+            tool: format!("tool_{index}"),
+            argument_summary: "{}".to_string(),
+            local_decision: "allow".to_string(),
+            result: if index % 2 == 0 {
+                "ok"
+            } else {
+                "rejected_local"
+            }
+            .to_string(),
+            duration_ms: index,
+            error: None,
+        };
+        content.push_str(&serde_json::to_string(&record).expect("json"));
+        content.push('\n');
+        if index == 7 {
+            content.push_str("{truncated line\n");
+        }
+    }
+    content.push_str("{\"timestamp\":\"wrong type\"}\n");
+    fs::write(&paths.audit_path, content).expect("write audit");
+
+    let app = DesktopApp::new(test_config(
+        paths,
+        key_store,
+        home,
+        FakeRequester::granted(),
+        FakeAutostart::new(),
+        FakePicker::new(),
+        Some(default_search_path(&fake_bin)),
+        ScreenHostConfig::new(None, "ai.letsopen.tinybot.test").with_isolated_home_dir(control_dir),
+    ));
+    let activity = app.recent_activity().expect("read activity");
+    assert_eq!(activity.len(), 200);
+    assert_eq!(activity[0].timestamp_ms, 1000 + 204);
+    assert_eq!(activity[0].bot, "bot_0");
+    assert_eq!(activity[0].tool, "tool_204");
+    assert_eq!(activity[0].result, "ok");
+    assert!(
+        activity
+            .windows(2)
+            .all(|pair| pair[0].timestamp_ms > pair[1].timestamp_ms),
+        "activity must be newest first"
+    );
+    assert_eq!(activity.last().expect("oldest kept").timestamp_ms, 1005);
+    app.shutdown().await;
+}

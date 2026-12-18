@@ -336,6 +336,12 @@ impl ScreenHost {
         self.inner.requester.snapshot()
     }
 
+    /// Plain reason why the configured driver binary cannot be found, if any.
+    /// This does not spawn the daemon or prompt for permissions.
+    pub fn driver_error(&self) -> Option<String> {
+        resolve_binary(&self.inner.config).err()
+    }
+
     /// Explicit tray request for Accessibility. Never called during start-up.
     pub fn request_accessibility(&self) -> PermissionsSnapshot {
         let snapshot = self.inner.requester.request_accessibility();

@@ -1,0 +1,903 @@
+//! Desktop app state and behavior behind the thin Tauri commands.
+//!
+//! One `DesktopApp` owns the live permission engine, native and screen
+//! executors, embedded cua host, node handle, per-machine pause state, settings
+//! writer, recent activity reader and login-item switch. Everything here is
+//! testable with temporary directories, a file key store, fake Hub and a fake
+//! `cua-driver`.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+
+use serde::Serialize;
+use tinybot_protocol::Platform;
+
+use crate::NODE_VERSION;
+use crate::audit::{AuditLog, AuditRecord};
+use crate::autostart::{Autostart, system_autostart};
+use crate::client::NodeMetrics;
+use crate::clock::{Clock, SystemClock};
+use crate::executor::ToolExecutor;
+use crate::executors::{AppExecutor, LocalExecutor};
+use crate::identity::{FallbackKeyStore, KeyStore};
+use crate::pairing::{PairingError, PairingManager, read_credentials_file};
+use crate::permissions::engine::default_home_dir;
+use crate::permissions::settings::{
+    Settings, SettingsWriteError, load_settings, write_settings_atomic,
+};
+use crate::permissions::{EngineOptions, PermissionEngine};
+use crate::picker::{FolderPicker, system_folder_picker};
+use crate::policy::LocalPolicy;
+use crate::proxy::ProxyMode;
+use crate::screen::{
+    PermissionRequester, PermissionsSnapshot, ScreenExecutor, ScreenHost, ScreenHostConfig,
+    ScreenState,
+};
+use crate::service::{DesktopNodeHandle, ServiceConfig};
+use crate::tray::{TrayModel, build_tray_model};
+
+pub const BROKEN_SETTINGS_PREFIX: &str = "broken_settings:";
+pub const ACTIVITY_LIMIT: usize = 200;
+pub const THIRD_PARTY_NOTICES: &str = include_str!("../THIRD_PARTY_NOTICES.md");
+pub const UNPAIR_CONFIRMATION: &str = "Unpair this computer? tinyBot will stop the node and remove its local credentials. Also remove this computer in the tinyBot web app; otherwise it will stay listed there.";
+
+#[derive(Debug, Clone)]
+pub struct AppPaths {
+    pub config_dir: PathBuf,
+    pub settings_path: PathBuf,
+    pub credentials_path: PathBuf,
+    pub audit_path: PathBuf,
+    pub paused_path: PathBuf,
+}
+
+impl AppPaths {
+    pub fn in_dir(config_dir: impl Into<PathBuf>) -> Self {
+        let config_dir = config_dir.into();
+        Self {
+            settings_path: config_dir.join("settings.toml"),
+            credentials_path: config_dir.join("credentials.json"),
+            audit_path: config_dir.join("audit.jsonl"),
+            paused_path: config_dir.join("paused"),
+            config_dir,
+        }
+    }
+
+    pub fn system() -> Self {
+        let settings = crate::permissions::default_settings_path()
+            .unwrap_or_else(|| PathBuf::from("settings.toml"));
+        let dir = settings
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let mut paths = Self::in_dir(dir);
+        paths.settings_path = settings;
+        paths
+    }
+
+    pub fn fallback_key_path(&self) -> PathBuf {
+        self.config_dir.join("node.key")
+    }
+}
+
+pub struct DesktopAppConfig {
+    pub paths: AppPaths,
+    pub key_store: Arc<dyn KeyStore>,
+    pub audit_clock: Arc<dyn Clock>,
+    pub home_dir: Option<PathBuf>,
+    pub start_settings_watcher: bool,
+    pub program_search_path: Option<OsString>,
+    pub screen_host_config: ScreenHostConfig,
+    pub permission_requester: Option<Arc<dyn PermissionRequester>>,
+    pub autostart: Arc<dyn Autostart>,
+    pub folder_picker: Arc<dyn FolderPicker>,
+    pub platform: Platform,
+    pub proxy_mode: ProxyMode,
+    pub hostname: Option<String>,
+}
+
+impl DesktopAppConfig {
+    /// Production configuration using this computer's standard app-data path,
+    /// OS keychain with 0600 file fallback, system picker and login item.
+    pub fn system() -> Self {
+        let paths = AppPaths::system();
+        let key_store: Arc<dyn KeyStore> =
+            Arc::new(FallbackKeyStore::system(paths.fallback_key_path()));
+        Self {
+            paths,
+            key_store,
+            audit_clock: Arc::new(SystemClock),
+            home_dir: default_home_dir(),
+            start_settings_watcher: true,
+            program_search_path: None,
+            screen_host_config: ScreenHostConfig::default(),
+            permission_requester: None,
+            autostart: system_autostart(),
+            folder_picker: system_folder_picker(),
+            platform: crate::current_platform(),
+            proxy_mode: ProxyMode::Auto,
+            hostname: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PermissionsView {
+    pub accessibility: bool,
+    pub screen_recording: bool,
+}
+
+impl From<PermissionsSnapshot> for PermissionsView {
+    fn from(value: PermissionsSnapshot) -> Self {
+        Self {
+            accessibility: value.accessibility,
+            screen_recording: value.screen_recording,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ScreenView {
+    pub state: String,
+    pub reason: Option<String>,
+    pub driver_problem: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ActivityItem {
+    pub timestamp_ms: u64,
+    pub bot: String,
+    pub tool: String,
+    pub result: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AboutInfo {
+    pub version: String,
+    pub notices: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AppSnapshot {
+    pub version: String,
+    pub platform: String,
+    pub is_macos: bool,
+    pub paired: bool,
+    pub connected: bool,
+    pub paused: bool,
+    pub working_bots: Vec<String>,
+    pub tray_state: String,
+    pub tray_text: String,
+    pub tray_detail: Option<String>,
+    pub hub_address: Option<String>,
+    pub machine_id: Option<String>,
+    pub hostname: Option<String>,
+    pub settings: Settings,
+    pub settings_broken: bool,
+    pub settings_error: Option<String>,
+    pub screen: ScreenView,
+    pub permissions: PermissionsView,
+    pub codex_found: bool,
+    pub claude_found: bool,
+    pub autostart_enabled: bool,
+}
+
+pub struct DesktopApp {
+    paths: AppPaths,
+    key_store: Arc<dyn KeyStore>,
+    clock: Arc<dyn Clock>,
+    engine: Arc<PermissionEngine>,
+    native: Arc<LocalExecutor>,
+    screen_host: Arc<ScreenHost>,
+    app_executor: Arc<dyn ToolExecutor>,
+    audit: Arc<AuditLog>,
+    paused: AtomicBool,
+    paired: AtomicBool,
+    node: StdMutex<Option<DesktopNodeHandle>>,
+    platform: Platform,
+    proxy_mode: ProxyMode,
+    hostname: Option<String>,
+    autostart: Arc<dyn Autostart>,
+    folder_picker: Arc<dyn FolderPicker>,
+    shutdown_started: AtomicBool,
+}
+
+impl DesktopApp {
+    pub fn new(config: DesktopAppConfig) -> Self {
+        let mut engine_options =
+            EngineOptions::new(&config.paths.settings_path).with_home_dir(config.home_dir.clone());
+        if !config.start_settings_watcher {
+            engine_options = engine_options.without_watcher();
+        }
+        let engine = Arc::new(PermissionEngine::with_options(engine_options));
+        let native = Arc::new(match &config.program_search_path {
+            Some(path) => LocalExecutor::from_engine_with_search_path(&engine, path.clone()),
+            None => LocalExecutor::from_engine(&engine),
+        });
+        let screen_host = match &config.permission_requester {
+            Some(requester) => ScreenHost::with_permission_requester(
+                Arc::clone(&engine),
+                config.screen_host_config.clone(),
+                Arc::clone(requester),
+            ),
+            None => ScreenHost::new(Arc::clone(&engine), config.screen_host_config.clone()),
+        };
+        let native_executor: Arc<dyn ToolExecutor> = native.clone();
+        let screen_executor: Arc<dyn ToolExecutor> = ScreenExecutor::new(Arc::clone(&screen_host));
+        let app_executor: Arc<dyn ToolExecutor> =
+            Arc::new(AppExecutor::new(native_executor, screen_executor));
+        let audit = Arc::new(AuditLog::new(
+            config.paths.audit_path.clone(),
+            config.audit_clock.clone(),
+        ));
+        let paused = read_paused_file(&config.paths.paused_path);
+        Self {
+            paths: config.paths,
+            key_store: config.key_store,
+            clock: config.audit_clock,
+            engine,
+            native,
+            screen_host,
+            app_executor,
+            audit,
+            paused: AtomicBool::new(paused),
+            paired: AtomicBool::new(false),
+            node: StdMutex::new(None),
+            platform: config.platform,
+            proxy_mode: config.proxy_mode,
+            hostname: config.hostname,
+            autostart: config.autostart,
+            folder_picker: config.folder_picker,
+            shutdown_started: AtomicBool::new(false),
+        }
+    }
+
+    pub fn system() -> Self {
+        Self::new(DesktopAppConfig::system())
+    }
+
+    pub fn paths(&self) -> &AppPaths {
+        &self.paths
+    }
+
+    /// App start-up: restore the persisted pause state, start the node and
+    /// embedded cua host when this computer is paired.
+    pub async fn start(&self) -> Result<(), String> {
+        let paused = read_paused_file(&self.paths.paused_path);
+        self.paused.store(paused, Ordering::SeqCst);
+        self.screen_host.set_paused(paused);
+
+        let credentials = read_credentials_file(&self.paths.credentials_path)
+            .map_err(|err| format!("could not read local pairing: {err}"))?;
+        let has_key = self
+            .key_store
+            .load_private_key()
+            .map_err(|err| format!("could not read this computer's pairing key: {err}"))?
+            .is_some();
+        let paired = credentials.is_some() && has_key;
+        self.paired.store(paired, Ordering::SeqCst);
+        if paired {
+            self.start_node().await?;
+            self.screen_host.set_paused(paused);
+            self.screen_host.start();
+        }
+        Ok(())
+    }
+
+    async fn start_node(&self) -> Result<(), String> {
+        let old = {
+            let mut guard = self
+                .node
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.take()
+        };
+        if let Some(old) = old {
+            old.stop().await;
+        }
+        let policy: Arc<dyn LocalPolicy> = self.engine.clone();
+        let mut config = ServiceConfig::new(
+            self.paths.credentials_path.clone(),
+            Arc::clone(&self.key_store),
+            policy,
+            Arc::clone(&self.app_executor),
+            Arc::clone(&self.audit),
+        );
+        config.proxy_mode = self.proxy_mode.clone();
+        config.platform = self.platform;
+        config.paused = self.paused.load(Ordering::SeqCst);
+        let handle = DesktopNodeHandle::start(config)
+            .await
+            .map_err(|err| format!("could not start the node: {err}"))?;
+        if !handle.is_running() {
+            return Err("Could not load this computer's pairing key. Pair again.".to_string());
+        }
+        let mut guard = self
+            .node
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some(handle);
+        Ok(())
+    }
+
+    async fn shutdown_node(&self) {
+        let handle = {
+            let mut guard = self
+                .node
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.take()
+        };
+        if let Some(handle) = handle {
+            handle.stop().await;
+        }
+    }
+
+    /// Pair from the Hub address and one-time code shown in the web app, save
+    /// the key and credentials locally, then connect at once.
+    pub async fn pair(&self, hub_address: &str, code: &str) -> Result<(), String> {
+        if self.is_paired_now() {
+            return Err(
+                "This computer is already paired. Unpair it first to pair again.".to_string(),
+            );
+        }
+        let base_url = normalize_hub_address(hub_address)?;
+        let code = normalize_pairing_code(code);
+        if code.is_empty() {
+            return Err("Enter the pairing code shown in the tinyBot web app.".to_string());
+        }
+        let hostname = self.hostname.clone().unwrap_or_else(system_hostname);
+        let manager = PairingManager::new(
+            &base_url,
+            Arc::clone(&self.key_store),
+            &self.paths.credentials_path,
+            Arc::clone(&self.clock),
+        );
+        manager
+            .pair_with_code(&code, self.platform, &hostname)
+            .await
+            .map_err(|err| friendly_pairing_error(err, &base_url))?;
+        self.paired.store(true, Ordering::SeqCst);
+        if let Err(err) = self.start_node().await {
+            let _ = manager.unpair();
+            self.paired.store(false, Ordering::SeqCst);
+            return Err(err);
+        }
+        self.screen_host
+            .set_paused(self.paused.load(Ordering::SeqCst));
+        self.screen_host.start();
+        Ok(())
+    }
+
+    /// Unpair: stop the node and embedded driver, then delete the local key and
+    /// credentials. The caller confirms first that the Hub entry should also be
+    /// removed in the web app.
+    pub async fn unpair(&self) -> Result<(), String> {
+        self.shutdown_node().await;
+        self.screen_host.shutdown().await;
+        let manager = PairingManager::new(
+            "http://localhost",
+            Arc::clone(&self.key_store),
+            &self.paths.credentials_path,
+            Arc::clone(&self.clock),
+        );
+        manager
+            .unpair()
+            .map_err(|err| format!("could not remove local pairing: {err}"))?;
+        self.paired.store(false, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Stop: kill everything running on this computer at once (commands,
+    /// Codex, Claude and the screen driver) and pause until Resume.
+    pub async fn stop(&self) -> Result<(), String> {
+        self.apply_paused(true)?;
+        Ok(())
+    }
+
+    /// Resume is the only way to clear the pause; it is available only from
+    /// this computer and survives an app restart until pressed.
+    pub async fn resume(&self) -> Result<(), String> {
+        self.apply_paused(false)?;
+        Ok(())
+    }
+
+    fn apply_paused(&self, paused: bool) -> Result<(), String> {
+        self.paused.store(paused, Ordering::SeqCst);
+        write_paused_file(&self.paths.paused_path, paused)
+            .map_err(|err| format!("could not save the pause state: {err}"))?;
+        {
+            let guard = self
+                .node
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(node) = guard.as_ref() {
+                node.set_paused(paused);
+            }
+        }
+        if paused {
+            self.screen_host.stop_now();
+        } else {
+            self.screen_host.set_paused(false);
+        }
+        Ok(())
+    }
+
+    pub fn save_settings(&self, settings: &Settings, overwrite_broken: bool) -> Result<(), String> {
+        let view = self.settings_view();
+        if view.broken && !overwrite_broken {
+            let reason = view.error.clone().unwrap_or_default();
+            return Err(format!(
+                "{BROKEN_SETTINGS_PREFIX} settings.toml is broken and was not changed: {reason}"
+            ));
+        }
+        write_settings_atomic(&self.paths.settings_path, settings).map_err(|err| match err {
+            SettingsWriteError::Invalid(reason) => format!("Settings were not saved: {reason}"),
+            other => format!("Settings were not saved: {other}"),
+        })?;
+        self.engine.reload_settings();
+        Ok(())
+    }
+
+    pub fn reload_settings(&self) {
+        self.engine.reload_settings();
+    }
+
+    /// The tools currently open locally (tests and diagnostics).
+    pub fn tools_snapshot(&self) -> crate::policy::ToolSnapshot {
+        self.engine.snapshot()
+    }
+
+    pub fn refresh_permissions(&self) -> PermissionsView {
+        self.screen_host.refresh_permissions().into()
+    }
+
+    pub fn request_accessibility(&self) -> PermissionsView {
+        self.screen_host.request_accessibility().into()
+    }
+
+    pub fn request_screen_recording(&self) -> PermissionsView {
+        self.screen_host.request_screen_recording().into()
+    }
+
+    pub fn set_autostart(&self, enabled: bool) -> Result<(), String> {
+        self.autostart.set_enabled(enabled)
+    }
+
+    pub async fn pick_folder(&self) -> Result<Option<String>, String> {
+        let picker = Arc::clone(&self.folder_picker);
+        tokio::task::spawn_blocking(move || picker.pick_folder())
+            .await
+            .map_err(|err| format!("Folder picker failed: {err}"))?
+    }
+
+    pub fn recent_activity(&self) -> Result<Vec<ActivityItem>, String> {
+        let records = self
+            .audit
+            .recent(ACTIVITY_LIMIT)
+            .map_err(|err| format!("Could not read recent activity: {err}"))?;
+        Ok(records.into_iter().map(activity_item).collect())
+    }
+
+    pub fn about(&self) -> AboutInfo {
+        AboutInfo {
+            version: NODE_VERSION.to_string(),
+            notices: THIRD_PARTY_NOTICES.to_string(),
+        }
+    }
+
+    pub fn tray_model(&self) -> TrayModel {
+        let paired = self.is_paired_now();
+        let paused = self.paused.load(Ordering::SeqCst);
+        let metrics = self.current_metrics();
+        let connected = metrics
+            .as_ref()
+            .is_some_and(|metrics| metrics.connected.load(Ordering::SeqCst));
+        let working_bots = if connected {
+            metrics
+                .as_ref()
+                .map(|metrics| metrics.active_bots())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        build_tray_model(paired, paused, connected, &working_bots)
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
+    pub fn is_paired_now(&self) -> bool {
+        if !self.paired.load(Ordering::SeqCst) {
+            return false;
+        }
+        if !self.paths.credentials_path.is_file() {
+            self.paired.store(false, Ordering::SeqCst);
+            return false;
+        }
+        if self
+            .current_metrics()
+            .is_some_and(|metrics| metrics.revoked.load(Ordering::SeqCst))
+        {
+            self.paired.store(false, Ordering::SeqCst);
+            return false;
+        }
+        true
+    }
+
+    fn current_metrics(&self) -> Option<Arc<NodeMetrics>> {
+        let guard = self
+            .node
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.as_ref().and_then(|node| node.metrics())
+    }
+
+    fn settings_view(&self) -> SettingsView {
+        let exists = self.paths.settings_path.exists();
+        if !exists {
+            return SettingsView {
+                settings: Settings::default(),
+                broken: false,
+                error: None,
+            };
+        }
+        let state = load_settings(&self.paths.settings_path);
+        if state.valid {
+            SettingsView {
+                settings: state.settings,
+                broken: false,
+                error: None,
+            }
+        } else {
+            SettingsView {
+                settings: Settings::default(),
+                broken: true,
+                error: state.reason,
+            }
+        }
+    }
+
+    fn screen_view(&self) -> ScreenView {
+        let status = self.screen_host.status();
+        let (state, reason) = match &status.state {
+            ScreenState::Off => ("off", None),
+            ScreenState::Starting => ("starting", None),
+            ScreenState::Ready => ("ready", None),
+            ScreenState::NeedsPermission => (
+                "needs_permission",
+                Some("macOS permissions are missing".to_string()),
+            ),
+            ScreenState::Failed { reason } => ("failed", Some(reason.clone())),
+        };
+        let driver_problem = match &status.state {
+            ScreenState::Failed { reason } => Some(reason.clone()),
+            _ => self.screen_host.driver_error(),
+        };
+        ScreenView {
+            state: state.to_string(),
+            reason,
+            driver_problem,
+        }
+    }
+
+    pub async fn snapshot(&self) -> AppSnapshot {
+        let credentials = read_credentials_file(&self.paths.credentials_path)
+            .ok()
+            .flatten();
+        let paired = self.is_paired_now() && credentials.is_some();
+        let metrics = self.current_metrics();
+        let connected = metrics
+            .as_ref()
+            .is_some_and(|metrics| metrics.connected.load(Ordering::SeqCst));
+        let working_bots = if connected {
+            metrics
+                .as_ref()
+                .map(|metrics| metrics.active_bots())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let paused = self.paused.load(Ordering::SeqCst);
+        let tray = build_tray_model(paired, paused, connected, &working_bots);
+        let settings = self.settings_view();
+        let permissions = self.screen_host.platform_permissions();
+        let codex_found = self.native.program_found("codex").await;
+        let claude_found = self.native.program_found("claude").await;
+        let autostart_enabled = self.autostart.is_enabled().unwrap_or(false);
+        AppSnapshot {
+            version: NODE_VERSION.to_string(),
+            platform: platform_key(self.platform).to_string(),
+            is_macos: self.platform == Platform::Macos,
+            paired,
+            connected,
+            paused,
+            working_bots,
+            tray_state: tray.state.key().to_string(),
+            tray_text: tray.status_text,
+            tray_detail: tray.detail_text,
+            hub_address: credentials.as_ref().map(|creds| creds.hub_url.clone()),
+            machine_id: credentials.as_ref().map(|creds| creds.machine_id.clone()),
+            hostname: credentials
+                .as_ref()
+                .map(|creds| creds.hostname.clone())
+                .or_else(|| self.hostname.clone()),
+            settings: settings.settings,
+            settings_broken: settings.broken,
+            settings_error: settings.error,
+            screen: self.screen_view(),
+            permissions: permissions.into(),
+            codex_found,
+            claude_found,
+            autostart_enabled,
+        }
+    }
+
+    /// If the Hub revoked this computer, stop the node and embedded driver and
+    /// show it as not paired. Called by the tray poller.
+    pub async fn reconcile_revocation(&self) {
+        let revoked = self
+            .current_metrics()
+            .is_some_and(|metrics| metrics.revoked.load(Ordering::SeqCst));
+        if revoked && self.paired.load(Ordering::SeqCst) {
+            self.paired.store(false, Ordering::SeqCst);
+            self.shutdown_node().await;
+            self.screen_host.shutdown().await;
+        }
+    }
+
+    /// Quit: stop the node and embedded driver, including every child process.
+    /// Does not change the persisted pause state.
+    pub async fn shutdown(&self) {
+        if self.shutdown_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.shutdown_node().await;
+        self.screen_host.shutdown().await;
+        // Give cancelled executor futures their reaper grace so a running
+        // command or agent child is killed and dropped before the process exits.
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    }
+}
+
+struct SettingsView {
+    settings: Settings,
+    broken: bool,
+    error: Option<String>,
+}
+
+fn activity_item(record: AuditRecord) -> ActivityItem {
+    ActivityItem {
+        timestamp_ms: record.timestamp,
+        bot: record.bot,
+        tool: record.tool,
+        result: record.result,
+        error: record.error,
+    }
+}
+
+fn platform_key(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Macos => "macos",
+        Platform::Windows => "windows",
+        Platform::Linux => "linux",
+    }
+}
+
+pub fn normalize_hub_address(input: &str) -> Result<String, String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err("Enter the Hub address, for example https://tinybot.example.com.".to_string());
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let url = url::Url::parse(&with_scheme).map_err(|_| {
+        "Enter a valid Hub address, for example https://tinybot.example.com.".to_string()
+    })?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("The Hub address must start with http:// or https://.".to_string());
+    }
+    if url.host_str().is_none() {
+        return Err(
+            "Enter a valid Hub address, for example https://tinybot.example.com.".to_string(),
+        );
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("The Hub address must not include a query string or fragment.".to_string());
+    }
+    Ok(with_scheme.trim_end_matches('/').to_string())
+}
+
+pub fn normalize_pairing_code(input: &str) -> String {
+    input
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_whitespace() && *ch != '-')
+        .collect::<String>()
+        .to_ascii_uppercase()
+}
+
+fn friendly_pairing_error(err: PairingError, hub_address: &str) -> String {
+    match err {
+        PairingError::InvalidCode => {
+            "Enter the pairing code shown in the tinyBot web app.".to_string()
+        }
+        PairingError::Expired => {
+            "That pairing code has expired. Create a new code in the tinyBot web app and try again."
+                .to_string()
+        }
+        PairingError::Http(_) => format!(
+            "Could not reach the Hub at {hub_address}. Check the address and your connection, then try again."
+        ),
+        PairingError::Hub { status, message } => {
+            if status == 410 {
+                "That pairing code has expired. Create a new code in the tinyBot web app and try again."
+                    .to_string()
+            } else if status == 401 || status == 409 {
+                "That pairing code is wrong or has already been used. Create a new code in the tinyBot web app and try again."
+                    .to_string()
+            } else if status == 429 {
+                "Too many pairing attempts. Wait a minute and try again.".to_string()
+            } else if status == 404 {
+                format!(
+                    "The Hub at {hub_address} did not accept pairing. Check the Hub address and try again."
+                )
+            } else {
+                format!("The Hub rejected pairing: {message}")
+            }
+        }
+        PairingError::InvalidResponse(_) => {
+            "The Hub returned an unexpected response. Check the Hub address and try again."
+                .to_string()
+        }
+        PairingError::KeyStore(err) => {
+            format!("Could not save this computer's pairing key: {err}")
+        }
+        PairingError::Io(err) => {
+            format!("Could not save this computer's pairing: {err}")
+        }
+        PairingError::Json(err) => {
+            format!("Could not save this computer's pairing: {err}")
+        }
+    }
+}
+
+pub fn read_paused_file(path: &Path) -> bool {
+    match fs::read_to_string(path) {
+        Ok(text) => matches!(text.trim(), "1" | "true" | "yes"),
+        Err(_) => false,
+    }
+}
+
+pub fn write_paused_file(path: &Path, paused: bool) -> io::Result<()> {
+    if paused {
+        crate::fsutil::write_private_file(path, b"1\n")
+    } else {
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+/// Suggests a plain folder alias from the folder's name, avoiding duplicates.
+pub fn suggest_folder_alias(path: &str, existing: &[String]) -> String {
+    let raw_name = Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("folder");
+    let mut base: String = raw_name
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    base = base.trim_matches(['-', '.']).to_string();
+    if base.is_empty() {
+        base = "folder".to_string();
+    }
+    if !existing.iter().any(|alias| alias == &base) {
+        return base;
+    }
+    for suffix in 2..1000 {
+        let candidate = format!("{base}-{suffix}");
+        if !existing.iter().any(|alias| alias == &candidate) {
+            return candidate;
+        }
+    }
+    base
+}
+
+fn system_hostname() -> String {
+    let from_env = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .filter(|value| !value.trim().is_empty());
+    if let Some(name) = from_env {
+        return name;
+    }
+    #[cfg(unix)]
+    {
+        let mut buf = [0u8; 256];
+        // SAFETY: `buf` is a valid writable buffer of the given length.
+        let rc = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) };
+        if rc == 0 {
+            let end = buf.iter().position(|byte| *byte == 0).unwrap_or(buf.len());
+            let name = String::from_utf8_lossy(&buf[..end]).trim().to_string();
+            if !name.is_empty() {
+                return name;
+            }
+        }
+    }
+    "computer".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hub_addresses_are_validated_and_normalized() {
+        assert_eq!(
+            normalize_hub_address(" https://tinybot.example.com/ ").expect("valid"),
+            "https://tinybot.example.com"
+        );
+        assert_eq!(
+            normalize_hub_address("tinybot.example.com").expect("scheme added"),
+            "https://tinybot.example.com"
+        );
+        assert_eq!(
+            normalize_hub_address("http://127.0.0.1:8787").expect("loopback"),
+            "http://127.0.0.1:8787"
+        );
+        assert!(normalize_hub_address("").is_err());
+        assert!(normalize_hub_address("ftp://example.com").is_err());
+        assert!(normalize_hub_address("https://example.com/path?x=1").is_err());
+    }
+
+    #[test]
+    fn pairing_codes_are_trimmed_grouped_and_uppercased() {
+        assert_eq!(normalize_pairing_code(" 123 456 "), "123456");
+        assert_eq!(normalize_pairing_code("abc-123"), "ABC123");
+        assert_eq!(normalize_pairing_code("   "), "");
+    }
+
+    #[test]
+    fn folder_alias_from_path_is_plain_and_unique() {
+        assert_eq!(
+            suggest_folder_alias("/Users/me/My Project!", &[]),
+            "My-Project"
+        );
+        assert_eq!(
+            suggest_folder_alias("/Users/me/My Project!", &["My-Project".to_string()]),
+            "My-Project-2"
+        );
+        assert_eq!(suggest_folder_alias("/", &[]), "folder");
+    }
+
+    #[test]
+    fn pause_file_round_trips_and_defaults_off() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("paused");
+        assert!(!read_paused_file(&path));
+        write_paused_file(&path, true).expect("pause");
+        assert!(read_paused_file(&path));
+        write_paused_file(&path, false).expect("resume");
+        assert!(!read_paused_file(&path));
+        assert!(!path.exists());
+    }
+}

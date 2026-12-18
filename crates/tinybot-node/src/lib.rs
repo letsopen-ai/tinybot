@@ -5,10 +5,12 @@
 //! `tauri-plugin-shell`.
 
 pub mod audit;
+pub mod autostart;
 pub mod client;
 pub mod clock;
 pub mod dedup;
 pub mod default_policy;
+pub mod desktop;
 pub mod executor;
 pub mod executors;
 pub mod fsutil;
@@ -16,10 +18,14 @@ pub mod gate;
 pub mod identity;
 pub mod pairing;
 pub mod permissions;
+pub mod picker;
 pub mod policy;
 pub mod proxy;
 pub mod screen;
 pub mod service;
+pub mod single_instance;
+pub mod tauri_app;
+pub mod tray;
 
 use tinybot_protocol::{Frame, Platform};
 
@@ -58,9 +64,7 @@ pub fn generate_context() -> tauri::Context<tauri::Wry> {
 
 /// Starts the single-process Tauri v2 desktop node application.
 pub fn run() {
-    tauri::Builder::default()
-        .run(generate_context())
-        .expect("error while running tinyBot desktop node");
+    tauri_app::run();
 }
 
 #[cfg(test)]

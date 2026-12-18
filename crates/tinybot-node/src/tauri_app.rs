@@ -1,0 +1,371 @@
+//! Thin Tauri v2 shell: commands forward to `DesktopApp`, tray menu refreshes
+//! from the pure tray model, and window/quit events keep one process alive.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use tauri::image::Image;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, WindowEvent};
+// The functions below stay intentionally tiny: each one reads arguments, calls
+// `DesktopApp`, and returns a fresh snapshot for the settings window.
+use crate::desktop::{AboutInfo, ActivityItem, AppSnapshot, DesktopApp};
+use crate::permissions::settings::Settings;
+use crate::single_instance::SingleInstance;
+use crate::tray::{TrayModel, tray_icon_rgba};
+
+pub struct AppState {
+    pub core: Arc<DesktopApp>,
+    pub runtime: tokio::runtime::Handle,
+    pub quitting: Arc<AtomicBool>,
+}
+
+#[tauri::command]
+async fn get_state(state: tauri::State<'_, AppState>) -> Result<AppSnapshot, String> {
+    let core = state.core.clone();
+    Ok(core.snapshot().await)
+}
+
+#[tauri::command]
+async fn pair(
+    state: tauri::State<'_, AppState>,
+    hub_address: String,
+    code: String,
+) -> Result<AppSnapshot, String> {
+    let core = state.core.clone();
+    core.pair(&hub_address, &code).await?;
+    Ok(core.snapshot().await)
+}
+
+#[tauri::command]
+async fn unpair(state: tauri::State<'_, AppState>) -> Result<AppSnapshot, String> {
+    let core = state.core.clone();
+    core.unpair().await?;
+    Ok(core.snapshot().await)
+}
+
+#[tauri::command]
+async fn stop(state: tauri::State<'_, AppState>) -> Result<AppSnapshot, String> {
+    let core = state.core.clone();
+    core.stop().await?;
+    Ok(core.snapshot().await)
+}
+
+#[tauri::command]
+async fn resume(state: tauri::State<'_, AppState>) -> Result<AppSnapshot, String> {
+    let core = state.core.clone();
+    core.resume().await?;
+    Ok(core.snapshot().await)
+}
+
+#[tauri::command]
+async fn save_settings(
+    state: tauri::State<'_, AppState>,
+    settings: Settings,
+    overwrite_broken: bool,
+) -> Result<AppSnapshot, String> {
+    let core = state.core.clone();
+    core.save_settings(&settings, overwrite_broken)?;
+    Ok(core.snapshot().await)
+}
+
+#[tauri::command]
+async fn reload_settings(state: tauri::State<'_, AppState>) -> Result<AppSnapshot, String> {
+    let core = state.core.clone();
+    core.reload_settings();
+    Ok(core.snapshot().await)
+}
+
+#[tauri::command]
+async fn refresh_permissions(state: tauri::State<'_, AppState>) -> Result<AppSnapshot, String> {
+    let core = state.core.clone();
+    let _ = core.refresh_permissions();
+    Ok(core.snapshot().await)
+}
+
+#[tauri::command]
+async fn request_accessibility(state: tauri::State<'_, AppState>) -> Result<AppSnapshot, String> {
+    let core = state.core.clone();
+    let _ = core.request_accessibility();
+    Ok(core.snapshot().await)
+}
+
+#[tauri::command]
+async fn request_screen_recording(
+    state: tauri::State<'_, AppState>,
+) -> Result<AppSnapshot, String> {
+    let core = state.core.clone();
+    let _ = core.request_screen_recording();
+    Ok(core.snapshot().await)
+}
+
+#[tauri::command]
+async fn set_autostart(
+    state: tauri::State<'_, AppState>,
+    enabled: bool,
+) -> Result<AppSnapshot, String> {
+    let core = state.core.clone();
+    core.set_autostart(enabled)?;
+    Ok(core.snapshot().await)
+}
+
+#[tauri::command]
+async fn pick_folder(state: tauri::State<'_, AppState>) -> Result<Option<String>, String> {
+    let core = state.core.clone();
+    core.pick_folder().await
+}
+
+#[tauri::command]
+fn recent_activity(state: tauri::State<'_, AppState>) -> Result<Vec<ActivityItem>, String> {
+    state.core.recent_activity()
+}
+
+#[tauri::command]
+fn get_about(state: tauri::State<'_, AppState>) -> Result<AboutInfo, String> {
+    Ok(state.core.about())
+}
+
+fn menu_status_text(model: &TrayModel) -> String {
+    match &model.detail_text {
+        Some(detail) => format!("{} — {}", model.status_text, detail),
+        None => model.status_text.clone(),
+    }
+}
+
+fn tray_image(model: &TrayModel) -> Image<'static> {
+    let (rgba, width, height) = tray_icon_rgba(model.state);
+    Image::new_owned(rgba, width, height)
+}
+
+fn show_settings_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        return;
+    }
+    if let Err(err) =
+        tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
+            .title("tinyBot")
+            .inner_size(960.0, 760.0)
+            .min_inner_size(560.0, 480.0)
+            .build()
+    {
+        eprintln!("could not create the tinyBot settings window: {err}");
+    }
+}
+
+fn shutdown_now(core: &DesktopApp, runtime: &tokio::runtime::Handle, quitting: &AtomicBool) {
+    if !quitting.swap(true, Ordering::SeqCst) {
+        runtime.block_on(core.shutdown());
+    }
+}
+
+fn default_instance_path() -> std::path::PathBuf {
+    let raw_user = std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_else(|_| "user".to_string());
+    let user: String = raw_user
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+        .collect();
+    std::env::temp_dir().join(format!("tinybot-{user}-single-instance.port"))
+}
+
+pub fn run() {
+    let mut instance = match SingleInstance::acquire(default_instance_path()) {
+        Ok(instance) => Some(instance),
+        Err(err) => {
+            eprintln!("single-instance guard unavailable: {err}");
+            None
+        }
+    };
+    if let Some(instance) = &instance
+        && !instance.is_primary()
+    {
+        return;
+    }
+    let show_rx = instance
+        .as_mut()
+        .and_then(|instance| instance.take_show_receiver());
+
+    let core = Arc::new(DesktopApp::system());
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_name("tinybot-node")
+        .build()
+        .expect("create tokio runtime");
+    if let Err(err) = runtime.block_on(core.start()) {
+        eprintln!("tinyBot node start-up: {err}");
+    }
+    let runtime_handle = runtime.handle().clone();
+    let quitting = Arc::new(AtomicBool::new(false));
+    let state = AppState {
+        core: Arc::clone(&core),
+        runtime: runtime_handle.clone(),
+        quitting: Arc::clone(&quitting),
+    };
+
+    let setup_core = Arc::clone(&core);
+    let setup_runtime = runtime_handle.clone();
+    let setup_quitting = Arc::clone(&quitting);
+    let window_quitting = Arc::clone(&quitting);
+    let event_core = Arc::clone(&core);
+    let event_runtime = runtime_handle.clone();
+    let event_quitting = Arc::clone(&quitting);
+
+    let builder = tauri::Builder::default()
+        .manage(state)
+        .setup(move |app| {
+            show_settings_window(app.handle());
+            let model = setup_core.tray_model();
+            let status_text = menu_status_text(&model);
+            let status_item = MenuItem::with_id(app, "status", status_text, false, None::<&str>)?;
+            let separator = PredefinedMenuItem::separator(app)?;
+            let stop_item =
+                MenuItem::with_id(app, "stop", "Stop", model.stop_enabled, None::<&str>)?;
+            let resume_item =
+                MenuItem::with_id(app, "resume", "Resume", model.resume_enabled, None::<&str>)?;
+            let settings_item =
+                MenuItem::with_id(app, "settings", "Open settings", true, None::<&str>)?;
+            let separator2 = PredefinedMenuItem::separator(app)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &status_item,
+                    &separator,
+                    &stop_item,
+                    &resume_item,
+                    &settings_item,
+                    &separator2,
+                    &quit_item,
+                ],
+            )?;
+
+            let menu_core = Arc::clone(&setup_core);
+            let menu_runtime = setup_runtime.clone();
+            let menu_quitting = Arc::clone(&setup_quitting);
+            let tray = TrayIconBuilder::with_id("tinybot")
+                .icon(tray_image(&model))
+                .tooltip(model.tooltip.clone())
+                .menu(&menu)
+                .show_menu_on_left_click(true)
+                .on_menu_event(move |app, event| match event.id().as_ref() {
+                    "stop" => {
+                        let core = Arc::clone(&menu_core);
+                        menu_runtime.spawn(async move {
+                            let _ = core.stop().await;
+                        });
+                    }
+                    "resume" => {
+                        let core = Arc::clone(&menu_core);
+                        menu_runtime.spawn(async move {
+                            let _ = core.resume().await;
+                        });
+                    }
+                    "settings" => show_settings_window(app),
+                    "quit" => {
+                        shutdown_now(&menu_core, &menu_runtime, &menu_quitting);
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::DoubleClick { .. } = event {
+                        show_settings_window(tray.app_handle());
+                    }
+                })
+                .build(app)?;
+
+            let poll_core = Arc::clone(&setup_core);
+            let poll_quitting = Arc::clone(&setup_quitting);
+            setup_runtime.spawn(async move {
+                let mut last = Some(model);
+                loop {
+                    if poll_quitting.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    poll_core.reconcile_revocation().await;
+                    let next = poll_core.tray_model();
+                    if last.as_ref() != Some(&next) {
+                        if last.as_ref().map(|old| old.state) != Some(next.state) {
+                            let _ = tray.set_icon(Some(tray_image(&next)));
+                        }
+                        let _ = status_item.set_text(menu_status_text(&next));
+                        let _ = stop_item.set_enabled(next.stop_enabled);
+                        let _ = resume_item.set_enabled(next.resume_enabled);
+                        let _ = tray.set_tooltip(Some(next.tooltip.clone()));
+                        last = Some(next);
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+            });
+
+            if let Some(show_rx) = show_rx {
+                let app_handle = app.handle().clone();
+                std::thread::Builder::new()
+                    .name("tinybot-show-window".to_string())
+                    .spawn(move || {
+                        while show_rx.recv().is_ok() {
+                            let handle = app_handle.clone();
+                            let main_handle = handle.clone();
+                            let _ = handle.run_on_main_thread(move || {
+                                show_settings_window(&main_handle);
+                            });
+                        }
+                    })?;
+            }
+            Ok(())
+        })
+        .on_window_event(move |window, event| {
+            if window.label() == "main"
+                && let WindowEvent::CloseRequested { api, .. } = event
+                && !window_quitting.load(Ordering::SeqCst)
+            {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_state,
+            pair,
+            unpair,
+            stop,
+            resume,
+            save_settings,
+            reload_settings,
+            refresh_permissions,
+            request_accessibility,
+            request_screen_recording,
+            set_autostart,
+            pick_folder,
+            recent_activity,
+            get_about,
+        ]);
+
+    let app = match builder.build(crate::generate_context()) {
+        Ok(app) => app,
+        Err(err) => {
+            eprintln!("could not start the tinyBot window: {err}");
+            std::process::exit(1);
+        }
+    };
+    app.run(move |app_handle, event| match event {
+        tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit => {
+            shutdown_now(&event_core, &event_runtime, &event_quitting);
+            let _ = app_handle;
+        }
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } => show_settings_window(app_handle),
+        _ => {}
+    });
+
+    runtime.shutdown_timeout(Duration::from_millis(300));
+    drop(instance);
+}

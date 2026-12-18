@@ -111,6 +111,11 @@ impl LocalExecutor {
     pub fn settings_path(&self) -> &std::path::Path {
         &self.settings_path
     }
+
+    /// Whether a plain program name is found on the resolved PATH.
+    pub async fn program_found(&self, name: &str) -> bool {
+        self.resolver.resolve_async(name).await.is_some()
+    }
 }
 
 impl ToolExecutor for LocalExecutor {

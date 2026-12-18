@@ -162,6 +162,15 @@ impl AuditLog {
         }
         Ok(records)
     }
+
+    /// Newest-first records for the tray/settings "Recent activity" list.
+    /// Damaged lines are skipped and the result is capped at `limit`.
+    pub fn recent(&self, limit: usize) -> io::Result<Vec<AuditRecord>> {
+        let mut records = self.read_all()?;
+        records.sort_by_key(|left| std::cmp::Reverse(left.timestamp));
+        records.truncate(limit);
+        Ok(records)
+    }
 }
 
 #[cfg(test)]
