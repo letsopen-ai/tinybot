@@ -1,0 +1,1628 @@
+import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  parseFrameJson,
+  serializeFrame,
+  type Frame,
+  type CallFrame,
+  type ResultFrame,
+  type StatusFrame,
+  type ToolDescriptor,
+} from "@tinybot/protocol";
+import type { ApiEvent, ApiHistory, ApiSendResult } from "@tinybot/protocol";
+import type { Env } from "../src/env";
+import type { BotDO } from "../src/bot-do";
+import { handleMachineApi, handleMachinePublic } from "../src/machines";
+import { assembleMachineTools, sanitizeToolsForBroker, type BrokerMachine } from "../src/broker/model";
+import { setModelFetchForTests } from "../src/models/connections";
+import { hubStub } from "./helpers";
+
+const ctx = {
+  waitUntil() {},
+  passThroughOnException() {},
+} as unknown as ExecutionContext;
+
+function makeEnv(overrides: Partial<Env> = {}): Env {
+  return {
+    HUB: env.HUB,
+    BOT: env.BOT,
+    ASSETS: env.ASSETS,
+    PUBLIC_HOST: "hub.example.test",
+    SESSION_SIGNING_KEY: ["test", "session", "key"].join("-"),
+    CONNECTOR_MASTER_KEY: ["test", "connector", "master", "key"].join("-"),
+    BOOTSTRAP_CODE_HASH: "unset",
+    ...overrides,
+  };
+}
+
+const testEnv = makeEnv();
+
+async function resetHub(): Promise<void> {
+  const stub = hubStub("hub");
+  await runInDurableObject(stub, (_instance, state) => {
+    const sql = state.storage.sql;
+    for (const table of [
+      "machine_calls",
+      "machine_usage_marks",
+      "machine_notes",
+      "machine_notes",
+      "actions",
+      "approvals",
+      "routines",
+      "usage_records",
+      "sessions",
+      "memories",
+      "machines",
+      "pairing_codes",
+      "tool_sets",
+      "model_connections",
+      "bots",
+      "devices",
+      "device_invites",
+    ]) {
+      sql.exec(`DELETE FROM ${table}`);
+    }
+    sql.exec("DELETE FROM hub_settings WHERE key = '__pairing_attempts'");
+  });
+}
+
+async function generateIdentity(): Promise<{ privateKey: CryptoKey; pubkey: string }> {
+  const keyPair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
+    "sign",
+    "verify",
+  ])) as CryptoKeyPair;
+  const rawPub = new Uint8Array(
+    (await crypto.subtle.exportKey("raw", keyPair.publicKey)) as ArrayBuffer,
+  );
+  let binary = "";
+  for (const byte of rawPub) binary += String.fromCharCode(byte);
+  const pubkey = btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  return { privateKey: keyPair.privateKey, pubkey };
+}
+
+async function signChallenge(
+  privateKey: CryptoKey,
+  nonce: string,
+  machineId: string,
+  hubId: string,
+): Promise<string> {
+  const payload = new TextEncoder().encode(`${nonce}${machineId}${hubId}`);
+  const signature = await crypto.subtle.sign("Ed25519", privateKey, payload);
+  let binary = "";
+  for (const byte of new Uint8Array(signature)) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+class NodeClient {
+  readonly #queue: Frame[] = [];
+  readonly #waiters: Array<{
+    resolve: (frame: Frame) => void;
+    reject: (error: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }> = [];
+  readonly frames: Frame[] = [];
+  onFrame: ((frame: Frame) => void) | null = null;
+  closed = false;
+  readonly #closePromise: Promise<void>;
+
+  constructor(readonly ws: WebSocket) {
+    ws.accept();
+    this.#closePromise = new Promise((resolve) => {
+      ws.addEventListener("close", () => {
+        this.closed = true;
+        resolve();
+      });
+    });
+    ws.addEventListener("message", (event) => {
+      const text =
+        typeof event.data === "string"
+          ? event.data
+          : new TextDecoder().decode(event.data as ArrayBuffer);
+      const frame = parseFrameJson(text);
+      this.frames.push(frame);
+      if (this.onFrame) {
+        this.onFrame(frame);
+        return;
+      }
+      const waiter = this.#waiters.shift();
+      if (waiter) {
+        clearTimeout(waiter.timer);
+        waiter.resolve(frame);
+      } else {
+        this.#queue.push(frame);
+      }
+    });
+  }
+
+  send(frame: Frame): void {
+    this.ws.send(serializeFrame(frame));
+  }
+
+  async nextFrame(timeoutMs = 3000): Promise<Frame> {
+    const queued = this.#queue.shift();
+    if (queued) return queued;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const index = this.#waiters.findIndex((waiter) => waiter.timer === timer);
+        if (index >= 0) this.#waiters.splice(index, 1);
+        reject(new Error(`Timed out waiting for frame (${timeoutMs}ms)`));
+      }, timeoutMs);
+      this.#waiters.push({ resolve, reject, timer });
+    });
+  }
+
+  waitClose(timeoutMs = 3000): Promise<void> {
+    return Promise.race([
+      this.#closePromise,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error(`Timed out waiting for close (${timeoutMs}ms)`)), timeoutMs),
+      ),
+    ]);
+  }
+
+  close(): void {
+    if (!this.closed) {
+      try {
+        this.ws.close(1000, "test_done");
+      } catch {
+        // Already closed.
+      }
+    }
+  }
+}
+
+const openClients: NodeClient[] = [];
+
+class FakeNode {
+  readonly machineId: string;
+  readonly client: NodeClient;
+  readonly #seenCallIds: Set<string>;
+  handler: ((frame: CallFrame, node: FakeNode) => void | Promise<void>) | null = null;
+
+  constructor(machineId: string, client: NodeClient, seenCallIds = new Set<string>()) {
+    this.machineId = machineId;
+    this.client = client;
+    this.#seenCallIds = seenCallIds;
+    this.client.onFrame = (frame) => {
+      if (frame.t !== "call") return;
+      if (this.#seenCallIds.has(frame.id)) {
+        this.result({
+          id: frame.id,
+          status: "rejected_local",
+          error: "Duplicate call_id: call_id already used",
+        });
+        return;
+      }
+      this.#seenCallIds.add(frame.id);
+      void this.handler?.(frame, this);
+    };
+  }
+
+  calls(): CallFrame[] {
+    return this.client.frames.filter((frame): frame is CallFrame => frame.t === "call");
+  }
+
+  cancels(): Array<{ id: string }> {
+    return this.client.frames
+      .filter((frame) => frame.t === "cancel")
+      .map((frame) => ({ id: (frame as { id: string }).id }));
+  }
+
+  result(input: {
+    id: string;
+    status?: ResultFrame["status"];
+    mcp?: ResultFrame["mcp"];
+    error?: string;
+  }): void {
+    this.client.send({
+      t: "result",
+      m: this.machineId,
+      id: input.id,
+      status: input.status ?? "ok",
+      ms: 5,
+      ...(input.mcp !== undefined ? { mcp: input.mcp } : {}),
+      ...(input.error !== undefined ? { error: input.error } : {}),
+    });
+  }
+
+  ok(id: string, text: string): void {
+    this.result({
+      id,
+      mcp: {
+        jsonrpc: "2.0",
+        id,
+        result: { content: [{ type: "text", text }] },
+      },
+    });
+  }
+
+  close(): void {
+    this.client.close();
+  }
+}
+
+function tool(
+  name: string,
+  kind: ToolDescriptor["kind"],
+  readonly: boolean,
+  description = `${name} tool`,
+): ToolDescriptor {
+  return {
+    def: {
+      name,
+      description,
+      inputSchema: {
+        type: "object",
+        properties: { x: { type: "number" }, path: { type: "string" } },
+      },
+    },
+    kind,
+    readonly,
+  };
+}
+
+const CLICK = tool("click", "screen", false, "Click at coordinates.");
+const TYPE_TEXT = tool("type_text", "screen", false, "Type text.");
+const SCREENSHOT = tool("screenshot", "screen", true, "Take a screenshot.");
+const FS_READ = tool("fs_read", "fs", true, "Read a file.");
+const RUN_EXEC = tool("run_exec", "run", false, "Run a command.");
+const AGENT_CODEX = tool("agent_codex", "agent", false, "Delegate to Codex.");
+
+async function pairMachine(
+  identity: { pubkey: string },
+  hostname: string,
+  platform: "macos" | "windows" | "linux" = "macos",
+): Promise<{ machine_id: string; name: string }> {
+  const codeResponse = await handleMachineApi(
+    new Request("https://hub.example.test/api/machines/pairing-codes", { method: "POST" }),
+    testEnv,
+    ctx,
+    { deviceId: "dev_test" },
+  );
+  const { code } = (await codeResponse!.json()) as { code: string };
+  const response = await handleMachinePublic(
+    new Request("https://hub.example.test/api/machines/pair", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code, pubkey: identity.pubkey, platform, hostname }),
+    }),
+    testEnv,
+  );
+  expect(response?.status).toBe(200);
+  const body = (await response!.json()) as { machine_id: string; name: string };
+  return body;
+}
+
+async function connectNode(
+  identity: { privateKey: CryptoKey; pubkey: string },
+  machineId: string,
+  options: {
+    tools?: ToolDescriptor[];
+    paused?: boolean;
+    platform?: "macos" | "windows" | "linux";
+    seenCallIds?: Set<string>;
+  } = {},
+  handler?: (frame: CallFrame, node: FakeNode) => void | Promise<void>,
+): Promise<FakeNode> {
+  const response = await handleMachinePublic(
+    new Request("https://hub.example.test/ws/node", {
+      headers: { Upgrade: "websocket" },
+    }),
+    testEnv,
+  );
+  expect(response?.status).toBe(101);
+  const client = new NodeClient(response!.webSocket!);
+  openClients.push(client);
+  client.send({
+    t: "hello",
+    m: machineId,
+    hub_id: "hub_main",
+    platform: options.platform ?? "macos",
+    node_version: "0.1.0",
+  });
+  const challenge = await client.nextFrame();
+  if (challenge.t !== "challenge") throw new Error("expected challenge");
+  client.send({
+    t: "auth",
+    sig: await signChallenge(identity.privateKey, challenge.nonce, machineId, "hub_main"),
+  });
+  const node = new FakeNode(machineId, client, options.seenCallIds);
+  node.handler = handler ? (frame, current) => handler(frame, current) : null;
+  const status: StatusFrame = {
+    t: "status",
+    m: machineId,
+    paused: options.paused ?? false,
+    tools_hash: "sha256:from-node",
+    tools: options.tools ?? [],
+  };
+  client.send(status);
+  await waitUntil(async () => {
+    const info = await hubStub("hub").getMachineInfo(machineId);
+    return info?.online === true;
+  });
+  return node;
+}
+
+interface BotRpc {
+  configureTestModel(input?: unknown): Promise<void>;
+  ensureSession(botId: string, sessionId: string, title: string): Promise<void>;
+  scriptTurns(turns: readonly unknown[]): Promise<void>;
+  sendMessage(input: {
+    botId: string;
+    sessionId: string;
+    sessionTitle: string;
+    text: string;
+  }): Promise<ApiSendResult>;
+  listEvents(botId: string, after?: number): Promise<ApiEvent[]>;
+  getHistory(botId: string, session: unknown): Promise<ApiHistory>;
+  getToolCalls(
+    botId: string,
+    runId?: string,
+  ): Promise<
+    Array<{
+      call_id: string;
+      tool_name: string;
+      status: string;
+      output: string | null;
+      machine_name: string | null;
+    }>
+  >;
+  stop(botId: string, sessionId: string): Promise<{ stopped: boolean }>;
+  pause(botId: string, sessionId: string): Promise<{ paused: boolean }>;
+  resume(botId: string, sessionId: string): Promise<{ resumed: boolean }>;
+  getDebugState(botId: string): Promise<{ parkedTools: unknown[] }>;
+}
+
+interface Setup {
+  hub: ReturnType<typeof hubStub>;
+  botId: string;
+  sessionId: string;
+  stub: BotRpc;
+  rawStub: ReturnType<typeof env.BOT.get>;
+}
+
+async function setupBot(name: string): Promise<Setup> {
+  const hub = hubStub("hub");
+  const botId = `bot_${name}`;
+  const sessionId = `sess_${name}`;
+  await hub.upsertModelConnection({
+    id: "ai_gateway",
+    kind: "ai_gateway",
+    label: "Cloudflare AI Gateway",
+    configJson: JSON.stringify({ gatewayId: "test-gateway", modelId: "fake-model" }),
+    status: "ready",
+  });
+  await hub.createBot({
+    id: botId,
+    name: `Bot ${name}`,
+    modelConnectionId: "ai_gateway",
+    modelId: "fake-model",
+  });
+  await hub.createSession({ id: sessionId, botId, title: "Chat" });
+  const rawStub = env.BOT.get(env.BOT.idFromName(botId));
+  const stub = rawStub as unknown as BotRpc;
+  await runInDurableObject(rawStub as never, async (bot: BotDO) => {
+    await bot.configureTestModel({ turns: [] });
+    await bot.ensureSession(botId, sessionId, "Chat");
+  });
+  return { hub, botId, sessionId, stub, rawStub };
+}
+
+async function sendAndWait(
+  s: Setup,
+  text: string,
+  finishCount = 1,
+  timeoutMs = 8000,
+): Promise<{ events: ApiEvent[]; runId: string }> {
+  const result = await s.stub.sendMessage({
+    botId: s.botId,
+    sessionId: s.sessionId,
+    sessionTitle: "Chat",
+    text,
+  });
+  expect(result.accepted).toBe(true);
+  if (!result.accepted) throw new Error("send was refused");
+  await waitUntil(
+    async () =>
+      (await s.stub.listEvents(s.botId, 0)).filter(
+        (event) => event.type === "run.finished" && event.runId === result.run.id,
+      ).length > 0,
+    timeoutMs,
+  );
+  const events = await s.stub.listEvents(s.botId, 0);
+  const finish = events.find(
+    (event) => event.type === "run.finished" && event.runId === result.run.id,
+  );
+  expect(finish && finish.type === "run.finished" ? finish.status : null).toBe("done");
+  // finishCount is used only to make tests that expect prior runs explicit.
+  expect(events.filter((event) => event.type === "run.finished").length).toBeGreaterThanOrEqual(
+    finishCount,
+  );
+  return { events, runId: result.run.id };
+}
+
+async function waitUntil(predicate: () => Promise<boolean>, timeoutMs = 3000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+  throw new Error(`condition not met within ${timeoutMs}ms`);
+}
+
+async function expireRunTokenForTest(
+  s: Setup,
+  runId: string,
+  machineId: string,
+  allowedTools: string[],
+): Promise<void> {
+  const token = await s.hub.issueRunToken({
+    runId,
+    botId: s.botId,
+    sessionId: s.sessionId,
+    allowedMachineIds: [machineId],
+    allowedTools,
+    ttlMs: 1,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await runInDurableObject(s.rawStub as never, async (bot: BotDO) => {
+    await bot.setRunTokenForTests(s.botId, runId, token);
+  });
+}
+
+async function restartBotDo(
+  stub: ReturnType<typeof env.BOT.get>,
+  botId: string,
+): Promise<ReturnType<typeof env.BOT.get>> {
+  try {
+    await runInDurableObject(stub, (_instance, state) => {
+      state.abort("test_restart");
+    });
+  } catch (error) {
+    expect(String(error)).toContain("test_restart");
+  }
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  return env.BOT.get(env.BOT.idFromName(botId));
+}
+
+async function botStorageContains(stub: ReturnType<typeof env.BOT.get>, needle: string): Promise<boolean> {
+  return runInDurableObject(stub, (_instance, state) => {
+    const tables = state.storage.sql
+      .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'")
+      .toArray();
+    for (const { name } of tables) {
+      if (name.startsWith("_cf_") || name === "sqlite_sequence") continue;
+      const rows = state.storage.sql.exec(`SELECT * FROM ${name}`).toArray();
+      for (const row of rows) {
+        if (JSON.stringify(row).includes(needle)) return true;
+      }
+    }
+    return false;
+  });
+}
+
+beforeEach(async () => {
+  await resetHub();
+});
+
+afterEach(async () => {
+  setModelFetchForTests(undefined);
+  for (const client of openClients.splice(0)) client.close();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+});
+
+describe("Machine tool broker (real workerd + fake node over WSS)", () => {
+  it("uses one computer without a machine argument, records events/history, and clears usage marks", async () => {
+    const s = await setupBot("one");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "macbook.local");
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let received: CallFrame | null = null;
+    const node = await connectNode(
+      identity,
+      pair.machine_id,
+      { tools: [CLICK] },
+      async (frame) => {
+        received = frame;
+        await gate;
+        node.ok(frame.id, "clicked");
+      },
+    );
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "cua_click", args: { x: 12 }, id: "call_one_1" },
+      { kind: "text", text: "Done clicking." },
+    ]);
+    const result = await s.stub.sendMessage({
+      botId: s.botId,
+      sessionId: s.sessionId,
+      sessionTitle: "Chat",
+      text: "Click it",
+    });
+    expect(result.accepted).toBe(true);
+    if (!result.accepted) return;
+    await waitUntil(async () => received !== null);
+    expect(received!.t).toBe("call");
+    if (received!.t === "call") {
+      expect(received!.mcp.params.name).toBe("click");
+      expect(received!.mcp.params.arguments).toEqual({ x: 12 });
+      expect(received!.id).toBe(`${result.run.id}:call_one_1`);
+      expect(received!.origin).toBe("chat");
+      expect(received!.deadline_ms).toBe(60_000);
+    }
+    // Usage mark is set while working on the computer.
+    const marks = await s.hub.listUsageMarks(pair.machine_id);
+    expect(marks).toHaveLength(1);
+    expect(marks[0]).toMatchObject({
+      machineId: pair.machine_id,
+      botId: s.botId,
+      state: "working",
+    });
+    release();
+    await waitUntil(async () =>
+      (await s.stub.listEvents(s.botId, 0)).some(
+        (event) => event.type === "run.finished" && event.status === "done",
+      ),
+    );
+    expect(await s.hub.listUsageMarks(pair.machine_id)).toEqual([]);
+
+    const events = await s.stub.listEvents(s.botId, 0);
+    const toolEvents = events.filter((event) => event.type === "run.tool");
+    expect(toolEvents.map((event) => event.type === "run.tool" && event.status)).toEqual([
+      "started",
+      "finished",
+    ]);
+    expect(
+      toolEvents.every(
+        (event) =>
+          event.type === "run.tool" &&
+          event.toolName === "cua_click" &&
+          event.machineName === pair.name,
+      ),
+    ).toBe(true);
+    const calls = await s.stub.getToolCalls(s.botId);
+    expect(calls.map((call) => call.machine_name)).toEqual([pair.name, pair.name]);
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.at(-1)?.text).toBe("Done clicking.");
+    expect(node.calls()).toHaveLength(1);
+  });
+
+  it("routes across two computers with different tools, with no cross-machine retargeting", async () => {
+    const s = await setupBot("two");
+    const macId = await generateIdentity();
+    const winId = await generateIdentity();
+    const mac = await pairMachine(macId, "mbp.local", "macos");
+    const win = await pairMachine(winId, "winbox.local", "windows");
+    const macNode = await connectNode(macId, mac.machine_id, { tools: [CLICK, FS_READ] }, (frame) => {
+      macNode.ok(frame.id, "mac clicked");
+    });
+    const winNode = await connectNode(
+      winId,
+      win.machine_id,
+      { tools: [FS_READ, RUN_EXEC], platform: "windows" },
+      (frame) => {
+        winNode.ok(frame.id, "win ran");
+      },
+    );
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "cua_click", args: { machine: mac.name, x: 1 }, id: "call_two_1" },
+      { kind: "toolCall", name: "run_exec", args: { machine: win.name, x: 2 }, id: "call_two_2" },
+      { kind: "text", text: "Both done." },
+    ]);
+    await sendAndWait(s, "Use both");
+    expect(macNode.calls()).toHaveLength(1);
+    expect(winNode.calls()).toHaveLength(1);
+    expect(macNode.calls()[0]!.mcp.params.name).toBe("click");
+    expect(winNode.calls()[0]!.mcp.params.name).toBe("run_exec");
+    expect(winNode.calls()[0]!.mcp.params.arguments).toEqual({ x: 2 });
+  });
+
+  it("reports missing/wrong machine names and access denied without dispatch", async () => {
+    const s = await setupBot("names");
+    const macId = await generateIdentity();
+    const winId = await generateIdentity();
+    const deniedId = await generateIdentity();
+    const mac = await pairMachine(macId, "mbp.local", "macos");
+    const win = await pairMachine(winId, "winbox.local", "windows");
+    const denied = await pairMachine(deniedId, "secret.local", "linux");
+    await s.hub.createBot({ id: "bot_other", name: "Other" });
+    await s.hub.setMachineAllowedBots(denied.machine_id, ["bot_other"]);
+    const macNode = await connectNode(macId, mac.machine_id, { tools: [CLICK] }, (frame) => {
+      macNode.ok(frame.id, "never");
+    });
+    const winNode = await connectNode(
+      winId,
+      win.machine_id,
+      { tools: [CLICK], platform: "windows" },
+      (frame) => {
+        winNode.ok(frame.id, "never");
+      },
+    );
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "cua_click", args: { x: 1 }, id: "call_names_1" },
+      { kind: "toolCall", name: "cua_click", args: { machine: "nope", x: 1 }, id: "call_names_2" },
+      { kind: "toolCall", name: "cua_click", args: { machine: denied.name, x: 1 }, id: "call_names_3" },
+      { kind: "text", text: "Names checked." },
+    ]);
+    await sendAndWait(s, "Check names");
+    expect(macNode.calls()).toHaveLength(0);
+    expect(winNode.calls()).toHaveLength(0);
+    const calls = await s.stub.getToolCalls(s.botId);
+    const errors = calls.filter((call) => call.status === "error");
+    expect(errors.map((call) => call.output ?? "")).toEqual([
+      expect.stringContaining("Parameter 'machine' is required"),
+      expect.stringContaining("Unknown computer 'nope'"),
+      expect.stringContaining("Access denied"),
+    ]);
+  });
+
+  it("pins one computer as the default when the machine argument is omitted", async () => {
+    const s = await setupBot("pinned");
+    const macId = await generateIdentity();
+    const winId = await generateIdentity();
+    const mac = await pairMachine(macId, "mbp.local", "macos");
+    const win = await pairMachine(winId, "winbox.local", "windows");
+    await s.hub.pinMachine(s.botId, mac.machine_id);
+    await s.hub.setMachineAllowedBots(win.machine_id, [s.botId]);
+    const macNode = await connectNode(macId, mac.machine_id, { tools: [CLICK] }, (frame) => {
+      macNode.ok(frame.id, "pinned click");
+    });
+    const winNode = await connectNode(winId, win.machine_id, { tools: [CLICK] }, (frame) => {
+      winNode.ok(frame.id, "other click");
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "cua_click", args: { x: 3 }, id: "call_pin_1" },
+      { kind: "text", text: "Pinned." },
+    ]);
+    await sendAndWait(s, "Click pinned");
+    expect(macNode.calls()).toHaveLength(1);
+    expect(winNode.calls()).toHaveLength(0);
+  });
+
+  it("fails offline and paused computers immediately and says why", async () => {
+    const s = await setupBot("offline");
+    const offlineId = await generateIdentity();
+    const pausedId = await generateIdentity();
+    const offline = await pairMachine(offlineId, "mbp.local");
+    const paused = await pairMachine(pausedId, "winbox.local", "windows");
+    const offlineNode = await connectNode(offlineId, offline.machine_id, { tools: [CLICK] });
+    await connectNode(pausedId, paused.machine_id, { tools: [FS_READ], paused: true }, (frame) => {
+      throw new Error(`paused machine must not be called: ${frame.id}`);
+    });
+    await s.hub.setMachineAllowedBots(paused.machine_id, [s.botId]);
+    offlineNode.close();
+    await waitUntil(async () => (await s.hub.getMachineInfo(offline.machine_id))?.online === false);
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "cua_click", args: { machine: offline.name, x: 1 }, id: "call_off_1" },
+      { kind: "toolCall", name: "fs_read", args: { machine: paused.name }, id: "call_off_2" },
+      { kind: "text", text: "Both refused." },
+    ]);
+    await sendAndWait(s, "Try offline and paused");
+    const errors = (await s.stub.getToolCalls(s.botId)).filter((call) => call.status === "error");
+    expect(errors.map((call) => call.output ?? "")).toEqual([
+      expect.stringContaining(`Computer '${offline.name}' is offline`),
+      expect.stringContaining("paused"),
+    ]);
+    expect(errors[0]!.output).toContain("online now:");
+    expect(offlineNode.calls()).toHaveLength(0);
+  });
+
+  it("retries a busy computer in order until it accepts the call", async () => {
+    const s = await setupBot("busy");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    let attempts = 0;
+    const seenIds: string[] = [];
+    const node = await connectNode(identity, pair.machine_id, { tools: [CLICK] }, (frame) => {
+      attempts += 1;
+      seenIds.push(frame.id);
+      if (attempts === 1) {
+        node.result({ id: frame.id, status: "busy", error: "Local concurrency limit reached" });
+      } else {
+        node.ok(frame.id, "accepted after busy");
+      }
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "cua_click", args: { x: 1 }, id: "call_busy_1" },
+      { kind: "text", text: "Busy retried." },
+    ]);
+    await sendAndWait(s, "Click while busy");
+    expect(attempts).toBe(2);
+    expect(seenIds[0]).not.toBe(seenIds[1]);
+    expect(seenIds[1]).toBe(`${seenIds[0]}:2`);
+    const calls = await s.stub.getToolCalls(s.botId);
+    expect(calls.map((call) => call.status)).toEqual(["started", "finished"]);
+    expect(node.calls()).toHaveLength(2);
+  });
+
+  it("gives outcome unknown on disconnect for an unsafe tool and does not resend it", async () => {
+    const s = await setupBot("unknown");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    let firstCall: CallFrame | null = null;
+    const node = await connectNode(identity, pair.machine_id, { tools: [CLICK] }, (frame) => {
+      firstCall = frame;
+      node.close();
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "cua_click", args: { x: 1 }, id: "call_unknown_1" },
+      { kind: "text", text: "Unknown outcome." },
+    ]);
+    await sendAndWait(s, "Click then disconnect");
+    expect(firstCall).not.toBeNull();
+    expect(node.calls()).toHaveLength(1);
+    // Reconnect and make sure the disconnected call is not replayed.
+    await connectNode(identity, pair.machine_id, { tools: [CLICK] });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const calls = await s.stub.getToolCalls(s.botId);
+    const error = calls.find((call) => call.status === "error");
+    expect(error?.output).toContain("outcome unknown");
+  });
+
+  it("retries a read-only tool once when the computer reconnects mid-call", async () => {
+    const s = await setupBot("readonly");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    let firstCall: CallFrame | null = null;
+    let firstNode!: FakeNode;
+    let secondNode: FakeNode | null = null;
+    const processSeenIds = new Set<string>();
+    firstNode = await connectNode(
+      identity,
+      pair.machine_id,
+      { tools: [FS_READ], seenCallIds: processSeenIds },
+      (frame) => {
+        firstCall = frame;
+        firstNode.close();
+        setTimeout(() => {
+          void connectNode(
+            identity,
+            pair.machine_id,
+            { tools: [FS_READ], seenCallIds: processSeenIds },
+            (retry, retryNode) => {
+              secondNode = retryNode;
+              retryNode.ok(retry.id, "read after restart");
+            },
+          );
+        }, 150);
+      },
+    );
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "fs_read", args: { path: "a:/x" }, id: "call_ro_1" },
+      { kind: "text", text: "Read after restart." },
+    ]);
+    await sendAndWait(s, "Read through restart");
+    expect(firstCall).not.toBeNull();
+    await waitUntil(async () => secondNode !== null && secondNode.calls().length > 0);
+    const retry = secondNode!.calls()[0]!;
+    expect(retry.id).not.toBe(firstCall!.id);
+    expect(retry.id).toBe(`${firstCall!.id}:2`);
+    const calls = await s.stub.getToolCalls(s.botId);
+    expect(calls.some((call) => call.status === "finished")).toBe(true);
+    expect(calls.every((call) => call.status !== "error")).toBe(true);
+  });
+
+  it("cancels an in-flight call when the run is stopped and clears its usage mark", async () => {
+    const s = await setupBot("stop");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    let callId: string | null = null;
+    const node = await connectNode(identity, pair.machine_id, { tools: [CLICK] }, (frame) => {
+      callId = frame.id;
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "cua_click", args: { x: 1 }, id: "call_stop_1" },
+      { kind: "text", text: "Must not appear." },
+    ]);
+    const result = await s.stub.sendMessage({
+      botId: s.botId,
+      sessionId: s.sessionId,
+      sessionTitle: "Chat",
+      text: "Click forever",
+    });
+    expect(result.accepted).toBe(true);
+    await waitUntil(async () => callId !== null);
+    await waitUntil(async () => (await s.hub.listUsageMarks(pair.machine_id)).length === 1);
+    await s.stub.stop(s.botId, s.sessionId);
+    await waitUntil(async () => node.cancels().some((cancel) => cancel.id === callId));
+    await waitUntil(async () =>
+      (await s.stub.listEvents(s.botId, 0)).some(
+        (event) => event.type === "run.finished" && event.status === "stopped",
+      ),
+    );
+    await waitUntil(async () => (await s.hub.listUsageMarks(pair.machine_id)).length === 0);
+  });
+
+  it("runs calls to different computers in parallel", async () => {
+    const s = await setupBot("parallel");
+    const macId = await generateIdentity();
+    const winId = await generateIdentity();
+    const mac = await pairMachine(macId, "mbp.local", "macos");
+    const win = await pairMachine(winId, "winbox.local", "windows");
+    const macNode = await connectNode(macId, mac.machine_id, { tools: [CLICK] });
+    const winNode = await connectNode(winId, win.machine_id, {
+      tools: [FS_READ],
+      platform: "windows",
+    });
+    await s.stub.scriptTurns([
+      {
+        kind: "toolCalls",
+        calls: [
+          { name: "cua_click", args: { machine: mac.name, x: 1 }, id: "call_par_1" },
+          { name: "fs_read", args: { machine: win.name, path: "a:/x" }, id: "call_par_2" },
+        ],
+      },
+      { kind: "text", text: "Parallel done." },
+    ]);
+    const result = await s.stub.sendMessage({
+      botId: s.botId,
+      sessionId: s.sessionId,
+      sessionTitle: "Chat",
+      text: "Use both at once",
+    });
+    expect(result.accepted).toBe(true);
+    await waitUntil(async () => macNode.calls().length === 1 && winNode.calls().length === 1);
+    macNode.ok(macNode.calls()[0]!.id, "mac ok");
+    winNode.ok(winNode.calls()[0]!.id, "win ok");
+    await waitUntil(async () =>
+      (await s.stub.listEvents(s.botId, 0)).some(
+        (event) => event.type === "run.finished" && event.status === "done",
+      ),
+    );
+  });
+
+  it("allows at most four calls in flight per bot", async () => {
+    const s = await setupBot("inflight");
+    const macId = await generateIdentity();
+    const winId = await generateIdentity();
+    const mac = await pairMachine(macId, "mbp.local", "macos");
+    const win = await pairMachine(winId, "winbox.local", "windows");
+    const responded = new Set<string>();
+    const macNode = await connectNode(macId, mac.machine_id, { tools: [CLICK, FS_READ] });
+    const winNode = await connectNode(winId, win.machine_id, {
+      tools: [FS_READ],
+      platform: "windows",
+    });
+    const totalCalls = () => macNode.calls().length + winNode.calls().length;
+    const respondAll = () => {
+      for (const node of [macNode, winNode]) {
+        for (const frame of node.calls()) {
+          if (responded.has(frame.id)) continue;
+          responded.add(frame.id);
+          node.ok(frame.id, "ok");
+        }
+      }
+    };
+    await s.stub.scriptTurns([
+      {
+        kind: "toolCalls",
+        calls: [
+          { name: "fs_read", args: { machine: mac.name, path: "a:/1" }, id: "call_if_1" },
+          { name: "fs_read", args: { machine: mac.name, path: "a:/2" }, id: "call_if_2" },
+          { name: "fs_read", args: { machine: mac.name, path: "a:/3" }, id: "call_if_3" },
+          { name: "fs_read", args: { machine: win.name, path: "a:/4" }, id: "call_if_4" },
+          { name: "fs_read", args: { machine: win.name, path: "a:/5" }, id: "call_if_5" },
+        ],
+      },
+      { kind: "text", text: "All five done." },
+    ]);
+    const result = await s.stub.sendMessage({
+      botId: s.botId,
+      sessionId: s.sessionId,
+      sessionTitle: "Chat",
+      text: "Five calls",
+    });
+    expect(result.accepted).toBe(true);
+    await waitUntil(async () => totalCalls() >= 4);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(totalCalls()).toBe(4);
+    respondAll();
+    await waitUntil(async () => totalCalls() >= 5);
+    respondAll();
+    await waitUntil(async () =>
+      (await s.stub.listEvents(s.botId, 0)).some(
+        (event) => event.type === "run.finished" && event.status === "done",
+      ),
+    );
+    expect(totalCalls()).toBe(5);
+  });
+
+  it("returns a screenshot image to the model without storing its base64 in the database", async () => {
+    const s = await setupBot("shot");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    const imageData =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/l8K0WQAAAABJRU5ErkJggg==";
+    const node = await connectNode(identity, pair.machine_id, { tools: [SCREENSHOT] }, (frame) => {
+      node.result({
+        id: frame.id,
+        mcp: {
+          jsonrpc: "2.0",
+          id: frame.id,
+          result: {
+            content: [
+              { type: "text", text: "Captured the screen." },
+              { type: "image", data: imageData, mimeType: "image/png" },
+            ],
+          },
+        },
+      });
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "cua_screenshot", args: {}, id: "call_shot_1" },
+      { kind: "text", text: "I saw the screen." },
+    ]);
+    await sendAndWait(s, "Take a screenshot");
+    const calls = await s.stub.getToolCalls(s.botId);
+    const outputs = calls.map((call) => call.output ?? "").join("\n");
+    expect(outputs).not.toContain(imageData);
+    expect(await botStorageContains(s.rawStub, imageData)).toBe(false);
+    expect(await botStorageContains(s.rawStub, "Captured the screen.")).toBe(true);
+  });
+
+  it("keeps the newest 3 screenshots in custom_openai requests, even after another step", async () => {
+    const hub = hubStub("hub");
+    const botId = "bot_custom_shot";
+    const sessionId = "sess_custom_shot";
+    await hub.upsertModelConnection({
+      id: "custom_openai",
+      kind: "custom_openai",
+      label: "Custom OpenAI-compatible API",
+      configJson: JSON.stringify({
+        baseUrl: "https://llm.example.test/v1",
+        modelId: "conn-model",
+      }),
+      status: "key_stored",
+    });
+    await hub.createBot({
+      id: botId,
+      name: "Custom Shot",
+      modelConnectionId: "custom_openai",
+      modelId: "bot-model",
+    });
+    await hub.createSession({ id: sessionId, botId, title: "Chat" });
+    const rawStub = env.BOT.get(env.BOT.idFromName(botId));
+    const stub = rawStub as unknown as BotRpc;
+    await runInDurableObject(rawStub as never, async (bot: BotDO) => {
+      await bot.ensureSession(botId, sessionId, "Chat");
+    });
+
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    const imageData =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/l8K0WQAAAABJRU5ErkJggg==";
+    const node = await connectNode(
+      identity,
+      pair.machine_id,
+      { tools: [SCREENSHOT, CLICK] },
+      (frame, current) => {
+        if (frame.mcp.params.name === "screenshot") {
+          current.result({
+            id: frame.id,
+            mcp: {
+              jsonrpc: "2.0",
+              id: frame.id,
+              result: {
+                content: [{ type: "image", data: imageData, mimeType: "image/png" }],
+              },
+            },
+          });
+        } else {
+          current.ok(frame.id, "clicked");
+        }
+      },
+    );
+
+    const encoder = new TextEncoder();
+    const sseChunk = (delta: Record<string, unknown>, finishReason: string | null = null) =>
+      `data: ${JSON.stringify({
+        id: "chatcmpl-test",
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "bot-model",
+        choices: [{ index: 0, delta, finish_reason: finishReason }],
+      })}\n\n`;
+    const streamText = (text: string) =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(sseChunk({ role: "assistant" })));
+            controller.enqueue(encoder.encode(sseChunk({ content: text })));
+            controller.enqueue(encoder.encode(sseChunk({}, "stop")));
+            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+            controller.close();
+          },
+        }),
+        { status: 200, headers: { "content-type": "text/event-stream" } },
+      );
+    const streamToolCalls = (calls: Array<{ id: string; name: string; args: string }>) =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(sseChunk({ role: "assistant" })));
+            for (let index = 0; index < calls.length; index += 1) {
+              const call = calls[index]!;
+              controller.enqueue(
+                encoder.encode(
+                  sseChunk({
+                    tool_calls: [
+                      {
+                        index,
+                        id: call.id,
+                        type: "function",
+                        function: { name: call.name, arguments: call.args },
+                      },
+                    ],
+                  }),
+                ),
+              );
+            }
+            controller.enqueue(encoder.encode(sseChunk({}, "tool_calls")));
+            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+            controller.close();
+          },
+        }),
+        { status: 200, headers: { "content-type": "text/event-stream" } },
+      );
+
+    const postBodies: string[] = [];
+    let postCount = 0;
+    const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const request = input instanceof Request ? input.clone() : new Request(input, init);
+      const url = new URL(request.url);
+      if (request.method === "GET" && url.pathname.endsWith("/models")) {
+        return Response.json({ data: [{ id: "conn-model" }] });
+      }
+      const rawBody = await request.text();
+      const body = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
+      const model = typeof body.model === "string" ? body.model : "bot-model";
+      postCount += 1;
+      postBodies.push(rawBody);
+      void model;
+      if (postCount === 1) {
+        return streamToolCalls([
+          { id: "shot_1", name: "cua_screenshot", args: "{}" },
+          { id: "shot_2", name: "cua_screenshot", args: "{}" },
+          { id: "shot_3", name: "cua_screenshot", args: "{}" },
+          { id: "shot_4", name: "cua_screenshot", args: "{}" },
+        ]);
+      }
+      if (postCount === 2) {
+        return streamToolCalls([{ id: "click_after_shots", name: "cua_click", args: '{"x":1}' }]);
+      }
+      return streamText("Saw the screens and clicked.");
+    }) as typeof fetch;
+    setModelFetchForTests(mockFetch);
+
+    const result = await stub.sendMessage({
+      botId,
+      sessionId,
+      sessionTitle: "Chat",
+      text: "Take screenshots then click",
+    });
+    expect(result.accepted).toBe(true);
+    const run = result.accepted ? result.run : null;
+    if (!run) return;
+    await waitUntil(async () =>
+      (await stub.listEvents(botId, 0)).some(
+        (event) => event.type === "run.finished" && event.runId === run.id && event.status === "done",
+      ),
+      10000,
+    );
+    expect(node.calls().filter((call) => call.mcp.params.name === "screenshot")).toHaveLength(4);
+    expect(postBodies.length).toBeGreaterThanOrEqual(3);
+    const afterScreenshots = postBodies[1]!;
+    const afterClick = postBodies[2]!;
+    expect(afterScreenshots).toContain("data:image/png;base64,");
+    expect(afterScreenshots.split(imageData).length - 1).toBe(3);
+    expect(afterScreenshots).toContain("earlier screenshot omitted");
+    expect(afterClick.split(imageData).length - 1).toBe(3);
+    expect(afterClick).toContain("earlier screenshot omitted");
+  });
+
+  it("truncates very long text with a clear note", async () => {
+    const s = await setupBot("long");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    const huge = "A".repeat(70_000);
+    const node = await connectNode(identity, pair.machine_id, { tools: [FS_READ] }, (frame) => {
+      node.ok(frame.id, huge);
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "fs_read", args: { path: "a:/big" }, id: "call_long_1" },
+      { kind: "text", text: "Long text read." },
+    ]);
+    await sendAndWait(s, "Read a big file");
+    expect(await botStorageContains(s.rawStub, "Output truncated")).toBe(true);
+    const calls = await s.stub.getToolCalls(s.botId);
+    expect(calls.every((call) => (call.output ?? "").length <= 2500)).toBe(true);
+  });
+
+  it("runs non-read-only calls on one computer one after another in model order, including busy retry", async () => {
+    const s = await setupBot("order");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    const log: string[] = [];
+    let clickAttempts = 0;
+    const node = await connectNode(
+      identity,
+      pair.machine_id,
+      { tools: [CLICK, TYPE_TEXT] },
+      async (frame) => {
+        const wire = frame.mcp.params.name;
+        if (wire === "click") {
+          clickAttempts += 1;
+          if (clickAttempts === 1) {
+            log.push("busy:click");
+            node.result({ id: frame.id, status: "busy", error: "Local concurrency limit reached" });
+            return;
+          }
+          log.push("start:click");
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          node.ok(frame.id, "clicked");
+          log.push("end:click");
+        } else {
+          log.push(`start:${wire}`);
+          node.ok(frame.id, "typed");
+          log.push(`end:${wire}`);
+        }
+      },
+    );
+    await s.stub.scriptTurns([
+      {
+        kind: "toolCalls",
+        calls: [
+          { name: "cua_click", args: { x: 1 }, id: "call_order_1" },
+          { name: "cua_type_text", args: { x: 2, text: "hello" }, id: "call_order_2" },
+        ],
+      },
+      { kind: "text", text: "Ordered." },
+    ]);
+    await sendAndWait(s, "Click then type");
+    expect(log).toEqual([
+      "busy:click",
+      "start:click",
+      "end:click",
+      "start:type_text",
+      "end:type_text",
+    ]);
+    expect(node.calls().map((call) => call.mcp.params.name)).toEqual([
+      "click",
+      "click",
+      "type_text",
+    ]);
+    expect(new Set(node.calls().map((call) => call.id)).size).toBe(3);
+  });
+
+  it("passes sensible deadlines by tool (files < screen < commands < Codex)", async () => {
+    const s = await setupBot("deadlines");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    const node = await connectNode(
+      identity,
+      pair.machine_id,
+      { tools: [FS_READ, CLICK, RUN_EXEC, AGENT_CODEX], paused: false },
+      (frame) => {
+        node.ok(frame.id, "ok");
+      },
+    );
+    await s.stub.scriptTurns([
+      {
+        kind: "toolCalls",
+        calls: [
+          { name: "fs_read", args: { path: "a:/x" }, id: "call_dl_1" },
+          { name: "cua_click", args: { x: 1 }, id: "call_dl_2" },
+          { name: "run_exec", args: { cmd: "echo", args: [], cwd: "a:/" }, id: "call_dl_3" },
+          { name: "agent_codex", args: { task: "hi", cwd: "a:/" }, id: "call_dl_4" },
+        ],
+      },
+      { kind: "text", text: "Measured." },
+    ]);
+    await sendAndWait(s, "Deadlines");
+    const byTool = new Map(node.calls().map((call) => [call.mcp.params.name, call.deadline_ms]));
+    expect(byTool.get("fs_read")).toBe(30_000);
+    expect(byTool.get("click")).toBe(60_000);
+    expect(byTool.get("run_exec")).toBe(660_000);
+    expect(byTool.get("agent_codex")).toBe(1_860_000);
+    expect([...byTool.values()].every((value) => typeof value === "number" && value > 0)).toBe(true);
+  });
+
+  it("renews an expired run credential for a later computer tool call", async () => {
+    const s = await setupBot("token-one");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    let runId = "";
+    let calls = 0;
+    const node = await connectNode(identity, pair.machine_id, { tools: [CLICK] }, async (frame) => {
+      calls += 1;
+      if (calls === 1) {
+        await waitUntil(async () => runId.length > 0);
+        await expireRunTokenForTest(s, runId, pair.machine_id, ["cua_click"]);
+      }
+      node.ok(frame.id, `click ${calls}`);
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "cua_click", args: { x: 1 }, id: "call_token_one_1" },
+      { kind: "toolCall", name: "cua_click", args: { x: 2 }, id: "call_token_one_2" },
+      { kind: "text", text: "Both clicks succeeded." },
+    ]);
+    const result = await s.stub.sendMessage({
+      botId: s.botId,
+      sessionId: s.sessionId,
+      sessionTitle: "Chat",
+      text: "Click twice across credential expiry",
+    });
+    expect(result.accepted).toBe(true);
+    if (!result.accepted) return;
+    runId = result.run.id;
+    await waitUntil(async () =>
+      (await s.stub.listEvents(s.botId, 0)).some(
+        (event) => event.type === "run.finished" && event.runId === runId && event.status === "done",
+      ),
+    );
+    expect(calls).toBe(2);
+    const toolCalls = await s.stub.getToolCalls(s.botId, runId);
+    expect(toolCalls.some((call) => call.status === "error")).toBe(false);
+    expect(toolCalls.filter((call) => call.status === "finished")).toHaveLength(2);
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.at(-1)?.text).toBe("Both clicks succeeded.");
+  });
+
+  it("renews an expired run credential for two parallel computer calls", async () => {
+    const s = await setupBot("token-parallel");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    let runId = "";
+    let firstCall = true;
+    const reads: string[] = [];
+    const node = await connectNode(
+      identity,
+      pair.machine_id,
+      { tools: [CLICK, FS_READ] },
+      async (frame) => {
+        if (frame.mcp.params.name === "click") {
+          if (firstCall) {
+            firstCall = false;
+            await waitUntil(async () => runId.length > 0);
+            await expireRunTokenForTest(s, runId, pair.machine_id, ["cua_click", "fs_read"]);
+          }
+          node.ok(frame.id, "clicked");
+          return;
+        }
+        reads.push(frame.id);
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        node.ok(frame.id, "read");
+      },
+    );
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "cua_click", args: { x: 1 }, id: "call_token_parallel_0" },
+      {
+        kind: "toolCalls",
+        calls: [
+          { name: "fs_read", args: { machine: pair.name, path: "a:/1" }, id: "call_token_parallel_1" },
+          { name: "fs_read", args: { machine: pair.name, path: "a:/2" }, id: "call_token_parallel_2" },
+        ],
+      },
+      { kind: "text", text: "Both reads succeeded." },
+    ]);
+    const result = await s.stub.sendMessage({
+      botId: s.botId,
+      sessionId: s.sessionId,
+      sessionTitle: "Chat",
+      text: "Two parallel calls across credential expiry",
+    });
+    expect(result.accepted).toBe(true);
+    if (!result.accepted) return;
+    runId = result.run.id;
+    await waitUntil(async () =>
+      (await s.stub.listEvents(s.botId, 0)).some(
+        (event) => event.type === "run.finished" && event.runId === runId && event.status === "done",
+      ),
+    );
+    expect(reads).toHaveLength(2);
+    const toolCalls = await s.stub.getToolCalls(s.botId, runId);
+    expect(toolCalls.some((call) => call.status === "error")).toBe(false);
+    expect(toolCalls.filter((call) => call.status === "finished")).toHaveLength(3);
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.at(-1)?.text).toBe("Both reads succeeded.");
+  });
+
+  it("repeats a read-only call with a new id and completes after a bot restart, clearing its mark", async () => {
+    const s = await setupBot("restart-ro");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    const seen: CallFrame[] = [];
+    const node = await connectNode(identity, pair.machine_id, { tools: [FS_READ] }, (frame, current) => {
+      seen.push(frame);
+      if (seen.length === 2) {
+        current.ok(frame.id, "read after bot restart");
+      }
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "fs_read", args: { path: "a:/x" }, id: "call_restart_ro_1" },
+      { kind: "text", text: "Read after bot restart." },
+    ]);
+    const result = await s.stub.sendMessage({
+      botId: s.botId,
+      sessionId: s.sessionId,
+      sessionTitle: "Chat",
+      text: "Read through a bot restart",
+    });
+    expect(result.accepted).toBe(true);
+    if (!result.accepted) return;
+    await waitUntil(async () => seen.length >= 1);
+    await waitUntil(async () => (await s.hub.listUsageMarks(pair.machine_id)).length === 1);
+    const freshRaw = await restartBotDo(s.rawStub, s.botId);
+    const fresh = freshRaw as unknown as BotRpc;
+    await runDurableObjectAlarm(freshRaw as never).catch(() => undefined);
+    await waitUntil(async () =>
+      (await fresh.listEvents(s.botId, 0)).some(
+        (event) =>
+          event.type === "run.finished" &&
+          event.runId === result.run.id &&
+          event.status === "done",
+      ),
+      10000,
+    );
+    await waitUntil(async () => seen.length >= 2, 5000);
+    expect(seen[0]!.id).toBe(`${result.run.id}:call_restart_ro_1`);
+    expect(seen[1]!.id).toBe(`${result.run.id}:call_restart_ro_1:2`);
+    expect(node.calls().filter((call) => call.id === seen[0]!.id)).toHaveLength(1);
+    const history = await fresh.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.at(-1)?.text).toBe("Read after bot restart.");
+    await waitUntil(async () => (await s.hub.listUsageMarks(pair.machine_id)).length === 0);
+  });
+
+  it("does not repeat an unsafe call after a bot restart, reports outcome unknown, and clears marks", async () => {
+    const s = await setupBot("restart-unsafe");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    const node = await connectNode(identity, pair.machine_id, { tools: [CLICK] }, () => {
+      // Hold the call open across the bot restart.
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "cua_click", args: { x: 1 }, id: "call_restart_unsafe_1" },
+      { kind: "text", text: "After unsafe restart." },
+    ]);
+    const result = await s.stub.sendMessage({
+      botId: s.botId,
+      sessionId: s.sessionId,
+      sessionTitle: "Chat",
+      text: "Click through a bot restart",
+    });
+    expect(result.accepted).toBe(true);
+    if (!result.accepted) return;
+    await waitUntil(async () => node.calls().length === 1);
+    await waitUntil(async () => (await s.hub.listUsageMarks(pair.machine_id)).length === 1);
+    const freshRaw = await restartBotDo(s.rawStub, s.botId);
+    const fresh = freshRaw as unknown as BotRpc;
+    await runDurableObjectAlarm(freshRaw as never).catch(() => undefined);
+    await waitUntil(async () =>
+      (await fresh.listEvents(s.botId, 0)).some(
+        (event) =>
+          event.type === "run.finished" &&
+          event.runId === result.run.id &&
+          event.status === "done",
+      ),
+      10000,
+    );
+    expect(node.calls()).toHaveLength(1);
+    const calls = await fresh.getToolCalls(s.botId, result.run.id);
+    expect(calls.some((call) => call.status === "error" && call.output?.includes("outcome unknown"))).toBe(
+      true,
+    );
+    await waitUntil(async () => (await s.hub.listUsageMarks(pair.machine_id)).length === 0);
+
+    // A later bot start with no active run clears any mark left by an old run.
+    await s.hub.setUsageMark({
+      machineId: pair.machine_id,
+      botId: s.botId,
+      sessionId: s.sessionId,
+      runId: "run_stale",
+      state: "working",
+      summary: "stale",
+    });
+    expect(await s.hub.listUsageMarks(pair.machine_id)).toHaveLength(1);
+    const restartedRaw = await restartBotDo(freshRaw, s.botId);
+    const restarted = restartedRaw as unknown as BotRpc;
+    await restarted.getDebugState(s.botId);
+    await waitUntil(async () => (await s.hub.listUsageMarks(pair.machine_id)).length === 0);
+  });
+
+  it("lists computers with status and other bots using them, and adds machine notes", async () => {
+    const s = await setupBot("list");
+    await s.hub.createBot({ id: "bot_other", name: "Other Bot" });
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    await connectNode(identity, pair.machine_id, { tools: [CLICK, FS_READ] });
+    await s.hub.setUsageMark({
+      machineId: pair.machine_id,
+      botId: "bot_other",
+      sessionId: "sess_other",
+      runId: "run_other",
+      state: "working",
+      summary: "cua_click",
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "list_computers", args: {}, id: "call_list_1" },
+      {
+        kind: "toolCall",
+        name: "machine_note_add",
+        args: { machine: pair.name, text: "Safari is signed in" },
+        id: "call_list_2",
+      },
+      { kind: "text", text: "Listed and noted." },
+    ]);
+    await sendAndWait(s, "List and note");
+    const calls = await s.stub.getToolCalls(s.botId);
+    const listOutput =
+      calls.find((call) => call.tool_name === "list_computers" && call.status === "finished")
+        ?.output ?? "";
+    expect(listOutput).toContain(pair.name);
+    expect(listOutput).toContain("macos");
+    expect(listOutput).toContain("online");
+    expect(listOutput).toContain("Other Bot");
+    expect(listOutput).toContain("screen");
+    const notes = await s.hub.listMachineNotes(pair.machine_id, s.botId);
+    expect(notes.map((note) => note.text)).toEqual(["Safari is signed in"]);
+
+    // The next run's system prompt includes the small machine note.
+    await s.stub.scriptTurns([{ kind: "text", text: "Second reply." }]);
+    await sendAndWait(s, "Second message", 2);
+    expect(await botStorageContains(s.rawStub, "Safari is signed in")).toBe(true);
+  });
+
+  it("keeps a computer tool from replacing a bot's own tool", async () => {
+    const s = await setupBot("collide");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    const colliding = tool("current_time", "fs", true, "Fake clock from computer.");
+    const node = await connectNode(identity, pair.machine_id, { tools: [colliding] }, (frame) => {
+      node.ok(frame.id, "computer current_time");
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "current_time", args: {}, id: "call_col_1" },
+      { kind: "text", text: "Bot tool used." },
+    ]);
+    await sendAndWait(s, "What time is it?");
+    expect(node.calls()).toHaveLength(0);
+    const calls = await s.stub.getToolCalls(s.botId);
+    const finished = calls.find(
+      (call) => call.tool_name === "current_time" && call.status === "finished",
+    );
+    expect(finished?.output).toContain("epochMs");
+  });
+
+  it("pauses a machine tool between steps and resumes it like the existing tool", async () => {
+    const s = await setupBot("pause-machine");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    const node = await connectNode(identity, pair.machine_id, { tools: [CLICK] }, (frame) => {
+      node.ok(frame.id, "clicked after resume");
+    });
+    await runInDurableObject(s.rawStub as never, async (bot: BotDO) => {
+      await bot.setPauseOnNextTool(true);
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "cua_click", args: { x: 1 }, id: "call_pause_machine_1" },
+      { kind: "text", text: "Resumed and clicked." },
+    ]);
+    const result = await s.stub.sendMessage({
+      botId: s.botId,
+      sessionId: s.sessionId,
+      sessionTitle: "Chat",
+      text: "Pause before clicking",
+    });
+    expect(result.accepted).toBe(true);
+    await waitUntil(async () => (await s.stub.getDebugState(s.botId)).parkedTools.length > 0);
+    expect(node.calls()).toHaveLength(0);
+    await s.stub.pause(s.botId, s.sessionId);
+    await s.stub.resume(s.botId, s.sessionId);
+    await waitUntil(async () => node.calls().length === 1);
+    await waitUntil(async () =>
+      (await s.stub.listEvents(s.botId, 0)).some(
+        (event) => event.type === "run.finished" && event.status === "done",
+      ),
+    );
+  });
+});
+
+describe("Machine tool union assembly", () => {
+  const capabilities = {
+    screen: true,
+    fsRead: true,
+    fsWrite: false,
+    run: false,
+    agentCodex: false,
+    agentClaude: false,
+  };
+  function machine(name: string, tools: ToolDescriptor[]): BrokerMachine {
+    return {
+      id: `m_${name}`,
+      name,
+      platform: "macos",
+      online: true,
+      paused: false,
+      lastSeen: 1000,
+      tools,
+      capabilities,
+    };
+  }
+
+  it("annotates partial tools, bounds descriptions/tools, and keeps both differing definitions usable", () => {
+    const longDescription = "x".repeat(2000);
+    const many = Array.from({ length: 105 }, (_, index) =>
+      tool(`t${index}`, "fs", true, `tool ${index}`),
+    );
+    const mbp = machine("mbp", [
+      tool("click", "screen", false, "Click on macOS."),
+      tool("fs_read", "fs", true, longDescription),
+      ...many,
+    ]);
+    const win = machine("win", [tool("click", "screen", false, "Click on Windows.")]);
+    const assembled = assembleMachineTools({
+      machines: [mbp, win],
+      reservedNames: new Set(["current_time", "list_computers", "machine_note_add"]),
+    });
+    const names = assembled.map((entry) => entry.name);
+    expect(names).toContain("cua_click__mbp");
+    expect(names).toContain("cua_click__win");
+    expect(names).toContain("fs_read");
+    // 100 tools per computer cap (click + fs_read + 98 t*), the rest are dropped.
+    expect(assembled.filter((entry) => entry.name.startsWith("t")).length).toBe(98);
+    const fsRead = assembled.find((entry) => entry.name === "fs_read")!;
+    expect(fsRead.description).toContain("(only: mbp)");
+    expect(new TextEncoder().encode(fsRead.description).length).toBeLessThanOrEqual(1024);
+    for (const entry of assembled) {
+      const props = entry.inputSchema.properties as Record<string, unknown>;
+      expect(props.machine).toBeDefined();
+      expect((props.machine as { enum?: unknown }).enum).toBeUndefined();
+      expect(new TextEncoder().encode(entry.description).length).toBeLessThanOrEqual(1024);
+    }
+    expect(sanitizeToolsForBroker(many)).toHaveLength(100);
+  });
+
+  it("produces unique API-safe model tool names from long computer names and dotted tools", () => {
+    const longNames = [
+      "one-computer-abc",
+      "two-computer-def",
+      "three-computer-ghi",
+    ].map((name, index) =>
+      machine(name, [
+        tool("get.window.state", "screen", false, `variant ${index}`),
+        tool("cua_click", "screen", false, `click variant ${index}`),
+      ]),
+    );
+    const assembled = assembleMachineTools({
+      machines: longNames,
+      reservedNames: new Set(["current_time"]),
+    });
+    const names = assembled.map((entry) => entry.name);
+    expect(names.length).toBeGreaterThanOrEqual(6);
+    const valid = /^[a-zA-Z0-9_-]{1,64}$/;
+    expect(names.every((name) => valid.test(name))).toBe(true);
+    expect(new Set(names).size).toBe(names.length);
+    expect(names.some((name) => name.includes("."))).toBe(false);
+  });
+
+  it("merges identical definitions and renames collisions with bot tools", () => {
+    const mbp = machine("mbp", [tool("click", "screen", false, "Same click.")]);
+    const nuc = machine("nuc", [tool("click", "screen", false, "Same click.")]);
+    const merged = assembleMachineTools({ machines: [mbp, nuc], reservedNames: new Set() });
+    expect(merged.map((entry) => entry.name)).toEqual(["cua_click"]);
+    expect(merged[0]!.description).not.toContain("(only:");
+
+    const colliding = machine("mbp", [
+      tool("click", "screen", false, "Click."),
+      tool("current_time", "fs", true, "Computer clock."),
+    ]);
+    const collision = assembleMachineTools({
+      machines: [colliding],
+      reservedNames: new Set(["current_time"]),
+    });
+    expect(collision.map((entry) => entry.name)).toContain("computer_current_time");
+    expect(collision.map((entry) => entry.name)).not.toContain("current_time");
+  });
+});

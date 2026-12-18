@@ -44,6 +44,8 @@ export interface SystemPromptInput {
   memoryEnabled?: boolean;
   /** Global and bot memories already selected for this run. */
   memories?: readonly ApiMemory[];
+  /** Broker-built computer status, notes and usage guidance. */
+  computerPrompt?: string;
 }
 
 const PLATFORM_LABELS = {
@@ -106,6 +108,7 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
     "",
     `Current date: ${local.date} (${local.zone}).`,
     `Available machines: ${machines}.`,
+    ...(input.computerPrompt ? [input.computerPrompt] : []),
     "",
   ];
   if (memoryEnabled) {

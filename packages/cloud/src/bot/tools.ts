@@ -41,7 +41,7 @@ export interface ToolDeps {
   currentRun(): ToolRun | null;
   isPaused(runId: string): boolean;
   shouldHoldTool(runId: string): boolean;
-  verifyRunToken(runId: string): Promise<boolean>;
+  verifyRunToken(runId: string, toolName?: string): Promise<boolean>;
   parkTool(input: { runId: string; taskId: TaskId; callId: string; toolName: string }): void;
   clearParkedTool(callId: string): void;
   recordToolCall(input: {
@@ -50,6 +50,7 @@ export interface ToolDeps {
     toolName: string;
     status: "started" | "finished" | "error";
     output?: string;
+    machineName?: string;
   }): void;
   saveMemory(input: {
     callId: string;

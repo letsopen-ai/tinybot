@@ -214,6 +214,8 @@ export type ApiEvent =
       runId: string;
       toolName: string;
       status: "started" | "finished" | "error";
+      /** Present when the tool ran on a paired computer. */
+      machineName?: string;
     })
   | (ApiEventBase & {
       type: "run.paused";
