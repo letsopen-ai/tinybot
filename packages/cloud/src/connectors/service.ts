@@ -19,6 +19,7 @@ import {
   type ConnectorAuth,
 } from "./client";
 import { sanitizeConnectorTools, type ConnectorToolsForBot } from "./model";
+import { approvalArgumentsMatch } from "./approval";
 import type { ConnectorRecord, ConnectorStore } from "./store";
 
 export interface ConnectorCallInput {
@@ -424,6 +425,14 @@ export class ConnectorService {
           ok: false,
           code: "approval_required",
           error: "The connector approval is missing, denied, or expired.",
+        };
+      }
+      if (!approvalArgumentsMatch(approval.argumentsJson, input.arguments)) {
+        return {
+          ok: false,
+          code: "approval_arguments_mismatch",
+          error:
+            "The approved arguments differ from the arguments being run, so the connector tool was not run. Ask for a new approval.",
         };
       }
     }

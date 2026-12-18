@@ -775,6 +775,10 @@ fn friendly_pairing_error(err: PairingError, hub_address: &str) -> String {
         PairingError::Http(_) => format!(
             "Could not reach the Hub at {hub_address}. Check the address and your connection, then try again."
         ),
+        PairingError::Redirect { .. } => {
+            "The Hub address redirected to another address. Enter the final Hub address shown after the redirect and try again."
+                .to_string()
+        }
         PairingError::Hub { status, message } => {
             if status == 410 {
                 "That pairing code has expired. Create a new code in the tinyBot web app and try again."
@@ -946,6 +950,19 @@ mod tests {
         assert!(normalize_hub_address("").is_err());
         assert!(normalize_hub_address("ftp://example.com").is_err());
         assert!(normalize_hub_address("https://example.com/path?x=1").is_err());
+    }
+
+    #[test]
+    fn redirect_pairing_errors_tell_the_owner_to_enter_the_final_address() {
+        let message = friendly_pairing_error(
+            PairingError::Redirect { status: 307 },
+            "https://hub.example.com",
+        );
+        assert!(message.contains("redirected"), "message was {message}");
+        assert!(
+            message.contains("final Hub address"),
+            "message was {message}"
+        );
     }
 
     #[test]

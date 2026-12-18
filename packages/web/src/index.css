@@ -2067,6 +2067,10 @@ ol.mdList {
   font-size: 13px;
   overflow-wrap: anywhere;
 }
+.approvalHost {
+  color: color-mix(in srgb, var(--ink) 60%, var(--paper));
+  font-weight: 600;
+}
 .approvalState {
   color: color-mix(in srgb, var(--ink) 65%, var(--paper));
   font-size: 12px;

@@ -734,6 +734,9 @@ export class ConnectorRuntime {
     if (code === "unreachable") {
       return `Could not reach connector '${connectorName}'. The run continues without its result.`;
     }
+    if (code === "approval_arguments_mismatch") {
+      return `The approved arguments differ from the arguments being run, so connector tool '${connectorName}' was not run. Ask for a new approval.`;
+    }
     return `Connector '${connectorName}' failed: ${error}`;
   }
 

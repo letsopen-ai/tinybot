@@ -390,7 +390,8 @@ export class RoutineScheduler {
     await this.rearm();
   }
 
-  async rearm(): Promise<void> {
+  /** Earliest routine alarm deadline, or null when no routine is scheduled. */
+  nextAlarmAt(): number | null {
     let earliest: number | null = null;
     for (const routine of this.#store.listRoutines()) {
       if (!routine.enabled || routine.nextRunAt === null) continue;
@@ -417,6 +418,11 @@ export class RoutineScheduler {
       }
       if (earliest === null || at < earliest) earliest = at;
     }
+    return earliest;
+  }
+
+  async rearm(): Promise<void> {
+    const earliest = this.nextAlarmAt();
     if (earliest !== null) {
       await this.#storage.setAlarm(earliest);
     }

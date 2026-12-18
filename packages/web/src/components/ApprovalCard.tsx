@@ -58,7 +58,11 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
         </span>
         <span className="grow">
           <b>
-            {approval.connectorName} · {approval.toolName}
+            {approval.connectorName}
+            {approval.connectorHost ? (
+              <span className="approvalHost"> · {approval.connectorHost}</span>
+            ) : null}
+            {` · ${approval.toolName}`}
           </b>
           <small className={`approvalState ${approval.status}`}>{label}</small>
         </span>
@@ -93,7 +97,11 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
           <span className="grow">
             <small>Approval needed</small>
             <b>
-              {approval.connectorName} · {approval.toolName}
+              {approval.connectorName}
+              {approval.connectorHost ? (
+                <span className="approvalHost"> · {approval.connectorHost}</span>
+              ) : null}
+              {` · ${approval.toolName}`}
             </b>
           </span>
         </div>

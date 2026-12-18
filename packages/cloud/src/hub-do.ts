@@ -91,8 +91,15 @@ const PAIRING_ATTEMPTS_KEY = "__pairing_attempts";
 const MAX_PAIRING_FAILURES = 10;
 const PAIRING_ATTEMPT_WINDOW_MS = 10 * 60 * 1000;
 const DEADLINE_GRACE_MS = 10_000;
+export const NODE_HANDSHAKE_TIMEOUT_MS = 15_000;
+export const MAX_UNAUTHENTICATED_NODE_SOCKETS = 8;
 
-type WsStage = "awaiting_hello" | "awaiting_auth" | "authenticated" | "superseded";
+type WsStage =
+  | "awaiting_hello"
+  | "awaiting_auth"
+  | "authenticated"
+  | "superseded"
+  | "unauthenticated_closed";
 
 interface NodeWsAttachment {
   stage: WsStage;
@@ -181,7 +188,7 @@ export class HubDO extends DurableObject<Env> {
       this.schemaInfo = initializeSchema(ctx.storage.sql, { transactionSync });
       this.store.purgeDeletedMemories(this.now() - MEMORY_RETENTION_MS);
       this.store.purgeRoutineHistory(this.now() - MEMORY_RETENTION_MS);
-      await this.routines.rearm();
+      await this.refreshAlarm();
     });
     ctx.setWebSocketAutoResponse(
       new WebSocketRequestResponsePair(AUTO_PING_REQUEST, AUTO_PONG_RESPONSE),
@@ -202,6 +209,70 @@ export class HubDO extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     await this.routines.alarm();
+    this.expireUnauthenticatedNodeSockets();
+    await this.refreshAlarm();
+  }
+
+  private isUnauthenticatedNodeSocket(att: NodeWsAttachment): boolean {
+    return att.stage === "awaiting_hello" || att.stage === "awaiting_auth";
+  }
+
+  private openUnauthenticatedNodeSockets(): Array<{ ws: WebSocket; att: NodeWsAttachment }> {
+    const sockets: Array<{ ws: WebSocket; att: NodeWsAttachment }> = [];
+    for (const ws of this.ctx.getWebSockets("node")) {
+      if (ws.readyState !== 1) continue;
+      const att = this.getAttachment(ws);
+      if (this.isUnauthenticatedNodeSocket(att)) sockets.push({ ws, att });
+    }
+    return sockets;
+  }
+
+  private nextUnauthenticatedDeadline(): number | null {
+    let earliest: number | null = null;
+    for (const { att } of this.openUnauthenticatedNodeSockets()) {
+      const deadline = att.connectedAt + NODE_HANDSHAKE_TIMEOUT_MS;
+      if (earliest === null || deadline < earliest) earliest = deadline;
+    }
+    return earliest;
+  }
+
+  private closeUnauthenticatedSocket(ws: WebSocket, att: NodeWsAttachment, reason: string): void {
+    this.setAttachment(ws, { ...att, stage: "unauthenticated_closed" });
+    try {
+      ws.close(1008, reason);
+    } catch {
+      // Socket may already be closing.
+    }
+  }
+
+  private expireUnauthenticatedNodeSockets(): void {
+    const now = this.now();
+    for (const ws of this.ctx.getWebSockets("node")) {
+      if (ws.readyState !== 1) continue;
+      const att = this.getAttachment(ws);
+      if (!this.isUnauthenticatedNodeSocket(att)) continue;
+      if (now - att.connectedAt >= NODE_HANDSHAKE_TIMEOUT_MS) {
+        this.closeUnauthenticatedSocket(ws, att, "handshake_timeout");
+      }
+    }
+  }
+
+  /**
+   * Arms one Durable Object alarm for the earliest routine or unauthenticated
+   * node handshake deadline. This lets the Hub hibernate between alarms and
+   * avoids in-memory timers that would keep it awake.
+   */
+  private async refreshAlarm(): Promise<void> {
+    const routineAt = this.routines.nextAlarmAt();
+    const handshakeAt = this.nextUnauthenticatedDeadline();
+    const candidates = [routineAt, handshakeAt].filter(
+      (value): value is number => value !== null,
+    );
+    if (candidates.length === 0) {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    await this.ctx.storage.setAlarm(Math.min(...candidates));
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -213,16 +284,31 @@ export class HubDO extends DurableObject<Env> {
       if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
         return new Response("Expected WebSocket upgrade", { status: 426 });
       }
+      const now = this.now();
+      this.expireUnauthenticatedNodeSockets();
+      const waiting = this.openUnauthenticatedNodeSockets().sort(
+        (a, b) => a.att.connectedAt - b.att.connectedAt,
+      );
+      if (waiting.length >= MAX_UNAUTHENTICATED_NODE_SOCKETS) {
+        // Keep the pool bounded by evicting the oldest unauthenticated sockets
+        // instead of refusing new connections, so a flood cannot lock out a
+        // paired computer trying to connect. Authenticated sockets are never
+        // counted or evicted.
+        const evictCount = waiting.length - MAX_UNAUTHENTICATED_NODE_SOCKETS + 1;
+        for (const { ws, att } of waiting.slice(0, evictCount)) {
+          this.closeUnauthenticatedSocket(ws, att, "unauthenticated_limit");
+        }
+      }
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
       this.ctx.acceptWebSocket(server, ["node"]);
-      const now = Date.now();
       this.setAttachment(server, {
         stage: "awaiting_hello",
         connectionId: crypto.randomUUID(),
         connectedAt: now,
         lastHeartbeatAt: now,
       });
+      await this.refreshAlarm();
       return new Response(null, { status: 101, webSocket: client });
     }
     if (url.pathname === "/healthz") {
@@ -266,7 +352,7 @@ export class HubDO extends DurableObject<Env> {
 
   async deleteBot(botId: string): Promise<boolean> {
     const deleted = this.store.deleteBot(botId);
-    await this.routines.rearm();
+    await this.refreshAlarm();
     return deleted;
   }
 
@@ -687,7 +773,7 @@ export class HubDO extends DurableObject<Env> {
 
   async createRoutine(input: Parameters<HubStore["createRoutine"]>[0]): Promise<RoutineRecord> {
     const routine = this.store.createRoutine(input);
-    await this.routines.rearm();
+    await this.refreshAlarm();
     return routine;
   }
 
@@ -704,7 +790,7 @@ export class HubDO extends DurableObject<Env> {
     patch: Parameters<HubStore["updateRoutine"]>[1],
   ): Promise<RoutineRecord> {
     const routine = this.store.updateRoutine(id, patch);
-    await this.routines.rearm();
+    await this.refreshAlarm();
     return routine;
   }
 
@@ -713,13 +799,13 @@ export class HubDO extends DurableObject<Env> {
     input: Parameters<HubStore["markRoutineRun"]>[1],
   ): Promise<RoutineRecord> {
     const routine = this.store.markRoutineRun(id, input);
-    await this.routines.rearm();
+    await this.refreshAlarm();
     return routine;
   }
 
   async deleteRoutine(id: string): Promise<boolean> {
     const deleted = this.store.deleteRoutine(id);
-    await this.routines.rearm();
+    await this.refreshAlarm();
     return deleted;
   }
 
@@ -731,7 +817,7 @@ export class HubDO extends DurableObject<Env> {
     reason?: string | null;
   }): Promise<RoutineRecord | null> {
     const routine = this.store.finishRoutineOccurrence(input);
-    await this.routines.rearm();
+    await this.refreshAlarm();
     return routine;
   }
 
@@ -743,7 +829,7 @@ export class HubDO extends DurableObject<Env> {
     input: Parameters<HubStore["applyRoutineCreate"]>[0],
   ): Promise<ReturnType<HubStore["applyRoutineCreate"]>> {
     const result = this.store.applyRoutineCreate(input);
-    await this.routines.rearm();
+    await this.refreshAlarm();
     return result;
   }
 
@@ -751,7 +837,7 @@ export class HubDO extends DurableObject<Env> {
     input: Parameters<HubStore["applyRoutineUpdate"]>[0],
   ): Promise<ReturnType<HubStore["applyRoutineUpdate"]>> {
     const result = this.store.applyRoutineUpdate(input);
-    await this.routines.rearm();
+    await this.refreshAlarm();
     return result;
   }
 
@@ -759,7 +845,7 @@ export class HubDO extends DurableObject<Env> {
     input: Parameters<HubStore["applyRoutineDelete"]>[0],
   ): Promise<ReturnType<HubStore["applyRoutineDelete"]>> {
     const result = this.store.applyRoutineDelete(input);
-    await this.routines.rearm();
+    await this.refreshAlarm();
     return result;
   }
 
@@ -771,7 +857,7 @@ export class HubDO extends DurableObject<Env> {
   > {
     try {
       const result = this.store.applyRoutineCreate(input);
-      await this.routines.rearm();
+      await this.refreshAlarm();
       return { ok: true, result };
     } catch (error) {
       return {
@@ -789,7 +875,7 @@ export class HubDO extends DurableObject<Env> {
   > {
     try {
       const result = this.store.applyRoutineUpdate(input);
-      await this.routines.rearm();
+      await this.refreshAlarm();
       return { ok: true, result };
     } catch (error) {
       return {
@@ -807,7 +893,7 @@ export class HubDO extends DurableObject<Env> {
   > {
     try {
       const result = this.store.applyRoutineDelete(input);
-      await this.routines.rearm();
+      await this.refreshAlarm();
       return { ok: true, result };
     } catch (error) {
       return {
@@ -1571,6 +1657,14 @@ export class HubDO extends DurableObject<Env> {
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const att = this.getAttachment(ws);
+    if (
+      this.isUnauthenticatedNodeSocket(att) &&
+      this.now() - att.connectedAt >= NODE_HANDSHAKE_TIMEOUT_MS
+    ) {
+      this.closeUnauthenticatedSocket(ws, att, "handshake_timeout");
+      await this.refreshAlarm();
+      return;
+    }
     if (typeof message !== "string") {
       ws.close(1003, "text_frames_only");
       return;
@@ -1673,6 +1767,7 @@ export class HubDO extends DurableObject<Env> {
         nodeVersion: att.nodeVersion ?? current.nodeVersion,
         lastSeen: now,
       });
+      await this.refreshAlarm();
       return;
     }
 
@@ -1782,6 +1877,7 @@ export class HubDO extends DurableObject<Env> {
       }
       this.failPendingCallsForConnection(att.connectionId, "machine disconnected during call");
     }
+    await this.refreshAlarm();
   }
 
   async webSocketError(ws: WebSocket, _error: unknown): Promise<void> {
@@ -1794,5 +1890,6 @@ export class HubDO extends DurableObject<Env> {
         // Socket may already be closed.
       }
     }
+    await this.refreshAlarm();
   }
 }
