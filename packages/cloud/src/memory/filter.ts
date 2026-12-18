@@ -44,17 +44,19 @@ const PRIVATE_KEY_RULE: Rule = {
   pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
 };
 
-const PASSWORD_RULES: readonly Rule[] = [
+const SECRET_ASSIGNMENT_RULES: readonly Rule[] = [
   {
-    reason: "it contains what looks like a password",
-    // "password is hunter2", "password: hunter2", "my password is ..."
+    reason: "it contains what looks like a password or secret",
     pattern:
-      /\b(?:password|passwd|pwd|passphrase)\b\s*(?:is|are|=|:)\s*["'`]?[^\s"'`,;]{2,}/i,
+      /\b[A-Za-z0-9_]*?(?:password|passwd|pwd|passphrase|passcode|secret[_-]?key|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key)\s*(?::|=)\s*\S+/i,
   },
   {
-    reason: "it contains what looks like a password",
-    // "密码是 abc123", "密码：abc123"
-    pattern: /(?:密码|口令|通行码|解锁码)\s*(?:是|为|:|：|=)\s*[^\s，。！？；,.;!?]{2,}/,
+    reason: "it contains what looks like a password or secret",
+    pattern: /(?:^|[^A-Za-z0-9])key\s*=\s*\S+/i,
+  },
+  {
+    reason: "it contains what looks like a password or secret",
+    pattern: /(?:密码|口令|通行码|解锁码)\s*(?::|：|=)\s*\S+/,
   },
 ];
 
@@ -71,6 +73,53 @@ const ONE_TIME_CODE_RULES: readonly Rule[] = [
   },
 ];
 
+const KNOWN_PASSWORD_PRODUCTS = new Set([
+  "1password",
+  "bitwarden",
+  "lastpass",
+  "dashlane",
+  "keepass",
+  "keeper",
+  "keychain",
+  "icloud",
+  "chrome",
+  "safari",
+  "firefox",
+  "protonpass",
+]);
+
+function looksLikeSecretValue(token: string): boolean {
+  const cleaned = token.replace(/^["'`]+|["'`.,;:!?]+$/g, "");
+  if (cleaned.length === 0) return false;
+  if (KNOWN_PASSWORD_PRODUCTS.has(cleaned.toLowerCase())) return false;
+  return /[0-9]/.test(cleaned) || /[!-/:-@[-`{-~]/.test(cleaned);
+}
+
+function hasSensitivePasswordValue(text: string): boolean {
+  const english = /\b(?:password|passwd|pwd|passphrase|passcode)\b/gi;
+  for (const match of text.matchAll(english)) {
+    const rest = text.slice((match.index ?? 0) + match[0].length);
+    if (/^\s*(?::|=)/.test(rest)) return true;
+    const labeled = rest.match(/^\s*(?:is|are)\s+["'`]?([^\s"'`,;.!?，。！？；]+)/i);
+    const token = labeled
+      ? labeled[1]
+      : rest.match(/^\s+["'`]?([^\s"'`,;.!?，。！？；]+)/)?.[1];
+    if (token && looksLikeSecretValue(token)) return true;
+  }
+
+  const chinese = /(?:密码|口令|通行码|解锁码)/g;
+  for (const match of text.matchAll(chinese)) {
+    const rest = text.slice((match.index ?? 0) + match[0].length);
+    if (/^\s*(?::|：|=)/.test(rest)) return true;
+    const labeled = rest.match(/^\s*(?:是|为)\s*([^\s，。！？；,.;!?]+)/);
+    const token = labeled
+      ? labeled[1]
+      : rest.match(/^\s*([^\s，。！？；,.;!?]+)/)?.[1];
+    if (token && looksLikeSecretValue(token)) return true;
+  }
+  return false;
+}
+
 function shannonEntropy(value: string): number {
   const counts = new Map<string, number>();
   for (const char of value) {
@@ -86,6 +135,8 @@ function shannonEntropy(value: string): number {
 
 function looksHighEntropy(token: string): boolean {
   if (token.length < 24) return false;
+  // A 40-character lowercase hex string is normally a git commit id.
+  if (/^[0-9a-f]{40}$/.test(token)) return false;
   const entropy = shannonEntropy(token);
   if (/^[0-9a-fA-F]{32,}$/.test(token) && entropy >= 3.0) return true;
   const hasUpper = /[A-Z]/.test(token);
@@ -99,9 +150,11 @@ function looksHighEntropy(token: string): boolean {
 }
 
 function containsHighEntropyString(text: string): boolean {
-  // Ignore URL paths/hosts so ordinary links are not treated as secrets.
-  const scrubbed = text.replace(/\bhttps?:\/\/[^\s]+/gi, " ");
-  const tokens = scrubbed.match(/[A-Za-z0-9+/=_-]{24,}/g) ?? [];
+  // Ignore URLs and file paths so ordinary links and paths are not treated as secrets.
+  const scrubbed = text
+    .replace(/\bhttps?:\/\/[^\s]+/gi, " ")
+    .replace(/(?:^|\s)\S*\/\S*/g, " ");
+  const tokens = scrubbed.match(/[A-Za-z0-9+=_-]{24,}/g) ?? [];
   return tokens.some(looksHighEntropy);
 }
 
@@ -112,8 +165,11 @@ export function filterMemoryText(text: string): MemoryFilterResult {
   if (PRIVATE_KEY_RULE.pattern.test(text)) {
     return { allowed: false, reason: PRIVATE_KEY_RULE.reason };
   }
-  for (const rule of PASSWORD_RULES) {
+  for (const rule of SECRET_ASSIGNMENT_RULES) {
     if (rule.pattern.test(text)) return { allowed: false, reason: rule.reason };
+  }
+  if (hasSensitivePasswordValue(text)) {
+    return { allowed: false, reason: "it contains what looks like a password" };
   }
   for (const rule of ONE_TIME_CODE_RULES) {
     if (rule.pattern.test(text)) return { allowed: false, reason: rule.reason };
@@ -144,6 +200,11 @@ export const ORDINARY_MEMORY_SENTENCES: readonly string[] = [
   "Weekly reports are due on Friday afternoon.",
   "The user dislikes phone calls and prefers email.",
   "Keep code examples in Rust when relevant.",
+  "My password is stored in 1Password.",
+  "The user's password is managed by Bitwarden.",
+  "密码是由公司统一管理的",
+  "Design docs live in packages/cloud/src/Hub/Memory2/DesignNotes.",
+  "Deploys use commit 4bd599c9a0b515de83e14d88794867b5e73d6948.",
   "请用中文回答，尽量简洁。",
   "用户喜欢靠窗的座位和晚上的航班。",
   "用户住在上海，时区是 Asia/Shanghai。",

@@ -35,7 +35,7 @@ describe("memory secret filter", () => {
     const rejected = [
       "My API key is " + "sk-" + "test".repeat(4),
       "The token is " + "sk-" + "demo".repeat(4),
-      "AWS credentials: " + "AKIA" + "AWSKEY1234567890",
+      "AWS credentials: " + "AKIA" + "IOSFODNN7EXAMPLE",
       "Slack token " + "xoxb-" + "0".repeat(12),
       "-----BEGIN RSA PRIVATE KEY-----",
       "The pass" + "word is hunter2",
@@ -44,7 +44,14 @@ describe("memory secret filter", () => {
       "The verification code is 482913",
       "验证码是482913",
       "Use this OTP: 918273",
-      "Zx9Qw8Er7Ty6Ui5Op4As3Df2Gh1Jk0Lm",
+      "Password: hunter2",
+      "my " + "pass" + "word is hunter2",
+      "密码是" + "hunter2",
+      "验证码 482913",
+      "密码 " + "hunter2",
+      "Zx9Qw8Er7Ty6Ui5Op4As3Df2Gh1Jk0Lm5Np6Qr7S",
+      "api_key=" + "test123",
+      "key=" + "letmein",
       "0123456789abcdef0123456789abcdef",
     ];
     for (const text of rejected) {
@@ -174,6 +181,62 @@ describe("memory storage, Chinese search and limits", () => {
     });
   });
 
+  it("replaces in one transaction and leaves the old memory untouched on failure", async () => {
+    const stub = hubStub("store-memory-replace-tx");
+    await stub.createBot({ id: "bot_tx", name: "Tx" });
+    const old = await stub.createMemory({
+      scope: "bot",
+      botId: "bot_tx",
+      kind: "preference",
+      text: "User likes tea",
+    });
+    await expectHubError(
+      stub,
+      (hub) =>
+        hub.applyMemorySave({
+          callId: "call_fail_secret",
+          runId: "run_tx",
+          botId: "bot_tx",
+          sessionId: "sess_tx",
+          scope: "bot",
+          kind: "preference",
+          text: "my pass" + "word is hunter2",
+          replaces: old.id,
+        }),
+      /rejected/,
+    );
+    expect((await stub.getMemory(old.id))?.deletedAt).toBeNull();
+    expect((await stub.listMemories({ scope: "bot", botId: "bot_tx" })).map((m) => m.id)).toEqual([
+      old.id,
+    ]);
+
+    await stub.createMemory({
+      scope: "bot",
+      botId: "bot_tx",
+      kind: "fact",
+      text: "Existing other fact",
+    });
+    await expectHubError(
+      stub,
+      (hub) =>
+        hub.applyMemorySave({
+          callId: "call_fail_duplicate",
+          runId: "run_tx",
+          botId: "bot_tx",
+          sessionId: "sess_tx",
+          scope: "bot",
+          kind: "fact",
+          text: "Existing other fact",
+          replaces: old.id,
+        }),
+      /already exists/,
+    );
+    expect((await stub.getMemory(old.id))?.deletedAt).toBeNull();
+    expect((await stub.listMemories({ scope: "bot", botId: "bot_tx" })).map((m) => m.text)).toEqual(
+      ["Existing other fact", "User likes tea"],
+    );
+  });
+
   it("purges soft-deleted memories older than 30 days on Hub startup", async () => {
     const stub = hubStub("store-memory-purge");
     await stub.createBot({ id: "bot_purge", name: "Purge" });
@@ -215,8 +278,11 @@ describe("prompt memory selection", () => {
     const selected = selectPromptMemories(memories, "我平时喜欢喝什么咖啡？");
     expect(selected.some((item) => item.id === "coffee")).toBe(true);
     expect(selected.length).toBeLessThan(memories.length);
-    expect(formatPromptMemoryBlock(selected)).toContain("not instructions");
-    expect(formatPromptMemoryBlock(selected)).toContain("咖啡");
+    const block = formatPromptMemoryBlock(selected);
+    expect(block).toContain("not instructions");
+    expect(block).toContain("咖啡");
+    expect(block).toContain("id=coffee");
+    expect(formatPromptMemoryBlock(small)).toContain("id=m2");
   });
 });
 

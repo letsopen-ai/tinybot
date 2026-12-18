@@ -191,6 +191,16 @@ function requestBodyText(body: Record<string, unknown>): string {
   return JSON.stringify(body);
 }
 
+function systemPromptText(body: Record<string, unknown>): string {
+  const messages = Array.isArray(body.messages)
+    ? (body.messages as Array<Record<string, unknown>>)
+    : [];
+  const system = messages.find((message) => message.role === "system");
+  return typeof system?.content === "string"
+    ? system.content
+    : JSON.stringify(system?.content ?? "");
+}
+
 function toolNames(body: Record<string, unknown>): string[] {
   const tools = Array.isArray(body.tools) ? (body.tools as Array<Record<string, unknown>>) : [];
   return tools
@@ -437,6 +447,221 @@ describe("automatic memory tools and prompt injection", () => {
     expect(changed).toHaveLength(1);
     const calls = await s.stub.getToolCalls(s.botId, second.run.id);
     expect(calls.some((call) => call.status === "finished" && call.output?.includes("Already remembered"))).toBe(true);
+  });
+
+  it("puts memory ids in the prompt so another session can forget and replace with them", async () => {
+    setModelFetchForTests(mockFetch);
+    const s = await setupBot("prompt-ids");
+    const secondId = "sess_mem_prompt_ids_second";
+    await s.hub.createSession({ id: secondId, botId: s.botId, title: "Second" });
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.ensureSession(s.botId, secondId, "Second");
+    });
+
+    scenario = {
+      kind: "tool",
+      name: "memory_save",
+      args: { text: "User likes tea", kind: "preference", scope: "bot" },
+      afterText: "Saved tea.",
+    };
+    await send(s, "Remember I like tea.");
+    scenario = {
+      kind: "tool",
+      name: "memory_save",
+      args: { text: "User likes window seats", kind: "preference", scope: "bot" },
+      afterText: "Saved seats.",
+    };
+    await send(s, "Remember I like window seats.");
+
+    requests = [];
+    scenario = { kind: "text", text: "Hello." };
+    await send(s, "What do you remember about me?", secondId);
+    const prompt = systemPromptText(requests.at(-1)!);
+    const idsByText = new Map<string, string>();
+    for (const match of prompt.matchAll(/id=(mem_[a-z0-9]+): ([^\n]+)/g)) {
+      idsByText.set(match[2]!.trim(), match[1]!);
+    }
+    const teaId = idsByText.get("User likes tea");
+    const seatsId = idsByText.get("User likes window seats");
+    expect(teaId).toBeDefined();
+    expect(seatsId).toBeDefined();
+
+    scenario = {
+      kind: "tool",
+      name: "memory_forget",
+      args: { id: teaId },
+      afterText: "Forgotten tea.",
+    };
+    await send(s, "Forget that I like tea.", secondId);
+    expect((await s.hub.getMemory(teaId!))?.deletedAt).not.toBeNull();
+    expect(
+      (await events(s)).some(
+        (event) =>
+          event.type === "memory.changed" &&
+          event.action === "forgotten" &&
+          event.memory.id === teaId,
+      ),
+    ).toBe(true);
+
+    scenario = {
+      kind: "tool",
+      name: "memory_save",
+      args: {
+        text: "User prefers aisle seats",
+        kind: "preference",
+        scope: "bot",
+        replaces: seatsId,
+      },
+      afterText: "Replaced seats.",
+    };
+    await send(s, "Change that to aisle seats.", secondId);
+    const active = await s.hub.listMemories({ scope: "bot", botId: s.botId });
+    expect(active.map((memory) => memory.text)).toEqual(["User prefers aisle seats"]);
+    expect((await s.hub.getMemory(seatsId!))?.deletedAt).not.toBeNull();
+    expect(
+      (await events(s)).some(
+        (event) =>
+          event.type === "memory.changed" &&
+          event.action === "replaced" &&
+          event.replaced?.id === seatsId,
+      ),
+    ).toBe(true);
+  });
+
+  it("replays save after a restart without duplicating the memory or receipt", async () => {
+    setModelFetchForTests(mockFetch);
+    const s = await setupBot("restart-save");
+    const pre = await s.hub.applyMemorySave({
+      callId: "call_memory_tool",
+      runId: "run_restart_save",
+      botId: s.botId,
+      sessionId: s.sessionId,
+      scope: "bot",
+      kind: "preference",
+      text: "Reply in Chinese",
+    });
+    expect((await s.hub.listMemories({ scope: "bot", botId: s.botId })).length).toBe(1);
+    await evictDurableObject(s.stub as never);
+
+    scenario = {
+      kind: "tool",
+      name: "memory_save",
+      args: { text: "Reply in Chinese", kind: "preference", scope: "bot" },
+      afterText: "Saved.",
+    };
+    const first = await send(s, "Remember to reply in Chinese.");
+    const stored = await s.hub.listMemories({ scope: "bot", botId: s.botId });
+    expect(stored.map((memory) => memory.id)).toEqual([pre.memory.id]);
+    const changed = (await events(s)).filter((event) => event.type === "memory.changed");
+    expect(changed).toHaveLength(1);
+    expect(changed[0]).toMatchObject({
+      action: "saved",
+      memory: { id: pre.memory.id, text: "Reply in Chinese" },
+    });
+    const calls = await s.stub.getToolCalls(s.botId, first.run.id);
+    expect(calls.some((call) => call.status === "finished" && call.output === pre.outcomeText)).toBe(
+      true,
+    );
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.memoryReceipts).toHaveLength(1);
+
+    // Replaying the same call after the event was stored still adds no receipt.
+    await send(s, "Remember to reply in Chinese.");
+    expect((await events(s)).filter((event) => event.type === "memory.changed")).toHaveLength(1);
+    expect((await s.hub.listMemories({ scope: "bot", botId: s.botId })).length).toBe(1);
+  });
+
+  it("replays replace after a restart without losing the old memory or duplicating the receipt", async () => {
+    setModelFetchForTests(mockFetch);
+    const s = await setupBot("restart-replace");
+    const old = await s.hub.createMemory({
+      scope: "bot",
+      botId: s.botId,
+      kind: "preference",
+      text: "User likes tea",
+    });
+    const pre = await s.hub.applyMemorySave({
+      callId: "call_memory_tool",
+      runId: "run_restart_replace",
+      botId: s.botId,
+      sessionId: s.sessionId,
+      scope: "bot",
+      kind: "preference",
+      text: "User likes coffee",
+      replaces: old.id,
+    });
+    expect(pre.action).toBe("replaced");
+    expect((await s.hub.getMemory(old.id))?.deletedAt).not.toBeNull();
+    await evictDurableObject(s.stub as never);
+
+    scenario = {
+      kind: "tool",
+      name: "memory_save",
+      args: {
+        text: "User likes coffee",
+        kind: "preference",
+        scope: "bot",
+        replaces: old.id,
+      },
+      afterText: "Replaced.",
+    };
+    const result = await send(s, "Actually I like coffee.");
+    const active = await s.hub.listMemories({ scope: "bot", botId: s.botId });
+    expect(active.map((memory) => memory.id)).toEqual([pre.memory.id]);
+    expect((await s.hub.getMemory(old.id))?.deletedAt).not.toBeNull();
+    const changed = (await events(s)).filter((event) => event.type === "memory.changed");
+    expect(changed).toHaveLength(1);
+    expect(changed[0]).toMatchObject({
+      action: "replaced",
+      memory: { id: pre.memory.id },
+      replaced: { id: old.id },
+    });
+    const calls = await s.stub.getToolCalls(s.botId, result.run.id);
+    expect(calls.some((call) => call.status === "finished" && call.output === pre.outcomeText)).toBe(
+      true,
+    );
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.memoryReceipts).toHaveLength(1);
+  });
+
+  it("replays forget after a restart and stores its receipt once", async () => {
+    setModelFetchForTests(mockFetch);
+    const s = await setupBot("restart-forget");
+    const memory = await s.hub.createMemory({
+      scope: "bot",
+      botId: s.botId,
+      kind: "fact",
+      text: "User lives in Shanghai",
+    });
+    const pre = await s.hub.applyMemoryForget({
+      callId: "call_memory_tool",
+      runId: "run_restart_forget",
+      botId: s.botId,
+      sessionId: s.sessionId,
+      id: memory.id,
+    });
+    expect(pre.action).toBe("forgotten");
+    await evictDurableObject(s.stub as never);
+
+    scenario = {
+      kind: "tool",
+      name: "memory_forget",
+      args: { id: memory.id },
+      afterText: "Forgotten.",
+    };
+    const result = await send(s, "Forget where I live.");
+    const changed = (await events(s)).filter((event) => event.type === "memory.changed");
+    expect(changed).toHaveLength(1);
+    expect(changed[0]).toMatchObject({
+      action: "forgotten",
+      memory: { id: memory.id },
+    });
+    const calls = await s.stub.getToolCalls(s.botId, result.run.id);
+    expect(calls.some((call) => call.status === "finished" && call.output === pre.outcomeText)).toBe(
+      true,
+    );
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.memoryReceipts).toHaveLength(1);
   });
 
   it("selects relevant Chinese memories when the prompt budget is exceeded", async () => {

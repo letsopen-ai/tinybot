@@ -51,6 +51,7 @@ import {
   type MemoryKind,
   type MemoryRecord,
   type MemoryScope,
+  type MemoryToolWriteResult,
   type ModelConnectionRecord,
   type PairingCodeRecord,
   type RoutineRecord,
@@ -565,6 +566,29 @@ export class HubDO extends DurableObject<Env> {
 
   async purgeDeletedMemories(olderThan: number): Promise<number> {
     return this.store.purgeDeletedMemories(olderThan);
+  }
+
+  async applyMemorySave(input: {
+    callId: string;
+    runId: string;
+    botId: string;
+    sessionId: string;
+    scope: MemoryScope;
+    kind: MemoryKind;
+    text: string;
+    replaces?: string | null;
+  }): Promise<MemoryToolWriteResult> {
+    return this.store.applyMemorySave(input);
+  }
+
+  async applyMemoryForget(input: {
+    callId: string;
+    runId: string;
+    botId: string;
+    sessionId: string;
+    id: string;
+  }): Promise<MemoryToolWriteResult> {
+    return this.store.applyMemoryForget(input);
   }
 
   async searchMemories(

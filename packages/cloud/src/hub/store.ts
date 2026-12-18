@@ -196,6 +196,13 @@ export interface MemoryRecord {
   deletedAt: number | null;
 }
 
+export interface MemoryToolWriteResult {
+  action: "saved" | "replaced" | "forgotten";
+  memory: MemoryRecord;
+  replaced: MemoryRecord | null;
+  outcomeText: string;
+}
+
 export interface DeviceRecord {
   id: string;
   label: string;
@@ -367,6 +374,19 @@ type MemoryRow = {
   created_at: number;
   updated_at: number;
   deleted_at: number | null;
+} & Record<string, SqlStorageValue>;
+
+type MemoryToolCallRow = {
+  call_id: string;
+  run_id: string;
+  bot_id: string;
+  session_id: string;
+  request_key: string;
+  action: string;
+  memory_id: string;
+  replaced_id: string | null;
+  outcome_text: string;
+  created_at: number;
 } & Record<string, SqlStorageValue>;
 
 type DeviceRow = {
@@ -1825,6 +1845,19 @@ export class HubStore {
     sourceMsgId?: string | null;
     createdAt?: number;
   }): MemoryRecord {
+    return this.tx(() => this.createMemoryInTx(input));
+  }
+
+  private createMemoryInTx(input: {
+    id?: string;
+    scope: MemoryScope;
+    botId?: string | null;
+    kind: MemoryKind;
+    text: string;
+    canonicalText?: string;
+    sourceMsgId?: string | null;
+    createdAt?: number;
+  }): MemoryRecord {
     if (!(MEMORY_SCOPES as readonly string[]).includes(input.scope)) {
       throw new HubError("memory_invalid_scope", "memory scope must be bot or global");
     }
@@ -1854,45 +1887,43 @@ export class HubStore {
     const canonicalText = normalizeCanonicalMemory(input.canonicalText ?? normalizedText);
     const timestamp = input.createdAt ?? this.now();
     const id = input.id ?? newId("mem_");
-    return this.tx(() => {
-      this.assertNoActiveMemoryDuplicate(input.scope, botId, canonicalText);
-      const countConditions = ["scope = ?", "deleted_at IS NULL"];
-      const countParams: Array<string | null> = [input.scope];
-      if (botId === null) {
-        countConditions.push("bot_id IS NULL");
-      } else {
-        countConditions.push("bot_id = ?");
-        countParams.push(botId);
-      }
-      const countRow = this.sql
-        .exec<{ count: number }>(
-          `SELECT COUNT(*) AS count FROM memories WHERE ${countConditions.join(" AND ")}`,
-          ...countParams,
-        )
-        .toArray()[0];
-      if ((countRow?.count ?? 0) >= MAX_MEMORIES_PER_SCOPE) {
-        throw new HubError(
-          "memory_limit",
-          `scope already has ${MAX_MEMORIES_PER_SCOPE} memories`,
-        );
-      }
-      this.sql.exec(
-        `INSERT INTO memories
-           (id, scope, bot_id, kind, text, canonical_text, source_msg_id,
-            created_at, updated_at, deleted_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
-        id,
-        input.scope,
-        botId,
-        input.kind,
-        normalizedText,
-        canonicalText,
-        input.sourceMsgId ?? null,
-        timestamp,
-        timestamp,
+    this.assertNoActiveMemoryDuplicate(input.scope, botId, canonicalText);
+    const countConditions = ["scope = ?", "deleted_at IS NULL"];
+    const countParams: Array<string | null> = [input.scope];
+    if (botId === null) {
+      countConditions.push("bot_id IS NULL");
+    } else {
+      countConditions.push("bot_id = ?");
+      countParams.push(botId);
+    }
+    const countRow = this.sql
+      .exec<{ count: number }>(
+        `SELECT COUNT(*) AS count FROM memories WHERE ${countConditions.join(" AND ")}`,
+        ...countParams,
+      )
+      .toArray()[0];
+    if ((countRow?.count ?? 0) >= MAX_MEMORIES_PER_SCOPE) {
+      throw new HubError(
+        "memory_limit",
+        `scope already has ${MAX_MEMORIES_PER_SCOPE} memories`,
       );
-      return this.getMemory(id)!;
-    });
+    }
+    this.sql.exec(
+      `INSERT INTO memories
+         (id, scope, bot_id, kind, text, canonical_text, source_msg_id,
+          created_at, updated_at, deleted_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+      id,
+      input.scope,
+      botId,
+      input.kind,
+      normalizedText,
+      canonicalText,
+      input.sourceMsgId ?? null,
+      timestamp,
+      timestamp,
+    );
+    return this.getMemory(id)!;
   }
 
   getMemory(memoryId: string): MemoryRecord | null {
@@ -2026,6 +2057,161 @@ export class HubStore {
         memoryId,
       );
       return this.getMemory(memoryId)!;
+    });
+  }
+
+  private readMemoryToolCall(
+    botId: string,
+    callId: string,
+    requestKey: string,
+  ): MemoryToolWriteResult | null {
+    const row = this.sql
+      .exec<MemoryToolCallRow>(
+        "SELECT * FROM memory_tool_calls WHERE bot_id = ? AND call_id = ? AND request_key = ?",
+        botId,
+        callId,
+        requestKey,
+      )
+      .toArray()[0];
+    if (!row) return null;
+    const memory = this.getMemory(row.memory_id);
+    if (!memory) {
+      throw new HubError("memory_not_found", `memory ${row.memory_id} does not exist`);
+    }
+    const replaced = row.replaced_id ? this.getMemory(row.replaced_id) : null;
+    return {
+      action: row.action as MemoryToolWriteResult["action"],
+      memory,
+      replaced,
+      outcomeText: row.outcome_text,
+    };
+  }
+
+  private insertMemoryToolCall(input: {
+    callId: string;
+    runId: string;
+    botId: string;
+    sessionId: string;
+    requestKey: string;
+    action: MemoryToolWriteResult["action"];
+    memoryId: string;
+    replacedId: string | null;
+    outcomeText: string;
+  }): void {
+    this.sql.exec(
+      `INSERT INTO memory_tool_calls
+         (call_id, run_id, bot_id, session_id, request_key, action, memory_id, replaced_id, outcome_text, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      input.callId,
+      input.runId,
+      input.botId,
+      input.sessionId,
+      input.requestKey,
+      input.action,
+      input.memoryId,
+      input.replacedId,
+      input.outcomeText,
+      this.now(),
+    );
+  }
+
+  /** Save or replace a memory once per tool call id, in a single transaction. */
+  applyMemorySave(input: {
+    callId: string;
+    runId: string;
+    botId: string;
+    sessionId: string;
+    scope: MemoryScope;
+    kind: MemoryKind;
+    text: string;
+    replaces?: string | null;
+  }): MemoryToolWriteResult {
+    return this.tx(() => {
+      const requestKey = JSON.stringify({
+        action: input.replaces ? "replace" : "save",
+        kind: input.kind,
+        scope: input.scope,
+        text: input.text.trim(),
+        replaces: input.replaces ?? null,
+      });
+      const existing = this.readMemoryToolCall(input.botId, input.callId, requestKey);
+      if (existing) return existing;
+
+      let replaced: MemoryRecord | null = null;
+      let action: MemoryToolWriteResult["action"] = "saved";
+      if (input.replaces) {
+        const candidate = this.getMemory(input.replaces);
+        if (
+          !candidate ||
+          candidate.deletedAt !== null ||
+          (candidate.scope === "bot" && candidate.botId !== input.botId)
+        ) {
+          throw new HubError("memory_not_found", `memory ${input.replaces} does not exist`);
+        }
+        replaced = candidate;
+        this.deleteMemory(candidate.id);
+        action = "replaced";
+      }
+      const memory = this.createMemoryInTx({
+        scope: input.scope,
+        botId: input.scope === "bot" ? input.botId : null,
+        kind: input.kind,
+        text: input.text,
+        sourceMsgId: input.sessionId,
+      });
+      const outcomeText =
+        action === "replaced"
+          ? `Memory replaced (id ${memory.id}).`
+          : `Remembered (id ${memory.id}).`;
+      this.insertMemoryToolCall({
+        callId: input.callId,
+        runId: input.runId,
+        botId: input.botId,
+        sessionId: input.sessionId,
+        requestKey,
+        action,
+        memoryId: memory.id,
+        replacedId: replaced?.id ?? null,
+        outcomeText,
+      });
+      return { action, memory, replaced, outcomeText };
+    });
+  }
+
+  /** Forget a memory once per tool call id, in a single transaction. */
+  applyMemoryForget(input: {
+    callId: string;
+    runId: string;
+    botId: string;
+    sessionId: string;
+    id: string;
+  }): MemoryToolWriteResult {
+    return this.tx(() => {
+      const requestKey = `forget:${input.id}`;
+      const existing = this.readMemoryToolCall(input.botId, input.callId, requestKey);
+      if (existing) return existing;
+      const memory = this.getMemory(input.id);
+      if (
+        !memory ||
+        memory.deletedAt !== null ||
+        (memory.scope === "bot" && memory.botId !== input.botId)
+      ) {
+        throw new HubError("memory_not_found", `memory ${input.id} does not exist`);
+      }
+      const deleted = this.deleteMemory(input.id);
+      const outcomeText = `Forgotten (id ${deleted.id}).`;
+      this.insertMemoryToolCall({
+        callId: input.callId,
+        runId: input.runId,
+        botId: input.botId,
+        sessionId: input.sessionId,
+        requestKey,
+        action: "forgotten",
+        memoryId: deleted.id,
+        replacedId: null,
+        outcomeText,
+      });
+      return { action: "forgotten", memory: deleted, replaced: null, outcomeText };
     });
   }
 

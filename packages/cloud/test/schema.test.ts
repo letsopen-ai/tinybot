@@ -237,4 +237,92 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
       expect(results.map((memory) => memory.id)).toEqual(["fallback_mem"]);
     });
   });
+
+  it("upgrades an existing database at schema version 3 to version 4", async () => {
+    const stub = hubStub("schema-upgrade-v3");
+    await runInDurableObject(stub, (_instance, state) => {
+      const sql = state.storage.sql;
+      // Roll the fresh v4 database back to the v3 layout: main's machine
+      // migration stays intact, while the trigram migration and its tool-call
+      // table are removed and the old unicode FTS table is restored.
+      for (const trigger of sql
+        .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+        .toArray()) {
+        sql.exec(`DROP TRIGGER IF EXISTS "${trigger.name}"`);
+      }
+      sql.exec("DROP TABLE IF EXISTS memories_fts");
+      sql.exec("DROP TABLE IF EXISTS memory_tool_calls");
+      sql.exec("DELETE FROM schema_migrations WHERE version = 4");
+      sql.exec(`
+        CREATE VIRTUAL TABLE memories_fts USING fts5(memory_id UNINDEXED, text);
+        CREATE TRIGGER memories_ai AFTER INSERT ON memories BEGIN
+          INSERT INTO memories_fts (memory_id, text) VALUES (NEW.id, NEW.text);
+        END;
+        CREATE TRIGGER memories_au AFTER UPDATE OF text ON memories BEGIN
+          DELETE FROM memories_fts WHERE memory_id = OLD.id;
+          INSERT INTO memories_fts (memory_id, text) VALUES (NEW.id, NEW.text);
+        END;
+        CREATE TRIGGER memories_ad AFTER DELETE ON memories BEGIN
+          DELETE FROM memories_fts WHERE memory_id = OLD.id;
+        END;
+      `);
+      sql.exec(
+        `INSERT INTO bots (id, name, theme_color, auto_memory, created_at, updated_at)
+         VALUES ('bot_upgrade', 'Upgrade', 'mint-deep', 1, 1, 1)`,
+      );
+      sql.exec(
+        `INSERT INTO memories
+           (id, scope, bot_id, kind, text, canonical_text, created_at, updated_at)
+         VALUES ('mem_upgrade', 'bot', 'bot_upgrade', 'preference', '用户喜欢喝咖啡', '用户喜欢喝咖啡', 1, 1)`,
+      );
+      sql.exec(
+        `INSERT INTO machine_calls
+           (call_id, machine_id, connection_id, bot_id, origin, tool_name, status, created_at, updated_at)
+         VALUES ('call_keep', 'm_keep', 'c_keep', 'bot_upgrade', 'chat', 'click', 'done', 1, 1)`,
+      );
+
+      const result = initializeSchema(sql, {
+        transactionSync: (fn) => state.storage.transactionSync(fn),
+      });
+      expect(result.appliedVersions).toEqual([4]);
+      expect(result.version).toBe(4);
+      expect(result.fts5).toBe(true);
+      const migrations = sql
+        .exec<{ version: number; name: string }>(
+          "SELECT version, name FROM schema_migrations ORDER BY version",
+        )
+        .toArray();
+      expect(migrations.map((row) => [row.version, row.name])).toEqual([
+        [1, "v7_core_tables"],
+        [2, "memories_fts5"],
+        [3, "machine_connection_state"],
+        [4, "memories_fts5_trigram"],
+      ]);
+      const ftsSql = sql
+        .exec<{ sql: string }>(
+          "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'memories_fts'",
+        )
+        .toArray()[0]?.sql;
+      expect(ftsSql?.toLowerCase()).toContain("trigram");
+      expect(
+        sql
+          .exec<{ count: number }>("SELECT COUNT(*) AS count FROM machine_calls")
+          .toArray()[0]?.count,
+      ).toBe(1);
+      expect(
+        sql
+          .exec<{ count: number }>(
+            "SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'memory_tool_calls'",
+          )
+          .toArray()[0]?.count,
+      ).toBe(1);
+
+      const store = new HubStore(sql, {
+        transactionSync: (fn) => state.storage.transactionSync(fn),
+      });
+      expect(store.searchMemories("咖啡", { botId: "bot_upgrade" }).map((m) => m.id)).toEqual([
+        "mem_upgrade",
+      ]);
+    });
+  });
 });

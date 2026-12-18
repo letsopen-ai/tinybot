@@ -19,6 +19,7 @@ export const SCHEMA_TABLES = [
   "bots",
   "sessions",
   "memories",
+  "memory_tool_calls",
   "machines",
   "machine_calls",
   "pairing_codes",
@@ -281,6 +282,22 @@ END;
 INSERT INTO memories_fts (memory_id, text) SELECT id, text FROM memories;
 `;
 
+const MEMORY_TOOL_CALLS_SQL = `
+CREATE TABLE IF NOT EXISTS memory_tool_calls (
+  call_id      TEXT NOT NULL,
+  run_id       TEXT NOT NULL,
+  bot_id       TEXT NOT NULL,
+  session_id   TEXT NOT NULL,
+  request_key  TEXT NOT NULL,
+  action       TEXT NOT NULL CHECK (action IN ('saved', 'replaced', 'forgotten')),
+  memory_id    TEXT NOT NULL,
+  replaced_id  TEXT,
+  outcome_text TEXT NOT NULL,
+  created_at   INTEGER NOT NULL,
+  PRIMARY KEY (bot_id, call_id, request_key)
+);
+`;
+
 const MEMORY_TRIGRAM_FTS_SQL = `
 DROP TRIGGER IF EXISTS memories_ai;
 DROP TRIGGER IF EXISTS memories_au;
@@ -473,6 +490,7 @@ export function initializeSchema(
     const trigramSupported =
       !options.forceFtsFallback && hasMemoriesFts(sql) && probeTrigramFts5(sql);
     transaction(() => {
+      sql.exec(MEMORY_TOOL_CALLS_SQL);
       if (trigramSupported) {
         sql.exec(MEMORY_TRIGRAM_FTS_SQL);
         recordMigration(4, "memories_fts5_trigram");
@@ -487,8 +505,6 @@ export function initializeSchema(
         }
         recordMigration(4, "memories_fts5_trigram_skipped");
       }
-    });
-  }
     });
   }
 

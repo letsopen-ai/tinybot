@@ -52,6 +52,7 @@ export interface ToolDeps {
     output?: string;
   }): void;
   saveMemory(input: {
+    callId: string;
     text: string;
     kind: MemoryKind;
     scope: MemoryScope;
@@ -60,6 +61,7 @@ export interface ToolDeps {
     sessionId: string;
   }): Promise<MemoryToolOutcome>;
   forgetMemory(input: {
+    callId: string;
     id: string;
     runId: string;
     sessionId: string;
@@ -247,6 +249,7 @@ const memorySaveTool = (deps: ToolDeps): ToolRegistration =>
         status: "started",
       });
       const outcome = await deps.saveMemory({
+        callId: api.callId,
         text: args.text,
         kind: args.kind,
         scope: args.scope,
@@ -318,6 +321,7 @@ const memoryForgetTool = (deps: ToolDeps): ToolRegistration =>
         status: "started",
       });
       const outcome = await deps.forgetMemory({
+        callId: api.callId,
         id: args.id,
         runId: run.id,
         sessionId: run.sessionId,

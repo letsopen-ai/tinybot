@@ -358,6 +358,7 @@ export class BotDO extends DurableObject<Env> {
         event_type TEXT NOT NULL,
         run_id TEXT,
         data_json TEXT NOT NULL,
+        call_id TEXT,
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_bot_events_run
@@ -397,6 +398,7 @@ export class BotDO extends DurableObject<Env> {
       "ALTER TABLE bot_messages ADD COLUMN outcome_json TEXT",
       "ALTER TABLE bot_runs ADD COLUMN connection_id TEXT NOT NULL DEFAULT ''",
       "ALTER TABLE bot_runs ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'",
+      "ALTER TABLE bot_events ADD COLUMN call_id TEXT",
     ]) {
       try {
         this.ctx.storage.sql.exec(statement);
@@ -635,6 +637,7 @@ export class BotDO extends DurableObject<Env> {
   #appendEvent(
     type: ApiEvent["type"],
     data: Record<string, unknown>,
+    callId?: string,
   ): ApiEvent {
     const at = this.#now();
     const runId =
@@ -644,10 +647,11 @@ export class BotDO extends DurableObject<Env> {
           ? ((data.run as { id: string }).id)
           : null;
     this.ctx.storage.sql.exec(
-      "INSERT INTO bot_events (event_type, run_id, data_json, created_at) VALUES (?, ?, ?, ?)",
+      "INSERT INTO bot_events (event_type, run_id, data_json, call_id, created_at) VALUES (?, ?, ?, ?, ?)",
       type,
       runId,
       JSON.stringify({ type, ...data }),
+      callId ?? null,
       at,
     );
     const seq = this.ctx.storage.sql
@@ -856,19 +860,48 @@ export class BotDO extends DurableObject<Env> {
     sessionId: string;
     runId: string;
     messageId?: string;
+    callId?: string;
     action: ApiMemoryAction;
     memory: ApiMemory;
     replaced?: ApiMemory;
   }): ApiMemoryReceipt {
+    if (input.callId) {
+      const existingRows = this.ctx.storage.sql
+        .exec<EventRow & { created_at: number }>(
+          "SELECT seq, data_json, created_at FROM bot_events WHERE event_type = 'memory.changed' AND call_id = ? ORDER BY seq ASC",
+          input.callId,
+        )
+        .toArray();
+      for (const existing of existingRows) {
+        try {
+          const data = JSON.parse(existing.data_json) as Record<string, unknown>;
+          const receipt = memoryReceiptFromEvent(data, existing.created_at);
+          if (
+            receipt &&
+            receipt.action === input.action &&
+            receipt.memory.id === input.memory.id &&
+            (receipt.replaced?.id ?? null) === (input.replaced?.id ?? null)
+          ) {
+            return receipt;
+          }
+        } catch {
+          // Continue if a stored row cannot be parsed.
+        }
+      }
+    }
     const messageId = input.messageId ?? this.#userMessageIdForRun(input.runId);
-    const event = this.#appendEvent("memory.changed", {
-      sessionId: input.sessionId,
-      runId: input.runId,
-      ...(messageId ? { messageId } : {}),
-      action: input.action,
-      memory: input.memory,
-      ...(input.replaced ? { replaced: input.replaced } : {}),
-    });
+    const event = this.#appendEvent(
+      "memory.changed",
+      {
+        sessionId: input.sessionId,
+        runId: input.runId,
+        ...(messageId ? { messageId } : {}),
+        action: input.action,
+        memory: input.memory,
+        ...(input.replaced ? { replaced: input.replaced } : {}),
+      },
+      input.callId,
+    );
     return {
       sessionId: input.sessionId,
       runId: input.runId,
@@ -921,6 +954,7 @@ export class BotDO extends DurableObject<Env> {
   }
 
   async #saveMemoryFromTool(input: {
+    callId: string;
     text: string;
     kind: MemoryKind;
     scope: MemoryScope;
@@ -940,53 +974,18 @@ export class BotDO extends DurableObject<Env> {
     if ([...text].length > 300) {
       return { ok: false, text: "Memory text must be at most 300 characters." };
     }
-    let replacedRecord: MemoryRecord | null = null;
-    if (input.replaces) {
-      const candidate = await hub.getMemory(input.replaces);
-      if (
-        !candidate ||
-        candidate.deletedAt !== null ||
-        (candidate.scope === "bot" && candidate.botId !== this.botId)
-      ) {
-        return { ok: false, text: `Memory ${input.replaces} was not found.` };
-      }
-      replacedRecord = candidate;
-    }
-    const create = () =>
-      hub.createMemory({
+    let result;
+    try {
+      result = await hub.applyMemorySave({
+        callId: input.callId,
+        runId: input.runId,
+        botId: this.botId,
+        sessionId: input.sessionId,
         scope: input.scope,
-        botId: input.scope === "bot" ? this.botId : null,
         kind: input.kind,
         text,
-        sourceMsgId: input.sessionId,
+        ...(input.replaces ? { replaces: input.replaces } : {}),
       });
-    if (replacedRecord) {
-      const replacedApi = toApiMemory(replacedRecord);
-      await hub.deleteMemory(replacedRecord.id);
-      let created: MemoryRecord;
-      try {
-        created = await create();
-      } catch (error) {
-        try {
-          await hub.restoreMemory(replacedRecord.id);
-        } catch {
-          // Best effort rollback; the old memory remains recoverable if possible.
-        }
-        return { ok: false, text: this.#memoryErrorText(error) };
-      }
-      const memory = toApiMemory(created);
-      this.#emitMemoryChanged({
-        sessionId: input.sessionId,
-        runId: input.runId,
-        action: "replaced",
-        memory,
-        replaced: replacedApi,
-      });
-      return { ok: true, text: `Memory replaced (id ${created.id}).` };
-    }
-    let created: MemoryRecord;
-    try {
-      created = await create();
     } catch (error) {
       if (this.#isDuplicateMemoryError(error)) {
         const existing = await this.#findDuplicateMemory(
@@ -1001,17 +1000,19 @@ export class BotDO extends DurableObject<Env> {
       }
       return { ok: false, text: this.#memoryErrorText(error) };
     }
-    const memory = toApiMemory(created);
     this.#emitMemoryChanged({
       sessionId: input.sessionId,
       runId: input.runId,
-      action: "saved",
-      memory,
+      callId: input.callId,
+      action: result.action,
+      memory: toApiMemory(result.memory),
+      ...(result.replaced ? { replaced: toApiMemory(result.replaced) } : {}),
     });
-    return { ok: true, text: `Remembered (id ${created.id}).` };
+    return { ok: true, text: result.outcomeText };
   }
 
   async #forgetMemoryFromTool(input: {
+    callId: string;
     id: string;
     runId: string;
     sessionId: string;
@@ -1021,22 +1022,26 @@ export class BotDO extends DurableObject<Env> {
     if (!bot || !bot.autoMemory) {
       return { ok: false, text: "Automatic memory is off for this bot." };
     }
-    const memory = await hub.getMemory(input.id);
-    if (
-      !memory ||
-      memory.deletedAt !== null ||
-      (memory.scope === "bot" && memory.botId !== this.botId)
-    ) {
-      return { ok: false, text: `Memory ${input.id} was not found.` };
+    let result;
+    try {
+      result = await hub.applyMemoryForget({
+        callId: input.callId,
+        runId: input.runId,
+        botId: this.botId,
+        sessionId: input.sessionId,
+        id: input.id,
+      });
+    } catch (error) {
+      return { ok: false, text: this.#memoryErrorText(error) };
     }
-    const deleted = await hub.deleteMemory(input.id);
     this.#emitMemoryChanged({
       sessionId: input.sessionId,
       runId: input.runId,
-      action: "forgotten",
-      memory: toApiMemory(deleted),
+      callId: input.callId,
+      action: result.action,
+      memory: toApiMemory(result.memory),
     });
-    return { ok: true, text: `Forgotten (id ${deleted.id}).` };
+    return { ok: true, text: result.outcomeText };
   }
 
   // -------------------------------------------------------------------------
