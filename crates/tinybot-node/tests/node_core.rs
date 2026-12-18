@@ -265,6 +265,32 @@ where
     }
 }
 
+async fn next_any_frame<S>(ws: &mut WebSocketStream<S>, timeout: Duration) -> Option<Frame>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let deadline = Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        match tokio::time::timeout(remaining, ws.next()).await {
+            Err(_) | Ok(None) | Ok(Some(Err(_))) => return None,
+            Ok(Some(Ok(Message::Close(_)))) => return None,
+            Ok(Some(Ok(Message::Ping(payload)))) => {
+                let _ = ws.send(Message::Pong(payload)).await;
+            }
+            Ok(Some(Ok(Message::Text(text)))) => {
+                if let Ok(frame) = Frame::from_json_str(&text) {
+                    return Some(frame);
+                }
+            }
+            Ok(Some(Ok(_))) => {}
+        }
+    }
+}
+
 async fn accept_and_handshake(
     listener: &TcpListener,
     machine_id: &str,
@@ -1533,6 +1559,224 @@ async fn real_engine_wrong_m_is_refused() {
 }
 
 #[tokio::test]
+async fn long_healthy_call_survives_growing_pong_delays_below_timeout() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+    let port = listener.local_addr().expect("addr").port();
+    let identity = NodeIdentity::generate();
+    let identity_srv = identity.clone();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let policy = TestPolicy::new(vec![click_tool()], 2);
+    let executor = Arc::new(TestExecutor::default());
+    let audit = thread_audit(&dir);
+
+    let server = tokio::spawn(async move {
+        let (mut ws, _) =
+            accept_and_handshake(&listener, "m_self", "hub_main", &identity_srv, "n1").await;
+        send_frame(
+            &mut ws,
+            &call_frame("m_self", "run:long", "click", json!({"sleep_ms": 450})),
+        )
+        .await;
+        let delays = [Duration::from_millis(20), Duration::from_millis(80)];
+        let mut ping_index = 0usize;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "timed out waiting for call result");
+            let frame = next_any_frame(&mut ws, remaining)
+                .await
+                .expect("connection closed before result");
+            match frame {
+                Frame::Ping { ts } => {
+                    let delay = delays[ping_index % delays.len()];
+                    ping_index += 1;
+                    tokio::time::sleep(delay).await;
+                    send_frame(&mut ws, &Frame::Pong { ts }).await;
+                }
+                Frame::Result { id, status, .. } => {
+                    assert_eq!(id, "run:long");
+                    assert_eq!(status, ResultStatus::Ok);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            ping_index >= 3,
+            "expected several active pings, saw {ping_index}"
+        );
+    });
+
+    let handle = spawn_test_node(
+        "m_self",
+        format!("ws://127.0.0.1:{port}/ws/node"),
+        identity,
+        policy,
+        executor.clone(),
+        Arc::new(MemoryKeyStore::new()),
+        audit,
+        |cfg| {
+            // Equal interval and timeout: a growing but sub-timeout pong delay must be healthy.
+            cfg.active_heartbeat = Duration::from_millis(100);
+            cfg.heartbeat_abort_timeout = Duration::from_millis(100);
+            cfg.idle_heartbeat = Duration::from_secs(10);
+            cfg.idle_heartbeat_timeout = Duration::from_secs(10);
+        },
+    );
+    wait_connected_metric(&handle).await;
+    server.await.expect("server");
+    assert_eq!(executor.calls(), 1);
+    assert_eq!(
+        handle
+            .metrics
+            .calls_aborted_heartbeat
+            .load(Ordering::SeqCst),
+        0
+    );
+    assert_eq!(handle.metrics.calls_executed.load(Ordering::SeqCst), 1);
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn no_pong_with_equal_interval_and_timeout_still_aborts() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+    let port = listener.local_addr().expect("addr").port();
+    let identity = NodeIdentity::generate();
+    let identity_srv = identity.clone();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let policy = TestPolicy::new(vec![click_tool()], 2);
+    let executor = Arc::new(TestExecutor::default());
+    let audit = thread_audit(&dir);
+
+    let server = tokio::spawn(async move {
+        let (mut ws, _) =
+            accept_and_handshake(&listener, "m_self", "hub_main", &identity_srv, "n1").await;
+        send_frame(
+            &mut ws,
+            &call_frame("m_self", "run:nopong", "click", json!({"sleep_ms": 5000})),
+        )
+        .await;
+        let started = Instant::now();
+        let mut ping_count = 0usize;
+        loop {
+            match tokio::time::timeout(Duration::from_secs(2), ws.next()).await {
+                Ok(Some(Ok(Message::Text(text)))) => {
+                    if text.as_str() == r#"{"t":"ping"}"# {
+                        ping_count += 1;
+                    }
+                }
+                Ok(Some(Ok(Message::Close(_)))) | Ok(None) | Ok(Some(Err(_))) => break,
+                Ok(Some(Ok(_))) => {}
+                Err(_) => break,
+            }
+        }
+        assert!(ping_count >= 1, "expected an active ping");
+        assert!(
+            started.elapsed() >= Duration::from_millis(50),
+            "aborted before the no-answer timeout"
+        );
+        let (mut ws2, _) =
+            accept_and_handshake(&listener, "m_self", "hub_main", &identity_srv, "n2").await;
+        send_frame(&mut ws2, &Frame::Ping { ts: None }).await;
+        let _ = next_frame(&mut ws2, Duration::from_secs(1), false).await;
+    });
+
+    let handle = spawn_test_node(
+        "m_self",
+        format!("ws://127.0.0.1:{port}/ws/node"),
+        identity,
+        policy,
+        executor.clone(),
+        Arc::new(MemoryKeyStore::new()),
+        audit,
+        |cfg| {
+            cfg.active_heartbeat = Duration::from_millis(80);
+            cfg.heartbeat_abort_timeout = Duration::from_millis(80);
+            cfg.idle_heartbeat = Duration::from_secs(10);
+            cfg.idle_heartbeat_timeout = Duration::from_secs(10);
+            cfg.reconnect_initial_backoff = Duration::from_millis(20);
+            cfg.reconnect_max_backoff = Duration::from_millis(80);
+        },
+    );
+    wait_connected_metric(&handle).await;
+    server.await.expect("server");
+    wait_until(|| {
+        handle
+            .metrics
+            .calls_aborted_heartbeat
+            .load(Ordering::SeqCst)
+            >= 1
+    })
+    .await;
+    assert_eq!(executor.calls(), 1);
+    wait_until(|| executor.cancelled() >= 1).await;
+    assert!(handle.metrics.connect_count.load(Ordering::SeqCst) >= 2);
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn idle_connection_without_pong_reconnects() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+    let port = listener.local_addr().expect("addr").port();
+    let identity = NodeIdentity::generate();
+    let identity_srv = identity.clone();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let policy = TestPolicy::new(vec![click_tool()], 2);
+    let executor = Arc::new(TestExecutor::default());
+    let audit = thread_audit(&dir);
+
+    let server = tokio::spawn(async move {
+        let (mut ws, _) =
+            accept_and_handshake(&listener, "m_self", "hub_main", &identity_srv, "n1").await;
+        let started = Instant::now();
+        let mut ping_count = 0usize;
+        loop {
+            match tokio::time::timeout(Duration::from_secs(2), ws.next()).await {
+                Ok(Some(Ok(Message::Text(text)))) => {
+                    if text.as_str() == r#"{"t":"ping"}"# {
+                        ping_count += 1;
+                    }
+                }
+                Ok(Some(Ok(Message::Close(_)))) | Ok(None) | Ok(Some(Err(_))) => break,
+                Ok(Some(Ok(_))) => {}
+                Err(_) => break,
+            }
+        }
+        assert!(ping_count >= 1, "expected an idle ping");
+        assert!(
+            started.elapsed() >= Duration::from_millis(80),
+            "idle connection dropped before the idle timeout"
+        );
+        let (_ws2, status2) =
+            accept_and_handshake(&listener, "m_self", "hub_main", &identity_srv, "n2").await;
+        assert!(matches!(status2, Frame::Status { .. }));
+    });
+
+    let handle = spawn_test_node(
+        "m_self",
+        format!("ws://127.0.0.1:{port}/ws/node"),
+        identity,
+        policy,
+        executor.clone(),
+        Arc::new(MemoryKeyStore::new()),
+        audit,
+        |cfg| {
+            cfg.idle_heartbeat = Duration::from_millis(50);
+            cfg.idle_heartbeat_timeout = Duration::from_millis(120);
+            cfg.active_heartbeat = Duration::from_secs(5);
+            cfg.heartbeat_abort_timeout = Duration::from_secs(5);
+            cfg.reconnect_initial_backoff = Duration::from_millis(20);
+            cfg.reconnect_max_backoff = Duration::from_millis(80);
+        },
+    );
+    wait_connected_metric(&handle).await;
+    server.await.expect("server");
+    wait_connect_count(&handle, 2).await;
+    assert_eq!(executor.calls(), 0);
+    handle.shutdown().await;
+}
+
+#[tokio::test]
 async fn default_executor_has_no_tools() {
     let executor = NoToolsExecutor;
     let request = ExecutionRequest {
@@ -1564,6 +1808,7 @@ async fn default_config_heartbeats_and_frame_cap_match_design() {
     assert_eq!(config.idle_heartbeat, Duration::from_secs(30));
     assert_eq!(config.active_heartbeat, Duration::from_secs(5));
     assert_eq!(config.heartbeat_abort_timeout, Duration::from_secs(5));
+    assert_eq!(config.idle_heartbeat_timeout, Duration::from_secs(10));
     assert_eq!(config.call_id_ttl, Duration::from_secs(600));
     assert_eq!(config.max_result_frame_bytes, 1_677_721);
 }

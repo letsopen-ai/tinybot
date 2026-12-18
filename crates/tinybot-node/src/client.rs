@@ -40,6 +40,7 @@ pub struct NodeConfig {
     pub idle_heartbeat: Duration,
     pub active_heartbeat: Duration,
     pub heartbeat_abort_timeout: Duration,
+    pub idle_heartbeat_timeout: Duration,
     pub reconnect_initial_backoff: Duration,
     pub reconnect_max_backoff: Duration,
     pub connect_timeout: Duration,
@@ -68,6 +69,7 @@ impl NodeConfig {
             idle_heartbeat: Duration::from_secs(30),
             active_heartbeat: Duration::from_secs(5),
             heartbeat_abort_timeout: Duration::from_secs(5),
+            idle_heartbeat_timeout: Duration::from_secs(10),
             reconnect_initial_backoff: Duration::from_millis(500),
             reconnect_max_backoff: Duration::from_secs(30),
             connect_timeout: Duration::from_secs(10),
@@ -574,7 +576,7 @@ async fn run_single_session(
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Frame>();
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<CallCompletion>();
     let mut in_flight: HashMap<String, InFlightCall> = HashMap::new();
-    let mut last_heartbeat_at = Instant::now();
+    let mut oldest_unanswered_ping: Option<Instant> = None;
     let mut last_ping_sent_at = Instant::now();
     let mut policy_watch_open = true;
     let mut tick = tokio::time::interval(Duration::from_millis(20));
@@ -620,11 +622,11 @@ async fn run_single_session(
                         }
                         match frame {
                             Frame::Pong { .. } => {
-                                last_heartbeat_at = Instant::now();
+                                oldest_unanswered_ping = None;
                                 ctx.metrics.pongs_received.fetch_add(1, Ordering::SeqCst);
                             }
                             Frame::Ping { ts } => {
-                                last_heartbeat_at = Instant::now();
+                                oldest_unanswered_ping = None;
                                 let _ = out_tx.send(Frame::Pong { ts });
                             }
                             Frame::Revoked { .. } => {
@@ -663,7 +665,7 @@ async fn run_single_session(
                                     origin,
                                     deadline_ms,
                                     mcp,
-                                    &mut last_heartbeat_at,
+                                    &mut oldest_unanswered_ping,
                                     &mut last_ping_sent_at,
                                 );
                             }
@@ -675,7 +677,7 @@ async fn run_single_session(
                         let _ = ws.send(Message::Pong(payload)).await;
                     }
                     Message::Pong(_) => {
-                        last_heartbeat_at = Instant::now();
+                        oldest_unanswered_ping = None;
                     }
                     _ => {}
                 }
@@ -713,20 +715,27 @@ async fn run_single_session(
                 }
 
                 let has_in_flight = !in_flight.is_empty();
-                if has_in_flight
-                    && now.duration_since(last_heartbeat_at) >= ctx.config.heartbeat_abort_timeout
-                {
-                    let aborted = abort_in_flight(
-                        ctx,
-                        cache,
-                        &mut in_flight,
-                        "Call aborted: heartbeat lost",
-                    );
-                    ctx.metrics
-                        .calls_aborted_heartbeat
-                        .fetch_add(aborted as u64, Ordering::SeqCst);
-                    let _ = ws.close(None).await;
-                    break SessionExit::Disconnected { was_authenticated: true };
+                if let Some(sent_at) = oldest_unanswered_ping {
+                    let timeout = if has_in_flight {
+                        ctx.config.heartbeat_abort_timeout
+                    } else {
+                        ctx.config.idle_heartbeat_timeout
+                    };
+                    if now.duration_since(sent_at) >= timeout {
+                        if has_in_flight {
+                            let aborted = abort_in_flight(
+                                ctx,
+                                cache,
+                                &mut in_flight,
+                                "Call aborted: heartbeat lost",
+                            );
+                            ctx.metrics
+                                .calls_aborted_heartbeat
+                                .fetch_add(aborted as u64, Ordering::SeqCst);
+                        }
+                        let _ = ws.close(None).await;
+                        break SessionExit::Disconnected { was_authenticated: true };
+                    }
                 }
 
                 let interval = if has_in_flight {
@@ -738,6 +747,9 @@ async fn run_single_session(
                     // Always static `{"t":"ping"}` with no `ts` (v7 §11 / Phase 0).
                     let _ = out_tx.send(Frame::Ping { ts: None });
                     last_ping_sent_at = now;
+                    if oldest_unanswered_ping.is_none() {
+                        oldest_unanswered_ping = Some(now);
+                    }
                 }
             }
             res = policy_rx.changed(), if policy_watch_open => {
@@ -775,7 +787,7 @@ fn handle_call(
     origin: Origin,
     deadline_ms: Option<u64>,
     mcp: McpToolsCallRequest,
-    last_heartbeat_at: &mut Instant,
+    oldest_unanswered_ping: &mut Option<Instant>,
     last_ping_sent_at: &mut Instant,
 ) {
     let tool_name = mcp.params.name.clone();
@@ -964,7 +976,8 @@ fn handle_call(
     }
 
     if in_flight.is_empty() {
-        *last_heartbeat_at = now;
+        // An idle ping may still be outstanding; start a fresh active window now.
+        *oldest_unanswered_ping = None;
         *last_ping_sent_at = now.checked_sub(ctx.config.active_heartbeat).unwrap_or(now);
     }
 
