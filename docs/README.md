@@ -78,7 +78,9 @@ Recommendations not adopted by the addendum or the [Phase 0 decisions](decisions
 ```text
 docs/
   README.md                          this index
+  self-hosting.md                    complete self-host path from Cloudflare to a Mac
   deploy.md                          self-host deploy and device sign-in guide
+  upgrade.md                         upgrade, export and rollback guide, pinned versions
   install-macos.md                   build, install, permissions and uninstall the macOS app
   design/
     prd.md                           product requirements
@@ -113,7 +115,13 @@ Open the prototype at [prototype/app/index.html](prototype/app/index.html). It r
 
 To deploy tinyBot to your own Cloudflare account and sign in from your phone, follow [deploy.md](deploy.md).
 
+For the complete path from an empty setup to a bot using your Mac, including costs, model connections, pairing, local permissions, routines, connectors, and troubleshooting, follow [self-hosting.md](self-hosting.md).
+
+To upgrade the cloud Worker or the Mac app, export your data, understand rollback limits, and see the pinned versions, follow [upgrade.md](upgrade.md).
+
 To build the macOS desktop app from source, install an ad-hoc build, grant Accessibility and Screen Recording, or uninstall it, follow [install-macos.md](install-macos.md).
+
+Third-party notices are in [crates/tinybot-node/THIRD_PARTY_NOTICES.md](../crates/tinybot-node/THIRD_PARTY_NOTICES.md), [packages/web/THIRD_PARTY_NOTICES.md](../packages/web/THIRD_PARTY_NOTICES.md), and [packages/cloud/THIRD_PARTY_NOTICES.md](../packages/cloud/THIRD_PARTY_NOTICES.md). They are generated from `Cargo.lock` and `pnpm-lock.yaml` with `pnpm run notices`; run `pnpm run notices:check` to check them without writing.
 
 ### UI library reports
 

@@ -30,6 +30,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Check third-party notices match the lockfiles
+        run: pnpm run notices:check
+
       - name: Typecheck all TypeScript packages
         run: pnpm run typecheck
 
