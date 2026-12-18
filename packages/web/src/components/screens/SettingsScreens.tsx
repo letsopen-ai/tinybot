@@ -1,0 +1,729 @@
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { useAppState, useAppStore } from "@/lib/AppContext";
+import {
+  CLOUD_CONNECTION_IDS,
+  canUseMachine,
+  cloudIssue,
+  hasCliAccess,
+  modelLabelForBot,
+  noneConnected,
+  statusOf,
+  type CloudConnectionId,
+  type ModelConnection,
+} from "@/lib/api";
+import { getActiveBot, memoryById } from "@/lib/store";
+import { BOT_THEMES, getBotTheme } from "@/lib/theme";
+import { Stamp } from "../BotBits";
+import { Icon, type IconName } from "../Icon";
+
+const DEMO_NOTE = (
+  <small className="demoNote">
+    <Icon name="lock" size={15} />
+    Demo only · no real credentials
+  </small>
+);
+
+function SettingsTabs({ current }: { current: "memory" | "model" | "theme" }) {
+  const store = useAppStore();
+  const tabs: ReadonlyArray<{ key: "memory" | "model" | "theme"; label: string }> = [
+    { key: "memory", label: "Memory" },
+    { key: "model", label: "Model" },
+    { key: "theme", label: "Theme" },
+  ];
+  return (
+    <div className="tabs">
+      {tabs.map((tab) => (
+        <button
+          type="button"
+          key={tab.key}
+          className={current === tab.key ? "active" : ""}
+          onClick={() => store.openSettingsSection(tab.key)}
+        >
+          {tab.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function SettingsRow({
+  icon,
+  title,
+  sub,
+  onPress,
+}: {
+  icon: IconName;
+  title: string;
+  sub?: string;
+  onPress: () => void;
+}) {
+  return (
+    <button type="button" className="row" onClick={onPress}>
+      <span className="tile">
+        <Icon name={icon} size={21} />
+      </span>
+      <span className="grow">
+        <b>{title}</b>
+        {sub ? <small>{sub}</small> : null}
+      </span>
+      <Icon name="right" size={17} />
+    </button>
+  );
+}
+
+export function SettingsScreen() {
+  const state = useAppState();
+  const store = useAppStore();
+  const bot = getActiveBot(state);
+  const theme = getBotTheme(bot.theme);
+
+  return (
+    <>
+      <p>Manage {bot.name} and your computers.</p>
+      <SettingsRow
+        icon="memory"
+        title="Memory"
+        sub={bot.autoMemory ? "Automatic memory on" : "Automatic memory off"}
+        onPress={() => store.openScreen({ name: "memory" })}
+      />
+      <SettingsRow
+        icon="model"
+        title="Model"
+        sub={modelLabelForBot(bot, state.cloud)}
+        onPress={() => store.openScreen({ name: "model" })}
+      />
+      <SettingsRow
+        icon="screen"
+        title="Computers"
+        sub={`${state.machines.length} paired computers`}
+        onPress={() => store.openScreen({ name: "computers" })}
+      />
+      <SettingsRow
+        icon="theme"
+        title="Theme"
+        sub={theme.label}
+        onPress={() => store.openScreen({ name: "theme" })}
+      />
+      <p>
+        Open source · No tinyBot subscription. Your Cloudflare account stores your data. The
+        selected model service receives task content, including any screenshots used.
+      </p>
+    </>
+  );
+}
+
+export function MemoryScreen() {
+  const state = useAppState();
+  const store = useAppStore();
+  const bot = getActiveBot(state);
+  const memories = state.memories
+    .filter((memory) => memory.ownerBotId === null || memory.ownerBotId === bot.id)
+    .slice()
+    .reverse();
+
+  return (
+    <>
+      <SettingsTabs current="memory" />
+      <button
+        type="button"
+        className="row"
+        role="switch"
+        aria-checked={bot.autoMemory}
+        onClick={() => store.setAutoMemory(bot.id, !bot.autoMemory)}
+      >
+        <span className="grow">
+          <b>Automatic memory</b>
+          <small>Save useful details for {bot.name}.</small>
+        </span>
+        <span className="switch" />
+      </button>
+
+      <h3>Saved memories</h3>
+      {memories.length === 0 ? <p>No saved memories yet.</p> : null}
+      {memories.map((memory) => {
+        const owner =
+          memory.ownerBotId === null
+            ? "All bots"
+            : (state.bots.find((candidate) => candidate.id === memory.ownerBotId)?.name ??
+              memory.ownerBotId);
+        return (
+          <div className={`item${memory.deleted ? " deleted" : ""}`} key={memory.id}>
+            <small>
+              {owner}
+              {memory.deleted ? " · Removed" : ""}
+            </small>
+            <b>{memory.text}</b>
+            <div className="links">
+              {!memory.deleted ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      store.openScreen({ name: "memorySource", memoryId: memory.id })
+                    }
+                  >
+                    Source
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => store.openScreen({ name: "memoryEdit", memoryId: memory.id })}
+                  >
+                    Edit
+                  </button>
+                </>
+              ) : null}
+              <button
+                type="button"
+                onClick={() =>
+                  memory.deleted
+                    ? store.restoreMemory(memory.id)
+                    : store.deleteMemory(memory.id)
+                }
+              >
+                {memory.deleted ? "Restore" : "Delete"}
+              </button>
+            </div>
+          </div>
+        );
+      })}
+      <p>
+        Deleted memories can be restored for 30 days. Turning memory off stops new automatic
+        saves.
+      </p>
+    </>
+  );
+}
+
+export function MemorySourceScreen({ memoryId }: { memoryId: string }) {
+  const state = useAppState();
+  const memory = memoryById(state, memoryId);
+  if (!memory) return null;
+  const owner =
+    memory.ownerBotId === null
+      ? null
+      : state.bots.find((bot) => bot.id === memory.ownerBotId);
+  return (
+    <>
+      <p>
+        {owner ? `From your chat with ${owner.name}` : "Shared with all bots"}
+      </p>
+      <div className="item">{memory.source}</div>
+    </>
+  );
+}
+
+export function MemoryEditScreen({ memoryId }: { memoryId: string }) {
+  const state = useAppState();
+  const store = useAppStore();
+  const memory = memoryById(state, memoryId);
+  const [text, setText] = useState(memory?.text ?? "");
+  const [error, setError] = useState("");
+  const bot = getActiveBot(state);
+  if (!memory) return null;
+
+  return (
+    <>
+      <p>{memory.ownerBotId === null ? "Shared with all bots" : `For ${bot.name}`}</p>
+      <textarea
+        maxLength={300}
+        aria-label="Memory text"
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+      />
+      {error ? (
+        <p id="error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      <Button
+        className="pill primary wide"
+        onPress={() => {
+          if (store.editMemory(memory.id, text)) {
+            setError("");
+            store.backScreen();
+          } else {
+            setError("Enter a short memory without sensitive information.");
+          }
+        }}
+      >
+        Save changes
+      </Button>
+    </>
+  );
+}
+
+function tick(active: boolean) {
+  return (
+    <span className={active ? "tick" : "empty"}>
+      {active ? <Icon name="check" size={17} /> : null}
+    </span>
+  );
+}
+
+export function ModelScreen() {
+  const state = useAppState();
+  const store = useAppStore();
+  const bot = getActiveBot(state);
+  const available = state.machines.filter(
+    (machine) => canUseMachine(machine, bot.id) && machine.online && hasCliAccess(machine),
+  );
+  const noCloud = noneConnected(state.cloud);
+
+  return (
+    <>
+      <SettingsTabs current="model" />
+      <div className="modelHead">
+        <h3>Cloud connection</h3>
+        <span className="badge on">{bot.name}</span>
+      </div>
+      {DEMO_NOTE}
+      {noCloud ? (
+        <div className="notice">
+          None connected. Configure a cloud connection to start a task.
+        </div>
+      ) : null}
+
+      {CLOUD_CONNECTION_IDS.map((id) => {
+        const connection = state.cloud[id];
+        const selected = bot.model === id;
+        const issue = cloudIssue(connection);
+        const sub = issue ? "" : (connection.model ?? connection.short);
+        return (
+          <div className="row cloudRow" key={id}>
+            <button
+              type="button"
+              className="pick"
+              aria-pressed={selected}
+              aria-label={`Use ${connection.name} for ${bot.name}`}
+              onClick={() => {
+                if (issue) store.openScreen({ name: "cloud", connectionId: id });
+                else store.selectModel(bot.id, id);
+              }}
+            >
+              {tick(selected)}
+            </button>
+            <button
+              type="button"
+              className="inspect"
+              aria-label={`${connection.name}, ${statusOf(connection)}${sub ? ` · ${sub}` : ""}`}
+              onClick={() => store.openScreen({ name: "cloud", connectionId: id })}
+            >
+              <span className="grow">
+                <b>{connection.name}</b>
+                <small>
+                  {statusOf(connection)}
+                  {sub ? ` · ${sub}` : ""}
+                </small>
+              </span>
+              <Icon name="right" size={17} />
+            </button>
+          </div>
+        );
+      })}
+
+      <h3>Use a subscription</h3>
+      <p>
+        The local agent CLI runs on your computer with its own sign-in and quota. {bot.name} still
+        needs a cloud connection for chat and dispatch.
+      </p>
+      {available.length === 0 ? (
+        <button type="button" className="row" onClick={() => store.openRoot({ name: "computers" })}>
+          <span className="tile">
+            <Icon name="screen" size={21} />
+          </span>
+          <span className="grow">
+            <b>No available CLI</b>
+            <small>
+              Codex needs an allowed, online computer with local CLI access and a writable folder.
+            </small>
+          </span>
+        </button>
+      ) : (
+        <>
+          <button
+            type="button"
+            className="row"
+            role="switch"
+            aria-checked={bot.delegateToCodex}
+            onClick={() => store.setDelegateToCodex(bot.id, !bot.delegateToCodex)}
+          >
+            <span className="grow">
+              <b>Delegate to Codex</b>
+              <small>
+                Available on {available.map((machine) => machine.name).join(", ")}. {bot.name}{" "}
+                chooses per task.
+              </small>
+            </span>
+            <span className="switch" />
+          </button>
+          {available.map((machine) => (
+            <SettingsRow
+              key={machine.id}
+              icon="screen"
+              title={machine.name}
+              sub="View reported tools"
+              onPress={() => store.openScreen({ name: "machine", machineId: machine.id })}
+            />
+          ))}
+        </>
+      )}
+    </>
+  );
+}
+
+function CloudChoices({
+  values,
+  selected,
+  onSelect,
+}: {
+  values: readonly string[];
+  selected: string | undefined;
+  onSelect: (value: string) => void;
+}) {
+  return (
+    <div className="choices">
+      {values.map((value) => (
+        <button
+          type="button"
+          key={value}
+          className={`pill${selected === value ? " primary" : ""}`}
+          aria-pressed={selected === value}
+          onClick={() => onSelect(value)}
+        >
+          {value}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function GatewayBody({ connection }: { connection: ModelConnection }) {
+  const store = useAppStore();
+  return (
+    <>
+      <p>
+        Your Worker uses the AI binding in your Cloudflare account. No separate Cloudflare token
+        is needed.
+      </p>
+      <h3>Gateway ID</h3>
+      <CloudChoices
+        values={["sample-main", "sample-lab"]}
+        selected={connection.gatewayId}
+        onSelect={(value) => store.setGatewayId(value)}
+      />
+      <h3>Model ID</h3>
+      <CloudChoices
+        values={["@cf/meta/llama-3.1-8b-instruct", "google/sample", "openai/sample"]}
+        selected={connection.model}
+        onSelect={(value) => store.setGatewayModel(value)}
+      />
+      <h3>{connection.state === "off" ? "Choose billing to connect" : "Gateway billing"}</h3>
+      <button
+        type="button"
+        className="row"
+        aria-pressed={connection.state === "keys"}
+        onClick={() => store.setGatewayBilling("keys")}
+      >
+        <span className="tile">
+          <Icon name="lock" size={21} />
+        </span>
+        <span className="grow">
+          <b>Stored provider keys</b>
+          <small>Only the default alias is used.</small>
+        </span>
+        {tick(connection.state === "keys")}
+      </button>
+      <button
+        type="button"
+        className="row"
+        aria-pressed={connection.state === "credits"}
+        onClick={() => store.setGatewayBilling("credits")}
+      >
+        <span className="tile">
+          <Icon name="model" size={21} />
+        </span>
+        <span className="grow">
+          <b>Cloudflare credits</b>
+          <small>
+            Unified Billing when no default key is stored. Provider rates apply, plus 5% on credit
+            purchases.
+          </small>
+        </span>
+        {tick(connection.state === "credits")}
+      </button>
+    </>
+  );
+}
+
+function ChatGptBody({ connection }: { connection: ModelConnection }) {
+  const store = useAppStore();
+  return (
+    <>
+      <div className="notice">
+        <b>Unofficial connection</b>
+        <br />
+        Terms and availability can change at any time. Usage counts against your ChatGPT plan.
+      </div>
+      <p>
+        Your token stays encrypted at rest in your Cloudflare account and is never shown. This
+        remote setup falls outside OpenAI’s supported local sign-in route.
+      </p>
+      {connection.state === "connected" ? (
+        <Button className="pill wide" onPress={() => store.setChatGptState("expired")}>
+          Mark as expired
+        </Button>
+      ) : connection.state === "expired" ? (
+        <>
+          <p>Token refresh failed. Reconnect to continue.</p>
+          <Button
+            className="pill primary wide"
+            onPress={() => store.openScreen({ name: "chatgptSignIn" })}
+          >
+            Reconnect ChatGPT
+          </Button>
+        </>
+      ) : (
+        <Button
+          className="pill primary wide"
+          onPress={() => store.openScreen({ name: "chatgptSignIn" })}
+        >
+          Connect ChatGPT
+        </Button>
+      )}
+    </>
+  );
+}
+
+function CustomFields({ connection }: { connection: ModelConnection }) {
+  return (
+    <div className="item">
+      <small>Base endpoint URL</small>
+      <b>{connection.baseUrl ?? "https://llm.example.com/v1"}</b>
+      <small>Model ID</small>
+      <b>{connection.model ?? "sample-model"}</b>
+    </div>
+  );
+}
+
+function CustomBody({ connection }: { connection: ModelConnection }) {
+  const store = useAppStore();
+  if (connection.state === "off") {
+    return (
+      <>
+        <p>
+          Use a trusted HTTPS endpoint reachable from Cloudflare. Its operator receives task
+          content, including screenshots, and bills for usage.
+        </p>
+        <Button className="pill primary wide" onPress={() => store.setCustomState("settings")}>
+          Use sample settings
+        </Button>
+      </>
+    );
+  }
+  if (connection.state === "settings") {
+    return (
+      <>
+        <p>
+          Use a trusted HTTPS endpoint reachable from Cloudflare. Its operator receives task
+          content, including screenshots, and bills for usage.
+        </p>
+        <CustomFields connection={connection} />
+        <Button className="pill primary wide" onPress={() => store.setCustomState("stored")}>
+          Simulate saving key
+        </Button>
+      </>
+    );
+  }
+  return (
+    <>
+      <p>
+        Use a trusted HTTPS endpoint reachable from Cloudflare. Its operator receives task
+        content, including screenshots, and bills for usage.
+      </p>
+      <CustomFields connection={connection} />
+      <div className="item">
+        <small>API key stored in Workers Secrets · hidden</small>
+        <div className="links">
+          <button
+            type="button"
+            onClick={() => store.openScreen({ name: "customReplace" })}
+          >
+            Replace
+          </button>
+          <button type="button" onClick={() => store.setCustomState("settings")}>
+            Remove
+          </button>
+        </div>
+      </div>
+      {connection.state === "unreachable" ? (
+        <>
+          <div className="notice">Check that the Worker can reach the HTTPS endpoint.</div>
+          <Button className="pill primary wide" onPress={() => store.setCustomState("stored")}>
+            Simulate retry
+          </Button>
+        </>
+      ) : null}
+      {connection.state === "rejected" ? (
+        <div className="notice">The endpoint rejected the key. Replace it to continue.</div>
+      ) : null}
+      {connection.state === "stored" ? (
+        <>
+          <h3>Demo errors</h3>
+          <div className="choices">
+            <button
+              type="button"
+              className="pill"
+              onClick={() => store.setCustomState("unreachable")}
+            >
+              Endpoint unreachable
+            </button>
+            <button
+              type="button"
+              className="pill"
+              onClick={() => store.setCustomState("rejected")}
+            >
+              Key rejected
+            </button>
+          </div>
+        </>
+      ) : null}
+    </>
+  );
+}
+
+export function CloudScreen({ connectionId }: { connectionId: CloudConnectionId }) {
+  const state = useAppState();
+  const store = useAppStore();
+  const bot = getActiveBot(state);
+  const connection = state.cloud[connectionId];
+  const users = state.bots
+    .filter((candidate) => candidate.model === connectionId)
+    .map((candidate) => candidate.name);
+  const selected = bot.model === connectionId;
+  const issue = cloudIssue(connection);
+  const icon: IconName = connectionId === "gateway" ? "model" : "link";
+
+  return (
+    <>
+      {DEMO_NOTE}
+      <div className="row">
+        <span className="tile">
+          <Icon name={icon} size={21} />
+        </span>
+        <span className="grow">
+          <b>{statusOf(connection)}</b>
+          <small>
+            {users.length
+              ? `Selected for ${users.join(" and ")}`
+              : "No bot uses this connection"}
+          </small>
+        </span>
+        {selected ? tick(true) : null}
+      </div>
+
+      {connectionId === "gateway" ? <GatewayBody connection={connection} /> : null}
+      {connectionId === "chatgpt" ? <ChatGptBody connection={connection} /> : null}
+      {connectionId === "custom" ? <CustomBody connection={connection} /> : null}
+
+      {!selected && !issue ? (
+        <Button
+          className="pill primary wide"
+          onPress={() => store.selectModel(bot.id, connectionId)}
+        >
+          Use for {bot.name}
+        </Button>
+      ) : null}
+      {connection.state !== "off" ? (
+        <Button className="pill wide" onPress={() => store.disconnectConnection(connectionId)}>
+          Disconnect
+        </Button>
+      ) : null}
+    </>
+  );
+}
+
+export function ChatGptSignInScreen() {
+  const store = useAppStore();
+  return (
+    <>
+      {DEMO_NOTE}
+      <div className="item">
+        <b>Demo sign-in</b>
+        In the product, you sign in directly with OpenAI. This demo only changes the connection
+        status.
+      </div>
+      <Button
+        className="pill primary wide"
+        onPress={() => {
+          store.setChatGptState("connected");
+          store.backScreen();
+        }}
+      >
+        Simulate sign-in
+      </Button>
+    </>
+  );
+}
+
+export function CustomReplaceScreen() {
+  const state = useAppState();
+  const store = useAppStore();
+  const connection = state.cloud.custom;
+  return (
+    <>
+      <p>
+        Use a trusted HTTPS endpoint reachable from Cloudflare. Its operator receives task
+        content, including screenshots, and bills for usage.
+      </p>
+      <CustomFields connection={connection} />
+      <Button
+        className="pill primary wide"
+        onPress={() => {
+          store.setCustomState("stored");
+          store.backScreen();
+        }}
+      >
+        Simulate saving key
+      </Button>
+    </>
+  );
+}
+
+export function ThemeScreen() {
+  const state = useAppState();
+  const store = useAppStore();
+  const bot = getActiveBot(state);
+
+  return (
+    <>
+      <SettingsTabs current="theme" />
+      <div className="preview">
+        <Stamp bot={bot} size={29} />
+        <h2>{bot.name}</h2>
+        <small>{bot.role}</small>
+      </div>
+      <h3>Accent stamp</h3>
+      <p>
+        Only {bot.name}’s accent changes. Switch bots to see each bot’s own colour.
+      </p>
+      <div className="choices">
+        {BOT_THEMES.map((theme) => {
+          const selected = bot.theme === theme.id;
+          return (
+            <button
+              type="button"
+              key={theme.id}
+              className={`pill${selected ? " primary" : ""}`}
+              aria-pressed={selected}
+              onClick={() => store.setTheme(bot.id, theme.id)}
+            >
+              {selected ? <Icon name="check" size={17} /> : null}
+              {theme.label}
+            </button>
+          );
+        })}
+      </div>
+    </>
+  );
+}

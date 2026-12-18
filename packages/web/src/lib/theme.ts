@@ -21,3 +21,7 @@ export const BOT_THEMES: readonly BotThemeToken[] = [
   { id: "citron", label: "Citron", hex: CARD_STUDIO_TOKENS.citron },
   { id: "honey", label: "Honey", hex: CARD_STUDIO_TOKENS.honey },
 ] as const;
+
+export function getBotTheme(id: BotThemeToken["id"]): BotThemeToken {
+  return BOT_THEMES.find((theme) => theme.id === id) ?? BOT_THEMES[0]!;
+}
