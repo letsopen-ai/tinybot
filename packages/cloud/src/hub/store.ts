@@ -359,7 +359,23 @@ export interface UsageRecord {
   outputTokens: number;
   cachedTokens: number;
   estimatedCostUsd: number;
+  /** Cost reported by the model service, never a catalog guess. */
+  reportedCostUsd: number | null;
+  origin: Origin;
   createdAt: number;
+}
+
+export interface UsageNoticeRecord {
+  id: string;
+  dayLocal: string;
+  timezone: string;
+  level: "80" | "100";
+  threshold: number;
+  kind: "tokens" | "money";
+  usedAmount: number;
+  limitAmount: number;
+  createdAt: number;
+  acknowledgedAt: number | null;
 }
 
 export interface UsageSummary {
@@ -571,7 +587,22 @@ type UsageRow = {
   output_tokens: number;
   cached_tokens: number;
   estimated_cost_usd: number;
+  reported_cost_usd: number | null;
+  origin: string;
   created_at: number;
+} & Record<string, SqlStorageValue>;
+
+type UsageNoticeRow = {
+  id: string;
+  day_local: string;
+  timezone: string;
+  level: string;
+  threshold: number;
+  kind: string;
+  used_amount: number;
+  limit_amount: number;
+  created_at: number;
+  acknowledged_at: number | null;
 } & Record<string, SqlStorageValue>;
 
 function newId(prefix: string): string {
@@ -831,7 +862,24 @@ function rowToUsage(row: UsageRow): UsageRecord {
     outputTokens: row.output_tokens,
     cachedTokens: row.cached_tokens,
     estimatedCostUsd: row.estimated_cost_usd,
+    reportedCostUsd: row.reported_cost_usd ?? null,
+    origin: row.origin === "routine" ? "routine" : "chat",
     createdAt: row.created_at,
+  };
+}
+
+function rowToUsageNotice(row: UsageNoticeRow): UsageNoticeRecord {
+  return {
+    id: row.id,
+    dayLocal: row.day_local,
+    timezone: row.timezone,
+    level: row.level === "100" ? "100" : "80",
+    threshold: row.threshold,
+    kind: row.kind === "money" ? "money" : "tokens",
+    usedAmount: row.used_amount,
+    limitAmount: row.limit_amount,
+    createdAt: row.created_at,
+    acknowledgedAt: row.acknowledged_at ?? null,
   };
 }
 
@@ -3497,6 +3545,8 @@ export class HubStore {
     outputTokens?: number;
     cachedTokens?: number;
     estimatedCostUsd?: number;
+    reportedCostUsd?: number | null;
+    origin?: Origin;
     createdAt?: number;
   }): UsageRecord {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(input.dayUtc)) {
@@ -3508,10 +3558,21 @@ export class HubStore {
     if (!(MODEL_CONNECTION_KINDS as readonly string[]).includes(input.connectionKind)) {
       throw new HubError("invalid_usage_record", "invalid usage connectionKind");
     }
+    if (input.origin !== undefined && input.origin !== "chat" && input.origin !== "routine") {
+      throw new HubError("invalid_usage_record", "invalid usage origin");
+    }
+    if (input.runId) {
+      const existing = this.sql
+        .exec<UsageRow>("SELECT * FROM usage_records WHERE run_id = ? LIMIT 1", input.runId)
+        .toArray()[0];
+      if (existing) return rowToUsage(existing);
+    }
     const inputTokens = input.inputTokens ?? 0;
     const outputTokens = input.outputTokens ?? 0;
     const cachedTokens = input.cachedTokens ?? 0;
-    const estimatedCostUsd = input.estimatedCostUsd ?? 0;
+    const reportedCostUsd =
+      input.reportedCostUsd === undefined ? null : input.reportedCostUsd;
+    const estimatedCostUsd = input.estimatedCostUsd ?? reportedCostUsd ?? 0;
     for (const value of [inputTokens, outputTokens, cachedTokens]) {
       if (!Number.isInteger(value) || value < 0) {
         throw new HubError("invalid_usage_record", "token counts must be non-negative integers");
@@ -3520,13 +3581,20 @@ export class HubStore {
     if (!Number.isFinite(estimatedCostUsd) || estimatedCostUsd < 0) {
       throw new HubError("invalid_usage_record", "estimatedCostUsd must be non-negative");
     }
+    if (
+      reportedCostUsd !== null &&
+      (!Number.isFinite(reportedCostUsd) || reportedCostUsd < 0)
+    ) {
+      throw new HubError("invalid_usage_record", "reportedCostUsd must be non-negative");
+    }
     const id = input.id ?? newId("usg_");
     const createdAt = input.createdAt ?? this.now();
     this.sql.exec(
       `INSERT INTO usage_records
          (id, day_utc, bot_id, run_id, connection_kind, model_id,
-          input_tokens, output_tokens, cached_tokens, estimated_cost_usd, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          input_tokens, output_tokens, cached_tokens, estimated_cost_usd,
+          reported_cost_usd, origin, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       input.dayUtc,
       input.botId,
@@ -3537,6 +3605,8 @@ export class HubStore {
       outputTokens,
       cachedTokens,
       estimatedCostUsd,
+      reportedCostUsd,
+      input.origin ?? "chat",
       createdAt,
     );
     return this.getUsageRecord(id)!;
@@ -3549,7 +3619,15 @@ export class HubStore {
     return row ? rowToUsage(row) : null;
   }
 
-  listUsage(filter: { dayUtc?: string; botId?: string } = {}): UsageRecord[] {
+  listUsage(
+    filter: {
+      dayUtc?: string;
+      botId?: string;
+      origin?: Origin;
+      from?: number;
+      to?: number;
+    } = {},
+  ): UsageRecord[] {
     const conditions: string[] = [];
     const params: Array<string | number | null> = [];
     if (filter.dayUtc !== undefined) {
@@ -3559,6 +3637,18 @@ export class HubStore {
     if (filter.botId !== undefined) {
       conditions.push("bot_id = ?");
       params.push(filter.botId);
+    }
+    if (filter.origin !== undefined) {
+      conditions.push("origin = ?");
+      params.push(filter.origin);
+    }
+    if (filter.from !== undefined) {
+      conditions.push("created_at >= ?");
+      params.push(filter.from);
+    }
+    if (filter.to !== undefined) {
+      conditions.push("created_at < ?");
+      params.push(filter.to);
     }
     const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
     return this.sql
@@ -3608,6 +3698,153 @@ export class HubStore {
       estimatedCostUsd: row?.estimated_cost_usd ?? 0,
       recordCount: row?.record_count ?? 0,
     };
+  }
+
+  createUsageNotice(input: {
+    id?: string;
+    dayLocal: string;
+    timezone: string;
+    level: "80" | "100";
+    threshold: number;
+    kind: "tokens" | "money";
+    usedAmount: number;
+    limitAmount: number;
+    createdAt?: number;
+  }): UsageNoticeRecord {
+    this.sql.exec(
+      `INSERT OR IGNORE INTO usage_notices
+         (id, day_local, timezone, level, threshold, kind, used_amount,
+          limit_amount, created_at, acknowledged_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+      input.id ?? newId("usn_"),
+      input.dayLocal,
+      input.timezone,
+      input.level,
+      input.threshold,
+      input.kind,
+      input.usedAmount,
+      input.limitAmount,
+      input.createdAt ?? this.now(),
+    );
+    return this.sql
+      .exec<UsageNoticeRow>(
+        "SELECT * FROM usage_notices WHERE day_local = ? AND level = ?",
+        input.dayLocal,
+        input.level,
+      )
+      .toArray()
+      .map(rowToUsageNotice)[0]!;
+  }
+
+  listUsageNotices(
+    filter: { dayLocal?: string; unacknowledged?: boolean } = {},
+  ): UsageNoticeRecord[] {
+    const conditions: string[] = [];
+    const params: Array<string | number> = [];
+    if (filter.dayLocal !== undefined) {
+      conditions.push("day_local = ?");
+      params.push(filter.dayLocal);
+    }
+    if (filter.unacknowledged) {
+      conditions.push("acknowledged_at IS NULL");
+    }
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    return this.sql
+      .exec<UsageNoticeRow>(
+        `SELECT * FROM usage_notices ${where}
+         ORDER BY created_at ASC, rowid ASC`,
+        ...params,
+      )
+      .toArray()
+      .map(rowToUsageNotice);
+  }
+
+  acknowledgeUsageNotices(ids: readonly string[]): number {
+    const wanted = new Set(ids);
+    const unacknowledged = this.listUsageNotices({ unacknowledged: true }).filter((notice) =>
+      wanted.has(notice.id),
+    );
+    const at = this.now();
+    for (const notice of unacknowledged) {
+      this.sql.exec(
+        "UPDATE usage_notices SET acknowledged_at = ? WHERE id = ? AND acknowledged_at IS NULL",
+        at,
+        notice.id,
+      );
+    }
+    return unacknowledged.length;
+  }
+
+  // Paged reads used by the owner export so a large account streams in batches.
+  listBotsPage(afterId: string | null, limit: number): BotRecord[] {
+    const rows = afterId
+      ? this.sql
+          .exec<BotRow>("SELECT * FROM bots WHERE id > ? ORDER BY id ASC LIMIT ?", afterId, limit)
+          .toArray()
+      : this.sql.exec<BotRow>("SELECT * FROM bots ORDER BY id ASC LIMIT ?", limit).toArray();
+    return rows.map(rowToBot);
+  }
+
+  listSessionsPage(afterId: string | null, limit: number): SessionRecord[] {
+    const rows = afterId
+      ? this.sql
+          .exec<SessionRow>(
+            "SELECT * FROM sessions WHERE id > ? ORDER BY id ASC LIMIT ?",
+            afterId,
+            limit,
+          )
+          .toArray()
+      : this.sql.exec<SessionRow>("SELECT * FROM sessions ORDER BY id ASC LIMIT ?", limit).toArray();
+    return rows.map(rowToSession);
+  }
+
+  listMemoriesPage(afterId: string | null, limit: number): MemoryRecord[] {
+    const where = "deleted_at IS NULL";
+    const rows = afterId
+      ? this.sql
+          .exec<MemoryRow>(
+            `SELECT * FROM memories WHERE ${where} AND id > ? ORDER BY id ASC LIMIT ?`,
+            afterId,
+            limit,
+          )
+          .toArray()
+      : this.sql
+          .exec<MemoryRow>(
+            `SELECT * FROM memories WHERE ${where} ORDER BY id ASC LIMIT ?`,
+            limit,
+          )
+          .toArray();
+    return rows.map(rowToMemory);
+  }
+
+  listRoutinesPage(afterId: string | null, limit: number): RoutineRecord[] {
+    const rows = afterId
+      ? this.sql
+          .exec<RoutineRow>(
+            "SELECT * FROM routines WHERE id > ? ORDER BY id ASC LIMIT ?",
+            afterId,
+            limit,
+          )
+          .toArray()
+      : this.sql
+          .exec<RoutineRow>("SELECT * FROM routines ORDER BY id ASC LIMIT ?", limit)
+          .toArray();
+    return rows.map(rowToRoutine);
+  }
+
+  listMachineNotesPage(afterId: string | null, limit: number): MachineNoteRecord[] {
+    const rows = afterId
+      ? this.sql
+          .exec<MachineNoteRow>(
+            "SELECT * FROM machine_notes WHERE id > ? ORDER BY id ASC LIMIT ?",
+            afterId,
+            limit,
+          )
+          .toArray()
+      : this.sql
+          .exec<MachineNoteRow>("SELECT * FROM machine_notes ORDER BY id ASC LIMIT ?", limit)
+          .toArray();
+    return rows.map(rowToMachineNote);
   }
 
   // -------------------------------------------------------------------------

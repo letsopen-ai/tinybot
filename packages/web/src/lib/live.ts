@@ -5,11 +5,18 @@ import type {
   ApiBot,
   ApiConnection,
   ApiConnector,
+  ApiCreateRoutineRequest,
   ApiEvent,
   ApiHistory,
   ApiMemory,
+  ApiRunRoutineResult,
+  ApiRoutine,
   ApiSendResult,
   ApiSession,
+  ApiUpdateRoutineRequest,
+  ApiUsageSettings,
+  ApiUsageSettingsPatch,
+  ApiUsageSummary,
   MachineDeleteResponse,
   MachineListResponse,
   MachineResponse,
@@ -147,6 +154,18 @@ export interface LiveTransport {
   updateMemory(memoryId: string, text: string): Promise<{ memory?: ApiMemory } & Partial<ApiMemory>>;
   deleteMemory(memoryId: string): Promise<{ memory?: ApiMemory } & Partial<ApiMemory>>;
   restoreMemory(memoryId: string): Promise<{ memory?: ApiMemory } & Partial<ApiMemory>>;
+  getRoutines(botId?: string): Promise<{ routines: ApiRoutine[] }>;
+  createRoutine(botId: string, input: ApiCreateRoutineRequest): Promise<{ routine: ApiRoutine }>;
+  updateRoutine(id: string, patch: ApiUpdateRoutineRequest): Promise<{ routine: ApiRoutine }>;
+  deleteRoutine(id: string): Promise<{ deleted: boolean; routine?: ApiRoutine }>;
+  pauseRoutine(id: string): Promise<{ routine: ApiRoutine }>;
+  resumeRoutine(id: string): Promise<{ routine: ApiRoutine }>;
+  runRoutine(id: string): Promise<ApiRunRoutineResult>;
+  getUsage(timeZone?: string): Promise<{ usage: ApiUsageSummary }>;
+  saveUsageSettings(
+    patch: ApiUsageSettingsPatch,
+  ): Promise<{ usage: ApiUsageSummary; settings: ApiUsageSettings }>;
+  acknowledgeUsageNotices(ids: string[]): Promise<{ ok: boolean; acknowledged: number }>;
   connectEvents(botId: string, getAfter: () => number, handlers: LiveEventHandlers): () => void;
 }
 
@@ -493,6 +512,66 @@ export class LiveClient implements LiveTransport {
       `/api/bots/${encodeURIComponent(botId)}/approvals/${encodeURIComponent(approvalId)}`,
       { method: "POST", body: this.jsonBody({ decision }) },
     );
+  }
+
+  getRoutines(botId?: string): Promise<{ routines: ApiRoutine[] }> {
+    const query = botId ? `?botId=${encodeURIComponent(botId)}` : "";
+    return this.request(`/api/routines${query}`);
+  }
+
+  createRoutine(botId: string, input: ApiCreateRoutineRequest): Promise<{ routine: ApiRoutine }> {
+    return this.request(`/api/bots/${encodeURIComponent(botId)}/routines`, {
+      method: "POST",
+      body: this.jsonBody(input),
+    });
+  }
+
+  updateRoutine(id: string, patch: ApiUpdateRoutineRequest): Promise<{ routine: ApiRoutine }> {
+    return this.request(`/api/routines/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: this.jsonBody(patch),
+    });
+  }
+
+  deleteRoutine(id: string): Promise<{ deleted: boolean; routine?: ApiRoutine }> {
+    return this.request(`/api/routines/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  pauseRoutine(id: string): Promise<{ routine: ApiRoutine }> {
+    return this.request(`/api/routines/${encodeURIComponent(id)}/pause`, { method: "POST" });
+  }
+
+  resumeRoutine(id: string): Promise<{ routine: ApiRoutine }> {
+    return this.request(`/api/routines/${encodeURIComponent(id)}/resume`, { method: "POST" });
+  }
+
+  runRoutine(id: string): Promise<ApiRunRoutineResult> {
+    return this.request(
+      `/api/routines/${encodeURIComponent(id)}/run`,
+      { method: "POST" },
+      [409],
+    );
+  }
+
+  getUsage(timeZone?: string): Promise<{ usage: ApiUsageSummary }> {
+    const query = timeZone ? `?timeZone=${encodeURIComponent(timeZone)}` : "";
+    return this.request(`/api/usage${query}`);
+  }
+
+  saveUsageSettings(
+    patch: ApiUsageSettingsPatch,
+  ): Promise<{ usage: ApiUsageSummary; settings: ApiUsageSettings }> {
+    return this.request("/api/usage/settings", {
+      method: "PUT",
+      body: this.jsonBody(patch),
+    });
+  }
+
+  acknowledgeUsageNotices(ids: string[]): Promise<{ ok: boolean; acknowledged: number }> {
+    return this.request("/api/usage/notices/ack", {
+      method: "POST",
+      body: this.jsonBody({ ids }),
+    });
   }
 
   connectEvents(

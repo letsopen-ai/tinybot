@@ -19,6 +19,11 @@ export function BotCard({ bot }: { bot: Bot }) {
   const state = useAppState();
   const selected = state.activeBotId === bot.id;
   const sessions = sortedSessionsForBot(state.sessions, bot.id);
+  const routineSessions = new Set(
+    (state.routines ?? [])
+      .map((routine) => routine.sessionId)
+      .filter((id): id is string => Boolean(id)),
+  );
   const preferredSessionId = state.openSessionByBot[bot.id];
   const activeSessionId = selected ? (preferredSessionId ?? sessions[0]?.id) : undefined;
   const visibleSessions = bot.expanded ? sessions : sessions.slice(0, 1);
@@ -60,6 +65,11 @@ export function BotCard({ bot }: { bot: Bot }) {
             >
               <Icon name="chat" size={18} />
               <span className="grow">{session.title}</span>
+              {routineSessions.has(session.id) ? (
+                <span className="routineMark" role="img" aria-label="Routine chat">
+                  <Icon name="clock" size={14} />
+                </span>
+              ) : null}
               {open ? <Icon name="check" size={17} /> : null}
             </Button>
           );

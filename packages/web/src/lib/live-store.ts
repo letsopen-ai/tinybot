@@ -32,9 +32,12 @@ import type {
   ApiMemory,
   ApiMemoryReceipt,
   ApiMessage,
+  ApiRoutine,
   ApiRun,
+  ApiRunRoutineResult,
   ApiSendResult,
   ApiSession,
+  ApiUsageSettingsPatch,
 } from "@tinybot/protocol";
 
 export interface LiveStoreOptions {
@@ -439,6 +442,11 @@ export function createLiveStore(
     devices: [],
     invite: null,
     connectors: [],
+    routines: [],
+    routinesAvailable: false,
+    usage: null,
+    usageAvailable: false,
+    usageNotices: [],
   };
 
   const listeners = new Set<() => void>();
@@ -566,6 +574,90 @@ export function createLiveStore(
     }
   }
 
+  function upsertRoutine(draft: AppState, routine: ApiRoutine): void {
+    const list = draft.routines ?? [];
+    const index = list.findIndex((candidate) => candidate.id === routine.id);
+    if (index === -1) list.push(routine);
+    else list[index] = routine;
+    draft.routines = list;
+    draft.routinesAvailable = true;
+  }
+
+  async function loadRoutines(botId?: string): Promise<void> {
+    try {
+      const { routines } = await transport.getRoutines(botId);
+      setState((draft) => {
+        draft.routinesAvailable = true;
+        if (botId) {
+          const kept = (draft.routines ?? []).filter((routine) => routine.botId !== botId);
+          draft.routines = [...kept, ...routines];
+        } else {
+          draft.routines = routines;
+        }
+      });
+    } catch (error) {
+      if (error instanceof LiveApiError && error.status === 404) {
+        setState((draft) => {
+          draft.routinesAvailable = false;
+          draft.routines = [];
+        });
+        return;
+      }
+      if (handleAuthError(error)) return;
+    }
+  }
+
+  async function loadUsage(options: { silent?: boolean } = {}): Promise<void> {
+    try {
+      const { usage } = await transport.getUsage(timeZone());
+      const notices = usage.notices ?? [];
+      setState((draft) => {
+        draft.usage = usage;
+        draft.usageAvailable = true;
+        draft.usageNotices = notices;
+      });
+      if (usage.settings.timeZone !== timeZone()) {
+        try {
+          const saved = await transport.saveUsageSettings({ timeZone: timeZone() });
+          setState((draft) => {
+            draft.usage = saved.usage;
+          });
+        } catch {
+          // A time-zone sync is best effort.
+        }
+      }
+    } catch (error) {
+      if (error instanceof LiveApiError && error.status === 404) {
+        setState((draft) => {
+          draft.usageAvailable = false;
+        });
+        return;
+      }
+      if (handleAuthError(error)) return;
+      if (!options.silent) {
+        // Usage is optional; never interrupt chat with a fetch error.
+      }
+    }
+  }
+
+  async function refreshBotSessions(botId: string): Promise<void> {
+    try {
+      const { sessions } = await transport.getSessions(botId);
+      setState((draft) => {
+        const known = new Set(draft.sessions.filter((s) => s.botId === botId).map((s) => s.id));
+        for (const apiSession of sessions) {
+          if (known.has(apiSession.id)) continue;
+          draft.sessions.push({
+            ...mapApiSession(apiSession, draftFor(apiSession.id)),
+            loaded: false,
+          });
+        }
+      });
+    } catch (error) {
+      handleAuthError(error);
+    }
+  }
+
   function handleEvent(botId: string, event: ApiEvent): void {
     if (destroyed) return;
     if (event.type === "run.finished") finishedRunIds.add(event.runId);
@@ -646,6 +738,36 @@ export function createLiveStore(
           else draft.memories[index] = { ...draft.memories[index]!, ...memory };
         }
       });
+      return;
+    }
+
+    if (event.type === "routine.changed") {
+      setState((draft) => {
+        draft.routinesAvailable = true;
+        if (event.action === "deleted") {
+          draft.routines = (draft.routines ?? []).filter(
+            (routine) => routine.id !== event.routineId,
+          );
+        } else if (event.routine) {
+          upsertRoutine(draft, event.routine);
+        }
+      });
+      return;
+    }
+
+    if (event.type === "routine.fired") {
+      setState((draft) => {
+        const routine = (draft.routines ?? []).find((item) => item.id === event.routineId);
+        if (!routine) return;
+        if (event.sessionId) routine.sessionId = event.sessionId;
+        if (event.status !== "started") {
+          routine.lastOutcome = event.status;
+          routine.lastReason = event.reason ?? null;
+          routine.lastRunAt = event.scheduledFor;
+        }
+      });
+      void loadRoutines(botId);
+      if (event.sessionId) void refreshBotSessions(botId);
       return;
     }
 
@@ -760,6 +882,7 @@ export function createLiveStore(
           break;
       }
     });
+    if (event.type === "run.finished") void loadUsage({ silent: true });
   }
 
   function connectBotStreams(botIds: string[]): void {
@@ -923,6 +1046,8 @@ export function createLiveStore(
 
       await loadMemories(activeBotId);
       void loadConnectors();
+      void loadRoutines();
+      void loadUsage({ silent: true });
     } catch (error) {
       if (handleAuthError(error)) return;
       const message =
@@ -1432,6 +1557,163 @@ export function createLiveStore(
         });
     },
 
+    loadRoutines(botId) {
+      void loadRoutines(botId);
+    },
+
+    createRoutine(botId, input) {
+      return transport
+        .createRoutine(botId, input)
+        .then(({ routine }) => {
+          setState((draft) => {
+            upsertRoutine(draft, routine);
+          });
+          return null;
+        })
+        .catch((error) => {
+          if (handleAuthError(error)) return "Signed out.";
+          return error instanceof Error ? error.message : "Could not create the routine.";
+        });
+    },
+
+    updateRoutine(id, patch) {
+      return transport
+        .updateRoutine(id, patch)
+        .then(({ routine }) => {
+          setState((draft) => {
+            upsertRoutine(draft, routine);
+          });
+          return null;
+        })
+        .catch((error) => {
+          if (handleAuthError(error)) return "Signed out.";
+          return error instanceof Error ? error.message : "Could not update the routine.";
+        });
+    },
+
+    deleteRoutine(id) {
+      return transport
+        .deleteRoutine(id)
+        .then(() => {
+          setState((draft) => {
+            draft.routines = (draft.routines ?? []).filter((routine) => routine.id !== id);
+          });
+          return true;
+        })
+        .catch((error) => {
+          if (handleAuthError(error)) return false;
+          updateToast("Could not delete the routine.");
+          return false;
+        });
+    },
+
+    pauseRoutine(id) {
+      return transport
+        .pauseRoutine(id)
+        .then(({ routine }) => {
+          setState((draft) => upsertRoutine(draft, routine));
+          return true;
+        })
+        .catch((error) => {
+          if (handleAuthError(error)) return false;
+          updateToast("Could not pause the routine.");
+          return false;
+        });
+    },
+
+    resumeRoutine(id) {
+      return transport
+        .resumeRoutine(id)
+        .then(({ routine }) => {
+          setState((draft) => upsertRoutine(draft, routine));
+          return true;
+        })
+        .catch((error) => {
+          if (handleAuthError(error)) return false;
+          updateToast("Could not resume the routine.");
+          return false;
+        });
+    },
+
+    runRoutine(id) {
+      return transport
+        .runRoutine(id)
+        .then((result: ApiRunRoutineResult) => {
+          setState((draft) => {
+            upsertRoutine(draft, result.routine);
+          });
+          if (!result.started) {
+            const message =
+              result.reason === "bot_busy"
+                ? "This bot is busy, so the routine did not run. Try again when the bot is free."
+                : `The routine did not run: ${result.reason ?? "it could not start"}.`;
+            updateToast(message);
+            return message;
+          }
+          updateToast("Routine started.");
+          return null;
+        })
+        .catch((error) => {
+          if (handleAuthError(error)) return "Signed out.";
+          return error instanceof Error ? error.message : "Could not run the routine.";
+        });
+    },
+
+    openRoutineChat(botId, sessionId) {
+      void (async () => {
+        let session = state.sessions.find(
+          (candidate) => candidate.id === sessionId && candidate.botId === botId,
+        );
+        if (!session) {
+          await refreshBotSessions(botId);
+          session = state.sessions.find(
+            (candidate) => candidate.id === sessionId && candidate.botId === botId,
+          );
+        }
+        if (!session) {
+          updateToast("That routine chat is not available yet.");
+          return;
+        }
+        actions.selectSession(sessionId);
+        actions.closeModal();
+      })();
+    },
+
+    loadUsage() {
+      void loadUsage();
+    },
+
+    saveUsageSettings(patch: ApiUsageSettingsPatch) {
+      return transport
+        .saveUsageSettings(patch)
+        .then(({ usage }) => {
+          setState((draft) => {
+            draft.usage = usage;
+            draft.usageAvailable = true;
+          });
+          return null;
+        })
+        .catch((error) => {
+          if (handleAuthError(error)) return "Signed out.";
+          return error instanceof Error ? error.message : "Could not save usage settings.";
+        });
+    },
+
+    acknowledgeUsageNotices(ids) {
+      setState((draft) => {
+        draft.usageNotices = (draft.usageNotices ?? []).filter(
+          (notice) => !ids.includes(notice.id),
+        );
+      });
+      return transport
+        .acknowledgeUsageNotices(ids)
+        .then(() => undefined)
+        .catch((error) => {
+          if (handleAuthError(error)) return;
+          updateToast("Could not dismiss that notice.");
+        });
+    },
+
     openScreen(screen, openOptions) {
       setState((draft) => {
         if (screen.name === "pair") ensurePairingState(draft);
@@ -1446,6 +1728,8 @@ export function createLiveStore(
       if (screen.name === "connectors" || screen.name === "connector") void loadConnectors();
       if (screen.name === "computers" || screen.name === "botComputers") void loadMachines();
       if (screen.name === "memory") void loadMemories();
+      if (screen.name === "routines") void loadRoutines(screen.botId);
+      if (screen.name === "usage") void loadUsage();
     },
 
     openRoot(screen) {
@@ -1457,6 +1741,8 @@ export function createLiveStore(
       if (screen.name === "devices") void loadDevices();
       if (screen.name === "connectors" || screen.name === "connector") void loadConnectors();
       if (screen.name === "computers") void loadMachines();
+      if (screen.name === "routines") void loadRoutines(screen.botId);
+      if (screen.name === "usage") void loadUsage();
     },
 
     replaceScreen(screen) {
@@ -1471,6 +1757,8 @@ export function createLiveStore(
       });
       if (screen.name === "devices") void loadDevices();
       if (screen.name === "connectors" || screen.name === "connector") void loadConnectors();
+      if (screen.name === "routines") void loadRoutines(screen.botId);
+      if (screen.name === "usage") void loadUsage();
     },
 
     backScreen() {

@@ -48,6 +48,15 @@ export function Header() {
       </button>
       <button
         type="button"
+        className="pill gear routinesHeader"
+        aria-label={`Routines for ${bot.name}`}
+        onClick={() => store.openRoot({ name: "routines", botId: bot.id })}
+      >
+        <Icon name="clock" size={19} />
+        <span>Routines</span>
+      </button>
+      <button
+        type="button"
         className="pill gear"
         aria-label="Settings"
         onClick={() => store.openRoot({ name: "settings" })}

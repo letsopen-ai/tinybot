@@ -254,6 +254,27 @@ TINYBOT_ENTRY=dev-entry.ts pnpm --filter @tinybot/cloud exec cf dev
 default entry is `src/index.ts`, and production keeps the `AI` binding for AI
 Gateway.
 
+## Usage, limits and export
+
+Every finished, failed and stopped run records its token counts once in
+`usage_records`, keyed idempotently by run id and attributed to `chat` or
+`routine`. A Bot DO marks each run `usage_recorded` and sweeps terminal runs
+after a restart, so a crash or eviction between finishing and recording does
+not lose or duplicate tokens. Reported costs are stored only when the model
+service reports a charge; owner-set prices per million input and output tokens
+per connection are applied in the usage summary instead. Days group by the
+owner's IANA time zone, including daylight-saving transitions. An optional
+daily soft limit (`tokens`, or `money` when a price is set) creates at most one
+80% and one 100% notice per local day and never blocks a run.
+
+Routes: `GET /api/usage?timeZone=...` returns today, last 7 and last 30 days,
+per-bot totals, routine share, costs, settings and unacknowledged notices;
+`PUT /api/usage/settings` merges time zone, daily limit and prices;
+`POST /api/usage/notices/ack` acknowledges notice ids. `GET /api/export`
+streams a zip page by page with chats as Markdown and JSON, bot settings,
+memories, routines, machine notes and a README, escaping file names. It never
+includes connector secrets, connection keys or tokens, or device data.
+
 ## Tests
 
 ```sh

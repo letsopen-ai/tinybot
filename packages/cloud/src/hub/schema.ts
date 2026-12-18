@@ -37,6 +37,7 @@ export const SCHEMA_TABLES = [
   "approvals",
   "actions",
   "usage_records",
+  "usage_notices",
   "hub_settings",
   "schema_migrations",
 ] as const;
@@ -613,6 +614,32 @@ export function initializeSchema(
           ON approvals (session_id, created_at ASC);
       `);
       recordMigration(6, "connectors_v1");
+    });
+  }
+
+  // v7: usage origin/reported cost and once-per-level/day soft-limit notices.
+  if (!applied.has(7)) {
+    transaction(() => {
+      sql.exec("ALTER TABLE usage_records ADD COLUMN origin TEXT NOT NULL DEFAULT 'chat'");
+      sql.exec("ALTER TABLE usage_records ADD COLUMN reported_cost_usd REAL");
+      sql.exec(`
+        CREATE TABLE IF NOT EXISTS usage_notices (
+          id              TEXT PRIMARY KEY,
+          day_local       TEXT NOT NULL,
+          timezone        TEXT NOT NULL,
+          level           TEXT NOT NULL CHECK (level IN ('80', '100')),
+          threshold       REAL NOT NULL,
+          kind            TEXT NOT NULL CHECK (kind IN ('tokens', 'money')),
+          used_amount     REAL NOT NULL,
+          limit_amount    REAL NOT NULL,
+          created_at      INTEGER NOT NULL,
+          acknowledged_at INTEGER,
+          UNIQUE (day_local, level)
+        );
+        CREATE INDEX IF NOT EXISTS idx_usage_notices_day
+          ON usage_notices (day_local, acknowledged_at);
+      `);
+      recordMigration(7, "usage_origin_and_notices");
     });
   }
 

@@ -24,6 +24,9 @@ import {
 } from "./screens/SettingsScreens";
 import { CreateBotScreen, DevicesScreen, SessionScreen } from "./LiveScreens";
 import { ConnectorDetailScreen, ConnectorListScreen } from "./ConnectorScreens";
+import { RoutineEditScreen, RoutinesScreen } from "./screens/RoutinesScreens";
+import { UsageScreen } from "./screens/UsageScreens";
+import { ExportScreen } from "./screens/ExportScreens";
 import { Icon } from "./Icon";
 
 function titleForScreen(screen: Screen, state: AppState): string {
@@ -72,6 +75,14 @@ function titleForScreen(screen: Screen, state: AppState): string {
       return "Chat settings";
     case "devices":
       return "Devices";
+    case "routines":
+      return "Routines";
+    case "routineEdit":
+      return screen.routineId ? "Edit routine" : "New routine";
+    case "usage":
+      return "Usage";
+    case "export":
+      return "Export data";
     default:
       return "tinyBot";
   }
@@ -123,6 +134,14 @@ function bodyForScreen(screen: Screen) {
       return <SessionScreen />;
     case "devices":
       return <DevicesScreen />;
+    case "routines":
+      return <RoutinesScreen botId={screen.botId} />;
+    case "routineEdit":
+      return <RoutineEditScreen botId={screen.botId} routineId={screen.routineId} />;
+    case "usage":
+      return <UsageScreen />;
+    case "export":
+      return <ExportScreen />;
     default:
       return null;
   }

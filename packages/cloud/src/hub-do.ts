@@ -66,6 +66,22 @@ import {
   type UsageSummary,
 } from "./hub/store";
 import type { Env } from "./env";
+import { isValidTimeZone } from "./routines/schedule";
+import {
+  USAGE_SETTINGS_KEY,
+  buildUsageSummary,
+  defaultUsageSettings,
+  evaluateDailyLimit,
+  localDayKey,
+  mergeUsageSettings,
+  normalizeUsageSettings,
+  summaryDayRange,
+  type StoredUsageSettings,
+} from "./usage";
+import type {
+  ApiUsageSettingsPatch,
+  ApiUsageSummary,
+} from "@tinybot/protocol";
 
 export const DEFAULT_HUB_ID = "hub_main";
 export const AUTO_PING_REQUEST = '{"t":"ping"}';
@@ -941,7 +957,106 @@ export class HubDO extends DurableObject<Env> {
   // -------------------------------------------------------------------------
 
   async recordUsage(input: Parameters<HubStore["recordUsage"]>[0]): Promise<UsageRecord> {
-    return this.store.recordUsage(input);
+    const record = this.store.recordUsage(input);
+    try {
+      const settings = this.usageSettings();
+      if (settings.dailyLimit) {
+        const range = summaryDayRange(record.createdAt, settings.timeZone, 1);
+        const dayRecords = this.store.listUsage({
+          from: range.from,
+          to: range.tomorrow,
+        });
+        for (const crossed of evaluateDailyLimit(dayRecords, settings, record.createdAt)) {
+          this.store.createUsageNotice({
+            dayLocal: crossed.day,
+            timezone: settings.timeZone,
+            level: crossed.level,
+            threshold: crossed.threshold,
+            kind: crossed.kind,
+            usedAmount: crossed.used,
+            limitAmount: crossed.limit,
+            createdAt: record.createdAt,
+          });
+        }
+      }
+    } catch {
+      // Usage accounting and soft-limit notices must never fail a run.
+    }
+    return record;
+  }
+
+  private usageSettings(): StoredUsageSettings {
+    const stored = this.store.getSetting(USAGE_SETTINGS_KEY);
+    if (stored === null) return defaultUsageSettings();
+    try {
+      return normalizeUsageSettings(stored);
+    } catch {
+      return defaultUsageSettings();
+    }
+  }
+
+  async getUsageSummary(
+    input: { timeZone?: string; now?: number } = {},
+  ): Promise<ApiUsageSummary> {
+    if (input.timeZone !== undefined && !isValidTimeZone(input.timeZone)) {
+      throw new HubError("invalid_setting", "timeZone must be a valid IANA time zone");
+    }
+    const settings = this.usageSettings();
+    const now = input.now ?? this.now();
+    const effectiveZone = input.timeZone ?? settings.timeZone;
+    const range = summaryDayRange(now, effectiveZone, 30);
+    const records = this.store.listUsage({ from: range.from, to: range.tomorrow });
+    const todayKey = localDayKey(now, effectiveZone);
+    const notices = this.store.listUsageNotices({ dayLocal: todayKey, unacknowledged: true });
+    return buildUsageSummary({
+      records,
+      bots: this.store.listBots(),
+      settings,
+      timeZone: effectiveZone,
+      now,
+      notices,
+    });
+  }
+
+  async saveUsageSettings(patch: ApiUsageSettingsPatch): Promise<StoredUsageSettings> {
+    const current = this.usageSettings();
+    const merged = mergeUsageSettings(current, patch);
+    this.store.setSetting(USAGE_SETTINGS_KEY, merged);
+    return merged;
+  }
+
+  async getUsageSettings(): Promise<StoredUsageSettings> {
+    return this.usageSettings();
+  }
+
+  async acknowledgeUsageNotices(ids: readonly string[]): Promise<number> {
+    return this.store.acknowledgeUsageNotices(ids);
+  }
+
+  async listUsageNotices(
+    filter: Parameters<HubStore["listUsageNotices"]>[0] = {},
+  ): Promise<ReturnType<HubStore["listUsageNotices"]>> {
+    return this.store.listUsageNotices(filter);
+  }
+
+  async exportPage(input: {
+    kind: "bots" | "sessions" | "memories" | "routines" | "machine_notes";
+    afterId: string | null;
+    limit: number;
+  }): Promise<unknown[]> {
+    const limit = Math.max(1, Math.min(200, Math.floor(input.limit)));
+    switch (input.kind) {
+      case "bots":
+        return this.store.listBotsPage(input.afterId, limit);
+      case "sessions":
+        return this.store.listSessionsPage(input.afterId, limit);
+      case "memories":
+        return this.store.listMemoriesPage(input.afterId, limit);
+      case "routines":
+        return this.store.listRoutinesPage(input.afterId, limit);
+      case "machine_notes":
+        return this.store.listMachineNotesPage(input.afterId, limit);
+    }
   }
 
   async listUsage(filter: Parameters<HubStore["listUsage"]>[0] = {}): Promise<UsageRecord[]> {

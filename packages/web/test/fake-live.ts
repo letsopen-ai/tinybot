@@ -6,14 +6,22 @@ import type {
   ApiConnection,
   ApiConnector,
   ApiConnectorTool,
+  ApiCreateRoutineRequest,
   ApiEvent,
   ApiHistory,
   ApiMachine,
   ApiMemory,
   ApiMessage,
+  ApiRoutine,
   ApiRun,
+  ApiRunRoutineResult,
   ApiSendResult,
   ApiSession,
+  ApiUpdateRoutineRequest,
+  ApiUsageSettings,
+  ApiUsageSettingsPatch,
+  ApiUsageSummary,
+  ApiUsageTotals,
 } from "@tinybot/protocol";
 import {
   LiveApiError,
@@ -73,6 +81,8 @@ export class FakeLiveServer implements LiveTransport {
   connectorTools: ApiConnectorTool[] = [];
   approvals = new Map<string, ApiApproval>();
   machines: ApiMachine[] = [];
+  routines: ApiRoutine[] = [];
+  usage: ApiUsageSummary | null = null;
   devices: LiveDevice[] = [];
   invites: LiveInvite[] = [];
   calls: Array<{ method: string; args: unknown[] }> = [];
@@ -89,6 +99,7 @@ export class FakeLiveServer implements LiveTransport {
     tokenExpired: false,
     finishBeforeResponse: null as { status: "done" | "failed" | "stopped"; text: string } | null,
     connectorTestError: null as string | null,
+    failRunRoutine: null as string | null,
   };
 
   private id(prefix: string): string {
@@ -812,6 +823,256 @@ export class FakeLiveServer implements LiveTransport {
       approval: { ...approval },
     });
     return { approval: { ...approval } };
+  }
+
+  async getRoutines(botId?: string): Promise<{ routines: ApiRoutine[] }> {
+    this.record("getRoutines", botId);
+    this.requireAuth();
+    return {
+      routines: botId
+        ? this.routines.filter((routine) => routine.botId === botId)
+        : this.routines.slice(),
+    };
+  }
+
+  private scheduleText(schedule: ApiRoutine["schedule"], timeZone: string): string {
+    if (!schedule) return "custom schedule";
+    if (schedule.kind === "daily") return `every day at ${schedule.time} (${timeZone})`;
+    if (schedule.kind === "weekdays") {
+      return `every weekdays at ${schedule.time} (${timeZone})`;
+    }
+    if (schedule.kind === "monthly") {
+      return `on day ${schedule.day} of each month at ${schedule.time} (${timeZone})`;
+    }
+    if (schedule.kind === "once") {
+      return `once at ${new Date(schedule.at).toISOString()} (${timeZone})`;
+    }
+    return `every ${schedule.minutes} minutes`;
+  }
+
+  async createRoutine(
+    botId: string,
+    input: ApiCreateRoutineRequest,
+  ): Promise<{ routine: ApiRoutine }> {
+    this.record("createRoutine", botId, input);
+    this.requireAuth();
+    const now = Date.now();
+    const timeZone = input.timeZone ?? "UTC";
+    const schedule =
+      input.schedule.kind === "once" && typeof input.schedule.at === "string"
+        ? { kind: "once" as const, at: Date.parse(input.schedule.at) || now + 3_600_000 }
+        : input.schedule;
+    const nextRunAt =
+      schedule.kind === "once"
+        ? schedule.at > now
+          ? schedule.at
+          : null
+        : now + 3_600_000;
+    const routine: ApiRoutine = {
+      id: this.id("rt"),
+      botId,
+      name: input.name,
+      schedule,
+      scheduleText: this.scheduleText(schedule, timeZone),
+      timeZone,
+      prompt: input.prompt,
+      enabled: true,
+      nextRunAt,
+      lastRunAt: null,
+      lastOutcome: null,
+      lastReason: null,
+      sessionId: null,
+      createdAt: now,
+    };
+    this.routines.push(routine);
+    this.emit(botId, {
+      type: "routine.changed",
+      action: "created",
+      routineId: routine.id,
+      routine,
+    });
+    return { routine: { ...routine } };
+  }
+
+  async updateRoutine(
+    id: string,
+    patch: ApiUpdateRoutineRequest,
+  ): Promise<{ routine: ApiRoutine }> {
+    this.record("updateRoutine", id, patch);
+    this.requireAuth();
+    const routine = this.routines.find((item) => item.id === id);
+    if (!routine) throw new LiveApiError(404, "routine_not_found", "routine not found");
+    if (patch.name !== undefined) routine.name = patch.name;
+    if (patch.prompt !== undefined) routine.prompt = patch.prompt;
+    if (patch.timeZone !== undefined) routine.timeZone = patch.timeZone;
+    if (patch.schedule !== undefined) {
+      const schedule =
+        patch.schedule.kind === "once" && typeof patch.schedule.at === "string"
+          ? { kind: "once" as const, at: Date.parse(patch.schedule.at) || Date.now() + 3_600_000 }
+          : patch.schedule;
+      routine.schedule = schedule;
+      routine.scheduleText = this.scheduleText(schedule, routine.timeZone);
+      if (routine.enabled) {
+        routine.nextRunAt =
+          schedule.kind === "once"
+            ? schedule.at > Date.now()
+              ? schedule.at
+              : null
+            : Date.now() + 3_600_000;
+      }
+    }
+    if (patch.enabled !== undefined) {
+      routine.enabled = patch.enabled;
+      if (!patch.enabled) routine.nextRunAt = null;
+      else if (routine.schedule?.kind === "once") {
+        routine.nextRunAt =
+          routine.schedule.at > Date.now() ? routine.schedule.at : null;
+      } else routine.nextRunAt = Date.now() + 3_600_000;
+    }
+    routine.scheduleText = this.scheduleText(routine.schedule, routine.timeZone);
+    this.emit(routine.botId, {
+      type: "routine.changed",
+      action: patch.enabled === false ? "paused" : patch.enabled === true ? "resumed" : "updated",
+      routineId: routine.id,
+      routine: { ...routine },
+    });
+    return { routine: { ...routine } };
+  }
+
+  async deleteRoutine(id: string): Promise<{ deleted: boolean; routine?: ApiRoutine }> {
+    this.record("deleteRoutine", id);
+    this.requireAuth();
+    const routine = this.routines.find((item) => item.id === id);
+    if (!routine) throw new LiveApiError(404, "routine_not_found", "routine not found");
+    this.routines = this.routines.filter((item) => item.id !== id);
+    this.emit(routine.botId, {
+      type: "routine.changed",
+      action: "deleted",
+      routineId: id,
+      routine: null,
+    });
+    return { deleted: true, routine: { ...routine } };
+  }
+
+  async pauseRoutine(id: string): Promise<{ routine: ApiRoutine }> {
+    this.record("pauseRoutine", id);
+    this.requireAuth();
+    return this.updateRoutine(id, { enabled: false });
+  }
+
+  async resumeRoutine(id: string): Promise<{ routine: ApiRoutine }> {
+    this.record("resumeRoutine", id);
+    this.requireAuth();
+    return this.updateRoutine(id, { enabled: true });
+  }
+
+  async runRoutine(id: string): Promise<ApiRunRoutineResult> {
+    this.record("runRoutine", id);
+    this.requireAuth();
+    if (this.config.failRunRoutine) {
+      throw new LiveApiError(503, "run_failed", this.config.failRunRoutine);
+    }
+    const routine = this.routines.find((item) => item.id === id);
+    if (!routine) throw new LiveApiError(404, "routine_not_found", "routine not found");
+    if (this.activeRuns.has(routine.botId)) {
+      return { started: false, routine: { ...routine }, reason: "bot_busy" };
+    }
+    if (!routine.sessionId) {
+      const created = await this.createSession(routine.botId, routine.name);
+      routine.sessionId = created.session.id;
+    }
+    routine.lastRunAt = Date.now();
+    routine.lastOutcome = null;
+    this.emit(routine.botId, {
+      type: "routine.fired",
+      routineId: routine.id,
+      sessionId: routine.sessionId,
+      scheduledFor: Date.now(),
+      status: "started",
+      runId: this.id("run"),
+    });
+    return { started: true, routine: { ...routine }, sessionId: routine.sessionId };
+  }
+
+  private emptyUsageTotals(): ApiUsageTotals {
+    return {
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedTokens: 0,
+      totalTokens: 0,
+      recordCount: 0,
+      routineInputTokens: 0,
+      routineOutputTokens: 0,
+      routineCachedTokens: 0,
+      routineTotalTokens: 0,
+      routineRecordCount: 0,
+      costUsd: 0,
+      hasCost: false,
+      reportedCostUsd: 0,
+      pricedCostUsd: 0,
+      missingCostCount: 0,
+    };
+  }
+
+  private defaultUsage(timeZone = "UTC"): ApiUsageSummary {
+    const now = Date.now();
+    const totals = this.emptyUsageTotals();
+    return {
+      timeZone,
+      todayDate: new Date().toISOString().slice(0, 10),
+      settings: { timeZone, dailyLimit: null, prices: {} },
+      today: { from: now - 86_400_000, to: now + 86_400_000, ...totals },
+      last7: { from: now - 7 * 86_400_000, to: now + 86_400_000, ...totals },
+      last30: { from: now - 30 * 86_400_000, to: now + 86_400_000, ...totals },
+      bots: this.bots.map((bot) => ({
+        botId: bot.id,
+        botName: bot.name,
+        today: { ...totals },
+        last7: { ...totals },
+        last30: { ...totals },
+      })),
+      days: [],
+      notices: [],
+    };
+  }
+
+  async getUsage(timeZone?: string): Promise<{ usage: ApiUsageSummary }> {
+    this.record("getUsage", timeZone);
+    this.requireAuth();
+    if (!this.usage) this.usage = this.defaultUsage(timeZone);
+    const usage = structuredClone(this.usage);
+    usage.notices = usage.notices.filter((notice) => notice.acknowledgedAt === null);
+    return { usage };
+  }
+
+  async saveUsageSettings(
+    patch: ApiUsageSettingsPatch,
+  ): Promise<{ usage: ApiUsageSummary; settings: ApiUsageSettings }> {
+    this.record("saveUsageSettings", patch);
+    this.requireAuth();
+    if (!this.usage) this.usage = this.defaultUsage();
+    const next: ApiUsageSettings = {
+      timeZone: patch.timeZone ?? this.usage.settings.timeZone,
+      dailyLimit:
+        patch.dailyLimit !== undefined ? patch.dailyLimit : this.usage.settings.dailyLimit,
+      prices: patch.prices !== undefined ? patch.prices : this.usage.settings.prices,
+    };
+    this.usage = { ...this.usage, settings: next, timeZone: next.timeZone };
+    return { usage: structuredClone(this.usage), settings: next };
+  }
+
+  async acknowledgeUsageNotices(ids: string[]): Promise<{ ok: boolean; acknowledged: number }> {
+    this.record("acknowledgeUsageNotices", ids);
+    this.requireAuth();
+    let acknowledged = 0;
+    if (this.usage) {
+      this.usage.notices = this.usage.notices.map((notice) => {
+        if (!ids.includes(notice.id)) return notice;
+        acknowledged += 1;
+        return { ...notice, acknowledgedAt: Date.now() };
+      });
+    }
+    return { ok: true, acknowledged };
   }
 
   connectEvents(
