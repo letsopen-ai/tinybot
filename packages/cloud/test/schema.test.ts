@@ -1,0 +1,215 @@
+import { env, runInDurableObject } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import {
+  SCHEMA_TABLES,
+  getSchemaVersion,
+  hasMemoriesFts,
+  initializeSchema,
+} from "../src/hub/schema";
+import { HubStore } from "../src/hub/store";
+
+function hubStub(name: string) {
+  return env.HUB.get(env.HUB.idFromName(name));
+}
+
+describe("Hub DO SQLite schema & versioned migrations", () => {
+  it("initializes on startup and exposes schema health through HubDO fetch", async () => {
+    const stub = hubStub("schema-health");
+    const response = await stub.fetch("https://hub.example.test/healthz");
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      ok: boolean;
+      object: string;
+      schemaVersion: number;
+      fts5: boolean;
+      cachedToolSets: number;
+    };
+    expect(body.ok).toBe(true);
+    expect(body.object).toBe("HubDO");
+    expect(body.schemaVersion).toBe(2);
+    expect(typeof body.fts5).toBe("boolean");
+    expect(body.cachedToolSets).toBe(0);
+  });
+
+  it("creates every v7 + Dec 16 addendum table and tracks schema version", async () => {
+    const stub = hubStub("schema-tables");
+    await runInDurableObject(stub, (_instance, state) => {
+      const sql = state.storage.sql;
+      const tableNames = sql
+        .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .toArray()
+        .map((row) => row.name);
+
+      for (const table of SCHEMA_TABLES) {
+        expect(tableNames, `missing table ${table}`).toContain(table);
+      }
+      expect(getSchemaVersion(sql)).toBe(2);
+
+      const migrations = sql
+        .exec<{
+          version: number;
+          name: string;
+        }>("SELECT version, name FROM schema_migrations ORDER BY version")
+        .toArray();
+      expect(migrations.map((row) => row.version)).toEqual([1, 2]);
+      expect(["memories_fts5", "memories_fts5_skipped"]).toContain(migrations[1]!.name);
+    });
+  });
+
+  it("machines table has no permission/capability summary column (v7 §6.2)", async () => {
+    const stub = hubStub("schema-machines-columns");
+    await runInDurableObject(stub, (_instance, state) => {
+      const columns = state.storage.sql
+        .exec<{ name: string }>("PRAGMA table_info(machines)")
+        .toArray()
+        .map((row) => row.name);
+      expect(columns).toEqual([
+        "id",
+        "name",
+        "state",
+        "pubkey",
+        "platform",
+        "bots",
+        "tools_hash",
+        "last_seen",
+        "created_at",
+        "updated_at",
+      ]);
+      expect(columns.some((name) => /permission|capability/i.test(name))).toBe(false);
+    });
+  });
+
+  it("is idempotent across repeated Hub DO startups and preserves data", async () => {
+    const stub = hubStub("schema-idempotent");
+    const bot = await stub.createBot({ id: "bot_idem", name: "Sunny" });
+
+    await runInDurableObject(stub, (_instance, state) => {
+      const result = initializeSchema(state.storage.sql, {
+        transactionSync: (fn) => state.storage.transactionSync(fn),
+      });
+      expect(result.appliedVersions).toEqual([]);
+      expect(result.version).toBe(2);
+    });
+
+    expect((await stub.getBot(bot.id))?.name).toBe("Sunny");
+  });
+
+  it("enforces key schema constraints at the SQLite layer", async () => {
+    const stub = hubStub("schema-constraints");
+    await runInDurableObject(stub, (_instance, state) => {
+      const sql = state.storage.sql;
+      expect(() =>
+        sql.exec(
+          `INSERT INTO bots (id, name, theme_color, created_at, updated_at)
+           VALUES ('bad_theme', 'Bad', 'pink', 1, 1)`,
+        ),
+      ).toThrow();
+
+      expect(() =>
+        sql.exec(
+          `INSERT INTO memories
+             (id, scope, bot_id, kind, text, canonical_text, created_at, updated_at)
+           VALUES ('bad_mem', 'bot', NULL, 'fact', 'x', 'x', 1, 1)`,
+        ),
+      ).toThrow();
+
+      expect(() =>
+        sql.exec(
+          `INSERT INTO machines
+             (id, name, state, platform, created_at, updated_at)
+           VALUES ('m_bad', 'Bad_Name', 'pending', 'macos', 1, 1)`,
+        ),
+      ).toThrow();
+
+      expect(() =>
+        sql.exec(
+          `INSERT INTO machines
+             (id, name, state, platform, created_at, updated_at)
+           VALUES ('m_bad2', 'this-name-is-too-long', 'pending', 'macos', 1, 1)`,
+        ),
+      ).toThrow();
+
+      // machines.bots defaults to NULL (all current and future bots).
+      sql.exec(
+        `INSERT INTO machines
+           (id, name, state, platform, created_at, updated_at)
+         VALUES ('m_ok', 'mac-mini', 'pending', 'macos', 1, 1)`,
+      );
+      const bots = sql
+        .exec<{ bots: string | null }>("SELECT bots FROM machines WHERE id = 'm_ok'")
+        .toArray();
+      expect(bots[0]?.bots).toBeNull();
+    });
+  });
+
+  it("creates FTS5 memories_fts when supported, or records a clean skipped fallback", async () => {
+    const stub = hubStub("schema-fts");
+    await runInDurableObject(stub, (_instance, state) => {
+      const sql = state.storage.sql;
+      const migration = sql
+        .exec<{ name: string }>("SELECT name FROM schema_migrations WHERE version = 2")
+        .toArray()[0];
+
+      if (migration?.name === "memories_fts5") {
+        expect(hasMemoriesFts(sql)).toBe(true);
+        const triggers = sql
+          .exec<{ name: string }>(
+            "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'memories_%'",
+          )
+          .toArray()
+          .map((row) => row.name)
+          .sort();
+        expect(triggers).toEqual(["memories_ad", "memories_ai", "memories_au"]);
+      } else {
+        expect(migration?.name).toBe("memories_fts5_skipped");
+        expect(hasMemoriesFts(sql)).toBe(false);
+      }
+    });
+  });
+
+  it("supports the non-FTS5 migration fallback and LIKE memory search", async () => {
+    const stub = hubStub("schema-forced-fallback");
+    await runInDurableObject(stub, (_instance, state) => {
+      const sql = state.storage.sql;
+      const triggers = sql
+        .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+        .toArray();
+      for (const trigger of triggers) {
+        sql.exec(`DROP TRIGGER IF EXISTS "${trigger.name}"`);
+      }
+      sql.exec("DROP TABLE IF EXISTS memories_fts");
+      for (const table of [...SCHEMA_TABLES].reverse()) {
+        sql.exec(`DROP TABLE IF EXISTS "${table}"`);
+      }
+
+      const result = initializeSchema(sql, {
+        transactionSync: (fn) => state.storage.transactionSync(fn),
+        forceFtsFallback: true,
+      });
+      expect(result.fts5).toBe(false);
+      expect(result.appliedVersions).toEqual([1, 2]);
+      expect(hasMemoriesFts(sql)).toBe(false);
+
+      const skipped = sql
+        .exec<{ name: string }>("SELECT name FROM schema_migrations WHERE version = 2")
+        .toArray()[0];
+      expect(skipped?.name).toBe("memories_fts5_skipped");
+
+      const store = new HubStore(sql, {
+        transactionSync: (fn) => state.storage.transactionSync(fn),
+      });
+      store.createBot({ id: "fallback_bot", name: "Fallback" });
+      store.createMemory({
+        id: "fallback_mem",
+        scope: "bot",
+        botId: "fallback_bot",
+        kind: "preference",
+        text: "Reply in Chinese",
+      });
+      const results = store.searchMemories("Chinese", {
+        botId: "fallback_bot",
+      });
+      expect(results.map((memory) => memory.id)).toEqual(["fallback_mem"]);
+    });
+  });
+});

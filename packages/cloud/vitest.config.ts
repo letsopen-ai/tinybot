@@ -1,10 +1,13 @@
-import { resolve } from "node:path";
 import { defineConfig } from "vitest/config";
+import { cloudflareTest } from "@cloudflare/vitest-plugin";
 
 export default defineConfig({
-  resolve: {
-    alias: {
-      "cloudflare:workers": resolve(import.meta.dirname, "test/cloudflare-workers-mock.ts"),
-    },
+  plugins: [
+    cloudflareTest({
+      wrangler: { configPath: "./wrangler.jsonc" },
+    }),
+  ],
+  test: {
+    testTimeout: 30_000,
   },
 });

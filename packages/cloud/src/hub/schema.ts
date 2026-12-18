@@ -1,0 +1,424 @@
+import type { Platform } from "@tinybot/protocol";
+
+/**
+ * Versioned SQLite schema for the singleton Hub Durable Object.
+ *
+ * Design references:
+ * - v7 §3 (Hub DO owns primary SQLite data), §4 (memory + optional FTS5),
+ *   §6.2–§6.3 (machines + content-addressed tool_sets, no permission summary),
+ *   §9.3 (devices, invites, pairing)
+ * - addendum 2026-12-16 (multi-session bots, per-bot pin/theme/model/memory,
+ *   default access `machines.bots = NULL`, shared usage marks, machine notes)
+ */
+
+export type SqlDatabase = SqlStorage;
+
+export const SCHEMA_TABLES = [
+  "devices",
+  "device_invites",
+  "bots",
+  "sessions",
+  "memories",
+  "machines",
+  "pairing_codes",
+  "tool_sets",
+  "machine_notes",
+  "machine_usage_marks",
+  "model_connections",
+  "routines",
+  "approvals",
+  "actions",
+  "usage_records",
+  "hub_settings",
+  "schema_migrations",
+] as const;
+
+export type SchemaTable = (typeof SCHEMA_TABLES)[number];
+
+export const DEFAULT_MODEL_CONNECTIONS = [
+  {
+    id: "ai_gateway",
+    kind: "ai_gateway",
+    label: "Cloudflare AI Gateway",
+  },
+  {
+    id: "chatgpt_legacy",
+    kind: "chatgpt_legacy",
+    label: "ChatGPT (legacy token)",
+  },
+  {
+    id: "custom_openai",
+    kind: "custom_openai",
+    label: "Custom OpenAI-compatible API",
+  },
+] as const;
+
+const CORE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS devices (
+  id           TEXT PRIMARY KEY,
+  label        TEXT NOT NULL,
+  token_hash   TEXT NOT NULL UNIQUE,
+  created_at   INTEGER NOT NULL,
+  last_seen_at INTEGER,
+  revoked_at   INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS device_invites (
+  code_hash             TEXT PRIMARY KEY,
+  created_by_device_id  TEXT NOT NULL,
+  expires_at            INTEGER NOT NULL,
+  used_at               INTEGER,
+  created_at            INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS model_connections (
+  id               TEXT PRIMARY KEY,
+  kind             TEXT NOT NULL CHECK (kind IN ('ai_gateway', 'chatgpt_legacy', 'custom_openai')),
+  label            TEXT NOT NULL,
+  config_json      TEXT NOT NULL DEFAULT '{}',
+  encrypted_secret TEXT,
+  status           TEXT NOT NULL,
+  updated_at       INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS bots (
+  id                  TEXT PRIMARY KEY,
+  name                TEXT NOT NULL,
+  theme_color         TEXT NOT NULL DEFAULT 'mint-deep'
+                      CHECK (theme_color IN ('mint-deep', 'apricot', 'citron', 'honey')),
+  model_connection_id TEXT,
+  model_id            TEXT,
+  auto_memory         INTEGER NOT NULL DEFAULT 1 CHECK (auto_memory IN (0, 1)),
+  pinned_machine_id   TEXT,
+  created_at          INTEGER NOT NULL,
+  updated_at          INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  id             TEXT PRIMARY KEY,
+  bot_id         TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+  title          TEXT NOT NULL,
+  last_opened_at INTEGER NOT NULL,
+  created_at     INTEGER NOT NULL,
+  updated_at     INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_bot_last_opened
+  ON sessions (bot_id, last_opened_at DESC);
+
+CREATE TABLE IF NOT EXISTS memories (
+  id             TEXT PRIMARY KEY,
+  scope          TEXT NOT NULL CHECK (scope IN ('bot', 'global')),
+  bot_id         TEXT,
+  kind           TEXT NOT NULL CHECK (kind IN ('preference', 'fact', 'convention')),
+  text           TEXT NOT NULL,
+  canonical_text TEXT NOT NULL,
+  source_msg_id  TEXT,
+  created_at     INTEGER NOT NULL,
+  updated_at     INTEGER NOT NULL,
+  deleted_at     INTEGER,
+  CHECK ((scope = 'global' AND bot_id IS NULL) OR (scope = 'bot' AND bot_id IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_memories_scope_bot
+  ON memories (scope, bot_id, deleted_at, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_memories_canonical
+  ON memories (scope, bot_id, canonical_text);
+
+-- v7 §6.2: machines never stores a permission summary. Capabilities are always
+-- derived from the reported tool list in tool_sets.
+CREATE TABLE IF NOT EXISTS machines (
+  id         TEXT PRIMARY KEY,
+  name       TEXT NOT NULL UNIQUE
+             CHECK (
+               length(name) BETWEEN 1 AND 16
+               AND name GLOB '[a-z]*'
+               AND name NOT GLOB '*[^a-z0-9-]*'
+             ),
+  state      TEXT NOT NULL CHECK (state IN ('pending', 'active', 'revoked')),
+  pubkey     TEXT,
+  platform   TEXT NOT NULL CHECK (platform IN ('macos', 'windows', 'linux')),
+  bots       TEXT,
+  tools_hash TEXT,
+  last_seen  INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pairing_codes (
+  code_hash  TEXT PRIMARY KEY,
+  expires_at INTEGER NOT NULL,
+  used_at    INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tool_sets (
+  hash       TEXT PRIMARY KEY,
+  tools_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS machine_notes (
+  id            TEXT PRIMARY KEY,
+  machine_id    TEXT NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
+  author_bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+  text          TEXT NOT NULL,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_machine_notes_machine
+  ON machine_notes (machine_id, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS machine_usage_marks (
+  machine_id TEXT NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
+  bot_id     TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+  session_id TEXT NOT NULL,
+  run_id     TEXT NOT NULL,
+  state      TEXT NOT NULL CHECK (state IN ('working', 'paused')),
+  summary    TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (machine_id, bot_id)
+);
+
+CREATE TABLE IF NOT EXISTS routines (
+  id           TEXT PRIMARY KEY,
+  bot_id       TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+  session_id   TEXT,
+  name         TEXT NOT NULL,
+  schedule_cron TEXT NOT NULL,
+  prompt       TEXT NOT NULL,
+  enabled      INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  next_run_at  INTEGER,
+  last_run_at  INTEGER,
+  last_status  TEXT,
+  created_at   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_routines_next_run
+  ON routines (enabled, next_run_at);
+
+CREATE TABLE IF NOT EXISTS approvals (
+  id            TEXT PRIMARY KEY,
+  run_id        TEXT NOT NULL,
+  bot_id        TEXT NOT NULL,
+  machine_id    TEXT NOT NULL,
+  tool_name     TEXT NOT NULL,
+  args_summary  TEXT NOT NULL,
+  status        TEXT NOT NULL DEFAULT 'pending'
+                CHECK (status IN ('pending', 'approved', 'denied', 'expired', 'cancelled')),
+  decision_by   TEXT,
+  created_at    INTEGER NOT NULL,
+  resolved_at   INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_approvals_run
+  ON approvals (run_id, status);
+
+CREATE TABLE IF NOT EXISTS actions (
+  call_id     TEXT PRIMARY KEY,
+  run_id      TEXT NOT NULL,
+  bot_id      TEXT NOT NULL,
+  machine_id  TEXT NOT NULL,
+  origin      TEXT NOT NULL CHECK (origin IN ('chat', 'routine')),
+  tool_name   TEXT NOT NULL,
+  status      TEXT NOT NULL,
+  duration_ms INTEGER,
+  result_json TEXT,
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_actions_bot_machine_created
+  ON actions (bot_id, machine_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_actions_machine_created
+  ON actions (machine_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_actions_run
+  ON actions (run_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS usage_records (
+  id                 TEXT PRIMARY KEY,
+  day_utc            TEXT NOT NULL,
+  bot_id             TEXT NOT NULL,
+  run_id             TEXT,
+  connection_kind    TEXT NOT NULL
+                     CHECK (connection_kind IN ('ai_gateway', 'chatgpt_legacy', 'custom_openai')),
+  model_id           TEXT NOT NULL,
+  input_tokens       INTEGER NOT NULL DEFAULT 0,
+  output_tokens      INTEGER NOT NULL DEFAULT 0,
+  cached_tokens      INTEGER NOT NULL DEFAULT 0,
+  estimated_cost_usd REAL NOT NULL DEFAULT 0,
+  created_at         INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_usage_day_bot
+  ON usage_records (day_utc, bot_id);
+
+CREATE TABLE IF NOT EXISTS hub_settings (
+  key        TEXT PRIMARY KEY,
+  value_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+`;
+
+const MEMORY_FTS_SQL = `
+CREATE VIRTUAL TABLE memories_fts USING fts5(
+  memory_id UNINDEXED,
+  text
+);
+
+CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
+  INSERT INTO memories_fts (memory_id, text) VALUES (NEW.id, NEW.text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE OF text ON memories BEGIN
+  DELETE FROM memories_fts WHERE memory_id = OLD.id;
+  INSERT INTO memories_fts (memory_id, text) VALUES (NEW.id, NEW.text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
+  DELETE FROM memories_fts WHERE memory_id = OLD.id;
+END;
+
+INSERT INTO memories_fts (memory_id, text) SELECT id, text FROM memories;
+`;
+
+export interface InitializeSchemaOptions {
+  now?: () => number;
+  transactionSync?: <T>(fn: () => T) => T;
+  /**
+   * Test-only escape hatch to verify the non-FTS5 fallback path in an
+   * environment that otherwise supports FTS5.
+   */
+  forceFtsFallback?: boolean;
+}
+
+export interface InitializeSchemaResult {
+  version: number;
+  fts5: boolean;
+  appliedVersions: number[];
+}
+
+function probeFts5(sql: SqlDatabase): boolean {
+  const probeTable = "__tinybot_fts5_probe";
+  try {
+    sql.exec(`DROP TABLE IF EXISTS ${probeTable}`);
+    sql.exec(`CREATE VIRTUAL TABLE ${probeTable} USING fts5(x)`);
+    sql.exec(`DROP TABLE ${probeTable}`);
+    return true;
+  } catch {
+    try {
+      sql.exec(`DROP TABLE IF EXISTS ${probeTable}`);
+    } catch {
+      // ignore cleanup failure if FTS5 is unsupported
+    }
+    return false;
+  }
+}
+
+export function hasMemoriesFts(sql: SqlDatabase): boolean {
+  const rows = sql
+    .exec<{
+      name: string;
+    }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'memories_fts' LIMIT 1")
+    .toArray();
+  return rows.length > 0;
+}
+
+export function getSchemaVersion(sql: SqlDatabase): number {
+  const rows = sql
+    .exec<{ version: number | null }>("SELECT MAX(version) AS version FROM schema_migrations")
+    .toArray();
+  return rows[0]?.version ?? 0;
+}
+
+/**
+ * Applies pending versioned migrations exactly once. Safe to call on every
+ * Hub DO startup/construction; all DDL is additionally IF NOT EXISTS.
+ */
+export function initializeSchema(
+  sql: SqlDatabase,
+  options: InitializeSchemaOptions = {},
+): InitializeSchemaResult {
+  const now = options.now ?? (() => Date.now());
+  const transaction = options.transactionSync ?? (<T>(fn: () => T): T => fn());
+
+  sql.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version    INTEGER PRIMARY KEY,
+      name       TEXT NOT NULL,
+      applied_at INTEGER NOT NULL
+    );
+  `);
+
+  const applied = new Set(
+    sql
+      .exec<{ version: number }>("SELECT version FROM schema_migrations")
+      .toArray()
+      .map((row) => row.version),
+  );
+  const appliedVersions: number[] = [];
+
+  const recordMigration = (version: number, name: string): void => {
+    sql.exec(
+      "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+      version,
+      name,
+      now(),
+    );
+    applied.add(version);
+    appliedVersions.push(version);
+  };
+
+  if (!applied.has(1)) {
+    transaction(() => {
+      sql.exec(CORE_SCHEMA_SQL);
+      const timestamp = now();
+      for (const connection of DEFAULT_MODEL_CONNECTIONS) {
+        sql.exec(
+          `INSERT OR IGNORE INTO model_connections
+             (id, kind, label, config_json, encrypted_secret, status, updated_at)
+           VALUES (?, ?, ?, '{}', NULL, 'not_configured', ?)`,
+          connection.id,
+          connection.kind,
+          connection.label,
+          timestamp,
+        );
+      }
+      recordMigration(1, "v7_core_tables");
+    });
+  }
+
+  // Probe per call so tests can force the fallback path without affecting
+  // other Hub instances. On a fresh database this only runs before v2 applies.
+  if (!applied.has(2)) {
+    const ftsSupported = !options.forceFtsFallback && probeFts5(sql);
+    transaction(() => {
+      if (ftsSupported) {
+        sql.exec(MEMORY_FTS_SQL);
+        recordMigration(2, "memories_fts5");
+      } else {
+        // Clean fallback: record that optional FTS5 was skipped so migrations
+        // stay monotonic; memory search uses LIKE against memories.text.
+        recordMigration(2, "memories_fts5_skipped");
+      }
+    });
+  }
+
+  const version = getSchemaVersion(sql);
+  return {
+    version,
+    fts5: hasMemoriesFts(sql),
+    appliedVersions,
+  };
+}
+
+/**
+ * Machine-table type used by callers that need to inspect the schema shape.
+ * Deliberately contains no permission/capability summary field (v7 §6.2).
+ */
+export interface MachineColumnSummary {
+  id: string;
+  name: string;
+  state: string;
+  pubkey: string | null;
+  platform: Platform;
+  bots: string | null;
+  tools_hash: string | null;
+  last_seen: number | null;
+  created_at: number;
+  updated_at: number;
+}
