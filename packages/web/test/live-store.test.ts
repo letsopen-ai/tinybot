@@ -1,0 +1,329 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { createAppStore, type AppStore } from "../src/lib/store";
+import { FakeLiveServer } from "./fake-live";
+
+const stores: AppStore[] = [];
+
+afterEach(() => {
+  for (const store of stores.splice(0)) store.destroy();
+  localStorage.clear();
+});
+
+function memoryStorage() {
+  const data = new Map<string, string>();
+  return {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      data.set(key, value);
+    },
+    removeItem: (key: string) => {
+      data.delete(key);
+    },
+  };
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 1500): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  throw new Error("condition not met");
+}
+
+function serverWithBot() {
+  const server = new FakeLiveServer();
+  server.connections[0] = {
+    ...server.connections[0]!,
+    status: "ready",
+    config: { gatewayId: "gw", modelId: "fake-model" },
+  };
+  server.bots.push({
+    id: "bot_1",
+    name: "Sunny",
+    themeColor: "apricot",
+    modelConnectionId: "ai_gateway",
+    modelId: "fake-model",
+    autoMemory: true,
+    pinnedMachineId: null,
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  const session = {
+    id: "sess_1",
+    botId: "bot_1",
+    title: "Hello",
+    lastOpenedAt: 1,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  server.sessions.set("bot_1", [session]);
+  server.messages.set("sess_1", []);
+  return { server, session };
+}
+
+async function liveStore(server: FakeLiveServer, storage = memoryStorage()) {
+  const store = createAppStore({ transport: server, storage });
+  stores.push(store);
+  await waitFor(() => store.getState().auth === "ready");
+  return store;
+}
+
+describe("live store", () => {
+  it("enters the sign-in state on 401 and loads no demo data", async () => {
+    const server = new FakeLiveServer();
+    server.config.auth401 = true;
+    const store = createAppStore({ transport: server, storage: memoryStorage() });
+    stores.push(store);
+    await waitFor(() => store.getState().auth === "signin");
+    expect(store.getState().auth).toBe("signin");
+    expect(store.getState().bots).toEqual([]);
+    expect(store.getState().sessions).toEqual([]);
+  });
+
+  it("creates the first bot and chat, sends clientId and timeZone, and streams reply events", async () => {
+    const server = new FakeLiveServer();
+    server.connections[0] = {
+      ...server.connections[0]!,
+      status: "ready",
+      config: { gatewayId: "gw", modelId: "fake-model" },
+    };
+    server.config.autoReply = false;
+    const store = await liveStore(server);
+    expect(store.getState().auth).toBe("ready");
+    expect(store.getState().bots).toEqual([]);
+
+    store.createBot({ name: "Sunny", theme: "apricot", connectionId: "gateway" });
+    await waitFor(() => store.getState().bots.length === 1 && store.getState().sessions.length === 1);
+    const bot = store.getState().bots[0]!;
+    const session = store.getState().sessions[0]!;
+    expect(bot.theme).toBe("apricot");
+    expect(session.title).toBe("New chat");
+    expect(store.getState().activeBotId).toBe(bot.id);
+
+    store.setDraft(session.id, "Hello from Tokyo");
+    store.sendMessage("Hello from Tokyo", session.id);
+    await waitFor(() =>
+      store.getState().sessions[0]?.messages.some((message) => message.role === "user") === true,
+    );
+    const sendCall = server.calls.find((call) => call.method === "sendMessage");
+    expect(sendCall).toBeTruthy();
+    const body = sendCall!.args[2] as { text: string; clientId?: string; timeZone?: string };
+    expect(body.text).toBe("Hello from Tokyo");
+    expect(body.clientId).toMatch(/.+/);
+    expect(typeof body.timeZone).toBe("string");
+    expect(store.getState().sessions[0]?.draft).toBe("");
+    expect(store.getState().bots[0]?.run?.live).toBe(true);
+
+    server.emit(bot.id, {
+      type: "run.delta",
+      sessionId: session.id,
+      runId: store.getState().bots[0]!.run!.id,
+      text: "Hello",
+    });
+    await waitFor(() => store.getState().sessions[0]?.streamText === "Hello");
+    // Replaying the same sequence must not duplicate text.
+    const duplicate = server.events.get(bot.id)!.at(-1)!;
+    for (const listener of server.listeners.get(bot.id) ?? []) {
+      listener.handlers.onEvent(duplicate);
+    }
+    expect(store.getState().sessions[0]?.streamText).toBe("Hello");
+
+    server.emit(bot.id, {
+      type: "run.delta",
+      sessionId: session.id,
+      runId: store.getState().bots[0]!.run!.id,
+      text: " from the Hub.",
+    });
+    await waitFor(() => store.getState().sessions[0]?.streamText === "Hello from the Hub.");
+    server.completeReply(bot.id, session.id, store.getState().bots[0]!.run!.id, "Hello from the Hub.");
+    await waitFor(() => store.getState().bots[0]?.run === null);
+    expect(store.getState().sessions[0]?.streamText).toBeUndefined();
+    expect(store.getState().sessions[0]?.messages.at(-1)?.text).toBe("Hello from the Hub.");
+
+    // Reload with a fresh store and same storage sees the same history from the Hub.
+    const reloaded = await liveStore(server);
+    expect(reloaded.getState().bots.map((entry) => entry.name)).toEqual(["Sunny"]);
+    await waitFor(() => reloaded.getState().sessions[0]?.loaded === true);
+    expect(reloaded.getState().sessions[0]?.messages.map((message) => message.text)).toEqual([
+      "Hello from Tokyo",
+      "Hello from the Hub.",
+    ]);
+  });
+
+  it("keeps drafts per session across reload and failed sends, and preserves blocked sends", async () => {
+    const { server, session } = serverWithBot();
+    const storage = memoryStorage();
+    server.config.failSend = true;
+    const store = await liveStore(server, storage);
+    store.setDraft(session.id, "draft survives");
+    expect(store.getState().sessions[0]?.draft).toBe("draft survives");
+
+    store.sendMessage("draft survives", session.id);
+    await waitFor(() => store.getState().sessions[0]?.sending === false);
+    expect(store.getState().sessions[0]?.draft).toBe("draft survives");
+    expect(store.getState().toast).toContain("Network error");
+
+    const reloaded = await liveStore(server, storage);
+    expect(reloaded.getState().sessions[0]?.draft).toBe("draft survives");
+
+    server.config.failSend = false;
+    server.config.nextBlocked = {
+      reason: "chatgpt_expired",
+      message: "Your ChatGPT connection expired. Reconnect ChatGPT in Settings → Model, then send again.",
+      recovery: "Open Model",
+      nothingRan: true,
+    };
+    reloaded.sendMessage("draft survives", session.id);
+    await waitFor(() => reloaded.getState().sessions[0]?.blocked === true);
+    expect(reloaded.getState().sessions[0]?.draft).toBe("draft survives");
+    expect(reloaded.getState().sessions[0]?.blockedResult?.reason).toBe("chatgpt_expired");
+  });
+
+  it("surfaces failed and stopped outcomes and retries with the retained message", async () => {
+    const { server } = serverWithBot();
+    server.config.autoReply = false;
+    const store = await liveStore(server);
+    store.sendMessage("First try", "sess_1");
+    await waitFor(() => store.getState().bots[0]?.run !== null);
+    const run = store.getState().bots[0]!.run!;
+    server.stop("bot_1", "sess_1");
+    await waitFor(() => store.getState().bots[0]?.run === null);
+    const stopped = store.getState().sessions[0]!.messages.find((message) => message.role === "user")!;
+    expect(stopped.outcome?.status).toBe("stopped");
+
+    store.retryMessage("sess_1", stopped.id);
+    await waitFor(() => server.calls.filter((call) => call.method === "sendMessage").length === 2);
+    const retryCall = server.calls.filter((call) => call.method === "sendMessage")[1]!;
+    expect((retryCall.args[2] as { text: string }).text).toBe("First try");
+    server.pause("bot_1", "sess_1");
+    await waitFor(() => store.getState().bots[0]?.run?.paused === true);
+    server.resume("bot_1", "sess_1");
+    await waitFor(() => store.getState().bots[0]?.run?.paused === false);
+    server.completeReply("bot_1", "sess_1", run.id, "Done later.");
+  });
+
+  it("hides memories when the route is 404 and stores memory receipts when available", async () => {
+    const { server } = serverWithBot();
+    server.config.memories404 = true;
+    const store = await liveStore(server);
+    await waitFor(() => store.getState().memoriesAvailable === false);
+
+    const { server: server2 } = serverWithBot();
+    const store2 = await liveStore(server2);
+    await waitFor(() => store2.getState().memoriesAvailable === true);
+    const now = Date.now();
+    const memory = {
+      id: "mem_1",
+      botId: "bot_1",
+      scope: "bot" as const,
+      kind: "preference" as const,
+      text: "Prefers window seats.",
+      sourceSessionId: "sess_1",
+      createdAt: now,
+      updatedAt: now,
+    };
+    server2.memories.push(memory);
+    server2.emit("bot_1", {
+      type: "memory.changed",
+      sessionId: "sess_1",
+      runId: "run_1",
+      messageId: "msg_1",
+      action: "saved",
+      memory,
+    });
+    await waitFor(() => store2.getState().sessions[0]?.memoryReceipts.length === 1);
+    expect(store2.getState().sessions[0]?.memoryReceipts[0]?.action).toBe("saved");
+    expect(store2.getState().memories.some((item) => item.text === "Prefers window seats.")).toBe(true);
+  });
+
+  it("handles model connection save results without exposing tokens or keys", async () => {
+    const { server } = serverWithBot();
+    const store = await liveStore(server);
+    const gatewayMessage = await store.saveGatewayConnection("gw-1", "provider/model");
+    expect(gatewayMessage).toContain("ready");
+    expect(server.connections[0]?.config.gatewayId).toBe("gw-1");
+
+    const chatMessage = await store.saveChatGptConnection({
+      accessToken: "very-secret-access-token",
+      refreshToken: "very-secret-refresh-token",
+      modelId: "gpt-5.6-luna",
+    });
+    expect(chatMessage).toContain("Connected");
+    expect(JSON.stringify(store.getState().cloud.chatgpt)).not.toContain("very-secret");
+    const putCall = server.calls.filter((call) => call.method === "putConnection").at(-1)!;
+    expect(putCall.args[0]).toBe("chatgpt_legacy");
+
+    const customMessage = await store.saveCustomConnection("https://llm.example.com/v1", "model-x");
+    expect(customMessage).toContain("CUSTOM_API_KEY");
+    expect(server.calls.filter((call) => call.method === "putConnection").length).toBe(3);
+  });
+
+  it("lists, renames and removes machines, pins for a bot, and reports 404 as unavailable", async () => {
+    const { server } = serverWithBot();
+    server.config.machines404 = true;
+    const store = await liveStore(server);
+    await waitFor(() => store.getState().machinesAvailable === false);
+
+    server.config.machines404 = false;
+    server.machines = [
+      {
+        id: "mac_1",
+        name: "MacBook Pro",
+        state: "active",
+        platform: "macos",
+        bots: null,
+        toolsHash: null,
+        tools: [
+          { def: { name: "screen", inputSchema: {} }, kind: "screen", readonly: false },
+          { def: { name: "files", inputSchema: {} }, kind: "fs", readonly: false },
+        ],
+        paused: false,
+        nodeVersion: "0.1.0",
+        online: true,
+        lastSeen: Date.now(),
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ];
+    store.loadMachines();
+    await waitFor(() => store.getState().machines.length === 1);
+    expect(store.getState().machinesAvailable).toBe(true);
+    expect(store.getState().machines[0]).toMatchObject({
+      name: "MacBook Pro",
+      online: true,
+      tools: { screen: true, folders: true, commands: false, agentCli: false },
+    });
+    store.togglePin("bot_1", "mac_1");
+    await waitFor(() => server.calls.some((call) => call.method === "updateBot" && (call.args[1] as { pinnedMachineId?: string }).pinnedMachineId === "mac_1"));
+    expect(store.getState().bots[0]?.pin).toBe("mac_1");
+    const error = await store.renameMachine("mac_1", "Studio Mac");
+    expect(error).toBeNull();
+    expect(store.getState().machines[0]?.name).toBe("Studio Mac");
+    const removed = await store.removeMachine("mac_1");
+    expect(removed).toBe(true);
+    expect(store.getState().machines).toEqual([]);
+    expect(store.getState().bots[0]?.pin).toBeNull();
+    store.startPairing();
+    await waitFor(() => store.getState().pairing?.code === "123456");
+  });
+
+  it("loads devices, invites and signs out", async () => {
+    const { server } = serverWithBot();
+    server.devices = [
+      { id: "dev_1", label: "Phone", createdAt: 1, lastSeenAt: 2, revokedAt: null, current: true },
+      { id: "dev_2", label: "Laptop", createdAt: 1, lastSeenAt: 2, revokedAt: null, current: false },
+    ];
+    const store = await liveStore(server);
+    store.loadDevices();
+    await waitFor(() => (store.getState().devices ?? []).length === 2);
+    store.createInvite();
+    await waitFor(() => store.getState().invite?.url !== undefined);
+    expect(store.getState().invite?.url).toContain("/invite#");
+    store.revokeDevice("dev_2");
+    await waitFor(() => store.getState().devices?.find((device) => device.id === "dev_2")?.revokedAt !== null);
+    store.logout();
+    await waitFor(() => store.getState().auth === "signin");
+    expect(store.getState().bots).toEqual([]);
+  });
+});

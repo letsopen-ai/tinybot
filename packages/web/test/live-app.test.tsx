@@ -1,0 +1,383 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import App from "../src/App";
+import { REPLY_ACTION } from "../src/lib/json-render";
+import { createAppStore, type AppStore } from "../src/lib/store";
+import { FakeLiveServer } from "./fake-live";
+
+const stores: AppStore[] = [];
+
+afterEach(() => {
+  for (const store of stores.splice(0)) store.destroy();
+  localStorage.clear();
+});
+
+function memoryStorage() {
+  const data = new Map<string, string>();
+  return {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      data.set(key, value);
+    },
+    removeItem: (key: string) => {
+      data.delete(key);
+    },
+  };
+}
+
+function serverWithBot() {
+  const server = new FakeLiveServer();
+  server.connections[0] = {
+    ...server.connections[0]!,
+    status: "ready",
+    config: { gatewayId: "gw", modelId: "fake-model" },
+  };
+  server.bots.push({
+    id: "bot_1",
+    name: "Sunny",
+    themeColor: "apricot",
+    modelConnectionId: "ai_gateway",
+    modelId: "fake-model",
+    autoMemory: true,
+    pinnedMachineId: null,
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  const session = {
+    id: "sess_1",
+    botId: "bot_1",
+    title: "Tokyo flight",
+    lastOpenedAt: 1,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  server.sessions.set("bot_1", [session]);
+  server.messages.set("sess_1", []);
+  return { server, session };
+}
+
+function renderLive(server: FakeLiveServer, storage = memoryStorage()) {
+  const store = createAppStore({ transport: server, storage });
+  stores.push(store);
+  const user = userEvent.setup();
+  const view = render(<App store={store} />);
+  return { store, user, ...view };
+}
+
+function dialog(name: string | RegExp): HTMLElement {
+  return screen.getByRole("dialog", { name });
+}
+
+async function waitReady(): Promise<void> {
+  await screen.findByRole("button", { name: /Settings/ });
+}
+
+describe("live app: sign-in, onboarding and chat", () => {
+  it("shows the Card Studio sign-in page on 401", async () => {
+    const server = new FakeLiveServer();
+    server.config.auth401 = true;
+    renderLive(server);
+    await screen.findByText("Sign in to tinyBot");
+    expect(screen.getByText(/setup link.*invite link/i)).toBeTruthy();
+    expect(screen.queryByText("Sunny")).toBeNull();
+  });
+
+  it("creates the first bot and chats with a streamed reply, then reloads history", async () => {
+    const server = new FakeLiveServer();
+    server.connections[0] = {
+      ...server.connections[0]!,
+      status: "ready",
+      config: { gatewayId: "gw", modelId: "fake-model" },
+    };
+    const storage = memoryStorage();
+    const first = renderLive(server, storage);
+    await screen.findByText("Create your first bot");
+    await first.user.type(screen.getByLabelText("Bot name"), "Sunny");
+    await first.user.click(screen.getByRole("button", { name: /Apricot/ }));
+    await first.user.click(screen.getByRole("button", { name: "Create bot" }));
+
+    await screen.findByRole("log", { name: "New chat with Sunny" });
+    const input = screen.getByLabelText("Message") as HTMLInputElement;
+    await first.user.type(input, "Hello from the browser");
+    await first.user.click(screen.getByRole("button", { name: "Send message" }));
+
+    await screen.findByText("Hello from the Hub.");
+    expect(input.value).toBe("");
+    expect(within(screen.getByRole("log")).getByText("Hello from the browser")).toBeTruthy();
+    const sendCall = server.calls.find((call) => call.method === "sendMessage")!;
+    acceptSendCall(sendCall);
+    expect(server.bots[0]?.name).toBe("Sunny");
+
+    first.unmount();
+    const reloaded = renderLive(server, storage);
+    await reloaded.store.getState();
+    await screen.findByText("Hello from the Hub.");
+    expect(within(screen.getByRole("log")).getByText("Hello from the browser")).toBeTruthy();
+  });
+
+  function acceptSendCall(call: { args: unknown[] }): void {
+    const body = call.args[2] as { text: string; clientId?: string; timeZone?: string };
+    expect(body.text).toBe("Hello from the browser");
+    expect(body.clientId).toBeTruthy();
+    expect(body.timeZone).toBeTruthy();
+  }
+
+  it("renders interactive replies with clicks, failed and stopped outcomes with Try again", async () => {
+    const { server, session } = serverWithBot();
+    const spec = {
+      root: "card",
+      elements: {
+        card: { type: "Card", props: { title: "Folder" }, children: ["action"] },
+        action: {
+          type: "ActionButton",
+          props: { label: "Open folder" },
+          children: [],
+          on: { press: { action: REPLY_ACTION, params: { message: "Open my project folder" } } },
+        },
+      },
+    };
+    server.messages.set(session.id, [
+      {
+        id: "assistant_1",
+        sessionId: session.id,
+        role: "assistant",
+        text: "Choose one:",
+        rich: spec,
+        createdAt: 2,
+      },
+    ]);
+    server.config.autoReply = false;
+    const { user } = renderLive(server);
+    await waitReady();
+    await screen.findByRole("button", { name: "Open folder" });
+    await user.click(screen.getByRole("button", { name: "Open folder" }));
+    await waitFor(() =>
+      expect(server.calls.some((call) => call.method === "clickReply")).toBe(true),
+    );
+    const click = server.calls.find((call) => call.method === "clickReply")!;
+    expect(click.args[2]).toBe("assistant_1");
+    expect(click.args[3]).toBe("action");
+
+    await screen.findByText("Open my project folder");
+    const run = server.activeRuns.get("bot_1")!;
+    server.emit("bot_1", {
+      type: "run.finished",
+      sessionId: session.id,
+      runId: run.id,
+      status: "failed",
+      text: "The model connection rejected the key.",
+    });
+    server.activeRuns.delete("bot_1");
+    await screen.findByText("The model connection rejected the key.");
+    const retry = screen.getByRole("button", { name: "Try again" });
+    await user.click(retry);
+    await waitFor(() =>
+      expect(server.calls.filter((call) => call.method === "sendMessage").length).toBe(2),
+    );
+  });
+
+  it("keeps a draft on a failed send and opens the right model settings from blocked results", async () => {
+    const { server } = serverWithBot();
+    server.config.failSend = true;
+    const { user } = renderLive(server);
+    await waitReady();
+    const input = screen.getByLabelText("Message") as HTMLInputElement;
+    await user.type(input, "Remember my draft");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await screen.findByText(/Network error/);
+    expect(input.value).toBe("Remember my draft");
+
+    server.config.failSend = false;
+    server.config.nextBlocked = {
+      reason: "chatgpt_expired",
+      message: "Your ChatGPT connection expired. Reconnect ChatGPT in Settings → Model, then send again.",
+      recovery: "Open Model",
+      nothingRan: true,
+    };
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Nothing ran");
+    expect(input.value).toBe("Remember my draft");
+    await user.click(within(alert).getByRole("button", { name: /Open Model/ }));
+    await screen.findByRole("dialog", { name: "ChatGPT (legacy token)" });
+    expect(screen.getByLabelText("ChatGPT access token")).toBeTruthy();
+  });
+});
+
+describe("live app: memory, model, devices and computers", () => {
+  it("hides memory screens when routes return 404 and shows memory CRUD and receipts when available", async () => {
+    const { server: hiddenServer } = serverWithBot();
+    hiddenServer.config.memories404 = true;
+    const hidden = renderLive(hiddenServer);
+    await waitReady();
+    await waitFor(() => expect(hidden.store.getState().memoriesAvailable).toBe(false));
+    await hidden.user.click(screen.getByRole("button", { name: "Settings" }));
+    let sheet = dialog("Settings");
+    expect(within(sheet).queryByRole("button", { name: /Memory/ })).toBeNull();
+    hidden.unmount();
+
+    const { server } = serverWithBot();
+    server.memories.push({
+      id: "mem_1",
+      botId: "bot_1",
+      scope: "bot",
+      kind: "preference",
+      text: "Prefers nonstop flights.",
+      sourceSessionId: "sess_1",
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    const { user } = renderLive(server);
+    await waitReady();
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    sheet = dialog("Settings");
+    await user.click(within(sheet).getByRole("button", { name: /Memory/ }));
+    sheet = dialog("Settings");
+    await screen.findByText("Prefers nonstop flights.");
+    await user.type(screen.getByLabelText("New memory text"), "Prefers aisle seats.");
+    await user.click(screen.getByRole("button", { name: "Save memory" }));
+    await screen.findByText("Memory saved.");
+    expect(server.calls.some((call) => call.method === "createMemory")).toBe(true);
+    await user.click(within(sheet).getByRole("button", { name: "Close" }));
+
+    const now = Date.now();
+    const memory = {
+      id: "mem_2",
+      botId: "bot_1",
+      scope: "bot" as const,
+      kind: "fact" as const,
+      text: "Lives in Shanghai.",
+      sourceSessionId: "sess_1",
+      createdAt: now,
+      updatedAt: now,
+    };
+    server.emit("bot_1", {
+      type: "memory.changed",
+      sessionId: "sess_1",
+      runId: "run_x",
+      messageId: "assistant_x",
+      action: "saved",
+      memory,
+    });
+    await screen.findByText(/Remembered:/);
+    expect(screen.getByText(/Lives in Shanghai\./)).toBeTruthy();
+  });
+
+  it("saves real model settings with readable results and never shows saved tokens or asks for CUSTOM_API_KEY", async () => {
+    const { server } = serverWithBot();
+    const { user } = renderLive(server);
+    await waitReady();
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    let sheet = dialog("Settings");
+    await user.click(within(sheet).getByRole("button", { name: /Model/ }));
+    sheet = dialog("Settings");
+    expect(within(sheet).queryByText("Demo only · no real credentials")).toBeNull();
+    expect(within(sheet).queryByText("Use a subscription")).toBeNull();
+    await user.click(within(sheet).getByRole("button", { name: /Custom OpenAI-compatible API, Not configured/ }));
+    let cloud = dialog("Custom OpenAI-compatible API");
+    expect(cloud.textContent).toContain("CUSTOM_API_KEY");
+    expect(cloud.textContent).toContain("Worker secret");
+    expect(within(cloud).queryByLabelText(/API key/i)).toBeNull();
+    await user.type(within(cloud).getByLabelText("Base endpoint URL"), "https://llm.example.com/v1");
+    await user.type(within(cloud).getByLabelText("Custom model ID"), "model-x");
+    await user.click(within(cloud).getByRole("button", { name: "Save custom API" }));
+    await within(cloud).findByText(/Saved\. Settings stored/);
+    expect(server.connections[2]?.status).toBe("key_stored");
+    await user.click(within(cloud).getByRole("button", { name: "Back" }));
+
+    sheet = dialog("Settings");
+    await user.click(within(sheet).getByRole("button", { name: "ChatGPT (legacy token), Not configured" }));
+    cloud = dialog("ChatGPT (legacy token)");
+    await user.type(within(cloud).getByLabelText("ChatGPT access token"), "secret-access-token");
+    await user.type(within(cloud).getByLabelText("ChatGPT refresh token"), "secret-refresh-token");
+    await user.click(within(cloud).getByRole("button", { name: "Connect ChatGPT" }));
+    await within(cloud).findByText(/Connected\. The ChatGPT token is saved encrypted/);
+    expect(within(cloud).queryByLabelText("ChatGPT access token")).toBeNull();
+    expect(document.body.textContent).not.toContain("secret-access-token");
+    expect(cloud.textContent).toContain("token hidden");
+  });
+
+  it("manages devices, invite links and sign out", async () => {
+    const { server } = serverWithBot();
+    server.devices = [
+      { id: "dev_1", label: "Phone", createdAt: 1, lastSeenAt: 2, revokedAt: null, current: true },
+      { id: "dev_2", label: "Laptop", createdAt: 1, lastSeenAt: 2, revokedAt: null, current: false },
+    ];
+    const { user } = renderLive(server);
+    await waitReady();
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.click(within(dialog("Settings")).getByRole("button", { name: /Devices/ }));
+    const sheet = dialog("Devices");
+    await within(sheet).findByText("Phone");
+    expect(within(sheet).getByText("Laptop")).toBeTruthy();
+    await user.click(within(sheet).getByRole("button", { name: "Create invite link" }));
+    await within(sheet).findByText(/\/invite#invite-code/);
+    expect(within(sheet).getByRole("button", { name: "Copy link" })).toBeTruthy();
+    const laptop = within(sheet).getByText("Laptop").closest(".item") as HTMLElement;
+    await user.click(within(laptop).getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(server.calls.some((call) => call.method === "revokeDevice")).toBe(true));
+    await user.click(within(sheet).getByRole("button", { name: "Sign out" }));
+    await screen.findByText("Sign in to tinyBot");
+  });
+
+  it("shows computers unavailable on 404 and lists, pairs and opens live machines otherwise", async () => {
+    const { server: missing } = serverWithBot();
+    missing.config.machines404 = true;
+    const unavailable = renderLive(missing);
+    await waitReady();
+    await unavailable.user.click(screen.getByRole("button", { name: /Computers, 0 paired/ }));
+    let sheet = dialog("Computers");
+    expect(within(sheet).getByText(/Computers are not available on this server yet/)).toBeTruthy();
+    expect(within(sheet).queryByRole("button", { name: "Add computer" })).toBeNull();
+    unavailable.unmount();
+
+    const { server } = serverWithBot();
+    server.machines = [
+      {
+        id: "mac_1",
+        name: "MacBook Pro",
+        state: "active",
+        platform: "macos",
+        bots: null,
+        toolsHash: null,
+        tools: [
+          { def: { name: "screen", inputSchema: {} }, kind: "screen", readonly: false },
+          { def: { name: "files", inputSchema: {} }, kind: "fs", readonly: false },
+        ],
+        paused: false,
+        nodeVersion: "0.1.0",
+        online: true,
+        lastSeen: Date.now(),
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ];
+    const { user } = renderLive(server);
+    await waitReady();
+    await user.click(screen.getByRole("button", { name: /Computers, 1 paired/ }));
+    sheet = dialog("Computers");
+    expect(within(sheet).getByText("MacBook Pro")).toBeTruthy();
+    expect(within(sheet).getByText(/Screen/)).toBeTruthy();
+    await user.click(within(sheet).getByRole("button", { name: "Add computer" }));
+    sheet = dialog("Add computer");
+    await within(sheet).findByText("123 456");
+    expect(within(sheet).getByText(/Valid for \d+:\d\d/)).toBeTruthy();
+    expect(within(sheet).queryByRole("button", { name: "Simulate code entry" })).toBeNull();
+    await user.click(within(sheet).getByRole("button", { name: "Close" }));
+
+    await user.click(screen.getByRole("button", { name: /Computers for Sunny/ }));
+    sheet = dialog("Computers for Sunny");
+    await user.click(within(sheet).getByRole("button", { name: "Pin MacBook Pro for Sunny" }));
+    await waitFor(() =>
+      expect(server.calls.some((call) => call.method === "updateBot")).toBe(true),
+    );
+    expect(within(sheet).getByRole("button", { name: "Unpin MacBook Pro for Sunny" })).toBeTruthy();
+    await user.click(within(sheet).getByRole("button", { name: /MacBook Pro, Online/ }));
+    sheet = dialog("MacBook Pro");
+    expect(within(sheet).getByRole("button", { name: "Save name" })).toBeTruthy();
+    expect(within(sheet).getByRole("button", { name: "Remove computer" })).toBeTruthy();
+    expect(within(sheet).queryByText("Manage agent access")).toBeNull();
+    expect(within(sheet).queryByText("Machine notes")).toBeNull();
+  });
+});

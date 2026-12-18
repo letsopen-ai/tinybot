@@ -1,0 +1,616 @@
+import type {
+  ApiBot,
+  ApiBlocked,
+  ApiConnection,
+  ApiEvent,
+  ApiHistory,
+  ApiMachine,
+  ApiMemory,
+  ApiMessage,
+  ApiRun,
+  ApiSendResult,
+  ApiSession,
+} from "@tinybot/protocol";
+import {
+  LiveApiError,
+  type LiveDevice,
+  type LiveEventHandlers,
+  type LiveInvite,
+  type LiveTransport,
+} from "../src/lib/live";
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
+const API_IDS: Record<string, { kind: ApiConnection["kind"]; label: string }> = {
+  ai_gateway: { kind: "ai_gateway", label: "Cloudflare AI Gateway" },
+  chatgpt_legacy: { kind: "chatgpt_legacy", label: "ChatGPT (legacy token)" },
+  custom_openai: { kind: "custom_openai", label: "Custom OpenAI-compatible API" },
+};
+
+export class FakeLiveServer implements LiveTransport {
+  private counter = 0;
+  bots: ApiBot[] = [];
+  sessions = new Map<string, ApiSession[]>();
+  messages = new Map<string, ApiMessage[]>();
+  runs = new Map<string, ApiRun>();
+  events = new Map<string, ApiEvent[]>();
+  listeners = new Map<string, Set<{ getAfter: () => number; handlers: LiveEventHandlers }>>();
+  connections: ApiConnection[] = [
+    {
+      id: "ai_gateway",
+      kind: "ai_gateway",
+      label: "Cloudflare AI Gateway",
+      status: "not_configured",
+      config: {},
+      hasSecret: false,
+      updatedAt: 1,
+    },
+    {
+      id: "chatgpt_legacy",
+      kind: "chatgpt_legacy",
+      label: "ChatGPT (legacy token)",
+      status: "not_configured",
+      config: {},
+      hasSecret: false,
+      updatedAt: 1,
+    },
+    {
+      id: "custom_openai",
+      kind: "custom_openai",
+      label: "Custom OpenAI-compatible API",
+      status: "not_configured",
+      config: {},
+      hasSecret: false,
+      updatedAt: 1,
+    },
+  ];
+  memories: ApiMemory[] = [];
+  machines: ApiMachine[] = [];
+  devices: LiveDevice[] = [];
+  invites: LiveInvite[] = [];
+  calls: Array<{ method: string; args: unknown[] }> = [];
+  activeRuns = new Map<string, ApiRun>();
+
+  config = {
+    auth401: false,
+    memories404: false,
+    machines404: false,
+    autoReply: true,
+    replyChunks: ["Hello", " from the Hub."],
+    nextBlocked: null as ApiBlocked | null,
+    failSend: false,
+    tokenExpired: false,
+  };
+
+  private id(prefix: string): string {
+    this.counter += 1;
+    return `${prefix}_${this.counter}`;
+  }
+
+  private record(method: string, ...args: unknown[]): void {
+    this.calls.push({ method, args });
+  }
+
+  private requireAuth(): void {
+    if (this.config.auth401) {
+      throw new LiveApiError(401, "unauthorized", "unauthorized");
+    }
+  }
+
+  private withActiveRun(bot: ApiBot): ApiBot {
+    const run = this.activeRuns.get(bot.id) ?? null;
+    return { ...bot, activeRun: run };
+  }
+
+  async getBots(): Promise<{ bots: ApiBot[] }> {
+    this.record("getBots");
+    this.requireAuth();
+    return { bots: this.bots.map((bot) => this.withActiveRun(bot)) };
+  }
+
+  async getBot(botId: string): Promise<{ bot: ApiBot }> {
+    this.record("getBot", botId);
+    this.requireAuth();
+    const bot = this.bots.find((candidate) => candidate.id === botId);
+    if (!bot) throw new LiveApiError(404, "bot_not_found", "bot not found");
+    return { bot: this.withActiveRun(bot) };
+  }
+
+  async createBot(input: {
+    name: string;
+    themeColor?: string;
+    modelConnectionId?: string | null;
+    modelId?: string | null;
+    autoMemory?: boolean;
+  }): Promise<{ bot: ApiBot }> {
+    this.record("createBot", input);
+    this.requireAuth();
+    const now = Date.now();
+    const bot: ApiBot = {
+      id: this.id("bot"),
+      name: input.name,
+      themeColor: (input.themeColor ?? "mint-deep") as ApiBot["themeColor"],
+      modelConnectionId: input.modelConnectionId ?? null,
+      modelId: input.modelId ?? null,
+      autoMemory: input.autoMemory !== false,
+      pinnedMachineId: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.bots.push(bot);
+    this.sessions.set(bot.id, []);
+    return { bot };
+  }
+
+  async updateBot(
+    botId: string,
+    patch: {
+      name?: string;
+      themeColor?: string;
+      modelConnectionId?: string | null;
+      modelId?: string | null;
+      autoMemory?: boolean;
+      pinnedMachineId?: string | null;
+    },
+  ): Promise<{ bot: ApiBot }> {
+    this.record("updateBot", botId, patch);
+    this.requireAuth();
+    const bot = this.bots.find((candidate) => candidate.id === botId);
+    if (!bot) throw new LiveApiError(404, "bot_not_found", "bot not found");
+    if (patch.name !== undefined) bot.name = patch.name;
+    if (patch.themeColor !== undefined) bot.themeColor = patch.themeColor as ApiBot["themeColor"];
+    if (patch.modelConnectionId !== undefined) bot.modelConnectionId = patch.modelConnectionId;
+    if (patch.modelId !== undefined) bot.modelId = patch.modelId;
+    if (patch.autoMemory !== undefined) bot.autoMemory = patch.autoMemory;
+    if (patch.pinnedMachineId !== undefined) bot.pinnedMachineId = patch.pinnedMachineId;
+    bot.updatedAt = Date.now();
+    return { bot: this.withActiveRun(bot) };
+  }
+
+  async getSessions(botId: string): Promise<{ sessions: ApiSession[] }> {
+    this.record("getSessions", botId);
+    this.requireAuth();
+    return {
+      sessions: (this.sessions.get(botId) ?? []).slice().sort((a, b) => b.lastOpenedAt - a.lastOpenedAt),
+    };
+  }
+
+  async createSession(botId: string, title = "New chat"): Promise<{ session: ApiSession }> {
+    this.record("createSession", botId, title);
+    this.requireAuth();
+    const now = Date.now();
+    const session: ApiSession = {
+      id: this.id("sess"),
+      botId,
+      title,
+      lastOpenedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const list = this.sessions.get(botId) ?? [];
+    list.push(session);
+    this.sessions.set(botId, list);
+    this.messages.set(session.id, []);
+    return { session };
+  }
+
+  async renameSession(botId: string, sessionId: string, title: string): Promise<{ session: ApiSession }> {
+    this.record("renameSession", botId, sessionId, title);
+    this.requireAuth();
+    const session = (this.sessions.get(botId) ?? []).find((item) => item.id === sessionId);
+    if (!session) throw new LiveApiError(404, "session_not_found", "session not found");
+    session.title = title;
+    return { session };
+  }
+
+  async deleteSession(botId: string, sessionId: string): Promise<{ deleted: boolean }> {
+    this.record("deleteSession", botId, sessionId);
+    this.requireAuth();
+    const active = this.activeRuns.get(botId);
+    if (active && active.sessionId === sessionId) {
+      throw new LiveApiError(409, "session_busy", "cannot delete a session with an active run");
+    }
+    this.sessions.set(
+      botId,
+      (this.sessions.get(botId) ?? []).filter((item) => item.id !== sessionId),
+    );
+    this.messages.delete(sessionId);
+    return { deleted: true };
+  }
+
+  async getHistory(botId: string, sessionId: string): Promise<ApiHistory> {
+    this.record("getHistory", botId, sessionId);
+    this.requireAuth();
+    const session = (this.sessions.get(botId) ?? []).find((item) => item.id === sessionId);
+    if (!session) throw new LiveApiError(404, "session_not_found", "session not found");
+    const activeRun = this.activeRuns.get(botId) ?? null;
+    const receipts = (this.events.get(botId) ?? []).filter(
+      (event): event is Extract<ApiEvent, { type: "memory.changed" }> =>
+        event.type === "memory.changed" && event.sessionId === sessionId,
+    );
+    return {
+      session,
+      messages: (this.messages.get(sessionId) ?? []).slice(),
+      activeRun: activeRun
+        ? {
+            ...activeRun,
+            ...(activeRun.streamText !== undefined ? { streamText: activeRun.streamText } : {}),
+          }
+        : null,
+      lastSeq: (this.events.get(botId) ?? []).at(-1)?.seq ?? 0,
+      memoryReceipts: receipts,
+    };
+  }
+
+  emit(botId: string, event: DistributiveOmit<ApiEvent, "seq" | "botId" | "at"> & { at?: number }): ApiEvent {
+    const list = this.events.get(botId) ?? [];
+    const seq = (list.at(-1)?.seq ?? 0) + 1;
+    const full = { ...event, seq, botId, at: event.at ?? Date.now() } as ApiEvent;
+    list.push(full);
+    this.events.set(botId, list);
+    for (const listener of this.listeners.get(botId) ?? []) {
+      if (full.seq > listener.getAfter()) listener.handlers.onEvent(full);
+    }
+    return full;
+  }
+
+  setActiveRun(run: ApiRun): void {
+    this.activeRuns.set(run.botId, run);
+  }
+
+  completeReply(botId: string, sessionId: string, runId: string, text: string): void {
+    const run = this.activeRuns.get(botId);
+    if (!run) return;
+    const assistant: ApiMessage = {
+      id: this.id("msg"),
+      sessionId,
+      role: "assistant",
+      text,
+      runId,
+      createdAt: Date.now(),
+    };
+    this.messages.set(sessionId, [...(this.messages.get(sessionId) ?? []), assistant]);
+    this.activeRuns.delete(botId);
+    this.emit(botId, { type: "session.message", sessionId, message: assistant });
+    this.emit(botId, {
+      type: "run.finished",
+      sessionId,
+      runId,
+      status: "done",
+      text,
+      message: assistant,
+    });
+  }
+
+  async sendMessage(
+    botId: string,
+    sessionId: string,
+    body: { text: string; clientId?: string; timeZone?: string },
+  ): Promise<ApiSendResult> {
+    this.record("sendMessage", botId, sessionId, body);
+    this.requireAuth();
+    if (this.config.failSend) {
+      throw new LiveApiError(0, "network_error", "Network error. Check your connection.");
+    }
+    if (this.config.nextBlocked) {
+      const blocked = this.config.nextBlocked;
+      this.config.nextBlocked = null;
+      this.emit(botId, { type: "run.blocked", sessionId, blocked });
+      return { accepted: false, blocked, draft: body.text };
+    }
+    const existing = this.activeRuns.get(botId);
+    if (existing) {
+      const blocked: ApiBlocked = {
+        reason: "bot_busy",
+        message: "This bot is already running a task. Stop it or wait for it to finish.",
+        recovery: "Open the running session",
+        nothingRan: true,
+        activeRun: existing,
+      };
+      return { accepted: false, blocked, draft: body.text };
+    }
+    const session = (this.sessions.get(botId) ?? []).find((item) => item.id === sessionId);
+    if (!session) throw new LiveApiError(404, "session_not_found", "session not found");
+    const now = Date.now();
+    const runId = this.id("run");
+    const userMessage: ApiMessage = {
+      id: body.clientId ?? this.id("msg"),
+      sessionId,
+      role: "user",
+      text: body.text,
+      runId,
+      createdAt: now,
+    };
+    if (session.title === "New chat") session.title = body.text.slice(0, 60);
+    this.messages.set(sessionId, [...(this.messages.get(sessionId) ?? []), userMessage]);
+    const run: ApiRun = {
+      id: runId,
+      botId,
+      sessionId,
+      sessionTitle: session.title,
+      sourceSessionId: sessionId,
+      sourceSessionTitle: session.title,
+      status: "running",
+      startedAt: now,
+      updatedAt: now,
+      streamText: "",
+    };
+    this.activeRuns.set(botId, run);
+    this.emit(botId, { type: "session.message", sessionId, message: userMessage });
+    this.emit(botId, { type: "run.started", sessionId, run });
+    const replyChunks = this.config.replyChunks;
+    if (this.config.autoReply) {
+      for (const chunk of replyChunks) {
+        setTimeout(() => {
+          const current = this.activeRuns.get(botId);
+          if (!current || current.id !== runId) return;
+          current.streamText = `${current.streamText ?? ""}${chunk}`;
+          this.emit(botId, { type: "run.delta", sessionId, runId, text: chunk });
+        }, 0);
+      }
+      setTimeout(() => {
+        this.completeReply(botId, sessionId, runId, replyChunks.join(""));
+      }, 5);
+    }
+    return { accepted: true, message: userMessage, run };
+  }
+
+  async clickReply(
+    botId: string,
+    sessionId: string,
+    messageId: string,
+    elementId: string,
+  ): Promise<ApiSendResult> {
+    this.record("clickReply", botId, sessionId, messageId, elementId);
+    this.requireAuth();
+    const message = (this.messages.get(sessionId) ?? []).find((item) => item.id === messageId);
+    const spec = message?.rich as { elements?: Record<string, { on?: { press?: { params?: { message?: string } } } }> } | undefined;
+    const text = spec?.elements?.[elementId]?.on?.press?.params?.message ?? "clicked";
+    return this.sendMessage(botId, sessionId, { text });
+  }
+
+  async stop(botId: string, sessionId: string): Promise<{ stopped: boolean; runId?: string }> {
+    this.record("stop", botId, sessionId);
+    this.requireAuth();
+    const run = this.activeRuns.get(botId);
+    if (!run) return { stopped: false };
+    run.status = "stopping";
+    this.activeRuns.delete(botId);
+    const user = [...(this.messages.get(sessionId) ?? [])].reverse().find((item) => item.role === "user" && item.runId === run.id);
+    if (user) user.outcome = { status: "stopped", text: "Stopped before an answer." };
+    this.emit(botId, { type: "run.finished", sessionId, runId: run.id, status: "stopped", text: "Stopped before an answer." });
+    return { stopped: true, runId: run.id };
+  }
+
+  async pause(botId: string, sessionId: string): Promise<{ paused: boolean; runId?: string }> {
+    this.record("pause", botId, sessionId);
+    this.requireAuth();
+    const run = this.activeRuns.get(botId);
+    if (!run) return { paused: false };
+    run.status = "paused";
+    this.emit(botId, { type: "run.paused", sessionId, runId: run.id });
+    return { paused: true, runId: run.id };
+  }
+
+  async resume(botId: string, sessionId: string): Promise<{ resumed: boolean; runId?: string }> {
+    this.record("resume", botId, sessionId);
+    this.requireAuth();
+    const run = this.activeRuns.get(botId);
+    if (!run) return { resumed: false };
+    run.status = "running";
+    this.emit(botId, { type: "run.resumed", sessionId, runId: run.id });
+    return { resumed: true, runId: run.id };
+  }
+
+  async getConnections(): Promise<{ connections: ApiConnection[] }> {
+    this.record("getConnections");
+    this.requireAuth();
+    return { connections: this.connections.map((connection) => ({ ...connection })) };
+  }
+
+  async putConnection(id: string, body: Record<string, unknown>): Promise<{ connection: ApiConnection }> {
+    this.record("putConnection", id, body);
+    this.requireAuth();
+    const meta = API_IDS[id];
+    if (!meta) throw new LiveApiError(404, "model_connection_not_found", "unknown connection");
+    const existing = this.connections.find((connection) => connection.id === id)!;
+    const config = { ...existing.config };
+    let status: ApiConnection["status"] = "not_configured";
+    let hasSecret = existing.hasSecret;
+    if (meta.kind === "ai_gateway") {
+      if (typeof body.gatewayId === "string") config.gatewayId = body.gatewayId;
+      if (typeof body.modelId === "string") config.modelId = body.modelId;
+      status = config.gatewayId && config.modelId ? "ready" : "not_configured";
+    } else if (meta.kind === "custom_openai") {
+      if (typeof body.baseUrl === "string") config.baseUrl = body.baseUrl;
+      if (typeof body.modelId === "string") config.modelId = body.modelId;
+      status = config.baseUrl && config.modelId ? "key_stored" : "not_configured";
+    } else {
+      if (typeof body.accountId === "string") config.accountId = body.accountId;
+      if (typeof body.modelId === "string") config.modelId = body.modelId;
+      if (typeof body.expiresAt === "number") config.expiresAt = body.expiresAt;
+      hasSecret = typeof body.accessToken === "string" && body.accessToken.length > 0;
+      status = hasSecret ? "connected" : "not_configured";
+    }
+    const connection: ApiConnection = {
+      id,
+      kind: meta.kind,
+      label: meta.label,
+      status,
+      config,
+      hasSecret,
+      updatedAt: Date.now(),
+    };
+    this.connections = this.connections.map((item) => (item.id === id ? connection : item));
+    return { connection };
+  }
+
+  async refreshConnection(id: string): Promise<{ connection: ApiConnection }> {
+    this.record("refreshConnection", id);
+    this.requireAuth();
+    const connection = this.connections.find((item) => item.id === id) ?? this.connections[1]!;
+    const status: ApiConnection["status"] = this.config.tokenExpired ? "expired" : "connected";
+    const updated = { ...connection, status };
+    this.connections = this.connections.map((item) => (item.id === id ? updated : item));
+    return { connection: updated };
+  }
+
+  async deleteConnection(id: string): Promise<{ connection: ApiConnection }> {
+    this.record("deleteConnection", id);
+    this.requireAuth();
+    const meta = API_IDS[id];
+    if (!meta) throw new LiveApiError(404, "model_connection_not_found", "unknown connection");
+    const connection: ApiConnection = {
+      id,
+      kind: meta.kind,
+      label: meta.label,
+      status: "not_configured",
+      config: {},
+      hasSecret: false,
+      updatedAt: Date.now(),
+    };
+    this.connections = this.connections.map((item) => (item.id === id ? connection : item));
+    return { connection };
+  }
+
+  async getDevices(): Promise<{ devices: LiveDevice[] }> {
+    this.record("getDevices");
+    this.requireAuth();
+    return { devices: this.devices.map((device) => ({ ...device })) };
+  }
+
+  async createInvite(): Promise<LiveInvite> {
+    this.record("createInvite");
+    this.requireAuth();
+    const invite: LiveInvite = {
+      code: "invite-code",
+      url: "https://hub.example.test/invite#invite-code",
+      expiresAt: Date.now() + 600_000,
+    };
+    this.invites.push(invite);
+    return invite;
+  }
+
+  async revokeDevice(deviceId: string): Promise<{ device: LiveDevice }> {
+    this.record("revokeDevice", deviceId);
+    this.requireAuth();
+    const device = this.devices.find((item) => item.id === deviceId);
+    if (!device) throw new LiveApiError(404, "device_not_found", "device not found");
+    device.revokedAt = Date.now();
+    return { device: { ...device } };
+  }
+
+  async logout(): Promise<{ ok: true }> {
+    this.record("logout");
+    return { ok: true };
+  }
+
+  async getMachines(): Promise<{ machines: ApiMachine[] }> {
+    this.record("getMachines");
+    this.requireAuth();
+    if (this.config.machines404) throw new LiveApiError(404, "not_found", "not found");
+    return { machines: this.machines.map((machine) => ({ ...machine })) };
+  }
+
+  async createPairingCode(): Promise<{ code: string; expiresAt: number }> {
+    this.record("createPairingCode");
+    this.requireAuth();
+    if (this.config.machines404) throw new LiveApiError(404, "not_found", "not found");
+    return { code: "123456", expiresAt: Date.now() + 600_000 };
+  }
+
+  async renameMachine(machineId: string, name: string): Promise<{ machine: ApiMachine }> {
+    this.record("renameMachine", machineId, name);
+    this.requireAuth();
+    const machine = this.machines.find((item) => item.id === machineId);
+    if (!machine) throw new LiveApiError(404, "machine_not_found", "machine not found");
+    machine.name = name;
+    return { machine: { ...machine } };
+  }
+
+  async deleteMachine(machineId: string): Promise<{ ok: true }> {
+    this.record("deleteMachine", machineId);
+    this.requireAuth();
+    this.machines = this.machines.filter((machine) => machine.id !== machineId);
+    return { ok: true };
+  }
+
+  async getMemories(botId: string): Promise<{ memories: ApiMemory[] }> {
+    this.record("getMemories", botId);
+    this.requireAuth();
+    if (this.config.memories404) throw new LiveApiError(404, "not_found", "not found");
+    return { memories: this.memories.filter((memory) => memory.scope === "global" || memory.botId === botId) };
+  }
+
+  async createMemory(
+    botId: string,
+    input: { text: string; kind: string; scope: string },
+  ): Promise<{ memory: ApiMemory }> {
+    this.record("createMemory", botId, input);
+    this.requireAuth();
+    const now = Date.now();
+    const memory: ApiMemory = {
+      id: this.id("mem"),
+      botId: input.scope === "global" ? null : botId,
+      scope: input.scope as ApiMemory["scope"],
+      kind: input.kind as ApiMemory["kind"],
+      text: input.text,
+      sourceSessionId: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.memories.push(memory);
+    return { memory };
+  }
+
+  async updateMemory(memoryId: string, text: string): Promise<{ memory: ApiMemory }> {
+    this.record("updateMemory", memoryId, text);
+    this.requireAuth();
+    const memory = this.memories.find((item) => item.id === memoryId);
+    if (!memory) throw new LiveApiError(404, "memory_not_found", "memory not found");
+    memory.text = text;
+    memory.updatedAt = Date.now();
+    return { memory: { ...memory } };
+  }
+
+  async deleteMemory(memoryId: string): Promise<{ memory: ApiMemory }> {
+    this.record("deleteMemory", memoryId);
+    this.requireAuth();
+    const memory = this.memories.find((item) => item.id === memoryId);
+    if (!memory) throw new LiveApiError(404, "memory_not_found", "memory not found");
+    return { memory: { ...memory } };
+  }
+
+  async restoreMemory(memoryId: string): Promise<{ memory: ApiMemory }> {
+    this.record("restoreMemory", memoryId);
+    this.requireAuth();
+    const memory = this.memories.find((item) => item.id === memoryId);
+    if (!memory) throw new LiveApiError(404, "memory_not_found", "memory not found");
+    return { memory: { ...memory } };
+  }
+
+  connectEvents(
+    botId: string,
+    getAfter: () => number,
+    handlers: LiveEventHandlers,
+  ): () => void {
+    this.record("connectEvents", botId);
+    const listener = { getAfter, handlers };
+    const set = this.listeners.get(botId) ?? new Set();
+    set.add(listener);
+    this.listeners.set(botId, set);
+    handlers.onStatus("open");
+    for (const event of this.events.get(botId) ?? []) {
+      if (event.seq > getAfter()) handlers.onEvent(event);
+    }
+    return () => {
+      set.delete(listener);
+    };
+  }
+
+  simulateDisconnect(botId: string): void {
+    for (const listener of this.listeners.get(botId) ?? []) {
+      listener.handlers.onStatus("closed");
+    }
+  }
+}

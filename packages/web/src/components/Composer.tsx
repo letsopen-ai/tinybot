@@ -7,7 +7,7 @@ export function Composer() {
   const store = useAppStore();
   const bot = getActiveBot(state);
   const session = getActiveSession(state);
-  const running = bot.run !== null;
+  const running = bot.run !== null || session.sending === true;
   const placeholder = running
     ? "Task in progress…"
     : bot.delegateToCodex

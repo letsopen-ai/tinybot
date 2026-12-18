@@ -29,6 +29,18 @@ export function Sidebar() {
           <BotCard key={bot.id} bot={bot} />
         ))}
       </div>
+      {state.mode === "live" ? (
+        <button
+          type="button"
+          className="newBot"
+          onClick={() => store.openScreen({ name: "createBot" })}
+        >
+          <span className="tile">
+            <Icon name="plus" size={20} />
+          </span>
+          <span className="grow">New bot</span>
+        </button>
+      ) : null}
       <button
         type="button"
         className="allComputers"

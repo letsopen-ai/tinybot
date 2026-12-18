@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import {
@@ -16,12 +16,21 @@ import { Icon, type IconName } from "../Icon";
 
 export function BotsSheetBody() {
   const state = useAppState();
+  const store = useAppStore();
   return (
-    <div className="sheetCards">
-      {state.bots.map((bot) => (
-        <BotCard key={bot.id} bot={bot} />
-      ))}
-    </div>
+    <>
+      <div className="sheetCards">
+        {state.bots.map((bot) => (
+          <BotCard key={bot.id} bot={bot} />
+        ))}
+      </div>
+      {state.mode === "live" ? (
+        <Button className="pill primary wide" onPress={() => store.openScreen({ name: "createBot" })}>
+          <Icon name="plus" size={18} />
+          New bot
+        </Button>
+      ) : null}
+    </>
   );
 }
 
@@ -35,6 +44,17 @@ export function ConnectionsScreen({ forBotId }: { forBotId?: string }) {
   function openMachine(machineId: string): void {
     if (bot) store.openMachineFromBot(bot.id, machineId);
     else store.openMachineFromComputers(machineId);
+  }
+
+  if (state.mode === "live" && state.machinesAvailable === false) {
+    return (
+      <>
+        <div className="notice" role="status">
+          Computers are not available on this server yet. Update the Worker to enable paired
+          computers.
+        </div>
+      </>
+    );
   }
 
   return (
@@ -153,8 +173,39 @@ export function MachineDetailScreen({ machineId }: { machineId: string }) {
   const store = useAppStore();
   const machine = state.machines.find((candidate) => candidate.id === machineId);
   const bot = getActiveBot(state);
-  if (!machine) return null;
+  const [name, setName] = useState(machine?.name ?? "");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setName(machine?.name ?? "");
+  }, [machine?.id, machine?.name]);
+
+  if (!machine) return <p>Computer not found.</p>;
   const allowed = canUseMachine(machine, bot.id);
+  const live = state.mode === "live";
+
+  async function rename(): Promise<void> {
+    if (!machine) return;
+    setBusy(true);
+    const error = await store.renameMachine(machine.id, name);
+    setBusy(false);
+    setMessage(error ?? "Computer renamed.");
+  }
+
+  async function remove(): Promise<void> {
+    if (!machine) return;
+    setBusy(true);
+    try {
+      const ok = await store.removeMachine(machine.id);
+      setBusy(false);
+      if (ok) store.closeModal();
+      else setMessage("Could not remove this computer.");
+    } catch (error) {
+      setBusy(false);
+      setMessage(error instanceof Error ? error.message : "Could not remove this computer.");
+    }
+  }
 
   return (
     <>
@@ -170,38 +221,67 @@ export function MachineDetailScreen({ machineId }: { machineId: string }) {
           : `Offline · Last report ${machine.lastSeenHoursAgo ?? 4}h ago`}
       </p>
       <UsageMarks machineId={machine.id} />
-      {allowed ? (
+      {!live ? (
+        allowed ? (
+          <button
+            type="button"
+            className="row"
+            onClick={() => store.openScreen({ name: "machineNotes", machineId: machine.id })}
+          >
+            <span className="tile">
+              <Icon name="note" size={21} />
+            </span>
+            <span className="grow">
+              <b>Machine notes</b>
+              <small>Shared with agents that can use {machine.name}</small>
+            </span>
+            <Icon name="right" size={17} />
+          </button>
+        ) : (
+          <p>Unavailable to {bot.name}</p>
+        )
+      ) : null}
+      {!live ? (
         <button
           type="button"
           className="row"
-          onClick={() => store.openScreen({ name: "machineNotes", machineId: machine.id })}
+          onClick={() => store.openScreen({ name: "manageAccess", machineId: machine.id })}
         >
           <span className="tile">
-            <Icon name="note" size={21} />
+            <Icon name="lock" size={21} />
           </span>
           <span className="grow">
-            <b>Machine notes</b>
-            <small>Shared with agents that can use {machine.name}</small>
+            <b>Manage agent access</b>
+            <small>{accessSummary(machine.botAccess, state.bots)}</small>
           </span>
           <Icon name="right" size={17} />
         </button>
       ) : (
-        <p>Unavailable to {bot.name}</p>
+        <>
+          <div className="item">
+            <small>Agent access</small>
+            <b>{accessSummary(machine.botAccess, state.bots)}</b>
+          </div>
+          <label>
+            Computer name
+            <input
+              aria-label="Computer name"
+              value={name}
+              maxLength={16}
+              onChange={(event) => setName(event.target.value)}
+            />
+          </label>
+          {message ? (
+            <p role="status">{message}</p>
+          ) : null}
+          <Button className="pill wide" onPress={() => void rename()} isDisabled={busy}>
+            Save name
+          </Button>
+          <Button className="pill wide danger" onPress={() => void remove()} isDisabled={busy}>
+            Remove computer
+          </Button>
+        </>
       )}
-      <button
-        type="button"
-        className="row"
-        onClick={() => store.openScreen({ name: "manageAccess", machineId: machine.id })}
-      >
-        <span className="tile">
-          <Icon name="lock" size={21} />
-        </span>
-        <span className="grow">
-          <b>Manage agent access</b>
-          <small>{accessSummary(machine.botAccess, state.bots)}</small>
-        </span>
-        <Icon name="right" size={17} />
-      </button>
 
       <h3>Local permissions</h3>
       <p>
@@ -370,6 +450,59 @@ export function PairScreen() {
   const state = useAppState();
   const store = useAppStore();
   const pairing = state.pairing;
+  const live = state.mode === "live";
+  const [currentTime, setCurrentTime] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!live) return;
+    const timer = window.setInterval(() => setCurrentTime(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [live]);
+
+  useEffect(() => {
+    if (!live || state.machinesAvailable === false) return;
+    const timer = window.setInterval(() => store.loadMachines(), 2500);
+    return () => window.clearInterval(timer);
+  }, [live, state.machinesAvailable, store]);
+
+  if (live && state.machinesAvailable === false) {
+    return (
+      <div className="notice" role="status">
+        Computers are not available on this server yet.
+      </div>
+    );
+  }
+
+  if (live) {
+    const remainingMs = pairing ? pairing.expiresAt - currentTime : 0;
+    const remaining = Math.max(0, Math.ceil(remainingMs / 1000));
+    const minutes = Math.floor(remaining / 60);
+    const seconds = String(remaining % 60).padStart(2, "0");
+    const expired = !pairing || remaining <= 0;
+    return (
+      <>
+        <p>
+          Install tinyBot on the new computer. In its tray menu, choose Pair and enter this
+          one-time code. It is valid for 10 minutes and can be used once.
+        </p>
+        <div className="code">
+          {pairing ? `${pairing.code.slice(0, 3)} ${pairing.code.slice(3)}` : "------"}
+          <small>
+            {expired
+              ? "Code expired"
+              : `Valid for ${minutes}:${seconds}`}
+          </small>
+        </div>
+        {expired ? (
+          <Button className="pill primary wide" onPress={() => store.startPairing()}>
+            Create a new code
+          </Button>
+        ) : null}
+        <p>The new computer appears in Computers after it pairs.</p>
+      </>
+    );
+  }
+
   return (
     <>
       <p>

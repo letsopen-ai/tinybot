@@ -22,6 +22,7 @@ import {
   SettingsScreen,
   ThemeScreen,
 } from "./screens/SettingsScreens";
+import { CreateBotScreen, DevicesScreen, SessionScreen } from "./LiveScreens";
 import { Icon } from "./Icon";
 
 function titleForScreen(screen: Screen, state: AppState): string {
@@ -57,6 +58,12 @@ function titleForScreen(screen: Screen, state: AppState): string {
       return "Add computer";
     case "approval":
       return "Approve computer";
+    case "createBot":
+      return "New bot";
+    case "session":
+      return "Chat settings";
+    case "devices":
+      return "Devices";
     default:
       return "tinyBot";
   }
@@ -98,6 +105,12 @@ function bodyForScreen(screen: Screen) {
       return <PairScreen />;
     case "approval":
       return <ApprovalScreen />;
+    case "createBot":
+      return <CreateBotScreen />;
+    case "session":
+      return <SessionScreen />;
+    case "devices":
+      return <DevicesScreen />;
     default:
       return null;
   }

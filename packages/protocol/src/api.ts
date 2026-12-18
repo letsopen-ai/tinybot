@@ -119,6 +119,8 @@ export interface ApiRun {
   status: ApiRunStatus;
   startedAt: number;
   updatedAt: number;
+  /** Text streamed so far for an active run, included with history. */
+  streamText?: string;
 }
 
 export interface ApiHistory {

@@ -1,3 +1,11 @@
+import type {
+  ApiBlocked,
+  ApiConnection,
+  ApiConnectionKind,
+  ApiConnectionStatus,
+  ApiMessageOutcome,
+  ApiRunStatus,
+} from "@tinybot/protocol";
 import type { BotThemeToken } from "./theme";
 
 export type ThemeId = BotThemeToken["id"];
@@ -37,9 +45,11 @@ export interface Machine {
   os: MachineOs;
   online: boolean;
   lastSeenHoursAgo?: number;
+  lastSeen?: number | null;
   tools: LocalTools;
   botAccess: string[] | null;
   notes: MachineNote[];
+  state?: "pending" | "active" | "revoked";
 }
 
 export interface Bot {
@@ -55,6 +65,7 @@ export interface Bot {
   lastUsed: Record<string, number>;
   expanded: boolean;
   run: TaskRun | null;
+  modelSet?: boolean;
 }
 
 export interface MemoryItem {
@@ -64,6 +75,10 @@ export interface MemoryItem {
   source: string;
   deleted: boolean;
   createdAt: number;
+  kind?: "preference" | "fact" | "convention";
+  scope?: "bot" | "global";
+  sourceSessionId?: string | null;
+  updatedAt?: number;
 }
 
 export interface MemoryReceipt {
@@ -71,6 +86,8 @@ export interface MemoryReceipt {
   memoryId: string;
   afterMessageId: string;
   createdAt: number;
+  action?: "saved" | "replaced" | "forgotten" | "restored";
+  memoryText?: string;
 }
 
 export interface TaskReceipt {
@@ -94,6 +111,8 @@ export interface Message {
   rich?: unknown;
   ticket?: boolean;
   createdAt: number;
+  outcome?: ApiMessageOutcome;
+  runId?: string;
 }
 
 export interface Session {
@@ -103,10 +122,15 @@ export interface Session {
   messages: Message[];
   draft: string;
   blocked: boolean;
+  blockedResult?: ApiBlocked;
   sample?: boolean;
   lastOpenedAt: number;
   memoryReceipts: MemoryReceipt[];
   taskReceipts: TaskReceipt[];
+  streamText?: string;
+  streamRunId?: string;
+  loaded?: boolean;
+  sending?: boolean;
 }
 
 export interface TaskRun {
@@ -124,6 +148,10 @@ export interface TaskRun {
   startedAt: number;
   dueAt: number;
   remainingMs: number;
+  live?: boolean;
+  status?: ApiRunStatus;
+  sourceSessionTitle?: string;
+  currentTool?: string;
 }
 
 export interface UsageMark {
@@ -144,6 +172,11 @@ export interface ModelConnection {
   gatewayModel?: string;
   baseUrl?: string;
   keyStored?: boolean;
+  apiStatus?: ApiConnectionStatus;
+  hasSecret?: boolean;
+  apiKind?: ApiConnectionKind;
+  config?: ApiConnection["config"];
+  updatedAt?: number;
 }
 
 export type Screen =
@@ -163,10 +196,28 @@ export type Screen =
   | { name: "memorySource"; memoryId: string }
   | { name: "memoryEdit"; memoryId: string }
   | { name: "pair" }
-  | { name: "approval" };
+  | { name: "approval" }
+  | { name: "createBot" }
+  | { name: "session" }
+  | { name: "devices" };
 
 export interface PairingState {
   code: string;
+  expiresAt: number;
+}
+
+export interface DeviceInfo {
+  id: string;
+  label: string;
+  createdAt: number;
+  lastSeenAt: number | null;
+  revokedAt: number | null;
+  current?: boolean;
+}
+
+export interface DeviceInvite {
+  code: string;
+  url: string;
   expiresAt: number;
 }
 
@@ -182,6 +233,15 @@ export interface AppState {
   modalNotice: string;
   toast: string | null;
   pairing: PairingState | null;
+  mode?: "mock" | "live";
+  auth?: "loading" | "signin" | "ready" | "error";
+  bootError?: string | null;
+  online?: boolean;
+  reconnecting?: boolean;
+  memoriesAvailable?: boolean;
+  machinesAvailable?: boolean;
+  devices?: DeviceInfo[];
+  invite?: DeviceInvite | null;
 }
 
 /** Trusted Hub DO events. Controls, receipts and notices derive from these. */
@@ -699,7 +759,22 @@ const STATUS_TEXT: Record<CloudConnectionId, Record<string, string>> = {
   },
 };
 
+const API_STATUS_TEXT: Record<string, string> = {
+  not_configured: "Not configured",
+  ready: "Ready",
+  connected: "Connected",
+  expired: "Expired · Reconnect needed",
+  disconnected: "Not connected",
+  key_missing: "Key missing",
+  key_stored: "Key stored",
+  unreachable: "Endpoint unreachable",
+  key_rejected: "Key rejected",
+};
+
 export function statusOf(connection: ModelConnection): string {
+  if (connection.apiStatus) {
+    return API_STATUS_TEXT[connection.apiStatus] ?? connection.apiStatus;
+  }
   return STATUS_TEXT[connection.id][connection.state] ?? connection.state;
 }
 

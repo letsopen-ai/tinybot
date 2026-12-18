@@ -16,6 +16,15 @@ import { getActiveBot, memoryById } from "@/lib/store";
 import { BOT_THEMES, getBotTheme } from "@/lib/theme";
 import { Stamp } from "../BotBits";
 import { Icon, type IconName } from "../Icon";
+import {
+  LiveCloudScreen,
+  LiveMemoryEditScreen,
+  LiveMemoryScreen,
+  LiveMemorySourceScreen,
+  LiveModelScreen,
+  LiveSettingsScreen,
+  LiveThemeScreen,
+} from "../LiveScreens";
 
 const DEMO_NOTE = (
   <small className="demoNote">
@@ -74,6 +83,7 @@ function SettingsRow({
 
 export function SettingsScreen() {
   const state = useAppState();
+  if (state.mode === "live") return <LiveSettingsScreen />;
   const store = useAppStore();
   const bot = getActiveBot(state);
   const theme = getBotTheme(bot.theme);
@@ -115,6 +125,10 @@ export function SettingsScreen() {
 
 export function MemoryScreen() {
   const state = useAppState();
+  if (state.mode === "live") {
+    if (state.memoriesAvailable === false) return <p>Memory is not available on this server yet.</p>;
+    return <LiveMemoryScreen />;
+  }
   const store = useAppStore();
   const bot = getActiveBot(state);
   const memories = state.memories
@@ -197,6 +211,7 @@ export function MemoryScreen() {
 
 export function MemorySourceScreen({ memoryId }: { memoryId: string }) {
   const state = useAppState();
+  if (state.mode === "live") return <LiveMemorySourceScreen memoryId={memoryId} />;
   const memory = memoryById(state, memoryId);
   if (!memory) return null;
   const owner =
@@ -215,6 +230,7 @@ export function MemorySourceScreen({ memoryId }: { memoryId: string }) {
 
 export function MemoryEditScreen({ memoryId }: { memoryId: string }) {
   const state = useAppState();
+  if (state.mode === "live") return <LiveMemoryEditScreen memoryId={memoryId} />;
   const store = useAppStore();
   const memory = memoryById(state, memoryId);
   const [text, setText] = useState(memory?.text ?? "");
@@ -263,6 +279,7 @@ function tick(active: boolean) {
 
 export function ModelScreen() {
   const state = useAppState();
+  if (state.mode === "live") return <LiveModelScreen />;
   const store = useAppStore();
   const bot = getActiveBot(state);
   const available = state.machines.filter(
@@ -594,6 +611,7 @@ function CustomBody({ connection }: { connection: ModelConnection }) {
 
 export function CloudScreen({ connectionId }: { connectionId: CloudConnectionId }) {
   const state = useAppState();
+  if (state.mode === "live") return <LiveCloudScreen connectionId={connectionId} />;
   const store = useAppStore();
   const bot = getActiveBot(state);
   const connection = state.cloud[connectionId];
@@ -692,6 +710,7 @@ export function CustomReplaceScreen() {
 
 export function ThemeScreen() {
   const state = useAppState();
+  if (state.mode === "live") return <LiveThemeScreen />;
   const store = useAppStore();
   const bot = getActiveBot(state);
 
