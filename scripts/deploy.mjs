@@ -221,6 +221,12 @@ function checkAccount() {
     .map((account) => [account?.name, account?.id ? `(${account.id})` : null].filter(Boolean).join(" "))
     .filter(Boolean)
     .join(", ");
+  if (accounts.length > 1 && !String(process.env.CLOUDFLARE_ACCOUNT_ID ?? "").trim()) {
+    console.error(
+      `This Cloudflare login has several accounts: ${names}. Set CLOUDFLARE_ACCOUNT_ID to the account ID you want to deploy to; wrangler cannot ask which account to use in this mode.`,
+    );
+    process.exit(1);
+  }
   console.log(`Cloudflare account: ${names}${label ? ` — ${label}` : ""}`);
 }
 
@@ -261,10 +267,13 @@ function listExistingSecrets() {
   }
 }
 
-function putSecret(name, value) {
+function putSecret(name, value, failureHint) {
   const result = runWrangler(["secret", "put", name], { input: `${value}\n` });
   if (result.error || result.status !== 0) {
     console.error(`Failed to store secret ${name}.`);
+    if (failureHint) {
+      console.error(failureHint);
+    }
     const detail = String(result.stderr ?? "").trim();
     if (detail) {
       console.error(detail);
@@ -425,20 +434,24 @@ async function main() {
     console.log(`Skipping optional ${SECRETS.customApi}.`);
   }
 
+  deploy(host);
+  printSpendingReminder();
+
   const bootstrapExists = existing.has(SECRETS.bootstrap);
   if (!bootstrapExists || options.newBootstrap) {
     const code = randomBase64Url(32);
     const hash = sha256Hex(code);
-    putSecret(SECRETS.bootstrap, hash);
+    putSecret(
+      SECRETS.bootstrap,
+      hash,
+      "Rerun with --new-bootstrap to store a new bootstrap code and print a setup link.",
+    );
     newBootstrapCode = code;
   } else {
     console.log(
       `Keeping existing ${SECRETS.bootstrap}; no setup link is printed. Use --new-bootstrap to generate a new one.`,
     );
   }
-
-  deploy(host);
-  printSpendingReminder();
 
   if (newBootstrapCode) {
     printLink(host, newBootstrapCode);

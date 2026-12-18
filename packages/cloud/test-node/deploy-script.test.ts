@@ -46,11 +46,17 @@ async function main() {
       process.exit(1);
     }
     if (args.includes("--json")) {
+      const accounts = mode === "multiple-accounts"
+        ? [
+            { id: "acc_one", name: "First Account" },
+            { id: "acc_two", name: "Second Account" }
+          ]
+        : [{ id: "acc_test", name: "Example Account" }];
       console.log(JSON.stringify({
         loggedIn: true,
         email: "owner@example.com",
         authType: "OAuth Token",
-        accounts: [{ id: "acc_test", name: "Example Account" }]
+        accounts
       }));
     } else {
       console.log("owner@example.com");
@@ -68,6 +74,11 @@ async function main() {
     let input = "";
     process.stdin.setEncoding("utf8");
     for await (const chunk of process.stdin) input += chunk;
+    if (mode === "bootstrap-put-fails" && name === "BOOTSTRAP_CODE_HASH") {
+      save();
+      console.error("secret put failed");
+      process.exit(1);
+    }
     state.secrets[name] = input.trim();
     save();
     console.log("stored");
@@ -76,6 +87,10 @@ async function main() {
   if (args[0] === "deploy") {
     state.deploys.push(args);
     save();
+    if (mode === "deploy-fails") {
+      console.error("domain is not on this account");
+      process.exit(1);
+    }
     console.log("deployed");
     return;
   }
@@ -112,20 +127,25 @@ function readState(): FakeState {
 
 function runDeploy(
   args: string[],
-  options: { input?: string; mode?: string } = {},
+  options: { input?: string; mode?: string; env?: Record<string, string> } = {},
 ): ReturnType<typeof spawnSync> {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    WRANGLER_BIN: fakeWrangler,
+    FAKE_WRANGLER_STATE: statePath,
+    FAKE_WRANGLER_MODE: options.mode ?? "ok",
+    PNPM_BIN: fakePnpm,
+    FAKE_PNPM_LOG: pnpmLog,
+  };
+  delete env.CLOUDFLARE_ACCOUNT_ID;
+  if (options.env) {
+    Object.assign(env, options.env);
+  }
   return spawnSync(process.execPath, [DEPLOY_SCRIPT, ...args], {
     cwd: ROOT,
     encoding: "utf8",
     input: options.input,
-    env: {
-      ...process.env,
-      WRANGLER_BIN: fakeWrangler,
-      FAKE_WRANGLER_STATE: statePath,
-      FAKE_WRANGLER_MODE: options.mode ?? "ok",
-      PNPM_BIN: fakePnpm,
-      FAKE_PNPM_LOG: pnpmLog,
-    },
+    env,
   });
 }
 
@@ -209,6 +229,70 @@ describe("deploy script", () => {
     expect(deployArgs).toContain("--var");
     expect(deployArgs).toContain("PUBLIC_HOST:hub.example.test");
     expect(deployArgs).toContain("packages/cloud/wrangler.jsonc");
+  });
+
+  it("deploys before storing the bootstrap hash, so a failed first deploy can be retried normally", () => {
+    resetState();
+    const failed = runDeploy(["--host", "hub.example.test"], { mode: "deploy-fails" });
+    expect(failed.status).not.toBe(0);
+    expect(String(failed.stderr)).toContain("Deployment failed.");
+    expect(setupLink(String(failed.stdout))).toBeNull();
+    const afterFailure = readState();
+    expect(afterFailure.deploys).toHaveLength(1);
+    expect(afterFailure.secrets.BOOTSTRAP_CODE_HASH).toBeUndefined();
+    expect(afterFailure.secrets.SESSION_SIGNING_KEY).toBeDefined();
+    expect(afterFailure.secrets.CONNECTOR_MASTER_KEY).toBeDefined();
+
+    const rerun = runDeploy(["--host", "hub.example.test"]);
+    expect(rerun.status).toBe(0);
+    const stdout = String(rerun.stdout);
+    const link = setupLink(stdout);
+    expect(link).not.toBeNull();
+    expect(stdout).toContain("Deployed hub.example.test");
+    const state = readState();
+    expect(state.deploys).toHaveLength(2);
+    expect(state.secrets.BOOTSTRAP_CODE_HASH).toBe(sha256Hex(link!.code));
+    const deployIndex = state.calls.findLastIndex((call) => call[0] === "deploy");
+    const bootstrapPutIndex = state.calls.findLastIndex(
+      (call) => call[0] === "secret" && call[1] === "put" && call[2] === "BOOTSTRAP_CODE_HASH",
+    );
+    expect(deployIndex).toBeGreaterThan(-1);
+    expect(bootstrapPutIndex).toBeGreaterThan(deployIndex);
+  });
+
+  it("tells the user to rerun with --new-bootstrap when storing the bootstrap hash fails", () => {
+    resetState();
+    const result = runDeploy(["--host", "hub.example.test"], { mode: "bootstrap-put-fails" });
+    expect(result.status).not.toBe(0);
+    expect(String(result.stderr)).toContain("--new-bootstrap");
+    expect(setupLink(String(result.stdout))).toBeNull();
+    const state = readState();
+    expect(state.deploys).toHaveLength(1);
+    expect(state.secrets.BOOTSTRAP_CODE_HASH).toBeUndefined();
+  });
+
+  it("stops early when the login has several accounts and CLOUDFLARE_ACCOUNT_ID is not set", () => {
+    const state = resetState();
+    const result = runDeploy(["--host", "hub.example.test"], { mode: "multiple-accounts" });
+    expect(result.status).not.toBe(0);
+    expect(String(result.stderr)).toContain("CLOUDFLARE_ACCOUNT_ID");
+    expect(String(result.stdout)).not.toContain("Building the web app");
+    expect(secretPutCalls(state)).toHaveLength(0);
+    expect(state.deploys).toHaveLength(0);
+    expect(readFileSync(pnpmLog, "utf8")).toBe("");
+  });
+
+  it("continues with several accounts when CLOUDFLARE_ACCOUNT_ID is set", () => {
+    resetState();
+    const result = runDeploy(["--host", "hub.example.test"], {
+      mode: "multiple-accounts",
+      env: { CLOUDFLARE_ACCOUNT_ID: "acc_two" },
+    });
+    expect(result.status).toBe(0);
+    expect(setupLink(String(result.stdout))).not.toBeNull();
+    const state = readState();
+    expect(state.deploys).toHaveLength(1);
+    expect(state.secrets.BOOTSTRAP_CODE_HASH).toBeDefined();
   });
 
   it("keeps existing secrets and signed-in devices on rerun unless asked", () => {
