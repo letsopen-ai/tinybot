@@ -1108,7 +1108,7 @@ export class MachineBroker {
       const callPromise = this.#hub.callMachine({
         machineId: machine.id,
         botId: input.prepared.botId,
-        origin: "chat",
+        origin: this.#deps.currentRun()?.origin ?? "chat",
         callId,
         tool: input.spec.wireName,
         arguments: input.arguments,

@@ -28,6 +28,8 @@ export const SCHEMA_TABLES = [
   "machine_usage_marks",
   "model_connections",
   "routines",
+  "routine_occurrences",
+  "routine_tool_calls",
   "approvals",
   "actions",
   "usage_records",
@@ -505,6 +507,49 @@ export function initializeSchema(
         }
         recordMigration(4, "memories_fts5_trigram_skipped");
       }
+    });
+  }
+
+  // v5: structured routine schedules, owner time zones, last outcome/reason,
+  // occurrence deduplication/retry state, and idempotent routine tool calls.
+  if (!applied.has(5)) {
+    transaction(() => {
+      sql.exec("ALTER TABLE routines ADD COLUMN schedule_json TEXT");
+      sql.exec("ALTER TABLE routines ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'");
+      sql.exec("ALTER TABLE routines ADD COLUMN last_outcome TEXT");
+      sql.exec("ALTER TABLE routines ADD COLUMN last_reason TEXT");
+      sql.exec(`
+        CREATE TABLE IF NOT EXISTS routine_occurrences (
+          occurrence_key TEXT PRIMARY KEY,
+          routine_id     TEXT NOT NULL REFERENCES routines(id) ON DELETE CASCADE,
+          bot_id         TEXT NOT NULL,
+          scheduled_for  INTEGER NOT NULL,
+          status         TEXT NOT NULL,
+          reason         TEXT,
+          run_id         TEXT,
+          attempts       INTEGER NOT NULL DEFAULT 0,
+          first_attempt_at INTEGER NOT NULL,
+          retry_at       INTEGER,
+          updated_at     INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_routine_occurrences_routine
+          ON routine_occurrences (routine_id, scheduled_for DESC);
+        CREATE INDEX IF NOT EXISTS idx_routine_occurrences_retry
+          ON routine_occurrences (status, retry_at);
+        CREATE TABLE IF NOT EXISTS routine_tool_calls (
+          call_id      TEXT NOT NULL,
+          run_id       TEXT NOT NULL,
+          bot_id       TEXT NOT NULL,
+          session_id   TEXT NOT NULL,
+          request_key  TEXT NOT NULL,
+          action       TEXT NOT NULL CHECK (action IN ('created', 'updated', 'deleted')),
+          routine_id   TEXT NOT NULL,
+          outcome_text TEXT NOT NULL,
+          created_at   INTEGER NOT NULL,
+          PRIMARY KEY (run_id, bot_id, call_id, request_key)
+        );
+      `);
+      recordMigration(5, "routines_v1");
     });
   }
 
