@@ -20,6 +20,7 @@ export const SCHEMA_TABLES = [
   "sessions",
   "memories",
   "machines",
+  "machine_calls",
   "pairing_codes",
   "tool_sets",
   "machine_notes",
@@ -402,6 +403,29 @@ export function initializeSchema(
     });
   }
 
+  if (!applied.has(3)) {
+    transaction(() => {
+      sql.exec("ALTER TABLE machines ADD COLUMN paused INTEGER NOT NULL DEFAULT 0");
+      sql.exec("ALTER TABLE machines ADD COLUMN node_version TEXT");
+      sql.exec(`
+        CREATE TABLE IF NOT EXISTS machine_calls (
+          call_id       TEXT PRIMARY KEY,
+          machine_id    TEXT NOT NULL,
+          connection_id TEXT NOT NULL,
+          bot_id        TEXT NOT NULL,
+          origin        TEXT NOT NULL CHECK (origin IN ('chat', 'routine')),
+          tool_name     TEXT NOT NULL,
+          status        TEXT NOT NULL,
+          created_at    INTEGER NOT NULL,
+          updated_at    INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_machine_calls_machine
+          ON machine_calls (machine_id, status);
+      `);
+      recordMigration(3, "machine_connection_state");
+    });
+  }
+
   const version = getSchemaVersion(sql);
   return {
     version,
@@ -425,4 +449,6 @@ export interface MachineColumnSummary {
   last_seen: number | null;
   created_at: number;
   updated_at: number;
+  paused: number;
+  node_version: string | null;
 }

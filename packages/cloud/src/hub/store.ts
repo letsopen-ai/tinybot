@@ -141,6 +141,8 @@ export interface MachineRecord {
   bots: string[] | null;
   toolsHash: string | null;
   lastSeen: number | null;
+  paused: boolean;
+  nodeVersion: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -315,6 +317,8 @@ type MachineRow = {
   bots: string | null;
   tools_hash: string | null;
   last_seen: number | null;
+  paused: number;
+  node_version: string | null;
   created_at: number;
   updated_at: number;
 } & Record<string, SqlStorageValue>;
@@ -516,6 +520,8 @@ function rowToMachine(row: MachineRow): MachineRecord {
     bots: parseBotsColumn(row.bots),
     toolsHash: row.tools_hash,
     lastSeen: row.last_seen,
+    paused: row.paused === 1,
+    nodeVersion: row.node_version,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -1375,6 +1381,38 @@ export class HubStore {
       "UPDATE machines SET last_seen = ?, updated_at = ? WHERE id = ?",
       timestamp,
       timestamp,
+      machineId,
+    );
+    return this.getMachine(machineId)!;
+  }
+
+  updateMachineRuntime(
+    machineId: string,
+    patch: {
+      platform?: Platform;
+      nodeVersion?: string | null;
+      paused?: boolean;
+      lastSeen?: number | null;
+    },
+  ): MachineRecord {
+    const current = this.getMachine(machineId);
+    if (!current) {
+      throw new HubError("machine_not_found", `machine ${machineId} does not exist`);
+    }
+    const platform = patch.platform ?? current.platform;
+    this.assertValidPlatform(platform);
+    const nodeVersion = patch.nodeVersion === undefined ? current.nodeVersion : patch.nodeVersion;
+    const paused = patch.paused === undefined ? current.paused : patch.paused;
+    const lastSeen = patch.lastSeen === undefined ? current.lastSeen : patch.lastSeen;
+    this.sql.exec(
+      `UPDATE machines
+         SET platform = ?, node_version = ?, paused = ?, last_seen = ?, updated_at = ?
+       WHERE id = ?`,
+      platform,
+      nodeVersion,
+      paused ? 1 : 0,
+      lastSeen,
+      this.now(),
       machineId,
     );
     return this.getMachine(machineId)!;

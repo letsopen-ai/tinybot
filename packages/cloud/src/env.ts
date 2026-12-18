@@ -15,6 +15,7 @@ export interface Env {
   CUSTOM_API_KEY?: string;
   BOOTSTRAP_CODE_HASH?: string;
   PUBLIC_HOST?: string;
+  HUB_ID?: string;
 }
 
 declare global {
@@ -29,6 +30,7 @@ declare global {
       CUSTOM_API_KEY?: string;
       BOOTSTRAP_CODE_HASH?: string;
       PUBLIC_HOST?: string;
+      HUB_ID?: string;
     }
   }
 }

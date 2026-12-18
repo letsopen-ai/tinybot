@@ -209,6 +209,8 @@ describe("model connections", () => {
           bots: null,
           toolsHash: "h",
           lastSeen: NOW,
+          paused: false,
+          nodeVersion: null,
           createdAt: NOW,
           updatedAt: NOW,
           lastUsedAt: NOW,
