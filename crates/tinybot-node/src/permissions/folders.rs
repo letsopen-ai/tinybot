@@ -18,6 +18,38 @@ pub fn forbidden(reason: &str) -> String {
     format!("The user has forbidden {reason} on this computer. {FORBIDDEN_TAIL}")
 }
 
+#[cfg(unix)]
+const EPERM_CODE: i32 = libc::EPERM;
+#[cfg(not(unix))]
+const EPERM_CODE: i32 = 1;
+
+fn full_disk_access_hint_applies(is_macos: bool, missing: bool, errno: Option<i32>) -> bool {
+    is_macos && missing && errno == Some(EPERM_CODE)
+}
+
+fn with_full_disk_access_hint_for(
+    message: String,
+    err: &io::Error,
+    is_macos: bool,
+    missing: bool,
+) -> String {
+    if full_disk_access_hint_applies(is_macos, missing, err.raw_os_error()) {
+        format!(
+            "{message}. Without Full Disk Access, macOS blocks tinyBot from some folders, such as Desktop, Documents and Mail. Grant tinyBot Full Disk Access in System Settings → Privacy & Security → Full Disk Access."
+        )
+    } else {
+        message
+    }
+}
+
+/// Adds a Full Disk Access hint only on macOS, only for an EPERM from macOS
+/// privacy protection, and only when Full Disk Access is actually missing.
+pub fn with_full_disk_access_hint(message: String, err: &io::Error) -> String {
+    let is_macos = cfg!(target_os = "macos");
+    let missing = is_macos && !crate::screen::full_disk_access_granted();
+    with_full_disk_access_hint_for(message, err, is_macos, missing)
+}
+
 fn case_insensitive_paths() -> bool {
     cfg!(any(target_os = "macos", target_os = "windows"))
 }
@@ -295,7 +327,8 @@ pub fn resolve_user_path(raw: &str, home_dir: Option<&Path>) -> Result<PathBuf, 
 }
 
 /// Resolves an argument or wrapper word as a path against the actual working
-/// folder when it is relative. Absolute and `~/` paths use the same resolver.
+/// folder when it is relative, without listing parent folders. Absolute and
+/// `~/` paths use the full resolver.
 pub fn resolve_path_from(
     raw: &str,
     home_dir: Option<&Path>,
@@ -304,13 +337,16 @@ pub fn resolve_path_from(
     if raw.is_empty() || raw.contains('\0') {
         return Err("path is empty or contains NUL".to_string());
     }
-    if raw == "~" || raw.starts_with("~/") || raw.starts_with("~\\") || Path::new(raw).is_absolute()
-    {
-        return resolve_user_path(raw, home_dir);
+    if raw == "~" || raw.starts_with("~/") || raw.starts_with("~\\") {
+        let expanded = expand_home(raw, home_dir)?;
+        return resolve_components(PathBuf::new(), owned_components(&expanded));
     }
-    let joined = base_dir.join(raw);
-    let resolved = resolve_components(PathBuf::new(), owned_components(&joined))?;
-    canonicalize_deepest_existing_ancestor(&resolved)
+    if Path::new(raw).is_absolute() {
+        return resolve_components(PathBuf::new(), owned_components(Path::new(raw)));
+    }
+    // Start from the already-resolved working folder so a plain word checks
+    // only itself instead of walking and listing every parent directory.
+    resolve_components(base_dir.to_path_buf(), owned_components(Path::new(raw)))
 }
 
 #[derive(Debug, Clone)]
@@ -319,15 +355,16 @@ pub struct ResolvedDeniedPath {
     pub patterns: Vec<String>,
 }
 
-/// Resolves the visible denied folder entries for matching and wrapper text.
+/// Resolves the visible denied folder entries once for matching and wrapper
+/// text. No parent directory listings are needed.
 pub fn resolved_denied_paths(deny: &[String], home_dir: Option<&Path>) -> Vec<ResolvedDeniedPath> {
     let mut roots = Vec::new();
     for entry in deny {
         let Ok(expanded) = expand_home(entry, home_dir) else {
             continue;
         };
-        let resolved =
-            canonicalize_deepest_existing_ancestor(&expanded).unwrap_or_else(|_| expanded.clone());
+        let resolved = resolve_components(PathBuf::new(), owned_components(&expanded))
+            .unwrap_or_else(|_| expanded.clone());
         let mut patterns = vec![entry.clone(), expanded.to_string_lossy().into_owned()];
         let resolved_text = resolved.to_string_lossy().into_owned();
         if !patterns.contains(&resolved_text) {
@@ -338,43 +375,89 @@ pub fn resolved_denied_paths(deny: &[String], home_dir: Option<&Path>) -> Vec<Re
     roots
 }
 
-pub fn denied_path_reason(
-    resolved: &Path,
-    deny: &[String],
-    home_dir: Option<&Path>,
-) -> Option<String> {
-    for root in resolved_denied_paths(deny, home_dir) {
-        if path_starts_with_case(resolved, &root.resolved) {
-            return Some(forbidden(
-                "opening a path inside a folder on the denied list",
-            ));
-        }
+fn data_dir_resolved(config_dir: &Path) -> PathBuf {
+    if config_dir.is_absolute() {
+        resolve_components(PathBuf::new(), owned_components(config_dir))
+            .unwrap_or_else(|_| config_dir.to_path_buf())
+    } else {
+        canonicalize_deepest_existing_ancestor(config_dir)
+            .unwrap_or_else(|_| config_dir.to_path_buf())
     }
-    None
 }
 
-/// The shared small check used by file tools, command arguments and wrapper
-/// words: tinyBot's own data folder is always refused, and the visible deny
-/// list is checked after path resolution.
-pub fn path_denied_reason(
-    resolved: &Path,
-    settings: &Settings,
-    home_dir: Option<&Path>,
-    config_dir: Option<&Path>,
-) -> Option<String> {
-    if let Some(config_dir) = config_dir {
-        let data_dir = data_dir_resolved(config_dir);
-        if path_starts_with_case(resolved, &data_dir) {
+/// Resolved denied folders and tinyBot's data folder for one command call.
+/// Built once per call and reused for every argument and wrapper word.
+#[derive(Debug, Clone)]
+pub struct PathGuard {
+    denied: Vec<ResolvedDeniedPath>,
+    data_dir: Option<PathBuf>,
+}
+
+impl PathGuard {
+    pub fn new(settings: &Settings, home_dir: Option<&Path>, config_dir: Option<&Path>) -> Self {
+        Self {
+            denied: resolved_denied_paths(&settings.files.deny, home_dir),
+            data_dir: config_dir.map(data_dir_resolved),
+        }
+    }
+
+    pub fn denied_paths(&self) -> &[ResolvedDeniedPath] {
+        &self.denied
+    }
+
+    pub fn has_data_dir(&self) -> bool {
+        self.data_dir.is_some()
+    }
+
+    /// The shared small check used by file tools, command arguments and
+    /// wrapper words: tinyBot's own data folder is always refused, and the
+    /// visible deny list is checked after path resolution.
+    pub fn reason_for(&self, resolved: &Path) -> Option<String> {
+        if let Some(data_dir) = &self.data_dir
+            && path_starts_with_case(resolved, data_dir)
+        {
             return Some(forbidden(
                 "access to tinyBot's own data folder, which holds its key and settings",
             ));
         }
+        for root in &self.denied {
+            if path_starts_with_case(resolved, &root.resolved) {
+                return Some(forbidden(
+                    "opening a path inside a folder on the denied list",
+                ));
+            }
+        }
+        None
     }
-    denied_path_reason(resolved, &settings.files.deny, home_dir)
-}
 
-fn data_dir_resolved(config_dir: &Path) -> PathBuf {
-    canonicalize_deepest_existing_ancestor(config_dir).unwrap_or_else(|_| config_dir.to_path_buf())
+    /// Refuses a command argument that resolves into a denied folder or
+    /// tinyBot's own data folder. Relative arguments resolve against the
+    /// actual working folder, and the value after `=` is checked too.
+    pub fn check_argument_path(
+        &self,
+        home_dir: Option<&Path>,
+        cwd: &Path,
+        argument: &str,
+    ) -> Result<(), String> {
+        let mut candidates: Vec<&str> = Vec::new();
+        if !argument.is_empty() {
+            candidates.push(argument);
+        }
+        if let Some((_, value)) = argument.split_once('=')
+            && !value.is_empty()
+        {
+            candidates.push(value);
+        }
+        for candidate in candidates {
+            let Ok(resolved) = resolve_path_from(candidate, home_dir, cwd) else {
+                continue;
+            };
+            if let Some(reason) = self.reason_for(&resolved) {
+                return Err(reason);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Authorizes a file tool path under the Files switch and deny list. When
@@ -389,20 +472,16 @@ pub fn authorize_file_path(
     require_dir: bool,
 ) -> Result<PathBuf, String> {
     let resolved = resolve_user_path(raw_path, home_dir)?;
-    if let Some(reason) = path_denied_reason(&resolved, settings, home_dir, config_dir) {
+    let guard = PathGuard::new(settings, home_dir, config_dir);
+    if let Some(reason) = guard.reason_for(&resolved) {
         return Err(reason);
     }
 
-    if must_exist {
-        let metadata = fs::metadata(&resolved)
-            .map_err(|err| format!("path '{raw_path}' is not accessible: {err}"))?;
+    if must_exist || require_dir {
+        let metadata = fs::metadata(&resolved).map_err(|err| {
+            with_full_disk_access_hint(format!("path '{raw_path}' is not accessible: {err}"), &err)
+        })?;
         if require_dir && !metadata.is_dir() {
-            return Err(format!("path '{raw_path}' is not a directory"));
-        }
-    } else if require_dir {
-        let metadata = fs::metadata(&resolved)
-            .map_err(|err| format!("path '{raw_path}' is not accessible: {err}"))?;
-        if !metadata.is_dir() {
             return Err(format!("path '{raw_path}' is not a directory"));
         }
     }
@@ -417,11 +496,16 @@ pub fn authorize_working_directory(
     raw_path: &str,
 ) -> Result<PathBuf, String> {
     let resolved = resolve_user_path(raw_path, home_dir)?;
-    if let Some(reason) = denied_path_reason(&resolved, &settings.files.deny, home_dir) {
+    let guard = PathGuard::new(settings, home_dir, None);
+    if let Some(reason) = guard.reason_for(&resolved) {
         return Err(reason);
     }
-    let metadata = fs::metadata(&resolved)
-        .map_err(|err| format!("working folder '{raw_path}' is not accessible: {err}"))?;
+    let metadata = fs::metadata(&resolved).map_err(|err| {
+        with_full_disk_access_hint(
+            format!("working folder '{raw_path}' is not accessible: {err}"),
+            &err,
+        )
+    })?;
     if !metadata.is_dir() {
         return Err(format!("working folder '{raw_path}' is not a directory"));
     }
@@ -435,32 +519,39 @@ pub fn looks_like_path(value: &str) -> bool {
         || Path::new(value).is_absolute()
 }
 
-/// Refuses a command argument that resolves into a denied folder or tinyBot's
-/// own data folder. Relative arguments are resolved against the actual working
-/// folder, and the value after `=` is checked too.
-pub fn check_argument_path(
-    settings: &Settings,
-    home_dir: Option<&Path>,
-    cwd: &Path,
-    config_dir: Option<&Path>,
-    argument: &str,
-) -> Result<(), String> {
-    let mut candidates: Vec<&str> = Vec::new();
-    if !argument.is_empty() {
-        candidates.push(argument);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_disk_access_hint_only_macos_eperm_and_missing() {
+        let eperm = io::Error::from_raw_os_error(EPERM_CODE);
+        let eacces = io::Error::from_raw_os_error(13);
+        let hinted = with_full_disk_access_hint_for("cannot open".into(), &eperm, true, true);
+        assert!(hinted.contains("Full Disk Access"), "{hinted}");
+        assert!(hinted.contains("Desktop, Documents and Mail"), "{hinted}");
+        assert!(!hinted.contains("If this is a Mac"), "{hinted}");
+
+        assert_eq!(
+            with_full_disk_access_hint_for("cannot open".into(), &eperm, false, true),
+            "cannot open"
+        );
+        assert_eq!(
+            with_full_disk_access_hint_for("cannot open".into(), &eperm, true, false),
+            "cannot open"
+        );
+        assert_eq!(
+            with_full_disk_access_hint_for("cannot open".into(), &eacces, true, true),
+            "cannot open"
+        );
+        assert_eq!(
+            with_full_disk_access_hint_for(
+                "cannot open".into(),
+                &io::Error::from(io::ErrorKind::NotFound),
+                true,
+                true,
+            ),
+            "cannot open"
+        );
     }
-    if let Some((_, value)) = argument.split_once('=')
-        && !value.is_empty()
-    {
-        candidates.push(value);
-    }
-    for candidate in candidates {
-        let Ok(resolved) = resolve_path_from(candidate, home_dir, cwd) else {
-            continue;
-        };
-        if let Some(reason) = path_denied_reason(&resolved, settings, home_dir, config_dir) {
-            return Err(reason);
-        }
-    }
-    Ok(())
 }

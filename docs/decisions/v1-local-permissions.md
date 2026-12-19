@@ -47,6 +47,21 @@ v7 §5.2 and §7.3.
   web app, Stop, Pause, the audit log, output limits and timeouts keep working.
   A new node works with the currently deployed Hub and a new Hub works with the
   old node.
+- **macOS Full Disk Access:** tinyBot is not sandboxed; bots can open
+  everything on the Mac except the blocked folders. Without Full Disk Access,
+  macOS blocks bots from some folders, such as Desktop, Documents and Mail. On
+  first launch, before pairing, tinyBot shows a short three-step first step
+  explaining why it wants Full Disk Access. The user opens System Settings at
+  Privacy & Security > Full Disk Access, switches tinyBot on (or adds it with
+  `+` from Applications), and returns; tinyBot rechecks when the window comes
+  to the front and continues by itself. A "Not now" option skips the step. If
+  System Settings was opened from that step and access is still missing, the
+  window says macOS may need tinyBot to reopen and offers Reopen tinyBot. A
+  Full Disk Access row with its state stays at the top of the Files card,
+  including for already paired computers. Without it the app works; a file
+  refused by macOS gives the bot and the user a message naming Full Disk
+  Access. The state is checked without raising any macOS prompt, behind the
+  same injectable permission interface used by tests.
 
 ## Consequences
 

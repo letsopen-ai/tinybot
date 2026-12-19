@@ -925,6 +925,46 @@ async fn run_exec_returns_exit_code_truncated_tails_and_nonzero_normally() {
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn ordinary_permission_denied_does_not_mention_full_disk_access() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new("eacces-message");
+    fixture.write_settings(&fixture.default_settings());
+    let blocked = fixture.proj.join("blocked.txt");
+    fs::write(&blocked, "secret").expect("write blocked file");
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+
+    let engine = fixture.engine();
+    let local = fixture.local_with_engine(&engine, Some(fixture.test_search_path(&[])));
+    let policy: Arc<dyn LocalPolicy> = Arc::new(engine);
+    let mut node = spawn_and_connect(&fixture, policy, local).await;
+
+    let frame = call_tool(
+        &mut node,
+        "c:eacces",
+        "fs_read",
+        json!({"path": fixture.abs(&blocked)}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    if is_error {
+        assert!(
+            !text.contains("Full Disk Access"),
+            "an ordinary file-permission EACCES must not mention Full Disk Access: {text}"
+        );
+        assert!(
+            text.to_ascii_lowercase().contains("permission denied")
+                || text.to_ascii_lowercase().contains("not accessible"),
+            "{text}"
+        );
+    }
+
+    let _ = fs::set_permissions(&blocked, fs::Permissions::from_mode(0o644));
+    node.handle.shutdown().await;
+}
+
+#[cfg(unix)]
 fn pid_is_alive(pid: i32) -> bool {
     unsafe extern "C" {
         fn kill(pid: i32, sig: i32) -> i32;

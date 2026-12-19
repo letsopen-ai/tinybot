@@ -14,7 +14,7 @@ use crate::policy::{Decision, LocalPolicy, ToolSnapshot};
 use super::commands::{command_denied_reason, validate_command_argument, wrapper_denied_reason};
 use super::cua::{CuaAvailability, CuaTool};
 use super::folders::{
-    authorize_file_path, authorize_working_directory, check_argument_path, resolve_user_path,
+    PathGuard, authorize_file_path, authorize_working_directory, resolve_user_path,
 };
 use super::settings::{Settings, SettingsState, SettingsStatus, load_settings};
 use super::tools::{
@@ -334,22 +334,19 @@ impl PermissionEngine {
                 Ok(resolved) => resolved,
                 Err(reason) => return reject(reason),
             };
+        let guard = PathGuard::new(settings, self.home_dir.as_deref(), self.settings_dir());
         for argument in &argv {
-            if let Err(reason) = check_argument_path(
-                settings,
-                self.home_dir.as_deref(),
-                &resolved_cwd,
-                self.settings_dir(),
-                argument,
-            ) {
+            if let Err(reason) =
+                guard.check_argument_path(self.home_dir.as_deref(), &resolved_cwd, argument)
+            {
                 return reject(reason);
             }
         }
         if let Some(reason) = wrapper_denied_reason(
             settings,
+            &guard,
             self.home_dir.as_deref(),
             &resolved_cwd,
-            self.settings_dir(),
             cmd,
             resolved_target.as_deref(),
             &argv,

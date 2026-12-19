@@ -133,6 +133,7 @@ impl DesktopAppConfig {
 pub struct PermissionsView {
     pub accessibility: bool,
     pub screen_recording: bool,
+    pub full_disk_access: bool,
 }
 
 impl From<PermissionsSnapshot> for PermissionsView {
@@ -140,6 +141,7 @@ impl From<PermissionsSnapshot> for PermissionsView {
         Self {
             accessibility: value.accessibility,
             screen_recording: value.screen_recording,
+            full_disk_access: value.full_disk_access,
         }
     }
 }
@@ -187,6 +189,7 @@ pub struct AppSnapshot {
     pub conversion_notice: Option<String>,
     pub screen: ScreenView,
     pub permissions: PermissionsView,
+    pub show_full_disk_access_step: bool,
     pub codex_found: bool,
     pub claude_found: bool,
     pub autostart_enabled: bool,
@@ -211,6 +214,7 @@ pub struct DesktopApp {
     autostart: Arc<dyn Autostart>,
     folder_picker: Arc<dyn FolderPicker>,
     conversion_notice: StdMutex<Option<String>>,
+    fda_step_dismissed: AtomicBool,
     shutdown_started: AtomicBool,
 }
 
@@ -268,6 +272,7 @@ impl DesktopApp {
             autostart: config.autostart,
             folder_picker: config.folder_picker,
             conversion_notice: StdMutex::new(conversion_notice),
+            fda_step_dismissed: AtomicBool::new(false),
             shutdown_started: AtomicBool::new(false),
         }
     }
@@ -482,6 +487,27 @@ impl DesktopApp {
         self.screen_host.request_screen_recording().into()
     }
 
+    pub fn open_full_disk_access_settings(&self) -> Result<(), String> {
+        self.screen_host.open_full_disk_access_settings()
+    }
+
+    pub fn dismiss_full_disk_access_step(&self) {
+        self.fda_step_dismissed.store(true, Ordering::SeqCst);
+    }
+
+    /// Stops local work cleanly, then asks the platform layer to reopen the app
+    /// so macOS can apply a permission change that needs a fresh process.
+    pub async fn reopen_app(&self) -> Result<(), String> {
+        self.shutdown().await;
+        self.restart_app()
+    }
+
+    /// Starts the replacement app after the caller has stopped local work and
+    /// released the single-instance guard.
+    pub fn restart_app(&self) -> Result<(), String> {
+        self.screen_host.reopen_app()
+    }
+
     pub fn set_autostart(&self, enabled: bool) -> Result<(), String> {
         self.autostart.set_enabled(enabled)
     }
@@ -616,7 +642,11 @@ impl DesktopApp {
         let paused = self.paused.load(Ordering::SeqCst);
         let tray = build_tray_model(paired, paused, connected, &working_bots);
         let settings = self.settings_view();
-        let permissions = self.screen_host.platform_permissions();
+        let permissions: PermissionsView = self.screen_host.platform_permissions().into();
+        let show_full_disk_access_step = self.platform == Platform::Macos
+            && !paired
+            && !permissions.full_disk_access
+            && !self.fda_step_dismissed.load(Ordering::SeqCst);
         let codex_found = self.native.program_found("codex").await;
         let claude_found = self.native.program_found("claude").await;
         let autostart_enabled = self.autostart.is_enabled().unwrap_or(false);
@@ -647,7 +677,8 @@ impl DesktopApp {
             settings_error: settings.error,
             conversion_notice,
             screen: self.screen_view(),
-            permissions: permissions.into(),
+            permissions,
+            show_full_disk_access_step,
             codex_found,
             claude_found,
             autostart_enabled,

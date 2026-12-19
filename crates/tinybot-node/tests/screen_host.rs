@@ -118,6 +118,14 @@ impl PermissionRequester for FakeRequester {
         }
         self.snapshot()
     }
+
+    fn open_full_disk_access_settings(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn reopen_app(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 fn screen_settings(enabled: bool) -> Settings {

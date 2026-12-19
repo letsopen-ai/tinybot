@@ -47,7 +47,7 @@ The owner authorized four locked decision groups in [Phase 0 decisions](decision
 
 ### Local permissions for v1 (19 December 2026)
 
-After trying the Mac app, the owner chose [simple deny-list local permissions for v1](decisions/v1-local-permissions.md): everything the user has not explicitly forbidden is allowed. Files and Commands are separate switches on by default; folders bots can't open start with the credential paths as visible removable entries, and commands bots can't run start empty. tinyBot's own data folder is always closed to the file tools. Screen, Codex and Claude keep their separate switches and off-by-default setting. A broken or missing `settings.toml` turns everything off, and an old-format file is backed up and converted once with a notice in the window.
+After trying the Mac app, the owner chose [simple deny-list local permissions for v1](decisions/v1-local-permissions.md): everything the user has not explicitly forbidden is allowed. Files and Commands are separate switches on by default; folders bots can't open start with the credential paths as visible removable entries, and commands bots can't run start empty. tinyBot's own data folder is always closed to the file tools. Screen, Codex and Claude keep their separate switches and off-by-default setting. A broken or missing `settings.toml` turns everything off, and an old-format file is backed up and converted once with a notice in the window. On macOS, first launch shows a Full Disk Access first step before pairing, with a persistent row at the top of the Files card.
 
 ### Other decisions in the addendum
 

@@ -22,6 +22,7 @@ pub struct AppState {
     pub runtime: tokio::runtime::Handle,
     pub quitting: Arc<AtomicBool>,
     pub pending_notice: Arc<StdMutex<Option<String>>>,
+    pub instance: Arc<StdMutex<Option<SingleInstance>>>,
 }
 
 fn take_pending_notice(pending_notice: &Arc<StdMutex<Option<String>>>) -> Option<String> {
@@ -123,6 +124,49 @@ async fn request_screen_recording(
     let core = state.core.clone();
     let _ = core.request_screen_recording();
     Ok(core.snapshot().await)
+}
+
+#[tauri::command]
+async fn open_full_disk_access(state: tauri::State<'_, AppState>) -> Result<AppSnapshot, String> {
+    let core = state.core.clone();
+    core.open_full_disk_access_settings()?;
+    Ok(core.snapshot().await)
+}
+
+#[tauri::command]
+async fn dismiss_full_disk_access_step(
+    state: tauri::State<'_, AppState>,
+) -> Result<AppSnapshot, String> {
+    let core = state.core.clone();
+    core.dismiss_full_disk_access_step();
+    Ok(core.snapshot().await)
+}
+
+#[tauri::command]
+async fn reopen_app(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let core = state.core.clone();
+    let instance = state.instance.clone();
+    core.shutdown().await;
+    {
+        let mut guard = instance
+            .lock()
+            .map_err(|_| "Could not reopen tinyBot. Quit tinyBot and open it again.".to_string())?;
+        if let Some(mut current) = guard.take() {
+            current.release();
+        }
+    }
+    match core.restart_app() {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            if let Ok(mut guard) = instance.lock()
+                && let Ok(new_instance) = SingleInstance::acquire(default_instance_path())
+                && new_instance.is_primary()
+            {
+                *guard = Some(new_instance);
+            }
+            Err(err)
+        }
+    }
 }
 
 #[tauri::command]
@@ -241,6 +285,7 @@ pub fn run() {
     let show_rx = instance
         .as_mut()
         .and_then(|instance| instance.take_show_receiver());
+    let instance_state = Arc::new(StdMutex::new(instance));
 
     let core = Arc::new(DesktopApp::system());
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -261,6 +306,7 @@ pub fn run() {
         runtime: runtime_handle.clone(),
         quitting: Arc::clone(&quitting),
         pending_notice: Arc::clone(&pending_notice),
+        instance: Arc::clone(&instance_state),
     };
 
     let setup_core = Arc::clone(&core);
@@ -401,6 +447,9 @@ pub fn run() {
             refresh_permissions,
             request_accessibility,
             request_screen_recording,
+            open_full_disk_access,
+            dismiss_full_disk_access_step,
+            reopen_app,
             set_autostart,
             pick_folder,
             recent_activity,
@@ -429,7 +478,7 @@ pub fn run() {
     });
 
     runtime.shutdown_timeout(Duration::from_millis(300));
-    drop(instance);
+    drop(instance_state);
 }
 
 #[cfg(test)]

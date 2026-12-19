@@ -20,7 +20,7 @@ use crate::permissions::commands::{
     command_denied_reason, validate_command_argument, wrapper_denied_reason,
 };
 use crate::permissions::folders::{
-    authorize_working_directory, check_argument_path, looks_like_path, resolve_user_path,
+    PathGuard, authorize_working_directory, looks_like_path, resolve_user_path,
 };
 use crate::permissions::settings::Settings;
 
@@ -56,37 +56,44 @@ pub async fn execute(
         }
     }
 
-    if let Some(reason) = command_denied_reason(settings, home_dir, &cmd, None) {
-        return tool_error(request, reason);
-    }
-
-    let folders_settings = settings.clone();
-    let home = home_dir.map(Path::to_path_buf);
-    let cwd_for_auth = cwd.clone();
-    let resolved_cwd = match tokio::task::spawn_blocking(move || {
-        authorize_working_directory(&folders_settings, home.as_deref(), &cwd_for_auth)
-    })
-    .await
-    {
-        Ok(Ok(path)) => path,
+    // All filesystem checks for cwd, arguments and denied rules run on a
+    // blocking worker, never on an async Tokio worker.
+    let check_settings = settings.clone();
+    let check_home = home_dir.map(Path::to_path_buf);
+    let check_config = config_dir.map(Path::to_path_buf);
+    let check_cmd = cmd.clone();
+    let check_args = args.clone();
+    let check_cwd = cwd.clone();
+    let checked = tokio::task::spawn_blocking(
+        move || -> Result<(std::path::PathBuf, PathGuard, Option<std::path::PathBuf>), String> {
+            let home = check_home.as_deref();
+            let config = check_config.as_deref();
+            if let Some(reason) = command_denied_reason(&check_settings, home, &check_cmd, None) {
+                return Err(reason);
+            }
+            let resolved_cwd = authorize_working_directory(&check_settings, home, &check_cwd)?;
+            let guard = PathGuard::new(&check_settings, home, config);
+            for argument in &check_args {
+                guard.check_argument_path(home, &resolved_cwd, argument)?;
+            }
+            let path_target = if looks_like_path(&check_cmd) {
+                Some(resolve_user_path(&check_cmd, home)?)
+            } else {
+                None
+            };
+            Ok((resolved_cwd, guard, path_target))
+        },
+    )
+    .await;
+    let (resolved_cwd, guard, path_target) = match checked {
+        Ok(Ok(value)) => value,
         Ok(Err(reason)) => return tool_error(request, reason),
-        Err(_) => return tool_error(request, "could not authorize working directory"),
+        Err(_) => return tool_error(request, "could not check command paths"),
     };
-    for argument in &args {
-        if let Err(reason) =
-            check_argument_path(settings, home_dir, &resolved_cwd, config_dir, argument)
-        {
-            return tool_error(request, reason);
-        }
-    }
 
-    let program = if looks_like_path(&cmd) {
-        match resolve_user_path(&cmd, home_dir) {
-            Ok(path) => path,
-            Err(reason) => return tool_error(request, reason),
-        }
-    } else {
-        match resolver.resolve_async(&cmd).await {
+    let program = match path_target {
+        Some(path) => path,
+        None => match resolver.resolve_async(&cmd).await {
             Some(path) => path,
             None => {
                 return tool_error(
@@ -96,24 +103,46 @@ pub async fn execute(
                     ),
                 );
             }
-        }
+        },
     };
-    if let Some(reason) = command_denied_reason(settings, home_dir, &cmd, Some(&program)) {
-        return tool_error(request, reason);
-    }
-    if let Some(reason) = wrapper_denied_reason(
-        settings,
-        home_dir,
-        &resolved_cwd,
-        config_dir,
-        &cmd,
-        Some(&program),
-        &args,
-    ) {
-        return tool_error(request, reason);
-    }
-    let path_env = resolver.path_env();
 
+    let wrapper_settings = settings.clone();
+    let wrapper_home = home_dir.map(Path::to_path_buf);
+    let wrapper_cmd = cmd.clone();
+    let wrapper_args = args.clone();
+    let wrapper_cwd = resolved_cwd.clone();
+    let wrapper_program = program.clone();
+    let wrapper_check = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let home = wrapper_home.as_deref();
+        if let Some(reason) = command_denied_reason(
+            &wrapper_settings,
+            home,
+            &wrapper_cmd,
+            Some(&wrapper_program),
+        ) {
+            return Err(reason);
+        }
+        if let Some(reason) = wrapper_denied_reason(
+            &wrapper_settings,
+            &guard,
+            home,
+            &wrapper_cwd,
+            &wrapper_cmd,
+            Some(&wrapper_program),
+            &wrapper_args,
+        ) {
+            return Err(reason);
+        }
+        Ok(())
+    })
+    .await;
+    match wrapper_check {
+        Ok(Ok(())) => {}
+        Ok(Err(reason)) => return tool_error(request, reason),
+        Err(_) => return tool_error(request, "could not check command wrapper"),
+    }
+
+    let path_env = resolver.path_env();
     let timeout_min = settings.commands.timeout_min.max(1);
     let timeout = Duration::from_secs(u64::from(timeout_min) * 60);
     run_exec_with_timeout(

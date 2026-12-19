@@ -79,6 +79,31 @@ package build is left for later.
 Do not move the app out of `Applications` after granting permissions; macOS
 records permissions against the app at that location.
 
+## Allow Full Disk Access on first launch
+
+On first launch, before pairing, tinyBot shows a short **Allow Full Disk
+Access** first step. tinyBot is not sandboxed: bots can open everything on the
+Mac except folders you block, and without Full Disk Access macOS blocks bots
+from some folders, such as Desktop, Documents and Mail. macOS has no API or
+prompt that grants it, so the user does one action in System Settings.
+
+1. Click **Open System Settings**. tinyBot opens **System Settings → Privacy
+   & Security → Full Disk Access**.
+2. Switch on **tinyBot**. If `tinyBot` is not in the list, click **+** and
+   choose `tinyBot` from Applications (keep the app in Applications).
+3. Return to the tinyBot window. It checks again when the window comes to the
+   front and continues by itself once granted. If macOS still shows
+   **Missing**, click **Reopen tinyBot**: macOS may need the app to reopen
+   before the permission takes effect.
+
+Click **Not now** to continue to pairing without Full Disk Access. The app
+still works, and a **Full Disk Access** row with its state stays at the top of
+the **Files** card, including after pairing. Without Full Disk Access, macOS
+blocks bots from some folders, such as Desktop, Documents and Mail, and a file
+macOS refuses returns a message naming Full Disk Access to the bot and the
+user. tinyBot checks the state by opening a protected file read-only, without
+raising any macOS prompt.
+
 ## Turn on Accessibility and Screen Recording
 
 tinyBot starts with screen control off. Turn it on from the app:
@@ -90,6 +115,8 @@ tinyBot starts with screen control off. Turn it on from the app:
    **System Settings → Privacy & Security** yourself:
    - under **Accessibility**, turn on `tinyBot`;
    - under **Screen Recording**, turn on `tinyBot`.
+   The **Full Disk Access** row at the top of the Files card shows its own
+   state; use **Open System Settings** if it says Missing.
 3. Return to the tinyBot window. It checks permissions again when it comes to
    the front and starts the driver once both are granted. If a permission still
    says **Missing**, click its request button again.
@@ -101,10 +128,10 @@ it off and on again or grant it again.
 ## Permissions after an ad-hoc rebuild
 
 An ad-hoc signature changes every time the app is rebuilt. macOS ties
-Accessibility and Screen Recording permission to the code signature, so after
-each ad-hoc rebuild you may have to grant both permissions to `tinyBot`
-again. Move the app to `Applications`, open it, and repeat the permission steps
-above.
+Accessibility, Screen Recording and Full Disk Access permission to the code
+signature, so after each ad-hoc rebuild you may have to grant those permissions
+to `tinyBot` again. Move the app to `Applications`, open it, and repeat the
+permission steps above.
 
 ## Uninstall
 
@@ -123,9 +150,9 @@ above.
 4. If you want to remove the remaining local files, delete
    `~/Library/Application Support/tinyBot` (this removes settings, the audit
    log and any leftover credentials). To clear leftover permission entries,
-   open **System Settings → Privacy & Security**, select **Accessibility** and
-   **Screen Recording**, and remove the old `tinyBot` entry if macOS still lists
-   it.
+   open **System Settings → Privacy & Security**, select **Accessibility**,
+   **Screen Recording** and **Full Disk Access**, and remove the old `tinyBot`
+   entry if macOS still lists it.
 
 If you already deleted the app without clicking **Unpair…**, its private key
 may still be in your login keychain. Open **Keychain Access**, find the login

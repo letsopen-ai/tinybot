@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::executor::{ExecutionOutcome, ExecutionRequest};
 use crate::executors::{respond, tool_error};
-use crate::permissions::folders::authorize_file_path;
+use crate::permissions::folders::{authorize_file_path, with_full_disk_access_hint};
 use crate::permissions::settings::Settings;
 
 /// Maximum bytes readable/writable/listed per folder call (v7 §5.2, issue #17).
@@ -63,7 +63,10 @@ fn fs_list(
     let entries = match fs::read_dir(&resolved) {
         Ok(entries) => entries,
         Err(err) => {
-            return tool_error(request, format!("cannot list {raw_path}: {err}"));
+            return tool_error(
+                request,
+                with_full_disk_access_hint(format!("cannot list {raw_path}: {err}"), &err),
+            );
         }
     };
     let mut names: Vec<(String, &'static str)> = Vec::new();
@@ -115,7 +118,10 @@ fn fs_read(
     let metadata = match fs::metadata(&resolved) {
         Ok(metadata) => metadata,
         Err(err) => {
-            return tool_error(request, format!("cannot inspect {raw_path}: {err}"));
+            return tool_error(
+                request,
+                with_full_disk_access_hint(format!("cannot inspect {raw_path}: {err}"), &err),
+            );
         }
     };
     if metadata.is_dir() {
@@ -134,7 +140,10 @@ fn fs_read(
     let file = match fs::File::open(&resolved) {
         Ok(file) => file,
         Err(err) => {
-            return tool_error(request, format!("cannot open {raw_path}: {err}"));
+            return tool_error(
+                request,
+                with_full_disk_access_hint(format!("cannot open {raw_path}: {err}"), &err),
+            );
         }
     };
     let mut bytes = Vec::new();
@@ -142,7 +151,10 @@ fn fs_read(
         .take((MAX_FOLDER_BYTES as u64) + 1)
         .read_to_end(&mut bytes)
     {
-        return tool_error(request, format!("cannot read {raw_path}: {err}"));
+        return tool_error(
+            request,
+            with_full_disk_access_hint(format!("cannot read {raw_path}: {err}"), &err),
+        );
     }
     if bytes.len() > MAX_FOLDER_BYTES {
         return tool_error(request, "file grew past the 1 MiB read limit");
@@ -260,7 +272,10 @@ fn fs_write(
     })();
     if let Err(err) = write_result {
         let _ = fs::remove_file(&temp_path);
-        return tool_error(request, format!("cannot write {raw_path}: {err}"));
+        return tool_error(
+            request,
+            with_full_disk_access_hint(format!("cannot write {raw_path}: {err}"), &err),
+        );
     }
     respond(
         request,

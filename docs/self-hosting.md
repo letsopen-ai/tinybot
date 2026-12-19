@@ -179,7 +179,7 @@ Use **Refresh token** to refresh it, **Replace token** to enter a new one, or
 
 Follow **[install-macos.md](install-macos.md)**. It covers the Apple silicon
 build, installing `tinyBot.app` in `Applications`, the ad-hoc macOS warning,
-Accessibility and Screen Recording, and uninstall. The pinned `cua-driver` is
+Full Disk Access, Accessibility and Screen Recording, and uninstall. The pinned `cua-driver` is
 built into the app; do not install it separately.
 
 ## 6. Pair your Mac
@@ -189,10 +189,17 @@ built into the app; do not install it separately.
 2. The **Add computer** sheet shows the **Hub address** with **Copy address**
    and a six-digit one-time code. The code is valid for 10 minutes and can be
    used once. If it says **Code expired**, click **Create a new code**.
-3. On the Mac, open tinyBot. The first time, it is not paired and opens the
-   settings window on the **Connect this computer** form. Enter the **Hub
-   address** (for example `https://hub.example.com`) and the **Pairing code**
-   (the spacer is optional), then click **Pair this computer**.
+3. On the Mac, open tinyBot. On first launch before pairing it shows the
+   **Allow Full Disk Access** first step. Click **Open System Settings**, switch
+   on **tinyBot** under **Privacy & Security → Full Disk Access** (if tinyBot
+   is not listed, click **+** and choose it from Applications), then return to
+   the tinyBot window. It checks again when the window comes to the front and
+   continues by itself. If macOS still says **Missing**, click **Reopen
+   tinyBot**. Choose **Not now** to continue to pairing without it; you can
+   grant it later from the **Full Disk Access** row.
+4. The **Connect this computer** form appears. Enter the **Hub address** (for
+   example `https://hub.example.com`) and the **Pairing code** (the spacer is
+   optional), then click **Pair this computer**.
 
 The pairing form is in the tinyBot window on the Mac. The tray menu has
 **Stop**, **Resume**, **Open settings** and **Quit**, not a separate pairing
@@ -227,17 +234,37 @@ Claude, limits and timeouts are kept, the old folder and command lists are
 dropped, and Files and Commands are turned on. The window shows a one-time
 notice saying what changed.
 
+### Full Disk Access on macOS
+
+tinyBot is not sandboxed: bots can open everything on the Mac except the
+folders you block. Without Full Disk Access, macOS blocks bots from some
+folders, such as Desktop, Documents and Mail. macOS has no permission prompt
+for this, so tinyBot shows a short three-step first step before pairing: click
+**Open System Settings**, switch on **tinyBot** under **System Settings →
+Privacy & Security → Full Disk Access** (if tinyBot is not in the list, click
+**+** and choose it from Applications), then return to the window. tinyBot
+checks the state again when the window comes to the front and continues by
+itself once granted. If macOS still says **Missing** after you opened System
+Settings from that step, click **Reopen tinyBot**; macOS may need a fresh
+process before a change takes effect. **Not now** continues to pairing and the
+app still works.
+
+A **Full Disk Access** row with its state stays at the top of the **Files**
+card, including for already paired computers. Without Full Disk Access, a file
+macOS refuses returns a message naming Full Disk Access to the bot and the
+user.
+
 ### Screen
 
 Turn on the **Screen** switch. When Screen is on, a bot can do anything on this
 computer that you can, so turn it on only when you need it.
 
-On macOS the **Accessibility** and **Screen Recording** rows show **Missing**
-or **Granted**. Click **Request Accessibility** and **Request Screen
-Recording**, and follow the prompts. You can also open **System Settings →
-Privacy & Security** and turn on `tinyBot` under both lists. Return to the
-tinyBot window; it checks again when it comes to the front. The status line
-shows one of:
+On macOS the **Accessibility**, **Screen Recording** and **Full Disk Access**
+rows show **Missing** or **Granted**. Click **Request Accessibility** and
+**Request Screen Recording**, and follow the prompts. You can also open
+**System Settings → Privacy & Security** and turn on `tinyBot` under both
+lists. Return to the tinyBot window; it checks again when it comes to the
+front. The status line shows one of:
 
 - **Screen driver is ready.**
 - **Screen driver is starting…**
@@ -246,8 +273,8 @@ shows one of:
 - **Screen driver is off.**
 - **Screen is off while paused. Press Resume to start it again.**
 
-Only `tinyBot` should appear in those two macOS lists. After rebuilding the
-ad-hoc app you may need to grant both permissions again.
+Only `tinyBot` should appear in those macOS lists. After rebuilding the ad-hoc
+app you may need to grant the permissions again.
 
 ### Files
 
@@ -485,6 +512,14 @@ named in the message first.
 - **Screen driver needs macOS permissions.** Grant **Accessibility** and
   **Screen Recording** as in step 7. If a row still says **Missing**, click
   **Request Accessibility** or **Request Screen Recording** again.
+- **Full Disk Access row says Missing**, or a file error says **Without Full
+  Disk Access, macOS blocks tinyBot from some folders, such as Desktop,
+  Documents and Mail. Grant tinyBot Full Disk Access in System Settings →
+  Privacy & Security → Full Disk Access**. Open System Settings from the first
+  step or the row, switch on **tinyBot** (click **+** and choose it from
+  Applications if it is not listed), then return. If it still says Missing,
+  click **Reopen tinyBot**. The app works without it, but macOS blocks some
+  folders.
 - **cua-driver needs permission: Accessibility, Screen Recording** or
   **cua-driver is starting or restarting; retry shortly**. Grant the missing
   permission or wait a few seconds for the driver to start.
