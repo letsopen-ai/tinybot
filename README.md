@@ -13,6 +13,7 @@ packages/
   protocol/           Thin-envelope 10-frame protocol types, Zod schemas, and shared JSON test vectors
   cloud/              Cloudflare Worker + HubDO + BotDO Durable Objects skeleton
   web/                React + Vite + Tailwind CSS PWA shell (shadcn/ui on React Aria + Vercel json-render)
+  desktop-ui/         Plain DOM tests for the Tauri node's local window
 crates/
   tinybot-protocol/   Rust serde thin-envelope protocol types (wire-parity tested against shared vectors)
   tinybot-node/       Single-process Rust + Tauri v2 desktop node skeleton

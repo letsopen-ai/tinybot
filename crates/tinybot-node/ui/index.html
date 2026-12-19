@@ -6,384 +6,229 @@
     <meta name="color-scheme" content="light dark" />
     <title>tinyBot — Your agent. Your machine.</title>
     <link rel="stylesheet" href="styles.css" />
-    <script src="main.js" defer></script>
+    <script type="module" src="main.js"></script>
   </head>
   <body>
+    <div class="dragRegion" data-tauri-drag-region aria-hidden="true"></div>
+    <div id="srStatus" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+
     <div class="app">
-      <header class="topbar">
-        <div class="brand">
-          <div class="logo" aria-hidden="true">b</div>
-          <div>
-            <h1>tiny<span>Bot</span></h1>
-            <p>Your agent. Your machine.</p>
-          </div>
+      <aside id="panel" class="now" data-tone="neutral" aria-labelledby="panelHeadline">
+        <div class="panelText">
+          <h1 id="panelHeadline">Starting…</h1>
+          <p id="panelBody">Getting this Mac ready.</p>
         </div>
-        <div class="statusArea">
-          <span id="statusPill" class="pill status" role="status" aria-live="polite">Loading…</span>
-          <div class="headerActions">
-            <button id="stopBtn" class="btn stop" type="button" disabled>Stop</button>
-            <button id="resumeBtn" class="btn primary" type="button" disabled>Resume</button>
-          </div>
-        </div>
-      </header>
+        <div id="panelActions" class="panelActions"></div>
+      </aside>
 
-      <div id="globalMessage" class="banner error" role="alert" hidden></div>
-      <div id="statusMessage" class="banner info" role="status" hidden></div>
-
-      <section id="fdaStepCard" class="card onboarding-card" aria-labelledby="fdaStepTitle" hidden>
-        <div class="onboardingBody">
-          <p class="eyebrow">Before pairing</p>
-          <h2 id="fdaStepTitle">Allow Full Disk Access</h2>
-          <p class="lead">
-            tinyBot wants Full Disk Access so bots can open everything on this Mac except the
-            folders you block. Without it, macOS blocks bots from some folders, such as Desktop,
-            Documents and Mail. macOS has no permission prompt for this, so you grant it once in
-            System Settings.
-          </p>
-          <ol class="fdaSteps">
-            <li>
-              Open <strong>System Settings → Privacy &amp; Security → Full Disk Access</strong>
-              with the button below.
-            </li>
-            <li>
-              Switch on <strong>tinyBot</strong>. If tinyBot is not in the list, click
-              <strong>+</strong> and choose it from Applications.
-            </li>
-            <li>
-              Come back to this window. tinyBot checks again when the window comes to the front
-              and continues by itself.
-            </li>
-          </ol>
-          <div class="inlineActions fdaActions">
-            <button id="openFdaStepBtn" class="btn primary" type="button">Open System Settings</button>
-            <button id="notNowFdaBtn" class="btn quiet" type="button">Not now</button>
-          </div>
-          <div id="fdaReopenHint" class="fdaReopenHint" hidden>
-            <p class="hint">
-              Still says Missing after you switched tinyBot on? macOS may need tinyBot to reopen
-              before it takes effect.
-            </p>
-            <button id="reopenFdaStepBtn" class="btn" type="button">Reopen tinyBot</button>
-          </div>
-          <p id="fdaStepMessage" class="message" role="alert"></p>
-        </div>
-      </section>
-
-      <section id="connectionCard" class="card connection-card" aria-labelledby="connectionTitle">
-        <h2 id="connectionTitle">Connect this computer</h2>
-
-        <div id="pairPane">
-          <p class="lead">
-            In the tinyBot web app, choose <strong>Add computer</strong> to get a pairing code. Enter the
-            Hub address and that code here.
-          </p>
-          <form id="pairForm" class="pairForm" novalidate>
-            <div class="field">
-              <label for="hubAddress">Hub address</label>
-              <input
-                id="hubAddress"
-                name="hubAddress"
-                type="text"
-                inputmode="url"
-                autocomplete="off"
-                spellcheck="false"
-                placeholder="https://tinybot.example.com"
-                aria-describedby="pairHint"
-              />
+      <main class="stage" id="stage">
+        <div class="stageScroll" id="stageScroll">
+          <section id="mainView" class="view" aria-labelledby="canHeadTitle">
+            <div class="hh">
+              <h2 id="canHeadTitle">Bots can use</h2>
+              <button id="settingsBtn" class="iconBtn" type="button" aria-label="Settings"></button>
             </div>
-            <div class="field">
-              <label for="pairingCode">Pairing code</label>
-              <input
-                id="pairingCode"
-                name="pairingCode"
-                type="text"
-                inputmode="numeric"
-                autocomplete="one-time-code"
-                spellcheck="false"
-                maxlength="12"
-                placeholder="123 456"
-              />
-            </div>
-            <button id="pairBtn" class="btn primary" type="submit">Pair this computer</button>
-          </form>
-          <p id="pairHint" class="hint">
-            The code is valid for 10 minutes and can be used once. The Hub address is the same site
-            you use in your browser.
-          </p>
-          <p id="pairMessage" class="message" role="alert"></p>
-        </div>
-
-        <div id="pairedPane" hidden>
-          <div class="pairedSummary">
-            <div>
-              <p class="label">Hub</p>
-              <p id="pairedHub" class="value"></p>
-            </div>
-            <div>
-              <p class="label">Computer</p>
-              <p id="pairedMachine" class="value"></p>
-            </div>
-            <div>
-              <p class="label">Status</p>
-              <p id="pairedStatus" class="value"></p>
-            </div>
-          </div>
-          <div id="keyNotice" class="banner" role="status" hidden>
-            <span id="keyNoticeText"></span>
-            <button id="retryKeyBtn" class="btn small" type="button" hidden>Retry</button>
-          </div>
-          <div class="inlineActions">
-            <button id="unpairBtn" class="btn danger" type="button">Unpair…</button>
-            <p class="hint">
-              Unpairing stops the node on this computer and removes its local credentials. Only
-              this computer can resume a pause.
-            </p>
-          </div>
-        </div>
-      </section>
-
-      <div id="brokenBanner" class="banner error" role="alert" hidden>
-        <div>
-          <strong>settings.toml could not be read.</strong>
-          <span id="brokenReason"></span> Fix the file and choose Reload, or change a control to
-          be asked before replacing the broken file.
-        </div>
-        <button id="reloadSettingsBtn" class="btn" type="button">Reload</button>
-      </div>
-
-      <div id="conversionNotice" class="banner info" role="status" hidden>
-        <span id="conversionNoticeText"></span>
-        <button id="dismissConversionBtn" class="btn small" type="button">Dismiss</button>
-      </div>
-
-      <div class="layout">
-        <div class="column">
-          <section class="card card-screen" aria-labelledby="screenTitle">
-            <div class="sectionHead">
-              <div>
-                <h2 id="screenTitle">Screen</h2>
-                <p class="lead">
-                  When Screen is on, a bot can then do anything on this computer that you can.
-                </p>
-              </div>
-              <button
-                id="screenSwitch"
-                class="switch"
-                type="button"
-                role="switch"
-                aria-checked="false"
-                aria-labelledby="screenTitle"
-              >
-                <span class="thumb"></span>
+            <div class="tiles" id="tiles">
+              <button id="tile-screen" class="tile neutral" type="button" data-view="screen" data-focus-key="tile-screen">
+                <span class="tileIcon" data-icon="screen"></span>
+                <span class="tileName">Screen</span>
+                <small class="tileState" id="tile-screen-state">Starting…</small>
+              </button>
+              <button id="tile-files" class="tile neutral" type="button" data-view="files" data-focus-key="tile-files">
+                <span class="tileIcon" data-icon="folder"></span>
+                <span class="tileName">Files</span>
+                <small class="tileState" id="tile-files-state">Starting…</small>
+              </button>
+              <button id="tile-commands" class="tile neutral" type="button" data-view="commands" data-focus-key="tile-commands">
+                <span class="tileIcon" data-icon="cli"></span>
+                <span class="tileName">Commands</span>
+                <small class="tileState" id="tile-commands-state">Starting…</small>
+              </button>
+              <button id="tile-codex" class="tile neutral" type="button" data-view="codex" data-focus-key="tile-codex">
+                <span class="tileIcon" data-icon="model"></span>
+                <span class="tileName">Codex</span>
+                <small class="tileState" id="tile-codex-state">Starting…</small>
+              </button>
+              <button id="tile-claude" class="tile neutral" type="button" data-view="claude" data-focus-key="tile-claude">
+                <span class="tileIcon" data-icon="model"></span>
+                <span class="tileName">Claude</span>
+                <small class="tileState" id="tile-claude-state">Starting…</small>
               </button>
             </div>
-            <p id="screenState" class="stateLine" hidden></p>
-            <p id="screenProblem" class="errorText" role="alert" hidden></p>
-            <div id="macPermissions" class="permissionBox" hidden>
-              <div class="permissionRow">
-                <span class="permissionLabel">Accessibility</span>
-                <span id="axStatus" class="tag missing">Missing</span>
-                <button id="axBtn" class="btn small" type="button">Request Accessibility</button>
-              </div>
-              <div class="permissionRow">
-                <span class="permissionLabel">Screen Recording</span>
-                <span id="srStatus" class="tag missing">Missing</span>
-                <button id="srBtn" class="btn small" type="button">Request Screen Recording</button>
-              </div>
+
+            <div id="brokenBanner" class="brokenBanner" role="alert" hidden>
+              <p><strong>settings.toml could not be read.</strong> <span id="brokenReason"></span></p>
             </div>
+
+            <h2 id="activityTitle" class="activityTitle">What they did today</h2>
+            <div id="activity" class="activity"></div>
+            <p class="note activityNote">Kept on this Mac and never uploaded.</p>
           </section>
 
-          <section class="card card-files" aria-labelledby="filesTitle">
-            <div class="sectionHead">
-              <div>
-                <h2 id="filesTitle">Files</h2>
-                <p class="lead">Bots can open any file on this computer unless its path is listed below.</p>
-              </div>
-              <button
-                id="filesSwitch"
-                class="switch"
-                type="button"
-                role="switch"
-                aria-checked="true"
-                aria-labelledby="filesTitle"
-              >
-                <span class="thumb"></span>
-              </button>
+          <section id="detailView" class="view detail" aria-labelledby="detailTitle" hidden>
+            <div class="sh">
+              <button id="backBtn" class="iconBtn" type="button" aria-label="Back"></button>
+              <h1 id="detailTitle" tabindex="-1">Screen</h1>
+              <div id="detailSwitch" class="detailSwitch"></div>
             </div>
-            <div id="filesPermissions" class="permissionBox filesPermissions" hidden>
-              <div class="permissionRow">
-                <span class="permissionLabel">Full Disk Access</span>
-                <span id="fdaStatus" class="tag missing">Missing</span>
-                <button id="fdaBtn" class="btn small" type="button">Open System Settings</button>
+            <div id="detailBody" class="detailBody"></div>
+          </section>
+
+          <section id="settingsView" class="view detail" aria-labelledby="settingsTitle" hidden>
+            <div class="sh">
+              <button id="settingsBackBtn" class="iconBtn" type="button" aria-label="Back"></button>
+              <h1 id="settingsTitle" tabindex="-1">Settings</h1>
+            </div>
+            <div class="settingsBody">
+              <dl class="rows">
+                <div>
+                  <dt>Connected to</dt>
+                  <dd id="settingsHub">—</dd>
+                </div>
+                <div>
+                  <dt>This computer</dt>
+                  <dd id="settingsComputer">—</dd>
+                </div>
+                <div>
+                  <dt>Machine id</dt>
+                  <dd id="settingsMachine">—</dd>
+                </div>
+                <div>
+                  <dt>Start at login</dt>
+                  <dd>
+                    <button
+                      id="autostartSwitch"
+                      class="sw"
+                      type="button"
+                      role="switch"
+                      aria-checked="false"
+                      aria-label="Start at login"
+                    >
+                      <i></i>
+                    </button>
+                  </dd>
+                </div>
+                <div>
+                  <dt>Version</dt>
+                  <dd id="settingsVersion">Loading…</dd>
+                </div>
+                <div>
+                  <dt>License</dt>
+                  <dd>MIT License</dd>
+                </div>
+              </dl>
+              <div class="rowb">
+                <button
+                  id="showNoticesBtn"
+                  class="btn sm"
+                  type="button"
+                  aria-expanded="false"
+                  aria-controls="aboutNotices"
+                >
+                  Third-party notices
+                </button>
+                <button id="unpairBtn" class="btn sm danger" type="button">Unpair…</button>
               </div>
-              <p id="fdaHelp" class="hint permissionHint">
-                Without it, macOS blocks bots from some folders, such as Desktop, Documents and
-                Mail. If you switch tinyBot on in System Settings and it still says Missing, macOS
-                may need tinyBot to reopen.
-                <button id="fdaReopenBtn" class="inlineButton" type="button">Reopen tinyBot</button>
+              <pre id="aboutNotices" class="notices" aria-label="Third-party notices" tabindex="0" hidden></pre>
+              <p id="keyProblem" class="problemText" role="alert" hidden></p>
+              <p class="note">
+                Unpairing stops tinyBot on this Mac and removes its local credentials. Also remove
+                this Mac in the tinyBot web app. Only this Mac can resume a pause.
               </p>
             </div>
-            <div class="subsectionHead">
-              <h3>Folders bots can't open</h3>
-              <button id="addFolderBtn" class="btn small" type="button">Add folder…</button>
+          </section>
+
+          <section id="fdaView" class="view fdaView" aria-labelledby="fdaStepTitle" hidden>
+            <div class="sh">
+              <h1 id="fdaStepTitle" tabindex="-1">Three quick steps</h1>
             </div>
-            <p id="filesEmpty" class="empty">No folders blocked.</p>
-            <div id="folderList" class="denyList" role="list" aria-label="Folders bots can't open" hidden></div>
-            <button id="folderToggleBtn" class="linkButton" type="button" hidden>Show all</button>
-            <p class="hint fixedRule">tinyBot always blocks its own data folder, which holds its key and these settings.</p>
-            <p class="hint">
-              A program a bot runs can still reach a denied folder by itself, so this list
-              prevents ordinary use and is not a lock.
+            <p class="lead">Open System Settings once, then come back here.</p>
+            <ol class="fdaSteps">
+              <li>
+                Open <strong>System Settings → Privacy &amp; Security → Full Disk Access</strong>.
+              </li>
+              <li>
+                Switch on <strong>tinyBot</strong>. If tinyBot is not in the list, click
+                <strong>+</strong> and choose it from Applications.
+              </li>
+              <li>
+                Come back to this window. tinyBot checks again when the window comes to the front
+                and continues by itself.
+              </li>
+            </ol>
+            <div class="inlineActions fdaActions">
+              <button id="notNowFdaBtn" class="btn quiet" type="button">Not now</button>
+            </div>
+            <div id="fdaReopenHint" class="fdaReopenHint" hidden>
+              <p class="hint">
+                Still says Missing after you switched tinyBot on? macOS may need tinyBot to reopen
+                before it takes effect.
+              </p>
+              <button id="reopenFdaStepBtn" class="btn" type="button">Reopen tinyBot</button>
+            </div>
+            <p id="fdaStepMessage" class="message" role="alert"></p>
+          </section>
+
+          <section id="pairView" class="view pairView" aria-labelledby="pairTitle" hidden>
+            <div class="sh">
+              <h1 id="pairTitle" tabindex="-1">Enter your pairing code</h1>
+            </div>
+            <p class="lead">
+              In the tinyBot web app, choose <strong>Add computer</strong> to get a pairing code.
+              Enter the Hub address and that code here.
             </p>
-          </section>
-          <section class="card card-codex" aria-labelledby="codexTitle">
-            <div class="sectionHead">
-              <div>
-                <h2 id="codexTitle">Codex</h2>
-                <p class="lead">
-                  Uses your own ChatGPT/Codex subscription and quota; tinyBot never reads or stores
-                  your login. Codex works in a folder that isn't denied and keeps its own sandbox,
-                  but can still read files you can read.
-                </p>
+            <form id="pairForm" class="pairForm" novalidate>
+              <div class="field">
+                <label for="hubAddress">Hub address</label>
+                <input
+                  id="hubAddress"
+                  name="hubAddress"
+                  type="text"
+                  inputmode="url"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="https://tinybot.example.com"
+                  aria-describedby="pairHint"
+                />
               </div>
-              <button
-                id="codexSwitch"
-                class="switch"
-                type="button"
-                role="switch"
-                aria-checked="false"
-                aria-labelledby="codexTitle"
-              >
-                <span class="thumb"></span>
-              </button>
-            </div>
-            <p id="codexFound" class="stateLine">Checking…</p>
-          </section>
-
-        </div>
-
-        <div class="column">
-          <section class="card card-commands" aria-labelledby="commandsTitle">
-            <div class="sectionHead">
-              <div>
-                <h2 id="commandsTitle">Commands</h2>
-                <p class="lead">Bots can run any command on this computer unless it is listed below.</p>
+              <div class="field">
+                <label for="pairingCode">Pairing code</label>
+                <input
+                  id="pairingCode"
+                  name="pairingCode"
+                  type="text"
+                  inputmode="numeric"
+                  autocomplete="one-time-code"
+                  spellcheck="false"
+                  maxlength="12"
+                  placeholder="123 456"
+                />
               </div>
-              <button
-                id="commandsSwitch"
-                class="switch"
-                type="button"
-                role="switch"
-                aria-checked="true"
-                aria-labelledby="commandsTitle"
-              >
-                <span class="thumb"></span>
-              </button>
-            </div>
-            <div class="subsectionHead">
-              <h3>Commands bots can't run</h3>
-            </div>
-            <p id="commandsEmpty" class="empty">No commands blocked.</p>
-            <div id="commandList" class="denyList" role="list" aria-label="Commands bots can't run" hidden></div>
-            <form id="commandForm" class="addRow" novalidate>
-              <label class="sr-only" for="commandInput">Add a command bots can't run</label>
-              <input
-                id="commandInput"
-                name="commandInput"
-                type="text"
-                autocomplete="off"
-                spellcheck="false"
-                placeholder="Command name, e.g. git"
-              />
-              <button id="addCommandBtn" class="btn small" type="submit">Add</button>
+              <button id="pairBtn" class="btn primary" type="submit">Pair this Mac</button>
             </form>
-            <p id="commandsMessage" class="message" role="alert"></p>
-            <p class="hint">
-              A program a bot runs can still start a denied command by itself, so this list
-              prevents ordinary use and is not a lock.
+            <p id="pairHint" class="hint">
+              The code is valid for 10 minutes and can be used once. The Hub address is the same
+              site you use in your browser.
             </p>
-          </section>
-
-          <section class="card card-claude" aria-labelledby="claudeTitle">
-            <div class="sectionHead">
-              <div>
-                <h2 id="claudeTitle">Claude</h2>
-                <p class="lead">
-                  Uses your own Claude subscription and quota; tinyBot never reads or stores your
-                  login.
-                </p>
-              </div>
-              <button
-                id="claudeSwitch"
-                class="switch"
-                type="button"
-                role="switch"
-                aria-checked="false"
-                aria-labelledby="claudeTitle"
-              >
-                <span class="thumb"></span>
-              </button>
-            </div>
-            <p id="claudeFound" class="stateLine">Checking…</p>
-          </section>
-
-          <section class="card card-login" aria-labelledby="loginTitle">
-            <div class="sectionHead">
-              <div>
-                <h2 id="loginTitle">Start at login</h2>
-                <p class="lead">Open tinyBot automatically when you sign in to this computer.</p>
-              </div>
-              <button
-                id="autostartSwitch"
-                class="switch"
-                type="button"
-                role="switch"
-                aria-checked="false"
-                aria-labelledby="loginTitle"
-              >
-                <span class="thumb"></span>
-              </button>
-            </div>
-          </section>
-
-          <section class="card card-activity" aria-labelledby="activityTitle">
-            <div class="sectionHead">
-              <div>
-                <h2 id="activityTitle">Recent activity</h2>
-                <p class="lead">Newest first, from this computer's local log. Never uploaded.</p>
-              </div>
-              <button id="activityRefreshBtn" class="btn small" type="button">Refresh</button>
-            </div>
-            <p id="activityEmpty" class="empty">No recent activity yet.</p>
-            <div class="tableWrap">
-              <table id="activityTable" hidden>
-                <caption class="sr-only">Recent local actions</caption>
-                <thead>
-                  <tr>
-                    <th scope="col">Time</th>
-                    <th scope="col">Bot</th>
-                    <th scope="col">Tool</th>
-                    <th scope="col">Result</th>
-                  </tr>
-                </thead>
-                <tbody id="activityBody"></tbody>
-              </table>
-            </div>
-          </section>
-
-          <section class="card card-about" aria-labelledby="aboutTitle">
-            <h2 id="aboutTitle">About</h2>
-            <p class="lead">tinyBot desktop node <span id="aboutVersion">Loading…</span> · MIT License</p>
-            <div class="aboutNoticesHead">
-              <p class="hint">Third-party notices and license texts for this app, including the bundled cua-driver and font.</p>
-              <button id="showNoticesBtn" class="btn small" type="button" aria-expanded="false" aria-controls="aboutNotices">Show notices</button>
-            </div>
-            <pre id="aboutNotices" class="notices" aria-label="Third-party notices" tabindex="0" hidden></pre>
+            <p id="pairMessage" class="message" role="alert"></p>
           </section>
         </div>
-      </div>
 
-      <p class="footerHint">Changes save automatically on this computer.</p>
+        <div id="messages" class="messages">
+          <div id="globalMessage" class="toast error" role="alert" hidden>
+            <span id="globalMessageText"></span>
+          </div>
+          <div id="statusMessage" class="toast info" role="status" hidden>
+            <span id="statusMessageText"></span>
+          </div>
+          <div id="conversionNotice" class="toast info" role="status" hidden>
+            <span id="conversionNoticeText"></span>
+            <button id="dismissConversionBtn" class="toastClose" type="button" aria-label="Dismiss">
+              Dismiss
+            </button>
+          </div>
+        </div>
+      </main>
     </div>
 
     <dialog

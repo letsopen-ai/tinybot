@@ -239,9 +239,9 @@ built into the app; do not install it separately.
    continues by itself. If macOS still says **Missing**, click **Reopen
    tinyBot**. Choose **Not now** to continue to pairing without it; you can
    grant it later from the **Full Disk Access** row.
-4. The **Connect this computer** form appears. Enter the **Hub address** (for
+4. The **Enter your pairing code** form appears. Enter the **Hub address** (for
    example `https://hub.example.com`) and the **Pairing code** (the spacer is
-   optional), then click **Pair this computer**.
+   optional), then click **Pair this Mac**.
 
 The pairing form is in the tinyBot window on the Mac. The tray menu has
 **Stop**, **Resume**, **Open tinyBot**, **Open settings** and **Quit**, not a
@@ -249,7 +249,7 @@ separate pairing entry. **Open tinyBot** opens this computer's Hub address in
 your default browser; it stays disabled until the computer is paired and the
 saved address is a valid `http(s)` URL.
 
-When pairing succeeds the Mac shows **Paired. The node is connecting now.** and
+When pairing succeeds the Mac shows **Paired. tinyBot is connecting now.** and
 its status becomes **Online**. Back in the web app the computer appears under
 **Computers** after it pairs; there is no separate approval click in this
 version. Every bot can use every paired computer by default.
@@ -294,27 +294,28 @@ process before a change takes effect. **Not now** continues to pairing and the
 app still works.
 
 A **Full Disk Access** row with its state stays at the top of the **Files**
-card, including for already paired computers. Without Full Disk Access, a file
-macOS refuses returns a message naming Full Disk Access to the bot and the
+detail, including for already paired computers. Without Full Disk Access, a
+file macOS refuses returns a message naming Full Disk Access to the bot and the
 user.
 
 ### Screen
 
-Turn on the **Screen** switch. When Screen is on, a bot can do anything on this
-computer that you can, so turn it on only when you need it.
+Choose the **Screen** tile and turn on its switch. When Screen is on, a bot can
+do anything on this computer that you can, so turn it on only when you need
+it.
 
-On macOS the **Accessibility**, **Screen Recording** and **Full Disk Access**
-rows show **Missing** or **Granted**. Click **Request Accessibility** and
-**Request Screen Recording**, and follow the prompts. You can also open
-**System Settings → Privacy & Security** and turn on `tinyBot` under both
-lists. Return to the tinyBot window; it checks again when it comes to the
-front. The status line shows one of:
+On macOS the **Accessibility** and **Screen Recording** rows in the Screen
+detail show **Allowed** or **Off**. A missing row has an **Allow…** button;
+click it and follow the prompt. You can also open **System Settings → Privacy &
+Security** and turn on `tinyBot` under both lists. Return to the tinyBot
+window; it checks again when it comes to the front. The status line shows one
+of:
 
-- **Screen driver is ready.**
-- **Screen driver is starting…**
-- **Screen driver needs macOS permissions.**
-- **Screen driver failed.**
-- **Screen driver is off.**
+- **Screen is ready.**
+- **Screen is starting…**
+- **Screen needs macOS permission.**
+- **Screen couldn’t start.**
+- **Screen is off.**
 - **Screen is off while paused. Press Resume to start it again.**
 
 Only `tinyBot` should appear in those macOS lists. After rebuilding the ad-hoc
@@ -323,11 +324,12 @@ app you may need to grant the permissions again.
 ### Files
 
 **Files** is on by default, so bots can open any file on the Mac unless its
-folder is on the denied list. Under **Files**, the **Folders bots can't open**
+folder is on the denied list. In the **Files** detail, the **Blocked places**
 list starts with the usual credential folders (`~/.ssh`, `~/.codex`,
-`~/.claude`, `~/.aws`, Keychains and others). Click **Remove** to allow one
-again, or **Add folder…** to deny another folder. The list is an ordinary deny
-list, not a hard-coded credential reject.
+`~/.claude`, `~/.aws`, Keychains and others). Click the remove button to allow
+one again, or **Add folder…** to deny another folder. **Show all** opens the
+full list. The list is an ordinary deny list, not a hard-coded credential
+reject.
 
 Paths are checked after resolving symlinks, `..`, letter case and files that do
 not exist yet. Listing a parent such as your home folder is allowed; a denied
@@ -379,28 +381,31 @@ found, the result says **command '\<name\>' was not found on PATH. Check that
 it is installed on this computer.**
 
 The two lists prevent ordinary use, not a lock: a program a bot runs can still
-reach a denied folder or start a denied command by itself. The settings window
-says this plainly.
+reach a denied folder or start a denied command by itself. The Files and
+Commands details say this plainly.
 
 ### Codex and Claude
 
-**Codex** and **Claude** are separate switches, off by default. Each card says
-**Found on this computer** or **Not found on this computer** for the `codex` or
+**Codex** and **Claude** are separate switches, off by default. Each detail
+says **Found on this Mac** or **Not found on this Mac** for the `codex` or
 `claude` command on your PATH. tinyBot never reads or stores their login;
 install and sign in to the CLI yourself. Both use your own subscription and
 quota. Codex and Claude may work in any folder that is not on the denied
 folder list and keep their own sandbox options. A local agent stops after 30
 minutes by default; its output text is capped at 64 KiB.
 
-### Start at login, activity, and About
+### Start at login, activity, and Settings
 
-- **Start at login** is off by default. Turn it on if you want tinyBot to open
-  when you sign in to the Mac.
-- **Recent activity** is newest-first from this computer's local audit log. It
-  is never uploaded. Click **Refresh** to reload it.
-- **About** shows the desktop node version and the MIT License line. Click
-  **Show notices** to load the full third-party notices and license texts in a
-  scrollable, selectable box, and **Hide notices** to close it.
+- **Start at login** is off by default. It is in **Settings**, opened with the
+  gear at the top of the window.
+- **What they did today** is newest-first from this computer's local audit log,
+  grouped by day, and never uploaded. It reloads while the window is visible.
+  A failed action says why it did not run; **Show details** opens the full
+  local error.
+- **Settings** also shows the connected address, this computer's name and
+  machine id, the version, the MIT License line, and **Unpair…**. Click
+  **Third-party notices** to load the full notices and license texts in a
+  scrollable, selectable box.
 
 ### Stop, Resume and Unpair
 
@@ -408,7 +413,7 @@ The tray status is **Not paired**, **Offline**, **Online**, **Working**, or
 **Paused**. The tray menu has **Stop**, **Resume**, **Open tinyBot**, **Open
 settings** and **Quit**. **Stop** kills running work on this Mac at once and
 pauses it until you click **Resume** on the same Mac; the web app cannot resume
-it. **Quit** stops the node and the embedded driver. **Unpair…** in the window
+it. **Quit** stops the node and the embedded driver. **Unpair…** in Settings
 stops the node, removes the local key and credentials, and leaves the rest of
 the local settings file in place; also remove the computer in the web app.
 
@@ -437,7 +442,7 @@ For a task that needs more, turn on the matching switch on the Mac first:
 and typing in apps. The model chooses which paired computer to use. If a pinned
 computer is offline the app says `\<computer\> is offline. It stays pinned for
 \<bot\>.` Every tool call is still checked against the Mac's local settings; a
-rejected call is recorded in **Recent activity**.
+rejected call is recorded in **What they did today**.
 
 ## 9. Add a routine
 
@@ -598,17 +603,16 @@ named in the message first.
 
 **Mac permissions and local tools**
 
-- **Screen driver needs macOS permissions.** Grant **Accessibility** and
-  **Screen Recording** as in step 7. If a row still says **Missing**, click
-  **Request Accessibility** or **Request Screen Recording** again.
-- **Full Disk Access row says Missing**, or a file error says **Without Full
-  Disk Access, macOS blocks tinyBot from some folders, such as Desktop,
-  Documents and Mail. Grant tinyBot Full Disk Access in System Settings →
-  Privacy & Security → Full Disk Access**. Open System Settings from the first
-  step or the row, switch on **tinyBot** (click **+** and choose it from
-  Applications if it is not listed), then return. If it still says Missing,
-  click **Reopen tinyBot**. The app works without it, but macOS blocks some
-  folders.
+- **Screen needs macOS permission.** Grant **Accessibility** and
+  **Screen Recording** as in step 7. If a row still says **Off**, click
+  **Allow…** again.
+- **Full Disk Access is off**, or a file error says **Without Full Disk
+  Access, macOS blocks tinyBot from some folders, such as Desktop, Documents
+  and Mail. Grant tinyBot Full Disk Access in System Settings → Privacy &
+  Security → Full Disk Access**. Open System Settings from the first step or
+  from the Files detail, switch on **tinyBot** (click **+** and choose it from
+  Applications if it is not listed), then return. If it still says off, click
+  **Reopen tinyBot**. The app works without it, but macOS blocks some folders.
 - **cua-driver needs permission: Accessibility, Screen Recording** or
   **cua-driver is starting or restarting; retry shortly**. Grant the missing
   permission or wait a few seconds for the driver to start.
@@ -665,6 +669,6 @@ named in the message first.
 - **Test and refresh tools before choosing an Off, Ask, or Allow policy.** Run
   **Test and refresh tools** first; the tool list appears after that.
 
-For local problems, open **Recent activity** on the Mac and click **Refresh** to
-see the latest tool result. The full local log is
+For local problems, open **What they did today** on the Mac to see the latest
+tool result. The full local log is
 `~/Library/Application Support/tinyBot/audit.jsonl`.

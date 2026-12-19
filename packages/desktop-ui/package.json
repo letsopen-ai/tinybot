@@ -1,0 +1,14 @@
+{
+  "name": "@tinybot/desktop-ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "node --check ../../crates/tinybot-node/ui/state.js && node --check ../../crates/tinybot-node/ui/icons.js && node --check ../../crates/tinybot-node/ui/app.js && node --check ../../crates/tinybot-node/ui/main.js"
+  },
+  "devDependencies": {
+    "jsdom": "^31.3.0",
+    "vitest": "^5.1.2"
+  }
+}
