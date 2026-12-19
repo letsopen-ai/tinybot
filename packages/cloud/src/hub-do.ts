@@ -49,6 +49,9 @@ import {
   type BotRecord,
   type DeviceInviteRecord,
   type DeviceRecord,
+  type PasskeyRecord,
+  type WebAuthnChallengePurpose,
+  type WebAuthnChallengeRecord,
   type MachineForBot,
   type MachineNoteRecord,
   type MachineRecord,
@@ -663,6 +666,59 @@ export class HubDO extends DurableObject<Env> {
       }
       throw error;
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Passkeys and WebAuthn challenges
+  // -------------------------------------------------------------------------
+
+  async createPasskey(
+    input: Parameters<HubStore["createPasskey"]>[0],
+  ): Promise<PasskeyRecord> {
+    return this.store.createPasskey(input);
+  }
+
+  async getPasskey(passkeyId: string): Promise<PasskeyRecord | null> {
+    return this.store.getPasskey(passkeyId);
+  }
+
+  async getPasskeyByCredentialId(credentialId: string): Promise<PasskeyRecord | null> {
+    return this.store.getPasskeyByCredentialId(credentialId);
+  }
+
+  async listPasskeys(): Promise<PasskeyRecord[]> {
+    return this.store.listPasskeys();
+  }
+
+  async countPasskeys(): Promise<number> {
+    return this.store.countPasskeys();
+  }
+
+  async touchPasskey(passkeyId: string, counter: number, at?: number): Promise<PasskeyRecord> {
+    return this.store.touchPasskey(passkeyId, counter, at);
+  }
+
+  async deletePasskey(passkeyId: string): Promise<PasskeyRecord | null> {
+    return this.store.deletePasskey(passkeyId);
+  }
+
+  async createWebAuthnChallenge(input: {
+    challenge: string;
+    purpose: WebAuthnChallengePurpose;
+    deviceId?: string | null;
+    expiresAt: number;
+    createdAt?: number;
+  }): Promise<WebAuthnChallengeRecord> {
+    return this.store.createWebAuthnChallenge(input);
+  }
+
+  async consumeWebAuthnChallenge(input: {
+    challenge: string;
+    purpose: WebAuthnChallengePurpose;
+    deviceId?: string | null;
+    now?: number;
+  }): Promise<ReturnType<HubStore["consumeWebAuthnChallenge"]>> {
+    return this.store.consumeWebAuthnChallenge(input);
   }
 
   // -------------------------------------------------------------------------

@@ -8,7 +8,7 @@ import { Thread } from "@/components/Thread";
 import { Composer } from "@/components/Composer";
 import { MobileTabs } from "@/components/MobileTabs";
 import { ModalHost } from "@/components/ModalHost";
-import { BootScreen, OnboardingScreen, SignInPage } from "@/components/LiveScreens";
+import { BootScreen, OnboardingScreen, PasskeyOffer, SignInPage } from "@/components/LiveScreens";
 
 let defaultStore: AppStore | null = null;
 function getDefaultStore(): AppStore {
@@ -82,6 +82,7 @@ function AppView() {
         <main>
           <Header />
           <UsageNotices />
+          <PasskeyOffer />
           <Thread />
           <footer>
             <Composer />

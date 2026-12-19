@@ -93,6 +93,47 @@ The browser now shows **Create your first bot**.
    can change it later.
 4. Click **Create bot**.
 
+### Add a passkey (optional)
+
+A passkey lets a phone or computer sign in with Face ID, Touch ID or the
+screen lock, so you do not need a new setup or invite link every time. tinyBot
+has one owner; a passkey is not an account, username or email.
+
+1. Open **Settings → Devices**.
+2. Under **Passkeys**, click **Add passkey**, give it a name such as `My phone`,
+   and approve the Face ID or Touch ID prompt.
+3. The passkey appears in the list with when it was added and last used. Click
+   **Remove** to delete it.
+
+On the signed-out screen, **Sign in with passkey** is the main button. The setup
+and invite links stay below it as the way in for a new browser and as recovery.
+After a link sign-in, tinyBot offers once to add a passkey; choose **Not now**
+to dismiss it.
+
+Removing a passkey only stops passkey sign-in with that passkey. It does not
+sign out any device that used it. Removing a device still signs that device
+out.
+
+### If you lose every signed-in device
+
+The private part of a passkey is stored on your devices and in the system
+keychain. tinyBot stores only its public key. If you lose all of them, run:
+
+```sh
+pnpm run deploy -- --new-bootstrap
+```
+
+That prints a fresh one-time setup link. Open it on a new browser, then add a
+new passkey in **Settings → Devices**. A setup link works once.
+
+### Changing the domain
+
+Passkeys are bound to the hostname, for example `hub.example.com`. If you move
+tinyBot to a different domain, existing passkeys stop working and must be added
+again. The setup link is the way back in: run `pnpm run deploy -- --new-bootstrap`
+after the move and open the new link on each browser. Device cookies also do
+not carry across domains.
+
 ## 4. Choose a model connection and send a message
 
 Open **Settings → Model**. You have three choices. tinyBot does not fall back
@@ -438,6 +479,15 @@ named in the message first.
 - **That invite is invalid, expired or already used.** Invites last 10 minutes
   and work once. Create a new one in **Settings → Devices → Create invite
   link**.
+- **No passkey has been added yet.** Sign in with your setup or invite link,
+  then add a passkey in **Settings → Devices**.
+- **This browser can’t use passkeys.** Use your setup or invite link, or open
+  tinyBot in a browser with Face ID, Touch ID or a security key.
+- **That passkey didn’t work.** Try again. If it still fails, the passkey may
+  have been removed or the domain may have changed. Use the setup or invite
+  link and add a new passkey.
+- **Passkey setup was cancelled.** Nothing changed. Click **Add passkey** and
+  approve the prompt when you are ready.
 - **Too many attempts. Try again shortly.** Wait a minute, then try the sign-in
   again.
 - **Open this page on the tinyBot address.** Open the page on your custom

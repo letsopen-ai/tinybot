@@ -1697,6 +1697,59 @@ body {
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
+.passkeyOffer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 12px var(--pad) 0;
+  padding: 10px 13px;
+  border-radius: 16px;
+  background: var(--tint);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.passkeyOffer span,
+.passkeyHint {
+  flex: 1;
+  min-width: 180px;
+}
+.passkeyOffer button {
+  background: white;
+  border-radius: 100px;
+  padding: 6px 13px;
+  font-size: 12px;
+  font-weight: 750;
+}
+.signInCard .passkeyHint {
+  margin: 12px 0;
+}
+.signInCard .passkeyOffer {
+  margin: 0 0 18px;
+}
+.passkeyError {
+  color: #a63b2f !important;
+  font-weight: 650;
+}
+.passkeySuccess {
+  color: var(--ink) !important;
+  font-weight: 650;
+}
+#passkey-name {
+  width: 100%;
+  padding: 11px 13px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--frost);
+  margin: 6px 0 12px;
+}
+#passkey-name:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  background: var(--paper);
+}
 .signInPage {
   min-height: 100dvh;
   display: flex;

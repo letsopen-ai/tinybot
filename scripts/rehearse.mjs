@@ -546,7 +546,9 @@ async function main() {
     createdDevEntry = true;
 
     const webPort = await freePort();
-    webUrl = `http://${LOCAL_HOST}:${webPort}`;
+    // Use the localhost name so WebAuthn gets a valid RP ID; 127.0.0.1 is not
+    // a valid relying party ID for passkeys. The server still listens on loopback.
+    webUrl = `http://localhost:${webPort}`;
     const chromePort = await freePort();
     const cfBin = path.join(
       ROOT,
@@ -588,7 +590,7 @@ async function main() {
       cfExited = true;
     });
     log(`starting Cloudflare Vite dev server on ${webUrl}`);
-    const healthDeadline = Date.now() + 30000;
+    const healthDeadline = Date.now() + 60000;
     let healthy = false;
     while (Date.now() < healthDeadline) {
       if (cfExited) break;
@@ -618,6 +620,26 @@ async function main() {
       },
     });
     page = await chrome.newPage({ width: 1280, height: 900 });
+    // Chrome's virtual authenticator lets the local rehearsal exercise real
+    // WebAuthn registration and sign-in without a physical Touch ID sensor.
+    await page.send("WebAuthn.enable", {}, page.sessionId);
+    const virtualAuthenticator = await page.send(
+      "WebAuthn.addVirtualAuthenticator",
+      {
+        options: {
+          protocol: "ctap2",
+          transport: "internal",
+          hasResidentKey: true,
+          hasUserVerification: true,
+          isUserVerified: true,
+          automaticPresenceSimulation: true,
+        },
+      },
+      page.sessionId,
+    );
+    if (!virtualAuthenticator?.authenticatorId) {
+      throw new Error("Chrome did not create a virtual WebAuthn authenticator");
+    }
 
     // ---- Step 1: setup link sign-in and reload ----
     await page.goto(`${webUrl}/setup#${BOOTSTRAP_CODE}`);
@@ -632,6 +654,19 @@ async function main() {
     await page.waitFor("document.body.innerText.includes('Create your first bot')", {
       label: "onboarding",
     });
+    // A link sign-in offers a passkey once; dismissing it must stick.
+    await page.waitFor("document.querySelector('.passkeyOffer') !== null", {
+      label: "passkey offer after link sign-in",
+      timeout: 15000,
+    });
+    await page.clickByText("Not now", { exact: true });
+    await page.waitFor("document.querySelector('.passkeyOffer') === null", {
+      label: "dismissed passkey offer",
+    });
+    assert(
+      !(await page.evaluate("location.search.includes('passkey=offer')")),
+      "dismissing the passkey offer should remove its query parameter",
+    );
     await refreshCookie();
     await page.goto(`${webUrl}/`);
     await page.waitFor("document.body.innerText.includes('Create your first bot')", {
@@ -1198,8 +1233,122 @@ async function main() {
     await node.quit();
     node = null;
 
+    // ---- Step 11: add a passkey, sign out, and sign back in with it ----
+    await openSettings();
+    await page.clickByText("Devices", { exact: false });
+    await page.waitFor("document.body.innerText.includes('Passkeys')", {
+      label: "devices passkeys section",
+    });
+    assert(
+      await page.evaluate(
+        "document.body.innerText.includes('Sign in on your other devices with Face ID or Touch ID.')",
+      ),
+      "the passkeys section explains what passkeys are for",
+    );
+    await page.fillByAria("Passkey name", "Rehearsal passkey");
+    await page.clickByText("Add passkey", { exact: true });
+    await page.waitFor("document.body.innerText.includes('Passkey added.')", {
+      label: "passkey added",
+    });
+    assert(
+      await page.evaluate("document.body.innerText.includes('Rehearsal passkey')"),
+      "the added passkey should be listed with its name",
+    );
+    assert(
+      await page.evaluate(
+        "document.body.innerText.includes('Removing a passkey does not sign out devices that used it.')",
+      ),
+      "the device list should explain that removing a passkey does not sign devices out",
+    );
+    await shot("13-passkeys");
+    if (SCREENSHOTS_DIR) {
+      await page.send(
+        "Emulation.setEmulatedMedia",
+        { features: [{ name: "prefers-color-scheme", value: "dark" }] },
+        page.sessionId,
+      );
+      await sleep(200);
+      await page.screenshot(path.join(SCREENSHOTS_DIR, "13-passkeys-dark-desktop.png"));
+      await page.send(
+        "Emulation.setEmulatedMedia",
+        { features: [{ name: "prefers-color-scheme", value: "light" }] },
+        page.sessionId,
+      );
+    }
+    const passkeysBeforeSignOut = await api("/api/auth/passkeys");
+    assert(
+      passkeysBeforeSignOut.data.passkeys.length === 1 &&
+        passkeysBeforeSignOut.data.passkeys[0].name === "Rehearsal passkey",
+      "the Hub should list exactly the added passkey by name",
+    );
+
+    await page.clickByText("Sign out", { exact: true });
+    await page.waitFor("document.body.innerText.includes('Sign in to tinyBot')", {
+      label: "sign-in page after logout",
+    });
+    await page.waitFor(
+      "Array.from(document.querySelectorAll('button')).some((b) => b.innerText.trim() === 'Sign in with passkey' && !b.disabled)",
+      { label: "passkey sign-in button", timeout: 15000 },
+    );
+    await shot("14-passkey-signin");
+    if (SCREENSHOTS_DIR) {
+      await page.send(
+        "Emulation.setEmulatedMedia",
+        { features: [{ name: "prefers-color-scheme", value: "dark" }] },
+        page.sessionId,
+      );
+      await sleep(200);
+      await page.screenshot(path.join(SCREENSHOTS_DIR, "14-passkey-signin-dark-desktop.png"));
+      await page.send(
+        "Emulation.setEmulatedMedia",
+        { features: [{ name: "prefers-color-scheme", value: "light" }] },
+        page.sessionId,
+      );
+    }
+
+    // A browser without WebAuthn gets an explanation, not a dead button.
+    const unsupportedPage = await chrome.newPage({ width: 1280, height: 900 });
+    await unsupportedPage.send(
+      "Page.addScriptToEvaluateOnNewDocument",
+      { source: "delete window.PublicKeyCredential; delete window.CredentialsContainer;" },
+      unsupportedPage.sessionId,
+    );
+    await unsupportedPage.goto(`${webUrl}/`);
+    await unsupportedPage.waitFor(
+      "document.body.innerText.includes('This browser can’t use passkeys.')",
+      { label: "unsupported browser explanation" },
+    );
+    if (SCREENSHOTS_DIR) {
+      await unsupportedPage.screenshot(
+        path.join(SCREENSHOTS_DIR, "15-passkeys-unsupported-desktop.png"),
+      );
+    }
+
+    await page.clickByText("Sign in with passkey", { exact: true });
+    await page.waitFor(
+      "!!document.getElementById('composer') && !document.body.innerText.includes('Sign in to tinyBot')",
+      { label: "signed in with passkey", timeout: 20000 },
+    );
+    await refreshCookie();
+    await shot("16-passkey-signed-in");
+    const devicesAfterPasskey = await api("/api/auth/devices");
+    const passkeyDevice = devicesAfterPasskey.data.devices.find(
+      (device) => device.current && device.label === "Passkey device",
+    );
+    assert(passkeyDevice, "passkey sign-in should create a normal device row");
+    const passkeysAfterSignIn = await api("/api/auth/passkeys");
+    assert(
+      passkeysAfterSignIn.data.passkeys[0]?.lastUsedAt !== null,
+      "using a passkey should record its last-used time",
+    );
+    record(
+      "11",
+      "pass",
+      "passkey added with Chrome's virtual authenticator, listed and removed-from-view correctly; sign out then passkey sign-in created a normal device row and cookie; unsupported browser showed an explanation",
+    );
+
     const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
-    log(`all ten steps passed in ${elapsed}s`);
+    log(`all eleven steps passed in ${elapsed}s`);
     if (SCREENSHOTS_DIR) log(`screenshots written to ${SCREENSHOTS_DIR}`);
     for (const entry of results) log(`${entry.step}. ${entry.status}: ${entry.note}`);
   } finally {

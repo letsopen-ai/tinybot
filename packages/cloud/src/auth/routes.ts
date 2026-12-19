@@ -1,4 +1,3 @@
-import type { DeviceRecord } from "../hub/store";
 import type { Env } from "../env";
 import { jsonError, jsonResponse } from "../http/security";
 import {
@@ -6,94 +5,22 @@ import {
   sha256Hex,
   timingSafeEqual,
 } from "./crypto";
+import { checkSignInRateLimit } from "./rate-limit";
 import {
   authenticateRequest,
+  cleanDeviceLabel,
   clearDeviceCookie,
-  createSessionCookie,
   getHub,
-  hashDeviceToken,
-  newDeviceToken,
+  issueDevice,
+  publicDevice,
 } from "./session";
+import {
+  handlePasskeyAuthenticatedRequest,
+  handlePasskeyPublicRequest,
+} from "./passkey-routes";
 
-const SIGN_IN_WINDOW_MS = 60_000;
-const SIGN_IN_MAX_ATTEMPTS = 30;
 const MAX_CODE_LENGTH = 512;
-const MAX_LABEL_LENGTH = 64;
 export const INVITE_TTL_MS = 10 * 60 * 1000;
-
-interface RateBucket {
-  windowStart: number;
-  count: number;
-}
-
-const rateBuckets = new Map<string, RateBucket>();
-
-function clientKey(request: Request): string {
-  const cfIp = request.headers.get("cf-connecting-ip")?.trim();
-  if (cfIp) {
-    return cfIp;
-  }
-  const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  return forwarded || "local";
-}
-
-function checkSignInRateLimit(
-  request: Request,
-  scope: string,
-  now = Date.now(),
-): { allowed: boolean; retryAfterSeconds: number } {
-  const key = `${scope}:${clientKey(request)}`;
-  let bucket = rateBuckets.get(key);
-  if (!bucket || now - bucket.windowStart >= SIGN_IN_WINDOW_MS) {
-    bucket = { windowStart: now, count: 0 };
-    rateBuckets.set(key, bucket);
-    if (rateBuckets.size > 2048) {
-      for (const [bucketKey, value] of rateBuckets) {
-        if (now - value.windowStart >= SIGN_IN_WINDOW_MS) {
-          rateBuckets.delete(bucketKey);
-        }
-      }
-    }
-  }
-  bucket.count += 1;
-  if (bucket.count > SIGN_IN_MAX_ATTEMPTS) {
-    return {
-      allowed: false,
-      retryAfterSeconds: Math.max(
-        1,
-        Math.ceil((bucket.windowStart + SIGN_IN_WINDOW_MS - now) / 1000),
-      ),
-    };
-  }
-  return { allowed: true, retryAfterSeconds: 0 };
-}
-
-function publicDevice(device: DeviceRecord): {
-  id: string;
-  label: string;
-  createdAt: number;
-  lastSeenAt: number | null;
-  revokedAt: number | null;
-} {
-  return {
-    id: device.id,
-    label: device.label,
-    createdAt: device.createdAt,
-    lastSeenAt: device.lastSeenAt,
-    revokedAt: device.revokedAt,
-  };
-}
-
-function cleanLabel(value: unknown): string {
-  if (typeof value !== "string") {
-    return "Device";
-  }
-  const cleaned = value
-    .replace(/[\u0000-\u001f\u007f]/g, " ")
-    .trim()
-    .slice(0, MAX_LABEL_LENGTH);
-  return cleaned || "Device";
-}
 
 async function readCodeBody(
   request: Request,
@@ -115,22 +42,7 @@ async function readCodeBody(
   if (!code || code.length > MAX_CODE_LENGTH) {
     return null;
   }
-  return { code, label: cleanLabel(record.label) };
-}
-
-async function issueDevice(
-  env: Env,
-  label: string,
-): Promise<{ device: DeviceRecord; setCookie: string } | null> {
-  const token = newDeviceToken();
-  const tokenHash = await hashDeviceToken(token);
-  const hub = getHub(env);
-  const device = await hub.createDevice({ label, tokenHash });
-  const setCookie = await createSessionCookie(env, token);
-  if (!setCookie) {
-    return null;
-  }
-  return { device, setCookie };
+  return { code, label: cleanDeviceLabel(record.label) };
 }
 
 async function handleBootstrap(request: Request, env: Env): Promise<Response> {
@@ -330,6 +242,11 @@ export async function handleAuthRequest(
     return handleInviteSignIn(request, env);
   }
 
+  const publicPasskeyResponse = await handlePasskeyPublicRequest(request, env, url);
+  if (publicPasskeyResponse) {
+    return publicPasskeyResponse;
+  }
+
   if (path === "/api/auth/logout") {
     if (method !== "POST") {
       return methodNotAllowed("POST");
@@ -342,6 +259,16 @@ export async function handleAuthRequest(
     return jsonError(401, "unauthorized");
   }
   const currentDeviceId = authenticated.device.id;
+
+  const passkeyResponse = await handlePasskeyAuthenticatedRequest(
+    request,
+    env,
+    url,
+    currentDeviceId,
+  );
+  if (passkeyResponse) {
+    return passkeyResponse;
+  }
 
   if (path === "/api/auth/me") {
     if (method !== "GET") {

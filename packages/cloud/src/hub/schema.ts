@@ -16,6 +16,8 @@ export type SqlDatabase = SqlStorage;
 export const SCHEMA_TABLES = [
   "devices",
   "device_invites",
+  "passkeys",
+  "webauthn_challenges",
   "bots",
   "sessions",
   "memories",
@@ -640,6 +642,40 @@ export function initializeSchema(
           ON usage_notices (day_local, acknowledged_at);
       `);
       recordMigration(7, "usage_origin_and_notices");
+    });
+  }
+
+  // v8: WebAuthn passkeys for signing in with Face ID / Touch ID. Only public
+  // keys and credential IDs are stored. Challenges are single-use, purpose
+  // bound, and registration challenges are also bound to the signed-in device.
+  if (!applied.has(8)) {
+    transaction(() => {
+      sql.exec(`
+        CREATE TABLE IF NOT EXISTS passkeys (
+          id            TEXT PRIMARY KEY,
+          credential_id TEXT NOT NULL UNIQUE,
+          public_key    TEXT NOT NULL,
+          device_id     TEXT NOT NULL,
+          name          TEXT NOT NULL,
+          counter       INTEGER NOT NULL DEFAULT 0,
+          transports    TEXT NOT NULL DEFAULT '[]',
+          created_at    INTEGER NOT NULL,
+          last_used_at  INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_passkeys_device
+          ON passkeys (device_id, created_at ASC);
+        CREATE TABLE IF NOT EXISTS webauthn_challenges (
+          id         TEXT PRIMARY KEY,
+          challenge  TEXT NOT NULL UNIQUE,
+          purpose    TEXT NOT NULL CHECK (purpose IN ('register', 'signin')),
+          device_id  TEXT,
+          expires_at INTEGER NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_webauthn_challenges_expires
+          ON webauthn_challenges (expires_at);
+      `);
+      recordMigration(8, "passkeys_v1");
     });
   }
 

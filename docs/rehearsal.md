@@ -7,7 +7,8 @@ table and screenshots.
 
 ## What the script runs
 
-`pnpm run rehearse` starts everything on `127.0.0.1` only:
+`pnpm run rehearse` starts everything on loopback (`localhost` / `127.0.0.1`)
+only:
 
 - the Worker and web app through `cf dev` in its own `rehearsal` mode, with
   throwaway development secrets written to the ignored
@@ -64,13 +65,18 @@ pnpm run rehearse
 ```
 
 The first run builds `@tinybot/web` and the headless Rust example, then walks
-all ten steps and exits non-zero on the first failure. With a warm build it
+all eleven steps and exits non-zero on the first failure. With a warm build it
 takes about half a minute; allow a couple of minutes for a cold build. To skip
 the build after building once:
 
 ```sh
 pnpm run rehearse -- --skip-build
 ```
+
+The eleventh step uses Chrome's virtual WebAuthn authenticator (CDP
+`WebAuthn`) to add a passkey in **Settings → Devices**, sign out, and sign back
+in with that passkey. It also checks that a browser without WebAuthn gets an
+explanation. This is not a test of real Face ID or Touch ID hardware.
 
 To refresh the committed desktop and phone-size screenshots from headless
 Chrome:

@@ -23,12 +23,25 @@ Optional secrets and variables in `Env`: `SESSION_SIGNING_KEY`,
 `CONNECTOR_MASTER_KEY`, `CUSTOM_API_KEY`, `BOOTSTRAP_CODE_HASH`, and
 `PUBLIC_HOST`. Never log or return them.
 
+Sign-in has three entries and one owner, never accounts, usernames or emails:
+the one-time setup link, a ten-minute device invite, and WebAuthn passkeys
+(Face ID, Touch ID or a security key). All three end in the same device row and
+signed `__Host-` cookie. Passkey `rpID` and the expected origin come from
+`PUBLIC_HOST`; only local development without it uses a loopback request host.
+
 ## HTTP API
 
 All bodies are JSON. Errors are `{ "error": { "code", "message" } }`.
 
 | Method and path | Purpose |
 | --- | --- |
+| `GET /api/auth/passkey/available` | `{ "available": boolean }`; no credential IDs or count |
+| `POST /api/auth/passkey/signin/options` | Create a single-use sign-in challenge and discovery options |
+| `POST /api/auth/passkey/signin/verify` | Verify an assertion and issue a normal device cookie |
+| `GET /api/auth/passkeys` | List passkey names, creation and last-used times (signed in) |
+| `POST /api/auth/passkeys/register/options` | Create a device-bound registration challenge (signed in) |
+| `POST /api/auth/passkeys/register/verify` | Verify attestation and store the public key (signed in) |
+| `DELETE /api/auth/passkeys/:id` | Remove one passkey without signing out devices (signed in) |
 | `GET /api/bots` | List bots |
 | `POST /api/bots` | Create a bot (`name`, optional `themeColor`, `modelConnectionId`, `modelId`, `autoMemory`) |
 | `GET /api/bots/:botId` | One bot, including `activeRun` |
@@ -108,6 +121,22 @@ not supported; a server asking for it gets a clear error instead.
   `POST /api/bots/:botId/approvals/:approvalId` — list or decide
   (`{ "decision": "allow_once"|"always_allow"|"deny" }`). Always allow updates
   that bot's tool policy to `Allow`.
+
+## Passkeys
+
+Passkeys live in the additive Hub schema v8 (`passkeys`,
+`webauthn_challenges`). Only the credential ID, COSE public key, owning device,
+name, counter, transports and timestamps are stored. Challenges are random,
+purpose-bound (`register` or `signin`), at most five minutes old, bound to the
+signed-in device for registration, and deleted in the same transaction that
+validates them, so they are single-use even on failure. The table is capped.
+Server verification uses the pinned `@simplewebauthn/server` 14.2.1 (MIT);
+registration requires discoverable credentials and user verification, uses
+attestation `none` and sends `excludeCredentials`; sign-in requires user
+verification and has no credential allow-list. A stored counter of 0 accepts
+synced passkeys that report 0 again. Unknown credentials and bad signatures
+return the same generic error. Removing a passkey does not revoke devices or
+close their event streams; removing a device still does.
 
 The Hub's Streamable HTTP MCP client handles JSON and event-stream responses,
 cursor paging, `mcp-session-id`, reinitializing an expired session once, a 60 s
@@ -289,7 +318,9 @@ pnpm run build
 ```
 
 Tests run in real `workerd` with a fake model and fake AI binding; they never
-call a provider or the Cloudflare account. One test goes through the Worker
+call a provider or the Cloudflare account. `test/passkeys.test.ts` uses a
+test-only authenticator that generates real WebCrypto attestation and assertion
+responses. One test goes through the Worker
 entry with a signed-in device cookie, creates a session, sends a message, reads
 the streamed reply over the WebSocket, and confirms the same send without a
 cookie is `401`. A live deployment still needs Cloudflare login/deploy, a real

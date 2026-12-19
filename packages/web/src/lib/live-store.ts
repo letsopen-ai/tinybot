@@ -1,3 +1,9 @@
+import {
+  WebAuthnError,
+  browserSupportsWebAuthn,
+  startAuthentication,
+  startRegistration,
+} from "@simplewebauthn/browser";
 import type { AppActions, AppStore } from "./store";
 import {
   type AppState,
@@ -8,6 +14,7 @@ import {
   type MemoryItem,
   type MemoryReceipt,
   type Message,
+  type PasskeyInfo,
   type ModelConnection,
   type Session,
   type TaskRun,
@@ -18,6 +25,7 @@ import {
   LiveApiError,
   type LiveDevice,
   type LiveInvite,
+  type LivePasskey,
   type LiveTransport,
 } from "./live";
 import type {
@@ -261,6 +269,65 @@ function mapApiMachine(machine: ApiMachine, now: number): Machine {
   };
 }
 
+function mapLivePasskey(passkey: LivePasskey): PasskeyInfo {
+  return {
+    id: passkey.id,
+    name: passkey.name,
+    createdAt: passkey.createdAt,
+    lastUsedAt: passkey.lastUsedAt,
+  };
+}
+
+function passkeySignInMessage(error: unknown): string {
+  if (error instanceof WebAuthnError) {
+    if (error.code === "ERROR_CEREMONY_ABORTED") {
+      return "Passkey sign-in was cancelled. Try again, or use your setup or invite link below.";
+    }
+    if (error.code === "ERROR_INVALID_DOMAIN" || error.code === "ERROR_INVALID_RP_ID") {
+      return "This address can’t use passkeys. Open tinyBot on its usual domain and try again.";
+    }
+  }
+  if (error instanceof LiveApiError) {
+    if (error.status === 0) {
+      return "Network error. Check your connection and try again.";
+    }
+    if (error.status === 429) {
+      return "Too many attempts. Try again shortly.";
+    }
+    if (error.status === 404 || error.status === 503) {
+      return "No passkey is available on this server yet. Use your setup or invite link below.";
+    }
+  }
+  return "That passkey didn’t work. Try again, or use your setup or invite link below.";
+}
+
+function passkeyRegistrationMessage(error: unknown): string {
+  if (error instanceof WebAuthnError) {
+    if (error.code === "ERROR_CEREMONY_ABORTED") {
+      return "Passkey setup was cancelled. Try again when you are ready.";
+    }
+    if (error.code === "ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED") {
+      return "This device already has a passkey for tinyBot.";
+    }
+    if (
+      error.code === "ERROR_INVALID_DOMAIN" ||
+      error.code === "ERROR_INVALID_RP_ID" ||
+      error.code === "ERROR_AUTHENTICATOR_MISSING_DISCOVERABLE_CREDENTIAL_SUPPORT"
+    ) {
+      return "This browser can’t add a passkey for this address. Open tinyBot on its usual domain and try again.";
+    }
+  }
+  if (error instanceof LiveApiError) {
+    if (error.status === 0) {
+      return "Network error. Check your connection and try again.";
+    }
+    if (error.status === 503) {
+      return "Passkeys are not available on this server yet.";
+    }
+  }
+  return "Could not add that passkey. Try again.";
+}
+
 function mapLiveDevice(device: LiveDevice): DeviceInfo {
   return {
     id: device.id,
@@ -440,6 +507,8 @@ export function createLiveStore(
     memoriesAvailable: false,
     machinesAvailable: false,
     devices: [],
+    passkeys: undefined,
+    passkeyAvailable: null,
     invite: null,
     connectors: [],
     routines: [],
@@ -976,6 +1045,7 @@ export function createLiveStore(
           draft.auth = "ready";
           draft.pairing = null;
         });
+        void loadPasskeys();
         return;
       }
 
@@ -1060,6 +1130,7 @@ export function createLiveStore(
       void loadConnectors();
       void loadRoutines();
       void loadUsage({ silent: true });
+      void loadPasskeys();
     } catch (error) {
       if (handleAuthError(error)) return;
       const message =
@@ -1151,6 +1222,85 @@ export function createLiveStore(
     } catch (error) {
       if (handleAuthError(error)) return;
       updateToast(error instanceof Error ? error.message : "Could not load devices.");
+    }
+  }
+
+  async function loadPasskeys(): Promise<void> {
+    try {
+      const result = await transport.listPasskeys();
+      setState((draft) => {
+        draft.passkeys = result.passkeys.map(mapLivePasskey);
+      });
+    } catch (error) {
+      if (handleAuthError(error)) return;
+      // Leave the list unknown so the app does not imply there are no passkeys.
+    }
+  }
+
+  async function loadPasskeyStatus(): Promise<void> {
+    try {
+      const result = await transport.passkeyAvailable();
+      setState((draft) => {
+        draft.passkeyAvailable = result.available;
+      });
+    } catch {
+      setState((draft) => {
+        draft.passkeyAvailable = false;
+      });
+    }
+  }
+
+  async function addPasskey(name: string): Promise<string | null> {
+    if (!browserSupportsWebAuthn()) {
+      return "This browser can’t add a passkey. Use a browser with Face ID, Touch ID or a security key.";
+    }
+    try {
+      const { options } = await transport.beginPasskeyRegistration(name);
+      const response = await startRegistration({ optionsJSON: options });
+      const result = await transport.finishPasskeyRegistration(response, name);
+      const passkey = mapLivePasskey(result.passkey);
+      setState((draft) => {
+        const existing = draft.passkeys ?? [];
+        draft.passkeys = [...existing.filter((candidate) => candidate.id !== passkey.id), passkey];
+      });
+      return null;
+    } catch (error) {
+      if (handleAuthError(error)) return passkeyRegistrationMessage(error);
+      return passkeyRegistrationMessage(error);
+    }
+  }
+
+  async function removePasskey(passkeyId: string): Promise<boolean> {
+    try {
+      await transport.deletePasskey(passkeyId);
+      setState((draft) => {
+        draft.passkeys = (draft.passkeys ?? []).filter((passkey) => passkey.id !== passkeyId);
+      });
+      return true;
+    } catch (error) {
+      if (handleAuthError(error)) return false;
+      updateToast("Could not remove that passkey.");
+      return false;
+    }
+  }
+
+  async function signInWithPasskey(): Promise<string | null> {
+    if (!browserSupportsWebAuthn()) {
+      return "This browser can’t use passkeys. Use your setup or invite link below, or open tinyBot in a browser with Face ID, Touch ID or a security key.";
+    }
+    try {
+      const { options } = await transport.beginPasskeySignIn();
+      const response = await startAuthentication({ optionsJSON: options });
+      await transport.finishPasskeySignIn(response, "Passkey device");
+      setState((draft) => {
+        draft.auth = "loading";
+        draft.bootError = null;
+      });
+      await refresh();
+      return null;
+    } catch (error) {
+      if (handleAuthError(error)) return passkeySignInMessage(error);
+      return passkeySignInMessage(error);
     }
   }
 
@@ -2103,6 +2253,26 @@ export function createLiveStore(
 
     loadDevices() {
       void loadDevices();
+    },
+
+    loadPasskeys() {
+      void loadPasskeys();
+    },
+
+    loadPasskeyStatus() {
+      void loadPasskeyStatus();
+    },
+
+    addPasskey(name) {
+      return addPasskey(name);
+    },
+
+    removePasskey(passkeyId) {
+      return removePasskey(passkeyId);
+    },
+
+    signInWithPasskey() {
+      return signInWithPasskey();
     },
 
     createInvite() {
