@@ -23,9 +23,9 @@ use uuid::Uuid;
 use crate::mcp::McpStdioClient;
 
 /// Pinned upstream release tag validated by this spike.
-pub const PINNED_CUA_TAG: &str = "cua-driver-rs-v0.76.8";
+pub const PINNED_CUA_TAG: &str = "cua-driver-rs-v0.77.1";
 /// Exact upstream commit SHA for `PINNED_CUA_TAG`.
-pub const PINNED_CUA_SHA: &str = "afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99";
+pub const PINNED_CUA_SHA: &str = "d1e7dc7e4111cf2eaab6a021a9e7ea72574e6558";
 
 const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(12);
 const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -118,7 +118,7 @@ impl EmbeddedHostConfig {
             )));
         }
         Err(HostError::Config(
-            "set CUA_DRIVER_BIN to the pinned cua-driver 0.76.8 executable".into(),
+            "set CUA_DRIVER_BIN to the pinned cua-driver 0.77.1 executable".into(),
         ))
     }
 
@@ -147,7 +147,7 @@ impl EmbeddedHostConfig {
         env.insert("CUA_TELEMETRY_ENABLED".into(), "0".into());
         env.insert("CUA_TELEMETRY".into(), "0".into());
 
-        // Disable startup background version check (required in 0.76.8)
+        // Disable startup background version check (required in 0.77.1)
         if self.disable_update_check {
             env.insert("CUA_DRIVER_RS_UPDATE_CHECK".into(), "0".into());
         }

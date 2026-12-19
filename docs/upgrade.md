@@ -17,7 +17,7 @@ These are the exact versions in this repository. They are not ranges.
 | `@earendil-works/pi-schema` | `1.10.0` | `packages/cloud/package.json` and `pnpm-lock.yaml` |
 | `@earendil-works/pi-telemetry` | `1.10.0` | `packages/cloud/package.json` and `pnpm-lock.yaml` |
 | `@earendil-works/chord` | `1.10.0` | `packages/cloud/package.json` and `pnpm-lock.yaml` |
-| `cua-driver` | `0.76.8`, tag `cua-driver-rs-v0.76.8`, commit `afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99` | `crates/tinybot-node/cua-driver.pin.json` and `crates/tinybot-node/src/screen/host.rs` |
+| `cua-driver` | `0.77.1`, tag `cua-driver-rs-v0.77.1`, commit `d1e7dc7e4111cf2eaab6a021a9e7ea72574e6558` | `crates/tinybot-node/cua-driver.pin.json` and `crates/tinybot-node/src/screen/host.rs` |
 
 The Mac app puts the pinned `cua-driver` inside `tinyBot.app`; you do not update
 the driver separately. `pnpm run package:macos` downloads that exact release,
