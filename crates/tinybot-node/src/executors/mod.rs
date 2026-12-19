@@ -8,8 +8,13 @@
 mod agents;
 mod commands;
 mod folders;
+#[cfg(target_os = "macos")]
+mod macos_spawn;
 mod path_env;
 mod process;
+
+#[cfg(all(test, target_os = "macos"))]
+mod fork_probe;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
