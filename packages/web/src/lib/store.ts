@@ -118,6 +118,11 @@ export interface AppActions {
   createInvite(): void;
   revokeDevice(deviceId: string): void;
   logout(): void;
+  loadPasskeys(): void;
+  loadPasskeyStatus(): void;
+  addPasskey(name: string): Promise<string | null>;
+  removePasskey(passkeyId: string): Promise<boolean>;
+  signInWithPasskey(): Promise<string | null>;
   loadMachines(): void;
   renameMachine(machineId: string, name: string): string | null | Promise<string | null>;
   removeMachine(machineId: string): boolean | Promise<boolean>;
@@ -1220,6 +1225,26 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
 
     loadDevices() {
       // Device management is available in the live app.
+    },
+
+    loadPasskeys() {
+      // Passkeys are available in the live app.
+    },
+
+    loadPasskeyStatus() {
+      // Passkey availability is available in the live app.
+    },
+
+    addPasskey() {
+      return Promise.resolve("Passkeys are available in the live app.");
+    },
+
+    removePasskey() {
+      return Promise.resolve(false);
+    },
+
+    signInWithPasskey() {
+      return Promise.resolve("Passkeys are available in the live app.");
     },
 
     createInvite() {

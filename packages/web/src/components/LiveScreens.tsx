@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { browserSupportsWebAuthn } from "@simplewebauthn/browser";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import {
@@ -13,8 +14,79 @@ import { BOT_THEMES, getBotTheme, type BotThemeToken } from "@/lib/theme";
 import { Stamp } from "./BotBits";
 import { Icon, TinyBotMark } from "./Icon";
 
-export function SignInPage() {
+export function PasskeyOffer() {
+  const state = useAppState();
   const store = useAppStore();
+  const [hidden, setHidden] = useState(false);
+  if (typeof window === "undefined") return null;
+  const offer =
+    !hidden &&
+    new URLSearchParams(window.location.search).get("passkey") === "offer" &&
+    state.passkeys !== undefined &&
+    state.passkeys.length === 0;
+  if (!offer) return null;
+
+  function removeOfferParam(): void {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("passkey");
+      window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+    } catch {
+      // The banner still hides for this visit.
+    }
+    setHidden(true);
+  }
+
+  return (
+    <div className="passkeyOffer" role="status">
+      <span>
+        <b>Sign in faster next time.</b> Add a passkey to use Face ID or Touch ID on your other
+        devices.
+      </span>
+      <button
+        type="button"
+        onClick={() => {
+          removeOfferParam();
+          store.openScreen({ name: "devices" });
+        }}
+      >
+        Add passkey
+      </button>
+      <button type="button" onClick={removeOfferParam}>
+        Not now
+      </button>
+    </div>
+  );
+}
+
+export function SignInPage() {
+  const state = useAppState();
+  const store = useAppStore();
+  const [supported, setSupported] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    setSupported(browserSupportsWebAuthn());
+    store.loadPasskeyStatus();
+  }, [store]);
+
+  async function signIn(): Promise<void> {
+    setBusy(true);
+    setError("");
+    const failure = await store.signInWithPasskey();
+    setBusy(false);
+    if (failure) setError(failure);
+  }
+
+  const canUsePasskey = supported === true && state.passkeyAvailable === true;
+  const showNoPasskey =
+    supported === true && state.passkeyAvailable === false && !state.passkeyCheckFailed;
+  const checkFailed = state.passkeyCheckFailed === true;
+  const checking =
+    supported === null ||
+    (supported === true && state.passkeyAvailable === null && !checkFailed);
+
   return (
     <div className="signInPage">
       <main className="signInCard">
@@ -28,15 +100,54 @@ export function SignInPage() {
           </div>
         </div>
         <h1>Sign in to tinyBot</h1>
+        {canUsePasskey ? (
+          <>
+            <Button
+              className="pill primary wide"
+              onPress={() => void signIn()}
+              isDisabled={busy}
+            >
+              <Icon name="lock" size={17} />
+              {busy ? "Waiting for Face ID or Touch ID…" : "Sign in with passkey"}
+            </Button>
+            <p className="passkeyHint">Use Face ID, Touch ID or your screen lock.</p>
+          </>
+        ) : null}
+        {supported === false ? (
+          <p className="passkeyHint">
+            This browser can’t use passkeys. Use your setup or invite link below, or open tinyBot
+            in a browser with Face ID, Touch ID or a security key.
+          </p>
+        ) : null}
+        {showNoPasskey ? (
+          <p className="passkeyHint">
+            No passkey has been added yet. Sign in with your setup or invite link below, then add
+            one in <b>Settings → Devices</b>.
+          </p>
+        ) : null}
+        {checkFailed ? (
+          <div className="passkeyCheck">
+            <p className="passkeyHint">
+              Could not check for passkeys. Check your connection and try again.
+            </p>
+            <Button className="pill" onPress={() => store.loadPasskeyStatus()}>
+              Retry
+            </Button>
+          </div>
+        ) : null}
+        {checking ? <p className="passkeyHint">Checking for passkeys…</p> : null}
+        {error ? (
+          <p className="passkeyError" role="alert">
+            {error}
+          </p>
+        ) : null}
         <p>
-          Open the setup link from your tinyBot deploy, or an invite link from a device that is
-          already signed in. The link signs this browser in once.
+          {canUsePasskey
+            ? "Or open a setup link or an invite link from a device that is already signed in."
+            : "Open the setup link from your tinyBot deploy, or an invite link from a device that is already signed in. The link signs this browser in once."}
         </p>
-        <p>
-          Learn more about the setup and invite pages in your deploy output. If you just used a
-          link, reload this page.
-        </p>
-        <Button className="pill primary wide" onPress={() => store.refresh()}>
+        {!canUsePasskey ? <p>If you just used a link, reload this page.</p> : null}
+        <Button className="pill wide" onPress={() => store.refresh()}>
           Reload
         </Button>
       </main>
@@ -197,6 +308,7 @@ export function OnboardingScreen() {
             <small>Your agent. Your machine.</small>
           </div>
         </div>
+        <PasskeyOffer />
         <h1>Create your first bot</h1>
         <CreateBotForm />
       </main>
@@ -285,12 +397,32 @@ export function SessionScreen() {
   );
 }
 
+function passkeyDate(value: number | null): string {
+  if (value === null) return "Not used yet";
+  return new Date(value).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
 export function DevicesScreen() {
   const state = useAppState();
   const store = useAppStore();
   const [copied, setCopied] = useState(false);
+  const [passkeyName, setPasskeyName] = useState("");
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const [passkeyMessage, setPasskeyMessage] = useState("");
+  const [passkeyError, setPasskeyError] = useState("");
+  const [supported, setSupported] = useState<boolean | null>(null);
   const devices = state.devices ?? [];
+  const passkeys = state.passkeys ?? [];
   const invite = state.invite;
+
+  useEffect(() => {
+    setSupported(browserSupportsWebAuthn());
+    store.loadPasskeys();
+  }, [store]);
 
   async function copyInvite(): Promise<void> {
     if (!invite) return;
@@ -301,6 +433,29 @@ export function DevicesScreen() {
     } catch {
       setCopied(false);
     }
+  }
+
+  async function addPasskey(): Promise<void> {
+    setPasskeyBusy(true);
+    setPasskeyError("");
+    setPasskeyMessage("");
+    const failure = await store.addPasskey(passkeyName.trim() || "Passkey");
+    setPasskeyBusy(false);
+    if (failure) {
+      setPasskeyError(failure);
+      return;
+    }
+    setPasskeyName("");
+    setPasskeyMessage(
+      "Passkey added. It also works on devices that share your iCloud Keychain or passkey manager.",
+    );
+  }
+
+  async function removePasskey(passkeyId: string): Promise<void> {
+    setPasskeyError("");
+    setPasskeyMessage("");
+    const removed = await store.removePasskey(passkeyId);
+    if (removed) setPasskeyMessage("Passkey removed. Signed-in devices stay signed in.");
   }
 
   return (
@@ -325,6 +480,68 @@ export function DevicesScreen() {
             ) : null}
           </div>
         ))}
+      <h3>Passkeys</h3>
+      <p>
+        Sign in on your other devices with Face ID or Touch ID. Removing a passkey does not sign
+        out devices that used it; it only stops passkey sign-in with that passkey. Removing a
+        device does not remove its passkey, so for a lost device remove both.
+      </p>
+      {passkeys.length === 0 ? (
+        <p>No passkey yet. Add one to sign in without a setup or invite link.</p>
+      ) : null}
+      {passkeys.map((passkey) => (
+        <div className="item" key={passkey.id}>
+          <small>Passkey</small>
+          <b>{passkey.name}</b>
+          <small>
+            Added {passkeyDate(passkey.createdAt)} ·{" "}
+            {passkey.lastUsedAt === null
+              ? "Not used yet"
+              : `Last used ${passkeyDate(passkey.lastUsedAt)}`}
+          </small>
+          <div className="links">
+            <button type="button" onClick={() => void removePasskey(passkey.id)}>
+              Remove
+            </button>
+          </div>
+        </div>
+      ))}
+      {supported === false ? (
+        <p>
+          This browser can’t add a passkey. Use a browser with Face ID, Touch ID or a security key.
+        </p>
+      ) : null}
+      {supported ? (
+        <>
+          <label htmlFor="passkey-name">Name this passkey</label>
+          <input
+            id="passkey-name"
+            aria-label="Passkey name"
+            placeholder="e.g. My phone"
+            value={passkeyName}
+            maxLength={64}
+            onChange={(event) => setPasskeyName(event.target.value)}
+          />
+          <Button
+            className="pill primary wide"
+            onPress={() => void addPasskey()}
+            isDisabled={passkeyBusy}
+          >
+            <Icon name="lock" size={17} />
+            {passkeyBusy ? "Waiting for Face ID or Touch ID…" : "Add passkey"}
+          </Button>
+        </>
+      ) : null}
+      {passkeyMessage ? (
+        <p className="passkeySuccess" role="status">
+          {passkeyMessage}
+        </p>
+      ) : null}
+      {passkeyError ? (
+        <p className="passkeyError" role="alert">
+          {passkeyError}
+        </p>
+      ) : null}
       <h3>Invite another device</h3>
       <p>Create a one-time link valid for ten minutes. Open it on the phone or computer you want to add.</p>
       <Button className="pill wide" onPress={() => store.createInvite()}>

@@ -1,6 +1,6 @@
 import type { Env } from "../env";
 
-const LOCAL_HOST_PATTERN = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+export const LOCAL_HOST_PATTERN = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 
 export function normalizeHost(value: string | null | undefined): string {
   return (value ?? "").trim().toLowerCase().replace(/\.$/, "");

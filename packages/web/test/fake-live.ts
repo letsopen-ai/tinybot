@@ -23,11 +23,18 @@ import type {
   ApiUsageSummary,
   ApiUsageTotals,
 } from "@tinybot/protocol";
+import type {
+  AuthenticationResponseJSON,
+  PublicKeyCredentialCreationOptionsJSON,
+  PublicKeyCredentialRequestOptionsJSON,
+  RegistrationResponseJSON,
+} from "@simplewebauthn/browser";
 import {
   LiveApiError,
   type LiveDevice,
   type LiveEventHandlers,
   type LiveInvite,
+  type LivePasskey,
   type LiveTransport,
 } from "../src/lib/live";
 
@@ -84,6 +91,7 @@ export class FakeLiveServer implements LiveTransport {
   routines: ApiRoutine[] = [];
   usage: ApiUsageSummary | null = null;
   devices: LiveDevice[] = [];
+  passkeys: LivePasskey[] = [];
   invites: LiveInvite[] = [];
   calls: Array<{ method: string; args: unknown[] }> = [];
   activeRuns = new Map<string, ApiRun>();
@@ -100,6 +108,8 @@ export class FakeLiveServer implements LiveTransport {
     finishBeforeResponse: null as { status: "done" | "failed" | "stopped"; text: string } | null,
     connectorTestError: null as string | null,
     failRunRoutine: null as string | null,
+    failPasskey: false,
+    passkeyAvailableError: null as number | null,
   };
 
   private id(prefix: string): string {
@@ -560,6 +570,104 @@ export class FakeLiveServer implements LiveTransport {
   async logout(): Promise<{ ok: true }> {
     this.record("logout");
     return { ok: true };
+  }
+
+  async passkeyAvailable(): Promise<{ available: boolean }> {
+    this.record("passkeyAvailable");
+    if (this.config.passkeyAvailableError !== null) {
+      throw new LiveApiError(
+        this.config.passkeyAvailableError,
+        "availability_failed",
+        "Could not check for passkeys.",
+      );
+    }
+    return { available: this.passkeys.length > 0 };
+  }
+
+  async beginPasskeySignIn(): Promise<{ options: PublicKeyCredentialRequestOptionsJSON }> {
+    this.record("beginPasskeySignIn");
+    if (this.config.failPasskey) throw new LiveApiError(401, "invalid_passkey", "invalid_passkey");
+    return {
+      options: {
+        challenge: "fake-challenge",
+        rpId: "hub.example.test",
+        timeout: 300_000,
+        userVerification: "required",
+      },
+    };
+  }
+
+  async finishPasskeySignIn(
+    response: AuthenticationResponseJSON,
+    label?: string,
+  ): Promise<{ device: LiveDevice }> {
+    this.record("finishPasskeySignIn", response, label);
+    if (this.config.failPasskey) throw new LiveApiError(401, "invalid_passkey", "invalid_passkey");
+    const device: LiveDevice = {
+      id: this.id("dev"),
+      label: label ?? "Passkey device",
+      createdAt: Date.now(),
+      lastSeenAt: Date.now(),
+      revokedAt: null,
+      current: true,
+    };
+    this.devices = this.devices.map((entry) => ({ ...entry, current: false }));
+    this.devices.push(device);
+    return { device };
+  }
+
+  async listPasskeys(): Promise<{ passkeys: LivePasskey[] }> {
+    this.record("listPasskeys");
+    this.requireAuth();
+    return { passkeys: this.passkeys.map((passkey) => ({ ...passkey })) };
+  }
+
+  async beginPasskeyRegistration(
+    name?: string,
+  ): Promise<{ options: PublicKeyCredentialCreationOptionsJSON }> {
+    this.record("beginPasskeyRegistration", name);
+    this.requireAuth();
+    if (this.config.failPasskey) throw new LiveApiError(503, "passkey_unavailable", "unavailable");
+    return {
+      options: {
+        challenge: "fake-registration-challenge",
+        rp: { id: "hub.example.test", name: "tinyBot" },
+        user: { id: "dGlueWJvdC1vd25lcg", name: "tinyBot owner", displayName: "tinyBot owner" },
+        pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+        timeout: 300_000,
+        attestation: "none",
+        authenticatorSelection: {
+          residentKey: "required",
+          requireResidentKey: true,
+          userVerification: "required",
+        },
+        excludeCredentials: [],
+      },
+    };
+  }
+
+  async finishPasskeyRegistration(
+    response: RegistrationResponseJSON,
+    name?: string,
+  ): Promise<{ passkey: LivePasskey }> {
+    this.record("finishPasskeyRegistration", response, name);
+    this.requireAuth();
+    if (this.config.failPasskey) throw new LiveApiError(400, "invalid_passkey", "invalid_passkey");
+    const passkey: LivePasskey = {
+      id: this.id("pk"),
+      name: name ?? "Passkey",
+      createdAt: Date.now(),
+      lastUsedAt: null,
+    };
+    this.passkeys.push(passkey);
+    return { passkey };
+  }
+
+  async deletePasskey(passkeyId: string): Promise<{ deleted: boolean }> {
+    this.record("deletePasskey", passkeyId);
+    this.requireAuth();
+    this.passkeys = this.passkeys.filter((passkey) => passkey.id !== passkeyId);
+    return { deleted: true };
   }
 
   async getMachines(): Promise<{ machines: ApiMachine[] }> {

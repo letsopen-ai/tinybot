@@ -91,8 +91,12 @@ to recreate them yourself.
    [deploy.md](deploy.md) for the deploy flags and details.
 
 5. Open `https://hub.example.com/healthz`. A working Worker returns JSON with
-   `"ok": true`. Reload the web app. Existing bots, chats and paired computers
-   stay in your Cloudflare account.
+   `"ok": true`. Reload the web app. Existing bots, chats, paired computers and
+   passkeys stay in your Cloudflare account as long as the hostname is the same.
+
+Do not change the hostname during an upgrade. Passkeys are bound to the
+hostname, so existing passkeys stop working on a new domain. The one-time setup
+link is the way back in; see [self-hosting.md](self-hosting.md#changing-the-domain).
 
 ### What happens to the database during an upgrade
 

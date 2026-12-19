@@ -230,6 +230,13 @@ export interface DeviceInfo {
   current?: boolean;
 }
 
+export interface PasskeyInfo {
+  id: string;
+  name: string;
+  createdAt: number;
+  lastUsedAt: number | null;
+}
+
 export interface DeviceInvite {
   code: string;
   url: string;
@@ -256,6 +263,9 @@ export interface AppState {
   memoriesAvailable?: boolean;
   machinesAvailable?: boolean;
   devices?: DeviceInfo[];
+  passkeys?: PasskeyInfo[];
+  passkeyAvailable?: boolean | null;
+  passkeyCheckFailed?: boolean;
   invite?: DeviceInvite | null;
   connectors?: ApiConnector[];
   routines?: ApiRoutine[];

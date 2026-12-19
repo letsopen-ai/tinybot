@@ -75,6 +75,10 @@ export type HubErrorCode =
   | "device_invite_used"
   | "device_invite_expired"
   | "device_invite_revoked"
+  | "invalid_passkey"
+  | "passkey_exists"
+  | "passkey_not_found"
+  | "invalid_webauthn_challenge"
   | "invalid_usage_record"
   | "invalid_setting"
   | "setting_reserved";
@@ -100,6 +104,10 @@ export const MAX_MEMORY_TEXT_CHARS = 300;
 export const MAX_MEMORIES_PER_SCOPE = 200;
 export const MEMORY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const MAX_NOTE_TEXT_CHARS = 2000;
+/** Signed-out sign-in challenges are cheap and never evict registration ones. */
+export const MAX_SIGNIN_WEBAUTHN_CHALLENGES = 1000;
+/** Each signed-in device can have only a few registration ceremonies in flight. */
+export const MAX_REGISTRATION_WEBAUTHN_CHALLENGES_PER_DEVICE = 5;
 export const MAX_ROUTINES_PER_BOT = 50;
 export const BUSY_RETRY_MS = 30_000;
 export const BUSY_WAIT_LIMIT_MS = 30 * 60 * 1000;
@@ -239,6 +247,29 @@ export interface DeviceInviteRecord {
   createdByDeviceId: string;
   expiresAt: number;
   usedAt: number | null;
+  createdAt: number;
+}
+
+export interface PasskeyRecord {
+  id: string;
+  credentialId: string;
+  publicKey: string;
+  deviceId: string;
+  name: string;
+  counter: number;
+  transports: string[];
+  createdAt: number;
+  lastUsedAt: number | null;
+}
+
+export type WebAuthnChallengePurpose = "register" | "signin";
+
+export interface WebAuthnChallengeRecord {
+  id: string;
+  challenge: string;
+  purpose: WebAuthnChallengePurpose;
+  deviceId: string | null;
+  expiresAt: number;
   createdAt: number;
 }
 
@@ -495,6 +526,27 @@ type DeviceRow = {
   revoked_at: number | null;
 } & Record<string, SqlStorageValue>;
 
+type PasskeyRow = {
+  id: string;
+  credential_id: string;
+  public_key: string;
+  device_id: string;
+  name: string;
+  counter: number;
+  transports: string;
+  created_at: number;
+  last_used_at: number | null;
+} & Record<string, SqlStorageValue>;
+
+type WebAuthnChallengeRow = {
+  id: string;
+  challenge: string;
+  purpose: string;
+  device_id: string | null;
+  expires_at: number;
+  created_at: number;
+} & Record<string, SqlStorageValue>;
+
 type DeviceInviteRow = {
   code_hash: string;
   created_by_device_id: string;
@@ -745,6 +797,40 @@ function rowToDevice(row: DeviceRow): DeviceRecord {
     createdAt: row.created_at,
     lastSeenAt: row.last_seen_at,
     revokedAt: row.revoked_at,
+  };
+}
+
+function rowToPasskey(row: PasskeyRow): PasskeyRecord {
+  let transports: string[] = [];
+  try {
+    const parsed = JSON.parse(row.transports) as unknown;
+    if (Array.isArray(parsed)) {
+      transports = parsed.filter((value): value is string => typeof value === "string");
+    }
+  } catch {
+    // Stored transports are only a UI/authenticator hint; ignore bad JSON.
+  }
+  return {
+    id: row.id,
+    credentialId: row.credential_id,
+    publicKey: row.public_key,
+    deviceId: row.device_id,
+    name: row.name,
+    counter: row.counter,
+    transports,
+    createdAt: row.created_at,
+    lastUsedAt: row.last_used_at,
+  };
+}
+
+function rowToWebAuthnChallenge(row: WebAuthnChallengeRow): WebAuthnChallengeRecord {
+  return {
+    id: row.id,
+    challenge: row.challenge,
+    purpose: row.purpose as WebAuthnChallengePurpose,
+    deviceId: row.device_id,
+    expiresAt: row.expires_at,
+    createdAt: row.created_at,
   };
 }
 
@@ -2003,6 +2089,256 @@ export class HubStore {
         codeHash,
       );
       return this.getDeviceInvite(codeHash)!;
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Passkeys and WebAuthn challenges
+  // -------------------------------------------------------------------------
+
+  createPasskey(input: {
+    id?: string;
+    credentialId: string;
+    publicKey: string;
+    deviceId: string;
+    name: string;
+    counter?: number;
+    transports?: readonly string[];
+    createdAt?: number;
+  }): PasskeyRecord {
+    const credentialId = input.credentialId.trim();
+    const publicKey = input.publicKey.trim();
+    const name = input.name.trim();
+    if (!credentialId || !publicKey || !name || !input.deviceId) {
+      throw new HubError(
+        "invalid_passkey",
+        "a passkey needs a credential id, public key, device and name",
+      );
+    }
+    if (name.length > 128) {
+      throw new HubError("invalid_passkey", "passkey name is too long");
+    }
+    if (!this.getDevice(input.deviceId)) {
+      throw new HubError("device_not_found", `device ${input.deviceId} does not exist`);
+    }
+    const id = input.id ?? newId("pk_");
+    const createdAt = input.createdAt ?? this.now();
+    try {
+      this.sql.exec(
+        `INSERT INTO passkeys
+           (id, credential_id, public_key, device_id, name, counter, transports, created_at, last_used_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+        id,
+        credentialId,
+        publicKey,
+        input.deviceId,
+        name,
+        input.counter ?? 0,
+        JSON.stringify(input.transports ?? []),
+        createdAt,
+      );
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        throw new HubError("passkey_exists", "this passkey is already registered");
+      }
+      throw error;
+    }
+    return this.getPasskey(id)!;
+  }
+
+  getPasskey(passkeyId: string): PasskeyRecord | null {
+    const row = this.sql
+      .exec<PasskeyRow>("SELECT * FROM passkeys WHERE id = ?", passkeyId)
+      .toArray()[0];
+    return row ? rowToPasskey(row) : null;
+  }
+
+  getPasskeyByCredentialId(credentialId: string): PasskeyRecord | null {
+    const row = this.sql
+      .exec<PasskeyRow>("SELECT * FROM passkeys WHERE credential_id = ?", credentialId)
+      .toArray()[0];
+    return row ? rowToPasskey(row) : null;
+  }
+
+  listPasskeys(): PasskeyRecord[] {
+    return this.sql
+      .exec<PasskeyRow>("SELECT * FROM passkeys ORDER BY created_at ASC, rowid ASC")
+      .toArray()
+      .map(rowToPasskey);
+  }
+
+  countPasskeys(): number {
+    return (
+      this.sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM passkeys").toArray()[0]
+        ?.count ?? 0
+    );
+  }
+
+  touchPasskey(passkeyId: string, counter: number, at?: number): PasskeyRecord {
+    const existing = this.getPasskey(passkeyId);
+    if (!existing) {
+      throw new HubError("passkey_not_found", `passkey ${passkeyId} does not exist`);
+    }
+    this.sql.exec(
+      "UPDATE passkeys SET counter = ?, last_used_at = ? WHERE id = ?",
+      Math.max(0, Math.trunc(counter)),
+      at ?? this.now(),
+      passkeyId,
+    );
+    return this.getPasskey(passkeyId)!;
+  }
+
+  deletePasskey(passkeyId: string): PasskeyRecord | null {
+    const existing = this.getPasskey(passkeyId);
+    if (!existing) return null;
+    this.sql.exec("DELETE FROM passkeys WHERE id = ?", passkeyId);
+    return existing;
+  }
+
+  /**
+   * Stores a random challenge for at most five minutes. Expired rows are
+   * removed and the table is capped so a client cannot fill Hub storage.
+   */
+  createWebAuthnChallenge(input: {
+    challenge: string;
+    purpose: WebAuthnChallengePurpose;
+    deviceId?: string | null;
+    expiresAt: number;
+    createdAt?: number;
+  }): WebAuthnChallengeRecord {
+    const challenge = input.challenge.trim();
+    if (!challenge) {
+      throw new HubError("invalid_webauthn_challenge", "challenge is required");
+    }
+    if (input.purpose === "register") {
+      if (!input.deviceId || !this.getDevice(input.deviceId)) {
+        throw new HubError("device_not_found", "registration challenge needs a device");
+      }
+    } else if (input.deviceId) {
+      throw new HubError(
+        "invalid_webauthn_challenge",
+        "sign-in challenges are not bound to a device",
+      );
+    }
+    const createdAt = input.createdAt ?? this.now();
+    if (input.expiresAt <= createdAt) {
+      throw new HubError("invalid_webauthn_challenge", "challenge must expire in the future");
+    }
+    return this.tx(() => {
+      this.sql.exec("DELETE FROM webauthn_challenges WHERE expires_at <= ?", createdAt);
+      if (input.purpose === "signin") {
+        // A public sign-in request may evict only older sign-in challenges.
+        // It must never evict a registration challenge held by the owner.
+        const count =
+          this.sql
+            .exec<{ count: number }>(
+              "SELECT COUNT(*) AS count FROM webauthn_challenges WHERE purpose = 'signin'",
+            )
+            .toArray()[0]?.count ?? 0;
+        if (count >= MAX_SIGNIN_WEBAUTHN_CHALLENGES) {
+          const excess = count - MAX_SIGNIN_WEBAUTHN_CHALLENGES + 1;
+          for (const row of this.sql
+            .exec<{ id: string }>(
+              `SELECT id FROM webauthn_challenges
+                 WHERE purpose = 'signin'
+                 ORDER BY created_at ASC, rowid ASC LIMIT ?`,
+              excess,
+            )
+            .toArray()) {
+            this.sql.exec("DELETE FROM webauthn_challenges WHERE id = ?", row.id);
+          }
+        }
+      } else {
+        // Registration is already limited to signed-in devices. Cap each
+        // device separately so one device cannot flood the shared table.
+        const count =
+          this.sql
+            .exec<{ count: number }>(
+              `SELECT COUNT(*) AS count FROM webauthn_challenges
+                 WHERE purpose = 'register' AND device_id = ?`,
+              input.deviceId,
+            )
+            .toArray()[0]?.count ?? 0;
+        if (count >= MAX_REGISTRATION_WEBAUTHN_CHALLENGES_PER_DEVICE) {
+          const excess = count - MAX_REGISTRATION_WEBAUTHN_CHALLENGES_PER_DEVICE + 1;
+          for (const row of this.sql
+            .exec<{ id: string }>(
+              `SELECT id FROM webauthn_challenges
+                 WHERE purpose = 'register' AND device_id = ?
+                 ORDER BY created_at ASC, rowid ASC LIMIT ?`,
+              input.deviceId,
+              excess,
+            )
+            .toArray()) {
+            this.sql.exec("DELETE FROM webauthn_challenges WHERE id = ?", row.id);
+          }
+        }
+      }
+      const id = newId("wch_");
+      this.sql.exec(
+        `INSERT INTO webauthn_challenges
+           (id, challenge, purpose, device_id, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        id,
+        challenge,
+        input.purpose,
+        input.deviceId ?? null,
+        input.expiresAt,
+        createdAt,
+      );
+      return rowToWebAuthnChallenge(
+        this.sql
+          .exec<WebAuthnChallengeRow>(
+            "SELECT * FROM webauthn_challenges WHERE id = ?",
+            id,
+          )
+          .toArray()[0]!,
+      );
+    });
+  }
+
+  getWebAuthnChallenge(challenge: string): WebAuthnChallengeRecord | null {
+    const row = this.sql
+      .exec<WebAuthnChallengeRow>(
+        "SELECT * FROM webauthn_challenges WHERE challenge = ?",
+        challenge,
+      )
+      .toArray()[0];
+    return row ? rowToWebAuthnChallenge(row) : null;
+  }
+
+  /**
+   * Deletes the challenge and reports why it cannot be used. Deletion and the
+   * checks happen in one transaction, so a challenge is single use even when
+   * verification fails or the caller sends the wrong purpose or device.
+   */
+  consumeWebAuthnChallenge(input: {
+    challenge: string;
+    purpose: WebAuthnChallengePurpose;
+    deviceId?: string | null;
+    now?: number;
+  }):
+    | { status: "ok"; challenge: WebAuthnChallengeRecord }
+    | { status: "missing" | "expired" | "purpose" | "device" } {
+    const now = input.now ?? this.now();
+    return this.tx(() => {
+      const row = this.sql
+        .exec<WebAuthnChallengeRow>(
+          "SELECT * FROM webauthn_challenges WHERE challenge = ?",
+          input.challenge,
+        )
+        .toArray()[0];
+      if (!row) return { status: "missing" as const };
+      this.sql.exec("DELETE FROM webauthn_challenges WHERE id = ?", row.id);
+      if (row.expires_at <= now) return { status: "expired" as const };
+      if (row.purpose !== input.purpose) return { status: "purpose" as const };
+      if (input.purpose === "register" && row.device_id !== input.deviceId) {
+        return { status: "device" as const };
+      }
+      if (input.purpose === "signin" && row.device_id !== null) {
+        return { status: "purpose" as const };
+      }
+      return { status: "ok" as const, challenge: rowToWebAuthnChallenge(row) };
     });
   }
 

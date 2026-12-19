@@ -1,4 +1,10 @@
 import type {
+  AuthenticationResponseJSON,
+  PublicKeyCredentialCreationOptionsJSON,
+  PublicKeyCredentialRequestOptionsJSON,
+  RegistrationResponseJSON,
+} from "@simplewebauthn/browser";
+import type {
   ApiApproval,
   ApiApprovalDecision,
   ApiBlocked,
@@ -42,6 +48,13 @@ export interface LiveDevice {
   lastSeenAt: number | null;
   revokedAt: number | null;
   current?: boolean;
+}
+
+export interface LivePasskey {
+  id: string;
+  name: string;
+  createdAt: number;
+  lastUsedAt: number | null;
 }
 
 export interface LiveInvite {
@@ -104,6 +117,21 @@ export interface LiveTransport {
   createInvite(): Promise<LiveInvite>;
   revokeDevice(deviceId: string): Promise<{ device: LiveDevice }>;
   logout(): Promise<{ ok: true }>;
+  passkeyAvailable(): Promise<{ available: boolean }>;
+  beginPasskeySignIn(): Promise<{ options: PublicKeyCredentialRequestOptionsJSON }>;
+  finishPasskeySignIn(
+    response: AuthenticationResponseJSON,
+    label?: string,
+  ): Promise<{ device: LiveDevice }>;
+  listPasskeys(): Promise<{ passkeys: LivePasskey[] }>;
+  beginPasskeyRegistration(
+    name?: string,
+  ): Promise<{ options: PublicKeyCredentialCreationOptionsJSON }>;
+  finishPasskeyRegistration(
+    response: RegistrationResponseJSON,
+    name?: string,
+  ): Promise<{ passkey: LivePasskey }>;
+  deletePasskey(passkeyId: string): Promise<{ deleted: boolean }>;
   getMachines(): Promise<MachineListResponse>;
   createPairingCode(): Promise<PairingCodeResponse>;
   renameMachine(machineId: string, name: string): Promise<MachineResponse>;
@@ -377,6 +405,53 @@ export class LiveClient implements LiveTransport {
 
   logout(): Promise<{ ok: true }> {
     return this.request("/api/auth/logout", { method: "POST" });
+  }
+
+  passkeyAvailable(): Promise<{ available: boolean }> {
+    return this.request("/api/auth/passkey/available");
+  }
+
+  beginPasskeySignIn(): Promise<{ options: PublicKeyCredentialRequestOptionsJSON }> {
+    return this.request("/api/auth/passkey/signin/options", { method: "POST" });
+  }
+
+  finishPasskeySignIn(
+    response: AuthenticationResponseJSON,
+    label?: string,
+  ): Promise<{ device: LiveDevice }> {
+    return this.request("/api/auth/passkey/signin/verify", {
+      method: "POST",
+      body: this.jsonBody({ response, label }),
+    });
+  }
+
+  listPasskeys(): Promise<{ passkeys: LivePasskey[] }> {
+    return this.request("/api/auth/passkeys");
+  }
+
+  beginPasskeyRegistration(
+    name?: string,
+  ): Promise<{ options: PublicKeyCredentialCreationOptionsJSON }> {
+    return this.request("/api/auth/passkeys/register/options", {
+      method: "POST",
+      body: this.jsonBody({ name }),
+    });
+  }
+
+  finishPasskeyRegistration(
+    response: RegistrationResponseJSON,
+    name?: string,
+  ): Promise<{ passkey: LivePasskey }> {
+    return this.request("/api/auth/passkeys/register/verify", {
+      method: "POST",
+      body: this.jsonBody({ response, name }),
+    });
+  }
+
+  deletePasskey(passkeyId: string): Promise<{ deleted: boolean }> {
+    return this.request(`/api/auth/passkeys/${encodeURIComponent(passkeyId)}`, {
+      method: "DELETE",
+    });
   }
 
   getMachines(): Promise<MachineListResponse> {

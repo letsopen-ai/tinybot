@@ -7,6 +7,7 @@ export const HUB_INSTANCE_NAME = "hub";
 export const DEVICE_COOKIE_NAME = "__Host-tinybot_session";
 export const DEVICE_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 365;
 const COOKIE_VERSION = "v1";
+const MAX_DEVICE_LABEL_LENGTH = 64;
 
 export function getHub(env: Env): DurableObjectStub<HubDO> {
   return env.HUB.get(env.HUB.idFromName(HUB_INSTANCE_NAME));
@@ -65,6 +66,52 @@ export async function hashDeviceToken(token: string): Promise<string> {
 export interface AuthenticatedDevice {
   device: DeviceRecord;
   token: string;
+}
+
+export function publicDevice(device: DeviceRecord): {
+  id: string;
+  label: string;
+  createdAt: number;
+  lastSeenAt: number | null;
+  revokedAt: number | null;
+} {
+  return {
+    id: device.id,
+    label: device.label,
+    createdAt: device.createdAt,
+    lastSeenAt: device.lastSeenAt,
+    revokedAt: device.revokedAt,
+  };
+}
+
+export function cleanDeviceLabel(value: unknown): string {
+  if (typeof value !== "string") {
+    return "Device";
+  }
+  const cleaned = value
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .trim()
+    .slice(0, MAX_DEVICE_LABEL_LENGTH);
+  return cleaned || "Device";
+}
+
+/**
+ * Creates a normal device row and signed device cookie. Passkey sign-in uses
+ * this same path as the setup link and invites.
+ */
+export async function issueDevice(
+  env: Env,
+  label: string,
+): Promise<{ device: DeviceRecord; setCookie: string } | null> {
+  const token = newDeviceToken();
+  const tokenHash = await hashDeviceToken(token);
+  const hub = getHub(env);
+  const device = await hub.createDevice({ label, tokenHash });
+  const setCookie = await createSessionCookie(env, token);
+  if (!setCookie) {
+    return null;
+  }
+  return { device, setCookie };
 }
 
 /**

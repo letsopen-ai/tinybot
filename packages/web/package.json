@@ -13,6 +13,7 @@
   "dependencies": {
     "@json-render/core": "^0.24.0",
     "@json-render/react": "^0.24.0",
+    "@simplewebauthn/browser": "14.2.0",
     "@tinybot/protocol": "workspace:*",
     "clsx": "^2.1.1",
     "react": "^19.3.1",
