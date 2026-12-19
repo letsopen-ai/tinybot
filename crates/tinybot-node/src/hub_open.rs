@@ -6,6 +6,7 @@
 //! starts the platform's URL handler directly: no shell, no command string, and
 //! the validated URL as a single argument.
 
+use std::io;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
@@ -35,13 +36,46 @@ impl UrlOpener for SystemUrlOpener {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        match command.spawn() {
-            Ok(_child) => Ok(()),
+        let label = format!("tinyBot could not finish opening {url}");
+        match spawn_and_reap(command, &label, |message| eprintln!("{message}")) {
+            Ok(_pid) => Ok(()),
             Err(err) => Err(format!(
                 "Could not open {url} in the browser: {err}. Open it yourself, or check the Hub address in the tinyBot web app."
             )),
         }
     }
+}
+
+/// Starts `command` and hands the child to a short-lived named thread that
+/// waits for it. The calling thread never waits, and no zombie stays behind for
+/// the rest of the app's life. A non-zero exit is reported through `report` and
+/// never reaches the tray.
+fn spawn_and_reap(
+    mut command: Command,
+    label: &str,
+    report: impl Fn(String) + Send + Sync + 'static,
+) -> io::Result<u32> {
+    let mut child = command.spawn()?;
+    let pid = child.id();
+    let label = label.to_string();
+    let report: Arc<dyn Fn(String) + Send + Sync> = Arc::new(report);
+    let thread_label = label.clone();
+    let thread_report = Arc::clone(&report);
+    let spawned = std::thread::Builder::new()
+        .name("tinybot-open-hub".to_string())
+        .spawn(move || match child.wait() {
+            Ok(status) if status.success() => {}
+            Ok(status) => thread_report(format!("{thread_label}: the opener exited with {status}")),
+            Err(err) => thread_report(format!(
+                "{thread_label}: could not wait for the opener: {err}"
+            )),
+        });
+    if let Err(err) = spawned {
+        // Nothing waits on the child then, but the browser still opened; a new
+        // thread is a far bigger problem than one unreaped child.
+        report(format!("{label}: could not start the reaper thread: {err}"));
+    }
+    Ok(pid)
 }
 
 /// The opener for this platform: `/usr/bin/open` on macOS, the URL handler on
@@ -151,5 +185,83 @@ mod tests {
             .open("javascript:alert(1)")
             .expect_err("must refuse");
         assert!(err.contains("not a valid http(s) address"), "{err}");
+    }
+
+    #[cfg(unix)]
+    fn child_is_gone(pid: u32) -> bool {
+        // A zombie still answers a signal-0 probe, so this is only true once
+        // the reaper thread has collected the child.
+        let probe = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        probe == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    }
+
+    #[cfg(unix)]
+    fn wait_until_gone(pid: u32) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if child_is_gone(pid) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("child {pid} was never reaped");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_spawned_opener_child_is_reaped_off_the_calling_thread() {
+        let logged = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut command = Command::new("/bin/sh");
+        // A harmless stand-in for the browser: it runs for a moment and exits.
+        command
+            .arg("-c")
+            .arg("sleep 1; exit 7")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let sink = Arc::clone(&logged);
+        let started = std::time::Instant::now();
+        let pid = spawn_and_reap(command, "test opener", move |message| {
+            sink.lock().expect("log").push(message);
+        })
+        .expect("spawn");
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(500),
+            "the caller waited for the child: {:?}",
+            started.elapsed()
+        );
+
+        // The named reaper thread ends the child, so no zombie is left behind.
+        wait_until_gone(pid);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while logged.lock().expect("log").is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let messages = logged.lock().expect("log").clone();
+        assert_eq!(messages.len(), 1, "one failure report: {messages:?}");
+        assert!(messages[0].contains("exited with"), "{messages:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_clean_opener_exit_is_reaped_without_a_report() {
+        let logged = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&logged);
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg("exit 0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let pid = spawn_and_reap(command, "test opener", move |message| {
+            sink.lock().expect("log").push(message);
+        })
+        .expect("spawn");
+        wait_until_gone(pid);
+        assert!(
+            logged.lock().expect("log").is_empty(),
+            "a clean exit is not reported"
+        );
     }
 }
