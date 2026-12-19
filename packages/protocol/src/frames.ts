@@ -3,7 +3,7 @@ import { z } from "zod";
 /**
  * The 10 thin-envelope frame types defined by design v7 §6.4.
  *
- * Explicitly excluded by design: settings mutation, allowlist editing,
+ * Explicitly excluded by design: settings mutation, local rule editing,
  * resume-from-pause, telemetry toggles, and package installation frames.
  */
 export const FRAME_TYPES = [

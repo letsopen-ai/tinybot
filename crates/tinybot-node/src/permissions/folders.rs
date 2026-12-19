@@ -1,95 +1,63 @@
-//! Folder authorization: `alias:/relative-path`, canonical path checks,
-//! symlink/`..`/prefix-escape defeat, non-existent write targets, and the
-//! credential-directory hard reject (v7 §5.2, §5.3, §9.1).
+//! Local file paths under the v1 deny-list model (owner decision,
+//! 19 December 2026): any absolute path or `~/` path is accepted unless it is
+//! inside a denied folder, checked after resolving symlinks, `..`, letter case
+//! and not-yet-existing targets. tinyBot's own data folder is a fixed rule
+//! that the file tools always refuse.
 
-use std::collections::VecDeque;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use super::settings::{FolderMode, FolderSettings};
+use super::settings::Settings;
 
-/// Home-relative paths that must never be read, written, used as a working
-/// directory, or encompassed by an authorized root (v7 §5.2, §9.1; G-agent).
-pub const CREDENTIAL_HOME_RELATIVE_PATHS: &[&str] = &[
-    ".ssh",
-    ".codex",
-    ".claude",
-    ".claude.json",
-    ".aws",
-    ".gnupg",
-    ".kube",
-    ".docker",
-    ".config/gh",
-    ".config/gcloud",
-    ".config/op",
-    "Library/Keychains",
-    "Library/Application Support/1Password",
-];
+const FORBIDDEN_TAIL: &str = "Do not look for another way around it.";
 
-/// Absolute system paths that must never be accessed through a folder.
-pub const CREDENTIAL_SYSTEM_PATHS: &[&str] = &["/Library/Keychains", "/etc/ssh"];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FolderAccess {
-    Read,
-    Write,
+/// Standard refusal wording for every deny-list decision.
+pub fn forbidden(reason: &str) -> String {
+    format!("The user has forbidden {reason} on this computer. {FORBIDDEN_TAIL}")
 }
 
-#[derive(Debug, Clone)]
-struct AuthorizedRoot {
-    canonical: PathBuf,
-    mode: FolderMode,
+fn case_insensitive_paths() -> bool {
+    cfg!(any(target_os = "macos", target_os = "windows"))
 }
 
-/// Computes credential paths for `home_dir` in both lexical and canonical
-/// forms, so non-existent `~/.codex`/`~/.ssh` and macOS `/var` -> `/private/var`
-/// style paths are both covered.
-pub fn credential_roots(home_dir: Option<&Path>) -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    if let Some(home) = home_dir {
-        let mut homes = vec![home.to_path_buf()];
-        if let Ok(canonical_home) = fs::canonicalize(home)
-            && canonical_home != home
-        {
-            homes.push(canonical_home);
-        }
-        for home_variant in homes {
-            for relative in CREDENTIAL_HOME_RELATIVE_PATHS {
-                let candidate = home_variant.join(relative);
-                if let Ok(canonical) = fs::canonicalize(&candidate)
-                    && canonical != candidate
-                {
-                    roots.push(canonical);
-                }
-                roots.push(candidate);
-            }
-        }
+fn os_str_eq(left: &OsStr, right: &OsStr) -> bool {
+    if case_insensitive_paths() {
+        left.to_string_lossy().to_lowercase() == right.to_string_lossy().to_lowercase()
+    } else {
+        left == right
     }
-    for system_path in CREDENTIAL_SYSTEM_PATHS {
-        let path = PathBuf::from(system_path);
-        if let Ok(canonical) = fs::canonicalize(&path)
-            && canonical != path
-        {
-            roots.push(canonical);
-        }
-        roots.push(path);
-    }
-    roots
 }
 
-/// Rejects a path equal to, inside, or an ancestor of a credential directory.
-pub fn reject_credential_path(candidate: &Path, home_dir: Option<&Path>) -> Result<(), String> {
-    for protected in credential_roots(home_dir) {
-        if candidate.starts_with(&protected) || protected.starts_with(candidate) {
-            return Err(
-                "credential directory hard reject: path overlaps a protected credential directory"
-                    .to_string(),
-            );
-        }
+pub fn names_equal(left: &str, right: &str) -> bool {
+    if case_insensitive_paths() {
+        left.to_lowercase() == right.to_lowercase()
+    } else {
+        left == right
     }
-    Ok(())
+}
+
+fn path_starts_with_case(path: &Path, root: &Path) -> bool {
+    let path_components: Vec<&OsStr> = path.components().map(|c| c.as_os_str()).collect();
+    let root_components: Vec<&OsStr> = root.components().map(|c| c.as_os_str()).collect();
+    if root_components.len() > path_components.len() {
+        return false;
+    }
+    root_components
+        .iter()
+        .zip(path_components.iter())
+        .all(|(left, right)| os_str_eq(left, right))
+}
+
+pub fn paths_equal(left: &Path, right: &Path) -> bool {
+    let left_components: Vec<&OsStr> = left.components().map(|c| c.as_os_str()).collect();
+    let right_components: Vec<&OsStr> = right.components().map(|c| c.as_os_str()).collect();
+    left_components.len() == right_components.len()
+        && left_components
+            .iter()
+            .zip(right_components.iter())
+            .all(|(a, b)| os_str_eq(a, b))
 }
 
 fn expand_home(raw: &str, home_dir: Option<&Path>) -> Result<PathBuf, String> {
@@ -105,41 +73,15 @@ fn expand_home(raw: &str, home_dir: Option<&Path>) -> Result<PathBuf, String> {
     }
     let path = PathBuf::from(raw);
     if !path.is_absolute() {
-        return Err("folder path must be absolute or start with ~/".to_string());
+        return Err("path must be absolute or start with ~/".to_string());
     }
     Ok(path)
-}
-
-fn resolve_authorized_roots(
-    folders: &[FolderSettings],
-    home_dir: Option<&Path>,
-) -> Vec<AuthorizedRoot> {
-    let mut roots = Vec::new();
-    for folder in folders {
-        let Ok(expanded) = expand_home(&folder.path, home_dir) else {
-            continue;
-        };
-        let Ok(canonical) = canonicalize_deepest_existing_ancestor(&expanded) else {
-            continue;
-        };
-        if !canonical.is_dir() {
-            continue;
-        }
-        if reject_credential_path(&canonical, home_dir).is_err() {
-            continue;
-        }
-        roots.push(AuthorizedRoot {
-            canonical,
-            mode: folder.mode,
-        });
-    }
-    roots
 }
 
 /// Finds the real on-disk spelling for an existing canonical path by reading
 /// parent directories. `canonicalize` preserves the caller's letter case on
 /// case-insensitive filesystems, so e.g. `proj/PRIVATE` can otherwise compare
-/// as different from the actual read-only `proj/private` directory.
+/// as different from the actual `proj/private` directory.
 fn real_on_disk_path(canonical: &Path) -> PathBuf {
     let mut real = PathBuf::new();
     for component in canonical.components() {
@@ -186,7 +128,7 @@ fn real_on_disk_path(canonical: &Path) -> PathBuf {
 
 /// Resolves the deepest existing ancestor and rewrites its components to their
 /// real on-disk names, then appends the (not yet existing) tail unchanged.
-fn canonicalize_deepest_existing_ancestor(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn canonicalize_deepest_existing_ancestor(path: &Path) -> Result<PathBuf, String> {
     let mut tail: Vec<OsString> = Vec::new();
     let mut current = path.to_path_buf();
     loop {
@@ -216,27 +158,6 @@ fn canonicalize_deepest_existing_ancestor(path: &Path) -> Result<PathBuf, String
     Ok(real)
 }
 
-fn validate_relative_segments(raw_relative: &str) -> Result<(), String> {
-    if raw_relative.contains('\0') {
-        return Err("path contains a NUL byte".to_string());
-    }
-    if raw_relative.contains('\\') {
-        return Err("backslash path separators are rejected".to_string());
-    }
-    for component in Path::new(raw_relative).components() {
-        match component {
-            Component::Normal(_) | Component::CurDir => {}
-            Component::ParentDir => {
-                return Err("path traversal ('..') is rejected".to_string());
-            }
-            Component::RootDir | Component::Prefix(_) => {
-                return Err("absolute path after folder alias is rejected".to_string());
-            }
-        }
-    }
-    Ok(())
-}
-
 #[derive(Debug, Clone)]
 enum OwnedComponent {
     Prefix(OsString),
@@ -260,9 +181,10 @@ fn owned_components(path: &Path) -> Vec<OwnedComponent> {
 
 /// Resolves symlinks while allowing the tail of the path to not exist yet.
 /// `..` is never appended blindly; every remaining lexical component is
-/// checked after symlink resolution so dangling symlinks cannot escape a root.
+/// checked after symlink resolution so dangling symlinks cannot hide behind an
+/// unresolved parent.
 fn resolve_components(start: PathBuf, components: Vec<OwnedComponent>) -> Result<PathBuf, String> {
-    let mut queue: VecDeque<OwnedComponent> = components.into_iter().collect();
+    let mut queue: std::collections::VecDeque<OwnedComponent> = components.into_iter().collect();
     let mut current = start;
     let mut symlink_count = 0usize;
 
@@ -344,118 +266,201 @@ fn matches_alias_ref(input: &str) -> Option<(&str, &str)> {
     Some((alias, relative))
 }
 
-fn resolve_input_components(
-    folders: &[FolderSettings],
-    home_dir: Option<&Path>,
-    raw_path: &str,
-) -> Result<PathBuf, String> {
-    if raw_path.trim().is_empty() || raw_path.contains('\0') {
+/// Resolves any absolute path or `~/` path, following symlinks, removing `..`
+/// and matching the real on-disk letter case. The old `alias:/path` form gets
+/// a short error showing the new form.
+pub fn resolve_user_path(raw: &str, home_dir: Option<&Path>) -> Result<PathBuf, String> {
+    if raw.trim().is_empty() || raw.contains('\0') {
         return Err("path must be a non-empty string without NUL bytes".to_string());
     }
-    if raw_path == "~" || raw_path.starts_with("~/") || raw_path.starts_with("~\\") {
-        let expanded = expand_home(raw_path, home_dir)?;
-        return resolve_components(PathBuf::new(), owned_components(&expanded));
+    if raw == "~" || raw.starts_with("~/") || raw.starts_with("~\\") {
+        let expanded = expand_home(raw, home_dir)?;
+        let resolved = resolve_components(PathBuf::new(), owned_components(&expanded))?;
+        return canonicalize_deepest_existing_ancestor(&resolved);
     }
-    if Path::new(raw_path).is_absolute() {
-        return resolve_components(PathBuf::new(), owned_components(Path::new(raw_path)));
+    if Path::new(raw).is_absolute() {
+        let resolved = resolve_components(PathBuf::new(), owned_components(Path::new(raw)))?;
+        return canonicalize_deepest_existing_ancestor(&resolved);
     }
-
-    let Some((alias, raw_relative)) = matches_alias_ref(raw_path) else {
-        return Err(format!(
-            "path '{raw_path}' must be an absolute path or use alias:/relative-path"
-        ));
-    };
-    let folder = folders
-        .iter()
-        .find(|entry| entry.alias == alias)
-        .ok_or_else(|| format!("unknown folder alias '{alias}'"))?;
-    validate_relative_segments(raw_relative)?;
-    let expanded_root = expand_home(&folder.path, home_dir)?;
-    let canonical_root = canonicalize_deepest_existing_ancestor(&expanded_root)
-        .map_err(|err| format!("authorized root for folder '{alias}' cannot be resolved: {err}"))?;
-    if !canonical_root.is_dir() {
-        return Err(format!(
-            "authorized root for folder '{alias}' is not a directory"
-        ));
+    if matches_alias_ref(raw).is_some() {
+        return Err(
+            "alias:/path is no longer supported. Use an absolute path or a ~/ path instead, for example ~/Documents/notes.txt."
+                .to_string(),
+        );
     }
-    reject_credential_path(&canonical_root, home_dir)?;
-
-    let relative_components = owned_components(Path::new(raw_relative));
-    resolve_components(canonical_root, relative_components)
+    Err(
+        "path must be an absolute path or start with ~/, for example ~/Documents/notes.txt."
+            .to_string(),
+    )
 }
 
-/// Authorizes a path for read or write against the configured folders.
-///
-/// Read and write modes are checked separately. Targets that do not exist yet
-/// are resolved through their existing ancestors and any symlinks in them, so
-/// writes cannot escape via a dangling or intermediate symlink.
-pub fn authorize_path(
-    folders: &[FolderSettings],
+/// Resolves an argument or wrapper word as a path against the actual working
+/// folder when it is relative. Absolute and `~/` paths use the same resolver.
+pub fn resolve_path_from(
+    raw: &str,
     home_dir: Option<&Path>,
+    base_dir: &Path,
+) -> Result<PathBuf, String> {
+    if raw.is_empty() || raw.contains('\0') {
+        return Err("path is empty or contains NUL".to_string());
+    }
+    if raw == "~" || raw.starts_with("~/") || raw.starts_with("~\\") || Path::new(raw).is_absolute()
+    {
+        return resolve_user_path(raw, home_dir);
+    }
+    let joined = base_dir.join(raw);
+    let resolved = resolve_components(PathBuf::new(), owned_components(&joined))?;
+    canonicalize_deepest_existing_ancestor(&resolved)
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedDeniedPath {
+    pub resolved: PathBuf,
+    pub patterns: Vec<String>,
+}
+
+/// Resolves the visible denied folder entries for matching and wrapper text.
+pub fn resolved_denied_paths(deny: &[String], home_dir: Option<&Path>) -> Vec<ResolvedDeniedPath> {
+    let mut roots = Vec::new();
+    for entry in deny {
+        let Ok(expanded) = expand_home(entry, home_dir) else {
+            continue;
+        };
+        let resolved =
+            canonicalize_deepest_existing_ancestor(&expanded).unwrap_or_else(|_| expanded.clone());
+        let mut patterns = vec![entry.clone(), expanded.to_string_lossy().into_owned()];
+        let resolved_text = resolved.to_string_lossy().into_owned();
+        if !patterns.contains(&resolved_text) {
+            patterns.push(resolved_text);
+        }
+        roots.push(ResolvedDeniedPath { resolved, patterns });
+    }
+    roots
+}
+
+pub fn denied_path_reason(
+    resolved: &Path,
+    deny: &[String],
+    home_dir: Option<&Path>,
+) -> Option<String> {
+    for root in resolved_denied_paths(deny, home_dir) {
+        if path_starts_with_case(resolved, &root.resolved) {
+            return Some(forbidden(
+                "opening a path inside a folder on the denied list",
+            ));
+        }
+    }
+    None
+}
+
+/// The shared small check used by file tools, command arguments and wrapper
+/// words: tinyBot's own data folder is always refused, and the visible deny
+/// list is checked after path resolution.
+pub fn path_denied_reason(
+    resolved: &Path,
+    settings: &Settings,
+    home_dir: Option<&Path>,
+    config_dir: Option<&Path>,
+) -> Option<String> {
+    if let Some(config_dir) = config_dir {
+        let data_dir = data_dir_resolved(config_dir);
+        if path_starts_with_case(resolved, &data_dir) {
+            return Some(forbidden(
+                "access to tinyBot's own data folder, which holds its key and settings",
+            ));
+        }
+    }
+    denied_path_reason(resolved, &settings.files.deny, home_dir)
+}
+
+fn data_dir_resolved(config_dir: &Path) -> PathBuf {
+    canonicalize_deepest_existing_ancestor(config_dir).unwrap_or_else(|_| config_dir.to_path_buf())
+}
+
+/// Authorizes a file tool path under the Files switch and deny list. When
+/// `config_dir` is given, tinyBot's own data folder is always refused by a
+/// fixed rule that the user cannot remove.
+pub fn authorize_file_path(
+    settings: &Settings,
+    home_dir: Option<&Path>,
+    config_dir: Option<&Path>,
     raw_path: &str,
-    access: FolderAccess,
     must_exist: bool,
     require_dir: bool,
 ) -> Result<PathBuf, String> {
-    let resolved = resolve_input_components(folders, home_dir, raw_path)?;
-    let resolved = canonicalize_deepest_existing_ancestor(&resolved)?;
-    reject_credential_path(&resolved, home_dir)?;
+    let resolved = resolve_user_path(raw_path, home_dir)?;
+    if let Some(reason) = path_denied_reason(&resolved, settings, home_dir, config_dir) {
+        return Err(reason);
+    }
 
     if must_exist {
         let metadata = fs::metadata(&resolved)
-            .map_err(|err| format!("path {raw_path} is not accessible: {err}"))?;
+            .map_err(|err| format!("path '{raw_path}' is not accessible: {err}"))?;
         if require_dir && !metadata.is_dir() {
-            return Err(format!("path {raw_path} is not a directory"));
+            return Err(format!("path '{raw_path}' is not a directory"));
         }
     } else if require_dir {
         let metadata = fs::metadata(&resolved)
-            .map_err(|err| format!("path {raw_path} is not accessible: {err}"))?;
+            .map_err(|err| format!("path '{raw_path}' is not accessible: {err}"))?;
         if !metadata.is_dir() {
-            return Err(format!("path {raw_path} is not a directory"));
+            return Err(format!("path '{raw_path}' is not a directory"));
         }
     }
-
-    let roots = resolve_authorized_roots(folders, home_dir);
-    if roots.is_empty() {
-        return Err("no authorized folder root is currently valid".to_string());
-    }
-
-    let mut matches: Vec<&AuthorizedRoot> = roots
-        .iter()
-        .filter(|root| resolved.starts_with(&root.canonical))
-        .collect();
-    if matches.is_empty() {
-        return Err(format!(
-            "path {raw_path} is outside every authorized folder"
-        ));
-    }
-
-    let max_depth = matches
-        .iter()
-        .map(|root| root.canonical.components().count())
-        .max()
-        .unwrap_or(0);
-    matches.retain(|root| root.canonical.components().count() == max_depth);
-
-    match access {
-        FolderAccess::Read => Ok(resolved),
-        FolderAccess::Write => {
-            if matches.iter().any(|root| root.mode != FolderMode::Rw) {
-                return Err(format!(
-                    "folder containing {raw_path} is read-only for write access"
-                ));
-            }
-            Ok(resolved)
-        }
-    }
+    Ok(resolved)
 }
 
-/// Convenience wrapper for `run_exec`'s `cwd` and agent `cwd`: must be an
-/// existing directory inside an `rw` folder.
-pub fn authorize_rw_directory(
-    folders: &[FolderSettings],
+/// Authorizes a working folder for `run_exec`, Codex or Claude: any existing
+/// directory that is not inside a denied folder.
+pub fn authorize_working_directory(
+    settings: &Settings,
     home_dir: Option<&Path>,
     raw_path: &str,
 ) -> Result<PathBuf, String> {
-    authorize_path(folders, home_dir, raw_path, FolderAccess::Write, true, true)
+    let resolved = resolve_user_path(raw_path, home_dir)?;
+    if let Some(reason) = denied_path_reason(&resolved, &settings.files.deny, home_dir) {
+        return Err(reason);
+    }
+    let metadata = fs::metadata(&resolved)
+        .map_err(|err| format!("working folder '{raw_path}' is not accessible: {err}"))?;
+    if !metadata.is_dir() {
+        return Err(format!("working folder '{raw_path}' is not a directory"));
+    }
+    Ok(resolved)
+}
+
+pub fn looks_like_path(value: &str) -> bool {
+    value == "~"
+        || value.starts_with("~/")
+        || value.starts_with("~\\")
+        || Path::new(value).is_absolute()
+}
+
+/// Refuses a command argument that resolves into a denied folder or tinyBot's
+/// own data folder. Relative arguments are resolved against the actual working
+/// folder, and the value after `=` is checked too.
+pub fn check_argument_path(
+    settings: &Settings,
+    home_dir: Option<&Path>,
+    cwd: &Path,
+    config_dir: Option<&Path>,
+    argument: &str,
+) -> Result<(), String> {
+    let mut candidates: Vec<&str> = Vec::new();
+    if !argument.is_empty() {
+        candidates.push(argument);
+    }
+    if let Some((_, value)) = argument.split_once('=')
+        && !value.is_empty()
+    {
+        candidates.push(value);
+    }
+    for candidate in candidates {
+        let Ok(resolved) = resolve_path_from(candidate, home_dir, cwd) else {
+            continue;
+        };
+        if let Some(reason) = path_denied_reason(&resolved, settings, home_dir, config_dir) {
+            return Err(reason);
+        }
+    }
+    Ok(())
 }

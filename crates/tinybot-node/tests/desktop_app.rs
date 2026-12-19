@@ -22,8 +22,8 @@ use tinybot_node::desktop::{
 use tinybot_node::identity::{FileKeyStore, KeyStore, NodeIdentity};
 use tinybot_node::pairing::PairedCredentials;
 use tinybot_node::permissions::settings::{
-    AgentsSettings, FolderMode, FolderSettings, LimitsSettings, RunSettings, ScreenSettings,
-    Settings, load_settings, write_settings_atomic,
+    AgentsSettings, CommandsSettings, FilesSettings, LimitsSettings, ScreenSettings, Settings,
+    load_settings, write_settings_atomic,
 };
 use tinybot_node::picker::FolderPicker;
 use tinybot_node::proxy::ProxyMode;
@@ -745,24 +745,16 @@ async fn stop_kills_running_command_agent_and_fake_screen_driver_then_resume_res
         ),
     );
 
+    let project_path = project.to_string_lossy().into_owned();
     let settings = Settings {
         limits: LimitsSettings { concurrency: 5 },
         screen: ScreenSettings { enabled: true },
-        folders: vec![FolderSettings {
-            alias: "proj".to_string(),
-            path: project.to_string_lossy().into_owned(),
-            mode: FolderMode::Rw,
-        }],
-        run: RunSettings {
-            enabled: true,
-            allow: vec!["slowcmd".to_string()],
-            timeout_min: 10,
-        },
         agents: AgentsSettings {
             codex: true,
             claude: false,
             timeout_min: 30,
         },
+        ..Default::default()
     };
     write_settings_atomic(&paths.settings_path, &settings).expect("write settings");
 
@@ -819,7 +811,7 @@ async fn stop_kills_running_command_agent_and_fake_screen_driver_then_resume_res
             "bot_c198_cmd",
             Some("Sunny"),
             "run_exec",
-            json!({"cmd": "slowcmd", "args": [], "cwd": "proj:/"}),
+            json!({"cmd": "slowcmd", "args": [], "cwd": project_path}),
         ),
     )
     .await;
@@ -831,7 +823,7 @@ async fn stop_kills_running_command_agent_and_fake_screen_driver_then_resume_res
             "bot_c198_codex",
             Some("Pip"),
             "agent_codex",
-            json!({"task": "say hi", "cwd": "proj:/"}),
+            json!({"task": "say hi", "cwd": project_path}),
         ),
     )
     .await;
@@ -909,7 +901,7 @@ async fn stop_kills_running_command_agent_and_fake_screen_driver_then_resume_res
             "run:while-paused-cmd",
             "sunny",
             "run_exec",
-            json!({"cmd": "slowcmd", "args": [], "cwd": "proj:/"}),
+            json!({"cmd": "slowcmd", "args": [], "cwd": project_path}),
         ),
     )
     .await;
@@ -971,7 +963,7 @@ async fn stop_kills_running_command_agent_and_fake_screen_driver_then_resume_res
             "run:quit",
             "sunny",
             "run_exec",
-            json!({"cmd": "slowcmd", "args": [], "cwd": "proj:/"}),
+            json!({"cmd": "slowcmd", "args": [], "cwd": project_path}),
         ),
     )
     .await;
@@ -1022,28 +1014,42 @@ async fn each_setting_is_saved_by_atomic_writer_and_takes_effect() {
     assert!(!initial.autostart_enabled);
     assert!(initial.codex_found);
     assert!(initial.claude_found);
-    let empty = app.tools_snapshot();
-    assert!(empty.tools.is_empty(), "all groups must start off");
+    assert!(initial.settings.files.enabled);
+    assert!(initial.settings.commands.enabled);
+    assert!(!initial.settings.screen.enabled);
+    assert!(!initial.settings.agents.codex && !initial.settings.agents.claude);
+    assert!(
+        paths.settings_path.is_file(),
+        "fresh install must write settings.toml"
+    );
+    let default_names: Vec<String> = app
+        .tools_snapshot()
+        .tools
+        .into_iter()
+        .map(|tool| tool.def.name)
+        .collect();
+    for expected in ["fs_list", "fs_read", "fs_write", "run_exec"] {
+        assert!(
+            default_names.contains(&expected.to_string()),
+            "defaults should include {expected}: {default_names:?}"
+        );
+    }
+    assert!(!default_names.contains(&"agent_codex".to_string()));
+    assert!(!default_names.contains(&"agent_claude".to_string()));
 
-    let folder_ro = paths.config_dir.join("folder-ro");
-    let folder_rw = paths.config_dir.join("folder-rw");
-    fs::create_dir_all(&folder_ro).expect("ro folder");
-    fs::create_dir_all(&folder_rw).expect("rw folder");
-
-    // Screen, a read-only folder, enabled commands with no allowed names,
+    // Screen on, Files on with a denied folder, Commands on with a denied name,
     // Codex on and Claude off.
     let first = Settings {
         limits: LimitsSettings { concurrency: 2 },
         screen: ScreenSettings { enabled: true },
-        folders: vec![FolderSettings {
-            alias: "docs".to_string(),
-            path: folder_ro.to_string_lossy().into_owned(),
-            mode: FolderMode::Ro,
-        }],
-        run: RunSettings {
+        files: FilesSettings {
             enabled: true,
-            allow: Vec::new(),
-            timeout_min: 10,
+            deny: vec!["~/secrets".to_string()],
+        },
+        commands: CommandsSettings {
+            enabled: true,
+            deny: vec!["rm".to_string()],
+            timeout_min: 15,
         },
         agents: AgentsSettings {
             codex: true,
@@ -1062,11 +1068,9 @@ async fn each_setting_is_saved_by_atomic_writer_and_takes_effect() {
         .into_iter()
         .map(|tool| tool.def.name)
         .collect();
-    assert!(names.contains(&"fs_list".to_string()));
-    assert!(names.contains(&"fs_read".to_string()));
-    assert!(!names.contains(&"fs_write".to_string()));
-    assert!(!names.contains(&"run_exec".to_string()));
-    assert!(names.contains(&"agent_codex".to_string()));
+    for expected in ["fs_list", "fs_read", "fs_write", "run_exec", "agent_codex"] {
+        assert!(names.contains(&expected.to_string()), "{names:?}");
+    }
     assert!(!names.contains(&"agent_claude".to_string()));
     wait_until_async(Duration::from_secs(5), || async {
         app.snapshot().await.screen.state == "ready"
@@ -1083,17 +1087,16 @@ async fn each_setting_is_saved_by_atomic_writer_and_takes_effect() {
         })
         .expect("daemon pid");
 
-    // Read-write folder, allowed command name, Claude on.
+    // Files and Commands off; Claude on while Codex stays on.
     let second = Settings {
-        folders: vec![FolderSettings {
-            alias: "docs".to_string(),
-            path: folder_rw.to_string_lossy().into_owned(),
-            mode: FolderMode::Rw,
-        }],
-        run: RunSettings {
-            enabled: true,
-            allow: vec!["git".to_string()],
-            timeout_min: 10,
+        files: FilesSettings {
+            enabled: false,
+            deny: vec!["~/secrets".to_string()],
+        },
+        commands: CommandsSettings {
+            enabled: false,
+            deny: vec!["rm".to_string()],
+            timeout_min: 15,
         },
         agents: AgentsSettings {
             codex: true,
@@ -1113,12 +1116,14 @@ async fn each_setting_is_saved_by_atomic_writer_and_takes_effect() {
         .into_iter()
         .map(|tool| tool.def.name)
         .collect();
-    assert!(names.contains(&"fs_write".to_string()));
-    assert!(names.contains(&"run_exec".to_string()));
+    for absent in ["fs_list", "fs_read", "fs_write", "run_exec"] {
+        assert!(!names.contains(&absent.to_string()), "{names:?}");
+    }
+    assert!(names.contains(&"agent_codex".to_string()));
     assert!(names.contains(&"agent_claude".to_string()));
 
     // Turn everything back off; the daemon stops too.
-    let third = Settings::default();
+    let third = Settings::all_off();
     app.save_settings(&third, false).expect("save off settings");
     let stored = load_settings(&paths.settings_path);
     assert!(stored.valid);
@@ -1186,6 +1191,100 @@ async fn screen_permission_buttons_call_existing_request_functions_and_refresh()
 }
 
 #[tokio::test]
+async fn fresh_install_writes_defaults_and_old_settings_convert_with_a_one_time_notice() {
+    let (_temp, paths, home, _project, fake_bin, control_dir) = create_paths("convert-ui");
+    let key_store = Arc::new(FileKeyStore::new(paths.config_dir.join("node.key")));
+    let make_app = || {
+        DesktopApp::new(test_config(
+            paths.clone(),
+            key_store.clone(),
+            home.clone(),
+            FakeRequester::granted(),
+            FakeAutostart::new(),
+            FakePicker::new(),
+            Some(default_search_path(&fake_bin)),
+            ScreenHostConfig::new(None, "ai.letsopen.tinybot.test")
+                .with_isolated_home_dir(control_dir.clone()),
+        ))
+    };
+
+    // Fresh install writes defaults with Files and Commands on.
+    let fresh = make_app();
+    assert!(paths.settings_path.is_file());
+    let snap = fresh.snapshot().await;
+    assert!(!snap.settings_broken);
+    assert!(snap.settings.files.enabled);
+    assert!(snap.settings.commands.enabled);
+    assert!(!snap.settings.screen.enabled);
+    assert_eq!(snap.conversion_notice, None);
+    fresh.shutdown().await;
+
+    // Existing old-format file is backed up and converted once, with a
+    // one-time notice in the settings window snapshot.
+    let legacy = r#"[limits]
+concurrency = 3
+
+[screen]
+enabled = true
+
+[[folders]]
+alias = "proj"
+path = "/tmp/proj"
+mode = "rw"
+
+[run]
+enabled = true
+allow = ["git"]
+timeout_min = 12
+
+[agents]
+codex = true
+claude = false
+timeout_min = 25
+"#;
+    fs::create_dir_all(&paths.config_dir).expect("config dir");
+    fs::write(&paths.settings_path, legacy).expect("write old settings");
+    let app = make_app();
+    let first = app.snapshot().await;
+    assert!(!first.settings_broken);
+    assert!(first.settings.screen.enabled);
+    assert!(first.settings.files.enabled);
+    assert!(first.settings.commands.enabled);
+    assert!(first.settings.commands.deny.is_empty());
+    assert_eq!(first.settings.commands.timeout_min, 12);
+    assert_eq!(first.settings.limits.concurrency, 3);
+    assert!(first.settings.agents.codex);
+    assert_eq!(first.settings.agents.timeout_min, 25);
+    let notice = first.conversion_notice.expect("one-time conversion notice");
+    assert!(
+        notice.contains("Bots can now use all files and commands"),
+        "{notice}"
+    );
+    assert!(
+        notice.contains("old folder and command lists no longer apply"),
+        "{notice}"
+    );
+    assert!(notice.contains("settings.toml.v1.bak"), "{notice}");
+    assert!(paths.config_dir.join("settings.toml.v1.bak").is_file());
+    let second = app.snapshot().await;
+    assert_eq!(second.conversion_notice, None, "notice is shown only once");
+
+    // A file that disappears while the app runs closes everything with a clear message.
+    fs::remove_file(&paths.settings_path).expect("remove settings while running");
+    let gone = app.snapshot().await;
+    assert!(gone.settings_broken);
+    assert_eq!(gone.settings, Settings::all_off());
+    assert!(
+        gone.settings_error
+            .unwrap_or_default()
+            .contains("not found"),
+        "missing file needs a clear reason"
+    );
+    assert!(app.tools_snapshot().tools.is_empty());
+    app.shutdown().await;
+}
+
+#[tokio::test]
 async fn broken_settings_are_shown_closed_and_never_overwritten_without_confirmation() {
     let (_temp, paths, home, _project, fake_bin, control_dir) = create_paths("broken");
     let key_store = Arc::new(FileKeyStore::new(paths.config_dir.join("node.key")));
@@ -1211,7 +1310,7 @@ async fn broken_settings_are_shown_closed_and_never_overwritten_without_confirma
     let snapshot = app.snapshot().await;
     assert!(snapshot.settings_broken);
     assert!(snapshot.settings_error.is_some());
-    assert_eq!(snapshot.settings, Settings::default());
+    assert_eq!(snapshot.settings, Settings::all_off());
     assert!(app.tools_snapshot().tools.is_empty());
 
     let desired = Settings {
@@ -1239,7 +1338,7 @@ async fn broken_settings_are_shown_closed_and_never_overwritten_without_confirma
     app.reload_settings();
     let snapshot = app.snapshot().await;
     assert!(snapshot.settings_broken);
-    assert_eq!(snapshot.settings, Settings::default());
+    assert_eq!(snapshot.settings, Settings::all_off());
 
     // Fix it by hand and Reload shows the valid settings.
     write_settings_atomic(&paths.settings_path, &desired).expect("fix settings");

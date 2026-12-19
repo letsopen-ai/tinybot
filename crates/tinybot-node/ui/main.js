@@ -8,6 +8,7 @@
   let busy = false;
   let statusTimer = null;
   let noticesLoaded = false;
+  let showAllFolders = false;
 
   function invoke(command, args) {
     const core = window.__TAURI__ && window.__TAURI__.core;
@@ -138,6 +139,7 @@
     $("pairBtn").disabled = busy;
     $("unpairBtn").disabled = busy;
     $("addFolderBtn").disabled = busy;
+    $("folderToggleBtn").disabled = busy;
     $("addCommandBtn").disabled = busy;
     $("reloadSettingsBtn").disabled = busy;
     $("axBtn").disabled = busy;
@@ -145,6 +147,7 @@
     $("activityRefreshBtn").disabled = busy;
     for (const id of [
       "screenSwitch",
+      "filesSwitch",
       "commandsSwitch",
       "codexSwitch",
       "claudeSwitch",
@@ -158,11 +161,15 @@
     if (!next) return;
     state = next;
     if (next.notice) showError(next.notice);
+    if (next.conversion_notice) {
+      $("conversionNoticeText").textContent = next.conversion_notice;
+      $("conversionNotice").hidden = false;
+    }
     renderHeader();
     renderConnection();
     renderBroken();
     renderScreen();
-    renderFolders();
+    renderFiles();
     renderCommands();
     renderAgents();
     renderLogin();
@@ -227,9 +234,13 @@
     if (!sectionChanged("broken", data)) return;
     const banner = $("brokenBanner");
     banner.hidden = !state.settings_broken;
-    $("brokenReason").textContent = state.settings_broken
-      ? ` ${state.settings_error || "The file is invalid."}`
-      : "";
+    if (state.settings_broken) {
+      const reason = state.settings_error || "The file is invalid.";
+      const end = /[.!?]$/.test(reason) ? "" : ".";
+      $("brokenReason").textContent = ` ${reason}${end}`;
+    } else {
+      $("brokenReason").textContent = "";
+    }
   }
 
   function renderScreen() {
@@ -290,151 +301,82 @@
     }
   }
 
-  function validateAlias(alias) {
-    if (!alias) return "Alias cannot be empty.";
-    if (alias.trim() !== alias || /\s/.test(alias)) return "Alias cannot contain spaces.";
-    if (/[:/\\]/.test(alias)) return "Alias cannot contain ':' or path separators.";
-    return "";
-  }
-
-  function suggestAlias(path, existing) {
-    const parts = String(path).split(/[\\/]/).filter(Boolean);
-    let base = (parts[parts.length - 1] || "folder")
-      .replace(/[^a-zA-Z0-9._-]/g, "-")
-      .replace(/^[-.]+|[-.]+$/g, "");
-    if (!base) base = "folder";
-    if (!existing.includes(base)) return base;
-    for (let i = 2; i < 1000; i += 1) {
-      const candidate = `${base}-${i}`;
-      if (!existing.includes(candidate)) return candidate;
-    }
-    return base;
-  }
-
-  function renderFolders() {
-    const folders = state.settings.folders || [];
-    if (!sectionChanged("folders", folders)) return;
-    $("foldersEmpty").hidden = folders.length > 0;
+  function renderFiles() {
+    const files = (state.settings && state.settings.files) || { enabled: false, deny: [] };
+    const enabled = Boolean(files.enabled);
+    const deny = Array.isArray(files.deny) ? files.deny : [];
+    const data = { enabled, deny, showAllFolders };
+    if (!sectionChanged("files", data)) return;
+    $("filesSwitch").setAttribute("aria-checked", enabled ? "true" : "false");
+    $("filesEmpty").hidden = deny.length > 0;
     const list = $("folderList");
     list.textContent = "";
-    folders.forEach((folder, index) => {
+    list.hidden = deny.length === 0;
+    const visible = showAllFolders ? deny : deny.slice(0, 5);
+    visible.forEach((folderPath, index) => {
       const row = document.createElement("div");
-      row.className = "item folderItem";
+      row.className = "denyRow";
       row.setAttribute("role", "listitem");
-
-      const aliasLabel = document.createElement("label");
-      aliasLabel.className = "sr-only";
-      aliasLabel.htmlFor = `folderAlias-${index}`;
-      aliasLabel.textContent = `Alias for ${folder.path}`;
-      const aliasInput = document.createElement("input");
-      aliasInput.id = `folderAlias-${index}`;
-      aliasInput.className = "folderAlias";
-      aliasInput.type = "text";
-      aliasInput.value = folder.alias;
-      aliasInput.autocomplete = "off";
-      aliasInput.spellcheck = false;
-      aliasInput.setAttribute("aria-label", `Alias for ${folder.path}`);
-      aliasInput.addEventListener("change", () => {
-        const alias = aliasInput.value.trim();
-        const problem = validateAlias(alias);
-        if (problem) {
-          showError(problem);
-          sectionCache.delete("folders");
-          applyState(state);
-          return;
-        }
-        if (folders.some((other, otherIndex) => otherIndex !== index && other.alias === alias)) {
-          showError("That folder alias is already used.");
-          sectionCache.delete("folders");
-          applyState(state);
-          return;
-        }
-        void withBusy(async () => {
-          const saved = await mutateSettings((next) => {
-            next.folders[index].alias = alias;
-          });
-          if (!saved) {
-            sectionCache.delete("folders");
-            applyState(state);
-          }
-        });
-      });
 
       const pathSpan = document.createElement("span");
       pathSpan.className = "folderPath";
-      pathSpan.textContent = folder.path;
-      pathSpan.title = folder.path;
-
-      const modeLabel = document.createElement("label");
-      modeLabel.className = "sr-only";
-      modeLabel.htmlFor = `folderMode-${index}`;
-      modeLabel.textContent = `Access for ${folder.alias}`;
-      const modeSelect = document.createElement("select");
-      modeSelect.id = `folderMode-${index}`;
-      modeSelect.className = "folderMode";
-      modeSelect.setAttribute("aria-label", `Access for ${folder.alias}`);
-      for (const [value, text] of [
-        ["ro", "Read-only"],
-        ["rw", "Read-write"],
-      ]) {
-        const option = document.createElement("option");
-        option.value = value;
-        option.textContent = text;
-        modeSelect.appendChild(option);
-      }
-      modeSelect.value = folder.mode;
-      modeSelect.addEventListener("change", () => {
-        void withBusy(async () => {
-          await mutateSettings((next) => {
-            next.folders[index].mode = modeSelect.value;
-          });
-        });
-      });
+      pathSpan.textContent = folderPath;
+      pathSpan.title = folderPath;
 
       const removeBtn = document.createElement("button");
       removeBtn.type = "button";
-      removeBtn.className = "btn small danger folderRemove";
+      removeBtn.className = "removeQuiet";
       removeBtn.textContent = "Remove";
-      removeBtn.setAttribute("aria-label", `Remove folder ${folder.alias}`);
+      removeBtn.setAttribute("aria-label", `Remove folder ${folderPath}`);
       removeBtn.addEventListener("click", () => {
         void withBusy(async () => {
           await mutateSettings((next) => {
-            next.folders.splice(index, 1);
+            next.files.deny.splice(index, 1);
           });
         });
       });
 
-      row.append(aliasLabel, aliasInput, pathSpan, modeLabel, modeSelect, removeBtn);
+      row.append(pathSpan, removeBtn);
       list.appendChild(row);
     });
+    const toggle = $("folderToggleBtn");
+    if (deny.length > 5) {
+      toggle.hidden = false;
+      toggle.textContent = showAllFolders ? "Show fewer" : `Show all ${deny.length}`;
+      toggle.setAttribute("aria-expanded", showAllFolders ? "true" : "false");
+    } else {
+      toggle.hidden = true;
+      showAllFolders = false;
+      toggle.setAttribute("aria-expanded", "false");
+    }
   }
 
   function renderCommands() {
-    const data = {
-      enabled: Boolean(state.settings.run && state.settings.run.enabled),
-      allow: (state.settings.run && state.settings.run.allow) || [],
-    };
+    const commands = (state.settings && state.settings.commands) || { enabled: false, deny: [] };
+    const deny = Array.isArray(commands.deny) ? commands.deny : [];
+    const data = { enabled: Boolean(commands.enabled), deny };
     if (!sectionChanged("commands", data)) return;
     $("commandsSwitch").setAttribute("aria-checked", data.enabled ? "true" : "false");
-    $("commandsEmpty").hidden = data.allow.length > 0;
+    $("commandsEmpty").hidden = deny.length > 0;
     const list = $("commandList");
     list.textContent = "";
-    data.allow.forEach((name, index) => {
+    list.hidden = deny.length === 0;
+    deny.forEach((name, index) => {
       const row = document.createElement("div");
-      row.className = "item";
+      row.className = "denyRow";
       row.setAttribute("role", "listitem");
       const code = document.createElement("code");
       code.className = "commandName";
       code.textContent = name;
       const remove = document.createElement("button");
       remove.type = "button";
-      remove.className = "btn small danger";
+      remove.className = "removeQuiet";
       remove.textContent = "Remove";
       remove.setAttribute("aria-label", `Remove command ${name}`);
       remove.addEventListener("click", () => {
         void withBusy(async () => {
           await mutateSettings((next) => {
-            next.run.allow.splice(index, 1);
+            next.commands.deny.splice(index, 1);
           });
         });
       });
@@ -698,6 +640,18 @@
       });
     });
 
+    $("filesSwitch").addEventListener("click", () => {
+      void withBusy(async () => {
+        await mutateSettings((next) => {
+          next.files.enabled = !next.files.enabled;
+        });
+      });
+    });
+
+    $("dismissConversionBtn").addEventListener("click", () => {
+      $("conversionNotice").hidden = true;
+    });
+
     $("axBtn").addEventListener("click", () => {
       void withBusy(async () => {
         const updated = await invoke("request_accessibility");
@@ -712,29 +666,30 @@
       });
     });
 
+    $("folderToggleBtn").addEventListener("click", () => {
+      showAllFolders = !showAllFolders;
+      renderFiles();
+    });
+
     $("addFolderBtn").addEventListener("click", () => {
       void withBusy(async () => {
         const path = await invoke("pick_folder");
         if (!path) return;
-        if (state.settings.folders.some((folder) => folder.path === path)) {
-          showError("That folder is already in the list.");
+        if (state.settings.files.deny.includes(path)) {
+          showError("That folder is already blocked.");
           return;
         }
-        const alias = suggestAlias(
-          path,
-          state.settings.folders.map((folder) => folder.alias)
-        );
         const saved = await mutateSettings((next) => {
-          next.folders.push({ alias, path, mode: "ro" });
+          next.files.deny.unshift(path);
         });
-        if (!saved) sectionCache.delete("folders");
+        if (!saved) sectionCache.delete("files");
       });
     });
 
     $("commandsSwitch").addEventListener("click", () => {
       void withBusy(async () => {
         await mutateSettings((next) => {
-          next.run.enabled = !next.run.enabled;
+          next.commands.enabled = !next.commands.enabled;
         });
       });
     });
@@ -748,14 +703,14 @@
         setMessage($("commandsMessage"), "Enter a command name.", "error");
         return;
       }
-      if (state.settings.run.allow.includes(name)) {
-        setMessage($("commandsMessage"), "That command is already listed.", "error");
+      if (state.settings.commands.deny.includes(name)) {
+        setMessage($("commandsMessage"), "That command is already blocked.", "error");
         return;
       }
       void withBusy(async () => {
         const saved = await mutateSettings(
           (next) => {
-            next.run.allow.push(name);
+            next.commands.deny.unshift(name);
           },
           $("commandsMessage")
         );

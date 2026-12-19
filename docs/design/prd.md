@@ -64,7 +64,7 @@ An agent (bot) may use any number of paired computers, and a computer may serve 
 - **New computer.** Every existing agent gets access on approval unless the owner unchecks it.
 - **New agent.** By default it can use every already paired computer. In v7, `machines.bots = NULL` means all current and future agents. An explicit list contains only the IDs the owner allowed. Preserve that list when creating an agent. The owner can add the new agent later.
 - **Optional restrictions.** In a computer’s details, choose **Manage agent access** to remove or restore one agent’s access to that computer. Other computers keep their own settings. An empty list allows no agents and keeps the computer paired.
-- **Local tools.** Agent access enables no tools. Screen, Folders, Commands and Local agent CLI start off and can change only in the tinyBot desktop app on that computer.
+- **Local tools.** Agent access enables no tools on its own. Files and Commands start on, while Screen, Codex and Claude start off. The local rules can change only in the tinyBot desktop app on that computer.
 
 ### Computer icons and choice
 
@@ -102,24 +102,26 @@ Open a computer’s details and choose **Machine notes**. Store each note by mac
 1. Choose **Computers → Add computer**. The PWA displays a single-use code valid for ten minutes. The Hub stores its hash.
 2. Enter the code in the new computer’s tinyBot tray. The node creates a key pair, keeps its private key locally and registers its public key, platform and hostname. The demo uses **Simulate code entry**.
 3. In Computers, confirm the pending computer’s unique short name. Names start with a lowercase letter and use up to 16 lowercase letters, digits or hyphens. **Allowed agents** starts with every agent checked. Uncheck an agent to restrict its access. Unchecking everyone pairs the computer with no agent access until the owner allows one.
-4. Approve once. Every allowed agent immediately sees the new computer, including agents whose chats are closed. It appears online with all four groups off. Enable only the needed tools in the desktop app on that computer.
+4. Approve once. Every allowed agent immediately sees the new computer, including agents whose chats are closed. It appears online with Files and Commands on and Screen, Codex and Claude off. Change the rules only in the desktop app on that computer.
 
 Pairing persists until revoked. In v7, local unpairing removes the private key. Removing a computer in the PWA revokes its public key and connection. Other machines keep working.
 
 ## Local permissions
 
-Each node reads its own `settings.toml` on every call. Missing or invalid settings close all access. The tray controls four groups, all off by default.
+Each node reads its own `settings.toml` on every call. Everything the user has not explicitly forbidden is allowed. Missing, broken or disappearing settings close all access with a clear message. The window controls four groups: Files and Commands start on, Screen, Codex and Claude start off.
 
-- **Screen.** tinyBot starts its bundled private cua-driver process for screenshots, clicks and typing. App rules apply to identifiable targets. On macOS grant Accessibility and Screen Recording to tinyBot.
-- **Folders.** Share named roots as read-only or read/write. Keep paths within the root, reject credential directories and limit transfers to 1 MiB. No file deletion tool.
-- **Commands.** Run only named, allowlisted programs in a writable shared folder, without a shell. Warn that interpreters and project scripts can run arbitrary code.
-- **Local agent CLI.** Enable Codex and Claude separately. Require an available, signed-in CLI and a writable shared working folder. Apply local timeouts and the CLI’s own sandbox.
+- **Screen.** tinyBot starts its bundled private cua-driver process for screenshots, clicks and typing. There are no per-app rules. On macOS grant Accessibility and Screen Recording to tinyBot.
+- **Files.** Open any absolute path or `~/` path unless it is inside a folder on the user's denied list, checked after resolving symlinks, `..`, letter case and not-yet-existing targets. Listing a parent is allowed; a denied child appears by name but cannot be opened. Denied folders start with the credential paths as visible removable entries. tinyBot's own data folder, which holds its key and settings, is always refused by the file tools. Limit transfers to 1 MiB; no file deletion tool.
+- **Commands.** Run any command found on PATH or an absolute path, without a shell, with an optional working folder that defaults to home and may be any non-denied folder. The denied command list starts empty. Match the name given, its file name and its resolved target; refuse arguments that are paths inside denied folders, and refused command words or denied folder paths inside shell/`env`-style wrappers. Explain plainly that a program a bot runs can still reach a denied folder or start a denied command by itself, so the lists prevent ordinary use and are not a lock.
+- **Codex and Claude.** Separate switches, off by default. Each needs an available, signed-in CLI and may work in any folder that is not denied, keeping its own sandbox and local timeouts.
+
+A fresh install writes `settings.toml` with these defaults. An old-format file is backed up beside the new one and converted once: Screen, Codex, Claude, limits and timeouts are kept, the old folder and command lists are dropped, and Files and Commands are turned on. The window shows a one-time notice. Only the local window or a hand edit changes rules; nothing from the Hub can.
 
 Windows needs a logged-in desktop. Linux screen control is preview-only and depends on platform validation.
 
 ## What the cloud can see
 
-The node reports tools on connection, reconnection and capability changes. The Hub caches that list. The computer cards and the local permissions report derive their summaries from it. The PWA exposes no local permission switches, app lists, folder paths or command allowlists.
+The node reports tools on connection, reconnection and capability changes. The Hub caches that list. The computer cards and the local permissions report derive their summaries from it. The PWA exposes no local permission switches, denied folder paths or denied command lists.
 
 ### Approval and access
 
@@ -260,13 +262,13 @@ Use Ink for text and glyphs on all four fills. [Contrast measurements](../protot
 1. Undo a remembered preference. In Settings, verify its removed state, restore it, inspect the source and edit it. Turn automatic saves off and verify a new preference adds no entry.
 2. In **Settings → Theme**, try Honey, Citron, Mint Deep and Apricot for Sunny. Check the entire card and chat update immediately, including after reopening the mobile sheet. Verify readable text, stamp, check, session controls, idle and active machines, status dots and **+N**. Pip keeps its own stamp. Switch bots and back to check persistence.
 3. With no pin, enable **Delegate to Codex** and submit a project task. Verify the Mac and CLI appear in activity and the cloud selection stays unchanged. The offline PC cannot offer delegation.
-4. Open the Mac’s read-only report. Verify all four groups are shown. Add a computer, reject a duplicate name, approve a unique name and confirm every group is off. Request a screen action naming the new computer and see a local enablement instruction.
+4. Open the Mac’s read-only report. Verify all four groups are shown. Add a computer, reject a duplicate name, approve a unique name and confirm Files and Commands are on while Screen, Codex and Claude are off. Request a screen action naming the new computer and see a local enablement instruction.
 5. Check both viewport sizes for visible controls, readable memory receipts and working settings across the [capture list](../prototype/notes/NOTES.md#screenshot-updates).
 
 ### Agent and computer acceptance
 
 1. Open [Computers](../prototype/app/index.html#computers). Verify both agents have access to every paired computer by default. Studio PC is offline. Neither computer is pinned.
-2. Open [Approve computer](../prototype/app/index.html#pair/approve). Verify Sunny and Pip are both checked and the default is explained. Approve without changing access. Switch bots in the same tab and confirm both can pin the new computer in their own list. All four tool groups remain off.
+2. Open [Approve computer](../prototype/app/index.html#pair/approve). Verify Sunny and Pip are both checked and the default is explained. Approve without changing access. Switch bots in the same tab and confirm both can pin the new computer in their own list. Files and Commands are on; Screen, Codex and Claude remain off.
 3. Pair another computer while chatting with Sunny. Uncheck Sunny and approve. Confirm Pip can pin it. Verify it is absent from Sunny’s icon row and list and the full Computers view shows **Restricted to Pip**. Its detail shows **Unavailable to Sunny**.
 4. Uncheck both agents on a new approval. Verify the explanation, approve and confirm neither can pin the computer or open its notes. In **Manage agent access**, allow Pip, then remove Pip again. Verify other computers and local tools are unchanged.
 5. Open [Computer overflow](../prototype/app/index.html#computer-overflow) or select **+N** on Sunny’s card. Verify the full **Computers for Sunny** list opens in Sunny’s recency order and includes computers that the four-icon row does not show. Open [Bot pin list](../prototype/app/index.html#bot-pin-list). Verify the pin control and pinned status appear only in this list.

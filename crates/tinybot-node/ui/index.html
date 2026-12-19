@@ -102,15 +102,20 @@
       <div id="brokenBanner" class="banner error" role="alert" hidden>
         <div>
           <strong>settings.toml could not be read.</strong>
-          <span id="brokenReason"></span> Everything is off. Fix the file and choose Reload, or
-          change a control to be asked before replacing the broken file.
+          <span id="brokenReason"></span> Fix the file and choose Reload, or change a control to
+          be asked before replacing the broken file.
         </div>
         <button id="reloadSettingsBtn" class="btn" type="button">Reload</button>
       </div>
 
+      <div id="conversionNotice" class="banner info" role="status" hidden>
+        <span id="conversionNoticeText"></span>
+        <button id="dismissConversionBtn" class="btn small" type="button">Dismiss</button>
+      </div>
+
       <div class="layout">
         <div class="column">
-          <section class="card" aria-labelledby="screenTitle">
+          <section class="card card-screen" aria-labelledby="screenTitle">
             <div class="sectionHead">
               <div>
                 <h2 id="screenTitle">Screen</h2>
@@ -145,65 +150,44 @@
             </div>
           </section>
 
-          <section class="card" aria-labelledby="foldersTitle">
+          <section class="card card-files" aria-labelledby="filesTitle">
             <div class="sectionHead">
               <div>
-                <h2 id="foldersTitle">Folders</h2>
-                <p class="lead">Folders a bot may read or change. Read-write folders can also be working directories for commands.</p>
-              </div>
-              <button id="addFolderBtn" class="btn small" type="button">Add folder…</button>
-            </div>
-            <p id="foldersEmpty" class="empty">No folders allowed.</p>
-            <div id="folderList" class="list" role="list" aria-label="Allowed folders"></div>
-          </section>
-
-          <section class="card" aria-labelledby="commandsTitle">
-            <div class="sectionHead">
-              <div>
-                <h2 id="commandsTitle">Commands</h2>
-                <p class="lead">Run allowlisted commands directly without a shell.</p>
+                <h2 id="filesTitle">Files</h2>
+                <p class="lead">Bots can open any file on this computer unless its path is listed below.</p>
               </div>
               <button
-                id="commandsSwitch"
+                id="filesSwitch"
                 class="switch"
                 type="button"
                 role="switch"
-                aria-checked="false"
-                aria-labelledby="commandsTitle"
+                aria-checked="true"
+                aria-labelledby="filesTitle"
               >
                 <span class="thumb"></span>
               </button>
             </div>
-            <p class="warning" id="commandsWarning">
-              Warning: python, npm, git, cargo and similar tools can run any code as you. Only allow
-              commands you trust.
+            <div class="subsectionHead">
+              <h3>Folders bots can't open</h3>
+              <button id="addFolderBtn" class="btn small" type="button">Add folder…</button>
+            </div>
+            <p id="filesEmpty" class="empty">No folders blocked.</p>
+            <div id="folderList" class="denyList" role="list" aria-label="Folders bots can't open" hidden></div>
+            <button id="folderToggleBtn" class="linkButton" type="button" hidden>Show all</button>
+            <p class="hint fixedRule">tinyBot always blocks its own data folder, which holds its key and these settings.</p>
+            <p class="hint">
+              A program a bot runs can still reach a denied folder or start a denied command by
+              itself, so this list prevents ordinary use and is not a lock.
             </p>
-            <p id="commandsEmpty" class="empty">No command names allowed yet.</p>
-            <div id="commandList" class="list" role="list" aria-label="Allowed command names"></div>
-            <form id="commandForm" class="addRow" novalidate>
-              <label class="sr-only" for="commandInput">Add an allowed command name</label>
-              <input
-                id="commandInput"
-                name="commandInput"
-                type="text"
-                autocomplete="off"
-                spellcheck="false"
-                placeholder="Command name, e.g. git"
-              />
-              <button id="addCommandBtn" class="btn small" type="submit">Add</button>
-            </form>
-            <p id="commandsMessage" class="message" role="alert"></p>
           </section>
-        </div>
-
-        <div class="column">
-          <section class="card" aria-labelledby="codexTitle">
+          <section class="card card-codex" aria-labelledby="codexTitle">
             <div class="sectionHead">
               <div>
                 <h2 id="codexTitle">Codex</h2>
                 <p class="lead">
                   Uses your own ChatGPT/Codex subscription and quota; tinyBot never reads or stores
-                  your login. Writes stay in the folder, but Codex can still read files you can read.
+                  your login. Codex works in a folder that isn't denied and keeps its own sandbox,
+                  but can still read files you can read.
                 </p>
               </div>
               <button
@@ -220,7 +204,51 @@
             <p id="codexFound" class="stateLine">Checking…</p>
           </section>
 
-          <section class="card" aria-labelledby="claudeTitle">
+        </div>
+
+        <div class="column">
+          <section class="card card-commands" aria-labelledby="commandsTitle">
+            <div class="sectionHead">
+              <div>
+                <h2 id="commandsTitle">Commands</h2>
+                <p class="lead">Bots can run any command on this computer unless it is listed below.</p>
+              </div>
+              <button
+                id="commandsSwitch"
+                class="switch"
+                type="button"
+                role="switch"
+                aria-checked="true"
+                aria-labelledby="commandsTitle"
+              >
+                <span class="thumb"></span>
+              </button>
+            </div>
+            <div class="subsectionHead">
+              <h3>Commands bots can't run</h3>
+            </div>
+            <p id="commandsEmpty" class="empty">No commands blocked.</p>
+            <div id="commandList" class="denyList" role="list" aria-label="Commands bots can't run" hidden></div>
+            <form id="commandForm" class="addRow" novalidate>
+              <label class="sr-only" for="commandInput">Add a command bots can't run</label>
+              <input
+                id="commandInput"
+                name="commandInput"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="Command name, e.g. git"
+              />
+              <button id="addCommandBtn" class="btn small" type="submit">Add</button>
+            </form>
+            <p id="commandsMessage" class="message" role="alert"></p>
+            <p class="hint">
+              A program a bot runs can still reach a denied folder or start a denied command by
+              itself, so this list prevents ordinary use and is not a lock.
+            </p>
+          </section>
+
+          <section class="card card-claude" aria-labelledby="claudeTitle">
             <div class="sectionHead">
               <div>
                 <h2 id="claudeTitle">Claude</h2>
@@ -243,7 +271,7 @@
             <p id="claudeFound" class="stateLine">Checking…</p>
           </section>
 
-          <section class="card" aria-labelledby="loginTitle">
+          <section class="card card-login" aria-labelledby="loginTitle">
             <div class="sectionHead">
               <div>
                 <h2 id="loginTitle">Start at login</h2>
@@ -262,7 +290,7 @@
             </div>
           </section>
 
-          <section class="card" aria-labelledby="activityTitle">
+          <section class="card card-activity" aria-labelledby="activityTitle">
             <div class="sectionHead">
               <div>
                 <h2 id="activityTitle">Recent activity</h2>
@@ -287,7 +315,7 @@
             </div>
           </section>
 
-          <section class="card" aria-labelledby="aboutTitle">
+          <section class="card card-about" aria-labelledby="aboutTitle">
             <h2 id="aboutTitle">About</h2>
             <p class="lead">tinyBot desktop node <span id="aboutVersion">Loading…</span> · MIT License</p>
             <div class="aboutNoticesHead">

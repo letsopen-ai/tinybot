@@ -1,9 +1,10 @@
 //! Folder tools: `fs_list`, `fs_read` and `fs_write`.
 //!
-//! Paths are authorized again at execution time with the live settings and
-//! `authorize_path`, and the resolved canonical path is then opened. Writes go
-//! through a temporary file in the destination directory followed by rename.
-//! There is no delete tool.
+//! Any absolute path or `~/` path is accepted unless it is inside a folder on
+//! the live deny list or tinyBot's own data folder. Paths are checked again at
+//! execution time with the live settings and the resolved canonical path is
+//! then opened. Writes go through a temporary file in the destination
+//! directory followed by rename. There is no delete tool.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
@@ -14,8 +15,8 @@ use serde_json::Value;
 
 use crate::executor::{ExecutionOutcome, ExecutionRequest};
 use crate::executors::{respond, tool_error};
-use crate::permissions::folders::{FolderAccess, authorize_path};
-use crate::permissions::settings::{FolderMode, Settings};
+use crate::permissions::folders::authorize_file_path;
+use crate::permissions::settings::Settings;
 
 /// Maximum bytes readable/writable/listed per folder call (v7 §5.2, issue #17).
 pub const MAX_FOLDER_BYTES: usize = 1024 * 1024;
@@ -26,11 +27,15 @@ pub fn execute(
     request: &ExecutionRequest,
     settings: &Settings,
     home_dir: Option<&Path>,
+    config_dir: Option<&Path>,
 ) -> ExecutionOutcome {
+    if !settings.files.enabled {
+        return tool_error(request, "Files are turned off on this computer");
+    }
     match request.tool_name.as_str() {
-        "fs_list" => fs_list(request, settings, home_dir),
-        "fs_read" => fs_read(request, settings, home_dir),
-        "fs_write" => fs_write(request, settings, home_dir),
+        "fs_list" => fs_list(request, settings, home_dir, config_dir),
+        "fs_read" => fs_read(request, settings, home_dir, config_dir),
+        "fs_write" => fs_write(request, settings, home_dir, config_dir),
         other => tool_error(request, format!("unsupported folder tool '{other}'")),
     }
 }
@@ -39,95 +44,70 @@ fn fs_list(
     request: &ExecutionRequest,
     settings: &Settings,
     home_dir: Option<&Path>,
+    config_dir: Option<&Path>,
 ) -> ExecutionOutcome {
     let path_value = match argument(request, "path") {
         Ok(value) => value,
         Err(reason) => return tool_error(request, reason),
     };
-
-    match path_value {
-        None | Some(Value::Null) => {
-            if settings.folders.is_empty() {
-                return tool_error(request, "no folders are currently authorized");
-            }
-            let mut output = String::new();
-            for folder in &settings.folders {
-                let mode = match folder.mode {
-                    FolderMode::Ro => "ro",
-                    FolderMode::Rw => "rw",
-                };
-                output.push_str(&format!("{} ({})\n", folder.alias, mode));
-            }
-            respond(request, output, false)
+    let raw_path = match path_value {
+        None | Some(Value::Null) => "~".to_string(),
+        Some(Value::String(raw_path)) => raw_path,
+        Some(_) => return tool_error(request, "argument 'path' must be a string"),
+    };
+    let resolved = match authorize_file_path(settings, home_dir, config_dir, &raw_path, true, true)
+    {
+        Ok(resolved) => resolved,
+        Err(reason) => return tool_error(request, reason),
+    };
+    let entries = match fs::read_dir(&resolved) {
+        Ok(entries) => entries,
+        Err(err) => {
+            return tool_error(request, format!("cannot list {raw_path}: {err}"));
         }
-        Some(Value::String(raw_path)) => {
-            let resolved = match authorize_path(
-                &settings.folders,
-                home_dir,
-                &raw_path,
-                FolderAccess::Read,
-                true,
-                true,
-            ) {
-                Ok(resolved) => resolved,
-                Err(reason) => return tool_error(request, reason),
-            };
-            let entries = match fs::read_dir(&resolved) {
-                Ok(entries) => entries,
-                Err(err) => {
-                    return tool_error(request, format!("cannot list {raw_path}: {err}"));
-                }
-            };
-            let mut names: Vec<(String, &'static str)> = Vec::new();
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                let kind = match entry.file_type() {
-                    Ok(file_type) if file_type.is_dir() => "/",
-                    Ok(file_type) if file_type.is_symlink() => "@",
-                    _ => "",
-                };
-                names.push((name, kind));
-            }
-            names.sort_by(|left, right| left.0.cmp(&right.0));
-
-            if names.is_empty() {
-                return respond(request, "(empty directory)\n", false);
-            }
-            let mut output = String::new();
-            for (name, kind) in names {
-                let line = format!("{name}{kind}\n");
-                if output.len() + line.len() > MAX_FOLDER_BYTES {
-                    let marker = "[truncated: list exceeds 1 MiB]\n";
-                    if output.len() + marker.len() <= MAX_FOLDER_BYTES {
-                        output.push_str(marker);
-                    }
-                    break;
-                }
-                output.push_str(&line);
-            }
-            respond(request, output, false)
-        }
-        Some(_) => tool_error(request, "argument 'path' must be a string"),
+    };
+    let mut names: Vec<(String, &'static str)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let kind = match entry.file_type() {
+            Ok(file_type) if file_type.is_dir() => "/",
+            Ok(file_type) if file_type.is_symlink() => "@",
+            _ => "",
+        };
+        names.push((name, kind));
     }
+    names.sort_by(|left, right| left.0.cmp(&right.0));
+
+    if names.is_empty() {
+        return respond(request, "(empty directory)\n", false);
+    }
+    let mut output = String::new();
+    for (name, kind) in names {
+        let line = format!("{name}{kind}\n");
+        if output.len() + line.len() > MAX_FOLDER_BYTES {
+            let marker = "[truncated: list exceeds 1 MiB]\n";
+            if output.len() + marker.len() <= MAX_FOLDER_BYTES {
+                output.push_str(marker);
+            }
+            break;
+        }
+        output.push_str(&line);
+    }
+    respond(request, output, false)
 }
 
 fn fs_read(
     request: &ExecutionRequest,
     settings: &Settings,
     home_dir: Option<&Path>,
+    config_dir: Option<&Path>,
 ) -> ExecutionOutcome {
     let raw_path = match required_string(request, "path") {
         Ok(path) => path,
         Err(reason) => return tool_error(request, reason),
     };
-    let resolved = match authorize_path(
-        &settings.folders,
-        home_dir,
-        &raw_path,
-        FolderAccess::Read,
-        true,
-        false,
-    ) {
+    let resolved = match authorize_file_path(settings, home_dir, config_dir, &raw_path, true, false)
+    {
         Ok(resolved) => resolved,
         Err(reason) => return tool_error(request, reason),
     };
@@ -184,6 +164,7 @@ fn fs_write(
     request: &ExecutionRequest,
     settings: &Settings,
     home_dir: Option<&Path>,
+    config_dir: Option<&Path>,
 ) -> ExecutionOutcome {
     let raw_path = match required_string(request, "path") {
         Ok(path) => path,
@@ -203,17 +184,11 @@ fn fs_write(
         );
     }
 
-    let resolved = match authorize_path(
-        &settings.folders,
-        home_dir,
-        &raw_path,
-        FolderAccess::Write,
-        false,
-        false,
-    ) {
-        Ok(resolved) => resolved,
-        Err(reason) => return tool_error(request, reason),
-    };
+    let resolved =
+        match authorize_file_path(settings, home_dir, config_dir, &raw_path, false, false) {
+            Ok(resolved) => resolved,
+            Err(reason) => return tool_error(request, reason),
+        };
     if resolved.is_dir() {
         return tool_error(
             request,

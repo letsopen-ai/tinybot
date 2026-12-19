@@ -1,28 +1,56 @@
 # v1 local permissions
 
-**18 December 2026 (Asia/Shanghai).**
+**19 December 2026 (Asia/Shanghai).**
 
-The owner chose simple local permissions for v1. This entry replaces the
-per-app rules in design v7 §5.2 and §7.3 and the shell-character item in Gate
-`G-node` for v1.
+After trying the Mac app, the owner replaced the earlier local permission model
+with a deny list. Everything the user has not explicitly forbidden is allowed.
+This entry replaces the 18 December entry and the corresponding rules in design
+v7 §5.2 and §7.3.
 
 ## v1 model
 
-- **Screen:** one on/off switch. On means the bot can operate this computer the
-  way its user can. There are no per-app rules. The three cua update/install
-  tools stay hidden.
-- **Folders:** the folders the user picked, each read-only or read-write.
-- **Commands:** on/off, plus the existing list of allowed command names. An
-  allowed command is executed directly without a shell; arguments are passed
-  through unchanged except for a NUL-byte rejection.
-- **Codex and Claude:** one on/off switch each.
-- **Defaults:** everything is off by default, and a missing or broken
-  `settings.toml` turns everything off.
+- **Files:** one on/off switch, on by default. `fs_list`, `fs_read` and
+  `fs_write` accept any absolute path or `~/` path. A path is refused only when
+  it is inside a folder on the user's denied list, checked after resolving
+  symlinks, `..`, letter case and not-yet-existing targets. Listing a parent
+  such as `~` is allowed; a denied child can appear by name but cannot be
+  opened. tinyBot's own data folder, which holds its key and these settings, is
+  a fixed rule that the file tools always refuse. No file deletion tool; one
+  call stays within 1 MiB.
+- **Denied folders:** start with the existing credential paths (`~/.ssh`,
+  `~/.codex`, `~/.claude`, `~/.aws`, Keychains and the other credential
+  folders) as ordinary visible entries the user can remove. There is no
+  separate invisible hard-coded reject.
+- **Commands:** one on/off switch, on by default. `run_exec` accepts any
+  command found on PATH or an absolute path. `cwd` is optional, defaults to the
+  home folder and may be any folder that is not denied. The denied command list
+  starts empty. A command is refused by its name as given, its file name and
+  its resolved target, so a symlink or absolute path does not get around it.
+  An argument that is itself a path inside a denied folder is refused, and for
+  `sh`/`bash`/`zsh`/`env`-style wrappers a denied command word or denied folder
+  path in the script or arguments is refused. This is a guard against ordinary
+  use, not a sandbox.
+- **Refusals:** tell the bot plainly that the user has forbidden this on this
+  computer and that it must not look for another way around it.
+- **Screen, Codex, Claude:** keep their switches and current defaults (off).
+  Codex and Claude may work in any folder that is not denied and keep their own
+  sandbox options.
+- **Settings:** a fresh install writes `settings.toml` with these defaults.
+  A broken or unreadable file, or a file that disappears while the app runs,
+  turns everything off with a clear message. An existing old-format file is
+  backed up beside the new one and converted once: screen, Codex, Claude,
+  limits and timeouts are kept; the old folder and command lists are dropped;
+  Files and Commands are turned on. The window shows a one-time notice saying
+  what changed. Rules are read on every call. Only the local window or a hand
+  edit can change them; nothing from the Hub can.
+- **Cloud and compatibility:** the existing per-bot Off/Ask/Allow choice in the
+  web app, Stop, Pause, the audit log, output limits and timeouts keep working.
+  A new node works with the currently deployed Hub and a new Hub works with the
+  old node.
 
 ## Consequences
 
-Turning Screen on gives broad control, including apps and files the user can
-reach on screen. The tray must say this plainly.
-
-Deferred for later versions: per-app rules, file-path checks on screen tools,
-and checks inside multi-step tools.
+Turning Files or Commands on allows broad local access until the user lists
+specific folders or commands to deny. A program a bot runs can still reach a
+denied folder or start a denied command by itself, so the lists prevent
+ordinary use and are not a lock. The settings window says this plainly.

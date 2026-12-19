@@ -11,11 +11,12 @@ use tokio::sync::watch;
 
 use crate::policy::{Decision, LocalPolicy, ToolSnapshot};
 
+use super::commands::{command_denied_reason, validate_command_argument, wrapper_denied_reason};
 use super::cua::{CuaAvailability, CuaTool};
-use super::folders::{FolderAccess, authorize_path, authorize_rw_directory};
-use super::settings::{
-    FolderMode, Settings, SettingsState, SettingsStatus, load_settings, validate_command_name,
+use super::folders::{
+    authorize_file_path, authorize_working_directory, check_argument_path, resolve_user_path,
 };
+use super::settings::{Settings, SettingsState, SettingsStatus, load_settings};
 use super::tools::{
     AGENT_CLAUDE, AGENT_CODEX, FS_LIST, FS_READ, FS_WRITE, RUN_EXEC, build_snapshot,
 };
@@ -195,35 +196,40 @@ impl PermissionEngine {
         }
     }
 
+    fn settings_dir(&self) -> Option<&Path> {
+        self.settings_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+    }
+
     fn evaluate_fs_list(&self, settings: &Settings, args: &Map<String, Value>) -> Decision {
-        if settings.folders.is_empty() {
-            return reject("folders group is off (fs_list is not open)");
+        if !settings.files.enabled {
+            return reject("Files are turned off on this computer");
         }
         if let Err(reason) = reject_unknown_keys(args, &["path"]) {
             return reject(reason);
         }
-        match optional_string(args, "path") {
-            Ok(None) => Decision::Allow,
-            Ok(Some(raw_path)) => {
-                match authorize_path(
-                    &settings.folders,
-                    self.home_dir.as_deref(),
-                    raw_path,
-                    FolderAccess::Read,
-                    true,
-                    true,
-                ) {
-                    Ok(_) => Decision::Allow,
-                    Err(reason) => reject(reason),
-                }
-            }
+        let raw_path = match optional_string(args, "path") {
+            Ok(Some(raw_path)) => raw_path,
+            Ok(None) => "~",
+            Err(reason) => return reject(reason),
+        };
+        match authorize_file_path(
+            settings,
+            self.home_dir.as_deref(),
+            self.settings_dir(),
+            raw_path,
+            true,
+            true,
+        ) {
+            Ok(_) => Decision::Allow,
             Err(reason) => reject(reason),
         }
     }
 
     fn evaluate_fs_read(&self, settings: &Settings, args: &Map<String, Value>) -> Decision {
-        if settings.folders.is_empty() {
-            return reject("folders group is off (fs_read is not open)");
+        if !settings.files.enabled {
+            return reject("Files are turned off on this computer");
         }
         if let Err(reason) = reject_unknown_keys(args, &["path"]) {
             return reject(reason);
@@ -232,11 +238,11 @@ impl PermissionEngine {
             Ok(path) => path,
             Err(reason) => return reject(reason),
         };
-        match authorize_path(
-            &settings.folders,
+        match authorize_file_path(
+            settings,
             self.home_dir.as_deref(),
+            self.settings_dir(),
             raw_path,
-            FolderAccess::Read,
             true,
             false,
         ) {
@@ -246,12 +252,8 @@ impl PermissionEngine {
     }
 
     fn evaluate_fs_write(&self, settings: &Settings, args: &Map<String, Value>) -> Decision {
-        if !settings
-            .folders
-            .iter()
-            .any(|folder| folder.mode == FolderMode::Rw)
-        {
-            return reject("folders group has no rw folder (fs_write is not open)");
+        if !settings.files.enabled {
+            return reject("Files are turned off on this computer");
         }
         if let Err(reason) = reject_unknown_keys(args, &["path", "content"]) {
             return reject(reason);
@@ -263,11 +265,11 @@ impl PermissionEngine {
         if let Err(reason) = required_string(args, "content") {
             return reject(reason);
         }
-        match authorize_path(
-            &settings.folders,
+        match authorize_file_path(
+            settings,
             self.home_dir.as_deref(),
+            self.settings_dir(),
             raw_path,
-            FolderAccess::Write,
             false,
             false,
         ) {
@@ -287,8 +289,8 @@ impl PermissionEngine {
     }
 
     fn evaluate_run_exec(&self, settings: &Settings, args: &Map<String, Value>) -> Decision {
-        if !settings.run.enabled || settings.run.allow.is_empty() {
-            return reject("commands group is off (run_exec is not open)");
+        if !settings.commands.enabled {
+            return reject("Commands are turned off on this computer");
         }
         if let Err(reason) = reject_unknown_keys(args, &["cmd", "args", "cwd"]) {
             return reject(reason);
@@ -297,33 +299,64 @@ impl PermissionEngine {
             Ok(cmd) => cmd,
             Err(reason) => return reject(reason),
         };
-        if let Err(reason) = validate_command_name(cmd) {
-            return reject(format!("command '{cmd}' is rejected: {reason}"));
+        if let Err(reason) = validate_command_argument(cmd) {
+            return reject(format!("command '{cmd}' is not valid: {reason}"));
         }
-        if !settings.run.allow.iter().any(|allowed| allowed == cmd) {
-            return reject(format!(
-                "command '{cmd}' is not in the local allowlist (allowed: {})",
-                settings.run.allow.join(", ")
-            ));
-        }
-        match optional_string_array(args, "args") {
-            Ok(argv) => {
-                for argument in &argv {
-                    if argument.contains('\0') {
-                        return reject("argument contains a NUL byte");
-                    }
-                }
-            }
-            Err(reason) => return reject(reason),
-        }
-        let cwd = match required_string(args, "cwd") {
-            Ok(cwd) => cwd,
+        let argv = match optional_string_array(args, "args") {
+            Ok(argv) => argv,
             Err(reason) => return reject(reason),
         };
-        match authorize_rw_directory(&settings.folders, self.home_dir.as_deref(), cwd) {
-            Ok(_) => Decision::Allow,
-            Err(reason) => reject(reason),
+        for argument in &argv {
+            if argument.contains('\0') {
+                return reject("argument contains a NUL byte");
+            }
         }
+        let resolved_target = if super::folders::looks_like_path(cmd) {
+            resolve_user_path(cmd, self.home_dir.as_deref()).ok()
+        } else {
+            None
+        };
+        if let Some(reason) = command_denied_reason(
+            settings,
+            self.home_dir.as_deref(),
+            cmd,
+            resolved_target.as_deref(),
+        ) {
+            return reject(reason);
+        }
+        let cwd = match optional_string(args, "cwd") {
+            Ok(Some(cwd)) => cwd,
+            Ok(None) => "~",
+            Err(reason) => return reject(reason),
+        };
+        let resolved_cwd =
+            match authorize_working_directory(settings, self.home_dir.as_deref(), cwd) {
+                Ok(resolved) => resolved,
+                Err(reason) => return reject(reason),
+            };
+        for argument in &argv {
+            if let Err(reason) = check_argument_path(
+                settings,
+                self.home_dir.as_deref(),
+                &resolved_cwd,
+                self.settings_dir(),
+                argument,
+            ) {
+                return reject(reason);
+            }
+        }
+        if let Some(reason) = wrapper_denied_reason(
+            settings,
+            self.home_dir.as_deref(),
+            &resolved_cwd,
+            self.settings_dir(),
+            cmd,
+            resolved_target.as_deref(),
+            &argv,
+        ) {
+            return reject(reason);
+        }
+        Decision::Allow
     }
 
     fn evaluate_agent(
@@ -349,7 +382,7 @@ impl PermissionEngine {
             Ok(cwd) => cwd,
             Err(reason) => return reject(reason),
         };
-        match authorize_rw_directory(&settings.folders, self.home_dir.as_deref(), cwd) {
+        match authorize_working_directory(settings, self.home_dir.as_deref(), cwd) {
             Ok(_) => Decision::Allow,
             Err(reason) => reject(reason),
         }

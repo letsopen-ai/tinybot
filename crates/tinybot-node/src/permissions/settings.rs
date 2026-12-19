@@ -1,16 +1,18 @@
-//! Local `settings.toml` schema, fail-closed loader, and the safe writer used
-//! only by the local tray UI (design v7 §5.2, §9.1).
+//! Local `settings.toml` schema, fail-closed loader, one-time old-format
+//! migration, and the safe writer used only by the local settings window
+//! (design v7 §5.2, §9.1; v1-local-permissions 19 December 2026).
 //!
 //! The loader is intentionally cache-free: every call re-reads the file from
-//! disk and returns a closed (all groups off) `Settings::default()` value if
-//! anything is wrong. There is no path from a Hub frame to the writer in this
-//! module; the writer exists only for the future local tray UI (#18).
+//! disk. A missing, unreadable, unparseable or semantically invalid file
+//! closes every group. There is no path from a Hub frame to the writer in this
+//! module; the writer exists only for the local settings window.
 
 use std::collections::BTreeSet;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
@@ -21,16 +23,70 @@ pub const DEFAULT_AGENT_TIMEOUT_MIN: u32 = 30;
 
 const SETTINGS_FILE_NAME: &str = "settings.toml";
 
-/// Top-level `settings.toml` (v7 §5.2). Unknown keys and wrong types are
-/// rejected by serde so the fail-closed loader can close every group.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Credential folders that start on the visible deny list. The user can
+/// remove any of them in the settings window; only tinyBot's own data folder
+/// is a fixed rule outside this list.
+pub const DEFAULT_FILES_DENY: &[&str] = &[
+    "~/.ssh",
+    "~/.codex",
+    "~/.claude",
+    "~/.claude.json",
+    "~/.aws",
+    "~/.gnupg",
+    "~/.kube",
+    "~/.docker",
+    "~/.config/gh",
+    "~/.config/gcloud",
+    "~/.config/op",
+    "~/Library/Keychains",
+    "~/Library/Application Support/1Password",
+    "/Library/Keychains",
+    "/etc/ssh",
+];
+
+/// Top-level `settings.toml`. Unknown keys and wrong types are rejected by
+/// serde so the fail-closed loader can close every group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Settings {
     pub limits: LimitsSettings,
     pub screen: ScreenSettings,
-    pub folders: Vec<FolderSettings>,
-    pub run: RunSettings,
+    pub files: FilesSettings,
+    pub commands: CommandsSettings,
     pub agents: AgentsSettings,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            limits: LimitsSettings::default(),
+            screen: ScreenSettings::default(),
+            files: FilesSettings::default(),
+            commands: CommandsSettings::default(),
+            agents: AgentsSettings::default(),
+        }
+    }
+}
+
+impl Settings {
+    /// Safe baseline when a settings file is missing, unreadable or invalid:
+    /// every group is off.
+    pub fn all_off() -> Self {
+        Self {
+            limits: LimitsSettings::default(),
+            screen: ScreenSettings { enabled: false },
+            files: FilesSettings {
+                enabled: false,
+                deny: Vec::new(),
+            },
+            commands: CommandsSettings {
+                enabled: false,
+                deny: Vec::new(),
+                timeout_min: DEFAULT_RUN_TIMEOUT_MIN,
+            },
+            agents: AgentsSettings::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,34 +109,38 @@ pub struct ScreenSettings {
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum FolderMode {
-    Ro,
-    Rw,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct FilesSettings {
+    pub enabled: bool,
+    pub deny: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FolderSettings {
-    pub alias: String,
-    pub path: String,
-    pub mode: FolderMode,
+impl Default for FilesSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            deny: DEFAULT_FILES_DENY
+                .iter()
+                .map(|path| (*path).to_string())
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
-pub struct RunSettings {
+pub struct CommandsSettings {
     pub enabled: bool,
-    pub allow: Vec<String>,
+    pub deny: Vec<String>,
     pub timeout_min: u32,
 }
 
-impl Default for RunSettings {
+impl Default for CommandsSettings {
     fn default() -> Self {
         Self {
-            enabled: false,
-            allow: Vec::new(),
+            enabled: true,
+            deny: Vec::new(),
             timeout_min: DEFAULT_RUN_TIMEOUT_MIN,
         }
     }
@@ -104,7 +164,7 @@ impl Default for AgentsSettings {
     }
 }
 
-/// Plain-language status for the future tray UI.
+/// Plain-language status for the settings window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsStatus {
     pub valid: bool,
@@ -112,7 +172,7 @@ pub struct SettingsStatus {
 }
 
 /// Result of a fail-closed settings read. `settings` is always safe to use:
-/// it is either the parsed file or `Settings::default()` (all groups off).
+/// either the parsed file or `Settings::all_off()`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsState {
     pub settings: Settings,
@@ -123,7 +183,7 @@ pub struct SettingsState {
 impl SettingsState {
     pub fn closed(reason: impl Into<String>) -> Self {
         Self {
-            settings: Settings::default(),
+            settings: Settings::all_off(),
             valid: false,
             reason: Some(reason.into()),
         }
@@ -137,9 +197,17 @@ impl SettingsState {
     }
 }
 
+/// Full load result, including a one-time notice when an old-format file was
+/// backed up and converted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsLoad {
+    pub state: SettingsState,
+    pub notice: Option<String>,
+}
+
 /// Returns the standard per-OS config path for `settings.toml`.
 ///
-/// This does not create or read anything; tests and the tray can inject a
+/// This does not create or read anything; tests and the window can inject a
 /// different path through `EngineOptions::settings_path`.
 pub fn default_settings_path() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
@@ -181,8 +249,8 @@ fn path_from_home(segments: &[&str], file_name: &str) -> Option<PathBuf> {
     Some(path)
 }
 
-/// Parses and validates a settings document. Any failure is returned as a
-/// plain reason and callers must treat every group as off.
+/// Parses and validates a new-format settings document. Any failure is
+/// returned as a plain reason and callers must treat every group as off.
 pub fn parse_settings(input: &str) -> Result<Settings, String> {
     let settings: Settings =
         toml::from_str(input).map_err(|err| format!("settings file is invalid: {err}"))?;
@@ -190,28 +258,272 @@ pub fn parse_settings(input: &str) -> Result<Settings, String> {
     Ok(settings)
 }
 
-/// Reads and parses `path` fail-closed. A missing, unreadable, unparseable,
-/// unknown-key, wrong-type, or semantically invalid file closes everything.
-pub fn load_settings(path: &Path) -> SettingsState {
+enum Classified {
+    New(Result<Settings, String>),
+    Legacy(Result<Settings, String>),
+}
+
+fn classify_settings(raw: &str) -> Classified {
+    let parsed: Result<toml::Value, toml::de::Error> = toml::from_str(raw);
+    match parsed {
+        Ok(toml::Value::Table(table))
+            if table.contains_key("folders") || table.contains_key("run") =>
+        {
+            Classified::Legacy(parse_legacy_settings(raw))
+        }
+        _ => Classified::New(parse_settings(raw)),
+    }
+}
+
+/// The old v1 schema, parsed only to convert it once.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct LegacySettings {
+    limits: LimitsSettings,
+    screen: ScreenSettings,
+    folders: Vec<LegacyFolder>,
+    run: LegacyRun,
+    agents: AgentsSettings,
+}
+
+impl Default for LegacySettings {
+    fn default() -> Self {
+        Self {
+            limits: LimitsSettings::default(),
+            screen: ScreenSettings::default(),
+            folders: Vec::new(),
+            run: LegacyRun::default(),
+            agents: AgentsSettings::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyFolder {
+    #[allow(dead_code)]
+    alias: String,
+    #[allow(dead_code)]
+    path: String,
+    #[allow(dead_code)]
+    mode: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct LegacyRun {
+    #[allow(dead_code)]
+    enabled: bool,
+    #[allow(dead_code)]
+    allow: Vec<String>,
+    timeout_min: u32,
+}
+
+impl Default for LegacyRun {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            allow: Vec::new(),
+            timeout_min: DEFAULT_RUN_TIMEOUT_MIN,
+        }
+    }
+}
+
+fn parse_legacy_settings(raw: &str) -> Result<Settings, String> {
+    let legacy: LegacySettings =
+        toml::from_str(raw).map_err(|err| format!("settings file is invalid: {err}"))?;
+    if legacy.limits.concurrency == 0 {
+        return Err("settings file is invalid: limits.concurrency must be at least 1".to_string());
+    }
+    if legacy.run.timeout_min == 0 {
+        return Err("settings file is invalid: run.timeout_min must be at least 1".to_string());
+    }
+    if legacy.agents.timeout_min == 0 {
+        return Err("settings file is invalid: agents.timeout_min must be at least 1".to_string());
+    }
+    Ok(Settings {
+        limits: legacy.limits,
+        screen: legacy.screen,
+        files: FilesSettings::default(),
+        commands: CommandsSettings {
+            enabled: true,
+            deny: Vec::new(),
+            timeout_min: legacy.run.timeout_min,
+        },
+        agents: legacy.agents,
+    })
+}
+
+/// Reads and parses `path` fail-closed, migrating an old-format file once.
+/// A missing, unreadable, unparseable, unknown-key, wrong-type, or
+/// semantically invalid file closes everything.
+pub fn load_settings_full(path: &Path) -> SettingsLoad {
     let raw = match fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return SettingsState::closed("settings file not found; all groups are off");
+            return SettingsLoad {
+                state: SettingsState::closed("settings file not found; all groups are off"),
+                notice: None,
+            };
         }
         Err(err) => {
-            return SettingsState::closed(format!(
-                "settings file could not be read: {err}; all groups are off"
-            ));
+            return SettingsLoad {
+                state: SettingsState::closed(format!(
+                    "settings file could not be read: {err}; all groups are off"
+                )),
+                notice: None,
+            };
         }
     };
 
-    match parse_settings(&raw) {
-        Ok(settings) => SettingsState {
-            settings,
-            valid: true,
-            reason: None,
+    match classify_settings(&raw) {
+        Classified::New(Ok(settings)) => SettingsLoad {
+            state: SettingsState {
+                settings,
+                valid: true,
+                reason: None,
+            },
+            notice: None,
         },
-        Err(reason) => SettingsState::closed(format!("{reason}; all groups are off")),
+        Classified::New(Err(reason)) | Classified::Legacy(Err(reason)) => SettingsLoad {
+            state: SettingsState::closed(format!("{reason}; all groups are off")),
+            notice: None,
+        },
+        Classified::Legacy(Ok(_)) => migrate_legacy_locked(path),
+    }
+}
+
+static MIGRATION_LOCK: Mutex<()> = Mutex::new(());
+
+fn migrate_legacy_locked(path: &Path) -> SettingsLoad {
+    let _guard = match MIGRATION_LOCK.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return SettingsLoad {
+                state: SettingsState::closed("settings file not found; all groups are off"),
+                notice: None,
+            };
+        }
+        Err(err) => {
+            return SettingsLoad {
+                state: SettingsState::closed(format!(
+                    "settings file could not be read: {err}; all groups are off"
+                )),
+                notice: None,
+            };
+        }
+    };
+    match classify_settings(&raw) {
+        Classified::New(Ok(settings)) => SettingsLoad {
+            state: SettingsState {
+                settings,
+                valid: true,
+                reason: None,
+            },
+            notice: None,
+        },
+        Classified::New(Err(reason)) | Classified::Legacy(Err(reason)) => SettingsLoad {
+            state: SettingsState::closed(format!("{reason}; all groups are off")),
+            notice: None,
+        },
+        Classified::Legacy(Ok(converted)) => {
+            let backup_name = match write_backup(path, raw.as_bytes()) {
+                Ok(name) => name,
+                Err(reason) => {
+                    return SettingsLoad {
+                        state: SettingsState::closed(format!(
+                            "could not back up old settings.toml: {reason}; all groups are off"
+                        )),
+                        notice: None,
+                    };
+                }
+            };
+            if let Err(err) = write_settings_atomic(path, &converted) {
+                return SettingsLoad {
+                    state: SettingsState::closed(format!(
+                        "could not convert old settings.toml: {err}; all groups are off"
+                    )),
+                    notice: None,
+                };
+            }
+            let notice = format!(
+                "Bots can now use all files and commands on this computer except the ones listed below. Your old folder and command lists no longer apply. A copy was saved as {backup_name}."
+            );
+            SettingsLoad {
+                state: SettingsState {
+                    settings: converted,
+                    valid: true,
+                    reason: None,
+                },
+                notice: Some(notice),
+            }
+        }
+    }
+}
+
+fn write_backup(path: &Path, bytes: &[u8]) -> Result<String, String> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "settings path has no file name".to_string())?;
+    for suffix in 1..1000 {
+        let candidate_name = if suffix == 1 {
+            format!("{file_name}.v1.bak")
+        } else {
+            format!("{file_name}.v1-{suffix}.bak")
+        };
+        let candidate = parent.join(&candidate_name);
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&candidate) {
+            Ok(mut file) => {
+                file.write_all(bytes)
+                    .and_then(|_| file.flush())
+                    .and_then(|_| file.sync_all())
+                    .map_err(|err| err.to_string())?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+                }
+                return Ok(candidate_name);
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    Err("too many existing backup files".to_string())
+}
+
+/// Reads and parses `path` fail-closed (migrating an old file if needed).
+pub fn load_settings(path: &Path) -> SettingsState {
+    load_settings_full(path).state
+}
+
+/// Fresh-install startup: writes the default `settings.toml` when it does not
+/// exist yet, or converts an old-format file once. Returns the one-time
+/// conversion notice when a file was migrated.
+pub fn ensure_settings_at_startup(path: &Path) -> Result<Option<String>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(load_settings_full(path).notice),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            write_settings_atomic(path, &Settings::default()).map_err(|err| err.to_string())?;
+            Ok(None)
+        }
+        Err(_) => Ok(None),
     }
 }
 
@@ -221,70 +533,74 @@ pub fn validate_settings(settings: &Settings) -> Result<(), String> {
     if settings.limits.concurrency == 0 {
         return Err("settings file is invalid: limits.concurrency must be at least 1".to_string());
     }
-    if settings.run.timeout_min == 0 {
-        return Err("settings file is invalid: run.timeout_min must be at least 1".to_string());
+    if settings.commands.timeout_min == 0 {
+        return Err(
+            "settings file is invalid: commands.timeout_min must be at least 1".to_string(),
+        );
     }
     if settings.agents.timeout_min == 0 {
         return Err("settings file is invalid: agents.timeout_min must be at least 1".to_string());
     }
 
-    let mut aliases = BTreeSet::new();
-    for (index, folder) in settings.folders.iter().enumerate() {
-        validate_folder_entry(index, folder, &mut aliases)?;
+    for (index, folder) in settings.files.deny.iter().enumerate() {
+        validate_denied_folder_path(folder)
+            .map_err(|reason| format!("settings file is invalid: files.deny[{index}] {reason}"))?;
+    }
+    let mut seen_folders = BTreeSet::new();
+    for folder in &settings.files.deny {
+        if !seen_folders.insert(folder.as_str()) {
+            return Err(format!(
+                "settings file is invalid: duplicate denied folder {folder:?}"
+            ));
+        }
     }
 
-    for command in &settings.run.allow {
-        validate_command_name(command).map_err(|reason| {
-            format!("settings file is invalid: run.allow entry {command:?} is not a plain command name ({reason})")
+    let mut seen_commands = BTreeSet::new();
+    for command in &settings.commands.deny {
+        validate_denied_command_entry(command).map_err(|reason| {
+            format!("settings file is invalid: commands.deny entry {command:?} {reason}")
         })?;
+        if !seen_commands.insert(command.as_str()) {
+            return Err(format!(
+                "settings file is invalid: duplicate denied command {command:?}"
+            ));
+        }
     }
 
     Ok(())
 }
 
-fn validate_folder_entry(
-    index: usize,
-    folder: &FolderSettings,
-    aliases: &mut BTreeSet<String>,
-) -> Result<(), String> {
-    if folder.alias.is_empty()
-        || folder.alias.trim() != folder.alias
-        || folder.alias.contains(':')
-        || folder.alias.contains('/')
-        || folder.alias.contains('\\')
-        || folder
-            .alias
-            .chars()
-            .any(|ch| ch.is_control() || ch.is_whitespace())
-    {
-        return Err(format!(
-            "settings file is invalid: folders[{index}].alias must be a plain non-empty name"
-        ));
+pub fn validate_denied_folder_path(path: &str) -> Result<(), String> {
+    if path.is_empty() || path.trim() != path {
+        return Err("must be a non-empty path without outer whitespace".to_string());
     }
-    if !aliases.insert(folder.alias.clone()) {
-        return Err(format!(
-            "settings file is invalid: duplicate folder alias {:?}",
-            folder.alias
-        ));
+    if path.contains('\0') || path.chars().any(char::is_control) {
+        return Err("must not contain control characters".to_string());
     }
-    if folder.path.trim().is_empty() || folder.path.contains('\0') {
-        return Err(format!(
-            "settings file is invalid: folders[{index}].path must be a non-empty path"
-        ));
-    }
-    let path = Path::new(&folder.path);
-    let tilde_relative =
-        folder.path == "~" || folder.path.starts_with("~/") || folder.path.starts_with("~\\");
-    if !tilde_relative && !path.is_absolute() {
-        return Err(format!(
-            "settings file is invalid: folders[{index}].path must be absolute or start with ~/"
-        ));
+    let tilde = path == "~" || path.starts_with("~/") || path.starts_with("~\\");
+    if !tilde && !Path::new(path).is_absolute() {
+        return Err("must be an absolute path or start with ~/".to_string());
     }
     Ok(())
 }
 
-/// Shell/path characters that must never appear in a command name. Arguments
-/// are separate argv elements and are never interpreted by a shell.
+pub fn validate_denied_command_entry(entry: &str) -> Result<(), String> {
+    if entry.is_empty() || entry.trim() != entry {
+        return Err("must be a non-empty name without outer whitespace".to_string());
+    }
+    let path_like = entry == "~"
+        || entry.starts_with("~/")
+        || entry.starts_with("~\\")
+        || Path::new(entry).is_absolute();
+    if path_like {
+        validate_denied_folder_path(entry)
+    } else {
+        validate_command_name(entry)
+    }
+}
+
+/// Shell/path characters that must never appear in a plain command name.
+/// Arguments are separate argv elements and are never interpreted by a shell.
 pub fn is_shell_metachar(ch: char) -> bool {
     matches!(
         ch,
@@ -314,8 +630,8 @@ pub fn is_shell_metachar(ch: char) -> bool {
     )
 }
 
-/// A command name in `run.allow` (and the `cmd` argument) must be a plain
-/// executable name, never a path or a shell fragment.
+/// A plain command name (not a path) must not contain whitespace, path
+/// separators or shell metacharacters.
 pub fn validate_command_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("command name is empty".to_string());
@@ -363,7 +679,7 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// Atomically replaces `path` with `settings`, creating the file with mode
 /// `0600` on Unix.
 ///
-/// This is the tray UI's writer (#18). No Hub frame or `LocalPolicy` method
+/// This is the settings window's writer. No Hub frame or `LocalPolicy` method
 /// calls it; the permission engine only ever reads.
 pub fn write_settings_atomic(path: &Path, settings: &Settings) -> Result<(), SettingsWriteError> {
     validate_settings(settings).map_err(SettingsWriteError::Invalid)?;

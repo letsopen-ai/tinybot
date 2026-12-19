@@ -45,14 +45,14 @@ The owner authorized four locked decision groups in [Phase 0 decisions](decision
 - **Model connections and wire defaults (Phase 0 and Phase 1).** Allow `@cf/...` IDs; reserve the ChatGPT legacy token for OpenAI only; keep the 1 MiB pre-base64 and 1.6 MiB post-JSON screenshot caps; use static idle pings and trimmed tool-union schemas; harden the Codex CLI template and warn about its read-side scope.
 - **SkyDive v3 scope for v1.** Ship v7, the addendum, and the Phase 0 locks first; stage SkyDive v3 Phase 1 proposals for immediate post-v1; keep Live Mode in research.
 
-### Local permissions for v1 (18 December 2026)
+### Local permissions for v1 (19 December 2026)
 
-The owner chose [simple local permissions for v1](decisions/v1-local-permissions.md): Screen is one on/off switch with no per-app rules, folders are read-only or read-write, commands use the allowed-name list without shell interpretation, and Codex and Claude are separate switches. This replaces v7’s per-app rules and the shell-character item in Gate `G-node` for v1. Turning Screen on gives broad control, and the tray must say so plainly.
+After trying the Mac app, the owner chose [simple deny-list local permissions for v1](decisions/v1-local-permissions.md): everything the user has not explicitly forbidden is allowed. Files and Commands are separate switches on by default; folders bots can't open start with the credential paths as visible removable entries, and commands bots can't run start empty. tinyBot's own data folder is always closed to the file tools. Screen, Codex and Claude keep their separate switches and off-by-default setting. A broken or missing `settings.toml` turns everything off, and an old-format file is backed up and converted once with a notice in the window.
 
 ### Other decisions in the addendum
 
 - **Main model.** DeepSeek 4.1 Flash 1214, including interactive replies. The three connections stay.
-- **Access.** Every bot can use every paired machine by default. Local tool groups stay off until the desktop app on that computer turns them on.
+- **Access.** Every bot can use every paired machine by default. Local rules live only in the desktop app on that computer; Files and Commands start on, while Screen, Codex and Claude start off.
 - **Machine notes.** Bots with access can read and write notes on a computer. Each note names its author.
 - **Where to pin.** Only that bot’s own computer list offers pinning.
 - **Navigation.** The desktop sidebar lists bots and sessions, with one **Computers** entry at the bottom. Phones keep the bottom bar.

@@ -363,7 +363,7 @@ export function ModelScreen() {
           <span className="grow">
             <b>No available CLI</b>
             <small>
-              Codex needs an allowed, online computer with local CLI access and a writable folder.
+              Codex needs an online computer with local CLI access; it can work in any folder that is not denied.
             </small>
           </span>
         </button>

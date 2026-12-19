@@ -91,8 +91,9 @@ servers, and the temporary localhost port).
    model prompt.
 3. Create a pairing code in the web app, pair the node and see the computer
    online.
-4. Allow a temporary folder and command; read and write a file, run the
-   command, and confirm paths outside the folder are refused clearly.
+4. Confirm Files and Commands work under the deny-list defaults: read and write
+   a file, run a command, and confirm a denied folder (including through `..`)
+   and a denied command are refused clearly.
 5. Pause and Resume while a command runs. Stop also cancels a running command,
    kills its process and leaves a stopped receipt. The web app's Resume is only
    offered for a Paused run, matching the PRD; Stop is terminal for that run.

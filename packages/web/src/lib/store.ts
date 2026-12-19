@@ -266,7 +266,7 @@ const TASK_COPY: Record<
   },
   folder: {
     title: "Finding files",
-    toolLabel: "Folders",
+    toolLabel: "Files",
     steps: ["Opening the folder", "Looking for matches", "Reviewing files"],
     completion: "I found the latest draft in the project folder.",
   },
@@ -323,11 +323,7 @@ function chooseForTask(
         error: `${machine.name} is offline. Last seen ${machine.lastSeenHoursAgo ?? 4} hours ago. Nothing ran or queued. Send the request again when it reconnects.`,
       };
     }
-    const tools = cli
-      ? "Local agent CLI and a writable folder"
-      : folder
-        ? "Folders"
-        : "Screen";
+    const tools = cli ? "Local agent CLI" : folder ? "Files" : "Screen";
     return {
       error: `Enable ${tools} in the tinyBot desktop app on ${machine.name} first. Nothing ran.`,
     };
@@ -655,7 +651,7 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
             : cli
               ? `I’ll send this task to Codex on ${names}.`
               : folder
-                ? `I’ll look in the folders shared on ${names}.`
+                ? `I’ll look on ${names}.`
                 : `I’ll take a look on ${names}.`;
           const pin = draft.machines.find((machine) => machine.id === bot.pin);
           if (pin && !targets.includes(pin.id)) {
