@@ -69,6 +69,18 @@ async fn unpair(state: tauri::State<'_, AppState>) -> Result<AppSnapshot, String
 }
 
 #[tauri::command]
+async fn retry_key(state: tauri::State<'_, AppState>) -> Result<AppSnapshot, String> {
+    let core = state.core.clone();
+    let runtime = state.runtime.clone();
+    let generation = core.request_key_retry();
+    let background = core.clone();
+    runtime.spawn(async move {
+        let _ = background.finish_key_attempt(generation).await;
+    });
+    Ok(core.snapshot().await)
+}
+
+#[tauri::command]
 async fn stop(state: tauri::State<'_, AppState>) -> Result<AppSnapshot, String> {
     let core = state.core.clone();
     core.stop().await?;
@@ -330,9 +342,15 @@ pub fn run() {
         .thread_name("tinybot-node")
         .build()
         .expect("create tokio runtime");
-    if let Err(err) = runtime.block_on(core.start()) {
-        eprintln!("tinyBot node start-up: {err}");
-    }
+    // Prepare state and pause file only; the key store is read in the
+    // background after the window is created.
+    let start_generation = match core.begin_start() {
+        Ok(generation) => Some(generation),
+        Err(err) => {
+            eprintln!("tinyBot node start-up: {err}");
+            None
+        }
+    };
     let runtime_handle = runtime.handle().clone();
     let quitting = Arc::new(AtomicBool::new(false));
     let pending_notice = Arc::new(StdMutex::new(None));
@@ -360,6 +378,14 @@ pub fn run() {
         .setup(move |app| {
             if show_window_on_start {
                 show_settings_window(app.handle());
+            }
+            if let Some(generation) = start_generation {
+                let start_core = Arc::clone(&setup_core);
+                setup_runtime.spawn(async move {
+                    if let Err(err) = start_core.finish_key_attempt(generation).await {
+                        eprintln!("tinyBot node start-up: {err}");
+                    }
+                });
             }
             let model = setup_core.tray_model();
             let status_text = menu_status_text(&model);
@@ -466,6 +492,7 @@ pub fn run() {
             get_state,
             pair,
             unpair,
+            retry_key,
             stop,
             resume,
             save_settings,

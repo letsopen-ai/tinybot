@@ -199,6 +199,11 @@ select:focus-visible {
   background: color-mix(in srgb, var(--tiny-grey) 18%, var(--paper));
 }
 
+.status.unavailable {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+
 .headerActions {
   display: flex;
   gap: 7px;

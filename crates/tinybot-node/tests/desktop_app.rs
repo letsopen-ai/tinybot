@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
@@ -19,7 +19,9 @@ use tinybot_node::clock::SystemClock;
 use tinybot_node::desktop::{
     AppPaths, BROKEN_SETTINGS_PREFIX, DesktopApp, DesktopAppConfig, read_paused_file,
 };
-use tinybot_node::identity::{FileKeyStore, KeyStore, NodeIdentity};
+use tinybot_node::identity::{
+    FallbackKeyStore, FileKeyStore, KeyStore, KeyStoreError, NodeIdentity,
+};
 use tinybot_node::pairing::PairedCredentials;
 use tinybot_node::permissions::settings::{
     AgentsSettings, CommandsSettings, FilesSettings, LimitsSettings, ScreenSettings, Settings,
@@ -189,7 +191,7 @@ impl FolderPicker for FakePicker {
 #[allow(clippy::too_many_arguments)]
 fn test_config(
     paths: AppPaths,
-    key_store: Arc<FileKeyStore>,
+    key_store: Arc<dyn KeyStore>,
     home: PathBuf,
     requester: Arc<FakeRequester>,
     autostart: Arc<FakeAutostart>,
@@ -253,6 +255,108 @@ fn write_pairing(paths: &AppPaths, key_store: &FileKeyStore, ws_url: String) {
         serde_json::to_vec_pretty(&credentials).expect("credentials json"),
     )
     .expect("write credentials");
+}
+
+fn write_credentials(paths: &AppPaths, ws_url: String) {
+    let credentials = PairedCredentials {
+        machine_id: "m_test".to_string(),
+        hub_id: "hub_main".to_string(),
+        hub_url: "http://127.0.0.1:9".to_string(),
+        ws_url,
+        hostname: "testhost".to_string(),
+    };
+    fs::create_dir_all(&paths.config_dir).expect("config dir");
+    fs::write(
+        &paths.credentials_path,
+        serde_json::to_vec_pretty(&credentials).expect("credentials json"),
+    )
+    .expect("write credentials");
+}
+
+struct FakeKeyStore {
+    key: StdMutex<Option<[u8; 32]>>,
+    denied: AtomicBool,
+    load_count: AtomicUsize,
+    block_loads: AtomicBool,
+    gate: (StdMutex<LoadGate>, Condvar),
+}
+
+struct LoadGate {
+    released: bool,
+}
+
+impl FakeKeyStore {
+    fn new(key: Option<[u8; 32]>) -> Arc<Self> {
+        Arc::new(Self {
+            key: StdMutex::new(key),
+            denied: AtomicBool::new(false),
+            load_count: AtomicUsize::new(0),
+            block_loads: AtomicBool::new(false),
+            gate: (StdMutex::new(LoadGate { released: false }), Condvar::new()),
+        })
+    }
+
+    fn set_denied(&self, denied: bool) {
+        self.denied.store(denied, Ordering::SeqCst);
+    }
+
+    fn set_blocking(&self) {
+        self.block_loads.store(true, Ordering::SeqCst);
+    }
+
+    fn release_loads(&self) {
+        let (lock, condvar) = &self.gate;
+        let mut gate = lock.lock().expect("load gate");
+        gate.released = true;
+        condvar.notify_all();
+    }
+
+    fn load_count(&self) -> usize {
+        self.load_count.load(Ordering::SeqCst)
+    }
+
+    fn key_snapshot(&self) -> Option<[u8; 32]> {
+        *self.key.lock().expect("key")
+    }
+}
+
+impl KeyStore for FakeKeyStore {
+    fn store_private_key(&self, key: &[u8; 32]) -> Result<(), KeyStoreError> {
+        if self.denied.load(Ordering::SeqCst) {
+            return Err(KeyStoreError::Keychain(
+                "keychain access denied".to_string(),
+            ));
+        }
+        *self.key.lock().expect("key") = Some(*key);
+        Ok(())
+    }
+
+    fn load_private_key(&self) -> Result<Option<[u8; 32]>, KeyStoreError> {
+        self.load_count.fetch_add(1, Ordering::SeqCst);
+        if self.block_loads.load(Ordering::SeqCst) {
+            let (lock, condvar) = &self.gate;
+            let mut gate = lock.lock().expect("load gate");
+            while !gate.released {
+                gate = condvar.wait(gate).expect("load gate wait");
+            }
+        }
+        if self.denied.load(Ordering::SeqCst) {
+            return Err(KeyStoreError::Keychain(
+                "keychain access denied".to_string(),
+            ));
+        }
+        Ok(*self.key.lock().expect("key"))
+    }
+
+    fn delete_private_key(&self) -> Result<(), KeyStoreError> {
+        if self.denied.load(Ordering::SeqCst) {
+            return Err(KeyStoreError::Keychain(
+                "keychain access denied".to_string(),
+            ));
+        }
+        *self.key.lock().expect("key") = None;
+        Ok(())
+    }
 }
 
 fn default_search_path(fake_bin: &Path) -> OsString {
@@ -1683,9 +1787,10 @@ async fn revocation_stops_node_and_driver_even_if_snapshot_clears_paired_first()
         format!("ws://127.0.0.1:{ws_port}/ws/node"),
     );
 
+    let key_store_dyn: Arc<dyn KeyStore> = key_store.clone();
     let app = DesktopApp::new(test_config(
         paths.clone(),
-        Arc::clone(&key_store),
+        key_store_dyn,
         home,
         FakeRequester::granted(),
         FakeAutostart::new(),
@@ -1732,5 +1837,284 @@ async fn revocation_stops_node_and_driver_even_if_snapshot_clears_paired_first()
     assert!(!snapshot.connected);
     assert_eq!(snapshot.screen.state, "off");
     assert!(key_store.load_private_key().expect("key").is_none());
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn pending_key_read_does_not_block_state_and_stop_pause_shutdown_work() {
+    let (_temp, paths, home, _project, fake_bin, control_dir) = create_paths("pending-key");
+    let key = [11u8; 32];
+    let store = FakeKeyStore::new(Some(key));
+    store.set_blocking();
+    write_credentials(&paths, "ws://127.0.0.1:9/ws/node".to_string());
+
+    let app = Arc::new(DesktopApp::new(test_config(
+        paths.clone(),
+        store.clone(),
+        home.clone(),
+        FakeRequester::granted(),
+        FakeAutostart::new(),
+        FakePicker::new(),
+        Some(default_search_path(&fake_bin)),
+        ScreenHostConfig::new(None, "ai.letsopen.tinybot.test")
+            .with_isolated_home_dir(control_dir.clone()),
+    )));
+    let generation = app.begin_start().expect("prepare start");
+    assert_eq!(
+        store.load_count(),
+        0,
+        "start prep must not touch the key store"
+    );
+    let pending = tokio::time::timeout(Duration::from_millis(100), app.snapshot())
+        .await
+        .expect("window state must not block while key read is pending");
+    assert!(
+        pending.paired,
+        "saved pairing stays visible while key pending"
+    );
+    assert_eq!(pending.key_status, "pending");
+    assert_eq!(pending.tray_state, "offline");
+
+    let finish_app = Arc::clone(&app);
+    let finish = tokio::spawn(async move { finish_app.finish_key_attempt(generation).await });
+    wait_until_async(Duration::from_secs(1), || async { store.load_count() >= 1 }).await;
+
+    app.stop().await.expect("stop while key read pending");
+    let stopped = app.snapshot().await;
+    assert!(stopped.paused);
+    assert_eq!(stopped.key_status, "pending");
+    app.resume().await.expect("resume while key read pending");
+    assert!(!app.snapshot().await.paused);
+    app.stop().await.expect("pause again before key arrives");
+
+    store.release_loads();
+    tokio::time::timeout(Duration::from_secs(2), finish)
+        .await
+        .expect("finish timeout")
+        .expect("finish join")
+        .expect("finish ok");
+    let ready = app.snapshot().await;
+    assert!(ready.paired);
+    assert_eq!(ready.key_status, "ready");
+    assert!(
+        ready.paused,
+        "stop during pending keeps the started node paused"
+    );
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn shutdown_while_key_read_pending_returns_without_starting_node() {
+    let (_temp, paths, home, _project, fake_bin, control_dir) = create_paths("shutdown-pending");
+    let store = FakeKeyStore::new(Some([12u8; 32]));
+    store.set_blocking();
+    let ws_listener = TcpListener::bind("127.0.0.1:0").await.expect("ws listener");
+    let ws_port = ws_listener.local_addr().expect("addr").port();
+    write_credentials(&paths, format!("ws://127.0.0.1:{ws_port}/ws/node"));
+
+    let app = Arc::new(DesktopApp::new(test_config(
+        paths,
+        store.clone(),
+        home,
+        FakeRequester::granted(),
+        FakeAutostart::new(),
+        FakePicker::new(),
+        Some(default_search_path(&fake_bin)),
+        ScreenHostConfig::new(None, "ai.letsopen.tinybot.test").with_isolated_home_dir(control_dir),
+    )));
+    let generation = app.begin_start().expect("prepare start");
+    let finish_app = Arc::clone(&app);
+    let finish = tokio::spawn(async move { finish_app.finish_key_attempt(generation).await });
+    wait_until_async(Duration::from_secs(1), || async { store.load_count() >= 1 }).await;
+
+    tokio::time::timeout(Duration::from_millis(500), app.shutdown())
+        .await
+        .expect("shutdown must not wait for the blocked key read");
+    store.release_loads();
+    tokio::time::timeout(Duration::from_secs(2), finish)
+        .await
+        .expect("finish timeout")
+        .expect("finish join")
+        .expect("finish ok");
+    let accepted = tokio::time::timeout(Duration::from_millis(150), ws_listener.accept()).await;
+    assert!(
+        accepted.is_err(),
+        "the node must not start after shutdown invalidated the key read"
+    );
+}
+
+#[tokio::test]
+async fn denied_key_read_shows_unavailable_and_retries_only_on_request() {
+    let (_temp, paths, home, _project, fake_bin, control_dir) = create_paths("denied-key");
+    let store = FakeKeyStore::new(Some([21u8; 32]));
+    store.set_denied(true);
+    write_credentials(&paths, "ws://127.0.0.1:9/ws/node".to_string());
+    let app = DesktopApp::new(test_config(
+        paths,
+        store.clone(),
+        home,
+        FakeRequester::granted(),
+        FakeAutostart::new(),
+        FakePicker::new(),
+        Some(default_search_path(&fake_bin)),
+        ScreenHostConfig::new(None, "ai.letsopen.tinybot.test").with_isolated_home_dir(control_dir),
+    ));
+
+    app.start()
+        .await
+        .expect("denied key read keeps the app open");
+    let unavailable = app.snapshot().await;
+    assert!(unavailable.paired, "must not look silently unpaired");
+    assert_eq!(unavailable.key_status, "unavailable");
+    assert!(
+        unavailable
+            .key_error
+            .unwrap_or_default()
+            .contains("Could not read the saved pairing key"),
+        "clear key error"
+    );
+    let loads = store.load_count();
+    let _ = app.snapshot().await;
+    let _ = app.snapshot().await;
+    let _ = app.tray_model();
+    assert_eq!(store.load_count(), loads, "snapshots must not re-prompt");
+
+    let still_denied = app.retry_key().await;
+    assert_eq!(still_denied.key_status, "unavailable");
+    assert_eq!(store.load_count(), loads + 1);
+
+    store.set_denied(false);
+    let ready = app.retry_key().await;
+    assert!(ready.paired);
+    assert_eq!(ready.key_status, "ready");
+    assert_eq!(store.load_count(), loads + 2);
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn unpair_after_denial_clears_local_state_and_repair_uses_the_new_key() {
+    let (_temp, paths, home, _project, fake_bin, control_dir) = create_paths("repair-denied");
+    let old_key = [41u8; 32];
+    let old_pubkey = NodeIdentity::from_private_bytes(&old_key).pubkey_b64url();
+    let primary = FakeKeyStore::new(Some(old_key));
+    primary.set_denied(true);
+    let fallback_path = paths.config_dir.join("node.key");
+    let key_store: Arc<dyn KeyStore> = Arc::new(FallbackKeyStore::new(
+        primary.clone(),
+        Arc::new(FileKeyStore::new(&fallback_path)),
+    ));
+    write_credentials(&paths, "ws://127.0.0.1:9/ws/node".to_string());
+
+    let app = DesktopApp::new(test_config(
+        paths.clone(),
+        Arc::clone(&key_store),
+        home.clone(),
+        FakeRequester::granted(),
+        FakeAutostart::new(),
+        FakePicker::new(),
+        Some(default_search_path(&fake_bin)),
+        ScreenHostConfig::new(None, "ai.letsopen.tinybot.test")
+            .with_isolated_home_dir(control_dir.clone()),
+    ));
+    app.start().await.expect("start denied");
+    let denied = app.snapshot().await;
+    assert!(denied.paired);
+    assert_eq!(denied.key_status, "unavailable");
+
+    app.unpair().await.expect("unpair works after denial");
+    assert!(!app.is_paired_now());
+    assert!(!paths.credentials_path.exists());
+    assert!(!fallback_path.exists());
+    assert_eq!(primary.key_snapshot(), Some(old_key));
+
+    let (base_url, request_rx, task) = spawn_pair_server(
+        200,
+        json!({
+            "machine_id": "m_repaired",
+            "hub_id": "hub_main",
+            "name": "testhost",
+            "ws_url": "ws://127.0.0.1:9/ws/node"
+        })
+        .to_string(),
+    )
+    .await;
+    app.pair(&base_url, "123456")
+        .await
+        .expect("re-pair while keychain denied falls back to file key");
+    let request = tokio::time::timeout(Duration::from_secs(2), request_rx)
+        .await
+        .expect("request timeout")
+        .expect("request");
+    let new_pubkey = request["pubkey"].as_str().expect("pubkey").to_string();
+    assert_ne!(new_pubkey, old_pubkey);
+    task.await.expect("pair server");
+    assert!(fallback_path.exists());
+    assert_eq!(
+        primary.key_snapshot(),
+        Some(old_key),
+        "old keychain key coexists with the new file key"
+    );
+
+    // Later launch with keychain allowed must use the current pairing's key.
+    primary.set_denied(false);
+    let loaded = key_store.load_private_key().expect("load").expect("key");
+    assert_eq!(
+        NodeIdentity::from_private_bytes(&loaded).pubkey_b64url(),
+        new_pubkey,
+        "must not return the old keychain key"
+    );
+    app.shutdown().await;
+
+    let restarted = DesktopApp::new(test_config(
+        paths,
+        Arc::clone(&key_store),
+        home,
+        FakeRequester::granted(),
+        FakeAutostart::new(),
+        FakePicker::new(),
+        Some(default_search_path(&fake_bin)),
+        ScreenHostConfig::new(None, "ai.letsopen.tinybot.test").with_isolated_home_dir(control_dir),
+    ));
+    restarted.start().await.expect("restart after re-pair");
+    let ready = restarted.snapshot().await;
+    assert!(ready.paired);
+    assert_eq!(ready.key_status, "ready");
+    restarted.shutdown().await;
+}
+
+#[tokio::test]
+async fn existing_keychain_install_keeps_pairing_without_migration_or_double_read() {
+    let (_temp, paths, home, _project, fake_bin, control_dir) = create_paths("old-install");
+    let key = [55u8; 32];
+    let primary = FakeKeyStore::new(Some(key));
+    let fallback_path = paths.config_dir.join("node.key");
+    let key_store: Arc<dyn KeyStore> = Arc::new(FallbackKeyStore::new(
+        primary.clone(),
+        Arc::new(FileKeyStore::new(&fallback_path)),
+    ));
+    write_credentials(&paths, "ws://127.0.0.1:9/ws/node".to_string());
+
+    let app = DesktopApp::new(test_config(
+        paths,
+        Arc::clone(&key_store),
+        home,
+        FakeRequester::granted(),
+        FakeAutostart::new(),
+        FakePicker::new(),
+        Some(default_search_path(&fake_bin)),
+        ScreenHostConfig::new(None, "ai.letsopen.tinybot.test").with_isolated_home_dir(control_dir),
+    ));
+    app.start().await.expect("old install starts");
+    let snap = app.snapshot().await;
+    assert!(snap.paired);
+    assert_eq!(snap.key_status, "ready");
+    assert_eq!(snap.machine_id.as_deref(), Some("m_test"));
+    assert!(!fallback_path.exists(), "no migration to the file store");
+    assert_eq!(
+        primary.load_count(),
+        1,
+        "start reads the key once, not twice"
+    );
+    assert_eq!(primary.key_snapshot(), Some(key));
     app.shutdown().await;
 }

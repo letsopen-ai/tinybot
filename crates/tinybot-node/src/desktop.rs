@@ -10,7 +10,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use serde::Serialize;
@@ -23,7 +23,7 @@ use crate::client::NodeMetrics;
 use crate::clock::{Clock, SystemClock};
 use crate::executor::ToolExecutor;
 use crate::executors::{AppExecutor, LocalExecutor};
-use crate::identity::{FallbackKeyStore, KeyStore};
+use crate::identity::{FallbackKeyStore, KeyStore, NodeIdentity};
 use crate::pairing::{PairingError, PairingManager, read_credentials_file};
 use crate::permissions::engine::default_home_dir;
 use crate::permissions::settings::{
@@ -174,6 +174,8 @@ pub struct AppSnapshot {
     pub platform: String,
     pub is_macos: bool,
     pub paired: bool,
+    pub key_status: String,
+    pub key_error: Option<String>,
     pub connected: bool,
     pub paused: bool,
     pub working_bots: Vec<String>,
@@ -196,6 +198,13 @@ pub struct AppSnapshot {
     pub notice: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum KeyReadState {
+    Ready,
+    Pending,
+    Unavailable(String),
+}
+
 pub struct DesktopApp {
     paths: AppPaths,
     key_store: Arc<dyn KeyStore>,
@@ -216,6 +225,8 @@ pub struct DesktopApp {
     conversion_notice: StdMutex<Option<String>>,
     fda_step_dismissed: AtomicBool,
     shutdown_started: AtomicBool,
+    key_generation: AtomicU64,
+    key_state: StdMutex<KeyReadState>,
 }
 
 impl DesktopApp {
@@ -274,6 +285,8 @@ impl DesktopApp {
             conversion_notice: StdMutex::new(conversion_notice),
             fda_step_dismissed: AtomicBool::new(false),
             shutdown_started: AtomicBool::new(false),
+            key_generation: AtomicU64::new(0),
+            key_state: StdMutex::new(KeyReadState::Ready),
         }
     }
 
@@ -285,32 +298,163 @@ impl DesktopApp {
         &self.paths
     }
 
-    /// App start-up: restore the persisted pause state, start the node and
-    /// embedded cua host when this computer is paired.
-    pub async fn start(&self) -> Result<(), String> {
+    fn set_key_state(&self, state: KeyReadState) {
+        *self
+            .key_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = state;
+    }
+
+    fn key_state(&self) -> KeyReadState {
+        self.key_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    fn next_key_generation(&self) -> u64 {
+        self.key_generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Prepare start-up without touching the key store. The window can appear
+    /// immediately in the pending state; `finish_key_attempt` runs the blocking
+    /// key read off the UI thread.
+    pub fn begin_start(&self) -> Result<u64, String> {
         self.shutdown_started.store(false, Ordering::SeqCst);
         let paused = read_paused_file(&self.paths.paused_path);
         self.paused.store(paused, Ordering::SeqCst);
         self.screen_host.set_paused(paused);
+        let generation = self.next_key_generation();
+        match read_credentials_file(&self.paths.credentials_path) {
+            Ok(Some(_)) => {
+                self.paired.store(true, Ordering::SeqCst);
+                self.set_key_state(KeyReadState::Pending);
+                Ok(generation)
+            }
+            Ok(None) => {
+                self.paired.store(false, Ordering::SeqCst);
+                self.set_key_state(KeyReadState::Ready);
+                Ok(generation)
+            }
+            Err(err) => {
+                self.paired.store(false, Ordering::SeqCst);
+                let message = format!("could not read local pairing: {err}");
+                self.set_key_state(KeyReadState::Unavailable(message.clone()));
+                Err(message)
+            }
+        }
+    }
 
-        let credentials = read_credentials_file(&self.paths.credentials_path)
-            .map_err(|err| format!("could not read local pairing: {err}"))?;
-        let has_key = self
-            .key_store
-            .load_private_key()
-            .map_err(|err| format!("could not read this computer's pairing key: {err}"))?
-            .is_some();
-        let paired = credentials.is_some() && has_key;
-        self.paired.store(paired, Ordering::SeqCst);
-        if paired {
-            self.start_node().await?;
-            self.screen_host.set_paused(paused);
-            self.screen_host.start();
+    /// App start-up: restore the persisted pause state, start the node and
+    /// embedded cua host when this computer is paired. The key read is handed
+    /// to a blocking worker so it cannot block the window or UI thread.
+    pub async fn start(&self) -> Result<(), String> {
+        let generation = self.begin_start()?;
+        self.finish_key_attempt(generation).await
+    }
+
+    /// Complete a start-up or retry key read on a blocking worker, then start
+    /// the node if this attempt is still current.
+    pub async fn finish_key_attempt(&self, generation: u64) -> Result<(), String> {
+        if self.key_generation.load(Ordering::SeqCst) != generation
+            || !matches!(self.key_state(), KeyReadState::Pending)
+        {
+            return Ok(());
+        }
+        let key_store = Arc::clone(&self.key_store);
+        let loaded = tokio::task::spawn_blocking(move || key_store.load_private_key()).await;
+        if self.key_generation.load(Ordering::SeqCst) != generation
+            || self.shutdown_started.load(Ordering::SeqCst)
+        {
+            return Ok(());
+        }
+        match loaded {
+            Ok(Ok(Some(key_bytes))) => {
+                if read_credentials_file(&self.paths.credentials_path)
+                    .ok()
+                    .flatten()
+                    .is_none()
+                {
+                    self.paired.store(false, Ordering::SeqCst);
+                    self.set_key_state(KeyReadState::Ready);
+                    return Ok(());
+                }
+                let identity = NodeIdentity::from_private_bytes(&key_bytes);
+                if let Err(err) = self.start_node_with_identity(identity).await {
+                    if self.key_generation.load(Ordering::SeqCst) == generation
+                        && !self.shutdown_started.load(Ordering::SeqCst)
+                    {
+                        self.set_key_state(KeyReadState::Unavailable(err));
+                    }
+                    return Ok(());
+                }
+                if self.key_generation.load(Ordering::SeqCst) != generation
+                    || self.shutdown_started.load(Ordering::SeqCst)
+                {
+                    self.shutdown_node().await;
+                    return Ok(());
+                }
+                self.paired.store(true, Ordering::SeqCst);
+                self.set_key_state(KeyReadState::Ready);
+                self.screen_host
+                    .set_paused(self.paused.load(Ordering::SeqCst));
+                self.screen_host.start();
+            }
+            Ok(Ok(None)) => {
+                if self.key_generation.load(Ordering::SeqCst) == generation
+                    && !self.shutdown_started.load(Ordering::SeqCst)
+                {
+                    self.set_key_state(KeyReadState::Unavailable(
+                        "The saved pairing key was not found.".to_string(),
+                    ));
+                }
+            }
+            Ok(Err(err)) => {
+                if self.key_generation.load(Ordering::SeqCst) == generation
+                    && !self.shutdown_started.load(Ordering::SeqCst)
+                {
+                    self.set_key_state(KeyReadState::Unavailable(format!(
+                        "Could not read the saved pairing key: {err}"
+                    )));
+                }
+            }
+            Err(err) => {
+                if self.key_generation.load(Ordering::SeqCst) == generation
+                    && !self.shutdown_started.load(Ordering::SeqCst)
+                {
+                    self.set_key_state(KeyReadState::Unavailable(format!(
+                        "Could not read the saved pairing key: key read task failed: {err}"
+                    )));
+                }
+            }
         }
         Ok(())
     }
 
-    async fn start_node(&self) -> Result<(), String> {
+    /// Start an explicit retry after a denied or failed key read. Only this
+    /// method and the next launch read the key store again.
+    pub fn request_key_retry(&self) -> u64 {
+        let generation = self.next_key_generation();
+        match read_credentials_file(&self.paths.credentials_path) {
+            Ok(Some(_)) => {
+                self.paired.store(true, Ordering::SeqCst);
+                self.set_key_state(KeyReadState::Pending);
+            }
+            _ => {
+                self.paired.store(false, Ordering::SeqCst);
+                self.set_key_state(KeyReadState::Ready);
+            }
+        }
+        generation
+    }
+
+    pub async fn retry_key(&self) -> AppSnapshot {
+        let generation = self.request_key_retry();
+        let _ = self.finish_key_attempt(generation).await;
+        self.snapshot().await
+    }
+
+    async fn start_node_with_identity(&self, identity: NodeIdentity) -> Result<(), String> {
         let old = {
             let mut guard = self
                 .node
@@ -332,7 +476,7 @@ impl DesktopApp {
         config.proxy_mode = self.proxy_mode.clone();
         config.platform = self.platform;
         config.paused = self.paused.load(Ordering::SeqCst);
-        let handle = DesktopNodeHandle::start(config)
+        let handle = DesktopNodeHandle::start_with_identity(config, identity)
             .await
             .map_err(|err| format!("could not start the node: {err}"))?;
         if !handle.is_running() {
@@ -383,10 +527,33 @@ impl DesktopApp {
             .pair_with_code(&code, self.platform, &hostname)
             .await
             .map_err(|err| friendly_pairing_error(err, &base_url))?;
+        self.next_key_generation();
+        let key_store = Arc::clone(&self.key_store);
+        let loaded = tokio::task::spawn_blocking(move || key_store.load_private_key())
+            .await
+            .map_err(|err| format!("Could not load this computer's pairing key: {err}"))?;
+        let key_bytes = match loaded {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => {
+                let _ = manager.unpair();
+                self.paired.store(false, Ordering::SeqCst);
+                self.set_key_state(KeyReadState::Ready);
+                return Err("Could not load this computer's pairing key. Pair again.".to_string());
+            }
+            Err(err) => {
+                let _ = manager.unpair();
+                self.paired.store(false, Ordering::SeqCst);
+                self.set_key_state(KeyReadState::Ready);
+                return Err(format!("Could not load this computer's pairing key: {err}"));
+            }
+        };
+        let identity = NodeIdentity::from_private_bytes(&key_bytes);
         self.paired.store(true, Ordering::SeqCst);
-        if let Err(err) = self.start_node().await {
+        self.set_key_state(KeyReadState::Ready);
+        if let Err(err) = self.start_node_with_identity(identity).await {
             let _ = manager.unpair();
             self.paired.store(false, Ordering::SeqCst);
+            self.set_key_state(KeyReadState::Ready);
             return Err(err);
         }
         self.screen_host
@@ -399,6 +566,7 @@ impl DesktopApp {
     /// credentials. The caller confirms first that the Hub entry should also be
     /// removed in the web app.
     pub async fn unpair(&self) -> Result<(), String> {
+        self.next_key_generation();
         self.shutdown_node().await;
         self.screen_host.shutdown().await;
         let manager = PairingManager::new(
@@ -407,10 +575,14 @@ impl DesktopApp {
             &self.paths.credentials_path,
             Arc::clone(&self.clock),
         );
-        manager
-            .unpair()
-            .map_err(|err| format!("could not remove local pairing: {err}"))?;
+        let result = manager.unpair();
+        if !self.paths.credentials_path.exists() {
+            self.paired.store(false, Ordering::SeqCst);
+            self.set_key_state(KeyReadState::Ready);
+        }
+        result.map_err(|err| format!("could not remove local pairing: {err}"))?;
         self.paired.store(false, Ordering::SeqCst);
+        self.set_key_state(KeyReadState::Ready);
         Ok(())
     }
 
@@ -628,6 +800,11 @@ impl DesktopApp {
             .ok()
             .flatten();
         let paired = self.is_paired_now() && credentials.is_some();
+        let (key_status, key_error) = match self.key_state() {
+            KeyReadState::Ready => ("ready".to_string(), None),
+            KeyReadState::Pending => ("pending".to_string(), None),
+            KeyReadState::Unavailable(message) => ("unavailable".to_string(), Some(message)),
+        };
         let metrics = self.current_metrics();
         let connected = metrics
             .as_ref()
@@ -661,6 +838,8 @@ impl DesktopApp {
             platform: platform_key(self.platform).to_string(),
             is_macos: self.platform == Platform::Macos,
             paired,
+            key_status,
+            key_error,
             connected,
             paused,
             working_bots,
@@ -721,6 +900,7 @@ impl DesktopApp {
         if self.shutdown_started.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.next_key_generation();
         self.shutdown_node().await;
         self.screen_host.shutdown().await;
         // Give cancelled executor futures their reaper grace so a running
