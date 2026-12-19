@@ -46,7 +46,13 @@ v7 §5.2 and §7.3.
 - **Cloud and compatibility:** the existing per-bot Off/Ask/Allow choice in the
   web app, Stop, Pause, the audit log, output limits and timeouts keep working.
   A new node works with the currently deployed Hub and a new Hub works with the
-  old node.
+  old node. Stop distinguishes a call stopped while running (reported as
+  `cancelled`, logged as `stopped`, and described to the bot as possibly partly
+  finished) from a call refused before it started (reported and logged as
+  `paused`, “was not run”). The local audit log records a content-free summary
+  using a per-tool allowlist: paths and command names, `fs_write` path and size,
+  lengths for typed text and agent prompts, and only the program name and
+  argument count for `run_exec`.
 - **macOS Full Disk Access:** tinyBot is not sandboxed; bots can open
   everything on the Mac except the blocked folders. Without Full Disk Access,
   macOS blocks bots from some folders, such as Desktop, Documents and Mail. On

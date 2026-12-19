@@ -499,6 +499,34 @@ struct CallCompletion {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn write_audit_with_result(
+    ctx: &NodeContext,
+    bot: &str,
+    origin: Origin,
+    call_id: &str,
+    tool: &str,
+    argument_summary: &str,
+    local_decision: &str,
+    result: &str,
+    duration_ms: u64,
+    error: Option<&str>,
+) {
+    let record = AuditRecord {
+        timestamp: ctx.audit.now_ms(),
+        bot: bot.to_string(),
+        origin,
+        call_id: call_id.to_string(),
+        tool: tool.to_string(),
+        argument_summary: argument_summary.to_string(),
+        local_decision: local_decision.to_string(),
+        result: result.to_string(),
+        duration_ms,
+        error: error.map(str::to_string),
+    };
+    let _ = ctx.audit.append(&record);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn write_audit(
     ctx: &NodeContext,
     bot: &str,
@@ -511,19 +539,18 @@ fn write_audit(
     duration_ms: u64,
     error: Option<&str>,
 ) {
-    let record = AuditRecord {
-        timestamp: ctx.audit.now_ms(),
-        bot: bot.to_string(),
+    write_audit_with_result(
+        ctx,
+        bot,
         origin,
-        call_id: call_id.to_string(),
-        tool: tool.to_string(),
-        argument_summary: argument_summary.to_string(),
-        local_decision: local_decision.to_string(),
-        result: status_label(status).to_string(),
+        call_id,
+        tool,
+        argument_summary,
+        local_decision,
+        status_label(status),
         duration_ms,
-        error: error.map(str::to_string),
-    };
-    let _ = ctx.audit.append(&record);
+        error,
+    );
 }
 
 fn build_simple_result(
@@ -564,6 +591,19 @@ fn finalize_call(
     meta: InFlightCall,
     outcome: ExecutionOutcome,
 ) {
+    finalize_call_with_audit_label(ctx, cache, out_tx, call_id, meta, outcome, None);
+}
+
+fn finalize_call_with_audit_label(
+    ctx: &NodeContext,
+    cache: &mut ResultCache,
+    out_tx: &mpsc::UnboundedSender<Frame>,
+    call_id: String,
+    meta: InFlightCall,
+    outcome: ExecutionOutcome,
+    audit_result: Option<&str>,
+) {
+    let outcome_status = outcome.status;
     ctx.metrics.remove_active_bot(&meta.bot_id);
     let InFlightCall {
         fingerprint,
@@ -604,7 +644,11 @@ fn finalize_call(
         json.len(),
         Instant::now(),
     );
-    write_audit(
+    let audit_result = match audit_result {
+        Some(label) if final_status == outcome_status => label,
+        _ => status_label(final_status),
+    };
+    write_audit_with_result(
         ctx,
         &bot,
         origin,
@@ -612,7 +656,7 @@ fn finalize_call(
         &tool_name,
         &argument_summary,
         "allow",
-        final_status,
+        audit_result,
         ms,
         final_error.as_deref(),
     );
@@ -639,16 +683,17 @@ fn stop_in_flight_paused(
     for id in ids {
         if let Some(call) = in_flight.remove(&id) {
             call.cancel.cancel();
-            finalize_call(
+            finalize_call_with_audit_label(
                 ctx,
                 cache,
                 out_tx,
                 id,
                 call,
                 ExecutionOutcome::error(
-                    ResultStatus::Paused,
-                    "Stopped and paused on this computer; press Resume to accept calls",
+                    ResultStatus::Cancelled,
+                    "Stopped while running on this computer; the call may have partly finished and tinyBot is now paused. Press Resume to accept calls",
                 ),
+                Some("stopped"),
             );
             stopped += 1;
         }
@@ -935,14 +980,14 @@ fn handle_call(
 ) {
     let tool_name = mcp.params.name.clone();
     let arguments = mcp.params.arguments.clone();
-    let summary = argument_summary(arguments.as_ref());
+    let summary = argument_summary(&tool_name, arguments.as_ref());
     let fingerprint = call_fingerprint(&bot, origin, deadline_ms, &mcp);
     let bot_display = display_bot_name(&bot, bot_name.as_deref());
     let now = Instant::now();
 
     if ctx.metrics.is_paused() {
         ctx.metrics.calls_paused.fetch_add(1, Ordering::SeqCst);
-        let error = "tinyBot is paused on this computer; press Resume to accept calls".to_string();
+        let error = "tinyBot is paused on this computer; the call was refused before it started and was not run. Press Resume to accept calls".to_string();
         write_audit(
             ctx,
             &bot_display,

@@ -262,9 +262,12 @@ code and their tests.
   returned as connection metadata, not a token.
 - **Logs and errors:** cloud source has no `console.*` logging; provider and
   connector failures are reduced to generic messages or redacted text; node
-  logs are local `0600` JSONL audit records with arguments truncated and no
-  connector/model secrets injected into the node. The desktop app's stderr only
-  prints startup/window errors.
+  logs are local `0600` JSONL audit records with content-free, allowlisted
+  argument summaries (paths, command names, sizes/lengths; never file contents,
+  typed text, agent prompts, command argument values, stdin or environment
+  values; unknown tools and fields log names only). No connector/model secrets
+  are injected into the node. The desktop app's stderr only prints
+  startup/window errors.
 - **Export:** `GET /api/export` streams a ZIP of bots, chats, memories, routines
   and machine notes only. It omits devices, invite/device hashes, connections
   and encrypted secrets, connectors, tokens and usage/admin data. File names are
@@ -381,10 +384,14 @@ headless node through real frame/policy/executor paths.
 - **Stop and pause:** tray Stop pauses, cancels in-flight calls, kills running
   command/agent process trees and kills the current cua generation; pause state
   is persisted so an app restart stays paused, and only the local Resume clears
-  it. Tests verify running command, agent and fake screen driver all stop
-  promptly, including when the pause file cannot be saved, and that revocation
-  stops the node and driver even if the snapshot clears the paired flag first.
-  Quit also stops the node/driver and waits for cancelled children.
+  it. In-flight calls stopped during execution are reported as `cancelled`
+  (audit `stopped`) and the bot is told they may have partly finished and to
+  check before repeating; calls refused before start are `paused` (audit
+  `paused`, “was not run”). Tests verify running command, agent, file, screen
+  calls all stop promptly and are distinct from paused refusals, including when
+  the pause file cannot be saved, and that revocation stops the node and driver
+  even if the snapshot clears the paired flag first. Quit also stops the
+  node/driver and waits for cancelled children.
 - **Broken or missing settings:** covered above; the engine treats the whole
   file as closed rather than keeping the last good copy.
 

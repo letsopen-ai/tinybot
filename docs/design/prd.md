@@ -136,11 +136,11 @@ The owner’s Cloudflare account holds chats, memory, machine notes and registry
 
 ### In chat
 
-**Pause** holds the demo at the current step. **Resume** continues with the remaining time. **Stop** cancels the run, clears its controls and leaves a receipt. Completed effects may remain. V7 cancellation of an in-flight desktop action is best effort.
+**Pause** holds the demo at the current step. **Resume** continues with the remaining time. **Stop** cancels the run, clears its controls and leaves a receipt. Completed effects may remain. When a call was already running, the bot is told the user stopped it while it was running, that it may have partly finished, and to check before repeating it. V7 cancellation of an in-flight desktop action is best effort.
 
 ### At the computer
 
-The tray names active bots and records recent actions. Local Stop aborts work on this machine, ends child processes and leaves the node paused. Only someone at that computer can resume it. Chat controls cannot clear this pause.
+The tray names active bots and records recent actions. Local Stop aborts work on this machine, ends child processes and leaves the node paused. Calls stopped while running appear as `stopped` and may have partly finished; calls refused while paused appear as `paused` and were not run. Only someone at that computer can resume it. Chat controls cannot clear this pause.
 
 ### When work cannot proceed
 

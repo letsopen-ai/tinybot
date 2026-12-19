@@ -923,10 +923,17 @@ async fn stop_kills_running_command_agent_and_fake_screen_driver_then_resume_res
     assert_eq!(
         results.len(),
         3,
-        "expected paused results for all calls: {results:?}"
+        "expected stopped results for all in-flight calls: {results:?}"
     );
-    for (id, status, _) in &results {
-        assert_eq!(*status, ResultStatus::Paused, "call {id} was {status:?}");
+    for (id, status, error) in &results {
+        assert_eq!(*status, ResultStatus::Cancelled, "call {id} was {status:?}");
+        let message = error.as_deref().unwrap_or_default();
+        assert!(
+            message.contains("Stopped while running")
+                && message.contains("partly finished")
+                && !message.contains("was not run"),
+            "call {id} error was {message:?}"
+        );
     }
     wait_pid_dead(cmd_pid, "command grandchild").await;
     wait_pid_dead(codex_pid, "codex grandchild").await;
@@ -934,6 +941,19 @@ async fn stop_kills_running_command_agent_and_fake_screen_driver_then_resume_res
     let snapshot = app.snapshot().await;
     assert!(snapshot.paused);
     assert_eq!(snapshot.screen.state, "off");
+    let activity_after_stop = app.recent_activity().expect("recent activity after stop");
+    assert!(
+        activity_after_stop
+            .iter()
+            .any(|item| item.result == "stopped"),
+        "stopped calls should appear as stopped, not paused: {activity_after_stop:?}"
+    );
+    assert!(
+        !activity_after_stop
+            .iter()
+            .any(|item| item.result == "paused"),
+        "nothing was refused before start yet: {activity_after_stop:?}"
+    );
 
     // Calls while paused get the paused result.
     send_frame(
@@ -951,7 +971,21 @@ async fn stop_kills_running_command_agent_and_fake_screen_driver_then_resume_res
         wait_for_results(&mut ws, &["run:while-paused-cmd"], Duration::from_secs(2)).await;
     assert_eq!(paused_results.len(), 1);
     assert_eq!(paused_results[0].1, ResultStatus::Paused);
+    let paused_error = paused_results[0].2.as_deref().unwrap_or_default();
+    assert!(
+        paused_error.contains("refused before it started") && paused_error.contains("was not run"),
+        "paused error was {paused_error:?}"
+    );
     let activity = app.recent_activity().expect("recent activity");
+    assert_eq!(
+        activity.first().map(|item| item.result.as_str()),
+        Some("paused"),
+        "the refused-before-start call should appear as paused: {activity:?}"
+    );
+    assert!(
+        activity.iter().any(|item| item.result == "stopped"),
+        "the in-flight stop should remain visible as stopped: {activity:?}"
+    );
     assert!(
         activity.iter().any(|item| item.bot == "Sunny"),
         "activity must show the Hub-provided bot name"

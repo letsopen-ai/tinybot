@@ -377,6 +377,30 @@ function syntheticCancelled(machineId: string, callId: string): MachineCallResul
   };
 }
 
+function stoppedWhileRunningMessage(targetName: string): string {
+  return `The user stopped the call on computer '${targetName}' while it was running. It may have partly finished, so check before repeating it.`;
+}
+
+function isStoppedWhileRunningResult(error: string | undefined): boolean {
+  if (!error) return false;
+  return /\bstopped\b|while (it was )?running|partly finished/i.test(error);
+}
+
+function isRefusedBeforeStartResult(error: string | undefined): boolean {
+  if (!error || isStoppedWhileRunningResult(error)) return false;
+  if (/not run|refused before it started|did not start/i.test(error)) return true;
+  const text = error.toLowerCase();
+  return (
+    text.includes("paused on this computer") &&
+    text.includes("press resume to accept calls")
+  );
+}
+
+function sentenceEnd(text: string): string {
+  const trimmed = text.trim();
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
 /**
  * Hub-facing computer tool broker for one bot DO.
  *
@@ -815,7 +839,7 @@ export class MachineBroker {
     let releasePermit: (() => void) | undefined;
     try {
       const stoppedEarly = () => {
-        const text = "Run was stopped; the call was cancelled.";
+        const text = "Run was stopped before the call was sent; the call was not run.";
         this.#recordFinished(runId, api.callId, toolName, target.name, "error", text);
         return { isError: true as const, output: [{ type: "text" as const, text }] };
       };
@@ -1256,7 +1280,7 @@ export class MachineBroker {
           );
         case "invalid_call":
           if (runCancelled || result.error.includes("stopped") || result.error.includes("cancelled")) {
-            return fail(`Run was stopped; the call on computer '${target.name}' was cancelled.`);
+            return fail(stoppedWhileRunningMessage(target.name));
           }
           return fail(`Computer call was not valid: ${result.error}`);
       }
@@ -1319,10 +1343,19 @@ export class MachineBroker {
       }
       case "rejected_local":
         return fail(
-          `Computer '${target.name}' rejected the call locally: ${result.error ?? "rejected"}. A local permission may be off, or that tool is not enabled on the computer right now.`,
+          `Computer '${target.name}' rejected the call locally: ${sentenceEnd(result.error ?? "rejected")} A local permission may be off, or that tool is not enabled on the computer right now.`,
         );
-      case "paused":
-        return fail(`Computer '${target.name}' is paused locally; the call was not run.`);
+      case "paused": {
+        if (isStoppedWhileRunningResult(result.error)) {
+          return fail(stoppedWhileRunningMessage(target.name));
+        }
+        if (isRefusedBeforeStartResult(result.error)) {
+          return fail(`Computer '${target.name}' is paused locally; the call was not run.`);
+        }
+        return fail(
+          `Computer '${target.name}' is paused locally; the call may have been stopped while running or refused before it started. If it was running, it may have partly finished, so check before repeating it.`,
+        );
+      }
       case "busy":
         return fail(
           `Computer '${target.name}' stayed busy for ${Math.round(BUSY_MAX_WAIT_MS / 1000)}s; the call was not run. Try again later.`,
@@ -1330,11 +1363,7 @@ export class MachineBroker {
       case "too_large":
         return fail(`Computer '${target.name}' returned a result that is too large to transfer.`);
       case "cancelled":
-        return fail(
-          runCancelled
-            ? `Run was stopped; the call on computer '${target.name}' was cancelled.`
-            : `Call on computer '${target.name}' was cancelled.`,
-        );
+        return fail(stoppedWhileRunningMessage(target.name));
       case "timeout":
         return fail(
           `Call to computer '${target.name}' timed out after ${Math.round(deadlineMs / 1000)}s. The action may or may not have completed; it was not retried.`,
