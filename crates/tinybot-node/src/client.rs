@@ -26,6 +26,7 @@ use crate::dedup::{
 use crate::executor::{CancelToken, ExecutionOutcome, ExecutionRequest, ToolExecutor};
 use crate::gate::{MAX_RESULT_FRAME_BYTES, encode_result_with_cap, validate_authenticated_inbound};
 use crate::identity::{KeyStore, NodeIdentity};
+use crate::notify::ActivityNotifier;
 use crate::policy::{Decision, LocalPolicy, ToolSnapshot};
 use crate::proxy::{NodeWsStream, ProxyMode, connect_outbound_ws};
 
@@ -262,6 +263,7 @@ pub fn spawn_node(
     executor: Arc<dyn ToolExecutor>,
     audit: Arc<AuditLog>,
     key_store: Arc<dyn KeyStore>,
+    notices: Arc<ActivityNotifier>,
 ) -> NodeHandle {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let metrics = Arc::new(NodeMetrics::default());
@@ -275,6 +277,7 @@ pub fn spawn_node(
             executor,
             audit,
             key_store,
+            notices,
             cmd_rx,
             metrics_clone,
         )
@@ -313,6 +316,7 @@ struct NodeContext {
     executor: Arc<dyn ToolExecutor>,
     audit: Arc<AuditLog>,
     key_store: Arc<dyn KeyStore>,
+    notices: Arc<ActivityNotifier>,
     metrics: Arc<NodeMetrics>,
 }
 
@@ -330,6 +334,7 @@ async fn run_node_loop(
     executor: Arc<dyn ToolExecutor>,
     audit: Arc<AuditLog>,
     key_store: Arc<dyn KeyStore>,
+    notices: Arc<ActivityNotifier>,
     mut cmd_rx: mpsc::UnboundedReceiver<ControlCmd>,
     metrics: Arc<NodeMetrics>,
 ) {
@@ -340,6 +345,7 @@ async fn run_node_loop(
         executor,
         audit,
         key_store,
+        notices,
         metrics: Arc::clone(&metrics),
     };
     let mut cache = ResultCache::new(
@@ -1191,6 +1197,12 @@ fn handle_call(
         ));
         return;
     }
+
+    // The first allowed call after a long quiet period tells the person at this
+    // computer that a bot has started (v7 §5.1). Refused, paused, busy,
+    // duplicate and replayed calls return above and never raise a notice. The
+    // notice carries the bot's display name only and never blocks the call.
+    ctx.notices.record_action(&bot_display);
 
     if in_flight.is_empty() {
         // An idle ping may still be outstanding; start a fresh active window now.

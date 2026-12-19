@@ -17,6 +17,7 @@ use tinybot_node::clock::SystemClock;
 use tinybot_node::executor::{CancelToken, ExecutionRequest, ExecutorFuture, ToolExecutor};
 use tinybot_node::executors::{AppExecutor, LocalExecutor};
 use tinybot_node::identity::{MemoryKeyStore, NodeIdentity};
+use tinybot_node::notify::{ActivityNotifier, NoopNotifier};
 use tinybot_node::permissions::engine::{EngineOptions, PermissionEngine};
 use tinybot_node::permissions::settings::{
     AgentsSettings, CommandsSettings, Settings, write_settings_atomic,
@@ -159,6 +160,10 @@ async fn spawn_and_connect(
         executor,
         audit,
         Arc::new(MemoryKeyStore::new()),
+        Arc::new(ActivityNotifier::new(
+            Arc::new(SystemClock),
+            Arc::new(NoopNotifier),
+        )),
     );
 
     let (tcp, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())

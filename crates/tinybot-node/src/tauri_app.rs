@@ -58,6 +58,9 @@ async fn pair(
 ) -> Result<AppSnapshot, String> {
     let core = state.core.clone();
     core.pair(&hub_address, &code).await?;
+    // A computer that starts unpaired is never asked at launch; once pairing
+    // succeeds, the one system prompt can appear without touching any guide.
+    request_notification_permission_in_background();
     Ok(core.snapshot().await)
 }
 
@@ -294,6 +297,36 @@ pub fn should_show_window_on_start(args: &[String], paired: bool) -> bool {
     !hidden || !paired
 }
 
+/// Asks macOS for notification permission once, off the UI thread. This is one
+/// system prompt when the answer is still open; it adds no settings row and no
+/// step to the Full Disk Access guide, and no call ever waits for it.
+fn request_notification_permission_in_background() {
+    if let Err(err) = std::thread::Builder::new()
+        .name("tinybot-notification-permission".to_string())
+        .spawn(crate::notify::request_permission_once)
+    {
+        eprintln!("could not ask for notification permission: {err}");
+    }
+}
+
+fn spawn_open_tinybot_action(
+    core: Arc<DesktopApp>,
+    runtime: tokio::runtime::Handle,
+    pending_notice: Arc<StdMutex<Option<String>>>,
+    app: AppHandle,
+) {
+    runtime.spawn(async move {
+        if let Err(err) = core.open_hub_url() {
+            if let Ok(mut guard) = pending_notice.lock() {
+                *guard = Some(err);
+            }
+            let handle = app.clone();
+            let main_handle = handle.clone();
+            let _ = handle.run_on_main_thread(move || show_settings_window(&main_handle));
+        }
+    });
+}
+
 fn spawn_pause_action(
     core: Arc<DesktopApp>,
     runtime: tokio::runtime::Handle,
@@ -379,6 +412,9 @@ pub fn run() {
             if show_window_on_start {
                 show_settings_window(app.handle());
             }
+            if setup_core.is_paired_now() {
+                request_notification_permission_in_background();
+            }
             if let Some(generation) = start_generation {
                 let start_core = Arc::clone(&setup_core);
                 setup_runtime.spawn(async move {
@@ -395,6 +431,13 @@ pub fn run() {
                 MenuItem::with_id(app, "stop", "Stop", model.stop_enabled, None::<&str>)?;
             let resume_item =
                 MenuItem::with_id(app, "resume", "Resume", model.resume_enabled, None::<&str>)?;
+            let open_item = MenuItem::with_id(
+                app,
+                "open_tinybot",
+                "Open tinyBot",
+                model.open_enabled,
+                None::<&str>,
+            )?;
             let settings_item =
                 MenuItem::with_id(app, "settings", "Open settings", true, None::<&str>)?;
             let separator2 = PredefinedMenuItem::separator(app)?;
@@ -406,6 +449,7 @@ pub fn run() {
                     &separator,
                     &stop_item,
                     &resume_item,
+                    &open_item,
                     &settings_item,
                     &separator2,
                     &quit_item,
@@ -435,6 +479,12 @@ pub fn run() {
                         Arc::clone(&menu_notice),
                         app.clone(),
                         true,
+                    ),
+                    "open_tinybot" => spawn_open_tinybot_action(
+                        Arc::clone(&menu_core),
+                        menu_runtime.clone(),
+                        Arc::clone(&menu_notice),
+                        app.clone(),
                     ),
                     "settings" => show_settings_window(app),
                     "quit" => {
@@ -467,6 +517,7 @@ pub fn run() {
                         let _ = status_item.set_text(menu_status_text(&next));
                         let _ = stop_item.set_enabled(next.stop_enabled);
                         let _ = resume_item.set_enabled(next.resume_enabled);
+                        let _ = open_item.set_enabled(next.open_enabled);
                         let _ = tray.set_tooltip(Some(next.tooltip.clone()));
                         last = Some(next);
                     }

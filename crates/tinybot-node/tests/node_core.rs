@@ -15,6 +15,7 @@ use tinybot_node::executor::{
     CancelToken, ExecutionOutcome, ExecutionRequest, ExecutorFuture, NoToolsExecutor, ToolExecutor,
 };
 use tinybot_node::identity::{KeyStore, MemoryKeyStore, NodeIdentity, compute_tools_hash};
+use tinybot_node::notify::{ActivityNotice, ActivityNotifier, NoopNotifier, Notifier};
 use tinybot_node::permissions::engine::{EngineOptions, PermissionEngine};
 use tinybot_node::permissions::settings::{Settings, write_settings_atomic};
 use tinybot_node::policy::{Decision, LocalPolicy, ToolSnapshot};
@@ -208,7 +209,42 @@ fn spawn_test_node(
     config.connect_timeout = Duration::from_secs(3);
     config.handshake_timeout = Duration::from_secs(3);
     tune(&mut config);
-    spawn_node(config, identity, policy, executor, audit, key_store)
+    spawn_node(
+        config,
+        identity,
+        policy,
+        executor,
+        audit,
+        key_store,
+        Arc::new(ActivityNotifier::new(
+            Arc::new(SystemClock),
+            Arc::new(NoopNotifier),
+        )),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_test_node_with_notices(
+    machine_id: &str,
+    ws_url: String,
+    identity: NodeIdentity,
+    policy: Arc<dyn LocalPolicy>,
+    executor: Arc<dyn ToolExecutor>,
+    key_store: Arc<dyn KeyStore>,
+    audit: Arc<AuditLog>,
+    notices: Arc<ActivityNotifier>,
+    tune: impl FnOnce(&mut NodeConfig),
+) -> NodeHandle {
+    let mut config = NodeConfig::new(machine_id, "hub_main", Platform::Macos, ws_url);
+    config.proxy_mode = ProxyMode::Direct;
+    config.reconnect_initial_backoff = Duration::from_millis(30);
+    config.reconnect_max_backoff = Duration::from_millis(120);
+    config.connect_timeout = Duration::from_secs(3);
+    config.handshake_timeout = Duration::from_secs(3);
+    tune(&mut config);
+    spawn_node(
+        config, identity, policy, executor, audit, key_store, notices,
+    )
 }
 
 async fn send_frame<S>(ws: &mut WebSocketStream<S>, frame: &Frame)
@@ -1952,4 +1988,289 @@ async fn default_config_heartbeats_and_frame_cap_match_design() {
     assert_eq!(config.idle_heartbeat_timeout, Duration::from_secs(10));
     assert_eq!(config.call_id_ttl, Duration::from_secs(600));
     assert_eq!(config.max_result_frame_bytes, 1_677_721);
+}
+
+// ---- bot activity notices (v7 §5.1) ----
+
+#[derive(Default)]
+struct RecordingNotifier {
+    notices: StdMutex<Vec<ActivityNotice>>,
+}
+
+impl RecordingNotifier {
+    fn notices(&self) -> Vec<ActivityNotice> {
+        self.notices.lock().expect("notices").clone()
+    }
+
+    /// Removes and returns the notices raised so far.
+    fn take(&self) -> Vec<ActivityNotice> {
+        std::mem::take(&mut *self.notices.lock().expect("notices"))
+    }
+}
+
+impl Notifier for RecordingNotifier {
+    fn notify(&self, notice: &ActivityNotice) {
+        self.notices.lock().expect("notices").push(notice.clone());
+    }
+}
+
+struct PanickingNotifier;
+
+impl Notifier for PanickingNotifier {
+    fn notify(&self, _notice: &ActivityNotice) {
+        panic!("the notification could not be shown");
+    }
+}
+
+fn bot_call_frame(
+    machine_id: &str,
+    id: &str,
+    bot: &str,
+    bot_name: &str,
+    tool: &str,
+    args: Value,
+) -> Frame {
+    let map = args.as_object().cloned().unwrap_or_default();
+    Frame::Call {
+        m: machine_id.to_string(),
+        id: id.to_string(),
+        bot: bot.to_string(),
+        bot_name: Some(bot_name.to_string()),
+        origin: Origin::Chat,
+        deadline_ms: None,
+        mcp: dummy_call_request(tool, map),
+    }
+}
+
+async fn next_result(
+    ws: &mut WebSocketStream<TcpStream>,
+    id: &str,
+) -> (ResultStatus, Option<String>) {
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < deadline {
+        match next_frame(ws, Duration::from_millis(500), true).await {
+            Some(Frame::Result {
+                id: got,
+                status,
+                error,
+                ..
+            }) if got == id => return (status, error),
+            Some(_) => {}
+            None => {}
+        }
+    }
+    panic!("no result for {id}");
+}
+
+#[tokio::test]
+async fn bot_activity_notice_is_one_per_idle_period_and_skips_refused_calls() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+    let port = listener.local_addr().expect("addr").port();
+    let identity = NodeIdentity::generate();
+    let identity_srv = identity.clone();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tools = vec![
+        sample_tool("click", "click the screen", ToolKind::Screen, false),
+        sample_tool("fs_write", "write a file", ToolKind::Fs, false),
+    ];
+    let policy = TestPolicy::new(tools, 4);
+    let executor = Arc::new(TestExecutor::default());
+    let audit = thread_audit(&dir);
+    let notifier = Arc::new(RecordingNotifier::default());
+    let clock = Arc::new(tinybot_node::clock::ManualClock::new(1_800_000_000_000));
+    let notices = Arc::new(ActivityNotifier::new(
+        Arc::clone(&clock) as Arc<dyn tinybot_node::clock::Clock>,
+        Arc::clone(&notifier) as Arc<dyn Notifier>,
+    ));
+    let (advance_tx, advance_rx) = tokio::sync::oneshot::channel::<()>();
+
+    let server = tokio::spawn(async move {
+        let (mut ws, _) =
+            accept_and_handshake(&listener, "m_self", "hub_main", &identity_srv, "n1").await;
+
+        // Refused locally: no notice, and the arguments never reach a notice.
+        send_frame(
+            &mut ws,
+            &bot_call_frame(
+                "m_self",
+                "run:refused",
+                "bot_pip",
+                "Pip",
+                "run_exec",
+                json!({"cmd": "rm", "args": ["-rf", "/tmp/notes.txt"]}),
+            ),
+        )
+        .await;
+        let (status, _) = next_result(&mut ws, "run:refused").await;
+        assert_eq!(status, ResultStatus::RejectedLocal);
+
+        // Two accepted calls at the same instant from two bots.
+        send_frame(
+            &mut ws,
+            &bot_call_frame(
+                "m_self",
+                "run:pip",
+                "bot_pip",
+                "Pip",
+                "click",
+                json!({"x": 1}),
+            ),
+        )
+        .await;
+        send_frame(
+            &mut ws,
+            &bot_call_frame(
+                "m_self",
+                "run:sunny",
+                "bot_sunny",
+                "Sunny",
+                "fs_write",
+                json!({"path": "/tmp/notes.txt"}),
+            ),
+        )
+        .await;
+        assert_eq!(next_result(&mut ws, "run:pip").await.0, ResultStatus::Ok);
+        assert_eq!(next_result(&mut ws, "run:sunny").await.0, ResultStatus::Ok);
+
+        // The test advances the injected clock past the idle window.
+        let _ = advance_rx.await;
+        send_frame(
+            &mut ws,
+            &bot_call_frame(
+                "m_self",
+                "run:again",
+                "bot_sunny",
+                "Sunny",
+                "click",
+                json!({"x": 2}),
+            ),
+        )
+        .await;
+        assert_eq!(next_result(&mut ws, "run:again").await.0, ResultStatus::Ok);
+    });
+
+    let handle = spawn_test_node_with_notices(
+        "m_self",
+        format!("ws://127.0.0.1:{port}/ws/node"),
+        identity,
+        policy,
+        executor.clone(),
+        Arc::new(MemoryKeyStore::new()),
+        audit,
+        Arc::clone(&notices),
+        |_| {},
+    );
+    wait_connected_metric(&handle).await;
+
+    wait_until(|| notifier.notices().len() == 1).await;
+    let first = notifier.take().remove(0);
+    assert_eq!(first.title, "tinyBot");
+    assert_eq!(first.body, "Pip is using this computer");
+    assert!(!first.body.contains("click"));
+    assert!(!first.body.contains("/tmp/notes.txt"));
+
+    clock.advance_ms(tinybot_node::notify::IDLE_NOTICE_WINDOW_MS);
+    let _ = advance_tx.send(());
+
+    wait_until(|| !notifier.notices().is_empty()).await;
+    let second = notifier.take().remove(0);
+    assert_eq!(second.body, "Sunny is using this computer");
+    assert_eq!(executor.calls(), 3);
+    server.await.expect("server");
+    assert_eq!(notifier.notices().len(), 0);
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_paused_computer_never_raises_a_bot_activity_notice() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+    let port = listener.local_addr().expect("addr").port();
+    let identity = NodeIdentity::generate();
+    let identity_srv = identity.clone();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let policy = TestPolicy::new(vec![click_tool()], 2);
+    let executor = Arc::new(TestExecutor::default());
+    let audit = thread_audit(&dir);
+    let notifier = Arc::new(RecordingNotifier::default());
+    let notices = Arc::new(ActivityNotifier::new(
+        Arc::new(SystemClock),
+        Arc::clone(&notifier) as Arc<dyn Notifier>,
+    ));
+
+    let server = tokio::spawn(async move {
+        let (mut ws, status) =
+            accept_and_handshake(&listener, "m_self", "hub_main", &identity_srv, "n1").await;
+        assert!(matches!(status, Frame::Status { paused: true, .. }));
+        send_frame(
+            &mut ws,
+            &bot_call_frame("m_self", "run:paused", "bot_pip", "Pip", "click", json!({})),
+        )
+        .await;
+        let (result, error) = next_result(&mut ws, "run:paused").await;
+        assert_eq!(result, ResultStatus::Paused);
+        assert!(
+            error.unwrap_or_default().contains("was not run"),
+            "paused refusal must say the call was not run"
+        );
+    });
+
+    let handle = spawn_test_node_with_notices(
+        "m_self",
+        format!("ws://127.0.0.1:{port}/ws/node"),
+        identity,
+        policy,
+        executor.clone(),
+        Arc::new(MemoryKeyStore::new()),
+        audit,
+        Arc::clone(&notices),
+        |cfg| cfg.paused = true,
+    );
+    wait_connected_metric(&handle).await;
+    server.await.expect("server");
+    assert_eq!(executor.calls(), 0);
+    assert!(notifier.notices().is_empty());
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_failing_notifier_never_stops_or_delays_the_call() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+    let port = listener.local_addr().expect("addr").port();
+    let identity = NodeIdentity::generate();
+    let identity_srv = identity.clone();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let policy = TestPolicy::new(vec![click_tool()], 2);
+    let executor = Arc::new(TestExecutor::default());
+    let audit = thread_audit(&dir);
+    let notices = Arc::new(ActivityNotifier::new(
+        Arc::new(SystemClock),
+        Arc::new(PanickingNotifier),
+    ));
+
+    let server = tokio::spawn(async move {
+        let (mut ws, _) =
+            accept_and_handshake(&listener, "m_self", "hub_main", &identity_srv, "n1").await;
+        send_frame(
+            &mut ws,
+            &bot_call_frame("m_self", "run:ok", "bot_pip", "Pip", "click", json!({})),
+        )
+        .await;
+        assert_eq!(next_result(&mut ws, "run:ok").await.0, ResultStatus::Ok);
+    });
+
+    let handle = spawn_test_node_with_notices(
+        "m_self",
+        format!("ws://127.0.0.1:{port}/ws/node"),
+        identity,
+        policy,
+        executor.clone(),
+        Arc::new(MemoryKeyStore::new()),
+        audit,
+        notices,
+        |_| {},
+    );
+    wait_connected_metric(&handle).await;
+    server.await.expect("server");
+    assert_eq!(executor.calls(), 1);
+    handle.shutdown().await;
 }
