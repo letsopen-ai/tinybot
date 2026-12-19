@@ -227,6 +227,7 @@ pub struct DesktopApp {
     shutdown_started: AtomicBool,
     key_generation: AtomicU64,
     key_state: StdMutex<KeyReadState>,
+    key_ops: tokio::sync::Mutex<()>,
 }
 
 impl DesktopApp {
@@ -287,6 +288,7 @@ impl DesktopApp {
             shutdown_started: AtomicBool::new(false),
             key_generation: AtomicU64::new(0),
             key_state: StdMutex::new(KeyReadState::Ready),
+            key_ops: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -380,18 +382,18 @@ impl DesktopApp {
                     return Ok(());
                 }
                 let identity = NodeIdentity::from_private_bytes(&key_bytes);
-                if let Err(err) = self.start_node_with_identity(identity).await {
-                    if self.key_generation.load(Ordering::SeqCst) == generation
-                        && !self.shutdown_started.load(Ordering::SeqCst)
-                    {
-                        self.set_key_state(KeyReadState::Unavailable(err));
+                match self.start_node_with_identity(identity, generation).await {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(()),
+                    Err(err) => {
+                        if self.generation_is_current(generation) {
+                            self.set_key_state(KeyReadState::Unavailable(err));
+                        }
+                        return Ok(());
                     }
-                    return Ok(());
                 }
-                if self.key_generation.load(Ordering::SeqCst) != generation
-                    || self.shutdown_started.load(Ordering::SeqCst)
-                {
-                    self.shutdown_node().await;
+                if !self.generation_is_current(generation) {
+                    // A newer unpair/pair/start owns the node slot now.
                     return Ok(());
                 }
                 self.paired.store(true, Ordering::SeqCst);
@@ -454,16 +456,34 @@ impl DesktopApp {
         self.snapshot().await
     }
 
-    async fn start_node_with_identity(&self, identity: NodeIdentity) -> Result<(), String> {
+    fn generation_is_current(&self, generation: u64) -> bool {
+        self.key_generation.load(Ordering::SeqCst) == generation
+            && !self.shutdown_started.load(Ordering::SeqCst)
+    }
+
+    /// Stop the previous node, start one for `identity`, and install it only if
+    /// `generation` is still current under the same lock that installs the
+    /// handle. A stale attempt stops only the handle it built itself.
+    async fn start_node_with_identity(
+        &self,
+        identity: NodeIdentity,
+        generation: u64,
+    ) -> Result<bool, String> {
         let old = {
             let mut guard = self
                 .node
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !self.generation_is_current(generation) {
+                return Ok(false);
+            }
             guard.take()
         };
         if let Some(old) = old {
             old.stop().await;
+        }
+        if !self.generation_is_current(generation) {
+            return Ok(false);
         }
         let policy: Arc<dyn LocalPolicy> = self.engine.clone();
         let mut config = ServiceConfig::new(
@@ -486,8 +506,13 @@ impl DesktopApp {
             .node
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !self.generation_is_current(generation) {
+            drop(guard);
+            handle.stop().await;
+            return Ok(false);
+        }
         *guard = Some(handle);
-        Ok(())
+        Ok(true)
     }
 
     async fn shutdown_node(&self) {
@@ -523,38 +548,49 @@ impl DesktopApp {
             &self.paths.credentials_path,
             Arc::clone(&self.clock),
         );
-        manager
-            .pair_with_code(&code, self.platform, &hostname)
+        let (credentials, identity) = manager
+            .request_pair_with_code(&code, self.platform, &hostname)
             .await
             .map_err(|err| friendly_pairing_error(err, &base_url))?;
-        self.next_key_generation();
+        let key_bytes = identity.private_bytes();
+        let key_guard = self.key_ops.lock().await;
         let key_store = Arc::clone(&self.key_store);
-        let loaded = tokio::task::spawn_blocking(move || key_store.load_private_key())
-            .await
-            .map_err(|err| format!("Could not load this computer's pairing key: {err}"))?;
-        let key_bytes = match loaded {
-            Ok(Some(bytes)) => bytes,
-            Ok(None) => {
-                let _ = manager.unpair();
-                self.paired.store(false, Ordering::SeqCst);
-                self.set_key_state(KeyReadState::Ready);
-                return Err("Could not load this computer's pairing key. Pair again.".to_string());
-            }
-            Err(err) => {
-                let _ = manager.unpair();
-                self.paired.store(false, Ordering::SeqCst);
-                self.set_key_state(KeyReadState::Ready);
-                return Err(format!("Could not load this computer's pairing key: {err}"));
-            }
-        };
-        let identity = NodeIdentity::from_private_bytes(&key_bytes);
+        let store_result =
+            tokio::task::spawn_blocking(move || key_store.store_private_key(&key_bytes))
+                .await
+                .map_err(|err| format!("Could not save this computer's pairing key: {err}"))?;
+        if let Err(err) = store_result {
+            drop(key_guard);
+            return Err(format!("Could not save this computer's pairing key: {err}"));
+        }
+        if let Err(err) = manager.save_credentials(&credentials) {
+            let key_store = Arc::clone(&self.key_store);
+            let _ = tokio::task::spawn_blocking(move || key_store.delete_private_key()).await;
+            drop(key_guard);
+            return Err(friendly_pairing_error(err, &base_url));
+        }
+        drop(key_guard);
+        let generation = self.next_key_generation();
         self.paired.store(true, Ordering::SeqCst);
         self.set_key_state(KeyReadState::Ready);
-        if let Err(err) = self.start_node_with_identity(identity).await {
-            let _ = manager.unpair();
-            self.paired.store(false, Ordering::SeqCst);
-            self.set_key_state(KeyReadState::Ready);
-            return Err(err);
+        match self.start_node_with_identity(identity, generation).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err("Pairing was interrupted by another action. Try again.".to_string());
+            }
+            Err(err) => {
+                if self.generation_is_current(generation) {
+                    let _ = fs::remove_file(&self.paths.credentials_path);
+                    self.paired.store(false, Ordering::SeqCst);
+                    self.set_key_state(KeyReadState::Ready);
+                    let key_guard = self.key_ops.lock().await;
+                    let key_store = Arc::clone(&self.key_store);
+                    let _ =
+                        tokio::task::spawn_blocking(move || key_store.delete_private_key()).await;
+                    drop(key_guard);
+                }
+                return Err(err);
+            }
         }
         self.screen_host
             .set_paused(self.paused.load(Ordering::SeqCst));
@@ -567,23 +603,32 @@ impl DesktopApp {
     /// removed in the web app.
     pub async fn unpair(&self) -> Result<(), String> {
         self.next_key_generation();
+        let key_guard = self.key_ops.lock().await;
         self.shutdown_node().await;
         self.screen_host.shutdown().await;
-        let manager = PairingManager::new(
-            "http://localhost",
-            Arc::clone(&self.key_store),
-            &self.paths.credentials_path,
-            Arc::clone(&self.clock),
-        );
-        let result = manager.unpair();
-        if !self.paths.credentials_path.exists() {
-            self.paired.store(false, Ordering::SeqCst);
-            self.set_key_state(KeyReadState::Ready);
+        let credentials_result = match fs::remove_file(&self.paths.credentials_path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err),
+        };
+        if let Err(err) = credentials_result {
+            drop(key_guard);
+            return Err(format!("could not remove local pairing: {err}"));
         }
-        result.map_err(|err| format!("could not remove local pairing: {err}"))?;
+        // Local credentials are gone before the keychain call, so a blocked or
+        // denied keychain dialog still leaves the computer unpaired.
         self.paired.store(false, Ordering::SeqCst);
         self.set_key_state(KeyReadState::Ready);
-        Ok(())
+        let key_store = Arc::clone(&self.key_store);
+        let key_result = tokio::task::spawn_blocking(move || key_store.delete_private_key()).await;
+        drop(key_guard);
+        match key_result {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(err)) => Err(format!("could not remove local pairing: {err}")),
+            Err(err) => Err(format!(
+                "could not remove local pairing: key delete task failed: {err}"
+            )),
+        }
     }
 
     /// Stop: kill everything running on this computer at once (commands,
@@ -727,6 +772,14 @@ impl DesktopApp {
 
     pub fn is_paused(&self) -> bool {
         self.paused.load(Ordering::SeqCst)
+    }
+
+    pub fn is_node_running(&self) -> bool {
+        self.node
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .is_some_and(|node| node.is_running())
     }
 
     pub fn is_paired_now(&self) -> bool {

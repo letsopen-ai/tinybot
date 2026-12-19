@@ -6,6 +6,7 @@
   const sectionCache = new Map();
   let state = null;
   let busy = false;
+  let stopping = false;
   let statusTimer = null;
   let noticesLoaded = false;
   let showAllFolders = false;
@@ -135,7 +136,8 @@
   function updateButtons() {
     const paired = Boolean(state && state.paired);
     const paused = Boolean(state && state.paused);
-    $("stopBtn").disabled = busy || !paired || paused;
+    // Stop must stay usable while Unpair or Pair waits on the keychain.
+    $("stopBtn").disabled = !state || paused || stopping || (!paired && !busy);
     $("resumeBtn").disabled = busy || !paused;
     $("pairBtn").disabled = busy;
     $("unpairBtn").disabled = busy;
@@ -677,7 +679,11 @@
     });
 
     $("stopBtn").addEventListener("click", () => {
-      void withBusy(async () => {
+      if (stopping || !state || state.paused) return;
+      stopping = true;
+      clearError();
+      updateButtons();
+      void (async () => {
         try {
           const updated = await invoke("stop");
           applyState(updated);
@@ -689,8 +695,11 @@
             applyState(await invoke("get_state"));
           } catch (_) {}
           handleActionError(err);
+        } finally {
+          stopping = false;
+          updateButtons();
         }
-      });
+      })();
     });
 
     $("resumeBtn").addEventListener("click", () => {

@@ -279,6 +279,9 @@ struct FakeKeyStore {
     load_count: AtomicUsize,
     block_loads: AtomicBool,
     gate: (StdMutex<LoadGate>, Condvar),
+    delete_count: AtomicUsize,
+    block_deletes: AtomicBool,
+    delete_gate: (StdMutex<LoadGate>, Condvar),
 }
 
 struct LoadGate {
@@ -293,6 +296,9 @@ impl FakeKeyStore {
             load_count: AtomicUsize::new(0),
             block_loads: AtomicBool::new(false),
             gate: (StdMutex::new(LoadGate { released: false }), Condvar::new()),
+            delete_count: AtomicUsize::new(0),
+            block_deletes: AtomicBool::new(false),
+            delete_gate: (StdMutex::new(LoadGate { released: false }), Condvar::new()),
         })
     }
 
@@ -301,6 +307,12 @@ impl FakeKeyStore {
     }
 
     fn set_blocking(&self) {
+        self.arm_blocking_load();
+    }
+
+    fn arm_blocking_load(&self) {
+        let (lock, _) = &self.gate;
+        lock.lock().expect("load gate").released = false;
         self.block_loads.store(true, Ordering::SeqCst);
     }
 
@@ -313,6 +325,23 @@ impl FakeKeyStore {
 
     fn load_count(&self) -> usize {
         self.load_count.load(Ordering::SeqCst)
+    }
+
+    fn set_blocking_deletes(&self) {
+        let (lock, _) = &self.delete_gate;
+        lock.lock().expect("delete gate").released = false;
+        self.block_deletes.store(true, Ordering::SeqCst);
+    }
+
+    fn release_deletes(&self) {
+        let (lock, condvar) = &self.delete_gate;
+        let mut gate = lock.lock().expect("delete gate");
+        gate.released = true;
+        condvar.notify_all();
+    }
+
+    fn delete_count(&self) -> usize {
+        self.delete_count.load(Ordering::SeqCst)
     }
 
     fn key_snapshot(&self) -> Option<[u8; 32]> {
@@ -349,6 +378,14 @@ impl KeyStore for FakeKeyStore {
     }
 
     fn delete_private_key(&self) -> Result<(), KeyStoreError> {
+        self.delete_count.fetch_add(1, Ordering::SeqCst);
+        if self.block_deletes.load(Ordering::SeqCst) {
+            let (lock, condvar) = &self.delete_gate;
+            let mut gate = lock.lock().expect("delete gate");
+            while !gate.released {
+                gate = condvar.wait(gate).expect("delete gate wait");
+            }
+        }
         if self.denied.load(Ordering::SeqCst) {
             return Err(KeyStoreError::Keychain(
                 "keychain access denied".to_string(),
@@ -2116,5 +2153,175 @@ async fn existing_keychain_install_keeps_pairing_without_migration_or_double_rea
         "start reads the key once, not twice"
     );
     assert_eq!(primary.key_snapshot(), Some(key));
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn unpair_with_blocking_delete_clears_credentials_keeps_stop_working_and_orders_repair() {
+    let (_temp, paths, home, _project, fake_bin, control_dir) = create_paths("blocking-unpair");
+    let old_key = [61u8; 32];
+    let store = FakeKeyStore::new(Some(old_key));
+    write_credentials(&paths, "ws://127.0.0.1:9/ws/node".to_string());
+    let app = Arc::new(DesktopApp::new(test_config(
+        paths.clone(),
+        store.clone(),
+        home,
+        FakeRequester::granted(),
+        FakeAutostart::new(),
+        FakePicker::new(),
+        Some(default_search_path(&fake_bin)),
+        ScreenHostConfig::new(None, "ai.letsopen.tinybot.test").with_isolated_home_dir(control_dir),
+    )));
+    app.start().await.expect("start paired");
+    assert!(app.snapshot().await.paired);
+
+    store.set_blocking_deletes();
+    let unpair_app = Arc::clone(&app);
+    let unpair_task = tokio::spawn(async move { unpair_app.unpair().await });
+    wait_until_async(Duration::from_secs(1), || async {
+        store.delete_count() >= 1
+    })
+    .await;
+    assert!(
+        !paths.credentials_path.exists(),
+        "credentials must be removed before waiting on keychain delete"
+    );
+    let unpaired = app.snapshot().await;
+    assert!(!unpaired.paired);
+    assert_eq!(unpaired.key_status, "ready");
+
+    // Stop works while Unpair is still waiting on the keychain.
+    app.stop()
+        .await
+        .expect("stop works while unpair waits on keychain");
+    assert!(app.snapshot().await.paused);
+
+    // Start a re-pair while the old delete is still blocked. The store must be
+    // ordered after the delete, so the late delete cannot remove the new key.
+    let (base_url, request_rx, pair_server) = spawn_pair_server(
+        200,
+        json!({
+            "machine_id": "m_after_unpair",
+            "hub_id": "hub_main",
+            "name": "testhost",
+            "ws_url": "ws://127.0.0.1:9/ws/node"
+        })
+        .to_string(),
+    )
+    .await;
+    let pair_app = Arc::clone(&app);
+    let pair_task = tokio::spawn(async move { pair_app.pair(&base_url, "123456").await });
+    let request = tokio::time::timeout(Duration::from_secs(2), request_rx)
+        .await
+        .expect("request timeout")
+        .expect("request");
+    assert_eq!(request["code"], "123456");
+    pair_server.await.expect("pair server");
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(
+        store.key_snapshot(),
+        Some(old_key),
+        "new key must wait for the earlier delete"
+    );
+
+    store.release_deletes();
+    tokio::time::timeout(Duration::from_secs(2), unpair_task)
+        .await
+        .expect("unpair timeout")
+        .expect("unpair join")
+        .expect("unpair ok");
+    tokio::time::timeout(Duration::from_secs(2), pair_task)
+        .await
+        .expect("pair timeout")
+        .expect("pair join")
+        .expect("pair ok");
+    let new_key = store
+        .key_snapshot()
+        .expect("new key kept after late delete");
+    assert_ne!(new_key, old_key);
+    assert!(paths.credentials_path.is_file());
+    let paired = app.snapshot().await;
+    assert!(paired.paired);
+    assert_eq!(paired.key_status, "ready");
+    app.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn stale_key_attempt_does_not_stop_newer_node() {
+    let (_temp, paths, home, _project, fake_bin, control_dir) = create_paths("stale-attempt");
+    let store = FakeKeyStore::new(Some([71u8; 32]));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let ws_port = listener.local_addr().expect("addr").port();
+    write_credentials(&paths, format!("ws://127.0.0.1:{ws_port}/ws/node"));
+    let app = Arc::new(DesktopApp::new(test_config(
+        paths,
+        store.clone(),
+        home,
+        FakeRequester::granted(),
+        FakeAutostart::new(),
+        FakePicker::new(),
+        Some(default_search_path(&fake_bin)),
+        ScreenHostConfig::new(None, "ai.letsopen.tinybot.test").with_isolated_home_dir(control_dir),
+    )));
+    app.start().await.expect("initial start");
+
+    // Hold the first connection before the challenge so stopping that node
+    // waits inside its handshake.
+    let (held_old_tcp, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+        .await
+        .expect("old node connect timeout")
+        .expect("old node connect");
+
+    store.arm_blocking_load();
+    let stale_generation = app.begin_start().expect("stale start prep");
+    let stale_app = Arc::clone(&app);
+    let stale_finish =
+        tokio::spawn(async move { stale_app.finish_key_attempt(stale_generation).await });
+    wait_until_async(Duration::from_secs(1), || async { store.load_count() >= 2 }).await;
+    store.release_loads();
+    // Wait until the stale attempt has taken the old node and is blocked
+    // stopping it, leaving the node slot empty.
+    wait_until_async(Duration::from_secs(1), || async { !app.is_node_running() }).await;
+
+    // A newer start installs a new node and completes its handshake.
+    app.start().await.expect("newer start");
+    let (mut newer_ws, status) =
+        accept_handshake(&listener, "m_test", "hub_main", "nonce_newer").await;
+    match status {
+        Frame::Status { paused, .. } => assert!(!paused),
+        other => panic!("expected status, got {other:?}"),
+    }
+    wait_until_async(Duration::from_secs(2), || async {
+        app.snapshot().await.connected
+    })
+    .await;
+
+    // Unblock the old node so the stale attempt finishes its stop and reaches
+    // its install check.
+    drop(held_old_tcp);
+    tokio::time::timeout(Duration::from_secs(2), stale_finish)
+        .await
+        .expect("stale finish timeout")
+        .expect("stale finish join")
+        .expect("stale finish ok");
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    let snap = app.snapshot().await;
+    assert!(snap.connected, "stale attempt must not stop the newer node");
+    let ping = Frame::Ping { ts: Some(1) };
+    send_frame(&mut newer_ws, &ping).await;
+    let pong = tokio::time::timeout(Duration::from_secs(2), newer_ws.next())
+        .await
+        .expect("newer node pong timeout")
+        .expect("newer node stream ended")
+        .expect("newer node stream error");
+    let Message::Text(text) = pong else {
+        panic!("expected pong text frame, got {pong:?}");
+    };
+    let pong = Frame::from_json_str(&text).expect("pong frame");
+    assert!(
+        matches!(pong, Frame::Pong { .. }),
+        "newer node connection must stay alive, got {pong:?}"
+    );
     app.shutdown().await;
 }

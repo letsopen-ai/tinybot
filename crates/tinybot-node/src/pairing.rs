@@ -295,14 +295,15 @@ impl PairingManager {
         Ok(Some(NodeIdentity::from_private_bytes(&bytes)))
     }
 
-    /// Pair this machine from a short code: generate a key, submit pubkey/platform/
-    /// hostname, store the private key and credentials locally.
-    pub async fn pair_with_code(
+    /// Ask the Hub to pair this machine from a short code without touching the
+    /// key store or credentials file yet. Callers that must run the key store
+    /// off an async worker use this and then store the returned identity.
+    pub async fn request_pair_with_code(
         &self,
         code: &str,
         platform: Platform,
         hostname: &str,
-    ) -> Result<PairedCredentials, PairingError> {
+    ) -> Result<(PairedCredentials, NodeIdentity), PairingError> {
         let client = PairingClient::new(&self.base_url)?;
         let session = PairingSession::new(code, self.clock.as_ref());
         let identity = NodeIdentity::generate();
@@ -320,6 +321,20 @@ impl PairingManager {
             ws_url,
             hostname: hostname.to_string(),
         };
+        Ok((credentials, identity))
+    }
+
+    /// Pair this machine from a short code: generate a key, submit pubkey/platform/
+    /// hostname, store the private key and credentials locally.
+    pub async fn pair_with_code(
+        &self,
+        code: &str,
+        platform: Platform,
+        hostname: &str,
+    ) -> Result<PairedCredentials, PairingError> {
+        let (credentials, identity) = self
+            .request_pair_with_code(code, platform, hostname)
+            .await?;
         self.key_store
             .store_private_key(&identity.private_bytes())?;
         if let Err(err) = self.save_credentials(&credentials) {
@@ -329,7 +344,10 @@ impl PairingManager {
         Ok(credentials)
     }
 
-    fn save_credentials(&self, credentials: &PairedCredentials) -> Result<(), PairingError> {
+    pub(crate) fn save_credentials(
+        &self,
+        credentials: &PairedCredentials,
+    ) -> Result<(), PairingError> {
         let bytes = serde_json::to_vec_pretty(credentials)?;
         write_private_file(&self.credentials_path, &bytes)?;
         set_private_file_permissions(&self.credentials_path)?;
