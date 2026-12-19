@@ -84,7 +84,7 @@ const TOOL_WORDS = {
 };
 
 const RESULT_REASONS = {
-  rejected_local: "Blocked by your list",
+  rejected_local: "Not allowed by this Mac's settings",
   paused: "Stopped by you",
   busy: "This Mac was busy",
   too_large: "The result was too large",
@@ -170,11 +170,25 @@ export function tileStatus(snapshot, key) {
   return "On";
 }
 
+export function botsCanUseThisMac(snapshot) {
+  return Boolean(
+    snapshot &&
+      snapshot.paired &&
+      !snapshot.paused &&
+      snapshot.connected &&
+      snapshot.key_status === "ready" &&
+      !snapshot.settings_broken &&
+      !snapshot.show_full_disk_access_step
+  );
+}
+
 export function tileTone(snapshot, key) {
-  if (!snapshot || !settingValue(snapshot, key)) return "off";
-  if (tileStatus(snapshot, key) === "Not allowed" || tileStatus(snapshot, key) === "Failed") {
-    return "warn";
-  }
+  if (!snapshot) return "neutral";
+  if (!settingValue(snapshot, key)) return "off";
+  const status = tileStatus(snapshot, key);
+  if (status === "Not allowed" || status === "Failed") return "warn";
+  // A stopped, reconnecting or key-blocked Mac must not look ready.
+  if (!botsCanUseThisMac(snapshot)) return "neutral";
   return "on";
 }
 
@@ -191,7 +205,7 @@ function stopAction(snapshot, options, primary) {
   const paused = Boolean(snapshot && snapshot.paused);
   const busy = Boolean(options.busy);
   // Today's rule: Stop stays usable while Pair or Unpair waits on the keychain.
-  if (!snapshot || paused || options.stopping || (!paired && !busy)) return null;
+  if (!snapshot || paused || (!paired && !busy)) return null;
   return { id: "stop", label: "Stop all bots", primary };
 }
 
@@ -419,7 +433,9 @@ export function activityBotLine(item) {
   if (!item) return "";
   const bot = String(item.bot || "").trim() || "A bot";
   const reason = activityReason(item);
-  return reason ? `${bot}, ${reason.toLowerCase()}` : bot;
+  if (!reason) return bot;
+  const sentence = reason.charAt(0).toLowerCase() + reason.slice(1);
+  return `${bot}, ${sentence}`;
 }
 
 export function localDayKey(timestampMs) {
@@ -468,4 +484,24 @@ export function activityGroups(items, nowMs = Date.now()) {
     group.items.push(item);
   }
   return groups;
+}
+
+/**
+ * Heading and groups for the activity list. When the newest group is today the
+ * heading already says "today", so that first label is dropped; older labels
+ * and a non-today list keep their day headings.
+ */
+export function activityView(items, nowMs = Date.now()) {
+  const groups = activityGroups(items, nowMs);
+  if (groups.length === 0) {
+    return { heading: "What they did today", groups: [] };
+  }
+  const startsToday = groups[0].key === localDayKey(nowMs);
+  return {
+    heading: startsToday ? "What they did today" : "What they did",
+    groups: groups.map((group, index) => ({
+      ...group,
+      showLabel: !(startsToday && index === 0),
+    })),
+  };
 }

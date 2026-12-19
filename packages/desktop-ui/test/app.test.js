@@ -88,6 +88,7 @@ function setup(initialState, initialActivity = []) {
   return {
     app,
     calls,
+    invoke,
     setState(next) {
       state = next;
     },
@@ -113,7 +114,7 @@ describe("desktop window", () => {
     expect(document.getElementById("panelActions").textContent).toContain("Stop all bots");
   });
 
-  it("opens a detail view and returns focus to its tile on back", async () => {
+  it("opens a detail view from the keyboard and returns focus to its tile on back", async () => {
     setup(snapshot());
     await tick();
     document.getElementById("tile-files").click();
@@ -123,6 +124,16 @@ describe("desktop window", () => {
     document.getElementById("backBtn").click();
     expect(document.getElementById("detailView").hidden).toBe(true);
     expect(document.activeElement.id).toBe("tile-files");
+  });
+
+  it("does not draw the Back focus ring after a mouse click", async () => {
+    setup(snapshot());
+    await tick();
+    document.getElementById("tile-files").dispatchEvent(
+      new MouseEvent("click", { bubbles: true, detail: 1 })
+    );
+    expect(document.activeElement.id).toBe("detailTitle");
+    expect(document.activeElement.id).not.toBe("backBtn");
   });
 
   it("opens Settings with the connected address and notices", async () => {
@@ -223,7 +234,10 @@ describe("desktop window", () => {
     expect(activity.textContent).toContain("Ran a command");
     expect(activity.textContent).toContain("Atlas, stopped by you");
     expect(activity.textContent).toContain("Used the screen");
-    expect(activity.textContent).toContain("Today");
+    expect(document.getElementById("activityTitle").textContent).toBe(
+      "What they did today"
+    );
+    expect(activity.querySelector(".day")).toBeNull();
     const more = activity.querySelector(".actMore");
     expect(more).toBeTruthy();
     more.click();
@@ -265,6 +279,120 @@ describe("desktop window", () => {
     expect(document.getElementById("activity").textContent).toContain("Atlas");
   });
 
+  it("keeps Stop reachable while pairing waits on the keychain", async () => {
+    const { invoke } = setup(snapshot({ paired: false }));
+    await tick();
+    let resolvePair;
+    invoke.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePair = resolve;
+        })
+    );
+    document.getElementById("hubAddress").value = "https://hub.example.com";
+    document.getElementById("pairingCode").value = "123456";
+    document.getElementById("pairForm").dispatchEvent(
+      new Event("submit", { bubbles: true, cancelable: true })
+    );
+    await tick();
+    const stop = document.querySelector('[data-action="stop"]');
+    expect(stop).toBeTruthy();
+    expect(stop.disabled).toBe(false);
+    resolvePair(snapshot({ paired: true }));
+    await tick();
+  });
+
+  it("keeps Stop reachable while unpair waits on the keychain", async () => {
+    const { app, invoke } = setup(snapshot());
+    await tick();
+    app.openSettings();
+    let resolveUnpair;
+    invoke.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveUnpair = resolve;
+        })
+    );
+    document.getElementById("unpairBtn").click();
+    await tick();
+    document.getElementById("confirmOkBtn").click();
+    await tick();
+    const stop = document.querySelector('[data-action="stop"]');
+    expect(stop).toBeTruthy();
+    expect(stop.disabled).toBe(false);
+    resolveUnpair(snapshot({ paired: false }));
+    await tick();
+  });
+
+  it("keeps Stop in place and disabled while a stop is pending", async () => {
+    const { invoke } = setup(snapshot());
+    await tick();
+    let rejectStop;
+    invoke.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectStop = reject;
+        })
+    );
+    document.querySelector('[data-action="stop"]').click();
+    await tick();
+    const pending = document.querySelector('[data-action="stop"]');
+    expect(pending).toBeTruthy();
+    expect(pending.disabled).toBe(true);
+    rejectStop(new Error("Keychain is busy."));
+    await tick();
+    await tick();
+    const after = document.querySelector('[data-action="stop"]');
+    expect(after).toBeTruthy();
+    expect(after.disabled).toBe(false);
+    expect(document.getElementById("globalMessageText").textContent).toContain(
+      "Keychain is busy."
+    );
+  });
+
+  it("shows a failed command save in the rebuilt detail", async () => {
+    const { app, invoke } = setup(snapshot());
+    await tick();
+    app.openDetail("commands");
+    const form = document.querySelector("#detailBody form");
+    const input = form.querySelector("input");
+    input.value = "git";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    invoke.mockRejectedValueOnce(new Error("The disk is full."));
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await tick();
+    await tick();
+    const message = document.querySelector('[data-message="commands"]');
+    expect(message).toBeTruthy();
+    expect(message.textContent).toBe("The disk is full.");
+    expect(message.className).toContain("error");
+  });
+
+  it("drops the duplicate Today label but keeps older day headings", async () => {
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    yesterday.setHours(12, 0, 0, 0);
+    const { app, setActivity } = setup(snapshot());
+    await tick();
+    setActivity([]);
+    await app.refresh();
+    expect(document.getElementById("activityTitle").textContent).toBe(
+      "What they did today"
+    );
+    setActivity([
+      {
+        timestamp_ms: yesterday.getTime(),
+        bot: "Atlas",
+        tool: "fs_read",
+        result: "ok",
+        error: null,
+      },
+    ]);
+    await app.refresh();
+    expect(document.getElementById("activityTitle").textContent).toBe("What they did");
+    expect(document.querySelector("#activity .day").textContent).toBe("Yesterday");
+  });
+
   it("confirms before unpairing", async () => {
     const { app, calls } = setup(snapshot());
     await tick();
@@ -296,6 +424,41 @@ describe("desktop window", () => {
     expect(document.getElementById("panelActions").textContent).toContain(
       "Open System Settings"
     );
+  });
+
+  it("keeps the Full Disk Access action only in the left panel", async () => {
+    setup(snapshot({ paired: false, show_full_disk_access_step: true }));
+    await tick();
+    expect(document.getElementById("fdaStepTitle").textContent).toBe(
+      "Three quick steps"
+    );
+    expect(
+      [...document.querySelectorAll("#fdaView button")].some(
+        (button) => button.textContent === "Open System Settings"
+      )
+    ).toBe(false);
+    expect(document.querySelector('#panelActions [data-action="open_fda"]')).toBeTruthy();
+    expect(document.getElementById("notNowFdaBtn").textContent).toBe("Not now");
+  });
+
+  it("uses distinct right-hand pairing words and keeps one Reload", async () => {
+    const { app } = setup(
+      snapshot({ paired: false, show_full_disk_access_step: false })
+    );
+    await tick();
+    expect(document.getElementById("pairTitle").textContent).toBe(
+      "Enter your pairing code"
+    );
+    expect(document.getElementById("pairBtn").textContent).toBe("Pair this Mac");
+
+    app.stop();
+    const broken = setup(snapshot({ settings_broken: true }));
+    await tick();
+    expect(document.getElementById("brokenBanner").querySelector("button")).toBeNull();
+    expect(
+      document.querySelector('#panelActions [data-action="reload_settings"]')
+    ).toBeTruthy();
+    broken.app.stop();
   });
 
   it("shows the pairing form after Not now", async () => {

@@ -29,27 +29,27 @@
               <button id="settingsBtn" class="iconBtn" type="button" aria-label="Settings"></button>
             </div>
             <div class="tiles" id="tiles">
-              <button id="tile-screen" class="tile off" type="button" data-view="screen" data-focus-key="tile-screen">
+              <button id="tile-screen" class="tile neutral" type="button" data-view="screen" data-focus-key="tile-screen">
                 <span class="tileIcon" data-icon="screen"></span>
                 <span class="tileName">Screen</span>
                 <small class="tileState" id="tile-screen-state">Starting…</small>
               </button>
-              <button id="tile-files" class="tile off" type="button" data-view="files" data-focus-key="tile-files">
+              <button id="tile-files" class="tile neutral" type="button" data-view="files" data-focus-key="tile-files">
                 <span class="tileIcon" data-icon="folder"></span>
                 <span class="tileName">Files</span>
                 <small class="tileState" id="tile-files-state">Starting…</small>
               </button>
-              <button id="tile-commands" class="tile off" type="button" data-view="commands" data-focus-key="tile-commands">
+              <button id="tile-commands" class="tile neutral" type="button" data-view="commands" data-focus-key="tile-commands">
                 <span class="tileIcon" data-icon="cli"></span>
                 <span class="tileName">Commands</span>
                 <small class="tileState" id="tile-commands-state">Starting…</small>
               </button>
-              <button id="tile-codex" class="tile off" type="button" data-view="codex" data-focus-key="tile-codex">
+              <button id="tile-codex" class="tile neutral" type="button" data-view="codex" data-focus-key="tile-codex">
                 <span class="tileIcon" data-icon="model"></span>
                 <span class="tileName">Codex</span>
                 <small class="tileState" id="tile-codex-state">Starting…</small>
               </button>
-              <button id="tile-claude" class="tile off" type="button" data-view="claude" data-focus-key="tile-claude">
+              <button id="tile-claude" class="tile neutral" type="button" data-view="claude" data-focus-key="tile-claude">
                 <span class="tileIcon" data-icon="model"></span>
                 <span class="tileName">Claude</span>
                 <small class="tileState" id="tile-claude-state">Starting…</small>
@@ -58,7 +58,6 @@
 
             <div id="brokenBanner" class="brokenBanner" role="alert" hidden>
               <p><strong>settings.toml could not be read.</strong> <span id="brokenReason"></span></p>
-              <button id="reloadSettingsBtn" class="btn sm" type="button">Reload</button>
             </div>
 
             <h2 id="activityTitle" class="activityTitle">What they did today</h2>
@@ -141,18 +140,12 @@
 
           <section id="fdaView" class="view fdaView" aria-labelledby="fdaStepTitle" hidden>
             <div class="sh">
-              <h1 id="fdaStepTitle" tabindex="-1">Allow Full Disk Access</h1>
+              <h1 id="fdaStepTitle" tabindex="-1">Three quick steps</h1>
             </div>
-            <p class="lead">
-              tinyBot wants Full Disk Access so bots can open everything on this Mac except the
-              folders you block. Without it, macOS blocks bots from some folders, such as Desktop,
-              Documents and Mail. macOS has no permission prompt for this, so you grant it once in
-              System Settings.
-            </p>
+            <p class="lead">Open System Settings once, then come back here.</p>
             <ol class="fdaSteps">
               <li>
-                Open <strong>System Settings → Privacy &amp; Security → Full Disk Access</strong>
-                with the button below.
+                Open <strong>System Settings → Privacy &amp; Security → Full Disk Access</strong>.
               </li>
               <li>
                 Switch on <strong>tinyBot</strong>. If tinyBot is not in the list, click
@@ -164,7 +157,6 @@
               </li>
             </ol>
             <div class="inlineActions fdaActions">
-              <button id="openFdaStepBtn" class="btn primary" type="button">Open System Settings</button>
               <button id="notNowFdaBtn" class="btn quiet" type="button">Not now</button>
             </div>
             <div id="fdaReopenHint" class="fdaReopenHint" hidden>
@@ -179,7 +171,7 @@
 
           <section id="pairView" class="view pairView" aria-labelledby="pairTitle" hidden>
             <div class="sh">
-              <h1 id="pairTitle" tabindex="-1">Connect this Mac</h1>
+              <h1 id="pairTitle" tabindex="-1">Enter your pairing code</h1>
             </div>
             <p class="lead">
               In the tinyBot web app, choose <strong>Add computer</strong> to get a pairing code.
@@ -212,7 +204,7 @@
                   placeholder="123 456"
                 />
               </div>
-              <button id="pairBtn" class="btn primary" type="submit">Pair this computer</button>
+              <button id="pairBtn" class="btn primary" type="submit">Pair this Mac</button>
             </form>
             <p id="pairHint" class="hint">
               The code is valid for 10 minutes and can be used once. The Hub address is the same

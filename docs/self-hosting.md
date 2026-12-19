@@ -239,9 +239,9 @@ built into the app; do not install it separately.
    continues by itself. If macOS still says **Missing**, click **Reopen
    tinyBot**. Choose **Not now** to continue to pairing without it; you can
    grant it later from the **Full Disk Access** row.
-4. The **Connect this computer** form appears. Enter the **Hub address** (for
+4. The **Enter your pairing code** form appears. Enter the **Hub address** (for
    example `https://hub.example.com`) and the **Pairing code** (the spacer is
-   optional), then click **Pair this computer**.
+   optional), then click **Pair this Mac**.
 
 The pairing form is in the tinyBot window on the Mac. The tray menu has
 **Stop**, **Resume**, **Open tinyBot**, **Open settings** and **Quit**, not a
@@ -249,7 +249,7 @@ separate pairing entry. **Open tinyBot** opens this computer's Hub address in
 your default browser; it stays disabled until the computer is paired and the
 saved address is a valid `http(s)` URL.
 
-When pairing succeeds the Mac shows **Paired. The node is connecting now.** and
+When pairing succeeds the Mac shows **Paired. tinyBot is connecting now.** and
 its status becomes **Online**. Back in the web app the computer appears under
 **Computers** after it pairs; there is no separate approval click in this
 version. Every bot can use every paired computer by default.
@@ -311,11 +311,11 @@ Security** and turn on `tinyBot` under both lists. Return to the tinyBot
 window; it checks again when it comes to the front. The status line shows one
 of:
 
-- **Screen driver is ready.**
-- **Screen driver is starting…**
-- **Screen driver needs macOS permissions.**
-- **Screen driver failed.**
-- **Screen driver is off.**
+- **Screen is ready.**
+- **Screen is starting…**
+- **Screen needs macOS permission.**
+- **Screen couldn’t start.**
+- **Screen is off.**
 - **Screen is off while paused. Press Resume to start it again.**
 
 Only `tinyBot` should appear in those macOS lists. After rebuilding the ad-hoc
@@ -581,7 +581,7 @@ named in the message first.
 
 **Mac permissions and local tools**
 
-- **Screen driver needs macOS permissions.** Grant **Accessibility** and
+- **Screen needs macOS permission.** Grant **Accessibility** and
   **Screen Recording** as in step 7. If a row still says **Off**, click
   **Allow…** again.
 - **Full Disk Access is off**, or a file error says **Without Full Disk

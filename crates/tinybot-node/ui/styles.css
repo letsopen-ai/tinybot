@@ -21,7 +21,7 @@
   --bad: #b93a2b;
   --danger-tint: color-mix(in srgb, var(--bad) 12%, var(--paper));
   --panel-ink: #10241b;
-  --panel-neutral: #f3f5f7;
+  --panel-neutral: #e6eaee;
   color-scheme: light dark;
   font: 500 14px/1.45 "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
     sans-serif;
@@ -43,7 +43,7 @@
     --sel: #2b3239;
     --bad: #ff9b8c;
     --danger-tint: color-mix(in srgb, var(--bad) 16%, var(--paper));
-    --panel-neutral: #1d2228;
+    --panel-neutral: #2b3239;
   }
 }
 
@@ -362,6 +362,10 @@ select:focus-visible,
   box-shadow: inset 0 0 0 1.5px var(--line);
 }
 
+.tile.neutral {
+  background: color-mix(in srgb, var(--ink) 8%, var(--paper));
+}
+
 .tile.off .tileIcon {
   opacity: 0.5;
 }
@@ -536,12 +540,12 @@ select:focus-visible,
 .sh {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
   margin-bottom: 15px;
 }
 
 .sh .iconBtn {
-  margin: -6px 6px -6px -8px;
+  margin: -6px 8px -6px -8px;
 }
 
 .sh h1 {
@@ -568,6 +572,10 @@ select:focus-visible,
   flex-direction: column;
   gap: 14px;
   min-width: 0;
+}
+
+.settingsBody {
+  padding-top: 8px;
 }
 
 .detailBody > .note,
@@ -954,7 +962,7 @@ input:not([type]):focus {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin: 4px 0 0;
+  margin: 16px 0 0;
   padding: 12px 14px;
   border-radius: 14px;
   background: var(--frost);
@@ -991,7 +999,7 @@ input:not([type]):focus {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 4px;
+  margin-top: 14px;
 }
 
 .fdaReopenHint {

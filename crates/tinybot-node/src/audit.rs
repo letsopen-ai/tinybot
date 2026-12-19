@@ -3,8 +3,9 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -416,11 +417,20 @@ pub fn status_label(status: ResultStatus) -> &'static str {
     }
 }
 
+struct AuditCache {
+    len: u64,
+    modified: Option<SystemTime>,
+    records: Vec<AuditRecord>,
+}
+
 pub struct AuditLog {
     path: PathBuf,
     clock: Arc<dyn Clock>,
     retention_ms: u64,
     last_prune_ms: AtomicU64,
+    cache: Mutex<Option<AuditCache>>,
+    #[cfg(test)]
+    content_reads: AtomicU64,
 }
 
 impl std::fmt::Debug for AuditLog {
@@ -447,6 +457,9 @@ impl AuditLog {
             clock,
             retention_ms,
             last_prune_ms: AtomicU64::new(0),
+            cache: Mutex::new(None),
+            #[cfg(test)]
+            content_reads: AtomicU64::new(0),
         }
     }
 
@@ -501,10 +514,41 @@ impl AuditLog {
         write_private_file(&self.path, kept.as_bytes())
     }
 
+    /// Reads and parses the log once per file version. The cache is keyed by
+    /// the file length and modified time, so an unchanged log costs two
+    /// metadata calls and no full read. Appends, prunes and replaced files
+    /// change one of those keys and are read again.
     pub fn read_all(&self) -> io::Result<Vec<AuditRecord>> {
+        let before = match fs::metadata(&self.path) {
+            Ok(metadata) => metadata,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                if let Ok(mut cache) = self.cache.lock() {
+                    *cache = None;
+                }
+                return Ok(Vec::new());
+            }
+            Err(err) => return Err(err),
+        };
+        let before_len = before.len();
+        let before_modified = before.modified().ok();
+        if let Ok(cache) = self.cache.lock()
+            && let Some(cached) = cache.as_ref()
+            && cached.len == before_len
+            && cached.modified == before_modified
+        {
+            return Ok(cached.records.clone());
+        }
+
+        #[cfg(test)]
+        self.content_reads.fetch_add(1, Ordering::SeqCst);
         let content = match fs::read_to_string(&self.path) {
             Ok(content) => content,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                if let Ok(mut cache) = self.cache.lock() {
+                    *cache = None;
+                }
+                return Ok(Vec::new());
+            }
             Err(err) => return Err(err),
         };
         let mut records = Vec::new();
@@ -513,7 +557,34 @@ impl AuditLog {
                 records.push(record);
             }
         }
+        let after = match fs::metadata(&self.path) {
+            Ok(metadata) => metadata,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                if let Ok(mut cache) = self.cache.lock() {
+                    *cache = None;
+                }
+                return Ok(records);
+            }
+            Err(err) => return Err(err),
+        };
+        let after_len = after.len();
+        let after_modified = after.modified().ok();
+        // If the file changed while it was read, do not cache a mixed version.
+        if before_len == after_len && before_modified == after_modified {
+            if let Ok(mut cache) = self.cache.lock() {
+                *cache = Some(AuditCache {
+                    len: after_len,
+                    modified: after_modified,
+                    records: records.clone(),
+                });
+            }
+        }
         Ok(records)
+    }
+
+    #[cfg(test)]
+    fn content_reads(&self) -> u64 {
+        self.content_reads.load(Ordering::SeqCst)
     }
 
     /// Newest-first records for the tray/settings "Recent activity" list.
@@ -760,6 +831,65 @@ mod tests {
                 & 0o777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    #[test]
+    fn unchanged_log_reuses_the_cache_and_changes_are_picked_up() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("audit.jsonl");
+        let clock = Arc::new(ManualClock::new(1_800_000_000_000));
+        let log = AuditLog::new(&path, clock.clone());
+
+        log.append(&sample_record(clock.now_ms(), "allow", "ok"))
+            .expect("append first");
+        let first = log.read_all().expect("first read");
+        assert_eq!(first.len(), 1);
+        let reads = log.content_reads();
+
+        let unchanged = log.read_all().expect("cached read");
+        assert_eq!(unchanged, first);
+        assert_eq!(
+            log.content_reads(),
+            reads,
+            "an unchanged log was read again"
+        );
+
+        log.append(&sample_record(clock.now_ms() + 1, "allow", "ok"))
+            .expect("append second");
+        let grown = log.read_all().expect("read after append");
+        assert_eq!(grown.len(), 2);
+        assert!(log.content_reads() > reads, "an appended log stayed cached");
+
+        let old = sample_record(
+            clock.now_ms().saturating_sub(AUDIT_RETENTION_MS + 1_000),
+            "allow",
+            "ok",
+        );
+        let fresh = sample_record(clock.now_ms() + 2, "allow", "ok");
+        std::fs::write(
+            &path,
+            format!(
+                "{}\n{}\n",
+                serde_json::to_string(&old).expect("json"),
+                serde_json::to_string(&fresh).expect("json")
+            ),
+        )
+        .expect("seed old record");
+        log.prune().expect("prune");
+        let pruned = log.read_all().expect("read after prune");
+        assert_eq!(pruned, vec![fresh], "a pruned log stayed cached");
+
+        let replaced = sample_record(clock.now_ms() + 3, "reject", "rejected_local");
+        std::fs::write(
+            &path,
+            format!("{}\n", serde_json::to_string(&replaced).expect("json")),
+        )
+        .expect("replace log");
+        assert_eq!(
+            log.read_all().expect("read after replace"),
+            vec![replaced],
+            "a replaced log stayed cached"
+        );
     }
 
     #[test]

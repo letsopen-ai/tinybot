@@ -106,8 +106,8 @@ Mac except folders you block, and without Full Disk Access macOS blocks bots
 from some folders, such as Desktop, Documents and Mail. macOS has no API or
 prompt that grants it, so the user does one action in System Settings.
 
-1. Click **Open System Settings**. tinyBot opens **System Settings → Privacy
-   & Security → Full Disk Access**.
+1. Choose **Open System Settings** on the left. tinyBot opens **System
+   Settings → Privacy & Security → Full Disk Access**.
 2. Switch on **tinyBot**. If `tinyBot` is not in the list, click **+** and
    choose `tinyBot` from Applications (keep the app in Applications).
 3. Return to the tinyBot window. It checks again when the window comes to the
@@ -165,8 +165,8 @@ permission steps above.
 ## Uninstall
 
 1. Open the tinyBot window from the tray, choose **Settings** with the gear,
-   and click **Unpair…**, then confirm. Unpair stops the node and the embedded screen driver on this
-   computer. It deletes the node private key from the login keychain (service
+   and click **Unpair…**, then confirm. Unpair stops tinyBot and the embedded
+   screen driver on this computer. It deletes the node private key from the login keychain (service
    `ai.letsopen.tinybot`, account `node-ed25519-private-key`) and any file
    fallback at `~/Library/Application Support/tinyBot/node.key`, and it deletes
    `~/Library/Application Support/tinyBot/credentials.json`. It does not delete

@@ -5,10 +5,11 @@ import { createIcon } from "./icons.js";
 import {
   TILE_KEYS,
   activityBotLine,
-  activityGroups,
   activityIcon,
   activityLabel,
+  activityView,
   denyList,
+  localDayKey,
   panelState,
   settingGroupAndField,
   settingValue,
@@ -174,7 +175,7 @@ export function createApp(options = {}) {
   async function withBusy(fn, errorTarget) {
     if (busy) return undefined;
     busy = true;
-    updateActionButtons();
+    renderPanel();
     updateControls();
     clearGlobalError();
     try {
@@ -184,7 +185,7 @@ export function createApp(options = {}) {
       return undefined;
     } finally {
       busy = false;
-      updateActionButtons();
+      renderPanel();
       updateControls();
     }
   }
@@ -206,10 +207,8 @@ export function createApp(options = {}) {
     const ids = [
       "pairBtn",
       "unpairBtn",
-      "reloadSettingsBtn",
       "autostartSwitch",
       "showNoticesBtn",
-      "openFdaStepBtn",
       "notNowFdaBtn",
       "reopenFdaStepBtn",
     ];
@@ -243,29 +242,31 @@ export function createApp(options = {}) {
     }
   }
 
-  function focusCurrentView() {
+  function focusCurrentView(keyboard) {
     if (TILE_KEYS.includes(currentView)) {
-      $("backBtn").focus();
+      if (keyboard) $("backBtn").focus();
+      else $("detailTitle").focus();
     } else if (currentView === "settings") {
-      $("settingsBackBtn").focus();
+      if (keyboard) $("settingsBackBtn").focus();
+      else $("settingsTitle").focus();
     }
   }
 
-  function openDetail(key) {
+  function openDetail(key, keyboard = false) {
     if (!TILE_KEYS.includes(key)) return;
     lastTile = key;
     currentView = key;
     showViews();
     renderDetail(true);
-    focusCurrentView();
+    focusCurrentView(keyboard);
   }
 
-  function openSettings() {
+  function openSettings(keyboard = false) {
     lastTile = "settings";
     currentView = "settings";
     showViews();
     renderSettings();
-    focusCurrentView();
+    focusCurrentView(keyboard);
   }
 
   function backFromDetail() {
@@ -375,13 +376,15 @@ export function createApp(options = {}) {
 
   function renderActivity(items) {
     const list = Array.isArray(items) ? items : [];
-    const today = new Date();
-    const dayKey = `${today.getFullYear()}-${today.getMonth()}-${today.getDate()}`;
+    const now = Date.now();
+    const dayKey = localDayKey(now);
     const signature = JSON.stringify(list);
     if (signature === activitySignature && dayKey === activityDay) return;
     activitySignature = signature;
     activityDay = dayKey;
 
+    const view = activityView(list, now);
+    setText($("activityTitle"), view.heading);
     withFocusPreserved(() => {
       const box = $("activity");
       box.textContent = "";
@@ -389,9 +392,8 @@ export function createApp(options = {}) {
         box.appendChild(make("p", "empty", "Nothing yet."));
         return;
       }
-      const groups = activityGroups(list, Date.now());
-      for (const group of groups) {
-        box.appendChild(make("h3", "day", group.label));
+      for (const group of view.groups) {
+        if (group.showLabel) box.appendChild(make("h3", "day", group.label));
         const ul = make("ul", "acts");
         for (const item of group.items) {
           const actKey = `${item.timestamp_ms}-${item.tool}-${item.bot}`;
@@ -513,24 +515,24 @@ export function createApp(options = {}) {
     if (state && state.settings.screen && state.settings.screen.enabled) {
       switch (screen.state) {
         case "ready":
-          line = "Screen driver is ready.";
+          line = "Screen is ready.";
           break;
         case "starting":
-          line = "Screen driver is starting…";
+          line = "Screen is starting…";
           break;
         case "needs_permission":
-          line = "Screen driver needs macOS permission.";
+          line = "Screen needs macOS permission.";
           break;
         case "failed":
-          line = "Screen driver failed.";
+          line = "Screen couldn’t start.";
           break;
         case "off":
           line = state.paused
             ? "Screen is off while paused. Press Resume to start it again."
-            : "Screen driver is off.";
+            : "Screen is off.";
           break;
         default:
-          line = "Screen driver is off.";
+          line = "Screen is off.";
       }
     }
     body.appendChild(make("p", "stateLine", line));
@@ -845,6 +847,16 @@ export function createApp(options = {}) {
     $("pairBtn").disabled = busy || !pairing;
   }
 
+  function liveMessageTarget(el) {
+    if (!el) return null;
+    if (el.isConnected) return el;
+    const key = el.dataset && el.dataset.message;
+    if (!key) return null;
+    return [...doc.querySelectorAll("[data-message]")].find(
+      (candidate) => candidate.dataset.message === key
+    ) || null;
+  }
+
   async function commitSettings(next, overwriteBroken = false, errorEl = null) {
     try {
       const updated = await call("save_settings", { settings: next, overwriteBroken });
@@ -870,7 +882,8 @@ export function createApp(options = {}) {
       try {
         applyState(await call("get_state"));
       } catch (_) {}
-      if (errorEl) setMessage(errorEl, text, "error");
+      const target = liveMessageTarget(errorEl);
+      if (target) setMessage(target, text, "error");
       else showGlobalError(text);
       return false;
     }
@@ -913,7 +926,7 @@ export function createApp(options = {}) {
     if (stopping || !state || state.paused) return;
     stopping = true;
     clearGlobalError();
-    updateActionButtons();
+    renderPanel();
     void (async () => {
       try {
         const updated = await call("stop");
@@ -928,7 +941,7 @@ export function createApp(options = {}) {
         handleActionError(err);
       } finally {
         stopping = false;
-        updateActionButtons();
+        renderPanel();
       }
     })();
   }
@@ -948,7 +961,7 @@ export function createApp(options = {}) {
     });
   }
 
-  function runAction(id) {
+  function runAction(id, keyboard = false) {
     switch (id) {
       case "stop":
         stopAll();
@@ -989,7 +1002,7 @@ export function createApp(options = {}) {
         });
         break;
       case "open_screen":
-        openDetail("screen");
+        openDetail("screen", keyboard);
         break;
       default:
         break;
@@ -1085,14 +1098,14 @@ export function createApp(options = {}) {
   function bindEvents() {
     $("tiles").addEventListener("click", (event) => {
       const tile = event.target.closest("[data-view]");
-      if (tile) openDetail(tile.dataset.view);
+      if (tile) openDetail(tile.dataset.view, event.detail === 0);
     });
     $("panelActions").addEventListener("click", (event) => {
       const button = event.target.closest("button[data-action]");
       if (!button || button.disabled) return;
-      runAction(button.dataset.action);
+      runAction(button.dataset.action, event.detail === 0);
     });
-    $("settingsBtn").addEventListener("click", openSettings);
+    $("settingsBtn").addEventListener("click", (event) => openSettings(event.detail === 0));
     $("settingsBackBtn").addEventListener("click", backFromDetail);
     $("backBtn").addEventListener("click", backFromDetail);
 
@@ -1108,7 +1121,7 @@ export function createApp(options = {}) {
           });
           applyState(updated);
           $("pairingCode").value = "";
-          showStatusMessage("Paired. The node is connecting now.");
+          showStatusMessage("Paired. tinyBot is connecting now.");
         },
         $("pairMessage")
       );
@@ -1120,7 +1133,7 @@ export function createApp(options = {}) {
         const confirmed = await confirmAction({
           title: "Unpair this Mac?",
           message:
-            "This stops the node and removes its local credentials. Also remove this Mac in the tinyBot web app; otherwise it will stay listed there.",
+            "This stops tinyBot on this Mac and removes its local credentials. Also remove this Mac in the tinyBot web app; otherwise it will stay listed there.",
           confirmLabel: "Unpair",
           danger: true,
         });
@@ -1142,19 +1155,6 @@ export function createApp(options = {}) {
       });
     });
 
-    $("openFdaStepBtn").addEventListener("click", () => {
-      void withBusy(
-        async () => {
-          const updated = await call("open_full_disk_access");
-          fdaOpenedSettings = true;
-          setMessage($("fdaStepMessage"), "", "");
-          applyState(updated);
-          renderFda();
-        },
-        $("fdaStepMessage")
-      );
-    });
-
     $("notNowFdaBtn").addEventListener("click", () => {
       void withBusy(async () => {
         const updated = await call("dismiss_full_disk_access_step");
@@ -1167,10 +1167,6 @@ export function createApp(options = {}) {
       void withBusy(async () => {
         await call("reopen_app");
       }, $("fdaStepMessage"));
-    });
-
-    $("reloadSettingsBtn").addEventListener("click", () => {
-      runAction("reload_settings");
     });
 
     $("dismissConversionBtn").addEventListener("click", () => {
@@ -1211,6 +1207,7 @@ export function createApp(options = {}) {
     putIcon($("settingsBackBtn"), "back", 20);
     bindEvents();
     showViews();
+    renderMain();
     void loadVersion();
     void refreshAll();
     startPolling();

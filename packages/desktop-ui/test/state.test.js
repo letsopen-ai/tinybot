@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   activityBotLine,
   activityGroups,
+  activityView,
   activityIcon,
   activityLabel,
   activityReason,
@@ -11,6 +12,7 @@ import {
   panelState,
   settingValue,
   tileStatus,
+  tileTone,
 } from "../../../crates/tinybot-node/ui/state.js";
 import { settings, snapshot } from "./fixtures.js";
 
@@ -294,6 +296,34 @@ describe("tiles", () => {
     ).toBe("Failed");
   });
 
+  it("only looks ready when the panel says bots can use the Mac", () => {
+    expect(tileTone(snapshot(), "files")).toBe("on");
+    expect(tileTone(snapshot({ paused: true }), "files")).toBe("neutral");
+    expect(tileTone(snapshot({ connected: false }), "files")).toBe("neutral");
+    expect(tileTone(snapshot({ key_status: "unavailable" }), "files")).toBe("neutral");
+    expect(tileTone(snapshot({ settings_broken: true }), "files")).toBe("neutral");
+    expect(
+      tileTone(
+        snapshot({
+          settings_broken: true,
+          settings: settings({ files: { enabled: false, deny: [] } }),
+        }),
+        "files"
+      )
+    ).toBe("off");
+    expect(tileTone(null, "files")).toBe("neutral");
+    expect(
+      tileTone(
+        snapshot({
+          settings: settings({ screen: { enabled: true } }),
+          screen: { state: "needs_permission", reason: null, driver_problem: null },
+          permissions: { accessibility: false, screen_recording: true, full_disk_access: true },
+        }),
+        "screen"
+      )
+    ).toBe("warn");
+  });
+
   it("reads settings and missing permissions safely", () => {
     expect(settingValue(snapshot(), "files")).toBe(true);
     expect(settingValue(snapshot(), "screen")).toBe(false);
@@ -319,7 +349,9 @@ describe("activity wording", () => {
 
   it("explains why an action did not run", () => {
     expect(activityReason({ result: "ok" })).toBe("");
-    expect(activityReason({ result: "rejected_local" })).toBe("Blocked by your list");
+    expect(activityReason({ result: "rejected_local" })).toBe(
+      "Not allowed by this Mac's settings"
+    );
     expect(activityReason({ result: "paused" })).toBe("Stopped by you");
     expect(activityReason({ result: "busy" })).toBe("This Mac was busy");
     expect(activityReason({ result: "too_large" })).toBe("The result was too large");
@@ -331,7 +363,7 @@ describe("activity wording", () => {
       "Nova, stopped by you"
     );
     expect(activityBotLine({ bot: "Nova", result: "rejected_local" })).toBe(
-      "Nova, blocked by your list"
+      "Nova, not allowed by this Mac's settings"
     );
   });
 
@@ -354,5 +386,21 @@ describe("activity wording", () => {
     expect(groups.map((group) => group.label)).toEqual(["Today", "Yesterday"]);
     expect(groups[1].items).toHaveLength(2);
     expect(activityGroups([], now)).toEqual([]);
+
+    const todayView = activityView(items, now);
+    expect(todayView.heading).toBe("What they did today");
+    expect(todayView.groups.map((group) => group.showLabel)).toEqual([false, true]);
+
+    const yesterday = new Date(2026, 11, 18, 13, 10).getTime();
+    const olderView = activityView(
+      [{ timestamp_ms: yesterday, tool: "fs_read", bot: "Atlas" }],
+      now
+    );
+    expect(olderView.heading).toBe("What they did");
+    expect(olderView.groups[0].showLabel).toBe(true);
+    expect(activityView([], now)).toEqual({
+      heading: "What they did today",
+      groups: [],
+    });
   });
 });
