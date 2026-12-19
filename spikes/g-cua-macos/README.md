@@ -2,13 +2,13 @@
 
 Self-contained single-process Rust + Tauri v2 spike validating **Gate `G-cua`** from [`docs/design/v7/design-v7.md`](../../docs/design/v7/design-v7.md) (§5.4, §7, §12) and the [16 Dec 2026 addendum](../../docs/design/addendum-2026-12-16.md).
 
-- **Pinned upstream**: `trycua/cua` tag `cua-driver-rs-v0.76.7` (`7c2380af8973b8359ef0691e505696370fcb0272`)
+- **Pinned upstream**: `trycua/cua` tag `cua-driver-rs-v0.76.8` (`afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99`)
 - **Process model**: Single-process Rust + Tauri v2 (`tauri 2.13.x`, **no** `tauri-plugin-shell`, **no** `open`/LaunchServices). Spawns `cua-driver serve --embedded` and `cua-driver mcp --embedded` directly via `tokio::process::Command` with a `0700` private socket directory, `0600` Unix socket, stdin liveness pipe (`--parent-liveness-stdio`), and strict `env_clear()` allowlist.
 - **Validation report**: [`docs/validation/g-cua-macos-report.md`](../../docs/validation/g-cua-macos-report.md)
 
 ## Quick Start
 
-1. Obtain the pinned `cua-driver` `0.76.7` binary (e.g. from the `cua-driver-rs-v0.76.7` GitHub release archive `cua-driver-rs-0.76.7-darwin-arm64.tar.gz`, verified against `SHA256SUMS`).
+1. Obtain the pinned `cua-driver` `0.76.8` binary (e.g. from the `cua-driver-rs-v0.76.8` GitHub release archive `cua-driver-rs-0.76.8-darwin-arm64.tar.gz`, verified against `SHA256SUMS`).
 2. Run the automated Gate `G-cua` test suite:
 
 ```sh
