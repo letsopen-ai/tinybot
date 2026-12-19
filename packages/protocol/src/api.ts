@@ -225,7 +225,7 @@ export type ApiEvent =
       sessionId: string;
       runId: string;
       toolName: string;
-      status: "started" | "finished" | "error";
+      status: "started" | "finished" | "error" | "skipped_machine_offline";
       /** Present when the tool ran on a paired computer. */
       machineName?: string;
     })
@@ -271,7 +271,7 @@ export type ApiEvent =
       routineId: string;
       sessionId: string | null;
       scheduledFor: number;
-      status: "started" | "finished" | "failed" | "skipped";
+      status: "started" | "finished" | "failed" | "skipped" | "skipped_machine_offline";
       runId?: string;
       reason?: string;
     })

@@ -174,7 +174,8 @@ export class RoutineScheduler {
       occurrence &&
       (occurrence.status === "finished" ||
         occurrence.status === "failed" ||
-        occurrence.status === "skipped")
+        occurrence.status === "skipped" ||
+        occurrence.status === "skipped_machine_offline")
     ) {
       const nextRunAt = this.#nextRunAt(routine, scheduledFor, now);
       try {
@@ -410,6 +411,7 @@ export class RoutineScheduler {
         (occurrence.status === "finished" ||
           occurrence.status === "failed" ||
           occurrence.status === "skipped" ||
+          occurrence.status === "skipped_machine_offline" ||
           occurrence.status === "started")
       ) {
         // A settled/started occurrence whose routine row was not advanced waits

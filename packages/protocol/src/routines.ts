@@ -11,7 +11,12 @@ export type ApiRoutineSchedule =
   | { kind: "monthly"; day: number; time: string }
   | { kind: "every"; minutes: number };
 
-export const API_ROUTINE_OUTCOMES = ["finished", "failed", "skipped"] as const;
+export const API_ROUTINE_OUTCOMES = [
+  "finished",
+  "failed",
+  "skipped",
+  "skipped_machine_offline",
+] as const;
 export type ApiRoutineOutcome = (typeof API_ROUTINE_OUTCOMES)[number];
 
 export const API_ROUTINE_ACTIONS = [
