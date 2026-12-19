@@ -2,18 +2,24 @@
 //! termination on timeout, cancel, disconnect and future drop.
 //!
 //! Unix children run in their own session/process group (`setsid`), so
-//! `kill(-pgid, SIGKILL)` reaches grandchildren. Windows children are assigned
-//! to a Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. The killing guard
-//! lives in the future itself, so dropping or aborting the future cleans up
-//! without waiting for another poll.
+//! `kill(-pgid, SIGKILL)` reaches grandchildren. On macOS they are started with
+//! `posix_spawn` and Darwin's `POSIX_SPAWN_SETSID`, never a fork from the
+//! multi-threaded app. Windows children are assigned to a Job Object with
+//! `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. The killing guard lives in the future
+//! itself, so dropping or aborting the future cleans up without waiting for
+//! another poll.
 
 use std::ffi::OsString;
 use std::io;
 use std::path::PathBuf;
+#[cfg(not(target_os = "macos"))]
 use std::process::Stdio;
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
+use super::macos_spawn::{self, Child};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+#[cfg(not(target_os = "macos"))]
 use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
 
@@ -83,36 +89,7 @@ pub async fn run_process(
     spec: ProcessSpec,
     cancel: &CancelToken,
 ) -> Result<ProcessOutcome, ProcessError> {
-    let mut command = Command::new(&spec.program);
-    command
-        .args(&spec.args)
-        .current_dir(&spec.cwd)
-        .stdin(if spec.stdin_data.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .env("PATH", &spec.path_env)
-        .kill_on_drop(false);
-
-    #[cfg(unix)]
-    {
-        // SAFETY: `setsid` is async-signal-safe and only mutates the child.
-        unsafe {
-            command.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-    }
-
-    let child = command
-        .spawn()
-        .map_err(|source| ProcessError::Spawn { source })?;
+    let child = spawn_child(&spec).map_err(|source| ProcessError::Spawn { source })?;
     let mut guard = ProcessGuard::new(child).map_err(|source| ProcessError::Spawn { source })?;
 
     let cap = spec.max_output.max(1);
@@ -180,6 +157,57 @@ pub async fn run_process(
         WaitResult::TimedOut => ProcessOutcome::TimedOut,
         WaitResult::Cancelled => ProcessOutcome::Cancelled,
     })
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_child(spec: &ProcessSpec) -> io::Result<Child> {
+    let spawned = macos_spawn::spawn_setsid(
+        spec.program.as_os_str(),
+        &spec.args,
+        Some(&spec.cwd),
+        Some(&spec.path_env),
+        if spec.stdin_data.is_some() {
+            macos_spawn::ChildStdio::Piped
+        } else {
+            macos_spawn::ChildStdio::Null
+        },
+        macos_spawn::ChildStdio::Piped,
+        macos_spawn::ChildStdio::Piped,
+    )?;
+    Child::from_spawned(spawned)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn spawn_child(spec: &ProcessSpec) -> io::Result<Child> {
+    let mut command = Command::new(&spec.program);
+    command
+        .args(&spec.args)
+        .current_dir(&spec.cwd)
+        .stdin(if spec.stdin_data.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("PATH", &spec.path_env)
+        .kill_on_drop(false);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: `setsid` is async-signal-safe and only mutates the child.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+
+    command.spawn()
 }
 
 /// Converts a byte slice into a UTF-8-safe tail no longer than `cap` bytes,
@@ -534,5 +562,84 @@ mod tests {
                 wait_dead(pid);
             }
         }
+    }
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn process_spawn_does_not_fork_on_macos() {
+        crate::executors::fork_probe::run_probe("atfork_probe_process", "process");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn atfork_probe_process() {
+        let Some(case) = crate::executors::fork_probe::probe_case("TINYBOT_FORK_PROBE") else {
+            return;
+        };
+        assert_eq!(case, "process");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let marker = dir.path().join("fork-marker");
+        let marker_file = std::fs::File::create(&marker).expect("create marker");
+        crate::executors::fork_probe::register(&marker_file);
+
+        let cwd = dir.path().join("work");
+        std::fs::create_dir_all(&cwd).expect("create cwd");
+        let script = dir.path().join("probe.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\n\
+             printf 'PROGRAM_OK\\n'\n\
+             printf 'CWD=%s\\n' \"$PWD\"\n\
+             printf 'PATH=%s\\n' \"$PATH\"\n\
+             printf 'ARG=%s\\n' \"$1\"\n\
+             IFS= read -r line\n\
+             printf 'STDIN=%s\\n' \"$line\"\n",
+        )
+        .expect("write probe script");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod probe script");
+        }
+        let expected_cwd = std::fs::canonicalize(&cwd).expect("canonical cwd");
+        let path_env = OsString::from("/tinybot/custom/path:/usr/bin:/bin");
+        let spec = ProcessSpec {
+            program: script,
+            args: vec!["probe-arg".to_string()],
+            cwd: cwd.clone(),
+            path_env: path_env.clone(),
+            stdin_data: Some(b"probe-stdin\n".to_vec()),
+            timeout: Duration::from_secs(5),
+            max_output: 4096,
+        };
+        let outcome = run_process(spec, &CancelToken::new()).await.expect("spawn");
+        match outcome {
+            ProcessOutcome::Exited {
+                exit_code,
+                stdout,
+                stderr,
+            } => {
+                assert_eq!(exit_code, Some(0), "stderr: {}", stderr.text);
+                assert!(stdout.text.contains("PROGRAM_OK"), "{}", stdout.text);
+                assert!(
+                    stdout
+                        .text
+                        .contains(&format!("CWD={}", expected_cwd.display())),
+                    "{}",
+                    stdout.text
+                );
+                assert!(
+                    stdout
+                        .text
+                        .contains(&format!("PATH={}", path_env.to_string_lossy())),
+                    "{}",
+                    stdout.text
+                );
+                assert!(stdout.text.contains("ARG=probe-arg"), "{}", stdout.text);
+                assert!(stdout.text.contains("STDIN=probe-stdin"), "{}", stdout.text);
+            }
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+        drop(marker_file);
+        crate::executors::fork_probe::assert_no_fork(&marker).expect("read marker");
     }
 }

@@ -32,6 +32,9 @@ jobs:
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
 
+      - name: Test macOS child spawning (posix_spawn, no fork)
+        run: cargo test -p tinybot-node --lib 'executors::'
+
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
 
