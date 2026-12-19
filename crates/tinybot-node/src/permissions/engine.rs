@@ -324,29 +324,39 @@ impl PermissionEngine {
         ) {
             return reject(reason);
         }
+        let cwd = match optional_string(args, "cwd") {
+            Ok(Some(cwd)) => cwd,
+            Ok(None) => "~",
+            Err(reason) => return reject(reason),
+        };
+        let resolved_cwd =
+            match authorize_working_directory(settings, self.home_dir.as_deref(), cwd) {
+                Ok(resolved) => resolved,
+                Err(reason) => return reject(reason),
+            };
         for argument in &argv {
-            if let Err(reason) = check_argument_path(settings, self.home_dir.as_deref(), argument) {
+            if let Err(reason) = check_argument_path(
+                settings,
+                self.home_dir.as_deref(),
+                &resolved_cwd,
+                self.settings_dir(),
+                argument,
+            ) {
                 return reject(reason);
             }
         }
         if let Some(reason) = wrapper_denied_reason(
             settings,
             self.home_dir.as_deref(),
+            &resolved_cwd,
+            self.settings_dir(),
             cmd,
             resolved_target.as_deref(),
             &argv,
         ) {
             return reject(reason);
         }
-        let cwd = match optional_string(args, "cwd") {
-            Ok(Some(cwd)) => cwd,
-            Ok(None) => "~",
-            Err(reason) => return reject(reason),
-        };
-        match authorize_working_directory(settings, self.home_dir.as_deref(), cwd) {
-            Ok(_) => Decision::Allow,
-            Err(reason) => reject(reason),
-        }
+        Decision::Allow
     }
 
     fn evaluate_agent(

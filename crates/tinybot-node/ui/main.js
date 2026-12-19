@@ -8,6 +8,7 @@
   let busy = false;
   let statusTimer = null;
   let noticesLoaded = false;
+  let showAllFolders = false;
 
   function invoke(command, args) {
     const core = window.__TAURI__ && window.__TAURI__.core;
@@ -138,6 +139,7 @@
     $("pairBtn").disabled = busy;
     $("unpairBtn").disabled = busy;
     $("addFolderBtn").disabled = busy;
+    $("folderToggleBtn").disabled = busy;
     $("addCommandBtn").disabled = busy;
     $("reloadSettingsBtn").disabled = busy;
     $("axBtn").disabled = busy;
@@ -303,15 +305,17 @@
     const files = (state.settings && state.settings.files) || { enabled: false, deny: [] };
     const enabled = Boolean(files.enabled);
     const deny = Array.isArray(files.deny) ? files.deny : [];
-    const data = { enabled, deny };
+    const data = { enabled, deny, showAllFolders };
     if (!sectionChanged("files", data)) return;
     $("filesSwitch").setAttribute("aria-checked", enabled ? "true" : "false");
     $("filesEmpty").hidden = deny.length > 0;
     const list = $("folderList");
     list.textContent = "";
-    deny.forEach((folderPath, index) => {
+    list.hidden = deny.length === 0;
+    const visible = showAllFolders ? deny : deny.slice(0, 5);
+    visible.forEach((folderPath, index) => {
       const row = document.createElement("div");
-      row.className = "item folderItem";
+      row.className = "denyRow";
       row.setAttribute("role", "listitem");
 
       const pathSpan = document.createElement("span");
@@ -321,7 +325,7 @@
 
       const removeBtn = document.createElement("button");
       removeBtn.type = "button";
-      removeBtn.className = "btn small danger folderRemove";
+      removeBtn.className = "removeQuiet";
       removeBtn.textContent = "Remove";
       removeBtn.setAttribute("aria-label", `Remove folder ${folderPath}`);
       removeBtn.addEventListener("click", () => {
@@ -335,6 +339,16 @@
       row.append(pathSpan, removeBtn);
       list.appendChild(row);
     });
+    const toggle = $("folderToggleBtn");
+    if (deny.length > 5) {
+      toggle.hidden = false;
+      toggle.textContent = showAllFolders ? "Show fewer" : `Show all ${deny.length}`;
+      toggle.setAttribute("aria-expanded", showAllFolders ? "true" : "false");
+    } else {
+      toggle.hidden = true;
+      showAllFolders = false;
+      toggle.setAttribute("aria-expanded", "false");
+    }
   }
 
   function renderCommands() {
@@ -346,16 +360,17 @@
     $("commandsEmpty").hidden = deny.length > 0;
     const list = $("commandList");
     list.textContent = "";
+    list.hidden = deny.length === 0;
     deny.forEach((name, index) => {
       const row = document.createElement("div");
-      row.className = "item";
+      row.className = "denyRow";
       row.setAttribute("role", "listitem");
       const code = document.createElement("code");
       code.className = "commandName";
       code.textContent = name;
       const remove = document.createElement("button");
       remove.type = "button";
-      remove.className = "btn small danger";
+      remove.className = "removeQuiet";
       remove.textContent = "Remove";
       remove.setAttribute("aria-label", `Remove command ${name}`);
       remove.addEventListener("click", () => {
@@ -651,6 +666,11 @@
       });
     });
 
+    $("folderToggleBtn").addEventListener("click", () => {
+      showAllFolders = !showAllFolders;
+      renderFiles();
+    });
+
     $("addFolderBtn").addEventListener("click", () => {
       void withBusy(async () => {
         const path = await invoke("pick_folder");
@@ -660,7 +680,7 @@
           return;
         }
         const saved = await mutateSettings((next) => {
-          next.files.deny.push(path);
+          next.files.deny.unshift(path);
         });
         if (!saved) sectionCache.delete("files");
       });
@@ -690,7 +710,7 @@
       void withBusy(async () => {
         const saved = await mutateSettings(
           (next) => {
-            next.commands.deny.push(name);
+            next.commands.deny.unshift(name);
           },
           $("commandsMessage")
         );

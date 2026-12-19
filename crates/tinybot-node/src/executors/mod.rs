@@ -159,7 +159,10 @@ impl ToolExecutor for LocalExecutor {
                         Err(_) => tool_error(&request, "folder operation failed"),
                     }
                 }
-                RUN_EXEC => commands::execute(&request, &settings, home, &resolver).await,
+                RUN_EXEC => {
+                    commands::execute(&request, &settings, home, config_dir.as_deref(), &resolver)
+                        .await
+                }
                 AGENT_CODEX | AGENT_CLAUDE => {
                     agents::execute(&request, &settings, home, &resolver).await
                 }

@@ -388,8 +388,26 @@ async function main() {
   }
 
   async function ask(question, expected, timeout = 25000) {
+    const beforeLength = await page.evaluate(
+      "document.getElementById('thread')?.innerText.length ?? 0",
+    );
     await sendMessage(question);
-    await waitReply(expected, timeout);
+    await page.waitFor(
+      `(() => {
+        const thread = document.getElementById('thread');
+        if (!thread) return false;
+        const text = thread.innerText || '';
+        const send = Array.from(document.querySelectorAll('button')).find(
+          (button) => button.getAttribute('aria-label') === 'Send message',
+        );
+        return (
+          text.slice(${beforeLength}).includes(${JSON.stringify(expected)}) &&
+          !document.querySelector('[aria-label="Task progress"]') &&
+          (!send || !send.disabled)
+        );
+      })()`,
+      { label: `reply containing ${expected}`, timeout },
+    );
   }
 
   function lastModelRequest() {
@@ -818,9 +836,9 @@ async function main() {
 
     modelServer.queue([
       { kind: "toolCall", name: "fs_read", args: { machine: MACHINE_NAME, path: path.join(outsideDir, "secret.txt") }, id: "call_denied_folder_abs" },
-      { kind: "echoLastToolResult", prefix: "Refused: " },
+      { kind: "text", text: "The denied folder was refused." },
     ]);
-    await ask("Read the denied folder", "Refused:");
+    await ask("Read the denied folder", "The denied folder was refused.");
     let deniedResult = lastModelRequest()?.toolResults?.at(-1)?.content ?? "";
     assert(
       deniedResult.includes("forbidden") &&
@@ -832,9 +850,9 @@ async function main() {
     const dotdotDenied = path.join(projectDir, "..", path.basename(outsideDir), "secret.txt");
     modelServer.queue([
       { kind: "toolCall", name: "fs_read", args: { machine: MACHINE_NAME, path: dotdotDenied }, id: "call_denied_dotdot" },
-      { kind: "echoLastToolResult", prefix: "Refused: " },
+      { kind: "text", text: "The path through .. was refused." },
     ]);
-    await ask("Read the denied folder through ..", "Refused:");
+    await ask("Read the denied folder through ..", "The path through .. was refused.");
     deniedResult = lastModelRequest()?.toolResults?.at(-1)?.content ?? "";
     assert(
       deniedResult.includes("forbidden") && deniedResult.includes("rejected the call locally"),
@@ -843,9 +861,9 @@ async function main() {
 
     modelServer.queue([
       { kind: "toolCall", name: "run_exec", args: { machine: MACHINE_NAME, cmd: "tb-blocked", args: [], cwd: projectDir }, id: "call_denied_cmd" },
-      { kind: "echoLastToolResult", prefix: "Refused: " },
+      { kind: "text", text: "The denied command was refused." },
     ]);
-    await ask("Run the denied command", "Refused:");
+    await ask("Run the denied command", "The denied command was refused.");
     deniedResult = lastModelRequest()?.toolResults?.at(-1)?.content ?? "";
     assert(
       deniedResult.includes("forbidden") &&

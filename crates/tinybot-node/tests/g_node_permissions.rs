@@ -1049,7 +1049,17 @@ fn run_exec_checks_arguments_cwd_and_shell_or_env_wrappers() {
         "ordinary argument",
     );
 
-    // Arguments that are paths inside denied folders are refused.
+    // Arguments that are paths inside denied folders are refused, including
+    // relative paths resolved against the actual cwd (home by default).
+    let reason = assert_reject(
+        engine.evaluate(
+            "run_exec",
+            Some(&args(json!({"cmd": "cat", "args": [".ssh/id_test"]}))),
+        ),
+        "relative denied argument with default cwd",
+    );
+    assert_forbidden(&reason, "relative denied argument with default cwd");
+
     for (label, argument) in [
         ("tilde ssh argument", "~/.ssh/id_test".to_string()),
         (
@@ -1067,6 +1077,10 @@ fn run_exec_checks_arguments_cwd_and_shell_or_env_wrappers() {
         (
             "flag equals denied path",
             format!("--file={}", secret_dir.join("file.txt").display()),
+        ),
+        (
+            "flag equals relative denied path",
+            "--file=../home/.ssh/id_test".to_string(),
         ),
     ] {
         let reason = assert_reject(
@@ -1166,6 +1180,72 @@ fn run_exec_checks_arguments_cwd_and_shell_or_env_wrappers() {
         );
         assert_forbidden(&reason, label);
     }
+
+    // Relative wrapper words resolve against the actual cwd, and shell
+    // scripts expand $HOME and ${HOME}.
+    for (label, cmd, argv, cwd) in [
+        (
+            "sh relative word from home",
+            "sh",
+            vec!["-c".to_string(), "cat .ssh/id_test".to_string()],
+            fixture.home.to_string_lossy().into_owned(),
+        ),
+        (
+            "sh relative dotdot from project",
+            "sh",
+            vec!["-c".to_string(), "cat ../home/.ssh/id_test".to_string()],
+            fixture.project_path(),
+        ),
+        (
+            "sh $HOME expansion",
+            "sh",
+            vec!["-c".to_string(), "cat $HOME/.ssh/id_test".to_string()],
+            fixture.project_path(),
+        ),
+        (
+            "sh ${HOME} expansion",
+            "sh",
+            vec!["-c".to_string(), "cat ${HOME}/.ssh/id_test".to_string()],
+            fixture.project_path(),
+        ),
+        (
+            "env relative file",
+            "env",
+            vec!["--file=../home/.ssh/id_test".to_string()],
+            fixture.project_path(),
+        ),
+    ] {
+        let reason = assert_reject(
+            engine.evaluate(
+                "run_exec",
+                Some(&args(json!({"cmd": cmd, "args": argv, "cwd": cwd}))),
+            ),
+            label,
+        );
+        assert_forbidden(&reason, label);
+    }
+
+    // Ordinary relative words that do not resolve into a denied folder pass.
+    assert_allow(
+        engine.evaluate(
+            "run_exec",
+            Some(&args(
+                json!({"cmd": "cat", "args": ["Documents/notes.txt"]}),
+            )),
+        ),
+        "ordinary relative argument with default cwd",
+    );
+    assert_allow(
+        engine.evaluate(
+            "run_exec",
+            Some(&args(json!({
+                "cmd": "sh",
+                "args": ["-c", "cat ../home/Documents/notes.txt"],
+                "cwd": fixture.project_path()
+            }))),
+        ),
+        "ordinary relative wrapper word",
+    );
 
     for (label, cmd, argv) in [
         ("sh harmless script", "sh", vec!["-c", "echo hello"]),
@@ -1332,6 +1412,85 @@ fn agents_work_in_any_folder_not_denied_and_keep_switches() {
         ),
         "claude enabled in home",
     );
+}
+
+#[test]
+fn letter_case_matches_on_mac_and_windows_only() {
+    let fixture = Fixture::new("case");
+    // Remove the real .ssh folder so the denied folder itself does not exist yet.
+    fs::remove_dir_all(fixture.home.join(".ssh")).expect("remove .ssh");
+    let mut settings = Settings::default();
+    settings.commands.deny = vec!["rm".to_string()];
+    settings.files.deny = vec!["~/.ssh".to_string()];
+    let engine = fixture.engine_with(&settings);
+
+    let command = engine.evaluate(
+        "run_exec",
+        Some(&args(
+            json!({"cmd": "RM", "args": [], "cwd": fixture.project_path()}),
+        )),
+    );
+    let read = engine.evaluate("fs_read", Some(&args(json!({"path": "~/.SSH/new"}))));
+    let write = engine.evaluate(
+        "fs_write",
+        Some(&args(json!({"path": "~/.SSH/new", "content": "x"}))),
+    );
+    if cfg!(any(target_os = "macos", target_os = "windows")) {
+        let reason = assert_reject(command, "uppercase denied command");
+        assert_forbidden(&reason, "uppercase denied command");
+        let reason = assert_reject(read, "missing denied folder different case read");
+        assert_forbidden(&reason, "missing denied folder different case read");
+        let reason = assert_reject(write, "missing denied folder different case write");
+        assert_forbidden(&reason, "missing denied folder different case write");
+    } else {
+        assert_allow(command, "case-sensitive filesystem keeps RM distinct");
+        let reason = assert_reject(read, "different-case path is not the denied folder");
+        assert!(
+            !reason.contains("forbidden"),
+            "case-sensitive system must not treat .SSH as .ssh: {reason}"
+        );
+    }
+}
+
+#[test]
+fn command_arguments_inside_tinybot_data_folder_are_refused() {
+    let fixture = Fixture::new("cmd-own-folder");
+    let engine = fixture.engine_with(&Settings::default());
+    let settings_path = fixture.settings_path().to_string_lossy().into_owned();
+    let cases = [
+        (
+            "absolute settings path argument",
+            json!({"cmd": "cat", "args": [settings_path]}),
+        ),
+        (
+            "flag equals settings path",
+            json!({
+                "cmd": "cat",
+                "args": [format!("--file={}", fixture.settings_path().display())]
+            }),
+        ),
+        (
+            "relative settings path argument",
+            json!({
+                "cmd": "cat",
+                "args": ["../config/settings.toml"],
+                "cwd": fixture.project_path()
+            }),
+        ),
+        (
+            "wrapper settings path",
+            json!({
+                "cmd": "sh",
+                "args": ["-c", format!("cat {}", fixture.settings_path().display())],
+                "cwd": fixture.project_path()
+            }),
+        ),
+    ];
+    for (label, value) in cases {
+        let reason = assert_reject(engine.evaluate("run_exec", Some(&args(value))), label);
+        assert_forbidden(&reason, label);
+        assert!(reason.contains("tinyBot"), "{label}: {reason}");
+    }
 }
 
 #[test]
@@ -1504,17 +1663,14 @@ timeout_min = 22
     assert_eq!(converted.agents.timeout_min, 22);
     let notice = first.notice.expect("conversion notice");
     assert!(
-        notice.contains("converted") || notice.contains("deny-list"),
+        notice.contains("Bots can now use all files and commands"),
         "{notice}"
     );
     assert!(
-        notice.contains("command") && notice.contains("folder"),
+        notice.contains("old folder and command lists no longer apply"),
         "{notice}"
     );
-    assert!(
-        notice.contains("Files") && notice.contains("Commands"),
-        "{notice}"
-    );
+    assert!(notice.contains("settings.toml.v1.bak"), "{notice}");
 
     let backup = fixture.config_dir().join("settings.toml.v1.bak");
     assert!(

@@ -1256,7 +1256,15 @@ timeout_min = 25
     assert!(first.settings.agents.codex);
     assert_eq!(first.settings.agents.timeout_min, 25);
     let notice = first.conversion_notice.expect("one-time conversion notice");
-    assert!(notice.contains("converted"), "{notice}");
+    assert!(
+        notice.contains("Bots can now use all files and commands"),
+        "{notice}"
+    );
+    assert!(
+        notice.contains("old folder and command lists no longer apply"),
+        "{notice}"
+    );
+    assert!(notice.contains("settings.toml.v1.bak"), "{notice}");
     assert!(paths.config_dir.join("settings.toml.v1.bak").is_file());
     let second = app.snapshot().await;
     assert_eq!(second.conversion_notice, None, "notice is shown only once");

@@ -4,7 +4,7 @@
 //! and not-yet-existing targets. tinyBot's own data folder is a fixed rule
 //! that the file tools always refuse.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -16,6 +16,48 @@ const FORBIDDEN_TAIL: &str = "Do not look for another way around it.";
 /// Standard refusal wording for every deny-list decision.
 pub fn forbidden(reason: &str) -> String {
     format!("The user has forbidden {reason} on this computer. {FORBIDDEN_TAIL}")
+}
+
+fn case_insensitive_paths() -> bool {
+    cfg!(any(target_os = "macos", target_os = "windows"))
+}
+
+fn os_str_eq(left: &OsStr, right: &OsStr) -> bool {
+    if case_insensitive_paths() {
+        left.to_string_lossy().to_lowercase() == right.to_string_lossy().to_lowercase()
+    } else {
+        left == right
+    }
+}
+
+pub fn names_equal(left: &str, right: &str) -> bool {
+    if case_insensitive_paths() {
+        left.to_lowercase() == right.to_lowercase()
+    } else {
+        left == right
+    }
+}
+
+fn path_starts_with_case(path: &Path, root: &Path) -> bool {
+    let path_components: Vec<&OsStr> = path.components().map(|c| c.as_os_str()).collect();
+    let root_components: Vec<&OsStr> = root.components().map(|c| c.as_os_str()).collect();
+    if root_components.len() > path_components.len() {
+        return false;
+    }
+    root_components
+        .iter()
+        .zip(path_components.iter())
+        .all(|(left, right)| os_str_eq(left, right))
+}
+
+pub fn paths_equal(left: &Path, right: &Path) -> bool {
+    let left_components: Vec<&OsStr> = left.components().map(|c| c.as_os_str()).collect();
+    let right_components: Vec<&OsStr> = right.components().map(|c| c.as_os_str()).collect();
+    left_components.len() == right_components.len()
+        && left_components
+            .iter()
+            .zip(right_components.iter())
+            .all(|(a, b)| os_str_eq(a, b))
 }
 
 fn expand_home(raw: &str, home_dir: Option<&Path>) -> Result<PathBuf, String> {
@@ -252,6 +294,25 @@ pub fn resolve_user_path(raw: &str, home_dir: Option<&Path>) -> Result<PathBuf, 
     )
 }
 
+/// Resolves an argument or wrapper word as a path against the actual working
+/// folder when it is relative. Absolute and `~/` paths use the same resolver.
+pub fn resolve_path_from(
+    raw: &str,
+    home_dir: Option<&Path>,
+    base_dir: &Path,
+) -> Result<PathBuf, String> {
+    if raw.is_empty() || raw.contains('\0') {
+        return Err("path is empty or contains NUL".to_string());
+    }
+    if raw == "~" || raw.starts_with("~/") || raw.starts_with("~\\") || Path::new(raw).is_absolute()
+    {
+        return resolve_user_path(raw, home_dir);
+    }
+    let joined = base_dir.join(raw);
+    let resolved = resolve_components(PathBuf::new(), owned_components(&joined))?;
+    canonicalize_deepest_existing_ancestor(&resolved)
+}
+
 #[derive(Debug, Clone)]
 pub struct ResolvedDeniedPath {
     pub resolved: PathBuf,
@@ -283,13 +344,33 @@ pub fn denied_path_reason(
     home_dir: Option<&Path>,
 ) -> Option<String> {
     for root in resolved_denied_paths(deny, home_dir) {
-        if resolved.starts_with(&root.resolved) {
+        if path_starts_with_case(resolved, &root.resolved) {
             return Some(forbidden(
                 "opening a path inside a folder on the denied list",
             ));
         }
     }
     None
+}
+
+/// The shared small check used by file tools, command arguments and wrapper
+/// words: tinyBot's own data folder is always refused, and the visible deny
+/// list is checked after path resolution.
+pub fn path_denied_reason(
+    resolved: &Path,
+    settings: &Settings,
+    home_dir: Option<&Path>,
+    config_dir: Option<&Path>,
+) -> Option<String> {
+    if let Some(config_dir) = config_dir {
+        let data_dir = data_dir_resolved(config_dir);
+        if path_starts_with_case(resolved, &data_dir) {
+            return Some(forbidden(
+                "access to tinyBot's own data folder, which holds its key and settings",
+            ));
+        }
+    }
+    denied_path_reason(resolved, &settings.files.deny, home_dir)
 }
 
 fn data_dir_resolved(config_dir: &Path) -> PathBuf {
@@ -308,16 +389,7 @@ pub fn authorize_file_path(
     require_dir: bool,
 ) -> Result<PathBuf, String> {
     let resolved = resolve_user_path(raw_path, home_dir)?;
-
-    if let Some(config_dir) = config_dir {
-        let data_dir = data_dir_resolved(config_dir);
-        if resolved.starts_with(&data_dir) {
-            return Err(forbidden(
-                "access to tinyBot's own data folder, which holds its key and settings",
-            ));
-        }
-    }
-    if let Some(reason) = denied_path_reason(&resolved, &settings.files.deny, home_dir) {
+    if let Some(reason) = path_denied_reason(&resolved, settings, home_dir, config_dir) {
         return Err(reason);
     }
 
@@ -363,28 +435,30 @@ pub fn looks_like_path(value: &str) -> bool {
         || Path::new(value).is_absolute()
 }
 
-/// Refuses a command argument that is itself a path inside a denied folder.
+/// Refuses a command argument that resolves into a denied folder or tinyBot's
+/// own data folder. Relative arguments are resolved against the actual working
+/// folder, and the value after `=` is checked too.
 pub fn check_argument_path(
     settings: &Settings,
     home_dir: Option<&Path>,
+    cwd: &Path,
+    config_dir: Option<&Path>,
     argument: &str,
 ) -> Result<(), String> {
-    let candidates: Vec<&str> = if looks_like_path(argument) {
-        vec![argument]
-    } else if let Some((_, value)) = argument.split_once('=') {
-        if looks_like_path(value) {
-            vec![value]
-        } else {
-            Vec::new()
-        }
-    } else {
-        Vec::new()
-    };
+    let mut candidates: Vec<&str> = Vec::new();
+    if !argument.is_empty() {
+        candidates.push(argument);
+    }
+    if let Some((_, value)) = argument.split_once('=')
+        && !value.is_empty()
+    {
+        candidates.push(value);
+    }
     for candidate in candidates {
-        let Ok(resolved) = resolve_user_path(candidate, home_dir) else {
+        let Ok(resolved) = resolve_path_from(candidate, home_dir, cwd) else {
             continue;
         };
-        if let Some(reason) = denied_path_reason(&resolved, &settings.files.deny, home_dir) {
+        if let Some(reason) = path_denied_reason(&resolved, settings, home_dir, config_dir) {
             return Err(reason);
         }
     }

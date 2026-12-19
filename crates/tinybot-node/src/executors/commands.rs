@@ -28,6 +28,7 @@ pub async fn execute(
     request: &ExecutionRequest,
     settings: &Settings,
     home_dir: Option<&Path>,
+    config_dir: Option<&Path>,
     resolver: &ProgramResolver,
 ) -> ExecutionOutcome {
     if !settings.commands.enabled {
@@ -58,8 +59,23 @@ pub async fn execute(
     if let Some(reason) = command_denied_reason(settings, home_dir, &cmd, None) {
         return tool_error(request, reason);
     }
+
+    let folders_settings = settings.clone();
+    let home = home_dir.map(Path::to_path_buf);
+    let cwd_for_auth = cwd.clone();
+    let resolved_cwd = match tokio::task::spawn_blocking(move || {
+        authorize_working_directory(&folders_settings, home.as_deref(), &cwd_for_auth)
+    })
+    .await
+    {
+        Ok(Ok(path)) => path,
+        Ok(Err(reason)) => return tool_error(request, reason),
+        Err(_) => return tool_error(request, "could not authorize working directory"),
+    };
     for argument in &args {
-        if let Err(reason) = check_argument_path(settings, home_dir, argument) {
+        if let Err(reason) =
+            check_argument_path(settings, home_dir, &resolved_cwd, config_dir, argument)
+        {
             return tool_error(request, reason);
         }
     }
@@ -85,22 +101,17 @@ pub async fn execute(
     if let Some(reason) = command_denied_reason(settings, home_dir, &cmd, Some(&program)) {
         return tool_error(request, reason);
     }
-    if let Some(reason) = wrapper_denied_reason(settings, home_dir, &cmd, Some(&program), &args) {
+    if let Some(reason) = wrapper_denied_reason(
+        settings,
+        home_dir,
+        &resolved_cwd,
+        config_dir,
+        &cmd,
+        Some(&program),
+        &args,
+    ) {
         return tool_error(request, reason);
     }
-
-    let folders_settings = settings.clone();
-    let home = home_dir.map(Path::to_path_buf);
-    let cwd_for_auth = cwd.clone();
-    let resolved_cwd = match tokio::task::spawn_blocking(move || {
-        authorize_working_directory(&folders_settings, home.as_deref(), &cwd_for_auth)
-    })
-    .await
-    {
-        Ok(Ok(path)) => path,
-        Ok(Err(reason)) => return tool_error(request, reason),
-        Err(_) => return tool_error(request, "could not authorize working directory"),
-    };
     let path_env = resolver.path_env();
 
     let timeout_min = settings.commands.timeout_min.max(1);

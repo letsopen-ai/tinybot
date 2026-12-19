@@ -10,7 +10,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::folders::{
-    denied_path_reason, forbidden, looks_like_path, resolve_user_path, resolved_denied_paths,
+    forbidden, looks_like_path, names_equal, path_denied_reason, paths_equal, resolve_path_from,
+    resolve_user_path, resolved_denied_paths,
 };
 use super::settings::{Settings, validate_command_name};
 
@@ -62,7 +63,7 @@ fn path_matches_entry(candidate: &Path, entry: &str, home_dir: Option<&Path>) ->
     };
     let resolved_entry = canonical_existing(&resolved_entry).unwrap_or(resolved_entry);
     let candidate = canonical_existing(candidate).unwrap_or_else(|| candidate.to_path_buf());
-    candidate == resolved_entry
+    paths_equal(&candidate, &resolved_entry)
 }
 
 /// Returns the user-facing refusal when `cmd`/its resolved program matches the
@@ -116,7 +117,7 @@ pub fn command_denied_reason(
             {
                 return Some(forbidden("running that denied command"));
             }
-        } else if names.iter().any(|name| name == entry) {
+        } else if names.iter().any(|name| names_equal(name, entry)) {
             return Some(forbidden(&format!("running the command '{entry}'")));
         }
     }
@@ -175,7 +176,7 @@ fn tokenize(text: &str) -> Vec<String> {
     words
 }
 
-fn contains_path_pattern(text: &str, pattern: &str) -> bool {
+fn contains_path_pattern_exact(text: &str, pattern: &str) -> bool {
     if pattern.is_empty() {
         return false;
     }
@@ -195,16 +196,35 @@ fn contains_path_pattern(text: &str, pattern: &str) -> bool {
     false
 }
 
+fn contains_path_pattern(text: &str, pattern: &str) -> bool {
+    if cfg!(any(target_os = "macos", target_os = "windows")) {
+        contains_path_pattern_exact(&text.to_lowercase(), &pattern.to_lowercase())
+    } else {
+        contains_path_pattern_exact(text, pattern)
+    }
+}
+
+fn expand_home_variables(text: &str, home_dir: Option<&Path>) -> String {
+    let Some(home) = home_dir else {
+        return text.to_string();
+    };
+    let home = home.to_string_lossy();
+    text.replace("${HOME}", &home).replace("$HOME", &home)
+}
+
 /// Scans the script or arguments of a shell/`env`-style wrapper for a denied
-/// command as a word or a denied folder path.
+/// command as a word or a denied folder path. Relative words resolve against
+/// the actual working folder, and `$HOME`/`${HOME}` are expanded first.
 pub fn wrapper_denied_reason(
     settings: &Settings,
     home_dir: Option<&Path>,
+    cwd: &Path,
+    config_dir: Option<&Path>,
     raw_cmd: &str,
     resolved_program: Option<&Path>,
     args: &[String],
 ) -> Option<String> {
-    if settings.commands.deny.is_empty() && settings.files.deny.is_empty() {
+    if settings.commands.deny.is_empty() && settings.files.deny.is_empty() && config_dir.is_none() {
         return None;
     }
     if !wrapper_basename_matches(raw_cmd, resolved_program) {
@@ -213,39 +233,31 @@ pub fn wrapper_denied_reason(
 
     let denied_roots = resolved_denied_paths(&settings.files.deny, home_dir);
     for argument in args {
+        let argument = expand_home_variables(argument, home_dir);
         for root in &denied_roots {
             if root
                 .patterns
                 .iter()
-                .any(|pattern| contains_path_pattern(argument, pattern))
+                .any(|pattern| contains_path_pattern(&argument, pattern))
             {
                 return Some(forbidden(
                     "using a denied folder path inside a command wrapper",
                 ));
             }
         }
-        for token in tokenize(argument) {
+        for token in tokenize(&argument) {
             if token.is_empty() {
                 continue;
             }
-            let token_path = if looks_like_path(&token) {
-                resolve_user_path(&token, home_dir).ok()
-            } else {
-                None
-            };
+            let token_path = resolve_path_from(&token, home_dir, cwd).ok();
             if let Some(resolved) = token_path.as_deref()
-                && denied_path_reason(resolved, &settings.files.deny, home_dir).is_some()
+                && let Some(reason) = path_denied_reason(resolved, settings, home_dir, config_dir)
             {
-                return Some(forbidden(
-                    "using a path inside a denied folder inside a command wrapper",
-                ));
+                return Some(reason);
             }
             let program = token_path.as_deref();
             if let Some(reason) = command_denied_reason(settings, home_dir, &token, program) {
-                let _ = reason;
-                return Some(forbidden(
-                    "running a denied command or denied folder path through a command wrapper",
-                ));
+                return Some(reason);
             }
         }
     }

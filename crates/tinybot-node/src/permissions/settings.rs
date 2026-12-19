@@ -451,7 +451,7 @@ fn migrate_legacy_locked(path: &Path) -> SettingsLoad {
                 };
             }
             let notice = format!(
-                "settings.toml was converted to the deny-list format. Screen, Codex, Claude, limits and timeouts were kept; the old folder and command lists were dropped, and Files and Commands are now on. The old file was saved as {backup_name}."
+                "Bots can now use all files and commands on this computer except the ones listed below. Your old folder and command lists no longer apply. A copy was saved as {backup_name}."
             );
             SettingsLoad {
                 state: SettingsState {
