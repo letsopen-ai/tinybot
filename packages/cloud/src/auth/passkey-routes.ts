@@ -267,11 +267,10 @@ async function handleRegistrationVerify(
       requireUserPresence: true,
       requireUserVerification: true,
     });
-    if (
-      !verification.verified ||
-      !verification.registrationInfo ||
-      verification.registrationInfo.fmt !== "none"
-    ) {
+    // Attestation was requested as "none" and is not used for trust. Some
+    // authenticators still send self-attestation; let the library verify it
+    // rather than rejecting an otherwise valid registration.
+    if (!verification.verified || !verification.registrationInfo) {
       return jsonError(400, "invalid_passkey");
     }
     const credential = verification.registrationInfo.credential;

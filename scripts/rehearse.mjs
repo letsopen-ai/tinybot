@@ -1251,14 +1251,20 @@ async function main() {
       label: "passkey added",
     });
     assert(
+      await page.evaluate(
+        "document.body.innerText.includes('It also works on devices that share your iCloud Keychain or passkey manager.')",
+      ),
+      "the added message should mention keychain/passkey-manager sync",
+    );
+    assert(
       await page.evaluate("document.body.innerText.includes('Rehearsal passkey')"),
       "the added passkey should be listed with its name",
     );
     assert(
       await page.evaluate(
-        "document.body.innerText.includes('Removing a passkey does not sign out devices that used it.')",
+        "document.body.innerText.includes('Removing a passkey does not sign out devices that used it; it only stops passkey sign-in with that passkey. Removing a device does not remove its passkey, so for a lost device remove both.')",
       ),
-      "the device list should explain that removing a passkey does not sign devices out",
+      "the passkeys section should explain passkey removal and that a lost device needs both removed",
     );
     await shot("13-passkeys");
     if (SCREENSHOTS_DIR) {
@@ -1333,9 +1339,13 @@ async function main() {
     await shot("16-passkey-signed-in");
     const devicesAfterPasskey = await api("/api/auth/devices");
     const passkeyDevice = devicesAfterPasskey.data.devices.find(
-      (device) => device.current && device.label === "Passkey device",
+      (device) =>
+        device.current && /^(Chrome|Chromium) on (Mac|Linux|Windows)$/.test(device.label),
     );
-    assert(passkeyDevice, "passkey sign-in should create a normal device row");
+    assert(
+      passkeyDevice,
+      `passkey sign-in should create a device row with a short browser label, got ${devicesAfterPasskey.data.devices.map((device) => device.label).join(", ")}`,
+    );
     const passkeysAfterSignIn = await api("/api/auth/passkeys");
     assert(
       passkeysAfterSignIn.data.passkeys[0]?.lastUsedAt !== null,

@@ -1726,6 +1726,16 @@ body {
 .signInCard .passkeyHint {
   margin: 12px 0;
 }
+.passkeyCheck {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 12px 0;
+}
+.passkeyCheck p {
+  margin: 0;
+}
 .signInCard .passkeyOffer {
   margin: 0 0 18px;
 }

@@ -104,7 +104,10 @@ export const MAX_MEMORY_TEXT_CHARS = 300;
 export const MAX_MEMORIES_PER_SCOPE = 200;
 export const MEMORY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const MAX_NOTE_TEXT_CHARS = 2000;
-export const MAX_OUTSTANDING_WEBAUTHN_CHALLENGES = 8;
+/** Signed-out sign-in challenges are cheap and never evict registration ones. */
+export const MAX_SIGNIN_WEBAUTHN_CHALLENGES = 1000;
+/** Each signed-in device can have only a few registration ceremonies in flight. */
+export const MAX_REGISTRATION_WEBAUTHN_CHALLENGES_PER_DEVICE = 5;
 export const MAX_ROUTINES_PER_BOT = 50;
 export const BUSY_RETRY_MS = 30_000;
 export const BUSY_WAIT_LIMIT_MS = 30 * 60 * 1000;
@@ -2223,19 +2226,52 @@ export class HubStore {
     }
     return this.tx(() => {
       this.sql.exec("DELETE FROM webauthn_challenges WHERE expires_at <= ?", createdAt);
-      const count =
-        this.sql
-          .exec<{ count: number }>("SELECT COUNT(*) AS count FROM webauthn_challenges")
-          .toArray()[0]?.count ?? 0;
-      if (count >= MAX_OUTSTANDING_WEBAUTHN_CHALLENGES) {
-        const excess = count - MAX_OUTSTANDING_WEBAUTHN_CHALLENGES + 1;
-        for (const row of this.sql
-          .exec<{ id: string }>(
-            "SELECT id FROM webauthn_challenges ORDER BY created_at ASC, rowid ASC LIMIT ?",
-            excess,
-          )
-          .toArray()) {
-          this.sql.exec("DELETE FROM webauthn_challenges WHERE id = ?", row.id);
+      if (input.purpose === "signin") {
+        // A public sign-in request may evict only older sign-in challenges.
+        // It must never evict a registration challenge held by the owner.
+        const count =
+          this.sql
+            .exec<{ count: number }>(
+              "SELECT COUNT(*) AS count FROM webauthn_challenges WHERE purpose = 'signin'",
+            )
+            .toArray()[0]?.count ?? 0;
+        if (count >= MAX_SIGNIN_WEBAUTHN_CHALLENGES) {
+          const excess = count - MAX_SIGNIN_WEBAUTHN_CHALLENGES + 1;
+          for (const row of this.sql
+            .exec<{ id: string }>(
+              `SELECT id FROM webauthn_challenges
+                 WHERE purpose = 'signin'
+                 ORDER BY created_at ASC, rowid ASC LIMIT ?`,
+              excess,
+            )
+            .toArray()) {
+            this.sql.exec("DELETE FROM webauthn_challenges WHERE id = ?", row.id);
+          }
+        }
+      } else {
+        // Registration is already limited to signed-in devices. Cap each
+        // device separately so one device cannot flood the shared table.
+        const count =
+          this.sql
+            .exec<{ count: number }>(
+              `SELECT COUNT(*) AS count FROM webauthn_challenges
+                 WHERE purpose = 'register' AND device_id = ?`,
+              input.deviceId,
+            )
+            .toArray()[0]?.count ?? 0;
+        if (count >= MAX_REGISTRATION_WEBAUTHN_CHALLENGES_PER_DEVICE) {
+          const excess = count - MAX_REGISTRATION_WEBAUTHN_CHALLENGES_PER_DEVICE + 1;
+          for (const row of this.sql
+            .exec<{ id: string }>(
+              `SELECT id FROM webauthn_challenges
+                 WHERE purpose = 'register' AND device_id = ?
+                 ORDER BY created_at ASC, rowid ASC LIMIT ?`,
+              input.deviceId,
+              excess,
+            )
+            .toArray()) {
+            this.sql.exec("DELETE FROM webauthn_challenges WHERE id = ?", row.id);
+          }
         }
       }
       const id = newId("wch_");

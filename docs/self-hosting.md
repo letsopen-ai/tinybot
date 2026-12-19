@@ -103,7 +103,8 @@ has one owner; a passkey is not an account, username or email.
 2. Under **Passkeys**, click **Add passkey**, give it a name such as `My phone`,
    and approve the Face ID or Touch ID prompt.
 3. The passkey appears in the list with when it was added and last used. Click
-   **Remove** to delete it.
+   **Remove** to delete it. A passkey can also work on devices that share your
+   iCloud Keychain or passkey manager.
 
 On the signed-out screen, **Sign in with passkey** is the main button. The setup
 and invite links stay below it as the way in for a new browser and as recovery.
@@ -481,13 +482,18 @@ named in the message first.
   link**.
 - **No passkey has been added yet.** Sign in with your setup or invite link,
   then add a passkey in **Settings → Devices**.
+- **Could not check for passkeys. Check your connection and try again.** The
+  sign-in screen could not reach the Hub. Check your connection, then click
+  **Retry**.
 - **This browser can’t use passkeys.** Use your setup or invite link, or open
   tinyBot in a browser with Face ID, Touch ID or a security key.
 - **That passkey didn’t work.** Try again. If it still fails, the passkey may
   have been removed or the domain may have changed. Use the setup or invite
   link and add a new passkey.
-- **Passkey setup was cancelled.** Nothing changed. Click **Add passkey** and
-  approve the prompt when you are ready.
+- **Passkey sign-in was cancelled or timed out.** Nothing changed. Try again,
+  or use your setup or invite link.
+- **Passkey setup was cancelled or timed out.** Nothing changed. Click **Add
+  passkey** and approve the prompt when you are ready.
 - **Too many attempts. Try again shortly.** Wait a minute, then try the sign-in
   again.
 - **Open this page on the tinyBot address.** Open the page on your custom

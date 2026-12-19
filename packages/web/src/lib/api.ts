@@ -265,6 +265,7 @@ export interface AppState {
   devices?: DeviceInfo[];
   passkeys?: PasskeyInfo[];
   passkeyAvailable?: boolean | null;
+  passkeyCheckFailed?: boolean;
   invite?: DeviceInvite | null;
   connectors?: ApiConnector[];
   routines?: ApiRoutine[];

@@ -7,7 +7,10 @@ import {
   DEVICE_COOKIE_NAME,
   HUB_INSTANCE_NAME,
 } from "../src/auth/session";
-import { MAX_OUTSTANDING_WEBAUTHN_CHALLENGES } from "../src/hub/store";
+import {
+  MAX_REGISTRATION_WEBAUTHN_CHALLENGES_PER_DEVICE,
+  MAX_SIGNIN_WEBAUTHN_CHALLENGES,
+} from "../src/hub/store";
 import { TestAuthenticator } from "./webauthn-helpers";
 
 const PUBLIC_HOST = "hub.example.test";
@@ -577,25 +580,113 @@ describe("passkey registration and sign-in", () => {
     expect(signedIn.status).toBe(200);
   });
 
-  it("bounds the number of outstanding challenges", async () => {
+  it("does not let public sign-in options evict an owner's pending challenges", async () => {
+    const code = "passkey-flood";
+    const testEnv = makeEnv({ BOOTSTRAP_CODE_HASH: await sha256Hex(code) });
+    const device = await bootstrapSignedIn(testEnv, code);
+    const first = await TestAuthenticator.create({ rpID: RP_ID });
+    await registerPasskey(testEnv, device.cookie, first);
+
+    const pendingSignIn = await signInOptions(testEnv);
+    const pendingRegistration = await registrationOptions(testEnv, device.cookie);
+    const second = await TestAuthenticator.create({ rpID: RP_ID });
+
+    for (let index = 1; index <= 100; index += 1) {
+      const response = await call(
+        testEnv,
+        makeRequest("/api/auth/passkey/signin/options", {
+          method: "POST",
+          ip: `198.51.100.${index}`,
+        }),
+      );
+      expect(response.status).toBe(200);
+    }
+
+    const assertion = await first.authenticationResponse({
+      challenge: String(pendingSignIn.challenge),
+      origin: ORIGIN,
+      counter: 1,
+    });
+    const signedIn = await verifySignIn(testEnv, assertion);
+    expect(signedIn.status).toBe(200);
+
+    const registration = await second.registrationResponse({
+      challenge: String(pendingRegistration.challenge),
+      origin: ORIGIN,
+    });
+    const registered = await call(
+      testEnv,
+      makeRequest("/api/auth/passkeys/register/verify", {
+        cookie: device.cookie,
+        body: { name: "Second passkey", response: registration },
+      }),
+    );
+    expect(registered.status).toBe(201);
+  });
+
+  it("caps sign-in and per-device registration challenges separately", async () => {
     const hub = env.HUB.get(env.HUB.idFromName(HUB_INSTANCE_NAME));
-    for (let index = 0; index < MAX_OUTSTANDING_WEBAUTHN_CHALLENGES + 3; index += 1) {
+    for (let index = 0; index < MAX_SIGNIN_WEBAUTHN_CHALLENGES + 3; index += 1) {
       await hub.createWebAuthnChallenge({
-        challenge: `challenge-${index}`,
+        challenge: `signin-challenge-${index}`,
         purpose: "signin",
         deviceId: null,
         expiresAt: Date.now() + 60_000,
         createdAt: Date.now() + index,
       });
     }
+    const deviceA = await hub.createDevice({
+      id: "dev_cap_a",
+      label: "Cap A",
+      tokenHash: "token-cap-a",
+      createdAt: 1,
+    });
+    const deviceB = await hub.createDevice({
+      id: "dev_cap_b",
+      label: "Cap B",
+      tokenHash: "token-cap-b",
+      createdAt: 1,
+    });
+    await hub.createWebAuthnChallenge({
+      challenge: "registration-device-b",
+      purpose: "register",
+      deviceId: deviceB.id,
+      expiresAt: Date.now() + 60_000,
+      createdAt: Date.now(),
+    });
+    for (let index = 0; index < MAX_REGISTRATION_WEBAUTHN_CHALLENGES_PER_DEVICE + 2; index += 1) {
+      await hub.createWebAuthnChallenge({
+        challenge: `registration-device-a-${index}`,
+        purpose: "register",
+        deviceId: deviceA.id,
+        expiresAt: Date.now() + 60_000,
+        createdAt: Date.now() + index,
+      });
+    }
     await runInDurableObject(hub, (_instance, state) => {
-      const rows = state.storage.sql
+      const sql = state.storage.sql;
+      const signin = sql
         .exec<{ challenge: string }>(
-          "SELECT challenge FROM webauthn_challenges ORDER BY created_at ASC, rowid ASC",
+          "SELECT challenge FROM webauthn_challenges WHERE purpose = 'signin' ORDER BY created_at ASC, rowid ASC",
         )
         .toArray();
-      expect(rows).toHaveLength(MAX_OUTSTANDING_WEBAUTHN_CHALLENGES);
-      expect(rows.map((row) => row.challenge)).not.toContain("challenge-0");
+      expect(signin).toHaveLength(MAX_SIGNIN_WEBAUTHN_CHALLENGES);
+      expect(signin.map((row) => row.challenge)).not.toContain("signin-challenge-0");
+      expect(signin.map((row) => row.challenge)).toContain(
+        `signin-challenge-${MAX_SIGNIN_WEBAUTHN_CHALLENGES + 2}`,
+      );
+
+      const registration = sql
+        .exec<{ challenge: string; device_id: string }>(
+          "SELECT challenge, device_id FROM webauthn_challenges WHERE purpose = 'register' ORDER BY created_at ASC, rowid ASC",
+        )
+        .toArray();
+      const forA = registration.filter((row) => row.device_id === deviceA.id);
+      expect(forA).toHaveLength(MAX_REGISTRATION_WEBAUTHN_CHALLENGES_PER_DEVICE);
+      expect(forA.map((row) => row.challenge)).not.toContain("registration-device-a-0");
+      expect(registration.some((row) => row.challenge === "registration-device-b")).toBe(
+        true,
+      );
     });
   });
 });

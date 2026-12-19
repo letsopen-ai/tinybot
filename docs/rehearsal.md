@@ -115,8 +115,9 @@ servers, and the temporary localhost port).
     its local key and credentials.
 11. Add a passkey in **Settings → Devices**, sign out, and sign in with a
     passkey in Chrome's virtual authenticator. Check the new device row and
-    cookie, the one-time offer after a link sign-in, and the explanation shown
-    in a browser without WebAuthn.
+    cookie with a short browser label, the keychain-sync message, the one-time
+    offer after a link sign-in, and the explanation shown in a browser without
+    WebAuthn.
 
 ## What this does not cover
 

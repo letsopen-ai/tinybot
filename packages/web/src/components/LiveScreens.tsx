@@ -80,7 +80,12 @@ export function SignInPage() {
   }
 
   const canUsePasskey = supported === true && state.passkeyAvailable === true;
-  const showNoPasskey = supported === true && state.passkeyAvailable === false;
+  const showNoPasskey =
+    supported === true && state.passkeyAvailable === false && !state.passkeyCheckFailed;
+  const checkFailed = state.passkeyCheckFailed === true;
+  const checking =
+    supported === null ||
+    (supported === true && state.passkeyAvailable === null && !checkFailed);
 
   return (
     <div className="signInPage">
@@ -105,10 +110,7 @@ export function SignInPage() {
               <Icon name="lock" size={17} />
               {busy ? "Waiting for Face ID or Touch ID…" : "Sign in with passkey"}
             </Button>
-            <p className="passkeyHint">
-              Use the passkey saved on this phone or computer. You can also use an invite link from
-              a device that is already signed in.
-            </p>
+            <p className="passkeyHint">Use Face ID, Touch ID or your screen lock.</p>
           </>
         ) : null}
         {supported === false ? (
@@ -119,26 +121,32 @@ export function SignInPage() {
         ) : null}
         {showNoPasskey ? (
           <p className="passkeyHint">
-            No passkey has been added yet. Sign in with your setup or invite link below, then add a
-            passkey in <b>Settings → Devices</b>.
+            No passkey has been added yet. Sign in with your setup or invite link below, then add
+            one in <b>Settings → Devices</b>.
           </p>
         ) : null}
-        {supported === null || (supported === true && state.passkeyAvailable === null) ? (
-          <p className="passkeyHint">Checking for passkeys…</p>
+        {checkFailed ? (
+          <div className="passkeyCheck">
+            <p className="passkeyHint">
+              Could not check for passkeys. Check your connection and try again.
+            </p>
+            <Button className="pill" onPress={() => store.loadPasskeyStatus()}>
+              Retry
+            </Button>
+          </div>
         ) : null}
+        {checking ? <p className="passkeyHint">Checking for passkeys…</p> : null}
         {error ? (
           <p className="passkeyError" role="alert">
             {error}
           </p>
         ) : null}
         <p>
-          Open the setup link from your tinyBot deploy, or an invite link from a device that is
-          already signed in. The link signs this browser in once.
+          {canUsePasskey
+            ? "Or open a setup link or an invite link from a device that is already signed in."
+            : "Open the setup link from your tinyBot deploy, or an invite link from a device that is already signed in. The link signs this browser in once."}
         </p>
-        <p>
-          Learn more about the setup and invite pages in your deploy output. If you just used a
-          link, reload this page.
-        </p>
+        {!canUsePasskey ? <p>If you just used a link, reload this page.</p> : null}
         <Button className="pill wide" onPress={() => store.refresh()}>
           Reload
         </Button>
@@ -438,7 +446,9 @@ export function DevicesScreen() {
       return;
     }
     setPasskeyName("");
-    setPasskeyMessage("Passkey added. You can sign in with it on your other devices.");
+    setPasskeyMessage(
+      "Passkey added. It also works on devices that share your iCloud Keychain or passkey manager.",
+    );
   }
 
   async function removePasskey(passkeyId: string): Promise<void> {
@@ -470,12 +480,12 @@ export function DevicesScreen() {
             ) : null}
           </div>
         ))}
-      <p>
-        Removing a passkey does not sign out devices that used it. It only stops passkey sign-in
-        with that passkey.
-      </p>
       <h3>Passkeys</h3>
-      <p>Sign in on your other devices with Face ID or Touch ID.</p>
+      <p>
+        Sign in on your other devices with Face ID or Touch ID. Removing a passkey does not sign
+        out devices that used it; it only stops passkey sign-in with that passkey. Removing a
+        device does not remove its passkey, so for a lost device remove both.
+      </p>
       {passkeys.length === 0 ? (
         <p>No passkey yet. Add one to sign in without a setup or invite link.</p>
       ) : null}

@@ -503,10 +503,16 @@ regenerated from the lockfile.
   minutes, and the signed-in device id for registration. Consumption deletes the
   row and checks purpose, device and expiry in one transaction, so a challenge
   is single-use even when verification fails or the caller sends the wrong
-  purpose. The table is capped (oldest removed) so a client cannot fill it.
+  purpose. Sign-in and registration are capped separately: 1,000 outstanding
+  sign-in challenges, and 5 registration challenges per signed-in device. A
+  public sign-in request only evicts the oldest sign-in challenge, so a stranger
+  polling sign-in options cannot remove the owner's pending registration or
+  sign-in ceremony.
 - **Ceremony:** user verification is `required` on registration and sign-in;
   registration requires a discoverable credential (`residentKey: required`) and
-  sends `excludeCredentials`; attestation is `none`. Sign-in offers no
+  sends `excludeCredentials`; attestation is requested as `none`. A response
+  that still carries self-attestation is verified by the library and accepted,
+  because attestation is not used for trust. Sign-in offers no
   `allowCredentials`, so the browser uses discoverable credentials.
 - **Counter:** the library's spec check is used. A credential stored at counter
   0 accepts a synced passkey that reports 0 again; a lower non-zero counter is
@@ -515,7 +521,10 @@ regenerated from the lockfile.
   boolean. Sign-in options return no credential IDs and no count. Unknown
   credential, bad signature, wrong origin/rpID/challenge and missing user
   verification all return the same `401 {"error":"invalid_passkey"}` without a
-  cookie.
+  cookie. A cancelled or timed-out browser prompt (`NotAllowedError`, which the
+  pinned browser library passes through with
+  `ERROR_PASSTHROUGH_SEE_CAUSE_PROPERTY`) gets a clear cancelled/timeout message
+  in both ceremonies.
 - **Signed-in boundaries:** registering, listing and removing passkeys require a
   valid device cookie. Sign-in options and verification use the existing
   per-IP sign-in rate limit and the Worker-wide Host/Origin checks. Register and
@@ -524,8 +533,10 @@ regenerated from the lockfile.
   public key, owning device, name, counter, transports and timestamps. No
   private key or secret is stored. Passkey API responses omit credential IDs
   and public keys. There is no passkey logging; no event carries passkey data;
-  the data export still omits device data and therefore passkeys. CSP is
-  unchanged.
+  the data export still omits device data and therefore passkeys. The device
+  label shown after passkey sign-in comes from a short, display-only user-agent
+  description ("Safari on iPhone", "Chrome on Mac", or "Passkey browser"); the
+  server cleans it and never uses it for authentication. CSP is unchanged.
 - **Removal:** deleting a passkey only deletes that row. Device cookies, event
   streams and paired computers are untouched. Deleting a device still revokes
   its cookie and closes its open event streams through the existing code path.
@@ -539,17 +550,26 @@ registration, sign-in, wrong origin, wrong rpID, wrong challenge, wrong purpose,
 expired challenge, replayed response and counter, missing user verification,
 unknown credential, bad signature, removed credential, unsigned
 register/list/remove, the sign-in rate limit, challenge capping, and a Hub DO
-restart. The local rehearsal adds a passkey in **Settings → Devices**, signs
+restart. A flood of 100 public sign-in option requests from other IPs does not
+remove a pending owner sign-in or registration challenge; separate cap tests
+cover the 1,000 sign-in and 5-per-device registration limits. The browser tests
+also pass a real `NotAllowedError` from `navigator.credentials` through the
+pinned library and check the cancelled/timeout message, and check the
+availability-failure Retry state. The local rehearsal adds a passkey in
+**Settings → Devices**, signs
 out, signs in with Chrome's virtual authenticator, checks the new device row and
 cookie, and checks the unsupported-browser explanation. **Real Face ID and Touch
 ID hardware was not tested.**
 
-**Accepted limits:** the per-IP bucket is in Worker memory as before. The
-`userID` is the fixed single-owner identifier `tinybot-owner`; this is not an
-account system. Changing the hostname invalidates existing passkeys because
-WebAuthn binds them to the RP ID; the setup link remains the recovery path.
-Removing a passkey cannot selectively revoke a device that already used it, so
-the UI says plainly that device sign-in stays valid.
+**Accepted limits:** the per-IP bucket is in Worker memory as before. A large
+distributed flood could still fill the 1,000 sign-in challenge cap and evict an
+older sign-in challenge, but it cannot evict a registration challenge; the
+owner can start sign-in again. The `userID` is the fixed single-owner
+identifier `tinybot-owner`; this is not an account system. Changing the hostname
+invalidates existing passkeys because WebAuthn binds them to the RP ID; the
+setup link remains the recovery path. Removing a passkey cannot selectively
+revoke a device that already used it, so the UI says plainly that device
+sign-in stays valid.
 
 ## What was not checked here
 

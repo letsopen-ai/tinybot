@@ -132,7 +132,9 @@ describe("live app: passkeys", () => {
     await user.click(button);
     await screen.findByText("Create your first bot");
     expect(startAuthentication).toHaveBeenCalledOnce();
-    expect(server.calls.some((call) => call.method === "finishPasskeySignIn")).toBe(true);
+    const finishCall = server.calls.find((call) => call.method === "finishPasskeySignIn");
+    expect(finishCall).toBeTruthy();
+    expect(finishCall!.args[1]).not.toBe("Passkey device");
     expect(store.getState().auth).toBe("ready");
   });
 
@@ -153,7 +155,7 @@ describe("live app: passkeys", () => {
 
     await user.type(screen.getByLabelText("Passkey name"), "My laptop");
     await user.click(screen.getByRole("button", { name: "Add passkey" }));
-    await screen.findByText("Passkey added. You can sign in with it on your other devices.");
+    await screen.findByText("Passkey added. It also works on devices that share your iCloud Keychain or passkey manager.");
     expect(screen.getByText("My laptop")).toBeTruthy();
     expect(startRegistration).toHaveBeenCalledOnce();
 
@@ -180,7 +182,7 @@ describe("live app: passkeys", () => {
     await screen.findByText(/No passkey yet/);
     await user.type(screen.getByLabelText("Passkey name"), "My phone");
     await user.click(screen.getByRole("button", { name: "Add passkey" }));
-    await screen.findByText("Passkey setup was cancelled. Try again when you are ready.");
+    await screen.findByText("Passkey setup was cancelled or timed out. Try again when you are ready.");
     expect(screen.getByRole("button", { name: "Add passkey" })).toBeTruthy();
   });
 
@@ -208,7 +210,23 @@ describe("live app: passkeys", () => {
       clientExtensionResults: {},
       response: { clientDataJSON: "client-data", attestationObject: "attestation" },
     });
-    await screen.findByText("Passkey added. You can sign in with it on your other devices.");
+    await screen.findByText("Passkey added. It also works on devices that share your iCloud Keychain or passkey manager.");
+  });
+
+  it("shows a retry when passkey availability cannot be checked", async () => {
+    const server = new FakeLiveServer();
+    server.config.auth401 = true;
+    server.config.passkeyAvailableError = 500;
+    server.passkeys = [
+      { id: "pk_1", name: "My phone", createdAt: 1, lastUsedAt: null },
+    ];
+    const { user } = renderLive(server);
+    await screen.findByText("Sign in to tinyBot");
+    await screen.findByText(/Could not check for passkeys/);
+    expect(screen.queryByText(/No passkey has been added yet/)).toBeNull();
+    server.config.passkeyAvailableError = null;
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByRole("button", { name: /Sign in with passkey/ });
   });
 
   it("explains when the browser lacks WebAuthn instead of showing a dead button", async () => {

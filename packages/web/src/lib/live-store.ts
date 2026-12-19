@@ -5,6 +5,7 @@ import {
   startRegistration,
 } from "@simplewebauthn/browser";
 import type { AppActions, AppStore } from "./store";
+import { passkeyDeviceLabel } from "./passkey-label";
 import {
   type AppState,
   type Bot,
@@ -278,11 +279,29 @@ function mapLivePasskey(passkey: LivePasskey): PasskeyInfo {
   };
 }
 
+/**
+ * Browsers use NotAllowedError for a cancelled or timed-out prompt. The pinned
+ * browser library passes that error through as a WebAuthnError with
+ * ERROR_PASSTHROUGH_SEE_CAUSE_PROPERTY and keeps NotAllowedError as its name
+ * and cause name; programmatic aborts use ERROR_CEREMONY_ABORTED.
+ */
+function isPasskeyCancellation(error: unknown): boolean {
+  if (!(error instanceof WebAuthnError)) {
+    return error instanceof Error && error.name === "NotAllowedError";
+  }
+  const cause = (error as { cause?: unknown }).cause;
+  return (
+    error.code === "ERROR_CEREMONY_ABORTED" ||
+    error.name === "NotAllowedError" ||
+    (cause instanceof Error && cause.name === "NotAllowedError")
+  );
+}
+
 function passkeySignInMessage(error: unknown): string {
+  if (isPasskeyCancellation(error)) {
+    return "Passkey sign-in was cancelled or timed out. Try again, or use your setup or invite link below.";
+  }
   if (error instanceof WebAuthnError) {
-    if (error.code === "ERROR_CEREMONY_ABORTED") {
-      return "Passkey sign-in was cancelled. Try again, or use your setup or invite link below.";
-    }
     if (error.code === "ERROR_INVALID_DOMAIN" || error.code === "ERROR_INVALID_RP_ID") {
       return "This address can’t use passkeys. Open tinyBot on its usual domain and try again.";
     }
@@ -302,10 +321,10 @@ function passkeySignInMessage(error: unknown): string {
 }
 
 function passkeyRegistrationMessage(error: unknown): string {
+  if (isPasskeyCancellation(error)) {
+    return "Passkey setup was cancelled or timed out. Try again when you are ready.";
+  }
   if (error instanceof WebAuthnError) {
-    if (error.code === "ERROR_CEREMONY_ABORTED") {
-      return "Passkey setup was cancelled. Try again when you are ready.";
-    }
     if (error.code === "ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED") {
       return "This device already has a passkey for tinyBot.";
     }
@@ -509,6 +528,7 @@ export function createLiveStore(
     devices: [],
     passkeys: undefined,
     passkeyAvailable: null,
+    passkeyCheckFailed: false,
     invite: null,
     connectors: [],
     routines: [],
@@ -1238,14 +1258,20 @@ export function createLiveStore(
   }
 
   async function loadPasskeyStatus(): Promise<void> {
+    setState((draft) => {
+      draft.passkeyAvailable = null;
+      draft.passkeyCheckFailed = false;
+    });
     try {
       const result = await transport.passkeyAvailable();
       setState((draft) => {
         draft.passkeyAvailable = result.available;
+        draft.passkeyCheckFailed = false;
       });
     } catch {
       setState((draft) => {
-        draft.passkeyAvailable = false;
+        draft.passkeyAvailable = null;
+        draft.passkeyCheckFailed = true;
       });
     }
   }
@@ -1291,7 +1317,7 @@ export function createLiveStore(
     try {
       const { options } = await transport.beginPasskeySignIn();
       const response = await startAuthentication({ optionsJSON: options });
-      await transport.finishPasskeySignIn(response, "Passkey device");
+      await transport.finishPasskeySignIn(response, passkeyDeviceLabel());
       setState((draft) => {
         draft.auth = "loading";
         draft.bootError = null;

@@ -109,6 +109,7 @@ export class FakeLiveServer implements LiveTransport {
     connectorTestError: null as string | null,
     failRunRoutine: null as string | null,
     failPasskey: false,
+    passkeyAvailableError: null as number | null,
   };
 
   private id(prefix: string): string {
@@ -573,6 +574,13 @@ export class FakeLiveServer implements LiveTransport {
 
   async passkeyAvailable(): Promise<{ available: boolean }> {
     this.record("passkeyAvailable");
+    if (this.config.passkeyAvailableError !== null) {
+      throw new LiveApiError(
+        this.config.passkeyAvailableError,
+        "availability_failed",
+        "Could not check for passkeys.",
+      );
+    }
     return { available: this.passkeys.length > 0 };
   }
 
@@ -624,7 +632,7 @@ export class FakeLiveServer implements LiveTransport {
       options: {
         challenge: "fake-registration-challenge",
         rp: { id: "hub.example.test", name: "tinyBot" },
-        user: { id: "tinybot-owner", name: "tinyBot owner", displayName: "tinyBot owner" },
+        user: { id: "dGlueWJvdC1vd25lcg", name: "tinyBot owner", displayName: "tinyBot owner" },
         pubKeyCredParams: [{ type: "public-key", alg: -7 }],
         timeout: 300_000,
         attestation: "none",

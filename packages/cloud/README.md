@@ -129,14 +129,18 @@ Passkeys live in the additive Hub schema v8 (`passkeys`,
 name, counter, transports and timestamps are stored. Challenges are random,
 purpose-bound (`register` or `signin`), at most five minutes old, bound to the
 signed-in device for registration, and deleted in the same transaction that
-validates them, so they are single-use even on failure. The table is capped.
-Server verification uses the pinned `@simplewebauthn/server` 14.2.1 (MIT);
-registration requires discoverable credentials and user verification, uses
-attestation `none` and sends `excludeCredentials`; sign-in requires user
-verification and has no credential allow-list. A stored counter of 0 accepts
-synced passkeys that report 0 again. Unknown credentials and bad signatures
-return the same generic error. Removing a passkey does not revoke devices or
-close their event streams; removing a device still does.
+validates them, so they are single-use even on failure. Sign-in and registration
+are capped separately: 1,000 outstanding sign-in challenges, and 5 registration
+challenges per signed-in device. Public sign-in requests evict only older
+sign-in challenges, never a registration challenge. Server verification uses
+the pinned `@simplewebauthn/server` 14.2.1 (MIT); registration requires
+discoverable credentials and user verification, requests attestation `none`
+(but accepts a verified self-attestation response) and sends
+`excludeCredentials`; sign-in requires user verification and has no credential
+allow-list. A stored counter of 0 accepts synced passkeys that report 0 again.
+Unknown credentials and bad signatures return the same generic error. Removing a
+passkey does not revoke devices or close their event streams; removing a device
+still does.
 
 The Hub's Streamable HTTP MCP client handles JSON and event-stream responses,
 cursor paging, `mcp-session-id`, reinitializing an expired session once, a 60 s
