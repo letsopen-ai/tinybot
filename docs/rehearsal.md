@@ -2,7 +2,7 @@
 
 This guide explains how to run the cloud Worker, the web app and the real Rust
 desktop node together on localhost before a first real deployment. It is a
-ten-step walk-through as a new user; see the pull request for the latest result
+eleven-step walk-through as a new user; see the pull request for the latest result
 table and screenshots.
 
 ## What the script runs
@@ -113,6 +113,10 @@ servers, and the temporary localhost port).
    and that secrets and device data are absent.
 10. Remove the computer in the web app; verify the node is revoked and deletes
     its local key and credentials.
+11. Add a passkey in **Settings → Devices**, sign out, and sign in with a
+    passkey in Chrome's virtual authenticator. Check the new device row and
+    cookie, the one-time offer after a link sign-in, and the explanation shown
+    in a browser without WebAuthn.
 
 ## What this does not cover
 

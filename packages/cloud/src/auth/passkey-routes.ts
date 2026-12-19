@@ -267,7 +267,11 @@ async function handleRegistrationVerify(
       requireUserPresence: true,
       requireUserVerification: true,
     });
-    if (!verification.verified || !verification.registrationInfo) {
+    if (
+      !verification.verified ||
+      !verification.registrationInfo ||
+      verification.registrationInfo.fmt !== "none"
+    ) {
       return jsonError(400, "invalid_passkey");
     }
     const credential = verification.registrationInfo.credential;
