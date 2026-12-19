@@ -15,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(SCRIPT_DIR, "..");
@@ -46,12 +46,21 @@ function fail(message) {
   throw new Error(message);
 }
 
-function redact(text) {
+function redact(text, env = process.env) {
   let output = String(text ?? "");
   for (const name of SECRET_ENV_NAMES) {
-    const value = process.env[name];
+    const value = env[name];
     if (value) {
       output = output.split(value).join("***");
+    }
+  }
+  const keychain = (env.APPLE_SIGNING_KEYCHAIN ?? "").trim();
+  if (keychain) {
+    const values = new Set([keychain, path.resolve(keychain)]);
+    for (const value of values) {
+      if (value) {
+        output = output.split(value).join("***");
+      }
     }
   }
   return output;
@@ -292,25 +301,40 @@ function injectBundleContents(appPath, stagedDriver, releaseDir) {
   return driverPath;
 }
 
-function signingIdentity() {
-  const raw = (process.env.APPLE_SIGNING_IDENTITY ?? "").trim();
-  if (!raw || raw === "-") {
-    return { adHoc: true, identity: "-" };
-  }
-  return { adHoc: false, identity: raw };
-}
-
-function signTarget(target, label, { adHoc, identity }) {
-  if (!fs.existsSync(ENTITLEMENTS_PATH)) {
-    fail(`Missing entitlements file: ${path.relative(ROOT, ENTITLEMENTS_PATH)}`);
+function signingIdentity(env = process.env) {
+  const raw = (env.APPLE_SIGNING_IDENTITY ?? "").trim();
+  const keychainRaw = (env.APPLE_SIGNING_KEYCHAIN ?? "").trim();
+  const adHoc = !raw || raw === "-";
+  if (keychainRaw) {
+    if (adHoc) {
+      fail(
+        "APPLE_SIGNING_KEYCHAIN requires APPLE_SIGNING_IDENTITY to be set to a Developer ID " +
+          "signing identity.",
+      );
+    }
+    const keychain = path.resolve(keychainRaw);
+    let stat = null;
+    try {
+      stat = fs.statSync(keychain);
+    } catch {
+      stat = null;
+    }
+    if (!stat || !stat.isFile()) {
+      fail("APPLE_SIGNING_KEYCHAIN does not point to an existing keychain file.");
+    }
+    return { adHoc: false, identity: raw, keychain };
   }
   if (adHoc) {
-    log(`Ad-hoc signing ${label}`);
-    run("codesign", ["--force", "--sign", "-", "--timestamp=none", target]);
-    return;
+    return { adHoc: true, identity: "-", keychain: null };
   }
-  log(`Signing ${label} with the identity from APPLE_SIGNING_IDENTITY`);
-  run("codesign", [
+  return { adHoc: false, identity: raw, keychain: null };
+}
+
+function signTargetArguments(target, { adHoc, identity, keychain }) {
+  if (adHoc) {
+    return ["--force", "--sign", "-", "--timestamp=none", target];
+  }
+  return [
     "--force",
     "--options",
     "runtime",
@@ -319,8 +343,66 @@ function signTarget(target, label, { adHoc, identity }) {
     ENTITLEMENTS_PATH,
     "--sign",
     identity,
+    ...(keychain ? ["--keychain", keychain] : []),
     target,
-  ]);
+  ];
+}
+
+function dmgSigningArguments(dmgPath, { identity, keychain }) {
+  return [
+    "--force",
+    "--sign",
+    identity,
+    "--timestamp",
+    ...(keychain ? ["--keychain", keychain] : []),
+    dmgPath,
+  ];
+}
+
+function codesignLockedHint(output) {
+  return /errSecInternalComponent/.test(String(output ?? ""))
+    ? "Hint: errSecInternalComponent usually means the signing keychain is locked. " +
+        "Unlock it in Keychain Access and try again."
+    : "";
+}
+
+function formatCodesignFailure(status, output, env = process.env) {
+  const detail = String(output ?? "").trim();
+  const redacted = redact(detail, env);
+  const hint = codesignLockedHint(detail);
+  return (
+    `codesign failed with exit code ${status}` +
+    (redacted ? `\n${redacted}` : "") +
+    (hint ? `\n${hint}` : "")
+  );
+}
+
+function runCodesign(args) {
+  const result = run("codesign", args, { capture: true, allowFailure: true });
+  if (result.error) {
+    fail(`Could not run codesign: ${result.error.message}`);
+  }
+  if (result.status !== 0) {
+    const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+    fail(formatCodesignFailure(result.status, output));
+  }
+  return result;
+}
+
+function signTarget(target, label, signing) {
+  if (!fs.existsSync(ENTITLEMENTS_PATH)) {
+    fail(`Missing entitlements file: ${path.relative(ROOT, ENTITLEMENTS_PATH)}`);
+  }
+  if (signing.adHoc) {
+    log(`Ad-hoc signing ${label}`);
+    runCodesign(signTargetArguments(target, signing));
+    return;
+  }
+  const keychainNote = signing.keychain
+    ? " using the keychain from APPLE_SIGNING_KEYCHAIN"
+    : "";
+  log(`Signing ${label} with the identity from APPLE_SIGNING_IDENTITY${keychainNote}`);
+  runCodesign(signTargetArguments(target, signing));
 }
 
 function envValue(name) {
@@ -729,6 +811,8 @@ async function main() {
     fail(`Missing entitlements file: ${path.relative(ROOT, ENTITLEMENTS_PATH)}`);
   }
 
+  const signing = signingIdentity();
+
   const pin = readPin();
   const archive = await ensureArchive(pin);
   const releaseDir = extractRelease(pin, archive);
@@ -736,15 +820,17 @@ async function main() {
   const { appPath, version } = buildTauriApp();
   const driverPath = injectBundleContents(appPath, stagedDriver, releaseDir);
 
-  const signing = signingIdentity();
   signTarget(driverPath, "cua-driver helper", signing);
   signTarget(appPath, "tinyBot.app", signing);
 
   const notarization = notarizeAppIfPossible(appPath, signing);
   const dmgPath = buildDmg(appPath, version);
   if (!signing.adHoc) {
-    log("Signing the dmg with the identity from APPLE_SIGNING_IDENTITY");
-    run("codesign", ["--force", "--sign", signing.identity, "--timestamp", dmgPath]);
+    const keychainNote = signing.keychain
+      ? " using the keychain from APPLE_SIGNING_KEYCHAIN"
+      : "";
+    log(`Signing the dmg with the identity from APPLE_SIGNING_IDENTITY${keychainNote}`);
+    runCodesign(dmgSigningArguments(dmgPath, signing));
   }
   if (notarization.shouldNotarize) {
     notarize(dmgPath, "the tinyBot dmg", notarization.creds);
@@ -759,7 +845,17 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(`\nError: ${redact(error.message)}`);
-  process.exit(1);
-});
+export {
+  dmgSigningArguments,
+  formatCodesignFailure,
+  redact,
+  signTargetArguments,
+  signingIdentity,
+};
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  main().catch((error) => {
+    console.error(`\nError: ${redact(error.message)}`);
+    process.exit(1);
+  });
+}

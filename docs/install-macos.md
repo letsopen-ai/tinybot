@@ -54,6 +54,16 @@ Supported notarization environment variables are `APPLE_KEYCHAIN_PROFILE`, or
 `APPLE_ID` with `APPLE_PASSWORD` and `APPLE_TEAM_ID`, or `APPLE_API_KEY` with
 `APPLE_API_ISSUER` (and optionally `APPLE_API_KEY_PATH`).
 
+When the same Developer ID certificate exists in more than one keychain, set
+`APPLE_SIGNING_KEYCHAIN` to the path of the keychain file to use together with
+`APPLE_SIGNING_IDENTITY`. The build then passes `--keychain` to every `codesign`
+signing step (driver, app and dmg). The script does not unlock the keychain or
+change the keychain search list, so unlock it yourself first; if `codesign`
+fails with `errSecInternalComponent`, the keychain is probably locked. Setting
+`APPLE_SIGNING_KEYCHAIN` without `APPLE_SIGNING_IDENTITY`, or pointing it at a
+missing file, stops the build early. The path is never printed. Without either
+variable the build stays ad-hoc.
+
 Downloading the official pinned `cua-driver` release and verifying its
 checksum is a deliberate v1 choice. Building the driver from source in every
 package build is left for later.
