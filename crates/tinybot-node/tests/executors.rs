@@ -926,10 +926,10 @@ async fn run_exec_returns_exit_code_truncated_tails_and_nonzero_normally() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn file_refused_by_macos_names_full_disk_access() {
+async fn ordinary_permission_denied_does_not_mention_full_disk_access() {
     use std::os::unix::fs::PermissionsExt;
 
-    let fixture = Fixture::new("fda-message");
+    let fixture = Fixture::new("eacces-message");
     fixture.write_settings(&fixture.default_settings());
     let blocked = fixture.proj.join("blocked.txt");
     fs::write(&blocked, "secret").expect("write blocked file");
@@ -942,7 +942,7 @@ async fn file_refused_by_macos_names_full_disk_access() {
 
     let frame = call_tool(
         &mut node,
-        "c:fda",
+        "c:eacces",
         "fs_read",
         json!({"path": fixture.abs(&blocked)}),
     )
@@ -950,17 +950,14 @@ async fn file_refused_by_macos_names_full_disk_access() {
     let (text, is_error) = assert_ok_result(&frame);
     if is_error {
         assert!(
-            text.contains("Full Disk Access"),
-            "macOS refusal must name Full Disk Access: {text}"
+            !text.contains("Full Disk Access"),
+            "an ordinary file-permission EACCES must not mention Full Disk Access: {text}"
         );
-    } else {
-        // Running as root can read the file; still prove the hint helper.
-        let err = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-        let hint = tinybot_node::permissions::folders::with_full_disk_access_hint(
-            "cannot open".to_string(),
-            &err,
+        assert!(
+            text.to_ascii_lowercase().contains("permission denied")
+                || text.to_ascii_lowercase().contains("not accessible"),
+            "{text}"
         );
-        assert!(hint.contains("Full Disk Access"), "{hint}");
     }
 
     let _ = fs::set_permissions(&blocked, fs::Permissions::from_mode(0o644));

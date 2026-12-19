@@ -101,14 +101,27 @@ pub fn default_permission_requester() -> Arc<dyn PermissionRequester> {
     Arc::new(SystemPermissionRequester)
 }
 
+/// Whether Full Disk Access is currently present. On macOS this only opens a
+/// protected TCC database read-only (no prompt); other platforms return true.
+pub fn full_disk_access_granted() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        platform::full_disk_access()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod platform {
     use super::PermissionsSnapshot;
-    use std::ffi::c_void;
+    use std::ffi::{OsString, c_void};
     use std::fs;
     use std::io;
-    use std::path::PathBuf;
-    use std::process::Command;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
     use std::ptr;
 
     #[repr(transparent)]
@@ -151,7 +164,7 @@ mod platform {
     /// Checks Full Disk Access without prompting by trying to open a protected
     /// TCC database read-only. macOS has no preflight API and this open returns
     /// EPERM instead of showing any prompt.
-    fn full_disk_access() -> bool {
+    pub(super) fn full_disk_access() -> bool {
         let Ok(home) = std::env::var("HOME") else {
             return false;
         };
@@ -193,8 +206,55 @@ mod platform {
         }
     }
 
+    fn macos_bundle_root(exe: &Path) -> Option<PathBuf> {
+        let macos_dir = exe.parent()?;
+        if macos_dir.file_name()? != "MacOS" {
+            return None;
+        }
+        let contents_dir = macos_dir.parent()?;
+        if contents_dir.file_name()? != "Contents" {
+            return None;
+        }
+        contents_dir.parent().map(Path::to_path_buf)
+    }
+
     pub(super) fn reopen_app() -> Result<(), String> {
-        tauri::process::restart(&tauri::Env::default());
+        let exe = std::env::current_exe().map_err(|err| {
+            format!("Could not reopen tinyBot: {err}. Quit tinyBot and open it again.")
+        })?;
+        let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+        if let Some(bundle) = macos_bundle_root(&exe) {
+            let mut command = Command::new("/usr/bin/open");
+            command.arg("-n").arg("-g").arg(&bundle);
+            if !args.is_empty() {
+                command.arg("--args").args(&args);
+            }
+            let output = command.output().map_err(|err| {
+                format!("Could not reopen tinyBot: {err}. Quit tinyBot and open it again.")
+            })?;
+            if output.status.success() {
+                std::process::exit(0);
+            }
+            let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            let detail = if detail.is_empty() {
+                "macOS could not launch the app".to_string()
+            } else {
+                detail
+            };
+            return Err(format!(
+                "Could not reopen tinyBot: {detail}. Quit tinyBot and open it again."
+            ));
+        }
+        let mut command = Command::new(&exe);
+        command
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command.spawn().map_err(|err| {
+            format!("Could not reopen tinyBot: {err}. Quit tinyBot and open it again.")
+        })?;
+        std::process::exit(0);
     }
 
     pub(super) fn request_accessibility() -> PermissionsSnapshot {

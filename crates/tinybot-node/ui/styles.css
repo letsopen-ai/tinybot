@@ -300,21 +300,75 @@ select:focus-visible {
   text-transform: uppercase;
 }
 
+.onboardingBody {
+  max-width: 640px;
+}
+
 .fdaSteps {
-  margin-top: 12px;
-  padding: 11px 12px;
+  margin: 12px 0 0;
+  padding: 12px 14px;
   border-radius: 14px;
   background: var(--frost);
+  list-style: none;
+  counter-reset: fda-step;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   font-size: 13px;
   line-height: 1.5;
 }
 
-.fdaSteps .hint {
-  margin-top: 6px;
+.fdaSteps li {
+  counter-increment: fda-step;
+  position: relative;
+  padding-left: 28px;
+}
+
+.fdaSteps li::before {
+  content: counter(fda-step);
+  position: absolute;
+  left: 0;
+  top: 1px;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  background: var(--paper);
+  color: var(--secondary);
+  box-shadow: inset 0 0 0 1px var(--line);
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 800;
 }
 
 .fdaActions {
   margin-top: 14px;
+}
+
+.btn.quiet {
+  background: transparent;
+  color: var(--secondary);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.btn.quiet:hover:not(:disabled) {
+  background: var(--frost);
+  color: var(--ink);
+  filter: none;
+}
+
+.fdaReopenHint {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.fdaReopenHint .hint {
+  margin-top: 0;
+  flex: 1;
+  min-width: 220px;
 }
 
 h2 {

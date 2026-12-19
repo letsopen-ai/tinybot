@@ -16,6 +16,7 @@ use std::time::Duration;
 const SHOW_COMMAND: &[u8] = b"show\n";
 const TINYBOT_REPLY: &[u8] = b"tinybot\n";
 const IO_TIMEOUT: Duration = Duration::from_millis(400);
+const HANDOVER_GRACE: Duration = Duration::from_millis(100);
 
 pub struct SingleInstance {
     is_primary: bool,
@@ -30,64 +31,73 @@ impl SingleInstance {
     pub fn acquire(port_path: impl Into<PathBuf>) -> io::Result<Self> {
         let port_path = port_path.into();
 
-        if let Some(port) = read_port_file(&port_path)
-            && signal_existing(port)
-        {
-            return Ok(Self {
-                is_primary: false,
-                show_rx: None,
-                stop: Arc::new(AtomicBool::new(false)),
-                thread: None,
-                port: None,
-                port_path: None,
-            });
-        }
+        loop {
+            if let Some(port) = read_port_file(&port_path)
+                && signal_existing(port)
+            {
+                // The previous instance may be on its way out during a reopen.
+                // Wait briefly and check again; if it released the guard, take
+                // over as the primary instead of exiting as a second launch.
+                thread::sleep(HANDOVER_GRACE);
+                if read_port_file(&port_path) == Some(port) && signal_existing(port) {
+                    return Ok(Self {
+                        is_primary: false,
+                        show_rx: None,
+                        stop: Arc::new(AtomicBool::new(false)),
+                        thread: None,
+                        port: None,
+                        port_path: None,
+                    });
+                }
+                continue;
+            }
 
-        let listener = TcpListener::bind(("127.0.0.1", 0))?;
-        let port = listener.local_addr()?.port();
-        if let Some(parent) = port_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(&port_path, format!("{port}\n"))?;
+            let listener = TcpListener::bind(("127.0.0.1", 0))?;
+            let port = listener.local_addr()?.port();
+            if let Some(parent) = port_path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&port_path, format!("{port}\n"))?;
 
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_thread = Arc::clone(&stop);
-        let (show_tx, show_rx) = mpsc::channel::<()>();
-        let thread = thread::Builder::new()
-            .name("tinybot-single-instance".to_string())
-            .spawn(move || {
-                loop {
-                    let Ok((mut stream, _)) = listener.accept() else {
-                        break;
-                    };
-                    if stop_thread.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-                    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-                    let mut buf = [0u8; 64];
-                    let n = stream.read(&mut buf).unwrap_or(0);
-                    if buf[..n].starts_with(b"show") {
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_thread = Arc::clone(&stop);
+            let (show_tx, show_rx) = mpsc::channel::<()>();
+            let thread = thread::Builder::new()
+                .name("tinybot-single-instance".to_string())
+                .spawn(move || {
+                    loop {
+                        let Ok((mut stream, _)) = listener.accept() else {
+                            break;
+                        };
                         if stop_thread.load(Ordering::SeqCst) {
                             break;
                         }
-                        let _ = stream.write_all(TINYBOT_REPLY);
-                        let _ = stream.flush();
-                        let _ = show_tx.send(());
+                        let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+                        let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+                        let mut buf = [0u8; 64];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        if buf[..n].starts_with(b"show") {
+                            if stop_thread.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            let _ = stream.write_all(TINYBOT_REPLY);
+                            let _ = stream.flush();
+                            let _ = show_tx.send(());
+                        }
                     }
-                }
-            })?;
+                })?;
 
-        Ok(Self {
-            is_primary: true,
-            show_rx: Some(show_rx),
-            stop,
-            thread: Some(thread),
-            port: Some(port),
-            port_path: Some(port_path),
-        })
+            return Ok(Self {
+                is_primary: true,
+                show_rx: Some(show_rx),
+                stop,
+                thread: Some(thread),
+                port: Some(port),
+                port_path: Some(port_path),
+            });
+        }
     }
 
     pub fn is_primary(&self) -> bool {
@@ -97,10 +107,10 @@ impl SingleInstance {
     pub fn take_show_receiver(&mut self) -> Option<Receiver<()>> {
         self.show_rx.take()
     }
-}
 
-impl Drop for SingleInstance {
-    fn drop(&mut self) {
+    /// Stops the listener thread and removes the port file before another copy
+    /// is started (for example during a permission-triggered reopen).
+    pub fn release(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(port) = self.port.take() {
             let addr = SocketAddr::from(([127, 0, 0, 1], port));
@@ -112,6 +122,12 @@ impl Drop for SingleInstance {
         if let Some(path) = self.port_path.take() {
             let _ = fs::remove_file(path);
         }
+    }
+}
+
+impl Drop for SingleInstance {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 
@@ -165,6 +181,42 @@ mod tests {
         drop(primary);
         assert!(started.elapsed() < Duration::from_secs(1));
         assert!(!path.exists(), "port file is removed on exit");
+    }
+
+    #[test]
+    fn new_launch_takes_over_while_primary_is_exiting() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("instance.port");
+        let mut primary = SingleInstance::acquire(&path).expect("primary");
+        let show_rx = primary.take_show_receiver().expect("receiver");
+        let dropper = thread::spawn(move || {
+            show_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("primary saw the show signal");
+            drop(primary);
+        });
+
+        let second = SingleInstance::acquire(&path).expect("second launch");
+        dropper.join().expect("dropper thread");
+        assert!(
+            second.is_primary(),
+            "a new launch must take over when the old primary is exiting instead of exiting as a second launch"
+        );
+        assert!(path.exists(), "the new primary owns the port file");
+        drop(second);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn release_stops_listener_and_removes_port_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("instance.port");
+        let mut primary = SingleInstance::acquire(&path).expect("primary");
+        assert!(path.exists());
+        primary.release();
+        assert!(!path.exists(), "release removes the port file");
+        let next = SingleInstance::acquire(&path).expect("next launch");
+        assert!(next.is_primary(), "a released guard allows a new primary");
     }
 
     #[test]

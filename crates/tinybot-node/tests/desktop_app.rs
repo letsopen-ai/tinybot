@@ -70,6 +70,7 @@ struct FakeRequester {
     screen_recording_requests: AtomicUsize,
     open_fda_requests: AtomicUsize,
     reopen_requests: AtomicUsize,
+    reopen_error: StdMutex<Option<String>>,
 }
 
 impl FakeRequester {
@@ -81,6 +82,7 @@ impl FakeRequester {
             screen_recording_requests: AtomicUsize::new(0),
             open_fda_requests: AtomicUsize::new(0),
             reopen_requests: AtomicUsize::new(0),
+            reopen_error: StdMutex::new(None),
         })
     }
 
@@ -98,6 +100,10 @@ impl FakeRequester {
 
     fn set_full_disk_access(&self, granted: bool) {
         self.state.lock().expect("requester state").full_disk_access = granted;
+    }
+
+    fn set_reopen_error(&self, error: Option<&str>) {
+        *self.reopen_error.lock().expect("reopen error") = error.map(str::to_string);
     }
 }
 
@@ -130,6 +136,9 @@ impl PermissionRequester for FakeRequester {
 
     fn reopen_app(&self) -> Result<(), String> {
         self.reopen_requests.fetch_add(1, Ordering::SeqCst);
+        if let Some(error) = self.reopen_error.lock().expect("reopen error").clone() {
+            return Err(error);
+        }
         Ok(())
     }
 }
@@ -1280,6 +1289,15 @@ async fn full_disk_access_first_step_opens_settings_dismisses_and_continues_when
         .await
         .expect("reopen call succeeds through the requester");
     assert_eq!(requester2.reopen_requests.load(Ordering::SeqCst), 1);
+
+    // A failed launch reaches the user as an error instead of exiting silently.
+    requester2.set_reopen_error(Some(
+        "Could not reopen tinyBot: launch failed. Quit tinyBot and open it again.",
+    ));
+    let err = app2
+        .restart_app()
+        .expect_err("a failed restart must be reported");
+    assert!(err.contains("Could not reopen tinyBot"), "{err}");
 
     app.shutdown().await;
     app2.shutdown().await;

@@ -31,31 +31,42 @@
       <div id="statusMessage" class="banner info" role="status" hidden></div>
 
       <section id="fdaStepCard" class="card onboarding-card" aria-labelledby="fdaStepTitle" hidden>
-        <p class="eyebrow">Before pairing</p>
-        <h2 id="fdaStepTitle">Allow Full Disk Access</h2>
-        <p class="lead">
-          tinyBot wants Full Disk Access so bots can open the files and folders you choose across
-          this Mac. macOS has no permission prompt for this, so you grant it once in System
-          Settings.
-        </p>
-        <div class="fdaSteps">
-          <p>
-            Open <strong>System Settings → Privacy &amp; Security → Full Disk Access</strong>,
-            switch on <strong>tinyBot</strong>, then come back to this window. If tinyBot is not in
-            the list, click <strong>+</strong> and choose it from Applications. tinyBot checks again
-            when this window comes to the front and continues by itself.
+        <div class="onboardingBody">
+          <p class="eyebrow">Before pairing</p>
+          <h2 id="fdaStepTitle">Allow Full Disk Access</h2>
+          <p class="lead">
+            tinyBot wants Full Disk Access so bots can open everything on this Mac except the
+            folders you block. Without it, macOS blocks bots from some folders, such as Desktop,
+            Documents and Mail. macOS has no permission prompt for this, so you grant it once in
+            System Settings.
           </p>
-          <p class="hint">
-            If macOS still shows Missing after you switch it on, macOS may need tinyBot to reopen
-            before it takes effect.
-          </p>
+          <ol class="fdaSteps">
+            <li>
+              Open <strong>System Settings → Privacy &amp; Security → Full Disk Access</strong>
+              with the button below.
+            </li>
+            <li>
+              Switch on <strong>tinyBot</strong>. If tinyBot is not in the list, click
+              <strong>+</strong> and choose it from Applications.
+            </li>
+            <li>
+              Come back to this window. tinyBot checks again when the window comes to the front
+              and continues by itself.
+            </li>
+          </ol>
+          <div class="inlineActions fdaActions">
+            <button id="openFdaStepBtn" class="btn primary" type="button">Open System Settings</button>
+            <button id="notNowFdaBtn" class="btn quiet" type="button">Not now</button>
+          </div>
+          <div id="fdaReopenHint" class="fdaReopenHint" hidden>
+            <p class="hint">
+              Still says Missing after you switched tinyBot on? macOS may need tinyBot to reopen
+              before it takes effect.
+            </p>
+            <button id="reopenFdaStepBtn" class="btn" type="button">Reopen tinyBot</button>
+          </div>
+          <p id="fdaStepMessage" class="message" role="alert"></p>
         </div>
-        <div class="inlineActions fdaActions">
-          <button id="openFdaStepBtn" class="btn primary" type="button">Open System Settings</button>
-          <button id="reopenFdaStepBtn" class="btn" type="button">Reopen tinyBot</button>
-          <button id="notNowFdaBtn" class="btn" type="button">Not now</button>
-        </div>
-        <p id="fdaStepMessage" class="message" role="alert"></p>
       </section>
 
       <section id="connectionCard" class="card connection-card" aria-labelledby="connectionTitle">
@@ -175,16 +186,6 @@
                 <span id="srStatus" class="tag missing">Missing</span>
                 <button id="srBtn" class="btn small" type="button">Request Screen Recording</button>
               </div>
-              <div class="permissionRow">
-                <span class="permissionLabel">Full Disk Access</span>
-                <span id="fdaStatus" class="tag missing">Missing</span>
-                <button id="fdaBtn" class="btn small" type="button">Open System Settings</button>
-              </div>
-              <p id="fdaHelp" class="hint permissionHint">
-                Full Disk Access lets tinyBot open files outside its sandbox. If it still says
-                Missing after you switch tinyBot on, macOS may need tinyBot to reopen.
-                <button id="fdaReopenBtn" class="inlineButton" type="button">Reopen tinyBot</button>
-              </p>
             </div>
           </section>
 
@@ -204,6 +205,19 @@
               >
                 <span class="thumb"></span>
               </button>
+            </div>
+            <div id="filesPermissions" class="permissionBox filesPermissions" hidden>
+              <div class="permissionRow">
+                <span class="permissionLabel">Full Disk Access</span>
+                <span id="fdaStatus" class="tag missing">Missing</span>
+                <button id="fdaBtn" class="btn small" type="button">Open System Settings</button>
+              </div>
+              <p id="fdaHelp" class="hint permissionHint">
+                Without it, macOS blocks bots from some folders, such as Desktop, Documents and
+                Mail. If you switch tinyBot on in System Settings and it still says Missing, macOS
+                may need tinyBot to reopen.
+                <button id="fdaReopenBtn" class="inlineButton" type="button">Reopen tinyBot</button>
+              </p>
             </div>
             <div class="subsectionHead">
               <h3>Folders bots can't open</h3>

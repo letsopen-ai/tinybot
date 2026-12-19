@@ -499,6 +499,12 @@ impl DesktopApp {
     /// so macOS can apply a permission change that needs a fresh process.
     pub async fn reopen_app(&self) -> Result<(), String> {
         self.shutdown().await;
+        self.restart_app()
+    }
+
+    /// Starts the replacement app after the caller has stopped local work and
+    /// released the single-instance guard.
+    pub fn restart_app(&self) -> Result<(), String> {
         self.screen_host.reopen_app()
     }
 

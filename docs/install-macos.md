@@ -82,9 +82,10 @@ records permissions against the app at that location.
 ## Allow Full Disk Access on first launch
 
 On first launch, before pairing, tinyBot shows a short **Allow Full Disk
-Access** first step. Full Disk Access lets tinyBot reach files and folders
-outside its sandbox; macOS has no API or prompt that grants it, so the user
-does one action in System Settings.
+Access** first step. tinyBot is not sandboxed: bots can open everything on the
+Mac except folders you block, and without Full Disk Access macOS blocks bots
+from some folders, such as Desktop, Documents and Mail. macOS has no API or
+prompt that grants it, so the user does one action in System Settings.
 
 1. Click **Open System Settings**. tinyBot opens **System Settings → Privacy
    & Security → Full Disk Access**.
@@ -96,11 +97,12 @@ does one action in System Settings.
    before the permission takes effect.
 
 Click **Not now** to continue to pairing without Full Disk Access. The app
-still works, and a **Full Disk Access** row with its state stays in the
-permissions area beside Accessibility and Screen Recording, including after
-pairing. Without Full Disk Access, a file macOS refuses returns a message
-naming Full Disk Access to the bot and the user. tinyBot checks the state by
-opening a protected file read-only, without raising any macOS prompt.
+still works, and a **Full Disk Access** row with its state stays at the top of
+the **Files** card, including after pairing. Without Full Disk Access, macOS
+blocks bots from some folders, such as Desktop, Documents and Mail, and a file
+macOS refuses returns a message naming Full Disk Access to the bot and the
+user. tinyBot checks the state by opening a protected file read-only, without
+raising any macOS prompt.
 
 ## Turn on Accessibility and Screen Recording
 
@@ -113,8 +115,8 @@ tinyBot starts with screen control off. Turn it on from the app:
    **System Settings → Privacy & Security** yourself:
    - under **Accessibility**, turn on `tinyBot`;
    - under **Screen Recording**, turn on `tinyBot`.
-   The **Full Disk Access** row beside them shows its own state; use **Open
-   System Settings** if it says Missing.
+   The **Full Disk Access** row at the top of the Files card shows its own
+   state; use **Open System Settings** if it says Missing.
 3. Return to the tinyBot window. It checks permissions again when it comes to
    the front and starts the driver once both are granted. If a permission still
    says **Missing**, click its request button again.

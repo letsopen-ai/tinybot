@@ -9,6 +9,7 @@
   let statusTimer = null;
   let noticesLoaded = false;
   let showAllFolders = false;
+  let fdaOpenedSettings = false;
 
   function invoke(command, args) {
     const core = window.__TAURI__ && window.__TAURI__.core;
@@ -310,12 +311,16 @@
   function renderFullDiskAccess() {
     const fda = Boolean(state.permissions && state.permissions.full_disk_access);
     const step = Boolean(state.show_full_disk_access_step);
-    const data = { is_macos: Boolean(state.is_macos), fda, step };
+    const isMacos = Boolean(state.is_macos);
+    const reopenHint = step && !fda && fdaOpenedSettings;
+    const data = { is_macos: isMacos, fda, step, reopenHint };
     if (!sectionChanged("fda", data)) return;
     $("fdaStepCard").hidden = !step;
     $("connectionCard").hidden = step;
     document.querySelector(".layout").hidden = step;
-    if (state.is_macos) {
+    $("fdaReopenHint").hidden = !reopenHint;
+    $("filesPermissions").hidden = !isMacos;
+    if (isMacos) {
       const tag = $("fdaStatus");
       tag.textContent = fda ? "Granted" : "Missing";
       tag.className = `tag ${fda ? "granted" : "missing"}`;
@@ -698,12 +703,9 @@
       void withBusy(
         async () => {
           const updated = await invoke("open_full_disk_access");
+          fdaOpenedSettings = true;
+          setMessage($("fdaStepMessage"), "", "");
           applyState(updated);
-          setMessage(
-            $("fdaStepMessage"),
-            "System Settings opened. Switch on tinyBot under Full Disk Access, then return to this window.",
-            "ok"
-          );
         },
         $("fdaStepMessage")
       );

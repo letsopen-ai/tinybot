@@ -13,6 +13,7 @@ pub use host::{
 };
 pub use permissions::{
     PermissionKind, PermissionRequester, PermissionsSnapshot, SystemPermissionRequester,
+    full_disk_access_granted,
 };
 pub use screenshot::{
     DownsampleError, DownsampledImage, MAX_FRAME_BYTES, MAX_LONG_EDGE_PX, downsample_screenshot,

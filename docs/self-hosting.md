@@ -236,19 +236,23 @@ notice saying what changed.
 
 ### Full Disk Access on macOS
 
-macOS has no permission prompt for Full Disk Access, so tinyBot shows a short
-first step before pairing: click **Open System Settings**, switch on **tinyBot**
-under **System Settings → Privacy & Security → Full Disk Access**, then return
-to the window. If tinyBot is not in the list, click **+** and choose it from
-Applications. tinyBot checks the state again when the window comes to the front
-and continues by itself once granted. If macOS still says **Missing**, click
-**Reopen tinyBot**; macOS may need a fresh process before a change takes
-effect. **Not now** continues to pairing and the app still works.
+tinyBot is not sandboxed: bots can open everything on the Mac except the
+folders you block. Without Full Disk Access, macOS blocks bots from some
+folders, such as Desktop, Documents and Mail. macOS has no permission prompt
+for this, so tinyBot shows a short three-step first step before pairing: click
+**Open System Settings**, switch on **tinyBot** under **System Settings →
+Privacy & Security → Full Disk Access** (if tinyBot is not in the list, click
+**+** and choose it from Applications), then return to the window. tinyBot
+checks the state again when the window comes to the front and continues by
+itself once granted. If macOS still says **Missing** after you opened System
+Settings from that step, click **Reopen tinyBot**; macOS may need a fresh
+process before a change takes effect. **Not now** continues to pairing and the
+app still works.
 
-A **Full Disk Access** row stays in the permissions area beside **Accessibility**
-and **Screen Recording**, including for already paired computers. Without Full
-Disk Access, a file macOS refuses returns a message naming Full Disk Access to
-the bot and the user.
+A **Full Disk Access** row with its state stays at the top of the **Files**
+card, including for already paired computers. Without Full Disk Access, a file
+macOS refuses returns a message naming Full Disk Access to the bot and the
+user.
 
 ### Screen
 
@@ -508,12 +512,14 @@ named in the message first.
 - **Screen driver needs macOS permissions.** Grant **Accessibility** and
   **Screen Recording** as in step 7. If a row still says **Missing**, click
   **Request Accessibility** or **Request Screen Recording** again.
-- **Full Disk Access row says Missing**, or a file error says **If this is a
-  Mac, grant tinyBot Full Disk Access in System Settings → Privacy & Security →
-  Full Disk Access**. Open System Settings from the first step or the row,
-  switch on **tinyBot** (click **+** and choose it from Applications if it is
-  not listed), then return. If it still says Missing, click **Reopen
-  tinyBot**. The app works without it, but macOS refuses some files.
+- **Full Disk Access row says Missing**, or a file error says **Without Full
+  Disk Access, macOS blocks tinyBot from some folders, such as Desktop,
+  Documents and Mail. Grant tinyBot Full Disk Access in System Settings →
+  Privacy & Security → Full Disk Access**. Open System Settings from the first
+  step or the row, switch on **tinyBot** (click **+** and choose it from
+  Applications if it is not listed), then return. If it still says Missing,
+  click **Reopen tinyBot**. The app works without it, but macOS blocks some
+  folders.
 - **cua-driver needs permission: Accessibility, Screen Recording** or
   **cua-driver is starting or restarting; retry shortly**. Grant the missing
   permission or wait a few seconds for the driver to start.

@@ -18,15 +18,36 @@ pub fn forbidden(reason: &str) -> String {
     format!("The user has forbidden {reason} on this computer. {FORBIDDEN_TAIL}")
 }
 
-/// Adds a Full Disk Access hint when macOS itself refused a file operation.
-pub fn with_full_disk_access_hint(message: String, err: &io::Error) -> String {
-    if err.kind() == io::ErrorKind::PermissionDenied {
+#[cfg(unix)]
+const EPERM_CODE: i32 = libc::EPERM;
+#[cfg(not(unix))]
+const EPERM_CODE: i32 = 1;
+
+fn full_disk_access_hint_applies(is_macos: bool, missing: bool, errno: Option<i32>) -> bool {
+    is_macos && missing && errno == Some(EPERM_CODE)
+}
+
+fn with_full_disk_access_hint_for(
+    message: String,
+    err: &io::Error,
+    is_macos: bool,
+    missing: bool,
+) -> String {
+    if full_disk_access_hint_applies(is_macos, missing, err.raw_os_error()) {
         format!(
-            "{message}. If this is a Mac, grant tinyBot Full Disk Access in System Settings → Privacy & Security → Full Disk Access."
+            "{message}. Without Full Disk Access, macOS blocks tinyBot from some folders, such as Desktop, Documents and Mail. Grant tinyBot Full Disk Access in System Settings → Privacy & Security → Full Disk Access."
         )
     } else {
         message
     }
+}
+
+/// Adds a Full Disk Access hint only on macOS, only for an EPERM from macOS
+/// privacy protection, and only when Full Disk Access is actually missing.
+pub fn with_full_disk_access_hint(message: String, err: &io::Error) -> String {
+    let is_macos = cfg!(target_os = "macos");
+    let missing = is_macos && !crate::screen::full_disk_access_granted();
+    with_full_disk_access_hint_for(message, err, is_macos, missing)
 }
 
 fn case_insensitive_paths() -> bool {
@@ -496,4 +517,41 @@ pub fn looks_like_path(value: &str) -> bool {
         || value.starts_with("~/")
         || value.starts_with("~\\")
         || Path::new(value).is_absolute()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_disk_access_hint_only_macos_eperm_and_missing() {
+        let eperm = io::Error::from_raw_os_error(EPERM_CODE);
+        let eacces = io::Error::from_raw_os_error(13);
+        let hinted = with_full_disk_access_hint_for("cannot open".into(), &eperm, true, true);
+        assert!(hinted.contains("Full Disk Access"), "{hinted}");
+        assert!(hinted.contains("Desktop, Documents and Mail"), "{hinted}");
+        assert!(!hinted.contains("If this is a Mac"), "{hinted}");
+
+        assert_eq!(
+            with_full_disk_access_hint_for("cannot open".into(), &eperm, false, true),
+            "cannot open"
+        );
+        assert_eq!(
+            with_full_disk_access_hint_for("cannot open".into(), &eperm, true, false),
+            "cannot open"
+        );
+        assert_eq!(
+            with_full_disk_access_hint_for("cannot open".into(), &eacces, true, true),
+            "cannot open"
+        );
+        assert_eq!(
+            with_full_disk_access_hint_for(
+                "cannot open".into(),
+                &io::Error::from(io::ErrorKind::NotFound),
+                true,
+                true,
+            ),
+            "cannot open"
+        );
+    }
 }
