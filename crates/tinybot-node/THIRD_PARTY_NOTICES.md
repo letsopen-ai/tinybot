@@ -4,7 +4,7 @@ tinyBot is licensed under the MIT License. This desktop node embeds the componen
 
 ## Bundled screen driver
 
-- **cua-driver 0.76.8** (upstream tag `cua-driver-rs-v0.76.8`, commit `afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99`), MIT License. The macOS package bundles the official pinned release archive for Apple silicon, checked against the SHA-256 in `cua-driver.pin.json`. Its `LICENSE` and `THIRD_PARTY_NOTICES.md` are copied into the app's `Contents/Resources/`.
+- **cua-driver 0.77.1** (upstream tag `cua-driver-rs-v0.77.1`, commit `d1e7dc7e4111cf2eaab6a021a9e7ea72574e6558`), MIT License. The macOS package bundles the official pinned release archive for Apple silicon, checked against the SHA-256 in `cua-driver.pin.json`. Its `LICENSE` and `THIRD_PARTY_NOTICES.md` are copied into the app's `Contents/Resources/`.
 
 ## Font
 

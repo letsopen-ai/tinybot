@@ -70,6 +70,14 @@ v7 §5.2 and §7.3.
   Access. The state is checked without raising any macOS prompt, behind the
   same injectable permission interface used by tests.
 
+## Deferred: approval per bot and computer
+
+The Off/Ask/Allow choice exists only for connector tools; computer tools do not
+use it. A computer tool is allowed whenever the bot may use that computer and
+that computer's local switches and deny lists permit the call. Asking for
+approval separately for each bot and each computer is deferred for v1 under the
+owner's “keep local permissions simple” decision.
+
 ## Consequences
 
 Turning Files or Commands on allows broad local access until the user lists

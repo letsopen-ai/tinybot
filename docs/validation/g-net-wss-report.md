@@ -50,6 +50,15 @@ cd spikes/g-net-wss/node && cargo test --test e2e_workerd_hub -- --nocapture --t
 | 10 | Live outbound WSS over TCP 443 through active Clash stack (HTTP CONNECT, SOCKS5, TUN) | **PASS** | Live `wss://echo.websocket.org` round-trip succeeded over Clash HTTP `CONNECT` (`1598 ms` / `372 ms` RTT), Clash SOCKS5 (`1857 ms` / `469 ms` RTT), and direct via Clash TUN `utun5` (`991 ms` / `505 ms` RTT). |
 | 11 | Multi-hour Clash stability & macOS wake-from-sleep soak on custom Cloudflare domain | **NEEDS OWNER LIVE SOAK** | Requires deploying `HubDO` to the owner's Cloudflare custom domain (`DOMAIN-SUFFIX,<domain>,PROXY`) and running a sleep/wake cycle on a personal MacBook/Windows host. |
 
+### 2.1 Test rerun (2026-12-19)
+
+`spikes/g-net-wss/node/tests/node_unit_and_tls.rs` stopped compiling after
+`Frame::Call` gained the optional `bot_name` field. The three test frame
+literals now set `bot_name: None`. Reran
+`cd spikes/g-net-wss/node && cargo test --lib --test node_unit_and_tls`: all
+5 tests passed (2 library unit tests and 3 `node_unit_and_tls` integration
+tests). The spike remains outside CI.
+
 ---
 
 ## 3. WebSocket Single-Message Ceiling Findings (Resolving v7 §6.5 `[Needs verification]`)

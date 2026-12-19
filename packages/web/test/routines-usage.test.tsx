@@ -149,6 +149,22 @@ function sampleRoutines(): ApiRoutine[] {
       createdAt: 4,
     },
     {
+      id: "rt_offline_machine",
+      botId: "bot_1",
+      name: "Studio note",
+      schedule: { kind: "daily", time: "10:00" },
+      scheduleText: "every day at 10:00 (UTC)",
+      timeZone: "UTC",
+      prompt: "Write the note on the studio computer.",
+      enabled: true,
+      nextRunAt: Date.parse("2026-12-19T10:00:00Z"),
+      lastRunAt: Date.parse("2026-12-18T10:00:00Z"),
+      lastOutcome: "skipped_machine_offline",
+      lastReason: "Mac mini was offline",
+      sessionId: null,
+      createdAt: 5,
+    },
+    {
       id: "rt_paused",
       botId: "bot_1",
       name: "Paused task",
@@ -268,6 +284,9 @@ describe("live routines screen", () => {
     expect(within(upcoming).getByText(/Next run:/)).toBeTruthy();
     expect(within(sheet).getAllByText("Paused").length).toBeGreaterThan(0);
     expect(within(sheet).getByText(/Skipped · .* — missed by more than an hour/)).toBeTruthy();
+    expect(
+      within(sheet).getByText(/Last result: Finished, but Mac mini was offline · .*/),
+    ).toBeTruthy();
     expect(within(sheet).getByRole("button", { name: "Resume Paused task" })).toBeTruthy();
 
     // Create a weekdays routine with the browser's time zone default.

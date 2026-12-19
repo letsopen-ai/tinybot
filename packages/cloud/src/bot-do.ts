@@ -222,6 +222,12 @@ function parseUsageSnapshot(raw: string | null): UsageRecordSnapshot | null {
   }
 }
 
+function routineOfflineReason(names: readonly string[]): string {
+  if (names.length === 1) return `${names[0]} was offline`;
+  if (names.length === 2) return `${names[0]} and ${names[1]} were offline`;
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]} were offline`;
+}
+
 function own(object: object, key: string): unknown {
   return Object.prototype.hasOwnProperty.call(object, key)
     ? (object as Record<string, unknown>)[key]
@@ -376,7 +382,7 @@ export class BotDO extends DurableObject<Env> {
         runId: string | null;
         callId: string;
         toolName: string;
-        status: "started" | "finished" | "error";
+        status: "started" | "finished" | "error" | "skipped_machine_offline";
         output?: string;
         machineName?: string;
       }) => this.#recordToolCall(input),
@@ -1084,10 +1090,20 @@ export class BotDO extends DurableObject<Env> {
     runId: string | null;
     callId: string;
     toolName: string;
-    status: "started" | "finished" | "error";
+    status: "started" | "finished" | "error" | "skipped_machine_offline";
     output?: string;
     machineName?: string;
   }): void {
+    if (input.status === "skipped_machine_offline" && input.runId) {
+      const duplicate = this.ctx.storage.sql
+        .exec<{ id: number }>(
+          "SELECT id FROM bot_tool_calls WHERE run_id = ? AND call_id = ? AND status = 'skipped_machine_offline' LIMIT 1",
+          input.runId,
+          input.callId,
+        )
+        .toArray()[0];
+      if (duplicate) return;
+    }
     const createdAt = this.#now();
     this.ctx.storage.sql.exec(
       "INSERT INTO bot_tool_calls (run_id, call_id, tool_name, status, output, machine_name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -1395,9 +1411,14 @@ export class BotDO extends DurableObject<Env> {
         routineId: String(input.routineId ?? ""),
         sessionId: typeof input.sessionId === "string" ? input.sessionId : null,
         scheduledFor: Number(input.scheduledFor ?? 0),
-        status: input.status === "started" || input.status === "finished" || input.status === "failed" || input.status === "skipped"
-          ? input.status
-          : "started",
+        status:
+          input.status === "started" ||
+          input.status === "finished" ||
+          input.status === "failed" ||
+          input.status === "skipped" ||
+          input.status === "skipped_machine_offline"
+            ? input.status
+            : "started",
         ...(typeof input.runId === "string" ? { runId: input.runId } : {}),
         ...(typeof input.reason === "string" ? { reason: input.reason } : {}),
       });
@@ -1539,9 +1560,24 @@ export class BotDO extends DurableObject<Env> {
     }
   }
 
+  #routineSkippedMachines(runId: string): string[] {
+    const rows = this.ctx.storage.sql
+      .exec<{ machine_name: string | null }>(
+        "SELECT machine_name FROM bot_tool_calls WHERE run_id = ? AND status = 'skipped_machine_offline' ORDER BY id ASC",
+        runId,
+      )
+      .toArray();
+    const names: string[] = [];
+    for (const row of rows) {
+      const name = (row.machine_name ?? "").trim();
+      if (name && !names.includes(name)) names.push(name);
+    }
+    return names;
+  }
+
   async #reportRoutineOutcome(
     run: RunRow,
-    status: "finished" | "failed" | "skipped",
+    status: "finished" | "failed" | "skipped" | "skipped_machine_offline",
     reason: string | null,
   ): Promise<void> {
     if (!run.routine_id || !run.routine_occurrence_key) return;
@@ -2504,7 +2540,17 @@ export class BotDO extends DurableObject<Env> {
           text: message.text,
           message,
         });
-        await this.#reportRoutineOutcome(run, "finished", null);
+        const skippedMachines =
+          run.origin === "routine" ? this.#routineSkippedMachines(run.id) : [];
+        if (skippedMachines.length > 0) {
+          await this.#reportRoutineOutcome(
+            run,
+            "skipped_machine_offline",
+            routineOfflineReason(skippedMachines),
+          );
+        } else {
+          await this.#reportRoutineOutcome(run, "finished", null);
+        }
         return;
       } catch {
         const reason = "The reply could not be saved.";

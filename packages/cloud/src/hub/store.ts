@@ -305,7 +305,8 @@ export type RoutineOccurrenceStatus =
   | "started"
   | "finished"
   | "failed"
-  | "skipped";
+  | "skipped"
+  | "skipped_machine_offline";
 
 export interface RoutineOccurrenceRecord {
   occurrenceKey: string;
@@ -854,7 +855,10 @@ function rowToModelConnection(row: ModelConnectionRow): ModelConnectionRecord {
 
 function rowToRoutine(row: RoutineRow): RoutineRecord {
   const lastOutcome =
-    row.last_outcome === "finished" || row.last_outcome === "failed" || row.last_outcome === "skipped"
+    row.last_outcome === "finished" ||
+    row.last_outcome === "failed" ||
+    row.last_outcome === "skipped" ||
+    row.last_outcome === "skipped_machine_offline"
       ? row.last_outcome
       : null;
   return {
@@ -3283,7 +3287,7 @@ export class HubStore {
     occurrenceKey: string;
     routineId?: string;
     runId?: string;
-    status: "finished" | "failed" | "skipped";
+    status: "finished" | "failed" | "skipped" | "skipped_machine_offline";
     reason?: string | null;
   }): RoutineRecord | null {
     return this.tx(() => {
