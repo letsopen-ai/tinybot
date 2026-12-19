@@ -57,7 +57,7 @@ export interface ToolDeps extends RoutineToolDeps {
     runId: string | null;
     callId: string;
     toolName: string;
-    status: "started" | "finished" | "error";
+    status: "started" | "finished" | "error" | "skipped_machine_offline";
     output?: string;
     machineName?: string;
   }): void;

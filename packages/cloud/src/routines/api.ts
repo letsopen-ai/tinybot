@@ -3,10 +3,20 @@ import type { RoutineRecord } from "../hub/store";
 import { describeNextRun, describeRoutineSchedule } from "./schedule";
 
 export function normalizedLastOutcome(record: RoutineRecord): ApiRoutineOutcome | null {
-  if (record.lastOutcome === "finished" || record.lastOutcome === "failed" || record.lastOutcome === "skipped") {
+  if (
+    record.lastOutcome === "finished" ||
+    record.lastOutcome === "failed" ||
+    record.lastOutcome === "skipped" ||
+    record.lastOutcome === "skipped_machine_offline"
+  ) {
     return record.lastOutcome;
   }
-  if (record.lastStatus === "finished" || record.lastStatus === "failed" || record.lastStatus === "skipped") {
+  if (
+    record.lastStatus === "finished" ||
+    record.lastStatus === "failed" ||
+    record.lastStatus === "skipped" ||
+    record.lastStatus === "skipped_machine_offline"
+  ) {
     return record.lastStatus;
   }
   return null;
@@ -44,5 +54,10 @@ export function routineToolText(record: RoutineRecord): string {
 }
 
 export function isRoutineOutcome(value: unknown): value is ApiRoutineOutcome {
-  return value === "finished" || value === "failed" || value === "skipped";
+  return (
+    value === "finished" ||
+    value === "failed" ||
+    value === "skipped" ||
+    value === "skipped_machine_offline"
+  );
 }

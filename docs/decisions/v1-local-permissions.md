@@ -70,6 +70,14 @@ v7 §5.2 and §7.3.
   Access. The state is checked without raising any macOS prompt, behind the
   same injectable permission interface used by tests.
 
+## Deferred: approval per bot and computer
+
+Asking for approval separately for each bot and each computer is deferred for
+v1. Under the owner's “keep local permissions simple” decision, the existing
+Off/Ask/Allow choice stays at the bot level and the local Files, Commands,
+Screen, Codex and Claude switches stay on each computer; a per-bot × per-computer
+approval prompt is not added in v1.
+
 ## Consequences
 
 Turning Files or Commands on allows broad local access until the user lists

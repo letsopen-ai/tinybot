@@ -813,7 +813,7 @@ export class HubDO extends DurableObject<Env> {
     occurrenceKey: string;
     routineId?: string;
     runId?: string;
-    status: "finished" | "failed" | "skipped";
+    status: "finished" | "failed" | "skipped" | "skipped_machine_offline";
     reason?: string | null;
   }): Promise<RoutineRecord | null> {
     const routine = this.store.finishRoutineOccurrence(input);
