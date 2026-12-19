@@ -50,10 +50,12 @@ The zip contains:
   result
 - `machine-notes.json`: computer notes with their computer and authoring bot
 
-Secrets, device data, connection keys and tokens are never included. The export
-also does not include model connection settings or keys, connector settings or
-secrets, usage records and limits, action history, the computer registry or
-tool cache, or the Mac's local settings, pairing key and audit log.
+Shown images are named in chat transcripts with their caption and image id, but
+their image files are **not included** in the export. Secrets, device data,
+connection keys and tokens are never included. The export also does not include
+model connection settings or keys, connector settings or secrets, usage records
+and limits, action history, the computer registry or tool cache, shown image
+files, or the Mac's local settings, pairing key and audit log.
 
 **There is no restore or import feature.** The code has an export download only;
 there is no route or screen that reads a zip back into tinyBot. Treat the export

@@ -12,6 +12,8 @@ import {
 import type { ApiEvent, ApiHistory, ApiSendResult } from "@tinybot/protocol";
 import type { Env } from "../src/env";
 import type { BotDO } from "../src/bot-do";
+import { handleApi } from "../src/api";
+import worker from "../src/index";
 import { handleMachineApi, handleMachinePublic } from "../src/machines";
 import { assembleMachineTools, sanitizeToolsForBroker, type BrokerMachine } from "../src/broker/model";
 import { setModelFetchForTests } from "../src/models/connections";
@@ -1807,5 +1809,624 @@ describe("Machine tool union assembly", () => {
     });
     expect(collision.map((entry) => entry.name)).toContain("computer_current_time");
     expect(collision.map((entry) => entry.name)).not.toContain("current_time");
+  });
+});
+
+
+const SHOWN_PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/l8K0WQAAAABJRU5ErkJggg==";
+
+const SSE_ENCODER = new TextEncoder();
+function sseChunk(delta: Record<string, unknown>, finishReason: string | null = null): string {
+  return `data: ${JSON.stringify({
+    id: "chatcmpl-test",
+    object: "chat.completion.chunk",
+    created: Math.floor(Date.now() / 1000),
+    model: "bot-model",
+    choices: [{ index: 0, delta, finish_reason: finishReason }],
+  })}\n\n`;
+}
+function sseText(text: string): Response {
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(SSE_ENCODER.encode(sseChunk({ role: "assistant" })));
+        controller.enqueue(SSE_ENCODER.encode(sseChunk({ content: text })));
+        controller.enqueue(SSE_ENCODER.encode(sseChunk({}, "stop")));
+        controller.enqueue(SSE_ENCODER.encode("data: [DONE]\n\n"));
+        controller.close();
+      },
+    }),
+    { status: 200, headers: { "content-type": "text/event-stream" } },
+  );
+}
+function sseToolCalls(calls: Array<{ id: string; name: string; args: string }>): Response {
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(SSE_ENCODER.encode(sseChunk({ role: "assistant" })));
+        for (let index = 0; index < calls.length; index += 1) {
+          const call = calls[index]!;
+          controller.enqueue(
+            SSE_ENCODER.encode(
+              sseChunk({
+                tool_calls: [
+                  {
+                    index,
+                    id: call.id,
+                    type: "function",
+                    function: { name: call.name, arguments: call.args },
+                  },
+                ],
+              }),
+            ),
+          );
+        }
+        controller.enqueue(SSE_ENCODER.encode(sseChunk({}, "tool_calls")));
+        controller.enqueue(SSE_ENCODER.encode("data: [DONE]\n\n"));
+        controller.close();
+      },
+    }),
+    { status: 200, headers: { "content-type": "text/event-stream" } },
+  );
+}
+
+async function setupCustomImageBot(name: string): Promise<{
+  hub: ReturnType<typeof hubStub>;
+  botId: string;
+  sessionId: string;
+  stub: BotRpc;
+  rawStub: ReturnType<typeof env.BOT.get>;
+}> {
+  const hub = hubStub("hub");
+  const botId = `bot_${name}`;
+  const sessionId = `sess_${name}`;
+  await hub.upsertModelConnection({
+    id: "custom_openai",
+    kind: "custom_openai",
+    label: "Custom OpenAI-compatible API",
+    configJson: JSON.stringify({
+      baseUrl: "https://llm.example.test/v1",
+      modelId: "conn-model",
+    }),
+    status: "key_stored",
+  });
+  await hub.createBot({
+    id: botId,
+    name: `Bot ${name}`,
+    modelConnectionId: "custom_openai",
+    modelId: "bot-model",
+  });
+  await hub.createSession({ id: sessionId, botId, title: "Chat" });
+  const rawStub = env.BOT.get(env.BOT.idFromName(botId));
+  const stub = rawStub as unknown as BotRpc;
+  await runInDurableObject(rawStub as never, async (bot: BotDO) => {
+    await bot.ensureSession(botId, sessionId, "Chat");
+  });
+  return { hub, botId, sessionId, stub, rawStub };
+}
+
+async function runShowImageFlow(
+  s: { botId: string; sessionId: string; stub: BotRpc; rawStub: ReturnType<typeof env.BOT.get> },
+  caption = "Calculator window",
+  finalText = "Here is the screenshot you asked for.",
+): Promise<{
+  runId: string;
+  history: ApiHistory;
+  image: NonNullable<ApiHistory["messages"][number]["images"]>[number];
+  postBodies: string[];
+  imageData: string;
+}> {
+  const identity = await generateIdentity();
+  const pair = await pairMachine(identity, "show-mac");
+  const imageData = SHOWN_PNG;
+  const node = await connectNode(identity, pair.machine_id, { tools: [SCREENSHOT] }, (frame) => {
+    node.result({
+      id: frame.id,
+      mcp: {
+        jsonrpc: "2.0",
+        id: frame.id,
+        result: {
+          content: [
+            { type: "text", text: "Captured the Calculator window." },
+            { type: "image", data: imageData, mimeType: "image/png" },
+          ],
+        },
+      },
+    });
+  });
+  const postBodies: string[] = [];
+  let postCount = 0;
+  const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const request = input instanceof Request ? input.clone() : new Request(input, init);
+    const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname.endsWith("/models")) {
+      return Response.json({ data: [{ id: "conn-model" }] });
+    }
+    const rawBody = await request.text();
+    postCount += 1;
+    postBodies.push(rawBody);
+    if (postCount === 1) {
+      return sseToolCalls([{ id: "shot_1", name: "cua_screenshot", args: "{}" }]);
+    }
+    if (postCount === 2) {
+      const body = JSON.parse(rawBody) as {
+        messages?: Array<{ role?: string; content?: unknown }>;
+      };
+      const toolText = (body.messages ?? [])
+        .filter((message) => message.role === "tool")
+        .map((message) =>
+          typeof message.content === "string" ? message.content : JSON.stringify(message.content),
+        )
+        .join("\n");
+      const id = /img_[0-9a-f-]+/i.exec(toolText)?.[0];
+      expect(id, "the tool result should show the image id to the model").toBeTruthy();
+      return sseToolCalls([
+        {
+          id: "show_1",
+          name: "show_image",
+          args: JSON.stringify({ id, caption }),
+        },
+      ]);
+    }
+    return sseText(finalText);
+  }) as typeof fetch;
+  setModelFetchForTests(mockFetch);
+
+  const result = await s.stub.sendMessage({
+    botId: s.botId,
+    sessionId: s.sessionId,
+    sessionTitle: "Chat",
+    text: "Open Calculator and send me a screenshot",
+  });
+  expect(result.accepted).toBe(true);
+  if (!result.accepted) throw new Error("send was refused");
+  const run = result.run;
+  await waitUntil(
+    async () =>
+      (await s.stub.listEvents(s.botId, 0)).some(
+        (event) =>
+          event.type === "run.finished" && event.runId === run.id && event.status === "done",
+      ),
+    10000,
+  );
+  const history = await s.stub.getHistory(
+    s.botId,
+    (await hubStub("hub").getSession(s.sessionId))!,
+  );
+  const assistant = [...history.messages]
+    .reverse()
+    .find((message) => message.role === "assistant" && message.runId === run.id);
+  expect(assistant?.images).toHaveLength(1);
+  return {
+    runId: run.id,
+    history,
+    image: assistant!.images![0]!,
+    postBodies,
+    imageData,
+  };
+}
+
+describe("shown images in chat", () => {
+  it("stores a screenshot only after show_image and serves it from the bot endpoint", async () => {
+    const s = await setupCustomImageBot("shown");
+    const flow = await runShowImageFlow(s);
+    expect(flow.image).toMatchObject({
+      mimeType: "image/png",
+      width: 1,
+      height: 1,
+      caption: "Calculator window",
+      source: "computer",
+      sourceLabel: "show-mac",
+    });
+    expect(flow.history.messages.at(-1)?.text).toBe("Here is the screenshot you asked for.");
+    // The model sees the id next to the picture it can view.
+    expect(flow.postBodies[1]).toContain("image id: img_");
+    expect(flow.postBodies[1]).toContain("data:image/png;base64,");
+
+    const url = `https://hub.example.test/api/bots/${s.botId}/images/${flow.image.id}`;
+    const response = await handleApi(new Request(url), testEnv, ctx, { deviceId: "dev_test" });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("image/png");
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(response.headers.get("content-security-policy")).toContain("sandbox");
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const expected = Uint8Array.from(atob(flow.imageData), (char) => char.charCodeAt(0));
+    expect([...bytes]).toEqual([...expected]);
+
+    const signedOut = await worker.fetch!(
+      new Request(url) as unknown as Parameters<NonNullable<typeof worker.fetch>>[0],
+      testEnv,
+      ctx,
+    );
+    expect(signedOut.status).toBe(401);
+
+    const unknown = await handleApi(
+      new Request(`https://hub.example.test/api/bots/${s.botId}/images/img_missing`),
+      testEnv,
+      ctx,
+      { deviceId: "dev_test" },
+    );
+    expect(unknown.status).toBe(404);
+
+    const events = JSON.stringify(await s.stub.listEvents(s.botId, 0));
+    expect(events).not.toContain(flow.imageData);
+    expect(events).not.toContain("base64");
+    const calls = JSON.stringify(await s.stub.getToolCalls(s.botId));
+    expect(calls).not.toContain(flow.imageData);
+    expect(calls).not.toContain("data:image");
+    const stored = await runInDurableObject(s.rawStub as never, async (bot: BotDO, state) => {
+      const session = state.storage.sql
+        .exec<{ pi_id: string }>("SELECT pi_id FROM bot_sessions LIMIT 1")
+        .toArray()[0]!;
+      void bot;
+      return JSON.stringify(bot.pi.session(session.pi_id).messages());
+    });
+    expect(stored).not.toContain(flow.imageData);
+    expect(stored).not.toContain("data:image");
+    expect(await botStorageContains(s.rawStub, flow.imageData)).toBe(false);
+
+    // Deleting the chat removes the stored image too.
+    await runInDurableObject(s.rawStub as never, async (bot: BotDO) => {
+      await bot.deleteSession(s.botId, s.sessionId);
+    });
+    const afterDelete = await handleApi(new Request(url), testEnv, ctx, { deviceId: "dev_test" });
+    expect(afterDelete.status).toBe(404);
+  });
+
+  it("keeps the image for show_image but sends no image bytes to a text-only model", async () => {
+    const s = await setupCustomImageBot("text_only");
+    await runInDurableObject(s.rawStub as never, async (bot: BotDO) => {
+      await bot.setModelImageSupportForTests(false);
+    });
+    const flow = await runShowImageFlow(s, "Only a caption");
+    expect(flow.image.caption).toBe("Only a caption");
+    expect(flow.postBodies[1]).not.toContain("data:image/png;base64,");
+    expect(flow.postBodies[1]).not.toContain(flow.imageData);
+    expect(flow.postBodies[1]).toContain("call show_image with this id");
+    const response = await handleApi(
+      new Request(`https://hub.example.test/api/bots/${s.botId}/images/${flow.image.id}`),
+      testEnv,
+      ctx,
+      { deviceId: "dev_test" },
+    );
+    expect(response.status).toBe(200);
+  });
+
+  it("ends an image-only reply normally when show_image is the only output", async () => {
+    const s = await setupCustomImageBot("image_only_reply");
+    const flow = await runShowImageFlow(s, "Only the image", "");
+    expect(flow.history.messages.at(-1)?.text).toBe("");
+    expect(flow.history.messages.at(-1)?.images).toHaveLength(1);
+    const finished = (await s.stub.listEvents(s.botId, 0)).find(
+      (event) => event.type === "run.finished" && event.runId === flow.runId,
+    );
+    expect(finished && finished.type === "run.finished" ? finished.status : null).toBe("done");
+  });
+
+  it("handles unknown, evicted and repeated ids and bounds stored images", async () => {
+    const s = await setupCustomImageBot("limits");
+    const runId = "run_image_limits";
+    await runInDurableObject(s.rawStub as never, async (_bot: BotDO, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO bot_runs
+           (id, bot_id, session_id, session_title, operation_id, status, paused,
+            started_at, updated_at, usage_before_json, connection_id, connection_kind,
+            model_id, timezone, origin)
+         VALUES (?, ?, ?, 'Chat', 'op', 'done', 0, 1000, 1000, '{}', '', 'custom_openai',
+                 'bot-model', 'UTC', 'chat')`,
+        runId,
+        s.botId,
+        s.sessionId,
+      );
+    });
+
+    const show = (callId: string, imageId: string, caption?: string) =>
+      runInDurableObject(s.rawStub as never, async (bot: BotDO) =>
+        bot.showImageForTests({
+          callId,
+          runId,
+          sessionId: s.sessionId,
+          imageId,
+          ...(caption ? { caption } : {}),
+        }),
+      );
+    const register = async (n: number) => {
+      const id = await runInDurableObject(s.rawStub as never, async (bot: BotDO) => {
+        const result = await bot.registerRunImageForTests({
+          runId,
+          sessionId: s.sessionId,
+          data: SHOWN_PNG,
+          mimeType: "image/png",
+          source: "connector",
+          sourceLabel: `connector-${n}`,
+        });
+        return result.ok ? result.image.id : "";
+      });
+      expect(id).toBeTruthy();
+      return id;
+    };
+
+    const first = await register(1);
+    const firstShow = await show("call_show_1", first);
+    expect(firstShow.ok).toBe(true);
+    const repeated = await show("call_show_1", first);
+    expect(repeated.ok).toBe(true);
+    expect(repeated.text).toContain("already");
+    const replay = await show("call_show_1", first);
+    expect(replay.ok).toBe(true);
+    expect(
+      await (async () => {
+        const events = await s.stub.listEvents(s.botId, 0);
+        return events.filter((event) => event.type === "run.image").length;
+      })(),
+    ).toBe(1);
+    const sameImage = await show("call_show_same_image", first);
+    expect(sameImage.ok).toBe(true);
+    expect(sameImage.text).toContain("already in this reply");
+    const rowsAfterSame = await runInDurableObject(
+      s.rawStub as never,
+      async (_bot: BotDO, state) =>
+        state.storage.sql
+          .exec<{ count: number }>("SELECT COUNT(*) AS count FROM bot_images WHERE run_id = ?", runId)
+          .toArray()[0]!.count,
+    );
+    expect(rowsAfterSame).toBe(1);
+
+    const unknown = await show("call_show_unknown", "img_missing");
+    expect(unknown.ok).toBe(false);
+    expect(unknown.text).toMatch(/no longer available|new screenshot/i);
+
+    for (let index = 2; index <= 9; index += 1) await register(index);
+    const evicted = await show("call_show_evicted", first);
+    expect(evicted.ok).toBe(false);
+    expect(evicted.text).toMatch(/no longer available/i);
+
+    const limitRunId = "run_image_reply_limit";
+    await runInDurableObject(s.rawStub as never, async (bot: BotDO, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO bot_runs
+           (id, bot_id, session_id, session_title, operation_id, status, paused,
+            started_at, updated_at, usage_before_json, connection_id, connection_kind,
+            model_id, timezone, origin)
+         VALUES (?, ?, ?, 'Chat', 'op', 'done', 0, 1000, 1000, '{}', '', 'custom_openai',
+                 'bot-model', 'UTC', 'chat')`,
+        limitRunId,
+        s.botId,
+        s.sessionId,
+      );
+      await bot.setImageLimitsForTests({ maxPerReply: 2, maxTotalBytes: 10_000 });
+    });
+    const registerLimit = async (n: number) => {
+      const id = await runInDurableObject(s.rawStub as never, async (bot: BotDO) => {
+        const result = await bot.registerRunImageForTests({
+          runId: limitRunId,
+          sessionId: s.sessionId,
+          data: SHOWN_PNG,
+          mimeType: "image/png",
+          source: "connector",
+          sourceLabel: `limit-${n}`,
+        });
+        return result.ok ? result.image.id : "";
+      });
+      expect(id).toBeTruthy();
+      return id;
+    };
+    const showLimit = (callId: string, imageId: string) =>
+      runInDurableObject(s.rawStub as never, async (bot: BotDO) =>
+        bot.showImageForTests({
+          callId,
+          runId: limitRunId,
+          sessionId: s.sessionId,
+          imageId,
+        }),
+      );
+    const a = await registerLimit(20);
+    const b = await registerLimit(21);
+    const c = await registerLimit(22);
+    expect((await showLimit("call_limit_a", a)).ok).toBe(true);
+    expect((await showLimit("call_limit_b", b)).ok).toBe(true);
+    const third = await showLimit("call_limit_c", c);
+    expect(third.ok).toBe(false);
+    expect(third.text).toMatch(/at most 2 images/i);
+
+    // Replay after a restart reuses the stored row and never shows it twice.
+    const before = await runInDurableObject(s.rawStub as never, async (_bot: BotDO, state) =>
+      state.storage.sql
+        .exec<{ count: number }>("SELECT COUNT(*) AS count FROM bot_images")
+        .toArray()[0]!.count,
+    );
+    const freshRaw = await restartBotDo(s.rawStub, s.botId);
+    const replayed = await runInDurableObject(freshRaw as never, async (bot: BotDO) =>
+      bot.showImageForTests({
+        callId: "call_show_1",
+        runId,
+        sessionId: s.sessionId,
+        imageId: first,
+      }),
+    );
+    expect(replayed.ok).toBe(true);
+    const after = await runInDurableObject(freshRaw as never, async (_bot: BotDO, state) =>
+      state.storage.sql
+        .exec<{ count: number }>("SELECT COUNT(*) AS count FROM bot_images")
+        .toArray()[0]!.count,
+    );
+    expect(after).toBe(before);
+  });
+
+  it("removes the oldest stored image when the bot reaches its byte budget", async () => {
+    const s = await setupCustomImageBot("budget");
+    const runId = "run_image_budget";
+    await runInDurableObject(s.rawStub as never, async (bot: BotDO, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO bot_runs
+           (id, bot_id, session_id, session_title, operation_id, status, paused,
+            started_at, updated_at, usage_before_json, connection_id, connection_kind,
+            model_id, timezone, origin)
+         VALUES (?, ?, ?, 'Chat', 'op', 'done', 0, 1000, 1000, '{}', '', 'custom_openai',
+                 'bot-model', 'UTC', 'chat')`,
+        runId,
+        s.botId,
+        s.sessionId,
+      );
+      await bot.setImageLimitsForTests({ maxPerReply: 4, maxTotalBytes: 150 });
+    });
+    const ids: string[] = [];
+    for (let index = 0; index < 3; index += 1) {
+      const id = await runInDurableObject(s.rawStub as never, async (bot: BotDO) => {
+        const registered = await bot.registerRunImageForTests({
+          runId,
+          sessionId: s.sessionId,
+          data: SHOWN_PNG,
+          mimeType: "image/png",
+          source: "computer",
+          sourceLabel: "mbp",
+        });
+        return registered.ok ? registered.image.id : "";
+      });
+      ids.push(id);
+      const shown = await runInDurableObject(s.rawStub as never, async (bot: BotDO) =>
+        bot.showImageForTests({
+          callId: `call_budget_${index}`,
+          runId,
+          sessionId: s.sessionId,
+          imageId: id,
+        }),
+      );
+      expect(shown.ok).toBe(true);
+    }
+    const stored = await runInDurableObject(s.rawStub as never, async (_bot: BotDO, state) =>
+      state.storage.sql
+        .exec<{ id: string; byte_length: number; data: ArrayBuffer | null }>(
+          "SELECT id, byte_length, data FROM bot_images ORDER BY created_at ASC, rowid ASC",
+        )
+        .toArray(),
+    );
+    expect(stored).toHaveLength(3);
+    expect(stored.map((row) => row.id)).toEqual(ids);
+    expect(stored[0]).toMatchObject({ id: ids[0], byte_length: 0, data: null });
+    expect(stored[1]?.data).not.toBeNull();
+    expect(stored[2]?.data).not.toBeNull();
+    expect(await botStorageContains(s.rawStub, SHOWN_PNG)).toBe(false);
+
+    // The tombstone still appears in history, and the endpoint says it is gone.
+    await runInDurableObject(s.rawStub as never, async (_bot: BotDO, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO bot_messages
+           (id, session_id, role, text, rich_json, outcome_json, run_id, created_at)
+         VALUES ('msg_budget', ?, 'assistant', '', NULL, NULL, ?, 2000)`,
+        s.sessionId,
+        runId,
+      );
+      state.storage.sql.exec(
+        "UPDATE bot_images SET message_id = 'msg_budget' WHERE run_id = ?",
+        runId,
+      );
+    });
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    const reply = history.messages.find((message) => message.id === "msg_budget");
+    expect(reply?.text).toBe("");
+    expect(reply?.images?.map((image) => image.id)).toEqual(ids);
+    const gone = await handleApi(
+      new Request(`https://hub.example.test/api/bots/${s.botId}/images/${ids[0]}`),
+      testEnv,
+      ctx,
+      { deviceId: "dev_test" },
+    );
+    expect(gone.status).toBe(404);
+    const kept = await handleApi(
+      new Request(`https://hub.example.test/api/bots/${s.botId}/images/${ids[1]}`),
+      testEnv,
+      ctx,
+      { deviceId: "dev_test" },
+    );
+    expect(kept.status).toBe(200);
+  });
+
+  it("rolls back image removal when the insert fails", async () => {
+    const s = await setupCustomImageBot("rollback");
+    const runId = "run_image_rollback";
+    await runInDurableObject(s.rawStub as never, async (bot: BotDO, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO bot_runs
+           (id, bot_id, session_id, session_title, operation_id, status, paused,
+            started_at, updated_at, usage_before_json, connection_id, connection_kind,
+            model_id, timezone, origin)
+         VALUES (?, ?, ?, 'Chat', 'op', 'done', 0, 1000, 1000, '{}', '', 'custom_openai',
+                 'bot-model', 'UTC', 'chat')`,
+        runId,
+        s.botId,
+        s.sessionId,
+      );
+      await bot.setImageLimitsForTests({ maxPerReply: 4, maxTotalBytes: 140 });
+    });
+    const registerAndShow = async (n: number) => {
+      const id = await runInDurableObject(s.rawStub as never, async (bot: BotDO) => {
+        const registered = await bot.registerRunImageForTests({
+          runId,
+          sessionId: s.sessionId,
+          data: SHOWN_PNG,
+          mimeType: "image/png",
+          source: "computer",
+          sourceLabel: "mbp",
+        });
+        return registered.ok ? registered.image.id : "";
+      });
+      const shown = await runInDurableObject(s.rawStub as never, async (bot: BotDO) =>
+        bot.showImageForTests({
+          callId: `call_rollback_${n}`,
+          runId,
+          sessionId: s.sessionId,
+          imageId: id,
+        }),
+      );
+      expect(shown.ok).toBe(true);
+      return id;
+    };
+    const first = await registerAndShow(1);
+    const second = await registerAndShow(2);
+    const third = await runInDurableObject(s.rawStub as never, async (bot: BotDO) => {
+      const registered = await bot.registerRunImageForTests({
+        runId,
+        sessionId: s.sessionId,
+        data: SHOWN_PNG,
+        mimeType: "image/png",
+        source: "computer",
+        sourceLabel: "mbp",
+      });
+      return registered.ok ? registered.image.id : "";
+    });
+    await runInDurableObject(s.rawStub as never, async (_bot: BotDO, state) => {
+      state.storage.sql.exec(`
+        CREATE TRIGGER fail_image_insert
+        BEFORE INSERT ON bot_images
+        WHEN NEW.call_id = 'call_force_fail'
+        BEGIN
+          SELECT RAISE(ABORT, 'forced sql detail');
+        END
+      `);
+    });
+    const failed = await runInDurableObject(s.rawStub as never, async (bot: BotDO) =>
+      bot.showImageForTests({
+        callId: "call_force_fail",
+        runId,
+        sessionId: s.sessionId,
+        imageId: third,
+      }),
+    );
+    expect(failed.ok).toBe(false);
+    expect(failed.text).toBe("The image could not be stored.");
+    expect(failed.text).not.toContain("forced");
+    const stored = await runInDurableObject(s.rawStub as never, async (_bot: BotDO, state) =>
+      state.storage.sql
+        .exec<{ id: string; byte_length: number; data: ArrayBuffer | null }>(
+          "SELECT id, byte_length, data FROM bot_images ORDER BY created_at ASC, rowid ASC",
+        )
+        .toArray(),
+    );
+    expect(stored).toHaveLength(2);
+    expect(stored.map((row) => row.id)).toEqual([first, second]);
+    expect(stored.every((row) => row.data !== null && row.byte_length > 0)).toBe(true);
   });
 });

@@ -17,6 +17,7 @@ import type {
   ApiMemory,
   ApiMemoryAction,
   ApiMemoryReceipt,
+  ApiImage,
   ApiMessage,
   ApiMessageOutcome,
   ApiApproval,
@@ -37,6 +38,16 @@ import {
   type SessionRecord,
 } from "./hub/store";
 import { buildSystemPrompt } from "./bot/system-prompt";
+import {
+  decodeImageBase64,
+  MAX_IMAGES_PER_BOT_BYTES,
+  MAX_IMAGES_PER_REPLY,
+  RunImageCache,
+  toApiImage,
+  type ImageMimeType,
+  type RegisterRunImageInput,
+  type RegisterRunImageResult,
+} from "./bot/images";
 import { validateReply, validateReplyClick } from "./bot/reply";
 import {
   createToolRegistry,
@@ -147,6 +158,40 @@ interface ToolCallRow extends Record<string, SqlStorageValue> {
   status: string;
   output: string | null;
   created_at: number;
+}
+
+interface ImageRow extends Record<string, SqlStorageValue> {
+  id: string;
+  session_id: string;
+  run_id: string;
+  message_id: string | null;
+  call_id: string;
+  mime_type: string;
+  width: number;
+  height: number;
+  byte_length: number;
+  caption: string | null;
+  source_kind: string;
+  source_label: string;
+  data: ArrayBuffer | null;
+  created_at: number;
+}
+
+interface StoredShownImage {
+  id: string;
+  mimeType: ImageMimeType;
+  width: number;
+  height: number;
+  caption?: string;
+  source: "computer" | "connector";
+  sourceLabel: string;
+  createdAt: number;
+  bytes: ArrayBuffer;
+}
+
+interface ImagePolicy {
+  maxPerReply: number;
+  maxTotalBytes: number;
 }
 
 interface ParkedToolRow extends Record<string, SqlStorageValue> {
@@ -339,6 +384,7 @@ export class BotDO extends DurableObject<Env> {
   readonly #tools: BotToolRegistry;
   readonly #broker: MachineBroker;
   readonly #connectors: ConnectorRuntime;
+  readonly #runImages = new RunImageCache();
   readonly #runTokens = new Map<string, string>();
   readonly #loops = new Map<string, Promise<void>>();
   readonly #runFailures = new Map<string, string>();
@@ -397,6 +443,15 @@ export class BotDO extends DurableObject<Env> {
       }) => this.#saveMemoryFromTool(input),
       forgetMemory: (input: { callId: string; id: string; runId: string; sessionId: string }) =>
         this.#forgetMemoryFromTool(input),
+      registerRunImage: (input: RegisterRunImageInput) => this.#runImages.add(input),
+      getRunImage: (runId: string, id: string) => this.#runImages.get(runId, id),
+      showImage: (input: {
+        callId: string;
+        runId: string;
+        sessionId: string;
+        imageId: string;
+        caption?: string;
+      }) => this.#showImageFromTool(input),
       createRoutineFromTool: (input: {
         callId: string;
         runId: string;
@@ -590,6 +645,30 @@ export class BotDO extends DurableObject<Env> {
         machine_name TEXT,
         created_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS bot_images (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        message_id TEXT,
+        call_id TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        width INTEGER NOT NULL,
+        height INTEGER NOT NULL,
+        byte_length INTEGER NOT NULL,
+        caption TEXT,
+        source_kind TEXT NOT NULL,
+        source_label TEXT NOT NULL,
+        data BLOB,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_bot_images_session
+        ON bot_images (session_id);
+      CREATE INDEX IF NOT EXISTS idx_bot_images_run
+        ON bot_images (run_id, created_at ASC);
+      CREATE INDEX IF NOT EXISTS idx_bot_images_message
+        ON bot_images (message_id, created_at ASC);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_bot_images_call
+        ON bot_images (run_id, call_id);
       CREATE TABLE IF NOT EXISTS bot_parked_tools (
         task_id INTEGER PRIMARY KEY,
         run_id TEXT NOT NULL,
@@ -890,6 +969,7 @@ export class BotDO extends DurableObject<Env> {
   async deleteSession(botId: string, sessionId: string): Promise<void> {
     void botId;
     await this.#ensureReady();
+    this.ctx.storage.sql.exec("DELETE FROM bot_images WHERE session_id = ?", sessionId);
     this.ctx.storage.sql.exec(
       "DELETE FROM bot_replies WHERE message_id IN (SELECT id FROM bot_messages WHERE session_id = ?)",
       sessionId,
@@ -940,11 +1020,13 @@ export class BotDO extends DurableObject<Env> {
   }
 
   #messageRow(row: MessageRow): ApiMessage {
+    const images = this.#imagesForMessage(row.id);
     return {
       id: row.id,
       sessionId: row.session_id,
       role: row.role as "user" | "assistant",
       text: row.text,
+      ...(images.length > 0 ? { images } : {}),
       ...(row.rich_json ? { rich: JSON.parse(row.rich_json) as unknown } : {}),
       ...(row.outcome_json ? { outcome: JSON.parse(row.outcome_json) as ApiMessageOutcome } : {}),
       ...(row.run_id ? { runId: row.run_id } : {}),
@@ -1379,6 +1461,303 @@ export class BotDO extends DurableObject<Env> {
   }
 
   // -------------------------------------------------------------------------
+  // Shown images
+  // -------------------------------------------------------------------------
+
+  #imagePolicy(): ImagePolicy {
+    const defaults: ImagePolicy = {
+      maxPerReply: MAX_IMAGES_PER_REPLY,
+      maxTotalBytes: MAX_IMAGES_PER_BOT_BYTES,
+    };
+    const raw = this.#getKv("image_limits_json");
+    if (!raw) return defaults;
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const maxPerReply =
+        typeof parsed.maxPerReply === "number" && Number.isFinite(parsed.maxPerReply)
+          ? Math.max(1, Math.floor(parsed.maxPerReply))
+          : defaults.maxPerReply;
+      const maxTotalBytes =
+        typeof parsed.maxTotalBytes === "number" && Number.isFinite(parsed.maxTotalBytes)
+          ? Math.max(1, Math.floor(parsed.maxTotalBytes))
+          : defaults.maxTotalBytes;
+      return { maxPerReply, maxTotalBytes };
+    } catch {
+      return defaults;
+    }
+  }
+
+  #imageRowToApi(row: {
+    id: string;
+    mime_type: string;
+    width: number;
+    height: number;
+    caption: string | null;
+    source_kind: string;
+    source_label: string;
+    created_at: number;
+  }): ApiImage {
+    return toApiImage({
+      id: row.id,
+      mimeType: (row.mime_type as ImageMimeType) ?? "image/png",
+      width: row.width,
+      height: row.height,
+      caption: row.caption,
+      source: row.source_kind === "connector" ? "connector" : "computer",
+      sourceLabel: row.source_label,
+      createdAt: row.created_at,
+    });
+  }
+
+  #imagesForMessage(messageId: string): ApiImage[] {
+    return this.ctx.storage.sql
+      .exec<ImageRow>(
+        `SELECT id, mime_type, width, height, caption, source_kind, source_label, created_at
+         FROM bot_images WHERE message_id = ? ORDER BY created_at ASC, rowid ASC`,
+        messageId,
+      )
+      .toArray()
+      .map((row) => this.#imageRowToApi(row));
+  }
+
+  #claimRunImages(runId: string, messageId: string): ApiImage[] {
+    this.ctx.storage.sql.exec(
+      "UPDATE bot_images SET message_id = ? WHERE run_id = ? AND message_id IS NULL",
+      messageId,
+      runId,
+    );
+    return this.#imagesForMessage(messageId);
+  }
+
+  #deleteRunImages(runId: string): void {
+    this.ctx.storage.sql.exec(
+      "DELETE FROM bot_images WHERE run_id = ? AND message_id IS NULL",
+      runId,
+    );
+  }
+
+  #freeImageSpace(incomingBytes: number, maxTotalBytes: number): void {
+    const rows = this.ctx.storage.sql
+      .exec<{ id: string; byte_length: number }>(
+        "SELECT id, byte_length FROM bot_images ORDER BY created_at ASC, rowid ASC",
+      )
+      .toArray();
+    let total = rows.reduce((sum, row) => sum + Math.max(0, row.byte_length), 0);
+    for (const row of rows) {
+      if (total + incomingBytes <= maxTotalBytes) break;
+      // Keep the small metadata row so history still shows the image and the
+      // chat can say it is no longer available. Only the bytes go.
+      this.ctx.storage.sql.exec(
+        "UPDATE bot_images SET data = NULL, byte_length = 0 WHERE id = ?",
+        row.id,
+      );
+      total -= Math.max(0, row.byte_length);
+    }
+  }
+
+  #normalizeCaption(value: string | undefined): string | undefined {
+    if (!value) return undefined;
+    const caption = value
+      .replace(/[\u0000-\u001f\u007f]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 200)
+      .trim();
+    return caption || undefined;
+  }
+
+  async #showImageFromTool(input: {
+    callId: string;
+    runId: string;
+    sessionId: string;
+    imageId: string;
+    caption?: string;
+  }): Promise<{ ok: boolean; text: string; image?: ApiImage }> {
+    const run = this.#runRow(input.runId);
+    if (!run) return { ok: false, text: "No active run." };
+    if (run.status === "stopping") {
+      return { ok: false, text: "Run was stopped; the image was not shown." };
+    }
+    const existing = this.ctx.storage.sql
+      .exec<ImageRow>(
+        "SELECT * FROM bot_images WHERE run_id = ? AND call_id = ? LIMIT 1",
+        input.runId,
+        input.callId,
+      )
+      .toArray()[0];
+    if (existing) {
+      return {
+        ok: true,
+        text: `Image ${existing.id} is already in this reply.`,
+        image: this.#imageRowToApi(existing),
+      };
+    }
+    const cached = this.#runImages.get(input.runId, input.imageId);
+    if (!cached) {
+      return {
+        ok: false,
+        text: `Image '${input.imageId}' is no longer available in this run (the bot restarted or the image was evicted). Take a new screenshot and call show_image with its new id.`,
+      };
+    }
+    // The same image can only appear once in a reply, whatever call id the
+    // model retries with. Check before evicting anything for space.
+    const alreadyShown = this.ctx.storage.sql
+      .exec<ImageRow>(
+        "SELECT * FROM bot_images WHERE run_id = ? AND id = ? LIMIT 1",
+        input.runId,
+        input.imageId,
+      )
+      .toArray()[0];
+    if (alreadyShown) {
+      return {
+        ok: true,
+        text: `Image ${alreadyShown.id} is already in this reply.`,
+        image: this.#imageRowToApi(alreadyShown),
+      };
+    }
+    const decoded = decodeImageBase64(cached.data);
+    if (!decoded.ok) {
+      return { ok: false, text: `Image '${input.imageId}' cannot be shown: ${decoded.error}` };
+    }
+    const policy = this.#imagePolicy();
+    const count =
+      this.ctx.storage.sql
+        .exec<{ count: number }>(
+          "SELECT COUNT(*) AS count FROM bot_images WHERE run_id = ?",
+          input.runId,
+        )
+        .toArray()[0]?.count ?? 0;
+    if (count >= policy.maxPerReply) {
+      return {
+        ok: false,
+        text: `At most ${policy.maxPerReply} images can be shown in one reply.`,
+      };
+    }
+    const caption = this.#normalizeCaption(input.caption);
+    const createdAt = this.#now();
+    try {
+      this.ctx.storage.transactionSync(() => {
+        this.#freeImageSpace(decoded.bytes.length, policy.maxTotalBytes);
+        this.ctx.storage.sql.exec(
+          `INSERT INTO bot_images
+             (id, session_id, run_id, message_id, call_id, mime_type, width, height,
+              byte_length, caption, source_kind, source_label, data, created_at)
+           VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          cached.id,
+          run.session_id,
+          run.id,
+          input.callId,
+          decoded.mimeType,
+          decoded.width,
+          decoded.height,
+          decoded.bytes.length,
+          caption ?? null,
+          cached.source,
+          cached.sourceLabel,
+          decoded.bytes,
+          createdAt,
+        );
+      });
+    } catch {
+      const duplicate = this.ctx.storage.sql
+        .exec<ImageRow>(
+          "SELECT * FROM bot_images WHERE run_id = ? AND call_id = ? LIMIT 1",
+          input.runId,
+          input.callId,
+        )
+        .toArray()[0];
+      if (duplicate) {
+        return {
+          ok: true,
+          text: `Image ${duplicate.id} is already in this reply.`,
+          image: this.#imageRowToApi(duplicate),
+        };
+      }
+      return {
+        ok: false,
+        text: "The image could not be stored.",
+      };
+    }
+    const image = this.#imageRowToApi({
+      id: cached.id,
+      mime_type: decoded.mimeType,
+      width: decoded.width,
+      height: decoded.height,
+      caption: caption ?? null,
+      source_kind: cached.source,
+      source_label: cached.sourceLabel,
+      created_at: createdAt,
+    });
+    this.#appendEvent("run.image", {
+      sessionId: run.session_id,
+      runId: run.id,
+      image,
+    });
+    return {
+      ok: true,
+      text: `Image ${image.id} will appear in this reply${caption ? ` with the caption "${caption}"` : ""}.`,
+      image,
+    };
+  }
+
+  async getShownImage(botId: string, imageId: string): Promise<StoredShownImage | null> {
+    void botId;
+    await this.#ensureReady();
+    const row = this.ctx.storage.sql
+      .exec<ImageRow>("SELECT * FROM bot_images WHERE id = ? LIMIT 1", imageId)
+      .toArray()[0];
+    if (!row || !row.data) return null;
+    const raw: unknown = row.data;
+    const view = raw instanceof Uint8Array ? raw : new Uint8Array(raw as ArrayBuffer);
+    const copy = new Uint8Array(view.byteLength);
+    copy.set(view);
+    const bytes = copy.buffer as ArrayBuffer;
+    return {
+      id: row.id,
+      mimeType: row.mime_type as ImageMimeType,
+      width: row.width,
+      height: row.height,
+      ...(row.caption ? { caption: row.caption } : {}),
+      source: row.source_kind === "connector" ? "connector" : "computer",
+      sourceLabel: row.source_label,
+      createdAt: row.created_at,
+      bytes,
+    };
+  }
+
+  async deleteAllImages(botId: string): Promise<void> {
+    void botId;
+    await this.#ensureReady();
+    this.ctx.storage.sql.exec("DELETE FROM bot_images");
+  }
+
+  async setImageLimitsForTests(
+    input: { maxPerReply?: number; maxTotalBytes?: number } | null,
+  ): Promise<void> {
+    if (input === null) this.#deleteKv("image_limits_json");
+    else this.#setKv("image_limits_json", JSON.stringify(input));
+  }
+
+  async setModelImageSupportForTests(value: boolean | null): Promise<void> {
+    if (value === null) this.#deleteKv("test_supports_images");
+    else this.#setKv("test_supports_images", value ? "1" : "0");
+  }
+
+  async registerRunImageForTests(input: RegisterRunImageInput): Promise<RegisterRunImageResult> {
+    return this.#runImages.add(input);
+  }
+
+  async showImageForTests(input: {
+    callId: string;
+    runId: string;
+    sessionId: string;
+    imageId: string;
+    caption?: string;
+  }): Promise<{ ok: boolean; text: string; image?: ApiImage }> {
+    return this.#showImageFromTool(input);
+  }
+
+  // -------------------------------------------------------------------------
   // Routine tools, events & outcome reporting
   // -------------------------------------------------------------------------
 
@@ -1683,11 +2062,17 @@ export class BotDO extends DurableObject<Env> {
   }
 
   #modelSupportsImages(provider: string, id: string): boolean {
+    const override = this.#getKv("test_supports_images");
+    if (override === "0") return false;
+    if (override === "1") return true;
     const model = this.#models.getModel(provider, id);
     return model ? model.input.includes("image") : false;
   }
 
   #modelSupportsImagesForId(id: string): boolean {
+    const override = this.#getKv("test_supports_images");
+    if (override === "0") return false;
+    if (override === "1") return true;
     const model = this.#models.getModels().find((entry) => entry.id === id);
     return model ? model.input.includes("image") : false;
   }
@@ -2266,6 +2651,7 @@ export class BotDO extends DurableObject<Env> {
       this.#setRunOutcome(runId, { status: "failed", text: reason });
       this.#runTokens.delete(runId);
       await this.#broker.endRun(runId).catch(() => undefined);
+      this.#runImages.clearRun(runId);
       this.#appendEvent("run.finished", {
         sessionId: input.sessionId,
         runId,
@@ -2366,6 +2752,7 @@ export class BotDO extends DurableObject<Env> {
           await watch.stop().catch(() => undefined);
         }
         await this.#broker.endRun(run.id).catch(() => undefined);
+        this.#runImages.clearRun(run.id);
         this.#connectors.endRun(run.id);
         this.#runTokens.delete(run.id);
         this.#runFailures.delete(run.id);
@@ -2522,6 +2909,8 @@ export class BotDO extends DurableObject<Env> {
           rich: validated.rich,
           runId,
         });
+        const images = this.#claimRunImages(runId, message.id);
+        if (images.length > 0) message.images = images;
         if (validated.rich !== undefined) {
           this.ctx.storage.sql.exec(
             "INSERT OR REPLACE INTO bot_replies (message_id, spec_json, text, created_at) VALUES (?, ?, ?, ?)",
@@ -2554,6 +2943,7 @@ export class BotDO extends DurableObject<Env> {
         return;
       } catch {
         const reason = "The reply could not be saved.";
+        this.#deleteRunImages(runId);
         this.ctx.storage.sql.exec(
           "UPDATE bot_runs SET status = 'failed', updated_at = ? WHERE id = ?",
           this.#now(),
@@ -2574,6 +2964,7 @@ export class BotDO extends DurableObject<Env> {
 
     if (status === "stopped") {
       const reason = "Stopped before an answer.";
+      this.#deleteRunImages(runId);
       this.#deleteRunDeltas(runId);
       this.#setRunOutcome(runId, { status: "stopped", text: reason });
       this.#appendEvent("run.finished", {
@@ -2587,6 +2978,7 @@ export class BotDO extends DurableObject<Env> {
     }
 
     const reason = failureText(this.#runFailures.get(runId) ?? result.reason);
+    this.#deleteRunImages(runId);
     this.#deleteRunDeltas(runId);
     this.#setRunOutcome(runId, { status: "failed", text: reason });
     this.#appendEvent("run.finished", {

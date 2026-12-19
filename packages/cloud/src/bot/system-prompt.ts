@@ -21,6 +21,12 @@ const MEMORY_GUIDE = [
   "Use memory_forget when the user asks you to forget something you saved.",
 ].join(" ");
 
+const IMAGE_GUIDE = [
+  "Screenshots and pictures from computers or connectors are working steps unless the user asks to see one.",
+  "When the user asks to see or be sent a screenshot or picture, call show_image with the image id from that tool result and an optional short caption.",
+  "Never say an image was sent or shown unless show_image succeeded. If an image id is no longer available, take a new screenshot instead of using an old id.",
+].join(" ");
+
 const REPLY_GUIDE = [
   "Use one interactive block only when it genuinely helps, such as a short card with a suggested next step.",
   "Put at most one fenced spec block in a reply. Its lines are JSON Patch operations. The root must be a Card or Stack; allowed components are Card, Stack, Text, Badge, KeyValue, List, Divider and ActionButton. An ActionButton must bind press to REPLY_ACTION with a message.",
@@ -127,6 +133,6 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
       "",
     );
   }
-  lines.push(REPLY_GUIDE);
+  lines.push(IMAGE_GUIDE, "", REPLY_GUIDE);
   return lines.join("\n");
 }

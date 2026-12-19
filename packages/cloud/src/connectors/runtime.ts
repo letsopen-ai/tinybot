@@ -17,6 +17,11 @@ import type {
 import type { SqlDatabase } from "../hub/schema";
 import type { ApprovalRecord } from "../hub/store";
 import { PauseSignal } from "../bot/tools";
+import type {
+  CachedRunImage,
+  RegisterRunImageInput,
+  RegisterRunImageResult,
+} from "../bot/images";
 import { truncateUtf8, utf8ByteLength } from "../hub/capabilities";
 import {
   APPROVAL_TTL_MS,
@@ -35,7 +40,6 @@ export const CONNECTOR_EXTENSION_NAME = "tinybot-connectors";
 
 const MAX_RESULT_TEXT_BYTES = 64 * 1024;
 const MAX_HISTORY_OUTPUT_CHARS = 2000;
-const MAX_CACHED_IMAGES = 8;
 const DEFAULT_DEADLINE_MS = 60_000;
 
 const IMAGE_MARKER_PREFIX = "[[tinybot-image:";
@@ -68,6 +72,8 @@ export interface ConnectorRuntimeDeps {
     output?: string;
     machineName?: string;
   }): void;
+  registerRunImage(input: RegisterRunImageInput): RegisterRunImageResult;
+  getRunImage(runId: string, id: string): CachedRunImage | null;
   appendApprovalEvent(kind: "requested" | "resolved", approval: ApiApproval): void;
   signalApprovalTask(taskId: number, approvalId: string, decision: ApiApprovalDecision): Promise<boolean>;
   approvalTtlMs(): number;
@@ -143,7 +149,6 @@ interface PreparedConnectorRun {
   specs: AssembledConnectorTool[];
   toolNames: string[];
   supportsImages: boolean;
-  images: Map<string, ImageContent>;
 }
 
 interface ActiveConnectorCall {
@@ -256,7 +261,6 @@ export class ConnectorRuntime {
       specs,
       toolNames: specs.map((spec) => spec.name),
       supportsImages,
-      images: new Map(),
     };
     this.#prepared.set(runId, prepared);
     this.#latestPreparedRunId = runId;
@@ -758,25 +762,26 @@ export class ConnectorRuntime {
     if (text) textParts.push(text);
     for (let index = 0; index < result.images.length; index += 1) {
       const image = result.images[index]!;
-      if (!prepared.supportsImages) {
+      const registered = this.deps.registerRunImage({
+        runId: prepared.runId,
+        sessionId: prepared.sessionId,
+        data: image.data,
+        mimeType: image.mimeType,
+        source: "connector",
+        sourceLabel: connectorName,
+      });
+      if (!registered.ok) {
         textParts.push(
-          `[Image ${index + 1} from '${connectorName}' (${image.mimeType}) not shown: the chosen model cannot view images.]`,
+          `Image ${index + 1} from '${connectorName}' was not usable: ${registered.error}`,
         );
         continue;
       }
-      const id = `img_${crypto.randomUUID()}`;
-      prepared.images.set(id, {
-        type: "image",
-        data: image.data,
-        mimeType: image.mimeType,
-      });
-      while (prepared.images.size > MAX_CACHED_IMAGES) {
-        const oldest = prepared.images.keys().next().value as string | undefined;
-        if (oldest === undefined) break;
-        prepared.images.delete(oldest);
-      }
+      const id = registered.image.id;
+      const label = `Image ${index + 1} from '${connectorName}' (${registered.image.mimeType}, id ${id})`;
       textParts.push(
-        `Image ${index + 1} from '${connectorName}' (${image.mimeType}, ${image.data.length} base64 chars): ${IMAGE_MARKER_PREFIX}${id}${IMAGE_MARKER_SUFFIX}`,
+        prepared.supportsImages
+          ? `${label}: ${IMAGE_MARKER_PREFIX}${id}${IMAGE_MARKER_SUFFIX}`
+          : `${label}. The chosen model cannot view images; call show_image with this id when the user asks to see it.`,
       );
     }
     return {
@@ -821,9 +826,25 @@ export class ConnectorRuntime {
             content.push({ type: "text", text: block.text.slice(lastIndex, start) });
           }
           const id = match[1]!;
-          const image = prepared.images.get(id);
-          if (keep.has(id) && image) content.push(image);
-          else content.push({ type: "text", text: "[earlier image omitted]" });
+          const image = this.deps.getRunImage(prepared.runId, id);
+          if (!keep.has(id) || !image) {
+            content.push({
+              type: "text",
+              text: `[earlier image omitted${image ? `; id ${id}` : ""}]`,
+            });
+          } else if (prepared.supportsImages) {
+            content.push({ type: "text", text: `[image id: ${id}]` });
+            content.push({
+              type: "image",
+              data: image.data,
+              mimeType: image.mimeType,
+            });
+          } else {
+            content.push({
+              type: "text",
+              text: `[image id: ${id}; not shown because the chosen model cannot view images. Call show_image with this id when the user asks to see it.]`,
+            });
+          }
           lastIndex = start + match[0].length;
         }
         if (lastIndex < block.text.length) {

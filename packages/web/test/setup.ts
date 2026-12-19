@@ -41,6 +41,23 @@ if (!HTMLElement.prototype.scrollTo) {
   HTMLElement.prototype.scrollTo = () => undefined;
 }
 
+// jsdom's Blob and Vitest's URL.createObjectURL do not work together in this
+// version, so every test uses a stable in-memory object URL.
+let objectUrlCounter = 0;
+Object.defineProperty(URL, "createObjectURL", {
+  configurable: true,
+  writable: true,
+  value: () => {
+    objectUrlCounter += 1;
+    return `blob:tinybot-test-${objectUrlCounter}`;
+  },
+});
+Object.defineProperty(URL, "revokeObjectURL", {
+  configurable: true,
+  writable: true,
+  value: () => undefined,
+});
+
 afterEach(() => {
   cleanup();
 });

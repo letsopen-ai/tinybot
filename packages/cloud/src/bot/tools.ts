@@ -9,8 +9,13 @@ import {
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import type { Origin } from "@tinybot/protocol";
+import type { ApiImage, Origin } from "@tinybot/protocol";
 import type { MemoryKind, MemoryScope } from "../hub/store";
+import type {
+  CachedRunImage,
+  RegisterRunImageInput,
+  RegisterRunImageResult,
+} from "./images";
 import {
   createRoutineTools,
   ROUTINE_TOOL_NAMES,
@@ -76,12 +81,24 @@ export interface ToolDeps extends RoutineToolDeps {
     runId: string;
     sessionId: string;
   }): Promise<MemoryToolOutcome>;
+  /** Caches a screenshot or connector image for this run without storing it. */
+  registerRunImage(input: RegisterRunImageInput): RegisterRunImageResult;
+  getRunImage(runId: string, id: string): CachedRunImage | null;
+  /** Stores one cached image as part of this run's reply. Idempotent by call id. */
+  showImage(input: {
+    callId: string;
+    runId: string;
+    sessionId: string;
+    imageId: string;
+    caption?: string;
+  }): Promise<{ ok: boolean; text: string; image?: ApiImage }>;
 }
 
 export type BotToolName =
   | "current_time"
   | "memory_save"
   | "memory_forget"
+  | "show_image"
   | RoutineToolName;
 
 export const MEMORY_TOOL_NAMES: readonly BotToolName[] = ["memory_save", "memory_forget"];
@@ -363,11 +380,116 @@ const memoryForgetTool = (deps: ToolDeps): ToolRegistration =>
     },
   });
 
+const showImageTool = (deps: ToolDeps): ToolRegistration =>
+  defineTool({
+    name: "show_image",
+    description:
+      "Show one image from this run in your reply in the chat. Use the id printed next to a screenshot or connector image in a tool result. Call it when the user asks to see or be sent a screenshot or picture. Do not call it for every working screenshot, and never say an image was sent unless you called this tool.",
+    replay: "safe",
+    parameters: obj({
+      id: str(),
+      caption: opt(str()),
+    }),
+    execute: async (args, api, context): Promise<ToolExecutionResult | ToolPark> => {
+      const run = deps.currentRun();
+      const checkpoint = api.checkpoint as { stage?: string } | undefined;
+      if (run) {
+        const shouldPause =
+          run.paused || deps.isPaused(run.id) || deps.shouldHoldTool(run.id);
+        if (shouldPause && checkpoint?.stage !== "paused") {
+          deps.parkTool({
+            runId: run.id,
+            taskId: api.taskId,
+            callId: api.callId,
+            toolName: "show_image",
+          });
+          return {
+            kind: "sleep",
+            checkpoint: { stage: "paused" },
+            signals: [PauseSignal.key(run.id)],
+          };
+        }
+        if (checkpoint?.stage === "paused") {
+          await api.readSignal(PauseSignal, run.id, context);
+          deps.clearParkedTool(api.callId);
+          if (run.paused || deps.isPaused(run.id) || deps.shouldHoldTool(run.id)) {
+            deps.parkTool({
+              runId: run.id,
+              taskId: api.taskId,
+              callId: api.callId,
+              toolName: "show_image",
+            });
+            return {
+              kind: "sleep",
+              checkpoint: { stage: "paused" },
+              signals: [PauseSignal.key(run.id)],
+            };
+          }
+        }
+      }
+      if (!run) {
+        const text = "No active run.";
+        deps.recordToolCall({
+          runId: null,
+          callId: api.callId,
+          toolName: "show_image",
+          status: "error",
+          output: text,
+        });
+        return { isError: true, output: [{ type: "text", text }] };
+      }
+      if (!(await deps.verifyRunToken(run.id, "show_image"))) {
+        const text = "Run credential is missing or expired.";
+        deps.recordToolCall({
+          runId: run.id,
+          callId: api.callId,
+          toolName: "show_image",
+          status: "error",
+          output: text,
+        });
+        return { isError: true, output: [{ type: "text", text }] };
+      }
+      deps.recordToolCall({
+        runId: run.id,
+        callId: api.callId,
+        toolName: "show_image",
+        status: "started",
+      });
+      const outcome = await deps.showImage({
+        callId: api.callId,
+        runId: run.id,
+        sessionId: run.sessionId,
+        imageId: args.id,
+        ...(args.caption ? { caption: args.caption } : {}),
+      });
+      deps.recordToolCall({
+        runId: run.id,
+        callId: api.callId,
+        toolName: "show_image",
+        status: outcome.ok ? "finished" : "error",
+        output: outcome.text,
+      });
+      return outcome.ok
+        ? { output: [{ type: "text", text: outcome.text }] }
+        : { isError: true, output: [{ type: "text", text: outcome.text }] };
+    },
+    cancel: async (_args, api) => {
+      deps.recordToolCall({
+        runId: deps.currentRun()?.id ?? null,
+        callId: api.callId,
+        toolName: "show_image",
+        status: "error",
+        output: "cancelled",
+      });
+    },
+  });
+
 export function createToolRegistry(deps: ToolDeps): BotToolRegistry {
   const tools = {
     current_time: currentTimeTool(deps),
     memory_save: memorySaveTool(deps),
     memory_forget: memoryForgetTool(deps),
+    show_image: showImageTool(deps),
     ...createRoutineTools(deps),
   } as const;
   return {

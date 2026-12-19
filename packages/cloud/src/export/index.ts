@@ -136,6 +136,12 @@ function sessionMarkdown(
   for (const message of messages) {
     lines.push(message.role === "assistant" ? "## Assistant" : "## User", "");
     lines.push(message.text);
+    for (const image of message.images ?? []) {
+      lines.push(
+        "",
+        `[Image not included in this export: ${image.caption ?? image.sourceLabel} (${image.id})]`,
+      );
+    }
     if (message.outcome) {
       lines.push("", `_Outcome (${message.outcome.status}): ${message.outcome.text}_`);
     }
@@ -205,6 +211,7 @@ export function createExportResponse(
           "- routines.json: routines and schedules",
           "- machine-notes.json: machine notes",
           "",
+          "Shown images are listed in chats but their image files are not included.",
           "Secrets, device data and keys are never included.",
           "",
         ].join("\n"),

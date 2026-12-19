@@ -8,6 +8,7 @@ import { Markdown } from "./Markdown";
 import { ReplyContent } from "./ReplyContent";
 import { Icon } from "./Icon";
 import { ApprovalCard } from "./ApprovalCard";
+import { ImageGallery, ImageLightboxProvider } from "./BotImages";
 
 function MemoryReceiptStrip({ receipt }: { receipt: MemoryReceipt }) {
   const state = useAppState();
@@ -79,6 +80,7 @@ function FlightTicket() {
 
 function MessageEntry({
   message,
+  botId,
   isLast,
   sessionId,
   onReplyAction,
@@ -86,6 +88,7 @@ function MessageEntry({
   receipts,
 }: {
   message: Message;
+  botId: string;
   isLast: boolean;
   sessionId: string;
   onReplyAction: (message: string) => void;
@@ -94,20 +97,30 @@ function MessageEntry({
 }) {
   const store = useAppStore();
   const mine = message.role === "user";
+  const imageOnly =
+    !mine &&
+    (message.images?.length ?? 0) > 0 &&
+    message.text.length === 0 &&
+    message.rich === undefined;
   return (
     <div className={`entry${mine ? " mine" : ""}`}>
-      <div className="bubble">
+      <div className={`bubble${imageOnly ? " imageOnlyBubble" : ""}`}>
         {message.role === "assistant" ? (
-          message.rich !== undefined ? (
-            <ReplyContent
-              payload={message.rich}
-              prose={message.text}
-              onReplyAction={onReplyAction}
-              onReplyClick={onReplyClick}
-            />
-          ) : (
-            <Markdown text={message.text} />
-          )
+          <>
+            {message.images?.length ? (
+              <ImageGallery botId={botId} images={message.images} />
+            ) : null}
+            {message.rich !== undefined ? (
+              <ReplyContent
+                payload={message.rich}
+                prose={message.text}
+                onReplyAction={onReplyAction}
+                onReplyClick={onReplyClick}
+              />
+            ) : message.text ? (
+              <Markdown text={message.text} />
+            ) : null}
+          </>
         ) : (
           message.text
         )}
@@ -254,6 +267,7 @@ export function Thread() {
   }
 
   return (
+    <ImageLightboxProvider>
     <div
       id="thread"
       role="log"
@@ -277,6 +291,7 @@ export function Thread() {
             <MessageEntry
               key={message.id}
               message={message}
+              botId={bot.id}
               isLast={index === lastMessageIndex}
               sessionId={session.id}
               onReplyAction={(text) => store.sendMessage(text, session.id)}
@@ -296,10 +311,17 @@ export function Thread() {
         );
       })}
 
-      {session.streamText ? (
+      {session.streamText || session.liveImages?.length ? (
         <div className="entry streamingEntry" aria-live="polite">
-          <div className="bubble streamingBubble">
-            <Markdown text={session.streamText} />
+          <div
+            className={`bubble streamingBubble${session.streamText ? " withText" : ""}${
+              session.liveImages?.length && !session.streamText ? " imageOnlyBubble" : ""
+            }`}
+          >
+            {session.liveImages?.length ? (
+              <ImageGallery botId={bot.id} images={session.liveImages} />
+            ) : null}
+            {session.streamText ? <Markdown text={session.streamText} /> : null}
           </div>
         </div>
       ) : null}
@@ -370,6 +392,7 @@ export function Thread() {
         </div>
       ) : null}
     </div>
+    </ImageLightboxProvider>
   );
 }
 

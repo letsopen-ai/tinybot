@@ -434,6 +434,17 @@ tinyBot’s private daemon and the daemon of a CuaDriver.app the user installed 
 | Local permission settings, subscription credentials, the audit log, the node private key | Only on that machine |
 | Cloud logs | Do not record body text, arguments, screenshots or tokens. The scope of Cloudflare’s own request logs is **[Needs verification]** |
 
+> **Shown images (addendum, 20 December 2026).** A bot can choose to show a
+> screenshot or connector image in its chat reply with the `show_image` tool.
+> Only those chosen images are stored, as rows in the Bot DO SQLite database:
+> at most 1 MiB each, PNG/JPEG/WebP/GIF checked by their bytes, at most 4 per
+> reply and 100 MB per bot, oldest removed first. The image bytes are served
+> from an authenticated same-origin endpoint scoped to the bot and image id;
+> they are never put in events, logs, the activity list or tool-call records.
+> Deleting a chat or bot removes its images. This replaces the seven-day topic
+> deletion rule for these explicitly shown images; screenshots that are only
+> working steps stay in the run's memory and are not stored.
+
 The interface says plainly: “Data is stored in your own Cloudflare account. Cloudflare is the processor. The project operates no service, receives no data, and collects no telemetry.”
 
 ## 10. Deployment and self-hosting

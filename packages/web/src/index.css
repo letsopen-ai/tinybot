@@ -1838,7 +1838,7 @@ body {
 .streamingBubble {
   min-width: 52px;
 }
-.streamingBubble::after {
+.streamingBubble.withText::after {
   content: "▍";
   opacity: 0.55;
   margin-left: 2px;
@@ -2447,4 +2447,227 @@ ol.mdList {
   align-items: center;
   justify-content: center;
   text-decoration: none;
+}
+
+/* Images the bot chooses to show in a reply. */
+.botImageGallery {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0 0 10px;
+}
+.botImageGallery:last-child {
+  margin-bottom: 0;
+}
+.botImageGallery.many {
+  gap: 14px;
+}
+.botImageFigure {
+  margin: 0;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.botImageFrame {
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+  border-radius: 16px;
+  overflow: hidden;
+  background: color-mix(in srgb, white 7%, var(--ink));
+  border: 1px solid color-mix(in srgb, white 13%, transparent);
+  display: block;
+  line-height: 0;
+}
+.botImageFrame:empty {
+  min-height: 120px;
+}
+.botImageButton {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  background: none;
+  cursor: zoom-in;
+  line-height: 0;
+}
+.botImageButton img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.botImageButton:focus-visible {
+  outline: 3px solid white;
+  outline-offset: -3px;
+}
+.botImageState {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 16px;
+  text-align: center;
+  color: color-mix(in srgb, white 80%, transparent);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.botImageSpinner {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, white 25%, transparent);
+  border-top-color: white;
+  animation: botImageSpin 0.8s linear infinite;
+}
+@keyframes botImageSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.botImageFigure figcaption {
+  color: color-mix(in srgb, white 74%, transparent);
+  font-size: 12.5px;
+  line-height: 1.45;
+  padding: 0 3px;
+}
+.bubble.imageOnlyBubble,
+.streamingBubble.imageOnlyBubble {
+  width: fit-content;
+  min-width: min(320px, 80%);
+}
+.streamingBubble.withText .botImageGallery {
+  margin-bottom: 12px;
+}
+/* Full-size image view. */
+.imageViewerOverlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: #0b0e11;
+  color: white;
+}
+.imageViewerModal {
+  width: 100%;
+  height: 100%;
+  display: flex;
+}
+.imageViewer {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: #0b0e11;
+  color: white;
+  outline: none;
+}
+.imageViewerBar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  background: #0b0e11;
+  border-bottom: 1px solid rgb(255 255 255 / 9%);
+}
+.imageViewerTitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 650;
+}
+.imageViewerTools {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.imageViewerTool,
+.imageViewerClose {
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  color: white;
+  background: rgb(255 255 255 / 13%);
+  font-size: 22px;
+  line-height: 1;
+}
+.imageViewerTool:disabled {
+  opacity: 0.4;
+}
+.imageViewerClose {
+  margin-left: 4px;
+}
+.imageViewerZoom {
+  min-width: 43px;
+  text-align: center;
+  color: rgb(255 255 255 / 70%);
+  font-size: 12px;
+  font-weight: 650;
+}
+.imageViewerScroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 16px;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y pinch-zoom;
+}
+.imageViewerCanvas {
+  min-width: 100%;
+  min-height: 100%;
+  width: max-content;
+  height: max-content;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.imageViewerImageToggle {
+  display: block;
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  line-height: 0;
+  border-radius: 8px;
+  cursor: zoom-in;
+}
+.imageViewerImageToggle:hover:not(:disabled) {
+  filter: none;
+}
+.imageViewerImageToggle:active {
+  transform: none;
+}
+.imageViewerImageToggle img {
+  display: block;
+  border-radius: 8px;
+  background: white;
+}
+@media (max-width: 760px) {
+  .bubble.imageOnlyBubble,
+  .streamingBubble.imageOnlyBubble {
+    width: fit-content;
+    min-width: min(320px, 92%);
+  }
+  .imageViewerBar {
+    padding: 8px 10px;
+  }
+  .imageViewerTool,
+  .imageViewerClose {
+    width: 36px;
+    height: 36px;
+  }
+  .imageViewerScroll {
+    padding: 10px;
+  }
 }
