@@ -19,7 +19,7 @@ use tinybot_node::executors::{AppExecutor, LocalExecutor};
 use tinybot_node::identity::{MemoryKeyStore, NodeIdentity};
 use tinybot_node::permissions::engine::{EngineOptions, PermissionEngine};
 use tinybot_node::permissions::settings::{
-    AgentsSettings, FolderMode, FolderSettings, RunSettings, Settings, write_settings_atomic,
+    AgentsSettings, CommandsSettings, Settings, write_settings_atomic,
 };
 use tinybot_node::policy::{Decision, LocalPolicy, ToolSnapshot};
 use tinybot_node::proxy::ProxyMode;
@@ -36,7 +36,6 @@ struct Fixture {
     temp: tempfile::TempDir,
     home: PathBuf,
     proj: PathBuf,
-    ro: PathBuf,
     settings_path: PathBuf,
     fake_bin: PathBuf,
 }
@@ -49,42 +48,28 @@ impl Fixture {
             .expect("tempdir");
         let home = temp.path().join("home");
         let proj = temp.path().join("proj");
-        let ro = temp.path().join("readonly");
         let fake_bin = temp.path().join("bin");
         fs::create_dir_all(home.join(".ssh")).expect("home");
         fs::create_dir_all(proj.join("sub")).expect("proj");
-        fs::create_dir_all(&ro).expect("ro");
         fs::create_dir_all(&fake_bin).expect("bin");
         fs::write(proj.join("inside.txt"), "inside content").expect("write inside");
-        fs::write(ro.join("secret.txt"), "read-only content").expect("write ro");
         fs::write(home.join(".ssh").join("id_test"), "PRIVATE KEY").expect("fake key");
         let settings_path = temp.path().join("config").join("settings.toml");
         Self {
             temp,
             home,
             proj,
-            ro,
             settings_path,
             fake_bin,
         }
     }
 
-    fn folders_settings(&self) -> Settings {
-        Settings {
-            folders: vec![
-                FolderSettings {
-                    alias: "proj".to_string(),
-                    path: self.proj.to_string_lossy().into_owned(),
-                    mode: FolderMode::Rw,
-                },
-                FolderSettings {
-                    alias: "ro".to_string(),
-                    path: self.ro.to_string_lossy().into_owned(),
-                    mode: FolderMode::Ro,
-                },
-            ],
-            ..Default::default()
-        }
+    fn default_settings(&self) -> Settings {
+        Settings::default()
+    }
+
+    fn abs(&self, path: &Path) -> String {
+        path.to_string_lossy().into_owned()
     }
 
     fn write_settings(&self, settings: &Settings) {
@@ -333,47 +318,84 @@ fn result_status(frame: &Frame) -> ResultStatus {
 #[tokio::test]
 async fn folder_tools_work_through_node_client() {
     let fixture = Fixture::new("folders");
-    let mut settings = fixture.folders_settings();
-    settings.folders[0].mode = FolderMode::Rw;
+    let settings = fixture.default_settings();
     fixture.write_settings(&settings);
     let engine = fixture.engine();
     let local = fixture.local_with_engine(&engine, Some(fixture.test_search_path(&[])));
     let policy: Arc<dyn LocalPolicy> = Arc::new(engine);
     let mut node = spawn_and_connect(&fixture, policy, local).await;
 
-    // fs_list without path lists aliases and modes only, no filesystem paths.
-    let frame = call_tool(&mut node, "c:list", "fs_list", json!({})).await;
+    // fs_list without path lists the home folder, including denied entries by
+    // name only.
+    let frame = call_tool(&mut node, "c:list-home", "fs_list", json!({})).await;
     let (text, is_error) = assert_ok_result(&frame);
     assert!(!is_error, "{text}");
-    assert!(text.contains("proj (rw)"), "{text}");
-    assert!(text.contains("ro (ro)"), "{text}");
-    assert!(!text.contains(&fixture.proj.to_string_lossy().to_string()));
+    assert!(text.contains(".ssh/"), "{text}");
 
-    // fs_list with a path lists entries.
-    let frame = call_tool(&mut node, "c:list2", "fs_list", json!({"path": "proj:/"})).await;
+    // fs_list with any absolute path lists entries.
+    let frame = call_tool(
+        &mut node,
+        "c:list2",
+        "fs_list",
+        json!({"path": fixture.abs(&fixture.proj)}),
+    )
+    .await;
     let (text, is_error) = assert_ok_result(&frame);
     assert!(!is_error, "{text}");
     assert!(text.contains("inside.txt"), "{text}");
     assert!(text.contains("sub/"), "{text}");
+
+    // The old alias:/path form gets a short error showing the new form.
+    let frame = call_tool(
+        &mut node,
+        "c:old-form",
+        "fs_read",
+        json!({"path": "proj:/inside.txt"}),
+    )
+    .await;
+    assert_eq!(result_status(&frame), ResultStatus::RejectedLocal);
+    let reason = result_error(&frame);
+    assert!(
+        reason.contains("alias:/path") || reason.contains("no longer supported"),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("absolute path") && reason.contains("~/"),
+        "{reason}"
+    );
 
     // fs_read returns text as text.
     let frame = call_tool(
         &mut node,
         "c:read",
         "fs_read",
-        json!({"path": "proj:/inside.txt"}),
+        json!({"path": fixture.abs(&fixture.proj.join("inside.txt"))}),
     )
     .await;
     let (text, is_error) = assert_ok_result(&frame);
     assert!(!is_error, "{text}");
     assert_eq!(text, "inside content");
 
+    // `~` paths resolve against the configured home folder.
+    fs::write(fixture.home.join("outside-read.txt"), "home file").expect("write home file");
+    let frame = call_tool(
+        &mut node,
+        "c:tilde-read",
+        "fs_read",
+        json!({"path": "~/outside-read.txt"}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(!is_error, "{text}");
+    assert_eq!(text, "home file");
+
     // fs_write writes through temp + rename and is readable afterwards.
+    let new_txt = fixture.abs(&fixture.proj.join("new.txt"));
     let frame = call_tool(
         &mut node,
         "c:write",
         "fs_write",
-        json!({"path": "proj:/new.txt", "content": "written by bot"}),
+        json!({"path": new_txt, "content": "written by bot"}),
     )
     .await;
     let (text, is_error) = assert_ok_result(&frame);
@@ -392,7 +414,7 @@ async fn folder_tools_work_through_node_client() {
         &mut node,
         "c:read2",
         "fs_read",
-        json!({"path": "proj:/new.txt"}),
+        json!({"path": fixture.abs(&fixture.proj.join("new.txt"))}),
     )
     .await;
     let (text, is_error) = assert_ok_result(&frame);
@@ -405,7 +427,7 @@ async fn folder_tools_work_through_node_client() {
         &mut node,
         "c:bin",
         "fs_read",
-        json!({"path": "proj:/bin.dat"}),
+        json!({"path": fixture.abs(&fixture.proj.join("bin.dat"))}),
     )
     .await;
     let (text, is_error) = assert_ok_result(&frame);
@@ -418,14 +440,14 @@ async fn folder_tools_work_through_node_client() {
         &mut node,
         "c:big",
         "fs_read",
-        json!({"path": "proj:/big.txt"}),
+        json!({"path": fixture.abs(&fixture.proj.join("big.txt"))}),
     )
     .await;
     let (text, is_error) = assert_ok_result(&frame);
     assert!(is_error, "oversized read should report an error: {text}");
     assert!(text.contains("1 MiB"), "{text}");
 
-    // Credential directory is a hard reject.
+    // Default credential folder denies reading and clearly says the user forbade it.
     let secret = fixture.home.join(".ssh").join("id_test");
     let frame = call_tool(
         &mut node,
@@ -435,7 +457,9 @@ async fn folder_tools_work_through_node_client() {
     )
     .await;
     assert_eq!(result_status(&frame), ResultStatus::RejectedLocal);
-    assert!(result_error(&frame).contains("credential"));
+    let reason = result_error(&frame);
+    assert!(reason.contains("forbidden"), "{reason}");
+    assert!(reason.contains("another way"), "{reason}");
 
     node.handle.shutdown().await;
 }
@@ -446,16 +470,7 @@ async fn fs_write_preserves_existing_permissions_and_default_for_new_files() {
     use std::os::unix::fs::PermissionsExt;
 
     let fixture = Fixture::new("fs-perms");
-    // Start with only the rw project folder.
-    let settings = Settings {
-        folders: vec![FolderSettings {
-            alias: "proj".to_string(),
-            path: fixture.proj.to_string_lossy().into_owned(),
-            mode: FolderMode::Rw,
-        }],
-        ..Default::default()
-    };
-    fixture.write_settings(&settings);
+    fixture.write_settings(&fixture.default_settings());
     let engine = fixture.engine();
     let local = fixture.local_with_engine(&engine, Some(fixture.test_search_path(&[])));
     let policy: Arc<dyn LocalPolicy> = Arc::new(engine);
@@ -469,8 +484,8 @@ async fn fs_write_preserves_existing_permissions_and_default_for_new_files() {
     fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
 
     for (id, path, content) in [
-        ("c:write-exec", "proj:/run.sh", "new script"),
-        ("c:write-priv", "proj:/private.txt", "new private"),
+        ("c:write-exec", fixture.abs(&executable), "new script"),
+        ("c:write-priv", fixture.abs(&private), "new private"),
     ] {
         let frame = call_tool(
             &mut node,
@@ -512,7 +527,7 @@ async fn fs_write_preserves_existing_permissions_and_default_for_new_files() {
         &mut node,
         "c:write-new",
         "fs_write",
-        json!({"path": "proj:/fresh.txt", "content": "fresh"}),
+        json!({"path": fixture.abs(&fixture.proj.join("fresh.txt")), "content": "fresh"}),
     )
     .await;
     let (text, is_error) = assert_ok_result(&frame);
@@ -528,43 +543,92 @@ async fn fs_write_preserves_existing_permissions_and_default_for_new_files() {
 }
 
 #[tokio::test]
-async fn read_only_folder_refuses_writes_through_node() {
-    let fixture = Fixture::new("readonly");
-    let settings = Settings {
-        folders: vec![FolderSettings {
-            alias: "ro".to_string(),
-            path: fixture.ro.to_string_lossy().into_owned(),
-            mode: FolderMode::Ro,
-        }],
-        ..Default::default()
-    };
+async fn denied_folder_refuses_read_and_writes_through_node_and_can_be_removed() {
+    let fixture = Fixture::new("denied");
+    let denied_dir = fixture.temp.path().join("denied");
+    fs::create_dir_all(denied_dir.join("sub")).expect("denied dir");
+    fs::write(denied_dir.join("secret.txt"), "denied content").expect("write denied");
+    let mut settings = fixture.default_settings();
+    settings
+        .files
+        .deny
+        .push(denied_dir.to_string_lossy().into_owned());
     fixture.write_settings(&settings);
     let engine = fixture.engine();
     let local = fixture.local_with_engine(&engine, Some(fixture.test_search_path(&[])));
     let policy: Arc<dyn LocalPolicy> = Arc::new(engine);
     let mut node = spawn_and_connect(&fixture, policy, local).await;
 
-    let frame = call_tool(
-        &mut node,
-        "c:ro-write",
-        "fs_write",
-        json!({"path": "ro:/new.txt", "content": "nope"}),
-    )
-    .await;
-    assert_eq!(result_status(&frame), ResultStatus::RejectedLocal);
-    assert!(!fixture.ro.join("new.txt").exists());
+    // Reading an existing file, a new file target and `..` into the folder are all refused.
+    for (id, tool, args) in [
+        (
+            "c:denied-read",
+            "fs_read",
+            json!({"path": denied_dir.join("secret.txt").to_string_lossy()}),
+        ),
+        (
+            "c:denied-write",
+            "fs_write",
+            json!({"path": denied_dir.join("new.txt").to_string_lossy(), "content": "nope"}),
+        ),
+        (
+            "c:denied-new-sub",
+            "fs_write",
+            json!({"path": denied_dir.join("sub/new.txt").to_string_lossy(), "content": "nope"}),
+        ),
+        (
+            "c:denied-dotdot",
+            "fs_read",
+            json!({"path": format!("{}/../denied/secret.txt", fixture.proj.display())}),
+        ),
+    ] {
+        let frame = call_tool(&mut node, id, tool, args).await;
+        assert_eq!(result_status(&frame), ResultStatus::RejectedLocal, "{id}");
+        let reason = result_error(&frame);
+        assert!(reason.contains("forbidden"), "{id}: {reason}");
+        assert!(reason.contains("another way"), "{id}: {reason}");
+    }
+    assert!(!denied_dir.join("new.txt").exists());
+    assert!(!denied_dir.join("sub/new.txt").exists());
 
-    // Reading the read-only folder still works.
+    // Listing the parent still works and the denied child appears by name.
     let frame = call_tool(
         &mut node,
-        "c:ro-read",
-        "fs_read",
-        json!({"path": "ro:/secret.txt"}),
+        "c:list-parent",
+        "fs_list",
+        json!({"path": fixture.temp.path().to_string_lossy()}),
     )
     .await;
     let (text, is_error) = assert_ok_result(&frame);
     assert!(!is_error, "{text}");
-    assert_eq!(text, "read-only content");
+    assert!(text.contains("denied/"), "{text}");
+
+    // Opening the denied child itself is refused.
+    let frame = call_tool(
+        &mut node,
+        "c:list-denied",
+        "fs_list",
+        json!({"path": denied_dir.to_string_lossy()}),
+    )
+    .await;
+    assert_eq!(result_status(&frame), ResultStatus::RejectedLocal);
+
+    // Removing the entry (an ordinary visible default entry can be removed) opens it.
+    settings
+        .files
+        .deny
+        .retain(|entry| entry != &denied_dir.to_string_lossy());
+    fixture.write_settings(&settings);
+    let frame = call_tool(
+        &mut node,
+        "c:allowed-read",
+        "fs_read",
+        json!({"path": denied_dir.join("secret.txt").to_string_lossy()}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(!is_error, "{text}");
+    assert_eq!(text, "denied content");
 
     node.handle.shutdown().await;
 }
@@ -573,7 +637,7 @@ async fn read_only_folder_refuses_writes_through_node() {
 struct SwapSymlinkPolicy {
     inner: Arc<PermissionEngine>,
     link_dir: PathBuf,
-    outside_dir: PathBuf,
+    denied_dir: PathBuf,
     swapped: AtomicBool,
 }
 
@@ -590,8 +654,8 @@ impl LocalPolicy for SwapSymlinkPolicy {
             && !self.swapped.swap(true, Ordering::SeqCst)
         {
             let _ = fs::remove_dir_all(&self.link_dir);
-            std::os::unix::fs::symlink(&self.outside_dir, &self.link_dir)
-                .expect("swap directory for symlink");
+            std::os::unix::fs::symlink(&self.denied_dir, &self.link_dir)
+                .expect("swap directory for denied symlink");
         }
         decision
     }
@@ -614,42 +678,42 @@ impl LocalPolicy for SwapSymlinkPolicy {
 async fn folder_escape_through_symlink_swapped_after_policy_check_is_rejected() {
     let fixture = Fixture::new("symlink");
     let link_dir = fixture.proj.join("link");
-    let outside_dir = fixture.temp.path().join("outside");
+    let denied_dir = fixture.temp.path().join("denied");
     fs::create_dir_all(&link_dir).expect("safe dir");
-    fs::create_dir_all(&outside_dir).expect("outside dir");
+    fs::create_dir_all(&denied_dir).expect("denied dir");
     fs::write(link_dir.join("secret.txt"), "safe inside content").expect("safe file");
-    fs::write(outside_dir.join("secret.txt"), "OUTSIDE SECRET").expect("outside file");
+    fs::write(denied_dir.join("secret.txt"), "DENIED SECRET").expect("denied file");
 
-    fixture.write_settings(&fixture.folders_settings());
+    let mut settings = fixture.default_settings();
+    settings
+        .files
+        .deny
+        .push(denied_dir.to_string_lossy().into_owned());
+    fixture.write_settings(&settings);
     let engine = Arc::new(fixture.engine());
     let local = fixture.local_with_engine(&engine, Some(fixture.test_search_path(&[])));
     let policy: Arc<dyn LocalPolicy> = Arc::new(SwapSymlinkPolicy {
         inner: Arc::clone(&engine),
         link_dir: link_dir.clone(),
-        outside_dir: outside_dir.clone(),
+        denied_dir: denied_dir.clone(),
         swapped: AtomicBool::new(false),
     });
     let mut node = spawn_and_connect(&fixture, policy, local).await;
 
-    let frame = call_tool(
-        &mut node,
-        "c:symlink",
-        "fs_read",
-        json!({"path": "proj:/link/secret.txt"}),
-    )
-    .await;
+    let path = fixture.abs(&link_dir.join("secret.txt"));
+    let frame = call_tool(&mut node, "c:symlink", "fs_read", json!({"path": path})).await;
     let (text, is_error) = assert_ok_result(&frame);
     assert!(is_error, "escaped symlink must be rejected: {text}");
-    assert!(!text.contains("OUTSIDE SECRET"), "{text}");
+    assert!(!text.contains("DENIED SECRET"), "{text}");
     assert!(
-        text.contains("outside") || text.contains("authorized"),
-        "expected escape error, got: {text}"
+        text.contains("forbidden"),
+        "expected forbidden error, got: {text}"
     );
+    assert!(text.contains("another way"), "{text}");
     assert!(
         !text.contains(&fixture.temp.path().to_string_lossy().to_string()),
         "hub error leaked an absolute path: {text}"
     );
-    assert!(text.contains("proj:/link/secret.txt"), "{text}");
 
     node.handle.shutdown().await;
 }
@@ -668,7 +732,7 @@ impl LocalPolicy for CloseSettingsAfterPolicy {
     ) -> Decision {
         let decision = self.inner.evaluate(tool_name, arguments);
         if matches!(decision, Decision::Allow) && !self.closed.swap(true, Ordering::SeqCst) {
-            write_settings_atomic(&self.settings_path, &Settings::default())
+            write_settings_atomic(&self.settings_path, &Settings::all_off())
                 .expect("close settings");
         }
         decision
@@ -690,7 +754,7 @@ impl LocalPolicy for CloseSettingsAfterPolicy {
 #[tokio::test]
 async fn executor_reads_live_settings_on_each_call() {
     let fixture = Fixture::new("livesettings");
-    fixture.write_settings(&fixture.folders_settings());
+    fixture.write_settings(&fixture.default_settings());
     let engine = Arc::new(fixture.engine());
     let local = fixture.local_with_engine(&engine, Some(fixture.test_search_path(&[])));
     let policy: Arc<dyn LocalPolicy> = Arc::new(CloseSettingsAfterPolicy {
@@ -705,7 +769,7 @@ async fn executor_reads_live_settings_on_each_call() {
         &mut node,
         "c:live-close",
         "fs_read",
-        json!({"path": "proj:/inside.txt"}),
+        json!({"path": fixture.abs(&fixture.proj.join("inside.txt"))}),
     )
     .await;
     let (text, is_error) = assert_ok_result(&frame);
@@ -721,7 +785,7 @@ async fn executor_reads_live_settings_on_each_call() {
         &mut node,
         "c:live-next",
         "fs_read",
-        json!({"path": "proj:/inside.txt"}),
+        json!({"path": fixture.abs(&fixture.proj.join("inside.txt"))}),
     )
     .await;
     assert_eq!(result_status(&frame), ResultStatus::RejectedLocal);
@@ -756,18 +820,9 @@ async fn run_exec_returns_exit_code_truncated_tails_and_nonzero_normally() {
         "#!/bin/sh\nprintf 'ARG1=%s\\n' \"$1\"\nprintf 'ARG2=%s\\n' \"$2\"\n",
     );
 
-    let mut settings = fixture.folders_settings();
-    settings.run = RunSettings {
-        enabled: true,
-        allow: vec![
-            "longcmd".to_string(),
-            "failcmd".to_string(),
-            "readstdin".to_string(),
-            "argcmd".to_string(),
-        ],
-        timeout_min: 10,
-    };
+    let settings = fixture.default_settings();
     fixture.write_settings(&settings);
+    let project_path = fixture.abs(&fixture.proj);
     let engine = fixture.engine();
     let local = fixture.local_with_engine(&engine, Some(fixture.test_search_path(&[])));
     let policy: Arc<dyn LocalPolicy> = Arc::new(engine);
@@ -777,7 +832,7 @@ async fn run_exec_returns_exit_code_truncated_tails_and_nonzero_normally() {
         &mut node,
         "c:long",
         "run_exec",
-        json!({"cmd": "longcmd", "args": [], "cwd": "proj:/"}),
+        json!({"cmd": "longcmd", "args": [], "cwd": project_path.clone()}),
     )
     .await;
     let (text, is_error) = assert_ok_result(&frame);
@@ -802,7 +857,7 @@ async fn run_exec_returns_exit_code_truncated_tails_and_nonzero_normally() {
         &mut node,
         "c:fail",
         "run_exec",
-        json!({"cmd": "failcmd", "args": [], "cwd": "proj:/"}),
+        json!({"cmd": "failcmd", "args": [], "cwd": project_path.clone()}),
     )
     .await;
     let (text, is_error) = assert_ok_result(&frame);
@@ -816,7 +871,7 @@ async fn run_exec_returns_exit_code_truncated_tails_and_nonzero_normally() {
         &mut node,
         "c:stdin",
         "run_exec",
-        json!({"cmd": "readstdin", "args": [], "cwd": "proj:/"}),
+        json!({"cmd": "readstdin", "args": [], "cwd": project_path.clone()}),
     )
     .await;
     let (text, is_error) = assert_ok_result(&frame);
@@ -831,7 +886,7 @@ async fn run_exec_returns_exit_code_truncated_tails_and_nonzero_normally() {
         json!({
             "cmd": "argcmd",
             "args": ["$(touch pwn); echo hi", "second arg"],
-            "cwd": "proj:/",
+            "cwd": project_path.clone(),
         }),
     )
     .await;
@@ -841,15 +896,30 @@ async fn run_exec_returns_exit_code_truncated_tails_and_nonzero_normally() {
     assert!(text.contains("ARG2=second arg"), "{text}");
     assert!(!fixture.proj.join("pwn").exists());
 
-    // cwd must be inside an rw folder.
+    // cwd is optional and defaults to the home folder.
     let frame = call_tool(
         &mut node,
-        "c:outside",
+        "c:default-cwd",
         "run_exec",
-        json!({"cmd": "failcmd", "args": [], "cwd": "ro:/"}),
+        json!({"cmd": "failcmd", "args": []}),
     )
     .await;
-    assert_eq!(result_status(&frame), ResultStatus::RejectedLocal);
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(!is_error, "{text}");
+    assert!(text.contains("exit_code: 7"), "{text}");
+
+    // Absolute-path command names run directly too.
+    let absolute_failcmd = fixture.abs(&fixture.fake_bin.join("failcmd"));
+    let frame = call_tool(
+        &mut node,
+        "c:absolute",
+        "run_exec",
+        json!({"cmd": absolute_failcmd, "args": [], "cwd": project_path.clone()}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(!is_error, "{text}");
+    assert!(text.contains("exit_code: 7"), "{text}");
 
     node.handle.shutdown().await;
 }
@@ -868,6 +938,116 @@ fn pid_is_alive(pid: i32) -> bool {
     }
 }
 
+#[tokio::test]
+async fn run_exec_refuses_denied_commands_arguments_and_wrappers_through_node() {
+    let fixture = Fixture::new("cmd-deny");
+    write_script(&fixture.fake_bin.join("git"), "#!/bin/sh\necho git-ran\n");
+    write_script(
+        &fixture.fake_bin.join("cargo"),
+        "#!/bin/sh\necho cargo-ok\n",
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(
+            fixture.fake_bin.join("git"),
+            fixture.fake_bin.join("innocent-name"),
+        )
+        .expect("symlink to git");
+    }
+
+    let settings = Settings {
+        commands: CommandsSettings {
+            enabled: true,
+            deny: vec!["git".to_string()],
+            timeout_min: 10,
+        },
+        ..Default::default()
+    };
+    fixture.write_settings(&settings);
+    let engine = fixture.engine();
+    let local = fixture.local_with_engine(&engine, Some(fixture.test_search_path(&[])));
+    let policy: Arc<dyn LocalPolicy> = Arc::new(engine);
+    let mut node = spawn_and_connect(&fixture, policy, local).await;
+
+    // Denied by absolute path.
+    let absolute_git = fixture.fake_bin.join("git").to_string_lossy().into_owned();
+    let frame = call_tool(
+        &mut node,
+        "c:abs-denied",
+        "run_exec",
+        json!({"cmd": absolute_git, "args": []}),
+    )
+    .await;
+    assert_eq!(result_status(&frame), ResultStatus::RejectedLocal);
+    let reason = result_error(&frame);
+    assert!(
+        reason.contains("forbidden") && reason.contains("another way"),
+        "{reason}"
+    );
+
+    // Denied by resolved target when invoked through a PATH symlink.
+    let frame = call_tool(
+        &mut node,
+        "c:link-denied",
+        "run_exec",
+        json!({"cmd": "innocent-name", "args": []}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(is_error, "symlinked denied command must not run: {text}");
+    assert!(
+        text.contains("forbidden") && text.contains("another way"),
+        "{text}"
+    );
+    assert!(!text.contains("git-ran"), "{text}");
+
+    // Denied argument path.
+    let ssh_file = fixture.home.join(".ssh").join("id_test");
+    let frame = call_tool(
+        &mut node,
+        "c:arg-denied",
+        "run_exec",
+        json!({"cmd": "cargo", "args": [ssh_file.to_string_lossy()]}),
+    )
+    .await;
+    assert_eq!(result_status(&frame), ResultStatus::RejectedLocal);
+    let reason = result_error(&frame);
+    assert!(
+        reason.contains("forbidden") && reason.contains("another way"),
+        "{reason}"
+    );
+
+    // Denied command smuggled through a shell wrapper.
+    let frame = call_tool(
+        &mut node,
+        "c:sh-denied",
+        "run_exec",
+        json!({"cmd": "sh", "args": ["-c", "git status"]}),
+    )
+    .await;
+    assert_eq!(result_status(&frame), ResultStatus::RejectedLocal);
+    let reason = result_error(&frame);
+    assert!(
+        reason.contains("forbidden") && reason.contains("another way"),
+        "{reason}"
+    );
+
+    // An unlisted command with ordinary args still runs, with cwd optional.
+    let frame = call_tool(
+        &mut node,
+        "c:cargo-ok",
+        "run_exec",
+        json!({"cmd": "cargo", "args": ["--version"]}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(!is_error, "{text}");
+    assert!(text.contains("cargo-ok"), "{text}");
+
+    node.handle.shutdown().await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn cancel_kills_grandchild_process_tree_through_node() {
@@ -876,13 +1056,9 @@ async fn cancel_kills_grandchild_process_tree_through_node() {
         &fixture.fake_bin.join("spawner"),
         "#!/bin/sh\nsleep 60 &\necho $! > \"$1\"\nwait\n",
     );
-    let mut settings = fixture.folders_settings();
-    settings.run = RunSettings {
-        enabled: true,
-        allow: vec!["spawner".to_string()],
-        timeout_min: 10,
-    };
+    let settings = fixture.default_settings();
     fixture.write_settings(&settings);
+    let project_path = fixture.abs(&fixture.proj);
     let engine = fixture.engine();
     let local = fixture.local_with_engine(&engine, Some(fixture.test_search_path(&[])));
     let policy: Arc<dyn LocalPolicy> = Arc::new(engine);
@@ -892,7 +1068,7 @@ async fn cancel_kills_grandchild_process_tree_through_node() {
     let arguments = json!({
         "cmd": "spawner",
         "args": [pid_file.to_string_lossy()],
-        "cwd": "proj:/",
+        "cwd": project_path,
     });
     let call = Frame::Call {
         m: node.machine_id.clone(),
@@ -985,7 +1161,7 @@ async fn agent_codex_and_claude_use_fixed_templates_and_stdin_prompt() {
     write_script(&fixture.fake_bin.join("codex"), codex_success_script());
     write_script(&fixture.fake_bin.join("claude"), claude_success_script());
 
-    let mut settings = fixture.folders_settings();
+    let mut settings = fixture.default_settings();
     settings.agents = AgentsSettings {
         codex: true,
         claude: true,
@@ -1002,7 +1178,7 @@ async fn agent_codex_and_claude_use_fixed_templates_and_stdin_prompt() {
         &mut node,
         "c:codex",
         "agent_codex",
-        json!({"task": task, "cwd": "proj:/"}),
+        json!({"task": task, "cwd": fixture.abs(&fixture.proj)}),
     )
     .await;
     let (text, is_error) = assert_ok_result(&frame);
@@ -1044,7 +1220,7 @@ async fn agent_codex_and_claude_use_fixed_templates_and_stdin_prompt() {
         &mut node,
         "c:claude",
         "agent_claude",
-        json!({"task": claude_task, "cwd": "proj:/"}),
+        json!({"task": claude_task, "cwd": fixture.abs(&fixture.proj)}),
     )
     .await;
     let (text, is_error) = assert_ok_result(&frame);
@@ -1077,7 +1253,7 @@ async fn agent_not_signed_in_returns_short_actionable_message() {
         &fixture.fake_bin.join("claude"),
         "#!/bin/sh\necho 'Not logged in · Please run /login'\nexit 1\n",
     );
-    let mut settings = fixture.folders_settings();
+    let mut settings = fixture.default_settings();
     settings.agents = AgentsSettings {
         codex: true,
         claude: true,
@@ -1093,7 +1269,7 @@ async fn agent_not_signed_in_returns_short_actionable_message() {
         &mut node,
         "c:codex-unauth",
         "agent_codex",
-        json!({"task": "hello", "cwd": "proj:/"}),
+        json!({"task": "hello", "cwd": fixture.abs(&fixture.proj)}),
     )
     .await;
     let (text, is_error) = assert_ok_result(&frame);
@@ -1112,7 +1288,7 @@ async fn agent_not_signed_in_returns_short_actionable_message() {
         &mut node,
         "c:claude-unauth",
         "agent_claude",
-        json!({"task": "hello", "cwd": "proj:/"}),
+        json!({"task": "hello", "cwd": fixture.abs(&fixture.proj)}),
     )
     .await;
     let (text, is_error) = assert_ok_result(&frame);
@@ -1133,7 +1309,7 @@ async fn agent_not_signed_in_returns_short_actionable_message() {
 #[tokio::test]
 async fn agent_missing_program_returns_install_message() {
     let fixture = Fixture::new("agentmissing");
-    let mut settings = fixture.folders_settings();
+    let mut settings = fixture.default_settings();
     settings.agents = AgentsSettings {
         codex: true,
         claude: true,
@@ -1153,7 +1329,7 @@ async fn agent_missing_program_returns_install_message() {
             &mut node,
             id,
             tool,
-            json!({"task": "hello", "cwd": "proj:/"}),
+            json!({"task": "hello", "cwd": fixture.abs(&fixture.proj)}),
         )
         .await;
         let (text, is_error) = assert_ok_result(&frame);

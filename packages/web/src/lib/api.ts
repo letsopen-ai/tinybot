@@ -315,7 +315,7 @@ export interface TinyBotApi {
 const hoursAgo = (now: number, hours: number): number => now - hours * 3_600_000;
 const minutesAgo = (now: number, minutes: number): number => now - minutes * 60_000;
 
-export const GROUPS = ["Screen", "Folders", "Commands", "Local agent CLI"] as const;
+export const GROUPS = ["Screen", "Files", "Commands", "Local agent CLI"] as const;
 export const GROUP_ICONS = ["screen", "folder", "commands", "cli"] as const;
 
 export const CLOUD_CONNECTION_IDS: readonly CloudConnectionId[] = ["gateway", "chatgpt", "custom"];
@@ -845,7 +845,7 @@ export function modelLabelForBot(
 export function machineToolSummary(machine: Machine): string {
   const enabled: string[] = [];
   if (machine.tools.screen) enabled.push("Screen");
-  if (machine.tools.folders) enabled.push("Folders");
+  if (machine.tools.folders) enabled.push("Files");
   if (machine.tools.commands) enabled.push("Commands");
   if (machine.tools.agentCli) enabled.push("Local agent CLI");
   return enabled.length ? enabled.join(" · ") : "No tools enabled";

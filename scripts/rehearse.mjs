@@ -486,7 +486,11 @@ async function main() {
       path.join(binDir, "tb-slow"),
       "#!/bin/sh\necho $$ > \"$PWD/slow.pid\"\necho \"slow-start\"\n/bin/sleep \"${1:-5}\"\necho \"slow-done\"\n",
     );
-    fs.writeFileSync(path.join(projectDir, "read-me.txt"), "hello from allowed folder\n");
+    writeExecutable(
+      path.join(binDir, "tb-blocked"),
+      "#!/bin/sh\necho \"blocked command ran\"\n",
+    );
+    fs.writeFileSync(path.join(projectDir, "read-me.txt"), "hello from the fixture folder\n");
     fs.writeFileSync(path.join(outsideDir, "secret.txt"), "secret outside\n");
 
     // Never touch a developer's .dev.vars or dev-entry.ts. The rehearsal owns
@@ -760,46 +764,49 @@ async function main() {
     await shot("05-computer-online");
     record("3", "pass", "pairing code created in web app, node paired, computer shown online");
 
-    // ---- Step 4: allow temporary folder and command; tools; outside refusal ----
+    // ---- Step 4: defaults, deny lists, files and commands; refusals ----
     const settings = {
       limits: { concurrency: 1 },
       screen: { enabled: false },
-      folders: [{ alias: "proj", path: projectDir, mode: "rw" }],
-      run: { enabled: true, allow: ["tb-echo", "tb-slow"], timeout_min: 10 },
+      files: { enabled: true, deny: [outsideDir] },
+      commands: { enabled: true, deny: ["tb-blocked"], timeout_min: 10 },
       agents: { codex: false, claude: false, timeout_min: 30 },
     };
     const settingsResult = await node.call("settings", { settings });
-    assert(settingsResult.snapshot.settings.folders[0]?.alias === "proj", "settings saved");
+    assert(
+      settingsResult.snapshot.settings.files.deny.includes(outsideDir),
+      "denied folder saved",
+    );
     await waitUntil(async () => {
       const machines = await api("/api/machines");
       const machine = machines.data.machines.find((entry) => entry.id === machineId);
       const names = machine?.tools?.map((tool) => tool.def.name) ?? [];
-      return ["fs_read", "fs_write", "run_exec"].every((name) => names.includes(name));
+      return ["fs_list", "fs_read", "fs_write", "run_exec"].every((name) => names.includes(name));
     }, 10000, 100, "machine tools reported");
     await openChatRoot();
 
     modelServer.queue([
-      { kind: "toolCall", name: "fs_read", args: { machine: MACHINE_NAME, path: "proj:/read-me.txt" }, id: "call_read_1" },
-      { kind: "text", text: "I read: hello from allowed folder." },
+      { kind: "toolCall", name: "fs_read", args: { machine: MACHINE_NAME, path: path.join(projectDir, "read-me.txt") }, id: "call_read_1" },
+      { kind: "text", text: "I read: hello from the fixture folder." },
     ]);
-    await ask("Read proj:/read-me.txt for me", "I read: hello from allowed folder.");
+    await ask("Read the fixture file for me", "I read: hello from the fixture folder.");
     assert(
-      lastModelRequest()?.toolResults?.at(-1)?.content?.includes("hello from allowed folder"),
+      lastModelRequest()?.toolResults?.at(-1)?.content?.includes("hello from the fixture folder"),
       "fs_read should return the fixture file",
     );
 
     modelServer.queue([
-      { kind: "toolCall", name: "fs_write", args: { machine: MACHINE_NAME, path: "proj:/written.txt", content: "written by the bot\n" }, id: "call_write_1" },
+      { kind: "toolCall", name: "fs_write", args: { machine: MACHINE_NAME, path: path.join(projectDir, "written.txt"), content: "written by the bot\n" }, id: "call_write_1" },
       { kind: "text", text: "I wrote written.txt." },
     ]);
-    await ask("Write proj:/written.txt for me", "I wrote written.txt.");
+    await ask("Write written.txt for me", "I wrote written.txt.");
     assert(
       fs.readFileSync(path.join(projectDir, "written.txt"), "utf8") === "written by the bot\n",
-      "fs_write should write inside the allowed folder",
+      "fs_write should write the file",
     );
 
     modelServer.queue([
-      { kind: "toolCall", name: "run_exec", args: { machine: MACHINE_NAME, cmd: "tb-echo", args: ["hello", "rehearsal"], cwd: "proj:/" }, id: "call_run_1" },
+      { kind: "toolCall", name: "run_exec", args: { machine: MACHINE_NAME, cmd: "tb-echo", args: ["hello", "rehearsal"], cwd: projectDir }, id: "call_run_1" },
       { kind: "text", text: "The command printed its output." },
     ]);
     await ask("Run tb-echo hello rehearsal", "The command printed its output.");
@@ -810,39 +817,54 @@ async function main() {
     );
 
     modelServer.queue([
-      { kind: "toolCall", name: "fs_read", args: { machine: MACHINE_NAME, path: "proj:/../outside/secret.txt" }, id: "call_outside_rel" },
+      { kind: "toolCall", name: "fs_read", args: { machine: MACHINE_NAME, path: path.join(outsideDir, "secret.txt") }, id: "call_denied_folder_abs" },
       { kind: "echoLastToolResult", prefix: "Refused: " },
     ]);
-    await ask("Read outside the folder with ..", "Refused:");
-    let outsideResult = lastModelRequest()?.toolResults?.at(-1)?.content ?? "";
+    await ask("Read the denied folder", "Refused:");
+    let deniedResult = lastModelRequest()?.toolResults?.at(-1)?.content ?? "";
     assert(
-      outsideResult.includes("path traversal ('..') is rejected") &&
-        outsideResult.includes("rejected the call locally"),
-      `path traversal should be refused clearly, got ${outsideResult}`,
+      deniedResult.includes("forbidden") &&
+        deniedResult.includes("another way") &&
+        deniedResult.includes("rejected the call locally"),
+      `denied folder should be refused clearly, got ${deniedResult}`,
+    );
+
+    const dotdotDenied = path.join(projectDir, "..", path.basename(outsideDir), "secret.txt");
+    modelServer.queue([
+      { kind: "toolCall", name: "fs_read", args: { machine: MACHINE_NAME, path: dotdotDenied }, id: "call_denied_dotdot" },
+      { kind: "echoLastToolResult", prefix: "Refused: " },
+    ]);
+    await ask("Read the denied folder through ..", "Refused:");
+    deniedResult = lastModelRequest()?.toolResults?.at(-1)?.content ?? "";
+    assert(
+      deniedResult.includes("forbidden") && deniedResult.includes("rejected the call locally"),
+      `path through .. into denied folder should be refused clearly, got ${deniedResult}`,
     );
 
     modelServer.queue([
-      { kind: "toolCall", name: "fs_read", args: { machine: MACHINE_NAME, path: path.join(outsideDir, "secret.txt") }, id: "call_outside_abs" },
-      { kind: "text", text: "The absolute path outside the folder was refused." },
+      { kind: "toolCall", name: "run_exec", args: { machine: MACHINE_NAME, cmd: "tb-blocked", args: [], cwd: projectDir }, id: "call_denied_cmd" },
+      { kind: "echoLastToolResult", prefix: "Refused: " },
     ]);
-    await ask("Read the absolute path outside the folder", "The absolute path outside the folder was refused.");
-    outsideResult = lastModelRequest()?.toolResults?.at(-1)?.content ?? "";
+    await ask("Run the denied command", "Refused:");
+    deniedResult = lastModelRequest()?.toolResults?.at(-1)?.content ?? "";
     assert(
-      outsideResult.includes("is outside every authorized folder"),
-      `absolute outside path should be refused clearly, got ${outsideResult}`,
+      deniedResult.includes("forbidden") &&
+        deniedResult.includes("another way") &&
+        deniedResult.includes("rejected the call locally"),
+      `denied command should be refused clearly, got ${deniedResult}`,
     );
     await shot("06-tools-and-files");
     record(
       "4",
       "pass",
-      "folder and command allowed; read/write/command ran; paths outside the folder were refused with clear messages",
+      "files and commands on by default; paths read/write and commands ran; denied folder (including through ..) and denied command were refused with clear messages",
     );
 
     // ---- Step 5: pause/resume while a command runs; Stop cancels a command ----
     const slowPidPath = path.join(projectDir, "slow.pid");
     if (fs.existsSync(slowPidPath)) fs.unlinkSync(slowPidPath);
     modelServer.queue([
-      { kind: "toolCall", name: "run_exec", args: { machine: MACHINE_NAME, cmd: "tb-slow", args: ["4"], cwd: "proj:/" }, id: "call_pause_1" },
+      { kind: "toolCall", name: "run_exec", args: { machine: MACHINE_NAME, cmd: "tb-slow", args: ["4"], cwd: projectDir }, id: "call_pause_1" },
       { kind: "text", text: "Slow command finished after resume." },
     ]);
     await sendMessage("Pause test: run the slow command.");
@@ -866,7 +888,7 @@ async function main() {
 
     if (fs.existsSync(slowPidPath)) fs.unlinkSync(slowPidPath);
     modelServer.queue([
-      { kind: "toolCall", name: "run_exec", args: { machine: MACHINE_NAME, cmd: "tb-slow", args: ["30"], cwd: "proj:/" }, id: "call_stop_1" },
+      { kind: "toolCall", name: "run_exec", args: { machine: MACHINE_NAME, cmd: "tb-slow", args: ["30"], cwd: projectDir }, id: "call_stop_1" },
       { kind: "text", text: "This stopped answer must never appear." },
     ]);
     await sendMessage("Stop test: run the long command.");
@@ -911,7 +933,7 @@ async function main() {
       return machines.data.machines.every((machine) => !machine.online);
     }, 5000, 50, "machine offline in API");
     modelServer.queue([
-      { kind: "toolCall", name: "fs_read", args: { machine: MACHINE_NAME, path: "proj:/read-me.txt" }, id: "call_offline_1" },
+      { kind: "toolCall", name: "fs_read", args: { machine: MACHINE_NAME, path: path.join(projectDir, "read-me.txt") }, id: "call_offline_1" },
       { kind: "echoLastToolResult", prefix: "Bot says: " },
     ]);
     await ask("Is the computer online?", "offline");

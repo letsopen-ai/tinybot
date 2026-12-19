@@ -161,9 +161,7 @@ const TOOL_KEYS = ["screen", "folders", "commands", "agentCli"] as const;
 
 function toolBadge(machine: { tools: Record<(typeof TOOL_KEYS)[number], boolean> }, index: number): string {
   const key = TOOL_KEYS[index]!;
-  const on = machine.tools[key];
-  if (!on) return "Off";
-  if (index === 1) return machine.tools.agentCli ? "Read & write" : "Read only";
+  if (!machine.tools[key]) return "Off";
   if (index === 3) return "Codex";
   return "On";
 }
@@ -285,8 +283,8 @@ export function MachineDetailScreen({ machineId }: { machineId: string }) {
 
       <h3>Local permissions</h3>
       <p>
-        Read-only here. All four groups start off. Change them only in the tinyBot desktop app on{" "}
-        {machine.name}.
+        Read-only here. Change the local rules only in the tinyBot desktop app on {machine.name}.
+        Files and Commands start on; Screen, Codex and Claude start off.
       </p>
       <div className="list">
         {GROUPS.map((group, index) => {
@@ -305,7 +303,7 @@ export function MachineDetailScreen({ machineId }: { machineId: string }) {
         {machine.online
           ? "Derived from tools reported by the desktop app."
           : "Showing the last reported tools. Offline actions are never queued."}{" "}
-        Paths, app rules and command lists stay on this computer.
+        Denied folders, denied commands and local rules stay on this computer.
       </p>
     </>
   );

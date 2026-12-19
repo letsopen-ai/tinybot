@@ -1,5 +1,7 @@
-//! `run_exec`: run one allowlisted command directly (no shell) inside an
-//! authorized read-write folder with a process-tree timeout.
+//! `run_exec`: run any command found on PATH or an absolute path directly (no
+//! shell) with an optional working folder and a process-tree timeout. Denied
+//! commands, arguments pointing inside denied folders, and denied words or
+//! paths inside shell/env wrappers are refused before spawn.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -14,8 +16,13 @@ use crate::executors::process::{
     DEFAULT_MAX_OUTPUT_BYTES, ProcessError, ProcessOutcome, ProcessSpec, run_process,
 };
 use crate::executors::{respond, tool_error};
-use crate::permissions::folders::authorize_rw_directory;
-use crate::permissions::settings::{Settings, validate_command_name};
+use crate::permissions::commands::{
+    command_denied_reason, validate_command_argument, wrapper_denied_reason,
+};
+use crate::permissions::folders::{
+    authorize_working_directory, check_argument_path, looks_like_path, resolve_user_path,
+};
+use crate::permissions::settings::Settings;
 
 pub async fn execute(
     request: &ExecutionRequest,
@@ -23,6 +30,9 @@ pub async fn execute(
     home_dir: Option<&Path>,
     resolver: &ProgramResolver,
 ) -> ExecutionOutcome {
+    if !settings.commands.enabled {
+        return tool_error(request, "Commands are turned off on this computer");
+    }
     let cmd = match required_string(request, "cmd") {
         Ok(cmd) => cmd,
         Err(reason) => return tool_error(request, reason),
@@ -31,25 +41,13 @@ pub async fn execute(
         Ok(args) => args,
         Err(reason) => return tool_error(request, reason),
     };
-    let cwd = match required_string(request, "cwd") {
-        Ok(cwd) => cwd,
+    let cwd = match optional_cwd(request) {
+        Ok(Some(cwd)) => cwd,
+        Ok(None) => "~".to_string(),
         Err(reason) => return tool_error(request, reason),
     };
-
-    if let Err(reason) = validate_command_name(&cmd) {
-        return tool_error(request, format!("command '{cmd}' is rejected: {reason}"));
-    }
-    if !settings.run.enabled || settings.run.allow.is_empty() {
-        return tool_error(request, "commands group is off");
-    }
-    if !settings.run.allow.iter().any(|allowed| allowed == &cmd) {
-        return tool_error(
-            request,
-            format!(
-                "command '{cmd}' is not in the local allowlist (allowed: {})",
-                settings.run.allow.join(", ")
-            ),
-        );
+    if let Err(reason) = validate_command_argument(&cmd) {
+        return tool_error(request, format!("command '{cmd}' is not valid: {reason}"));
     }
     for argument in &args {
         if argument.contains('\0') {
@@ -57,11 +55,45 @@ pub async fn execute(
         }
     }
 
-    let folders = settings.folders.clone();
+    if let Some(reason) = command_denied_reason(settings, home_dir, &cmd, None) {
+        return tool_error(request, reason);
+    }
+    for argument in &args {
+        if let Err(reason) = check_argument_path(settings, home_dir, argument) {
+            return tool_error(request, reason);
+        }
+    }
+
+    let program = if looks_like_path(&cmd) {
+        match resolve_user_path(&cmd, home_dir) {
+            Ok(path) => path,
+            Err(reason) => return tool_error(request, reason),
+        }
+    } else {
+        match resolver.resolve_async(&cmd).await {
+            Some(path) => path,
+            None => {
+                return tool_error(
+                    request,
+                    format!(
+                        "command '{cmd}' was not found on PATH. Check that it is installed on this computer."
+                    ),
+                );
+            }
+        }
+    };
+    if let Some(reason) = command_denied_reason(settings, home_dir, &cmd, Some(&program)) {
+        return tool_error(request, reason);
+    }
+    if let Some(reason) = wrapper_denied_reason(settings, home_dir, &cmd, Some(&program), &args) {
+        return tool_error(request, reason);
+    }
+
+    let folders_settings = settings.clone();
     let home = home_dir.map(Path::to_path_buf);
     let cwd_for_auth = cwd.clone();
     let resolved_cwd = match tokio::task::spawn_blocking(move || {
-        authorize_rw_directory(&folders, home.as_deref(), &cwd_for_auth)
+        authorize_working_directory(&folders_settings, home.as_deref(), &cwd_for_auth)
     })
     .await
     {
@@ -69,17 +101,9 @@ pub async fn execute(
         Ok(Err(reason)) => return tool_error(request, reason),
         Err(_) => return tool_error(request, "could not authorize working directory"),
     };
-    let Some(program) = resolver.resolve_async(&cmd).await else {
-        return tool_error(
-            request,
-            format!(
-                "command '{cmd}' was not found on PATH. Check that it is installed on this computer."
-            ),
-        );
-    };
     let path_env = resolver.path_env();
 
-    let timeout_min = settings.run.timeout_min.max(1);
+    let timeout_min = settings.commands.timeout_min.max(1);
     let timeout = Duration::from_secs(u64::from(timeout_min) * 60);
     run_exec_with_timeout(
         request,
@@ -152,6 +176,14 @@ fn required_string(request: &ExecutionRequest, key: &str) -> Result<String, Stri
     }
 }
 
+fn optional_cwd(request: &ExecutionRequest) -> Result<Option<String>, String> {
+    match request.arguments.as_ref().and_then(|args| args.get("cwd")) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.clone())),
+        Some(_) => Err("argument 'cwd' must be a string".to_string()),
+    }
+}
+
 fn string_array(request: &ExecutionRequest, key: &str) -> Result<Vec<String>, String> {
     match request.arguments.as_ref().and_then(|args| args.get(key)) {
         None | Some(Value::Null) => Ok(Vec::new()),
@@ -200,10 +232,8 @@ mod tests {
         ));
         let resolver =
             ProgramResolver::explicit(std::env::join_paths(path_dirs).expect("join test PATH"));
-        let request: ExecutionRequest = test_request(
-            "run_exec",
-            json!({"cmd": "slow", "args": [], "cwd": "proj:/"}),
-        );
+        let request: ExecutionRequest =
+            test_request("run_exec", json!({"cmd": "slow", "args": [], "cwd": "~/"}));
         let timeout = Duration::from_secs(5);
         let started = Instant::now();
         let outcome = run_exec_with_timeout(

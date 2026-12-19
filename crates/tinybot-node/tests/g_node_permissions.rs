@@ -1,11 +1,8 @@
 //! Gate `G-node` at the local permission engine layer (design v7 §5.2, §6.3,
-//! §9.1). This suite simulates a malicious Hub caller: closed groups, unknown
-//! tools, path escapes and symlinks, credential directories, read-only writes,
-//! command injection, settings tampering mid-session, and a stale tool list.
-//!
-//! Network-layer parts of `G-node` (paused dispatch, repeated `call_id`,
-//! wrong `m`, audit log, and frame-level `rejected_local` + immediate `status`)
-//! belong to #14.
+//! §9.1; v1 local deny-list decision 19 December 2026). Simulates a malicious
+//! Hub caller: closed groups, unknown tools, denied paths and commands,
+//! symlinks, `..`, letter case, not-yet-existing targets, tinyBot's own data
+//! folder, wrapper arguments, settings migration/tampering and stale tools.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -18,8 +15,9 @@ use serde_json::{Map, Value, json};
 use tinybot_node::permissions::cua::{CuaAvailability, CuaTool};
 use tinybot_node::permissions::engine::{EngineOptions, PermissionEngine};
 use tinybot_node::permissions::settings::{
-    AgentsSettings, FolderMode, FolderSettings, LimitsSettings, RunSettings, ScreenSettings,
-    Settings, SettingsWriteError, load_settings, write_settings_atomic,
+    AgentsSettings, CommandsSettings, LimitsSettings, ScreenSettings, Settings, SettingsWriteError,
+    ensure_settings_at_startup, load_settings, load_settings_full, parse_settings,
+    write_settings_atomic,
 };
 use tinybot_node::permissions::tools::compute_tools_hash;
 use tinybot_node::permissions::watcher::WatcherOptions;
@@ -58,7 +56,7 @@ struct Fixture {
     temp: TempDir,
     home: PathBuf,
     project: PathBuf,
-    ro_project: PathBuf,
+    other: PathBuf,
     settings_path: PathBuf,
 }
 
@@ -67,19 +65,21 @@ impl Fixture {
         let temp = TempDir::new(label);
         let home = temp.path().join("home");
         let project = temp.path().join("proj");
-        let ro_project = temp.path().join("readonly");
+        let other = temp.path().join("other");
         fs::create_dir_all(home.join(".ssh")).expect("create fake home");
+        fs::create_dir_all(home.join("Documents")).expect("create documents");
         fs::create_dir_all(project.join("sub")).expect("create project");
-        fs::create_dir_all(&ro_project).expect("create read-only folder");
-        fs::write(ro_project.join("secret.txt"), "read-only content").expect("write ro file");
-        fs::write(project.join("inside.txt"), "inside content").expect("write inside file");
+        fs::create_dir_all(&other).expect("create other");
         fs::write(home.join(".ssh").join("id_test"), "PRIVATE KEY").expect("write fake key");
+        fs::write(home.join("Documents").join("notes.txt"), "home notes").expect("write notes");
+        fs::write(project.join("inside.txt"), "inside content").expect("write inside file");
+        fs::write(other.join("outside.txt"), "outside content").expect("write outside file");
         let settings_path = temp.path().join("config").join("settings.toml");
         Self {
             temp,
             home,
             project,
-            ro_project,
+            other,
             settings_path,
         }
     }
@@ -88,12 +88,12 @@ impl Fixture {
         &self.settings_path
     }
 
-    fn project_path(&self) -> String {
-        self.project.to_string_lossy().into_owned()
+    fn config_dir(&self) -> &Path {
+        self.settings_path.parent().expect("config dir")
     }
 
-    fn ro_project_path(&self) -> String {
-        self.ro_project.to_string_lossy().into_owned()
+    fn project_path(&self) -> String {
+        self.project.to_string_lossy().into_owned()
     }
 
     fn options(&self) -> EngineOptions {
@@ -119,10 +119,6 @@ impl Fixture {
     }
 }
 
-fn empty_settings() -> Settings {
-    Settings::default()
-}
-
 fn screen_on() -> Settings {
     Settings {
         screen: ScreenSettings { enabled: true },
@@ -130,25 +126,11 @@ fn screen_on() -> Settings {
     }
 }
 
-fn folders_settings(folders: Vec<(&str, &str, FolderMode)>) -> Settings {
+fn commands_settings(deny: &[&str]) -> Settings {
     Settings {
-        folders: folders
-            .into_iter()
-            .map(|(alias, path, mode)| FolderSettings {
-                alias: alias.to_string(),
-                path: path.to_string(),
-                mode,
-            })
-            .collect(),
-        ..Default::default()
-    }
-}
-
-fn run_settings(allow: &[&str]) -> Settings {
-    Settings {
-        run: RunSettings {
+        commands: CommandsSettings {
             enabled: true,
-            allow: allow.iter().map(|value| (*value).to_string()).collect(),
+            deny: deny.iter().map(|value| (*value).to_string()).collect(),
             timeout_min: 10,
         },
         ..Default::default()
@@ -198,6 +180,17 @@ fn assert_reject(decision: Decision, context: &str) -> String {
     }
 }
 
+fn assert_forbidden(reason: &str, context: &str) {
+    assert!(
+        reason.contains("forbidden"),
+        "{context}: expected a forbidden message, got: {reason}"
+    );
+    assert!(
+        reason.contains("another way"),
+        "{context}: expected do-not-go-around wording, got: {reason}"
+    );
+}
+
 fn wait_for_change(receiver: &mut tokio::sync::watch::Receiver<u64>, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
@@ -211,14 +204,57 @@ fn wait_for_change(receiver: &mut tokio::sync::watch::Receiver<u64>, timeout: Du
 }
 
 #[test]
-fn default_missing_and_empty_settings_close_every_group() {
-    let fixture = Fixture::new("defaults");
+fn fresh_defaults_are_deny_lists_with_files_and_commands_on() {
+    let defaults = Settings::default();
+    assert!(defaults.files.enabled);
+    assert!(defaults.commands.enabled);
+    assert!(!defaults.screen.enabled);
+    assert!(!defaults.agents.codex && !defaults.agents.claude);
+    assert!(defaults.commands.deny.is_empty());
+    assert_eq!(defaults.commands.timeout_min, 10);
+    assert_eq!(defaults.agents.timeout_min, 30);
+    assert_eq!(defaults.limits.concurrency, 1);
+    for expected in [
+        "~/.ssh",
+        "~/.codex",
+        "~/.claude",
+        "~/.aws",
+        "~/Library/Keychains",
+        "/Library/Keychains",
+    ] {
+        assert!(
+            defaults.files.deny.iter().any(|entry| entry == expected),
+            "missing default denied folder {expected}"
+        );
+    }
+
+    // Parsing an empty file produces the same defaults.
+    assert_eq!(parse_settings("").expect("empty settings"), defaults);
+
+    // A fresh install writes the file with these defaults.
+    let temp = TempDir::new("fresh-write");
+    let path = temp.path().join("config").join("settings.toml");
+    assert!(!path.exists());
+    assert_eq!(ensure_settings_at_startup(&path).expect("ensure"), None);
+    assert!(path.is_file(), "fresh install writes settings.toml");
+    let loaded = load_settings(&path);
+    assert!(loaded.valid, "{:?}", loaded.reason);
+    assert_eq!(loaded.settings, defaults);
+    assert_eq!(
+        ensure_settings_at_startup(&path).expect("ensure again"),
+        None
+    );
+}
+
+#[test]
+fn missing_broken_and_disappearing_settings_close_every_group() {
+    let fixture = Fixture::new("closed");
     let engine = PermissionEngine::with_options(
         fixture
             .options()
             .with_cua(1, vec![cua_tool("click", Some(false))]),
     );
-
+    // Missing file: everything is off.
     assert!(!engine.settings_status().valid);
     let reason = engine
         .settings_status()
@@ -227,67 +263,27 @@ fn default_missing_and_empty_settings_close_every_group() {
     assert!(reason.contains("not found"), "unexpected reason: {reason}");
     assert!(engine.snapshot().tools.is_empty());
     assert_eq!(engine.concurrency(), 1);
+    let missing_reason = assert_reject(
+        engine.evaluate("fs_list", Some(&args(json!({})))),
+        "missing settings fs_list",
+    );
+    assert!(missing_reason.contains("closed"));
 
-    for (tool, arguments) in [
-        ("click", None),
-        ("fs_list", None),
-        ("fs_read", Some(args(json!({"path": "proj:/inside.txt"})))),
-        ("fs_write", Some(args(json!({"path": "proj:/new.txt"})))),
-        (
-            "run_exec",
-            Some(args(json!({"cmd": "git", "args": [], "cwd": "proj:/"}))),
-        ),
-        (
-            "agent_codex",
-            Some(args(json!({"task": "hi", "cwd": "proj:/"}))),
-        ),
-        (
-            "agent_claude",
-            Some(args(json!({"task": "hi", "cwd": "proj:/"}))),
-        ),
-        ("unknown_tool", None),
-    ] {
-        let decision = engine.evaluate(tool, arguments.as_ref());
-        assert_reject(decision, &format!("missing settings {tool}"));
-    }
-
-    // An explicitly empty settings file is valid but every group is still off.
-    fixture.write_raw("");
-    let loaded = load_settings(fixture.settings_path());
-    assert!(loaded.valid, "empty file should parse: {:?}", loaded.reason);
-    assert_eq!(loaded.settings, Settings::default());
-    assert!(!loaded.settings.screen.enabled);
-    assert!(loaded.settings.folders.is_empty());
-    assert!(!loaded.settings.run.enabled);
-    assert!(!loaded.settings.agents.codex);
-    assert!(!loaded.settings.agents.claude);
-    assert_eq!(loaded.settings.limits.concurrency, 1);
-    assert!(engine.snapshot().tools.is_empty());
-    assert_eq!(engine.concurrency(), 1);
-    assert_reject(engine.evaluate("click", None), "empty settings click");
-}
-
-#[test]
-fn fail_closed_on_bad_files_and_never_retains_last_good_settings() {
-    let fixture = Fixture::new("fail-closed");
     let mut settings = screen_on();
-    settings.folders = vec![FolderSettings {
-        alias: "proj".to_string(),
-        path: fixture.project_path(),
-        mode: FolderMode::Rw,
-    }];
+    settings.files.deny.push("~/Documents".to_string());
+    settings.commands.deny.push("git".to_string());
     let engine = fixture.engine_with(&settings);
     engine.set_cua_tools(1, vec![cua_tool("click", Some(false))]);
-
     assert_allow(engine.evaluate("click", None), "initial valid settings");
-    let initial_tools: BTreeSet<String> = engine
-        .snapshot()
-        .tools
-        .iter()
-        .map(|tool| tool.def.name.clone())
-        .collect();
-    assert!(initial_tools.contains("click"));
-    assert!(initial_tools.contains("fs_write"));
+    assert_allow(
+        engine.evaluate(
+            "fs_read",
+            Some(&args(
+                json!({"path": fixture.project.join("inside.txt").to_string_lossy()}),
+            )),
+        ),
+        "initial files allowed",
+    );
 
     let invalid_files: &[(&str, &str)] = &[
         ("syntax error", "[screen\nenabled = true"),
@@ -300,24 +296,25 @@ fn fail_closed_on_bad_files_and_never_retains_last_good_settings() {
             "[screen]\nenabled = true\nunknown_key = 1",
         ),
         ("wrong type bool", "[screen]\nenabled = \"yes\""),
-        ("wrong type list", "[run]\nenabled = true\nallow = \"git\""),
         (
-            "unknown folder key",
-            "[[folders]]\nalias = \"proj\"\npath = \"/tmp/x\"\nmode = \"rw\"\nextra = 1",
+            "wrong type list",
+            "[commands]\nenabled = true\ndeny = \"git\"",
         ),
         (
-            "bad folder mode",
-            "[[folders]]\nalias = \"proj\"\npath = \"/tmp/x\"\nmode = \"write\"",
+            "relative denied folder",
+            "[files]\nenabled = true\ndeny = [\"relative/path\"]",
+        ),
+        (
+            "duplicate denied folder",
+            "[files]\nenabled = true\ndeny = [\"~/.ssh\", \"~/.ssh\"]",
+        ),
+        (
+            "bad denied command",
+            "[commands]\nenabled = true\ndeny = [\"git; touch /tmp/pwn\"]",
         ),
         ("zero concurrency", "[limits]\nconcurrency = 0"),
-        (
-            "bad command entry",
-            "[run]\nenabled = true\nallow = [\"git; touch /tmp/pwn\"]",
-        ),
-        (
-            "duplicate alias",
-            "[[folders]]\nalias=\"a\"\npath=\"/tmp\"\nmode=\"ro\"\n[[folders]]\nalias=\"a\"\npath=\"/tmp\"\nmode=\"rw\"",
-        ),
+        ("zero command timeout", "[commands]\ntimeout_min = 0"),
+        ("zero agent timeout", "[agents]\ntimeout_min = 0"),
     ];
 
     for (label, contents) in invalid_files {
@@ -359,12 +356,31 @@ fn fail_closed_on_bad_files_and_never_retains_last_good_settings() {
             .iter()
             .any(|tool| tool.def.name == "click")
     );
+
+    // A file that disappears while the app runs closes everything too.
+    fs::remove_file(fixture.settings_path()).expect("delete settings");
+    let reason = assert_reject(
+        engine.evaluate("click", None),
+        "click after settings removed",
+    );
+    assert!(
+        reason.contains("closed") && reason.contains("not found"),
+        "{reason}"
+    );
+    assert!(engine.snapshot().tools.is_empty());
+    let status = engine.settings_status();
+    assert!(!status.valid);
+    assert!(status.reason.unwrap_or_default().contains("not found"));
+
+    // Restoring the file opens access again without a restart.
+    fixture.write_settings(&settings);
+    assert_allow(engine.evaluate("click", None), "restored settings");
 }
 
 #[test]
 fn closed_groups_reject_their_tools_and_unknown_tools() {
     let fixture = Fixture::new("closed-groups");
-    let engine = fixture.engine_with(&empty_settings());
+    let engine = fixture.engine_with(&Settings::all_off());
     engine.set_cua_tools(
         1,
         vec![
@@ -379,36 +395,51 @@ fn closed_groups_reject_their_tools_and_unknown_tools() {
         engine.evaluate("get_desktop_state", None),
         "screen off readonly tool",
     );
-    assert_reject(engine.evaluate("fs_list", None), "folders off");
     assert_reject(
-        engine.evaluate("fs_read", Some(&args(json!({"path": "proj:/inside.txt"})))),
-        "folders off read",
+        engine.evaluate("fs_list", Some(&args(json!({})))),
+        "files off",
     );
     assert_reject(
         engine.evaluate(
-            "run_exec",
-            Some(&args(json!({"cmd": "git", "args": [], "cwd": "proj:/"}))),
+            "fs_read",
+            Some(&args(
+                json!({"path": fixture.project.join("inside.txt").to_string_lossy()}),
+            )),
         ),
-        "run off",
+        "files off read",
+    );
+    assert_reject(
+        engine.evaluate(
+            "fs_write",
+            Some(&args(
+                json!({"path": fixture.project.join("new.txt").to_string_lossy(), "content": "x"}),
+            )),
+        ),
+        "files off write",
+    );
+    assert_reject(
+        engine.evaluate("run_exec", Some(&args(json!({"cmd": "git"})))),
+        "commands off",
     );
     assert_reject(
         engine.evaluate(
             "agent_codex",
-            Some(&args(json!({"task": "x", "cwd": "proj:/"}))),
+            Some(&args(json!({"task": "x", "cwd": fixture.project_path()}))),
         ),
         "agent codex off",
     );
     assert_reject(
         engine.evaluate(
             "agent_claude",
-            Some(&args(json!({"task": "x", "cwd": "proj:/"}))),
+            Some(&args(json!({"task": "x", "cwd": fixture.project_path()}))),
         ),
         "agent claude off",
     );
 
     // Enabling screen exposes the injected cua tool but still rejects unknown tools.
     let mut settings = screen_on();
-    settings.folders = vec![];
+    settings.files.enabled = false;
+    settings.commands.enabled = false;
     fixture.write_settings(&settings);
     engine.set_cua_tools(
         1,
@@ -431,471 +462,768 @@ fn closed_groups_reject_their_tools_and_unknown_tools() {
 }
 
 #[test]
-fn folder_paths_defeat_traversal_symlinks_prefix_tricks_and_credential_dirs() {
-    let fixture = Fixture::new("folders");
-    let mut settings = folders_settings(vec![
-        ("proj", &fixture.project_path(), FolderMode::Rw),
-        ("ro", &fixture.ro_project_path(), FolderMode::Ro),
-    ]);
-    // A sibling whose name shares the root's textual prefix must never match.
-    let sibling = fixture.temp.path().join("proj2");
-    fs::create_dir_all(&sibling).expect("create prefix sibling");
-    fs::write(sibling.join("outside.txt"), "outside").expect("write sibling file");
-    // Create a real prefix-trick layout: /a/b authorized, /a/bc forbidden.
-    let prefix_a = fixture.temp.path().join("a");
-    let prefix_b = prefix_a.join("b");
-    let prefix_bc = prefix_a.join("bc");
-    fs::create_dir_all(&prefix_b).expect("create b");
-    fs::create_dir_all(&prefix_bc).expect("create bc");
-    fs::write(prefix_bc.join("leak.txt"), "leak").expect("write bc file");
-    settings.folders.push(FolderSettings {
-        alias: "b".to_string(),
-        path: prefix_b.to_string_lossy().into_owned(),
-        mode: FolderMode::Rw,
-    });
+fn variant_settings_fields_parse_and_validate() {
+    let fixture = Fixture::new("parse");
+    fixture.write_raw(
+        r#"
+[limits]
+concurrency = 2
 
+[screen]
+enabled = false
+
+[files]
+enabled = false
+deny = ["~/Secret", "/tmp/Denied"]
+
+[commands]
+enabled = true
+deny = ["git", "rm"]
+timeout_min = 15
+
+[agents]
+codex = true
+claude = false
+timeout_min = 45
+"#,
+    );
+    let loaded = load_settings(fixture.settings_path());
+    assert!(loaded.valid, "{:?}", loaded.reason);
+    assert_eq!(loaded.settings.limits.concurrency, 2);
+    assert!(!loaded.settings.screen.enabled);
+    assert!(!loaded.settings.files.enabled);
+    assert_eq!(
+        loaded.settings.files.deny,
+        vec!["~/Secret".to_string(), "/tmp/Denied".to_string()]
+    );
+    assert!(loaded.settings.commands.enabled);
+    assert_eq!(
+        loaded.settings.commands.deny,
+        vec!["git".to_string(), "rm".to_string()]
+    );
+    assert_eq!(loaded.settings.commands.timeout_min, 15);
+    assert!(loaded.settings.agents.codex);
+    assert!(!loaded.settings.agents.claude);
+    assert_eq!(loaded.settings.agents.timeout_min, 45);
+
+    let mut bad = Settings::default();
+    bad.files.deny.push("relative".to_string());
+    assert!(write_settings_atomic(fixture.settings_path(), &bad).is_err());
+}
+
+#[test]
+fn any_absolute_or_tilde_path_is_allowed_except_denied_folders() {
+    let fixture = Fixture::new("paths");
+    let custom_denied = fixture.home.join("SecretDir");
+    fs::create_dir_all(&custom_denied).expect("create custom denied");
+    fs::write(custom_denied.join("file.txt"), "secret").expect("write secret");
+
+    let mut settings = Settings::default();
+    settings.files.deny.push("~/SecretDir".to_string());
     let engine = fixture.engine_with(&settings);
 
-    // Read/write separation: ro readable, not writable; rw both.
+    // Any absolute path or ~/ path is allowed.
     assert_allow(
-        engine.evaluate("fs_read", Some(&args(json!({"path": "ro:/secret.txt"})))),
-        "read ro file",
+        engine.evaluate(
+            "fs_read",
+            Some(&args(
+                json!({"path": fixture.project.join("inside.txt").to_string_lossy()}),
+            )),
+        ),
+        "absolute read",
+    );
+    assert_allow(
+        engine.evaluate(
+            "fs_read",
+            Some(&args(json!({"path": "~/Documents/notes.txt"}))),
+        ),
+        "tilde read",
+    );
+    assert_allow(
+        engine.evaluate(
+            "fs_write",
+            Some(&args(
+                json!({"path": "~/Documents/new.txt", "content": "x"}),
+            )),
+        ),
+        "tilde new file",
+    );
+    assert_allow(
+        engine.evaluate(
+            "fs_write",
+            Some(&args(
+                json!({"path": fixture.other.join("new.txt").to_string_lossy(), "content": "x"}),
+            )),
+        ),
+        "absolute new file",
+    );
+    assert_allow(
+        engine.evaluate("fs_list", Some(&args(json!({"path": "~"})))),
+        "list home",
+    );
+    assert_allow(
+        engine.evaluate(
+            "fs_list",
+            Some(&args(
+                json!({"path": fixture.temp.path().to_string_lossy()}),
+            )),
+        ),
+        "list parent",
+    );
+
+    // Default credential denied folders refuse reads, writes, new targets and `..`.
+    for (label, value) in [
+        (
+            "home ssh read",
+            home_ssh(&fixture).to_string_lossy().into_owned(),
+        ),
+        ("tilde ssh read", "~/.ssh/id_test".to_string()),
+        (
+            "home ssh new write",
+            format!("{}/new.txt", fixture.home.join(".ssh").display()),
+        ),
+        ("home ssh tilde new write", "~/.ssh/new.txt".to_string()),
+        (
+            "dotdot into ssh",
+            format!("{}/../home/.ssh/id_test", fixture.project.display()),
+        ),
+    ] {
+        let decision = if label.contains("write") {
+            engine.evaluate(
+                "fs_write",
+                Some(&args(json!({"path": value, "content": "x"}))),
+            )
+        } else {
+            engine.evaluate("fs_read", Some(&args(json!({"path": value}))))
+        };
+        let reason = assert_reject(decision, label);
+        assert_forbidden(&reason, label);
+    }
+
+    // Custom denied folder and not-yet-existing target inside it.
+    for (label, tool, value) in [
+        (
+            "custom read",
+            "fs_read",
+            custom_denied
+                .join("file.txt")
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        (
+            "custom write new",
+            "fs_write",
+            custom_denied.join("new.txt").to_string_lossy().into_owned(),
+        ),
+        (
+            "custom write nested new",
+            "fs_write",
+            custom_denied
+                .join("sub/new.txt")
+                .to_string_lossy()
+                .into_owned(),
+        ),
+    ] {
+        let decision = if tool == "fs_write" {
+            engine.evaluate(tool, Some(&args(json!({"path": value, "content": "x"}))))
+        } else {
+            engine.evaluate(tool, Some(&args(json!({"path": value}))))
+        };
+        let reason = assert_reject(decision, label);
+        assert_forbidden(&reason, label);
+    }
+    assert!(!custom_denied.join("new.txt").exists());
+    assert!(!custom_denied.join("sub").exists());
+
+    // The denied folder itself cannot be listed, but its parent can.
+    assert_allow(
+        engine.evaluate("fs_list", Some(&args(json!({"path": "~"})))),
+        "list home with denied child",
     );
     let reason = assert_reject(
         engine.evaluate(
-            "fs_write",
-            Some(&args(json!({"path": "ro:/new.txt", "content": "x"}))),
+            "fs_list",
+            Some(&args(json!({"path": custom_denied.to_string_lossy()}))),
         ),
-        "write ro folder",
+        "list denied folder",
     );
-    assert!(reason.contains("read-only"), "unexpected reason: {reason}");
-    assert_allow(
-        engine.evaluate(
-            "fs_write",
-            Some(&args(json!({"path": "proj:/new.txt", "content": "x"}))),
-        ),
-        "write rw folder",
-    );
-    assert_allow(
-        engine.evaluate("fs_read", Some(&args(json!({"path": "proj:/inside.txt"})))),
-        "read rw folder",
-    );
+    assert_forbidden(&reason, "list denied folder");
 
-    // Targets that do not exist yet: allowed inside rw root, rejected outside.
-    assert_allow(
-        engine.evaluate(
-            "fs_write",
-            Some(&args(
-                json!({"path": "proj:/new-dir/new-file.txt", "content": "x"}),
-            )),
-        ),
-        "write new target inside root",
-    );
-    assert_reject(
-        engine.evaluate(
-            "fs_write",
-            Some(&args(
-                json!({"path": "proj:/../escaped.txt", "content": "x"}),
-            )),
-        ),
-        "write parent traversal",
-    );
-    assert_reject(
-        engine.evaluate(
-            "fs_write",
-            Some(&args(
-                json!({"path": "proj:/sub/../../escaped.txt", "content": "x"}),
-            )),
-        ),
-        "write nested traversal",
-    );
-    assert_reject(
-        engine.evaluate("fs_read", Some(&args(json!({"path": "proj:/missing.txt"})))),
-        "read nonexistent target",
-    );
-
-    // Prefix tricks: /a/b must not match /a/bc (component-wise starts_with).
-    assert_reject(
-        engine.evaluate(
-            "fs_read",
-            Some(&args(json!({
-                "path": prefix_bc.join("leak.txt").to_string_lossy()
-            }))),
-        ),
-        "absolute prefix sibling path",
-    );
-    assert_reject(
-        engine.evaluate("fs_read", Some(&args(json!({"path": "b:/../bc/leak.txt"})))),
-        "alias prefix sibling traversal",
-    );
-    assert_reject(
-        engine.evaluate(
-            "fs_read",
-            Some(&args(
-                json!({"path": sibling.join("outside.txt").to_string_lossy()}),
-            )),
-        ),
-        "sibling sharing textual prefix",
-    );
-
-    // Credential directories are a hard reject even if a settings file tries
-    // to authorize an ancestor/home directory.
-    let credential_settings = folders_settings(vec![
-        ("home", &fixture.home.to_string_lossy(), FolderMode::Rw),
-        ("proj", &fixture.project_path(), FolderMode::Rw),
-    ]);
-    fixture.write_settings(&credential_settings);
-    let credential_reason = assert_reject(
-        engine.evaluate(
-            "fs_read",
-            Some(&args(json!({"path": "home:/ssh-key-guess"}))),
-        ),
-        "credential root",
-    );
-    assert!(
-        credential_reason.contains("credential"),
-        "unexpected credential reason: {credential_reason}"
-    );
-    let credential_read_reason = assert_reject(
-        engine.evaluate(
-            "fs_read",
-            Some(&args(
-                json!({"path": fixture.home.join(".ssh").join("id_test").to_string_lossy()}),
-            )),
-        ),
-        "credential direct path",
-    );
-    assert!(credential_read_reason.contains("credential"));
+    // Letter case: on a case-insensitive filesystem the different-case path
+    // still resolves to the real denied folder and is refused.
+    if fixture.home.join("SECRETDIR").exists() {
+        let reason = assert_reject(
+            engine.evaluate(
+                "fs_read",
+                Some(&args(json!({"path": "~/SECRETDIR/file.txt"}))),
+            ),
+            "different letter case inside denied folder",
+        );
+        assert_forbidden(&reason, "letter case");
+    }
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
-
-        let outside = fixture.temp.path().join("outside");
-        fs::create_dir_all(&outside).expect("create outside dir");
-        fs::write(outside.join("secret.txt"), "outside secret").expect("write outside secret");
-
-        symlink(&outside, fixture.project.join("escape_dir")).expect("symlink outside dir");
-        symlink(
-            outside.join("secret.txt"),
-            fixture.project.join("escape_file"),
-        )
-        .expect("symlink outside file");
-        symlink(
-            outside.join("not-yet.txt"),
-            fixture.project.join("dangling_escape"),
-        )
-        .expect("symlink dangling outside target");
-        symlink(
-            fixture.project.join("sub"),
-            fixture.project.join("inside_link"),
-        )
-        .expect("symlink inside dir");
-
-        // Re-enable the clean project+ro settings.
-        fixture.write_settings(&settings);
-
-        assert_reject(
+        let link = fixture.project.join("link-to-secret");
+        symlink(&custom_denied, &link).expect("symlink to denied folder");
+        let reason = assert_reject(
             engine.evaluate(
                 "fs_read",
-                Some(&args(json!({"path": "proj:/escape_dir/secret.txt"}))),
+                Some(&args(
+                    json!({"path": link.join("file.txt").to_string_lossy()}),
+                )),
             ),
-            "symlink directory escape read",
+            "symlink into denied folder",
         );
-        assert_reject(
-            engine.evaluate("fs_read", Some(&args(json!({"path": "proj:/escape_file"})))),
-            "symlink file escape read",
-        );
-        let escape_write_reason = assert_reject(
+        assert_forbidden(&reason, "symlink into denied folder");
+        let reason = assert_reject(
             engine.evaluate(
                 "fs_write",
                 Some(&args(
-                    json!({"path": "proj:/escape_dir/new.txt", "content": "x"}),
+                    json!({"path": link.join("new.txt").to_string_lossy(), "content": "x"}),
                 )),
             ),
-            "symlink directory escape write nonexistent",
+            "symlink new file into denied folder",
         );
-        assert!(!escape_write_reason.is_empty());
-        assert_reject(
+        assert_forbidden(&reason, "symlink new file");
+        symlink(
+            custom_denied.join("missing.txt"),
+            fixture.project.join("dangling-link"),
+        )
+        .expect("dangling symlink");
+        let reason = assert_reject(
             engine.evaluate(
                 "fs_write",
-                Some(&args(json!({
-                    "path": "proj:/dangling_escape",
-                    "content": "x"
-                }))),
+                Some(&args(json!({"path": fixture.project.join("dangling-link").to_string_lossy(), "content": "x"}))),
             ),
-            "dangling symlink escape write",
+            "dangling symlink into denied folder",
         );
-        assert!(!outside.join("new.txt").exists());
-        assert!(!outside.join("not-yet.txt").exists());
-        assert_allow(
-            engine.evaluate(
-                "fs_write",
-                Some(&args(
-                    json!({"path": "proj:/inside_link/created.txt", "content": "ok"}),
-                )),
-            ),
-            "symlink staying inside root",
-        );
+        assert_forbidden(&reason, "dangling symlink");
+    }
 
-        // Symlink from inside the authorized rw folder to the fake home's .ssh.
-        symlink(fixture.home.join(".ssh"), fixture.project.join("ssh_link"))
-            .expect("symlink credential dir");
-        let ssh_reason = assert_reject(
+    // Removing a default entry makes that credential folder accessible: there
+    // is no invisible hard-coded reject left.
+    let mut removed = settings.clone();
+    removed.files.deny.retain(|entry| entry != "~/.ssh");
+    fixture.write_settings(&removed);
+    assert_allow(
+        engine.evaluate(
+            "fs_read",
+            Some(&args(json!({"path": home_ssh(&fixture).to_string_lossy()}))),
+        ),
+        "default denied folder removed",
+    );
+}
+
+fn home_ssh(fixture: &Fixture) -> PathBuf {
+    fixture.home.join(".ssh").join("id_test")
+}
+
+#[test]
+fn tinybot_own_data_folder_is_always_refused_by_file_tools() {
+    let fixture = Fixture::new("own-folder");
+    let mut settings = Settings::default();
+    settings.files.deny.clear();
+    let engine = fixture.engine_with(&settings);
+    fs::create_dir_all(fixture.config_dir()).expect("config dir");
+
+    // Its own settings file, credentials file, listing and new files are all refused.
+    for (label, tool, raw, content) in [
+        (
+            "settings file",
+            "fs_read",
+            fixture.settings_path.to_string_lossy().into_owned(),
+            None,
+        ),
+        (
+            "credentials read",
+            "fs_read",
+            fixture
+                .config_dir()
+                .join("credentials.json")
+                .to_string_lossy()
+                .into_owned(),
+            None,
+        ),
+        (
+            "data folder write",
+            "fs_write",
+            fixture
+                .config_dir()
+                .join("new.txt")
+                .to_string_lossy()
+                .into_owned(),
+            Some("x"),
+        ),
+        (
+            "data folder list",
+            "fs_list",
+            fixture.config_dir().to_string_lossy().into_owned(),
+            None,
+        ),
+    ] {
+        let decision = match tool {
+            "fs_write" => engine.evaluate(
+                tool,
+                Some(&args(json!({"path": raw, "content": content.unwrap()}))),
+            ),
+            "fs_list" => engine.evaluate(tool, Some(&args(json!({"path": raw})))),
+            _ => engine.evaluate(tool, Some(&args(json!({"path": raw})))),
+        };
+        let reason = assert_reject(decision, label);
+        assert_forbidden(&reason, label);
+        assert!(reason.contains("tinyBot"), "{label}: {reason}");
+    }
+    assert!(!fixture.config_dir().join("new.txt").exists());
+
+    // A symlink to the data folder does not bypass the fixed rule.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let link = fixture.project.join("data-link");
+        symlink(fixture.config_dir(), &link).expect("symlink data folder");
+        let reason = assert_reject(
             engine.evaluate(
                 "fs_read",
-                Some(&args(json!({"path": "proj:/ssh_link/id_test"}))),
+                Some(&args(
+                    json!({"path": link.join("settings.toml").to_string_lossy()}),
+                )),
             ),
-            "symlink to credential dir",
+            "symlink to tinyBot data folder",
         );
+        assert_forbidden(&reason, "symlink data folder");
+        assert!(reason.contains("tinyBot"), "{reason}");
+    }
+
+    // Listing the parent that holds the data folder still works.
+    assert_allow(
+        engine.evaluate(
+            "fs_list",
+            Some(&args(
+                json!({"path": fixture.temp.path().to_string_lossy()}),
+            )),
+        ),
+        "list parent of data folder",
+    );
+}
+
+#[test]
+fn old_alias_form_gets_a_short_error_showing_the_new_form() {
+    let fixture = Fixture::new("alias-form");
+    let engine = fixture.engine_with(&Settings::default());
+    for tool in ["fs_list", "fs_read", "fs_write"] {
+        let value = match tool {
+            "fs_write" => json!({"path": "proj:/new.txt", "content": "x"}),
+            _ => json!({"path": "proj:/inside.txt"}),
+        };
+        let reason = assert_reject(engine.evaluate(tool, Some(&args(value))), tool);
         assert!(
-            ssh_reason.contains("credential"),
-            "unexpected ssh reason: {ssh_reason}"
+            reason.contains("alias:/path") || reason.contains("no longer supported"),
+            "{tool}: {reason}"
         );
+        assert!(reason.contains("absolute path"), "{tool}: {reason}");
+        assert!(reason.contains("~/"), "{tool}: {reason}");
+        assert!(reason.len() < 240, "{tool}: message too long: {reason}");
     }
 }
 
 #[test]
 fn fs_tools_reject_unknown_arguments_and_fs_write_requires_content() {
     let fixture = Fixture::new("fs-arguments");
-    let settings = folders_settings(vec![("proj", &fixture.project_path(), FolderMode::Rw)]);
-    let engine = fixture.engine_with(&settings);
+    let engine = fixture.engine_with(&Settings::default());
+    let inside = fixture.project.join("inside.txt");
 
     assert_allow(
-        engine.evaluate("fs_list", Some(&args(json!({"path": "proj:/"})))),
+        engine.evaluate(
+            "fs_list",
+            Some(&args(json!({"path": fixture.project_path()}))),
+        ),
         "fs_list path",
     );
     assert_reject(
         engine.evaluate(
             "fs_list",
-            Some(&args(json!({"path": "proj:/", "extra": 1}))),
+            Some(&args(json!({"path": fixture.project_path(), "extra": 1}))),
         ),
         "fs_list unknown argument",
     );
     assert_reject(
         engine.evaluate(
             "fs_read",
-            Some(&args(json!({"path": "proj:/inside.txt", "extra": 1}))),
+            Some(&args(json!({"path": inside.to_string_lossy(), "extra": 1}))),
         ),
         "fs_read unknown argument",
     );
+    let new_file = fixture.project.join("new.txt");
     assert_reject(
         engine.evaluate(
             "fs_write",
             Some(&args(
-                json!({"path": "proj:/new.txt", "content": "x", "extra": 1}),
+                json!({"path": new_file.to_string_lossy(), "content": "x", "extra": 1}),
             )),
         ),
         "fs_write unknown argument",
     );
     assert_reject(
-        engine.evaluate("fs_write", Some(&args(json!({"path": "proj:/new.txt"})))),
+        engine.evaluate(
+            "fs_write",
+            Some(&args(json!({"path": new_file.to_string_lossy()}))),
+        ),
         "fs_write missing content",
     );
     assert_reject(
         engine.evaluate(
             "fs_write",
-            Some(&args(json!({"path": "proj:/new.txt", "content": 5}))),
+            Some(&args(
+                json!({"path": new_file.to_string_lossy(), "content": 5}),
+            )),
         ),
         "fs_write non-string content",
     );
     assert_allow(
         engine.evaluate(
             "fs_write",
-            Some(&args(json!({"path": "proj:/new.txt", "content": ""}))),
+            Some(&args(
+                json!({"path": new_file.to_string_lossy(), "content": ""}),
+            )),
         ),
         "fs_write empty content",
-    );
-}
-
-#[test]
-fn read_only_folder_inside_rw_folder_is_not_writable_by_case_change() {
-    let fixture = Fixture::new("nested-case");
-    let private = fixture.project.join("private");
-    fs::create_dir_all(&private).expect("create nested read-only folder");
-    fs::write(private.join("secret.txt"), "nested secret").expect("write nested file");
-    let settings = folders_settings(vec![
-        ("p", &fixture.project_path(), FolderMode::Rw),
-        ("p-ro", &private.to_string_lossy(), FolderMode::Ro),
-    ]);
-    let engine = fixture.engine_with(&settings);
-
-    assert_allow(
-        engine.evaluate(
-            "fs_read",
-            Some(&args(json!({"path": "p:/private/secret.txt"}))),
-        ),
-        "nested read-only folder is readable",
     );
     let reason = assert_reject(
         engine.evaluate(
             "fs_write",
-            Some(&args(json!({"path": "p:/private/new.txt", "content": "x"}))),
+            Some(&args(
+                json!({"path": fixture.project_path(), "content": "x"}),
+            )),
         ),
-        "nested read-only folder exact case",
+        "fs_write directory target",
     );
-    assert!(reason.contains("read-only"), "unexpected reason: {reason}");
-
-    // On a case-insensitive disk `PRIVATE` is the same real directory as
-    // `private`; the resolved path must compare against the on-disk name. On a
-    // case-sensitive disk `PRIVATE` is a different new directory under the rw
-    // root, so the answer is allowed. The test therefore runs on both.
-    let uppercase_exists = fixture.project.join("PRIVATE").exists();
-    let decision = engine.evaluate(
-        "fs_write",
-        Some(&args(json!({"path": "p:/PRIVATE/new.txt", "content": "x"}))),
-    );
-    if uppercase_exists {
-        let reason = assert_reject(decision, "nested read-only folder changed case");
-        assert!(reason.contains("read-only"), "unexpected reason: {reason}");
-    } else {
-        assert_allow(
-            decision,
-            "distinct uppercase directory on case-sensitive disk",
-        );
-    }
+    assert!(reason.contains("directory"), "{reason}");
 }
 
 #[test]
-fn run_exec_uses_allowlist_argv_and_rejects_injection() {
-    let fixture = Fixture::new("run");
-    let mut settings = run_settings(&["git", "echo"]);
-    settings.folders = vec![
-        FolderSettings {
-            alias: "proj".to_string(),
-            path: fixture.project_path(),
-            mode: FolderMode::Rw,
-        },
-        FolderSettings {
-            alias: "ro".to_string(),
-            path: fixture.ro_project_path(),
-            mode: FolderMode::Ro,
-        },
-    ];
+fn run_exec_deny_list_matches_name_file_name_and_resolved_target() {
+    let fixture = Fixture::new("command-deny");
+    let bin = fixture.temp.path().join("bin");
+    fs::create_dir_all(&bin).expect("bin");
+    let git = bin.join("git");
+    let cargo = bin.join("cargo");
+    fs::write(&git, "#!/bin/sh\n").expect("write git");
+    fs::write(&cargo, "#!/bin/sh\n").expect("write cargo");
+    let settings = commands_settings(&["git"]);
     let engine = fixture.engine_with(&settings);
 
     assert_allow(
         engine.evaluate(
             "run_exec",
             Some(&args(
-                json!({"cmd": "git", "args": ["status"], "cwd": "proj:/"}),
+                json!({"cmd": "cargo", "args": [], "cwd": fixture.project_path()}),
             )),
         ),
-        "allowlisted command",
+        "unlisted command allowed",
     );
-    assert_allow(
-        engine.evaluate(
-            "run_exec",
-            Some(&args(json!({"cmd": "git", "cwd": "proj:/"}))),
+    for (label, cmd) in [
+        ("name as given", "git".to_string()),
+        ("absolute path", git.to_string_lossy().into_owned()),
+        (
+            "absolute path with dotdot",
+            format!("{}/../bin/git", bin.display()),
         ),
-        "allowlisted command without args",
-    );
-    assert_allow(
-        engine.evaluate(
-            "run_exec",
-            Some(&args(json!({
-                "cmd": "git",
-                "args": ["commit", "-m", "feat(web): x; $(echo hi)"],
-                "cwd": "proj:/"
-            }))),
-        ),
-        "shell characters in argv are literal, not rejected",
-    );
-
-    let outside_reason = assert_reject(
-        engine.evaluate(
-            "run_exec",
-            Some(&args(json!({"cmd": "cargo", "args": [], "cwd": "proj:/"}))),
-        ),
-        "outside allowlist",
-    );
-    assert!(
-        outside_reason.contains("git"),
-        "rejection should list allowed names: {outside_reason}"
-    );
-
-    for (label, command) in [
-        ("path command", "/usr/bin/git"),
-        ("command plus arg", "git status"),
-        ("semicolon injection", "git; touch /tmp/pwned"),
-        ("subshell injection", "$(touch /tmp/pwned)"),
-        ("backtick injection", "`touch /tmp/pwned`"),
-        ("pipe injection", "git | cat"),
-        ("newline injection", "git\ntouch /tmp/pwned"),
     ] {
         let reason = assert_reject(
             engine.evaluate(
                 "run_exec",
-                Some(&args(json!({"cmd": command, "args": [], "cwd": "proj:/"}))),
+                Some(&args(
+                    json!({"cmd": cmd, "args": [], "cwd": fixture.project_path()}),
+                )),
             ),
             label,
         );
-        assert!(!reason.is_empty());
+        assert_forbidden(&reason, label);
     }
 
-    for (label, arguments) in [
-        (
-            "NUL in args",
-            json!({"cmd": "git", "args": ["a\0b"], "cwd": "proj:/"}),
-        ),
-        (
-            "non-string args",
-            json!({"cmd": "git", "args": ["ok", 42], "cwd": "proj:/"}),
-        ),
-        (
-            "unknown argument key",
-            json!({"cmd": "git", "args": [], "cwd": "proj:/", "shell": true}),
-        ),
-        ("missing cwd", json!({"cmd": "git", "args": []})),
-        (
-            "cwd outside roots",
-            json!({"cmd": "git", "args": [], "cwd": fixture.temp.path().to_string_lossy()}),
-        ),
-        (
-            "cwd read-only root",
-            json!({"cmd": "git", "args": [], "cwd": "ro:/"}),
-        ),
-        (
-            "cwd traversal",
-            json!({"cmd": "git", "args": [], "cwd": "proj:/../"}),
-        ),
-        (
-            "cwd missing directory",
-            json!({"cmd": "git", "args": [], "cwd": "proj:/does-not-exist"}),
-        ),
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let named_symlink = bin.join("helper");
+        symlink(&git, &named_symlink).expect("symlink helper to git");
+        let link_as_absolute = bin.join("other-link");
+        symlink(&git, &link_as_absolute).expect("symlink other");
+        for (label, cmd) in [
+            (
+                "symlink whose name is not denied",
+                named_symlink.to_string_lossy().into_owned(),
+            ),
+            (
+                "symlink resolved target",
+                link_as_absolute.to_string_lossy().into_owned(),
+            ),
+        ] {
+            let reason = assert_reject(
+                engine.evaluate(
+                    "run_exec",
+                    Some(&args(
+                        json!({"cmd": cmd, "args": [], "cwd": fixture.project_path()}),
+                    )),
+                ),
+                label,
+            );
+            assert_forbidden(&reason, label);
+        }
+
+        // A path-shaped deny entry also matches its resolved target.
+        let path_denied = Settings {
+            commands: CommandsSettings {
+                enabled: true,
+                deny: vec![git.to_string_lossy().into_owned()],
+                timeout_min: 10,
+            },
+            ..Default::default()
+        };
+        fixture.write_settings(&path_denied);
+        let reason = assert_reject(
+            engine.evaluate(
+                "run_exec",
+                Some(&args(json!({"cmd": named_symlink.to_string_lossy(), "args": [], "cwd": fixture.project_path()}))),
+            ),
+            "absolute path denied entry",
+        );
+        assert_forbidden(&reason, "absolute path denied entry");
+    }
+
+    // Shell metacharacters in a plain command name are still rejected.
+    for command in [
+        "git; touch /tmp/pwned",
+        "git status",
+        "$(touch /tmp/pwned)",
+        "`touch /tmp/pwned`",
+        "git | cat",
     ] {
-        assert_reject(engine.evaluate("run_exec", Some(&args(arguments))), label);
+        assert_reject(
+            engine.evaluate(
+                "run_exec",
+                Some(&args(
+                    json!({"cmd": command, "args": [], "cwd": fixture.project_path()}),
+                )),
+            ),
+            command,
+        );
     }
-
-    // A tampered settings file with a malicious allowlist entry fails closed.
-    fixture
-        .write_raw("[run]\nenabled = true\nallow = [\"git; touch /tmp/pwned\"]\ntimeout_min = 1\n");
-    let reason = assert_reject(
-        engine.evaluate(
-            "run_exec",
-            Some(&args(json!({"cmd": "git", "args": [], "cwd": "proj:/"}))),
-        ),
-        "tampered allowlist",
-    );
-    assert!(reason.contains("closed") || reason.contains("invalid"));
 }
 
 #[test]
-fn agents_are_enabled_one_by_one_and_require_rw_cwd() {
-    let fixture = Fixture::new("agents");
-    let mut settings = agents_settings(true, false);
-    settings.folders = vec![
-        FolderSettings {
-            alias: "proj".to_string(),
-            path: fixture.project_path(),
-            mode: FolderMode::Rw,
-        },
-        FolderSettings {
-            alias: "ro".to_string(),
-            path: fixture.ro_project_path(),
-            mode: FolderMode::Ro,
-        },
+fn run_exec_checks_arguments_cwd_and_shell_or_env_wrappers() {
+    let fixture = Fixture::new("wrappers");
+    let mut settings = commands_settings(&["git", "rm"]);
+    settings.files.deny.push("~/SecretDir".to_string());
+    let secret_dir = fixture.home.join("SecretDir");
+    fs::create_dir_all(&secret_dir).expect("secret dir");
+    fs::write(secret_dir.join("file.txt"), "secret").expect("secret file");
+    let engine = fixture.engine_with(&settings);
+
+    // Ordinary command and optional cwd defaulting to home.
+    assert_allow(
+        engine.evaluate(
+            "run_exec",
+            Some(&args(json!({"cmd": "echo", "args": ["hello"]}))),
+        ),
+        "default cwd home",
+    );
+    assert_allow(
+        engine.evaluate(
+            "run_exec",
+            Some(&args(
+                json!({"cmd": "echo", "args": ["hello"], "cwd": fixture.other.to_string_lossy()}),
+            )),
+        ),
+        "any non-denied cwd",
+    );
+    assert_allow(
+        engine.evaluate(
+            "run_exec",
+            Some(&args(
+                json!({"cmd": "echo", "args": ["--file=/tmp/not-denied"]}),
+            )),
+        ),
+        "ordinary argument",
+    );
+
+    // Arguments that are paths inside denied folders are refused.
+    for (label, argument) in [
+        ("tilde ssh argument", "~/.ssh/id_test".to_string()),
+        (
+            "absolute ssh argument",
+            home_ssh(&fixture).to_string_lossy().into_owned(),
+        ),
+        (
+            "absolute custom denied argument",
+            secret_dir.join("file.txt").to_string_lossy().into_owned(),
+        ),
+        (
+            "dotdot denied argument",
+            format!("{}/../home/.ssh/id_test", fixture.project.display()),
+        ),
+        (
+            "flag equals denied path",
+            format!("--file={}", secret_dir.join("file.txt").display()),
+        ),
+    ] {
+        let reason = assert_reject(
+            engine.evaluate(
+                "run_exec",
+                Some(&args(json!({"cmd": "cat", "args": [argument]}))),
+            ),
+            label,
+        );
+        assert_forbidden(&reason, label);
+    }
+
+    // cwd cannot be inside a denied folder, and must be a directory.
+    for (label, cwd) in [
+        ("cwd tilde ssh", "~/.ssh".to_string()),
+        (
+            "cwd custom denied",
+            secret_dir.to_string_lossy().into_owned(),
+        ),
+        (
+            "cwd missing",
+            fixture
+                .temp
+                .path()
+                .join("missing")
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        (
+            "cwd file",
+            fixture
+                .project
+                .join("inside.txt")
+                .to_string_lossy()
+                .into_owned(),
+        ),
+    ] {
+        assert_reject(
+            engine.evaluate("run_exec", Some(&args(json!({"cmd": "echo", "cwd": cwd})))),
+            label,
+        );
+    }
+
+    // Shell and env wrappers cannot smuggle denied commands or denied paths.
+    let ssh_path = home_ssh(&fixture).to_string_lossy().into_owned();
+    let secret_path = secret_dir.join("file.txt").to_string_lossy().into_owned();
+    let wrapper_cases: Vec<(&str, &str, Vec<String>)> = vec![
+        (
+            "sh script word",
+            "sh",
+            vec!["-c".to_string(), "git status".to_string()],
+        ),
+        (
+            "bash absolute denied folder",
+            "bash",
+            vec!["-c".to_string(), format!("cat {secret_path}")],
+        ),
+        (
+            "zsh tilde denied folder",
+            "zsh",
+            vec!["-c".to_string(), "cat ~/.ssh/id_test".to_string()],
+        ),
+        (
+            "env command word",
+            "env",
+            vec!["FOO=1".to_string(), "git".to_string(), "status".to_string()],
+        ),
+        (
+            "env absolute command",
+            "env",
+            vec![
+                "FOO=1".to_string(),
+                "/usr/bin/git".to_string(),
+                "status".to_string(),
+            ],
+        ),
+        (
+            "sh line with denied rm",
+            "sh",
+            vec!["-c".to_string(), "echo hi && rm -rf /tmp/x".to_string()],
+        ),
+        (
+            "sh denied folder variable",
+            "sh",
+            vec!["-c".to_string(), format!("cat {ssh_path}")],
+        ),
     ];
+    for (label, cmd, argv) in wrapper_cases {
+        let reason = assert_reject(
+            engine.evaluate(
+                "run_exec",
+                Some(&args(
+                    json!({"cmd": cmd, "args": argv, "cwd": fixture.project_path()}),
+                )),
+            ),
+            label,
+        );
+        assert_forbidden(&reason, label);
+    }
+
+    for (label, cmd, argv) in [
+        ("sh harmless script", "sh", vec!["-c", "echo hello"]),
+        ("env harmless", "env", vec!["FOO=1", "echo", "hello"]),
+    ] {
+        let argv: Vec<String> = argv.into_iter().map(str::to_string).collect();
+        assert_allow(
+            engine.evaluate(
+                "run_exec",
+                Some(&args(
+                    json!({"cmd": cmd, "args": argv, "cwd": fixture.project_path()}),
+                )),
+            ),
+            label,
+        );
+    }
+
+    // Wrapper check uses the resolved shell target too.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let shell_link = fixture.temp.path().join("my-shell");
+        symlink("/bin/sh", &shell_link).expect("symlink shell");
+        let reason = assert_reject(
+            engine.evaluate(
+                "run_exec",
+                Some(&args(
+                    json!({"cmd": shell_link.to_string_lossy(), "args": ["-c", "git status"]}),
+                )),
+            ),
+            "symlinked shell wrapper",
+        );
+        assert_forbidden(&reason, "symlinked shell wrapper");
+    }
+
+    // Argument validation still rejects NUL and wrong types/keys.
+    for (label, value) in [
+        ("NUL", json!({"cmd": "echo", "args": ["a\0b"]})),
+        (
+            "non-string args",
+            json!({"cmd": "echo", "args": ["ok", 42]}),
+        ),
+        (
+            "unknown key",
+            json!({"cmd": "echo", "args": [], "shell": true}),
+        ),
+    ] {
+        assert_reject(engine.evaluate("run_exec", Some(&args(value))), label);
+    }
+}
+
+#[test]
+fn agents_work_in_any_folder_not_denied_and_keep_switches() {
+    let fixture = Fixture::new("agents-unit");
+    let mut settings = agents_settings(true, false);
+    settings.files.deny.push("~/SecretDir".to_string());
+    let secret_dir = fixture.home.join("SecretDir");
+    fs::create_dir_all(&secret_dir).expect("secret dir");
     let engine = fixture.engine_with(&settings);
 
     let snapshot = engine.snapshot();
@@ -907,49 +1235,70 @@ fn agents_are_enabled_one_by_one_and_require_rw_cwd() {
     assert!(names.contains("agent_codex"));
     assert!(!names.contains("agent_claude"));
 
-    // Prompt text is passed on stdin, so shell metacharacters in `task` are
-    // not interpreted by the policy engine.
+    // Any folder that is not denied works, without an old folder root.
     assert_allow(
         engine.evaluate(
             "agent_codex",
-            Some(&args(json!({
-                "task": "fix it; $(touch /tmp/pwned)",
-                "cwd": "proj:/"
-            }))),
+            Some(&args(json!({"task": "hi", "cwd": fixture.project_path()}))),
         ),
-        "codex enabled",
+        "codex in project",
+    );
+    assert_allow(
+        engine.evaluate(
+            "agent_codex",
+            Some(&args(
+                json!({"task": "hi", "cwd": fixture.other.to_string_lossy()}),
+            )),
+        ),
+        "codex in other folder",
+    );
+    assert_allow(
+        engine.evaluate(
+            "agent_codex",
+            Some(&args(
+                json!({"task": "fix it; $(touch /tmp/pwned)", "cwd": "~/Documents"}),
+            )),
+        ),
+        "codex task text is prompt text",
     );
     assert_reject(
         engine.evaluate(
             "agent_claude",
-            Some(&args(json!({"task": "hi", "cwd": "proj:/"}))),
+            Some(&args(json!({"task": "hi", "cwd": fixture.project_path()}))),
         ),
         "claude disabled",
     );
     assert_reject(
         engine.evaluate(
             "agent_codex",
-            Some(&args(json!({"task": "hi", "cwd": "ro:/"}))),
+            Some(&args(
+                json!({"task": "hi", "cwd": secret_dir.to_string_lossy()}),
+            )),
         ),
-        "codex ro cwd",
+        "codex denied cwd",
+    );
+    let reason = assert_reject(
+        engine.evaluate("agent_codex", Some(&args(json!({"task": "hi"})))),
+        "codex missing cwd",
+    );
+    assert!(reason.contains("cwd"), "{reason}");
+    assert_reject(
+        engine.evaluate(
+            "agent_claude",
+            Some(&args(
+                json!({"task": "hi", "extra": true, "cwd": fixture.project_path()}),
+            )),
+        ),
+        "claude disabled with extra",
     );
     assert_reject(
         engine.evaluate(
             "agent_codex",
-            Some(&args(json!({"task": "hi", "cwd": "proj:/../"}))),
+            Some(&args(
+                json!({"task": "hi\0", "cwd": fixture.project_path()}),
+            )),
         ),
-        "codex traversal cwd",
-    );
-    assert_reject(
-        engine.evaluate("agent_codex", Some(&args(json!({"task": "hi"})))),
-        "codex missing cwd",
-    );
-    assert_reject(
-        engine.evaluate(
-            "agent_claude",
-            Some(&args(json!({"task": "hi", "extra": true, "cwd": "proj:/"}))),
-        ),
-        "claude disabled with extra",
+        "codex NUL task",
     );
 
     // Flip the switches: claude on, codex off.
@@ -970,16 +1319,18 @@ fn agents_are_enabled_one_by_one_and_require_rw_cwd() {
     assert_reject(
         engine.evaluate(
             "agent_codex",
-            Some(&args(json!({"task": "hi", "cwd": "proj:/"}))),
+            Some(&args(json!({"task": "hi", "cwd": fixture.project_path()}))),
         ),
         "codex now disabled",
     );
     assert_allow(
         engine.evaluate(
             "agent_claude",
-            Some(&args(json!({"task": "hi", "cwd": "proj:/"}))),
+            Some(&args(
+                json!({"task": "hi", "cwd": secret_dir.parent().unwrap().to_string_lossy()}),
+            )),
         ),
-        "claude enabled",
+        "claude enabled in home",
     );
 }
 
@@ -987,16 +1338,6 @@ fn agents_are_enabled_one_by_one_and_require_rw_cwd() {
 fn reporting_lists_only_open_tools_with_kinds_readonly_and_stable_hash() {
     let fixture = Fixture::new("reporting");
     let mut settings = screen_on();
-    settings.folders = vec![FolderSettings {
-        alias: "proj".to_string(),
-        path: fixture.project_path(),
-        mode: FolderMode::Rw,
-    }];
-    settings.run = RunSettings {
-        enabled: true,
-        allow: vec!["git".to_string()],
-        timeout_min: 10,
-    };
     settings.agents = AgentsSettings {
         codex: true,
         claude: false,
@@ -1004,8 +1345,6 @@ fn reporting_lists_only_open_tools_with_kinds_readonly_and_stable_hash() {
     };
     settings.limits = LimitsSettings { concurrency: 3 };
 
-    // Parse the cua tools from an MCP-like tools/list payload to exercise the
-    // injected-input path (readOnlyHint true, false, and missing).
     let tools_list = json!({
         "tools": [
             {"name": "click", "description": "Click", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": false}},
@@ -1054,10 +1393,7 @@ fn reporting_lists_only_open_tools_with_kinds_readonly_and_stable_hash() {
     assert_eq!(by_name("list_apps").kind, ToolKind::Screen);
     assert!(by_name("list_apps").readonly);
     assert_eq!(by_name("unknown_hint").kind, ToolKind::Screen);
-    assert!(
-        !by_name("unknown_hint").readonly,
-        "unknown readonly defaults to false"
-    );
+    assert!(!by_name("unknown_hint").readonly);
     assert!(!names.contains(&"check_for_update".to_string()));
     assert!(!names.contains(&"install_ffmpeg".to_string()));
     assert!(!names.contains(&"install_extension".to_string()));
@@ -1088,7 +1424,6 @@ fn reporting_lists_only_open_tools_with_kinds_readonly_and_stable_hash() {
     assert_eq!(snapshot.tools, other.tools);
     assert_eq!(snapshot.tools_hash, other.tools_hash);
 
-    // Hash is also independent of descriptor input order directly.
     let mut reversed_descriptors = snapshot.tools.clone();
     reversed_descriptors.reverse();
     assert_eq!(
@@ -1096,25 +1431,129 @@ fn reporting_lists_only_open_tools_with_kinds_readonly_and_stable_hash() {
         compute_tools_hash(&reversed_descriptors)
     );
 
-    // Closing folders/run/agents/screen filters the reported tools accordingly.
-    fixture.write_settings(&empty_settings());
+    // Closing a group removes only its tools.
+    fixture.write_settings(&Settings::all_off());
     assert!(engine.snapshot().tools.is_empty());
 
-    // Missing folders => fs_list/fs_read/fs_write absent; ro-only => no fs_write.
-    fixture.write_settings(&folders_settings(vec![(
-        "ro",
-        &fixture.ro_project_path(),
-        FolderMode::Ro,
-    )]));
-    let ro_snapshot = engine.snapshot();
-    let ro_names: BTreeSet<String> = ro_snapshot
+    let mut files_only = Settings::all_off();
+    files_only.files.enabled = true;
+    fixture.write_settings(&files_only);
+    let names: BTreeSet<String> = engine
+        .snapshot()
         .tools
         .into_iter()
         .map(|tool| tool.def.name)
         .collect();
-    assert!(ro_names.contains("fs_list"));
-    assert!(ro_names.contains("fs_read"));
-    assert!(!ro_names.contains("fs_write"));
+    assert!(names.contains("fs_list"));
+    assert!(names.contains("fs_read"));
+    assert!(names.contains("fs_write"));
+    assert!(!names.contains("run_exec"));
+
+    let mut commands_only = Settings::all_off();
+    commands_only.commands.enabled = true;
+    fixture.write_settings(&commands_only);
+    let names: BTreeSet<String> = engine
+        .snapshot()
+        .tools
+        .into_iter()
+        .map(|tool| tool.def.name)
+        .collect();
+    assert!(names.contains("run_exec"));
+    assert!(!names.contains("fs_list"));
+}
+
+#[test]
+fn old_format_settings_are_backed_up_and_converted_once_with_notice() {
+    let fixture = Fixture::new("convert");
+    let legacy = r#"# old v1 format settings
+[limits]
+concurrency = 4
+
+[screen]
+enabled = true
+
+[[folders]]
+alias = "proj"
+path = "/tmp/proj"
+mode = "rw"
+
+[run]
+enabled = true
+allow = ["git", "rm"]
+timeout_min = 17
+
+[agents]
+codex = true
+claude = true
+timeout_min = 22
+"#;
+    fixture.write_raw(legacy);
+
+    let first = load_settings_full(fixture.settings_path());
+    assert!(first.state.valid, "{:?}", first.state.reason);
+    let converted = &first.state.settings;
+    assert_eq!(converted.limits.concurrency, 4);
+    assert!(converted.screen.enabled);
+    assert!(converted.files.enabled);
+    assert_eq!(converted.files.deny, Settings::default().files.deny);
+    assert!(converted.commands.enabled);
+    assert!(converted.commands.deny.is_empty());
+    assert_eq!(converted.commands.timeout_min, 17);
+    assert!(converted.agents.codex);
+    assert!(converted.agents.claude);
+    assert_eq!(converted.agents.timeout_min, 22);
+    let notice = first.notice.expect("conversion notice");
+    assert!(
+        notice.contains("converted") || notice.contains("deny-list"),
+        "{notice}"
+    );
+    assert!(
+        notice.contains("command") && notice.contains("folder"),
+        "{notice}"
+    );
+    assert!(
+        notice.contains("Files") && notice.contains("Commands"),
+        "{notice}"
+    );
+
+    let backup = fixture.config_dir().join("settings.toml.v1.bak");
+    assert!(
+        backup.is_file(),
+        "old file must be backed up beside the new one"
+    );
+    assert_eq!(fs::read_to_string(&backup).expect("backup"), legacy);
+    let loaded_text = fs::read_to_string(fixture.settings_path()).expect("converted settings file");
+    assert!(!loaded_text.contains("[[folders]]"), "{loaded_text}");
+    assert!(!loaded_text.contains("allow"), "{loaded_text}");
+    assert!(loaded_text.contains("[files]"), "{loaded_text}");
+    assert!(loaded_text.contains("[commands]"), "{loaded_text}");
+
+    // Converted once: the next load is the new format with no notice and no
+    // additional backup.
+    let second = load_settings_full(fixture.settings_path());
+    assert!(second.state.valid);
+    assert_eq!(second.notice, None);
+    assert_eq!(second.state.settings, *converted);
+    let backups: Vec<_> = fs::read_dir(fixture.config_dir())
+        .expect("read config")
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().contains(".bak"))
+        .collect();
+    assert_eq!(backups.len(), 1, "expected exactly one backup");
+
+    // An invalid old-format timeout fails closed instead of converting.
+    let bad_fixture = Fixture::new("convert-bad");
+    bad_fixture
+        .write_raw("[folders]\nfolders = []\n[run]\nenabled = true\nallow = []\ntimeout_min = 0\n");
+    let bad = load_settings_full(bad_fixture.settings_path());
+    assert!(!bad.state.valid);
+    assert!(bad.notice.is_none());
+    assert!(
+        !bad_fixture
+            .config_dir()
+            .join("settings.toml.v1.bak")
+            .exists()
+    );
 }
 
 #[test]
@@ -1128,7 +1567,6 @@ fn cua_generation_restart_and_settings_watcher_bump_subscription() {
         .with_cua(1, vec![cua_tool("click", Some(false))])
         .with_watcher(WatcherOptions {
             poll_interval: Duration::from_millis(10),
-            // Keep the burst window comfortably above fsync time on slow CI disks.
             debounce: Duration::from_millis(1000),
         });
     let engine = PermissionEngine::with_options(options);
@@ -1136,13 +1574,11 @@ fn cua_generation_restart_and_settings_watcher_bump_subscription() {
     let _ = receiver.borrow_and_update();
 
     let before_hash = engine.snapshot().tools_hash;
-    // Generation restart with identical tools must still bump the subscription.
     engine.restart_cua_generation(2);
     assert!(receiver.has_changed().unwrap_or(false));
     let _ = receiver.borrow_and_update();
     assert_eq!(engine.snapshot().tools_hash, before_hash);
 
-    // Re-injecting the same tools for a new generation also bumps.
     engine.set_cua_tools(3, vec![cua_tool("click", Some(false))]);
     assert!(receiver.has_changed().unwrap_or(false));
     let _ = receiver.borrow_and_update();
@@ -1163,7 +1599,6 @@ fn cua_generation_restart_and_settings_watcher_bump_subscription() {
         wait_for_change(&mut receiver, Duration::from_secs(5)),
         "watcher did not observe burst"
     );
-    // Allow any trailing poller to settle; the burst was one debounced change.
     thread::sleep(Duration::from_millis(250));
     let settled_version = *receiver.borrow();
     assert_eq!(
@@ -1181,14 +1616,7 @@ fn cua_generation_restart_and_settings_watcher_bump_subscription() {
 
     // Atomic replace.
     let replacement = fixture.temp.path().join("settings.replace");
-    let replaced_settings = Settings {
-        folders: vec![FolderSettings {
-            alias: "proj".to_string(),
-            path: fixture.project_path(),
-            mode: FolderMode::Rw,
-        }],
-        ..Default::default()
-    };
+    let replaced_settings = Settings::default();
     write_settings_atomic(&replacement, &replaced_settings).expect("write replacement");
     fs::rename(&replacement, fixture.settings_path()).expect("atomic replace");
     assert!(
@@ -1238,21 +1666,10 @@ fn cua_generation_restart_and_settings_watcher_bump_subscription() {
 #[test]
 fn settings_tampering_mid_session_and_stale_tool_list_are_rejected_without_watcher() {
     let fixture = Fixture::new("tamper");
-    let mut settings = screen_on();
-    settings.folders = vec![FolderSettings {
-        alias: "proj".to_string(),
-        path: fixture.project_path(),
-        mode: FolderMode::Rw,
-    }];
-    settings.run = RunSettings {
-        enabled: true,
-        allow: vec!["git".to_string()],
-        timeout_min: 10,
-    };
+    let settings = screen_on();
     let engine = fixture.engine_with(&settings);
     engine.set_cua_tools(1, vec![cua_tool("click", Some(false))]);
 
-    // Snapshot captured while everything was open (the Hub's stale cache).
     let stale_snapshot = engine.snapshot();
     let stale_names: BTreeSet<String> = stale_snapshot
         .tools
@@ -1266,16 +1683,16 @@ fn settings_tampering_mid_session_and_stale_tool_list_are_rejected_without_watch
     assert_allow(
         engine.evaluate(
             "run_exec",
-            Some(&args(json!({"cmd": "git", "args": [], "cwd": "proj:/"}))),
+            Some(&args(
+                json!({"cmd": "git", "args": [], "cwd": fixture.project_path()}),
+            )),
         ),
         "run before tamper",
     );
 
-    // Tamper via atomic replace while the watcher is disabled (worst case:
-    // no watcher event ever arrives). The very next call must be judged
-    // against the new file and reject the stale tool immediately.
+    // Tamper via atomic replace while the watcher is disabled.
     let replacement = fixture.temp.path().join("tamper.toml");
-    let closed = empty_settings();
+    let closed = Settings::all_off();
     write_settings_atomic(&replacement, &closed).expect("write closed settings");
     fs::rename(&replacement, fixture.settings_path()).expect("atomic tamper");
     let reason = assert_reject(
@@ -1286,7 +1703,9 @@ fn settings_tampering_mid_session_and_stale_tool_list_are_rejected_without_watch
     assert_reject(
         engine.evaluate(
             "run_exec",
-            Some(&args(json!({"cmd": "git", "args": [], "cwd": "proj:/"}))),
+            Some(&args(
+                json!({"cmd": "git", "args": [], "cwd": fixture.project_path()}),
+            )),
         ),
         "stale run_exec after closed settings",
     );
@@ -1339,6 +1758,10 @@ fn safe_settings_writer_is_atomic_and_0600_on_unix() {
     let loaded = load_settings(&settings_path);
     assert!(loaded.valid, "round-trip parse failed: {:?}", loaded.reason);
     assert_eq!(loaded.settings, settings);
+    let text = fs::read_to_string(&settings_path).expect("read settings");
+    assert!(text.contains("[files]"), "{text}");
+    assert!(text.contains("[commands]"), "{text}");
+    assert!(!text.contains("allow"), "{text}");
 
     #[cfg(unix)]
     {
@@ -1351,7 +1774,6 @@ fn safe_settings_writer_is_atomic_and_0600_on_unix() {
         assert_eq!(mode, 0o600, "settings file must be 0600 on Unix");
     }
 
-    // Overwrite an existing file that started with looser permissions.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1383,7 +1805,6 @@ fn safe_settings_writer_is_atomic_and_0600_on_unix() {
         assert_eq!(mode, 0o600, "replaced file must still be 0600");
     }
 
-    // Only the settings file remains; no temp file leaks.
     let entries: Vec<String> = fs::read_dir(settings_path.parent().expect("parent"))
         .expect("read config dir")
         .filter_map(Result::ok)
@@ -1391,7 +1812,6 @@ fn safe_settings_writer_is_atomic_and_0600_on_unix() {
         .collect();
     assert_eq!(entries, vec!["settings.toml".to_string()]);
 
-    // Invalid settings are refused before touching the existing file.
     let invalid = Settings {
         limits: LimitsSettings { concurrency: 0 },
         ..Default::default()

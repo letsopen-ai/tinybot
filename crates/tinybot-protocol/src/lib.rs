@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 
 /// The 10 allowed thin-envelope frame types (design v7 §6.4).
 ///
-/// Explicitly excludes settings mutation, allowlist edits, resume-from-pause,
+/// Explicitly excludes settings mutation, local rule edits, resume-from-pause,
 /// telemetry toggles, and package installation frames.
 pub const FRAME_TYPES: [&str; 10] = [
     "hello",
@@ -353,10 +353,9 @@ impl Frame {
             | Self::Result { m, .. }
             | Self::Cancel { m, .. }
             | Self::Revoked { m } => Some(m),
-            Self::Challenge { .. }
-            | Self::Auth { .. }
-            | Self::Ping { .. }
-            | Self::Pong { .. } => None,
+            Self::Challenge { .. } | Self::Auth { .. } | Self::Ping { .. } | Self::Pong { .. } => {
+                None
+            }
         }
     }
 

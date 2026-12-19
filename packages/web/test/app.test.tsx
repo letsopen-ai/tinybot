@@ -250,7 +250,7 @@ describe("computer icons, access and pin placement", () => {
     sheet = dialog("MacBook Pro");
     expect(within(sheet).getByText("Manage agent access")).toBeTruthy();
     expect(within(sheet).getByText("Local permissions")).toBeTruthy();
-    for (const group of ["Screen", "Folders", "Commands", "Local agent CLI"]) {
+    for (const group of ["Screen", "Files", "Commands", "Local agent CLI"]) {
       expect(within(sheet).getByText(group)).toBeTruthy();
     }
     const detailButtons = within(sheet).getAllByRole("button");
@@ -606,7 +606,7 @@ describe("settings, memory, computers and pairing views", () => {
     await user.click(within(sheet).getByRole("button", { name: "Approve computer" }));
     sheet = dialog("craft-mac");
     expect(store.getState().machines.some((machine) => machine.id === "craft-mac")).toBe(true);
-    for (const group of ["Screen", "Folders", "Commands", "Local agent CLI"]) {
+    for (const group of ["Screen", "Files", "Commands", "Local agent CLI"]) {
       expect(within(sheet).getByText(group)).toBeTruthy();
     }
     const newMachine = store.getState().machines.find((machine) => machine.id === "craft-mac")!;

@@ -13,12 +13,12 @@ Markers: **[Recommended]** is this document’s default approach. **[Needs verif
 | Worker + PWA | The user’s Cloudflare account, on their own domain | HTTPS entry, device login, chat PWA |
 | Hub DO | Same account, one singleton Durable Object | Primary data and memory (SQLite), the machine registry and a cache of each machine’s reported tool list, the Tool Broker (the only place that may dispatch a tool), N node connections and a queue per machine |
 | Bot DO × N | Same account, one per bot | The Pi harness runs the agent loop. The model uses an API key the user brings (BYOK). Every tool is a stub that is sent to the Hub |
-| Desktop node (the tinyBot desktop program, Rust) | One GUI program on each computer given to the bots, plus the cua child process it starts | Outbound WSS to the Hub. Enforces the local permission settings. **Starts and supervises the private cua-driver daemon** (click, type, screenshot, agent cursor). Reads and writes permitted folders. Runs allowlisted commands and the local agent CLI. Audit log. Tray indication and stop |
+| Desktop node (the tinyBot desktop program, Rust) | One GUI program on each computer given to the bots, plus the cua child process it starts | Outbound WSS to the Hub. Enforces the local permission settings. **Starts and supervises the private cua-driver daemon** (click, type, screenshot, agent cursor). Reads and writes any path outside the user's denied folders. Runs any command outside the local denied list and the local agent CLI. Audit log. Tray indication and stop |
 
 > **[Recommended]** — Trust boundary
 >
 > 1. **The Cloudflare account is the trust root.** Whoever holds the account can read every chat and every memory, and can operate online nodes within the range each machine’s local settings allow. Turn on two-factor authentication for the account. Use a least-privilege API token.
-> 2. **The `settings.toml` on each computer is that computer’s only source of permission and its only enforcement point.** The four groups (screen, folders, commands, local agent CLI) are all off by default and can be turned on only on that machine. The Hub stores no copy of any permission. It only caches the tool list the node reports (the result of `tools/list`). Even if the cache is stale, the node still rejects a call that is not open, locally. The protocol has no message that changes settings, and no arbitrary command.
+> 2. **The `settings.toml` on each computer is that computer’s only source of permission and its only enforcement point.** Files and Commands start on; Screen, Codex and Claude start off. Switches and deny lists can change only on that machine. The Hub stores no copy of any permission. It only caches the tool list the node reports (the result of `tools/list`). Even if the cache is stale, the node still rejects a call that is not open, locally. The protocol has no message that changes settings, and no arbitrary command.
 > 3. **Machines cannot reach each other.** There is no node-to-node channel. The Hub only makes one-way “Pi → one node” calls. The `machine_id` on every frame must match the connection’s identity.
 > 4. **The project operates no service, collects no telemetry, and never touches any subscription credential.**
 
@@ -71,7 +71,7 @@ Figure 1 caption. Overview. The cloud has no path into the user’s network. Eac
 
 ### 3.1 Boundary of the cloud Pi harness
 
-The Pi harness has no CLI or TUI [P1]. pi-durable’s read, write, edit and bash can run only through an `ExecutionEnv` supplied by the caller [P4]. `Workspace` is a virtual file system inside DO SQLite, and `exec` is not a shell [P2][P3]. **v1 does not use Workspace and does not add a Container.** Files on the user’s computer are reached through permitted folders. Shell-like work is handed to one node’s allowlisted commands or to the local agent CLI. The only model-visible tools Pi has are broker stubs (L-workspace).
+The Pi harness has no CLI or TUI [P1]. pi-durable’s read, write, edit and bash can run only through an `ExecutionEnv` supplied by the caller [P4]. `Workspace` is a virtual file system inside DO SQLite, and `exec` is not a shell [P2][P3]. **v1 does not use Workspace and does not add a Container.** Files on the user’s computer are reached through any path outside the local denied folders. Shell-like work is handed to commands on that node (any command not denied) or to the local agent CLI. The only model-visible tools Pi has are broker stubs (L-workspace).
 
 **Explicitly not used:** Container / Sandbox, Workspace, D1, KV, Queues, Workflows, R2, Cron Triggers (a DO alarm is enough), a vector database, AI Gateway, Cloudflare Access (optional, off by default), any inbound tunnel or VPN, one DO per machine, and a separately installed CuaDriver.app.
 
@@ -94,16 +94,16 @@ Everything below is **independent per machine**. Each computer has its own pairi
 
 1. **Pairing.** PWA “Add machine” creates a one-time pairing short code (10 minutes, only the hash is stored) → the user types it into the tray on this machine → the node generates an Ed25519 key pair and submits the public key, platform and hostname.
 2. **The PWA approves once.** Connections shows “Machine awaiting approval”. On approval, confirm the **name** (the hostname by default, normalised to a short name such as `mbp`, 6.2) and choose which bots may use it (all of them by default). This is the cloud’s only machine switch, and it can only make the range smaller.
-3. **Turn capabilities on locally.** In the tray, turn on screen / folders / commands / local agent CLI group by group (all off by default). The first time screen is turned on under macOS, tinyBot itself requests Accessibility and Screen Recording (7.4).
+3. **Review local rules in the tray.** Files and Commands start on; Screen, Codex and Claude start off. Denied folders start with the credential paths as visible removable entries; denied commands start empty. The first time Screen is turned on under macOS, tinyBot itself requests Accessibility and Screen Recording (7.4).
 4. **It stays valid.** After that, whenever the machine is online and the node is running, an allowed bot may use the tools that are currently open. There is no lease and no per-action local confirmation. Machine tools default to Allow on the Hub (the user may change one bot × one machine to Ask).
-5. **Revocation.** Turning a group off on the machine takes effect immediately (the node rejects locally and reports the tool list again). Tray “Unpair” deletes the local private key. PWA “Remove machine” invalidates that public key and sends `revoked`. Only this machine is affected.
+5. **Revocation.** Turning a switch off or adding a denial on the machine takes effect immediately (the node rejects locally and reports the tool list again). Tray “Unpair” deletes the local private key. PWA “Remove machine” invalidates that public key and sends `revoked`. Only this machine is affected.
 
 > **[Recommended]** — No lease: what stands in its place
 >
-> 1. **Local permission settings** (5.2). The four groups default to off and can be narrowed to an app, a folder or a command name. The cloud cannot change them and holds no copy.
+> 1. **Local permission settings** (5.2). Files and Commands start on; Screen, Codex and Claude start off. Denied folders start with the credential paths; denied commands start empty. The cloud cannot change them and holds no copy.
 > 2. **Local audit log.** One line per action. The user can read it at any time in that machine’s tray under “Recent activity”.
 > 3. **Visibility and one-action stop.** On macOS the agent-cursor overlay shows where the bot is clicking (it does not move the real mouse). While an action is running, the tray changes colour and shows “tinyBot is in control (bot name)”. The first action after more than 10 minutes idle raises a system notification. “Stop” cancels that machine’s in-flight actions, ends the child processes (including the cua daemon, 7.2), and enters **pause** until the user clicks “Resume” on that machine.
-> 4. **The protocol has no arbitrary command.** A command can be invoked only by name from the local allowlist, and it does not go through a shell.
+> 4. **The protocol has no shell.** Commands run directly with local deny-list checks, and the protocol cannot change any local rule.
 
 > **[Recommended]** — Routines using a machine
 >
@@ -111,21 +111,21 @@ Everything below is **independent per machine**. Each computer has its own pairi
 
 ### 5.2 Local permission settings
 
-Each machine has one `settings.toml` (the operating system’s standard config directory). The tray reads and writes it. After a hand edit, click “Reload”. If it cannot be read or fails to parse, **treat everything as off**. It is this machine’s **only source of permission and only enforcement point**. Every call is judged against the file as it stands. After a change, the node reports the tool list again (6.3). The Hub sees only “which tools are open”. It does not see paths, the allowlist or the app list, and there is no message that changes settings.
+Each machine has one `settings.toml` (the operating system’s standard config directory), written with defaults on a fresh install. The tray reads and writes it. After a hand edit, click “Reload”. If it is missing, cannot be read, fails to parse or disappears while the app runs, **treat everything as off** with a clear message. An old-format file is backed up beside the new one and converted once, keeping Screen, Codex, Claude, limits and timeouts and turning Files and Commands on; the window shows a one-time notice. It is this machine’s **only source of permission and only enforcement point**. Every call is judged against the file as it stands. After a change, the node reports the tool list again (6.3). The Hub sees only “which tools are open”. It does not see paths, the denied folders or the denied commands, and there is no message that changes settings.
 
 | Group | Fields (only what is necessary) | Meaning · effect on the tool list |
 | --- | --- | --- |
 | Screen | `enabled`; `apps_allow`, `apps_deny` (optional) | When on, tinyBot starts the private cua daemon and reports its cua tools (including overlay tools). When off, it stops the daemon and does not report them. The node checks the app list, before the call, against a target app it can identify (7.3). `apps_deny` includes password-manager apps by default |
-| Folders | `[[folders]]`: `alias`, `path`, `mode = ro \| rw` | The cloud addresses them as `alias:/relative-path`. Report `fs_list` and `fs_read` only when there is a folder, and `fs_write` only when there is an rw folder. Deletion is not offered. `fs_list` with no path lists aliases and ro/rw. A path must fall inside an authorised root (including symlinks). One call is ≤ 1 MiB. `~/.ssh`, `~/.codex`, `~/.claude`, Keychain and similar paths are a **hard reject** |
-| Commands | `enabled`; `allow` (a list of command names); `timeout_min` | Report `run_exec` only when `enabled` is set and the allowlist is non-empty. See “Relationship to having no arbitrary command” below |
+| Files | `enabled` (default true); `deny` (list of folders/files, default credential paths) | When on, report `fs_list`, `fs_read` and `fs_write`. Any absolute path or `~/` path is accepted unless it is inside a denied folder, checked after resolving symlinks, `..`, letter case and not-yet-existing targets. Listing a parent is allowed; a denied child appears by name but cannot be opened. Default entries are `~/.ssh`, `~/.codex`, `~/.claude`, `~/.aws`, Keychains and similar credential paths as ordinary visible entries the user can remove. tinyBot's own data folder, which holds its key and settings, is a fixed rule the file tools always refuse. One call is ≤ 1 MiB. Deletion is not offered |
+| Commands | `enabled` (default true); `deny` (list of command names, default empty); `timeout_min` | Report `run_exec` when `enabled` is set. Any command found on PATH or an absolute path may run unless denied. See “Relationship to having no arbitrary command” below |
 | Local agent CLI | `codex`, `claude` (one boolean each); `timeout_min` | Whichever is on is the one that is reported: `agent_codex`, `agent_claude` (5.3). Two separate tools. The tool list itself states the switches, so nothing else needs to be reported |
 | Resources | `concurrency` | How many actions this machine may run at once, default 1. Screen actions are always serial. Above the limit, the node returns `busy` locally (6.6). No CPU or memory quota |
 
 > **[Recommended]** — Relationship to “no arbitrary command”
 >
-> The only command tool is `run_exec { cmd, args[], cwd }`. `cmd` must appear **by name** in the local `allow` list (if it does not, the error lists the allowed names). The node resolves the executable path on the machine. The node execs directly and **does not go through a shell**. `cwd` must be inside some `rw` permitted folder. On timeout, kill the process tree. stdout and stderr are returned truncated.
+> The only command tool is `run_exec { cmd, args[], cwd }`. Any command found on PATH or an absolute path runs unless refused by the local deny list. Matching covers the name as given, its file name and its resolved target, so an absolute path or symlink does not get around it. The node execs directly and **does not go through a shell**. An argument that is itself a path inside a denied folder is refused; for `sh`/`bash`/`zsh`/`env`-style wrappers, a denied command word or denied folder path in the script or arguments is refused. `cwd` is optional, defaults to the home folder and may be any folder that is not denied. On timeout, kill the process tree. stdout and stderr are returned truncated.
 >
-> Tell the user plainly: putting an interpreter (`python`), or a tool that will run repository scripts or hooks (`git`, `npm`, `cargo`), on the allowlist is equivalent to allowing arbitrary code to run as the user. The tray shows this warning when one is added. The default allowlist is empty.
+> Tell the user plainly that a program a bot runs can still reach a denied folder or start a denied command by itself, so the lists prevent ordinary use and are not a lock. Refusals tell the bot the user has forbidden it on this computer and not to look for another way around it. The window says this plainly.
 
 ```toml
 # settings.toml — one per machine, editable only on that machine;
@@ -134,29 +134,33 @@ Each machine has one `settings.toml` (the operating system’s standard config d
 concurrency = 1
 
 [screen]
-enabled    = true
-apps_allow = []                       # empty = unrestricted
-apps_deny  = ["1Password", "Keychain Access"]
+enabled = false
 
-[[folders]]
-alias = "proj"
-path  = "~/code/proj"
-mode  = "rw"
+[files]
+enabled = true
+deny    = ["~/.ssh", "~/.aws", "~/Library/Keychains", "/Library/Keychains"]
 
-[run]
+[commands]
 enabled     = true
-allow       = ["git", "cargo"]        # names only; the machine resolves the path
+deny        = []                      # empty: everything not listed is allowed
 timeout_min = 10
 
 [agents]
-codex       = true
+codex       = false
 claude      = false
 timeout_min = 30
 ```
 
+A fresh install writes these defaults. A broken, unreadable or disappearing
+file turns everything off with a clear message. An old-format file is backed up
+beside the new one and converted once: Screen, Codex, Claude, limits and
+timeouts are kept, the old folder and command lists are dropped, and Files and
+Commands are turned on. The window shows a one-time notice saying what
+changed.
+
 ### 5.3 Local agent CLI tools
 
-The bot sees `agent_codex { machine, task, cwd: "proj:/" }` and `agent_claude {…}` (present only on a machine where that tool is on). When the target machine’s node receives the call: (1) check the matching switch, that `cwd` is an rw permitted folder, that the node is not paused, and that concurrency is not exceeded; (2) find the official binary on PATH and run it non-interactively from a fixed template, `codex exec …` / `claude -p …` [C2][T1]. `task` is passed only as prompt text. Permission and sandbox parameters come from the local template and use the strictest non-interactive settings **[Needs verification: the exact flags, and “writes are confined to cwd”]**; (3) inherit the user environment so the CLI can find its own login state. The node **does not read, copy or upload** any credential, and it never triggers a login; (4) return the final output (truncated) and the exit code. The full log stays on the machine.
+The bot sees `agent_codex { machine, task, cwd: "/absolute/path" }` and `agent_claude {…}` (present only on a machine where that tool is on). When the target machine’s node receives the call: (1) check the matching switch, that `cwd` is an existing folder that is not denied, that the node is not paused, and that concurrency is not exceeded; (2) find the official binary on PATH and run it non-interactively from a fixed template, `codex exec …` / `claude -p …` [C2][T1]. `task` is passed only as prompt text. Permission and sandbox parameters come from the local template and use the strictest non-interactive settings **[Needs verification: the exact flags, and “writes are confined to cwd”]**; (3) inherit the user environment so the CLI can find its own login state. The node **does not read, copy or upload** any credential, and it never triggers a login; (4) return the final output (truncated) and the exit code. The full log stays on the machine.
 
 > **[Needs verification]**
 >
@@ -176,11 +180,11 @@ A cloud frame passes the protocol gate and the local permission settings first, 
 | Protocol gate | `m` must be this machine · `call_id` deduplication |
 | Local permission settings | The only source of permission · judged on every call. A change → report the tool list again. A failed read = everything off |
 | Audit log (local) | |
-| File executor | Alias paths · credential directories are a hard reject |
+| File executor | Absolute and ~/ paths · resolve symlinks, `..`, letter case and new targets · deny list · tinyBot data folder fixed refusal |
 | Command executor | No shell · timeout · agent template |
 | Tray UI | Settings · “being controlled” · Stop |
 | cua host | `EmbeddedCuaDriverHost` · pinned revision. spawn · wait for the socket · restart a generation. Attribution self-check · telemetry off · MCP client |
-| Permitted folders | |
+| Denied folders | |
 | git / cargo … | `codex exec` · `claude -p` |
 | The person sitting at the computer | |
 | `cua-driver mcp --embedded` | stdio MCP proxy · does not execute tools |
@@ -237,8 +241,8 @@ Chen measured it: a local pi attached to `cua-driver mcp` has 63 tools [H1]. One
 > - **It is only a cache.** The cache can lag the machine (for example the settings were just changed and `status` is still in flight). The node always judges against the current `settings.toml`. A call that is not open returns `rejected_local`, and a `status` is sent immediately to catch up. A stale cache causes at most one rejected call. It never lets anything through.
 > - **One definition plus a `machine` parameter.** cua tools are named `cua_<name>` inside Pi. The Hub adds `machine: string` to the `inputSchema` of every machine tool, strips the prefix and that parameter when forwarding, and hands the call to the node unchanged. The schema does not contain an enum of machines (otherwise a machine coming online or going offline would change the tool definition).
 > - **The tool set** is the union of tools reported by every active machine this bot may use (offline machines use the cache), so the tool list does not change as machines come and go. A tool that exists on only some machines notes “only: mbp, nuc” at the end of its description. Calling it on the wrong machine returns `tool_unavailable`. When definitions of the same name disagree, use the definition from this bot’s default machine, otherwise the most recently reported one. Incompatible parameters are checked by the target node, which returns an MCP error.
-> - **The machine list** goes in the system prompt and is derived from the tool list by `kind`. For example: “Available machines: `mbp` (macOS, online; screen · file read/write · commands · codex) · `win` (Windows, offline, last online 2 hours ago) · default `mbp`”. Folder aliases do not enter the prompt. The model looks them up with `fs_list`. There is no `list_machines`. An offline error itself carries the current online list.
-> - **The web page.** A machine row in Connections uses **the same derivation function** to show the same one line (online status plus the open groups). Nothing else is stored. Paths, the allowlist and other details are visible only in the local tray.
+> - **The machine list** goes in the system prompt and is derived from the tool list by `kind`. For example: “Available machines: `mbp` (macOS, online; screen · file read/write · commands · codex) · `win` (Windows, offline, last online 2 hours ago) · default `mbp`”. The model uses absolute or `~/` paths and `fs_list`. There is no `list_machines`. An offline error itself carries the current online list.
+> - **The web page.** A machine row in Connections uses **the same derivation function** to show the same one line (online status plus the open groups). Nothing else is stored. Paths, denied lists and other details are visible only in the local window.
 > - **Control tokens.** Report only tools the local side has allowed. Deduplicate the union. It does not depend on the number of machines. If it is still too large, consider “a common subset plus expand on demand”. v1 does not do that.
 
 > **[Needs verification]**
@@ -266,7 +270,7 @@ hub  → node revoked   { m }
 
 - `status`: `ok` (including MCP `isError`) | `rejected_local` | `paused` | `busy` | `too_large` | `cancelled` | `timeout`. The node remaps the inner JSON-RPC `id` itself.
 - `kind` and `readonly` are labelled by the node (the machine has a built-in list of read-only tools; anything unknown is `readonly=false`). The Hub uses them only to queue, to set the replay class, and to derive the machine list. It does not understand what a tool means. Whether an MCP tool annotation can supply the read-only bit directly is **[Needs verification]**.
-- There is **no** frame that changes settings, adds or removes an allowlist entry, resumes from pause, turns telemetry on, or installs anything. `status` is sent only by the node.
+- There is **no** frame that changes settings, adds or removes a denied entry, resumes from pause, turns telemetry on, or installs anything. `status` is sent only by the node.
 
 ### 6.5 Routing, timeout, cancellation and idempotency
 
@@ -395,9 +399,9 @@ tinyBot’s private daemon and the daemon of a CuaDriver.app the user installed 
 
 ### 9.1 The local line of defence (one set per machine, which the cloud cannot change)
 
-1. **The four groups default to off** and can be turned on and narrowed only on the machine (5.2). A failed settings read = everything off. Every call is judged against the settings as they stand, independent of the Hub cache.
-2. **No arbitrary command.** Only names on the local allowlist may run, and not through a shell. The agent CLI uses the local template.
-3. **Credential directories are a hard reject:** `~/.ssh`, `~/.codex`, `~/.claude`, and similar.
+1. **Files and Commands start on; Screen, Codex and Claude start off**, and switches and deny lists can change only on the machine (5.2). A failed settings read or a disappeared file = everything off. Every call is judged against the settings as they stand, independent of the Hub cache.
+2. **No shell from the protocol.** Commands run directly with local deny-list checks for names, file names, resolved targets, argument paths and shell/`env` wrappers. A program can still reach a denied folder or start a denied command by itself: ordinary-use guard, not a sandbox.
+3. **Credential folders are visible default denials** (`~/.ssh`, `~/.codex`, `~/.claude`, Keychains and similar) that the user can remove. tinyBot's own data folder is the one fixed rule the file tools always refuse.
 4. **Visible.** The tray shows “being controlled”, and the first action after idle raises a notification. **Stop plus pause** can be resumed only on the machine.
 5. **Audit.** Each machine has its own local log. **Telemetry.** cua telemetry is always off (7.5).
 6. **System permission is concentrated.** On macOS, Accessibility and Screen Recording are granted to tinyBot in one place. The cua daemon inherits that permission as its direct child. If the user revokes it in System Settings, all of it stops working.
@@ -408,7 +412,7 @@ tinyBot’s private daemon and the daemon of a CuaDriver.app the user installed 
 - **Machines can never access each other.** There is no node-to-node channel. The protocol has only Hub → node `call` and node → Hub `result`. There is no forward, subscribe or broadcast.
 - **Identity binding.** After authentication succeeds, the connection is stamped with `machine_id`. The `m` on every frame must equal it, or the connection is dropped and a security event is recorded. A `result`’s `id` must be in that connection’s in-flight table. The node also checks that `m` on a downstream frame is itself.
 - **One compromised node** can see the arguments sent to it and can return a forged result, or a result carrying prompt injection, to induce the model to operate other machines (those machines are still constrained by their own local settings; a sensitive machine can be set to Ask). It can report a false tool list or a malicious description (the Hub treats these as untrusted input: each description ≤ 1 KB, ≤ 100 tools, and it affects only that machine’s row). It cannot initiate a call, impersonate another machine, see another machine’s calls, or see the chats and memory in the Hub.
-- **A compromised Hub** can operate each online machine within the range that machine’s local settings allow. It cannot change any machine’s settings, allowlist or pause state. The Hub has no permission copy that could be tampered with. Changing the tool-list cache only creates extra calls that the local side rejects.
+- **A compromised Hub** can operate each online machine within the range that machine’s local settings allow. It cannot change any machine’s settings, deny lists or pause state. The Hub has no permission copy that could be tampered with. Changing the tool-list cache only creates extra calls that the local side rejects.
 - **Revoking one machine** invalidates only its public key and its connection (6.2).
 
 ### 9.3 Authentication
@@ -422,7 +426,7 @@ tinyBot’s private daemon and the daemon of a CuaDriver.app the user installed 
 | Data | Location |
 | --- | --- |
 | Chat, memory, bot settings, action records, the machine registry and the tool-list cache | The Hub DO in the user’s own Cloudflare account |
-| Screenshots, file contents, command output and agent output | **They do leave the machine.** They pass through the Hub into the Bot DO context and are sent to the provider. In a cross-machine task they are also sent to the other machine. A topic that contains a screenshot is deleted after 7 days by default. Authorise only the folders and apps that are needed |
+| Screenshots, file contents, command output and agent output | **They do leave the machine.** They pass through the Hub into the Bot DO context and are sent to the provider. In a cross-machine task they are also sent to the other machine. A topic that contains a screenshot is deleted after 7 days by default. Review the local switches and denied folders and commands |
 | A local agent CLI’s session | Sent by that CLI to OpenAI or Anthropic. tinyBot receives only the final output |
 | Local permission settings, subscription credentials, the audit log, the node private key | Only on that machine |
 | Cloud logs | Do not record body text, arguments, screenshots or tokens. The scope of Cloudflare’s own request logs is **[Needs verification]** |
@@ -434,7 +438,7 @@ The interface says plainly: “Data is stored in your own Cloudflare account. Cl
 - **Prerequisites.** A Cloudflare account, Workers Paid (Free has only 10 ms of CPU per invocation [F1]), a domain of the user’s own that is hosted on Cloudflare, and an API key for at least one model provider.
 - **Deploy script.** Check the account → interactive `wrangler secret put` → bind the custom domain → turn off the `workers.dev` route → prompt to set a spending limit [F1] → generate the bootstrap code and print the setup link only locally.
 - **Network.** The only requirement is that the user’s own domain, as reached by the PWA and by every node, goes through a proxy (a Clash rule `DOMAIN-SUFFIX,<your domain>,PROXY`; either a system proxy or TUN is fine), using only TCP 443. The product only gives an example rule. It does not change Clash. `*.workers.dev` is blocked in mainland China [F8] and is not used as the entry. China Network requires Enterprise and an ICP filing [F9] and is out of consideration.
-- **Each machine.** Install tinyBot (one installer per platform, already containing cua-driver; or build it yourself) → enter the pairing code → the PWA approves and names it → on the settings page, turn on the groups that are needed (all off by default). On macOS, when screen is turned on, follow the tray to grant tinyBot Accessibility and Screen Recording. tinyBot then automatically restarts the cua child process (7.4). There is no separate cua-driver to install.
+- **Each machine.** Install tinyBot (one installer per platform, already containing cua-driver; or build it yourself) → enter the pairing code → the PWA approves and names it → review the local rules in the tinyBot window (Files and Commands start on; Screen, Codex and Claude off). On macOS, when screen is turned on, follow the tray to grant tinyBot Accessibility and Screen Recording. tinyBot then automatically restarts the cua child process (7.4). There is no separate cua-driver to install.
 - **Upgrades.** Pin exact versions of `agents` and `pi-durable`, and rerun G-pi before upgrading. cua is pinned to a revision with the tinyBot version. The development side follows the upstream stable release daily. The user receives it only by upgrading the whole tinyBot package (7.5). Machines may run different tinyBot versions (6.3 merges by definition).
 - **Platform binding.** DOs, the Agents SDK and the Pi harness cannot be moved directly to another cloud. Export (Markdown/JSON) is the migration exit.
 - **Licence.** tinyBot (including the node) is MIT. The bundled cua-driver is MIT, with a third-party notice [E1]. The licences of `agents` and `pi-durable` are **[Needs verification]**.
@@ -465,7 +469,7 @@ The Cloudflare portion is aimed at “about $5 per month plus a domain”, and i
 | G-pi | The model sees only broker stubs. The tool list is generated dynamically for each run. During a long call and during approval, a DO eviction does not repeat the call, and `tool_call_id` is stable. Cancellation. Screenshot context under 128 MB. Alarms | Pause P1. Compare an upstream change against writing a minimal loop with `pi-ai`, for a limited time |
 | G-net | Stability, reconnect and wake-from-sleep of the PWA and of several node WSS connections under Clash (system proxy and TUN) | Narrow the supported range and write it into the documentation |
 | G-cua (each platform) | Each generation’s self-check passes (7.2). On macOS, System Settings shows only tinyBot, there is no second permission entry, a screenshot has pixels, and the overlay is visible. After tinyBot is killed the daemon exits. After the daemon crashes, a restart does not replay. Private-socket access control. Packet capture shows no telemetry and no update check. Focus conflict with the user’s CuaDriver.app. No action within 5 s after stop. Cancellation. Tool differences after a revision bump | That platform does not offer the screen group. Fix it and retest |
-| G-node | A simulated malicious Hub: a tool from a group that is not on, a tool that was turned off and is then sent after the cache went stale, path traversal and symlinks, credential directories, a write to ro, a command outside the allowlist, shell metacharacters, a dispatch while paused, a repeated `call_id`, a wrong `m`. All of these are rejected locally and written to the audit log | Do not release the node |
+| G-node | A simulated malicious Hub: a tool from a group that is not on, a tool that was turned off and is then sent after the cache went stale, denied folders with symlinks, `..`, letter case and new targets, removed default entries, tinyBot's own data folder, denied commands by absolute path or symlink, denied argument paths and wrappers, shell metacharacters, a dispatch while paused, a repeated `call_id`, a wrong `m`. All of these are rejected locally and written to the audit log | Do not release the node |
 | G-multi | Three platforms online at once: parallel across machines, serial screen use on one machine, one machine disconnecting, being revoked or being renamed does not affect the others, a forged `m` is rejected, the tool list refreshes after a settings change and after reconnect, offline fails fast, and the token count of the tool definitions | Fix and retest. Until then, support only a single machine |
 | G-agent | The CLI runs non-interactively. When it is not logged in, it reports an error and does not trigger a login. It does not touch credentials. Writes are confined to cwd. Timeout kills the process tree | Do not offer that agent |
 | G-cost | 7 days of bills, and whether DO sleep takes effect | Correct the estimate before publishing it |
@@ -484,7 +488,7 @@ The Cloudflare portion is aimed at “about $5 per month plus a domain”, and i
 | L-permissions | Default permissions | A. Strict: connectors Off, tools Ask B. Read-only is automatically Allow | **A**, with an exception: local tools on an already approved machine default to Allow (the boundary is the local settings), and may be changed to Ask per bot × machine |
 | L-memory | Memory writes | A. The user confirms B. Automatic C. Not provided | **B.** The model calls `memory_save`. The Hub filters secrets. “Remembered · Undo”. A switch per bot. SQLite, no vector database |
 | L-desktop | Desktop permission | A. Permanent authorization B. A time-limited lease C. Defer it | **A.** Each machine is paired, the PWA approves once, and capabilities are turned on locally. Either the machine or the PWA can revoke |
-| L-local-settings | Local permission settings | A. Four groups plus a concurrency limit, all off by default, one file per machine, the only source of permission B. Finer resource quotas | **A.** No CPU or memory quota |
+| L-local-settings | Local permission settings | A. Deny-list local rules plus a concurrency limit, one file per machine, the only source of permission B. Finer resource quotas | **A.** Files and Commands on by default; Screen, Codex and Claude off. No CPU or memory quota |
 | L-hub-capability-cache | How much the Hub knows about each machine’s capability | A. Store no permission copy. Only cache the tool list the node reports (the `tools/list` result). The machine list and the web display are both derived from it B. The Hub also stores a per-machine capability or permission summary C. The web page does not show what each machine has turned on | **A.** One set of data, zero synchronisation problems. A stale cache only causes one extra local rejection (6.3) |
 | L-routine-desktop | Whether a routine may use local capabilities | A. Allowed, under the same local settings B. Not allowed | **A.** If the target machine is offline, skip and do not queue. The audit record is marked routine |
 | L-multi-machine | How multiple machines connect | A. Outbound WSS per machine B. Tunnel / VPC C. Tailscale D. An inbound endpoint E. One DO per machine | **A.** No inbound, only TCP 443 is required (6.1) |
@@ -515,7 +519,7 @@ The Cloudflare portion is aimed at “about $5 per month plus a domain”, and i
 | The daemon leaves tinyBot’s responsibility chain | A second permission entry, and screenshot or AX failure | Spawned only directly by the GUI main process. Each generation self-checks, and screen is not offered if it does not pass (7.2) |
 | Another local process connects to the private socket | It operates the desktop with tinyBot’s permission and bypasses the local settings | A 0700 private directory plus a random name. G-cua measures it. A security review |
 | The cua daemon crashes | The result of an in-flight cua call is unknown | Mark `unknown` and do not replay. Restart a new generation. Withdraw the screen tools if it fails often (7.2) |
-| An allowlisted interpreter or the local agent CLI | Equivalent to arbitrary code execution. Subscription terms may change [T2] | Empty by default, with a warning when one is added. The template takes the strictest settings. G-agent |
+| Any command or the local agent CLI | Equivalent to arbitrary code execution unless the user denies it. Subscription terms may change [T2] | Denied commands start empty; wrappers and argument paths are checked as an ordinary-use guard, not a sandbox. The template takes the strictest settings. G-agent |
 | Pi Durable is experimental / DO memory | Upstream changes [F4]. A screenshot can reach 128 MB [F1] | Pin the version and regress. Downsample, 1 MiB per frame, ≤ 4 in flight per bot |
 | The node is a new security component | A vulnerability affects the machine directly. It holds system-level screen permission | Minimise the protocol. G-node. An external review before release |
 

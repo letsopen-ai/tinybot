@@ -212,9 +212,20 @@ credentials.
 ## 7. Choose what the Mac may do
 
 All local permissions live only on the Mac. Opening the web app or having a
-Cloudflare account cannot change them. Every group starts off. From the tray
-choose **Open settings** (or double-click the tray icon) and turn on only what
-your task needs. Each change saves automatically on that Mac.
+Cloudflare account cannot change them. **Files** and **Commands** start on;
+**Screen**, **Codex** and **Claude** start off. Everything the user has not
+explicitly forbidden is allowed. From the tray choose **Open settings** (or
+double-click the tray icon) to change the rules. Each change saves
+automatically on that Mac.
+
+A fresh install writes `settings.toml` with these defaults. If the file is
+broken or unreadable, or disappears while the app runs, everything turns off
+with a clear message in the window. Fix the file and click **Reload**, or
+change a control and confirm replacing it. An old-format file is backed up
+beside the new one as `settings.toml.v1.bak` and converted once: Screen, Codex,
+Claude, limits and timeouts are kept, the old folder and command lists are
+dropped, and Files and Commands are turned on. The window shows a one-time
+notice saying what changed.
 
 ### Screen
 
@@ -238,44 +249,55 @@ shows one of:
 Only `tinyBot` should appear in those two macOS lists. After rebuilding the
 ad-hoc app you may need to grant both permissions again.
 
-### Folders
+### Files
 
-Click **Add folder…** and choose a folder. New folders start as **Read-only**;
-change the dropdown to **Read-write** if the bot may change files. The alias is
-the short name the bot uses for the folder; it cannot be empty, contain spaces
-or `:` `/` `\`, or duplicate another alias. Click **Remove** to take a folder
-out. Read-write folders can also be working directories for commands and local
-agents.
+**Files** is on by default, so bots can open any file on the Mac unless its
+folder is on the denied list. Under **Files**, the **Folders bots can't open**
+list starts with the usual credential folders (`~/.ssh`, `~/.codex`,
+`~/.claude`, `~/.aws`, Keychains and others). Click **Remove** to allow one
+again, or **Add folder…** to deny another folder. The list is an ordinary deny
+list, not a hard-coded credential reject.
+
+Paths are checked after resolving symlinks, `..`, letter case and files that do
+not exist yet. Listing a parent such as your home folder is allowed; a denied
+folder can appear in that listing by name but cannot be opened. **tinyBot
+always blocks its own data folder**, which holds its key and these settings.
 
 File reads, writes and listings return at most 1 MiB per call, and binary files
-are not returned as text. Tool calls that touch credential folders such as
-`~/.ssh`, `~/.codex` and `~/.claude` are rejected with **credential directory
-hard reject: path overlaps a protected credential directory**.
+are not returned as text. There is no delete tool. When a path is refused the
+message says the user has forbidden it on this computer and not to look for
+another way around it.
 
 ### Commands
 
-Turn on the **Commands** switch, type a command name in **Command name, e.g.
-git**, and click **Add**. Only names on this list can run, and they run
-directly without a shell; paths and shell characters are rejected. Click
-**Remove** to remove a name. The app warns:
+**Commands** is on by default. Bots can run any command found on PATH or given
+as an absolute path. Under **Commands**, **Commands bots can't run** starts
+empty; type a command name in **Command name, e.g. git** and click **Add** to
+refuse it, or **Remove** to allow it again. Command names, the executable's
+file name and the resolved target are all checked, so an absolute path or
+symlink cannot get around the list. An argument that is a path inside a denied
+folder is refused, and a shell or `env`-style wrapper is refused when its
+script or arguments mention a denied command word or denied folder path.
 
-> Warning: python, npm, git, cargo and similar tools can run any code as you.
-> Only allow commands you trust.
+Commands run directly without a shell. The working folder is optional, defaults
+to your home folder, and may be any folder that is not denied. Commands stop
+after 10 minutes by default and output is capped at 64 KiB. If a name is not
+found, the result says **command '\<name\>' was not found on PATH. Check that
+it is installed on this computer.**
 
-A command runs in a read-write folder and stops after 10 minutes by default.
-Output is capped at 64 KiB. If a name is not found, the result says
-**command '\<name\>' was not found on PATH. Check that it is installed on this
-computer.**
+The two lists prevent ordinary use, not a lock: a program a bot runs can still
+reach a denied folder or start a denied command by itself. The settings window
+says this plainly.
 
 ### Codex and Claude
 
-**Codex** and **Claude** are separate switches. Each card says **Found on this
-computer** or **Not found on this computer** for the `codex` or `claude`
-command on your PATH. tinyBot never reads or stores their login; install and
-sign in to the CLI yourself. Both use your own subscription and quota. Codex
-writes stay in the working folder, but Codex can still read files you can read.
-A local agent runs in a read-write folder and stops after 30 minutes by
-default; its output text is capped at 64 KiB.
+**Codex** and **Claude** are separate switches, off by default. Each card says
+**Found on this computer** or **Not found on this computer** for the `codex` or
+`claude` command on your PATH. tinyBot never reads or stores their login;
+install and sign in to the CLI yourself. Both use your own subscription and
+quota. Codex and Claude may work in any folder that is not on the denied
+folder list and keep their own sandbox options. A local agent stops after 30
+minutes by default; its output text is capped at 64 KiB.
 
 ### Start at login, activity, and About
 
@@ -299,21 +321,21 @@ settings file in place; also remove the computer in the web app.
 
 ## 8. Try one useful task
 
-1. Add the folder you want the bot to work with and choose **Read-only** or
-   **Read-write**.
+1. Files and Commands are on by default. Add any folder you want the bot to
+   leave alone under **Files → Folders bots can't open**, and any command you
+   want to refuse under **Commands → Commands bots can't run**.
 2. In the web app, open your bot and make sure it uses your configured model
    connection and that the Mac shows **Online** under **Computers**.
 3. Send a request such as `List the files in my project folder and summarize
    what this project is.` or `Create a notes.txt file in my project folder with
    three next steps.`
 
-For a task that needs more, turn on the matching group on the Mac first:
-**Folders** for files, **Commands** for an allowlisted program, **Codex** or
-**Claude** for a local agent CLI, and **Screen** for clicking and typing in
-apps. The model chooses which paired computer to use. If a pinned computer is
-offline, the app says `\<computer\> is offline. It stays pinned for \<bot\>.`
-Every tool call is still checked against the Mac's local settings; a rejected
-call is recorded in **Recent activity**.
+For a task that needs more, turn on the matching switch on the Mac first:
+**Files**, **Commands**, **Codex** or **Claude**, and **Screen** for clicking
+and typing in apps. The model chooses which paired computer to use. If a pinned
+computer is offline the app says `\<computer\> is offline. It stays pinned for
+\<bot\>.` Every tool call is still checked against the Mac's local settings; a
+rejected call is recorded in **Recent activity**.
 
 ## 9. Add a routine
 
@@ -473,15 +495,17 @@ named in the message first.
   fixed. Fix the file, click **Reload**, or change a control and confirm
   **Overwrite settings.toml** (which replaces the broken file with your
   changes).
-- **credential directory hard reject: path overlaps a protected credential
-  directory**. Remove the credential folder (or its parent) from the allowed
-  folders.
-- **folders group is off (fs_read is not open)** or **folders group has no rw
-  folder (fs_write is not open)**. Add a folder, and for writes set it to
-  **Read-write**.
-- **commands group is off (run_exec is not open)** or **command '\<name\>' is
-  not in the local allowlist (allowed: …)**. Turn on **Commands** and add that
-  exact command name.
+- **The user has forbidden this on this computer … Do not look for another way
+  around it.** The path is inside a folder in **Files → Folders bots can't
+  open**, the command is in **Commands → Commands bots can't run**, or the
+  path is tinyBot's own data folder. Remove the entry from the denied list to
+  allow it again; tinyBot's own data folder always stays closed to the file
+  tools.
+- **Files are turned off on this computer** or **Commands are turned off on
+  this computer**. Turn on the matching switch in the tinyBot window.
+- **alias:/path is no longer supported. Use an absolute path or a ~/ path
+  instead…** Use an absolute path such as `/Users/you/notes.txt` or a home path
+  such as `~/notes.txt`.
 - **command '\<name\>' was not found on PATH. Check that it is installed on
   this computer.** Install it, or open a new terminal and check the name.
 - **command timed out after 10 minute(s) and was killed**. The command hit the

@@ -508,47 +508,49 @@ select:focus {
   min-width: 0;
 }
 
-.folderItem {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  grid-template-areas:
-    "alias mode remove"
-    "path path path";
+.subsectionHead {
+  display: flex;
   align-items: center;
-  gap: 6px 6px;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 14px;
 }
 
-.folderAlias {
-  grid-area: alias;
+.subsectionHead h3 {
+  font-size: 13px;
+  line-height: 1.3;
+  font-weight: 750;
+  letter-spacing: -0.15px;
+}
+
+.folderItem {
+  align-items: flex-start;
 }
 
 .folderPath {
-  grid-area: path;
-}
-
-.folderMode {
-  grid-area: mode;
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+  padding-top: 2px;
 }
 
 .folderRemove {
-  grid-area: remove;
+  flex: none;
 }
 
-.folderPath {
-  font-size: 11.5px;
+.lockNote {
+  margin: -4px 4px 0;
   color: var(--secondary);
-  overflow-wrap: anywhere;
-  line-height: 1.35;
-  min-width: 0;
+  font-size: 12px;
+  line-height: 1.45;
 }
 
-.folderItem input,
-.folderItem select {
-  background: var(--paper);
-  padding: 6px 8px;
-  font-size: 12.5px;
-  border-radius: 9px;
-  height: 32px;
+.fixedRule {
+  margin-top: 10px;
 }
 
 .commandName {

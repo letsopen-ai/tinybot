@@ -16,7 +16,7 @@ function modeSubtitle(run: TaskRun, machineNames: string): string {
     return "SFO → HND · Tomorrow, 6:20 PM";
   }
   if (run.mode === "cli") return `Codex · ${machineNames}`;
-  if (run.mode === "folder") return `Shared folders · ${machineNames}`;
+  if (run.mode === "folder") return `Files · ${machineNames}`;
   return `Desktop app · ${machineNames}`;
 }
 

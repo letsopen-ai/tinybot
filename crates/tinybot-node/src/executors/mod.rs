@@ -1,6 +1,6 @@
-//! Local tool executors: folders, allowlisted commands, local agent CLIs and
-//! the routing executor that sends native tools to #17 and everything else to
-//! the screen executor (#16).
+//! Local tool executors: files, deny-listed commands, local agent CLIs and
+//! the routing executor that sends native tools to the file/command executors
+//! and everything else to the screen executor (#16).
 //!
 //! `LocalExecutor` reads `settings.toml` on every call (via the same live
 //! settings file as `PermissionEngine`) so edits apply to the next call.
@@ -129,10 +129,14 @@ impl ToolExecutor for LocalExecutor {
         let home_dir = self.home_dir.clone();
         let resolver = self.resolver.clone();
         Box::pin(async move {
+            let config_dir = settings_path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .map(PathBuf::from);
             let settings =
                 match tokio::task::spawn_blocking(move || load_settings(&settings_path)).await {
                     Ok(state) if state.valid => state.settings,
-                    _ => Settings::default(),
+                    _ => Settings::all_off(),
                 };
             let home = home_dir.as_deref();
             match request.tool_name.as_str() {
@@ -140,11 +144,13 @@ impl ToolExecutor for LocalExecutor {
                     let blocking_request = request.clone();
                     let blocking_settings = settings.clone();
                     let blocking_home = home_dir.clone();
+                    let blocking_config = config_dir.clone();
                     match tokio::task::spawn_blocking(move || {
                         folders::execute(
                             &blocking_request,
                             &blocking_settings,
                             blocking_home.as_deref(),
+                            blocking_config.as_deref(),
                         )
                     })
                     .await

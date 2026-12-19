@@ -27,7 +27,7 @@ use crate::identity::{FallbackKeyStore, KeyStore};
 use crate::pairing::{PairingError, PairingManager, read_credentials_file};
 use crate::permissions::engine::default_home_dir;
 use crate::permissions::settings::{
-    Settings, SettingsWriteError, load_settings, write_settings_atomic,
+    Settings, SettingsWriteError, ensure_settings_at_startup, load_settings, write_settings_atomic,
 };
 use crate::permissions::{EngineOptions, PermissionEngine};
 use crate::picker::{FolderPicker, system_folder_picker};
@@ -184,6 +184,7 @@ pub struct AppSnapshot {
     pub settings: Settings,
     pub settings_broken: bool,
     pub settings_error: Option<String>,
+    pub conversion_notice: Option<String>,
     pub screen: ScreenView,
     pub permissions: PermissionsView,
     pub codex_found: bool,
@@ -209,11 +210,19 @@ pub struct DesktopApp {
     hostname: Option<String>,
     autostart: Arc<dyn Autostart>,
     folder_picker: Arc<dyn FolderPicker>,
+    conversion_notice: StdMutex<Option<String>>,
     shutdown_started: AtomicBool,
 }
 
 impl DesktopApp {
     pub fn new(config: DesktopAppConfig) -> Self {
+        let conversion_notice = match ensure_settings_at_startup(&config.paths.settings_path) {
+            Ok(notice) => notice,
+            Err(err) => {
+                eprintln!("could not prepare settings.toml: {err}");
+                None
+            }
+        };
         let mut engine_options =
             EngineOptions::new(&config.paths.settings_path).with_home_dir(config.home_dir.clone());
         if !config.start_settings_watcher {
@@ -258,6 +267,7 @@ impl DesktopApp {
             hostname: config.hostname,
             autostart: config.autostart,
             folder_picker: config.folder_picker,
+            conversion_notice: StdMutex::new(conversion_notice),
             shutdown_started: AtomicBool::new(false),
         }
     }
@@ -547,14 +557,6 @@ impl DesktopApp {
     }
 
     fn settings_view(&self) -> SettingsView {
-        let exists = self.paths.settings_path.exists();
-        if !exists {
-            return SettingsView {
-                settings: Settings::default(),
-                broken: false,
-                error: None,
-            };
-        }
         let state = load_settings(&self.paths.settings_path);
         if state.valid {
             SettingsView {
@@ -564,7 +566,7 @@ impl DesktopApp {
             }
         } else {
             SettingsView {
-                settings: Settings::default(),
+                settings: Settings::all_off(),
                 broken: true,
                 error: state.reason,
             }
@@ -618,6 +620,11 @@ impl DesktopApp {
         let codex_found = self.native.program_found("codex").await;
         let claude_found = self.native.program_found("claude").await;
         let autostart_enabled = self.autostart.is_enabled().unwrap_or(false);
+        let conversion_notice = self
+            .conversion_notice
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take());
         AppSnapshot {
             version: NODE_VERSION.to_string(),
             platform: platform_key(self.platform).to_string(),
@@ -638,6 +645,7 @@ impl DesktopApp {
             settings: settings.settings,
             settings_broken: settings.broken,
             settings_error: settings.error,
+            conversion_notice,
             screen: self.screen_view(),
             permissions: permissions.into(),
             codex_found,
@@ -863,38 +871,6 @@ pub fn write_paused_file(path: &Path, paused: bool) -> io::Result<()> {
     }
 }
 
-/// Suggests a plain folder alias from the folder's name, avoiding duplicates.
-pub fn suggest_folder_alias(path: &str, existing: &[String]) -> String {
-    let raw_name = Path::new(path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("folder");
-    let mut base: String = raw_name
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
-                ch
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    base = base.trim_matches(['-', '.']).to_string();
-    if base.is_empty() {
-        base = "folder".to_string();
-    }
-    if !existing.iter().any(|alias| alias == &base) {
-        return base;
-    }
-    for suffix in 2..1000 {
-        let candidate = format!("{base}-{suffix}");
-        if !existing.iter().any(|alias| alias == &candidate) {
-            return candidate;
-        }
-    }
-    base
-}
-
 fn system_hostname() -> String {
     let from_env = std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
@@ -970,19 +946,6 @@ mod tests {
         assert_eq!(normalize_pairing_code(" 123 456 "), "123456");
         assert_eq!(normalize_pairing_code("abc-123"), "ABC123");
         assert_eq!(normalize_pairing_code("   "), "");
-    }
-
-    #[test]
-    fn folder_alias_from_path_is_plain_and_unique() {
-        assert_eq!(
-            suggest_folder_alias("/Users/me/My Project!", &[]),
-            "My-Project"
-        );
-        assert_eq!(
-            suggest_folder_alias("/Users/me/My Project!", &["My-Project".to_string()]),
-            "My-Project-2"
-        );
-        assert_eq!(suggest_folder_alias("/", &[]), "folder");
     }
 
     #[test]

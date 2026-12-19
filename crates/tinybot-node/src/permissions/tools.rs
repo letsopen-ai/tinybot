@@ -10,7 +10,7 @@ use tinybot_protocol::{McpToolDefinition, ToolDescriptor, ToolKind};
 use crate::policy::ToolSnapshot;
 
 use super::cua::CuaAvailability;
-use super::settings::{FolderMode, Settings};
+use super::settings::Settings;
 
 pub const FS_LIST: &str = "fs_list";
 pub const FS_READ: &str = "fs_read";
@@ -48,13 +48,13 @@ fn native_tool(
 fn fs_list_tool() -> ToolDescriptor {
     native_tool(
         FS_LIST,
-        "List authorized folder aliases and modes, or a path inside an authorized folder.",
+        "List any folder using an absolute path or ~/ path. Defaults to the home folder. Entries inside denied folders can appear by name but cannot be opened.",
         object_schema(json!({
             "type": "object",
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "Optional alias:/relative-path to list."
+                    "description": "Optional absolute path or ~/ path to list. Defaults to ~."
                 }
             },
             "additionalProperties": false
@@ -67,11 +67,11 @@ fn fs_list_tool() -> ToolDescriptor {
 fn fs_read_tool() -> ToolDescriptor {
     native_tool(
         FS_READ,
-        "Read a file inside an authorized folder using alias:/relative-path.",
+        "Read a text file using any absolute path or ~/ path. Refused for paths inside folders the user denied and for tinyBot's own data folder.",
         object_schema(json!({
             "type": "object",
             "properties": {
-                "path": { "type": "string" }
+                "path": { "type": "string", "description": "Absolute path or ~/ path." }
             },
             "required": ["path"],
             "additionalProperties": false
@@ -84,11 +84,11 @@ fn fs_read_tool() -> ToolDescriptor {
 fn fs_write_tool() -> ToolDescriptor {
     native_tool(
         FS_WRITE,
-        "Write a file inside an authorized rw folder using alias:/relative-path.",
+        "Write a text file using any absolute path or ~/ path. Refused for paths inside folders the user denied and for tinyBot's own data folder.",
         object_schema(json!({
             "type": "object",
             "properties": {
-                "path": { "type": "string" },
+                "path": { "type": "string", "description": "Absolute path or ~/ path." },
                 "content": { "type": "string" }
             },
             "required": ["path", "content"],
@@ -102,15 +102,15 @@ fn fs_write_tool() -> ToolDescriptor {
 fn run_exec_tool() -> ToolDescriptor {
     native_tool(
         RUN_EXEC,
-        "Run an allowlisted local command directly without a shell.",
+        "Run any command found on PATH or an absolute path directly without a shell. Optional cwd defaults to the home folder. Refused for commands on the user's denied list, arguments pointing inside denied folders, and denied commands or paths inside shell/env wrappers.",
         object_schema(json!({
             "type": "object",
             "properties": {
-                "cmd": { "type": "string" },
+                "cmd": { "type": "string", "description": "Command name on PATH or an absolute path." },
                 "args": { "type": "array", "items": { "type": "string" } },
-                "cwd": { "type": "string" }
+                "cwd": { "type": "string", "description": "Optional working folder (absolute or ~/ path). Defaults to ~." }
             },
-            "required": ["cmd", "args", "cwd"],
+            "required": ["cmd"],
             "additionalProperties": false
         })),
         ToolKind::Run,
@@ -121,7 +121,9 @@ fn run_exec_tool() -> ToolDescriptor {
 fn agent_tool(name: &str, cli: &str) -> ToolDescriptor {
     native_tool(
         name,
-        &format!("Delegate a task to the locally installed {cli} CLI in an rw folder."),
+        &format!(
+            "Delegate a task to the locally installed {cli} CLI in any folder that is not denied."
+        ),
         object_schema(json!({
             "type": "object",
             "properties": {
@@ -139,18 +141,12 @@ fn agent_tool(name: &str, cli: &str) -> ToolDescriptor {
 fn native_descriptors(settings: &Settings) -> Vec<ToolDescriptor> {
     let mut tools = Vec::new();
 
-    if !settings.folders.is_empty() {
+    if settings.files.enabled {
         tools.push(fs_list_tool());
         tools.push(fs_read_tool());
-    }
-    if settings
-        .folders
-        .iter()
-        .any(|folder| folder.mode == FolderMode::Rw)
-    {
         tools.push(fs_write_tool());
     }
-    if settings.run.enabled && !settings.run.allow.is_empty() {
+    if settings.commands.enabled {
         tools.push(run_exec_tool());
     }
     if settings.agents.codex {

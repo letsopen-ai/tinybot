@@ -1,8 +1,9 @@
 //! Local agent CLI tools: `agent_codex` and `agent_claude`.
 //!
 //! Both use the fixed non-interactive templates proven in the G-agent spike,
-//! deliver `task` only over stdin, run in an authorized read-write folder, use
-//! the user's environment/PATH, and return the final answer plus success state.
+//! deliver `task` only over stdin, run in any working folder that is not on the
+//! local deny list, use the user's environment/PATH, and return the final
+//! answer plus success state.
 //! Missing binaries and unauthenticated CLIs produce short actionable messages.
 //! Credentials are never read or returned.
 
@@ -22,7 +23,7 @@ use crate::executors::process::{
     tail_from_bytes,
 };
 use crate::executors::{respond, tool_error};
-use crate::permissions::folders::authorize_rw_directory;
+use crate::permissions::folders::authorize_working_directory;
 use crate::permissions::settings::Settings;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -90,11 +91,11 @@ pub async fn execute(
         );
     }
 
-    let folders = settings.folders.clone();
+    let settings_for_auth = settings.clone();
     let home = home_dir.map(Path::to_path_buf);
     let cwd_for_auth = cwd.clone();
     let resolved_cwd = match tokio::task::spawn_blocking(move || {
-        authorize_rw_directory(&folders, home.as_deref(), &cwd_for_auth)
+        authorize_working_directory(&settings_for_auth, home.as_deref(), &cwd_for_auth)
     })
     .await
     {

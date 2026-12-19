@@ -16,9 +16,7 @@ use tinybot_node::executor::{
 };
 use tinybot_node::identity::{KeyStore, MemoryKeyStore, NodeIdentity, compute_tools_hash};
 use tinybot_node::permissions::engine::{EngineOptions, PermissionEngine};
-use tinybot_node::permissions::settings::{
-    FolderMode, FolderSettings, Settings, write_settings_atomic,
-};
+use tinybot_node::permissions::settings::{Settings, write_settings_atomic};
 use tinybot_node::policy::{Decision, LocalPolicy, ToolSnapshot};
 use tinybot_node::proxy::ProxyMode;
 use tinybot_protocol::{
@@ -1350,9 +1348,11 @@ async fn idle_heartbeat_is_static_ping_without_ts() {
 }
 
 fn real_engine(dir: &tempfile::TempDir, settings_path: &std::path::Path) -> Arc<PermissionEngine> {
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).expect("create test home");
     Arc::new(PermissionEngine::with_options(
         EngineOptions::new(settings_path)
-            .with_home_dir(Some(dir.path().join("home")))
+            .with_home_dir(Some(home))
             .without_watcher(),
     ))
 }
@@ -1440,14 +1440,7 @@ async fn real_engine_settings_change_pushes_status_and_repeated_call_id_runs_onc
     let project = dir.path().join("proj");
     std::fs::create_dir_all(&project).expect("project dir");
     let settings_path = dir.path().join("config").join("settings.toml");
-    let settings = Settings {
-        folders: vec![FolderSettings {
-            alias: "proj".to_string(),
-            path: project.to_string_lossy().into_owned(),
-            mode: FolderMode::Rw,
-        }],
-        ..Default::default()
-    };
+    let settings = Settings::default();
     write_settings_atomic(&settings_path, &settings).expect("settings");
     let engine = real_engine(&dir, &settings_path);
     let engine_srv = Arc::clone(&engine);
@@ -1483,7 +1476,7 @@ async fn real_engine_settings_change_pushes_status_and_repeated_call_id_runs_onc
         }
 
         // Changing settings on disk + reload bumps the real engine subscription.
-        write_settings_atomic(&settings_path_srv, &Settings::default()).expect("settings off");
+        write_settings_atomic(&settings_path_srv, &Settings::all_off()).expect("settings off");
         engine_srv.reload_settings();
         let updated = next_frame(&mut ws, Duration::from_secs(2), true)
             .await

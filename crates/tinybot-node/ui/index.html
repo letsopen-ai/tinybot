@@ -102,10 +102,15 @@
       <div id="brokenBanner" class="banner error" role="alert" hidden>
         <div>
           <strong>settings.toml could not be read.</strong>
-          <span id="brokenReason"></span> Everything is off. Fix the file and choose Reload, or
-          change a control to be asked before replacing the broken file.
+          <span id="brokenReason"></span> Fix the file and choose Reload, or change a control to
+          be asked before replacing the broken file.
         </div>
         <button id="reloadSettingsBtn" class="btn" type="button">Reload</button>
+      </div>
+
+      <div id="conversionNotice" class="banner info" role="status" hidden>
+        <span id="conversionNoticeText"></span>
+        <button id="dismissConversionBtn" class="btn small" type="button">Dismiss</button>
       </div>
 
       <div class="layout">
@@ -145,43 +150,61 @@
             </div>
           </section>
 
-          <section class="card" aria-labelledby="foldersTitle">
+          <section class="card" aria-labelledby="filesTitle">
             <div class="sectionHead">
               <div>
-                <h2 id="foldersTitle">Folders</h2>
-                <p class="lead">Folders a bot may read or change. Read-write folders can also be working directories for commands.</p>
+                <h2 id="filesTitle">Files</h2>
+                <p class="lead">Bots can open any file on this computer unless its path is listed below.</p>
               </div>
+              <button
+                id="filesSwitch"
+                class="switch"
+                type="button"
+                role="switch"
+                aria-checked="true"
+                aria-labelledby="filesTitle"
+              >
+                <span class="thumb"></span>
+              </button>
+            </div>
+            <div class="subsectionHead">
+              <h3>Folders bots can't open</h3>
               <button id="addFolderBtn" class="btn small" type="button">Add folder…</button>
             </div>
-            <p id="foldersEmpty" class="empty">No folders allowed.</p>
-            <div id="folderList" class="list" role="list" aria-label="Allowed folders"></div>
+            <p id="filesEmpty" class="empty">No folders blocked. Bots can open any file except tinyBot's own data folder.</p>
+            <div id="folderList" class="list" role="list" aria-label="Folders bots can't open"></div>
+            <p class="hint fixedRule">tinyBot always blocks its own data folder, which holds its key and these settings.</p>
           </section>
+
+          <p class="lockNote">
+            A program a bot runs can still reach a denied folder or start a denied command by itself,
+            so these lists prevent ordinary use and are not a lock.
+          </p>
 
           <section class="card" aria-labelledby="commandsTitle">
             <div class="sectionHead">
               <div>
                 <h2 id="commandsTitle">Commands</h2>
-                <p class="lead">Run allowlisted commands directly without a shell.</p>
+                <p class="lead">Bots can run any command on this computer unless it is listed below.</p>
               </div>
               <button
                 id="commandsSwitch"
                 class="switch"
                 type="button"
                 role="switch"
-                aria-checked="false"
+                aria-checked="true"
                 aria-labelledby="commandsTitle"
               >
                 <span class="thumb"></span>
               </button>
             </div>
-            <p class="warning" id="commandsWarning">
-              Warning: python, npm, git, cargo and similar tools can run any code as you. Only allow
-              commands you trust.
-            </p>
-            <p id="commandsEmpty" class="empty">No command names allowed yet.</p>
-            <div id="commandList" class="list" role="list" aria-label="Allowed command names"></div>
+            <div class="subsectionHead">
+              <h3>Commands bots can't run</h3>
+            </div>
+            <p id="commandsEmpty" class="empty">No commands blocked.</p>
+            <div id="commandList" class="list" role="list" aria-label="Commands bots can't run"></div>
             <form id="commandForm" class="addRow" novalidate>
-              <label class="sr-only" for="commandInput">Add an allowed command name</label>
+              <label class="sr-only" for="commandInput">Add a command bots can't run</label>
               <input
                 id="commandInput"
                 name="commandInput"
@@ -203,7 +226,8 @@
                 <h2 id="codexTitle">Codex</h2>
                 <p class="lead">
                   Uses your own ChatGPT/Codex subscription and quota; tinyBot never reads or stores
-                  your login. Writes stay in the folder, but Codex can still read files you can read.
+                  your login. Codex works in a folder that isn't denied and keeps its own sandbox,
+                  but can still read files you can read.
                 </p>
               </div>
               <button
