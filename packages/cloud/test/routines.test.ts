@@ -27,6 +27,7 @@ import {
   normalizeRoutineSchedule,
   zonedLocalToUtc,
   formatLocalDateTime,
+  routineToolText,
 } from "../src/routines";
 import { addActiveMachine, hubStub } from "./helpers";
 
@@ -606,6 +607,9 @@ describe("routines in workerd with the fake model and controlled time", () => {
     const after = (await s.hub.getRoutine(routine.id))!;
     expect(after.lastOutcome).toBe("skipped_machine_offline");
     expect(after.lastReason).toBe(`${offline.name} was offline`);
+    expect(routineToolText(after)).toContain(
+      `finished, but ${offline.name} was offline`,
+    );
     // The online computer's step still ran, and the run finished its reply.
     expect(node.calls).toHaveLength(1);
     const session = (await s.hub.getSession(after.sessionId!))!;

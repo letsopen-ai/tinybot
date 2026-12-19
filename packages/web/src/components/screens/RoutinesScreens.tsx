@@ -61,7 +61,6 @@ function outcomeLabel(outcome: string): string {
   if (outcome === "finished") return "Finished";
   if (outcome === "failed") return "Failed";
   if (outcome === "skipped") return "Skipped";
-  if (outcome === "skipped_machine_offline") return "Skipped";
   return outcome;
 }
 
@@ -187,7 +186,7 @@ export function RoutinesScreen({ botId }: { botId?: string }) {
                 : "No next run";
           const lastText = routine.lastOutcome
             ? routine.lastOutcome === "skipped_machine_offline"
-              ? `Last result: Skipped: ${routine.lastReason ?? "a computer was offline"}${
+              ? `Last result: Finished, but ${routine.lastReason ?? "a computer was offline"}${
                   lastRunText ? ` · ${lastRunText}` : ""
                 }`
               : `Last result: ${outcomeLabel(routine.lastOutcome)}${

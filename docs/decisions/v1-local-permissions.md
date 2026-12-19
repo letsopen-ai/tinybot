@@ -72,11 +72,11 @@ v7 §5.2 and §7.3.
 
 ## Deferred: approval per bot and computer
 
-Asking for approval separately for each bot and each computer is deferred for
-v1. Under the owner's “keep local permissions simple” decision, the existing
-Off/Ask/Allow choice stays at the bot level and the local Files, Commands,
-Screen, Codex and Claude switches stay on each computer; a per-bot × per-computer
-approval prompt is not added in v1.
+The Off/Ask/Allow choice exists only for connector tools; computer tools do not
+use it. A computer tool is allowed whenever the bot may use that computer and
+that computer's local switches and deny lists permit the call. Asking for
+approval separately for each bot and each computer is deferred for v1 under the
+owner's “keep local permissions simple” decision.
 
 ## Consequences
 

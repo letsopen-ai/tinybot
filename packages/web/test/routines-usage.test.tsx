@@ -285,7 +285,7 @@ describe("live routines screen", () => {
     expect(within(sheet).getAllByText("Paused").length).toBeGreaterThan(0);
     expect(within(sheet).getByText(/Skipped · .* — missed by more than an hour/)).toBeTruthy();
     expect(
-      within(sheet).getByText(/Last result: Skipped: Mac mini was offline · .*/),
+      within(sheet).getByText(/Last result: Finished, but Mac mini was offline · .*/),
     ).toBeTruthy();
     expect(within(sheet).getByRole("button", { name: "Resume Paused task" })).toBeTruthy();
 

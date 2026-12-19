@@ -42,13 +42,21 @@ export function toApiRoutine(record: RoutineRecord): ApiRoutine {
   };
 }
 
+function routineLastOutcomeText(record: RoutineRecord): string {
+  if (record.lastOutcome === "skipped_machine_offline") {
+    return `finished, but ${record.lastReason ?? "a computer was offline"}`;
+  }
+  const outcome = record.lastOutcome ?? "unknown";
+  return record.lastReason ? `${outcome}: ${record.lastReason}` : outcome;
+}
+
 export function routineToolText(record: RoutineRecord): string {
   const scheduleText = describeRoutineSchedule(record.schedule, record.timezone);
   const next = record.enabled
     ? `Next run: ${describeNextRun(record.nextRunAt, record.timezone)}.`
     : "Paused.";
   const last = record.lastRunAt
-    ? ` Last run: ${describeNextRun(record.lastRunAt, record.timezone)} (${record.lastOutcome ?? "unknown"}${record.lastReason ? `: ${record.lastReason}` : ""}).`
+    ? ` Last run: ${describeNextRun(record.lastRunAt, record.timezone)} (${routineLastOutcomeText(record)}).`
     : "";
   return `${record.name} (id ${record.id}): ${scheduleText}. ${next}${last}`;
 }
