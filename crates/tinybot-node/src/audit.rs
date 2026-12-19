@@ -33,13 +33,366 @@ pub struct AuditRecord {
     pub error: Option<String>,
 }
 
-/// Serializes tool arguments and truncates to 200 Unicode scalar values
-/// (always on a valid UTF-8 boundary).
-pub fn argument_summary(arguments: Option<&Map<String, Value>>) -> String {
-    let raw = match arguments {
-        Some(args) => serde_json::to_string(args).unwrap_or_else(|_| "{}".to_string()),
-        None => "{}".to_string(),
+/// Per-tool allowlist for argument fields that are safe to keep in the local
+/// audit log. Values that are content rather than metadata are reduced to a
+/// length or count; fields not listed here keep only their name.
+#[derive(Clone, Copy)]
+enum FieldSummary {
+    Value,
+    Chars,
+    Bytes,
+    Count,
+    Key,
+}
+
+fn normalized_key_name(value: &str) -> String {
+    value
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|ch| !matches!(ch, '_' | '-' | ' '))
+        .collect()
+}
+
+fn is_chord_modifier(token: &str) -> bool {
+    matches!(
+        normalized_key_name(token).as_str(),
+        "cmd"
+            | "command"
+            | "meta"
+            | "super"
+            | "win"
+            | "windows"
+            | "ctrl"
+            | "control"
+            | "ctl"
+            | "alt"
+            | "option"
+            | "opt"
+    )
+}
+
+fn is_shift(token: &str) -> bool {
+    matches!(
+        normalized_key_name(token).as_str(),
+        "shift" | "lshift" | "rshift"
+    )
+}
+
+fn is_function_key(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix('f') else {
+        return false;
     };
+    !rest.is_empty()
+        && rest.chars().all(|ch| ch.is_ascii_digit())
+        && rest
+            .parse::<u8>()
+            .is_ok_and(|number| (1..=24).contains(&number))
+}
+
+fn is_named_nonprinting_key(token: &str) -> bool {
+    let name = normalized_key_name(token);
+    is_function_key(&name)
+        || matches!(
+            name.as_str(),
+            "return"
+                | "enter"
+                | "escape"
+                | "esc"
+                | "tab"
+                | "backspace"
+                | "delete"
+                | "del"
+                | "forwarddelete"
+                | "insert"
+                | "home"
+                | "end"
+                | "pageup"
+                | "pagedown"
+                | "up"
+                | "down"
+                | "left"
+                | "right"
+                | "arrowup"
+                | "arrowdown"
+                | "arrowleft"
+                | "arrowright"
+                | "space"
+                | "spacebar"
+                | "capslock"
+                | "numlock"
+                | "scrolllock"
+                | "printscreen"
+                | "pause"
+                | "break"
+                | "contextmenu"
+                | "menu"
+                | "clear"
+                | "help"
+                | "fn"
+        )
+}
+
+fn string_tokens(input: &str) -> Vec<&str> {
+    input
+        .split('+')
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .collect()
+}
+
+fn value_tokens(value: &Value) -> Option<Vec<&str>> {
+    match value {
+        Value::String(text) => Some(string_tokens(text)),
+        Value::Array(items) => {
+            let mut tokens = Vec::new();
+            for item in items {
+                let text = item.as_str()?;
+                tokens.extend(string_tokens(text));
+            }
+            Some(tokens)
+        }
+        _ => None,
+    }
+}
+
+fn value_has_chord_modifier(value: &Value) -> bool {
+    value_tokens(value).is_some_and(|tokens| tokens.into_iter().any(is_chord_modifier))
+}
+
+fn key_value_is_safe(value: &Value, modifiers_have_chord: bool) -> bool {
+    let Some(tokens) = value_tokens(value) else {
+        return false;
+    };
+    if tokens.is_empty() {
+        return false;
+    }
+    if modifiers_have_chord || tokens.iter().any(|token| is_chord_modifier(token)) {
+        return true;
+    }
+    tokens
+        .iter()
+        .all(|token| is_shift(token) || is_named_nonprinting_key(token))
+        && tokens.iter().any(|token| is_named_nonprinting_key(token))
+}
+
+fn screen_safe_field(key: &str) -> Option<FieldSummary> {
+    match key {
+        "key" | "keys" => Some(FieldSummary::Key),
+        // Positions, sizes and target identifiers are metadata, not content.
+        "x"
+        | "y"
+        | "from_x"
+        | "from_y"
+        | "to_x"
+        | "to_y"
+        | "x1"
+        | "x2"
+        | "y1"
+        | "y2"
+        | "delta_x"
+        | "delta_y"
+        | "width"
+        | "height"
+        | "pid"
+        | "window_id"
+        | "display"
+        | "include_screenshot"
+        | "max_image_dimension"
+        | "sleep_ms"
+        | "duration_ms"
+        | "direction"
+        | "amount"
+        | "button"
+        | "click_count"
+        | "count"
+        | "modifiers"
+        | "app"
+        | "bundle_id"
+        | "bundle"
+        | "path"
+        | "cwd"
+        | "session"
+        | "session_id"
+        | "include" => Some(FieldSummary::Value),
+        _ => None,
+    }
+}
+
+fn is_known_screen_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "click"
+            | "double_click"
+            | "right_click"
+            | "drag"
+            | "type_text"
+            | "browser_type"
+            | "press_key"
+            | "hotkey"
+            | "scroll"
+            | "move_cursor"
+            | "set_window_frame"
+            | "run_script"
+            | "run_steps"
+            | "get_desktop_state"
+            | "get_window_state"
+            | "get_browser_state"
+            | "get_accessibility_tree"
+            | "verify_state"
+            | "zoom"
+            | "screenshot"
+            | "launch_app"
+            | "kill_app"
+            | "list_apps"
+            | "list_windows"
+            | "bring_to_front"
+            | "invoke_menu"
+            | "set_value"
+            | "clipboard_read"
+            | "clipboard_write"
+            | "clipboard_clear"
+            | "browser_click"
+            | "browser_navigate"
+            | "browser_select"
+            | "browser_dialog"
+            | "browser_set_input_files"
+            | "browser_download"
+            | "browser_pointer"
+            | "browser_prepare"
+            | "page"
+            | "get_screen_size"
+            | "get_cursor_position"
+            | "get_agent_cursor_state"
+            | "health_report"
+            | "check_permissions"
+            | "get_config"
+            | "get_recording_state"
+            | "start_recording"
+            | "stop_recording"
+            | "get_session"
+            | "list_sessions"
+            | "start_session"
+            | "end_session"
+            | "get_guide"
+            | "parse_visual_regions"
+            | "set_agent_cursor_enabled"
+            | "set_agent_cursor_motion"
+            | "set_agent_cursor_theme"
+            | "set_agent_cursor_badge"
+    )
+}
+
+fn field_summary(tool: &str, key: &str) -> Option<FieldSummary> {
+    match tool {
+        "fs_list" | "fs_read" => match key {
+            "path" => Some(FieldSummary::Value),
+            _ => None,
+        },
+        "fs_write" => match key {
+            "path" => Some(FieldSummary::Value),
+            "content" => Some(FieldSummary::Bytes),
+            _ => None,
+        },
+        "run_exec" => match key {
+            "cmd" | "cwd" => Some(FieldSummary::Value),
+            "args" => Some(FieldSummary::Count),
+            _ => None,
+        },
+        "agent_codex" | "agent_claude" => match key {
+            "cwd" => Some(FieldSummary::Value),
+            "task" | "prompt" => Some(FieldSummary::Chars),
+            _ => None,
+        },
+        "type_text" | "browser_type" | "clipboard_write" => match key {
+            "text" | "content" => Some(FieldSummary::Chars),
+            _ => screen_safe_field(key),
+        },
+        "set_value" => match key {
+            "value" => Some(FieldSummary::Chars),
+            _ => screen_safe_field(key),
+        },
+        "run_script" => match key {
+            "script" => Some(FieldSummary::Chars),
+            _ => screen_safe_field(key),
+        },
+        other if is_known_screen_tool(other) => screen_safe_field(key),
+        _ => None,
+    }
+}
+
+fn summarize_field(
+    out: &mut Map<String, Value>,
+    key: &str,
+    value: &Value,
+    rule: Option<FieldSummary>,
+    modifiers_have_chord: bool,
+) {
+    let omitted = || Value::String("<omitted>".to_string());
+    match rule {
+        Some(FieldSummary::Value) => {
+            let safe = matches!(
+                value,
+                Value::String(_) | Value::Number(_) | Value::Bool(_) | Value::Null
+            );
+            out.insert(
+                key.to_string(),
+                if safe { value.clone() } else { omitted() },
+            );
+        }
+        Some(FieldSummary::Chars) => {
+            let summary = value
+                .as_str()
+                .map(|text| Value::from(text.chars().count() as u64))
+                .unwrap_or_else(omitted);
+            out.insert(format!("{key}_chars"), summary);
+        }
+        Some(FieldSummary::Bytes) => {
+            let summary = value
+                .as_str()
+                .map(|text| Value::from(text.len() as u64))
+                .unwrap_or_else(omitted);
+            out.insert(format!("{key}_bytes"), summary);
+        }
+        Some(FieldSummary::Count) => {
+            let summary = value
+                .as_array()
+                .map(|items| Value::from(items.len() as u64))
+                .unwrap_or_else(omitted);
+            out.insert(format!("{key}_count"), summary);
+        }
+        Some(FieldSummary::Key) => {
+            let summary = if key_value_is_safe(value, modifiers_have_chord) {
+                value.clone()
+            } else {
+                omitted()
+            };
+            out.insert(key.to_string(), summary);
+        }
+        None => {
+            out.insert(key.to_string(), omitted());
+        }
+    }
+}
+
+/// Serializes a content-free summary of tool arguments using a safe allowlist
+/// per tool, then truncates to 200 Unicode scalar values (always on a valid
+/// UTF-8 boundary). Unknown tools and fields keep only their names.
+pub fn argument_summary(tool: &str, arguments: Option<&Map<String, Value>>) -> String {
+    let mut out = Map::new();
+    if let Some(args) = arguments {
+        let modifiers_have_chord = args.get("modifiers").is_some_and(value_has_chord_modifier);
+        for (key, value) in args {
+            summarize_field(
+                &mut out,
+                key,
+                value,
+                field_summary(tool, key),
+                modifiers_have_chord,
+            );
+        }
+    }
+    let raw = serde_json::to_string(&Value::Object(out)).unwrap_or_else(|_| "{}".to_string());
     truncate_chars(&raw, MAX_ARGUMENT_SUMMARY_CHARS)
 }
 
@@ -197,11 +550,169 @@ mod tests {
     fn argument_summary_truncates_on_utf8_boundary_to_200_chars() {
         let mut args = Map::new();
         let long = "汉🙂".repeat(150);
-        args.insert("text".to_string(), Value::String(long));
-        let summary = argument_summary(Some(&args));
+        args.insert("path".to_string(), Value::String(long));
+        let summary = argument_summary("fs_read", Some(&args));
         assert_eq!(summary.chars().count(), 200);
         assert!(summary.is_char_boundary(summary.len()));
         assert!(serde_json::to_string(&args).expect("json").chars().count() > 200);
+    }
+
+    #[test]
+    fn argument_summary_logs_fs_write_path_and_size_not_content() {
+        let mut args = Map::new();
+        args.insert("path".to_string(), Value::String("~/notes.txt".to_string()));
+        let content = "file-body-value";
+        args.insert("content".to_string(), Value::String(content.to_string()));
+        let summary = argument_summary("fs_write", Some(&args));
+        assert!(summary.contains("~/notes.txt"), "{summary}");
+        assert!(summary.contains(&content.len().to_string()), "{summary}");
+        assert!(!summary.contains(content), "{summary}");
+        assert!(summary.contains("content_bytes"), "{summary}");
+    }
+
+    #[test]
+    fn argument_summary_keeps_only_lengths_for_typed_text_and_agent_prompts() {
+        let mut type_args = Map::new();
+        type_args.insert("x".to_string(), Value::from(10));
+        type_args.insert("y".to_string(), Value::from(20));
+        let typed_input = "typed-input-123";
+        type_args.insert("text".to_string(), Value::String(typed_input.to_string()));
+        let typed = argument_summary("type_text", Some(&type_args));
+        assert!(!typed.contains(typed_input), "{typed}");
+        assert!(typed.contains("10") && typed.contains("20"), "{typed}");
+        assert!(typed.contains("text_chars"), "{typed}");
+        assert!(typed.contains(&typed_input.len().to_string()), "{typed}");
+
+        let mut agent_args = Map::new();
+        agent_args.insert(
+            "cwd".to_string(),
+            Value::String("/work/project".to_string()),
+        );
+        let prompt = "agent-prompt-body";
+        agent_args.insert("task".to_string(), Value::String(prompt.to_string()));
+        let agent = argument_summary("agent_codex", Some(&agent_args));
+        assert!(agent.contains("/work/project"), "{agent}");
+        assert!(!agent.contains(prompt), "{agent}");
+        assert!(agent.contains("task_chars"), "{agent}");
+        assert!(agent.contains(&prompt.len().to_string()), "{agent}");
+    }
+
+    #[test]
+    fn argument_summary_run_exec_keeps_program_and_count_but_no_arguments_stdin_or_env() {
+        let mut args = Map::new();
+        args.insert("cmd".to_string(), Value::String("curl".to_string()));
+        args.insert("cwd".to_string(), Value::String("/tmp".to_string()));
+        args.insert(
+            "args".to_string(),
+            serde_json::json!(["-H", "Authorization: Bearer arg-value-one"]),
+        );
+        args.insert(
+            "stdin".to_string(),
+            Value::String("stdin-value-two".to_string()),
+        );
+        args.insert(
+            "env".to_string(),
+            serde_json::json!({"API_KEY": "env-value-three"}),
+        );
+        let summary = argument_summary("run_exec", Some(&args));
+        assert!(summary.contains("curl"), "{summary}");
+        assert!(summary.contains("/tmp"), "{summary}");
+        assert!(summary.contains("2"), "{summary}");
+        assert!(summary.contains("args_count"), "{summary}");
+        assert!(!summary.contains("arg-value-one"), "{summary}");
+        assert!(!summary.contains("stdin-value-two"), "{summary}");
+        assert!(!summary.contains("env-value-three"), "{summary}");
+    }
+
+    #[test]
+    fn argument_summary_keeps_only_safe_named_keys_and_modifier_chords() {
+        let summary = |tool: &str, key: &str, value: Value, modifiers: Option<Value>| {
+            let mut args = Map::new();
+            args.insert(key.to_string(), value);
+            if let Some(modifiers) = modifiers {
+                args.insert("modifiers".to_string(), modifiers);
+            }
+            argument_summary(tool, Some(&args))
+        };
+
+        let printable = summary("press_key", "key", Value::String("a".to_string()), None);
+        assert!(printable.contains("\"key\":\"<omitted>\""), "{printable}");
+        assert!(!printable.contains("\"a\""), "{printable}");
+
+        let shifted_upper = summary(
+            "press_key",
+            "key",
+            Value::String("A".to_string()),
+            Some(serde_json::json!(["shift"])),
+        );
+        assert!(
+            shifted_upper.contains("\"key\":\"<omitted>\""),
+            "{shifted_upper}"
+        );
+        assert!(!shifted_upper.contains("\"A\""), "{shifted_upper}");
+
+        let named = summary(
+            "press_key",
+            "key",
+            Value::String("Return".to_string()),
+            None,
+        );
+        assert!(named.contains("\"key\":\"Return\""), "{named}");
+        for name in ["Escape", "Tab", "ArrowUp", "F12", "Delete"] {
+            let safe = summary("press_key", "key", Value::String(name.to_string()), None);
+            assert!(safe.contains(&format!("\"key\":\"{name}\"")), "{safe}");
+        }
+
+        let chord = summary("hotkey", "keys", serde_json::json!(["cmd", "s"]), None);
+        assert!(chord.contains("\"keys\":[\"cmd\",\"s\"]"), "{chord}");
+
+        let shift_a = summary("hotkey", "keys", serde_json::json!(["shift", "a"]), None);
+        assert!(shift_a.contains("\"keys\":\"<omitted>\""), "{shift_a}");
+        assert!(!shift_a.contains("\"a\""), "{shift_a}");
+
+        let chord_string = summary("press_key", "key", Value::String("cmd+s".to_string()), None);
+        assert!(chord_string.contains("\"key\":\"cmd+s\""), "{chord_string}");
+
+        let modifier_chord = summary(
+            "press_key",
+            "key",
+            Value::String("s".to_string()),
+            Some(serde_json::json!(["ctrl"])),
+        );
+        assert!(modifier_chord.contains("\"key\":\"s\""), "{modifier_chord}");
+
+        let unknown = summary("hotkey", "keys", serde_json::json!(["HyperModifier"]), None);
+        assert!(unknown.contains("\"keys\":\"<omitted>\""), "{unknown}");
+        assert!(!unknown.contains("HyperModifier"), "{unknown}");
+    }
+
+    #[test]
+    fn argument_summary_unknown_tools_and_fields_log_only_names() {
+        let mut unknown = Map::new();
+        unknown.insert(
+            "mystery_field".to_string(),
+            Value::String("value-one".to_string()),
+        );
+        unknown.insert(
+            "other_field".to_string(),
+            Value::String("value-two".to_string()),
+        );
+        let summary = argument_summary("mystery_tool", Some(&unknown));
+        assert!(summary.contains("mystery_field"), "{summary}");
+        assert!(summary.contains("other_field"), "{summary}");
+        assert!(!summary.contains("value-one"), "{summary}");
+        assert!(!summary.contains("value-two"), "{summary}");
+
+        let mut known = Map::new();
+        known.insert("path".to_string(), Value::String("~/a.txt".to_string()));
+        known.insert(
+            "extra_field".to_string(),
+            Value::String("do-not-log".to_string()),
+        );
+        let known_summary = argument_summary("fs_read", Some(&known));
+        assert!(known_summary.contains("~/a.txt"), "{known_summary}");
+        assert!(known_summary.contains("extra_field"), "{known_summary}");
+        assert!(!known_summary.contains("do-not-log"), "{known_summary}");
     }
 
     #[test]

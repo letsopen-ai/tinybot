@@ -614,7 +614,13 @@ async fn default_policy_rejects_and_logs_truncated_arguments() {
     assert_eq!(records[0].call_id, "run:reject");
     assert_eq!(records[0].tool, "click");
     assert_eq!(records[0].bot, "bot_main");
-    assert_eq!(records[0].argument_summary.chars().count(), 200);
+    assert!(
+        records[0].argument_summary.chars().count() <= 200,
+        "{}",
+        records[0].argument_summary
+    );
+    assert!(!records[0].argument_summary.contains("汉🙂"));
+    assert!(records[0].argument_summary.contains("text"));
     assert!(
         records[0]
             .argument_summary
@@ -1147,6 +1153,146 @@ async fn cancel_aborts_running_call_and_returns_cancelled() {
             .iter()
             .any(|r| r.call_id == "run:cancel" && r.result == "cancelled")
     );
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn stop_distinguishes_running_calls_from_paused_refusals_for_every_tool_kind() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+    let port = listener.local_addr().expect("addr").port();
+    let identity = NodeIdentity::generate();
+    let identity_srv = identity.clone();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tools = vec![
+        sample_tool("fs_write", "write a file", ToolKind::Fs, false),
+        sample_tool("run_exec", "run a command", ToolKind::Run, false),
+        sample_tool("click", "click the screen", ToolKind::Screen, false),
+        sample_tool("agent_codex", "run the agent", ToolKind::Agent, false),
+    ];
+    let policy = TestPolicy::new(tools.clone(), 8);
+    let executor = Arc::new(TestExecutor::default());
+    let audit = thread_audit(&dir);
+
+    let server = tokio::spawn(async move {
+        let (mut ws, _) =
+            accept_and_handshake(&listener, "m_self", "hub_main", &identity_srv, "n1").await;
+        let running = [
+            ("run:fs", "fs_write"),
+            ("run:cmd", "run_exec"),
+            ("run:screen", "click"),
+            ("run:agent", "agent_codex"),
+        ];
+        for (id, tool) in running {
+            send_frame(
+                &mut ws,
+                &call_frame("m_self", id, tool, json!({"sleep_ms": 5000})),
+            )
+            .await;
+        }
+        let mut stopped = Vec::new();
+        while stopped.len() < running.len() {
+            match next_frame(&mut ws, Duration::from_secs(3), true).await {
+                Some(Frame::Result {
+                    id, status, error, ..
+                }) => stopped.push((id, status, error)),
+                Some(_) => {}
+                None => break,
+            }
+        }
+        assert_eq!(
+            stopped.len(),
+            running.len(),
+            "missing stopped results: {stopped:?}"
+        );
+        for (id, status, error) in &stopped {
+            assert_eq!(*status, ResultStatus::Cancelled, "call {id} was {status:?}");
+            let message = error.as_deref().unwrap_or_default();
+            assert!(
+                message.contains("Stopped while running") && message.contains("partly finished"),
+                "call {id} error was {message:?}"
+            );
+            assert!(!message.contains("was not run"), "call {id}: {message:?}");
+        }
+
+        for (id, tool) in [
+            ("run:paused_fs", "fs_write"),
+            ("run:paused_cmd", "run_exec"),
+            ("run:paused_screen", "click"),
+            ("run:paused_agent", "agent_codex"),
+        ] {
+            send_frame(
+                &mut ws,
+                &call_frame("m_self", id, tool, json!({"sleep_ms": 5000})),
+            )
+            .await;
+        }
+        let mut refused = Vec::new();
+        while refused.len() < running.len() {
+            match next_frame(&mut ws, Duration::from_secs(3), true).await {
+                Some(Frame::Result {
+                    id, status, error, ..
+                }) => refused.push((id, status, error)),
+                Some(_) => {}
+                None => break,
+            }
+        }
+        assert_eq!(
+            refused.len(),
+            running.len(),
+            "missing paused results: {refused:?}"
+        );
+        for (id, status, error) in &refused {
+            assert_eq!(*status, ResultStatus::Paused, "call {id} was {status:?}");
+            let message = error.as_deref().unwrap_or_default();
+            assert!(
+                message.contains("refused before it started") && message.contains("was not run"),
+                "call {id} error was {message:?}"
+            );
+        }
+    });
+
+    let handle = spawn_test_node(
+        "m_self",
+        format!("ws://127.0.0.1:{port}/ws/node"),
+        identity,
+        policy,
+        executor.clone(),
+        Arc::new(MemoryKeyStore::new()),
+        audit.clone(),
+        |_| {},
+    );
+    wait_connected_metric(&handle).await;
+    wait_until(|| executor.calls() >= 4).await;
+    handle.set_paused(true);
+    server.await.expect("server");
+    assert_eq!(
+        executor.calls(),
+        4,
+        "calls refused while paused must not execute"
+    );
+
+    let records = audit.read_all().expect("audit read");
+    for id in ["run:fs", "run:cmd", "run:screen", "run:agent"] {
+        assert!(
+            records
+                .iter()
+                .any(|record| record.call_id == id && record.result == "stopped"),
+            "missing stopped audit for {id}: {records:?}"
+        );
+    }
+    for id in [
+        "run:paused_fs",
+        "run:paused_cmd",
+        "run:paused_screen",
+        "run:paused_agent",
+    ] {
+        assert!(
+            records
+                .iter()
+                .any(|record| record.call_id == id && record.result == "paused"),
+            "missing paused audit for {id}: {records:?}"
+        );
+    }
     handle.shutdown().await;
 }
 

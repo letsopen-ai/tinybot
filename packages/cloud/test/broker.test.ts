@@ -727,6 +727,89 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
     expect(offlineNode.calls()).toHaveLength(0);
   });
 
+  it("tells the bot when a stopped call may have partly finished and keeps was-not-run only when certain", async () => {
+    const s = await setupBot("stop-wording");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    const node = await connectNode(identity, pair.machine_id, { tools: [FS_READ] }, (frame) => {
+      const path = String(frame.mcp.params.arguments?.path ?? "");
+      if (path === "new-not-run") {
+        node.result({
+          id: frame.id,
+          status: "paused",
+          error:
+            "tinyBot is paused on this computer; the call was refused before it started and was not run. Press Resume to accept calls",
+        });
+      } else if (path === "old-not-run") {
+        node.result({
+          id: frame.id,
+          status: "paused",
+          error: "tinyBot is paused on this computer; press Resume to accept calls",
+        });
+      } else if (path === "old-stopped") {
+        node.result({
+          id: frame.id,
+          status: "paused",
+          error: "Stopped and paused on this computer; press Resume to accept calls",
+        });
+      } else if (path === "new-stopped") {
+        node.result({
+          id: frame.id,
+          status: "cancelled",
+          error:
+            "Stopped while running on this computer; the call may have partly finished and tinyBot is now paused. Press Resume to accept calls",
+        });
+      } else if (path === "ambiguous-paused") {
+        node.result({ id: frame.id, status: "paused" });
+      } else {
+        node.result({
+          id: frame.id,
+          status: "rejected_local",
+          error: "The user has forbidden this folder on this computer. Do not look for another way around it.",
+        });
+      }
+    });
+    await s.stub.scriptTurns([
+      {
+        kind: "toolCalls",
+        calls: [
+          { name: "fs_read", args: { path: "new-not-run" }, id: "call_wording_new_not_run" },
+          { name: "fs_read", args: { path: "old-not-run" }, id: "call_wording_old_not_run" },
+          { name: "fs_read", args: { path: "old-stopped" }, id: "call_wording_old_stopped" },
+          { name: "fs_read", args: { path: "new-stopped" }, id: "call_wording_new_stopped" },
+          { name: "fs_read", args: { path: "ambiguous-paused" }, id: "call_wording_ambiguous" },
+          { name: "fs_read", args: { path: "rejected-local" }, id: "call_wording_rejected" },
+        ],
+      },
+      { kind: "text", text: "Checked wording." },
+    ]);
+    await sendAndWait(s, "Check stop wording");
+    const calls = await s.stub.getToolCalls(s.botId);
+    const output = (id: string) =>
+      calls.find((call) => call.call_id.endsWith(id) && call.status !== "started")?.output ?? "";
+
+    expect(output("call_wording_new_not_run")).toContain("was not run");
+    expect(output("call_wording_old_not_run")).toContain("was not run");
+
+    for (const id of ["call_wording_old_stopped", "call_wording_new_stopped"]) {
+      const text = output(id);
+      expect(text).toContain("stopped");
+      expect(text).toContain("while it was running");
+      expect(text).toContain("partly finished");
+      expect(text).toContain("check before repeating");
+      expect(text).not.toContain("was not run");
+    }
+
+    const ambiguous = output("call_wording_ambiguous");
+    expect(ambiguous).toContain("paused locally");
+    expect(ambiguous).toContain("check before repeating");
+    expect(ambiguous).not.toContain("was not run");
+
+    const rejected = output("call_wording_rejected");
+    expect(rejected).toContain("around it. A local permission");
+    expect(rejected).not.toContain("..");
+  });
+
   it("retries a busy computer in order until it accepts the call", async () => {
     const s = await setupBot("busy");
     const identity = await generateIdentity();
@@ -851,6 +934,12 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
       ),
     );
     await waitUntil(async () => (await s.hub.listUsageMarks(pair.machine_id)).length === 0);
+    const toolCalls = await s.stub.getToolCalls(s.botId);
+    const stopped = toolCalls.find((call) => call.status === "error");
+    expect(stopped?.output ?? "").toContain("while it was running");
+    expect(stopped?.output ?? "").toContain("partly finished");
+    expect(stopped?.output ?? "").toContain("check before repeating");
+    expect(stopped?.output ?? "").not.toContain("was not run");
   });
 
   it("runs calls to different computers in parallel", async () => {
