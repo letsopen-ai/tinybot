@@ -2473,12 +2473,12 @@ ol.mdList {
   position: relative;
   width: 100%;
   max-width: 100%;
-  max-height: min(70vh, 640px);
   border-radius: 16px;
   overflow: hidden;
   background: color-mix(in srgb, white 7%, var(--ink));
   border: 1px solid color-mix(in srgb, white 13%, transparent);
   display: block;
+  line-height: 0;
 }
 .botImageFrame:empty {
   min-height: 120px;
@@ -2492,6 +2492,7 @@ ol.mdList {
   overflow: hidden;
   background: none;
   cursor: zoom-in;
+  line-height: 0;
 }
 .botImageButton img {
   display: block;
@@ -2545,14 +2546,26 @@ ol.mdList {
   margin-bottom: 12px;
 }
 /* Full-size image view. */
-.imageViewer {
+.imageViewerOverlay {
   position: fixed;
   inset: 0;
   z-index: 1200;
+  background: #0b0e11;
+  color: white;
+}
+.imageViewerModal {
+  width: 100%;
+  height: 100%;
+  display: flex;
+}
+.imageViewer {
+  width: 100%;
+  height: 100%;
   display: flex;
   flex-direction: column;
   background: #0b0e11;
   color: white;
+  outline: none;
 }
 .imageViewerBar {
   display: flex;
@@ -2606,13 +2619,37 @@ ol.mdList {
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 16px 16px 28px;
+  padding: 16px;
   -webkit-overflow-scrolling: touch;
-  touch-action: pan-x pan-y;
+  touch-action: pan-x pan-y pinch-zoom;
 }
-.imageViewerScroll img {
+.imageViewerCanvas {
+  min-width: 100%;
+  min-height: 100%;
+  width: max-content;
+  height: max-content;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.imageViewerImageToggle {
   display: block;
-  margin: 0 auto;
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  line-height: 0;
+  border-radius: 8px;
+  cursor: zoom-in;
+}
+.imageViewerImageToggle:hover:not(:disabled) {
+  filter: none;
+}
+.imageViewerImageToggle:active {
+  transform: none;
+}
+.imageViewerImageToggle img {
+  display: block;
   border-radius: 8px;
   background: white;
 }
@@ -2631,6 +2668,6 @@ ol.mdList {
     height: 36px;
   }
   .imageViewerScroll {
-    padding: 10px 10px 24px;
+    padding: 10px;
   }
 }

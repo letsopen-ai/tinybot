@@ -8,7 +8,7 @@ import { Markdown } from "./Markdown";
 import { ReplyContent } from "./ReplyContent";
 import { Icon } from "./Icon";
 import { ApprovalCard } from "./ApprovalCard";
-import { ImageGallery } from "./BotImages";
+import { ImageGallery, ImageLightboxProvider } from "./BotImages";
 
 function MemoryReceiptStrip({ receipt }: { receipt: MemoryReceipt }) {
   const state = useAppState();
@@ -267,6 +267,7 @@ export function Thread() {
   }
 
   return (
+    <ImageLightboxProvider>
     <div
       id="thread"
       role="log"
@@ -391,6 +392,7 @@ export function Thread() {
         </div>
       ) : null}
     </div>
+    </ImageLightboxProvider>
   );
 }
 

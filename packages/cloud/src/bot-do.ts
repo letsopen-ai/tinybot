@@ -658,7 +658,7 @@ export class BotDO extends DurableObject<Env> {
         caption TEXT,
         source_kind TEXT NOT NULL,
         source_label TEXT NOT NULL,
-        data BLOB NOT NULL,
+        data BLOB,
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_bot_images_session
@@ -1545,7 +1545,12 @@ export class BotDO extends DurableObject<Env> {
     let total = rows.reduce((sum, row) => sum + Math.max(0, row.byte_length), 0);
     for (const row of rows) {
       if (total + incomingBytes <= maxTotalBytes) break;
-      this.ctx.storage.sql.exec("DELETE FROM bot_images WHERE id = ?", row.id);
+      // Keep the small metadata row so history still shows the image and the
+      // chat can say it is no longer available. Only the bytes go.
+      this.ctx.storage.sql.exec(
+        "UPDATE bot_images SET data = NULL, byte_length = 0 WHERE id = ?",
+        row.id,
+      );
       total -= Math.max(0, row.byte_length);
     }
   }
@@ -1594,6 +1599,22 @@ export class BotDO extends DurableObject<Env> {
         text: `Image '${input.imageId}' is no longer available in this run (the bot restarted or the image was evicted). Take a new screenshot and call show_image with its new id.`,
       };
     }
+    // The same image can only appear once in a reply, whatever call id the
+    // model retries with. Check before evicting anything for space.
+    const alreadyShown = this.ctx.storage.sql
+      .exec<ImageRow>(
+        "SELECT * FROM bot_images WHERE run_id = ? AND id = ? LIMIT 1",
+        input.runId,
+        input.imageId,
+      )
+      .toArray()[0];
+    if (alreadyShown) {
+      return {
+        ok: true,
+        text: `Image ${alreadyShown.id} is already in this reply.`,
+        image: this.#imageRowToApi(alreadyShown),
+      };
+    }
     const decoded = decodeImageBase64(cached.data);
     if (!decoded.ok) {
       return { ok: false, text: `Image '${input.imageId}' cannot be shown: ${decoded.error}` };
@@ -1614,28 +1635,30 @@ export class BotDO extends DurableObject<Env> {
     }
     const caption = this.#normalizeCaption(input.caption);
     const createdAt = this.#now();
-    this.#freeImageSpace(decoded.bytes.length, policy.maxTotalBytes);
     try {
-      this.ctx.storage.sql.exec(
-        `INSERT INTO bot_images
-           (id, session_id, run_id, message_id, call_id, mime_type, width, height,
-            byte_length, caption, source_kind, source_label, data, created_at)
-         VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        cached.id,
-        run.session_id,
-        run.id,
-        input.callId,
-        decoded.mimeType,
-        decoded.width,
-        decoded.height,
-        decoded.bytes.length,
-        caption ?? null,
-        cached.source,
-        cached.sourceLabel,
-        decoded.bytes,
-        createdAt,
-      );
-    } catch (error) {
+      this.ctx.storage.transactionSync(() => {
+        this.#freeImageSpace(decoded.bytes.length, policy.maxTotalBytes);
+        this.ctx.storage.sql.exec(
+          `INSERT INTO bot_images
+             (id, session_id, run_id, message_id, call_id, mime_type, width, height,
+              byte_length, caption, source_kind, source_label, data, created_at)
+           VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          cached.id,
+          run.session_id,
+          run.id,
+          input.callId,
+          decoded.mimeType,
+          decoded.width,
+          decoded.height,
+          decoded.bytes.length,
+          caption ?? null,
+          cached.source,
+          cached.sourceLabel,
+          decoded.bytes,
+          createdAt,
+        );
+      });
+    } catch {
       const duplicate = this.ctx.storage.sql
         .exec<ImageRow>(
           "SELECT * FROM bot_images WHERE run_id = ? AND call_id = ? LIMIT 1",
@@ -1652,7 +1675,7 @@ export class BotDO extends DurableObject<Env> {
       }
       return {
         ok: false,
-        text: `The image could not be stored: ${error instanceof Error ? error.message : "unknown error"}`,
+        text: "The image could not be stored.",
       };
     }
     const image = this.#imageRowToApi({

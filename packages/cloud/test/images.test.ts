@@ -57,6 +57,46 @@ describe("shown image decoding", () => {
     if (!result.ok) expect(result.error).toMatch(/larger than 1024 KiB/);
   });
 
+  it("caches working images without applying the show_image type or size rules", () => {
+    const cache = new RunImageCache();
+    const svg = toBase64(
+      new TextEncoder().encode(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>',
+      ),
+    );
+    const added = cache.add({
+      runId: "run_svg",
+      sessionId: "sess_svg",
+      data: svg,
+      mimeType: "image/svg+xml",
+      source: "connector",
+      sourceLabel: "vector connector",
+    });
+    expect(added.ok).toBe(true);
+    if (added.ok) {
+      expect(cache.get("run_svg", added.image.id)?.mimeType).toBe("image/svg+xml");
+    }
+  });
+
+  it("bounds the in-memory cache by its byte budget as well as its count", () => {
+    const cache = new RunImageCache({ maxImages: 8, maxBytes: 80 });
+    const add = (n: number) =>
+      cache.add({
+        runId: "run_bytes",
+        sessionId: "sess_bytes",
+        data: "A".repeat(100),
+        mimeType: "image/png",
+        source: "computer",
+        sourceLabel: `mbp-${n}`,
+      });
+    const first = add(1);
+    const second = add(2);
+    expect(first.ok && second.ok).toBe(true);
+    if (!first.ok || !second.ok) return;
+    expect(cache.get("run_bytes", first.image.id)).toBeNull();
+    expect(cache.get("run_bytes", second.image.id)).not.toBeNull();
+  });
+
   it("evicts only the oldest cached image for one run", () => {
     const cache = new RunImageCache();
     const ids: string[] = [];

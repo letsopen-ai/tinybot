@@ -6,6 +6,8 @@ export const MAX_IMAGES_PER_REPLY = 4;
 export const MAX_IMAGES_PER_BOT_BYTES = 100 * 1024 * 1024;
 /** Only the newest screenshots stay in memory for the model and show_image. */
 export const MAX_CACHED_IMAGES_PER_RUN = 8;
+/** Working images are not validated, so also cap their total in-memory size. */
+export const MAX_CACHED_IMAGE_BYTES_PER_RUN = 32 * 1024 * 1024;
 
 export type ImageMimeType = ApiImage["mimeType"];
 
@@ -203,9 +205,7 @@ export interface CachedRunImage {
   runId: string;
   sessionId: string;
   data: string;
-  mimeType: ImageMimeType;
-  width: number;
-  height: number;
+  mimeType: string;
   source: ApiImage["source"];
   sourceLabel: string;
   createdAt: number;
@@ -228,20 +228,33 @@ export type RegisterRunImageResult =
  * Run-scoped image cache. It is memory only: the Bot DO stores bytes only
  * after the model calls show_image, so ordinary screenshots stay transient.
  */
+function approximateBase64Bytes(data: string): number {
+  const compact = data.replace(/\s+/g, "");
+  const padding = compact.endsWith("==") ? 2 : compact.endsWith("=") ? 1 : 0;
+  return Math.max(0, Math.floor((compact.length * 3) / 4) - padding);
+}
+
 export class RunImageCache {
   readonly #runs = new Map<string, Map<string, CachedRunImage>>();
+  readonly #maxImages: number;
+  readonly #maxBytes: number;
+
+  constructor(
+    options: { maxImages?: number; maxBytes?: number } = {},
+  ) {
+    this.#maxImages = Math.max(1, options.maxImages ?? MAX_CACHED_IMAGES_PER_RUN);
+    this.#maxBytes = Math.max(1, options.maxBytes ?? MAX_CACHED_IMAGE_BYTES_PER_RUN);
+  }
 
   add(input: RegisterRunImageInput): RegisterRunImageResult {
-    const decoded = decodeImageBase64(input.data);
-    if (!decoded.ok) return decoded;
+    // Working images are cached exactly as the tool returned them. Type, size
+    // and dimension checks belong to show_image, not to what the model sees.
     const image: CachedRunImage = {
       id: `img_${crypto.randomUUID()}`,
       runId: input.runId,
       sessionId: input.sessionId,
       data: input.data,
-      mimeType: decoded.mimeType,
-      width: decoded.width,
-      height: decoded.height,
+      mimeType: input.mimeType,
       source: input.source,
       sourceLabel: input.sourceLabel,
       createdAt: Date.now(),
@@ -252,7 +265,15 @@ export class RunImageCache {
       this.#runs.set(input.runId, images);
     }
     images.set(image.id, image);
-    while (images.size > MAX_CACHED_IMAGES_PER_RUN) {
+    const totalBytes = () => {
+      let total = 0;
+      for (const cached of images!.values()) total += approximateBase64Bytes(cached.data);
+      return total;
+    };
+    while (
+      images.size > this.#maxImages ||
+      (images.size > 0 && totalBytes() > this.#maxBytes)
+    ) {
       const oldest = images.keys().next().value as string | undefined;
       if (oldest === undefined) break;
       images.delete(oldest);

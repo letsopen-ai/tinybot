@@ -122,9 +122,17 @@ describe("images in chat", () => {
     await first.user.click(open);
     let viewer = await screen.findByRole("dialog", { name: "Screenshot from mbp" });
     const full = within(viewer).getByAltText("Screenshot from mbp") as HTMLImageElement;
+    const fittedWidth = Number.parseFloat(full.style.width);
+    expect(fittedWidth).toBeLessThan(1200);
+    expect(within(viewer).getByText(/^\d+%$/)).toBeTruthy();
+    const toggle = within(viewer).getByRole("button", { name: "Show image at full size" });
+    await first.user.click(toggle);
     expect(full.style.width).toBe("1200px");
+    expect(within(viewer).getByText("100%")).toBeTruthy();
+    await first.user.click(within(viewer).getByRole("button", { name: "Fit image to window" }));
+    expect(full.style.width).toBe(`${Math.round(fittedWidth)}px`);
     await first.user.click(within(viewer).getByRole("button", { name: "Zoom in" }));
-    expect(full.style.width).toBe("1500px");
+    expect(Number.parseFloat(full.style.width)).toBeGreaterThan(fittedWidth);
     await first.user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(document.activeElement).toBe(open);
@@ -142,6 +150,38 @@ describe("images in chat", () => {
     first.unmount();
     renderLive(server);
     await screen.findByRole("button", { name: "Open image: Screenshot from mbp" });
+  });
+
+  it("traps focus in the viewer and keeps it when the chat re-renders", async () => {
+    const { server, session } = serverWithImage([image()]);
+    stubImageFetch(() => imageResponse());
+    const { user } = renderLive(server);
+    await waitReady();
+    await user.click(await screen.findByRole("button", { name: "Open image: Screenshot from mbp" }));
+    const viewer = await screen.findByRole("dialog", { name: "Screenshot from mbp" });
+    const zoom = within(viewer).getByRole("button", { name: "Zoom in" });
+    await user.click(zoom);
+    expect(document.activeElement).toBe(zoom);
+
+    server.emit("bot_1", {
+      type: "session.message",
+      sessionId: session.id,
+      message: {
+        id: "msg_rerender",
+        sessionId: session.id,
+        role: "user",
+        text: "Keep the viewer open",
+        createdAt: 30,
+      },
+    });
+    await waitFor(() => expect(screen.getByText("Keep the viewer open")).toBeTruthy());
+    expect(screen.getByRole("dialog", { name: "Screenshot from mbp" })).toBe(viewer);
+    expect(document.activeElement).toBe(zoom);
+
+    for (let index = 0; index < 6; index += 1) {
+      await user.tab();
+      expect(viewer.contains(document.activeElement)).toBe(true);
+    }
   });
 
   it("shows an image-only reply with a caption and keeps the reserved aspect ratio", async () => {
@@ -205,8 +245,8 @@ describe("images in chat", () => {
 
   it("adds an image live during the run and does not duplicate it in the saved reply", async () => {
     const { server, session } = serverWithImage([]);
-    stubImageFetch(() => imageResponse());
-    renderLive(server);
+    const fetchMock = stubImageFetch(() => imageResponse());
+    const { user } = renderLive(server);
     await waitReady();
     const shown = image({ id: "img_live" });
     server.emit("bot_1", {
@@ -215,7 +255,11 @@ describe("images in chat", () => {
       runId: "run_live",
       image: shown,
     });
-    await screen.findByRole("button", { name: "Open image: Screenshot from mbp" });
+    const liveOpen = await screen.findByRole("button", {
+      name: "Open image: Screenshot from mbp",
+    });
+    await user.click(liveOpen);
+    const viewer = await screen.findByRole("dialog", { name: "Screenshot from mbp" });
     server.emit("bot_1", {
       type: "session.message",
       sessionId: session.id,
@@ -244,6 +288,9 @@ describe("images in chat", () => {
         createdAt: 20,
       },
     });
+    expect(screen.getByRole("dialog", { name: "Screenshot from mbp" })).toBe(viewer);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await user.keyboard("{Escape}");
     await waitFor(() =>
       expect(screen.getAllByRole("button", { name: "Open image: Screenshot from mbp" })).toHaveLength(
         1,
