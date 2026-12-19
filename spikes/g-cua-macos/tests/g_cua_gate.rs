@@ -33,7 +33,7 @@ use tinybot_g_cua_macos_spike::screenshot::{
 
 fn require_cua_bin() -> PathBuf {
     EmbeddedHostConfig::resolve_binary_from_env()
-        .expect("set CUA_DRIVER_BIN to the pinned cua-driver 0.76.8 binary")
+        .expect("set CUA_DRIVER_BIN to the pinned cua-driver 0.77.1 binary")
 }
 
 fn isolated_temp_home(label: &str) -> PathBuf {
@@ -66,7 +66,7 @@ async fn test_01_self_check_tools_inventory_and_residual_policy() {
     assert_eq!(desc.socket_dir_mode, 0o700);
     assert_eq!(desc.socket_file_mode, 0o600);
     assert!(desc.metadata.embedded);
-    assert_eq!(desc.metadata.driver_version, "0.76.8");
+    assert_eq!(desc.metadata.driver_version, "0.77.1");
 
     let mcp = host.mcp_mut().unwrap();
     let init = mcp.initialize().await.expect("MCP initialize");

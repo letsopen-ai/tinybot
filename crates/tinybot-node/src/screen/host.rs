@@ -28,11 +28,11 @@ use super::mcp::{McpClient, McpError};
 use super::permissions::{PermissionRequester, PermissionsSnapshot, default_permission_requester};
 
 /// Pinned upstream release tag validated by Gate `G-cua`.
-pub const PINNED_CUA_TAG: &str = "cua-driver-rs-v0.76.8";
+pub const PINNED_CUA_TAG: &str = "cua-driver-rs-v0.77.1";
 /// Exact upstream commit SHA for `PINNED_CUA_TAG`.
-pub const PINNED_CUA_SHA: &str = "afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99";
+pub const PINNED_CUA_SHA: &str = "d1e7dc7e4111cf2eaab6a021a9e7ea72574e6558";
 /// Driver version reported by the pinned `cua-driver` binary.
-pub const PINNED_DRIVER_VERSION: &str = "0.76.8";
+pub const PINNED_DRIVER_VERSION: &str = "0.77.1";
 
 const ALLOWED_BASE_ENV: &[&str] = &[
     "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE",
