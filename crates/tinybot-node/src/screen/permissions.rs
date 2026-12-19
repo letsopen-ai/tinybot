@@ -4,8 +4,20 @@
 //! this module prompts on start-up; detection of Full Disk Access only probes a
 //! protected file read and never raises a macOS prompt.
 
+use std::ffi::OsString;
 use std::fmt;
 use std::sync::Arc;
+
+use crate::autostart::HIDDEN_FLAG;
+
+/// Arguments forwarded to a reopened tinyBot. Login launches may carry the
+/// hidden flag; a manual reopen must come back with its window visible.
+fn reopen_forwarded_args(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    let hidden = std::ffi::OsStr::new(HIDDEN_FLAG);
+    args.into_iter()
+        .filter(|arg| arg.as_os_str() != hidden)
+        .collect()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PermissionKind {
@@ -116,8 +128,8 @@ pub fn full_disk_access_granted() -> bool {
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use super::PermissionsSnapshot;
-    use std::ffi::{OsString, c_void};
+    use super::{PermissionsSnapshot, reopen_forwarded_args};
+    use std::ffi::c_void;
     use std::fs;
     use std::io;
     use std::path::{Path, PathBuf};
@@ -222,10 +234,10 @@ mod platform {
         let exe = std::env::current_exe().map_err(|err| {
             format!("Could not reopen tinyBot: {err}. Quit tinyBot and open it again.")
         })?;
-        let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+        let args = reopen_forwarded_args(std::env::args_os().skip(1));
         if let Some(bundle) = macos_bundle_root(&exe) {
             let mut command = Command::new("/usr/bin/open");
-            command.arg("-n").arg("-g").arg(&bundle);
+            command.arg("-n").arg(&bundle);
             if !args.is_empty() {
                 command.arg("--args").args(&args);
             }
@@ -311,5 +323,28 @@ mod platform {
 
     pub(super) fn reopen_app() -> Result<(), String> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reopen_forwarded_args_drop_the_hidden_login_flag() {
+        let filtered = reopen_forwarded_args(
+            ["--hidden", "--keep", "value"]
+                .into_iter()
+                .map(OsString::from),
+        );
+        assert_eq!(
+            filtered,
+            vec![OsString::from("--keep"), OsString::from("value")]
+        );
+        assert!(reopen_forwarded_args([OsString::from("--hidden")]).is_empty());
+        assert_eq!(
+            reopen_forwarded_args([OsString::from("--hidden-other")]),
+            vec![OsString::from("--hidden-other")]
+        );
     }
 }

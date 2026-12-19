@@ -142,8 +142,30 @@ async fn dismiss_full_disk_access_step(
     Ok(core.snapshot().await)
 }
 
+fn spawn_show_listener(
+    app: &AppHandle,
+    show_rx: std::sync::mpsc::Receiver<()>,
+) -> std::io::Result<()> {
+    let app_handle = app.clone();
+    std::thread::Builder::new()
+        .name("tinybot-show-window".to_string())
+        .spawn(move || {
+            while show_rx.recv().is_ok() {
+                let handle = app_handle.clone();
+                let main_handle = handle.clone();
+                let _ = handle.run_on_main_thread(move || {
+                    show_settings_window(&main_handle);
+                });
+            }
+        })
+        .map(|_| ())
+}
+
 #[tauri::command]
-async fn reopen_app(state: tauri::State<'_, AppState>) -> Result<(), String> {
+async fn reopen_app(
+    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
     let core = state.core.clone();
     let instance = state.instance.clone();
     core.shutdown().await;
@@ -158,13 +180,28 @@ async fn reopen_app(state: tauri::State<'_, AppState>) -> Result<(), String> {
     match core.restart_app() {
         Ok(()) => Ok(()),
         Err(err) => {
-            if let Ok(mut guard) = instance.lock()
-                && let Ok(new_instance) = SingleInstance::acquire(default_instance_path())
-                && new_instance.is_primary()
+            let show_receiver = match instance.lock() {
+                Ok(mut guard) => match SingleInstance::acquire(default_instance_path()) {
+                    Ok(mut new_instance) if new_instance.is_primary() => {
+                        let receiver = new_instance.take_show_receiver();
+                        *guard = Some(new_instance);
+                        receiver
+                    }
+                    _ => None,
+                },
+                Err(_) => None,
+            };
+            if let Some(show_rx) = show_receiver
+                && let Err(spawn_err) = spawn_show_listener(&app, show_rx)
             {
-                *guard = Some(new_instance);
+                eprintln!("could not reconnect single-instance show listener: {spawn_err}");
             }
-            Err(err)
+            match core.start().await {
+                Ok(()) => Err(err),
+                Err(start_err) => Err(format!(
+                    "{err} Local work could not restart: {start_err}. Quit tinyBot and open it again."
+                )),
+            }
         }
     }
 }
@@ -412,18 +449,7 @@ pub fn run() {
             });
 
             if let Some(show_rx) = show_rx {
-                let app_handle = app.handle().clone();
-                std::thread::Builder::new()
-                    .name("tinybot-show-window".to_string())
-                    .spawn(move || {
-                        while show_rx.recv().is_ok() {
-                            let handle = app_handle.clone();
-                            let main_handle = handle.clone();
-                            let _ = handle.run_on_main_thread(move || {
-                                show_settings_window(&main_handle);
-                            });
-                        }
-                    })?;
+                spawn_show_listener(app.handle(), show_rx)?;
             }
             Ok(())
         })

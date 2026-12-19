@@ -288,6 +288,7 @@ impl DesktopApp {
     /// App start-up: restore the persisted pause state, start the node and
     /// embedded cua host when this computer is paired.
     pub async fn start(&self) -> Result<(), String> {
+        self.shutdown_started.store(false, Ordering::SeqCst);
         let paused = read_paused_file(&self.paths.paused_path);
         self.paused.store(paused, Ordering::SeqCst);
         self.screen_host.set_paused(paused);
