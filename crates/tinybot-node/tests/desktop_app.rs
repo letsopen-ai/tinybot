@@ -68,6 +68,8 @@ struct FakeRequester {
     grant_on_request: AtomicBool,
     accessibility_requests: AtomicUsize,
     screen_recording_requests: AtomicUsize,
+    open_fda_requests: AtomicUsize,
+    reopen_requests: AtomicUsize,
 }
 
 impl FakeRequester {
@@ -77,6 +79,8 @@ impl FakeRequester {
             grant_on_request: AtomicBool::new(false),
             accessibility_requests: AtomicUsize::new(0),
             screen_recording_requests: AtomicUsize::new(0),
+            open_fda_requests: AtomicUsize::new(0),
+            reopen_requests: AtomicUsize::new(0),
         })
     }
 
@@ -90,6 +94,10 @@ impl FakeRequester {
 
     fn set_grant_on_request(&self, grant: bool) {
         self.grant_on_request.store(grant, Ordering::SeqCst);
+    }
+
+    fn set_full_disk_access(&self, granted: bool) {
+        self.state.lock().expect("requester state").full_disk_access = granted;
     }
 }
 
@@ -113,6 +121,16 @@ impl PermissionRequester for FakeRequester {
             self.state.lock().expect("requester state").screen_recording = true;
         }
         self.snapshot()
+    }
+
+    fn open_full_disk_access_settings(&self) -> Result<(), String> {
+        self.open_fda_requests.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn reopen_app(&self) -> Result<(), String> {
+        self.reopen_requests.fetch_add(1, Ordering::SeqCst);
+        Ok(())
     }
 }
 
@@ -514,11 +532,16 @@ async fn pairing_errors_are_clear_and_success_connects_at_once_then_unpair_clean
     let key_store = Arc::new(FileKeyStore::new(paths.config_dir.join("node.key")));
     let autostart = FakeAutostart::new();
     let picker = FakePicker::new();
+    let requester = FakeRequester::new(PermissionsSnapshot {
+        accessibility: true,
+        screen_recording: true,
+        full_disk_access: false,
+    });
     let app = DesktopApp::new(test_config(
         paths.clone(),
         key_store.clone(),
         home,
-        FakeRequester::granted(),
+        requester,
         autostart,
         picker,
         Some(default_search_path(&fake_bin)),
@@ -527,6 +550,8 @@ async fn pairing_errors_are_clear_and_success_connects_at_once_then_unpair_clean
     app.start().await.expect("start unpaired");
     let initial = app.snapshot().await;
     assert!(!initial.paired);
+    assert!(initial.show_full_disk_access_step);
+    assert!(!initial.permissions.full_disk_access);
     assert_eq!(initial.tray_state, "not_paired");
     assert!(!initial.settings.screen.enabled);
     assert!(!initial.autostart_enabled);
@@ -605,6 +630,14 @@ async fn pairing_errors_are_clear_and_success_connects_at_once_then_unpair_clean
     }
     let snapshot = app.snapshot().await;
     assert!(snapshot.paired);
+    assert!(
+        !snapshot.show_full_disk_access_step,
+        "first step is only before pairing"
+    );
+    assert!(
+        !snapshot.permissions.full_disk_access,
+        "Full Disk Access row still reports Missing for paired computers"
+    );
     assert_eq!(snapshot.hub_address.as_deref(), Some(base_url.as_str()));
     assert!(app.is_paired_now());
     assert!(key_store.load_private_key().expect("key").is_some());
@@ -1188,6 +1221,68 @@ async fn screen_permission_buttons_call_existing_request_functions_and_refresh()
     let refreshed = app.refresh_permissions();
     assert!(refreshed.accessibility && refreshed.screen_recording);
     app.shutdown().await;
+}
+
+#[tokio::test]
+async fn full_disk_access_first_step_opens_settings_dismisses_and_continues_when_granted() {
+    let (_temp, paths, home, _project, fake_bin, control_dir) = create_paths("fda");
+    let key_store = Arc::new(FileKeyStore::new(paths.config_dir.join("node.key")));
+    let requester = FakeRequester::missing();
+    let app = DesktopApp::new(test_config(
+        paths.clone(),
+        key_store.clone(),
+        home.clone(),
+        Arc::clone(&requester),
+        FakeAutostart::new(),
+        FakePicker::new(),
+        Some(default_search_path(&fake_bin)),
+        ScreenHostConfig::new(None, "ai.letsopen.tinybot.test")
+            .with_isolated_home_dir(control_dir.clone()),
+    ));
+    let initial = app.snapshot().await;
+    assert!(initial.is_macos);
+    assert!(!initial.permissions.full_disk_access);
+    assert!(initial.show_full_disk_access_step);
+
+    app.open_full_disk_access_settings()
+        .expect("open System Settings call succeeds through the requester");
+    assert_eq!(requester.open_fda_requests.load(Ordering::SeqCst), 1);
+
+    // Returning to the window after granting continues by itself.
+    requester.set_full_disk_access(true);
+    let refreshed = app.refresh_permissions();
+    assert!(refreshed.full_disk_access);
+    let granted = app.snapshot().await;
+    assert!(granted.permissions.full_disk_access);
+    assert!(!granted.show_full_disk_access_step);
+    assert_eq!(granted.permissions.accessibility, false);
+
+    // Not now hides the first step without granting; the row still shows Missing.
+    let requester2 = FakeRequester::missing();
+    let app2 = DesktopApp::new(test_config(
+        paths,
+        key_store,
+        home,
+        Arc::clone(&requester2),
+        FakeAutostart::new(),
+        FakePicker::new(),
+        Some(default_search_path(&fake_bin)),
+        ScreenHostConfig::new(None, "ai.letsopen.tinybot.test").with_isolated_home_dir(control_dir),
+    ));
+    let first = app2.snapshot().await;
+    assert!(first.show_full_disk_access_step);
+    app2.dismiss_full_disk_access_step();
+    let dismissed = app2.snapshot().await;
+    assert!(!dismissed.show_full_disk_access_step);
+    assert!(!dismissed.permissions.full_disk_access);
+
+    app2.reopen_app()
+        .await
+        .expect("reopen call succeeds through the requester");
+    assert_eq!(requester2.reopen_requests.load(Ordering::SeqCst), 1);
+
+    app.shutdown().await;
+    app2.shutdown().await;
 }
 
 #[tokio::test]

@@ -126,6 +126,28 @@ async fn request_screen_recording(
 }
 
 #[tauri::command]
+async fn open_full_disk_access(state: tauri::State<'_, AppState>) -> Result<AppSnapshot, String> {
+    let core = state.core.clone();
+    core.open_full_disk_access_settings()?;
+    Ok(core.snapshot().await)
+}
+
+#[tauri::command]
+async fn dismiss_full_disk_access_step(
+    state: tauri::State<'_, AppState>,
+) -> Result<AppSnapshot, String> {
+    let core = state.core.clone();
+    core.dismiss_full_disk_access_step();
+    Ok(core.snapshot().await)
+}
+
+#[tauri::command]
+async fn reopen_app(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let core = state.core.clone();
+    core.reopen_app().await
+}
+
+#[tauri::command]
 async fn set_autostart(
     state: tauri::State<'_, AppState>,
     enabled: bool,
@@ -401,6 +423,9 @@ pub fn run() {
             refresh_permissions,
             request_accessibility,
             request_screen_recording,
+            open_full_disk_access,
+            dismiss_full_disk_access_step,
+            reopen_app,
             set_autostart,
             pick_folder,
             recent_activity,

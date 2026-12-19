@@ -373,6 +373,17 @@ impl ScreenHost {
         snapshot
     }
 
+    /// Opens System Settings at Privacy & Security > Full Disk Access.
+    pub fn open_full_disk_access_settings(&self) -> Result<(), String> {
+        self.inner.requester.open_full_disk_access_settings()
+    }
+
+    /// Reopens the app so macOS can apply a permission change that needs a
+    /// fresh process.
+    pub fn reopen_app(&self) -> Result<(), String> {
+        self.inner.requester.reopen_app()
+    }
+
     /// Tray calls this after the owner grants permissions in System Settings:
     /// re-reads the platform state and restarts the daemon generation when all
     /// required macOS permissions are now granted.
@@ -1413,6 +1424,7 @@ async fn run_self_check(
             .get("screen_recording")
             .and_then(Value::as_bool)
             .unwrap_or(!macos),
+        full_disk_access: false,
     };
 
     let tools_result = timed("tools/list", timeout, mcp.tools_list()).await?;

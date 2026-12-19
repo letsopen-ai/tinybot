@@ -282,8 +282,39 @@ select:focus-visible {
   min-width: 0;
 }
 
-.connection-card {
+.connection-card,
+.onboarding-card {
   margin-bottom: 14px;
+}
+
+.onboarding-card {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+
+.eyebrow {
+  margin-bottom: 5px;
+  color: var(--secondary);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.fdaSteps {
+  margin-top: 12px;
+  padding: 11px 12px;
+  border-radius: 14px;
+  background: var(--frost);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.fdaSteps .hint {
+  margin-top: 6px;
+}
+
+.fdaActions {
+  margin-top: 14px;
 }
 
 h2 {
@@ -542,7 +573,7 @@ select:focus {
 .commandName {
   flex: 1;
   min-width: 0;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: inherit;
   font-size: 12.5px;
   color: var(--ink);
   overflow-wrap: anywhere;
@@ -565,11 +596,12 @@ select:focus {
 
 .linkButton {
   margin-top: 2px;
-  padding: 5px 2px;
+  padding: 5px 0;
   border-radius: 8px;
   color: var(--secondary);
   font-size: 12px;
   font-weight: 700;
+  text-align: left;
 }
 
 .linkButton:hover:not(:disabled) {
@@ -609,9 +641,13 @@ select:focus {
 
 .permissionRow {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr) 64px 184px;
   align-items: center;
-  gap: 8px 10px;
+  gap: 8px 8px;
+}
+
+.permissionHint {
+  margin-top: 0;
 }
 
 .permissionLabel {
@@ -620,8 +656,24 @@ select:focus {
   min-width: 0;
 }
 
+.permissionRow .tag {
+  justify-self: start;
+}
+
 .permissionRow .btn {
+  width: 184px;
+  max-width: 100%;
   justify-self: end;
+}
+
+.inlineButton {
+  margin-left: 4px;
+  padding: 2px 4px;
+  border-radius: 6px;
+  color: var(--accent);
+  font-size: 11.8px;
+  font-weight: 750;
+  text-decoration: underline;
 }
 
 .permissionBox .btn {
@@ -807,6 +859,7 @@ td.timeCell {
   .layout {
     display: flex;
     flex-direction: column;
+    align-items: stretch;
     gap: 14px;
   }
 

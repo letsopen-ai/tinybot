@@ -10,8 +10,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::folders::{
-    forbidden, looks_like_path, names_equal, path_denied_reason, paths_equal, resolve_path_from,
-    resolve_user_path, resolved_denied_paths,
+    PathGuard, forbidden, looks_like_path, names_equal, paths_equal, resolve_path_from,
+    resolve_user_path,
 };
 use super::settings::{Settings, validate_command_name};
 
@@ -214,35 +214,38 @@ fn expand_home_variables(text: &str, home_dir: Option<&Path>) -> String {
 
 /// Scans the script or arguments of a shell/`env`-style wrapper for a denied
 /// command as a word or a denied folder path. Relative words resolve against
-/// the actual working folder, and `$HOME`/`${HOME}` are expanded first.
+/// the actual working folder, and `$HOME`/`${HOME}` are expanded first. The
+/// caller builds `guard` once so many words do not re-resolve the deny list.
 pub fn wrapper_denied_reason(
     settings: &Settings,
+    guard: &PathGuard,
     home_dir: Option<&Path>,
     cwd: &Path,
-    config_dir: Option<&Path>,
     raw_cmd: &str,
     resolved_program: Option<&Path>,
     args: &[String],
 ) -> Option<String> {
-    if settings.commands.deny.is_empty() && settings.files.deny.is_empty() && config_dir.is_none() {
+    if settings.commands.deny.is_empty() && guard.denied_paths().is_empty() && !guard.has_data_dir()
+    {
         return None;
     }
     if !wrapper_basename_matches(raw_cmd, resolved_program) {
         return None;
     }
 
-    let denied_roots = resolved_denied_paths(&settings.files.deny, home_dir);
     for argument in args {
         let argument = expand_home_variables(argument, home_dir);
-        for root in &denied_roots {
-            if root
-                .patterns
-                .iter()
-                .any(|pattern| contains_path_pattern(&argument, pattern))
-            {
-                return Some(forbidden(
-                    "using a denied folder path inside a command wrapper",
-                ));
+        if argument.contains('/') || argument.contains('\\') || argument.contains('~') {
+            for root in guard.denied_paths() {
+                if root
+                    .patterns
+                    .iter()
+                    .any(|pattern| contains_path_pattern(&argument, pattern))
+                {
+                    return Some(forbidden(
+                        "using a denied folder path inside a command wrapper",
+                    ));
+                }
             }
         }
         for token in tokenize(&argument) {
@@ -251,7 +254,7 @@ pub fn wrapper_denied_reason(
             }
             let token_path = resolve_path_from(&token, home_dir, cwd).ok();
             if let Some(resolved) = token_path.as_deref()
-                && let Some(reason) = path_denied_reason(resolved, settings, home_dir, config_dir)
+                && let Some(reason) = guard.reason_for(resolved)
             {
                 return Some(reason);
             }

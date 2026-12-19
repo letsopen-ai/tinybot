@@ -40,6 +40,12 @@ impl PermissionRequester for NoPromptRequester {
     fn request_screen_recording(&self) -> PermissionsSnapshot {
         PermissionsSnapshot::default()
     }
+    fn open_full_disk_access_settings(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn reopen_app(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 struct NoAutostart;

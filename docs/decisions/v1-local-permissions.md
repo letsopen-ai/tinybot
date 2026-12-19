@@ -47,6 +47,17 @@ v7 §5.2 and §7.3.
   web app, Stop, Pause, the audit log, output limits and timeouts keep working.
   A new node works with the currently deployed Hub and a new Hub works with the
   old node.
+- **macOS Full Disk Access:** on first launch, before pairing, tinyBot shows a
+  short first step explaining why it wants Full Disk Access. The user opens
+  System Settings at Privacy & Security > Full Disk Access, switches tinyBot on
+  (or adds it with `+` from Applications), and returns; tinyBot rechecks when
+  the window comes to the front and continues by itself. A "Not now" option
+  skips the step. If macOS needs a fresh process, the window says so and offers
+  Reopen tinyBot. A Full Disk Access row with its state stays beside
+  Accessibility and Screen Recording, including for already paired computers.
+  Without it the app works; a file refused by macOS gives the bot and the user
+  a message naming Full Disk Access. The state is checked without raising any
+  macOS prompt, behind the same injectable permission interface used by tests.
 
 ## Consequences
 

@@ -1298,6 +1298,31 @@ fn run_exec_checks_arguments_cwd_and_shell_or_env_wrappers() {
 }
 
 #[test]
+fn wrapper_with_thousands_of_ordinary_words_is_fast() {
+    let fixture = Fixture::new("wrapper-perf");
+    let engine = fixture.engine_with(&Settings::default());
+    let script = (0..5000)
+        .map(|index| format!("word{index}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let started = Instant::now();
+    let decision = engine.evaluate(
+        "run_exec",
+        Some(&args(json!({
+            "cmd": "sh",
+            "args": ["-c", script],
+            "cwd": fixture.project_path()
+        }))),
+    );
+    let elapsed = started.elapsed();
+    assert_allow(decision, "ordinary wrapper words should be allowed");
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "5000-word wrapper check took {elapsed:?}; denied folders must resolve once per call"
+    );
+}
+
+#[test]
 fn agents_work_in_any_folder_not_denied_and_keep_switches() {
     let fixture = Fixture::new("agents-unit");
     let mut settings = agents_settings(true, false);

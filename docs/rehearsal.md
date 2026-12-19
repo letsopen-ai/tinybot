@@ -113,7 +113,8 @@ servers, and the temporary localhost port).
 - A real Cloudflare deployment, custom domain, `PUBLIC_HOST` or Cloudflare
   sign-in.
 - Real model providers, real ChatGPT sign-in, or real AI Gateway.
-- Real `cua-driver` screen control, macOS Accessibility/Screen Recording
-  permission prompts, the tray app settings window or OS login items.
+- Real `cua-driver` screen control, macOS Full Disk Access or
+  Accessibility/Screen Recording permission prompts, the tray app settings
+  window or OS login items.
 - Real Codex or Claude CLI runs.
 - A real phone browser; phone screenshots are Chrome with a 390×844 viewport.

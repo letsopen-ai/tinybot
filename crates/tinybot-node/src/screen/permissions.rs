@@ -1,6 +1,8 @@
-//! macOS Accessibility and Screen Recording permission reporting and explicit
-//! request hooks for the tray (design v7 §7.4). Nothing in this module runs on
-//! start-up unless the tray calls a `request_*` function.
+//! macOS Accessibility, Screen Recording and Full Disk Access permission
+//! reporting and explicit request/settings hooks for the tray and settings
+//! window (design v7 §7.4; v1 local permissions 19 December 2026). Nothing in
+//! this module prompts on start-up; detection of Full Disk Access only probes a
+//! protected file read and never raises a macOS prompt.
 
 use std::fmt;
 use std::sync::Arc;
@@ -24,6 +26,7 @@ impl fmt::Display for PermissionKind {
 pub struct PermissionsSnapshot {
     pub accessibility: bool,
     pub screen_recording: bool,
+    pub full_disk_access: bool,
 }
 
 impl PermissionsSnapshot {
@@ -31,9 +34,12 @@ impl PermissionsSnapshot {
         Self {
             accessibility: true,
             screen_recording: true,
+            full_disk_access: true,
         }
     }
 
+    /// Screen permissions needed to start the cua-driver. Full Disk Access is
+    /// reported separately and does not gate the screen driver.
     pub fn all_granted(&self) -> bool {
         self.accessibility && self.screen_recording
     }
@@ -59,6 +65,11 @@ pub trait PermissionRequester: Send + Sync {
     fn request_accessibility(&self) -> PermissionsSnapshot;
     /// Explicit tray request for Screen Recording (may show the macOS prompt).
     fn request_screen_recording(&self) -> PermissionsSnapshot;
+    /// Opens System Settings at Privacy & Security > Full Disk Access.
+    fn open_full_disk_access_settings(&self) -> Result<(), String>;
+    /// Reopens the app so macOS can apply a permission change that needs a
+    /// fresh process.
+    fn reopen_app(&self) -> Result<(), String>;
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -76,6 +87,14 @@ impl PermissionRequester for SystemPermissionRequester {
     fn request_screen_recording(&self) -> PermissionsSnapshot {
         platform::request_screen_recording()
     }
+
+    fn open_full_disk_access_settings(&self) -> Result<(), String> {
+        platform::open_full_disk_access_settings()
+    }
+
+    fn reopen_app(&self) -> Result<(), String> {
+        platform::reopen_app()
+    }
 }
 
 pub fn default_permission_requester() -> Arc<dyn PermissionRequester> {
@@ -86,6 +105,10 @@ pub fn default_permission_requester() -> Arc<dyn PermissionRequester> {
 mod platform {
     use super::PermissionsSnapshot;
     use std::ffi::c_void;
+    use std::fs;
+    use std::io;
+    use std::path::PathBuf;
+    use std::process::Command;
     use std::ptr;
 
     #[repr(transparent)]
@@ -125,14 +148,53 @@ mod platform {
         CFRef(ptr::null())
     }
 
+    /// Checks Full Disk Access without prompting by trying to open a protected
+    /// TCC database read-only. macOS has no preflight API and this open returns
+    /// EPERM instead of showing any prompt.
+    fn full_disk_access() -> bool {
+        let Ok(home) = std::env::var("HOME") else {
+            return false;
+        };
+        let candidates = [
+            PathBuf::from(home).join("Library/Application Support/com.apple.TCC/TCC.db"),
+            PathBuf::from("/Library/Application Support/com.apple.TCC/TCC.db"),
+        ];
+        for path in candidates {
+            match fs::File::open(&path) {
+                Ok(_) => return true,
+                Err(err) if err.kind() == io::ErrorKind::PermissionDenied => return false,
+                Err(_) => continue,
+            }
+        }
+        false
+    }
+
     pub(super) fn snapshot() -> PermissionsSnapshot {
-        // These two calls only query; neither raises a prompt.
+        // These calls only query; none raises a prompt.
         let accessibility = unsafe { AXIsProcessTrusted() };
         let screen_recording = unsafe { CGPreflightScreenCaptureAccess() };
+        let full_disk_access = full_disk_access();
         PermissionsSnapshot {
             accessibility,
             screen_recording,
+            full_disk_access,
         }
+    }
+
+    pub(super) fn open_full_disk_access_settings() -> Result<(), String> {
+        let status = Command::new("/usr/bin/open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+            .status()
+            .map_err(|err| format!("Could not open System Settings: {err}. Open System Settings → Privacy & Security → Full Disk Access yourself."))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("Could not open System Settings. Open System Settings → Privacy & Security → Full Disk Access yourself.".to_string())
+        }
+    }
+
+    pub(super) fn reopen_app() -> Result<(), String> {
+        tauri::process::restart(&tauri::Env::default());
     }
 
     pub(super) fn request_accessibility() -> PermissionsSnapshot {
@@ -181,5 +243,13 @@ mod platform {
 
     pub(super) fn request_screen_recording() -> PermissionsSnapshot {
         PermissionsSnapshot::granted()
+    }
+
+    pub(super) fn open_full_disk_access_settings() -> Result<(), String> {
+        Ok(())
+    }
+
+    pub(super) fn reopen_app() -> Result<(), String> {
+        Ok(())
     }
 }

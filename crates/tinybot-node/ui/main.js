@@ -144,6 +144,11 @@
     $("reloadSettingsBtn").disabled = busy;
     $("axBtn").disabled = busy;
     $("srBtn").disabled = busy;
+    $("openFdaStepBtn").disabled = busy;
+    $("reopenFdaStepBtn").disabled = busy;
+    $("notNowFdaBtn").disabled = busy;
+    $("fdaBtn").disabled = busy;
+    $("fdaReopenBtn").disabled = busy;
     $("activityRefreshBtn").disabled = busy;
     for (const id of [
       "screenSwitch",
@@ -169,6 +174,7 @@
     renderConnection();
     renderBroken();
     renderScreen();
+    renderFullDiskAccess();
     renderFiles();
     renderCommands();
     renderAgents();
@@ -298,6 +304,22 @@
       const srStatus = $("srStatus");
       srStatus.textContent = sr ? "Granted" : "Missing";
       srStatus.className = `tag ${sr ? "granted" : "missing"}`;
+    }
+  }
+
+  function renderFullDiskAccess() {
+    const fda = Boolean(state.permissions && state.permissions.full_disk_access);
+    const step = Boolean(state.show_full_disk_access_step);
+    const data = { is_macos: Boolean(state.is_macos), fda, step };
+    if (!sectionChanged("fda", data)) return;
+    $("fdaStepCard").hidden = !step;
+    $("connectionCard").hidden = step;
+    document.querySelector(".layout").hidden = step;
+    if (state.is_macos) {
+      const tag = $("fdaStatus");
+      tag.textContent = fda ? "Granted" : "Missing";
+      tag.className = `tag ${fda ? "granted" : "missing"}`;
+      $("fdaHelp").hidden = fda;
     }
   }
 
@@ -669,6 +691,50 @@
     $("folderToggleBtn").addEventListener("click", () => {
       showAllFolders = !showAllFolders;
       renderFiles();
+    });
+
+
+    $("openFdaStepBtn").addEventListener("click", () => {
+      void withBusy(
+        async () => {
+          const updated = await invoke("open_full_disk_access");
+          applyState(updated);
+          setMessage(
+            $("fdaStepMessage"),
+            "System Settings opened. Switch on tinyBot under Full Disk Access, then return to this window.",
+            "ok"
+          );
+        },
+        $("fdaStepMessage")
+      );
+    });
+
+    $("fdaBtn").addEventListener("click", () => {
+      void withBusy(async () => {
+        const updated = await invoke("open_full_disk_access");
+        applyState(updated);
+        showStatusMessage("System Settings opened at Full Disk Access.");
+      });
+    });
+
+    $("reopenFdaStepBtn").addEventListener("click", () => {
+      void withBusy(async () => {
+        await invoke("reopen_app");
+      }, $("fdaStepMessage"));
+    });
+
+    $("fdaReopenBtn").addEventListener("click", () => {
+      void withBusy(async () => {
+        await invoke("reopen_app");
+      });
+    });
+
+    $("notNowFdaBtn").addEventListener("click", () => {
+      void withBusy(async () => {
+        const updated = await invoke("dismiss_full_disk_access_step");
+        applyState(updated);
+        $("hubAddress").focus();
+      });
     });
 
     $("addFolderBtn").addEventListener("click", () => {
