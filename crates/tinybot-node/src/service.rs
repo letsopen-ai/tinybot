@@ -12,8 +12,10 @@ use tinybot_protocol::Platform;
 
 use crate::audit::AuditLog;
 use crate::client::{NodeConfig, NodeHandle, NodeMetrics, spawn_node};
+use crate::clock::SystemClock;
 use crate::executor::ToolExecutor;
 use crate::identity::{KeyStore, KeyStoreError, NodeIdentity};
+use crate::notify::{ActivityNotifier, NoopNotifier};
 use crate::pairing::{PairedCredentials, PairingError, read_credentials_file};
 use crate::permissions::{PermissionEngine, default_settings_path};
 use crate::policy::LocalPolicy;
@@ -54,6 +56,9 @@ pub struct ServiceConfig {
     pub policy: Arc<dyn LocalPolicy>,
     pub executor: Arc<dyn ToolExecutor>,
     pub audit: Arc<AuditLog>,
+    /// Idle-period "a bot is using this computer" notices. The desktop app
+    /// supplies one built on its own clock and notifier.
+    pub notices: Arc<ActivityNotifier>,
     pub proxy_mode: ProxyMode,
     pub platform: Platform,
     pub paused: bool,
@@ -88,6 +93,10 @@ impl ServiceConfig {
             policy,
             executor,
             audit,
+            notices: Arc::new(ActivityNotifier::new(
+                Arc::new(SystemClock),
+                Arc::new(NoopNotifier),
+            )),
             proxy_mode: ProxyMode::Auto,
             platform: crate::current_platform(),
             paused: false,
@@ -168,6 +177,7 @@ impl DesktopNodeHandle {
             config.executor,
             config.audit,
             config.key_store,
+            config.notices,
         );
         let metrics = Some(handle.metrics());
         Self {

@@ -202,8 +202,10 @@ built into the app; do not install it separately.
    optional), then click **Pair this computer**.
 
 The pairing form is in the tinyBot window on the Mac. The tray menu has
-**Stop**, **Resume**, **Open settings** and **Quit**, not a separate pairing
-entry.
+**Stop**, **Resume**, **Open tinyBot**, **Open settings** and **Quit**, not a
+separate pairing entry. **Open tinyBot** opens this computer's Hub address in
+your default browser; it stays disabled until the computer is paired and the
+saved address is a valid `http(s)` URL.
 
 When pairing succeeds the Mac shows **Paired. The node is connecting now.** and
 its status becomes **Online**. Back in the web app the computer appears under
@@ -339,12 +341,21 @@ minutes by default; its output text is capped at 64 KiB.
 ### Stop, Resume and Unpair
 
 The tray status is **Not paired**, **Offline**, **Online**, **Working**, or
-**Paused**. The tray menu has **Stop**, **Resume**, **Open settings** and
-**Quit**. **Stop** kills running work on this Mac at once and pauses it until
-you click **Resume** on the same Mac; the web app cannot resume it. **Quit**
-stops the node and the embedded driver. **Unpair…** in the window stops the
-node, removes the local key and credentials, and leaves the rest of the local
-settings file in place; also remove the computer in the web app.
+**Paused**. The tray menu has **Stop**, **Resume**, **Open tinyBot**, **Open
+settings** and **Quit**. **Stop** kills running work on this Mac at once and
+pauses it until you click **Resume** on the same Mac; the web app cannot resume
+it. **Quit** stops the node and the embedded driver. **Unpair…** in the window
+stops the node, removes the local key and credentials, and leaves the rest of
+the local settings file in place; also remove the computer in the web app.
+
+When a bot starts using this Mac after more than ten quiet minutes, macOS shows
+one notification: **tinyBot** — “*bot name* is using this computer”. There is
+one per quiet period, the first bot action after launch counts, and calls that
+are refused or arrive while tinyBot is paused raise none. The notification names
+the bot only; it never includes commands, arguments, paths or file contents.
+Clicking it shows the tinyBot window. macOS asks once for notification
+permission when tinyBot runs paired; if you deny it, nothing else changes and
+calls still run. There is no setting for this.
 
 ## 8. Try one useful task
 

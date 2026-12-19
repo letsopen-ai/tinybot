@@ -125,6 +125,16 @@ Only `tinyBot` should appear in those lists. If a permission was granted before
 you rebuilt the app, it may show as enabled but still not work until you turn
 it off and on again or grant it again.
 
+## Notifications
+
+tinyBot shows one macOS notification when a bot starts using this Mac after
+more than ten quiet minutes: **tinyBot** — “*bot name* is using this computer”.
+Calls that are refused or arrive while tinyBot is paused raise none, and the
+notification never names a command, argument, path or file. Clicking it shows
+the tinyBot window. macOS asks once for notification permission the first time
+tinyBot runs paired; there is no tinyBot setting for it, and denying it does not
+block or delay any bot action.
+
 ## Permissions after an ad-hoc rebuild
 
 An ad-hoc signature changes every time the app is rebuilt. macOS ties

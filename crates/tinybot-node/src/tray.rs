@@ -3,6 +3,8 @@
 
 use serde::Serialize;
 
+use crate::hub_open::safe_hub_url;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrayState {
@@ -33,6 +35,9 @@ pub struct TrayModel {
     pub tooltip: String,
     pub stop_enabled: bool,
     pub resume_enabled: bool,
+    /// The "Open tinyBot" item: on for a paired computer whose saved Hub
+    /// address is a valid http(s) URL, so it can never launch anything else.
+    pub open_enabled: bool,
 }
 
 pub fn build_tray_model(
@@ -40,6 +45,7 @@ pub fn build_tray_model(
     paused: bool,
     connected: bool,
     working_bots: &[String],
+    hub_url: Option<&str>,
 ) -> TrayModel {
     let mut bots: Vec<String> = working_bots
         .iter()
@@ -79,6 +85,7 @@ pub fn build_tray_model(
         tooltip,
         stop_enabled: paired && !paused,
         resume_enabled: paused,
+        open_enabled: paired && hub_url.and_then(safe_hub_url).is_some(),
     }
 }
 
@@ -163,33 +170,56 @@ mod tests {
 
     #[test]
     fn tray_states_follow_priority_and_menu_enabled_rules() {
-        let not_paired = build_tray_model(false, true, false, &[]);
+        let not_paired = build_tray_model(false, true, false, &[], None);
         assert_eq!(not_paired.state, TrayState::NotPaired);
         assert_eq!(not_paired.status_text, "Not paired");
         assert!(!not_paired.stop_enabled);
         assert!(not_paired.resume_enabled);
 
-        let paused = build_tray_model(true, true, true, &bots(&["pip"]));
+        let paused = build_tray_model(true, true, true, &bots(&["pip"]), None);
         assert_eq!(paused.state, TrayState::Paused);
         assert!(!paused.stop_enabled);
         assert!(paused.resume_enabled);
 
-        let offline = build_tray_model(true, false, false, &[]);
+        let offline = build_tray_model(true, false, false, &[], None);
         assert_eq!(offline.state, TrayState::Offline);
         assert!(offline.stop_enabled);
         assert!(!offline.resume_enabled);
 
-        let online = build_tray_model(true, false, true, &[]);
+        let online = build_tray_model(true, false, true, &[], None);
         assert_eq!(online.state, TrayState::Online);
         assert_eq!(online.status_text, "Online");
 
-        let working = build_tray_model(true, false, true, &bots(&["sunny", "pip", "sunny"]));
+        let working = build_tray_model(true, false, true, &bots(&["sunny", "pip", "sunny"]), None);
         assert_eq!(working.state, TrayState::Working);
         assert_eq!(
             working.detail_text.as_deref(),
             Some("Working now: pip, sunny")
         );
         assert!(working.tooltip.contains("pip, sunny"));
+    }
+
+    #[test]
+    fn open_tinybot_is_enabled_only_for_a_paired_valid_hub_address() {
+        let hub = Some("https://hub.example.com");
+        assert!(build_tray_model(true, false, true, &[], hub).open_enabled);
+        assert!(build_tray_model(true, true, false, &[], hub).open_enabled);
+        // Not paired: disabled even with a saved address still on disk.
+        assert!(!build_tray_model(false, false, false, &[], hub).open_enabled);
+        // Paired but the saved address is missing or not a plain http(s) URL.
+        assert!(!build_tray_model(true, false, true, &[], None).open_enabled);
+        for bad in [
+            "",
+            "not a url",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "https://user:hunter2@hub.example.com",
+        ] {
+            assert!(
+                !build_tray_model(true, false, true, &[], Some(bad)).open_enabled,
+                "enabled for {bad:?}"
+            );
+        }
     }
 
     #[test]

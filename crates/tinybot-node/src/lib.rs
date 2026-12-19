@@ -15,7 +15,11 @@ pub mod executor;
 pub mod executors;
 pub mod fsutil;
 pub mod gate;
+pub mod hub_open;
 pub mod identity;
+pub mod notify;
+#[cfg(target_os = "macos")]
+pub mod notify_macos;
 pub mod pairing;
 pub mod permissions;
 pub mod picker;

@@ -23,7 +23,9 @@ use crate::client::NodeMetrics;
 use crate::clock::{Clock, SystemClock};
 use crate::executor::ToolExecutor;
 use crate::executors::{AppExecutor, LocalExecutor};
+use crate::hub_open::{UrlOpener, safe_hub_url, system_url_opener};
 use crate::identity::{FallbackKeyStore, KeyStore, NodeIdentity};
+use crate::notify::{ActivityNotifier, Notifier, system_notifier};
 use crate::pairing::{PairingError, PairingManager, read_credentials_file};
 use crate::permissions::engine::default_home_dir;
 use crate::permissions::settings::{
@@ -99,6 +101,10 @@ pub struct DesktopAppConfig {
     pub permission_requester: Option<Arc<dyn PermissionRequester>>,
     pub autostart: Arc<dyn Autostart>,
     pub folder_picker: Arc<dyn FolderPicker>,
+    /// Shows the "a bot is using this computer" notice. Tests inject a fake.
+    pub notifier: Arc<dyn Notifier>,
+    /// Opens the paired Hub address in the default browser. Tests inject a fake.
+    pub url_opener: Arc<dyn UrlOpener>,
     pub platform: Platform,
     pub proxy_mode: ProxyMode,
     pub hostname: Option<String>,
@@ -122,6 +128,8 @@ impl DesktopAppConfig {
             permission_requester: None,
             autostart: system_autostart(),
             folder_picker: system_folder_picker(),
+            notifier: system_notifier(),
+            url_opener: system_url_opener(),
             platform: crate::current_platform(),
             proxy_mode: ProxyMode::Auto,
             hostname: None,
@@ -222,6 +230,8 @@ pub struct DesktopApp {
     hostname: Option<String>,
     autostart: Arc<dyn Autostart>,
     folder_picker: Arc<dyn FolderPicker>,
+    notices: Arc<ActivityNotifier>,
+    url_opener: Arc<dyn UrlOpener>,
     conversion_notice: StdMutex<Option<String>>,
     fda_step_dismissed: AtomicBool,
     shutdown_started: AtomicBool,
@@ -266,6 +276,10 @@ impl DesktopApp {
             config.audit_clock.clone(),
         ));
         let paused = read_paused_file(&config.paths.paused_path);
+        let notices = Arc::new(ActivityNotifier::new(
+            Arc::clone(&config.audit_clock),
+            config.notifier,
+        ));
         Self {
             paths: config.paths,
             key_store: config.key_store,
@@ -283,6 +297,8 @@ impl DesktopApp {
             hostname: config.hostname,
             autostart: config.autostart,
             folder_picker: config.folder_picker,
+            notices,
+            url_opener: config.url_opener,
             conversion_notice: StdMutex::new(conversion_notice),
             fda_step_dismissed: AtomicBool::new(false),
             shutdown_started: AtomicBool::new(false),
@@ -496,6 +512,7 @@ impl DesktopApp {
         config.proxy_mode = self.proxy_mode.clone();
         config.platform = self.platform;
         config.paused = self.paused.load(Ordering::SeqCst);
+        config.notices = Arc::clone(&self.notices);
         let handle = DesktopNodeHandle::start_with_identity(config, identity)
             .await
             .map_err(|err| format!("could not start the node: {err}"))?;
@@ -767,7 +784,34 @@ impl DesktopApp {
         } else {
             Vec::new()
         };
-        build_tray_model(paired, paused, connected, &working_bots)
+        let hub_url = if paired { self.saved_hub_url() } else { None };
+        build_tray_model(paired, paused, connected, &working_bots, hub_url.as_deref())
+    }
+
+    /// The Hub address saved by pairing, but only when it is a plain http(s)
+    /// URL. This is the only address the tray will open.
+    fn saved_hub_url(&self) -> Option<String> {
+        let credentials = read_credentials_file(&self.paths.credentials_path).ok()??;
+        safe_hub_url(&credentials.hub_url)
+    }
+
+    /// The tray "Open tinyBot" action: open the paired Hub address in the
+    /// default browser. It refuses anything but the validated saved address and
+    /// never goes through a shell.
+    pub fn open_hub_url(&self) -> Result<(), String> {
+        if !self.is_paired_now() {
+            return Err(
+                "This computer is not paired, so there is no tinyBot address to open. Pair it first."
+                    .to_string(),
+            );
+        }
+        let Some(url) = self.saved_hub_url() else {
+            return Err(
+                "The saved tinyBot address is not a valid http(s) address. Pair this computer again in the tinyBot web app."
+                    .to_string(),
+            );
+        };
+        self.url_opener.open(&url)
     }
 
     pub fn is_paused(&self) -> bool {
@@ -871,7 +915,8 @@ impl DesktopApp {
             Vec::new()
         };
         let paused = self.paused.load(Ordering::SeqCst);
-        let tray = build_tray_model(paired, paused, connected, &working_bots);
+        let hub_url = if paired { self.saved_hub_url() } else { None };
+        let tray = build_tray_model(paired, paused, connected, &working_bots, hub_url.as_deref());
         let settings = self.settings_view();
         let permissions: PermissionsView = self.screen_host.platform_permissions().into();
         let show_full_disk_access_step = self.platform == Platform::Macos

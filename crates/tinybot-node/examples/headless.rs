@@ -20,7 +20,9 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use tinybot_node::autostart::Autostart;
 use tinybot_node::desktop::{AppPaths, DesktopApp, DesktopAppConfig};
+use tinybot_node::hub_open::system_url_opener;
 use tinybot_node::identity::FileKeyStore;
+use tinybot_node::notify::NoopNotifier;
 use tinybot_node::picker::FolderPicker;
 use tinybot_node::proxy::ProxyMode;
 use tinybot_node::screen::{PermissionRequester, PermissionsSnapshot, ScreenHostConfig};
@@ -118,6 +120,9 @@ async fn main() {
         permission_requester: Some(Arc::new(NoPromptRequester)),
         autostart: Arc::new(NoAutostart),
         folder_picker: Arc::new(NoPicker),
+        // The rehearsal never posts notifications or opens a browser.
+        notifier: Arc::new(NoopNotifier),
+        url_opener: system_url_opener(),
         platform: tinybot_node::current_platform(),
         proxy_mode: ProxyMode::Direct,
         hostname: Some(hostname),

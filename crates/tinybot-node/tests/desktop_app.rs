@@ -19,9 +19,11 @@ use tinybot_node::clock::SystemClock;
 use tinybot_node::desktop::{
     AppPaths, BROKEN_SETTINGS_PREFIX, DesktopApp, DesktopAppConfig, read_paused_file,
 };
+use tinybot_node::hub_open::UrlOpener;
 use tinybot_node::identity::{
     FallbackKeyStore, FileKeyStore, KeyStore, KeyStoreError, NodeIdentity,
 };
+use tinybot_node::notify::{ActivityNotice, NoopNotifier, Notifier};
 use tinybot_node::pairing::PairedCredentials;
 use tinybot_node::permissions::settings::{
     AgentsSettings, CommandsSettings, FilesSettings, LimitsSettings, ScreenSettings, Settings,
@@ -186,6 +188,51 @@ impl FolderPicker for FakePicker {
     }
 }
 
+// ---- notification and opener fakes ----
+
+#[derive(Default)]
+struct RecordingNotifier {
+    notices: StdMutex<Vec<ActivityNotice>>,
+}
+
+impl RecordingNotifier {
+    fn notices(&self) -> Vec<ActivityNotice> {
+        self.notices.lock().expect("notices").clone()
+    }
+}
+
+impl Notifier for RecordingNotifier {
+    fn notify(&self, notice: &ActivityNotice) {
+        self.notices.lock().expect("notices").push(notice.clone());
+    }
+}
+
+#[derive(Default)]
+struct FakeUrlOpener {
+    opened: StdMutex<Vec<String>>,
+    error: StdMutex<Option<String>>,
+}
+
+impl FakeUrlOpener {
+    fn opened(&self) -> Vec<String> {
+        self.opened.lock().expect("opened").clone()
+    }
+
+    fn set_error(&self, error: Option<&str>) {
+        *self.error.lock().expect("opener error") = error.map(str::to_string);
+    }
+}
+
+impl UrlOpener for FakeUrlOpener {
+    fn open(&self, url: &str) -> Result<(), String> {
+        if let Some(error) = self.error.lock().expect("opener error").clone() {
+            return Err(error);
+        }
+        self.opened.lock().expect("opened").push(url.to_string());
+        Ok(())
+    }
+}
+
 // ---- test app configuration ----
 
 #[allow(clippy::too_many_arguments)]
@@ -197,7 +244,34 @@ fn test_config(
     autostart: Arc<FakeAutostart>,
     picker: Arc<FakePicker>,
     search_path: Option<OsString>,
+    screen_config: ScreenHostConfig,
+) -> DesktopAppConfig {
+    test_config_with(
+        paths,
+        key_store,
+        home,
+        requester,
+        autostart,
+        picker,
+        search_path,
+        screen_config,
+        Arc::new(NoopNotifier),
+        Arc::new(FakeUrlOpener::default()),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn test_config_with(
+    paths: AppPaths,
+    key_store: Arc<dyn KeyStore>,
+    home: PathBuf,
+    requester: Arc<FakeRequester>,
+    autostart: Arc<FakeAutostart>,
+    picker: Arc<FakePicker>,
+    search_path: Option<OsString>,
     mut screen_config: ScreenHostConfig,
+    notifier: Arc<dyn Notifier>,
+    url_opener: Arc<dyn UrlOpener>,
 ) -> DesktopAppConfig {
     screen_config.binary_path = Some(fake_driver().clone());
     screen_config.host_bundle_id = "ai.letsopen.tinybot.test".to_string();
@@ -215,6 +289,8 @@ fn test_config(
         permission_requester: Some(requester as Arc<dyn PermissionRequester>),
         autostart: autostart as Arc<dyn Autostart>,
         folder_picker: picker as Arc<dyn FolderPicker>,
+        notifier,
+        url_opener,
         platform: Platform::Macos,
         proxy_mode: ProxyMode::Direct,
         hostname: Some("testhost".to_string()),
@@ -2323,5 +2399,153 @@ async fn stale_key_attempt_does_not_stop_newer_node() {
         matches!(pong, Frame::Pong { .. }),
         "newer node connection must stay alive, got {pong:?}"
     );
+    app.shutdown().await;
+}
+
+// ---- tray "Open tinyBot" and bot activity notices (v7 §5.1) ----
+
+fn write_credentials_with_hub(paths: &AppPaths, hub_url: &str, ws_url: String) {
+    let credentials = PairedCredentials {
+        machine_id: "m_test".to_string(),
+        hub_id: "hub_main".to_string(),
+        hub_url: hub_url.to_string(),
+        ws_url,
+        hostname: "testhost".to_string(),
+    };
+    fs::create_dir_all(&paths.config_dir).expect("config dir");
+    fs::write(
+        &paths.credentials_path,
+        serde_json::to_vec_pretty(&credentials).expect("credentials json"),
+    )
+    .expect("write credentials");
+}
+
+#[tokio::test]
+async fn open_tinybot_item_follows_pairing_and_the_saved_hub_address() {
+    let (_temp, paths, home, _project, fake_bin, control_dir) = create_paths("open-hub");
+    let key_store = Arc::new(FileKeyStore::new(paths.config_dir.join("node.key")));
+    write_pairing(&paths, &key_store, "ws://127.0.0.1:9/ws/node".to_string());
+    let make_config = |opener: Arc<FakeUrlOpener>| {
+        test_config_with(
+            paths.clone(),
+            key_store.clone(),
+            home.clone(),
+            FakeRequester::granted(),
+            FakeAutostart::new(),
+            FakePicker::new(),
+            Some(default_search_path(&fake_bin)),
+            ScreenHostConfig::new(None, "ai.letsopen.tinybot.test")
+                .with_isolated_home_dir(control_dir.clone()),
+            Arc::new(NoopNotifier),
+            opener,
+        )
+    };
+
+    // Paired with the saved address: the item is enabled and opens that address.
+    let opener = Arc::new(FakeUrlOpener::default());
+    let app = DesktopApp::new(make_config(Arc::clone(&opener)));
+    app.begin_start().expect("begin start");
+    let model = app.tray_model();
+    assert!(model.open_enabled, "paired machine must offer Open tinyBot");
+    app.open_hub_url().expect("open saved hub address");
+    assert_eq!(opener.opened(), vec!["http://127.0.0.1:9/".to_string()]);
+
+    // A browser that cannot start reports back instead of being swallowed.
+    opener.set_error(Some("no browser is available"));
+    let err = app.open_hub_url().expect_err("opener failure is reported");
+    assert!(err.contains("no browser is available"), "{err}");
+    opener.set_error(None);
+
+    // An unpaired computer has no address to open and a disabled item.
+    fs::remove_file(&paths.credentials_path).expect("remove credentials");
+    let unpaired = DesktopApp::new(make_config(Arc::clone(&opener)));
+    unpaired.begin_start().expect("begin start");
+    assert!(!unpaired.tray_model().open_enabled);
+    let err = unpaired.open_hub_url().expect_err("must refuse");
+    assert!(err.contains("not paired"), "{err}");
+
+    // A hand-edited address that is not a plain http(s) URL is refused.
+    write_credentials_with_hub(
+        &paths,
+        "javascript:alert(1)",
+        "ws://127.0.0.1:9/ws/node".into(),
+    );
+    let broken = DesktopApp::new(make_config(Arc::clone(&opener)));
+    broken.begin_start().expect("begin start");
+    assert!(!broken.tray_model().open_enabled);
+    let err = broken.open_hub_url().expect_err("must refuse");
+    assert!(err.contains("not a valid http(s) address"), "{err}");
+    assert_eq!(
+        opener.opened().len(),
+        1,
+        "no browser may be started for a bad address"
+    );
+    unpaired.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_first_allowed_call_raises_one_bot_activity_notice() {
+    let (_temp, paths, home, project, fake_bin, control_dir) = create_paths("activity-notice");
+    let key_store = Arc::new(FileKeyStore::new(paths.config_dir.join("node.key")));
+    write_settings_atomic(&paths.settings_path, &Settings::default()).expect("write settings");
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+    let ws_port = listener.local_addr().expect("addr").port();
+    write_pairing(
+        &paths,
+        &key_store,
+        format!("ws://127.0.0.1:{ws_port}/ws/node"),
+    );
+    let notifier = Arc::new(RecordingNotifier::default());
+    let app = DesktopApp::new(test_config_with(
+        paths.clone(),
+        key_store,
+        home,
+        FakeRequester::granted(),
+        FakeAutostart::new(),
+        FakePicker::new(),
+        Some(default_search_path(&fake_bin)),
+        ScreenHostConfig::new(None, "ai.letsopen.tinybot.test")
+            .with_isolated_home_dir(control_dir.clone()),
+        Arc::clone(&notifier) as Arc<dyn Notifier>,
+        Arc::new(FakeUrlOpener::default()),
+    ));
+    app.start().await.expect("start");
+    let (mut ws, _status) = accept_handshake(&listener, "m_test", "hub_main", "n_notice").await;
+
+    send_frame(
+        &mut ws,
+        &call_frame_named(
+            "m_test",
+            "run:first",
+            "bot_pip",
+            Some("Pip"),
+            "fs_write",
+            json!({"path": project.join("first.txt").to_string_lossy(), "content": "one"}),
+        ),
+    )
+    .await;
+    let results = wait_for_results(&mut ws, &["run:first"], Duration::from_secs(3)).await;
+    assert_eq!(results[0].1, ResultStatus::Ok, "first call: {results:?}");
+    let notices = notifier.notices();
+    assert_eq!(notices.len(), 1, "one notice after the first call");
+    assert_eq!(notices[0].title, "tinyBot");
+    assert_eq!(notices[0].body, "Pip is using this computer");
+
+    // A second call inside the idle window stays quiet.
+    send_frame(
+        &mut ws,
+        &call_frame_named(
+            "m_test",
+            "run:second",
+            "bot_sunny",
+            Some("Sunny"),
+            "fs_write",
+            json!({"path": project.join("second.txt").to_string_lossy(), "content": "two"}),
+        ),
+    )
+    .await;
+    let results = wait_for_results(&mut ws, &["run:second"], Duration::from_secs(3)).await;
+    assert_eq!(results[0].1, ResultStatus::Ok, "second call: {results:?}");
+    assert_eq!(notifier.notices().len(), 1, "one notice per idle period");
     app.shutdown().await;
 }
