@@ -6,6 +6,7 @@
   const sectionCache = new Map();
   let state = null;
   let busy = false;
+  let stopping = false;
   let statusTimer = null;
   let noticesLoaded = false;
   let showAllFolders = false;
@@ -135,10 +136,12 @@
   function updateButtons() {
     const paired = Boolean(state && state.paired);
     const paused = Boolean(state && state.paused);
-    $("stopBtn").disabled = busy || !paired || paused;
+    // Stop must stay usable while Unpair or Pair waits on the keychain.
+    $("stopBtn").disabled = !state || paused || stopping || (!paired && !busy);
     $("resumeBtn").disabled = busy || !paused;
     $("pairBtn").disabled = busy;
     $("unpairBtn").disabled = busy;
+    $("retryKeyBtn").disabled = busy;
     $("addFolderBtn").disabled = busy;
     $("folderToggleBtn").disabled = busy;
     $("addCommandBtn").disabled = busy;
@@ -190,6 +193,7 @@
       paired: state.paired,
       paused: state.paused,
       connected: state.connected,
+      key_status: state.key_status,
       tray_state: state.tray_state,
       tray_text: state.tray_text,
       tray_detail: state.tray_detail,
@@ -198,11 +202,18 @@
     if (!sectionChanged("header", data)) return;
     const pill = $("statusPill");
     let text = state.tray_text || "Loading…";
-    if (state.tray_state === "working" && state.working_bots && state.working_bots.length) {
+    let pillState = state.tray_state || "";
+    if (state.paired && state.key_status === "pending") {
+      text = state.paused ? "Paused · waiting for keychain access" : "Waiting for keychain access";
+      pillState = "offline";
+    } else if (state.paired && state.key_status === "unavailable") {
+      text = "Key unavailable";
+      pillState = "unavailable";
+    } else if (state.tray_state === "working" && state.working_bots && state.working_bots.length) {
       text = `Working: ${state.working_bots.join(", ")}`;
     }
     pill.textContent = text;
-    pill.className = `pill status ${state.tray_state || ""}`.trim();
+    pill.className = `pill status ${pillState}`.trim();
   }
 
   function renderConnection() {
@@ -213,12 +224,17 @@
       hostname: state.hostname,
       paused: state.paused,
       connected: state.connected,
+      key_status: state.key_status,
+      key_error: state.key_error,
       tray_text: state.tray_text,
       working_bots: state.working_bots,
     };
     if (!sectionChanged("connection", data)) return;
     const pairPane = $("pairPane");
     const pairedPane = $("pairedPane");
+    const notice = $("keyNotice");
+    const noticeText = $("keyNoticeText");
+    const retry = $("retryKeyBtn");
     if (state.paired) {
       pairPane.hidden = true;
       pairedPane.hidden = false;
@@ -226,13 +242,41 @@
       const computer = [state.hostname, state.machine_id].filter(Boolean).join(" · ");
       $("pairedMachine").textContent = computer || "—";
       let statusText = state.tray_text || "Online";
-      if (state.tray_state === "working" && state.working_bots && state.working_bots.length) {
+      if (state.key_status === "pending") {
+        statusText = "Waiting for keychain access";
+      } else if (state.key_status === "unavailable") {
+        statusText = "Key unavailable";
+      } else if (state.tray_state === "working" && state.working_bots && state.working_bots.length) {
         statusText = `Working: ${state.working_bots.join(", ")}`;
       }
       $("pairedStatus").textContent = statusText;
+      notice.title = state.key_error || "";
+      if (state.key_status === "pending") {
+        notice.hidden = false;
+        notice.className = "banner info";
+        notice.setAttribute("role", "status");
+        noticeText.textContent =
+          "Waiting for keychain access. Answer the macOS dialog to connect.";
+        retry.hidden = true;
+      } else if (state.key_status === "unavailable") {
+        notice.hidden = false;
+        notice.className = "banner error";
+        notice.setAttribute("role", "alert");
+        noticeText.textContent =
+          "This computer can't connect because its key isn't available. Allow keychain access if asked, then Retry, or Unpair.";
+        retry.hidden = false;
+      } else {
+        notice.hidden = true;
+        notice.className = "banner";
+        noticeText.textContent = "";
+        notice.title = "";
+        retry.hidden = true;
+      }
     } else {
       pairPane.hidden = false;
       pairedPane.hidden = true;
+      notice.hidden = true;
+      retry.hidden = true;
     }
   }
 
@@ -627,8 +671,19 @@
       })();
     });
 
-    $("stopBtn").addEventListener("click", () => {
+    $("retryKeyBtn").addEventListener("click", () => {
       void withBusy(async () => {
+        const updated = await invoke("retry_key");
+        applyState(updated);
+      });
+    });
+
+    $("stopBtn").addEventListener("click", () => {
+      if (stopping || !state || state.paused) return;
+      stopping = true;
+      clearError();
+      updateButtons();
+      void (async () => {
         try {
           const updated = await invoke("stop");
           applyState(updated);
@@ -640,8 +695,11 @@
             applyState(await invoke("get_state"));
           } catch (_) {}
           handleActionError(err);
+        } finally {
+          stopping = false;
+          updateButtons();
         }
-      });
+      })();
     });
 
     $("resumeBtn").addEventListener("click", () => {

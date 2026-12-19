@@ -118,20 +118,40 @@ impl DesktopNodeHandle {
     /// If either is absent, returns an unpaired handle with no network task.
     pub async fn start(config: ServiceConfig) -> Result<Self, ServiceError> {
         let Some(credentials) = read_credentials_file(&config.credentials_path)? else {
-            return Ok(Self {
-                inner: None,
-                credentials: None,
-                metrics: None,
-            });
+            return Ok(Self::unpaired());
         };
         let Some(key_bytes) = config.key_store.load_private_key()? else {
-            return Ok(Self {
-                inner: None,
-                credentials: None,
-                metrics: None,
-            });
+            return Ok(Self::unpaired());
         };
         let identity = NodeIdentity::from_private_bytes(&key_bytes);
+        Ok(Self::start_with_loaded(config, credentials, identity))
+    }
+
+    /// Start using an identity already read by the caller, so the key store is
+    /// not touched a second time (and cannot block or prompt again).
+    pub async fn start_with_identity(
+        config: ServiceConfig,
+        identity: NodeIdentity,
+    ) -> Result<Self, ServiceError> {
+        let Some(credentials) = read_credentials_file(&config.credentials_path)? else {
+            return Ok(Self::unpaired());
+        };
+        Ok(Self::start_with_loaded(config, credentials, identity))
+    }
+
+    fn unpaired() -> Self {
+        Self {
+            inner: None,
+            credentials: None,
+            metrics: None,
+        }
+    }
+
+    fn start_with_loaded(
+        config: ServiceConfig,
+        credentials: PairedCredentials,
+        identity: NodeIdentity,
+    ) -> Self {
         let mut node_config = NodeConfig::new(
             credentials.machine_id.clone(),
             credentials.hub_id.clone(),
@@ -150,11 +170,11 @@ impl DesktopNodeHandle {
             config.key_store,
         );
         let metrics = Some(handle.metrics());
-        Ok(Self {
+        Self {
             inner: Some(handle),
             credentials: Some(credentials),
             metrics,
-        })
+        }
     }
 
     pub fn is_paired(&self) -> bool {

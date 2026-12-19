@@ -304,8 +304,12 @@ impl KeyStore for FallbackKeyStore {
     fn store_private_key(&self, key: &[u8; PRIVATE_KEY_LEN]) -> Result<(), KeyStoreError> {
         match self.primary.store_private_key(key) {
             Ok(()) => {
-                // If a previous fallback copy exists, remove it so there is one copy.
-                let _ = self.fallback.delete_private_key();
+                // If a previous fallback copy cannot be removed, overwrite it
+                // with the new key: load prefers the file, so a leftover old
+                // file key must never beat the new primary key.
+                if self.fallback.delete_private_key().is_err() {
+                    self.fallback.store_private_key(key)?;
+                }
                 Ok(())
             }
             Err(_) => self.fallback.store_private_key(key),
@@ -313,16 +317,30 @@ impl KeyStore for FallbackKeyStore {
     }
 
     fn load_private_key(&self) -> Result<Option<[u8; PRIVATE_KEY_LEN]>, KeyStoreError> {
-        match self.primary.load_private_key() {
+        // The file is written only when the primary failed, so when both exist
+        // it belongs to the current pairing (for example after re-pairing while
+        // the keychain was denied and a later launch can read the old keychain
+        // entry again). Prefer it and avoid prompting the primary at all.
+        match self.fallback.load_private_key() {
             Ok(Some(key)) => Ok(Some(key)),
-            Ok(None) | Err(_) => self.fallback.load_private_key(),
+            Ok(None) => self.primary.load_private_key(),
+            // A readable fallback file that cannot be parsed is still the
+            // current pairing's storage; never fall back to a stale primary.
+            Err(err) => Err(err),
         }
     }
 
     fn delete_private_key(&self) -> Result<(), KeyStoreError> {
         let primary_result = self.primary.delete_private_key();
         let fallback_result = self.fallback.delete_private_key();
-        primary_result.and(fallback_result)
+        match (primary_result, fallback_result) {
+            (_, Err(err)) => Err(err),
+            // A denied keychain deletion must not block clearing local
+            // credentials; the next successful store overwrites the old
+            // keychain entry, and a fallback key always takes precedence.
+            (Err(_), Ok(())) => Ok(()),
+            (Ok(()), Ok(())) => Ok(()),
+        }
     }
 }
 
@@ -456,5 +474,193 @@ mod tests {
         assert_eq!(empty, compute_tools_hash(&[]));
         assert!(empty.starts_with("sha256:"));
         assert_eq!(empty.len(), 7 + 64);
+    }
+    #[derive(Debug, Default)]
+    struct SwitchableStore {
+        key: Mutex<Option<[u8; PRIVATE_KEY_LEN]>>,
+        fail: std::sync::atomic::AtomicBool,
+    }
+
+    impl SwitchableStore {
+        fn with_key(key: [u8; PRIVATE_KEY_LEN]) -> Self {
+            Self {
+                key: Mutex::new(Some(key)),
+                fail: std::sync::atomic::AtomicBool::new(false),
+            }
+        }
+
+        fn set_fail(&self, fail: bool) {
+            self.fail.store(fail, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn key(&self) -> Option<[u8; PRIVATE_KEY_LEN]> {
+            *self.key.lock().expect("key")
+        }
+    }
+
+    impl KeyStore for SwitchableStore {
+        fn store_private_key(&self, key: &[u8; PRIVATE_KEY_LEN]) -> Result<(), KeyStoreError> {
+            if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(KeyStoreError::Keychain("denied".to_string()));
+            }
+            *self.key.lock().expect("key") = Some(*key);
+            Ok(())
+        }
+
+        fn load_private_key(&self) -> Result<Option<[u8; PRIVATE_KEY_LEN]>, KeyStoreError> {
+            if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(KeyStoreError::Keychain("denied".to_string()));
+            }
+            Ok(*self.key.lock().expect("key"))
+        }
+
+        fn delete_private_key(&self) -> Result<(), KeyStoreError> {
+            if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(KeyStoreError::Keychain("denied".to_string()));
+            }
+            *self.key.lock().expect("key") = None;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn fallback_store_prefers_current_file_key_over_stale_primary_key() {
+        let old_key = [1u8; PRIVATE_KEY_LEN];
+        let new_key = [2u8; PRIVATE_KEY_LEN];
+        let primary = Arc::new(SwitchableStore::with_key(old_key));
+        let fallback = Arc::new(MemoryKeyStore::new());
+        let store = FallbackKeyStore::new(primary.clone(), fallback);
+        fallback_check(&store, &primary, old_key);
+
+        primary.set_fail(true);
+        store.store_private_key(&new_key).expect("fallback store");
+
+        // The denied primary now becomes readable again and still holds the old
+        // key; the current pairing's fallback key must win.
+        primary.set_fail(false);
+        assert_eq!(store.load_private_key().expect("load"), Some(new_key));
+        assert_eq!(primary.key(), Some(old_key));
+    }
+
+    fn fallback_check(
+        store: &FallbackKeyStore,
+        primary: &SwitchableStore,
+        expected: [u8; PRIVATE_KEY_LEN],
+    ) {
+        assert_eq!(store.load_private_key().expect("load"), Some(expected));
+        assert_eq!(primary.key(), Some(expected));
+    }
+
+    #[test]
+    fn fallback_store_old_install_uses_primary_without_migration_and_clears_on_store() {
+        let key = [3u8; PRIVATE_KEY_LEN];
+        let primary = Arc::new(SwitchableStore::with_key(key));
+        let fallback = Arc::new(MemoryKeyStore::new());
+        let store = FallbackKeyStore::new(primary.clone(), fallback.clone());
+        assert_eq!(store.load_private_key().expect("load"), Some(key));
+        assert!(!fallback.contains_key());
+
+        primary.set_fail(true);
+        let replacement = [4u8; PRIVATE_KEY_LEN];
+        store.store_private_key(&replacement).expect("fallback");
+        assert!(fallback.contains_key());
+        primary.set_fail(false);
+        store.store_private_key(&replacement).expect("primary");
+        assert!(
+            !fallback.contains_key(),
+            "primary store removes fallback copy"
+        );
+    }
+
+    #[test]
+    fn fallback_store_delete_clears_file_even_when_primary_denies_and_load_reports_denial() {
+        let key = [5u8; PRIVATE_KEY_LEN];
+        let primary = Arc::new(SwitchableStore::with_key(key));
+        let fallback = Arc::new(MemoryKeyStore::new());
+        let store = FallbackKeyStore::new(primary.clone(), fallback.clone());
+
+        primary.set_fail(true);
+        assert!(store.load_private_key().is_err(), "denial is reported");
+        fallback.store_private_key(&key).expect("fallback key");
+        assert_eq!(store.load_private_key().expect("load"), Some(key));
+        store
+            .delete_private_key()
+            .expect("delete tolerates denied primary");
+        assert!(!fallback.contains_key());
+        assert_eq!(primary.key(), Some(key), "primary deletion was denied");
+        assert!(store.load_private_key().is_err());
+    }
+
+    #[derive(Debug, Default)]
+    struct DeleteFailsStore {
+        key: Mutex<Option<[u8; PRIVATE_KEY_LEN]>>,
+        fail_store: std::sync::atomic::AtomicBool,
+    }
+
+    impl DeleteFailsStore {
+        fn with_key(key: [u8; PRIVATE_KEY_LEN]) -> Self {
+            Self {
+                key: Mutex::new(Some(key)),
+                fail_store: std::sync::atomic::AtomicBool::new(false),
+            }
+        }
+
+        fn set_fail_store(&self, fail: bool) {
+            self.fail_store
+                .store(fail, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn key(&self) -> Option<[u8; PRIVATE_KEY_LEN]> {
+            *self.key.lock().expect("key")
+        }
+    }
+
+    impl KeyStore for DeleteFailsStore {
+        fn store_private_key(&self, key: &[u8; PRIVATE_KEY_LEN]) -> Result<(), KeyStoreError> {
+            if self.fail_store.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(KeyStoreError::Io(std::io::Error::other("store failed")));
+            }
+            *self.key.lock().expect("key") = Some(*key);
+            Ok(())
+        }
+
+        fn load_private_key(&self) -> Result<Option<[u8; PRIVATE_KEY_LEN]>, KeyStoreError> {
+            Ok(*self.key.lock().expect("key"))
+        }
+
+        fn delete_private_key(&self) -> Result<(), KeyStoreError> {
+            Err(KeyStoreError::Io(std::io::Error::other(
+                "fallback delete failed",
+            )))
+        }
+    }
+
+    #[test]
+    fn fallback_store_overwrites_file_when_primary_succeeds_but_file_delete_fails() {
+        let old_key = [6u8; PRIVATE_KEY_LEN];
+        let new_key = [7u8; PRIVATE_KEY_LEN];
+        let primary = Arc::new(SwitchableStore::default());
+        let fallback = Arc::new(DeleteFailsStore::with_key(old_key));
+        let store = FallbackKeyStore::new(primary.clone(), fallback.clone());
+
+        store
+            .store_private_key(&new_key)
+            .expect("overwrite fallback");
+        assert_eq!(fallback.key(), Some(new_key));
+        assert_eq!(primary.key(), Some(new_key));
+        assert_eq!(store.load_private_key().expect("load"), Some(new_key));
+    }
+
+    #[test]
+    fn fallback_store_reports_error_when_stale_file_cannot_be_deleted_or_overwritten() {
+        let old_key = [8u8; PRIVATE_KEY_LEN];
+        let new_key = [9u8; PRIVATE_KEY_LEN];
+        let primary = Arc::new(SwitchableStore::default());
+        let fallback = Arc::new(DeleteFailsStore::with_key(old_key));
+        fallback.set_fail_store(true);
+        let store = FallbackKeyStore::new(primary, fallback);
+
+        assert!(store.store_private_key(&new_key).is_err());
+        assert_eq!(store.load_private_key().expect("load"), Some(old_key));
     }
 }
