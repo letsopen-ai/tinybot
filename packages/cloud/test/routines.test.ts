@@ -6,7 +6,12 @@ import type {
   ApiHistory,
   ApiRoutine,
   ApiRoutineSchedule,
+  CallFrame,
+  Frame,
+  StatusFrame,
+  ToolDescriptor,
 } from "@tinybot/protocol";
+import { parseFrameJson, serializeFrame } from "@tinybot/protocol";
 import { handleApi } from "../src/api/index";
 import type { BotDO } from "../src/bot-do";
 import type { HubDO } from "../src/hub-do";
@@ -14,6 +19,7 @@ import type { Env } from "../src/env";
 import { HubStore } from "../src/hub/store";
 import { buildSystemPrompt } from "../src/bot/system-prompt";
 import { RoutineScheduler } from "../src/routines/scheduler";
+import { handleMachinePublic } from "../src/machines";
 import {
   describeRoutineSchedule,
   nextRoutineRun,
@@ -21,8 +27,9 @@ import {
   normalizeRoutineSchedule,
   zonedLocalToUtc,
   formatLocalDateTime,
+  routineToolText,
 } from "../src/routines";
-import { hubStub } from "./helpers";
+import { addActiveMachine, hubStub } from "./helpers";
 
 interface BotRpc {
   configureTestModel(input?: unknown): Promise<void>;
@@ -142,6 +149,152 @@ async function waitForRoutineOutcome(
     const routine = await hub.getRoutine(routineId);
     return routine?.lastOutcome === outcome;
   });
+}
+
+async function generateIdentity(): Promise<{ privateKey: CryptoKey; pubkey: string }> {
+  const keyPair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
+    "sign",
+    "verify",
+  ])) as CryptoKeyPair;
+  const rawPub = new Uint8Array(
+    (await crypto.subtle.exportKey("raw", keyPair.publicKey)) as ArrayBuffer,
+  );
+  let binary = "";
+  for (const byte of rawPub) binary += String.fromCharCode(byte);
+  const pubkey = btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  return { privateKey: keyPair.privateKey, pubkey };
+}
+
+async function signChallenge(
+  privateKey: CryptoKey,
+  nonce: string,
+  machineId: string,
+  hubId: string,
+): Promise<string> {
+  const payload = new TextEncoder().encode(`${nonce}${machineId}${hubId}`);
+  const signature = await crypto.subtle.sign("Ed25519", privateKey, payload);
+  let binary = "";
+  for (const byte of new Uint8Array(signature)) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+class RoutineTestNode {
+  readonly frames: Frame[] = [];
+  readonly calls: CallFrame[] = [];
+  readonly #waiters: Array<(frame: Frame) => void> = [];
+  readonly #queue: Frame[] = [];
+
+  constructor(readonly ws: WebSocket) {
+    ws.accept();
+    ws.addEventListener("message", (event) => {
+      const text =
+        typeof event.data === "string"
+          ? event.data
+          : new TextDecoder().decode(event.data as ArrayBuffer);
+      const frame = parseFrameJson(text);
+      this.frames.push(frame);
+      if (frame.t === "call") {
+        this.calls.push(frame);
+        this.result(frame);
+        return;
+      }
+      const waiter = this.#waiters.shift();
+      if (waiter) waiter(frame);
+      else this.#queue.push(frame);
+    });
+  }
+
+  send(frame: Frame): void {
+    this.ws.send(serializeFrame(frame));
+  }
+
+  nextFrame(timeoutMs = 3000): Promise<Frame> {
+    const queued = this.#queue.shift();
+    if (queued) return Promise.resolve(queued);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("timed out waiting for frame")), timeoutMs);
+      this.#waiters.push((frame) => {
+        clearTimeout(timer);
+        resolve(frame);
+      });
+    });
+  }
+
+  result(frame: CallFrame): void {
+    this.send({
+      t: "result",
+      m: frame.m,
+      id: frame.id,
+      status: "ok",
+      ms: 1,
+      mcp: {
+        jsonrpc: "2.0",
+        id: frame.id,
+        result: { content: [{ type: "text", text: "online computer ran the step" }] },
+      },
+    });
+  }
+
+  close(): void {
+    try {
+      this.ws.close(1000, "test_done");
+    } catch {
+      // Already closed.
+    }
+  }
+}
+
+async function connectTestNode(
+  identity: { privateKey: CryptoKey; pubkey: string },
+  machineId: string,
+  tools: ToolDescriptor[],
+): Promise<RoutineTestNode> {
+  const response = await handleMachinePublic(
+    new Request("https://tinybot.test/ws/node", { headers: { Upgrade: "websocket" } }),
+    env as unknown as Env,
+  );
+  expect(response?.status).toBe(101);
+  const node = new RoutineTestNode(response!.webSocket!);
+  node.send({
+    t: "hello",
+    m: machineId,
+    hub_id: "hub_main",
+    platform: "macos",
+    node_version: "0.1.0",
+  });
+  const challenge = await node.nextFrame();
+  if (challenge.t !== "challenge") throw new Error("expected challenge");
+  node.send({
+    t: "auth",
+    sig: await signChallenge(identity.privateKey, challenge.nonce, machineId, "hub_main"),
+  });
+  const status: StatusFrame = {
+    t: "status",
+    m: machineId,
+    paused: false,
+    tools_hash: "sha256:routine-test",
+    tools,
+  };
+  node.send(status);
+  const hub = hubStub("hub");
+  await waitUntil(async () => (await hub.getMachineInfo(machineId))?.online === true);
+  return node;
+}
+
+function fsReadTool(): ToolDescriptor {
+  return {
+    def: {
+      name: "fs_read",
+      description: "Read a file.",
+      inputSchema: {
+        type: "object",
+        properties: { path: { type: "string" } },
+        required: ["path"],
+      },
+    },
+    kind: "fs",
+    readonly: true,
+  };
 }
 
 beforeEach(async () => {
@@ -405,6 +558,109 @@ describe("routines in workerd with the fake model and controlled time", () => {
       "user",
       "assistant",
     ]);
+  });
+
+  it("records an offline computer as skipped_machine_offline and never duplicates it on retry", async () => {
+    const s = await setupBot("offline_step");
+    const offlineIdentity = await generateIdentity();
+    const onlineIdentity = await generateIdentity();
+    const offline = await addActiveMachine(s.hub, {
+      id: "m_offline_step",
+      name: "mac-mini",
+      pubkey: offlineIdentity.pubkey,
+    });
+    const online = await addActiveMachine(s.hub, {
+      id: "m_online_step",
+      name: "studio",
+      pubkey: onlineIdentity.pubkey,
+    });
+    const offlineNode = await connectTestNode(offlineIdentity, offline.id, [fsReadTool()]);
+    const node = await connectTestNode(onlineIdentity, online.id, [fsReadTool()]);
+    offlineNode.close();
+    await waitUntil(async () => (await s.hub.getMachineInfo(offline.id))?.online === false);
+    const due = Date.parse("2026-12-18T08:00:00Z");
+    await s.hub.setTestNow(T0);
+    const routine = await createRoutine(s.hub, s.botId, {
+      name: "Offline step",
+      prompt: "Read the note on the usual computer.",
+    });
+    await s.stub.scriptTurns([
+      {
+        kind: "toolCall",
+        name: "fs_read",
+        args: { machine: offline.name, path: "~/note.txt" },
+        id: "call_offline_step_1",
+      },
+      {
+        kind: "toolCall",
+        name: "fs_read",
+        args: { machine: online.name, path: "~/note.txt" },
+        id: "call_online_step_1",
+      },
+      { kind: "text", text: "Read the note on the computer that was online." },
+    ]);
+
+    await s.hub.setTestNow(due);
+    await fireAlarm(s.hub);
+    await waitForRoutineOutcome(s.hub, routine.id, "skipped_machine_offline");
+
+    const after = (await s.hub.getRoutine(routine.id))!;
+    expect(after.lastOutcome).toBe("skipped_machine_offline");
+    expect(after.lastReason).toBe(`${offline.name} was offline`);
+    expect(routineToolText(after)).toContain(
+      `finished, but ${offline.name} was offline`,
+    );
+    // The online computer's step still ran, and the run finished its reply.
+    expect(node.calls).toHaveLength(1);
+    const session = (await s.hub.getSession(after.sessionId!))!;
+    const history = await s.stub.getHistory(s.botId, session);
+    expect(history.messages.at(-1)?.text).toBe(
+      "Read the note on the computer that was online.",
+    );
+
+    const skipped = (await s.stub.getToolCalls(s.botId)).filter(
+      (call) => call.status === "skipped_machine_offline",
+    );
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0]).toMatchObject({
+      tool_name: "fs_read",
+      machine_name: offline.name,
+      status: "skipped_machine_offline",
+    });
+    expect(skipped[0]!.output).toContain(`Computer '${offline.name}' is offline`);
+    expect(skipped[0]!.output).toContain("Nothing was queued");
+    const runId = skipped[0]!.run_id!;
+    const actions = await s.hub.listActions({ runId });
+    expect(actions).toMatchObject([
+      {
+        callId: `${runId}:call_offline_step_1`,
+        origin: "routine",
+        machineId: offline.id,
+        toolName: "fs_read",
+        status: "skipped_machine_offline",
+      },
+    ]);
+
+    // Retry the occurrence after a restart: the Bot DO reuses the accepted run,
+    // so the skipped step is not recorded a second time.
+    await runInDurableObject(s.hub as never, (_instance, state) => {
+      state.storage.sql.exec("DELETE FROM routine_occurrences");
+    });
+    await s.hub.updateRoutine(routine.id, { nextRunAt: due });
+    await s.stub.scriptTurns([{ kind: "text", text: "Must not run again." }]);
+    await evictDurableObject(s.raw as never);
+    await fireAlarm(s.hub);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+
+    const afterRetry = (await s.stub.getToolCalls(s.botId)).filter(
+      (call) => call.status === "skipped_machine_offline",
+    );
+    expect(afterRetry).toHaveLength(1);
+    expect(await s.hub.listActions({ runId })).toHaveLength(1);
+    expect((await s.hub.getRoutine(routine.id))!.lastOutcome).toBe(
+      "skipped_machine_offline",
+    );
+    node.close();
   });
 
   it("never runs a duplicate occurrence twice, including after a simulated Hub restart", async () => {

@@ -61,6 +61,18 @@ export interface BrokerHub {
     updatedAt?: number;
   }): Promise<UsageMarkRecord>;
   clearUsageMark(machineId: string, botId: string, runId?: string): Promise<boolean>;
+  createAction(input: {
+    callId: string;
+    runId: string;
+    botId: string;
+    machineId: string;
+    origin: "chat" | "routine";
+    toolName: string;
+    status: string;
+    durationMs?: number | null;
+    resultJson?: string | null;
+    createdAt?: number;
+  }): Promise<unknown>;
 }
 
 export const BROKER_EXTENSION_NAME = "tinybot-machines";
@@ -869,7 +881,17 @@ export class MachineBroker {
           target.name,
           liveInfo.lastSeen ?? target.lastSeen,
         );
-        this.#recordFinished(runId, api.callId, toolName, target.name, "error", text);
+        if (run?.origin === "routine") {
+          await this.#recordSkippedAction(prepared, runId, toolKey, toolName, target.id, target.name);
+        }
+        this.#recordFinished(
+          runId,
+          api.callId,
+          toolName,
+          target.name,
+          run?.origin === "routine" ? "skipped_machine_offline" : "error",
+          text,
+        );
         return { isError: true, output: [{ type: "text", text }] };
       }
       if (liveInfo.paused) {
@@ -958,12 +980,21 @@ export class MachineBroker {
       }
 
       const formatted = await this.#formatResult(prepared, target, result, deadlineMs, control.aborted);
+      const skippedOffline =
+        !result.ok && result.code === "machine_offline" && run?.origin === "routine";
+      if (skippedOffline) {
+        await this.#recordSkippedAction(prepared, runId, toolKey, toolName, target.id, target.name);
+      }
       this.#recordFinished(
         runId,
         api.callId,
         toolName,
         target.name,
-        formatted.isError ? "error" : "finished",
+        skippedOffline
+          ? "skipped_machine_offline"
+          : formatted.isError
+            ? "error"
+            : "finished",
         summarizeForHistory(formatted.output),
       );
       return {
@@ -978,12 +1009,37 @@ export class MachineBroker {
     }
   }
 
+  async #recordSkippedAction(
+    prepared: PreparedRun,
+    runId: string,
+    toolKey: string,
+    toolName: string,
+    machineId: string,
+    machineName: string,
+  ): Promise<void> {
+    try {
+      await this.#hub.createAction({
+        callId: toolKey,
+        runId,
+        botId: prepared.botId,
+        machineId,
+        origin: "routine",
+        toolName,
+        status: "skipped_machine_offline",
+        resultJson: JSON.stringify({ machineName }),
+      });
+    } catch {
+      // The tool call record above still names the computer if the Hub cannot
+      // write the action row.
+    }
+  }
+
   #recordFinished(
     runId: string,
     callId: string,
     toolName: string,
     machineName: string | undefined,
-    status: "finished" | "error",
+    status: "finished" | "error" | "skipped_machine_offline",
     output: string,
   ): void {
     this.#deps.recordToolCall({
