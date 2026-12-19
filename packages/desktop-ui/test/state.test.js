@@ -1,0 +1,358 @@
+import { describe, expect, it } from "vitest";
+import {
+  activityBotLine,
+  activityGroups,
+  activityIcon,
+  activityLabel,
+  activityReason,
+  dayLabel,
+  joinNames,
+  missingScreenPermissions,
+  panelState,
+  settingValue,
+  tileStatus,
+} from "../../../crates/tinybot-node/ui/state.js";
+import { settings, snapshot } from "./fixtures.js";
+
+const ids = (panel) => panel.actions.map((action) => action.id);
+
+describe("left panel state", () => {
+  it("starts neutral while loading", () => {
+    const panel = panelState(null);
+    expect(panel.tone).toBe("neutral");
+    expect(panel.headline).toBe("Starting…");
+    expect(panel.actions).toEqual([]);
+    expect(panel.showTiles).toBe(false);
+  });
+
+  it("puts the Full Disk Access step first, in apricot", () => {
+    const panel = panelState(
+      snapshot({ paired: false, show_full_disk_access_step: true })
+    );
+    expect(panel.tone).toBe("apricot");
+    expect(panel.view).toBe("fda");
+    expect(ids(panel)).toEqual(["open_fda"]);
+    expect(panel.showTiles).toBe(false);
+  });
+
+  it("is neutral and unpaired before pairing", () => {
+    const panel = panelState(snapshot({ paired: false }), { busy: false });
+    expect(panel.tone).toBe("neutral");
+    expect(panel.headline).toBe("Connect this Mac.");
+    expect(panel.showTiles).toBe(false);
+    expect(panel.view).toBe("pair");
+    expect(ids(panel)).toEqual([]);
+  });
+
+  it("keeps Stop usable while pairing waits on the keychain", () => {
+    const panel = panelState(snapshot({ paired: false }), { busy: true });
+    expect(ids(panel)).toEqual(["stop"]);
+    expect(panel.actions[0].primary).toBe(true);
+  });
+
+  it("asks for keychain access in apricot and keeps Stop reachable", () => {
+    const panel = panelState(snapshot({ key_status: "unavailable", key_error: "denied" }));
+    expect(panel.tone).toBe("apricot");
+    expect(ids(panel)).toEqual(["retry_key", "stop"]);
+    expect(panel.actions[0].primary).toBe(true);
+    expect(panel.actions[1].primary).toBe(false);
+
+    const pending = panelState(snapshot({ key_status: "pending" }));
+    expect(pending.tone).toBe("apricot");
+    expect(pending.headline).toBe("Answer the macOS dialog.");
+    expect(ids(pending)).toEqual(["stop"]);
+  });
+
+  it("offers Resume too when paused combines with a key problem", () => {
+    for (const key_status of ["unavailable", "pending"]) {
+      const panel = panelState(snapshot({ key_status, paused: true }));
+      expect(panel.tone).toBe("apricot");
+      expect(ids(panel)).toContain("resume");
+      expect(ids(panel)).not.toContain("stop");
+    }
+  });
+
+  it("stopped is honey with Resume", () => {
+    const panel = panelState(snapshot({ paused: true }));
+    expect(panel.tone).toBe("honey");
+    expect(panel.headline).toBe("Bots are stopped.");
+    expect(ids(panel)).toEqual(["resume"]);
+  });
+
+  it("explains broken settings with Reload and Stop", () => {
+    const panel = panelState(snapshot({ settings_broken: true }));
+    expect(panel.tone).toBe("apricot");
+    expect(ids(panel)).toEqual(["reload_settings", "stop"]);
+  });
+
+  it("is neutral while offline and never mint", () => {
+    const panel = panelState(
+      snapshot({ connected: false, working_bots: ["Atlas"] })
+    );
+    expect(panel.tone).toBe("neutral");
+    expect(panel.headline).toBe("Reconnecting…");
+    expect(ids(panel)).toEqual(["stop"]);
+    expect(panel.actions[0].primary).toBe(true);
+  });
+
+  it("names missing screen permissions and offers one Allow at a time", () => {
+    const both = panelState(
+      snapshot({
+        settings: settings({ screen: { enabled: true } }),
+        screen: { state: "needs_permission", reason: null, driver_problem: null },
+        permissions: { accessibility: false, screen_recording: false, full_disk_access: true },
+      })
+    );
+    expect(both.tone).toBe("apricot");
+    expect(both.headline).toBe("Bots can’t click or see.");
+    expect(both.body).toContain("Accessibility and Screen Recording");
+    expect(ids(both)).toEqual(["allow_accessibility", "stop"]);
+
+    const ax = panelState(
+      snapshot({
+        settings: settings({ screen: { enabled: true } }),
+        screen: { state: "needs_permission", reason: null, driver_problem: null },
+        permissions: { accessibility: false, screen_recording: true, full_disk_access: true },
+      })
+    );
+    expect(ax.headline).toBe("Bots can’t click or type.");
+    expect(ids(ax)).toEqual(["allow_accessibility", "stop"]);
+
+    const sr = panelState(
+      snapshot({
+        settings: settings({ screen: { enabled: true } }),
+        screen: { state: "needs_permission", reason: null, driver_problem: null },
+        permissions: { accessibility: true, screen_recording: false, full_disk_access: true },
+      })
+    );
+    expect(sr.headline).toBe("Bots can’t see your screen.");
+    expect(ids(sr)).toEqual(["allow_screen_recording", "stop"]);
+  });
+
+  it("points a failed driver at the Screen detail while keeping Stop", () => {
+    const panel = panelState(
+      snapshot({
+        settings: settings({ screen: { enabled: true } }),
+        screen: { state: "failed", reason: "driver exited", driver_problem: "driver exited with code 1" },
+      })
+    );
+    expect(panel.tone).toBe("apricot");
+    expect(panel.headline).toBe("Screen couldn’t start.");
+    expect(ids(panel)).toEqual(["open_screen", "stop"]);
+  });
+
+  it("does not warn for a driver that is merely starting", () => {
+    const panel = panelState(
+      snapshot({
+        settings: settings({ screen: { enabled: true } }),
+        screen: { state: "starting", reason: null, driver_problem: null },
+        permissions: { accessibility: false, screen_recording: false, full_disk_access: true },
+      })
+    );
+    expect(panel.tone).toBe("mint");
+    expect(panel.headline).toBe("Bots can use this Mac.");
+  });
+
+  it("does not turn apricot for missing Full Disk Access alone", () => {
+    const panel = panelState(
+      snapshot({
+        permissions: { accessibility: true, screen_recording: true, full_disk_access: false },
+      })
+    );
+    expect(panel.tone).toBe("mint");
+    expect(tileStatus(
+      snapshot({ permissions: { accessibility: true, screen_recording: true, full_disk_access: false } }),
+      "files"
+    )).toBe("2 blocked");
+  });
+
+  it("says which bot is using the Mac", () => {
+    const one = panelState(snapshot({ working_bots: ["Atlas"] }));
+    expect(one.tone).toBe("mint");
+    expect(one.headline).toBe("Atlas is using this Mac.");
+    expect(ids(one)).toEqual(["stop"]);
+
+    const several = panelState(snapshot({ working_bots: ["Atlas", "Nova", "Orbit"] }));
+    expect(several.tone).toBe("mint");
+    expect(several.headline).toBe("3 bots are using this Mac.");
+    expect(several.body).toBe("Atlas, Nova and Orbit.");
+  });
+
+  it("is mint and quiet when online", () => {
+    const panel = panelState(snapshot());
+    expect(panel.tone).toBe("mint");
+    expect(panel.headline).toBe("Bots can use this Mac.");
+    expect(panel.body).toBe("Nothing is running right now.");
+    expect(ids(panel)).toEqual(["stop"]);
+    expect(panel.actions[0].primary).toBe(true);
+  });
+
+  it("keeps first-match priority across combinations", () => {
+    const keyStates = ["ready", "unavailable", "pending"];
+    const screenStates = ["off", "starting", "ready", "needs_permission", "failed"];
+    let checked = 0;
+    for (const paired of [false, true]) {
+      for (const paused of [false, true]) {
+        for (const connected of [false, true]) {
+          for (const key_status of keyStates) {
+            for (const settings_broken of [false, true]) {
+              for (const screenEnabled of [false, true]) {
+                for (const accessibility of [false, true]) {
+                  for (const screen_recording of [false, true]) {
+                    for (const screen_state of screenStates) {
+                      for (const working of [[], ["Bot A"]]) {
+                        const panel = panelState(
+                          snapshot({
+                            paired,
+                            paused,
+                            connected,
+                            key_status,
+                            settings_broken,
+                            working_bots: working,
+                            settings: settings({ screen: { enabled: screenEnabled } }),
+                            screen: { state: screen_state, reason: null, driver_problem: null },
+                            permissions: {
+                              accessibility,
+                              screen_recording,
+                              full_disk_access: true,
+                            },
+                          })
+                        );
+                        checked += 1;
+                        expect(["neutral", "mint", "apricot", "honey"]).toContain(panel.tone);
+                        expect(panel.headline.length).toBeGreaterThan(0);
+                        expect(panel.body.length).toBeGreaterThan(0);
+                        if (panel.tone === "mint") {
+                          expect(paired).toBe(true);
+                          expect(paused).toBe(false);
+                          expect(connected).toBe(true);
+                          expect(key_status).toBe("ready");
+                          expect(settings_broken).toBe(false);
+                        }
+                        const stop = panel.actions.some((action) => action.id === "stop");
+                        if (paired && !paused) expect(stop).toBe(true);
+                        else expect(stop).toBe(false);
+                        if (paired && paused && (key_status === "unavailable" || key_status === "pending")) {
+                          expect(panel.actions.some((action) => action.id === "resume")).toBe(true);
+                        }
+                        if (!paired) expect(panel.showTiles).toBe(false);
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(checked).toBe(3840);
+  });
+});
+
+describe("tiles", () => {
+  it("uses plain status text", () => {
+    expect(tileStatus(snapshot(), "files")).toBe("2 blocked");
+    expect(tileStatus(snapshot(), "commands")).toBe("On");
+    expect(
+      tileStatus(
+        snapshot({
+          settings: settings({ agents: { codex: true, claude: false, timeout_min: 30 } }),
+          codex_found: false,
+        }),
+        "codex"
+      )
+    ).toBe("Not found");
+    expect(tileStatus(snapshot({ settings: settings({ agents: { codex: true, claude: false, timeout_min: 30 } }) }), "codex")).toBe("On");
+    expect(tileStatus(snapshot(), "codex")).toBe("Off");
+    expect(
+      tileStatus(
+        snapshot({
+          settings: settings({ screen: { enabled: true } }),
+          permissions: { accessibility: false, screen_recording: true, full_disk_access: true },
+        }),
+        "screen"
+      )
+    ).toBe("Not allowed");
+    expect(
+      tileStatus(
+        snapshot({
+          settings: settings({ screen: { enabled: true } }),
+          screen: { state: "starting", reason: null, driver_problem: null },
+        }),
+        "screen"
+      )
+    ).toBe("Starting…");
+    expect(
+      tileStatus(
+        snapshot({
+          settings: settings({ screen: { enabled: true } }),
+          screen: { state: "failed", reason: null, driver_problem: "bad" },
+        }),
+        "screen"
+      )
+    ).toBe("Failed");
+  });
+
+  it("reads settings and missing permissions safely", () => {
+    expect(settingValue(snapshot(), "files")).toBe(true);
+    expect(settingValue(snapshot(), "screen")).toBe(false);
+    expect(missingScreenPermissions(snapshot({ permissions: { accessibility: true, screen_recording: false, full_disk_access: true } }))).toEqual(["screen_recording"]);
+  });
+});
+
+describe("activity wording", () => {
+  it("uses plain words for native and screen tools", () => {
+    expect(activityLabel("fs_list")).toBe("Listed a folder");
+    expect(activityLabel("fs_read")).toBe("Read a file");
+    expect(activityLabel("fs_write")).toBe("Wrote a file");
+    expect(activityLabel("run_exec")).toBe("Ran a command");
+    expect(activityLabel("agent_codex")).toBe("Used Codex");
+    expect(activityLabel("agent_claude")).toBe("Used Claude");
+    expect(activityLabel("screenshot")).toBe("Used the screen");
+    expect(activityLabel("browser_click")).toBe("Used the screen");
+    expect(activityLabel("mystery_tool")).toBe("mystery_tool");
+    expect(activityIcon("run_exec")).toBe("cli");
+    expect(activityIcon("screenshot")).toBe("screen");
+    expect(activityIcon("mystery_tool")).toBe("clock");
+  });
+
+  it("explains why an action did not run", () => {
+    expect(activityReason({ result: "ok" })).toBe("");
+    expect(activityReason({ result: "rejected_local" })).toBe("Blocked by your list");
+    expect(activityReason({ result: "paused" })).toBe("Stopped by you");
+    expect(activityReason({ result: "busy" })).toBe("This Mac was busy");
+    expect(activityReason({ result: "too_large" })).toBe("The result was too large");
+    expect(activityReason({ result: "cancelled" })).toBe("Stopped while it ran");
+    expect(activityReason({ result: "timeout" })).toBe("Took too long");
+    expect(activityReason({ result: "odd_result" })).toBe("odd result");
+    expect(activityBotLine({ bot: "Atlas", result: "ok" })).toBe("Atlas");
+    expect(activityBotLine({ bot: "Nova", result: "paused" })).toBe(
+      "Nova, stopped by you"
+    );
+    expect(activityBotLine({ bot: "Nova", result: "rejected_local" })).toBe(
+      "Nova, blocked by your list"
+    );
+  });
+
+  it("joins names and groups activity by day with matching headings", () => {
+    expect(joinNames(["A"])).toBe("A");
+    expect(joinNames(["A", "B"])).toBe("A and B");
+    expect(joinNames(["A", "B", "C"])).toBe("A, B and C");
+    const now = new Date(2026, 11, 19, 18, 0, 0).getTime();
+    expect(dayLabel(now, now)).toBe("Today");
+    expect(dayLabel(new Date(2026, 11, 18, 9, 0, 0).getTime(), now)).toBe("Yesterday");
+    const older = new Date(2026, 11, 10, 9, 0, 0).getTime();
+    expect(dayLabel(older, now)).toBe("December 10");
+
+    const items = [
+      { timestamp_ms: new Date(2026, 11, 19, 8, 51).getTime(), tool: "run_exec" },
+      { timestamp_ms: new Date(2026, 11, 18, 13, 10).getTime(), tool: "fs_read" },
+      { timestamp_ms: new Date(2026, 11, 18, 10, 0).getTime(), tool: "screenshot" },
+    ];
+    const groups = activityGroups(items, now);
+    expect(groups.map((group) => group.label)).toEqual(["Today", "Yesterday"]);
+    expect(groups[1].items).toHaveLength(2);
+    expect(activityGroups([], now)).toEqual([]);
+  });
+});

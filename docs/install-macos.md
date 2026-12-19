@@ -79,6 +79,25 @@ package build is left for later.
 Do not move the app out of `Applications` after granting permissions; macOS
 records permissions against the app at that location.
 
+## The window
+
+The tinyBot window is 820 by 540 pixels and can be resized down to 720 by
+500. Its left side always shows the present state in one word and one colour:
+mint when bots can use this Mac, honey when they are stopped, apricot when
+something needs you, and neutral while tinyBot connects. The one action that
+helps sits at the bottom of that side, and **Stop all bots** stays reachable
+there in every paired, running state.
+
+The right side lists what bots can use as five tiles: **Screen**, **Files**,
+**Commands**, **Codex** and **Claude**. Choose a tile to see its switch, its
+rules and any missing macOS permission. The gear opens **Settings**. Below the
+tiles, **What they did today** lists local actions in plain words, grouped by
+day. Nothing in that list is uploaded.
+
+On macOS the title bar is hidden and the state colour runs under the real
+traffic lights; the top strip drags the window. Other systems keep the normal
+title bar.
+
 ## Allow Full Disk Access on first launch
 
 On first launch, before pairing, tinyBot shows a short **Allow Full Disk
@@ -98,9 +117,10 @@ prompt that grants it, so the user does one action in System Settings.
 
 Click **Not now** to continue to pairing without Full Disk Access. The app
 still works, and a **Full Disk Access** row with its state stays at the top of
-the **Files** card, including after pairing. Without Full Disk Access, macOS
-blocks bots from some folders, such as Desktop, Documents and Mail, and a file
-macOS refuses returns a message naming Full Disk Access to the bot and the
+the **Files** detail, including after pairing. A missing row there offers
+**Open System Settings** and **Reopen tinyBot**. Without Full Disk Access,
+macOS blocks bots from some folders, such as Desktop, Documents and Mail, and a
+file macOS refuses returns a message naming Full Disk Access to the bot and the
 user. tinyBot checks the state by opening a protected file read-only, without
 raising any macOS prompt.
 
@@ -108,18 +128,17 @@ raising any macOS prompt.
 
 tinyBot starts with screen control off. Turn it on from the app:
 
-1. Open the tinyBot settings window from the tray and turn on the **Screen**
-   switch.
-2. Under the macOS permissions section, click **Request Accessibility** and
-   **Request Screen Recording**, and follow the prompts. You can also open
-   **System Settings → Privacy & Security** yourself:
+1. Open the tinyBot window from the tray and choose the **Screen** tile.
+2. Turn on the Screen switch. In the same detail view, click **Allow…** next to
+   **Accessibility** and next to **Screen Recording**, and follow the prompts.
+   You can also open **System Settings → Privacy & Security** yourself:
    - under **Accessibility**, turn on `tinyBot`;
    - under **Screen Recording**, turn on `tinyBot`.
-   The **Full Disk Access** row at the top of the Files card shows its own
+   The **Full Disk Access** row at the top of the **Files** detail shows its own
    state; use **Open System Settings** if it says Missing.
 3. Return to the tinyBot window. It checks permissions again when it comes to
    the front and starts the driver once both are granted. If a permission still
-   says **Missing**, click its request button again.
+   says **Off**, click **Allow…** again.
 
 Only `tinyBot` should appear in those lists. If a permission was granted before
 you rebuilt the app, it may show as enabled but still not work until you turn
@@ -145,8 +164,8 @@ permission steps above.
 
 ## Uninstall
 
-1. Open the tinyBot settings window from the tray and click **Unpair…**, then
-   confirm. Unpair stops the node and the embedded screen driver on this
+1. Open the tinyBot window from the tray, choose **Settings** with the gear,
+   and click **Unpair…**, then confirm. Unpair stops the node and the embedded screen driver on this
    computer. It deletes the node private key from the login keychain (service
    `ai.letsopen.tinybot`, account `node-ed25519-private-key`) and any file
    fallback at `~/Library/Application Support/tinyBot/node.key`, and it deletes

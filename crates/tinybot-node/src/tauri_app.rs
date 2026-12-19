@@ -271,13 +271,18 @@ fn show_settings_window(app: &AppHandle) {
         let _ = window.set_focus();
         return;
     }
-    if let Err(err) =
+    let builder =
         tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
             .title("tinyBot")
-            .inner_size(960.0, 760.0)
-            .min_inner_size(560.0, 480.0)
-            .build()
-    {
+            .inner_size(820.0, 540.0)
+            .min_inner_size(720.0, 500.0);
+    // Let the state colour run under the real macOS traffic lights. Other
+    // systems keep the normal decorated title bar.
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true);
+    if let Err(err) = builder.build() {
         eprintln!("could not create the tinyBot settings window: {err}");
     }
 }

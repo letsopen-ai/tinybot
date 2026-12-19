@@ -1,0 +1,1227 @@
+// The tinyBot desktop window. Plain DOM: no framework and no build step.
+// Every user or bot supplied string is written with textContent, never HTML.
+
+import { createIcon } from "./icons.js";
+import {
+  TILE_KEYS,
+  activityBotLine,
+  activityGroups,
+  activityIcon,
+  activityLabel,
+  denyList,
+  panelState,
+  settingGroupAndField,
+  settingValue,
+  tileName,
+  tileStatus,
+  tileTone,
+} from "./state.js";
+
+const POLL_MS = 2000;
+const STATUS_MS = 5000;
+
+function bridgeInvoke(win, command, args) {
+  const core = win.__TAURI__ && win.__TAURI__.core;
+  if (!core || typeof core.invoke !== "function") {
+    return Promise.reject(new Error("The tinyBot desktop bridge is unavailable."));
+  }
+  return core.invoke(command, args || {});
+}
+
+function errorText(err) {
+  if (typeof err === "string") return err;
+  if (err && typeof err.message === "string") return err.message;
+  return String(err || "Something went wrong.");
+}
+
+function cloneSettings(settings) {
+  return JSON.parse(JSON.stringify(settings));
+}
+
+function hasPeriod(text) {
+  return /[.!?]$/.test(text);
+}
+
+export function createApp(options = {}) {
+  const doc = options.doc || (typeof document !== "undefined" ? document : null);
+  const win = options.win || (typeof window !== "undefined" ? window : null);
+  if (!doc || !win) throw new Error("tinyBot needs a document and a window.");
+
+  const call = options.invoke || ((command, args) => bridgeInvoke(win, command, args));
+  const $ = (id) => doc.getElementById(id);
+
+  let state = null;
+  let busy = false;
+  let stopping = false;
+  let polling = false;
+  let statusTimer = null;
+  let pollTimer = null;
+  let noticesLoaded = false;
+  let showAllFolders = false;
+  let fdaOpenedSettings = false;
+  let commandDraft = "";
+  let currentView = "main";
+  let lastTile = null;
+  let panelActionsSignature = "";
+  let announceSignature = "";
+  let activitySignature = "";
+  let activityDay = "";
+  const expandedActivity = new Set();
+  let detailSignatureCache = "";
+
+  function make(tag, className, text) {
+    const el = doc.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined) el.textContent = text;
+    return el;
+  }
+
+  function setText(el, text) {
+    if (el && el.textContent !== text) el.textContent = text;
+  }
+
+  function putIcon(el, name, size) {
+    if (!el) return;
+    el.textContent = "";
+    el.appendChild(createIcon(doc, name, size));
+  }
+
+  function showGlobalError(text) {
+    const el = $("globalMessage");
+    if (!el) return;
+    $("globalMessageText").textContent = text;
+    el.hidden = !text;
+    if (text) clearStatusMessage();
+  }
+
+  function clearGlobalError() {
+    const el = $("globalMessage");
+    if (!el) return;
+    $("globalMessageText").textContent = "";
+    el.hidden = true;
+  }
+
+  function showStatusMessage(text) {
+    const el = $("statusMessage");
+    if (!el) return;
+    $("statusMessageText").textContent = text;
+    el.hidden = !text;
+    if (statusTimer) clearTimeout(statusTimer);
+    if (text) {
+      statusTimer = win.setTimeout(() => {
+        el.hidden = true;
+        $("statusMessageText").textContent = "";
+        statusTimer = null;
+      }, STATUS_MS);
+    }
+  }
+
+  function clearStatusMessage() {
+    const el = $("statusMessage");
+    if (!el) return;
+    el.hidden = true;
+    $("statusMessageText").textContent = "";
+    if (statusTimer) {
+      clearTimeout(statusTimer);
+      statusTimer = null;
+    }
+  }
+
+  function setMessage(el, text, kind) {
+    if (!el) return;
+    el.textContent = text || "";
+    el.className = "message" + (kind ? ` ${kind}` : "");
+  }
+
+  function handleActionError(err, target) {
+    const text = errorText(err);
+    if (target) setMessage(target, text, "error");
+    else showGlobalError(text);
+  }
+
+  function confirmAction({ title, message, confirmLabel, danger = false }) {
+    return new Promise((resolve) => {
+      const dialog = $("confirmDialog");
+      if (!dialog || typeof dialog.showModal !== "function") {
+        resolve(false);
+        return;
+      }
+      $("confirmTitle").textContent = title;
+      $("confirmMessage").textContent = message;
+      const okButton = $("confirmOkBtn");
+      okButton.textContent = confirmLabel || "Confirm";
+      okButton.className = `btn ${danger ? "danger" : "primary"}`;
+      let settled = false;
+      const finish = (confirmed) => {
+        if (settled) return;
+        settled = true;
+        if (dialog.open) dialog.close();
+        resolve(confirmed);
+      };
+      $("confirmCancelBtn").onclick = () => finish(false);
+      okButton.onclick = () => finish(true);
+      dialog.oncancel = () => {
+        if (!settled) {
+          settled = true;
+          resolve(false);
+        }
+      };
+      dialog.showModal();
+      $("confirmCancelBtn").focus();
+    });
+  }
+
+  async function withBusy(fn, errorTarget) {
+    if (busy) return undefined;
+    busy = true;
+    updateActionButtons();
+    updateControls();
+    clearGlobalError();
+    try {
+      return await fn();
+    } catch (err) {
+      handleActionError(err, errorTarget);
+      return undefined;
+    } finally {
+      busy = false;
+      updateActionButtons();
+      updateControls();
+    }
+  }
+
+  function updateActionButtons() {
+    const paired = Boolean(state && state.paired);
+    const paused = Boolean(state && state.paused);
+    for (const button of $("panelActions").querySelectorAll("button[data-action]")) {
+      const action = button.dataset.action;
+      if (action === "stop") {
+        button.disabled = !state || paused || stopping || (!paired && !busy);
+      } else {
+        button.disabled = busy;
+      }
+    }
+  }
+
+  function updateControls() {
+    const ids = [
+      "pairBtn",
+      "unpairBtn",
+      "reloadSettingsBtn",
+      "autostartSwitch",
+      "showNoticesBtn",
+      "openFdaStepBtn",
+      "notNowFdaBtn",
+      "reopenFdaStepBtn",
+    ];
+    for (const id of ids) {
+      const el = $(id);
+      if (el) el.disabled = busy;
+    }
+    for (const el of doc.querySelectorAll(".sw")) {
+      if (el.id !== "autostartSwitch") el.disabled = busy;
+    }
+  }
+
+  function showViews() {
+    const tileView = TILE_KEYS.includes(currentView);
+    $("mainView").hidden = currentView !== "main";
+    $("detailView").hidden = !tileView;
+    $("settingsView").hidden = currentView !== "settings";
+    $("fdaView").hidden = currentView !== "fda";
+    $("pairView").hidden = currentView !== "pair";
+  }
+
+  function syncViewToState() {
+    if (!state) return;
+    const panel = panelState(state, { busy, stopping });
+    if (panel.view === "fda") {
+      currentView = "fda";
+    } else if (panel.view === "pair") {
+      currentView = "pair";
+    } else if (currentView === "fda" || currentView === "pair") {
+      currentView = "main";
+    }
+  }
+
+  function focusCurrentView() {
+    if (TILE_KEYS.includes(currentView)) {
+      $("backBtn").focus();
+    } else if (currentView === "settings") {
+      $("settingsBackBtn").focus();
+    }
+  }
+
+  function openDetail(key) {
+    if (!TILE_KEYS.includes(key)) return;
+    lastTile = key;
+    currentView = key;
+    showViews();
+    renderDetail(true);
+    focusCurrentView();
+  }
+
+  function openSettings() {
+    lastTile = "settings";
+    currentView = "settings";
+    showViews();
+    renderSettings();
+    focusCurrentView();
+  }
+
+  function backFromDetail() {
+    const target = lastTile;
+    currentView = "main";
+    showViews();
+    renderMain();
+    if (target && target !== "settings") {
+      const tile = $(`tile-${target}`);
+      if (tile) tile.focus();
+      else $("settingsBtn").focus();
+    } else {
+      $("settingsBtn").focus();
+    }
+  }
+
+  function withFocusPreserved(fn) {
+    const scroller = $("stageScroll");
+    const scrollTop = scroller ? scroller.scrollTop : 0;
+    const active = doc.activeElement;
+    const focusKey = active && active.dataset ? active.dataset.focusKey : "";
+    fn();
+    if (scroller) scroller.scrollTop = scrollTop;
+    if (focusKey && (!doc.activeElement || doc.activeElement === doc.body)) {
+      const next = [...doc.querySelectorAll("[data-focus-key]")].find(
+        (el) => el.dataset.focusKey === focusKey
+      );
+      if (next) next.focus();
+    }
+  }
+
+  function applyState(next) {
+    if (!next) return;
+    state = next;
+    if (next.notice) showGlobalError(next.notice);
+    if (next.conversion_notice) {
+      $("conversionNoticeText").textContent = next.conversion_notice;
+      $("conversionNotice").hidden = false;
+    }
+    if (!next.show_full_disk_access_step) fdaOpenedSettings = false;
+    withFocusPreserved(() => {
+      syncViewToState();
+      showViews();
+      renderPanel();
+      renderMain();
+      renderDetail(false);
+      renderSettings();
+      renderFda();
+      renderPair();
+      updateControls();
+    });
+  }
+
+  function renderPanel() {
+    const panel = panelState(state, { busy, stopping });
+    $("panel").dataset.tone = panel.tone;
+    setText($("panelHeadline"), panel.headline);
+    setText($("panelBody"), panel.body);
+
+    const signature = JSON.stringify(panel.actions);
+    if (signature !== panelActionsSignature) {
+      panelActionsSignature = signature;
+      const box = $("panelActions");
+      box.textContent = "";
+      for (const action of panel.actions) {
+        const button = make("button", `panelBtn ${action.primary ? "primary" : "secondary"}`);
+        button.type = "button";
+        button.dataset.action = action.id;
+        button.dataset.focusKey = `action-${action.id}`;
+        if (action.id === "stop") button.appendChild(createIcon(doc, "stop", action.primary ? 16 : 14));
+        if (action.id === "resume") button.appendChild(createIcon(doc, "play", 15));
+        button.appendChild(make("span", "panelBtnLabel", action.label));
+        box.appendChild(button);
+      }
+    }
+    updateActionButtons();
+
+    if (panel.key !== announceSignature) {
+      announceSignature = panel.key;
+      $("srStatus").textContent = `${panel.headline} ${panel.body}`;
+    }
+  }
+
+  function renderMain() {
+    for (const key of TILE_KEYS) {
+      const tile = $(`tile-${key}`);
+      if (!tile) continue;
+      tile.className = `tile ${tileTone(state, key)}`;
+      setText($(`tile-${key}-state`), tileStatus(state, key));
+    }
+    const broken = Boolean(state && state.settings_broken);
+    $("brokenBanner").hidden = !broken;
+    if (broken) {
+      const reason = (state && state.settings_error) || "The file is invalid.";
+      $("brokenReason").textContent = hasPeriod(reason) ? reason : `${reason}.`;
+    } else {
+      $("brokenReason").textContent = "";
+    }
+  }
+
+  function formatTime(timestampMs) {
+    return new Date(Number(timestampMs)).toLocaleTimeString(undefined, {
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  }
+
+  function renderActivity(items) {
+    const list = Array.isArray(items) ? items : [];
+    const today = new Date();
+    const dayKey = `${today.getFullYear()}-${today.getMonth()}-${today.getDate()}`;
+    const signature = JSON.stringify(list);
+    if (signature === activitySignature && dayKey === activityDay) return;
+    activitySignature = signature;
+    activityDay = dayKey;
+
+    withFocusPreserved(() => {
+      const box = $("activity");
+      box.textContent = "";
+      if (list.length === 0) {
+        box.appendChild(make("p", "empty", "Nothing yet."));
+        return;
+      }
+      const groups = activityGroups(list, Date.now());
+      for (const group of groups) {
+        box.appendChild(make("h3", "day", group.label));
+        const ul = make("ul", "acts");
+        for (const item of group.items) {
+          const actKey = `${item.timestamp_ms}-${item.tool}-${item.bot}`;
+          const row = make("li", "actRow");
+          row.dataset.focusKey = `act-${actKey}`;
+          const icon = make("span", "actIcon");
+          icon.appendChild(createIcon(doc, activityIcon(item.tool), 16));
+          const main = make("span", "actMain");
+          main.appendChild(make("b", "actTitle", activityLabel(item.tool)));
+          main.appendChild(make("small", "actBot", activityBotLine(item)));
+          if (item.error) {
+            const open = expandedActivity.has(actKey);
+            const more = make("button", "actMore", open ? "Hide details" : "Show details");
+            more.type = "button";
+            more.setAttribute("aria-expanded", open ? "true" : "false");
+            more.dataset.focusKey = `act-more-${actKey}`;
+            const error = make("p", "actError", String(item.error));
+            error.hidden = !open;
+            more.addEventListener("click", () => {
+              const nextOpen = more.getAttribute("aria-expanded") !== "true";
+              if (nextOpen) expandedActivity.add(actKey);
+              else expandedActivity.delete(actKey);
+              more.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+              more.textContent = nextOpen ? "Hide details" : "Show details";
+              error.hidden = !nextOpen;
+            });
+            main.appendChild(more);
+            main.appendChild(error);
+          }
+          const time = doc.createElement("time");
+          time.className = "actTime";
+          time.textContent = formatTime(item.timestamp_ms);
+          row.append(icon, main, time);
+          ul.appendChild(row);
+        }
+        box.appendChild(ul);
+      }
+    });
+  }
+
+  function detailSignature(key) {
+    if (!state) return "";
+    return JSON.stringify({
+      key,
+      showAllFolders,
+      settings: state.settings,
+      screen: state.screen,
+      permissions: state.permissions,
+      is_macos: state.is_macos,
+      paused: state.paused,
+      codex_found: state.codex_found,
+      claude_found: state.claude_found,
+    });
+  }
+
+  function createSwitch(key, label) {
+    const checked = settingValue(state, key);
+    const button = make("button", "sw");
+    button.type = "button";
+    button.setAttribute("role", "switch");
+    button.setAttribute("aria-checked", checked ? "true" : "false");
+    button.setAttribute("aria-label", label || tileName(key));
+    button.dataset.focusKey = `switch-${key}`;
+    button.appendChild(doc.createElement("i"));
+    button.addEventListener("click", () => {
+      void toggleSetting(key);
+    });
+    return button;
+  }
+
+  function renderDetailChrome(key) {
+    setText($("detailTitle"), tileName(key));
+    const box = $("detailSwitch");
+    box.textContent = "";
+    box.appendChild(createSwitch(key));
+  }
+
+  function addRow(list, name, removeLabel, onRemove, focusKey) {
+    const row = make("li");
+    const code = make("code", "", name);
+    const remove = make("button", "removeQuiet");
+    remove.type = "button";
+    remove.setAttribute("aria-label", removeLabel);
+    remove.dataset.focusKey = focusKey;
+    remove.appendChild(createIcon(doc, "x", 14));
+    remove.addEventListener("click", onRemove);
+    row.append(code, remove);
+    list.appendChild(row);
+    return row;
+  }
+
+  function permissionPlainRow(name, value) {
+    const dl = make("dl", "rows permissionRows");
+    const row = doc.createElement("div");
+    row.appendChild(make("dt", "", name));
+    row.appendChild(make("dd", "", value));
+    dl.appendChild(row);
+    return dl;
+  }
+
+  function missingPermissionRow(name, buttonLabel, onAllow, focusKey) {
+    const row = make("div", "permRow");
+    row.appendChild(make("span", "permName", name));
+    row.appendChild(make("span", "tag missing", "Off"));
+    const button = make("button", "btn sm", buttonLabel);
+    button.type = "button";
+    button.dataset.focusKey = focusKey;
+    button.addEventListener("click", onAllow);
+    row.appendChild(button);
+    return row;
+  }
+
+  function renderScreenDetail(body) {
+    body.appendChild(
+      make("p", "lead", "When this is on, a bot can do anything on this Mac that you can.")
+    );
+    const screen = (state && state.screen) || {};
+    let line = "Screen is off.";
+    if (state && state.settings.screen && state.settings.screen.enabled) {
+      switch (screen.state) {
+        case "ready":
+          line = "Screen driver is ready.";
+          break;
+        case "starting":
+          line = "Screen driver is starting…";
+          break;
+        case "needs_permission":
+          line = "Screen driver needs macOS permission.";
+          break;
+        case "failed":
+          line = "Screen driver failed.";
+          break;
+        case "off":
+          line = state.paused
+            ? "Screen is off while paused. Press Resume to start it again."
+            : "Screen driver is off.";
+          break;
+        default:
+          line = "Screen driver is off.";
+      }
+    }
+    body.appendChild(make("p", "stateLine", line));
+    const problem = screen.driver_problem || "";
+    if (problem) {
+      body.appendChild(make("p", "problemText", problem));
+    }
+    if (state && state.is_macos) {
+      const permissions = state.permissions || {};
+      const granted = [];
+      if (permissions.accessibility) granted.push(["Accessibility", "Allowed"]);
+      if (permissions.screen_recording) granted.push(["Screen Recording", "Allowed"]);
+      if (granted.length) {
+        const dl = make("dl", "rows permissionRows");
+        for (const [name, value] of granted) {
+          const row = doc.createElement("div");
+          row.appendChild(make("dt", "", name));
+          row.appendChild(make("dd", "", value));
+          dl.appendChild(row);
+        }
+        body.appendChild(dl);
+      }
+      if (!permissions.accessibility) {
+        body.appendChild(
+          missingPermissionRow(
+            "Accessibility",
+            "Allow…",
+            () => {
+              void withBusy(async () => {
+                applyState(await call("request_accessibility"));
+              });
+            },
+            "allow-accessibility"
+          )
+        );
+      }
+      if (!permissions.screen_recording) {
+        body.appendChild(
+          missingPermissionRow(
+            "Screen Recording",
+            "Allow…",
+            () => {
+              void withBusy(async () => {
+                applyState(await call("request_screen_recording"));
+              });
+            },
+            "allow-screen-recording"
+          )
+        );
+      }
+    }
+  }
+
+  function renderFilesDetail(body) {
+    body.appendChild(
+      make("p", "lead", "Bots can open any file, except in these places.")
+    );
+    if (state && state.is_macos) {
+      const fda = Boolean(state.permissions && state.permissions.full_disk_access);
+      if (fda) {
+        body.appendChild(permissionPlainRow("Full Disk Access", "Allowed"));
+      } else {
+        const fix = make("div", "fix");
+        const copy = make("div", "fixCopy");
+        copy.appendChild(make("b", "", "Full Disk Access is off"));
+        copy.appendChild(
+          make(
+            "span",
+            "",
+            "macOS blocks bots from some folders, such as Desktop, Documents and Mail."
+          )
+        );
+        const actions = make("div", "fixActions");
+        const open = make("button", "btn sm", "Open System Settings");
+        open.type = "button";
+        open.dataset.focusKey = "open-fda";
+        open.addEventListener("click", () => {
+          void withBusy(async () => {
+            const updated = await call("open_full_disk_access");
+            showStatusMessage("System Settings opened at Full Disk Access.");
+            applyState(updated);
+          });
+        });
+        const reopen = make("button", "btn sm quiet", "Reopen tinyBot");
+        reopen.type = "button";
+        reopen.dataset.focusKey = "reopen-app";
+        reopen.addEventListener("click", () => {
+          void withBusy(async () => {
+            await call("reopen_app");
+          });
+        });
+        actions.append(open, reopen);
+        fix.append(copy, actions);
+        body.appendChild(fix);
+        body.appendChild(
+          make(
+            "p",
+            "note",
+            "If it still says off after you switch it on, reopen tinyBot."
+          )
+        );
+      }
+    }
+
+    const head = make("div", "h3");
+    head.appendChild(make("h3", "", "Blocked places"));
+    const add = make("button", "btn sm", "Add folder…");
+    add.type = "button";
+    add.dataset.focusKey = "add-folder";
+    add.addEventListener("click", () => {
+      void addFolder();
+    });
+    head.appendChild(add);
+    body.appendChild(head);
+
+    const deny = denyList(state, "files");
+    if (deny.length === 0) {
+      body.appendChild(make("p", "none", "Nothing blocked."));
+    } else {
+      const list = make("ul", "deny");
+      const visible = showAllFolders ? deny : deny.slice(0, 5);
+      visible.forEach((folderPath, index) => {
+        addRow(
+          list,
+          folderPath,
+          `Remove folder ${folderPath}`,
+          () => {
+            void withBusy(async () => {
+              await mutateSettings((next) => {
+                next.files.deny.splice(index, 1);
+              });
+            });
+          },
+          `remove-folder-${index}`
+        );
+      });
+      body.appendChild(list);
+      if (deny.length > 5) {
+        const toggle = make(
+          "button",
+          "more",
+          showAllFolders ? "Show fewer" : `Show all ${deny.length}`
+        );
+        toggle.type = "button";
+        toggle.dataset.focusKey = "files-toggle";
+        toggle.setAttribute("aria-expanded", showAllFolders ? "true" : "false");
+        toggle.addEventListener("click", () => {
+          showAllFolders = !showAllFolders;
+          detailSignatureCache = "";
+          renderDetail(false);
+          const next = doc.querySelector('[data-focus-key="files-toggle"]');
+          if (next) next.focus();
+        });
+        body.appendChild(toggle);
+      }
+    }
+    body.appendChild(
+      make(
+        "p",
+        "note",
+        "tinyBot always blocks its own data folder, which holds its key and these settings."
+      )
+    );
+    body.appendChild(
+      make(
+        "p",
+        "note",
+        "A program a bot runs can still reach a blocked place by itself, so treat this list as a guardrail, not a lock."
+      )
+    );
+  }
+
+  function renderCommandsDetail(body) {
+    body.appendChild(make("p", "lead", "Bots can run any command, except these."));
+    body.appendChild(make("h3", "h3", "Blocked commands"));
+    const deny = denyList(state, "commands");
+    if (deny.length === 0) {
+      body.appendChild(make("p", "none", "Nothing blocked."));
+    } else {
+      const list = make("ul", "deny");
+      deny.forEach((name, index) => {
+        addRow(
+          list,
+          name,
+          `Remove command ${name}`,
+          () => {
+            void withBusy(async () => {
+              await mutateSettings((next) => {
+                next.commands.deny.splice(index, 1);
+              });
+            });
+          },
+          `remove-command-${index}`
+        );
+      });
+      body.appendChild(list);
+    }
+    const form = make("form", "add");
+    const input = doc.createElement("input");
+    input.type = "text";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.placeholder = "Command name, such as git";
+    input.setAttribute("aria-label", "Command bots can’t run");
+    input.dataset.focusKey = "command-input";
+    input.value = commandDraft;
+    input.addEventListener("input", () => {
+      commandDraft = input.value;
+    });
+    const submit = make("button", "btn sm", "Block");
+    submit.type = "submit";
+    submit.dataset.focusKey = "block-command";
+    const message = make("p", "message", "");
+    message.dataset.message = "commands";
+    form.append(input, submit);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const name = input.value.trim();
+      if (!name) {
+        setMessage(message, "Enter a command name.", "error");
+        return;
+      }
+      if (denyList(state, "commands").includes(name)) {
+        setMessage(message, "That command is already blocked.", "error");
+        return;
+      }
+      void withBusy(async () => {
+        const saved = await mutateSettings(
+          (next) => {
+            next.commands.deny.unshift(name);
+          },
+          message
+        );
+        if (saved) {
+          commandDraft = "";
+          input.value = "";
+          setMessage(message, "", "");
+        }
+      });
+    });
+    body.append(form, message);
+    body.appendChild(
+      make(
+        "p",
+        "note",
+        "A program a bot runs can still start a blocked command by itself, so treat this list as a guardrail, not a lock."
+      )
+    );
+  }
+
+  function renderAgentDetail(body, key) {
+    const name = tileName(key);
+    const found = key === "codex" ? state && state.codex_found : state && state.claude_found;
+    let lead;
+    if (key === "codex") {
+      lead =
+        "Bots can hand work to Codex on this Mac. It uses your own ChatGPT/Codex subscription and quota; tinyBot never reads or stores your login. Codex works in a folder that isn’t denied and keeps its own sandbox, but can still read files you can read.";
+    } else {
+      lead =
+        "Bots can hand work to Claude on this Mac. It uses your own Claude subscription and quota; tinyBot never reads or stores your login.";
+    }
+    body.appendChild(make("p", "lead", lead));
+    const dl = make("dl", "rows");
+    const row = doc.createElement("div");
+    row.appendChild(make("dt", "", name));
+    row.appendChild(make("dd", "", found ? "Found on this Mac" : "Not found on this Mac"));
+    dl.appendChild(row);
+    body.appendChild(dl);
+  }
+
+  function renderDetail(force) {
+    const key = currentView;
+    if (!TILE_KEYS.includes(key) || !state) return;
+    setText($("detailTitle"), tileName(key));
+    const signature = detailSignature(key);
+    if (!force && signature === detailSignatureCache) return;
+    detailSignatureCache = signature;
+    renderDetailChrome(key);
+    const body = $("detailBody");
+    body.textContent = "";
+    if (key === "screen") renderScreenDetail(body);
+    else if (key === "files") renderFilesDetail(body);
+    else if (key === "commands") renderCommandsDetail(body);
+    else renderAgentDetail(body, key);
+    updateControls();
+  }
+
+  function renderSettings() {
+    if (!state) return;
+    setText($("settingsHub"), state.hub_address || "Not connected");
+    setText($("settingsComputer"), state.hostname || "This Mac");
+    setText($("settingsMachine"), state.machine_id || "—");
+    setText($("settingsVersion"), state.version || "Unavailable");
+    $("autostartSwitch").setAttribute("aria-checked", state.autostart_enabled ? "true" : "false");
+    const problem = $("keyProblem");
+    if (state.key_status === "unavailable" && state.key_error) {
+      problem.textContent = state.key_error;
+      problem.hidden = false;
+    } else {
+      problem.textContent = "";
+      problem.hidden = true;
+    }
+  }
+
+  function renderFda() {
+    const fda = Boolean(state && state.permissions && state.permissions.full_disk_access);
+    $("fdaReopenHint").hidden = !(fdaOpenedSettings && !fda);
+  }
+
+  function renderPair() {
+    const pairing = Boolean(state && !state.paired);
+    $("pairBtn").disabled = busy || !pairing;
+  }
+
+  async function commitSettings(next, overwriteBroken = false, errorEl = null) {
+    try {
+      const updated = await call("save_settings", { settings: next, overwriteBroken });
+      applyState(updated);
+      return true;
+    } catch (err) {
+      const text = errorText(err);
+      if (!overwriteBroken && text.startsWith("broken_settings:")) {
+        const reason = text.replace(/^broken_settings:\s*/, "");
+        const overwrite = await confirmAction({
+          title: "Overwrite broken settings?",
+          message: `${reason}\n\nOverwrite settings.toml with your changes? The broken file will be replaced.`,
+          confirmLabel: "Overwrite settings",
+          danger: true,
+        });
+        if (overwrite) return await commitSettings(next, true, errorEl);
+        try {
+          applyState(await call("get_state"));
+        } catch (_) {}
+        showGlobalError("settings.toml was not changed.");
+        return false;
+      }
+      try {
+        applyState(await call("get_state"));
+      } catch (_) {}
+      if (errorEl) setMessage(errorEl, text, "error");
+      else showGlobalError(text);
+      return false;
+    }
+  }
+
+  async function mutateSettings(mutator, errorEl = null) {
+    if (!state) return false;
+    const next = cloneSettings(state.settings);
+    mutator(next);
+    detailSignatureCache = "";
+    return await commitSettings(next, false, errorEl);
+  }
+
+  async function toggleSetting(key) {
+    const pair = settingGroupAndField(key);
+    if (!pair) return;
+    await withBusy(async () => {
+      await mutateSettings((next) => {
+        next[pair[0]][pair[1]] = !next[pair[0]][pair[1]];
+      });
+    });
+  }
+
+  async function addFolder() {
+    await withBusy(async () => {
+      const picked = await call("pick_folder");
+      if (!picked) return;
+      if (denyList(state, "files").includes(picked)) {
+        showGlobalError("That folder is already blocked.");
+        return;
+      }
+      showAllFolders = true;
+      await mutateSettings((next) => {
+        next.files.deny.unshift(picked);
+      });
+    });
+  }
+
+  function stopAll() {
+    if (stopping || !state || state.paused) return;
+    stopping = true;
+    clearGlobalError();
+    updateActionButtons();
+    void (async () => {
+      try {
+        const updated = await call("stop");
+        applyState(updated);
+        showStatusMessage(
+          "Stopped. Everything is paused on this Mac. Press Resume to allow calls again."
+        );
+      } catch (err) {
+        try {
+          applyState(await call("get_state"));
+        } catch (_) {}
+        handleActionError(err);
+      } finally {
+        stopping = false;
+        updateActionButtons();
+      }
+    })();
+  }
+
+  function resume() {
+    void withBusy(async () => {
+      try {
+        const updated = await call("resume");
+        applyState(updated);
+        showStatusMessage("Resumed. This Mac can accept calls again.");
+      } catch (err) {
+        try {
+          applyState(await call("get_state"));
+        } catch (_) {}
+        handleActionError(err);
+      }
+    });
+  }
+
+  function runAction(id) {
+    switch (id) {
+      case "stop":
+        stopAll();
+        break;
+      case "resume":
+        resume();
+        break;
+      case "retry_key":
+        void withBusy(async () => {
+          applyState(await call("retry_key"));
+        });
+        break;
+      case "open_fda":
+        void withBusy(async () => {
+          const updated = await call("open_full_disk_access");
+          fdaOpenedSettings = true;
+          setMessage($("fdaStepMessage"), "", "");
+          applyState(updated);
+          renderFda();
+        });
+        break;
+      case "reload_settings":
+        void withBusy(async () => {
+          const updated = await call("reload_settings");
+          detailSignatureCache = "";
+          applyState(updated);
+          showStatusMessage("Reloaded settings.toml.");
+        });
+        break;
+      case "allow_accessibility":
+        void withBusy(async () => {
+          applyState(await call("request_accessibility"));
+        });
+        break;
+      case "allow_screen_recording":
+        void withBusy(async () => {
+          applyState(await call("request_screen_recording"));
+        });
+        break;
+      case "open_screen":
+        openDetail("screen");
+        break;
+      default:
+        break;
+    }
+  }
+
+  async function loadActivity(quiet = false) {
+    try {
+      const items = await call("recent_activity");
+      renderActivity(items);
+    } catch (err) {
+      if (!quiet) showGlobalError(errorText(err));
+    }
+  }
+
+  async function loadVersion() {
+    try {
+      const value = await call("get_version");
+      if (typeof value === "string" && value.trim()) {
+        setText($("settingsVersion"), value);
+        return;
+      }
+      throw new Error("The version was not returned.");
+    } catch (_) {
+      setText($("settingsVersion"), "Version unavailable");
+    }
+  }
+
+  async function loadNotices() {
+    if (noticesLoaded) return true;
+    const notices = $("aboutNotices");
+    const button = $("showNoticesBtn");
+    notices.hidden = false;
+    notices.textContent = "Loading notices…";
+    button.textContent = "Loading…";
+    button.disabled = true;
+    button.setAttribute("aria-expanded", "true");
+    try {
+      const about = await call("get_about");
+      noticesLoaded = true;
+      notices.textContent = about.notices;
+      if (typeof about.version === "string" && about.version.trim()) {
+        setText($("settingsVersion"), about.version);
+      }
+      button.textContent = "Hide notices";
+      button.disabled = false;
+      return true;
+    } catch (err) {
+      noticesLoaded = false;
+      notices.textContent = `Third-party notices could not be loaded: ${errorText(err)}`;
+      button.textContent = "Try notices again";
+      button.disabled = false;
+      return false;
+    }
+  }
+
+  async function refreshPermissionsOnFocus() {
+    if (busy) return;
+    try {
+      applyState(await call("refresh_permissions"));
+    } catch (_) {}
+    await loadActivity(true);
+  }
+
+  async function refreshAll() {
+    try {
+      applyState(await call("get_state"));
+    } catch (err) {
+      showGlobalError(errorText(err));
+      return;
+    }
+    await loadActivity();
+  }
+
+  function startPolling() {
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = win.setInterval(() => {
+      if (polling || busy || doc.hidden) return;
+      polling = true;
+      void (async () => {
+        try {
+          applyState(await call("get_state"));
+          renderActivity(await call("recent_activity"));
+        } catch (_) {
+          // A poll is retried; a transient bridge error is not a user action.
+        } finally {
+          polling = false;
+        }
+      })();
+    }, POLL_MS);
+  }
+
+  function bindEvents() {
+    $("tiles").addEventListener("click", (event) => {
+      const tile = event.target.closest("[data-view]");
+      if (tile) openDetail(tile.dataset.view);
+    });
+    $("panelActions").addEventListener("click", (event) => {
+      const button = event.target.closest("button[data-action]");
+      if (!button || button.disabled) return;
+      runAction(button.dataset.action);
+    });
+    $("settingsBtn").addEventListener("click", openSettings);
+    $("settingsBackBtn").addEventListener("click", backFromDetail);
+    $("backBtn").addEventListener("click", backFromDetail);
+
+    $("pairForm").addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (busy) return;
+      setMessage($("pairMessage"), "", "");
+      void withBusy(
+        async () => {
+          const updated = await call("pair", {
+            hubAddress: $("hubAddress").value,
+            code: $("pairingCode").value,
+          });
+          applyState(updated);
+          $("pairingCode").value = "";
+          showStatusMessage("Paired. The node is connecting now.");
+        },
+        $("pairMessage")
+      );
+    });
+
+    $("unpairBtn").addEventListener("click", () => {
+      if (busy) return;
+      void (async () => {
+        const confirmed = await confirmAction({
+          title: "Unpair this Mac?",
+          message:
+            "This stops the node and removes its local credentials. Also remove this Mac in the tinyBot web app; otherwise it will stay listed there.",
+          confirmLabel: "Unpair",
+          danger: true,
+        });
+        if (!confirmed) return;
+        await withBusy(async () => {
+          const updated = await call("unpair");
+          applyState(updated);
+          showStatusMessage("This Mac is unpaired. Remove it in the tinyBot web app too.");
+        });
+      })();
+    });
+
+    $("autostartSwitch").addEventListener("click", () => {
+      void withBusy(async () => {
+        const updated = await call("set_autostart", {
+          enabled: !(state && state.autostart_enabled),
+        });
+        applyState(updated);
+      });
+    });
+
+    $("openFdaStepBtn").addEventListener("click", () => {
+      void withBusy(
+        async () => {
+          const updated = await call("open_full_disk_access");
+          fdaOpenedSettings = true;
+          setMessage($("fdaStepMessage"), "", "");
+          applyState(updated);
+          renderFda();
+        },
+        $("fdaStepMessage")
+      );
+    });
+
+    $("notNowFdaBtn").addEventListener("click", () => {
+      void withBusy(async () => {
+        const updated = await call("dismiss_full_disk_access_step");
+        applyState(updated);
+        $("hubAddress").focus();
+      });
+    });
+
+    $("reopenFdaStepBtn").addEventListener("click", () => {
+      void withBusy(async () => {
+        await call("reopen_app");
+      }, $("fdaStepMessage"));
+    });
+
+    $("reloadSettingsBtn").addEventListener("click", () => {
+      runAction("reload_settings");
+    });
+
+    $("dismissConversionBtn").addEventListener("click", () => {
+      $("conversionNotice").hidden = true;
+    });
+
+    $("showNoticesBtn").addEventListener("click", () => {
+      const notices = $("aboutNotices");
+      const button = $("showNoticesBtn");
+      if (!noticesLoaded) {
+        void loadNotices();
+        return;
+      }
+      const show = notices.hidden;
+      notices.hidden = !show;
+      button.textContent = show ? "Hide notices" : "Third-party notices";
+      button.setAttribute("aria-expanded", String(show));
+    });
+
+    win.addEventListener("focus", () => {
+      void refreshPermissionsOnFocus();
+    });
+    doc.addEventListener("visibilitychange", () => {
+      if (!doc.hidden) void refreshPermissionsOnFocus();
+    });
+  }
+
+  function start() {
+    doc.documentElement.classList.toggle(
+      "mac",
+      /Macintosh|Mac OS X/.test(win.navigator && win.navigator.userAgent ? win.navigator.userAgent : "")
+    );
+    for (const host of doc.querySelectorAll("[data-icon]")) {
+      host.appendChild(createIcon(doc, host.dataset.icon, 22));
+    }
+    putIcon($("settingsBtn"), "settings", 18);
+    putIcon($("backBtn"), "back", 20);
+    putIcon($("settingsBackBtn"), "back", 20);
+    bindEvents();
+    showViews();
+    void loadVersion();
+    void refreshAll();
+    startPolling();
+  }
+
+  function stop() {
+    if (pollTimer) clearInterval(pollTimer);
+    if (statusTimer) clearTimeout(statusTimer);
+    pollTimer = null;
+    statusTimer = null;
+  }
+
+  return { start, stop, refresh: refreshAll, openDetail, openSettings };
+}
