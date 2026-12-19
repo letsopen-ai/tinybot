@@ -263,9 +263,10 @@ code and their tests.
 - **Logs and errors:** cloud source has no `console.*` logging; provider and
   connector failures are reduced to generic messages or redacted text; node
   logs are local `0600` JSONL audit records with content-free, allowlisted
-  argument summaries (paths, command names, sizes/lengths; never file contents,
-  typed text, agent prompts, command argument values, stdin or environment
-  values; unknown tools and fields log names only). No connector/model secrets
+  argument summaries (paths, command names, sizes/lengths, named non-printing
+  keys or modifier chords; never file contents, typed text, printable key
+  presses, agent prompts, command argument values, stdin or environment values;
+  unknown tools and fields log names only). No connector/model secrets
   are injected into the node. The desktop app's stderr only prints
   startup/window errors.
 - **Export:** `GET /api/export` streams a ZIP of bots, chats, memories, routines

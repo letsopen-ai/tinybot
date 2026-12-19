@@ -51,8 +51,9 @@ v7 §5.2 and §7.3.
   finished) from a call refused before it started (reported and logged as
   `paused`, “was not run”). The local audit log records a content-free summary
   using a per-tool allowlist: paths and command names, `fs_write` path and size,
-  lengths for typed text and agent prompts, and only the program name and
-  argument count for `run_exec`.
+  lengths for typed text and agent prompts, only named non-printing keys or
+  modifier chords for key presses, and only the program name and argument count
+  for `run_exec`.
 - **macOS Full Disk Access:** tinyBot is not sandboxed; bots can open
   everything on the Mac except the blocked folders. Without Full Disk Access,
   macOS blocks bots from some folders, such as Desktop, Documents and Mail. On
