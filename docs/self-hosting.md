@@ -113,7 +113,7 @@ to dismiss it.
 
 Removing a passkey only stops passkey sign-in with that passkey. It does not
 sign out any device that used it. Removing a device still signs that device
-out.
+out, but it does not remove its passkey. If you lose a device, remove both.
 
 ### If you lose every signed-in device
 
