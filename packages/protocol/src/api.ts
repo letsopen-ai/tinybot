@@ -95,6 +95,20 @@ export interface ApiMessageOutcome {
   text: string;
 }
 
+/** A stored image the bot chose to show in its reply. No image bytes here. */
+export interface ApiImage {
+  id: string;
+  mimeType: "image/png" | "image/jpeg" | "image/webp" | "image/gif";
+  width: number;
+  height: number;
+  /** Optional short caption written by the bot. */
+  caption?: string;
+  source: "computer" | "connector";
+  /** Computer name or connector name, used for alt text. */
+  sourceLabel: string;
+  createdAt: number;
+}
+
 export interface ApiMessage {
   id: string;
   sessionId: string;
@@ -102,6 +116,8 @@ export interface ApiMessage {
   text: string;
   /** Validated, presentational-only json-render spec. Never an authority control. */
   rich?: unknown;
+  /** Images this reply showed with show_image. Metadata only, never bytes. */
+  images?: ApiImage[];
   /** Set on the user message when its run failed or was stopped. */
   outcome?: ApiMessageOutcome;
   runId?: string;
@@ -183,6 +199,7 @@ export const API_EVENT_TYPES = [
   "run.started",
   "run.delta",
   "run.tool",
+  "run.image",
   "run.paused",
   "run.resumed",
   "run.finished",
@@ -228,6 +245,12 @@ export type ApiEvent =
       status: "started" | "finished" | "error" | "skipped_machine_offline";
       /** Present when the tool ran on a paired computer. */
       machineName?: string;
+    })
+  | (ApiEventBase & {
+      type: "run.image";
+      sessionId: string;
+      runId: string;
+      image: ApiImage;
     })
   | (ApiEventBase & {
       type: "run.paused";

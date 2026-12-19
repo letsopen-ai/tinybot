@@ -339,6 +339,28 @@ are not returned as text. There is no delete tool. When a path is refused the
 message says the user has forbidden it on this computer and not to look for
 another way around it.
 
+### Shown images
+
+Screenshots and connector images are working steps unless you ask to see one.
+Ask for a screenshot or picture in the chat when you want it in the reply: the
+bot calls `show_image` with the image id from its tool result and an optional
+short caption. The image appears in the bot's message, opens full size on click
+or tap, and reloads with the chat on any signed-in device. Bots do not show
+every screenshot automatically.
+
+A model that cannot view images still gets the image id and can pass it to
+`show_image`; only the picture is withheld from the model, not from you. If the
+image was already evicted from memory or the bot restarted, the bot must take a
+new screenshot.
+
+Shown images are stored only in that bot's Cloudflare Durable Object SQLite
+database, not in R2, KV, the event stream, logs or tool-call records. Each image
+is at most 1 MiB and must be PNG, JPEG, WebP or GIF. At most four images are
+kept per reply and 100 MB per bot; when the bot is full the oldest images are
+removed first and show **This image is no longer available**. Deleting a chat or
+bot deletes its images. Image data is served only to a signed-in device through
+an authenticated same-origin endpoint.
+
 ### Commands
 
 **Commands** is on by default. Bots can run any command found on PATH or given

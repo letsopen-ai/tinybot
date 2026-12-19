@@ -127,5 +127,8 @@ servers, and the temporary localhost port).
 - Real `cua-driver` screen control, macOS Full Disk Access or
   Accessibility/Screen Recording permission prompts, the tray app settings
   window or OS login items.
+- Screenshots shown in chat with `show_image`; the rehearsal has no fake
+  screen tool, so the cloud, web and endpoint tests and the pull-request
+  screenshots use neutral sample images instead.
 - Real Codex or Claude CLI runs.
 - A real phone browser; phone screenshots are Chrome with a 390×844 viewport.

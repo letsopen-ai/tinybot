@@ -6,6 +6,7 @@ import type {
   ApiConnectionKind,
   ApiConnectionStatus,
   ApiConnector,
+  ApiImage,
   ApiMessageOutcome,
   ApiRoutine,
   ApiRunStatus,
@@ -117,6 +118,7 @@ export interface Message {
   role: "user" | "assistant";
   text: string;
   rich?: unknown;
+  images?: ApiImage[];
   ticket?: boolean;
   createdAt: number;
   outcome?: ApiMessageOutcome;
@@ -136,6 +138,7 @@ export interface Session {
   memoryReceipts: MemoryReceipt[];
   taskReceipts: TaskReceipt[];
   approvals?: ApiApproval[];
+  liveImages?: Array<ApiImage & { runId: string }>;
   streamText?: string;
   streamRunId?: string;
   loaded?: boolean;

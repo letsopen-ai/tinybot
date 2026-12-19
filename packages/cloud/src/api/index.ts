@@ -2,6 +2,7 @@ import type {
   ApiBlocked,
   ApiBot,
   ApiConnectionKind,
+  ApiImage,
   ApiErrorBody,
   ApiHistory,
   ApiMemory,
@@ -57,8 +58,21 @@ type HubStub = ReturnType<Env["HUB"]["get"]>;
  * Plain RPC shape for the Bot DO. Declaring it here keeps the generated
  * Worker types stable and avoids exposing Bot DO internals to the API.
  */
+interface ShownImageBytes {
+  id: string;
+  mimeType: ApiImage["mimeType"];
+  width: number;
+  height: number;
+  caption?: string;
+  source: ApiImage["source"];
+  sourceLabel: string;
+  createdAt: number;
+  bytes: ArrayBuffer;
+}
+
 interface BotRpc {
   getActiveRun(botId: string): Promise<ApiRun | null>;
+  getShownImage(botId: string, imageId: string): Promise<ShownImageBytes | null>;
   ensureSession(botId: string, sessionId: string, title: string): Promise<void>;
   getHistory(botId: string, session: SessionRecord): Promise<ApiHistory>;
   renameSession(botId: string, sessionId: string, title: string): Promise<void>;
@@ -712,6 +726,36 @@ export async function handleApi(
         return json({ memory: toApiMemory(created) }, 201);
       }
       return json(errorBody("method_not_allowed", "method not allowed"), 405);
+    }
+
+    // /api/bots/:botId/images/:imageId (authenticated, same-origin only)
+    if (
+      parts[1] === "bots" &&
+      parts[3] === "images" &&
+      parts.length === 5 &&
+      (method === "GET" || method === "HEAD")
+    ) {
+      const botId = parts[2]!;
+      const imageId = parts[4]!;
+      await getBotOrThrow(hub, botId);
+      const image = await botStub(env, botId).getShownImage(botId, imageId);
+      if (!image) {
+        return json(errorBody("image_not_found", "image not found"), 404);
+      }
+      return new Response(method === "HEAD" ? null : image.bytes, {
+        status: 200,
+        headers: {
+          "content-type": image.mimeType,
+          "content-length": String(image.bytes.byteLength),
+          "content-disposition": `inline; filename="${image.id.replace(/[^A-Za-z0-9_-]/g, "_")}"`,
+          "cache-control": "private, no-store",
+          "cross-origin-resource-policy": "same-origin",
+          "x-content-type-options": "nosniff",
+          // Even if a browser ignores the image type, this document cannot
+          // run scripts, forms or plugins.
+          "content-security-policy": "default-src 'none'; sandbox",
+        },
+      });
     }
 
     // /api/bots/:botId/sessions

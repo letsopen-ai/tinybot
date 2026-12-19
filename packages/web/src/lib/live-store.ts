@@ -200,6 +200,7 @@ function mapApiMessage(message: ApiMessage): Message {
     role: message.role,
     text: message.text,
     ...(message.rich !== undefined ? { rich: message.rich } : {}),
+    ...(message.images !== undefined ? { images: message.images } : {}),
     ...(message.outcome ? { outcome: message.outcome } : {}),
     ...(message.runId ? { runId: message.runId } : {}),
     createdAt: message.createdAt,
@@ -656,10 +657,12 @@ export function createLiveStore(
         session.streamText = activeRun.streamText;
       } else if (existingStreamRunId !== activeRun.id) {
         delete session.streamText;
+        delete session.liveImages;
       }
     } else {
       delete session.streamText;
       delete session.streamRunId;
+      delete session.liveImages;
     }
     const bot = draft.bots.find((candidate) => candidate.id === botId);
     if (bot) {
@@ -877,13 +880,20 @@ export function createLiveStore(
       switch (event.type) {
         case "session.message": {
           const session = ensureSession(draft, botId, event.sessionId);
-          upsertMessage(session, mapApiMessage(event.message));
+          const message = mapApiMessage(event.message);
+          upsertMessage(session, message);
+          if (message.role === "assistant" && message.images?.length) {
+            const shown = new Set(message.images.map((image) => image.id));
+            session.liveImages = session.liveImages?.filter((image) => !shown.has(image.id));
+            if (session.liveImages?.length === 0) delete session.liveImages;
+          }
           break;
         }
         case "run.started": {
           const session = ensureSession(draft, botId, event.sessionId, event.run.sessionTitle);
           if (session.streamRunId && session.streamRunId !== event.run.id) {
             delete session.streamText;
+            delete session.liveImages;
           }
           session.streamRunId = event.run.id;
           if (bot) bot.run = mapApiRun(event.run, bot.run);
@@ -895,6 +905,15 @@ export function createLiveStore(
           session.streamText = `${session.streamText ?? ""}${event.text}`;
           if (bot?.run) {
             bot.run = { ...bot.run, status: bot.run.paused ? "paused" : "running" };
+          }
+          break;
+        }
+        case "run.image": {
+          const session = ensureSession(draft, botId, event.sessionId);
+          session.streamRunId = event.runId;
+          const live = session.liveImages ?? [];
+          if (!live.some((image) => image.id === event.image.id)) {
+            session.liveImages = [...live, { ...event.image, runId: event.runId }];
           }
           break;
         }
@@ -926,6 +945,10 @@ export function createLiveStore(
           if (event.message) upsertMessage(session, mapApiMessage(event.message));
           delete session.streamText;
           delete session.streamRunId;
+          session.liveImages = session.liveImages?.filter(
+            (image) => image.runId !== event.runId,
+          );
+          if (session.liveImages?.length === 0) delete session.liveImages;
           if (event.status !== "done") {
             const text =
               event.text ??

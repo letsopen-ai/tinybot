@@ -355,6 +355,17 @@ export class HubDO extends DurableObject<Env> {
 
   async deleteBot(botId: string): Promise<boolean> {
     const deleted = this.store.deleteBot(botId);
+    if (deleted) {
+      try {
+        const bot = this.env.BOT.get(this.env.BOT.idFromName(botId)) as unknown as {
+          deleteAllImages(botId: string): Promise<void>;
+        };
+        await bot.deleteAllImages(botId);
+      } catch {
+        // The Hub row is gone even if the Bot DO was already evicted; its
+        // storage is orphaned and cannot be reached by the API again.
+      }
+    }
     await this.refreshAlarm();
     return deleted;
   }

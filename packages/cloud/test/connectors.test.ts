@@ -1409,3 +1409,43 @@ describe("connector tool naming", () => {
     expect(tools.some((tool) => tool.wireName === "search.web")).toBe(false);
   });
 });
+
+describe("connector images", () => {
+  it("keeps a connector image for show_image without sending bytes to a text-only model", async () => {
+    const png =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/l8K0WQAAAABJRU5ErkJggg==";
+    const server = new FakeMcpServer();
+    const s = await setupBot("connector_image");
+    server.tools = [{ name: "picture", description: "Return a picture" }];
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server);
+    expect((await testConnector(connector.id)).status).toBe("ready");
+    await enableBot(connector.id, s.botId);
+    await setPolicy(connector.id, s.botId, "picture", "allow");
+    await runInDurableObject(s.rawStub as never, async (bot) => {
+      await (bot as unknown as BotDO).setModelImageSupportForTests(false);
+    });
+    server.callOverride = () => ({ images: [{ data: png, mimeType: "image/png" }] });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "picture", args: {}, id: "call_picture_1" },
+      { kind: "text", text: "I can show that picture." },
+    ]);
+    const sent = await send(s);
+    expect(sent.accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some(
+        (event) =>
+          event.type === "run.finished" &&
+          event.runId === (sent as { run: { id: string } }).run.id &&
+          event.status === "done",
+      ),
+    );
+    const calls = await s.stub.getToolCalls(s.botId);
+    const output = calls.map((call) => call.output ?? "").join("\n");
+    expect(output).toContain("id img_");
+    expect(output).toContain("call show_image with this id");
+    expect(output).not.toContain(png);
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.at(-1)?.text).toBe("I can show that picture.");
+  });
+});

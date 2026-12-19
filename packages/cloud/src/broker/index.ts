@@ -91,7 +91,6 @@ const BUSY_MAX_DELAY_MS = 750;
 const READONLY_RETRY_WAIT_MS = 1_500;
 const READONLY_RETRY_ATTEMPTS = 2;
 const LOCAL_DEADLINE_GRACE_MS = 15_000;
-const MAX_CACHED_IMAGES = 8;
 
 const DEADLINES = {
   screen: 60_000,
@@ -117,7 +116,6 @@ interface PreparedRun {
   toolNames: string[];
   supportsImages: boolean;
   pinnedMachineId: string | null;
-  images: Map<string, ImageContent>;
 }
 
 interface RunUsage {
@@ -521,7 +519,6 @@ export class MachineBroker {
       toolNames: [...specs.map((spec) => spec.name), ...BROKER_OWN_TOOLS],
       supportsImages,
       pinnedMachineId,
-      images: new Map(),
     };
     this.#prepared.set(runId, prepared);
     this.#latestPreparedRunId = runId;
@@ -1364,38 +1361,39 @@ export class MachineBroker {
 
         const textParts: string[] = [];
         if (text) textParts.push(text);
-        const imageBlocks: ImageContent[] = [];
         for (let index = 0; index < parsed.images.length; index += 1) {
           const image = parsed.images[index]!;
-          if (!prepared.supportsImages) {
+          const registered = this.#deps.registerRunImage({
+            runId: prepared.runId,
+            sessionId: prepared.sessionId,
+            data: image.data,
+            mimeType: image.mimeType,
+            source: "computer",
+            sourceLabel: target.name,
+          });
+          if (!registered.ok) {
             textParts.push(
-              `[Screenshot ${index + 1} from '${target.name}' (${image.mimeType}) not shown: the chosen model cannot view images.]`,
+              `Screenshot ${index + 1} from '${target.name}' was not usable: ${registered.error}`,
             );
             continue;
           }
-          const id = `img_${crypto.randomUUID()}`;
-          prepared.images.set(id, {
-            type: "image",
-            data: image.data,
-            mimeType: image.mimeType,
-          });
-          // Keep the in-memory image cache bounded; only the newest three are sent.
-          while (prepared.images.size > MAX_CACHED_IMAGES) {
-            const oldest = prepared.images.keys().next().value as string | undefined;
-            if (oldest === undefined) break;
-            prepared.images.delete(oldest);
-          }
+          const id = registered.image.id;
+          const label = `Screenshot ${index + 1} from '${target.name}' (${registered.image.mimeType}, id ${id})`;
           textParts.push(
-            `Screenshot ${index + 1} from '${target.name}' (${image.mimeType}, ${image.data.length} base64 chars): ${IMAGE_MARKER_PREFIX}${id}${IMAGE_MARKER_SUFFIX}`,
+            prepared.supportsImages
+              ? `${label}: ${IMAGE_MARKER_PREFIX}${id}${IMAGE_MARKER_SUFFIX}`
+              : `${label}. The chosen model cannot view images; call show_image with this id when the user asks to see it.`,
           );
         }
-        const content: (TextContent | ImageContent)[] = [
-          { type: "text", text: truncateUtf8Text(textParts.join("\n"), MAX_RESULT_TEXT_BYTES).text },
-        ];
-        // Image blocks are injected fresh into the model request by beforeRequest; only the
-        // small text marker is stored in the conversation, never the screenshot base64.
-        void imageBlocks;
-        return { output: content, isError };
+        return {
+          output: [
+            {
+              type: "text",
+              text: truncateUtf8Text(textParts.join("\n"), MAX_RESULT_TEXT_BYTES).text,
+            },
+          ],
+          isError,
+        };
       }
       case "rejected_local":
         return fail(
@@ -1458,11 +1456,25 @@ export class MachineBroker {
             content.push({ type: "text", text: block.text.slice(lastIndex, start) });
           }
           const id = match[1]!;
-          const image = prepared.images.get(id);
-          if (keep.has(id) && image) {
-            content.push(image);
+          const image = this.#deps.getRunImage(prepared.runId, id);
+          if (!keep.has(id) || !image) {
+            content.push({
+              type: "text",
+              text: `[earlier screenshot omitted${image ? `; id ${id}` : ""}]`,
+            });
+          } else if (prepared.supportsImages) {
+            // The model must see the id next to the picture so it can call show_image.
+            content.push({ type: "text", text: `[image id: ${id}]` });
+            content.push({
+              type: "image",
+              data: image.data,
+              mimeType: image.mimeType,
+            });
           } else {
-            content.push({ type: "text", text: "[earlier screenshot omitted]" });
+            content.push({
+              type: "text",
+              text: `[image id: ${id}; not shown because the chosen model cannot view images. Call show_image with this id when the user asks to see it.]`,
+            });
           }
           lastIndex = start + match[0].length;
         }
