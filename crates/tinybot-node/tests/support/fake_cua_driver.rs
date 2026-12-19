@@ -168,7 +168,7 @@ fn handle_daemon_conn(
     } else if method == "initialize" {
         jsonrpc_result(
             &id_of(&parsed),
-            "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"fake-cua-driver\",\"version\":\"0.76.7\"}}",
+            "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"fake-cua-driver\",\"version\":\"0.76.8\"}}",
         )
     } else if method == "tools/list" {
         jsonrpc_result(&id_of(&parsed), &tools_list_json())
@@ -281,7 +281,7 @@ fn controlled_structured(home: &Option<PathBuf>, normal: &str) -> String {
 
 fn metadata_response(bundle: &str) -> String {
     format!(
-        "{{\"result\":{{\"pid\":{},\"embedded\":true,\"host_bundle_id\":{},\"driver_version\":\"0.76.7\",\"contract_version\":\"0.9.0\",\"mcp_protocol_version\":\"2025-06-18\"}}}}",
+        "{{\"result\":{{\"pid\":{},\"embedded\":true,\"host_bundle_id\":{},\"driver_version\":\"0.76.8\",\"contract_version\":\"0.9.0\",\"mcp_protocol_version\":\"2025-06-18\"}}}}",
         process::id(),
         json_string(bundle)
     )
