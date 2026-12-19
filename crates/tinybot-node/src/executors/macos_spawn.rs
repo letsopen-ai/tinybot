@@ -27,6 +27,10 @@ use tokio::sync::oneshot;
 /// Darwin's `POSIX_SPAWN_SETSID` (`sys/spawn.h`); libc's public Apple bindings
 /// expose the setter but not this Darwin-specific flag constant.
 const POSIX_SPAWN_SETSID: libc::c_short = 0x0400;
+/// Darwin's `POSIX_SPAWN_CLOEXEC_DEFAULT` (`sys/spawn.h`): close every fd not
+/// named by a spawn file action in the child, so concurrent spawns cannot
+/// inherit each other's pipe ends even before they are marked close-on-exec.
+const POSIX_SPAWN_CLOEXEC_DEFAULT: libc::c_short = 0x4000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ChildStdio {
@@ -82,6 +86,24 @@ impl SpawnAttr {
                 return Err(io::Error::last_os_error());
             }
             libc::posix_spawnattr_setsigdefault(&mut self.value, ptr)
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::from_raw_os_error(rc))
+        }
+    }
+
+    fn clear_sigmask(&mut self) -> io::Result<()> {
+        let mut mask = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+        // SAFETY: `mask` is a valid, writable sigset_t for these calls.
+        let rc = unsafe {
+            let ptr = mask.as_mut_ptr();
+            let rc = libc::sigemptyset(ptr);
+            if rc != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            libc::posix_spawnattr_setsigmask(&mut self.value, ptr)
         };
         if rc == 0 {
             Ok(())
@@ -266,11 +288,17 @@ pub(crate) fn spawn_setsid(
 
     let mut attr = SpawnAttr::new()?;
     attr.reset_sigpipe_default()?;
-    attr.set_flags(POSIX_SPAWN_SETSID | libc::POSIX_SPAWN_SETSIGDEF as libc::c_short)?;
+    attr.clear_sigmask()?;
+    attr.set_flags(
+        POSIX_SPAWN_SETSID
+            | POSIX_SPAWN_CLOEXEC_DEFAULT
+            | libc::POSIX_SPAWN_SETSIGDEF as libc::c_short
+            | libc::POSIX_SPAWN_SETSIGMASK as libc::c_short,
+    )?;
 
     let mut pid: libc::pid_t = 0;
     let rc = unsafe {
-        libc::posix_spawn(
+        libc::posix_spawnp(
             &mut pid,
             executable_c.as_ptr(),
             &actions.value,

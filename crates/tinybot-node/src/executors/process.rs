@@ -642,4 +642,37 @@ mod tests {
         drop(marker_file);
         crate::executors::fork_probe::assert_no_fork(&marker).expect("read marker");
     }
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn process_spawn_runs_script_without_shebang_on_macos() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = dir.path().join("no-shebang.sh");
+        std::fs::write(&script, "printf 'NO_SHEBANG_OK\\n'\n").expect("write script");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod script");
+        }
+        let spec = ProcessSpec {
+            program: script,
+            args: Vec::new(),
+            cwd: dir.path().to_path_buf(),
+            path_env: OsString::from("/usr/bin:/bin"),
+            stdin_data: None,
+            timeout: Duration::from_secs(5),
+            max_output: 4096,
+        };
+        let outcome = run_process(spec, &CancelToken::new()).await.expect("spawn");
+        match outcome {
+            ProcessOutcome::Exited {
+                exit_code,
+                stdout,
+                stderr,
+            } => {
+                assert_eq!(exit_code, Some(0), "stderr: {}", stderr.text);
+                assert!(stdout.text.contains("NO_SHEBANG_OK"), "{}", stdout.text);
+            }
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+    }
 }
