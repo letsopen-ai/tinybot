@@ -69,10 +69,12 @@ jobs:
         run: |
           $app = Join-Path $env:LOCALAPPDATA 'Programs\tinyBot\tinyBot.exe'
           $report = Join-Path $env:RUNNER_TEMP 'tinybot-self-check.json'
-          & $app --self-check-out $report
-          $code = $LASTEXITCODE
+          # The app is a GUI-subsystem executable, so PowerShell's call operator
+          # does not wait for it. Start-Process -Wait also gives us the exit code.
+          $process = Start-Process -FilePath $app -ArgumentList @('--self-check-out', $report) -Wait -PassThru
           if (Test-Path $report) { Get-Content $report }
-          if ($code -ne 0) { throw "self-check failed with exit code $code" }
+          if ($process.ExitCode -ne 0) { throw "self-check failed with exit code $($process.ExitCode)" }
+          if (-not (Test-Path $report)) { throw 'self-check did not write its report' }
           $json = Get-Content $report -Raw | ConvertFrom-Json
           if (-not $json.ok) { throw 'self-check reported ok=false' }
           $names = $json.checks | ForEach-Object { $_.name }
