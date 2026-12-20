@@ -391,7 +391,9 @@ async function main() {
     while (Date.now() < healthDeadline) {
       if (cfExited) break;
       try {
-        const response = await fetch(`${webUrl}/healthz`);
+        const response = await fetch(`${webUrl}/healthz`, {
+          signal: AbortSignal.timeout(2000),
+        });
         if (response.ok) {
           healthy = true;
           break;
@@ -793,6 +795,7 @@ async function main() {
     await startCloudDev();
     const chromePort = await freePort();
 
+    log("starting headless Chrome");
     chrome = await launchChrome({
       port: chromePort,
       userDataDir: chromeDir,
@@ -806,6 +809,7 @@ async function main() {
       disableProxy: true,
     });
     page = await chrome.newPage({ width: 1280, height: 900 });
+    log("opening the setup link");
     // Chrome's virtual authenticator lets the local rehearsal exercise real
     // WebAuthn registration and sign-in without a physical Touch ID sensor.
     await page.send("WebAuthn.enable", {}, page.sessionId);
@@ -971,7 +975,10 @@ async function main() {
       label: "computers root",
     });
     await page.clickByText("Add computer", { exact: true });
-    await page.waitFor("!!document.querySelector('.code')", { label: "pairing code" });
+    await page.waitFor(
+      "(() => { const text = document.querySelector('.code')?.innerText || ''; return /^\\s*\\d{3}\\s+\\d{3}/.test(text); })()",
+      { label: "six-digit pairing code", timeout: 15000 },
+    );
     const pairingCodeText = await page.evaluate("document.querySelector('.code')?.innerText || ''");
     const pairingCode = pairingCodeText.replace(/\D/g, "").slice(0, 6);
     assert(/^\d{6}$/.test(pairingCode), `pairing code should be six digits, got ${pairingCodeText}`);
