@@ -413,7 +413,9 @@ function passkeyUsers(passkey: PasskeyInfo, excludeDeviceId?: string) {
 }
 
 function deviceName(device: { deviceId: string; label: string }, currentDeviceId?: string) {
-  return device.deviceId === currentDeviceId ? "this device" : device.label;
+  return device.deviceId === currentDeviceId
+    ? `${device.label} (the one you are using)`
+    : device.label;
 }
 
 function KnownUseText({
@@ -424,21 +426,28 @@ function KnownUseText({
   currentDeviceId?: string;
 }) {
   if (users.length === 0) {
-    return <span>No other device is known to use this passkey.</span>;
-  }
-  const names = users.map((device) => deviceName(device, currentDeviceId));
-  if (names.length === 1) {
-    return <span>Known to be used by {names[0]}.</span>;
+    return <p className="confirmUse">No other device is known to use this passkey.</p>;
   }
   return (
-    <span className="knownUse">
-      <span>Known to be used by:</span>
-      <span className="knownUseNames">
-        {names.map((name, index) => (
-          <span key={`${name}-${index}`}>{name}</span>
+    <div className="knownUse">
+      <p className="knownUseLabel">Known to be used by:</p>
+      <ul className="knownUseNames">
+        {users.map((device) => (
+          <li key={device.deviceId}>{deviceName(device, currentDeviceId)}</li>
         ))}
-      </span>
-    </span>
+      </ul>
+    </div>
+  );
+}
+
+function KnownUseSentence({ count }: { count: number }) {
+  if (count === 0) return null;
+  return (
+    <p>
+      {count === 1
+        ? "That device stays signed in, but this passkey will no longer sign it in."
+        : "Those devices stay signed in, but this passkey will no longer sign them in."}
+    </p>
   );
 }
 
@@ -460,8 +469,8 @@ function LastPasskeyNote({
   const singular = count === 1;
   const opening = conditional
     ? singular
-      ? "If you remove this passkey too, it will be your last passkey."
-      : "If you remove these passkeys too, they will be your last passkeys."
+      ? "If you also remove this passkey, you will have none left."
+      : "If you also remove these passkeys, you will have none left."
     : singular
       ? "This removes your last passkey."
       : "This removes your last passkeys.";
@@ -480,6 +489,9 @@ export function DevicesScreen() {
   const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [passkeyMessage, setPasskeyMessage] = useState("");
   const [passkeyError, setPasskeyError] = useState("");
+  const [passkeyLoadStatus, setPasskeyLoadStatus] = useState<
+    "loading" | "ready" | "failed"
+  >("loading");
   const [removal, setRemoval] = useState<RemovalState | null>(null);
   const [removalBusy, setRemovalBusy] = useState(false);
   const [removalLoading, setRemovalLoading] = useState<{
@@ -496,8 +508,14 @@ export function DevicesScreen() {
 
   useEffect(() => {
     setSupported(browserSupportsWebAuthn());
-    store.loadPasskeys();
+    void loadPasskeyList();
   }, [store]);
+
+  async function loadPasskeyList(): Promise<void> {
+    setPasskeyLoadStatus("loading");
+    const loaded = await store.loadPasskeys();
+    setPasskeyLoadStatus(loaded ? "ready" : "failed");
+  }
 
   async function copyInvite(): Promise<void> {
     if (!invite) return;
@@ -521,6 +539,7 @@ export function DevicesScreen() {
       return;
     }
     setPasskeyName("");
+    setPasskeyLoadStatus("ready");
     setPasskeyMessage(
       "Passkey added. It also works on devices that share your iCloud Keychain or passkey manager.",
     );
@@ -540,6 +559,7 @@ export function DevicesScreen() {
       store.loadDevices(),
       store.loadPasskeys(),
     ]);
+    setPasskeyLoadStatus(passkeysChecked ? "ready" : "failed");
     const fresh =
       store
         .getState()
@@ -575,6 +595,7 @@ export function DevicesScreen() {
       store.loadDevices(),
       store.loadPasskeys(),
     ]);
+    setPasskeyLoadStatus(passkeysChecked ? "ready" : "failed");
     return passkeysChecked;
   }
 
@@ -676,6 +697,7 @@ export function DevicesScreen() {
     }
     if (result.conflict) {
       const passkeysChecked = await store.loadPasskeys();
+      setPasskeyLoadStatus(passkeysChecked ? "ready" : "failed");
       const fresh = passkeysChecked
         ? store.getState().passkeys?.find((passkey) => passkey.id === target.id)
         : null;
@@ -745,26 +767,37 @@ export function DevicesScreen() {
         out devices that used it; it only stops passkey sign-in with that passkey. Removing a
         device can remove the passkeys it added.
       </p>
-      {passkeys.length === 0 ? (
+      {passkeyLoadStatus === "loading" ? <p>Loading passkeys…</p> : null}
+      {passkeyLoadStatus === "failed" ? (
+        <div className="passkeyLoadError">
+          <p>Could not load your passkeys.</p>
+          <Button className="pill" onPress={() => void loadPasskeyList()}>
+            Try again
+          </Button>
+        </div>
+      ) : null}
+      {passkeyLoadStatus === "ready" && passkeys.length === 0 ? (
         <p>No passkey yet. Add one to sign in without a setup or invite link.</p>
       ) : null}
-      {passkeys.map((passkey) => (
-        <div className="item" key={passkey.id}>
-          <small>Passkey</small>
-          <b>{passkey.name}</b>
-          <small>
-            Added {passkeyDate(passkey.createdAt)} ·{" "}
-            {passkey.lastUsedAt === null
-              ? "Not used yet"
-              : `Last used ${passkeyDate(passkey.lastUsedAt)}`}
-          </small>
-          <div className="links">
-            <button type="button" onClick={() => openPasskeyRemoval(passkey)}>
-              Remove
-            </button>
-          </div>
-        </div>
-      ))}
+      {passkeyLoadStatus === "ready"
+        ? passkeys.map((passkey) => (
+            <div className="item" key={passkey.id}>
+              <small>Passkey</small>
+              <b>{passkey.name}</b>
+              <small>
+                Added {passkeyDate(passkey.createdAt)} ·{" "}
+                {passkey.lastUsedAt === null
+                  ? "Not used yet"
+                  : `Last used ${passkeyDate(passkey.lastUsedAt)}`}
+              </small>
+              <div className="links">
+                <button type="button" onClick={() => openPasskeyRemoval(passkey)}>
+                  Remove
+                </button>
+              </div>
+            </div>
+          ))
+        : null}
       {supported === false ? (
         <p>
           This browser can’t add a passkey. Use a browser with Face ID, Touch ID or a security key.
@@ -852,15 +885,11 @@ export function DevicesScreen() {
                     <p>
                       <b>{removal.passkey.name}</b> will be removed.
                     </p>
-                    <div className="confirmUse">
-                      <KnownUseText
-                        users={removal.passkey.usedBy}
-                        currentDeviceId={currentDevice?.id}
-                      />
-                      {passkeyUsers(removal.passkey).length > 0
-                        ? " Those devices stay signed in, but this passkey will no longer sign them in."
-                        : ""}
-                    </div>
+                    <KnownUseText
+                      users={removal.passkey.usedBy}
+                      currentDeviceId={currentDevice?.id}
+                    />
+                    <KnownUseSentence count={passkeyUsers(removal.passkey).length} />
                     {removal.passkey.unknownUse ? (
                       <p className="confirmNote">
                         Some devices signed in before this was tracked, so others may use it too.
@@ -1028,6 +1057,7 @@ export function DevicesScreen() {
                               users={users}
                               currentDeviceId={currentDevice?.id}
                             />
+                            <KnownUseSentence count={users.length} />
                             {passkey.unknownUse ? (
                               <span>
                                 Some devices signed in before this was tracked, so others may use

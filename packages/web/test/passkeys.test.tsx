@@ -476,6 +476,61 @@ describe("live app: removing devices and passkeys", () => {
     expect(server.calls.some((call) => call.method === "deletePasskey")).toBe(false);
   });
 
+  it("shows a loading line until the passkey list arrives", async () => {
+    const server = serverWithBot();
+    server.devices = [phone, { ...laptop, revokedAt: null }];
+    server.passkeys = [
+      {
+        id: "pk_laptop",
+        name: "Laptop passkey",
+        createdAt: 1,
+        lastUsedAt: null,
+        deviceId: "dev_laptop",
+        usedBy: [{ deviceId: "dev_laptop", label: "Laptop" }],
+        unknownUse: false,
+      },
+    ];
+    let release: () => void = () => {};
+    server.config.listPasskeysWait = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { user } = renderLive(server);
+    await waitReady();
+    await openDevices(user);
+    expect(screen.getByText("Loading passkeys…")).toBeTruthy();
+    expect(screen.queryByText(/No passkey yet/)).toBeNull();
+    release();
+    await screen.findByText("Laptop passkey");
+  });
+
+  it("shows a passkey load error with retry instead of an empty list", async () => {
+    const server = serverWithBot();
+    server.devices = [phone, { ...laptop, revokedAt: null }];
+    server.passkeys = [
+      {
+        id: "pk_laptop",
+        name: "Laptop passkey",
+        createdAt: 1,
+        lastUsedAt: null,
+        deviceId: "dev_laptop",
+        usedBy: [{ deviceId: "dev_laptop", label: "Laptop" }],
+        unknownUse: false,
+      },
+    ];
+    server.config.failListPasskeys = true;
+    const { user } = renderLive(server);
+    await waitReady();
+    await openDevices(user);
+    await screen.findByText("Could not load your passkeys.");
+    expect(screen.queryByText(/No passkey yet/)).toBeNull();
+    expect(screen.queryByText("Laptop passkey")).toBeNull();
+
+    server.config.failListPasskeys = false;
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByText("Laptop passkey");
+    expect(screen.queryByText("Could not load your passkeys.")).toBeNull();
+  });
+
   it("sends the two choices and names the other device known to use a passkey", async () => {
     const server = serverWithBot();
     server.devices = [
@@ -546,7 +601,13 @@ describe("live app: removing devices and passkeys", () => {
     const second = await screen.findByRole("dialog", {
       name: "Remove the device and its passkeys?",
     });
-    expect(within(second).getByText("Known to be used by this device.")).toBeTruthy();
+    expect(within(second).getByText("Known to be used by:")).toBeTruthy();
+    expect(within(second).getByText("Phone (the one you are using)")).toBeTruthy();
+    expect(
+      within(second).getByText(
+        "That device stays signed in, but this passkey will no longer sign it in.",
+      ),
+    ).toBeTruthy();
     expect(within(second).getByText("Cancel")).toBeTruthy();
     expect(document.activeElement?.textContent).toBe("Cancel");
     await user.click(
@@ -635,6 +696,15 @@ describe("live app: removing devices and passkeys", () => {
         usedBy: [{ deviceId: "dev_laptop", label: "Laptop" }],
         unknownUse: true,
       },
+      {
+        id: "pk_last_two",
+        name: "Second passkey",
+        createdAt: 1,
+        lastUsedAt: null,
+        deviceId: "dev_laptop",
+        usedBy: [{ deviceId: "dev_laptop", label: "Laptop" }],
+        unknownUse: false,
+      },
     ];
     const { user } = renderLive(server);
     await waitReady();
@@ -648,7 +718,7 @@ describe("live app: removing devices and passkeys", () => {
     );
     let dialog = await screen.findByRole("dialog", { name: "Remove Laptop?" });
     expect(
-      within(dialog).getByText(/If you remove this passkey too, it will be your last passkey/),
+      within(dialog).getByText(/If you also remove these passkeys, you will have none left/),
     ).toBeTruthy();
     expect(
       within(dialog).getByText(/sign in with a setup link or an invite link from a signed-in device/),
@@ -657,15 +727,15 @@ describe("live app: removing devices and passkeys", () => {
     dialog = await screen.findByRole("dialog", {
       name: "Remove the device and its passkeys?",
     });
-    expect(within(dialog).getByText(/This removes your last passkey/)).toBeTruthy();
+    expect(within(dialog).getByText(/This removes your last passkeys/)).toBeTruthy();
     expect(
       within(dialog).getByText(
         "Some devices signed in before this was tracked, so others may use it too.",
       ),
     ).toBeTruthy();
     expect(
-      within(dialog).getByText("No other device is known to use this passkey."),
-    ).toBeTruthy();
+      within(dialog).getAllByText("No other device is known to use this passkey."),
+    ).toHaveLength(2);
     expect(within(dialog).queryByText(/No device uses this passkey/)).toBeNull();
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
   });
@@ -771,8 +841,13 @@ describe("live app: removing devices and passkeys", () => {
     await user.click(within(passkeyItem).getByRole("button", { name: "Remove" }));
     let dialog = await screen.findByRole("dialog", { name: "Remove this passkey?" });
     expect(within(dialog).getByText("Known to be used by:")).toBeTruthy();
-    expect(within(dialog).getByText("this device")).toBeTruthy();
+    expect(within(dialog).getByText("Phone (the one you are using)")).toBeTruthy();
     expect(within(dialog).getByText("Laptop")).toBeTruthy();
+    expect(
+      within(dialog).getByText(
+        "Those devices stay signed in, but this passkey will no longer sign them in.",
+      ),
+    ).toBeTruthy();
     expect(within(dialog).getByText(/This removes your last passkey/)).toBeTruthy();
     await user.keyboard("{Escape}");
     await waitFor(() =>
