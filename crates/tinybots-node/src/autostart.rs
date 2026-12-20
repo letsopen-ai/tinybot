@@ -457,9 +457,7 @@ mod tests {
     fn the_linux_unit_runs_the_packaged_node_at_login() {
         assert_eq!(platform::UNIT_NAME, "tinybots.service");
         assert!(
-            platform
-                .UNIT_CONTENT
-                .contains("ExecStart=/usr/lib/tinybots/tinybots-node --hidden")
+            platform::UNIT_CONTENT.contains("ExecStart=/usr/lib/tinybots/tinybots-node --hidden")
         );
         assert!(platform::UNIT_CONTENT.contains("WantedBy=graphical-session.target"));
         assert!(platform::UNIT_CONTENT.contains("Restart=on-failure"));

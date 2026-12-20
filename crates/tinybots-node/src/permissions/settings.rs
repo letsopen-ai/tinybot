@@ -325,6 +325,7 @@ fn data_dir_has_files(settings_path: &Path) -> bool {
         .any(|name| dir.join(name).exists())
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn path_from_home(segments: &[&str], file_name: &str) -> Option<PathBuf> {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
     let mut path = PathBuf::from(home);
