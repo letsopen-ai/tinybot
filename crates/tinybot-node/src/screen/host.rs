@@ -26,7 +26,8 @@ use crate::policy::LocalPolicy;
 
 use super::mcp::{McpClient, McpError};
 use super::permissions::{
-    PermissionKind, PermissionRequester, PermissionsSnapshot, default_permission_requester,
+    PermissionKind, PermissionRequester, PermissionsSnapshot, ScreenSupport,
+    default_permission_requester,
 };
 
 /// Pinned upstream release tag validated by Gate `G-cua`.
@@ -128,6 +129,9 @@ pub struct ScreenHostConfig {
     pub host_bundle_id: String,
     /// Optional isolated `CUA_DRIVER_RS_HOME` state directory.
     pub isolated_home_dir: Option<PathBuf>,
+    /// The desktop-session check to use. `None` reads the platform check;
+    /// tests inject `Supported` for their fake driver on a headless machine.
+    pub screen_support: Option<ScreenSupport>,
     pub startup_timeout: Duration,
     pub shutdown_timeout: Duration,
     pub restart_delay: Duration,
@@ -141,6 +145,7 @@ impl ScreenHostConfig {
             binary_path,
             host_bundle_id: host_bundle_id.into(),
             isolated_home_dir: None,
+            screen_support: None,
             startup_timeout: DEFAULT_STARTUP_TIMEOUT,
             shutdown_timeout: DEFAULT_SHUTDOWN_TIMEOUT,
             restart_delay: DEFAULT_RESTART_DELAY,
@@ -740,13 +745,14 @@ async fn run_supervisor(inner: Arc<HostInner>) {
 
         // Windows and Linux have no per-app screen permission, but screen
         // control is only offered when this session can host the driver. Say
-        // so plainly and keep Files and Commands working. The platform
-        // requester makes that call; an injected test requester may still
-        // start the fake driver on a headless test machine.
-        #[cfg(not(target_os = "macos"))]
-        if !inner.requester.snapshot().all_granted()
-            && let Some(reason) = crate::screen::screen_unavailable_reason()
-        {
+        // so plainly and keep Files and Commands working. Tests inject
+        // `Supported` for their fake driver on a headless machine.
+        let support = inner
+            .config
+            .screen_support
+            .clone()
+            .unwrap_or_else(crate::screen::screen_support);
+        if let ScreenSupport::Unavailable(reason) = support {
             let permissions = inner.requester.snapshot();
             let current = inner.status();
             let already = matches!(&current.state, ScreenState::Failed { reason: r } if r == &reason);

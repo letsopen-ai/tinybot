@@ -32,7 +32,7 @@ use tinybot_node::permissions::settings::{
 use tinybot_node::picker::FolderPicker;
 use tinybot_node::proxy::ProxyMode;
 use tinybot_node::screen::{
-    PermissionKind, PermissionRequester, PermissionsSnapshot, ScreenHostConfig,
+    PermissionKind, PermissionRequester, PermissionsSnapshot, ScreenHostConfig, ScreenSupport,
 };
 use tinybot_protocol::{Frame, Origin, Platform, ResultStatus};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -315,6 +315,7 @@ fn test_config_with(
 ) -> DesktopAppConfig {
     screen_config.binary_path = Some(fake_driver().clone());
     screen_config.host_bundle_id = "ai.letsopen.tinybot.test".to_string();
+    screen_config.screen_support = Some(ScreenSupport::Supported);
     screen_config.startup_timeout = Duration::from_secs(3);
     screen_config.shutdown_timeout = Duration::from_millis(500);
     screen_config.restart_delay = Duration::from_millis(60);

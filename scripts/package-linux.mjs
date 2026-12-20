@@ -150,7 +150,7 @@ async function stage(pin, nodeBinary, version) {
       `Architecture: ${DEB_ARCH}`,
       "Maintainer: tinyBot project",
       `Installed-Size: ${sizeKb}`,
-      "Depends: libgtk-3-0, libwebkit2gtk-4.1-0, libayatana-appindicator3-1",
+      "Depends: libgtk-3-0, libwebkit2gtk-4.1-0, libayatana-appindicator3-1, libxkbcommon0, libx11-6, libxi6, libxtst6",
       "Description: tinyBot desktop node (Linux preview)",
       " Your agent. Your machine. This preview offers Files and Commands on any",
       " session and screen control on X11 desktops only; Wayland is reported as",
