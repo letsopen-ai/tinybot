@@ -73,7 +73,9 @@ export async function launchChrome({
   let version;
   for (let attempt = 0; attempt < 200; attempt += 1) {
     try {
-      const response = await fetch(`http://127.0.0.1:${port}/json/version`);
+      const response = await fetch(`http://127.0.0.1:${port}/json/version`, {
+        signal: AbortSignal.timeout(1000),
+      });
       if (response.ok) {
         version = await response.json();
         break;
@@ -90,8 +92,18 @@ export async function launchChrome({
 
   const socket = new WebSocket(version.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => {
-    socket.onopen = resolve;
-    socket.onerror = () => reject(new Error("Chrome DevTools WebSocket failed"));
+    const timer = setTimeout(
+      () => reject(new Error("Chrome DevTools WebSocket did not open within 20s")),
+      20_000,
+    );
+    socket.onopen = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    socket.onerror = () => {
+      clearTimeout(timer);
+      reject(new Error("Chrome DevTools WebSocket failed"));
+    };
   });
   let nextId = 1;
   const pending = new Map();
@@ -103,13 +115,32 @@ export async function launchChrome({
     if (message.error) reject(new Error(JSON.stringify(message.error)));
     else resolve(message.result);
   };
-  function send(method, params = {}, sessionId) {
+  function send(method, params = {}, sessionId, timeoutMs = 30_000) {
     const id = nextId++;
     return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject });
-      socket.send(
-        JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }),
-      );
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`DevTools ${method} timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      pending.set(id, {
+        resolve: (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      });
+      try {
+        socket.send(
+          JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }),
+        );
+      } catch (error) {
+        clearTimeout(timer);
+        pending.delete(id);
+        reject(error);
+      }
     });
   }
 
