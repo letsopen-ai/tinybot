@@ -461,8 +461,10 @@ export function createApp(options = {}) {
     for (const key of TILE_KEYS) {
       const tile = $(`tile-${key}`);
       if (!tile) continue;
+      const status = tileStatus(state, key);
       tile.className = `tile ${tileTone(state, key)}`;
-      setText($(`tile-${key}-state`), tileStatus(state, key));
+      tile.setAttribute("aria-label", `${tileName(key)}: ${status}`);
+      setText($(`tile-${key}-state`), status);
     }
     const broken = Boolean(state && state.settings_broken);
     $("brokenBanner").hidden = !broken;

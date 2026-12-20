@@ -395,6 +395,44 @@ describe("desktop window", () => {
     );
   });
 
+  it("marks Files Limited when Full Disk Access is off and opens its row", async () => {
+    const { app, setState } = setup(
+      snapshot({
+        permissions: {
+          accessibility: true,
+          screen_recording: true,
+          full_disk_access: false,
+        },
+      })
+    );
+    await tick();
+    const tile = document.getElementById("tile-files");
+    expect(document.getElementById("tile-files-state").textContent).toBe("Limited");
+    expect(tile.className).toContain("warn");
+    expect(tile.getAttribute("aria-label")).toBe("Files: Limited");
+    tile.click();
+    const body = document.getElementById("detailBody");
+    expect(body.textContent).toContain("Full Disk Access is off");
+    expect(body.textContent).toContain("Desktop, Documents and Mail");
+    const open = body.querySelector('[data-focus-key="open-fda"]');
+    expect(open).toBeTruthy();
+    expect(open.textContent).toBe("Open System Settings");
+
+    setState(
+      snapshot({
+        permissions: {
+          accessibility: true,
+          screen_recording: true,
+          full_disk_access: true,
+        },
+      })
+    );
+    await app.refresh();
+    await tick();
+    expect(document.getElementById("tile-files-state").textContent).toBe("2 blocked");
+    expect(tile.className).not.toContain("warn");
+  });
+
   it("shows activity in plain words with an expandable error", async () => {
     const now = Date.now();
     const { app, setActivity } = setup(snapshot());

@@ -226,6 +226,12 @@ export function screenNeedsHelp(snapshot) {
   return screenPermissionMissing(snapshot);
 }
 
+function filesNeedFullDiskAccess(snapshot) {
+  if (!snapshot || !snapshot.is_macos) return false;
+  const permissions = snapshot.permissions || {};
+  return !permissions.full_disk_access;
+}
+
 export function missingScreenPermissions(snapshot) {
   const permissions = (snapshot && snapshot.permissions) || {};
   const names = [];
@@ -245,6 +251,7 @@ export function tileStatus(snapshot, key) {
     return "On";
   }
   if (key === "files" || key === "commands") {
+    if (key === "files" && filesNeedFullDiskAccess(snapshot)) return "Limited";
     const count = denyList(snapshot, key).length;
     return count > 0 ? `${count} blocked` : "On";
   }
@@ -270,8 +277,8 @@ export function tileTone(snapshot, key) {
   if (!settingValue(snapshot, key)) return "off";
   const status = tileStatus(snapshot, key);
   if (status === "Not allowed" || status === "Failed") return "warn";
-  // A stopped, reconnecting or key-blocked Mac must not look ready.
   if (!botsCanUseThisMac(snapshot)) return "neutral";
+  if (status === "Limited") return "warn";
   return "on";
 }
 
