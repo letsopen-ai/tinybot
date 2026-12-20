@@ -389,7 +389,7 @@ fn show_settings_window(app: &AppHandle) {
     }
     let builder =
         tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
-            .title("tinyBot")
+            .title("tinybots")
             .inner_size(820.0, 540.0)
             .min_inner_size(720.0, 500.0);
     // Let the state colour run under the real macOS traffic lights. Other

@@ -495,11 +495,32 @@ describe("tiles", () => {
           settings: settings({ agents: { codex: true, claude: false, timeout_min: 30 } }),
           codex_found: false,
         }),
-        "codex"
+        "agents"
       )
     ).toBe("Not found");
-    expect(tileStatus(snapshot({ settings: settings({ agents: { codex: true, claude: false, timeout_min: 30 } }) }), "codex")).toBe("On");
-    expect(tileStatus(snapshot(), "codex")).toBe("Off");
+    expect(
+      tileStatus(
+        snapshot({ settings: settings({ agents: { codex: true, claude: false, timeout_min: 30 } }) }),
+        "agents"
+      )
+    ).toBe("Codex");
+    expect(
+      tileStatus(
+        snapshot({ settings: settings({ agents: { codex: true, claude: true, timeout_min: 30 } }) }),
+        "agents"
+      )
+    ).toBe("Codex · Claude");
+    expect(tileStatus(snapshot(), "agents")).toBe("Off");
+    expect(
+      tileTone(
+        snapshot({
+          settings: settings({ agents: { codex: true, claude: false, timeout_min: 30 } }),
+          codex_found: false,
+        }),
+        "agents"
+      )
+    ).toBe("warn");
+    expect(tileTone(snapshot(), "agents")).toBe("off");
     expect(
       tileStatus(
         snapshot({

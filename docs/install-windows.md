@@ -1,6 +1,6 @@
-# Install tinyBot on Windows (unsigned preview)
+# Install tinybots on Windows (unsigned preview)
 
-This page builds and installs the unsigned Windows preview of the tinyBot
+This page builds and installs the unsigned Windows preview of the tinybots
 desktop node on Windows 10 or 11, x86_64. The installer is for the current
 user, runs inside the signed-in desktop session and never registers a Windows
 service. The pinned `cua-driver` is included, so there is nothing else to
@@ -40,11 +40,11 @@ The output is:
 1. Run `tinyBot_0.1.0_x64-setup.exe`.
 2. Keep the default folder or choose another folder under your own profile.
    The installer does not ask for administrator rights.
-3. Choose **Install**. Start menu shortcuts are created for tinyBot and its
+3. Choose **Install**. Start menu shortcuts are created for tinybots and its
    uninstaller.
 
 You can install a newer build over a running copy. The installer asks the
-running tinyBot to quit, waits for it, and only then replaces the program files;
+running tinybots to quit, waits for it, and only then replaces the program files;
 silent mode (`/S`) does the same. If a file still cannot be replaced, the
 installer stops with a clear message and a non-zero exit code instead of
 leaving a half-updated copy. Settings, the audit log and the pairing key are not
@@ -59,7 +59,7 @@ The installer writes:
 - the licence and third-party notice files
 
 It does not start the app, add a service, or add a login item. Start at login
-is a switch in the tinyBot window and off by default; it uses the per-user
+is a switch in the tinybots window and off by default; it uses the per-user
 `Run` key, still inside your session.
 
 ## Run the self-check
@@ -86,13 +86,13 @@ No absolute path is printed, so the report is safe to attach to a bug report.
 
 - **Files and Commands** start on, as on macOS. The deny list is checked after
   resolving symlinks, junctions, 8.3 short names, `..`, drive letters, UNC
-  paths and letter case. tinyBot's own data folder is always refused.
-- **Screen** starts off. It needs tinyBot to run in the same Windows session as
+  paths and letter case. tinybots's own data folder is always refused.
+- **Screen** starts off. It needs tinybots to run in the same Windows session as
   the signed-in desktop. When that is not the case, the Screen tile says so and
   Files and Commands keep working. An elevated or UWP target is not supported in
   this preview.
 - **Secrets** go in the Windows Credential Manager. If it is not available,
-  tinyBot says so and refuses to save the pairing key; it never falls back to a
+  tinybots says so and refuses to save the pairing key; it never falls back to a
   plain file.
 - **Codex and Claude** stay off by default, as on macOS.
 
@@ -107,23 +107,23 @@ session probe can pass, but it cannot show that capture and input reach a real
 desktop, so it cannot prove screen control works on your PC. After installing on
 a real computer:
 
-1. Pair the computer in the tinyBot web app.
+1. Pair the computer in the tinybots web app.
 2. Open **Screen**, turn it on and check that the tile reaches **On**.
 3. Ask a bot for one screenshot and one click in a window you can see.
 
 ## Uninstall
 
-You can uninstall while tinyBot is running. The uninstaller asks the running
+You can uninstall while tinybots is running. The uninstaller asks the running
 app to quit, ends it if it does not, and removes the start-at-login entry. It
 does **not** delete your settings, audit log or pairing key, so reinstalling
 keeps this computer paired. To remove those as well, unpair first:
 
-1. Open the tinyBot window and choose **Settings** with the gear, then
+1. Open the tinybots window and choose **Settings** with the gear, then
    **Unpair…**. This stops the node and the embedded driver, deletes the key
    from the Windows Credential Manager, and deletes
    `%APPDATA%\tinyBot\credentials.json`.
-2. Remove this computer in the tinyBot web app as well.
-3. Open **Settings → Apps → Installed apps**, find **tinyBot**, and choose
+2. Remove this computer in the tinybots web app as well.
+3. Open **Settings → Apps → Installed apps**, find **tinybots**, and choose
    **Uninstall**. You can also run
    `%LOCALAPPDATA%\Programs\tinyBot\uninstall.exe`.
 4. To remove settings and the local audit log, delete `%APPDATA%\tinyBot`.
@@ -132,7 +132,7 @@ keeps this computer paired. To remove those as well, unpair first:
 
 If you skip **Unpair…**, the key stays in the Windows Credential Manager and
 the computer stays listed in the web app until you remove it there. The
-uninstaller also removes the start-at-login value, so tinyBot does not come back
+uninstaller also removes the start-at-login value, so tinybots does not come back
 at login.
 
 ## Troubleshooting
@@ -140,9 +140,9 @@ at login.
 - **SmartScreen blocks the installer.** Choose **More info**, then **Run
   anyway**. The build is unsigned on purpose in this preview.
 - **The self-check says the Credential Manager is not available.** Sign in to
-  Windows with this account and run it again. tinyBot will not store the key in
+  Windows with this account and run it again. tinybots will not store the key in
   a plain file.
-- **The Screen tile says screen control is not offered.** tinyBot is not in the
+- **The Screen tile says screen control is not offered.** tinybots is not in the
   signed-in desktop session (for example it was started from a service session).
   Start it from the Start menu while signed in.
 - **Nothing appears in the notification area.** The tray icon needs the normal

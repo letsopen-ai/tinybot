@@ -3,6 +3,7 @@ import { getActiveBot, getPinnedMachine } from "@/lib/store";
 import { sessionsAwaitingApproval } from "@/lib/approvals";
 import { Icon } from "./Icon";
 import { Stamp } from "./BotBits";
+import { ChromeIcon } from "./Art";
 
 export function Header() {
   const state = useAppState();
@@ -40,7 +41,7 @@ export function Header() {
         }`}
         onClick={() => store.openBotComputers(bot.id)}
       >
-        <Icon name={pin ? "pin" : "screen"} size={17} />
+        {pin ? <Icon name="pin" size={17} /> : <ChromeIcon name="computers" size={24} />}
         <span>
           {pin ? (
             <>
@@ -59,7 +60,7 @@ export function Header() {
         aria-label={`Routines for ${bot.name}`}
         onClick={() => store.openRoot({ name: "routines", botId: bot.id })}
       >
-        <Icon name="clock" size={19} />
+        <ChromeIcon name="routines" size={24} />
         <span>Routines</span>
       </button>
       <button

@@ -767,6 +767,19 @@ export function initializeSchema(
     });
   }
 
+  // v12: optional avatar override for the bot colour picker. "auto" follows
+  // theme_color; "obsidian" selects the Obsidian Black plush without changing
+  // the theme_colour CHECK, so existing rows and clients stay valid.
+  if (!applied.has(12)) {
+    transaction(() => {
+      sql.exec(
+        "ALTER TABLE bots ADD COLUMN avatar TEXT NOT NULL DEFAULT 'auto' CHECK (avatar IN ('auto', 'obsidian'))",
+      );
+      recordMigration(12, "bot_avatar_v1");
+    });
+  }
+
+
   const version = getSchemaVersion(sql);
   return {
     version,

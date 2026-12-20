@@ -255,6 +255,21 @@ describe("authenticated /api surface", () => {
       "invalid_theme_color",
     );
 
+    const badAvatar = await api(`/api/bots/${botId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ avatar: "green" }),
+    });
+    expect(badAvatar.status).toBe(400);
+    expect((await json<{ error: { code: string } }>(badAvatar)).error.code).toBe(
+      "invalid_bot_avatar",
+    );
+    const ink = await api(`/api/bots/${botId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ avatar: "obsidian" }),
+    });
+    expect(ink.status).toBe(200);
+    expect((await json<{ bot: { avatar: string } }>(ink)).bot.avatar).toBe("obsidian");
+
     const unknown = await api("/api/bots/bot_missing", {
       method: "PATCH",
       body: JSON.stringify({ name: "Missing" }),

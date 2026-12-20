@@ -44,13 +44,19 @@ export function BotCard({ bot }: { bot: Bot }) {
   const computers = computersForBot(state.machines, state.bots, bot.id);
   const shown = computers.slice(0, COMPUTER_ICON_LIMIT);
   const extra = computers.length - shown.length;
-  const accent = getBotTheme(bot.theme).hex;
+  const theme = getBotTheme(bot.theme);
+  const accent = theme.hex;
 
   return (
     <section
       className={cn("botCard", selected && "selected")}
       aria-label={bot.name}
-      style={{ "--bot-accent": accent } as CSSProperties}
+      style={
+        {
+          "--bot-accent": accent,
+          "--on-accent": theme.id === "obsidian" ? "#FFFFFF" : "var(--ink)",
+        } as CSSProperties
+      }
     >
       <div className="botInfo">
         <Stamp bot={bot} size={25} />

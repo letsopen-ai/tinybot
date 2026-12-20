@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// One-command local rehearsal of the tinyBot cloud Worker + web app + real
+// One-command local rehearsal of the tinybots cloud Worker + web app + real
 // headless Rust desktop node, with a fake scripted OpenAI-compatible model
 // server and a fake local MCP server. Everything is localhost-only and
 // temporary; nothing is deployed and no real credentials or OS permissions are
@@ -793,7 +793,7 @@ async function main() {
     );
     await page.goto(`${webUrl}/`);
     await page.waitFor("!!document.getElementById('composer')", { label: "app after iPhone user agent" });
-    await openNotifications("Add tinyBot to the Home Screen");
+    await openNotifications("Add tinybots to the Home Screen");
     await shot("26-notifications-iphone");
     await page.send(
       "Network.setUserAgentOverride",
@@ -998,7 +998,7 @@ async function main() {
     const codeValue = await page.evaluate("document.getElementById('code')?.value ?? ''");
     if (codeValue !== BOOTSTRAP_CODE) await page.fill("#code", BOOTSTRAP_CODE);
     await page.clickByText("Sign in this device", { exact: true });
-    await page.waitFor("document.body.innerText.includes('Create your first bot')", {
+    await page.waitFor("document.body.innerText.includes('Name your first bot')", {
       label: "onboarding",
     });
     // A link sign-in offers a passkey once; dismissing it must stick.
@@ -1016,11 +1016,11 @@ async function main() {
     );
     await refreshCookie();
     await page.goto(`${webUrl}/`);
-    await page.waitFor("document.body.innerText.includes('Create your first bot')", {
+    await page.waitFor("document.body.innerText.includes('Name your first bot')", {
       label: "signed in after reload",
     });
     assert(
-      !(await page.evaluate("document.body.innerText.includes('Sign in to tinyBot')")),
+      !(await page.evaluate("document.body.innerText.includes('Sign in to tinybots')")),
       "reload must stay signed in",
     );
     record("1", "pass", "setup link signed in and reload stayed signed in");
@@ -1784,7 +1784,7 @@ async function main() {
     );
 
     await page.clickByText("Sign out", { exact: true });
-    await page.waitFor("document.body.innerText.includes('Sign in to tinyBot')", {
+    await page.waitFor("document.body.innerText.includes('Sign in to tinybots')", {
       label: "sign-in page after logout",
     });
     await page.waitFor(
@@ -1827,7 +1827,7 @@ async function main() {
 
     await page.clickByText("Sign in with passkey", { exact: true });
     await page.waitFor(
-      "!!document.getElementById('composer') && !document.body.innerText.includes('Sign in to tinyBot')",
+      "!!document.getElementById('composer') && !document.body.innerText.includes('Sign in to tinybots')",
       { label: "signed in with passkey", timeout: 20000 },
     );
     await refreshCookie();
@@ -1874,7 +1874,7 @@ async function main() {
 
     await page.clickByText(signInPrefix, { exact: false });
     await page.waitFor(
-      "document.body.innerText.includes('Sign in to tinyBot') && document.body.innerText.includes('Approve')",
+      "document.body.innerText.includes('Sign in to tinybots') && document.body.innerText.includes('Approve')",
       { label: "service sign-in page", timeout: 20000 },
     );
     await page.clickByText("Approve", { exact: true });

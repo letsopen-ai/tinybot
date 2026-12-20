@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "tinyBot",
+  "productName": "tinybots",
   "version": "0.1.0",
   "identifier": "ai.letsopen.tinybot",
   "build": {
@@ -20,10 +20,10 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "publisher": "tinyBot",
-    "copyright": "Copyright © 2026 tinyBot",
+    "publisher": "tinybots",
+    "copyright": "Copyright © 2026 tinybots",
     "category": "Productivity",
-    "shortDescription": "Your agent. Your machine.",
+    "shortDescription": "Your bots. Your machines.",
     "macOS": {
       "minimumSystemVersion": "13.0",
       "entitlements": "packaging/macos/entitlements.plist",

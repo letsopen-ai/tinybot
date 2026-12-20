@@ -1024,8 +1024,8 @@ function desktopNotices(platform, storeIndex) {
   const cuaText = read("crates/tinybot-node/cua-driver-LICENSE");
   const lockHash = sha256(read("Cargo.lock"));
   return renderPackageNotices({
-    title: `tinyBot desktop node (${platform.label}) third-party notices`,
-    intro: `tinyBot is licensed under the MIT License. The ${platform.label} desktop package embeds the components and assets listed below, including the bundled screen driver and font.`,
+    title: `tinybots desktop node (${platform.label}) third-party notices`,
+    intro: `tinybots is licensed under the MIT License. The ${platform.label} desktop package embeds the components and assets listed below, including the bundled screen driver and font.`,
     sourceNote: `${GENERATED_BY}
 Target: \`${platform.triple}\`.
 Cargo.lock SHA-256: \`${lockHash}\`.
@@ -1067,7 +1067,7 @@ function webNotices(storeIndex) {
   const fontText = read("packages/web/public/fonts/FONT-LICENSE.txt");
   return renderPackageNotices({
     title: "@tinybot/web third-party notices",
-    intro: `tinyBot is licensed under the MIT License. The web app bundles the JavaScript packages and font asset listed below into the shipped browser build.`,
+    intro: `tinybots is licensed under the MIT License. The web app bundles the JavaScript packages and font asset listed below into the shipped browser build.`,
     sourceNote: `${GENERATED_BY}
 It lists the required production dependency graph for \`packages/web\` in \`pnpm-lock.yaml\` (including its workspace dependency \`@tinybot/protocol\`). License identifiers and texts come from the installed \`node_modules\` packages or, where a package ships none, from \`third-party-licenses/npm/\`.`,
     packages,
@@ -1095,7 +1095,7 @@ function cloudNotices(storeIndex) {
   );
   return renderPackageNotices({
     title: "@tinybot/cloud third-party notices",
-    intro: `tinyBot is licensed under the MIT License. The Cloudflare Worker bundles the JavaScript packages listed below into the deployed Worker.`,
+    intro: `tinybots is licensed under the MIT License. The Cloudflare Worker bundles the JavaScript packages listed below into the deployed Worker.`,
     sourceNote: `${GENERATED_BY}
 It lists the required production dependency graph for \`packages/cloud\` in \`pnpm-lock.yaml\` (including its workspace dependency \`@tinybot/protocol\`). License identifiers and texts come from the installed \`node_modules\` packages or, where a package ships none, from \`third-party-licenses/npm/\`.`,
     packages,

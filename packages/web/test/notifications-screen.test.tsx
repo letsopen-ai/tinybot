@@ -148,10 +148,10 @@ describe("Notifications settings", () => {
     installSupportedBrowser({ permission: "denied" });
     await renderScreen(serverWithBot());
     expect(await screen.findByText("Blocked in this browser")).toBeTruthy();
-    expect(screen.getByText(/Allow notifications for tinyBot in browser settings/)).toBeTruthy();
+    expect(screen.getByText(/Allow notifications for tinybots in browser settings/)).toBeTruthy();
   });
 
-  it("tells iPhone and iPad owners to add tinyBot to the Home Screen", async () => {
+  it("tells iPhone and iPad owners to add tinybots to the Home Screen", async () => {
     Object.defineProperty(navigator, "userAgent", {
       configurable: true,
       value: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)",
@@ -159,7 +159,7 @@ describe("Notifications settings", () => {
     Object.defineProperty(navigator, "platform", { configurable: true, value: "iPhone" });
     Object.defineProperty(navigator, "maxTouchPoints", { configurable: true, value: 5 });
     await renderScreen(serverWithBot());
-    expect(await screen.findByText("Add tinyBot to the Home Screen")).toBeTruthy();
+    expect(await screen.findByText("Add tinybots to the Home Screen")).toBeTruthy();
     expect(
       screen.getByText(/notifications work only in the installed app/),
     ).toBeTruthy();

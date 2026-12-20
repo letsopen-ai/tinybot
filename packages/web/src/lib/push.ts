@@ -150,12 +150,12 @@ export async function subscribeBrowserPush(
   }
   if (support === "ios") {
     return {
-      error: "Add tinyBot to the Home Screen first; notifications work only in the installed app.",
+      error: "Add tinybots to the Home Screen first; notifications work only in the installed app.",
     };
   }
   if (notificationPermission() === "denied") {
     return {
-      error: "Notifications are blocked in this browser. Allow them for tinyBot in browser settings.",
+      error: "Notifications are blocked in this browser. Allow them for tinybots in browser settings.",
     };
   }
   let permission: NotificationPermission;

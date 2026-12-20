@@ -1,6 +1,6 @@
-# Install tinyBot on Linux (preview)
+# Install tinybots on Linux (preview)
 
-This page builds and installs the **preview** package of the tinyBot desktop
+This page builds and installs the **preview** package of the tinybots desktop
 node on Linux x86_64. It is a preview because screen control is offered only on
 X11 desktops; Files and Commands work on any session. The package includes the
 pinned `cua-driver`, a systemd user unit, a desktop entry and a SHA-256
@@ -69,14 +69,14 @@ The package installs:
 - `/usr/share/doc/tinybot/` licence and notice files
 
 It does not enable or start the unit, so installing the package does not start
-tinyBot at login. Start tinyBot from the application menu, or run `tinybot`.
+tinybots at login. Start tinybots from the application menu, or run `tinybot`.
 
 The `.deb` is not signed. Check the SHA-256 file from the build you trust, or
 build the package yourself.
 
 ## Start at login
 
-The tinyBot window has the same **Start at login** switch as on macOS. On Linux
+The tinybots window has the same **Start at login** switch as on macOS. On Linux
 it enables the packaged systemd user unit:
 
 ```sh
@@ -116,10 +116,10 @@ No absolute path is printed.
 ## What the preview does
 
 - **Files and Commands** start on. The deny list is checked after resolving
-  symlinks, `..`, letter case and not-yet-existing targets. tinyBot's own data
+  symlinks, `..`, letter case and not-yet-existing targets. tinybots's own data
   folder is always refused.
 - **Secrets** go in the Secret Service. If no Secret Service provider is
-  running, tinyBot says so plainly, refuses to save the pairing key and never
+  running, tinybots says so plainly, refuses to save the pairing key and never
   falls back to a plain file. Start `gnome-keyring` or KWallet in the same
   desktop session and pair again.
 - **Screen** starts off and is offered only on an X11 desktop. In a Wayland
@@ -141,7 +141,7 @@ runner, runs the installed app's self-check under `dbus-run-session` with a
 fake Hub. A hosted runner has no X11 desktop, so screen control is reported as
 unavailable there and cannot be proven. After installing on a real computer:
 
-1. Pair the computer in the tinyBot web app.
+1. Pair the computer in the tinybots web app.
 2. Open **Screen** and turn it on. On X11 the tile should reach **On**.
 3. Ask a bot for one screenshot and one click in a window you can see.
 
@@ -150,10 +150,10 @@ unavailable; this preview does not offer it there.
 
 ## Uninstall
 
-1. Open the tinyBot window, choose **Settings** with the gear and **Unpair…**.
+1. Open the tinybots window, choose **Settings** with the gear and **Unpair…**.
    This stops the node and driver, deletes the key from the Secret Service and
    deletes `~/.config/tinyBot/credentials.json`.
-2. Turn off **Start at login** if it is on, then quit tinyBot.
+2. Turn off **Start at login** if it is on, then quit tinybots.
 3. Remove the unit and the package:
 
    ```sh

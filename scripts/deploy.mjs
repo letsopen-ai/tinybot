@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * One-command self-host deploy for tinyBot (issue #8, design v7 §10).
+ * One-command self-host deploy for tinybots (issue #8, design v7 §10).
  * Runs from the repository root; safe to run again.
  */
 import { spawnSync } from "node:child_process";
@@ -348,7 +348,7 @@ function deploy(host, secretsFile) {
 
 function printSpendingReminder() {
   console.log(
-    "Reminder: tinyBot expects Workers Paid. Workers Free caps CPU time at 10 ms per invocation and has daily Durable Object limits, while the agent loop runs in Workers and Durable Objects. Set a spending limit in the Cloudflare dashboard under Billing → Limits.",
+    "Reminder: tinybots expects Workers Paid. Workers Free caps CPU time at 10 ms per invocation and has daily Durable Object limits, while the agent loop runs in Workers and Durable Objects. Set a spending limit in the Cloudflare dashboard under Billing → Limits.",
   );
 }
 
@@ -374,7 +374,7 @@ async function main() {
     return;
   }
 
-  console.log("tinyBot deploy — checking Cloudflare login and account...");
+  console.log("tinybots deploy — checking Cloudflare login and account...");
   checkAccount();
 
   let hostInput = options.host;

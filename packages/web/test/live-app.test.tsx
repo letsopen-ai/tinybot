@@ -78,7 +78,7 @@ describe("live app: sign-in, onboarding and chat", () => {
     const server = new FakeLiveServer();
     server.config.auth401 = true;
     renderLive(server);
-    await screen.findByText("Sign in to tinyBot");
+    await screen.findByText("Sign in to tinybots");
     expect(screen.getByText(/setup link.*invite link/i)).toBeTruthy();
     expect(screen.queryByText("Sunny")).toBeNull();
   });
@@ -92,7 +92,7 @@ describe("live app: sign-in, onboarding and chat", () => {
     };
     const storage = memoryStorage();
     const first = renderLive(server, storage);
-    await screen.findByText("Create your first bot");
+    await screen.findByText("Name your first bot");
     await first.user.type(screen.getByLabelText("Bot name"), "Sunny");
     await first.user.click(screen.getByRole("button", { name: /Apricot/ }));
     await first.user.click(screen.getByRole("button", { name: "Create bot" }));
@@ -338,7 +338,7 @@ describe("live app: memory, model, devices and computers", () => {
     await user.click(within(laptop).getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(server.calls.some((call) => call.method === "revokeDevice")).toBe(true));
     await user.click(within(sheet).getByRole("button", { name: "Sign out" }));
-    await screen.findByText("Sign in to tinyBot");
+    await screen.findByText("Sign in to tinybots");
   });
 
   it("shows computers unavailable on 404 and lists, pairs and opens live machines otherwise", async () => {

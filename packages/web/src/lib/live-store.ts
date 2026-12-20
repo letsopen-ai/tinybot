@@ -161,7 +161,7 @@ function mapApiRun(run: ApiRun, existing?: TaskRun | null): TaskRun {
     machines: [],
     mode: "screen",
     title: paused ? "Paused" : "Working",
-    toolLabel: existing?.currentTool ?? "tinyBot",
+    toolLabel: existing?.currentTool ?? "tinybots",
     steps: ["Working", "Finishing", "Done"],
     step: 1,
     totalSteps: 3,
@@ -181,9 +181,12 @@ function mapApiBot(
   existing: Bot | undefined,
   index: number,
 ): Bot {
-  const theme = (API_THEME_COLORS as readonly string[]).includes(bot.themeColor)
-    ? (bot.themeColor as ThemeId)
-    : "mint-deep";
+  const theme: ThemeId =
+    bot.avatar === "obsidian"
+      ? "obsidian"
+      : (API_THEME_COLORS as readonly string[]).includes(bot.themeColor)
+        ? (bot.themeColor as ThemeId)
+        : "mint-deep";
   const model = apiToUiConnection(bot.modelConnectionId);
   const activeRun = bot.activeRun === undefined ? existing?.run ?? null : bot.activeRun ? mapApiRun(bot.activeRun, existing?.run) : null;
   return {
@@ -313,7 +316,7 @@ function passkeySignInMessage(error: unknown): string {
   }
   if (error instanceof WebAuthnError) {
     if (error.code === "ERROR_INVALID_DOMAIN" || error.code === "ERROR_INVALID_RP_ID") {
-      return "This address can’t use passkeys. Open tinyBot on its usual domain and try again.";
+      return "This address can’t use passkeys. Open tinybots on its usual domain and try again.";
     }
   }
   if (error instanceof LiveApiError) {
@@ -336,14 +339,14 @@ function passkeyRegistrationMessage(error: unknown): string {
   }
   if (error instanceof WebAuthnError) {
     if (error.code === "ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED") {
-      return "This device already has a passkey for tinyBot.";
+      return "This device already has a passkey for tinybots.";
     }
     if (
       error.code === "ERROR_INVALID_DOMAIN" ||
       error.code === "ERROR_INVALID_RP_ID" ||
       error.code === "ERROR_AUTHENTICATOR_MISSING_DISCOVERABLE_CREDENTIAL_SUPPORT"
     ) {
-      return "This browser can’t add a passkey for this address. Open tinyBot on its usual domain and try again.";
+      return "This browser can’t add a passkey for this address. Open tinybots on its usual domain and try again.";
     }
   }
   if (error instanceof LiveApiError) {
@@ -1484,7 +1487,7 @@ export function createLiveStore(
       const message =
         error instanceof LiveApiError
           ? error.message
-          : "Could not reach tinyBot. Check your connection and try again.";
+          : "Could not reach tinybots. Check your connection and try again.";
       setState((draft) => {
         draft.auth = "error";
         draft.bootError = message;
@@ -1640,7 +1643,7 @@ export function createLiveStore(
 
   async function signInWithPasskey(): Promise<string | null> {
     if (!browserSupportsWebAuthn()) {
-      return "This browser can’t use passkeys. Use your setup or invite link below, or open tinyBot in a browser with Face ID, Touch ID or a security key.";
+      return "This browser can’t use passkeys. Use your setup or invite link below, or open tinybots in a browser with Face ID, Touch ID or a security key.";
     }
     try {
       const { options } = await transport.beginPasskeySignIn();
@@ -1981,7 +1984,10 @@ export function createLiveStore(
         const bot = draft.bots.find((candidate) => candidate.id === botId);
         if (bot) bot.theme = theme;
       });
-      void updateBotPatch(botId, { themeColor: theme });
+      void updateBotPatch(botId, {
+        themeColor: theme === "obsidian" ? "mint-deep" : theme,
+        avatar: theme === "obsidian" ? "obsidian" : "auto",
+      });
     },
 
     selectModel(botId, connectionId) {
@@ -2405,7 +2411,7 @@ export function createLiveStore(
     },
 
     approveComputer() {
-      return "Pair from the tinyBot desktop app to add this computer.";
+      return "Pair from the tinybots desktop app to add this computer.";
     },
 
     setGatewayBilling() {
@@ -2505,7 +2511,8 @@ export function createLiveStore(
         try {
           const { bot } = await transport.createBot({
             name: input.name.trim(),
-            themeColor: input.theme,
+            themeColor: input.theme === "obsidian" ? "mint-deep" : input.theme,
+            avatar: input.theme === "obsidian" ? "obsidian" : "auto",
             modelConnectionId: UI_TO_API[input.connectionId],
           });
           const { session } = await transport.createSession(bot.id, "New chat");

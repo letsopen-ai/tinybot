@@ -115,7 +115,7 @@ describe("live app: passkeys", () => {
     const withoutPasskey = new FakeLiveServer();
     withoutPasskey.config.auth401 = true;
     renderLive(withoutPasskey);
-    await screen.findByText("Sign in to tinyBot");
+    await screen.findByText("Sign in to tinybots");
     await screen.findByText(/No passkey has been added yet/);
     expect(screen.queryByRole("button", { name: /Sign in with passkey/ })).toBeNull();
   });
@@ -130,7 +130,7 @@ describe("live app: passkeys", () => {
     const button = await screen.findByRole("button", { name: /Sign in with passkey/ });
     server.config.auth401 = false;
     await user.click(button);
-    await screen.findByText("Create your first bot");
+    await screen.findByText("Name your first bot");
     expect(startAuthentication).toHaveBeenCalledOnce();
     const finishCall = server.calls.find((call) => call.method === "finishPasskeySignIn");
     expect(finishCall).toBeTruthy();
@@ -221,7 +221,7 @@ describe("live app: passkeys", () => {
       { id: "pk_1", name: "My phone", createdAt: 1, lastUsedAt: null },
     ];
     const { user } = renderLive(server);
-    await screen.findByText("Sign in to tinyBot");
+    await screen.findByText("Sign in to tinybots");
     await screen.findByText(/Could not check for passkeys/);
     expect(screen.queryByText(/No passkey has been added yet/)).toBeNull();
     server.config.passkeyAvailableError = null;
@@ -237,7 +237,7 @@ describe("live app: passkeys", () => {
       { id: "pk_1", name: "My phone", createdAt: 1, lastUsedAt: null },
     ];
     renderLive(server);
-    await screen.findByText("Sign in to tinyBot");
+    await screen.findByText("Sign in to tinybots");
     await screen.findByText(/This browser can’t use passkeys/);
     expect(screen.queryByRole("button", { name: /Sign in with passkey/ })).toBeNull();
   });

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { ConnectorAuthKind, ConnectorToolPolicy } from "@tinybot/protocol";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
+import { ChromeIcon } from "./Art";
 import { Icon } from "./Icon";
 
 const AUTH_OPTIONS: ReadonlyArray<{ kind: ConnectorAuthKind; label: string }> = [
@@ -214,7 +215,7 @@ function AddConnectorForm() {
     >
       <h3>Add connector</h3>
       <p>
-        Add a public HTTPS remote MCP server. If the service needs sign-in, tinyBot shows one
+        Add a public HTTPS remote MCP server. If the service needs sign-in, tinybots shows one
         button here after it checks the address. Tokens and header values are encrypted in the
         Hub and never shown again.
       </p>
@@ -282,9 +283,7 @@ export function ConnectorListScreen() {
             key={connector.id}
             onClick={() => store.openScreen({ name: "connector", connectorId: connector.id })}
           >
-            <span className="tile">
-              <Icon name={connector.authKind === "oauth" ? "lock" : "link"} size={21} />
-            </span>
+            <ChromeIcon name="connectors" size={38} />
             <span className="grow">
               <b>{connector.name}</b>
               <small>
@@ -471,9 +470,7 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
       ) : null}
       {oauth && signInLabel && !editingConnection ? (
         <div className="item connectorSignIn">
-          <span className="tile">
-            <Icon name="lock" size={21} />
-          </span>
+          <ChromeIcon name="permissions" size={38} />
           <span className="grow">
             <b>{signInTitle}</b>
             <small>
@@ -481,7 +478,7 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
                 ? `${oauth.host} needs more access for one tool. Other tools keep working.${authHostLine}`
                 : oauth.reauthNeeded
                   ? `${oauth.host} can no longer refresh the saved access. Sign in again to keep using it.${authHostLine}`
-                  : `${oauth.host} asks you to sign in before tinyBot can use this connector.${authHostLine}`}
+                  : `${oauth.host} asks you to sign in before tinybots can use this connector.${authHostLine}`}
             </small>
           </span>
           <Button className="pill primary" onPress={() => void signIn()} isDisabled={busy}>
@@ -565,7 +562,7 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
       {!showTools ? (
         <p>
           {oauth?.signInNeeded
-            ? "Sign in first, then tinyBot lists the tools this service offers."
+            ? "Sign in first, then tinybots lists the tools this service offers."
             : "No tools stored yet. Run Test and refresh tools to connect and list them."}
         </p>
       ) : (

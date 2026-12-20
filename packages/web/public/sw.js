@@ -1,11 +1,11 @@
-// tinyBot service worker: Web Push and notification clicks only.
+// tinybots service worker: Web Push and notification clicks only.
 // It has no fetch handler, no offline cache and no background sync, so web
 // updates and the /oauth/callback route keep working exactly as before.
 
 self.addEventListener("push", (event) => {
   let payload = {
-    title: "tinyBot",
-    body: "Open tinyBot to review this notification.",
+    title: "tinybots",
+    body: "Open tinybots to review this notification.",
     tag: "tinybot",
     data: {},
   };

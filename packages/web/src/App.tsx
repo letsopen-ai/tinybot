@@ -65,6 +65,7 @@ function AppView() {
   const style = {
     "--accent": theme.hex,
     "--tint": `color-mix(in srgb, ${theme.hex} 14%, var(--paper))`,
+    "--on-accent": theme.id === "obsidian" ? "#FFFFFF" : "var(--ink)",
   } as CSSProperties;
 
   useEffect(() => {
@@ -76,7 +77,7 @@ function AppView() {
   }, [theme.hex]);
 
   return (
-    <div className="appRoot" style={style} data-bot={bot.id}>
+    <div className="appRoot" style={style} data-bot={bot.id} data-theme={theme.id}>
       <div className="frame">
         <Sidebar />
         <main>

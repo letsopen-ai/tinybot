@@ -25,26 +25,26 @@ function withTempDir(fn) {
 test("ad-hoc signing stays the default and has no keychain argument", () => {
   const signing = signingIdentity({});
   assert.deepEqual(signing, { adHoc: true, identity: "-", keychain: null });
-  assert.deepEqual(signTargetArguments("tinyBot.app", signing), [
+  assert.deepEqual(signTargetArguments("tinybots.app", signing), [
     "--force",
     "--sign",
     "-",
     "--timestamp=none",
-    "tinyBot.app",
+    "tinybots.app",
   ]);
 });
 
 test("identity without APPLE_SIGNING_KEYCHAIN keeps the existing arguments", () => {
   const signing = signingIdentity({ APPLE_SIGNING_IDENTITY: IDENTITY });
   assert.deepEqual(signing, { adHoc: false, identity: IDENTITY, keychain: null });
-  const args = signTargetArguments("tinyBot.app", signing);
+  const args = signTargetArguments("tinybots.app", signing);
   assert.equal(args.includes("--keychain"), false);
-  assert.deepEqual(dmgSigningArguments("tinyBot.dmg", signing), [
+  assert.deepEqual(dmgSigningArguments("tinybots.dmg", signing), [
     "--force",
     "--sign",
     IDENTITY,
     "--timestamp",
-    "tinyBot.dmg",
+    "tinybots.dmg",
   ]);
 });
 
@@ -60,9 +60,9 @@ test("APPLE_SIGNING_KEYCHAIN is passed to driver, app and dmg signing", () => {
     assert.equal(signing.identity, IDENTITY);
     assert.equal(signing.keychain, keychain);
 
-    const appArgs = signTargetArguments("tinyBot.app", signing);
+    const appArgs = signTargetArguments("tinybots.app", signing);
     const driverArgs = signTargetArguments("Contents/Helpers/cua-driver", signing);
-    const dmgArgs = dmgSigningArguments("tinyBot.dmg", signing);
+    const dmgArgs = dmgSigningArguments("tinybots.dmg", signing);
     for (const args of [appArgs, driverArgs, dmgArgs]) {
       const index = args.indexOf("--keychain");
       assert.notEqual(index, -1, `expected --keychain in ${args.join(" ")}`);
@@ -79,7 +79,7 @@ test("APPLE_SIGNING_KEYCHAIN is passed to driver, app and dmg signing", () => {
       IDENTITY,
       "--keychain",
       keychain,
-      "tinyBot.app",
+      "tinybots.app",
     ]);
     assert.deepEqual(dmgArgs, [
       "--force",
@@ -88,7 +88,7 @@ test("APPLE_SIGNING_KEYCHAIN is passed to driver, app and dmg signing", () => {
       "--timestamp",
       "--keychain",
       keychain,
-      "tinyBot.dmg",
+      "tinybots.dmg",
     ]);
   });
 });
@@ -139,7 +139,7 @@ test("APPLE_SIGNING_KEYCHAIN pointing at a missing file fails early without prin
 test("errSecInternalComponent failures add a locked-keychain hint", () => {
   const keychain = path.join(os.tmpdir(), "tinybot-example", "signing.keychain-db");
   const output =
-    `tinyBot.app: errSecInternalComponent\n${keychain}: user interaction is not allowed`;
+    `tinybots.app: errSecInternalComponent\n${keychain}: user interaction is not allowed`;
   const message = formatCodesignFailure(1, output, {
     APPLE_SIGNING_KEYCHAIN: keychain,
   });
@@ -151,7 +151,7 @@ test("errSecInternalComponent failures add a locked-keychain hint", () => {
 });
 
 test("other codesign failures do not add the locked-keychain hint", () => {
-  const message = formatCodesignFailure(1, "tinyBot.app: code object is not signed at all");
+  const message = formatCodesignFailure(1, "tinybots.app: code object is not signed at all");
   assert.match(message, /code object is not signed at all/);
   assert.equal(/keychain is locked/.test(message), false);
 });

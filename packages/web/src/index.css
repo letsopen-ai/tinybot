@@ -10,6 +10,7 @@
 }
 
 @theme inline {
+  --color-obsidian: var(--tinybot-obsidian);
   --color-mint-deep: var(--tinybot-mint-deep);
   --color-apricot: var(--tinybot-apricot);
   --color-citron: var(--tinybot-citron);
@@ -175,19 +176,30 @@ nav button,
   gap: 13px;
   margin: 10px 4px 39px;
 }
-.logo {
-  width: 51px;
+.brandMark {
+  flex: none;
+  display: block;
+  border-radius: 15px;
 }
-.word {
-  font-weight: 650;
+.wordmark {
+  font-weight: 750;
   letter-spacing: -1.4px;
-  color: var(--tiny-grey);
   font-size: 26px;
   line-height: 1.15;
+  white-space: nowrap;
 }
-.word b {
-  color: var(--ink);
+.wordmarkTiny {
+  color: var(--wordmark-tiny, var(--ink));
+}
+.wordmarkBots {
+  color: var(--wordmark-bots, #17a673);
   font-weight: 800;
+}
+/* Dark surfaces switch to white "tiny" and electric emerald "bots". */
+[data-scheme="dark"] .wordmark,
+.wordmark.onDark {
+  --wordmark-tiny: #ffffff;
+  --wordmark-bots: #00d64b;
 }
 .identity small {
   margin-top: 4px;
@@ -220,13 +232,13 @@ nav button,
 .botCard.selected {
   background: var(--bot-accent);
   border-color: var(--bot-accent);
-  color: var(--ink);
+  color: var(--on-accent, var(--ink));
 }
 .botCard.selected small {
-  color: var(--ink);
+  color: var(--on-accent, var(--ink));
 }
 .botCard.selected .stamp {
-  background: color-mix(in srgb, var(--bot-accent) 35%, white);
+  box-shadow: 0 0 0 2px #ffffff99;
 }
 .botCard + .botCard {
   margin-top: 12px;
@@ -247,10 +259,7 @@ nav button,
   width: 42px;
   height: 42px;
 }
-.botInfo .stamp svg {
-  width: 25px;
-  height: 25px;
-}
+
 .botRunStatus {
   font-size: 11px;
   font-weight: 750;
@@ -304,6 +313,7 @@ nav button,
 .session {
   width: 100%;
   border-radius: 15px;
+  color: var(--ink);
   gap: 10px;
   padding: 8px 13px;
   text-align: left;
@@ -346,8 +356,12 @@ nav button,
 .expandSessions:hover {
   background: var(--frost);
 }
+.selected .expandSessions {
+  color: var(--on-accent, var(--ink));
+}
 .selected .expandSessions:hover {
   background: color-mix(in srgb, var(--bot-accent) 65%, white);
+  color: var(--ink);
 }
 .computerIcons {
   flex-wrap: wrap;
@@ -376,7 +390,7 @@ nav button,
 }
 .computerIcon[data-use]:not([data-use=""]) {
   background: var(--use-accent);
-  color: var(--ink);
+  color: var(--on-accent, var(--ink));
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--use-accent) 28%, white);
 }
 .computerIcon[data-use]:not([data-use=""])::after {
@@ -387,7 +401,7 @@ nav button,
   width: 9px;
   height: 9px;
   border-radius: 50%;
-  background: var(--ink);
+  background: var(--on-accent, var(--ink));
   border: 2px solid white;
 }
 .computerIcons .computerIcon[data-use="Paused"] {
@@ -421,6 +435,11 @@ nav button,
 }
 .selected .computerIcon[data-use]:not([data-use=""]) {
   box-shadow: 0 0 0 2px var(--ink);
+  color: var(--ink);
+}
+
+.selected .computerIcon[data-use]:not([data-use=""])::after {
+  background: var(--ink);
 }
 .noComputers {
   display: block;
@@ -535,11 +554,17 @@ header {
   text-align: left;
 }
 .stamp {
-  background: var(--bot-accent, var(--accent));
   width: 49px;
   height: 49px;
   border-radius: 50%;
-  color: var(--ink);
+  overflow: hidden;
+  box-shadow: inset 0 0 0 1px #1015121f;
+}
+.stamp img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 .bot b {
   font-size: 20px;
@@ -627,6 +652,25 @@ header {
   background: var(--frost);
   color: var(--ink);
   border-radius: 21px 21px 21px 6px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.receiptKind {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--secondary);
+  font-size: 11px;
+  font-weight: 750;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.usageAvatar {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  object-fit: cover;
+  vertical-align: -3px;
 }
 .replyContent,
 .replyCard,
@@ -651,7 +695,7 @@ header {
   align-self: flex-start;
   border-radius: 100px;
   background: var(--accent);
-  color: var(--ink);
+  color: var(--on-accent, var(--ink));
   padding: 4px 10px;
   font-size: 12px;
   font-weight: 750;
@@ -756,11 +800,71 @@ header {
 .suggest {
   margin-top: 14px;
 }
+.emptyThread {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: clamp(16px, 8vh, 72px) 12px 24px;
+  text-align: center;
+}
+.emptyThread .stateMascot {
+  border-radius: 20px;
+  box-shadow: 0 12px 30px #10151224;
+}
+.emptyThread h2 {
+  margin: 4px 0 0;
+  font-size: clamp(24px, 3vw, 34px);
+  line-height: 1.2;
+  letter-spacing: -1px;
+}
+.emptyThread p {
+  max-width: 46ch;
+  color: var(--secondary);
+  font-size: 15px;
+  line-height: 1.6;
+}
+.stateMascot {
+  position: relative;
+  display: block;
+  flex: none;
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--frost);
+}
+.stateMascot img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.stateMascotPose {
+  background: #1a1a1a;
+}
+.stateMascotBadge {
+  position: absolute;
+  left: 50%;
+  bottom: 5px;
+  transform: translateX(-50%);
+  max-width: calc(100% - 4px);
+  padding: 2px 4px;
+  border-radius: 999px;
+  background: #ffffffe8;
+  color: var(--ink);
+  font-size: 8px;
+  font-weight: 750;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 1px 3px #1015122e;
+}
 .primary,
 .send,
 [aria-pressed="true"].pill {
   background: var(--accent);
-  color: var(--ink);
+  color: var(--on-accent, var(--ink));
 }
 .saved {
   background: var(--tint);
@@ -846,10 +950,6 @@ header {
 .doing small {
   color: #d0d5db;
   margin-top: 3px;
-}
-.doing .tile {
-  color: var(--ink);
-  background: white;
 }
 .actions .pill {
   flex: 1;
@@ -1034,6 +1134,38 @@ button.active:hover {
 .row .tile {
   width: 38px;
   height: 38px;
+}
+.row .chromeIcon {
+  width: 40px;
+  height: 40px;
+}
+.chromeIcon {
+  flex: none;
+  display: block;
+  border-radius: 22%;
+}
+.categoryHead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.categoryHead .chromeIcon {
+  width: 44px;
+  height: 44px;
+}
+.choiceAvatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex: none;
+}
+.onboardingHero {
+  width: 100%;
+  height: auto;
+  display: block;
+  border-radius: 20px;
+  margin-bottom: 4px;
 }
 .content p {
   color: var(--secondary);
@@ -1287,7 +1419,7 @@ button.active:hover {
 }
 .pill.primary {
   background: var(--accent);
-  color: var(--ink);
+  color: var(--on-accent, var(--ink));
 }
 .swatch {
   width: 14px;
@@ -1386,10 +1518,6 @@ input[type="checkbox"] {
   .stamp {
     width: 41px;
     height: 41px;
-  }
-  .bot .stamp svg {
-    width: 25px;
-    height: 25px;
   }
   .bot {
     gap: 9px;
@@ -1677,6 +1805,11 @@ body {
 .appRoot {
   box-sizing: border-box;
 }
+
+/* The Obsidian accent is ink, so the dark activity card uses a readable slate. */
+.appRoot[data-theme="obsidian"] .activity {
+  --accent: #a7b2bc;
+}
 .newBot {
   display: flex;
   align-items: center;
@@ -1690,6 +1823,14 @@ body {
   font-size: 14px;
   font-weight: 750;
 }
+.newBot.routinesEntry {
+  background: var(--paper);
+}
+.newBot .chromeIcon,
+.allComputers .chromeIcon {
+  width: 38px;
+  height: 38px;
+}
 .newBot .tile {
   width: 34px;
   height: 34px;
@@ -1699,7 +1840,7 @@ body {
   color: var(--secondary);
 }
 .selected .newSession {
-  color: var(--ink);
+  color: var(--on-accent, var(--ink));
 }
 .danger {
   color: #8c2d1f;

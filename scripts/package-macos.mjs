@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// Build a signed (ad-hoc by default) tinyBot.app and .dmg with the pinned
+// Build a signed (ad-hoc by default) tinybots.app and .dmg with the pinned
 // cua-driver helper, then run the packaging self-check.
 //
 // This script is Apple silicon only. It downloads the official pinned
 // cua-driver macOS release, verifies its SHA-256 against the committed value
 // in crates/tinybot-node/cua-driver.pin.json, thins it to arm64, injects it at
-// tinyBot.app/Contents/Helpers/cua-driver, signs the helper first and the app
+// tinybots.app/Contents/Helpers/cua-driver, signs the helper first and the app
 // second, and checks the resulting app and dmg.
 
 import { createHash } from "node:crypto";
@@ -25,7 +25,7 @@ const ENTITLEMENTS_PATH = path.join(CRATE_DIR, "packaging", "macos", "entitlemen
 const NOTICES_PATH = path.join(CRATE_DIR, "THIRD_PARTY_NOTICES.md");
 const FONT_LICENSE_PATH = path.join(CRATE_DIR, "ui", "FONT-LICENSE.txt");
 
-const PRODUCT_NAME = "tinyBot";
+const PRODUCT_NAME = "tinybots";
 const BUNDLE_IDENTIFIER = "ai.letsopen.tinybot";
 const APP_ARCH = "arm64";
 const TAURI_TARGET = "aarch64";
@@ -266,7 +266,7 @@ function buildTauriApp() {
     "--no-sign",
     "--ci",
   ];
-  log("Building tinyBot.app with the Tauri bundler (unsigned; signing happens below)");
+  log("Building tinybots.app with the Tauri bundler (unsigned; signing happens below)");
   run(command, args, { cwd: CRATE_DIR, env: { ...process.env, CI: "1" } });
   const appPath = path.join(BUNDLE_DIR, "macos", `${PRODUCT_NAME}.app`);
   if (!fs.existsSync(appPath) || !fs.statSync(appPath).isDirectory()) {
@@ -525,12 +525,12 @@ function notarizeAppIfPossible(appPath, signing) {
     );
     return { shouldNotarize: false, creds };
   }
-  const zipPath = path.join(CACHE_DIR, "tinyBot-notarize.zip");
+  const zipPath = path.join(CACHE_DIR, "tinybots-notarize.zip");
   fs.rmSync(zipPath, { force: true });
-  log("Packing tinyBot.app for notarization");
+  log("Packing tinybots.app for notarization");
   run("ditto", ["-c", "-k", "--keepParent", appPath, zipPath]);
   try {
-    notarize(zipPath, "tinyBot.app", creds);
+    notarize(zipPath, "tinybots.app", creds);
   } finally {
     fs.rmSync(zipPath, { force: true });
   }
@@ -544,7 +544,7 @@ function buildDmg(appPath, version) {
   const stageDir = path.join(CACHE_DIR, "dmg-stage");
   fs.rmSync(stageDir, { recursive: true, force: true });
   fs.mkdirSync(stageDir, { recursive: true });
-  log("Staging tinyBot.app and the Applications link for the dmg");
+  log("Staging tinybots.app and the Applications link for the dmg");
   run("ditto", [appPath, path.join(stageDir, `${PRODUCT_NAME}.app`)]);
   fs.symlinkSync("/Applications", path.join(stageDir, "Applications"));
   fs.rmSync(dmgPath, { force: true });
@@ -747,7 +747,7 @@ function checkAppBundle(appPath, pin, context, { checkNotices = true } = {}) {
     appPath,
   ]);
   if (!appVerify.ok) {
-    fail(`${context}: codesign verification failed for tinyBot.app: ${appVerify.output}`);
+    fail(`${context}: codesign verification failed for tinybots.app: ${appVerify.output}`);
   }
 }
 
@@ -804,7 +804,7 @@ async function main() {
   }
   if (process.arch !== "arm64" || os.arch() !== "arm64") {
     fail(
-      `tinyBot macOS packaging is Apple silicon only (arm64); this machine is ${process.arch}. ` +
+      `tinybots macOS packaging is Apple silicon only (arm64); this machine is ${process.arch}. ` +
         "Build on an arm64 Mac or a universal build is not part of v1 packaging.",
     );
   }
@@ -822,7 +822,7 @@ async function main() {
   const driverPath = injectBundleContents(appPath, stagedDriver, releaseDir);
 
   signTarget(driverPath, "cua-driver helper", signing);
-  signTarget(appPath, "tinyBot.app", signing);
+  signTarget(appPath, "tinybots.app", signing);
 
   const notarization = notarizeAppIfPossible(appPath, signing);
   const dmgPath = buildDmg(appPath, version);
@@ -834,7 +834,7 @@ async function main() {
     runCodesign(dmgSigningArguments(dmgPath, signing));
   }
   if (notarization.shouldNotarize) {
-    notarize(dmgPath, "the tinyBot dmg", notarization.creds);
+    notarize(dmgPath, "the tinybots dmg", notarization.creds);
   }
 
   selfCheck(appPath, dmgPath, pin);

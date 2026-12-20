@@ -6,6 +6,7 @@ import { getActiveBot, getActiveSession, getPinnedMachine, memoryById } from "@/
 import { ActivityPanel } from "./ActivityPanel";
 import { Markdown } from "./Markdown";
 import { ReplyContent } from "./ReplyContent";
+import { StateMascot } from "./BotBits";
 import { Icon } from "./Icon";
 import { ApprovalCard } from "./ApprovalCard";
 import { ImageGallery, ImageLightboxProvider } from "./BotImages";
@@ -361,7 +362,15 @@ export function Thread() {
 
       {session.taskReceipts.map((receipt) => (
         <div className="entry receiptEntry" key={receipt.id}>
-          <div className="bubble taskReceipt">{receipt.text}</div>
+          <div className={`bubble taskReceipt${receipt.kind === "completed" ? " completed" : ""}`}>
+            {receipt.kind === "completed" ? (
+              <StateMascot bot={bot} state="done" width={40} />
+            ) : null}
+            <span>
+              {receipt.kind === "completed" ? <small className="receiptKind">Completed</small> : null}
+              {receipt.text}
+            </span>
+          </div>
         </div>
       ))}
 

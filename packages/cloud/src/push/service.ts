@@ -112,7 +112,7 @@ function isPushApproval(approval: ApprovalRecord | null, now: number): boolean {
 export function approvalPushPayload(bot: BotRecord, approval: ApprovalRecord): Record<string, unknown> {
   return {
     title: `${bot.name} needs your approval`,
-    body: "Open tinyBot to review it.",
+    body: "Open tinybots to review it.",
     tag: `approval-${approval.id}`,
     data: {
       type: "approval",
@@ -125,7 +125,7 @@ export function approvalPushPayload(bot: BotRecord, approval: ApprovalRecord): R
 
 function testPushPayload(): Record<string, unknown> {
   return {
-    title: "tinyBot test notification",
+    title: "tinybots test notification",
     body: "Notifications work on this device.",
     tag: "tinybot-test",
     data: { type: "test" },

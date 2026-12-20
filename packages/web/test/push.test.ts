@@ -125,7 +125,7 @@ describe("service worker", () => {
 
     const event = pushEvent({
       title: "Sunny needs your approval",
-      body: "Open tinyBot to review it.",
+      body: "Open tinybots to review it.",
       tag: "approval-apr_1",
       data: { type: "approval", ...TARGET },
     });
@@ -133,7 +133,7 @@ describe("service worker", () => {
     await event.settled();
     expect(worker.notifications[0]?.title).toBe("Sunny needs your approval");
     expect(worker.notifications[0]?.options).toMatchObject({
-      body: "Open tinyBot to review it.",
+      body: "Open tinybots to review it.",
       tag: "approval-apr_1",
       data: { type: "approval", ...TARGET },
     });

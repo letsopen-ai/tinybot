@@ -1,6 +1,6 @@
 # @tinybot/cloud third-party notices
 
-tinyBot is licensed under the MIT License. The Cloudflare Worker bundles the JavaScript packages listed below into the deployed Worker.
+tinybots is licensed under the MIT License. The Cloudflare Worker bundles the JavaScript packages listed below into the deployed Worker.
 
 ## Packages
 

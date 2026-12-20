@@ -155,6 +155,7 @@ function safeBotSettings(bot: BotRecord): Record<string, unknown> {
     id: bot.id,
     name: bot.name,
     themeColor: bot.themeColor,
+    avatar: bot.avatar,
     modelConnectionId: bot.modelConnectionId,
     modelId: bot.modelId,
     autoMemory: bot.autoMemory,

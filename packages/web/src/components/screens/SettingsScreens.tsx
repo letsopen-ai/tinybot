@@ -14,6 +14,7 @@ import {
 } from "@/lib/api";
 import { getActiveBot, memoryById } from "@/lib/store";
 import { BOT_THEMES, getBotTheme } from "@/lib/theme";
+import { ChromeIcon, type ChromeIconName } from "../Art";
 import { Stamp } from "../BotBits";
 import { Icon, type IconName } from "../Icon";
 import {
@@ -58,20 +59,26 @@ function SettingsTabs({ current }: { current: "memory" | "model" | "theme" }) {
 
 function SettingsRow({
   icon,
+  chrome,
   title,
   sub,
   onPress,
 }: {
   icon: IconName;
+  chrome?: ChromeIconName;
   title: string;
   sub?: string;
   onPress: () => void;
 }) {
   return (
     <button type="button" className="row" onClick={onPress}>
-      <span className="tile">
-        <Icon name={icon} size={21} />
-      </span>
+      {chrome ? (
+        <ChromeIcon name={chrome} size={40} />
+      ) : (
+        <span className="tile">
+          <Icon name={icon} size={21} />
+        </span>
+      )}
       <span className="grow">
         <b>{title}</b>
         {sub ? <small>{sub}</small> : null}
@@ -93,6 +100,7 @@ export function SettingsScreen() {
       <p>Manage {bot.name} and your computers.</p>
       <SettingsRow
         icon="memory"
+        chrome="memory"
         title="Memory"
         sub={bot.autoMemory ? "Automatic memory on" : "Automatic memory off"}
         onPress={() => store.openScreen({ name: "memory" })}
@@ -105,12 +113,14 @@ export function SettingsScreen() {
       />
       <SettingsRow
         icon="screen"
+        chrome="computers"
         title="Computers"
         sub={`${state.machines.length} paired computers`}
         onPress={() => store.openScreen({ name: "computers" })}
       />
       <SettingsRow
         icon="link"
+        chrome="connectors"
         title="Connectors"
         sub={`${state.connectors?.length ?? 0} configured`}
         onPress={() => store.openScreen({ name: "connectors" })}
@@ -123,12 +133,13 @@ export function SettingsScreen() {
       />
       <SettingsRow
         icon="bell"
+        chrome="settings"
         title="Notifications"
         sub="Approval alerts on this device"
         onPress={() => store.openScreen({ name: "notifications" })}
       />
       <p>
-        Open source · No tinyBot subscription. Your Cloudflare account stores your data. The
+        Open source · No tinybots subscription. Your Cloudflare account stores your data. The
         selected model service receives task content, including any screenshots used.
       </p>
       <p>
@@ -741,7 +752,7 @@ export function ThemeScreen() {
       </div>
       <h3>Accent stamp</h3>
       <p>
-        Only {bot.name}’s accent changes. Switch bots to see each bot’s own colour.
+        The accent and plush avatar follow this choice. Switch bots to see each bot’s own character.
       </p>
       <div className="choices">
         {BOT_THEMES.map((theme) => {

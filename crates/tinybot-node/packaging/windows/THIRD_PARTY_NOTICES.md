@@ -1,6 +1,6 @@
-# tinyBot desktop node (Windows) third-party notices
+# tinybots desktop node (Windows) third-party notices
 
-tinyBot is licensed under the MIT License. The Windows desktop package embeds the components and assets listed below, including the bundled screen driver and font.
+tinybots is licensed under the MIT License. The Windows desktop package embeds the components and assets listed below, including the bundled screen driver and font.
 
 ## Bundled screen driver
 

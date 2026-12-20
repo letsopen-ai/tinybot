@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Build the unsigned per-user Windows installer for the tinyBot desktop node.
+// Build the unsigned per-user Windows installer for the tinybots desktop node.
 //
 // The installer is produced with NSIS, runs in the signed-in user's session,
 // never asks for elevation and never registers a Windows service. The pinned
@@ -66,7 +66,7 @@ function run(command, args, options = {}) {
 }
 
 function buildNodeBinary() {
-  log("Building tinyBot for Windows (release, no bundle step)");
+  log("Building tinybots for Windows (release, no bundle step)");
   run("cargo", ["build", "--release", "-p", "tinybot-node"]);
   for (const name of ["tinybot-node.exe", "tinyBot.exe"]) {
     const candidate = path.join(TARGET_DIR, "release", name);
