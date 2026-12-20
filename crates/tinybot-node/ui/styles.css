@@ -201,8 +201,8 @@ select:focus-visible,
   padding-top: 18px;
 }
 
-.now .panelHint {
-  margin-top: 10px;
+.now .panelActions .panelHint {
+  margin-top: 0;
   font-size: 12.5px;
   font-weight: 600;
   line-height: 1.35;
@@ -763,6 +763,16 @@ h3 {
 .fix .btn:hover:not(:disabled) {
   filter: none;
   background: color-mix(in srgb, var(--paper) 86%, var(--frost));
+}
+
+.permBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.permBlock .hint {
+  margin-top: 0;
 }
 
 .permRow {

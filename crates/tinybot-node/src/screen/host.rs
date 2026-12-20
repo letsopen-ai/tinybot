@@ -402,11 +402,6 @@ impl ScreenHost {
         self.inner.requester.open_full_disk_access_settings()
     }
 
-    /// Opens System Settings at the page for one screen permission.
-    pub fn open_permission_settings(&self, kind: PermissionKind) -> Result<(), String> {
-        self.inner.requester.open_permission_settings(kind)
-    }
-
     /// Reopens the app so macOS can apply a permission change that needs a
     /// fresh process.
     pub fn reopen_app(&self) -> Result<(), String> {

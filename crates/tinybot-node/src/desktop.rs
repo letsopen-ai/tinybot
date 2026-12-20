@@ -36,8 +36,8 @@ use crate::picker::{FolderPicker, system_folder_picker};
 use crate::policy::LocalPolicy;
 use crate::proxy::ProxyMode;
 use crate::screen::{
-    PermissionKind, PermissionRequester, PermissionsSnapshot, ScreenExecutor, ScreenHost,
-    ScreenHostConfig, ScreenState,
+    PermissionRequester, PermissionsSnapshot, ScreenExecutor, ScreenHost, ScreenHostConfig,
+    ScreenState,
 };
 use crate::service::{DesktopNodeHandle, ServiceConfig};
 use crate::tray::{TrayModel, build_tray_model};
@@ -721,11 +721,6 @@ impl DesktopApp {
 
     pub fn request_screen_recording(&self) -> Result<PermissionsView, String> {
         self.screen_host.request_screen_recording().map(Into::into)
-    }
-
-    /// Opens System Settings at Privacy & Security > Full Disk Access.
-    pub fn open_permission_settings(&self, kind: PermissionKind) -> Result<(), String> {
-        self.screen_host.open_permission_settings(kind)
     }
 
     pub fn open_full_disk_access_settings(&self) -> Result<(), String> {

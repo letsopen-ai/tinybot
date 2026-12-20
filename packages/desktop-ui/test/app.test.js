@@ -277,14 +277,14 @@ describe("desktop window", () => {
       { grantOnRequest: false }
     );
     await tick();
-    const hint = document.getElementById("panelHint");
-    expect(hint.hidden).toBe(true);
+    expect(document.getElementById("panelHint").hidden).toBe(true);
 
     document.querySelector('[data-action="allow_accessibility"]').click();
     await tick();
     expect(
       calls.filter((call) => call.command === "request_accessibility").length
     ).toBe(1);
+    const hint = document.getElementById("panelHint");
     expect(hint.hidden).toBe(false);
     expect(hint.textContent).toContain("Switch on tinyBot in the list");
     expect(hint.textContent).toContain("turn it off and on again");
@@ -320,11 +320,16 @@ describe("desktop window", () => {
     await tick();
     const detail = document.getElementById("detailBody");
     expect(detail.textContent).toContain("Switch on tinyBot in the list");
+    expect(detail.textContent).toContain("turn it off and on again");
+    expect(detail.textContent).not.toContain("reopen tinyBot");
     expect(document.querySelector('[data-focus-key="reopen-allow-screen-recording"]')).toBeNull();
 
     window.dispatchEvent(new Event("focus"));
     await tick();
     await tick();
+    expect(detail.textContent).toContain("reopen tinyBot");
+    expect(detail.textContent).not.toContain("turn it off and on again");
+    expect(document.getElementById("panelHint").textContent).toContain("reopen tinyBot");
     const reopen = document.querySelector('[data-focus-key="reopen-allow-screen-recording"]');
     expect(reopen).toBeTruthy();
     reopen.click();
@@ -365,7 +370,7 @@ describe("desktop window", () => {
     await tick();
     await tick();
     expect(document.getElementById("panel").dataset.tone).toBe("mint");
-    expect(document.getElementById("panelHint").hidden).toBe(true);
+    expect(document.getElementById("panelHint")).toBeNull();
     expect(document.querySelector('[data-action="allow_screen_recording"]')).toBeNull();
   });
 

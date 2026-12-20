@@ -355,6 +355,8 @@ export function createApp(options = {}) {
 
   const permissionHintText =
     "Switch on tinyBot in the list. If it is already on, turn it off and on again.";
+  const permissionReopenHintText =
+    "Switch on tinyBot in the list. If it is already on, reopen tinyBot.";
 
   function permissionStillOff(kind) {
     const permissions = (state && state.permissions) || {};
@@ -365,7 +367,7 @@ export function createApp(options = {}) {
 
   function permissionHint(kind) {
     if (!permissionsSentToSettings.has(kind) || !permissionStillOff(kind)) return "";
-    return permissionHintText;
+    return permissionReopenReady(kind) ? permissionReopenHintText : permissionHintText;
   }
 
   function permissionReopenReady(kind) {
@@ -424,11 +426,6 @@ export function createApp(options = {}) {
     $("panel").dataset.tone = panel.tone;
     setText($("panelHeadline"), panel.headline);
     setText($("panelBody"), panel.body);
-    const hintEl = $("panelHint");
-    if (hintEl) {
-      setText(hintEl, hint);
-      hintEl.hidden = !hint;
-    }
 
     const signature = JSON.stringify({ actions: panel.actions, hint, showReopen });
     if (signature !== panelActionsSignature) {
@@ -444,6 +441,12 @@ export function createApp(options = {}) {
         if (action.id === "resume") button.appendChild(createIcon(doc, "play", 15));
         button.appendChild(make("span", "panelBtnLabel", action.label));
         box.appendChild(button);
+        if (action.id === "allow_accessibility" || action.id === "allow_screen_recording") {
+          const hintEl = make("p", "panelHint", hint);
+          hintEl.id = "panelHint";
+          hintEl.hidden = !hint;
+          box.appendChild(hintEl);
+        }
       }
       if (showReopen) {
         box.appendChild(reopenButton("action-reopen_app", "panelBtn secondary", true));
@@ -606,7 +609,7 @@ export function createApp(options = {}) {
   }
 
   function missingPermissionBlock(name, buttonLabel, kind, focusKey) {
-    const block = make("div");
+    const block = make("div", "permBlock");
     const row = make("div", "permRow");
     row.appendChild(make("span", "permName", name));
     row.appendChild(make("span", "tag missing", "Off"));
