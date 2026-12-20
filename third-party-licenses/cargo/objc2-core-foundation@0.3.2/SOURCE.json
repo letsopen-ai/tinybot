@@ -1,0 +1,16 @@
+{
+  "license": "Zlib OR Apache-2.0 OR MIT",
+  "texts": [
+    {
+      "file": "LICENSE.txt",
+      "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+      "ref": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b"
+    },
+    {
+      "file": "LICENSE-MIT.txt",
+      "url": "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-MIT.txt",
+      "ref": "commit ee9a7ada2131f5944b8750428e265c15632f2a19"
+    }
+  ],
+  "note": "Upstream licenses this crate under Zlib, Apache-2.0 or MIT, at the user's option. The MIT option is reproduced in LICENSE-MIT.txt. The pinned LICENSE.md only points to the license texts and has no copyright line. The full MIT text and 'Copyright 2026 Mads Marquart' are copied from upstream LICENSE-MIT.txt at commit ee9a7ada2131f5944b8750428e265c15632f2a19; the 0.6.5 crate authors field names Mads Marquart. An older LICENSE.txt in the repository named Steven Sheldon (tag objc2-0.5.2)."
+}

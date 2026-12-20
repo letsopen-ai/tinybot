@@ -217,9 +217,17 @@ export class PushService {
     if (stored) return stored;
     if (!this.vapidCreation) {
       const creation = this.#createVapid(master, origin);
-      this.vapidCreation = creation.finally(() => {
-        if (this.vapidCreation === creation) this.vapidCreation = null;
-      });
+      this.vapidCreation = creation;
+      // Clear the shared promise after either outcome. A failed first attempt
+      // must not pin every later call to the same failure until restart.
+      void creation.then(
+        () => {
+          if (this.vapidCreation === creation) this.vapidCreation = null;
+        },
+        () => {
+          if (this.vapidCreation === creation) this.vapidCreation = null;
+        },
+      );
     }
     return this.vapidCreation;
   }

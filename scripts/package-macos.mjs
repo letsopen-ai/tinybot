@@ -721,6 +721,7 @@ function checkAppBundle(appPath, pin, context, { checkNotices = true } = {}) {
       "THIRD_PARTY_NOTICES.md",
       "cua-driver-LICENSE",
       "cua-driver-THIRD_PARTY_NOTICES.md",
+      "FONT-LICENSE.txt",
     ]) {
       const file = path.join(resourcesDir, name);
       if (!fs.existsSync(file) || fs.statSync(file).size === 0) {

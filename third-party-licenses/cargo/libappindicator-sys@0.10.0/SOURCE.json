@@ -1,0 +1,15 @@
+{
+  "license": "Apache-2.0 OR MIT",
+  "texts": [
+    {
+      "file": "LICENSE-APACHE.txt",
+      "url": "https://github.com/tauri-apps/libappindicator-rs/blob/d9cfa26a20f9f1f91869d0253acd7d5adeda9999/LICENSE-APACHE",
+      "ref": "tag libappindicator-sys-v0.10.0 (commit d9cfa26a20f9f1f91869d0253acd7d5adeda9999)"
+    },
+    {
+      "file": "LICENSE-MIT.txt",
+      "url": "https://github.com/tauri-apps/libappindicator-rs/blob/d9cfa26a20f9f1f91869d0253acd7d5adeda9999/LICENSE-MIT",
+      "ref": "tag libappindicator-sys-v0.10.0 (commit d9cfa26a20f9f1f91869d0253acd7d5adeda9999)"
+    }
+  ]
+}

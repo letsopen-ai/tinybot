@@ -1,0 +1,11 @@
+{
+  "license": "MIT",
+  "texts": [
+    {
+      "file": "LICENSE.txt",
+      "url": "https://github.com/TooTallNate/node-data-uri-to-buffer/blob/85cd8c854aefbf1bb636789d80364cfac8ea1583/README.md",
+      "ref": "tag 4.0.1 (commit 85cd8c854aefbf1bb636789d80364cfac8ea1583)"
+    }
+  ],
+  "note": "The repository has no separate licence file; the MIT text is the License section of README.md."
+}

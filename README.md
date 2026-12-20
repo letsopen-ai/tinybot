@@ -6,7 +6,7 @@ Your bots. Your machines.
 
 Design documents, the prototype, research reports, and open questions are in [docs/](docs/README.md).
 
-To set up tinybots in your own Cloudflare account and use it with a Mac, start with [docs/self-hosting.md](docs/self-hosting.md). For upgrading, data export, rollback limits, and pinned versions, see [docs/upgrade.md](docs/upgrade.md). Third-party notices (including license identifiers and texts) are generated with `pnpm run notices` and checked with `pnpm run notices:check`.
+To set up tinybots in your own Cloudflare account and use it with a Mac, start with [docs/self-hosting.md](docs/self-hosting.md). For upgrading, data export, rollback limits, and pinned versions, see [docs/upgrade.md](docs/upgrade.md). Third-party notices (including license identifiers and texts) are generated with `pnpm run notices` and checked with `pnpm run notices:check`; texts for packages that ship none are committed under [`third-party-licenses/`](third-party-licenses/README.md).
 
 ## Workspace layout
 

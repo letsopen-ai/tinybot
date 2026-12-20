@@ -99,7 +99,7 @@ async function stage(pin, nodeBinary, version) {
   await copyDriverFiles(pin, releaseDir, driverDir);
 
   const docsDir = path.join(STAGE_DIR, "usr/share/doc/tinybot");
-  copyLicences(releaseDir, docsDir);
+  copyLicences(releaseDir, docsDir, "linux");
   writeText(
     "usr/share/doc/tinybot/copyright",
     "tinybots desktop node\n\n" +
@@ -192,6 +192,10 @@ function checkPackage(debPath, pin) {
     "./usr/lib/systemd/user/tinybot.service",
     "./usr/share/applications/tinybot.desktop",
     "./usr/bin/tinybot",
+    "./usr/share/doc/tinybot/THIRD_PARTY_NOTICES.md",
+    "./usr/share/doc/tinybot/cua-driver-LICENSE",
+    "./usr/share/doc/tinybot/cua-driver-THIRD_PARTY_NOTICES.md",
+    "./usr/share/doc/tinybot/FONT-LICENSE.txt",
   ]) {
     if (!listing.includes(required)) {
       fail(`packaging self-check: ${required} is missing from the package`);

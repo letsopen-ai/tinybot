@@ -1,5 +1,5 @@
 import { env, runInDurableObject } from "cloudflare:test";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { base64UrlEncode } from "../src/machines/crypto";
 import {
   setPushFetchForTests,
@@ -261,6 +261,36 @@ describe("Web Push keys and subscriptions", () => {
     ]);
     expect(first.publicKey).toBeTruthy();
     expect(second.publicKey).toBe(first.publicKey);
+  });
+
+  it("retries key creation after the first attempt fails", async () => {
+    const stub = hubStub("push-vapid-retry");
+    const device = await createDevice(stub, "phone");
+    const original = crypto.subtle.generateKey.bind(crypto.subtle);
+    let fail = true;
+    const spy = vi
+      .spyOn(crypto.subtle, "generateKey")
+      .mockImplementation(
+        (async (...args: Parameters<typeof original>) => {
+          if (fail) {
+            fail = false;
+            throw new Error("key generation failed");
+          }
+          return original(...args);
+        }) as typeof crypto.subtle.generateKey,
+      );
+    try {
+      await runInDurableObject(stub, async (instance) => {
+        await expect(instance.getPushConfig(device.id, ORIGIN)).rejects.toThrow(
+          /key generation failed/,
+        );
+        const second = await instance.getPushConfig(device.id, ORIGIN);
+        expect(second.available).toBe(true);
+        expect(isValidVapidPublicKey(second.publicKey!)).toBe(true);
+      });
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("reports whether this browser endpoint is the one stored for the device", async () => {

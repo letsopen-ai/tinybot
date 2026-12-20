@@ -44,6 +44,11 @@ use crate::tray::{TrayModel, build_tray_model};
 
 pub const BROKEN_SETTINGS_PREFIX: &str = "broken_settings:";
 pub const ACTIVITY_LIMIT: usize = 200;
+#[cfg(target_os = "windows")]
+pub const THIRD_PARTY_NOTICES: &str = include_str!("../packaging/windows/THIRD_PARTY_NOTICES.md");
+#[cfg(target_os = "linux")]
+pub const THIRD_PARTY_NOTICES: &str = include_str!("../packaging/linux/THIRD_PARTY_NOTICES.md");
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub const THIRD_PARTY_NOTICES: &str = include_str!("../THIRD_PARTY_NOTICES.md");
 pub const UNPAIR_CONFIRMATION: &str = "Unpair this computer? tinyBot will stop the node and remove its local credentials. Also remove this computer in the tinyBot web app; otherwise it will stay listed there.";
 
@@ -1285,6 +1290,22 @@ mod tests {
             paths.instance_path(),
             PathBuf::from("/tmp/tinybot-config-test/instance.port")
         );
+    }
+
+    #[test]
+    fn about_notices_are_the_platform_notices_with_license_texts() {
+        let target = if cfg!(target_os = "windows") {
+            "x86_64-pc-windows-msvc"
+        } else if cfg!(target_os = "linux") {
+            "x86_64-unknown-linux-gnu"
+        } else {
+            "aarch64-apple-darwin"
+        };
+        assert!(THIRD_PARTY_NOTICES.contains(&format!("Target: `{target}`")));
+        assert!(THIRD_PARTY_NOTICES.contains("## License texts"));
+        assert!(THIRD_PARTY_NOTICES.contains("cua-driver"));
+        assert!(THIRD_PARTY_NOTICES.contains("Plus Jakarta Sans"));
+        assert!(!THIRD_PARTY_NOTICES.contains("## Packages without a bundled license text"));
     }
 
     #[test]

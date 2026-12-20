@@ -45,5 +45,7 @@ describe("@tinybot/web Card Studio & json-render configuration", () => {
     expect(notices).toContain("# @tinybot/web third-party notices");
     expect(notices).toContain("## Packages");
     expect(notices).toContain("## License texts");
+    expect(notices).toContain("## License obligations");
+    expect(notices).not.toContain("## Packages without a bundled license text");
   });
 });
