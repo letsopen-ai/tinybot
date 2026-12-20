@@ -664,6 +664,44 @@ describe("passkey registration and sign-in", () => {
     }
   });
 
+  it("returns the usual invalid-passkey error when the passkey is deleted during sign-in", async () => {
+    const code = "passkey-deleted-during-signin";
+    const testEnv = makeEnv({ BOOTSTRAP_CODE_HASH: await sha256Hex(code) });
+    const device = await bootstrapSignedIn(testEnv, code);
+    const authenticator = await TestAuthenticator.create({ rpID: RP_ID });
+    const passkey = await registerPasskey(testEnv, device.cookie, authenticator, "Short-lived passkey");
+    const options = await signInOptions(testEnv);
+    const assertion = await authenticator.authenticationResponse({
+      challenge: String(options.challenge),
+      origin: ORIGIN,
+      counter: 1,
+    });
+
+    const realHub = env.HUB.get(env.HUB.idFromName(HUB_INSTANCE_NAME));
+    const fakeHub = {
+      consumeWebAuthnChallenge: (input: never) => realHub.consumeWebAuthnChallenge(input),
+      getPasskeyByCredentialId: (credentialId: string) =>
+        realHub.getPasskeyByCredentialId(credentialId),
+      createDevice: async (input: never) => {
+        await realHub.deletePasskey(passkey.id);
+        return realHub.createDevice(input);
+      },
+    };
+    const racingEnv = {
+      ...testEnv,
+      HUB: {
+        idFromName: () => "hub",
+        get: () => fakeHub,
+      },
+    } as unknown as Env;
+
+    const result = await verifySignIn(racingEnv, assertion);
+    expect(result.status).toBe(401);
+    expect(result.headers.get("set-cookie")).toBeNull();
+    await expect(result.json()).resolves.toEqual({ error: "invalid_passkey" });
+    expect(await realHub.listPasskeys()).toHaveLength(0);
+  });
+
   it("rejects wrong origin, rpID, challenge and missing user verification", async () => {
     const code = "passkey-wrong-values";
     const testEnv = makeEnv({ BOOTSTRAP_CODE_HASH: await sha256Hex(code) });

@@ -119,6 +119,8 @@ export class FakeLiveServer implements LiveTransport {
     failRunRoutine: null as string | null,
     failPasskey: false,
     passkeyAvailableError: null as number | null,
+    failListPasskeys: false,
+    listPasskeysWait: null as Promise<void> | null,
     failListApprovals: false,
     failRemoveDevice: false,
     deviceRemovalConflict: false,
@@ -680,6 +682,10 @@ export class FakeLiveServer implements LiveTransport {
   async listPasskeys(): Promise<{ passkeys: LivePasskey[] }> {
     this.record("listPasskeys");
     this.requireAuth();
+    if (this.config.listPasskeysWait) await this.config.listPasskeysWait;
+    if (this.config.failListPasskeys) {
+      throw new LiveApiError(500, "passkeys_unavailable", "could not load passkeys");
+    }
     return { passkeys: this.passkeys.map((passkey) => ({ ...passkey })) };
   }
 

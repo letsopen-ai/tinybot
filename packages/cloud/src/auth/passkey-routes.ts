@@ -7,8 +7,13 @@ import {
   type RegistrationResponseJSON,
 } from "@simplewebauthn/server";
 import type { Env } from "../env";
-import type { DeviceRecord, PasskeyRecord } from "../hub/store";
+import {
+  HubError,
+  type DeviceRecord,
+  type PasskeyRecord,
+} from "../hub/store";
 import { knownPasskeyUse } from "../hub/passkey-usage";
+import { readOptionalJsonBody } from "../http/optional-json";
 import { jsonError, jsonResponse } from "../http/security";
 import { base64UrlDecode, base64UrlEncode } from "./crypto";
 import { checkSignInRateLimit } from "./rate-limit";
@@ -41,6 +46,19 @@ function rateLimited(retryAfterSeconds: number): Response {
   return jsonError(429, "rate_limited", {
     headers: { "retry-after": String(retryAfterSeconds) },
   });
+}
+
+/**
+ * Durable Object RPC can rebuild a HubError without preserving its class. The
+ * code survives, so check both the local class and the serialized shape.
+ */
+function hubErrorCode(error: unknown): string | null {
+  if (error instanceof HubError) return error.code;
+  if (error && typeof error === "object" && "code" in error) {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === "string") return code;
+  }
+  return null;
 }
 
 async function readJsonBody(request: Request): Promise<Record<string, unknown> | null> {
@@ -82,31 +100,6 @@ function publicPasskey(
     usedBy: usage.usedBy,
     unknownUse: usage.unknownUse,
   };
-}
-
-async function readOptionalJsonBody(
-  request: Request,
-): Promise<{ present: boolean; body: Record<string, unknown> | null }> {
-  const contentLength = Number(request.headers.get("content-length") ?? "0");
-  if (Number.isFinite(contentLength) && contentLength > MAX_WEBAUTHN_RESPONSE_BYTES) {
-    return { present: true, body: null };
-  }
-  let text: string;
-  try {
-    text = await request.text();
-  } catch {
-    return { present: true, body: null };
-  }
-  if (!text.trim()) return { present: false, body: {} };
-  try {
-    const raw = JSON.parse(text) as unknown;
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      return { present: true, body: null };
-    }
-    return { present: true, body: raw as Record<string, unknown> };
-  } catch {
-    return { present: true, body: null };
-  }
 }
 
 function parseExpectedUsedBy(
@@ -226,10 +219,18 @@ async function handleSignInVerify(request: Request, env: Env): Promise<Response>
     return jsonError(401, "invalid_passkey");
   }
 
-  const issued = await issueDevice(env, cleanDeviceLabel(body.label), {
-    id: passkey.id,
-    counter: newCounter,
-  });
+  let issued: Awaited<ReturnType<typeof issueDevice>>;
+  try {
+    issued = await issueDevice(env, cleanDeviceLabel(body.label), {
+      id: passkey.id,
+      counter: newCounter,
+    });
+  } catch (error) {
+    if (hubErrorCode(error) === "passkey_not_found") {
+      return jsonError(401, "invalid_passkey");
+    }
+    throw error;
+  }
   if (!issued) {
     return jsonError(500, "auth_not_configured");
   }

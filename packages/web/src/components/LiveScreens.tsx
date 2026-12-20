@@ -394,7 +394,12 @@ function passkeyDate(value: number | null): string {
 }
 
 type RemovalState =
-  | { kind: "device"; device: DeviceInfo; signOut: boolean }
+  | {
+      kind: "device";
+      device: DeviceInfo;
+      signOut: boolean;
+      passkeysChecked: boolean;
+    }
   | {
       kind: "passkeys";
       device: DeviceInfo;
@@ -407,16 +412,62 @@ function passkeyUsers(passkey: PasskeyInfo, excludeDeviceId?: string) {
   return passkey.usedBy.filter((device) => device.deviceId !== excludeDeviceId);
 }
 
-function knownUseText(users: Array<{ label: string }>): string {
-  if (users.length === 0) return "No other device is known to use this passkey.";
-  return `Known to be used by ${users.map((device) => device.label).join(", ")}.`;
+function deviceName(device: { deviceId: string; label: string }, currentDeviceId?: string) {
+  return device.deviceId === currentDeviceId ? "this device" : device.label;
 }
 
-function LastPasskeyNote() {
+function KnownUseText({
+  users,
+  currentDeviceId,
+}: {
+  users: Array<{ deviceId: string; label: string }>;
+  currentDeviceId?: string;
+}) {
+  if (users.length === 0) {
+    return <span>No other device is known to use this passkey.</span>;
+  }
+  const names = users.map((device) => deviceName(device, currentDeviceId));
+  if (names.length === 1) {
+    return <span>Known to be used by {names[0]}.</span>;
+  }
+  return (
+    <span className="knownUse">
+      <span>Known to be used by:</span>
+      <span className="knownUseNames">
+        {names.map((name, index) => (
+          <span key={`${name}-${index}`}>{name}</span>
+        ))}
+      </span>
+    </span>
+  );
+}
+
+function SyncNote() {
+  return (
+    <p className="confirmNote">
+      Passkeys can sync to your other devices. A removed passkey no longer works on any of them.
+    </p>
+  );
+}
+
+function LastPasskeyNote({
+  count,
+  conditional = false,
+}: {
+  count: number;
+  conditional?: boolean;
+}) {
+  const singular = count === 1;
+  const opening = conditional
+    ? singular
+      ? "If you remove this passkey too, it will be your last passkey."
+      : "If you remove these passkeys too, they will be your last passkeys."
+    : singular
+      ? "This removes your last passkey."
+      : "This removes your last passkeys.";
   return (
     <p className="confirmWarning">
-      This is your last passkey. You can still sign in with a setup link or an invite link from a
-      signed-in device.
+      {opening} You can still sign in with a setup link or an invite link from a signed-in device.
     </p>
   );
 }
@@ -431,6 +482,10 @@ export function DevicesScreen() {
   const [passkeyError, setPasskeyError] = useState("");
   const [removal, setRemoval] = useState<RemovalState | null>(null);
   const [removalBusy, setRemovalBusy] = useState(false);
+  const [removalLoading, setRemovalLoading] = useState<{
+    deviceId: string;
+    signOut: boolean;
+  } | null>(null);
   const [removalError, setRemovalError] = useState("");
   const [supported, setSupported] = useState<boolean | null>(null);
   const removalTitleId = useId();
@@ -471,10 +526,36 @@ export function DevicesScreen() {
     );
   }
 
-  function openDeviceRemoval(device: DeviceInfo, signOut: boolean): void {
+  async function startDeviceRemoval(
+    device: DeviceInfo,
+    signOut: boolean,
+    keepDialogOpen = false,
+  ): Promise<void> {
+    if (removalLoading) return;
+    if (!keepDialogOpen) setRemoval(null);
     setPasskeyError("");
     setRemovalError("");
-    setRemoval({ kind: "device", device, signOut });
+    setRemovalLoading({ deviceId: device.id, signOut });
+    const [, passkeysChecked] = await Promise.all([
+      store.loadDevices(),
+      store.loadPasskeys(),
+    ]);
+    const fresh =
+      store
+        .getState()
+        .devices?.find(
+          (candidate) => candidate.id === device.id && candidate.revokedAt === null,
+        ) ?? device;
+    const targetPasskeys = (store.getState().passkeys ?? []).filter(
+      (passkey) => passkey.deviceId === fresh.id,
+    );
+    if (signOut && passkeysChecked && targetPasskeys.length === 0) {
+      await store.logout();
+      setRemovalLoading(null);
+      return;
+    }
+    setRemovalLoading(null);
+    setRemoval({ kind: "device", device: fresh, signOut, passkeysChecked });
   }
 
   function openPasskeyRemoval(passkey: PasskeyInfo): void {
@@ -489,9 +570,12 @@ export function DevicesScreen() {
     setRemovalError("");
   }
 
-  async function refreshDeviceAndPasskeys(): Promise<void> {
-    await store.loadDevices();
-    await store.loadPasskeys();
+  async function refreshDeviceAndPasskeys(): Promise<boolean> {
+    const [, passkeysChecked] = await Promise.all([
+      store.loadDevices(),
+      store.loadPasskeys(),
+    ]);
+    return passkeysChecked;
   }
 
   async function finishDeviceRemoval(
@@ -514,14 +598,19 @@ export function DevicesScreen() {
       return;
     }
     if (result.conflict) {
-      await refreshDeviceAndPasskeys();
+      const passkeysChecked = await refreshDeviceAndPasskeys();
       const fresh = store
         .getState()
         .devices?.find(
           (device) => device.id === target.device.id && device.revokedAt === null,
         );
       if (fresh) {
-        setRemoval({ kind: "device", device: fresh, signOut: target.signOut });
+        setRemoval({
+          kind: "device",
+          device: fresh,
+          signOut: target.signOut,
+          passkeysChecked,
+        });
         setRemovalError("Something changed. Check the list and choose again.");
       } else {
         setRemoval(null);
@@ -586,14 +675,22 @@ export function DevicesScreen() {
       return;
     }
     if (result.conflict) {
-      await store.loadPasskeys();
-      const fresh = store.getState().passkeys?.find((passkey) => passkey.id === target.id);
+      const passkeysChecked = await store.loadPasskeys();
+      const fresh = passkeysChecked
+        ? store.getState().passkeys?.find((passkey) => passkey.id === target.id)
+        : null;
       if (fresh) {
         setRemoval({ kind: "passkey", passkey: fresh });
-        setRemovalError("Another device started using this passkey. Check the list and confirm again.");
+        setRemovalError(
+          "Another device started using this passkey. Check the list and confirm again.",
+        );
       } else {
         setRemoval(null);
-        setPasskeyError("That passkey changed. Nothing was removed.");
+        setPasskeyError(
+          passkeysChecked
+            ? "That passkey changed. Nothing was removed."
+            : "Could not check the passkeys. Nothing was removed.",
+        );
       }
       return;
     }
@@ -601,11 +698,11 @@ export function DevicesScreen() {
   }
 
   const removalDevicePasskeys =
-    removal && removal.kind !== "passkey"
-      ? removal.kind === "passkeys"
-        ? removal.passkeys
-        : passkeys.filter((passkey) => passkey.deviceId === removal.device.id)
-      : [];
+    removal && removal.kind === "passkeys"
+      ? removal.passkeys
+      : removal?.kind === "device" && removal.passkeysChecked
+        ? passkeys.filter((passkey) => passkey.deviceId === removal.device.id)
+        : [];
   const removalRemovesLastPasskey =
     removalDevicePasskeys.length > 0 && removalDevicePasskeys.length === passkeys.length;
   const stepTwoKnownUse =
@@ -613,9 +710,6 @@ export function DevicesScreen() {
     removal.passkeys.some(
       (passkey) => passkeyUsers(passkey, removal.device.id).length > 0,
     );
-  const directKnownUse =
-    removal?.kind === "passkey" &&
-    passkeyUsers(removal.passkey, currentDevice?.id).length > 0;
 
   return (
     <>
@@ -634,9 +728,12 @@ export function DevicesScreen() {
               <div className="links">
                 <button
                   type="button"
-                  onClick={() => openDeviceRemoval(device, false)}
+                  disabled={removalLoading !== null}
+                  onClick={() => void startDeviceRemoval(device, false)}
                 >
-                  Remove
+                  {removalLoading?.deviceId === device.id && !removalLoading.signOut
+                    ? "Checking…"
+                    : "Remove"}
                 </button>
               </div>
             ) : null}
@@ -725,15 +822,16 @@ export function DevicesScreen() {
       <p>Signing out revokes this device’s session cookie.</p>
       <Button
         className="pill wide"
+        isDisabled={removalLoading !== null}
         onPress={() => {
-          if (currentDevice && passkeys.some((passkey) => passkey.deviceId === currentDevice.id)) {
-            openDeviceRemoval(currentDevice, true);
+          if (currentDevice) {
+            void startDeviceRemoval(currentDevice, true);
             return;
           }
           void store.logout();
         }}
       >
-        Sign out
+        {removalLoading?.signOut ? "Checking…" : "Sign out"}
       </Button>
 
       {removal ? (
@@ -752,27 +850,29 @@ export function DevicesScreen() {
                   <>
                     <h2 id={removalTitleId}>Remove this passkey?</h2>
                     <p>
-                      <b>{removal.passkey.name}</b> will stop signing in anywhere it is synced.
+                      <b>{removal.passkey.name}</b> will be removed.
                     </p>
-                    <p>
-                      {knownUseText(removal.passkey.usedBy)}
+                    <div className="confirmUse">
+                      <KnownUseText
+                        users={removal.passkey.usedBy}
+                        currentDeviceId={currentDevice?.id}
+                      />
                       {passkeyUsers(removal.passkey).length > 0
                         ? " Those devices stay signed in, but this passkey will no longer sign them in."
                         : ""}
-                    </p>
+                    </div>
                     {removal.passkey.unknownUse ? (
                       <p className="confirmNote">
-                        Older devices were not recorded, so there may be others. A synced copy may
-                        be on devices that never signed in here.
+                        Some devices signed in before this was tracked, so others may use it too.
                       </p>
                     ) : null}
-                    {passkeys.length === 1 ? <LastPasskeyNote /> : null}
+                    <SyncNote />
+                    {passkeys.length === 1 ? <LastPasskeyNote count={1} /> : null}
                     <div className="confirmActions">
                       <Button
                         className="pill danger"
                         onPress={() => void confirmRemovePasskey()}
                         isDisabled={removalBusy}
-                        autoFocus={!directKnownUse}
                       >
                         Remove passkey
                       </Button>
@@ -780,7 +880,7 @@ export function DevicesScreen() {
                         className="pill"
                         onPress={closeRemoval}
                         isDisabled={removalBusy}
-                        autoFocus={directKnownUse}
+                        autoFocus
                       >
                         Cancel
                       </Button>
@@ -796,10 +896,50 @@ export function DevicesScreen() {
                         ? "Signing out removes this device’s session and notifications."
                         : "Removing this device signs it out and deletes its notifications."}
                     </p>
-                    {removalDevicePasskeys.length > 0 ? (
+                    {!removal.passkeysChecked ? (
+                      <>
+                        <p className="confirmWarning">
+                          Could not check this device’s passkeys. Nothing was removed.
+                        </p>
+                        <div className="confirmActions">
+                          <Button
+                            className="pill"
+                            onPress={() =>
+                              void startDeviceRemoval(
+                                removal.device,
+                                removal.signOut,
+                                true,
+                              )
+                            }
+                            isDisabled={removalBusy || removalLoading !== null}
+                          >
+                            {removalLoading ? "Checking…" : "Try again"}
+                          </Button>
+                          <Button
+                            className="pill"
+                            onPress={() => void finishDeviceRemoval({ passkeys: "keep" })}
+                            isDisabled={removalBusy || removalLoading !== null}
+                          >
+                            {removal.signOut ? "Sign out only" : "Remove device only"}
+                          </Button>
+                          <Button
+                            className="pill"
+                            onPress={closeRemoval}
+                            isDisabled={removalBusy || removalLoading !== null}
+                            autoFocus
+                          >
+                            Cancel
+                          </Button>
+                        </div>
+                      </>
+                    ) : removalDevicePasskeys.length > 0 ? (
                       <>
                         <p>
-                          This device added {removalDevicePasskeys.length === 1 ? "this passkey" : "these passkeys"}:{" "}
+                          This device added{" "}
+                          {removalDevicePasskeys.length === 1
+                            ? "this passkey"
+                            : "these passkeys"}
+                          :{" "}
                           <b>
                             {removalDevicePasskeys
                               .map((passkey) => passkey.name)
@@ -807,18 +947,19 @@ export function DevicesScreen() {
                           </b>
                           .
                         </p>
-                        <p>
-                          A passkey may be synced to other devices. Removing it stops it signing
-                          in anywhere. Removing only the device keeps its passkeys able to sign in.
+                        <SyncNote />
+                        <p className="confirmNote">
+                          {removal.signOut
+                            ? "Signing out only keeps the passkeys able to sign in."
+                            : "Removing only the device keeps its passkeys able to sign in."}
                         </p>
-                        {removalRemovesLastPasskey ? <LastPasskeyNote /> : null}
-                      </>
-                    ) : (
-                      <p>This device has no passkeys.</p>
-                    )}
-                    <div className="confirmActions">
-                      {removalDevicePasskeys.length > 0 ? (
-                        <>
+                        {removalRemovesLastPasskey ? (
+                          <LastPasskeyNote
+                            count={removalDevicePasskeys.length}
+                            conditional
+                          />
+                        ) : null}
+                        <div className="confirmActions">
                           <Button
                             className="pill danger"
                             onPress={chooseRemovePasskeys}
@@ -835,26 +976,38 @@ export function DevicesScreen() {
                           >
                             {removal.signOut ? "Sign out only" : "Remove device only"}
                           </Button>
-                        </>
-                      ) : (
-                        <Button
-                          className="pill danger"
-                          onPress={() => void finishDeviceRemoval({ passkeys: "keep" })}
-                          isDisabled={removalBusy}
-                          autoFocus
-                        >
-                          {removal.signOut ? "Sign out" : "Remove device"}
-                        </Button>
-                      )}
-                      <Button
-                        className="pill"
-                        onPress={closeRemoval}
-                        isDisabled={removalBusy}
-                        autoFocus={removalDevicePasskeys.length > 0}
-                      >
-                        Cancel
-                      </Button>
-                    </div>
+                          <Button
+                            className="pill"
+                            onPress={closeRemoval}
+                            isDisabled={removalBusy}
+                            autoFocus
+                          >
+                            Cancel
+                          </Button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <p>This device has no passkeys.</p>
+                        <div className="confirmActions">
+                          <Button
+                            className="pill danger"
+                            onPress={() => void finishDeviceRemoval({ passkeys: "keep" })}
+                            isDisabled={removalBusy}
+                          >
+                            {removal.signOut ? "Sign out" : "Remove device"}
+                          </Button>
+                          <Button
+                            className="pill"
+                            onPress={closeRemoval}
+                            isDisabled={removalBusy}
+                            autoFocus
+                          >
+                            Cancel
+                          </Button>
+                        </div>
+                      </>
+                    )}
                   </>
                 ) : (
                   <>
@@ -871,27 +1024,29 @@ export function DevicesScreen() {
                         return (
                           <li key={passkey.id}>
                             <b>{passkey.name}</b>
-                            <span>{knownUseText(users)}</span>
+                            <KnownUseText
+                              users={users}
+                              currentDeviceId={currentDevice?.id}
+                            />
                             {passkey.unknownUse ? (
                               <span>
-                                Older devices were not recorded, so there may be others.
+                                Some devices signed in before this was tracked, so others may use
+                                it too.
                               </span>
                             ) : null}
                           </li>
                         );
                       })}
                     </ul>
-                    <p className="confirmNote">
-                      A synced copy may be on devices that never signed in here. Removing it stops
-                      it signing in anywhere.
-                    </p>
-                    {removalRemovesLastPasskey ? <LastPasskeyNote /> : null}
+                    <SyncNote />
+                    {removalRemovesLastPasskey ? (
+                      <LastPasskeyNote count={removal.passkeys.length} />
+                    ) : null}
                     <div className="confirmActions">
                       <Button
                         className="pill danger"
                         onPress={confirmRemovePasskeys}
                         isDisabled={removalBusy}
-                        autoFocus={!stepTwoKnownUse}
                       >
                         {removal.signOut
                           ? "Sign out and remove passkeys"
@@ -901,9 +1056,9 @@ export function DevicesScreen() {
                         className="pill"
                         onPress={closeRemoval}
                         isDisabled={removalBusy}
-                        autoFocus={stepTwoKnownUse}
+                        autoFocus
                       >
-                        Cancel, keep passkeys
+                        Cancel
                       </Button>
                     </div>
                   </>

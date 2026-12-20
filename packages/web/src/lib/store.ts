@@ -132,14 +132,14 @@ export interface AppActions {
   deleteSession(sessionId: string): boolean | Promise<boolean>;
   retryMessage(sessionId: string, messageId: string): void;
   clickReply(sessionId: string, messageId: string, elementId: string): void;
-  loadDevices(): void | Promise<void>;
+  loadDevices(): Promise<boolean>;
   createInvite(): void;
   revokeDevice(
     deviceId: string,
     choice?: LiveDeviceRemovalChoice,
   ): Promise<DeviceRemovalResult>;
   logout(choice?: LiveDeviceRemovalChoice): Promise<LogoutResult>;
-  loadPasskeys(): void | Promise<void>;
+  loadPasskeys(): Promise<boolean>;
   loadPasskeyStatus(): void;
   addPasskey(name: string): Promise<string | null>;
   removePasskey(passkeyId: string, knownUsedBy?: string[]): Promise<PasskeyRemovalResult>;
@@ -1256,11 +1256,11 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
     },
 
     loadDevices() {
-      // Device management is available in the live app.
+      return Promise.resolve(false);
     },
 
     loadPasskeys() {
-      // Passkeys are available in the live app.
+      return Promise.resolve(false);
     },
 
     loadPasskeyStatus() {

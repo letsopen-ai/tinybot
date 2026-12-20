@@ -304,10 +304,176 @@ describe("live app: removing devices and passkeys", () => {
     expect(
       within(dialog).queryByRole("button", { name: "Remove device and passkeys" }),
     ).toBeNull();
-    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(document.activeElement?.textContent).toBe("Cancel");
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Remove Laptop?" })).toBeNull(),
+    );
     expect(await screen.findByRole("dialog", { name: "Devices" })).toBeTruthy();
     expect(server.calls.some((call) => call.method === "revokeDevice")).toBe(false);
     expect(server.devices.find((device) => device.id === "dev_laptop")?.revokedAt).toBeNull();
+  });
+
+  it("shows a busy button while it checks passkeys before Remove", async () => {
+    const server = serverWithBot();
+    server.devices = [phone, { ...laptop, revokedAt: null }];
+    server.passkeys = [
+      {
+        id: "pk_laptop",
+        name: "Laptop passkey",
+        createdAt: 1,
+        lastUsedAt: null,
+        deviceId: "dev_laptop",
+        usedBy: [{ deviceId: "dev_laptop", label: "Laptop" }],
+        unknownUse: false,
+      },
+    ];
+    let release: () => void = () => {};
+    server.config.listPasskeysWait = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { user } = renderLive(server);
+    await waitReady();
+    await openDevices(user);
+    const item = screen.getByText("Laptop").closest(".item") as HTMLElement;
+    await user.click(within(item).getByRole("button", { name: "Remove" }));
+    const checking = await within(item).findByRole("button", { name: "Checking…" });
+    expect(checking.hasAttribute("disabled")).toBe(true);
+    release();
+    await screen.findByRole("dialog", { name: "Remove Laptop?" });
+  });
+
+  it("does not claim there are no passkeys when Remove cannot check", async () => {
+    const server = serverWithBot();
+    server.devices = [phone, { ...laptop, revokedAt: null }];
+    server.passkeys = [
+      {
+        id: "pk_laptop",
+        name: "Laptop passkey",
+        createdAt: 1,
+        lastUsedAt: null,
+        deviceId: "dev_laptop",
+        usedBy: [{ deviceId: "dev_laptop", label: "Laptop" }],
+        unknownUse: false,
+      },
+    ];
+    server.config.failListPasskeys = true;
+    const { user } = renderLive(server);
+    await waitReady();
+    await openDevices(user);
+
+    await user.click(
+      within(screen.getByText("Laptop").closest(".item") as HTMLElement).getByRole(
+        "button",
+        { name: "Remove" },
+      ),
+    );
+    let dialog = await screen.findByRole("dialog", { name: "Remove Laptop?" });
+    expect(within(dialog).getByText("Could not check this device’s passkeys. Nothing was removed.")).toBeTruthy();
+    expect(within(dialog).queryByText("This device has no passkeys.")).toBeNull();
+    expect(
+      within(dialog).queryByRole("button", { name: "Remove device and passkeys" }),
+    ).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Remove device only" })).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(document.activeElement?.textContent).toBe("Cancel");
+
+    server.config.failListPasskeys = false;
+    await user.click(within(dialog).getByRole("button", { name: "Try again" }));
+    dialog = await screen.findByRole("dialog", { name: "Remove Laptop?" });
+    expect(await within(dialog).findByText("Laptop passkey")).toBeTruthy();
+    expect(
+      within(dialog).getByRole("button", { name: "Remove device and passkeys" }),
+    ).toBeTruthy();
+    expect(server.calls.some((call) => call.method === "revokeDevice")).toBe(false);
+  });
+
+  it("does not claim there are no passkeys when Sign out cannot check", async () => {
+    const server = serverWithBot();
+    server.devices = [phone, { ...laptop, revokedAt: null }];
+    server.passkeys = [
+      {
+        id: "pk_phone",
+        name: "Phone passkey",
+        createdAt: 1,
+        lastUsedAt: null,
+        deviceId: "dev_phone",
+        usedBy: [{ deviceId: "dev_phone", label: "Phone" }],
+        unknownUse: false,
+      },
+    ];
+    server.config.failListPasskeys = true;
+    const { user } = renderLive(server);
+    await waitReady();
+    await openDevices(user);
+
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    const dialog = await screen.findByRole("dialog", { name: "Sign out this device?" });
+    expect(within(dialog).getByText("Could not check this device’s passkeys. Nothing was removed.")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Sign out only" })).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeTruthy();
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(server.calls.some((call) => call.method === "logout")).toBe(false);
+    expect(screen.getByRole("dialog", { name: "Devices" })).toBeTruthy();
+  });
+
+  it("focuses Cancel so Enter never deletes", async () => {
+    const server = serverWithBot();
+    server.devices = [phone, { ...laptop, revokedAt: null }];
+    server.passkeys = [
+      {
+        id: "pk_laptop",
+        name: "Laptop passkey",
+        createdAt: 1,
+        lastUsedAt: null,
+        deviceId: "dev_laptop",
+        usedBy: [
+          { deviceId: "dev_laptop", label: "Laptop" },
+          { deviceId: "dev_phone", label: "Phone" },
+        ],
+        unknownUse: true,
+      },
+    ];
+    const { user } = renderLive(server);
+    await waitReady();
+    await openDevices(user);
+    const item = screen.getByText("Laptop").closest(".item") as HTMLElement;
+
+    await user.click(within(item).getByRole("button", { name: "Remove" }));
+    let dialog = await screen.findByRole("dialog", { name: "Remove Laptop?" });
+    expect(document.activeElement?.textContent).toBe("Cancel");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Remove Laptop?" })).toBeNull());
+    expect(server.calls.some((call) => call.method === "revokeDevice")).toBe(false);
+
+    await user.click(within(item).getByRole("button", { name: "Remove" }));
+    dialog = await screen.findByRole("dialog", { name: "Remove Laptop?" });
+    await user.click(within(dialog).getByRole("button", { name: "Remove device and passkeys" }));
+    dialog = await screen.findByRole("dialog", { name: "Remove the device and its passkeys?" });
+    expect(document.activeElement?.textContent).toBe("Cancel");
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Remove the device and its passkeys?" }),
+      ).toBeNull(),
+    );
+    expect(server.calls.some((call) => call.method === "revokeDevice")).toBe(false);
+
+    await user.click(
+      within(screen.getByText("Laptop passkey").closest(".item") as HTMLElement).getByRole(
+        "button",
+        { name: "Remove" },
+      ),
+    );
+    dialog = await screen.findByRole("dialog", { name: "Remove this passkey?" });
+    expect(document.activeElement?.textContent).toBe("Cancel");
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Remove this passkey?" })).toBeNull(),
+    );
+    expect(server.calls.some((call) => call.method === "deletePasskey")).toBe(false);
   });
 
   it("sends the two choices and names the other device known to use a passkey", async () => {
@@ -380,9 +546,9 @@ describe("live app: removing devices and passkeys", () => {
     const second = await screen.findByRole("dialog", {
       name: "Remove the device and its passkeys?",
     });
-    expect(within(second).getByText("Known to be used by Phone.")).toBeTruthy();
-    expect(within(second).getByText("Cancel, keep passkeys")).toBeTruthy();
-    expect(document.activeElement?.textContent).toBe("Cancel, keep passkeys");
+    expect(within(second).getByText("Known to be used by this device.")).toBeTruthy();
+    expect(within(second).getByText("Cancel")).toBeTruthy();
+    expect(document.activeElement?.textContent).toBe("Cancel");
     await user.click(
       within(second).getByRole("button", { name: "Remove device and passkeys" }),
     );
@@ -481,7 +647,9 @@ describe("live app: removing devices and passkeys", () => {
       ),
     );
     let dialog = await screen.findByRole("dialog", { name: "Remove Laptop?" });
-    expect(within(dialog).getByText(/This is your last passkey/)).toBeTruthy();
+    expect(
+      within(dialog).getByText(/If you remove this passkey too, it will be your last passkey/),
+    ).toBeTruthy();
     expect(
       within(dialog).getByText(/sign in with a setup link or an invite link from a signed-in device/),
     ).toBeTruthy();
@@ -489,17 +657,17 @@ describe("live app: removing devices and passkeys", () => {
     dialog = await screen.findByRole("dialog", {
       name: "Remove the device and its passkeys?",
     });
-    expect(within(dialog).getByText(/This is your last passkey/)).toBeTruthy();
+    expect(within(dialog).getByText(/This removes your last passkey/)).toBeTruthy();
     expect(
       within(dialog).getByText(
-        "Older devices were not recorded, so there may be others.",
+        "Some devices signed in before this was tracked, so others may use it too.",
       ),
     ).toBeTruthy();
     expect(
       within(dialog).getByText("No other device is known to use this passkey."),
     ).toBeTruthy();
     expect(within(dialog).queryByText(/No device uses this passkey/)).toBeNull();
-    await user.click(within(dialog).getByRole("button", { name: "Cancel, keep passkeys" }));
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
   });
 
   it("shows an error and keeps everything when removal fails", async () => {
@@ -602,8 +770,10 @@ describe("live app: removing devices and passkeys", () => {
     const passkeyItem = screen.getByText("Shared passkey").closest(".item") as HTMLElement;
     await user.click(within(passkeyItem).getByRole("button", { name: "Remove" }));
     let dialog = await screen.findByRole("dialog", { name: "Remove this passkey?" });
-    expect(within(dialog).getByText(/Known to be used by Phone, Laptop/)).toBeTruthy();
-    expect(within(dialog).queryByText(/This is your last passkey/)).toBeTruthy();
+    expect(within(dialog).getByText("Known to be used by:")).toBeTruthy();
+    expect(within(dialog).getByText("this device")).toBeTruthy();
+    expect(within(dialog).getByText("Laptop")).toBeTruthy();
+    expect(within(dialog).getByText(/This removes your last passkey/)).toBeTruthy();
     await user.keyboard("{Escape}");
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Remove this passkey?" })).toBeNull(),

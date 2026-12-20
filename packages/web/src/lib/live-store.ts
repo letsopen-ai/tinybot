@@ -1574,27 +1574,31 @@ export function createLiveStore(
     }
   }
 
-  async function loadDevices(): Promise<void> {
+  async function loadDevices(): Promise<boolean> {
     try {
       const result = await transport.getDevices();
       setState((draft) => {
         draft.devices = result.devices.map(mapLiveDevice);
       });
+      return true;
     } catch (error) {
-      if (handleAuthError(error)) return;
+      if (handleAuthError(error)) return false;
       updateToast(error instanceof Error ? error.message : "Could not load devices.");
+      return false;
     }
   }
 
-  async function loadPasskeys(): Promise<void> {
+  async function loadPasskeys(): Promise<boolean> {
     try {
       const result = await transport.listPasskeys();
       setState((draft) => {
         draft.passkeys = result.passkeys.map(mapLivePasskey);
       });
+      return true;
     } catch (error) {
-      if (handleAuthError(error)) return;
+      if (handleAuthError(error)) return false;
       // Leave the list unknown so the app does not imply there are no passkeys.
+      return false;
     }
   }
 
