@@ -101,7 +101,7 @@ export async function startFakeOAuthServer({
       const resource = url.searchParams.get("resource") ?? "";
       // Act like a real server: fetch the client metadata document and check
       // the exact redirect URI it advertises.
-      let clientName = "tinyBot";
+      let clientName = "tinybots";
       try {
         const metadataResponse = await fetch(clientId);
         const metadata = await metadataResponse.json();
@@ -123,7 +123,7 @@ export async function startFakeOAuthServer({
       response.end(
         page(
           "Sign in",
-          `<h1>Sign in to tinyBot</h1><p>${clientName} wants to use Notes with your account.</p>
+          `<h1>Sign in to tinybots</h1><p>${clientName} wants to use Notes with your account.</p>
            <a class="yes" href="${approve.replace(/&/g, "&amp;")}">Approve</a>
            <a class="no" href="${cancel.replace(/&/g, "&amp;")}">Cancel</a>`,
         ),
