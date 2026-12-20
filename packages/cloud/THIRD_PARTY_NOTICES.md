@@ -4,8 +4,8 @@ tinyBot is licensed under the MIT License. The Cloudflare Worker bundles the Jav
 
 ## Packages
 
-Generated from the lockfile and installed package metadata by `node scripts/notices.mjs`. Do not edit by hand.
-It lists the required production dependency graph for `packages/cloud` in `pnpm-lock.yaml` (including its workspace dependency `@tinybot/protocol`). License identifiers and texts come from the installed `node_modules` packages.
+Generated from the lockfiles, installed package metadata and the committed license text store by `node scripts/notices.mjs`. Do not edit by hand.
+It lists the required production dependency graph for `packages/cloud` in `pnpm-lock.yaml` (including its workspace dependency `@tinybot/protocol`). License identifiers and texts come from the installed `node_modules` packages or, where a package ships none, from `third-party-licenses/npm/`.
 
 - `@anthropic-ai/sdk 0.129.0` — `MIT`
 - `@aws-sdk/client-bedrock-runtime 3.1127.0` — `Apache-2.0`
@@ -207,22 +207,33 @@ It lists the required production dependency graph for `packages/cloud` in `pnpm-
 - `yaml 2.9.1` — `ISC`
 - `zod 4.6.7` — `MIT`
 
-## Packages without a bundled license text
+## License text sources
 
-The package metadata gives the identifiers below, but the installed package did not contain a license file to copy. No license text was invented.
+The installed copies of the packages below contain no license file. Their texts were copied from the source shown, at the tag or commit shown, or from the standard SPDX text where upstream ships none. No text or copyright holder was invented.
 
-- `@aws-sdk/credential-provider-http 3.973.2` — `Apache-2.0`
-- `@aws-sdk/credential-provider-login 3.973.2` — `Apache-2.0`
-- `@aws-sdk/nested-clients 3.998.10` — `Apache-2.0`
-- `@cfworker/json-schema 4.1.9` — `MIT`
-- `@earendil-works/chord 1.10.0` — `MIT`
-- `@earendil-works/pi-ai 1.10.0` — `MIT`
-- `@earendil-works/pi-codemode 1.10.0` — `MIT`
-- `@earendil-works/pi-durable 1.10.0` — `MIT`
-- `@earendil-works/pi-schema 1.10.0` — `MIT`
-- `@earendil-works/pi-telemetry 1.10.0` — `MIT`
-- `data-uri-to-buffer 4.0.1` — `MIT`
-- `proxy-agent-negotiate 1.1.0` — `MIT`
+- `@aws-sdk/credential-provider-http 3.973.2` — https://github.com/aws/aws-sdk-js-v3/blob/b5db347ecd8ee77b023b18e2878ae4d7f1ca986c/LICENSE (commit b5db347ecd8ee77b023b18e2878ae4d7f1ca986c (nearest release tag v3.973.0))
+  The package patch version has no matching repository tag; AWS tags only x.y.0 releases. The Apache-2.0 text is identical at v3.973.0, at the commit that published the 3.973.2 packages and at v3.974.0.
+- `@aws-sdk/credential-provider-login 3.973.2` — https://github.com/aws/aws-sdk-js-v3/blob/b5db347ecd8ee77b023b18e2878ae4d7f1ca986c/LICENSE (commit b5db347ecd8ee77b023b18e2878ae4d7f1ca986c (nearest release tag v3.973.0))
+  The package patch version has no matching repository tag; AWS tags only x.y.0 releases. The Apache-2.0 text is identical at v3.973.0, at the commit that published the 3.973.2 packages and at v3.974.0.
+- `@aws-sdk/nested-clients 3.998.10` — https://github.com/aws/aws-sdk-js-v3/blob/b5db347ecd8ee77b023b18e2878ae4d7f1ca986c/LICENSE (commit b5db347ecd8ee77b023b18e2878ae4d7f1ca986c (nearest release tag v3.998.0))
+  The package patch version has no matching repository tag; AWS tags only x.y.0 releases. The Apache-2.0 text is identical at v3.998.0, at the commit that published the 3.998.10 packages and at v3.999.0.
+- `@cfworker/json-schema 4.1.9` — https://github.com/cfworker/cfworker/blob/b9555653457eb36d68d417a78cacff6ff140eb17/LICENSE.md (tag @cfworker/json-schema@4.1.9 (commit b9555653457eb36d68d417a78cacff6ff140eb17))
+- `@earendil-works/chord 1.10.0` — https://github.com/earendil-works/pi/blob/v1.10.0/LICENSE (tag v1.10.0)
+- `@earendil-works/pi-ai 1.10.0` — https://github.com/earendil-works/pi/blob/v1.10.0/LICENSE (tag v1.10.0)
+- `@earendil-works/pi-codemode 1.10.0` — https://github.com/earendil-works/pi/blob/v1.10.0/LICENSE (tag v1.10.0)
+- `@earendil-works/pi-durable 1.10.0` — https://github.com/earendil-works/pi/blob/v1.10.0/LICENSE (tag v1.10.0)
+- `@earendil-works/pi-schema 1.10.0` — https://github.com/earendil-works/pi/blob/v1.10.0/LICENSE (tag v1.10.0)
+- `@earendil-works/pi-telemetry 1.10.0` — https://github.com/earendil-works/pi/blob/v1.10.0/LICENSE (tag v1.10.0)
+- `data-uri-to-buffer 4.0.1` — https://github.com/TooTallNate/node-data-uri-to-buffer/blob/85cd8c854aefbf1bb636789d80364cfac8ea1583/README.md (tag 4.0.1 (commit 85cd8c854aefbf1bb636789d80364cfac8ea1583))
+  The repository has no separate licence file; the MIT text is the License section of README.md.
+- `proxy-agent-negotiate 1.1.0` — https://github.com/TooTallNate/proxy-agents/blob/proxy-agent-negotiate@1.1.0/packages/proxy-agent/LICENSE (tag proxy-agent-negotiate@1.1.0)
+  The negotiate package ships no licence file and has no README licence section. The project declares MIT and its other package licences use the same MIT text with the holder and year below.
+
+## License obligations
+
+These licenses put conditions on distributing the apps. They are allowed only because the project can meet the conditions below.
+
+- **CC-BY-4.0** (`caniuse-lite 1.0.30001835`): CC-BY-4.0 requires attribution. Keep the license text and the attribution supplied by the package with the app and in this notice.
 
 ## License texts
 
@@ -456,6 +467,9 @@ Apache License
 
 Used by:
 - `@aws-sdk/core 3.982.2`
+- `@aws-sdk/credential-provider-http 3.973.2`
+- `@aws-sdk/credential-provider-login 3.973.2`
+- `@aws-sdk/nested-clients 3.998.10`
 
 ```text
 Apache License
@@ -1393,7 +1407,42 @@ THE SOFTWARE.
 ### License text 10
 
 Used by:
+- `@cfworker/json-schema 4.1.9`
+
+```text
+MIT License
+
+Copyright (c) 2020 Jeremy Danyow
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### License text 11
+
+Used by:
+- `@earendil-works/chord 1.10.0`
+- `@earendil-works/pi-ai 1.10.0`
+- `@earendil-works/pi-codemode 1.10.0`
+- `@earendil-works/pi-durable 1.10.0`
 - `@earendil-works/pi-images 0.1.1`
+- `@earendil-works/pi-schema 1.10.0`
+- `@earendil-works/pi-telemetry 1.10.0`
 
 ```text
 MIT License
@@ -1419,7 +1468,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 11
+### License text 12
 
 Used by:
 - `@google/genai 3.6.1`
@@ -1635,7 +1684,7 @@ Apache License
    limitations under the License.
 ```
 
-### License text 12
+### License text 13
 
 Used by:
 - `@hexagon/base64 1.1.28`
@@ -1664,7 +1713,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 13
+### License text 14
 
 Used by:
 - `@jridgewell/gen-mapping 0.4.0-beta.0`
@@ -1693,7 +1742,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 14
+### License text 15
 
 Used by:
 - `@jridgewell/resolve-uri 3.1.3`
@@ -1720,7 +1769,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 15
+### License text 16
 
 Used by:
 - `@json-render/core 0.24.0`
@@ -1929,7 +1978,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### License text 16
+### License text 17
 
 Used by:
 - `@levischuck/tiny-cbor 0.2.13`
@@ -1958,7 +2007,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 17
+### License text 18
 
 Used by:
 - `@modelcontextprotocol/client 2.4.0`
@@ -2183,7 +2232,7 @@ CC-BY-4.0. See https://creativecommons.org/licenses/by/4.0/legalcode for
 the full license text.
 ```
 
-### License text 18
+### License text 19
 
 Used by:
 - `@oxc-project/types 0.163.0`
@@ -2213,7 +2262,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 19
+### License text 20
 
 Used by:
 - `@peculiar/asn1-android 2.11.1`
@@ -2252,7 +2301,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 20
+### License text 21
 
 Used by:
 - `@peculiar/asn1-asym-key 2.11.1`
@@ -2282,7 +2331,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 21
+### License text 22
 
 Used by:
 - `@peculiar/utils 2.0.3`
@@ -2311,7 +2360,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 22
+### License text 23
 
 Used by:
 - `@peculiar/x509 2.2.0`
@@ -2340,7 +2389,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 23
+### License text 24
 
 Used by:
 - `@protobufjs/aspromise 1.1.2`
@@ -2382,7 +2431,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### License text 24
+### License text 25
 
 Used by:
 - `@rolldown/plugin-babel 0.2.4`
@@ -2412,7 +2461,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 25
+### License text 26
 
 Used by:
 - `@silvia-odwyer/photon 0.3.3`
@@ -2621,7 +2670,7 @@ Apache License
    limitations under the License.
 ```
 
-### License text 26
+### License text 27
 
 Used by:
 - `@simplewebauthn/server 14.2.1`
@@ -2647,7 +2696,7 @@ OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License text 27
+### License text 28
 
 Used by:
 - `@types/convert-source-map 2.0.3`
@@ -2679,7 +2728,7 @@ MIT License
     SOFTWARE
 ```
 
-### License text 28
+### License text 29
 
 Used by:
 - `@types/retry 0.12.0`
@@ -2709,7 +2758,7 @@ MIT License
     SOFTWARE
 ```
 
-### License text 29
+### License text 30
 
 Used by:
 - `agent-base 7.1.4`
@@ -2717,6 +2766,7 @@ Used by:
 - `http-proxy-agent 9.1.0`
 - `https-proxy-agent 7.0.6`
 - `https-proxy-agent 9.1.0`
+- `proxy-agent-negotiate 1.1.0`
 
 ```text
 (The MIT License)
@@ -2743,7 +2793,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License text 30
+### License text 31
 
 Used by:
 - `agents 0.37.1`
@@ -2772,7 +2822,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### License text 31
+### License text 32
 
 Used by:
 - `asn1js 3.1.0`
@@ -2810,7 +2860,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### License text 32
+### License text 33
 
 Used by:
 - `base64-js 1.5.1`
@@ -2839,7 +2889,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### License text 33
+### License text 34
 
 Used by:
 - `bignumber.js 9.3.1`
@@ -2872,7 +2922,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License text 34
+### License text 35
 
 Used by:
 - `bowser 2.15.1`
@@ -2919,7 +2969,7 @@ programs and associated documentation files created by the
 Original Author, when distributed with the Software.
 ```
 
-### License text 35
+### License text 36
 
 Used by:
 - `browserslist 4.29.6`
@@ -2947,7 +2997,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License text 36
+### License text 37
 
 Used by:
 - `buffer-equal-constant-time 1.0.1`
@@ -2967,7 +3017,7 @@ Redistribution and use in source and binary forms, with or without modification,
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### License text 37
+### License text 38
 
 Used by:
 - `caniuse-lite 1.0.30001835`
@@ -3370,7 +3420,7 @@ public licenses.
 Creative Commons may be contacted at creativecommons.org.
 ```
 
-### License text 38
+### License text 39
 
 Used by:
 - `capnweb 0.12.0`
@@ -3399,7 +3449,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 39
+### License text 40
 
 Used by:
 - `convert-source-map 2.0.0`
@@ -3430,7 +3480,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License text 40
+### License text 41
 
 Used by:
 - `core-js-pure 3.51.0`
@@ -3458,7 +3508,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### License text 41
+### License text 42
 
 Used by:
 - `cron-schedule 6.0.0`
@@ -3487,7 +3537,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 42
+### License text 43
 
 Used by:
 - `cross-spawn 7.1.2`
@@ -3516,7 +3566,37 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### License text 43
+### License text 44
+
+Used by:
+- `data-uri-to-buffer 4.0.1`
+
+```text
+(The MIT License)
+
+Copyright (c) 2014 Nathan Rajlich <nathan@tootallnate.net>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### License text 45
 
 Used by:
 - `debug 4.4.3`
@@ -3543,7 +3623,7 @@ WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN 
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License text 44
+### License text 46
 
 Used by:
 - `devtools-protocol 0.0.1752859`
@@ -3578,7 +3658,7 @@ Used by:
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### License text 45
+### License text 47
 
 Used by:
 - `diff 8.0.4`
@@ -3615,7 +3695,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### License text 46
+### License text 48
 
 Used by:
 - `ecdsa-sig-formatter 1.0.11`
@@ -3824,7 +3904,7 @@ Apache License
    limitations under the License.
 ```
 
-### License text 47
+### License text 49
 
 Used by:
 - `electron-to-chromium 1.5.513`
@@ -3837,7 +3917,7 @@ Permission to use, copy, modify, and/or distribute this software for any purpose
 THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### License text 48
+### License text 50
 
 Used by:
 - `empathic 2.1.0`
@@ -3856,7 +3936,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License text 49
+### License text 51
 
 Used by:
 - `event-target-polyfill 0.0.4`
@@ -3885,7 +3965,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 50
+### License text 52
 
 Used by:
 - `eventsource 3.0.7`
@@ -3915,7 +3995,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License text 51
+### License text 53
 
 Used by:
 - `eventsource-parser 3.1.1`
@@ -3944,7 +4024,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 52
+### License text 54
 
 Used by:
 - `extend 3.0.2`
@@ -3974,7 +4054,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License text 53
+### License text 55
 
 Used by:
 - `fetch-blob 3.2.0`
@@ -4003,7 +4083,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 54
+### License text 56
 
 Used by:
 - `formdata-polyfill 4.0.10`
@@ -4032,7 +4112,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 55
+### License text 57
 
 Used by:
 - `gensync 1.0.0-beta.2`
@@ -4047,7 +4127,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License text 56
+### License text 58
 
 Used by:
 - `import-meta-resolve 4.2.0`
@@ -4129,7 +4209,7 @@ IN THE SOFTWARE.
 """
 ```
 
-### License text 57
+### License text 59
 
 Used by:
 - `isexe 2.0.0`
@@ -4153,7 +4233,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR
 IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### License text 58
+### License text 60
 
 Used by:
 - `jose 6.3.1`
@@ -4182,7 +4262,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 59
+### License text 61
 
 Used by:
 - `js-base64 3.9.10`
@@ -4217,7 +4297,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### License text 60
+### License text 62
 
 Used by:
 - `js-tokens 10.0.3`
@@ -4246,7 +4326,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### License text 61
+### License text 63
 
 Used by:
 - `jsesc 3.1.0`
@@ -4274,7 +4354,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License text 62
+### License text 64
 
 Used by:
 - `json-bigint 1.0.0`
@@ -4302,7 +4382,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License text 63
+### License text 65
 
 Used by:
 - `json-schema-to-ts 3.1.1`
@@ -4332,7 +4412,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 64
+### License text 66
 
 Used by:
 - `json5 2.2.3`
@@ -4363,7 +4443,7 @@ SOFTWARE.
 [others]: https://github.com/json5/json5/contributors
 ```
 
-### License text 65
+### License text 67
 
 Used by:
 - `jwa 2.0.1`
@@ -4389,7 +4469,7 @@ FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TOR
 ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License text 66
+### License text 68
 
 Used by:
 - `mime-db 1.52.0`
@@ -4420,7 +4500,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License text 67
+### License text 69
 
 Used by:
 - `mime-types 2.1.35`
@@ -4451,7 +4531,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License text 68
+### License text 70
 
 Used by:
 - `mimetext 3.0.28`
@@ -4480,7 +4560,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 69
+### License text 71
 
 Used by:
 - `ms 2.1.3`
@@ -4509,7 +4589,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 70
+### License text 72
 
 Used by:
 - `nanoid 5.1.16`
@@ -4537,7 +4617,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License text 71
+### License text 73
 
 Used by:
 - `node-domexception 1.0.0`
@@ -4566,7 +4646,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 72
+### License text 74
 
 Used by:
 - `node-fetch 3.3.2`
@@ -4595,7 +4675,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 73
+### License text 75
 
 Used by:
 - `node-releases 2.0.70`
@@ -4624,7 +4704,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### License text 74
+### License text 76
 
 Used by:
 - `obug 3.0.0`
@@ -4655,7 +4735,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 75
+### License text 77
 
 Used by:
 - `openai 7.59.0`
@@ -4864,7 +4944,7 @@ Apache License
    limitations under the License.
 ```
 
-### License text 76
+### License text 78
 
 Used by:
 - `p-retry 4.6.2`
@@ -4883,7 +4963,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License text 77
+### License text 79
 
 Used by:
 - `partial-json 0.1.7`
@@ -4912,7 +4992,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 78
+### License text 80
 
 Used by:
 - `partysocket 1.3.0`
@@ -4941,7 +5021,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### License text 79
+### License text 81
 
 Used by:
 - `picocolors 1.1.1`
@@ -4964,7 +5044,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### License text 80
+### License text 82
 
 Used by:
 - `picomatch 4.0.7`
@@ -4993,7 +5073,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### License text 81
+### License text 83
 
 Used by:
 - `pkce-challenge 5.0.2`
@@ -5022,7 +5102,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 82
+### License text 84
 
 Used by:
 - `postal-mime 2.7.6`
@@ -5046,7 +5126,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 83
+### License text 85
 
 Used by:
 - `protobufjs 7.6.6`
@@ -5093,7 +5173,7 @@ standalone and requires a support library to be linked with it. This
 support library is itself covered by the above license.
 ```
 
-### License text 84
+### License text 86
 
 Used by:
 - `pvtsutils 1.3.6`
@@ -5122,7 +5202,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 85
+### License text 87
 
 Used by:
 - `pvutils 1.2.0`
@@ -5154,7 +5234,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 86
+### License text 88
 
 Used by:
 - `quickjs-wasi 3.6.2`
@@ -5183,7 +5263,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### License text 87
+### License text 89
 
 Used by:
 - `reflect-metadata 0.2.2`
@@ -5246,7 +5326,7 @@ If the Work includes a "NOTICE" text file as part of its distribution, then any 
 END OF TERMS AND CONDITIONS
 ```
 
-### License text 88
+### License text 90
 
 Used by:
 - `retry 0.13.1`
@@ -5275,7 +5355,7 @@ Felix Geisendörfer (felix@debuggable.com)
  THE SOFTWARE.
 ```
 
-### License text 89
+### License text 91
 
 Used by:
 - `rolldown 1.5.1`
@@ -5308,7 +5388,7 @@ end of terms and conditions
 The licenses of externally maintained libraries from which parts of the Software is derived are listed [here](https://github.com/rolldown/rolldown/blob/main/THIRD-PARTY-LICENSE).
 ```
 
-### License text 90
+### License text 92
 
 Used by:
 - `safe-buffer 5.2.1`
@@ -5337,7 +5417,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### License text 91
+### License text 93
 
 Used by:
 - `shebang-command 2.0.0`
@@ -5354,7 +5434,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License text 92
+### License text 94
 
 Used by:
 - `standardwebhooks 1.4.2`
@@ -5383,7 +5463,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### License text 93
+### License text 95
 
 Used by:
 - `tslib 1.14.1`
@@ -5404,7 +5484,7 @@ OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### License text 94
+### License text 96
 
 Used by:
 - `undici-types 7.24.6`
@@ -5433,7 +5513,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 95
+### License text 97
 
 Used by:
 - `update-browserslist-db 1.4.0`
@@ -5461,7 +5541,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License text 96
+### License text 98
 
 Used by:
 - `verkit 0.5.0`
@@ -5490,7 +5570,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 97
+### License text 99
 
 Used by:
 - `web-streams-polyfill 3.3.3`
@@ -5520,7 +5600,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 98
+### License text 100
 
 Used by:
 - `ws 8.23.1`
@@ -5548,7 +5628,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License text 99
+### License text 101
 
 Used by:
 - `yaml 2.9.1`
@@ -5569,7 +5649,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 ```
 
-### License text 100
+### License text 102
 
 Used by:
 - `zod 4.6.7`

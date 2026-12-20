@@ -1,0 +1,11 @@
+{
+  "license": "Zlib OR Apache-2.0 OR MIT",
+  "texts": [
+    {
+      "file": "LICENSE.txt",
+      "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+      "ref": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b"
+    }
+  ],
+  "note": "Upstream licenses this crate under Zlib, Apache-2.0 or MIT, at the user's option. The MIT text is reproduced here; the identifier in the notices keeps the full choice."
+}

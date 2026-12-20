@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
 import {
   CRATE_DIR,
   ROOT,
+  copyLicences,
+  noticesFileFor,
   readPin,
   validatePin,
 } from "../cua-driver-release.mjs";
@@ -62,4 +65,45 @@ test("a pin with a bad digest or a path in a file name is rejected", () => {
       ),
     /plain file name/,
   );
+});
+
+test("each platform has its own committed notices file", () => {
+  const expected = {
+    macos: path.join(CRATE_DIR, "THIRD_PARTY_NOTICES.md"),
+    windows: path.join(CRATE_DIR, "packaging", "windows", "THIRD_PARTY_NOTICES.md"),
+    linux: path.join(CRATE_DIR, "packaging", "linux", "THIRD_PARTY_NOTICES.md"),
+  };
+  for (const [platform, file] of Object.entries(expected)) {
+    assert.equal(noticesFileFor(platform), file);
+    assert.ok(fs.existsSync(file), `${platform} notices should exist`);
+    const content = fs.readFileSync(file, "utf8");
+    assert.match(content, /^# tinyBot desktop node \(.+\) third-party notices$/m);
+    assert.match(content, /^## License texts$/m);
+    assert.doesNotMatch(content, /^## Packages without a bundled license text$/m);
+  }
+  assert.throws(() => noticesFileFor("freebsd"), /unknown platform/);
+});
+
+test("packaging copies the notices for its own platform", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "tinybot-notices-test-"));
+  const release = path.join(temp, "release");
+  fs.mkdirSync(release, { recursive: true });
+  fs.writeFileSync(path.join(release, "LICENSE"), "driver license\n");
+  fs.writeFileSync(path.join(release, "THIRD_PARTY_NOTICES.md"), "driver notices\n");
+  try {
+    for (const platform of ["macos", "windows", "linux"]) {
+      const dest = path.join(temp, platform);
+      copyLicences(release, dest, platform);
+      assert.equal(
+        fs.readFileSync(path.join(dest, "THIRD_PARTY_NOTICES.md"), "utf8"),
+        fs.readFileSync(noticesFileFor(platform), "utf8"),
+        `${platform} package should carry its own notices`,
+      );
+      assert.ok(fs.existsSync(path.join(dest, "cua-driver-LICENSE")));
+      assert.ok(fs.existsSync(path.join(dest, "cua-driver-THIRD_PARTY_NOTICES.md")));
+      assert.ok(fs.existsSync(path.join(dest, "FONT-LICENSE.txt")));
+    }
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
 });

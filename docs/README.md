@@ -136,7 +136,11 @@ To run the cloud Worker, web app and real headless Rust node together on localho
 
 For the daily cua-driver update check, its local dry-run, and the dependency audit workflows, follow [cua-driver-followup.md](cua-driver-followup.md).
 
-Third-party notices, including license identifiers and texts, are in [crates/tinybot-node/THIRD_PARTY_NOTICES.md](../crates/tinybot-node/THIRD_PARTY_NOTICES.md), [packages/web/THIRD_PARTY_NOTICES.md](../packages/web/THIRD_PARTY_NOTICES.md) (also served by the web app at `/THIRD_PARTY_NOTICES.md`), and [packages/cloud/THIRD_PARTY_NOTICES.md](../packages/cloud/THIRD_PARTY_NOTICES.md). They are generated from `Cargo.lock`, `pnpm-lock.yaml`, and the installed package metadata with `pnpm run notices`; run `pnpm run notices:check` to check package coverage and license identifiers without writing, building Rust, or reading `node_modules`.
+Third-party notices, including license identifiers and texts, are in [crates/tinybot-node/THIRD_PARTY_NOTICES.md](../crates/tinybot-node/THIRD_PARTY_NOTICES.md) for macOS, [crates/tinybot-node/packaging/windows/THIRD_PARTY_NOTICES.md](../crates/tinybot-node/packaging/windows/THIRD_PARTY_NOTICES.md) for Windows, [crates/tinybot-node/packaging/linux/THIRD_PARTY_NOTICES.md](../crates/tinybot-node/packaging/linux/THIRD_PARTY_NOTICES.md) for Linux, [packages/web/THIRD_PARTY_NOTICES.md](../packages/web/THIRD_PARTY_NOTICES.md) (also served by the web app at `/THIRD_PARTY_NOTICES.md`), and [packages/cloud/THIRD_PARTY_NOTICES.md](../packages/cloud/THIRD_PARTY_NOTICES.md). They are generated from `Cargo.lock`, `pnpm-lock.yaml`, the installed package metadata, and the committed license texts in [third-party-licenses/](../third-party-licenses/README.md) with `pnpm run notices`.
+
+Run `pnpm run notices:check` to verify every bundled package has a license text, every stored text still matches its package version, and every license is on the allowed list. It reads only the lockfiles, the store, and the committed notices, so it does not build Rust, read `node_modules`, or use the network. It also fails when a lockfile changed since the notices were generated.
+
+The generated notices list conditional licenses under **License obligations**, including MPL-2.0, CC-BY-4.0, CDLA-Permissive-2.0, and the SIL Open Font License. Each entry says what distributing the apps requires.
 
 ### UI library reports
 

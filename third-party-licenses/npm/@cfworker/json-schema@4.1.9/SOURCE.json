@@ -1,0 +1,10 @@
+{
+  "license": "MIT",
+  "texts": [
+    {
+      "file": "LICENSE.txt",
+      "url": "https://github.com/cfworker/cfworker/blob/b9555653457eb36d68d417a78cacff6ff140eb17/LICENSE.md",
+      "ref": "tag @cfworker/json-schema@4.1.9 (commit b9555653457eb36d68d417a78cacff6ff140eb17)"
+    }
+  ]
+}

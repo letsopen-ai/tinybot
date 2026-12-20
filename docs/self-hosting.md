@@ -404,8 +404,8 @@ minutes by default; its output text is capped at 64 KiB.
   local error.
 - **Settings** also shows the connected address, this computer's name and
   machine id, the version, the MIT License line, and **Unpair…**. Click
-  **Third-party notices** to load the full notices and license texts in a
-  scrollable, selectable box.
+  **Third-party notices** to load this platform's full notices and license
+  texts in a scrollable, selectable box.
 
 ### Stop, Resume and Unpair
 

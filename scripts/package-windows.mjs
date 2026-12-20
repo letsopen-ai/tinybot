@@ -84,7 +84,7 @@ async function stage(pin, nodeBinary) {
   fs.copyFileSync(nodeBinary, path.join(STAGE_DIR, "tinyBot.exe"));
   const { releaseDir } = await stageDriverRelease(pin, CACHE_DIR);
   const driverFiles = await copyDriverFiles(pin, releaseDir, STAGE_DIR);
-  copyLicences(releaseDir, STAGE_DIR);
+  copyLicences(releaseDir, STAGE_DIR, "windows");
   log(
     `Staged tinyBot.exe with cua-driver ${pin.version} (${driverFiles.join(", ")}), ` +
       "each checked against the pin",
@@ -116,7 +116,12 @@ function checkStage(pin) {
       fail(`packaging self-check: staged ${name} is missing or empty`);
     }
   }
-  for (const name of ["THIRD_PARTY_NOTICES.md", "cua-driver-LICENSE"]) {
+  for (const name of [
+    "THIRD_PARTY_NOTICES.md",
+    "cua-driver-LICENSE",
+    "cua-driver-THIRD_PARTY_NOTICES.md",
+    "FONT-LICENSE.txt",
+  ]) {
     const file = path.join(STAGE_DIR, name);
     if (!fs.existsSync(file) || fs.statSync(file).size === 0) {
       fail(`packaging self-check: licence file ${name} is missing or empty`);

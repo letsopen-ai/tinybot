@@ -1,0 +1,11 @@
+{
+  "license": "MIT",
+  "texts": [
+    {
+      "file": "LICENSE.txt",
+      "url": "https://github.com/TooTallNate/proxy-agents/blob/proxy-agent-negotiate@1.1.0/packages/proxy-agent/LICENSE",
+      "ref": "tag proxy-agent-negotiate@1.1.0"
+    }
+  ],
+  "note": "The negotiate package ships no licence file and has no README licence section. The project declares MIT and its other package licences use the same MIT text with the holder and year below."
+}
