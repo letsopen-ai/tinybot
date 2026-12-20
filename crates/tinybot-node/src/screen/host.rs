@@ -25,7 +25,9 @@ use crate::permissions::engine::PermissionEngine;
 use crate::policy::LocalPolicy;
 
 use super::mcp::{McpClient, McpError};
-use super::permissions::{PermissionRequester, PermissionsSnapshot, default_permission_requester};
+use super::permissions::{
+    PermissionKind, PermissionRequester, PermissionsSnapshot, default_permission_requester,
+};
 
 /// Pinned upstream release tag validated by Gate `G-cua`.
 pub const PINNED_CUA_TAG: &str = "cua-driver-rs-v0.77.1";
@@ -111,6 +113,13 @@ pub struct ScreenStatus {
 impl ScreenStatus {
     pub fn is_ready(&self) -> bool {
         self.state == ScreenState::Ready
+    }
+}
+
+fn granted(snapshot: &PermissionsSnapshot, kind: PermissionKind) -> bool {
+    match kind {
+        PermissionKind::Accessibility => snapshot.accessibility,
+        PermissionKind::ScreenRecording => snapshot.screen_recording,
     }
 }
 
@@ -352,30 +361,50 @@ impl ScreenHost {
     }
 
     /// Explicit tray request for Accessibility. Never called during start-up.
-    pub fn request_accessibility(&self) -> PermissionsSnapshot {
-        let snapshot = self.inner.requester.request_accessibility();
-        self.maybe_restart_after_grant(snapshot);
-        snapshot
+    /// An already granted permission only refreshes; otherwise this asks macOS
+    /// once and opens the matching System Settings page.
+    pub fn request_accessibility(&self) -> Result<PermissionsSnapshot, String> {
+        self.request_permission(PermissionKind::Accessibility)
     }
 
     /// Explicit tray request for Screen Recording. Never called during start-up.
-    pub fn request_screen_recording(&self) -> PermissionsSnapshot {
-        let snapshot = self.inner.requester.request_screen_recording();
-        self.maybe_restart_after_grant(snapshot);
-        snapshot
+    /// An already granted permission only refreshes; otherwise this asks macOS
+    /// once and opens the matching System Settings page.
+    pub fn request_screen_recording(&self) -> Result<PermissionsSnapshot, String> {
+        self.request_permission(PermissionKind::ScreenRecording)
     }
 
-    /// Explicit tray request for both macOS permissions.
-    pub fn request_permissions(&self) -> PermissionsSnapshot {
-        let _ = self.inner.requester.request_accessibility();
-        let snapshot = self.inner.requester.request_screen_recording();
-        self.maybe_restart_after_grant(snapshot);
-        snapshot
+    /// Explicit tray request for both macOS permissions. Accessibility comes
+    /// first so the two Allow buttons still lead one at a time.
+    pub fn request_permissions(&self) -> Result<PermissionsSnapshot, String> {
+        let _ = self.request_permission(PermissionKind::Accessibility)?;
+        self.request_permission(PermissionKind::ScreenRecording)
+    }
+
+    fn request_permission(&self, kind: PermissionKind) -> Result<PermissionsSnapshot, String> {
+        let current = self.inner.requester.snapshot();
+        if granted(&current, kind) {
+            return Ok(self.refresh_permissions());
+        }
+        let requested = match kind {
+            PermissionKind::Accessibility => self.inner.requester.request_accessibility(),
+            PermissionKind::ScreenRecording => self.inner.requester.request_screen_recording(),
+        };
+        self.maybe_restart_after_grant(requested);
+        if !granted(&requested, kind) {
+            self.inner.requester.open_permission_settings(kind)?;
+        }
+        Ok(requested)
     }
 
     /// Opens System Settings at Privacy & Security > Full Disk Access.
     pub fn open_full_disk_access_settings(&self) -> Result<(), String> {
         self.inner.requester.open_full_disk_access_settings()
+    }
+
+    /// Opens System Settings at the page for one screen permission.
+    pub fn open_permission_settings(&self, kind: PermissionKind) -> Result<(), String> {
+        self.inner.requester.open_permission_settings(kind)
     }
 
     /// Reopens the app so macOS can apply a permission change that needs a

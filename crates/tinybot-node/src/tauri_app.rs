@@ -128,7 +128,7 @@ async fn refresh_permissions(state: tauri::State<'_, AppState>) -> Result<AppSna
 #[tauri::command]
 async fn request_accessibility(state: tauri::State<'_, AppState>) -> Result<AppSnapshot, String> {
     let core = state.core.clone();
-    let _ = core.request_accessibility();
+    core.request_accessibility()?;
     Ok(core.snapshot().await)
 }
 
@@ -137,7 +137,7 @@ async fn request_screen_recording(
     state: tauri::State<'_, AppState>,
 ) -> Result<AppSnapshot, String> {
     let core = state.core.clone();
-    let _ = core.request_screen_recording();
+    core.request_screen_recording()?;
     Ok(core.snapshot().await)
 }
 

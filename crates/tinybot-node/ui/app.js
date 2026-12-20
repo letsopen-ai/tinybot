@@ -84,6 +84,8 @@ export function createApp(options = {}) {
   let activitySignature = "";
   let activityDay = "";
   const expandedActivity = new Set();
+  const permissionsSentToSettings = new Set();
+  const permissionsReturned = new Set();
   let detailSignatureCache = "";
 
   function runWindowAction(command) {
@@ -326,6 +328,12 @@ export function createApp(options = {}) {
   function applyState(next) {
     if (!next) return;
     state = next;
+    for (const kind of [...permissionsSentToSettings]) {
+      if (!permissionStillOff(kind)) {
+        permissionsSentToSettings.delete(kind);
+        permissionsReturned.delete(kind);
+      }
+    }
     if (next.notice) showGlobalError(next.notice);
     if (next.conversion_notice) {
       $("conversionNoticeText").textContent = next.conversion_notice;
@@ -345,13 +353,84 @@ export function createApp(options = {}) {
     });
   }
 
+  const permissionHintText =
+    "Switch on tinyBot in the list. If it is already on, turn it off and on again.";
+
+  function permissionStillOff(kind) {
+    const permissions = (state && state.permissions) || {};
+    return kind === "screen_recording"
+      ? !permissions.screen_recording
+      : !permissions.accessibility;
+  }
+
+  function permissionHint(kind) {
+    if (!permissionsSentToSettings.has(kind) || !permissionStillOff(kind)) return "";
+    return permissionHintText;
+  }
+
+  function permissionReopenReady(kind) {
+    return (
+      kind === "screen_recording" &&
+      permissionsReturned.has(kind) &&
+      permissionStillOff(kind)
+    );
+  }
+
+  function panelPermissionKind(panel) {
+    if (panel.actions.some((action) => action.id === "allow_accessibility")) {
+      return "accessibility";
+    }
+    if (panel.actions.some((action) => action.id === "allow_screen_recording")) {
+      return "screen_recording";
+    }
+    return "";
+  }
+
+  function reopenButton(focusKey, className = "btn sm quiet", asPanelAction = false) {
+    const button = make("button", className, "Reopen tinyBot");
+    button.type = "button";
+    button.dataset.focusKey = focusKey;
+    if (asPanelAction) {
+      button.dataset.action = "reopen_app";
+    } else {
+      button.addEventListener("click", () => {
+        void withBusy(async () => {
+          await call("reopen_app");
+        });
+      });
+    }
+    return button;
+  }
+
+  async function allowPermission(kind) {
+    const command =
+      kind === "screen_recording" ? "request_screen_recording" : "request_accessibility";
+    const updated = await call(command);
+    if (updated.permissions && updated.permissions[kind]) {
+      permissionsSentToSettings.delete(kind);
+      permissionsReturned.delete(kind);
+    } else {
+      permissionsSentToSettings.add(kind);
+      permissionsReturned.delete(kind);
+    }
+    applyState(updated);
+  }
+
   function renderPanel() {
     const panel = panelState(state, { busy, stopping });
+    const permissionKind = panelPermissionKind(panel);
+    const hint = permissionKind ? permissionHint(permissionKind) : "";
+    const showReopen = permissionKind !== "" && permissionReopenReady(permissionKind);
     $("panel").dataset.tone = panel.tone;
     setText($("panelHeadline"), panel.headline);
     setText($("panelBody"), panel.body);
+    const hintEl = $("panelHint");
+    if (hintEl) {
+      setText(hintEl, hint);
+      hintEl.hidden = !hint;
+    }
 
-    const signature = JSON.stringify(panel.actions);
+    const signature = JSON.stringify({ actions: panel.actions, hint, showReopen });
     if (signature !== panelActionsSignature) {
       panelActionsSignature = signature;
       const box = $("panelActions");
@@ -365,6 +444,9 @@ export function createApp(options = {}) {
         if (action.id === "resume") button.appendChild(createIcon(doc, "play", 15));
         button.appendChild(make("span", "panelBtnLabel", action.label));
         box.appendChild(button);
+      }
+      if (showReopen) {
+        box.appendChild(reopenButton("action-reopen_app", "panelBtn secondary", true));
       }
     }
     updateActionButtons();
@@ -471,6 +553,8 @@ export function createApp(options = {}) {
       paused: state.paused,
       codex_found: state.codex_found,
       claude_found: state.claude_found,
+      permissionSent: [...permissionsSentToSettings].sort(),
+      permissionReturned: [...permissionsReturned].sort(),
     });
   }
 
@@ -519,16 +603,29 @@ export function createApp(options = {}) {
     return dl;
   }
 
-  function missingPermissionRow(name, buttonLabel, onAllow, focusKey) {
+  function missingPermissionBlock(name, buttonLabel, kind, focusKey) {
+    const block = make("div");
     const row = make("div", "permRow");
     row.appendChild(make("span", "permName", name));
     row.appendChild(make("span", "tag missing", "Off"));
     const button = make("button", "btn sm", buttonLabel);
     button.type = "button";
     button.dataset.focusKey = focusKey;
-    button.addEventListener("click", onAllow);
+    button.addEventListener("click", () => {
+      void withBusy(async () => {
+        await allowPermission(kind);
+      });
+    });
     row.appendChild(button);
-    return row;
+    block.appendChild(row);
+    const hint = permissionHint(kind);
+    if (hint) block.appendChild(make("p", "hint", hint));
+    if (permissionReopenReady(kind)) {
+      const actions = make("div", "fixActions");
+      actions.appendChild(reopenButton(`reopen-${focusKey}`));
+      block.appendChild(actions);
+    }
+    return block;
   }
 
   function renderScreenDetail(body) {
@@ -582,28 +679,20 @@ export function createApp(options = {}) {
       }
       if (!permissions.accessibility) {
         body.appendChild(
-          missingPermissionRow(
+          missingPermissionBlock(
             "Accessibility",
             "Allow…",
-            () => {
-              void withBusy(async () => {
-                applyState(await call("request_accessibility"));
-              });
-            },
+            "accessibility",
             "allow-accessibility"
           )
         );
       }
       if (!permissions.screen_recording) {
         body.appendChild(
-          missingPermissionRow(
+          missingPermissionBlock(
             "Screen Recording",
             "Allow…",
-            () => {
-              void withBusy(async () => {
-                applyState(await call("request_screen_recording"));
-              });
-            },
+            "screen_recording",
             "allow-screen-recording"
           )
         );
@@ -1018,12 +1107,17 @@ export function createApp(options = {}) {
         break;
       case "allow_accessibility":
         void withBusy(async () => {
-          applyState(await call("request_accessibility"));
+          await allowPermission("accessibility");
         });
         break;
       case "allow_screen_recording":
         void withBusy(async () => {
-          applyState(await call("request_screen_recording"));
+          await allowPermission("screen_recording");
+        });
+        break;
+      case "reopen_app":
+        void withBusy(async () => {
+          await call("reopen_app");
         });
         break;
       case "open_screen":
@@ -1091,7 +1185,16 @@ export function createApp(options = {}) {
   async function refreshPermissionsOnFocus() {
     if (busy) return;
     try {
-      applyState(await call("refresh_permissions"));
+      const updated = await call("refresh_permissions");
+      for (const kind of [...permissionsSentToSettings]) {
+        if (updated.permissions && updated.permissions[kind]) {
+          permissionsSentToSettings.delete(kind);
+          permissionsReturned.delete(kind);
+        } else {
+          permissionsReturned.add(kind);
+        }
+      }
+      applyState(updated);
     } catch (_) {}
     await loadActivity(true);
   }

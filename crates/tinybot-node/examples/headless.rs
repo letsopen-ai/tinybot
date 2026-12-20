@@ -45,6 +45,12 @@ impl PermissionRequester for NoPromptRequester {
     fn open_full_disk_access_settings(&self) -> Result<(), String> {
         Ok(())
     }
+    fn open_permission_settings(
+        &self,
+        _kind: tinybot_node::screen::PermissionKind,
+    ) -> Result<(), String> {
+        Ok(())
+    }
     fn reopen_app(&self) -> Result<(), String> {
         Ok(())
     }

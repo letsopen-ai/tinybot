@@ -31,7 +31,9 @@ use tinybot_node::permissions::settings::{
 };
 use tinybot_node::picker::FolderPicker;
 use tinybot_node::proxy::ProxyMode;
-use tinybot_node::screen::{PermissionRequester, PermissionsSnapshot, ScreenHostConfig};
+use tinybot_node::screen::{
+    PermissionKind, PermissionRequester, PermissionsSnapshot, ScreenHostConfig,
+};
 use tinybot_protocol::{Frame, Origin, Platform, ResultStatus};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -73,6 +75,8 @@ struct FakeRequester {
     accessibility_requests: AtomicUsize,
     screen_recording_requests: AtomicUsize,
     open_fda_requests: AtomicUsize,
+    open_permission_requests: StdMutex<Vec<PermissionKind>>,
+    open_permission_error: StdMutex<Option<String>>,
     reopen_requests: AtomicUsize,
     reopen_error: StdMutex<Option<String>>,
 }
@@ -85,6 +89,8 @@ impl FakeRequester {
             accessibility_requests: AtomicUsize::new(0),
             screen_recording_requests: AtomicUsize::new(0),
             open_fda_requests: AtomicUsize::new(0),
+            open_permission_requests: StdMutex::new(Vec::new()),
+            open_permission_error: StdMutex::new(None),
             reopen_requests: AtomicUsize::new(0),
             reopen_error: StdMutex::new(None),
         })
@@ -102,12 +108,30 @@ impl FakeRequester {
         self.grant_on_request.store(grant, Ordering::SeqCst);
     }
 
+    fn set(&self, state: PermissionsSnapshot) {
+        *self.state.lock().expect("requester state") = state;
+    }
+
     fn set_full_disk_access(&self, granted: bool) {
         self.state.lock().expect("requester state").full_disk_access = granted;
     }
 
     fn set_reopen_error(&self, error: Option<&str>) {
         *self.reopen_error.lock().expect("reopen error") = error.map(str::to_string);
+    }
+
+    fn open_permission_requests(&self) -> Vec<PermissionKind> {
+        self.open_permission_requests
+            .lock()
+            .expect("open permission requests")
+            .clone()
+    }
+
+    fn set_open_permission_error(&self, error: Option<&str>) {
+        *self
+            .open_permission_error
+            .lock()
+            .expect("open permission error") = error.map(str::to_string);
     }
 }
 
@@ -135,6 +159,22 @@ impl PermissionRequester for FakeRequester {
 
     fn open_full_disk_access_settings(&self) -> Result<(), String> {
         self.open_fda_requests.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn open_permission_settings(&self, kind: PermissionKind) -> Result<(), String> {
+        self.open_permission_requests
+            .lock()
+            .expect("open permission requests")
+            .push(kind);
+        if let Some(error) = self
+            .open_permission_error
+            .lock()
+            .expect("open permission error")
+            .clone()
+        {
+            return Err(error);
+        }
         Ok(())
     }
 
@@ -1462,14 +1502,18 @@ async fn screen_permission_buttons_call_existing_request_functions_and_refresh()
     assert!(!initial.permissions.accessibility);
     assert!(!initial.permissions.screen_recording);
 
-    let after_ax = app.request_accessibility();
+    let after_ax = app
+        .request_accessibility()
+        .expect("accessibility request succeeds");
     assert!(after_ax.accessibility);
     assert_eq!(requester.accessibility_requests.load(Ordering::SeqCst), 1);
     let snap = app.snapshot().await;
     assert!(snap.permissions.accessibility);
     assert!(!snap.permissions.screen_recording);
 
-    let after_sr = app.request_screen_recording();
+    let after_sr = app
+        .request_screen_recording()
+        .expect("screen request succeeds");
     assert!(after_sr.screen_recording);
     assert_eq!(
         requester.screen_recording_requests.load(Ordering::SeqCst),
@@ -1478,8 +1522,190 @@ async fn screen_permission_buttons_call_existing_request_functions_and_refresh()
     let snap = app.snapshot().await;
     assert!(snap.permissions.accessibility && snap.permissions.screen_recording);
 
+    // A request that grants on the spot does not need System Settings.
+    assert!(requester.open_permission_requests().is_empty());
+
     let refreshed = app.refresh_permissions();
     assert!(refreshed.accessibility && refreshed.screen_recording);
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn refused_permission_clicks_open_the_right_settings_page_every_time() {
+    let (_temp, paths, home, _project, fake_bin, control_dir) = create_paths("permission-refused");
+    let key_store = Arc::new(FileKeyStore::new(paths.config_dir.join("node.key")));
+    let requester = FakeRequester::missing();
+    let app = DesktopApp::new(test_config(
+        paths,
+        key_store,
+        home,
+        Arc::clone(&requester),
+        FakeAutostart::new(),
+        FakePicker::new(),
+        Some(default_search_path(&fake_bin)),
+        ScreenHostConfig::new(None, "ai.letsopen.tinybot.test").with_isolated_home_dir(control_dir),
+    ));
+    app.start().await.expect("start unpaired");
+
+    let first = app
+        .request_screen_recording()
+        .expect("first request succeeds");
+    assert!(!first.screen_recording);
+    assert_eq!(
+        requester.screen_recording_requests.load(Ordering::SeqCst),
+        1
+    );
+    assert_eq!(
+        requester.open_permission_requests(),
+        vec![PermissionKind::ScreenRecording]
+    );
+
+    // macOS returns false silently after the first refusal; the next click
+    // must still ask again and open the page again.
+    let later = app
+        .request_screen_recording()
+        .expect("later request succeeds");
+    assert!(!later.screen_recording);
+    assert_eq!(
+        requester.screen_recording_requests.load(Ordering::SeqCst),
+        2
+    );
+    assert_eq!(
+        requester.open_permission_requests(),
+        vec![
+            PermissionKind::ScreenRecording,
+            PermissionKind::ScreenRecording
+        ]
+    );
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn already_granted_permission_only_refreshes_without_prompting_or_settings() {
+    let (_temp, paths, home, _project, fake_bin, control_dir) =
+        create_paths("permission-already-granted");
+    let key_store = Arc::new(FileKeyStore::new(paths.config_dir.join("node.key")));
+    let requester = FakeRequester::granted();
+    let app = DesktopApp::new(test_config(
+        paths,
+        key_store,
+        home,
+        Arc::clone(&requester),
+        FakeAutostart::new(),
+        FakePicker::new(),
+        Some(default_search_path(&fake_bin)),
+        ScreenHostConfig::new(None, "ai.letsopen.tinybot.test").with_isolated_home_dir(control_dir),
+    ));
+    app.start().await.expect("start unpaired");
+
+    let snapshot = app
+        .request_accessibility()
+        .expect("already granted refresh succeeds");
+    assert!(snapshot.accessibility && snapshot.screen_recording);
+    assert_eq!(requester.accessibility_requests.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        requester.screen_recording_requests.load(Ordering::SeqCst),
+        0
+    );
+    assert!(requester.open_permission_requests().is_empty());
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn settings_open_failure_names_the_page_to_open_by_hand() {
+    let (_temp, paths, home, _project, fake_bin, control_dir) =
+        create_paths("permission-settings-failure");
+    let key_store = Arc::new(FileKeyStore::new(paths.config_dir.join("node.key")));
+    let requester = FakeRequester::missing();
+    requester.set_open_permission_error(Some(
+        "Could not open System Settings. Open System Settings → Privacy & Security → Accessibility yourself.",
+    ));
+    let app = DesktopApp::new(test_config(
+        paths,
+        key_store,
+        home,
+        Arc::clone(&requester),
+        FakeAutostart::new(),
+        FakePicker::new(),
+        Some(default_search_path(&fake_bin)),
+        ScreenHostConfig::new(None, "ai.letsopen.tinybot.test").with_isolated_home_dir(control_dir),
+    ));
+    app.start().await.expect("start unpaired");
+
+    let error = app
+        .request_accessibility()
+        .expect_err("a failed settings launch is reported");
+    assert!(
+        error.contains("Privacy & Security → Accessibility"),
+        "{error}"
+    );
+    assert!(error.contains("yourself"), "{error}");
+    assert_eq!(requester.accessibility_requests.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        requester.open_permission_requests(),
+        vec![PermissionKind::Accessibility]
+    );
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn both_permissions_go_one_at_a_time_and_refresh_after_returning() {
+    let (_temp, paths, home, _project, fake_bin, control_dir) =
+        create_paths("permission-both-missing");
+    let key_store = Arc::new(FileKeyStore::new(paths.config_dir.join("node.key")));
+    let requester = FakeRequester::missing();
+    let app = DesktopApp::new(test_config(
+        paths,
+        key_store,
+        home,
+        Arc::clone(&requester),
+        FakeAutostart::new(),
+        FakePicker::new(),
+        Some(default_search_path(&fake_bin)),
+        ScreenHostConfig::new(None, "ai.letsopen.tinybot.test").with_isolated_home_dir(control_dir),
+    ));
+    app.start().await.expect("start unpaired");
+
+    let accessibility = app
+        .request_accessibility()
+        .expect("accessibility request succeeds");
+    assert!(!accessibility.accessibility);
+    assert_eq!(
+        requester.open_permission_requests(),
+        vec![PermissionKind::Accessibility]
+    );
+
+    // The owner turns Accessibility on in System Settings and comes back;
+    // Screen Recording is still off.
+    requester.set(PermissionsSnapshot {
+        accessibility: true,
+        screen_recording: false,
+        full_disk_access: true,
+    });
+    let returned = app.refresh_permissions();
+    assert!(returned.accessibility);
+    assert!(!returned.screen_recording);
+
+    let screen = app
+        .request_screen_recording()
+        .expect("screen request succeeds");
+    assert!(!screen.screen_recording);
+    assert_eq!(
+        requester.open_permission_requests(),
+        vec![
+            PermissionKind::Accessibility,
+            PermissionKind::ScreenRecording
+        ]
+    );
+
+    // Returning after the second switch turns both on without another click.
+    requester.set(PermissionsSnapshot::granted());
+    let returned = app.refresh_permissions();
+    assert!(returned.accessibility && returned.screen_recording);
+
     app.shutdown().await;
 }
 
