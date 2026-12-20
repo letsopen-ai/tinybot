@@ -1373,6 +1373,33 @@ describe("connector tool execution and approvals", () => {
     expect(finished?.output ?? "").not.toContain(token);
     expect((finished?.output ?? "").length).toBeLessThanOrEqual(2100);
   });
+
+  it("keeps the connector's own truncation marker when a large real-style result reaches the model", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("truncation-marker");
+    server.tools = [{ name: "big", description: "Big" }];
+    server.callOverride = () => ({
+      text: `START ${"a".repeat(80_000)}`,
+    });
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { authKind: "none" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    await setPolicy(connector.id, s.botId, "big", "allow");
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "big", args: {}, id: "call_truncate_marker" },
+      { kind: "echoLastToolResult", suffix: "\nEND" },
+    ]);
+    expect((await send(s, "big")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    const answer = history.messages.at(-1)?.text ?? "";
+    expect(answer).toContain("[Output truncated.]");
+    expect(answer).not.toContain("<harness>");
+    expect(Buffer.byteLength(answer)).toBeLessThanOrEqual(64 * 1024);
+  });
 });
 
 describe("connector tool naming", () => {
