@@ -83,19 +83,6 @@ jobs:
       - name: Test Rust workspace (including JSON test-vector wire parity)
         run: cargo test --workspace
 
-      # TEMPORARY for PR stability evidence: remove this step before finishing.
-      - name: Repeat the Windows process-tree tests 20 times
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          for ($i = 1; $i -le 20; $i++) {
-            cargo test -p tinybot-node --test windows_executors local_stop_ends_the_whole_process_tree -- --exact
-            if ($LASTEXITCODE -ne 0) { throw "local Stop iteration $i failed" }
-            cargo test -p tinybot-node --test windows_executors run_exec_timeout_kills_the_process_tree -- --exact
-            if ($LASTEXITCODE -ne 0) { throw "timeout iteration $i failed" }
-            Write-Host "process-tree iteration $i passed"
-          }
-
   rehearsal:
     name: Local rehearsal (cf dev + web + Rust node + headless Chrome)
     runs-on: ubuntu-latest
