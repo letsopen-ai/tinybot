@@ -590,7 +590,7 @@ describe("remote connectors in the Hub", () => {
     const oauth = await createConnector(oauthServer, { authKind: "none", token: undefined });
     const oauthTested = await testConnector(oauth.id);
     expect(oauthTested.status).toBe("error");
-    expect(oauthTested.lastError).toContain("OAuth");
+    expect(oauthTested.lastError).toContain("sign-in");
 
     const unreachableServer = new FakeMcpServer();
     unreachableServer.unreachable = true;

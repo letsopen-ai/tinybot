@@ -4,8 +4,8 @@ import { getHub } from "../auth/session";
 import { HubError } from "../hub/store";
 import { isApprovalDecision, toApiApproval } from "./approval";
 
-function json(body: unknown, status = 200): Response {
-  return Response.json(body, { status });
+function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return Response.json(body, { status, headers });
 }
 
 function errorBody(code: string, message: string): { error: { code: string; message: string } } {
@@ -94,6 +94,7 @@ export async function handleConnectorApi(
   ctx: ExecutionContext,
   parts: string[],
   method: string,
+  auth?: { deviceId: string },
 ): Promise<Response | null> {
   void ctx;
   const isConnectorPath = parts[1] === "connectors";
@@ -166,7 +167,37 @@ export async function handleConnectorApi(
         if (method !== "POST") {
           return json(errorBody("method_not_allowed", "method not allowed"), 405);
         }
-        const connector = await hub.refreshConnector(parts[2]!);
+        const connector = await hub.refreshConnector(
+          parts[2]!,
+          new URL(request.url).origin,
+        );
+        return json({ connector });
+      }
+
+      if (parts.length === 4 && parts[3] === "sign-in") {
+        if (method !== "POST") {
+          return json(errorBody("method_not_allowed", "method not allowed"), 405);
+        }
+        if (!auth) {
+          return json(errorBody("unauthorized", "unauthorized"), 401);
+        }
+        const result = await hub.beginConnectorSignIn(
+          parts[2]!,
+          auth.deviceId,
+          new URL(request.url).origin,
+        );
+        return json(
+          { authorizationUrl: result.authorizationUrl },
+          200,
+          { "set-cookie": result.setCookie },
+        );
+      }
+
+      if (parts.length === 4 && parts[3] === "sign-out") {
+        if (method !== "POST") {
+          return json(errorBody("method_not_allowed", "method not allowed"), 405);
+        }
+        const connector = await hub.signOutConnector(parts[2]!);
         return json({ connector });
       }
 

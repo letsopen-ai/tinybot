@@ -107,6 +107,8 @@ export class FakeLiveServer implements LiveTransport {
     tokenExpired: false,
     finishBeforeResponse: null as { status: "done" | "failed" | "stopped"; text: string } | null,
     connectorTestError: null as string | null,
+    connectorOAuth: null as null | "sign_in" | "reauth" | "unsupported",
+    connectorSignInUrl: "https://auth.example.test/authorize",
     failRunRoutine: null as string | null,
     failPasskey: false,
     passkeyAvailableError: null as number | null,
@@ -850,7 +852,23 @@ export class FakeLiveServer implements LiveTransport {
     this.requireAuth();
     const connector = this.connectors.find((item) => item.id === connectorId);
     if (!connector) throw new LiveApiError(404, "connector_not_found", "connector not found");
-    if (this.config.connectorTestError) {
+    const host = new URL(connector.url).host;
+    if (this.config.connectorOAuth === "unsupported") {
+      connector.status = "error";
+      connector.lastError = "This service is not supported yet.";
+    } else if (this.config.connectorOAuth === "sign_in") {
+      connector.authKind = "oauth";
+      connector.status = "untested";
+      connector.lastError = null;
+      connector.hasSecret = false;
+      connector.oauth = { host, signInNeeded: true, reauthNeeded: false };
+    } else if (this.config.connectorOAuth === "reauth") {
+      connector.authKind = "oauth";
+      connector.status = "error";
+      connector.lastError = `Sign in again to ${host}.`;
+      connector.hasSecret = false;
+      connector.oauth = { host, signInNeeded: true, reauthNeeded: true };
+    } else if (this.config.connectorTestError) {
       connector.status = "error";
       connector.lastError = this.config.connectorTestError;
     } else {
@@ -864,6 +882,33 @@ export class FakeLiveServer implements LiveTransport {
         }
       }
     }
+    connector.updatedAt = Date.now();
+    return { connector: structuredClone(connector) };
+  }
+
+  async beginConnectorSignIn(
+    connectorId: string,
+  ): Promise<{ authorizationUrl: string }> {
+    this.record("beginConnectorSignIn", connectorId);
+    this.requireAuth();
+    const connector = this.connectors.find((item) => item.id === connectorId);
+    if (!connector) throw new LiveApiError(404, "connector_not_found", "connector not found");
+    return { authorizationUrl: this.config.connectorSignInUrl };
+  }
+
+  async signOutConnector(connectorId: string): Promise<{ connector: ApiConnector }> {
+    this.record("signOutConnector", connectorId);
+    this.requireAuth();
+    const connector = this.connectors.find((item) => item.id === connectorId);
+    if (!connector) throw new LiveApiError(404, "connector_not_found", "connector not found");
+    connector.hasSecret = false;
+    connector.status = "untested";
+    connector.lastError = null;
+    connector.toolsSyncedAt = null;
+    connector.tools = [];
+    connector.oauth = connector.oauth
+      ? { ...connector.oauth, signInNeeded: true, reauthNeeded: false }
+      : connector.oauth;
     connector.updatedAt = Date.now();
     return { connector: structuredClone(connector) };
   }

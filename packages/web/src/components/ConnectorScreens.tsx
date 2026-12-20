@@ -10,11 +10,30 @@ const AUTH_OPTIONS: ReadonlyArray<{ kind: ConnectorAuthKind; label: string }> = 
   { kind: "header", label: "Custom header" },
 ];
 
+const OAUTH_OPTION: { kind: ConnectorAuthKind; label: string } = {
+  kind: "oauth",
+  label: "Sign-in",
+};
+
 const POLICIES: ReadonlyArray<{ value: ConnectorToolPolicy; label: string }> = [
   { value: "off", label: "Off" },
   { value: "ask", label: "Ask" },
   { value: "allow", label: "Allow" },
 ];
+
+function statusLabel(status: string): string {
+  return status === "ready" ? "Ready" : status === "error" ? "Error" : "Not tested";
+}
+
+function authLabel(kind: ConnectorAuthKind): string {
+  return kind === "none"
+    ? "No auth"
+    : kind === "token"
+      ? "Access token"
+      : kind === "header"
+        ? "Custom header"
+        : "Sign-in";
+}
 
 function ConnectorFields({
   name,
@@ -24,6 +43,7 @@ function ConnectorFields({
   headerName,
   headerValue,
   hasSecret,
+  showSignInOption,
   onName,
   onUrl,
   onAuthKind,
@@ -38,6 +58,7 @@ function ConnectorFields({
   headerName: string;
   headerValue: string;
   hasSecret?: boolean;
+  showSignInOption?: boolean;
   onName: (value: string) => void;
   onUrl: (value: string) => void;
   onAuthKind: (value: ConnectorAuthKind) => void;
@@ -45,6 +66,8 @@ function ConnectorFields({
   onHeaderName: (value: string) => void;
   onHeaderValue: (value: string) => void;
 }) {
+  const options =
+    showSignInOption && authKind === "oauth" ? [...AUTH_OPTIONS, OAUTH_OPTION] : AUTH_OPTIONS;
   return (
     <>
       <label>
@@ -68,7 +91,7 @@ function ConnectorFields({
         />
       </label>
       <div className="choices connectorAuth" role="group" aria-label="Connector authentication">
-        {AUTH_OPTIONS.map((option) => (
+        {options.map((option) => (
           <button
             type="button"
             key={option.kind}
@@ -150,16 +173,16 @@ function AddConnectorForm() {
     setBusy(true);
     setError("");
     setMessage("");
-    const failure = await store.createConnector({
+    const result = await store.createConnector({
       name: name.trim(),
       url: url.trim(),
       authKind,
       ...(authKind === "token" ? { token } : {}),
       ...(authKind === "header" ? { headerName: headerName.trim(), headerValue } : {}),
     });
-    setBusy(false);
-    if (failure) {
-      setError(failure);
+    if (result.failure || !result.connector) {
+      setBusy(false);
+      setError(result.failure ?? "Could not add the connector.");
       return;
     }
     setName("");
@@ -168,7 +191,12 @@ function AddConnectorForm() {
     setToken("");
     setHeaderName("");
     setHeaderValue("");
-    setMessage("Connector saved. Open it to test and refresh its tools.");
+    setMessage("Connector saved. Checking how to connect...");
+    // Check the address once so a service that needs sign-in shows its one
+    // clear button immediately, without the owner pressing Test first.
+    await store.testConnector(result.connector.id);
+    setBusy(false);
+    store.openScreen({ name: "connector", connectorId: result.connector.id });
   }
 
   return (
@@ -181,8 +209,9 @@ function AddConnectorForm() {
     >
       <h3>Add connector</h3>
       <p>
-        Add a public HTTPS remote MCP server. Tokens and header values are encrypted in the Hub
-        and never shown again. OAuth sign-in is not supported in this version.
+        Add a public HTTPS remote MCP server. If the service needs sign-in, tinyBot shows one
+        button here after it checks the address. Tokens and header values are encrypted in the
+        Hub and never shown again.
       </p>
       <ConnectorFields
         name={name}
@@ -249,22 +278,21 @@ export function ConnectorListScreen() {
             onClick={() => store.openScreen({ name: "connector", connectorId: connector.id })}
           >
             <span className="tile">
-              <Icon name="link" size={21} />
+              <Icon name={connector.authKind === "oauth" ? "lock" : "link"} size={21} />
             </span>
             <span className="grow">
               <b>{connector.name}</b>
               <small>
-                {connector.status === "ready"
-                  ? `Ready · ${connector.tools.length} tools`
-                  : connector.status === "error"
-                    ? `Error · ${connector.lastError ?? "could not connect"}`
-                    : "Not tested"}{" "}
-                ·{" "}
-                {connector.authKind === "none"
-                  ? "No auth"
-                  : connector.authKind === "token"
-                    ? "Access token"
-                    : "Custom header"}
+                {connector.oauth?.reauthNeeded
+                  ? "Sign in again"
+                  : connector.oauth?.signInNeeded
+                    ? "Sign-in needed"
+                    : connector.status === "ready"
+                      ? `Ready · ${connector.tools.length} tools`
+                      : connector.status === "error"
+                        ? `Error · ${connector.lastError ?? "could not connect"}`
+                        : "Not tested"}{" "}
+                · {authLabel(connector.authKind)}
               </small>
             </span>
             <Icon name="right" size={17} />
@@ -297,18 +325,24 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
     setUrl(connector.url);
     setAuthKind(connector.authKind);
     setHeaderName(connector.headerName ?? "");
-  }, [connector?.id]);
+  }, [connector?.id, connector?.authKind, connector?.name, connector?.url, connector?.headerName]);
 
   if (!connector) {
     return <p>Connector not found.</p>;
   }
   const current = connector;
+  const oauth = current.oauth;
   const secretMissing =
     (authKind === "token" && !token.trim() && (!current.hasSecret || current.authKind !== "token")) ||
     (authKind === "header" &&
       (!headerName.trim() ||
         (!headerValue && (!current.hasSecret || current.authKind !== "header"))));
   const showTools = current.tools.length > 0;
+  const signInLabel = oauth?.reauthNeeded
+    ? "Sign in again"
+    : oauth?.signInNeeded
+      ? `Sign in to ${oauth.host}`
+      : "";
 
   async function save(): Promise<void> {
     if (secretMissing) {
@@ -353,6 +387,29 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
     );
   }
 
+  async function signIn(): Promise<void> {
+    setBusy(true);
+    setError("");
+    const failure = await store.beginConnectorSignIn(current.id);
+    if (failure) {
+      setBusy(false);
+      setError(failure);
+    }
+  }
+
+  async function signOut(): Promise<void> {
+    setBusy(true);
+    setError("");
+    setMessage("");
+    const failure = await store.signOutConnector(current.id);
+    setBusy(false);
+    if (failure) {
+      setError(failure);
+      return;
+    }
+    setMessage("Signed out. The stored tokens were deleted.");
+  }
+
   async function remove(): Promise<void> {
     setBusy(true);
     setError("");
@@ -368,13 +425,33 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
   return (
     <>
       <div className="item connectorSummary">
-        <small>Remote MCP connector · {current.status === "ready" ? "Ready" : current.status === "error" ? "Error" : "Not tested"}</small>
+        <small>
+          Remote MCP connector · {oauth?.reauthNeeded ? "Sign in again" : statusLabel(current.status)}
+        </small>
         <b>{current.name}</b>
         <small>{current.url}</small>
       </div>
-      {current.status === "error" && current.lastError ? (
+      {current.status === "error" && current.lastError && !oauth?.reauthNeeded ? (
         <div className="notice" role="alert">
           {current.lastError}
+        </div>
+      ) : null}
+      {oauth && signInLabel ? (
+        <div className="item connectorSignIn">
+          <span className="tile">
+            <Icon name="lock" size={21} />
+          </span>
+          <span className="grow">
+            <b>{oauth.reauthNeeded ? "Sign in again" : "Sign in needed"}</b>
+            <small>
+              {oauth.reauthNeeded
+                ? `${oauth.host} can no longer refresh the saved access. Sign in again to keep using it.`
+                : `${oauth.host} asks you to sign in before tinyBot can use this connector.`}
+            </small>
+          </span>
+          <Button className="pill primary" onPress={() => void signIn()} isDisabled={busy}>
+            {signInLabel}
+          </Button>
         </div>
       ) : null}
 
@@ -386,6 +463,7 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
         headerName={headerName}
         headerValue={headerValue}
         hasSecret={current.hasSecret}
+        showSignInOption
         onName={setName}
         onUrl={setUrl}
         onAuthKind={setAuthKind}
@@ -406,10 +484,19 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
         <Icon name="link" size={17} />
         Test and refresh tools
       </Button>
+      {oauth && current.hasSecret ? (
+        <Button className="pill wide" onPress={() => void signOut()} isDisabled={busy}>
+          Sign out
+        </Button>
+      ) : null}
 
       <h3>Tools</h3>
       {!showTools ? (
-        <p>No tools stored yet. Run Test and refresh tools to connect and list them.</p>
+        <p>
+          {oauth?.signInNeeded
+            ? "Sign in first, then tinyBot lists the tools this service offers."
+            : "No tools stored yet. Run Test and refresh tools to connect and list them."}
+        </p>
       ) : (
         <div className="list connectorTools">
           {current.tools.map((tool) => (
@@ -499,10 +586,14 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
       })}
 
       <h3>Remove</h3>
-      <p>Removing the connector deletes its stored secret, tools and per-bot switches.</p>
+      <p>
+        Removing the connector deletes its stored tokens, tools and per-bot switches, and asks
+        the service to revoke the tokens when it offers that.
+      </p>
       {confirmRemove ? (
         <div className="notice" role="alert">
-          <b>Remove {current.name}?</b> This deletes its stored secret, tools and per-bot switches.
+          <b>Remove {current.name}?</b> This deletes its stored tokens, tools and per-bot
+          switches.
           <div className="actions">
             <Button className="pill danger" onPress={() => void remove()} isDisabled={busy}>
               Remove connector

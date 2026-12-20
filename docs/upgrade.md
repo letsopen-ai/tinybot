@@ -113,7 +113,9 @@ SQLite storage when new code first opens them:
   TABLE ... ADD COLUMN`. The only drop is the optional full-text search table
   `memories_fts`, which is rebuilt from the `memories` table when the trigram
   tokenizer changes or is unavailable. They do not delete chats, bots,
-  memories, routines, machines or connectors.
+  memories, routines, machines or connectors. The sign-in migration only adds
+  connector sign-in state; existing no-auth, token and header connector rows
+  keep working unchanged.
 - Each Bot Durable Object runs `#ensureSchema` in
   `packages/cloud/src/bot-do.ts`. It keeps no schema version table. It creates
   missing tables with `CREATE TABLE IF NOT EXISTS` and tries a short list of
@@ -132,8 +134,10 @@ Use these only when you mean to (see [deploy.md](deploy.md)):
 - `--rotate-session-key` replaces `SESSION_SIGNING_KEY`, signing every browser
   device out.
 - `--rotate-connector-key` replaces `CONNECTOR_MASTER_KEY`. Stored ChatGPT
-  tokens and connector secrets were encrypted with the old key and can no
-  longer be read; reconnect ChatGPT and re-enter connector secrets afterwards.
+  tokens, connector secrets, and connector sign-in access/refresh tokens and
+  client secrets were encrypted with the old key and can no longer be read;
+  reconnect ChatGPT, re-enter connector secrets, and choose **Sign in again**
+  for sign-in connectors afterwards.
 - `--replace-custom-api-key` replaces `CUSTOM_API_KEY` when you provide a new
   key in the `CUSTOM_API_KEY` environment variable. Fill it from a hidden
   prompt (`read -rs CUSTOM_API_KEY; export CUSTOM_API_KEY`) instead of passing a

@@ -150,7 +150,7 @@ export interface AppActions {
     token?: string;
     headerName?: string;
     headerValue?: string;
-  }): Promise<string | null>;
+  }): Promise<{ failure: string | null; connector: ApiConnector | null }>;
   updateConnector(
     connectorId: string,
     patch: {
@@ -164,6 +164,8 @@ export interface AppActions {
   ): Promise<string | null>;
   deleteConnector(connectorId: string): Promise<string | null>;
   testConnector(connectorId: string): Promise<string | null>;
+  beginConnectorSignIn(connectorId: string): Promise<string | null>;
+  signOutConnector(connectorId: string): Promise<string | null>;
   setConnectorBotEnabled(connectorId: string, botId: string, enabled: boolean): Promise<void>;
   setConnectorToolPolicy(
     connectorId: string,
@@ -1300,7 +1302,10 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
     },
 
     createConnector() {
-      return Promise.resolve("Connectors are available in the live app.");
+      return Promise.resolve({
+        failure: "Connectors are available in the live app.",
+        connector: null,
+      });
     },
 
     updateConnector() {
@@ -1312,6 +1317,14 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
     },
 
     testConnector() {
+      return Promise.resolve("Connectors are available in the live app.");
+    },
+
+    beginConnectorSignIn() {
+      return Promise.resolve("Connectors are available in the live app.");
+    },
+
+    signOutConnector() {
       return Promise.resolve("Connectors are available in the live app.");
     },
 

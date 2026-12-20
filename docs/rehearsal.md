@@ -2,7 +2,7 @@
 
 This guide explains how to run the cloud Worker, the web app and the real Rust
 desktop node together on localhost before a first real deployment. It is a
-eleven-step walk-through as a new user; see the pull request for the latest result
+twelve-step walk-through as a new user; see the pull request for the latest result
 table and screenshots.
 
 ## What the script runs
@@ -15,7 +15,11 @@ only:
   `packages/cloud/.dev.vars.rehearsal` file;
 - a small fake OpenAI-compatible model server on a loopback port, returning
   scripted text and tool calls;
-- a small fake remote MCP server on a loopback port;
+- a small fake remote MCP server on a loopback port, with one no-auth
+  endpoint and one endpoint that needs sign-in;
+- a small fake authorization server and sign-in page on a loopback HTTPS port,
+  reached through a Chrome host-resolver rule for a public-shaped rehearsal
+  host (self-signed certificate, ignored only by this headless Chrome);
 - the real Rust `DesktopApp` code through the headless
   `crates/tinybot-node/examples/headless.rs` example, using a temporary config
   directory, temporary home and file key store;
@@ -25,7 +29,11 @@ The production address checks are not weakened. A temporary dev entry file at
 `packages/cloud/rehearsal-dev-entry.ts`, selected with `TINYBOT_ENTRY`, uses
 the existing test fetch hooks to redirect two placeholder public HTTPS test
 origins (`https://rehearsal-model.tinybot.test` and
-`https://rehearsal-mcp.tinybot.test`) to the loopback fake servers. Production
+`https://rehearsal-mcp.tinybot.test` and
+`https://rehearsal-auth.tinybot.test:<port>`) to the loopback fake servers.
+The fake sign-in page refuses a client metadata document or redirect URI that
+does not match exactly, and its token endpoint checks PKCE and the resource
+parameter. Production
 keeps `src/index.ts` and its public HTTPS-only checks, and its `production`
 mode still ignores `TINYBOT_ENTRY`.
 `TINYBOT_PERSIST_STATE` points the Cloudflare Vite plugin at a temporary state
@@ -65,7 +73,7 @@ pnpm run rehearse
 ```
 
 The first run builds `@tinybot/web` and the headless Rust example, then walks
-all eleven steps and exits non-zero on the first failure. With a warm build it
+all twelve steps and exits non-zero on the first failure. With a warm build it
 takes about half a minute; allow a couple of minutes for a cold build. To skip
 the build after building once:
 
@@ -129,6 +137,12 @@ servers, and the temporary localhost port).
     cookie with a short browser label, the keychain-sync message, the one-time
     offer after a link sign-in, and the explanation shown in a browser without
     WebAuthn.
+12. Add a connector to the fake sign-in endpoint. Check the one **Sign in to
+    <host>** button, the same-tab service page, and the returned connector Ready
+    with its tools. Revoke access at the fake service, check **Sign in again**
+    and the plain message, cancel a sign-in and return to the connector, then
+    add the fake service that offers no supported registration and check
+    **This service is not supported yet.**
 
 ## Live public MCP servers (opt-in)
 
@@ -171,8 +185,9 @@ What passed on both servers:
 
 Not tested live:
 
-- OAuth sign-in. Neither chosen server needs it, and this version does not
-  support it.
+- Signing in to a real third-party service. The rehearsal uses its own fake
+  authorization server; the opt-in live check still uses only public servers
+  that need no sign-in.
 - Paging and session-id expiry: neither public server returned a
   `nextCursor` or an `mcp-session-id`. The local fake server covers both.
 - A slow or dropped real server: the public servers did not offer a way to
@@ -189,7 +204,9 @@ Not tested live:
 - A real Cloudflare deployment, custom domain, `PUBLIC_HOST` or Cloudflare
   sign-in.
 - Real model providers, real ChatGPT sign-in, or real AI Gateway.
-- Any remote MCP server requiring OAuth, a token or a custom header.
+- A real remote MCP server requiring OAuth. The local fake server and its fake
+  authorization server cover the flow; a token or custom header connector is
+  covered by the local tests.
 - Real `cua-driver` screen control, macOS Full Disk Access or
   Accessibility/Screen Recording permission prompts, the tray app settings
   window or OS login items.

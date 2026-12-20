@@ -99,19 +99,36 @@ automatic fallback.
 ## Remote connectors and approvals
 
 Remote HTTP MCP connectors live in Hub SQLite (`connectors`, `connector_tools`,
-`bot_connectors`, `bot_connector_tools`). A connector has a name, a public HTTPS
-address, and optionally one access token or one custom header. Secrets are
-encrypted with `CONNECTOR_MASTER_KEY`, never returned or logged. Address checks
-reuse the custom OpenAI rules: HTTPS only, no credentials in the URL, no
-private or local addresses, and redirects are not followed. OAuth sign-in is
-not supported; a server asking for it gets a clear error instead.
+`bot_connectors`, `bot_connector_tools`, and `connector_oauth_states`). A
+connector has a name, a public HTTPS address, and optionally one access token,
+one custom header, or the service's own browser sign-in. Secrets, access
+tokens, refresh tokens, client secrets and PKCE verifiers are encrypted with
+`CONNECTOR_MASTER_KEY`, never returned or logged. Address checks reuse the
+custom OpenAI rules: HTTPS only, no credentials in the URL, no private or local
+addresses, and redirects to another host are not followed.
+
+Sign-in follows the current MCP authorization specification: the 401
+`WWW-Authenticate` challenge and protected-resource metadata (with well-known
+fallbacks), OAuth/OpenID authorization-server metadata, Client ID Metadata
+Documents first and Dynamic Client Registration as the fallback, authorization
+code with PKCE S256, the `resource` parameter on both requests, exact issuer
+checks, least scope from the challenge, refresh with rotation (one shared
+refresh per connector), and best-effort revocation. The public client metadata
+document is served at `/oauth/client-metadata.json`; the same-tab callback is
+`/oauth/callback`. The callback uses a short-lived single-use state and a
+separate Lax binding cookie, never the Strict device cookie.
 
 - `GET /api/connectors`, `POST /api/connectors` — list or add
   (`name`, `url`, `authKind: none|token|header`, `token`, or
   `headerName` + `headerValue`).
 - `GET|PATCH|DELETE /api/connectors/:id` — inspect, edit, or remove.
 - `POST /api/connectors/:id/test` — connect, page through `tools/list`, and
-  store at most 100 tools with descriptions truncated to 1 KB.
+  store at most 100 tools with descriptions truncated to 1 KB. A 401 with
+  usable discovery turns the connector into a sign-in connector.
+- `POST /api/connectors/:id/sign-in` — start the same-tab sign-in; returns
+  `{ "authorizationUrl": "..." }`.
+- `POST /api/connectors/:id/sign-out` — revoke (best effort) and delete the
+  stored tokens.
 - `PUT /api/connectors/:id/bots/:botId` — switch the connector on or off for
   one bot (`{ "enabled": true }`). Connectors start off.
 - `PUT /api/connectors/:id/bots/:botId/tools/:tool` — set `Off`, `Ask`, or
