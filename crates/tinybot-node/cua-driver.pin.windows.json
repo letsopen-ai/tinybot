@@ -1,0 +1,14 @@
+{
+  "tag": "cua-driver-rs-v0.77.1",
+  "version": "0.77.1",
+  "commit": "d1e7dc7e4111cf2eaab6a021a9e7ea72574e6558",
+  "platform": "windows",
+  "arch": "x86_64",
+  "archive": "cua-driver-rs-0.77.1-windows-x86_64.zip",
+  "sha256": "196df982778c279aada0cc74b38b947110c14e8fd345d02bab03c7a27f92506d",
+  "files": {
+    "cua-driver.exe": "87f39b2c08dae07ef3e4a228666942a90e96d7cb63ca5e884d4a1d1fece4aee8",
+    "cua_driver_sdk.dll": "45394a9a18806bf0f3e0463b04b94fb25e22a3038e541eedc2dd5eb5895c3beb",
+    "cua-cursor-theme.exe": "3b9fc7095ac4e3406df4272ecef4afc2ae85cb3b155c4bc1050a5eebad3ff8c6"
+  }
+}

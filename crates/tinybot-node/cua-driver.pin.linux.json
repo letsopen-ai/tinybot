@@ -1,0 +1,14 @@
+{
+  "tag": "cua-driver-rs-v0.77.1",
+  "version": "0.77.1",
+  "commit": "d1e7dc7e4111cf2eaab6a021a9e7ea72574e6558",
+  "platform": "linux",
+  "arch": "x86_64",
+  "archive": "cua-driver-rs-0.77.1-linux-x86_64.tar.gz",
+  "sha256": "e4d88ed3a577575c322c10cd0474d5cbb807a7038f1ce6c103f4edb318863c3e",
+  "files": {
+    "cua-driver": "0a9c197765e64aa378615270cd962d6c780055b2b3a2f37022b00626b8d8bd01",
+    "libcua_driver_sdk.so": "854e1a1ca73e7896f5b0246d3bd26290aafba75bef72cdc91e3ac9b805a62666",
+    "cua-cursor-theme": "c047ebf3f75e58333dcb4fe5e87a2540e20dbc3e33b09f28d844d5e1c9abe83f"
+  }
+}

@@ -1,6 +1,8 @@
 //! Thin Tauri v2 shell: commands forward to `DesktopApp`, tray menu refreshes
 //! from the pure tray model, and window/quit events keep one process alive.
 
+use std::fs;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -23,6 +25,94 @@ pub struct AppState {
     pub quitting: Arc<AtomicBool>,
     pub pending_notice: Arc<StdMutex<Option<String>>>,
     pub instance: Arc<StdMutex<Option<SingleInstance>>>,
+    pub window_check: Option<Arc<WindowCheck>>,
+}
+
+/// Optional `--window-check-out` mode for CI. The page calls `page_ready` after
+/// it has loaded; tinyBot then writes one marker file and, when asked, exits
+/// cleanly after a few seconds. It never pairs and changes nothing in a normal
+/// launch.
+#[derive(Debug)]
+pub struct WindowCheck {
+    out: PathBuf,
+    quit_after: Option<Duration>,
+    reported: AtomicBool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct WindowCheckArgs {
+    out: PathBuf,
+    quit_after: Option<Duration>,
+}
+
+fn parse_window_check_args(args: &[String]) -> Result<Option<WindowCheckArgs>, String> {
+    let mut out = None;
+    let mut quit_after = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--window-check-out" => {
+                let value = iter
+                    .next()
+                    .ok_or_else(|| "--window-check-out needs a file path".to_string())?;
+                out = Some(PathBuf::from(value));
+            }
+            "--window-check-quit-after" => {
+                let value = iter
+                    .next()
+                    .ok_or_else(|| "--window-check-quit-after needs seconds".to_string())?;
+                quit_after = Some(parse_quit_after(value)?);
+            }
+            _ => {
+                if let Some(value) = arg.strip_prefix("--window-check-out=") {
+                    out = Some(PathBuf::from(value));
+                } else if let Some(value) = arg.strip_prefix("--window-check-quit-after=") {
+                    quit_after = Some(parse_quit_after(value)?);
+                }
+            }
+        }
+    }
+    Ok(out.map(|out| WindowCheckArgs { out, quit_after }))
+}
+
+fn parse_quit_after(value: &str) -> Result<Duration, String> {
+    let seconds: u64 = value
+        .parse()
+        .map_err(|_| format!("--window-check-quit-after needs a whole number of seconds, not {value:?}"))?;
+    if seconds == 0 {
+        return Err("--window-check-quit-after needs at least one second".to_string());
+    }
+    Ok(Duration::from_secs(seconds))
+}
+
+#[tauri::command]
+fn page_ready(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let Some(check) = state.window_check.clone() else {
+        return Ok(());
+    };
+    if check.reported.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    if let Some(parent) = check.out.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("could not prepare the window check file: {err}"))?;
+    }
+    fs::write(&check.out, "{\"window_loaded\":true}\n")
+        .map_err(|err| format!("could not write the window check file: {err}"))?;
+    if let Some(after) = check.quit_after {
+        let app_handle = app.clone();
+        std::thread::Builder::new()
+            .name("tinybot-window-check-quit".to_string())
+            .spawn(move || {
+                std::thread::sleep(after);
+                let handle = app_handle.clone();
+                let _ = app_handle.run_on_main_thread(move || handle.exit(0));
+            })
+            .map_err(|err| format!("could not schedule the clean window-check quit: {err}"))?;
+    }
+    Ok(())
 }
 
 fn take_pending_notice(pending_notice: &Arc<StdMutex<Option<String>>>) -> Option<String> {
@@ -157,6 +247,23 @@ async fn dismiss_full_disk_access_step(
     Ok(core.snapshot().await)
 }
 
+fn spawn_quit_listener(
+    app: &AppHandle,
+    quit_rx: std::sync::mpsc::Receiver<()>,
+) -> std::io::Result<()> {
+    let app_handle = app.clone();
+    std::thread::Builder::new()
+        .name("tinybot-quit-request".to_string())
+        .spawn(move || {
+            if quit_rx.recv().is_ok() {
+                let handle = app_handle.clone();
+                let main_handle = handle.clone();
+                let _ = handle.run_on_main_thread(move || main_handle.exit(0));
+            }
+        })
+        .map(|_| ())
+}
+
 fn spawn_show_listener(
     app: &AppHandle,
     show_rx: std::sync::mpsc::Receiver<()>,
@@ -195,21 +302,27 @@ async fn reopen_app(
     match core.restart_app() {
         Ok(()) => Ok(()),
         Err(err) => {
-            let show_receiver = match instance.lock() {
+            let (show_receiver, quit_receiver) = match instance.lock() {
                 Ok(mut guard) => match SingleInstance::acquire(default_instance_path()) {
                     Ok(mut new_instance) if new_instance.is_primary() => {
-                        let receiver = new_instance.take_show_receiver();
+                        let show = new_instance.take_show_receiver();
+                        let quit = new_instance.take_quit_receiver();
                         *guard = Some(new_instance);
-                        receiver
+                        (show, quit)
                     }
-                    _ => None,
+                    _ => (None, None),
                 },
-                Err(_) => None,
+                Err(_) => (None, None),
             };
             if let Some(show_rx) = show_receiver
                 && let Err(spawn_err) = spawn_show_listener(&app, show_rx)
             {
                 eprintln!("could not reconnect single-instance show listener: {spawn_err}");
+            }
+            if let Some(quit_rx) = quit_receiver
+                && let Err(spawn_err) = spawn_quit_listener(&app, quit_rx)
+            {
+                eprintln!("could not reconnect single-instance quit listener: {spawn_err}");
             }
             match core.start().await {
                 Ok(()) => Err(err),
@@ -375,7 +488,23 @@ pub fn run() {
     let show_rx = instance
         .as_mut()
         .and_then(|instance| instance.take_show_receiver());
+    let quit_rx = instance
+        .as_mut()
+        .and_then(|instance| instance.take_quit_receiver());
     let instance_state = Arc::new(StdMutex::new(instance));
+    let args: Vec<String> = std::env::args().collect();
+    let window_check = match parse_window_check_args(&args) {
+        Ok(Some(check)) => Some(Arc::new(WindowCheck {
+            out: check.out,
+            quit_after: check.quit_after,
+            reported: AtomicBool::new(false),
+        })),
+        Ok(None) => None,
+        Err(err) => {
+            eprintln!("ignoring the window check arguments: {err}");
+            None
+        }
+    };
 
     let core = Arc::new(DesktopApp::system());
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -395,14 +524,14 @@ pub fn run() {
     let runtime_handle = runtime.handle().clone();
     let quitting = Arc::new(AtomicBool::new(false));
     let pending_notice = Arc::new(StdMutex::new(None));
-    let show_window_on_start =
-        should_show_window_on_start(&std::env::args().collect::<Vec<_>>(), core.is_paired_now());
+    let show_window_on_start = should_show_window_on_start(&args, core.is_paired_now());
     let state = AppState {
         core: Arc::clone(&core),
         runtime: runtime_handle.clone(),
         quitting: Arc::clone(&quitting),
         pending_notice: Arc::clone(&pending_notice),
         instance: Arc::clone(&instance_state),
+        window_check,
     };
 
     let setup_core = Arc::clone(&core);
@@ -468,7 +597,7 @@ pub fn run() {
             let menu_runtime = setup_runtime.clone();
             let menu_quitting = Arc::clone(&setup_quitting);
             let menu_notice = Arc::clone(&setup_notice);
-            let tray = TrayIconBuilder::with_id("tinybot")
+            let tray_result = TrayIconBuilder::with_id("tinybot")
                 .icon(tray_image(&model))
                 .tooltip(model.tooltip.clone())
                 .menu(&menu)
@@ -506,7 +635,20 @@ pub fn run() {
                         show_settings_window(tray.app_handle());
                     }
                 })
-                .build(app)?;
+                .build(app);
+            // macOS must keep its tray; on a minimal Linux desktop without a
+            // StatusNotifier host the window still works, so a missing tray is
+            // reported and the rest of the app keeps running.
+            #[cfg(target_os = "macos")]
+            let tray = Some(tray_result?);
+            #[cfg(not(target_os = "macos"))]
+            let tray = match tray_result {
+                Ok(tray) => Some(tray),
+                Err(err) => {
+                    eprintln!("could not create the tinyBot tray icon: {err}");
+                    None
+                }
+            };
 
             let poll_core = Arc::clone(&setup_core);
             let poll_quitting = Arc::clone(&setup_quitting);
@@ -519,14 +661,16 @@ pub fn run() {
                     poll_core.reconcile_revocation().await;
                     let next = poll_core.tray_model();
                     if last.as_ref() != Some(&next) {
-                        if last.as_ref().map(|old| old.state) != Some(next.state) {
-                            let _ = tray.set_icon(Some(tray_image(&next)));
+                        if let Some(tray) = &tray {
+                            if last.as_ref().map(|old| old.state) != Some(next.state) {
+                                let _ = tray.set_icon(Some(tray_image(&next)));
+                            }
+                            let _ = tray.set_tooltip(Some(next.tooltip.clone()));
                         }
                         let _ = status_item.set_text(menu_status_text(&next));
                         let _ = stop_item.set_enabled(next.stop_enabled);
                         let _ = resume_item.set_enabled(next.resume_enabled);
                         let _ = open_item.set_enabled(next.open_enabled);
-                        let _ = tray.set_tooltip(Some(next.tooltip.clone()));
                         last = Some(next);
                     }
                     tokio::time::sleep(Duration::from_millis(250)).await;
@@ -535,6 +679,9 @@ pub fn run() {
 
             if let Some(show_rx) = show_rx {
                 spawn_show_listener(app.handle(), show_rx)?;
+            }
+            if let Some(quit_rx) = quit_rx {
+                spawn_quit_listener(app.handle(), quit_rx)?;
             }
             Ok(())
         })
@@ -567,6 +714,7 @@ pub fn run() {
             recent_activity,
             get_version,
             get_about,
+            page_ready,
         ]);
 
     let app = match builder.build(crate::generate_context()) {
@@ -607,6 +755,47 @@ mod tests {
             Some("Could not clear the paused state. tinyBot stays paused.")
         );
         assert_eq!(take_pending_notice(&pending), None);
+    }
+
+    #[test]
+    fn parses_the_window_check_arguments() {
+        let args = |list: &[&str]| list.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        assert_eq!(parse_window_check_args(&args(&["tinybot-node"])), Ok(None));
+        assert_eq!(
+            parse_window_check_args(&args(&[
+                "tinybot-node",
+                "--window-check-out",
+                "ready.json",
+                "--window-check-quit-after",
+                "6"
+            ])),
+            Ok(Some(WindowCheckArgs {
+                out: PathBuf::from("ready.json"),
+                quit_after: Some(Duration::from_secs(6)),
+            }))
+        );
+        assert_eq!(
+            parse_window_check_args(&args(&[
+                "tinybot-node",
+                "--window-check-out=ready.json",
+                "--window-check-quit-after=2"
+            ])),
+            Ok(Some(WindowCheckArgs {
+                out: PathBuf::from("ready.json"),
+                quit_after: Some(Duration::from_secs(2)),
+            }))
+        );
+        assert!(parse_window_check_args(&args(&["tinybot-node", "--window-check-out"])).is_err());
+        assert!(
+            parse_window_check_args(&args(&[
+                "tinybot-node",
+                "--window-check-out",
+                "ready.json",
+                "--window-check-quit-after",
+                "0"
+            ]))
+            .is_err()
+        );
     }
 
     #[test]

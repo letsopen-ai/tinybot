@@ -1,6 +1,13 @@
 //! Native local executor tests through the real node client and live
 //! `PermissionEngine` against a loopback fake Hub. Only temporary directories
 //! and fake child programs are used.
+//!
+//! The fake child programs are POSIX shell scripts, and several tests rely on
+//! Unix process groups, symlinks and permission bits. They run on the Unix CI
+//! runners; Windows path, deny-rule and screen-session behaviour has its own
+//! unit tests in `src/permissions/folders.rs` and `src/screen/permissions.rs`.
+
+#![cfg(unix)]
 
 use std::ffi::OsString;
 use std::fs;
