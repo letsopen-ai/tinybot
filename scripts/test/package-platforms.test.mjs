@@ -77,7 +77,7 @@ test("each platform has its own committed notices file", () => {
     assert.equal(noticesFileFor(platform), file);
     assert.ok(fs.existsSync(file), `${platform} notices should exist`);
     const content = fs.readFileSync(file, "utf8");
-    assert.match(content, /^# tinyBot desktop node \(.+\) third-party notices$/m);
+    assert.match(content, /^# tinybots desktop node \(.+\) third-party notices$/m);
     assert.match(content, /^## License texts$/m);
     assert.doesNotMatch(content, /^## Packages without a bundled license text$/m);
   }
