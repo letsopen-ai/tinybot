@@ -11,7 +11,7 @@ import {
 import { getActiveBot, getBot, getBotComputers } from "@/lib/store";
 import { BotCard } from "../BotCard";
 import { ChromeIcon, type ChromeIconName } from "../Art";
-import { computerGlyph, Stamp, UsageMarks } from "../BotBits";
+import { Stamp, UsageMarks } from "../BotBits";
 import { Icon } from "../Icon";
 
 export function BotsSheetBody() {
@@ -89,9 +89,7 @@ export function ConnectionsScreen({ forBotId }: { forBotId?: string }) {
                 }, ${machine.os}`}
                 onClick={() => openMachine(machine.id)}
               >
-                <span className="tile">
-                  <Icon name={computerGlyph(machine)} size={21} />
-                </span>
+                <ChromeIcon name="computers" size={38} />
                 <span className="grow">
                   <b>{machine.name}</b>
                   <small>{status}</small>
@@ -230,9 +228,7 @@ export function MachineDetailScreen({ machineId }: { machineId: string }) {
             className="row"
             onClick={() => store.openScreen({ name: "machineNotes", machineId: machine.id })}
           >
-            <span className="tile">
-              <Icon name="note" size={21} />
-            </span>
+            <ChromeIcon name="notes" size={38} />
             <span className="grow">
               <b>Machine notes</b>
               <small>Shared with agents that can use {machine.name}</small>
@@ -249,9 +245,7 @@ export function MachineDetailScreen({ machineId }: { machineId: string }) {
           className="row"
           onClick={() => store.openScreen({ name: "manageAccess", machineId: machine.id })}
         >
-          <span className="tile">
-            <Icon name="lock" size={21} />
-          </span>
+          <ChromeIcon name="permissions" size={38} />
           <span className="grow">
             <b>Manage agent access</b>
             <small>{accessSummary(machine.botAccess, state.bots)}</small>
@@ -415,7 +409,10 @@ export function ManageAccessScreen({ machineId }: { machineId: string }) {
   return (
     <>
       <p>{machine.name} · Selecting everyone includes future agents.</p>
-      <h3>Allowed agents</h3>
+      <h3 className="categoryHead">
+        <ChromeIcon name="ai-agents" size={36} />
+        Allowed agents
+      </h3>
       <p id="accessHint" role="status">
         {accessHint(access)}
       </p>
@@ -599,7 +596,10 @@ export function ApprovalScreen() {
         />
       </label>
       <p>Start with a lowercase letter. Use up to 16 lowercase letters, numbers or hyphens.</p>
-      <h3>Allowed agents</h3>
+      <h3 className="categoryHead">
+        <ChromeIcon name="ai-agents" size={36} />
+        Allowed agents
+      </h3>
       <p id="accessHint" role="status">
         {accessHint(access)}
       </p>

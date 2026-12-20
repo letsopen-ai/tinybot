@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { ConnectorAuthKind, ConnectorToolPolicy } from "@tinybot/protocol";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
+import { ChromeIcon } from "./Art";
 import { Icon } from "./Icon";
 
 const AUTH_OPTIONS: ReadonlyArray<{ kind: ConnectorAuthKind; label: string }> = [
@@ -282,9 +283,7 @@ export function ConnectorListScreen() {
             key={connector.id}
             onClick={() => store.openScreen({ name: "connector", connectorId: connector.id })}
           >
-            <span className="tile">
-              <Icon name={connector.authKind === "oauth" ? "lock" : "link"} size={21} />
-            </span>
+            <ChromeIcon name="connectors" size={38} />
             <span className="grow">
               <b>{connector.name}</b>
               <small>
@@ -471,9 +470,7 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
       ) : null}
       {oauth && signInLabel && !editingConnection ? (
         <div className="item connectorSignIn">
-          <span className="tile">
-            <Icon name="lock" size={21} />
-          </span>
+          <ChromeIcon name="permissions" size={38} />
           <span className="grow">
             <b>{signInTitle}</b>
             <small>

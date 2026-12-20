@@ -12,7 +12,11 @@ export type ChromeIconName =
   | "computers"
   | "routines"
   | "memory"
-  | "permissions";
+  | "permissions"
+  | "notes"
+  | "connectors"
+  | "settings"
+  | "usage";
 
 export function ChromeIcon({
   name,

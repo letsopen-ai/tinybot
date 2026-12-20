@@ -1,4 +1,4 @@
-; Per-user NSIS installer for the unsigned Windows preview of tinyBot.
+; Per-user NSIS installer for the unsigned Windows preview of tinybots.
 ;
 ; The package script fills in the four @@ placeholders. The installer runs at
 ; the signed-in user's level (never elevated, never a Windows service), installs
@@ -7,8 +7,8 @@ Unicode true
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
 
-!define PRODUCT_NAME "tinyBot"
-!define PRODUCT_PUBLISHER "tinyBot"
+!define PRODUCT_NAME "tinybots"
+!define PRODUCT_PUBLISHER "tinybots"
 !define PRODUCT_VERSION "@@VERSION@@"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\tinyBot"
 !define APP_KEY "Software\tinyBot"
@@ -24,7 +24,7 @@ SetCompressor /SOLID lzma
 VIProductVersion "@@VERSION@@.0"
 VIAddVersionKey "ProductName" "${PRODUCT_NAME}"
 VIAddVersionKey "CompanyName" "${PRODUCT_PUBLISHER}"
-VIAddVersionKey "FileDescription" "tinyBot desktop node installer"
+VIAddVersionKey "FileDescription" "tinybots desktop node installer"
 VIAddVersionKey "FileVersion" "@@VERSION@@"
 VIAddVersionKey "ProductVersion" "@@VERSION@@"
 
@@ -44,7 +44,7 @@ VIAddVersionKey "ProductVersion" "@@VERSION@@"
 ; replaced, including in silent mode (/S).
 Function StopTinyBot
   IfFileExists "$INSTDIR\tinyBot.exe" 0 stop_done
-  DetailPrint "Asking a running tinyBot to quit"
+  DetailPrint "Asking a running tinybots to quit"
   ExecWait '"$INSTDIR\tinyBot.exe" --request-quit'
   Sleep 1500
   nsExec::Exec 'taskkill /IM tinyBot.exe /F'
@@ -56,7 +56,7 @@ FunctionEnd
 ; The uninstaller is its own program; it uses the same steps with un.* names.
 Function un.StopTinyBot
   IfFileExists "$INSTDIR\tinyBot.exe" 0 un.stop_done
-  DetailPrint "Asking a running tinyBot to quit"
+  DetailPrint "Asking a running tinybots to quit"
   ExecWait '"$INSTDIR\tinyBot.exe" --request-quit'
   Sleep 1500
   nsExec::Exec 'taskkill /IM tinyBot.exe /F'
@@ -73,11 +73,11 @@ Function .onInit
   FileOpen $0 "$INSTDIR\tinyBot.exe" a
   IfErrors 0 install_unlocked
   IfSilent install_silent_failure
-  MessageBox MB_ICONSTOP|MB_OK "tinyBot is still running, so its program files cannot be replaced. Quit tinyBot from the tray and run this installer again."
+  MessageBox MB_ICONSTOP|MB_OK "tinybots is still running, so its program files cannot be replaced. Quit tinybots from the tray and run this installer again."
   SetErrorLevel 3
   Abort
 install_silent_failure:
-  DetailPrint "tinyBot is still running, so its program files cannot be replaced. Quit tinyBot from the tray and run this installer again."
+  DetailPrint "tinybots is still running, so its program files cannot be replaced. Quit tinybots from the tray and run this installer again."
   SetErrorLevel 3
   Abort
 install_unlocked:
@@ -104,9 +104,9 @@ Section "Install"
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
-  CreateDirectory "$SMPROGRAMS\tinyBot"
-  CreateShortcut "$SMPROGRAMS\tinyBot\tinyBot.lnk" "$INSTDIR\tinyBot.exe"
-  CreateShortcut "$SMPROGRAMS\tinyBot\Uninstall tinyBot.lnk" "$INSTDIR\uninstall.exe"
+  CreateDirectory "$SMPROGRAMS\tinybots"
+  CreateShortcut "$SMPROGRAMS\tinybots\tinybots.lnk" "$INSTDIR\tinyBot.exe"
+  CreateShortcut "$SMPROGRAMS\tinybots\Uninstall tinybots.lnk" "$INSTDIR\uninstall.exe"
 
   WriteRegStr HKCU "${APP_KEY}" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${PRODUCT_NAME}"
@@ -125,9 +125,9 @@ SectionEnd
 
 Section "Uninstall"
   SetShellVarContext current
-  Delete "$SMPROGRAMS\tinyBot\tinyBot.lnk"
-  Delete "$SMPROGRAMS\tinyBot\Uninstall tinyBot.lnk"
-  RMDir "$SMPROGRAMS\tinyBot"
+  Delete "$SMPROGRAMS\tinybots\tinybots.lnk"
+  Delete "$SMPROGRAMS\tinybots\Uninstall tinybots.lnk"
+  RMDir "$SMPROGRAMS\tinybots"
 
   Delete "$INSTDIR\tinyBot.exe"
   Delete "$INSTDIR\cua-driver.exe"

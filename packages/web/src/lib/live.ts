@@ -78,6 +78,7 @@ export interface LiveTransport {
   createBot(input: {
     name: string;
     themeColor?: string;
+    avatar?: string;
     modelConnectionId?: string | null;
     modelId?: string | null;
     autoMemory?: boolean;
@@ -87,6 +88,7 @@ export interface LiveTransport {
     patch: {
       name?: string;
       themeColor?: string;
+      avatar?: string;
       modelConnectionId?: string | null;
       modelId?: string | null;
       autoMemory?: boolean;
@@ -281,6 +283,7 @@ export class LiveClient implements LiveTransport {
   createBot(input: {
     name: string;
     themeColor?: string;
+    avatar?: string;
     modelConnectionId?: string | null;
     modelId?: string | null;
     autoMemory?: boolean;
@@ -293,6 +296,7 @@ export class LiveClient implements LiveTransport {
     patch: {
       name?: string;
       themeColor?: string;
+      avatar?: string;
       modelConnectionId?: string | null;
       modelId?: string | null;
       autoMemory?: boolean;

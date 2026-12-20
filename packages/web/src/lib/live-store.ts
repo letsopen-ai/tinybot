@@ -181,9 +181,12 @@ function mapApiBot(
   existing: Bot | undefined,
   index: number,
 ): Bot {
-  const theme = (API_THEME_COLORS as readonly string[]).includes(bot.themeColor)
-    ? (bot.themeColor as ThemeId)
-    : "mint-deep";
+  const theme: ThemeId =
+    bot.avatar === "obsidian"
+      ? "obsidian"
+      : (API_THEME_COLORS as readonly string[]).includes(bot.themeColor)
+        ? (bot.themeColor as ThemeId)
+        : "mint-deep";
   const model = apiToUiConnection(bot.modelConnectionId);
   const activeRun = bot.activeRun === undefined ? existing?.run ?? null : bot.activeRun ? mapApiRun(bot.activeRun, existing?.run) : null;
   return {
@@ -1981,7 +1984,10 @@ export function createLiveStore(
         const bot = draft.bots.find((candidate) => candidate.id === botId);
         if (bot) bot.theme = theme;
       });
-      void updateBotPatch(botId, { themeColor: theme });
+      void updateBotPatch(botId, {
+        themeColor: theme === "obsidian" ? "mint-deep" : theme,
+        avatar: theme === "obsidian" ? "obsidian" : "auto",
+      });
     },
 
     selectModel(botId, connectionId) {
@@ -2505,7 +2511,8 @@ export function createLiveStore(
         try {
           const { bot } = await transport.createBot({
             name: input.name.trim(),
-            themeColor: input.theme,
+            themeColor: input.theme === "obsidian" ? "mint-deep" : input.theme,
+            avatar: input.theme === "obsidian" ? "obsidian" : "auto",
             modelConnectionId: UI_TO_API[input.connectionId],
           });
           const { session } = await transport.createSession(bot.id, "New chat");

@@ -1,9 +1,9 @@
 import { useState } from "react";
 import type { ApiApproval, ApiApprovalDecision } from "@tinybot/protocol";
 import { Button } from "@/components/ui/button";
-import { useAppStore } from "@/lib/AppContext";
+import { useAppState, useAppStore } from "@/lib/AppContext";
 import { isWaitingApproval } from "@/lib/approvals";
-import { Pose } from "./Art";
+import { StateMascot } from "./BotBits";
 import { Icon } from "./Icon";
 
 const PREVIEW_CHARS = 280;
@@ -29,7 +29,9 @@ function finalLabel(approval: ApiApproval, pending: boolean): string {
 }
 
 export function ApprovalCard({ approval }: { approval: ApiApproval }) {
+  const state = useAppState();
   const store = useAppStore();
+  const bot = state.bots.find((candidate) => candidate.id === approval.botId);
   const [expanded, setExpanded] = useState(false);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -95,7 +97,13 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
     >
       {pending ? (
         <div className="approvalHead">
-          <Pose name="waiting" width={38} className="approvalPose" />
+          {bot ? (
+            <StateMascot bot={bot} state="waiting" width={46} />
+          ) : (
+            <span className="tile">
+              <Icon name="link" size={20} />
+            </span>
+          )}
           <span className="grow">
             <small>Approval needed</small>
             <b>

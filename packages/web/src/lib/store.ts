@@ -288,7 +288,7 @@ const TASK_COPY: Record<
   },
   cli: {
     title: "Running Codex",
-    toolLabel: "Local agent CLI",
+    toolLabel: "AI Agents",
     steps: ["Starting Codex", "Working in the project folder", "Collecting the result"],
     completion: "Codex finished the sample task.",
   },
@@ -339,7 +339,7 @@ function chooseForTask(
         error: `${machine.name} is offline. Last seen ${machine.lastSeenHoursAgo ?? 4} hours ago. Nothing ran or queued. Send the request again when it reconnects.`,
       };
     }
-    const tools = cli ? "Local agent CLI" : folder ? "Files" : "Screen";
+    const tools = cli ? "AI Agents" : folder ? "Files" : "Screen";
     return {
       error: `Enable ${tools} in the tinybots desktop app on ${machine.name} first. Nothing ran.`,
     };

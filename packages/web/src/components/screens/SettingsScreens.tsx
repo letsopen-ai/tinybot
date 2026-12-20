@@ -120,6 +120,7 @@ export function SettingsScreen() {
       />
       <SettingsRow
         icon="link"
+        chrome="connectors"
         title="Connectors"
         sub={`${state.connectors?.length ?? 0} configured`}
         onPress={() => store.openScreen({ name: "connectors" })}
@@ -132,6 +133,7 @@ export function SettingsScreen() {
       />
       <SettingsRow
         icon="bell"
+        chrome="settings"
         title="Notifications"
         sub="Approval alerts on this device"
         onPress={() => store.openScreen({ name: "notifications" })}
@@ -750,7 +752,7 @@ export function ThemeScreen() {
       </div>
       <h3>Accent stamp</h3>
       <p>
-        Only {bot.name}’s accent changes. Switch bots to see each bot’s own colour.
+        The accent and plush avatar follow this choice. Switch bots to see each bot’s own character.
       </p>
       <div className="choices">
         {BOT_THEMES.map((theme) => {

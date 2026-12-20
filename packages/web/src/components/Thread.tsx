@@ -4,9 +4,9 @@ import { useAppState, useAppStore } from "@/lib/AppContext";
 import { cloudIssue, noneConnected, type MemoryReceipt, type Message } from "@/lib/api";
 import { getActiveBot, getActiveSession, getPinnedMachine, memoryById } from "@/lib/store";
 import { ActivityPanel } from "./ActivityPanel";
-import { Pose } from "./Art";
 import { Markdown } from "./Markdown";
 import { ReplyContent } from "./ReplyContent";
+import { StateMascot } from "./BotBits";
 import { Icon } from "./Icon";
 import { ApprovalCard } from "./ApprovalCard";
 import { ImageGallery, ImageLightboxProvider } from "./BotImages";
@@ -170,6 +170,18 @@ export function Thread() {
   const lastFocusApprovalRef = useRef<string | null>(null);
   const pendingApprovalId =
     session.approvals?.find((approval) => approval.status === "pending")?.id ?? null;
+  // A welcome state is only for a genuinely empty thread, never for a chat
+  // that merely has a sample prompt or a running task.
+  const emptyThread =
+    session.messages.length === 0 &&
+    !session.streamText &&
+    !(session.liveImages?.length ?? 0) &&
+    !bot.run &&
+    !blocked &&
+    !pendingApprovalId &&
+    session.taskReceipts.length === 0 &&
+    session.memoryReceipts.length === 0 &&
+    (state.mode !== "live" || session.loaded === true);
   const focusApprovalId = state.focusApprovalId ?? null;
 
   // A notification click can land on an approval that was already answered;
@@ -302,6 +314,13 @@ export function Thread() {
       onScroll={handleThreadScroll}
     >
       <div className="today">Today</div>
+      {emptyThread ? (
+        <div className="emptyThread">
+          <StateMascot bot={bot} state="idle" width={96} />
+          <h2>What should we work on?</h2>
+          <p>Ask {bot.name} to do something on your computers. Every step stays visible here.</p>
+        </div>
+      ) : null}
       {state.mode === "live" && (state.online === false || state.reconnecting) ? (
         <div className="offlineNotice" role="status">
           {state.online === false ? "Offline — reconnecting when your connection returns." : "Reconnecting to the live stream…"}
@@ -363,7 +382,9 @@ export function Thread() {
       {session.taskReceipts.map((receipt) => (
         <div className="entry receiptEntry" key={receipt.id}>
           <div className={`bubble taskReceipt${receipt.kind === "completed" ? " completed" : ""}`}>
-            {receipt.kind === "completed" ? <Pose name="done" width={38} className="receiptPose" /> : null}
+            {receipt.kind === "completed" ? (
+              <StateMascot bot={bot} state="done" width={40} />
+            ) : null}
             <span>
               {receipt.kind === "completed" ? <small className="receiptKind">Completed</small> : null}
               {receipt.text}
@@ -407,7 +428,6 @@ export function Thread() {
       !bot.run &&
       !session.blocked ? (
         <div className="suggest">
-          <Pose name="idle" width={64} className="suggestPose" />
           <Button
             className="pill primary"
             onPress={() => store.sendMessage(samplePrompt, session.id)}

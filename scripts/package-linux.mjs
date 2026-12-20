@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Build the Linux preview package (.deb) for the tinyBot desktop node.
+// Build the Linux preview package (.deb) for the tinybots desktop node.
 //
 // The package bundles the pinned cua-driver for linux x86_64, checks the
 // release archive and each staged file against
@@ -64,7 +64,7 @@ function run(command, args, options = {}) {
 }
 
 function buildNodeBinary() {
-  log("Building tinyBot for Linux (release)");
+  log("Building tinybots for Linux (release)");
   run("cargo", ["build", "--release", "-p", "tinybot-node"]);
   const binary = path.join(TARGET_DIR, "release", "tinybot-node");
   if (!fs.existsSync(binary) || !fs.statSync(binary).isFile()) {
@@ -102,8 +102,8 @@ async function stage(pin, nodeBinary, version) {
   copyLicences(releaseDir, docsDir);
   writeText(
     "usr/share/doc/tinybot/copyright",
-    "tinyBot desktop node\n\n" +
-      "Copyright (c) 2026 tinyBot\n" +
+    "tinybots desktop node\n\n" +
+      "Copyright (c) 2026 tinybots\n" +
       "License: MIT (see THIRD_PARTY_NOTICES.md and the cua-driver licence files)\n",
   );
 
@@ -148,10 +148,10 @@ async function stage(pin, nodeBinary, version) {
       "Section: utils",
       "Priority: optional",
       `Architecture: ${DEB_ARCH}`,
-      "Maintainer: tinyBot project",
+      "Maintainer: tinybots project",
       `Installed-Size: ${sizeKb}`,
       "Depends: libgtk-3-0, libwebkit2gtk-4.1-0, libayatana-appindicator3-1, libxkbcommon0, libx11-6, libxi6, libxtst6",
-      "Description: tinyBot desktop node (Linux preview)",
+      "Description: tinybots desktop node (Linux preview)",
       " Your agent. Your machine. This preview offers Files and Commands on any",
       " session and screen control on X11 desktops only; Wayland is reported as",
       " unavailable instead of pretending otherwise. The bundled cua-driver is",
@@ -161,9 +161,9 @@ async function stage(pin, nodeBinary, version) {
   );
 
   // The package ships a systemd user unit. Shipping it disabled is deliberate:
-  // the owner turns start-at-login on in the tinyBot window.
+  // the owner turns start-at-login on in the tinybots window.
   log(
-    `Staged tinyBot ${version} with cua-driver ${pin.version}, systemd user unit and desktop entry`,
+    `Staged tinybots ${version} with cua-driver ${pin.version}, systemd user unit and desktop entry`,
   );
 }
 

@@ -47,6 +47,7 @@ describe("HubStore: bots, sessions and pins", () => {
       modelId: "deepseek/flash",
     });
     expect(sunny.themeColor).toBe("apricot");
+    expect(sunny.avatar).toBe("auto");
     expect(sunny.autoMemory).toBe(true);
     expect(sunny.pinnedMachineId).toBeNull();
 
@@ -54,6 +55,20 @@ describe("HubStore: bots, sessions and pins", () => {
       stub,
       (hub) => hub.createBot({ name: "Bad", themeColor: "pink" }),
       /themeColor/,
+    );
+    const ink = await stub.createBot({
+      id: "bot_ink",
+      name: "Ink",
+      avatar: "obsidian",
+    });
+    expect(ink.themeColor).toBe("mint-deep");
+    expect(ink.avatar).toBe("obsidian");
+    const inkUpdated = await stub.updateBot("bot_ink", { avatar: "auto" });
+    expect(inkUpdated.avatar).toBe("auto");
+    await expectHubError(
+      stub,
+      (hub) => hub.createBot({ name: "Bad avatar", avatar: "green" }),
+      /avatar/,
     );
     await expectHubError(stub, (hub) => hub.createBot({ name: "   " }), /bot name/);
     await expectHubError(
@@ -73,7 +88,11 @@ describe("HubStore: bots, sessions and pins", () => {
     expect(updated.name).toBe("Sunny Day");
     expect(updated.themeColor).toBe("honey");
     expect(updated.autoMemory).toBe(false);
-    expect((await stub.listBots()).map((b) => b.id)).toEqual(["bot_sunny", "bot_pip"]);
+    expect((await stub.listBots()).map((b) => b.id)).toEqual([
+      "bot_sunny",
+      "bot_ink",
+      "bot_pip",
+    ]);
 
     await stub.createSession({
       id: "s_low",

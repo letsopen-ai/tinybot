@@ -92,7 +92,7 @@ describe("live app: sign-in, onboarding and chat", () => {
     };
     const storage = memoryStorage();
     const first = renderLive(server, storage);
-    await screen.findByText("Create your first bot");
+    await screen.findByText("Name your first bot");
     await first.user.type(screen.getByLabelText("Bot name"), "Sunny");
     await first.user.click(screen.getByRole("button", { name: /Apricot/ }));
     await first.user.click(screen.getByRole("button", { name: "Create bot" }));

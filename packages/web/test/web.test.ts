@@ -7,6 +7,7 @@ import { BOT_THEMES, CARD_STUDIO_TOKENS } from "../src/lib/theme";
 describe("@tinybot/web Card Studio & json-render configuration", () => {
   it("defines the exact Card Studio design tokens", () => {
     expect(CARD_STUDIO_TOKENS).toEqual({
+      obsidian: "#1D2228",
       mintDeep: "#17A673",
       apricot: "#F6A35D",
       citron: "#C0D956",
@@ -17,6 +18,11 @@ describe("@tinybot/web Card Studio & json-render configuration", () => {
       tinyGrey: "#6E7781",
     });
     expect(BOT_THEMES[0]?.hex).toBe("#17A673");
+    expect(BOT_THEMES.at(-1)).toMatchObject({
+      id: "obsidian",
+      hex: "#1D2228",
+      avatar: "/assets/avatars/obsidian-black.webp",
+    });
   });
 
   it("includes all Card Studio CSS variables in tokens.css", () => {

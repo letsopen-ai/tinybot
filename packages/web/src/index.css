@@ -10,6 +10,7 @@
 }
 
 @theme inline {
+  --color-obsidian: var(--tinybot-obsidian);
   --color-mint-deep: var(--tinybot-mint-deep);
   --color-apricot: var(--tinybot-apricot);
   --color-citron: var(--tinybot-citron);
@@ -231,10 +232,10 @@ nav button,
 .botCard.selected {
   background: var(--bot-accent);
   border-color: var(--bot-accent);
-  color: var(--ink);
+  color: var(--on-accent, var(--ink));
 }
 .botCard.selected small {
-  color: var(--ink);
+  color: var(--on-accent, var(--ink));
 }
 .botCard.selected .stamp {
   box-shadow: 0 0 0 2px #ffffff99;
@@ -312,6 +313,7 @@ nav button,
 .session {
   width: 100%;
   border-radius: 15px;
+  color: var(--ink);
   gap: 10px;
   padding: 8px 13px;
   text-align: left;
@@ -354,8 +356,12 @@ nav button,
 .expandSessions:hover {
   background: var(--frost);
 }
+.selected .expandSessions {
+  color: var(--on-accent, var(--ink));
+}
 .selected .expandSessions:hover {
   background: color-mix(in srgb, var(--bot-accent) 65%, white);
+  color: var(--ink);
 }
 .computerIcons {
   flex-wrap: wrap;
@@ -384,7 +390,7 @@ nav button,
 }
 .computerIcon[data-use]:not([data-use=""]) {
   background: var(--use-accent);
-  color: var(--ink);
+  color: var(--on-accent, var(--ink));
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--use-accent) 28%, white);
 }
 .computerIcon[data-use]:not([data-use=""])::after {
@@ -395,7 +401,7 @@ nav button,
   width: 9px;
   height: 9px;
   border-radius: 50%;
-  background: var(--ink);
+  background: var(--on-accent, var(--ink));
   border: 2px solid white;
 }
 .computerIcons .computerIcon[data-use="Paused"] {
@@ -429,6 +435,11 @@ nav button,
 }
 .selected .computerIcon[data-use]:not([data-use=""]) {
   box-shadow: 0 0 0 2px var(--ink);
+  color: var(--ink);
+}
+
+.selected .computerIcon[data-use]:not([data-use=""])::after {
+  background: var(--ink);
 }
 .noComputers {
   display: block;
@@ -645,10 +656,6 @@ header {
   align-items: center;
   gap: 10px;
 }
-.receiptPose {
-  flex: none;
-  border-radius: 8px;
-}
 .receiptKind {
   display: block;
   margin-bottom: 2px;
@@ -688,7 +695,7 @@ header {
   align-self: flex-start;
   border-radius: 100px;
   background: var(--accent);
-  color: var(--ink);
+  color: var(--on-accent, var(--ink));
   padding: 4px 10px;
   font-size: 12px;
   font-weight: 750;
@@ -792,18 +799,72 @@ header {
 }
 .suggest {
   margin-top: 14px;
+}
+.emptyThread {
+  display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
+  padding: clamp(16px, 8vh, 72px) 12px 24px;
+  text-align: center;
 }
-.suggestPose {
-  border-radius: 12px;
+.emptyThread .stateMascot {
+  border-radius: 20px;
+  box-shadow: 0 12px 30px #10151224;
+}
+.emptyThread h2 {
+  margin: 4px 0 0;
+  font-size: clamp(24px, 3vw, 34px);
+  line-height: 1.2;
+  letter-spacing: -1px;
+}
+.emptyThread p {
+  max-width: 46ch;
+  color: var(--secondary);
+  font-size: 15px;
+  line-height: 1.6;
+}
+.stateMascot {
+  position: relative;
+  display: block;
+  flex: none;
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--frost);
+}
+.stateMascot img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.stateMascotPose {
+  background: #1a1a1a;
+}
+.stateMascotBadge {
+  position: absolute;
+  left: 50%;
+  bottom: 5px;
+  transform: translateX(-50%);
+  max-width: calc(100% - 4px);
+  padding: 2px 4px;
+  border-radius: 999px;
+  background: #ffffffe8;
+  color: var(--ink);
+  font-size: 8px;
+  font-weight: 750;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 1px 3px #1015122e;
 }
 .primary,
 .send,
 [aria-pressed="true"].pill {
   background: var(--accent);
-  color: var(--ink);
+  color: var(--on-accent, var(--ink));
 }
 .saved {
   background: var(--tint);
@@ -889,10 +950,6 @@ header {
 .doing small {
   color: #d0d5db;
   margin-top: 3px;
-}
-.doingPose {
-  flex: none;
-  border-radius: 10px;
 }
 .actions .pill {
   flex: 1;
@@ -1362,7 +1419,7 @@ button.active:hover {
 }
 .pill.primary {
   background: var(--accent);
-  color: var(--ink);
+  color: var(--on-accent, var(--ink));
 }
 .swatch {
   width: 14px;
@@ -1748,6 +1805,11 @@ body {
 .appRoot {
   box-sizing: border-box;
 }
+
+/* The Obsidian accent is ink, so the dark activity card uses a readable slate. */
+.appRoot[data-theme="obsidian"] .activity {
+  --accent: #a7b2bc;
+}
 .newBot {
   display: flex;
   align-items: center;
@@ -1778,7 +1840,7 @@ body {
   color: var(--secondary);
 }
 .selected .newSession {
-  color: var(--ink);
+  color: var(--on-accent, var(--ink));
 }
 .danger {
   color: #8c2d1f;
@@ -2310,10 +2372,6 @@ ol.mdList {
   display: flex;
   align-items: center;
   gap: 10px;
-}
-.approvalPose {
-  flex: none;
-  border-radius: 8px;
 }
 .approvalHead .grow {
   display: flex;

@@ -12,6 +12,15 @@ import type { ApiRoutine, ApiRoutineAction } from "./routines";
 export const API_THEME_COLORS = ["mint-deep", "apricot", "citron", "honey"] as const;
 export type ApiThemeColor = (typeof API_THEME_COLORS)[number];
 
+/**
+ * Optional avatar override. "auto" follows the theme colour; "obsidian"
+ * selects the Obsidian Black plush while the accent uses the bot's theme
+ * colour. The theme colour enum stays unchanged so existing bots and
+ * databases remain valid.
+ */
+export const API_BOT_AVATARS = ["auto", "obsidian"] as const;
+export type ApiBotAvatar = (typeof API_BOT_AVATARS)[number];
+
 export const API_CONNECTION_KINDS = [
   "ai_gateway",
   "chatgpt_legacy",
@@ -64,6 +73,7 @@ export interface ApiBot {
   id: string;
   name: string;
   themeColor: ApiThemeColor;
+  avatar?: ApiBotAvatar;
   modelConnectionId: string | null;
   modelId: string | null;
   autoMemory: boolean;

@@ -1,6 +1,7 @@
 /* Card Studio visual baseline tokens (design addendum 2026-12-16) */
 :root {
   /* Bot theme palette */
+  --tinybot-obsidian: #1D2228;
   --tinybot-mint-deep: #17A673;
   --tinybot-apricot: #F6A35D;
   --tinybot-citron: #C0D956;

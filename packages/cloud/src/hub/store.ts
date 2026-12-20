@@ -1,4 +1,13 @@
-import type { ApiApprovalDecision, ApiRoutineOutcome, ApiRoutineSchedule, Origin, Platform, ToolDescriptor } from "@tinybot/protocol";
+import {
+  API_BOT_AVATARS,
+  type ApiApprovalDecision,
+  type ApiBotAvatar,
+  type ApiRoutineOutcome,
+  type ApiRoutineSchedule,
+  type Origin,
+  type Platform,
+  type ToolDescriptor,
+} from "@tinybot/protocol";
 import {
   THEME_COLORS,
   deriveCapabilitiesFromToolSet,
@@ -28,6 +37,7 @@ export type HubErrorCode =
   | "bot_not_found"
   | "invalid_bot_name"
   | "invalid_theme_color"
+  | "invalid_bot_avatar"
   | "invalid_session_title"
   | "model_connection_not_found"
   | "invalid_model_connection_kind"
@@ -158,6 +168,7 @@ export interface BotRecord {
   id: string;
   name: string;
   themeColor: ThemeColor;
+  avatar: ApiBotAvatar;
   modelConnectionId: string | null;
   modelId: string | null;
   autoMemory: boolean;
@@ -464,6 +475,7 @@ type BotRow = {
   id: string;
   name: string;
   theme_color: string;
+  avatar: string;
   model_connection_id: string | null;
   model_id: string | null;
   auto_memory: number;
@@ -728,6 +740,12 @@ function isThemeColor(value: string): value is ThemeColor {
   return (THEME_COLORS as readonly string[]).includes(value);
 }
 
+const VALID_BOT_AVATARS: ReadonlySet<string> = new Set(API_BOT_AVATARS);
+
+function isBotAvatar(value: string): value is ApiBotAvatar {
+  return VALID_BOT_AVATARS.has(value);
+}
+
 export function isValidMachineName(name: string): boolean {
   return MACHINE_NAME_PATTERN.test(name);
 }
@@ -745,6 +763,7 @@ function rowToBot(row: BotRow): BotRecord {
     id: row.id,
     name: row.name,
     themeColor: row.theme_color as ThemeColor,
+    avatar: isBotAvatar(row.avatar) ? row.avatar : "auto",
     modelConnectionId: row.model_connection_id,
     modelId: row.model_id,
     autoMemory: row.auto_memory === 1,
@@ -1090,6 +1109,13 @@ export class HubStore {
     return themeColor;
   }
 
+  private validateAvatar(avatar: string): ApiBotAvatar {
+    if (!isBotAvatar(avatar)) {
+      throw new HubError("invalid_bot_avatar", `avatar must be one of ${API_BOT_AVATARS.join(", ")}`);
+    }
+    return avatar;
+  }
+
   private assertBotExists(botId: string): void {
     const rows = this.sql.exec<{ id: string }>("SELECT id FROM bots WHERE id = ?", botId).toArray();
     if (rows.length === 0) {
@@ -1113,6 +1139,7 @@ export class HubStore {
     id?: string;
     name: string;
     themeColor?: ThemeColor | string;
+    avatar?: ApiBotAvatar | string;
     modelConnectionId?: string | null;
     modelId?: string | null;
     autoMemory?: boolean;
@@ -1123,6 +1150,7 @@ export class HubStore {
       throw new HubError("invalid_bot_name", "bot name must be 1–80 characters");
     }
     const themeColor = this.validateThemeColor(input.themeColor ?? "mint-deep");
+    const avatar = this.validateAvatar(input.avatar ?? "auto");
     if (input.modelConnectionId) {
       this.assertModelConnectionExists(input.modelConnectionId);
     }
@@ -1130,12 +1158,13 @@ export class HubStore {
     const timestamp = input.createdAt ?? this.now();
     this.sql.exec(
       `INSERT INTO bots
-         (id, name, theme_color, model_connection_id, model_id, auto_memory,
+         (id, name, theme_color, avatar, model_connection_id, model_id, auto_memory,
           pinned_machine_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
       id,
       name,
       themeColor,
+      avatar,
       input.modelConnectionId ?? null,
       input.modelId ?? null,
       input.autoMemory === false ? 0 : 1,
@@ -1162,6 +1191,7 @@ export class HubStore {
     patch: {
       name?: string;
       themeColor?: ThemeColor | string;
+      avatar?: ApiBotAvatar | string;
       modelConnectionId?: string | null;
       modelId?: string | null;
       autoMemory?: boolean;
@@ -1180,6 +1210,8 @@ export class HubStore {
       patch.themeColor === undefined
         ? current.themeColor
         : this.validateThemeColor(patch.themeColor);
+    const avatar =
+      patch.avatar === undefined ? current.avatar : this.validateAvatar(patch.avatar);
     const modelConnectionId =
       patch.modelConnectionId === undefined ? current.modelConnectionId : patch.modelConnectionId;
     if (modelConnectionId) {
@@ -1206,11 +1238,12 @@ export class HubStore {
     const updatedAt = this.now();
     this.sql.exec(
       `UPDATE bots
-         SET name = ?, theme_color = ?, model_connection_id = ?, model_id = ?,
+         SET name = ?, theme_color = ?, avatar = ?, model_connection_id = ?, model_id = ?,
              auto_memory = ?, pinned_machine_id = ?, updated_at = ?
        WHERE id = ?`,
       name,
       themeColor,
+      avatar,
       modelConnectionId,
       modelId,
       autoMemory ? 1 : 0,

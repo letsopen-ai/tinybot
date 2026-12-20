@@ -319,7 +319,7 @@ jobs:
             systemctl --user stop tinybot.service || true
             exit 0
           fi
-          echo "The systemd user unit started tinyBot as PID $pid." | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "The systemd user unit started tinybots as PID $pid." | tee -a "$GITHUB_STEP_SUMMARY"
           systemctl --user stop tinybot.service
 
       - name: Stop the virtual display

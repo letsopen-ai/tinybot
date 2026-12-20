@@ -2,9 +2,8 @@ import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import type { Bot, Session, TaskRun } from "@/lib/api";
 import { waitingApprovalForRun } from "@/lib/approvals";
-import { Pose } from "./Art";
 import { Icon } from "./Icon";
-import { UsageMarks } from "./BotBits";
+import { StateMascot, UsageMarks } from "./BotBits";
 
 function modeSubtitle(run: TaskRun, machineNames: string): string {
   if (run.mode === "flight") {
@@ -34,6 +33,7 @@ export function ActivityPanel({
   const runSession = source ?? activeSession;
   const approval = waitingApprovalForRun(runSession.approvals, run.id);
   const awaiting = run.status !== "stopping" && approval !== null;
+  const mascotState = awaiting || paused ? "waiting" : run.mode === "cli" || run.mode === "folder" ? "searching" : "working";
 
   if (run.live) {
     const statusLabel =
@@ -68,13 +68,7 @@ export function ActivityPanel({
           <h2 aria-live="polite">{statusLabel}</h2>
         </div>
         <div className="doing">
-          <Pose
-            name={
-              awaiting ? "waiting" : run.mode === "cli" || run.mode === "folder" ? "searching" : "working"
-            }
-            width={44}
-            className="doingPose"
-          />
+          <StateMascot bot={bot} state={mascotState} width={46} />
           <div>
             <b>
               {approval
@@ -149,13 +143,7 @@ export function ActivityPanel({
         ))}
       </div>
       <div className="doing">
-        <Pose
-          name={
-            paused ? "waiting" : run.mode === "cli" || run.mode === "folder" ? "searching" : "working"
-          }
-          width={44}
-          className="doingPose"
-        />
+        <StateMascot bot={bot} state={mascotState} width={46} />
         <div>
           <b>{currentStep}</b>
           <small>{modeSubtitle(run, machineNames)}</small>

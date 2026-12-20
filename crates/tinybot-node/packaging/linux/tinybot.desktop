@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=tinyBot
-Comment=Your agent. Your machine.
+Name=tinybots
+Comment=Your bots. Your machines.
 Exec=/usr/lib/tinybot/tinybot-node
 Icon=tinybot
 Terminal=false

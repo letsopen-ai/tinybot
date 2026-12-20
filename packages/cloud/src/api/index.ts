@@ -1,20 +1,22 @@
-import type {
-  ApiBlocked,
-  ApiBot,
-  ApiConnectionKind,
-  ApiImage,
-  ApiErrorBody,
-  ApiHistory,
-  ApiMemory,
-  ApiMemoryAction,
-  ApiMemoryKind,
-  ApiMemoryReceipt,
-  ApiMemoryScope,
-  ApiRun,
-  ApiSendRequest,
-  ApiSendResult,
-  ApiSession,
-  ApiRoutineAction,
+import {
+  API_BOT_AVATARS,
+  type ApiBlocked,
+  type ApiBot,
+  type ApiBotAvatar,
+  type ApiConnectionKind,
+  type ApiImage,
+  type ApiErrorBody,
+  type ApiHistory,
+  type ApiMemory,
+  type ApiMemoryAction,
+  type ApiMemoryKind,
+  type ApiMemoryReceipt,
+  type ApiMemoryScope,
+  type ApiRun,
+  type ApiSendRequest,
+  type ApiSendResult,
+  type ApiSession,
+  type ApiRoutineAction,
 } from "@tinybot/protocol";
 import type { Env } from "../env";
 import { getHub } from "../auth/session";
@@ -221,6 +223,7 @@ function toApiBot(bot: BotRecord, activeRun?: ApiBot["activeRun"]): ApiBot {
     id: bot.id,
     name: bot.name,
     themeColor: bot.themeColor,
+    avatar: bot.avatar,
     modelConnectionId: bot.modelConnectionId,
     modelId: bot.modelId,
     autoMemory: bot.autoMemory,
@@ -262,6 +265,10 @@ function isThemeColor(value: string | undefined): boolean {
   return value === undefined || (THEME_COLORS as readonly string[]).includes(value);
 }
 
+function isBotAvatar(value: string | undefined): value is ApiBotAvatar | undefined {
+  return value === undefined || (API_BOT_AVATARS as readonly string[]).includes(value);
+}
+
 interface HubErrorLike {
   code: string;
   message: string;
@@ -290,6 +297,9 @@ export function hubErrorFrom(error: unknown): HubErrorLike | null {
   const message = error instanceof Error ? error.message : "";
   if (/theme color/i.test(message)) {
     return { code: "invalid_theme_color", message, status: 400 };
+  }
+  if (/avatar must be/i.test(message)) {
+    return { code: "invalid_bot_avatar", message, status: 400 };
   }
   if (/bot name must/i.test(message)) {
     return { code: "invalid_bot_name", message, status: 400 };
@@ -503,9 +513,14 @@ export async function handleApi(
         if (!isThemeColor(themeColor)) {
           return json(errorBody("invalid_theme_color", "unsupported theme color"), 400);
         }
+        const avatar = stringField(body.avatar);
+        if (!isBotAvatar(avatar)) {
+          return json(errorBody("invalid_bot_avatar", "unsupported bot avatar"), 400);
+        }
         const created = await hub.createBot({
           name,
           themeColor,
+          avatar,
           modelConnectionId: stringField(body.modelConnectionId) ?? null,
           modelId: stringField(body.modelId) ?? null,
           autoMemory: body.autoMemory === false ? false : true,
@@ -530,6 +545,10 @@ export async function handleApi(
         if (!isThemeColor(themeColor)) {
           return json(errorBody("invalid_theme_color", "unsupported theme color"), 400);
         }
+        const avatar = stringField(body.avatar);
+        if (!isBotAvatar(avatar)) {
+          return json(errorBody("invalid_bot_avatar", "unsupported bot avatar"), 400);
+        }
         const pinnedMachineId = Object.hasOwn(body, "pinnedMachineId")
           ? body.pinnedMachineId === null
             ? null
@@ -541,6 +560,7 @@ export async function handleApi(
         const updated = await hub.updateBot(botId, {
           name: stringField(body.name),
           themeColor,
+          avatar,
           modelConnectionId:
             body.modelConnectionId === null
               ? null

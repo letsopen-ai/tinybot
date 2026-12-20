@@ -1,11 +1,12 @@
 export interface BotThemeToken {
-  readonly id: "mint-deep" | "apricot" | "citron" | "honey";
+  readonly id: "obsidian" | "mint-deep" | "apricot" | "citron" | "honey";
   readonly label: string;
   readonly hex: string;
   readonly avatar: string;
 }
 
 export const CARD_STUDIO_TOKENS = {
+  obsidian: "#1D2228",
   mintDeep: "#17A673",
   apricot: "#F6A35D",
   citron: "#C0D956",
@@ -17,7 +18,8 @@ export const CARD_STUDIO_TOKENS = {
 } as const;
 
 // Each bot theme owns one approved shaggy-plush portrait. The neutral
-// Obsidian Black plush stands in for bots without a recognised theme.
+// Obsidian Black plush is both a selectable theme and the fallback for bots
+// without a recognised theme.
 export const DEFAULT_BOT_AVATAR = "/assets/avatars/obsidian-black.webp";
 
 export const BOT_THEMES: readonly BotThemeToken[] = [
@@ -45,6 +47,12 @@ export const BOT_THEMES: readonly BotThemeToken[] = [
     hex: CARD_STUDIO_TOKENS.honey,
     avatar: "/assets/avatars/honey-gold.webp",
   },
+  {
+    id: "obsidian",
+    label: "Obsidian",
+    hex: CARD_STUDIO_TOKENS.obsidian,
+    avatar: DEFAULT_BOT_AVATAR,
+  },
 ] as const;
 
 export function getBotTheme(id: BotThemeToken["id"]): BotThemeToken {
@@ -53,4 +61,14 @@ export function getBotTheme(id: BotThemeToken["id"]): BotThemeToken {
 
 export function avatarForTheme(id: BotThemeToken["id"] | undefined): string {
   return BOT_THEMES.find((theme) => theme.id === id)?.avatar ?? DEFAULT_BOT_AVATAR;
+}
+
+/** The emerald hero pose set belongs to Mint Deep only. */
+export function usesEmeraldPoses(id: BotThemeToken["id"]): boolean {
+  return id === "mint-deep";
+}
+
+/** Accent for text and chrome on the dark activity card. */
+export function darkSurfaceAccent(id: BotThemeToken["id"]): string {
+  return id === "obsidian" ? "#A7B2BC" : getBotTheme(id).hex;
 }

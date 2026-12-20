@@ -293,7 +293,7 @@ export function OnboardingScreen() {
           loading="lazy"
           decoding="async"
         />
-        <h1>Create your first bot</h1>
+        <h1>Name your first bot</h1>
         <CreateBotForm />
       </main>
     </div>
@@ -593,8 +593,8 @@ export function LiveThemeScreen() {
       </Button>
       <h3>Accent stamp</h3>
       <p>
-        Only {bot.name}’s accent changes. Switch bots to see each bot’s own colour. The choice is
-        saved in the Hub.
+        The accent and plush avatar follow this choice. Switch bots to see each bot’s own
+        character. The choice is saved in the Hub.
       </p>
       <div className="choices">
         {BOT_THEMES.map((theme) => {
@@ -1336,6 +1336,7 @@ export function LiveSettingsScreen() {
       />
       <SettingsRowLive
         icon="link"
+        chrome="connectors"
         title="Connectors"
         sub={`${state.connectors?.length ?? 0} configured`}
         onPress={() => store.openScreen({ name: "connectors" })}
@@ -1348,6 +1349,7 @@ export function LiveSettingsScreen() {
       />
       <SettingsRowLive
         icon="bell"
+        chrome="settings"
         title="Notifications"
         sub="Approval alerts on this device"
         onPress={() => store.openScreen({ name: "notifications" })}
@@ -1361,12 +1363,14 @@ export function LiveSettingsScreen() {
       />
       <SettingsRowLive
         icon="model"
+        chrome="usage"
         title="Usage"
         sub="Today, 7 days and 30 days of tokens"
         onPress={() => store.openScreen({ name: "usage" })}
       />
       <SettingsRowLive
         icon="up"
+        chrome="files"
         title="Export data"
         sub="Download chats, memories, routines, notes and bot settings"
         onPress={() => store.openScreen({ name: "export" })}
@@ -1379,6 +1383,7 @@ export function LiveSettingsScreen() {
       />
       <SettingsRowLive
         icon="link"
+        chrome="permissions"
         title="Devices"
         sub="Invite a device, remove one, or sign out"
         onPress={() => store.openScreen({ name: "devices" })}

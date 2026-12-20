@@ -130,7 +130,7 @@ describe("live app: passkeys", () => {
     const button = await screen.findByRole("button", { name: /Sign in with passkey/ });
     server.config.auth401 = false;
     await user.click(button);
-    await screen.findByText("Create your first bot");
+    await screen.findByText("Name your first bot");
     expect(startAuthentication).toHaveBeenCalledOnce();
     const finishCall = server.calls.find((call) => call.method === "finishPasskeySignIn");
     expect(finishCall).toBeTruthy();

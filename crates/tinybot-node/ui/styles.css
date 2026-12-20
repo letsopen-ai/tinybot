@@ -1223,6 +1223,10 @@ input:not([type]):focus {
     letter-spacing: 0;
   }
 
+  #tile-agents .tileState {
+    font-size: 9px;
+  }
+
   .tiles {
     margin-bottom: 20px;
   }

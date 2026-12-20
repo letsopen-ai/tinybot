@@ -6,10 +6,10 @@ import {
   notificationPermission,
   type BrowserPushSupport,
 } from "@/lib/push";
-import { Icon } from "../Icon";
+import { ChromeIcon } from "../Art";
 
 const IOS_HINT =
-  "On iPhone and iPad, add tinyBot to the Home Screen first; notifications work only in the installed app.";
+  "On iPhone and iPad, add tinybots to the Home Screen first; notifications work only in the installed app.";
 
 function statusText(input: {
   support: BrowserPushSupport;
@@ -24,11 +24,11 @@ function statusText(input: {
   if (input.support === "unsupported") {
     return {
       title: "Not supported in this browser",
-      detail: "Open tinyBot in a browser that supports Web Push.",
+      detail: "Open tinybots in a browser that supports Web Push.",
     };
   }
   if (input.support === "ios") {
-    return { title: "Add tinyBot to the Home Screen", detail: IOS_HINT };
+    return { title: "Add tinybots to the Home Screen", detail: IOS_HINT };
   }
   if (!input.available) {
     return {
@@ -39,7 +39,7 @@ function statusText(input: {
   if (input.permission === "denied") {
     return {
       title: "Blocked in this browser",
-      detail: "Allow notifications for tinyBot in browser settings, then try again.",
+      detail: "Allow notifications for tinybots in browser settings, then try again.",
     };
   }
   if (input.subscribed) {
@@ -111,9 +111,7 @@ export function NotificationsScreen() {
   return (
     <>
       <div className={`notice notificationState ${subscribed ? "on" : "off"}`} role="status">
-        <span className="tile">
-          <Icon name="bell" size={21} />
-        </span>
+        <ChromeIcon name="settings" size={40} />
         <span className="grow">
           <b>{status.title}</b>
           <small>{status.detail}</small>
