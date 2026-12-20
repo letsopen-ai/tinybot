@@ -30,6 +30,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Check every copy of the version matches tauri.conf.json
+        run: pnpm run version:check
+
       - name: Check third-party notices match the lockfiles
         run: pnpm run notices:check
 

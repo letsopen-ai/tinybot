@@ -11,6 +11,8 @@
   "scripts": {
     "typecheck": "pnpm -r run typecheck",
     "test": "pnpm -r run test",
+    "version:sync": "node scripts/sync-version.mjs",
+    "version:check": "node scripts/sync-version.mjs --check",
     "build": "pnpm --filter @tinybots/protocol build && pnpm --filter @tinybots/web build && pnpm --filter @tinybots/cloud build",
     "test:protocol": "pnpm --filter @tinybots/protocol test",
     "build:web": "pnpm --filter @tinybots/web build",
@@ -19,6 +21,8 @@
     "package:macos": "node scripts/package-macos.mjs",
     "package:windows": "node scripts/package-windows.mjs",
     "package:linux": "node scripts/package-linux.mjs",
+    "package:linux:appimage": "node scripts/package-linux-appimage.mjs",
+    "release:assets": "node scripts/release-assets.mjs",
     "deploy": "node scripts/deploy.mjs",
     "icons:tray": "node scripts/generate-tray-icons.mjs",
     "notices": "node scripts/notices.mjs",
