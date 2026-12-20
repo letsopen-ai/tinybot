@@ -38,6 +38,7 @@ function setup(initialState, initialActivity = [], options = {}) {
   document.body.innerHTML = parsed.body.innerHTML;
   let state = initialState;
   let activity = initialActivity;
+  const grantOnRequest = options.grantOnRequest !== false;
   const calls = [];
   const invoke = vi.fn(async (command, args) => {
     calls.push({ command, args });
@@ -55,17 +56,25 @@ function setup(initialState, initialActivity = [], options = {}) {
         state = { ...state, settings: args.settings };
         return state;
       case "request_accessibility":
-        state = {
-          ...state,
-          permissions: { ...state.permissions, accessibility: true },
-        };
+        if (options.requestError) throw new Error(options.requestError);
+        if (grantOnRequest) {
+          state = {
+            ...state,
+            permissions: { ...state.permissions, accessibility: true },
+          };
+        }
         return state;
       case "request_screen_recording":
-        state = {
-          ...state,
-          permissions: { ...state.permissions, screen_recording: true },
-        };
+        if (options.requestError) throw new Error(options.requestError);
+        if (grantOnRequest) {
+          state = {
+            ...state,
+            permissions: { ...state.permissions, screen_recording: true },
+          };
+        }
         return state;
+      case "reopen_app":
+        return undefined;
       case "reload_settings":
         state = { ...state, settings_broken: false, settings_error: null };
         return state;
@@ -251,6 +260,182 @@ describe("desktop window", () => {
     allow.click();
     await tick();
     expect(calls.some((call) => call.command === "request_accessibility")).toBe(true);
+  });
+
+  it("keeps the Allow button useful after a refusal and shows the switch hint", async () => {
+    const { calls } = setup(
+      snapshot({
+        settings: settings({ screen: { enabled: true } }),
+        screen: { state: "needs_permission", reason: null, driver_problem: null },
+        permissions: {
+          accessibility: false,
+          screen_recording: false,
+          full_disk_access: true,
+        },
+      }),
+      [],
+      { grantOnRequest: false }
+    );
+    await tick();
+    expect(document.getElementById("panelHint").hidden).toBe(true);
+
+    document.querySelector('[data-action="allow_accessibility"]').click();
+    await tick();
+    expect(
+      calls.filter((call) => call.command === "request_accessibility").length
+    ).toBe(1);
+    const hint = document.getElementById("panelHint");
+    expect(hint.hidden).toBe(false);
+    expect(hint.textContent).toContain("Switch on tinyBot in the list");
+    expect(hint.textContent).toContain("turn it off and on again");
+
+    // macOS returns false silently after the first refusal; the button still
+    // asks again instead of doing nothing.
+    document.querySelector('[data-action="allow_accessibility"]').click();
+    await tick();
+    expect(
+      calls.filter((call) => call.command === "request_accessibility").length
+    ).toBe(2);
+  });
+
+  it("offers Reopen tinyBot for Screen Recording only after returning still off", async () => {
+    const { calls } = setup(
+      snapshot({
+        settings: settings({ screen: { enabled: true } }),
+        screen: { state: "needs_permission", reason: null, driver_problem: null },
+        permissions: {
+          accessibility: true,
+          screen_recording: false,
+          full_disk_access: true,
+        },
+      }),
+      [],
+      { grantOnRequest: false }
+    );
+    await tick();
+    document.getElementById("tile-screen").click();
+    const allow = document.querySelector('[data-focus-key="allow-screen-recording"]');
+    expect(allow).toBeTruthy();
+    allow.click();
+    await tick();
+    const detail = document.getElementById("detailBody");
+    expect(detail.textContent).toContain("Switch on tinyBot in the list");
+    expect(detail.textContent).toContain("turn it off and on again");
+    expect(detail.textContent).not.toContain("reopen tinyBot");
+    expect(document.querySelector('[data-focus-key="reopen-allow-screen-recording"]')).toBeNull();
+
+    window.dispatchEvent(new Event("focus"));
+    await tick();
+    await tick();
+    expect(detail.textContent).toContain("reopen tinyBot");
+    expect(detail.textContent).not.toContain("turn it off and on again");
+    expect(document.getElementById("panelHint").textContent).toContain("reopen tinyBot");
+    const reopen = document.querySelector('[data-focus-key="reopen-allow-screen-recording"]');
+    expect(reopen).toBeTruthy();
+    reopen.click();
+    await tick();
+    expect(calls.some((call) => call.command === "reopen_app")).toBe(true);
+  });
+
+  it("turns the panel green again when the window returns with both permissions on", async () => {
+    const granted = snapshot({
+      settings: settings({ screen: { enabled: true } }),
+      screen: { state: "ready", reason: null, driver_problem: null },
+      permissions: {
+        accessibility: true,
+        screen_recording: true,
+        full_disk_access: true,
+      },
+    });
+    const { setState } = setup(
+      snapshot({
+        settings: settings({ screen: { enabled: true } }),
+        screen: { state: "needs_permission", reason: null, driver_problem: null },
+        permissions: {
+          accessibility: true,
+          screen_recording: false,
+          full_disk_access: true,
+        },
+      }),
+      [],
+      { grantOnRequest: false }
+    );
+    await tick();
+    document.querySelector('[data-action="allow_screen_recording"]').click();
+    await tick();
+    expect(document.getElementById("panelHint").hidden).toBe(false);
+
+    setState(granted);
+    window.dispatchEvent(new Event("focus"));
+    await tick();
+    await tick();
+    expect(document.getElementById("panel").dataset.tone).toBe("mint");
+    expect(document.getElementById("panelHint")).toBeNull();
+    expect(document.querySelector('[data-action="allow_screen_recording"]')).toBeNull();
+  });
+
+  it("shows a plain error when System Settings cannot be opened", async () => {
+    const message =
+      "Could not open System Settings. Open System Settings → Privacy & Security → Screen Recording yourself.";
+    setup(
+      snapshot({
+        settings: settings({ screen: { enabled: true } }),
+        screen: { state: "needs_permission", reason: null, driver_problem: null },
+        permissions: {
+          accessibility: true,
+          screen_recording: false,
+          full_disk_access: true,
+        },
+      }),
+      [],
+      { grantOnRequest: false, requestError: message }
+    );
+    await tick();
+    document.querySelector('[data-action="allow_screen_recording"]').click();
+    await tick();
+    const toast = document.getElementById("globalMessage");
+    expect(toast.hidden).toBe(false);
+    expect(document.getElementById("globalMessageText").textContent).toContain(
+      "Privacy & Security → Screen Recording"
+    );
+  });
+
+  it("marks Files Limited when Full Disk Access is off and opens its row", async () => {
+    const { app, setState } = setup(
+      snapshot({
+        permissions: {
+          accessibility: true,
+          screen_recording: true,
+          full_disk_access: false,
+        },
+      })
+    );
+    await tick();
+    const tile = document.getElementById("tile-files");
+    expect(document.getElementById("tile-files-state").textContent).toBe("Limited");
+    expect(tile.className).toContain("warn");
+    expect(tile.getAttribute("aria-label")).toBe("Files: Limited");
+    tile.click();
+    const body = document.getElementById("detailBody");
+    expect(body.textContent).toContain("Full Disk Access is off");
+    expect(body.textContent).toContain("Desktop, Documents and Mail");
+    const open = body.querySelector('[data-focus-key="open-fda"]');
+    expect(open).toBeTruthy();
+    expect(open.textContent).toBe("Open System Settings");
+
+    setState(
+      snapshot({
+        permissions: {
+          accessibility: true,
+          screen_recording: true,
+          full_disk_access: true,
+        },
+      })
+    );
+    await app.refresh();
+    await tick();
+    expect(document.getElementById("tile-files-state").textContent).toBe("2 blocked");
+    expect(tile.className).not.toContain("warn");
   });
 
   it("shows activity in plain words with an expandable error", async () => {

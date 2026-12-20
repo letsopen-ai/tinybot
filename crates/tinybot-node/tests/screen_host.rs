@@ -123,6 +123,13 @@ impl PermissionRequester for FakeRequester {
         Ok(())
     }
 
+    fn open_permission_settings(
+        &self,
+        _kind: tinybot_node::screen::PermissionKind,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
     fn reopen_app(&self) -> Result<(), String> {
         Ok(())
     }
@@ -865,7 +872,7 @@ async fn missing_permission_reports_needs_permission_and_restarts_after_grant() 
         line.starts_with("check_permissions accessibility=false screen_recording=false")
     }));
 
-    let after_request = env.host.request_permissions();
+    let after_request = env.host.request_permissions().expect("request permissions");
     assert!(!after_request.all_granted());
     assert_eq!(requester.request_counts(), (1, 1));
     assert_eq!(env.host.status().state, ScreenState::NeedsPermission);
@@ -904,7 +911,7 @@ async fn request_permissions_restarts_generation_when_explicit_prompt_grants() {
     fs::remove_file(env.control_dir.join("permissions_missing"))
         .expect("remove permission trigger");
     requester.grant_on_request.store(true, Ordering::SeqCst);
-    let granted = env.host.request_permissions();
+    let granted = env.host.request_permissions().expect("request permissions");
     assert!(granted.all_granted());
     assert_eq!(requester.request_counts(), (1, 1));
 

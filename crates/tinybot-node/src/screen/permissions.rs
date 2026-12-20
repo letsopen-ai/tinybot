@@ -79,6 +79,8 @@ pub trait PermissionRequester: Send + Sync {
     fn request_screen_recording(&self) -> PermissionsSnapshot;
     /// Opens System Settings at Privacy & Security > Full Disk Access.
     fn open_full_disk_access_settings(&self) -> Result<(), String>;
+    /// Opens System Settings at the page for one screen permission.
+    fn open_permission_settings(&self, kind: PermissionKind) -> Result<(), String>;
     /// Reopens the app so macOS can apply a permission change that needs a
     /// fresh process.
     fn reopen_app(&self) -> Result<(), String>;
@@ -102,6 +104,10 @@ impl PermissionRequester for SystemPermissionRequester {
 
     fn open_full_disk_access_settings(&self) -> Result<(), String> {
         platform::open_full_disk_access_settings()
+    }
+
+    fn open_permission_settings(&self, kind: PermissionKind) -> Result<(), String> {
+        platform::open_permission_settings(kind)
     }
 
     fn reopen_app(&self) -> Result<(), String> {
@@ -207,14 +213,35 @@ mod platform {
     }
 
     pub(super) fn open_full_disk_access_settings() -> Result<(), String> {
+        open_privacy_pane("Privacy_AllFiles", "Full Disk Access")
+    }
+
+    pub(super) fn open_permission_settings(kind: super::PermissionKind) -> Result<(), String> {
+        let (pane, label) = match kind {
+            super::PermissionKind::Accessibility => ("Privacy_Accessibility", "Accessibility"),
+            super::PermissionKind::ScreenRecording => ("Privacy_ScreenCapture", "Screen Recording"),
+        };
+        open_privacy_pane(pane, label)
+    }
+
+    /// Opens a Privacy & Security pane. Every settings request uses this one
+    /// helper so a failure always names the page to open by hand.
+    fn open_privacy_pane(pane: &str, label: &str) -> Result<(), String> {
+        let url = format!("x-apple.systempreferences:com.apple.preference.security?{pane}");
         let status = Command::new("/usr/bin/open")
-            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+            .arg(&url)
             .status()
-            .map_err(|err| format!("Could not open System Settings: {err}. Open System Settings → Privacy & Security → Full Disk Access yourself."))?;
+            .map_err(|err| {
+                format!(
+                    "Could not open System Settings: {err}. Open System Settings → Privacy & Security → {label} yourself."
+                )
+            })?;
         if status.success() {
             Ok(())
         } else {
-            Err("Could not open System Settings. Open System Settings → Privacy & Security → Full Disk Access yourself.".to_string())
+            Err(format!(
+                "Could not open System Settings. Open System Settings → Privacy & Security → {label} yourself."
+            ))
         }
     }
 
@@ -294,6 +321,9 @@ mod platform {
     }
 
     pub(super) fn request_screen_recording() -> PermissionsSnapshot {
+        // Apple's CoreGraphics header (CGWindow.h): this prompts only while
+        // macOS has no recorded answer. A previously denied process is not
+        // re-prompted, so the caller must offer System Settings instead.
         unsafe {
             let _ = CGRequestScreenCaptureAccess();
         }
@@ -318,6 +348,10 @@ mod platform {
     }
 
     pub(super) fn open_full_disk_access_settings() -> Result<(), String> {
+        Ok(())
+    }
+
+    pub(super) fn open_permission_settings(_kind: super::PermissionKind) -> Result<(), String> {
         Ok(())
     }
 

@@ -201,6 +201,14 @@ select:focus-visible,
   padding-top: 18px;
 }
 
+.now .panelActions .panelHint {
+  margin-top: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  opacity: 0.88;
+}
+
 .panelBtn {
   display: flex;
   align-items: center;
@@ -755,6 +763,16 @@ h3 {
 .fix .btn:hover:not(:disabled) {
   filter: none;
   background: color-mix(in srgb, var(--paper) 86%, var(--frost));
+}
+
+.permBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.permBlock .hint {
+  margin-top: 0;
 }
 
 .permRow {

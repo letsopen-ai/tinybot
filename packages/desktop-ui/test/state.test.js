@@ -166,10 +166,47 @@ describe("left panel state", () => {
       })
     );
     expect(panel.tone).toBe("mint");
+    expect(panel.headline).toBe("Bots can use this Mac.");
     expect(tileStatus(
       snapshot({ permissions: { accessibility: true, screen_recording: true, full_disk_access: false } }),
       "files"
-    )).toBe("2 blocked");
+    )).toBe("Limited");
+    expect(tileTone(
+      snapshot({ permissions: { accessibility: true, screen_recording: true, full_disk_access: false } }),
+      "files"
+    )).toBe("warn");
+  });
+
+  it("keeps Files Limited from outranking off, stopped or connection states", () => {
+    const limited = (overrides = {}) =>
+      snapshot({
+        permissions: { accessibility: true, screen_recording: true, full_disk_access: false },
+        ...overrides,
+      });
+    expect(tileStatus(limited(), "files")).toBe("Limited");
+    expect(tileStatus(limited({ settings: settings({ files: { enabled: false, deny: [] } }) }), "files")).toBe("Off");
+    expect(tileTone(limited({ settings: settings({ files: { enabled: false, deny: [] } }) }), "files")).toBe("off");
+    expect(tileTone(limited({ paired: false }), "files")).toBe("neutral");
+    expect(tileTone(limited({ paused: true }), "files")).toBe("neutral");
+    expect(tileTone(limited({ connected: false }), "files")).toBe("neutral");
+    expect(tileTone(limited({ key_status: "unavailable" }), "files")).toBe("neutral");
+    expect(tileTone(limited({ settings_broken: true }), "files")).toBe("neutral");
+    expect(tileTone(limited({ show_full_disk_access_step: true }), "files")).toBe("neutral");
+
+    const granted = snapshot({
+      permissions: { accessibility: true, screen_recording: true, full_disk_access: true },
+    });
+    expect(tileStatus(granted, "files")).toBe("2 blocked");
+    expect(tileTone(granted, "files")).toBe("on");
+    expect(
+      tileStatus(
+        snapshot({
+          is_macos: false,
+          permissions: { accessibility: false, screen_recording: false, full_disk_access: false },
+        }),
+        "files"
+      )
+    ).toBe("2 blocked");
   });
 
   it("says which bot is using the Mac", () => {
