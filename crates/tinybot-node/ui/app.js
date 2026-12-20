@@ -426,6 +426,9 @@ export function createApp(options = {}) {
     $("panel").dataset.tone = panel.tone;
     setText($("panelHeadline"), panel.headline);
     setText($("panelBody"), panel.body);
+    // The plush hero is drawn for the emerald pane only, so it can never sit on
+    // an apricot or honey warning colour as a hard green rectangle.
+    $("panelHero").hidden = panel.tone !== "mint";
 
     const signature = JSON.stringify({ actions: panel.actions, hint, showReopen });
     if (signature !== panelActionsSignature) {
@@ -1371,7 +1374,6 @@ export function createApp(options = {}) {
     for (const host of doc.querySelectorAll("[data-icon]")) {
       host.appendChild(createIcon(doc, host.dataset.icon, 22));
     }
-    putIcon($("settingsBtn"), "settings", 18);
     putIcon($("backBtn"), "back", 20);
     putIcon($("settingsBackBtn"), "back", 20);
     bindEvents();

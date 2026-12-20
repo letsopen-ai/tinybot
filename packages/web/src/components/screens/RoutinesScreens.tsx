@@ -3,7 +3,8 @@ import type { ApiRoutine, ApiRoutineSchedule } from "@tinybot/protocol";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import { getActiveBot } from "@/lib/store";
-import { Icon } from "../Icon";
+import { ChromeIcon } from "../Art";
+import { MascotMoment } from "../BotBits";
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
 const WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
@@ -156,15 +157,17 @@ export function RoutinesScreen({ botId }: { botId?: string }) {
           className="pill primary wide routineNew"
           onPress={() => store.openScreen({ name: "routineEdit", botId: bot.id })}
         >
-          <Icon name="plus" size={18} />
+          <ChromeIcon name="plus" size={24} />
           New routine for {bot.name}
         </Button>
       ) : null}
 
       {bot && routines.length === 0 ? (
-        <div className="notice">
-          No routines for {bot.name} yet. Create one for a one-off reminder or a repeating task.
-        </div>
+        <MascotMoment
+          bot={bot}
+          title={`No routines for ${bot.name} yet.`}
+          body="Create one for a one-off reminder or a task that repeats on a schedule."
+        />
       ) : null}
 
       <div className="routineList">

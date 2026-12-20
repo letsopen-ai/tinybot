@@ -11,7 +11,7 @@ import {
 } from "@/lib/api";
 import { getActiveBot, getActiveSession } from "@/lib/store";
 import { BOT_THEMES, getBotTheme, type BotThemeToken } from "@/lib/theme";
-import { Stamp } from "./BotBits";
+import { MascotMoment, Stamp } from "./BotBits";
 import { ChromeIcon, type ChromeIconName } from "./Art";
 import { Identity } from "./Brand";
 import { Icon } from "./Icon";
@@ -736,7 +736,13 @@ export function LiveMemoryScreen() {
       </Button>
 
       <h3>Saved memories</h3>
-      {memories.length === 0 ? <p>No saved memories yet.</p> : null}
+      {memories.length === 0 ? (
+        <MascotMoment
+          bot={bot}
+          title="No saved memories yet."
+          body={`Save a preference or fact and ${bot.name} keeps it for later chats.`}
+        />
+      ) : null}
       {memories.map((memory) => (
         <LiveMemoryRow key={memory.id} memory={memory} botName={bot.name} />
       ))}
@@ -1217,9 +1223,10 @@ export function LiveCloudScreen({ connectionId }: { connectionId: CloudConnectio
   return (
     <>
       <div className="row">
-        <span className="tile">
-          <Icon name={connectionId === "gateway" ? "model" : "link"} size={21} />
-        </span>
+        <ChromeIcon
+          name={connectionId === "gateway" ? "model" : "connectors"}
+          size={40}
+        />
         <span className="grow">
           <b>{statusOf(connection)}</b>
           <small>
@@ -1253,38 +1260,19 @@ export function LiveCloudScreen({ connectionId }: { connectionId: CloudConnectio
 }
 
 function SettingsRowLive({
-  icon,
   chrome,
   title,
   sub,
   onPress,
 }: {
-  icon:
-    | "memory"
-    | "model"
-    | "screen"
-    | "theme"
-    | "link"
-    | "chat"
-    | "plus"
-    | "clock"
-    | "note"
-    | "up"
-    | "bell";
-  chrome?: ChromeIconName;
+  chrome: ChromeIconName;
   title: string;
   sub?: string;
   onPress: () => void;
 }) {
   return (
     <button type="button" className="row" onClick={onPress}>
-      {chrome ? (
-        <ChromeIcon name={chrome} size={40} />
-      ) : (
-        <span className="tile">
-          <Icon name={icon} size={21} />
-        </span>
-      )}
+      <ChromeIcon name={chrome} size={40} />
       <span className="grow">
         <b>{title}</b>
         {sub ? <small>{sub}</small> : null}
@@ -1306,7 +1294,6 @@ export function LiveSettingsScreen() {
       <p>Manage {bot.name} and your computers.</p>
       {state.memoriesAvailable !== false ? (
         <SettingsRowLive
-          icon="memory"
           chrome="memory"
           title="Memory"
           sub={bot.autoMemory ? "Automatic memory on" : "Automatic memory off"}
@@ -1314,7 +1301,7 @@ export function LiveSettingsScreen() {
         />
       ) : null}
       <SettingsRowLive
-        icon="model"
+        chrome="model"
         title="Model"
         sub={
           bot.modelSet === false || !model
@@ -1324,7 +1311,6 @@ export function LiveSettingsScreen() {
         onPress={() => store.openScreen({ name: "model" })}
       />
       <SettingsRowLive
-        icon="screen"
         chrome="computers"
         title="Computers"
         sub={
@@ -1335,61 +1321,55 @@ export function LiveSettingsScreen() {
         onPress={() => store.openScreen({ name: "computers" })}
       />
       <SettingsRowLive
-        icon="link"
         chrome="connectors"
         title="Connectors"
         sub={`${state.connectors?.length ?? 0} configured`}
         onPress={() => store.openScreen({ name: "connectors" })}
       />
       <SettingsRowLive
-        icon="theme"
+        chrome="theme"
         title="Theme"
         sub={theme.label}
         onPress={() => store.openScreen({ name: "theme" })}
       />
       <SettingsRowLive
-        icon="bell"
         chrome="settings"
         title="Notifications"
         sub="Approval alerts on this device"
         onPress={() => store.openScreen({ name: "notifications" })}
       />
       <SettingsRowLive
-        icon="clock"
         chrome="routines"
         title="Routines"
         sub={`Scheduled tasks for ${bot.name}`}
         onPress={() => store.openScreen({ name: "routines", botId: bot.id })}
       />
       <SettingsRowLive
-        icon="model"
         chrome="usage"
         title="Usage"
         sub="Today, 7 days and 30 days of tokens"
         onPress={() => store.openScreen({ name: "usage" })}
       />
       <SettingsRowLive
-        icon="up"
         chrome="files"
         title="Export data"
         sub="Download chats, memories, routines, notes and bot settings"
         onPress={() => store.openScreen({ name: "export" })}
       />
       <SettingsRowLive
-        icon="chat"
+        chrome="chat"
         title="Chat"
         sub={`Rename or delete “${session.title}”`}
         onPress={() => store.openScreen({ name: "session" })}
       />
       <SettingsRowLive
-        icon="link"
         chrome="permissions"
         title="Devices"
         sub="Invite a device, remove one, or sign out"
         onPress={() => store.openScreen({ name: "devices" })}
       />
       <SettingsRowLive
-        icon="plus"
+        chrome="plus"
         title="New bot"
         sub="Create another bot with its own colour and model"
         onPress={() => store.openScreen({ name: "createBot" })}

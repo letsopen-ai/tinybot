@@ -11,7 +11,7 @@ import {
 import { getActiveBot, getBot, getBotComputers } from "@/lib/store";
 import { BotCard } from "../BotCard";
 import { ChromeIcon, type ChromeIconName } from "../Art";
-import { Stamp, UsageMarks } from "../BotBits";
+import { MascotMoment, Stamp, UsageMarks } from "../BotBits";
 import { Icon } from "../Icon";
 
 export function BotsSheetBody() {
@@ -26,7 +26,7 @@ export function BotsSheetBody() {
       </div>
       {state.mode === "live" ? (
         <Button className="pill primary wide" onPress={() => store.openScreen({ name: "createBot" })}>
-          <Icon name="plus" size={18} />
+          <ChromeIcon name="plus" size={24} />
           New bot
         </Button>
       ) : null}
@@ -71,6 +71,14 @@ export function ConnectionsScreen({ forBotId }: { forBotId?: string }) {
             Pinned for {bot.name}: <b>{pinned.name}</b>
           </span>
         </div>
+      ) : null}
+
+      {list.length === 0 && !bot ? (
+        <MascotMoment
+          family
+          title="No computers paired yet."
+          body="Install tinybots on a Mac and pair it with a one-time code. Your bots can then use it from any chat."
+        />
       ) : null}
 
       {list.map((machine) => {
@@ -147,7 +155,7 @@ export function ConnectionsScreen({ forBotId }: { forBotId?: string }) {
           className="pill primary wide"
           onPress={() => store.openScreen({ name: "pair" })}
         >
-          <Icon name="plus" size={18} />
+          <ChromeIcon name="plus" size={24} />
           Add computer
         </Button>
       )}
@@ -339,7 +347,13 @@ export function MachineNotesScreen({ machineId }: { machineId: string }) {
         Agents with access to this computer can read and add notes here. Keep credentials out of
         notes.
       </p>
-      {machine.notes.length === 0 ? <p>No notes yet.</p> : null}
+      {machine.notes.length === 0 ? (
+        <MascotMoment
+          bot={bot}
+          title="No notes yet."
+          body={`Notes help ${bot.name} remember what this computer is for.`}
+        />
+      ) : null}
       {machine.notes.map((note) => {
         const author = state.bots.find((candidate) => candidate.id === note.authorBotId);
         return (

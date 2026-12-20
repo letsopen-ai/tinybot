@@ -1,6 +1,12 @@
 /**
  * Raster brand art: liquid-chrome category icons (40–56px and up) and the
  * five shaggy-plush action poses. Tiny utility glyphs stay in Icon.tsx.
+ *
+ * The chrome set is alpha-transparent WebP in two tones. Set 1–3 cover the app
+ * sections; Set 4 adds theme, model, chat and plus for settings rows, chat
+ * cards and add buttons. Only use these icons from 24px up, where the liquid
+ * chrome detail reads; every smaller inline glyph (chevrons, close, check,
+ * send, pause/stop/play, more) stays a crisp monochrome SVG.
  */
 import { cn } from "@/lib/utils";
 
@@ -16,7 +22,11 @@ export type ChromeIconName =
   | "notes"
   | "connectors"
   | "settings"
-  | "usage";
+  | "usage"
+  | "theme"
+  | "model"
+  | "chat"
+  | "plus";
 
 export function ChromeIcon({
   name,
