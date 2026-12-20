@@ -39,8 +39,8 @@ tool list.
 | Platform | Assets used | What the driver offers | Limits |
 | --- | --- | --- | --- |
 | macOS arm64 | `darwin-arm64.tar.gz`, `ee6566…89a3` | Embedded daemon inside the app, TCC attributed to tinyBot, Accessibility and Screen Recording checks, `permissions status`, screen capture, background input, overlay | Needs a stable signature for TCC; unchanged by this pull request |
-| Windows x86_64 | `windows-x86_64.zip`, `196df9…506d` | `serve --embedded` daemon over a named pipe, `mcp --embedded` stdio proxy, the same MCP tool list, `doctor`, `list-tools`, screen capture and background input in the signed-in desktop session | An elevated or UWP target needs a High-IL daemon and is out of scope; the reserved `cua-driver-uia` helper is not bundled or connected; no per-app permission flow |
-| Linux x86_64 preview | `linux-x86_64.tar.gz`, `e4d88e…3c3e` | The same embedded daemon, MCP proxy and tool list on X11, `doctor` reports the display server and AT-SPI bus | Wayland capture needs the upstream GNOME Shell helper, which this preview does not install; no per-app permission flow |
+| Windows x86_64 | `windows-x86_64.zip`, `196df9…506d` | `serve --embedded` daemon over a named pipe, `mcp --embedded` stdio proxy, the platform's MCP tool surface (63 tools on the Windows runner), `doctor`, `list-tools`, screen capture and background input in the signed-in desktop session | An elevated or UWP target needs a High-IL daemon and is out of scope; the reserved `cua-driver-uia` helper is not bundled or connected; no per-app permission flow |
+| Linux x86_64 preview | `linux-x86_64.tar.gz`, `e4d88e…3c3e` | The same embedded daemon, MCP proxy and platform tool surface on X11 (66 tools on the Linux runner), `doctor` reports the display server and AT-SPI bus | Wayland capture needs the upstream GNOME Shell helper, which this preview does not install; no per-app permission flow |
 
 The packaged driver files are pinned by SHA-256 as well: `cua-driver.exe`,
 `cua_driver_sdk.dll` and `cua-cursor-theme.exe` on Windows, and `cua-driver`,
@@ -67,13 +67,25 @@ The Windows self-check covers the installed binary, the Credential Manager, the
 bundled driver digest, version and tool list, and the checked Windows session
 state. The Linux self-check runs under `dbus-run-session` with a
 `gnome-keyring` Secret Service and covers the same items plus the checked X11
-state.
+state. On the hosted runners the reports showed:
+
+- Windows: `tinyBot.exe`, the Windows Credential Manager answered, the
+  `cua-driver.exe` digest matched, the driver reported 0.77.1 and listed 63
+  tools, and the desktop-session probe passed.
+- Linux: `tinybot-node`, the Secret Service answered, the `cua-driver` digest
+  matched, the driver reported 0.77.1 and listed 66 tools, and the session was
+  reported as having no X11 display, so screen control was offered as
+  unavailable while Files and Commands stayed on.
+
+The local rehearsal (`pnpm run rehearse`) also passes all twelve steps on macOS
+with this branch.
 
 ## What only a real computer can show
 
-- **Windows screen control.** A hosted runner has no signed-in desktop. The
-  self-check reports the session honestly, but one screenshot and one click on
-  a real Windows PC still need checking, along with the High-IL limitation.
+- **Windows screen control.** The runner's session probe can pass, but a hosted
+  runner cannot show that capture and input reach a real desktop. One screenshot
+  and one click on a real Windows PC still need checking, along with the High-IL
+  limitation.
 - **Linux X11 screen control.** The runner is headless, so the Screen tile is
   expected to say it is unavailable. The upstream `doctor` command on a real X11
   desktop is the right manual check.

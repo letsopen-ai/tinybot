@@ -95,9 +95,10 @@ Recording or Full Disk Access rows and no macOS first-run guide.
 ## What a hosted runner does not prove
 
 The Windows CI job builds the installer, installs it for the runner's user,
-runs the self-check and runs the pairing path against a loopback fake Hub. It
-cannot show a signed-in desktop, so it cannot prove that screen capture or
-input works on your PC. After installing on a real computer:
+runs the self-check and runs the pairing path against a loopback fake Hub. Its
+session probe can pass, but it cannot show that capture and input reach a real
+desktop, so it cannot prove screen control works on your PC. After installing on
+a real computer:
 
 1. Pair the computer in the tinyBot web app.
 2. Open **Screen**, turn it on and check that the tile reaches **On**.
