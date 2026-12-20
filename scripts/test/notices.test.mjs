@@ -1,17 +1,25 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 
 import {
   ALLOWED_LICENSES,
+  assertEveryPackageHasFullText,
   assertEveryPackageHasText,
+  assertMplSourceLinks,
   checkLicenseAllowed,
   checkStore,
   extractNoticePackages,
   extractNoticeTextUsers,
+  licenseExpressionHasFullText,
   licenseIds,
   listStoreEntries,
+  mplSourceRow,
   noticeHasMissingText,
 } from "../notices.mjs";
+
+const ROOT = path.resolve(import.meta.dirname, "../..");
 
 test("SPDX expressions are reduced to license identifiers", () => {
   assert.deepEqual(licenseIds("(MIT OR Apache-2.0) AND Unicode-3.0"), [
@@ -150,5 +158,93 @@ test("a stale or unused store version is rejected", () => {
     assert.equal(checkStore([entry], { npm: new Set(["example 2.0.0"]) }), false);
   } finally {
     console.error = originalError;
+  }
+});
+
+test("a pointer-only objc2 license is rejected but the stored MIT text passes", () => {
+  const pointer = fs.readFileSync(
+    path.join(ROOT, "third-party-licenses/cargo/objc2@0.6.5/LICENSE.txt"),
+    "utf8",
+  );
+  const mit = fs.readFileSync(
+    path.join(ROOT, "third-party-licenses/cargo/objc2@0.6.5/LICENSE-MIT.txt"),
+    "utf8",
+  );
+  assert.equal(licenseExpressionHasFullText("MIT", pointer), false);
+  assert.equal(licenseExpressionHasFullText("MIT", mit), true);
+  assert.equal(licenseExpressionHasFullText("Zlib OR Apache-2.0 OR MIT", mit), true);
+
+  const content = `## Packages
+
+- \`objc2 0.6.5\` — \`MIT\`
+
+## License texts
+
+### License text 1
+
+Used by:
+- \`objc2 0.6.5\`
+
+\`\`\`text
+${pointer.trim()}
+\`\`\`
+`;
+  const originalError = console.error;
+  console.error = () => {};
+  try {
+    assert.equal(
+      assertEveryPackageHasFullText(
+        content,
+        [{ key: "objc2 0.6.5", license: "MIT" }],
+        "test notices",
+      ),
+      false,
+    );
+  } finally {
+    console.error = originalError;
+  }
+});
+
+test("MPL-2.0 packages need a source link for their exact version", () => {
+  const entry = { key: "cssparser 0.38.0", license: "MPL-2.0" };
+  const row = mplSourceRow("cargo", entry.key);
+  assert.equal(row.page, "https://crates.io/crates/cssparser/0.38.0");
+  assert.equal(
+    row.archive,
+    "https://static.crates.io/crates/cssparser/cssparser-0.38.0.crate",
+  );
+  const content = `## Source for MPL-2.0 packages
+
+The MPL-2.0 packages below are used unmodified. The source for each exact version is available from:
+
+- \`cssparser 0.38.0\` — ${row.page} (crate archive: ${row.archive})
+`;
+  assert.equal(assertMplSourceLinks(content, [entry], "test notices", "cargo"), true);
+  const wrongVersion = content.replaceAll("0.38.0", "0.41.0");
+  const originalError = console.error;
+  console.error = () => {};
+  try {
+    assert.equal(
+      assertMplSourceLinks(wrongVersion, [entry], "test notices", "cargo"),
+      false,
+    );
+  } finally {
+    console.error = originalError;
+  }
+});
+
+test("all committed notices have full texts and exact MPL source links", () => {
+  const notices = [
+    ["crates/tinybot-node/THIRD_PARTY_NOTICES.md", "cargo"],
+    ["crates/tinybot-node/packaging/windows/THIRD_PARTY_NOTICES.md", "cargo"],
+    ["crates/tinybot-node/packaging/linux/THIRD_PARTY_NOTICES.md", "cargo"],
+    ["packages/web/THIRD_PARTY_NOTICES.md", "npm"],
+    ["packages/cloud/THIRD_PARTY_NOTICES.md", "npm"],
+  ];
+  for (const [relative, ecosystem] of notices) {
+    const content = fs.readFileSync(path.join(ROOT, relative), "utf8");
+    const entries = extractNoticePackages(content);
+    assert.equal(assertEveryPackageHasFullText(content, entries, relative), true, relative);
+    assert.equal(assertMplSourceLinks(content, entries, relative, ecosystem), true, relative);
   }
 });

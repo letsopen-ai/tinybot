@@ -76,7 +76,7 @@ const ALLOWED_LICENSES = new Set([
 const LICENSE_OBLIGATIONS = new Map([
   [
     "MPL-2.0",
-    "MPL-2.0 is file-level copyleft. Ship the source of the exact MPL-covered version, keep this notice and the license text with the apps, and keep changes to MPL-covered files under MPL-2.0. tinyBot's own code and the other components do not have to be MPL-licensed.",
+    "MPL-2.0 is file-level copyleft. We use these packages unmodified and tell recipients where to obtain the source of each exact version in the source list below. Keep this notice and the license text with the apps, and keep any future changes to MPL-covered files under MPL-2.0. tinyBot's own code and the other components do not have to be MPL-licensed.",
   ],
   [
     "CC-BY-4.0",
@@ -597,7 +597,7 @@ function nodeLicenseInfo(packages, index, storeIndex) {
       installed: installedTexts,
       storeIndex,
     });
-    out.push({ ...pkg, key, license, texts, store });
+    out.push({ ...pkg, ecosystem: "npm", key, license, texts, store });
   }
   return out;
 }
@@ -610,6 +610,15 @@ function cargoLicenseInfo(packages, storeIndex) {
       typeof cargo.license === "string" && cargo.license.trim()
         ? cargo.license.trim()
         : "NOASSERTION";
+    if (
+      licenseIds(license).includes("MPL-2.0") &&
+      cargo.source !== "registry+https://github.com/rust-lang/crates.io-index"
+    ) {
+      throw new Error(
+        `${packageKey(name, version)} is MPL-2.0 but does not come from the crates.io registry ` +
+          `(source: ${cargo.source ?? "local path"}). Remove the patch, git or path override first.`,
+      );
+    }
     const installedTexts = readLicenseTexts(
       dir,
       cargo.license_file ? [cargo.license_file] : [],
@@ -622,7 +631,16 @@ function cargoLicenseInfo(packages, storeIndex) {
       installed: installedTexts,
       storeIndex,
     });
-    return { name, version, key: packageKey(name, version), license, texts, store };
+    return {
+      name,
+      version,
+      ecosystem: "cargo",
+      source: cargo.source ?? null,
+      key: packageKey(name, version),
+      license,
+      texts,
+      store,
+    };
   });
 }
 
@@ -649,6 +667,145 @@ function licenseIds(expression) {
     ids.push(token);
   }
   return sortedUnique(ids);
+}
+
+// Distinctive phrases from the full texts of the licenses we accept. A file
+// that only points at a license (for example, "licensed under the MIT
+// license, see opensource.org") does not contain these phrases and is
+// rejected below.
+const LICENSE_TEXT_MARKERS = new Map([
+  [
+    "0BSD",
+    [
+      "permission to use, copy, modify, and/or distribute this software for any purpose",
+      "the software is provided",
+    ],
+  ],
+  [
+    "Apache-2.0",
+    [
+      "apache license",
+      "terms and conditions for use, reproduction, and distribution",
+    ],
+  ],
+  [
+    "BSD-2-Clause",
+    [
+      "redistribution and use in source and binary forms",
+      "this software is provided by the copyright holders",
+    ],
+  ],
+  [
+    "BSD-3-Clause",
+    ["redistribution and use in source and binary forms", "neither the name of"],
+  ],
+  [
+    "BSL-1.0",
+    [
+      "boost software license - version 1.0",
+      "permission is hereby granted, free of charge, to any person or organization",
+    ],
+  ],
+  ["CC0-1.0", ["cc0 1.0 universal", "statement of purpose"]],
+  ["CC-BY-4.0", ["attribution 4.0 international", "creative commons corporation"]],
+  [
+    "CDLA-Permissive-2.0",
+    [
+      "community data license agreement - permissive - version 2.0",
+      "data provider",
+    ],
+  ],
+  [
+    "ISC",
+    [
+      "permission to use, copy, modify, and/or distribute this software",
+      "the software is provided",
+    ],
+  ],
+  ["MIT", ["permission is hereby granted", "the software is provided"]],
+  ["MIT-0", ["permission is hereby granted", "the software is provided"]],
+  ["MPL-2.0", ["mozilla public license version 2.0", "1. definitions"]],
+  ["OFL-1.1", ["sil open font license version 1.1", "preamble"]],
+  ["Unicode-3.0", ["unicode license v3", "copyright and permission notice"]],
+  ["Unlicense", ["free and unencumbered software released into the public domain"]],
+  [
+    "Zlib",
+    [
+      "permission is granted to anyone to use this software",
+      "altered source versions must be plainly marked",
+    ],
+  ],
+]);
+
+function tokenizeLicenseExpression(expression) {
+  return String(expression ?? "")
+    .replace(/\//g, " OR ")
+    .replace(/([()])/g, " $1 ")
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function parseLicenseExpression(expression) {
+  const tokens = tokenizeLicenseExpression(expression);
+  let position = 0;
+
+  const parsePrimary = () => {
+    if (tokens[position] === "(") {
+      position += 1;
+      const node = parseOr();
+      if (tokens[position] === ")") position += 1;
+      return node;
+    }
+    const id = tokens[position];
+    position += 1;
+    if (!id) throw new Error(`could not read license expression: ${expression}`);
+    if (tokens[position] === "WITH") {
+      position += 2; // Skip WITH and the exception identifier.
+    }
+    return { id };
+  };
+
+  const parseAnd = () => {
+    let node = parsePrimary();
+    while (tokens[position] === "AND") {
+      position += 1;
+      node = { op: "and", left: node, right: parsePrimary() };
+    }
+    return node;
+  };
+
+  const parseOr = () => {
+    let node = parseAnd();
+    while (tokens[position] === "OR") {
+      position += 1;
+      node = { op: "or", left: node, right: parseAnd() };
+    }
+    return node;
+  };
+
+  return parseOr();
+}
+
+function textHasLicense(text, id) {
+  const markers = LICENSE_TEXT_MARKERS.get(id);
+  if (!markers) return false;
+  const flat = text.toLowerCase().replace(/\s+/g, " ");
+  return markers.every((phrase) => flat.includes(phrase.toLowerCase().replace(/\s+/g, " ")));
+}
+
+function licenseExpressionHasFullText(expression, text) {
+  let node;
+  try {
+    node = parseLicenseExpression(expression);
+  } catch {
+    return false;
+  }
+  const evaluate = (current) => {
+    if (current.id) return textHasLicense(text, current.id);
+    if (current.op === "and") return evaluate(current.left) && evaluate(current.right);
+    return evaluate(current.left) || evaluate(current.right);
+  };
+  return evaluate(node);
 }
 
 function checkLicenseAllowed(expression, label) {
@@ -682,6 +839,37 @@ function obligationRows(items) {
       packages: sortedUnique(packages),
       text: LICENSE_OBLIGATIONS.get(id),
     }));
+}
+
+function mplSourceRow(ecosystem, key) {
+  const [name, ...rest] = key.split(" ");
+  const version = rest.join(" ");
+  if (ecosystem === "cargo") {
+    return {
+      key,
+      page: `https://crates.io/crates/${name}/${version}`,
+      archive: `https://static.crates.io/crates/${name}/${name}-${version}.crate`,
+    };
+  }
+  if (ecosystem === "npm") {
+    const encoded = name.startsWith("@") ? name.replace("/", "%2F") : name;
+    return {
+      key,
+      page: `https://www.npmjs.com/package/${name}/v/${version}`,
+      archive: `https://registry.npmjs.org/${encoded}/${version}`,
+    };
+  }
+  return null;
+}
+
+function mplSourceRows(items) {
+  const rows = [];
+  for (const item of items) {
+    if (!licenseIds(item.license).includes("MPL-2.0")) continue;
+    const row = mplSourceRow(item.ecosystem, item.key);
+    if (row) rows.push({ ...row, label: item.label ?? `\`${item.key}\`` });
+  }
+  return rows.sort((a, b) => a.key.localeCompare(b.key, "en", { numeric: true }));
 }
 
 // ---------------------------------------------------------------------------
@@ -765,6 +953,19 @@ function renderPackageNotices({
     );
     for (const row of obligations) {
       lines.push(`- **${row.id}** (${row.packages.join(", ")}): ${row.text}`);
+    }
+    lines.push("");
+  }
+
+  const mplSources = mplSourceRows(items);
+  if (mplSources.length > 0) {
+    lines.push("## Source for MPL-2.0 packages", "");
+    lines.push(
+      "The MPL-2.0 packages below are used unmodified. The source for each exact version is available from:",
+      "",
+    );
+    for (const row of mplSources) {
+      lines.push(`- ${row.label} — ${row.page} (crate archive: ${row.archive})`);
     }
     lines.push("");
   }
@@ -919,22 +1120,74 @@ function extractNoticePackages(text) {
   return entries;
 }
 
-function extractNoticeTextUsers(text) {
+function extractNoticeTextBlocks(text) {
   const heading = "\n## License texts\n";
   const start = text.indexOf(heading);
   if (start < 0) return [];
-  const users = [];
   const blocks = text.slice(start + heading.length).split(/\n### License text \d+\n/).slice(1);
-  for (const block of blocks) {
+  return blocks.map((block) => {
     // The "Used by" list is the first paragraph of each text block. Splitting on
     // the first blank line avoids treating headings that occur inside a license
     // text as document structure.
-    const usedBy = block.split(/\n\s*\n/)[0];
+    const separator = block.indexOf("\n\n");
+    const usedBy = separator >= 0 ? block.slice(0, separator) : block;
+    const body = separator >= 0 ? block.slice(separator + 2) : "";
+    const users = [];
     for (const line of usedBy.split(/\r?\n/)) {
       if (line.startsWith("- ")) users.push(line.slice(2).trim());
     }
+    const fenced = body.match(/^(`{3,})text\n([\s\S]*)\n\1\s*$/);
+    return { users, text: fenced ? fenced[2] : body };
+  });
+}
+
+function extractNoticeTextUsers(text) {
+  return extractNoticeTextBlocks(text).flatMap((block) => block.users);
+}
+
+function noticeTextsByUser(text) {
+  const byUser = new Map();
+  for (const block of extractNoticeTextBlocks(text)) {
+    for (const user of block.users) {
+      byUser.set(user, `${byUser.get(user) ?? ""}\n${block.text}`);
+    }
   }
-  return users;
+  return byUser;
+}
+
+function assertEveryPackageHasFullText(content, entries, label) {
+  const byUser = noticeTextsByUser(content);
+  let ok = true;
+  for (const entry of entries) {
+    const text = byUser.get(`\`${entry.key}\``) ?? "";
+    if (!licenseExpressionHasFullText(entry.license, text)) {
+      console.error(`no full license text: ${label}: ${entry.key} (${entry.license})`);
+      ok = false;
+    }
+  }
+  return ok;
+}
+
+function assertMplSourceLinks(content, entries, label, ecosystem) {
+  const mpl = entries.filter((entry) => licenseIds(entry.license).includes("MPL-2.0"));
+  if (mpl.length === 0) return true;
+  let ok = true;
+  if (!content.includes("## Source for MPL-2.0 packages")) {
+    console.error(`missing MPL-2.0 source section: ${label}`);
+    ok = false;
+  }
+  if (!/used unmodified/i.test(content)) {
+    console.error(`MPL-2.0 packages are not stated to be used unmodified: ${label}`);
+    ok = false;
+  }
+  for (const entry of mpl) {
+    const row = mplSourceRow(ecosystem, entry.key);
+    if (!row || !content.includes(row.page) || !content.includes(row.archive)) {
+      console.error(`missing MPL-2.0 source link for the exact version: ${label}: ${entry.key}`);
+      ok = false;
+    }
+  }
+  return ok;
 }
 
 function noticeHasMissingText(text) {
@@ -1004,6 +1257,8 @@ function checkDesktop(platform, cargoKeys, storeEntries) {
     }
   }
   if (!assertEveryPackageHasText(content, entries, platform.notices)) ok = false;
+  if (!assertEveryPackageHasFullText(content, entries, platform.notices)) ok = false;
+  if (!assertMplSourceLinks(content, entries, platform.notices, "cargo")) ok = false;
   if (!checkLicenses(entries, platform.notices)) ok = false;
   if (noticeHasMissingText(content)) {
     console.error(`package without a bundled license text: ${platform.notices}`);
@@ -1066,6 +1321,8 @@ function checkOne(relative, expectedPackages, extraLabels, storeEntries) {
     }
   }
   if (!assertEveryPackageHasText(content, entries, relative)) ok = false;
+  if (!assertEveryPackageHasFullText(content, entries, relative)) ok = false;
+  if (!assertMplSourceLinks(content, entries, relative, "npm")) ok = false;
   if (!checkLicenses(entries, relative)) ok = false;
   if (noticeHasMissingText(content)) {
     console.error(`package without a bundled license text: ${relative}`);
@@ -1219,13 +1476,17 @@ if (invokedDirectly && CHECK) {
 export {
   ALLOWED_LICENSES,
   PLATFORMS,
+  assertEveryPackageHasFullText,
   assertEveryPackageHasText,
+  assertMplSourceLinks,
   checkLicenseAllowed,
   checkStore,
   extractNoticePackages,
   extractNoticeTextUsers,
+  licenseExpressionHasFullText,
   licenseIds,
   listStoreEntries,
+  mplSourceRow,
   noticeHasMissingText,
   packageKey,
 };

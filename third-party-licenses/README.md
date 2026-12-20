@@ -13,7 +13,15 @@ package the path is `npm/@scope/name@version`.
 
 If upstream declares a license but ships no text, the directory holds the
 standard SPDX text and `SOURCE.json` records the copyright holder that upstream
-states. No holder or year is added when upstream states none.
+states. No holder or year is added when upstream states none. A file that only
+points at a license, such as the objc2 `LICENSE.md`, is kept as provenance, but
+a second file holds the full license text that must travel with the app.
+
+`pnpm run notices:check` rejects a package whose only text is a pointer or a
+description. It checks the text against phrases from the declared license. It
+also rejects an MPL-2.0 package without a generated link to the exact source
+version, because MPL-2.0 section 3.2 requires telling binary recipients where to
+obtain that source.
 
 The store is keyed by version. When a package version changes, the old entry is
 stale and `pnpm run notices:check` fails until the notices and the store entry

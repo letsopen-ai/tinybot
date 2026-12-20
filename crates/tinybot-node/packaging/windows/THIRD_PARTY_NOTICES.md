@@ -348,8 +348,18 @@ The installed copies of the packages below contain no license file. Their texts 
 These licenses put conditions on distributing the apps. They are allowed only because the project can meet the conditions below.
 
 - **CDLA-Permissive-2.0** (`webpki-roots 0.26.11`, `webpki-roots 1.0.12`): CDLA-Permissive-2.0 permits use and redistribution of the data, but its notice and license must travel with redistributed copies. Keep this notice and the license text with the apps.
-- **MPL-2.0** (`cssparser 0.38.0`, `cssparser-macros 0.7.1`, `dtoa-short 0.3.5`, `option-ext 0.2.0`, `selectors 0.41.0`): MPL-2.0 is file-level copyleft. Ship the source of the exact MPL-covered version, keep this notice and the license text with the apps, and keep changes to MPL-covered files under MPL-2.0. tinyBot's own code and the other components do not have to be MPL-licensed.
+- **MPL-2.0** (`cssparser 0.38.0`, `cssparser-macros 0.7.1`, `dtoa-short 0.3.5`, `option-ext 0.2.0`, `selectors 0.41.0`): MPL-2.0 is file-level copyleft. We use these packages unmodified and tell recipients where to obtain the source of each exact version in the source list below. Keep this notice and the license text with the apps, and keep any future changes to MPL-covered files under MPL-2.0. tinyBot's own code and the other components do not have to be MPL-licensed.
 - **OFL-1.1** (Plus Jakarta Sans font): OFL-1.1 allows bundling and embedding the font in the apps. Keep the license with the font, do not sell the font on its own, and do not use a Reserved Font Name for a modified version.
+
+## Source for MPL-2.0 packages
+
+The MPL-2.0 packages below are used unmodified. The source for each exact version is available from:
+
+- `cssparser 0.38.0` — https://crates.io/crates/cssparser/0.38.0 (crate archive: https://static.crates.io/crates/cssparser/cssparser-0.38.0.crate)
+- `cssparser-macros 0.7.1` — https://crates.io/crates/cssparser-macros/0.7.1 (crate archive: https://static.crates.io/crates/cssparser-macros/cssparser-macros-0.7.1.crate)
+- `dtoa-short 0.3.5` — https://crates.io/crates/dtoa-short/0.3.5 (crate archive: https://static.crates.io/crates/dtoa-short/dtoa-short-0.3.5.crate)
+- `option-ext 0.2.0` — https://crates.io/crates/option-ext/0.2.0 (crate archive: https://static.crates.io/crates/option-ext/option-ext-0.2.0.crate)
+- `selectors 0.41.0` — https://crates.io/crates/selectors/0.41.0 (crate archive: https://static.crates.io/crates/selectors/selectors-0.41.0.crate)
 
 ## License texts
 

@@ -5,6 +5,12 @@
       "file": "LICENSE.txt",
       "url": "https://github.com/madsmtm/objc2/blob/d7d2fa23ceaa5e6096c923b081040e5d81b3b9df/LICENSE.md",
       "ref": "d7d2fa23ceaa5e6096c923b081040e5d81b3b9df"
+    },
+    {
+      "file": "LICENSE-MIT.txt",
+      "url": "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-MIT.txt",
+      "ref": "commit ee9a7ada2131f5944b8750428e265c15632f2a19"
     }
-  ]
+  ],
+  "note": "Upstream licenses this crate under MIT. The pinned LICENSE.md only points to the license texts and has no copyright line. The full MIT text and 'Copyright 2026 Mads Marquart' are copied from upstream LICENSE-MIT.txt at commit ee9a7ada2131f5944b8750428e265c15632f2a19; the 0.6.5 crate authors field names Mads Marquart. An older LICENSE.txt in the repository named Steven Sheldon (tag objc2-0.5.2)."
 }
