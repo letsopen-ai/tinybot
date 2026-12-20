@@ -1,4 +1,5 @@
 import type { Env } from "../env";
+import { readOptionalJsonBody } from "../http/optional-json";
 import { jsonError, jsonResponse } from "../http/security";
 import {
   randomBase64Url,
@@ -6,6 +7,7 @@ import {
   timingSafeEqual,
 } from "./crypto";
 import { checkSignInRateLimit } from "./rate-limit";
+import type { PasskeyRemovalChoice } from "../hub/store";
 import {
   authenticateRequest,
   cleanDeviceLabel,
@@ -166,7 +168,52 @@ async function closeDeviceEventStreams(env: Env, deviceId: string): Promise<void
   }
 }
 
+interface ParsedDeviceRemoval {
+  passkeys?: PasskeyRemovalChoice;
+}
+
+function validId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 128;
+}
+
+/**
+ * The optional body of the remove-device and logout requests. Omitting the
+ * passkey choice keeps the passkeys, which is how older clients behave.
+ */
+function parseDeviceRemoval(body: Record<string, unknown>): ParsedDeviceRemoval | null {
+  if (!("passkeys" in body)) return {};
+  if (body.passkeys === "keep") {
+    return "passkeyIds" in body || "knownUse" in body ? null : {};
+  }
+  if (body.passkeys !== "remove") return null;
+  const passkeyIds = body.passkeyIds;
+  const knownUse = body.knownUse;
+  if (!Array.isArray(passkeyIds) || passkeyIds.length > 100) return null;
+  if (!Array.isArray(knownUse) || knownUse.length !== passkeyIds.length) return null;
+  if (
+    passkeyIds.some((id) => !validId(id)) ||
+    new Set(passkeyIds).size !== passkeyIds.length
+  ) {
+    return null;
+  }
+  const knownUsedBy: Record<string, string[]> = {};
+  for (const entry of knownUse) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+    const record = entry as Record<string, unknown>;
+    if (!validId(record.passkeyId) || !passkeyIds.includes(record.passkeyId)) return null;
+    if (record.passkeyId in knownUsedBy) return null;
+    const deviceIds = record.deviceIds;
+    if (!Array.isArray(deviceIds) || deviceIds.length > 100) return null;
+    if (deviceIds.some((id) => !validId(id)) || new Set(deviceIds).size !== deviceIds.length) {
+      return null;
+    }
+    knownUsedBy[record.passkeyId] = [...deviceIds];
+  }
+  return { passkeys: { passkeyIds: [...passkeyIds], knownUsedBy } };
+}
+
 async function handleRevokeDevice(
+  request: Request,
   env: Env,
   currentDeviceId: string,
   deviceId: string,
@@ -174,26 +221,71 @@ async function handleRevokeDevice(
   if (!deviceId || deviceId.length > 128) {
     return jsonError(400, "invalid_request");
   }
-  const hub = getHub(env);
-  const existing = await hub.getDevice(deviceId);
-  if (!existing) {
-    return jsonError(404, "device_not_found");
+  const optional = await readOptionalJsonBody(request);
+  if (optional.body === null) {
+    return jsonError(400, "invalid_request");
   }
-  const revoked = await hub.revokeDevice(deviceId, Date.now());
+  const parsed = parseDeviceRemoval(optional.body);
+  if (!parsed) {
+    return jsonError(400, "invalid_request");
+  }
+  const hub = getHub(env);
+  const result = await hub.tryRemoveDevice(deviceId, {
+    at: Date.now(),
+    passkeys: parsed.passkeys,
+  });
+  if (!result.ok) {
+    if (result.code === "device_not_found") {
+      return jsonError(404, "device_not_found");
+    }
+    if (result.code === "device_passkeys_changed") {
+      return jsonError(409, "device_passkeys_changed");
+    }
+    return jsonError(400, "invalid_request");
+  }
   await closeDeviceEventStreams(env, deviceId);
   const headers: Record<string, string> = {};
   if (deviceId === currentDeviceId) {
     headers["set-cookie"] = clearDeviceCookie();
   }
-  return jsonResponse({ device: publicDevice(revoked) }, { headers });
+  return jsonResponse(
+    {
+      device: publicDevice(result.result.device),
+      removedPasskeys: result.result.removedPasskeyIds.length,
+    },
+    { headers },
+  );
 }
 
 async function handleLogout(request: Request, env: Env): Promise<Response> {
   const authenticated = await authenticateRequest(request, env);
-  if (authenticated) {
-    await getHub(env).revokeDevice(authenticated.device.id, Date.now());
-    await closeDeviceEventStreams(env, authenticated.device.id);
+  if (!authenticated) {
+    return jsonResponse(
+      { ok: true },
+      { headers: { "set-cookie": clearDeviceCookie() } },
+    );
   }
+  const optional = await readOptionalJsonBody(request);
+  if (optional.body === null) {
+    return jsonError(400, "invalid_request");
+  }
+  const parsed = parseDeviceRemoval(optional.body);
+  if (!parsed) {
+    return jsonError(400, "invalid_request");
+  }
+  const result = await getHub(env).tryRemoveDevice(authenticated.device.id, {
+    at: Date.now(),
+    passkeys: parsed.passkeys,
+  });
+  if (!result.ok) {
+    if (result.code === "device_passkeys_changed") {
+      return jsonError(409, "device_passkeys_changed");
+    }
+    if (result.code !== "device_not_found") {
+      return jsonError(400, "invalid_request");
+    }
+  }
+  await closeDeviceEventStreams(env, authenticated.device.id);
   return jsonResponse(
     { ok: true },
     { headers: { "set-cookie": clearDeviceCookie() } },
@@ -302,7 +394,7 @@ export async function handleAuthRequest(
     } catch {
       return jsonError(400, "invalid_request");
     }
-    return handleRevokeDevice(env, currentDeviceId, deviceId);
+    return handleRevokeDevice(request, env, currentDeviceId, deviceId);
   }
 
   const deviceMatch = /^\/api\/auth\/devices\/([^/]+)$/.exec(path);
@@ -316,7 +408,7 @@ export async function handleAuthRequest(
     } catch {
       return jsonError(400, "invalid_request");
     }
-    return handleRevokeDevice(env, currentDeviceId, deviceId);
+    return handleRevokeDevice(request, env, currentDeviceId, deviceId);
   }
 
   return jsonError(404, "not_found");

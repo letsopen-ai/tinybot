@@ -17,6 +17,16 @@
           <h1 id="panelHeadline">Starting…</h1>
           <p id="panelBody">Getting this Mac ready.</p>
         </div>
+        <div id="panelHero" class="panelHero" hidden>
+          <img
+            src="assets/obsidian-hero.webp"
+            width="551"
+            height="623"
+            alt=""
+            aria-hidden="true"
+            decoding="async"
+          />
+        </div>
         <div id="panelActions" class="panelActions"></div>
       </aside>
 
@@ -34,7 +44,12 @@
             </div>
             <div class="hh">
               <h2 id="canHeadTitle">Bots can use</h2>
-              <button id="settingsBtn" class="iconBtn" type="button" aria-label="Settings"></button>
+              <button id="settingsBtn" class="iconBtn" type="button" aria-label="Settings">
+                <picture>
+                  <source srcset="assets/icons/chrome-dark/settings.webp" media="(prefers-color-scheme: dark)" />
+                  <img src="assets/icons/chrome-light/settings.webp" width="24" height="24" alt="" />
+                </picture>
+              </button>
             </div>
             <div class="tiles" id="tiles">
               <button id="tile-screen" class="tile neutral" type="button" data-view="screen" data-focus-key="tile-screen">

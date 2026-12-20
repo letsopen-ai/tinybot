@@ -619,20 +619,25 @@ async function main() {
   }
 
   async function ask(question, expected, timeout = 25000) {
-    const beforeLength = await page.evaluate(
-      "document.getElementById('thread')?.innerText.length ?? 0",
+    // Measure only chat entries. An empty thread may show a static welcome
+    // block that is not an entry, so it can never shift this window.
+    const beforeEntries = await page.evaluate(
+      "document.getElementById('thread')?.querySelectorAll('.entry').length ?? 0",
     );
     await sendMessage(question);
     await page.waitFor(
       `(() => {
         const thread = document.getElementById('thread');
         if (!thread) return false;
-        const text = thread.innerText || '';
+        const text = Array.from(thread.querySelectorAll('.entry'))
+          .slice(${beforeEntries})
+          .map((entry) => entry.innerText || '')
+          .join('');
         const send = Array.from(document.querySelectorAll('button')).find(
           (button) => button.getAttribute('aria-label') === 'Send message',
         );
         return (
-          text.slice(${beforeLength}).includes(${JSON.stringify(expected)}) &&
+          text.includes(${JSON.stringify(expected)}) &&
           !document.querySelector('[aria-label="Task progress"]') &&
           (!send || !send.disabled)
         );
@@ -1757,9 +1762,9 @@ async function main() {
     );
     assert(
       await page.evaluate(
-        "document.body.innerText.includes('Removing a passkey does not sign out devices that used it; it only stops passkey sign-in with that passkey. Removing a device does not remove its passkey, so for a lost device remove both.')",
+        "document.body.innerText.includes('Removing a passkey does not sign out devices that used it; it only stops passkey sign-in with that passkey. Removing a device can remove the passkeys it added.')",
       ),
-      "the passkeys section should explain passkey removal and that a lost device needs both removed",
+      "the passkeys section should explain passkey removal and that removing a device can remove its passkeys",
     );
     await shot("13-passkeys");
     if (SCREENSHOTS_DIR) {
@@ -1784,6 +1789,11 @@ async function main() {
     );
 
     await page.clickByText("Sign out", { exact: true });
+    await page.waitFor(
+      "document.body.innerText.includes('This device added this passkey') && document.body.innerText.includes('Sign out only')",
+      { label: "sign-out passkey question", timeout: 10000 },
+    );
+    await page.clickByText("Sign out only", { exact: true });
     await page.waitFor("document.body.innerText.includes('Sign in to tinybots')", {
       label: "sign-in page after logout",
     });

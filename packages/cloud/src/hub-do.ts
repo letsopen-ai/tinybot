@@ -50,6 +50,7 @@ import {
   type BotRecord,
   type DeviceInviteRecord,
   type DeviceRecord,
+  type DeviceRemovalResult,
   type PasskeyRecord,
   type WebAuthnChallengePurpose,
   type WebAuthnChallengeRecord,
@@ -663,9 +664,31 @@ export class HubDO extends DurableObject<Env> {
   }
 
   async revokeDevice(deviceId: string, at?: number): Promise<DeviceRecord> {
-    const revoked = this.store.revokeDevice(deviceId, at);
-    this.push.removeDeviceSubscriptions(deviceId);
-    return revoked;
+    return this.store.removeDevice(deviceId, { at }).device;
+  }
+
+  async removeDevice(
+    deviceId: string,
+    input: Parameters<HubStore["removeDevice"]>[1],
+  ): Promise<DeviceRemovalResult> {
+    return this.store.removeDevice(deviceId, input);
+  }
+
+  async tryRemoveDevice(
+    deviceId: string,
+    input: Parameters<HubStore["removeDevice"]>[1],
+  ): Promise<
+    | { ok: true; result: DeviceRemovalResult }
+    | { ok: false; code: string; error: string }
+  > {
+    try {
+      return { ok: true, result: this.store.removeDevice(deviceId, input) };
+    } catch (error) {
+      if (error instanceof HubError) {
+        return { ok: false, code: error.code, error: error.message };
+      }
+      throw error;
+    }
   }
 
   async createDeviceInvite(
@@ -723,8 +746,28 @@ export class HubDO extends DurableObject<Env> {
     return this.store.touchPasskey(passkeyId, counter, at);
   }
 
-  async deletePasskey(passkeyId: string): Promise<PasskeyRecord | null> {
-    return this.store.deletePasskey(passkeyId);
+  async deletePasskey(
+    passkeyId: string,
+    expectedUsedBy?: readonly string[],
+  ): Promise<PasskeyRecord | null> {
+    return this.store.deletePasskey(passkeyId, expectedUsedBy);
+  }
+
+  async tryDeletePasskey(
+    passkeyId: string,
+    expectedUsedBy?: readonly string[],
+  ): Promise<
+    | { ok: true; passkey: PasskeyRecord | null }
+    | { ok: false; code: string; error: string }
+  > {
+    try {
+      return { ok: true, passkey: this.store.deletePasskey(passkeyId, expectedUsedBy) };
+    } catch (error) {
+      if (error instanceof HubError) {
+        return { ok: false, code: error.code, error: error.message };
+      }
+      throw error;
+    }
   }
 
   async createWebAuthnChallenge(input: {

@@ -53,11 +53,36 @@ export interface LiveDevice {
   current?: boolean;
 }
 
+export interface LivePasskeyUse {
+  deviceId: string;
+  label: string;
+}
+
 export interface LivePasskey {
   id: string;
   name: string;
   createdAt: number;
   lastUsedAt: number | null;
+  deviceId?: string;
+  usedBy?: LivePasskeyUse[];
+  unknownUse?: boolean;
+}
+
+export interface LivePasskeyChoice {
+  passkeyIds: string[];
+  knownUse: Array<{ passkeyId: string; deviceIds: string[] }>;
+}
+
+export interface LiveDeviceRemovalChoice {
+  /** Omitting the choice keeps the passkeys, as older clients do. */
+  passkeys?: "keep" | "remove";
+  passkeyIds?: string[];
+  knownUse?: Array<{ passkeyId: string; deviceIds: string[] }>;
+}
+
+export interface LiveDeviceRemovalResult {
+  device: LiveDevice;
+  removedPasskeys?: number;
 }
 
 export interface LiveInvite {
@@ -120,8 +145,11 @@ export interface LiveTransport {
   deleteConnection(id: string): Promise<{ connection: ApiConnection }>;
   getDevices(): Promise<{ devices: LiveDevice[] }>;
   createInvite(): Promise<LiveInvite>;
-  revokeDevice(deviceId: string): Promise<{ device: LiveDevice }>;
-  logout(): Promise<{ ok: true }>;
+  revokeDevice(
+    deviceId: string,
+    choice?: LiveDeviceRemovalChoice,
+  ): Promise<LiveDeviceRemovalResult>;
+  logout(choice?: LiveDeviceRemovalChoice): Promise<{ ok: true }>;
   passkeyAvailable(): Promise<{ available: boolean }>;
   beginPasskeySignIn(): Promise<{ options: PublicKeyCredentialRequestOptionsJSON }>;
   finishPasskeySignIn(
@@ -136,7 +164,7 @@ export interface LiveTransport {
     response: RegistrationResponseJSON,
     name?: string,
   ): Promise<{ passkey: LivePasskey }>;
-  deletePasskey(passkeyId: string): Promise<{ deleted: boolean }>;
+  deletePasskey(passkeyId: string, knownUsedBy?: string[]): Promise<{ deleted: boolean }>;
   getMachines(): Promise<MachineListResponse>;
   createPairingCode(): Promise<PairingCodeResponse>;
   renameMachine(machineId: string, name: string): Promise<MachineResponse>;
@@ -418,14 +446,21 @@ export class LiveClient implements LiveTransport {
     return this.request("/api/auth/invites", { method: "POST" });
   }
 
-  revokeDevice(deviceId: string): Promise<{ device: LiveDevice }> {
+  revokeDevice(
+    deviceId: string,
+    choice?: LiveDeviceRemovalChoice,
+  ): Promise<LiveDeviceRemovalResult> {
     return this.request(`/api/auth/devices/${encodeURIComponent(deviceId)}`, {
       method: "DELETE",
+      body: choice ? this.jsonBody(choice) : undefined,
     });
   }
 
-  logout(): Promise<{ ok: true }> {
-    return this.request("/api/auth/logout", { method: "POST" });
+  logout(choice?: LiveDeviceRemovalChoice): Promise<{ ok: true }> {
+    return this.request("/api/auth/logout", {
+      method: "POST",
+      body: choice ? this.jsonBody(choice) : undefined,
+    });
   }
 
   passkeyAvailable(): Promise<{ available: boolean }> {
@@ -469,9 +504,10 @@ export class LiveClient implements LiveTransport {
     });
   }
 
-  deletePasskey(passkeyId: string): Promise<{ deleted: boolean }> {
+  deletePasskey(passkeyId: string, knownUsedBy?: string[]): Promise<{ deleted: boolean }> {
     return this.request(`/api/auth/passkeys/${encodeURIComponent(passkeyId)}`, {
       method: "DELETE",
+      body: knownUsedBy ? this.jsonBody({ knownUsedBy }) : undefined,
     });
   }
 

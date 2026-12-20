@@ -139,6 +139,8 @@ select:focus-visible,
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
   padding: 28px 24px 24px;
   background: var(--panel-bg);
   color: var(--panel-fg);
@@ -174,6 +176,29 @@ select:focus-visible,
 
 .panelText {
   flex: none;
+}
+
+/* Centred plush showcase between the status copy and the actions. The art is
+   alpha-cut out, so the emerald pane itself stays seamless at every size. */
+.panelHero {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 0 6px;
+  overflow: hidden;
+}
+
+.panelHero[hidden] {
+  display: none;
+}
+
+.panelHero img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  filter: drop-shadow(0 16px 20px rgb(16 36 27 / 24%));
 }
 
 .now h1 {
@@ -354,8 +379,8 @@ select:focus-visible,
 .iconBtn {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   margin: -6px;
   border-radius: 9px;
   color: var(--sub);

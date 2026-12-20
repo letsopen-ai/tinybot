@@ -235,11 +235,19 @@ export interface DeviceInfo {
   current?: boolean;
 }
 
+export interface PasskeyUseInfo {
+  deviceId: string;
+  label: string;
+}
+
 export interface PasskeyInfo {
   id: string;
   name: string;
   createdAt: number;
   lastUsedAt: number | null;
+  deviceId: string;
+  usedBy: PasskeyUseInfo[];
+  unknownUse: boolean;
 }
 
 export interface DeviceInvite {

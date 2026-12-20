@@ -3,6 +3,7 @@ import type { ApiApproval, ApiApprovalDecision } from "@tinybots/protocol";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import { isWaitingApproval } from "@/lib/approvals";
+import { ChromeIcon } from "./Art";
 import { StateMascot } from "./BotBits";
 import { Icon } from "./Icon";
 
@@ -59,9 +60,7 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
         aria-expanded={expandedState}
         onClick={() => setOpen((value) => !value)}
       >
-        <span className="tile">
-          <Icon name="link" size={18} />
-        </span>
+        <ChromeIcon name="connectors" size={32} />
         <span className="grow">
           <b>
             {approval.connectorName}
@@ -98,11 +97,9 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
       {pending ? (
         <div className="approvalHead">
           {bot ? (
-            <StateMascot bot={bot} state="waiting" width={46} />
+            <StateMascot bot={bot} state="waiting" width={76} />
           ) : (
-            <span className="tile">
-              <Icon name="link" size={20} />
-            </span>
+            <ChromeIcon name="connectors" size={36} />
           )}
           <span className="grow">
             <small>Approval needed</small>

@@ -7,6 +7,7 @@ import type {
 } from "@tinybots/protocol";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
+import { getBotTheme } from "@/lib/theme";
 import { Icon } from "../Icon";
 
 const CONNECTIONS: ReadonlyArray<{ kind: ApiConnectionKind; label: string }> = [
@@ -220,7 +221,22 @@ export function UsageScreen() {
       <h3>Per bot</h3>
       {usage.bots.map((bot) => (
         <div className="item usageBot" key={bot.botId}>
-          <b>{bot.botName}</b>
+          <div className="usageBotHead">
+            {state.bots.some((candidate) => candidate.id === bot.botId) ? (
+              <span className="usageBotAvatar">
+                <img
+                  src={getBotTheme(
+                    state.bots.find((candidate) => candidate.id === bot.botId)?.theme ?? "obsidian",
+                  ).avatar}
+                  alt=""
+                  aria-hidden="true"
+                  loading="lazy"
+                  decoding="async"
+                />
+              </span>
+            ) : null}
+            <b>{bot.botName}</b>
+          </div>
           <div className="usageBotGrid">
             <div>
               <small>Today</small>

@@ -307,8 +307,9 @@ TINYBOTS_ENTRY=dev-entry.ts pnpm --filter @tinybots/cloud exec cf dev
 
 `cloudflare.config.ts` uses `TINYBOTS_ENTRY` only for local development and the
 rehearsal mode, and still accepts the pre-rebrand `TINYBOT_ENTRY`;
-`TINYBOTS_PERSIST_STATE` likewise falls back to `TINYBOT_PERSIST_STATE`. the default entry is `src/index.ts`, and production keeps the
-`AI` binding for AI Gateway. The rehearsal script uses a separate
+`TINYBOTS_PERSIST_STATE` likewise falls back to `TINYBOT_PERSIST_STATE`. The
+default entry is `src/index.ts`, and production keeps the `AI` binding for AI
+Gateway. The rehearsal script uses a separate
 `.dev.vars.rehearsal` file and `rehearsal-dev-entry.ts` so it never touches
 `.dev.vars` or `dev-entry.ts`. The full local walk-through with a fake loopback
 model/MCP server and the headless Rust node is in

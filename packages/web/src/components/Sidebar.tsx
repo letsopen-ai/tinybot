@@ -33,9 +33,7 @@ export function Sidebar() {
           className="newBot"
           onClick={() => store.openScreen({ name: "createBot" })}
         >
-          <span className="tile">
-            <Icon name="plus" size={20} />
-          </span>
+          <ChromeIcon name="plus" size={38} />
           <span className="grow">New bot</span>
         </button>
       ) : null}

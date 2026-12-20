@@ -102,11 +102,17 @@ export function cleanDeviceLabel(value: unknown): string {
 export async function issueDevice(
   env: Env,
   label: string,
+  passkey?: { id: string; counter: number },
 ): Promise<{ device: DeviceRecord; setCookie: string } | null> {
   const token = newDeviceToken();
   const tokenHash = await hashDeviceToken(token);
   const hub = getHub(env);
-  const device = await hub.createDevice({ label, tokenHash });
+  const device = await hub.createDevice({
+    label,
+    tokenHash,
+    signInPasskeyId: passkey?.id ?? null,
+    signInPasskeyCounter: passkey?.counter,
+  });
   const setCookie = await createSessionCookie(env, token);
   if (!setCookie) {
     return null;

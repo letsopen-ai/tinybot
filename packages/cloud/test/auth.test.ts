@@ -323,6 +323,67 @@ describe("Worker authentication", () => {
     expect(afterLogout.status).toBe(401);
   });
 
+  it("limits optional JSON bodies while reading and authenticates before logout parsing", async () => {
+    const code = "bootstrap-body-limit";
+    const testEnv = makeEnv({ BOOTSTRAP_CODE_HASH: await sha256Hex(code) });
+    const device = await signInWithBootstrap(testEnv, code, "Phone");
+
+    function oversizedRequest(
+      path: string,
+      cookie?: string,
+      method = "POST",
+    ): Request {
+      const headers = new Headers({ origin: "https://hub.example.test" });
+      if (cookie) headers.set("cookie", cookie);
+      headers.set("cf-connecting-ip", nextIp());
+      const body = JSON.stringify({
+        passkeys: "keep",
+        padding: "x".repeat(70 * 1024),
+      });
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(body));
+          controller.close();
+        },
+      });
+      return new Request(`https://hub.example.test${path}`, {
+        method,
+        headers,
+        body: stream,
+        duplex: "half",
+      } as RequestInit);
+    }
+
+    const remove = await call(
+      testEnv,
+      oversizedRequest(`/api/auth/devices/${device.deviceId}`, device.cookie, "DELETE"),
+    );
+    expect(remove.status).toBe(400);
+    const stillSignedIn = await call(
+      testEnv,
+      makeRequest("/api/auth/me", { cookie: device.cookie }),
+    );
+    expect(stillSignedIn.status).toBe(200);
+
+    const passkey = await call(
+      testEnv,
+      oversizedRequest("/api/auth/passkeys/pk_missing", device.cookie, "DELETE"),
+    );
+    expect(passkey.status).toBe(400);
+
+    const signedInLogout = await call(
+      testEnv,
+      oversizedRequest("/api/auth/logout", device.cookie),
+    );
+    expect(signedInLogout.status).toBe(400);
+    expect(signedInLogout.headers.get("set-cookie")).toBeNull();
+
+    const signedOutLogout = await call(testEnv, oversizedRequest("/api/auth/logout"));
+    expect(signedOutLogout.status).toBe(200);
+    expect(signedOutLogout.headers.get("set-cookie")).toContain("Max-Age=0");
+    await expect(signedOutLogout.json()).resolves.toEqual({ ok: true });
+  });
+
   it("rejects an invite created by a device that is later revoked", async () => {
     const bootstrapCode = "bootstrap-revoked-invite";
     const testEnv = makeEnv({ BOOTSTRAP_CODE_HASH: await sha256Hex(bootstrapCode) });

@@ -1,12 +1,12 @@
 import { useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
-import { cloudIssue, noneConnected, type MemoryReceipt, type Message } from "@/lib/api";
+import { cloudIssue, noneConnected, type Bot, type MemoryReceipt, type Message } from "@/lib/api";
 import { getActiveBot, getActiveSession, getPinnedMachine, memoryById } from "@/lib/store";
 import { ActivityPanel } from "./ActivityPanel";
 import { Markdown } from "./Markdown";
 import { ReplyContent } from "./ReplyContent";
-import { StateMascot } from "./BotBits";
+import { StateMascot, HeroPortrait } from "./BotBits";
 import { Icon } from "./Icon";
 import { ApprovalCard } from "./ApprovalCard";
 import { ImageGallery, ImageLightboxProvider } from "./BotImages";
@@ -138,6 +138,27 @@ function MessageEntry({
       {receipts.map((receipt) => (
         <MemoryReceiptStrip key={receipt.id} receipt={receipt} />
       ))}
+    </div>
+  );
+}
+
+function welcomeLine(bot: Bot): string {
+  if (bot.delegateToCodex) return "Ask me to review a project, find a file or check your screen.";
+  if (bot.id === "sunny") return "Ask me to check a flight, find a file or read your screen.";
+  return "Ask me to find a file, read your screen or run a command.";
+}
+
+/**
+ * Joyful first-run moment for a thread with no messages, receipts or runs.
+ * Plain static DOM only: no effects, timers or requests, so the live chat can
+ * never wait on it.
+ */
+function WelcomeThread({ bot }: { bot: Bot }) {
+  return (
+    <div className="emptyThread">
+      <HeroPortrait bot={bot} width={128} className="emptyThreadPortrait" />
+      <h2>Hi, I’m {bot.name}.</h2>
+      <p>{welcomeLine(bot)}</p>
     </div>
   );
 }
@@ -292,6 +313,20 @@ export function Thread() {
     if (connection) store.openScreen({ name: "cloud", connectionId: connection });
   }
 
+  // The welcome is for a genuinely empty thread only. A loading or sending
+  // session keeps it hidden so no timer, request or stream ever waits on it.
+  const welcome =
+    session.messages.length === 0 &&
+    session.memoryReceipts.length === 0 &&
+    session.taskReceipts.length === 0 &&
+    (session.approvals?.length ?? 0) === 0 &&
+    (session.liveImages?.length ?? 0) === 0 &&
+    !session.streamText &&
+    !session.sending &&
+    session.loaded !== false &&
+    !bot.run &&
+    !blocked;
+
   return (
     <ImageLightboxProvider>
     <div
@@ -301,7 +336,10 @@ export function Thread() {
       ref={threadRef}
       onScroll={handleThreadScroll}
     >
-      <div className="today">Today</div>
+      <div className="today" hidden={welcome}>
+        Today
+      </div>
+      {welcome ? <WelcomeThread bot={bot} /> : null}
       {state.mode === "live" && (state.online === false || state.reconnecting) ? (
         <div className="offlineNotice" role="status">
           {state.online === false ? "Offline — reconnecting when your connection returns." : "Reconnecting to the live stream…"}
@@ -364,7 +402,7 @@ export function Thread() {
         <div className="entry receiptEntry" key={receipt.id}>
           <div className={`bubble taskReceipt${receipt.kind === "completed" ? " completed" : ""}`}>
             {receipt.kind === "completed" ? (
-              <StateMascot bot={bot} state="done" width={40} />
+              <StateMascot bot={bot} state="done" width={76} />
             ) : null}
             <span>
               {receipt.kind === "completed" ? <small className="receiptKind">Completed</small> : null}

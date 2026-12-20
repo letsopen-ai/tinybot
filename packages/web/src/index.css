@@ -256,8 +256,13 @@ nav button,
   letter-spacing: -0.5px;
 }
 .botInfo .stamp {
-  width: 42px;
-  height: 42px;
+  width: 52px;
+  height: 52px;
+  border-radius: 17px;
+  box-shadow:
+    inset 0 0 0 1px #10151224,
+    0 0 0 2px color-mix(in srgb, var(--bot-accent, var(--accent)) 34%, white),
+    0 8px 18px #10151229;
 }
 
 .botRunStatus {
@@ -554,11 +559,15 @@ header {
   text-align: left;
 }
 .stamp {
-  width: 49px;
-  height: 49px;
-  border-radius: 50%;
+  width: 48px;
+  height: 48px;
+  border-radius: 16px;
   overflow: hidden;
-  box-shadow: inset 0 0 0 1px #1015121f;
+  background: var(--frost);
+  box-shadow:
+    inset 0 0 0 1px #1015121f,
+    0 0 0 2px #ffffffb8,
+    0 6px 14px #1015121f;
 }
 .stamp img {
   width: 100%;
@@ -804,33 +813,113 @@ header {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
-  padding: clamp(16px, 8vh, 72px) 12px 24px;
+  justify-content: center;
+  gap: 10px;
+  min-height: 100%;
+  padding: 20px 12px 26px;
   text-align: center;
 }
-.emptyThread .stateMascot {
-  border-radius: 20px;
-  box-shadow: 0 12px 30px #10151224;
+.emptyThread .heroPortrait {
+  border-radius: 30px;
+  background: var(--frost);
+  box-shadow:
+    0 0 0 1px #1015121f,
+    0 0 0 5px color-mix(in srgb, var(--bot-accent, var(--accent)) 26%, white),
+    0 20px 42px #10151229;
+}
+.emptyThread .heroPortraitPose {
+  background: transparent;
+  border-radius: 26px;
+  box-shadow: none;
+}
+.emptyThread .heroPortraitPose img {
+  filter: drop-shadow(0 16px 24px #10151233);
 }
 .emptyThread h2 {
-  margin: 4px 0 0;
-  font-size: clamp(24px, 3vw, 34px);
-  line-height: 1.2;
-  letter-spacing: -1px;
+  margin: 6px 0 0;
+  font-size: clamp(26px, 3vw, 36px);
+  line-height: 1.15;
+  letter-spacing: -1.1px;
+  text-wrap: balance;
 }
 .emptyThread p {
-  max-width: 46ch;
+  max-width: 40ch;
   color: var(--secondary);
   font-size: 15px;
   line-height: 1.6;
+  text-wrap: pretty;
+}
+.heroPortrait {
+  display: block;
+  flex: none;
+  overflow: hidden;
+  border-radius: 26%;
+  background: var(--frost);
+}
+.heroPortrait img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.heroPortraitPose {
+  background: transparent;
+}
+.heroPortraitPose img {
+  object-fit: contain;
+}
+
+/* Friendly empty states: a big plush moment instead of a bare line of text. */
+.mascotMoment {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  margin: 12px 0;
+  padding: 20px 18px 22px;
+  border-radius: 22px;
+  background: var(--frost);
+  text-align: center;
+}
+.mascotMoment b {
+  margin-top: 9px;
+  font-size: 16px;
+  letter-spacing: -0.35px;
+}
+.mascotMoment small {
+  max-width: 44ch;
+  color: var(--secondary);
+}
+.mascotMomentFamily {
+  display: block;
+  width: min(100%, 320px);
+  height: auto;
+  border-radius: 18px;
+}
+.mascotMoment .heroPortrait {
+  border-radius: 24px;
+  box-shadow:
+    0 0 0 1px #1015121f,
+    0 8px 20px #10151226;
+}
+.mascotMoment .heroPortraitPose {
+  border-radius: 20px;
+  box-shadow: none;
+}
+.mascotMoment .heroPortraitPose img {
+  filter: drop-shadow(0 10px 16px #1015122e);
 }
 .stateMascot {
   position: relative;
   display: block;
   flex: none;
-  border-radius: 14px;
+  border-radius: 17px;
   overflow: hidden;
   background: var(--frost);
+  box-shadow:
+    inset 0 0 0 1px #1015121f,
+    0 0 0 2px #ffffffb8,
+    0 10px 22px #10151226;
 }
 .stateMascot img {
   display: block;
@@ -841,24 +930,25 @@ header {
 .stateMascotPose {
   background: #1a1a1a;
 }
+/* The pill spans the portrait width so Done, Wait and Active never clip. */
 .stateMascotBadge {
   position: absolute;
-  left: 50%;
-  bottom: 5px;
-  transform: translateX(-50%);
-  max-width: calc(100% - 4px);
-  padding: 2px 4px;
+  left: 5px;
+  right: 5px;
+  bottom: 6px;
+  padding: 2px 5px;
   border-radius: 999px;
-  background: #ffffffe8;
+  background: #ffffff;
   color: var(--ink);
-  font-size: 8px;
+  font-size: 10px;
   font-weight: 750;
   letter-spacing: -0.01em;
-  line-height: 1.25;
+  line-height: 1.35;
+  text-align: center;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  box-shadow: 0 1px 3px #1015122e;
+  box-shadow:
+    0 0 0 1px #1015121f,
+    0 1px 3px #1015122e;
 }
 .primary,
 .send,
@@ -1069,6 +1159,120 @@ button.active:hover {
   min-height: 0;
   max-height: 90dvh;
   outline: none;
+}
+.confirmModal {
+  width: min(560px, 94vw);
+}
+.confirmBody {
+  padding: 24px 26px 26px;
+  overflow: auto;
+  min-height: 0;
+}
+.confirmBody h2 {
+  font-size: 23px;
+  letter-spacing: -0.7px;
+  overflow-wrap: anywhere;
+}
+.confirmBody p {
+  margin-top: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.confirmBody b {
+  overflow-wrap: anywhere;
+}
+.confirmNote,
+.confirmWarning {
+  color: var(--secondary);
+  font-size: 13px;
+}
+.confirmWarning {
+  padding: 12px 14px;
+  border-radius: 15px;
+  background: var(--frost);
+  color: var(--ink);
+}
+.confirmActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 20px;
+}
+.confirmActions .pill {
+  flex: 1 1 180px;
+  white-space: normal;
+  height: auto;
+  min-height: 43px;
+  padding-top: 9px;
+  padding-bottom: 9px;
+}
+.confirmUse {
+  margin-top: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.knownUse {
+  display: block;
+  margin-top: 12px;
+}
+.knownUseLabel {
+  margin-top: 0;
+}
+.knownUseNames {
+  display: grid;
+  gap: 3px;
+  margin: 6px 0 0 22px;
+  padding: 0;
+  list-style: disc outside;
+}
+.passkeyLoadError {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+.content .passkeyLoadError p {
+  margin: 0;
+  line-height: 1.4;
+}
+.passkeyConfirmList {
+  list-style: none;
+  margin: 16px 0 0;
+  display: grid;
+  gap: 9px;
+}
+.passkeyConfirmList > li {
+  display: grid;
+  gap: 4px;
+  padding: 13px 15px;
+  border-radius: 16px;
+  background: var(--frost);
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.passkeyConfirmList > li > b {
+  font-size: 14px;
+}
+.passkeyConfirmList > li > .knownUse {
+  margin-top: 0;
+}
+.confirmBody .knownUseLabel {
+  margin-top: 0;
+}
+@media (max-width: 680px) {
+  .confirmModal {
+    width: 100%;
+    max-width: 100vw;
+  }
+  .confirmBody {
+    padding: 20px 18px calc(24px + env(safe-area-inset-bottom, 0px));
+    overscroll-behavior: contain;
+  }
+  .confirmActions .pill {
+    flex-basis: 100%;
+  }
 }
 .modalHead {
   padding: 23px 26px 18px;
@@ -1404,9 +1608,10 @@ button.active:hover {
   background: var(--tint);
 }
 .preview .stamp {
-  margin: 0 auto 8px;
-  width: 61px;
-  height: 61px;
+  margin: 0 auto 10px;
+  width: 76px;
+  height: 76px;
+  border-radius: 24px;
 }
 .preview h2 {
   font-size: 1.5em;
@@ -1516,8 +1721,9 @@ input[type="checkbox"] {
     gap: 7px;
   }
   .stamp {
-    width: 41px;
-    height: 41px;
+    width: 44px;
+    height: 44px;
+    border-radius: 15px;
   }
   .bot {
     gap: 9px;
@@ -1715,8 +1921,9 @@ input[type="checkbox"] {
     --pad: 12px;
   }
   .stamp {
-    width: 36px;
-    height: 36px;
+    width: 40px;
+    height: 40px;
+    border-radius: 13px;
   }
   .computers svg:last-child {
     display: none;
@@ -2330,16 +2537,6 @@ ol.mdList {
   text-align: left;
   cursor: pointer;
 }
-.approvalLine .tile {
-  width: 30px;
-  height: 30px;
-  flex: 0 0 auto;
-  display: grid;
-  place-items: center;
-  border-radius: 9px;
-  background: var(--frost);
-  color: var(--ink);
-}
 .approvalLine .grow {
   display: flex;
   flex-direction: column;
@@ -2606,13 +2803,33 @@ ol.mdList {
 .usageBot {
   margin-top: 10px;
 }
-.usageBot > b {
-  margin: 0 0 8px;
+.usageBotHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 9px;
+}
+.usageBotHead b {
   font-size: 16px;
+}
+.usageBotAvatar {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: white;
+  box-shadow: 0 0 0 1px #1015121f;
+}
+.usageBotAvatar img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 .usageBotGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
   gap: 10px;
 }
 .usageBotGrid > div {

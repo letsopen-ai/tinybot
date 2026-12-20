@@ -103,17 +103,27 @@ has one owner; a passkey is not an account, username or email.
 2. Under **Passkeys**, click **Add passkey**, give it a name such as `My phone`,
    and approve the Face ID or Touch ID prompt.
 3. The passkey appears in the list with when it was added and last used. Click
-   **Remove** to delete it. A passkey can also work on devices that share your
-   iCloud Keychain or passkey manager.
+   **Remove** to delete it. The confirmation names the other devices known to
+   use the passkey and says that they stay signed in but cannot use it to sign
+   in again. A passkey can also work on devices that share your iCloud Keychain
+   or passkey manager.
 
 On the signed-out screen, **Sign in with passkey** is the main button. The setup
 and invite links stay below it as the way in for a new browser and as recovery.
 After a link sign-in, tinybots offers once to add a passkey; choose **Not now**
 to dismiss it.
 
-Removing a passkey only stops passkey sign-in with that passkey. It does not
-sign out any device that used it. Removing a device still signs that device
-out, but it does not remove its passkey. If you lose a device, remove both.
+Removing a passkey stops it signing in anywhere; it does not sign out devices
+that used it. When you remove a device that added passkeys, tinybots asks
+whether to remove those passkeys too. **Remove device only** leaves them able
+to sign in, so choose **Remove device and passkeys** for a lost device. The
+second confirmation lists the passkeys and the other devices known to use
+them. It also says when a passkey may be on devices that never signed in here,
+or on older devices whose sign-ins were not recorded.
+
+If this removes your last passkey, sign in later with a setup link
+(`pnpm run deploy -- --new-bootstrap`) or an invite link from a signed-in
+device.
 
 ### If you lose every signed-in device
 

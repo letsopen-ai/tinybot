@@ -68,7 +68,7 @@ export function ActivityPanel({
           <h2 aria-live="polite">{statusLabel}</h2>
         </div>
         <div className="doing">
-          <StateMascot bot={bot} state={mascotState} width={46} />
+          <StateMascot bot={bot} state={mascotState} width={72} />
           <div>
             <b>
               {approval
@@ -143,7 +143,7 @@ export function ActivityPanel({
         ))}
       </div>
       <div className="doing">
-        <StateMascot bot={bot} state={mascotState} width={46} />
+        <StateMascot bot={bot} state={mascotState} width={72} />
         <div>
           <b>{currentStep}</b>
           <small>{modeSubtitle(run, machineNames)}</small>

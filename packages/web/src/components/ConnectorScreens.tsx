@@ -3,6 +3,7 @@ import type { ConnectorAuthKind, ConnectorToolPolicy } from "@tinybots/protocol"
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import { ChromeIcon } from "./Art";
+import { MascotMoment } from "./BotBits";
 import { Icon } from "./Icon";
 
 const AUTH_OPTIONS: ReadonlyArray<{ kind: ConnectorAuthKind; label: string }> = [
@@ -262,7 +263,11 @@ export function ConnectorListScreen() {
           Remote connectors connect a public HTTPS MCP server to your bots. Tokens are encrypted
           in the Hub and tools start off for each bot.
         </p>
-        <div className="notice">Connectors are available in the live app.</div>
+        <MascotMoment
+          family
+          title="Connectors are available in the live app."
+          body="Pair a Hub, then add a remote MCP server and switch on the tools each bot may use."
+        />
       </>
     );
   }
@@ -274,7 +279,11 @@ export function ConnectorListScreen() {
         Ask, or Allow; Ask waits for your approval in the chat.
       </p>
       {connectors.length === 0 ? (
-        <p>No connectors yet.</p>
+        <MascotMoment
+          family
+          title="No connectors yet."
+          body="Connect a remote MCP server and every bot can reach its tools, with your approval."
+        />
       ) : (
         connectors.map((connector) => (
           <button
