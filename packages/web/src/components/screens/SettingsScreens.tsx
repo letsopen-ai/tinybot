@@ -121,6 +121,12 @@ export function SettingsScreen() {
         sub={theme.label}
         onPress={() => store.openScreen({ name: "theme" })}
       />
+      <SettingsRow
+        icon="bell"
+        title="Notifications"
+        sub="Approval alerts on this device"
+        onPress={() => store.openScreen({ name: "notifications" })}
+      />
       <p>
         Open source · No tinyBot subscription. Your Cloudflare account stores your data. The
         selected model service receives task content, including any screenshots used.

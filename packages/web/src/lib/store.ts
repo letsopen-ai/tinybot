@@ -189,6 +189,15 @@ export interface AppActions {
   loadUsage(): void;
   saveUsageSettings(patch: ApiUsageSettingsPatch): Promise<string | null>;
   acknowledgeUsageNotices(ids: string[]): Promise<void>;
+  loadPushConfig(): void;
+  enablePushNotifications(): Promise<string | null>;
+  disablePushNotifications(): Promise<string | null>;
+  sendTestPushNotification(): Promise<string | null>;
+  openApprovalTarget(target: {
+    botId: string;
+    sessionId: string;
+    approvalId: string;
+  }): void;
 }
 
 export interface AppStore extends AppActions {
@@ -1259,6 +1268,26 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
 
     logout() {
       // Sign out is available in the live app.
+    },
+
+    loadPushConfig() {
+      // Notifications are available in the live app.
+    },
+
+    enablePushNotifications() {
+      return Promise.resolve("Notifications are available in the live app.");
+    },
+
+    disablePushNotifications() {
+      return Promise.resolve("Notifications are available in the live app.");
+    },
+
+    sendTestPushNotification() {
+      return Promise.resolve("Notifications are available in the live app.");
+    },
+
+    openApprovalTarget() {
+      // Notification links are available in the live app.
     },
 
     loadMachines() {

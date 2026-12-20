@@ -41,6 +41,7 @@ import { decryptSecret } from "../models/crypto";
 import { validateRemoteUrl } from "../connectors/address";
 import { handleConnectorApi } from "../connectors/api";
 import { handleUsageApi } from "../usage/api";
+import { handlePushApi } from "../push/api";
 import { createExportResponse } from "../export";
 
 /**
@@ -468,6 +469,9 @@ export async function handleApi(
   const hub = getHub(env);
 
   try {
+    const pushResponse = await handlePushApi(request, env, parts, method, auth, url);
+    if (pushResponse) return pushResponse;
+
     const connectorResponse = await handleConnectorApi(request, env, ctx, parts, method, auth);
     if (connectorResponse) return connectorResponse;
 

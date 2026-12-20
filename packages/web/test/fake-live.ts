@@ -12,6 +12,9 @@ import type {
   ApiMachine,
   ApiMemory,
   ApiMessage,
+  ApiPushConfig,
+  ApiPushSubscription,
+  ApiPushTestResult,
   ApiRoutine,
   ApiRun,
   ApiRunRoutineResult,
@@ -95,6 +98,8 @@ export class FakeLiveServer implements LiveTransport {
   invites: LiveInvite[] = [];
   calls: Array<{ method: string; args: unknown[] }> = [];
   activeRuns = new Map<string, ApiRun>();
+  pushSubscriptions: ApiPushSubscription[] = [];
+  pushTestResult: ApiPushTestResult = { sent: 1, failed: 0 };
 
   config = {
     auth401: false,
@@ -1278,6 +1283,46 @@ export class FakeLiveServer implements LiveTransport {
       });
     }
     return { ok: true, acknowledged };
+  }
+
+  async getPushConfig(): Promise<ApiPushConfig> {
+    this.record("getPushConfig");
+    this.requireAuth();
+    return {
+      available: true,
+      publicKey: "BPublicVapidKeyForTests",
+      deviceSubscriptions: this.pushSubscriptions.length,
+      subscriptions: this.pushSubscriptions.length,
+    };
+  }
+
+  async savePushSubscription(
+    subscription: ApiPushSubscription,
+  ): Promise<ApiPushConfig & { subscribed: boolean }> {
+    this.record("savePushSubscription", subscription);
+    this.requireAuth();
+    this.pushSubscriptions = [
+      ...this.pushSubscriptions.filter((entry) => entry.endpoint !== subscription.endpoint),
+      subscription,
+    ];
+    return { ...(await this.getPushConfig()), subscribed: true };
+  }
+
+  async deletePushSubscription(
+    endpoint: string | null,
+  ): Promise<ApiPushConfig & { subscribed: boolean }> {
+    this.record("deletePushSubscription", endpoint);
+    this.requireAuth();
+    this.pushSubscriptions = endpoint
+      ? this.pushSubscriptions.filter((entry) => entry.endpoint !== endpoint)
+      : [];
+    return { ...(await this.getPushConfig()), subscribed: this.pushSubscriptions.length > 0 };
+  }
+
+  async sendTestPush(): Promise<ApiPushTestResult> {
+    this.record("sendTestPush");
+    this.requireAuth();
+    return this.pushTestResult;
   }
 
   connectEvents(

@@ -1,0 +1,551 @@
+/**
+ * Web Push delivery for approval notifications.
+ *
+ * The Hub owns one VAPID key pair and stores its private half encrypted with
+ * CONNECTOR_MASTER_KEY. Sending happens in waitUntil after the approval is
+ * stored, so a slow or broken push service never delays or fails the run.
+ */
+import type { ApiPushConfig, ApiPushSubscription, ApiPushTestResult } from "@tinybot/protocol";
+import { decryptSecret, encryptSecret } from "../models/crypto";
+import {
+  MAX_PUSH_SUBSCRIPTIONS,
+  MAX_PUSH_SUBSCRIPTIONS_PER_DEVICE,
+  HubError,
+  type ApprovalRecord,
+  type BotRecord,
+  type HubStore,
+  type PushSubscriptionRecord,
+} from "../hub/store";
+import type { Env } from "../env";
+import {
+  decodeSubscriptionKeys,
+  encryptPushPayload,
+  generateVapidKeyPair,
+  isValidVapidPublicKey,
+  signVapidJwt,
+} from "./crypto";
+import { validatePushEndpoint } from "./endpoint";
+
+const VAPID_SETTING_KEY = "web_push_vapid";
+const MAX_ATTEMPTS = 3;
+const RETRY_DELAY_MS = 120;
+const DEFAULT_TIMEOUT_MS = 4000;
+const TTL_SECONDS = 24 * 60 * 60;
+
+let testFetch: typeof fetch | undefined;
+let testTimeoutMs: number | null = null;
+
+/** Test-only hook: the fake push service never leaves the process. */
+export function setPushFetchForTests(fetchImpl?: typeof fetch): void {
+  testFetch = fetchImpl;
+}
+
+/** Test-only hook so a timeout test does not wait four seconds. */
+export function setPushTimeoutForTests(timeoutMs: number | null): void {
+  testTimeoutMs = timeoutMs;
+}
+
+interface StoredVapid {
+  publicKey: string;
+  encryptedPrivateKey: string;
+  subject: string;
+}
+
+interface PushStoreView {
+  getApproval(id: string): ApprovalRecord | null;
+  getBot(id: string): BotRecord | null;
+  getSetting(key: string): unknown | null;
+  setSetting(key: string, value: unknown): void;
+  listPushSubscriptions(filter?: { deviceId?: string }): PushSubscriptionRecord[];
+  countPushSubscriptions(deviceId?: string): number;
+  savePushSubscription(input: {
+    deviceId: string;
+    endpoint: string;
+    origin: string;
+    p256dh: string;
+    auth: string;
+    updatedAt?: number;
+  }): PushSubscriptionRecord;
+  deletePushSubscription(deviceId: string, endpoint: string): boolean;
+  deletePushSubscriptionById(subscriptionId: string): boolean;
+  deletePushSubscriptionsForDevice(deviceId: string): number;
+  markPushSubscriptionSent(subscriptionId: string, at?: number): void;
+  createPushDeliveries(approvalId: string, subscriptionIds: readonly string[], at?: number): number;
+  listPushDeliveries(filter?: {
+    approvalId?: string;
+    status?: "pending" | "sending" | "sent" | "failed" | "dropped";
+  }): ReturnType<HubStore["listPushDeliveries"]>;
+  claimPushDelivery(approvalId: string, subscriptionId: string, at?: number): boolean;
+  finishPushDelivery(
+    approvalId: string,
+    subscriptionId: string,
+    input: { status: "pending" | "sent" | "failed" | "dropped"; error?: string | null },
+    at?: number,
+  ): void;
+  failStalePushDeliveries(at?: number): number;
+}
+
+export interface PushServiceDeps {
+  store: PushStoreView;
+  env: Env;
+  now(): number;
+  waitUntil(promise: Promise<unknown>): void;
+}
+
+type SendResult =
+  | { status: "sent" }
+  | { status: "gone"; error: string }
+  | { status: "failed"; error: string; retryable: boolean };
+
+function isPushApproval(approval: ApprovalRecord): boolean {
+  return approval.status === "pending";
+}
+
+/** The only content in a phone notification: which bot wants an answer. */
+export function approvalPushPayload(bot: BotRecord, approval: ApprovalRecord): Record<string, unknown> {
+  return {
+    title: `${bot.name} needs your approval`,
+    body: "Open tinyBot to review it.",
+    tag: `approval-${approval.id}`,
+    data: {
+      type: "approval",
+      approvalId: approval.id,
+      botId: approval.botId,
+      sessionId: approval.sessionId,
+    },
+  };
+}
+
+function testPushPayload(): Record<string, unknown> {
+  return {
+    title: "tinyBot test notification",
+    body: "Notifications work on this device.",
+    tag: "tinybot-test",
+    data: { type: "test" },
+  };
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export class PushService {
+  private readonly deps: PushServiceDeps;
+
+  constructor(deps: PushServiceDeps) {
+    this.deps = deps;
+  }
+
+  #vapidSubject(origin: string): string {
+    const host = this.deps.env.PUBLIC_HOST?.trim();
+    return host ? `https://${host}` : origin;
+  }
+
+  #storedVapid(): StoredVapid | null {
+    const raw = this.deps.store.getSetting(VAPID_SETTING_KEY);
+    if (!raw || typeof raw !== "object") return null;
+    const record = raw as Partial<StoredVapid>;
+    if (
+      typeof record.publicKey !== "string" ||
+      typeof record.encryptedPrivateKey !== "string" ||
+      typeof record.subject !== "string" ||
+      !isValidVapidPublicKey(record.publicKey)
+    ) {
+      return null;
+    }
+    return record as StoredVapid;
+  }
+
+  #masterKey(): string {
+    const key = this.deps.env.CONNECTOR_MASTER_KEY;
+    if (!key) {
+      throw new HubError(
+        "push_unavailable",
+        "notifications are not configured on this server",
+      );
+    }
+    return key;
+  }
+
+  /** Creates the Hub key pair once and never exposes the private half. */
+  async #loadOrCreateVapid(origin: string): Promise<StoredVapid> {
+    const master = this.#masterKey();
+    const stored = this.#storedVapid();
+    if (stored) {
+      try {
+        await decryptSecret(stored.encryptedPrivateKey, master);
+        return stored;
+      } catch {
+        // A rotated master key made the old private key unreadable. The old
+        // subscriptions cannot be used with a new VAPID key, so forget them.
+        for (const subscription of this.deps.store.listPushSubscriptions()) {
+          this.deps.store.deletePushSubscriptionById(subscription.id);
+        }
+      }
+    }
+    const pair = await generateVapidKeyPair();
+    const created: StoredVapid = {
+      publicKey: pair.publicKey,
+      encryptedPrivateKey: await encryptSecret(JSON.stringify(pair.privateKeyJwk), master),
+      subject: this.#vapidSubject(origin),
+    };
+    this.deps.store.setSetting(VAPID_SETTING_KEY, created);
+    return created;
+  }
+
+  async getConfig(input: {
+    deviceId: string;
+    origin: string;
+  }): Promise<ApiPushConfig> {
+    if (!this.deps.env.CONNECTOR_MASTER_KEY) {
+      return {
+        available: false,
+        publicKey: null,
+        deviceSubscriptions: 0,
+        subscriptions: this.deps.store.countPushSubscriptions(),
+      };
+    }
+    const vapid = await this.#loadOrCreateVapid(input.origin);
+    return {
+      available: true,
+      publicKey: vapid.publicKey,
+      deviceSubscriptions: this.deps.store.countPushSubscriptions(input.deviceId),
+      subscriptions: this.deps.store.countPushSubscriptions(),
+    };
+  }
+
+  async saveSubscription(input: {
+    deviceId: string;
+    subscription: ApiPushSubscription;
+    origin: string;
+  }): Promise<ApiPushConfig> {
+    this.#masterKey();
+    const endpoint = validatePushEndpoint(input.subscription.endpoint);
+    if (!endpoint.ok) {
+      throw new HubError("push_endpoint_invalid", endpoint.message);
+    }
+    const keys = input.subscription.keys;
+    if (
+      !keys ||
+      typeof keys.p256dh !== "string" ||
+      typeof keys.auth !== "string" ||
+      !decodeSubscriptionKeys(keys)
+    ) {
+      throw new HubError("push_endpoint_invalid", "invalid push subscription keys");
+    }
+    this.deps.store.savePushSubscription({
+      deviceId: input.deviceId,
+      endpoint: endpoint.endpoint,
+      origin: endpoint.origin,
+      p256dh: keys.p256dh,
+      auth: keys.auth,
+      updatedAt: this.deps.now(),
+    });
+    return {
+      available: true,
+      publicKey: (await this.#loadOrCreateVapid(input.origin)).publicKey,
+      deviceSubscriptions: this.deps.store.countPushSubscriptions(input.deviceId),
+      subscriptions: this.deps.store.countPushSubscriptions(),
+    };
+  }
+
+  removeSubscription(deviceId: string, endpoint: string): ApiPushConfig {
+    this.deps.store.deletePushSubscription(deviceId, endpoint);
+    return {
+      available: true,
+      publicKey: this.#storedVapid()?.publicKey ?? null,
+      deviceSubscriptions: this.deps.store.countPushSubscriptions(deviceId),
+      subscriptions: this.deps.store.countPushSubscriptions(),
+    };
+  }
+
+  removeDeviceSubscriptions(deviceId: string): number {
+    return this.deps.store.deletePushSubscriptionsForDevice(deviceId);
+  }
+
+  removeAllForDevice(deviceId: string): ApiPushConfig {
+    this.deps.store.deletePushSubscriptionsForDevice(deviceId);
+    const stored = this.#storedVapid();
+    return {
+      available: Boolean(this.deps.env.CONNECTOR_MASTER_KEY),
+      publicKey: stored?.publicKey ?? null,
+      deviceSubscriptions: 0,
+      subscriptions: this.deps.store.countPushSubscriptions(),
+    };
+  }
+
+  limits(): { owner: number; device: number } {
+    return { owner: MAX_PUSH_SUBSCRIPTIONS, device: MAX_PUSH_SUBSCRIPTIONS_PER_DEVICE };
+  }
+
+  /**
+   * Queues one delivery per subscription before returning. The actual network
+   * work runs through waitUntil; a failure here must not fail the approval.
+   */
+  scheduleApproval(approval: ApprovalRecord): void {
+    if (!isPushApproval(approval)) return;
+    try {
+      const subscriptions = this.deps.store.listPushSubscriptions();
+      if (subscriptions.length === 0) return;
+      const created = this.deps.store.createPushDeliveries(
+        approval.id,
+        subscriptions.map((subscription) => subscription.id),
+        this.deps.now(),
+      );
+      if (created === 0) return;
+      this.deps.waitUntil(
+        this.dispatchApproval(approval.id).catch(() => undefined),
+      );
+    } catch {
+      // Web Push is best effort; the approval remains usable in the app.
+    }
+  }
+
+  /** Drops deliveries that have not been claimed, e.g. after the owner answers. */
+  dropApproval(approvalId: string): void {
+    try {
+      for (const delivery of this.deps.store.listPushDeliveries({
+        approvalId,
+        status: "pending",
+      })) {
+        this.deps.store.finishPushDelivery(
+          approvalId,
+          delivery.subscriptionId,
+          { status: "dropped", error: "approval_resolved" },
+          this.deps.now(),
+        );
+      }
+    } catch {
+      // Resolution must not fail because notification bookkeeping did.
+    }
+  }
+
+  /** On startup, send only deliveries that were never claimed before. */
+  resumePending(): void {
+    try {
+      this.deps.store.failStalePushDeliveries(this.deps.now());
+      const pending = this.deps.store.listPushDeliveries({ status: "pending" });
+      const approvals = [...new Set(pending.map((delivery) => delivery.approvalId))];
+      for (const approvalId of approvals) {
+        this.deps.waitUntil(
+          this.dispatchApproval(approvalId).catch(() => undefined),
+        );
+      }
+    } catch {
+      // Startup must not fail because notification bookkeeping did.
+    }
+  }
+
+  async sendTest(input: {
+    deviceId: string;
+    origin: string;
+  }): Promise<ApiPushTestResult> {
+    const vapid = await this.#loadOrCreateVapid(input.origin);
+    const subscriptions = this.deps.store.listPushSubscriptions({
+      deviceId: input.deviceId,
+    });
+    let sent = 0;
+    let failed = 0;
+    const payload = JSON.stringify(testPushPayload());
+    for (const subscription of subscriptions) {
+      const result = await this.#send(vapid, subscription, payload, input.origin);
+      if (result.status === "sent") {
+        sent += 1;
+        this.deps.store.markPushSubscriptionSent(subscription.id, this.deps.now());
+      } else {
+        failed += 1;
+        if (result.status === "gone") {
+          this.deps.store.deletePushSubscriptionById(subscription.id);
+        }
+      }
+    }
+    return { sent, failed };
+  }
+
+  async dispatchApproval(approvalId: string): Promise<void> {
+    const approval = this.deps.store.getApproval(approvalId);
+    if (!approval) return;
+    const deliveries = this.deps.store.listPushDeliveries({ approvalId });
+    if (deliveries.length === 0) return;
+    if (!isPushApproval(approval)) {
+      for (const delivery of deliveries) {
+        if (delivery.status === "pending") {
+          this.deps.store.finishPushDelivery(
+            approvalId,
+            delivery.subscriptionId,
+            { status: "dropped", error: "approval_resolved" },
+            this.deps.now(),
+          );
+        }
+      }
+      return;
+    }
+    const bot = this.deps.store.getBot(approval.botId);
+    if (!bot) return;
+    const payload = JSON.stringify(approvalPushPayload(bot, approval));
+    let vapid: StoredVapid;
+    try {
+      vapid = await this.#loadOrCreateVapid(this.#vapidSubject("https://localhost"));
+    } catch {
+      return;
+    }
+    const subscriptions = new Map(
+      this.deps.store.listPushSubscriptions().map((subscription) => [subscription.id, subscription]),
+    );
+    const sends: Promise<void>[] = [];
+    for (const delivery of this.deps.store.listPushDeliveries({ approvalId })) {
+      if (delivery.status !== "pending") continue;
+      const subscription = subscriptions.get(delivery.subscriptionId);
+      if (!subscription) {
+        this.deps.store.finishPushDelivery(
+          approvalId,
+          delivery.subscriptionId,
+          { status: "dropped", error: "subscription_missing" },
+          this.deps.now(),
+        );
+        continue;
+      }
+      // Different devices are independent; sending them together keeps the
+      // whole approval within the background lifetime even when one push
+      // service is slow.
+      sends.push(this.#deliverOne(vapid, approvalId, subscription, payload));
+    }
+    await Promise.all(sends);
+  }
+
+  async #deliverOne(
+    vapid: StoredVapid,
+    approvalId: string,
+    subscription: PushSubscriptionRecord,
+    payload: string,
+  ): Promise<void> {
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+      if (!this.deps.store.claimPushDelivery(approvalId, subscription.id, this.deps.now())) {
+        return;
+      }
+      const result = await this.#send(vapid, subscription, payload, subscription.origin);
+      if (result.status === "sent") {
+        this.deps.store.finishPushDelivery(
+          approvalId,
+          subscription.id,
+          { status: "sent" },
+          this.deps.now(),
+        );
+        this.deps.store.markPushSubscriptionSent(subscription.id, this.deps.now());
+        return;
+      }
+      if (result.status === "gone") {
+        this.deps.store.finishPushDelivery(
+          approvalId,
+          subscription.id,
+          { status: "dropped", error: result.error },
+          this.deps.now(),
+        );
+        this.deps.store.deletePushSubscriptionById(subscription.id);
+        return;
+      }
+      if (!result.retryable || attempt === MAX_ATTEMPTS - 1) {
+        this.deps.store.finishPushDelivery(
+          approvalId,
+          subscription.id,
+          { status: "failed", error: result.error },
+          this.deps.now(),
+        );
+        return;
+      }
+      // Put the row back so the next claim can take it; a restart between
+      // attempts marks it failed instead of sending it twice.
+      this.deps.store.finishPushDelivery(
+        approvalId,
+        subscription.id,
+        { status: "pending", error: result.error },
+        this.deps.now(),
+      );
+      await sleep(RETRY_DELAY_MS);
+    }
+  }
+
+  async #send(
+    vapid: StoredVapid,
+    subscription: PushSubscriptionRecord,
+    payload: string,
+    origin: string,
+  ): Promise<SendResult> {
+    const checked = validatePushEndpoint(subscription.endpoint);
+    if (!checked.ok) {
+      return { status: "failed", error: "invalid_endpoint", retryable: false };
+    }
+    let privateKeyJwk: JsonWebKey;
+    try {
+      privateKeyJwk = JSON.parse(
+        await decryptSecret(vapid.encryptedPrivateKey, this.#masterKey()),
+      ) as JsonWebKey;
+    } catch {
+      return { status: "failed", error: "vapid_unavailable", retryable: false };
+    }
+    const jwt = await signVapidJwt(
+      privateKeyJwk,
+      checked.origin ?? origin,
+      vapid.subject,
+      this.deps.now(),
+    );
+    const body = await encryptPushPayload(payload, subscription);
+    const fetchImpl = testFetch ?? fetch;
+    const timeoutMs = testTimeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let response: Response;
+    try {
+      response = await fetchImpl(checked.endpoint, {
+        method: "POST",
+        headers: {
+          authorization: `vapid t=${jwt}, k=${vapid.publicKey}`,
+          "content-encoding": "aes128gcm",
+          "content-type": "application/octet-stream",
+          ttl: String(TTL_SECONDS),
+          urgency: "normal",
+        },
+        body,
+        redirect: "manual",
+        signal: controller.signal,
+      });
+    } catch (error) {
+      const aborted =
+        controller.signal.aborted ||
+        (error instanceof Error && error.name === "AbortError");
+      return {
+        status: "failed",
+        error: aborted ? "timeout" : "network_error",
+        retryable: true,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+    try {
+      await response.body?.cancel();
+    } catch {
+      // The push service may have no body.
+    }
+    if (response.status === 404 || response.status === 410) {
+      return { status: "gone", error: `http_${response.status}` };
+    }
+    if (response.status >= 200 && response.status < 300) {
+      return { status: "sent" };
+    }
+    if (response.status >= 300 && response.status < 400) {
+      return { status: "failed", error: "redirect_blocked", retryable: false };
+    }
+    if (
+      response.status === 408 ||
+      response.status === 429 ||
+      response.status >= 500
+    ) {
+      return { status: "failed", error: `http_${response.status}`, retryable: true };
+    }
+    return {
+      status: "failed",
+      error: `http_${response.status}`,
+      retryable: false,
+    };
+  }
+}

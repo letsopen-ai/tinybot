@@ -83,7 +83,10 @@ export type HubErrorCode =
   | "invalid_webauthn_challenge"
   | "invalid_usage_record"
   | "invalid_setting"
-  | "setting_reserved";
+  | "setting_reserved"
+  | "push_endpoint_invalid"
+  | "push_subscription_limit"
+  | "push_unavailable";
 
 export class HubError extends Error {
   readonly code: HubErrorCode;
@@ -111,6 +114,10 @@ export const MAX_SIGNIN_WEBAUTHN_CHALLENGES = 1000;
 /** Each signed-in device can have only a few registration ceremonies in flight. */
 export const MAX_REGISTRATION_WEBAUTHN_CHALLENGES_PER_DEVICE = 5;
 export const MAX_ROUTINES_PER_BOT = 50;
+/** The owner can keep push subscriptions on a small number of devices. */
+export const MAX_PUSH_SUBSCRIPTIONS = 10;
+/** One device may re-register its browser subscription a few times. */
+export const MAX_PUSH_SUBSCRIPTIONS_PER_DEVICE = 5;
 export const BUSY_RETRY_MS = 30_000;
 export const BUSY_WAIT_LIMIT_MS = 30 * 60 * 1000;
 export const START_RETRY_LIMIT = 3;
@@ -250,6 +257,30 @@ export interface DeviceInviteRecord {
   expiresAt: number;
   usedAt: number | null;
   createdAt: number;
+}
+
+export interface PushSubscriptionRecord {
+  id: string;
+  deviceId: string;
+  endpoint: string;
+  origin: string;
+  p256dh: string;
+  auth: string;
+  createdAt: number;
+  updatedAt: number;
+  lastSentAt: number | null;
+}
+
+export type PushDeliveryStatus = "pending" | "sending" | "sent" | "failed" | "dropped";
+
+export interface PushDeliveryRecord {
+  approvalId: string;
+  subscriptionId: string;
+  status: PushDeliveryStatus;
+  attempts: number;
+  lastError: string | null;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface PasskeyRecord {
@@ -557,6 +588,28 @@ type DeviceInviteRow = {
   created_at: number;
 } & Record<string, SqlStorageValue>;
 
+type PushSubscriptionRow = {
+  id: string;
+  device_id: string;
+  endpoint: string;
+  origin: string;
+  p256dh: string;
+  auth: string;
+  created_at: number;
+  updated_at: number;
+  last_sent_at: number | null;
+} & Record<string, SqlStorageValue>;
+
+type PushDeliveryRow = {
+  approval_id: string;
+  subscription_id: string;
+  status: string;
+  attempts: number;
+  last_error: string | null;
+  created_at: number;
+  updated_at: number;
+} & Record<string, SqlStorageValue>;
+
 type ModelConnectionRow = {
   id: string;
   kind: string;
@@ -799,6 +852,32 @@ function rowToDevice(row: DeviceRow): DeviceRecord {
     createdAt: row.created_at,
     lastSeenAt: row.last_seen_at,
     revokedAt: row.revoked_at,
+  };
+}
+
+function rowToPushSubscription(row: PushSubscriptionRow): PushSubscriptionRecord {
+  return {
+    id: row.id,
+    deviceId: row.device_id,
+    endpoint: row.endpoint,
+    origin: row.origin,
+    p256dh: row.p256dh,
+    auth: row.auth,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    lastSentAt: row.last_sent_at,
+  };
+}
+
+function rowToPushDelivery(row: PushDeliveryRow): PushDeliveryRecord {
+  return {
+    approvalId: row.approval_id,
+    subscriptionId: row.subscription_id,
+    status: row.status as PushDeliveryStatus,
+    attempts: row.attempts,
+    lastError: row.last_error,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   };
 }
 
@@ -2031,6 +2110,283 @@ export class HubStore {
     }
     this.sql.exec("UPDATE devices SET revoked_at = ? WHERE id = ?", at ?? this.now(), deviceId);
     return this.getDevice(deviceId)!;
+  }
+
+  // -------------------------------------------------------------------------
+  // Web Push subscriptions and approval deliveries
+  // -------------------------------------------------------------------------
+
+  listPushSubscriptions(filter: { deviceId?: string } = {}): PushSubscriptionRecord[] {
+    const where = filter.deviceId === undefined ? "" : "WHERE device_id = ?";
+    const params = filter.deviceId === undefined ? [] : [filter.deviceId];
+    return this.sql
+      .exec<PushSubscriptionRow>(
+        `SELECT * FROM push_subscriptions ${where}
+         ORDER BY created_at ASC, rowid ASC`,
+        ...params,
+      )
+      .toArray()
+      .map(rowToPushSubscription);
+  }
+
+  countPushSubscriptions(deviceId?: string): number {
+    const row =
+      deviceId === undefined
+        ? this.sql
+            .exec<{ count: number }>("SELECT COUNT(*) AS count FROM push_subscriptions")
+            .toArray()[0]
+        : this.sql
+            .exec<{ count: number }>(
+              "SELECT COUNT(*) AS count FROM push_subscriptions WHERE device_id = ?",
+              deviceId,
+            )
+            .toArray()[0];
+    return row?.count ?? 0;
+  }
+
+  /** Stores one browser push subscription for the signed-in device. */
+  savePushSubscription(input: {
+    deviceId: string;
+    endpoint: string;
+    origin: string;
+    p256dh: string;
+    auth: string;
+    updatedAt?: number;
+  }): PushSubscriptionRecord {
+    if (!this.getDevice(input.deviceId)) {
+      throw new HubError("device_not_found", `device ${input.deviceId} does not exist`);
+    }
+    const timestamp = input.updatedAt ?? this.now();
+    return this.tx(() => {
+      const existing = this.sql
+        .exec<PushSubscriptionRow>(
+          "SELECT * FROM push_subscriptions WHERE endpoint = ?",
+          input.endpoint,
+        )
+        .toArray()[0];
+      if (existing) {
+        this.sql.exec(
+          `UPDATE push_subscriptions
+             SET device_id = ?, origin = ?, p256dh = ?, auth = ?, updated_at = ?
+           WHERE id = ?`,
+          input.deviceId,
+          input.origin,
+          input.p256dh,
+          input.auth,
+          timestamp,
+          existing.id,
+        );
+        return rowToPushSubscription(
+          this.sql
+            .exec<PushSubscriptionRow>(
+              "SELECT * FROM push_subscriptions WHERE id = ?",
+              existing.id,
+            )
+            .toArray()[0]!,
+        );
+      }
+      const ownerCount = this.countPushSubscriptions();
+      const deviceCount = this.countPushSubscriptions(input.deviceId);
+      if (ownerCount >= MAX_PUSH_SUBSCRIPTIONS) {
+        throw new HubError(
+          "push_subscription_limit",
+          `at most ${MAX_PUSH_SUBSCRIPTIONS} push subscriptions are allowed`,
+        );
+      }
+      if (deviceCount >= MAX_PUSH_SUBSCRIPTIONS_PER_DEVICE) {
+        throw new HubError(
+          "push_subscription_limit",
+          `at most ${MAX_PUSH_SUBSCRIPTIONS_PER_DEVICE} push subscriptions are allowed per device`,
+        );
+      }
+      const id = newId("push_");
+      this.sql.exec(
+        `INSERT INTO push_subscriptions
+           (id, device_id, endpoint, origin, p256dh, auth, created_at, updated_at, last_sent_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+        id,
+        input.deviceId,
+        input.endpoint,
+        input.origin,
+        input.p256dh,
+        input.auth,
+        timestamp,
+        timestamp,
+      );
+      return rowToPushSubscription(
+        this.sql
+          .exec<PushSubscriptionRow>("SELECT * FROM push_subscriptions WHERE id = ?", id)
+          .toArray()[0]!,
+      );
+    });
+  }
+
+  /** Removes one subscription only when it belongs to the signed-in device. */
+  deletePushSubscription(deviceId: string, endpoint: string): boolean {
+    const existing = this.sql
+      .exec<{ id: string }>(
+        "SELECT id FROM push_subscriptions WHERE device_id = ? AND endpoint = ?",
+        deviceId,
+        endpoint,
+      )
+      .toArray();
+    if (existing.length === 0) return false;
+    this.sql.exec(
+      "DELETE FROM push_subscriptions WHERE device_id = ? AND endpoint = ?",
+      deviceId,
+      endpoint,
+    );
+    return true;
+  }
+
+  deletePushSubscriptionById(subscriptionId: string): boolean {
+    const existing = this.sql
+      .exec<{ id: string }>("SELECT id FROM push_subscriptions WHERE id = ?", subscriptionId)
+      .toArray();
+    if (existing.length === 0) return false;
+    this.sql.exec("DELETE FROM push_subscriptions WHERE id = ?", subscriptionId);
+    return true;
+  }
+
+  /** Signing out or revoking a device removes all of its push subscriptions. */
+  deletePushSubscriptionsForDevice(deviceId: string): number {
+    this.sql.exec("DELETE FROM push_subscriptions WHERE device_id = ?", deviceId);
+    return this.sql
+      .exec<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM push_subscriptions WHERE device_id = ?",
+        deviceId,
+      )
+      .toArray()[0]?.count ?? 0;
+  }
+
+  markPushSubscriptionSent(subscriptionId: string, at?: number): void {
+    this.sql.exec(
+      "UPDATE push_subscriptions SET last_sent_at = ? WHERE id = ?",
+      at ?? this.now(),
+      subscriptionId,
+    );
+  }
+
+  /**
+   * Records one delivery per approval and current subscription. A duplicate
+   * call is a no-op, which keeps a retried createApproval from sending twice.
+   */
+  createPushDeliveries(
+    approvalId: string,
+    subscriptionIds: readonly string[],
+    at?: number,
+  ): number {
+    const timestamp = at ?? this.now();
+    let created = 0;
+    this.tx(() => {
+      for (const subscriptionId of subscriptionIds) {
+        const existing = this.sql
+          .exec<{ approval_id: string }>(
+            "SELECT approval_id FROM push_deliveries WHERE approval_id = ? AND subscription_id = ?",
+            approvalId,
+            subscriptionId,
+          )
+          .toArray();
+        if (existing.length > 0) continue;
+        this.sql.exec(
+          `INSERT INTO push_deliveries
+             (approval_id, subscription_id, status, attempts, last_error, created_at, updated_at)
+           VALUES (?, ?, 'pending', 0, NULL, ?, ?)`,
+          approvalId,
+          subscriptionId,
+          timestamp,
+          timestamp,
+        );
+        created += 1;
+      }
+    });
+    return created;
+  }
+
+  listPushDeliveries(filter: {
+    approvalId?: string;
+    status?: PushDeliveryStatus;
+  } = {}): PushDeliveryRecord[] {
+    const conditions: string[] = [];
+    const params: Array<string | number> = [];
+    if (filter.approvalId !== undefined) {
+      conditions.push("approval_id = ?");
+      params.push(filter.approvalId);
+    }
+    if (filter.status !== undefined) {
+      conditions.push("status = ?");
+      params.push(filter.status);
+    }
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    return this.sql
+      .exec<PushDeliveryRow>(
+        `SELECT * FROM push_deliveries ${where}
+         ORDER BY created_at ASC, rowid ASC`,
+        ...params,
+      )
+      .toArray()
+      .map(rowToPushDelivery);
+  }
+
+  /** Atomically takes one pending delivery so only one attempt can send it. */
+  claimPushDelivery(approvalId: string, subscriptionId: string, at?: number): boolean {
+    const timestamp = at ?? this.now();
+    return this.tx(() => {
+      const row = this.sql
+        .exec<PushDeliveryRow>(
+          "SELECT * FROM push_deliveries WHERE approval_id = ? AND subscription_id = ?",
+          approvalId,
+          subscriptionId,
+        )
+        .toArray()[0];
+      if (!row || row.status !== "pending") return false;
+      this.sql.exec(
+        `UPDATE push_deliveries
+           SET status = 'sending', attempts = attempts + 1, updated_at = ?
+         WHERE approval_id = ? AND subscription_id = ? AND status = 'pending'`,
+        timestamp,
+        approvalId,
+        subscriptionId,
+      );
+      return true;
+    });
+  }
+
+  finishPushDelivery(
+    approvalId: string,
+    subscriptionId: string,
+    input: { status: Exclude<PushDeliveryStatus, "sending">; error?: string | null },
+    at?: number,
+  ): void {
+    this.sql.exec(
+      `UPDATE push_deliveries
+         SET status = ?, last_error = ?, updated_at = ?
+       WHERE approval_id = ? AND subscription_id = ?`,
+      input.status,
+      input.error ?? null,
+      at ?? this.now(),
+      approvalId,
+      subscriptionId,
+    );
+  }
+
+  /** After a restart, a claimed-but-unfinished delivery is never sent again. */
+  failStalePushDeliveries(at?: number): number {
+    const timestamp = at ?? this.now();
+    const stale = this.sql
+      .exec<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM push_deliveries WHERE status = 'sending'",
+      )
+      .toArray()[0]?.count ?? 0;
+    if (stale > 0) {
+      this.sql.exec(
+        `UPDATE push_deliveries
+           SET status = 'failed', last_error = 'interrupted', updated_at = ?
+         WHERE status = 'sending'`,
+        timestamp,
+      );
+    }
+    return stale;
   }
 
   createDeviceInvite(input: {

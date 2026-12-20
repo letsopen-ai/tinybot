@@ -4,6 +4,7 @@ import type { ApiEvent } from "@tinybot/protocol";
 import worker from "../src/index";
 import type { Env } from "../src/env";
 import { sha256Hex } from "../src/auth/crypto";
+import { base64UrlEncode } from "../src/machines/crypto";
 import type { BotDO } from "../src/bot-do";
 
 const PUBLIC_HOST = "hub.example.test";
@@ -185,5 +186,84 @@ describe("Worker-authenticated Bot API", () => {
       }),
     );
     expect(noCookie.status).toBe(401);
+  });
+});
+
+
+describe("Worker Web Push API", () => {
+  async function subscriptionKeys() {
+    const pair = (await crypto.subtle.generateKey(
+      { name: "ECDH", namedCurve: "P-256" },
+      true,
+      ["deriveBits"],
+    )) as CryptoKeyPair;
+    const p256dh = new Uint8Array(
+      (await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer,
+    );
+    const auth = crypto.getRandomValues(new Uint8Array(16));
+    return {
+      endpoint: "https://push.example.test/worker",
+      expirationTime: null,
+      keys: { p256dh: base64UrlEncode(p256dh), auth: base64UrlEncode(auth) },
+    };
+  }
+
+  it("stores and removes a subscription for the signed-in device only", async () => {
+    const code = "worker-push-bootstrap";
+    const testEnvironment = testEnv(await sha256Hex(code));
+    const bootstrap = await call(
+      testEnvironment,
+      request("/api/auth/bootstrap", { body: { code, label: "Phone" } }),
+    );
+    expect(bootstrap.status).toBe(200);
+    const cookie = cookieFrom(bootstrap);
+
+    const unauthenticated = await call(testEnvironment, request("/api/push"));
+    expect(unauthenticated.status).toBe(401);
+
+    const config = await json<{
+      available: boolean;
+      publicKey: string | null;
+      deviceSubscriptions: number;
+    }>(await call(testEnvironment, request("/api/push", { cookie })));
+    expect(config.available).toBe(true);
+    expect(config.publicKey).toBeTruthy();
+    expect(config.deviceSubscriptions).toBe(0);
+
+    const subscription = await subscriptionKeys();
+    const saved = await call(
+      testEnvironment,
+      request("/api/push/subscription", {
+        method: "POST",
+        cookie,
+        body: subscription,
+      }),
+    );
+    expect(saved.status).toBe(200);
+    expect((await json<{ subscribed: boolean }>(saved)).subscribed).toBe(true);
+
+    const unsafe = await call(
+      testEnvironment,
+      request("/api/push/subscription", {
+        method: "POST",
+        cookie,
+        body: { ...subscription, endpoint: "http://localhost/push" },
+      }),
+    );
+    expect(unsafe.status).toBe(400);
+    expect((await json<{ error: { code: string } }>(unsafe)).error.code).toBe(
+      "push_endpoint_invalid",
+    );
+
+    const removed = await call(
+      testEnvironment,
+      request("/api/push/subscription", {
+        method: "DELETE",
+        cookie,
+        body: { endpoint: subscription.endpoint },
+      }),
+    );
+    expect(removed.status).toBe(200);
+    expect((await json<{ subscribed: boolean }>(removed)).subscribed).toBe(false);
   });
 });
