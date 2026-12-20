@@ -166,8 +166,22 @@ export function Thread() {
   const lastMessageCountRef = useRef(0);
   const lastStreamTextRef = useRef<string | undefined>(undefined);
   const lastPendingApprovalRef = useRef<string | null>(null);
+  const lastFocusApprovalRef = useRef<string | null>(null);
   const pendingApprovalId =
     session.approvals?.find((approval) => approval.status === "pending")?.id ?? null;
+  const focusApprovalId = state.focusApprovalId ?? null;
+
+  // A notification click can land on an approval that was already answered;
+  // scroll to its card so the result is visible instead of only the chat end.
+  useEffect(() => {
+    if (!focusApprovalId || lastFocusApprovalRef.current === focusApprovalId) return;
+    if (!session.loaded) return;
+    const element = threadRef.current;
+    if (!element) return;
+    if (scrollApprovalToTop(element, focusApprovalId)) {
+      lastFocusApprovalRef.current = focusApprovalId;
+    }
+  }, [focusApprovalId, session.id, session.loaded, session.approvals]);
 
   useEffect(() => {
     const element = threadRef.current;

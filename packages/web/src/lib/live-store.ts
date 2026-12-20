@@ -29,6 +29,15 @@ import {
   type LivePasskey,
   type LiveTransport,
 } from "./live";
+import {
+  closeApprovalNotification,
+  currentBrowserPushEndpoint,
+  parsePushTargetMessage,
+  readPushTargetFromSearch,
+  subscribeBrowserPush,
+  unsubscribeBrowserPush,
+  type PushTarget,
+} from "./push";
 import type {
   ApiApproval,
   ApiApprovalDecision,
@@ -552,6 +561,8 @@ export function createLiveStore(
     memoriesAvailable: false,
     machinesAvailable: false,
     devices: [],
+    push: null,
+    focusApprovalId: null,
     passkeys: undefined,
     passkeyAvailable: null,
     passkeyCheckFailed: false,
@@ -564,6 +575,14 @@ export function createLiveStore(
     usageNotices: [],
   };
 
+  const onServiceWorkerMessage = (event: MessageEvent): void => {
+    const target = parsePushTargetMessage(event.data);
+    if (target) applyPushTarget(target);
+  };
+  if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+    navigator.serviceWorker.addEventListener("message", onServiceWorkerMessage);
+  }
+
   const listeners = new Set<() => void>();
   const cursorByBot = new Map<string, number>();
   const includedSeqBySession = new Map<string, number>();
@@ -572,6 +591,8 @@ export function createLiveStore(
   const streamStatusByBot = new Map<string, "connecting" | "open" | "closed">();
   let hadOpenStream = false;
   let destroyed = false;
+  let pendingPushTarget: PushTarget | null = null;
+  let pushTargetResolving = false;
 
   function emitChange(): void {
     for (const listener of listeners) listener();
@@ -782,6 +803,7 @@ export function createLiveStore(
           });
         }
       });
+      settlePendingPushTarget();
     } catch (error) {
       handleAuthError(error);
     }
@@ -1019,6 +1041,7 @@ export function createLiveStore(
         case "approval.resolved": {
           const session = ensureSession(draft, botId, event.sessionId);
           upsertApproval(session, event.approval);
+          void closeApprovalNotification(event.approval.id);
           if (bot?.run && bot.run.id === event.runId) {
             bot.run = {
               ...bot.run,
@@ -1031,6 +1054,7 @@ export function createLiveStore(
           break;
       }
     });
+    settlePendingPushTarget();
     if (event.type === "run.finished") void loadUsage({ silent: true });
   }
 
@@ -1046,6 +1070,7 @@ export function createLiveStore(
             streamStatusByBot.set(botId, status);
             if (status === "open") {
               hadOpenStream = true;
+              if (pendingPushTarget) void resolvePushTarget(pendingPushTarget);
             }
             updateReconnecting();
           },
@@ -1086,6 +1111,223 @@ export function createLiveStore(
       }),
     );
     return new Map(results);
+  }
+
+  function removePushParamsFromUrl(): void {
+    if (typeof window === "undefined") return;
+    try {
+      const url = new URL(window.location.href);
+      for (const key of ["bot", "session", "approval"]) url.searchParams.delete(key);
+      window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+    } catch {
+      // The app still lands on the approval for this visit.
+    }
+  }
+
+  function knownPushTarget(target: PushTarget): Session | null {
+    if (!state.bots.some((candidate) => candidate.id === target.botId)) return null;
+    return (
+      state.sessions.find(
+        (candidate) =>
+          candidate.id === target.sessionId && candidate.botId === target.botId,
+      ) ?? null
+    );
+  }
+
+  function openPushTarget(target: PushTarget, session: Session): void {
+    pendingPushTarget = null;
+    setState((draft) => {
+      draft.activeBotId = target.botId;
+      draft.openSessionByBot[target.botId] = target.sessionId;
+      draft.modalStack = [];
+      draft.focusApprovalId = target.approvalId;
+      const item = draft.sessions.find((candidate) => candidate.id === target.sessionId);
+      if (item) item.lastOpenedAt = now();
+    });
+    if (!session.loaded) void loadHistory(target.botId, target.sessionId);
+    removePushParamsFromUrl();
+  }
+
+  /**
+   * Fetches one bot's sessions for a notification target. "unavailable" means
+   * the app is offline or signed out, so the target stays pending.
+   */
+  async function fetchPushTargetSessions(
+    target: PushTarget,
+  ): Promise<"found" | "missing" | "unavailable"> {
+    try {
+      const { sessions } = await transport.getSessions(target.botId);
+      setState((draft) => {
+        for (const apiSession of sessions) {
+          const existing = draft.sessions.find(
+            (candidate) =>
+              candidate.id === apiSession.id && candidate.botId === target.botId,
+          );
+          if (existing) {
+            existing.title = apiSession.title;
+            existing.lastOpenedAt = apiSession.lastOpenedAt;
+            continue;
+          }
+          draft.sessions.push({
+            ...mapApiSession(apiSession, draftFor(apiSession.id)),
+            loaded: false,
+          });
+        }
+      });
+      return sessions.some((session) => session.id === target.sessionId)
+        ? "found"
+        : "missing";
+    } catch (error) {
+      if (handleAuthError(error)) return "unavailable";
+      return "unavailable";
+    }
+  }
+
+  async function resolvePushTarget(target: PushTarget): Promise<void> {
+    if (destroyed) return;
+    const known = knownPushTarget(target);
+    if (known) {
+      openPushTarget(target, known);
+      return;
+    }
+    pendingPushTarget = target;
+    if (pushTargetResolving) return;
+    pushTargetResolving = true;
+    try {
+      if (!state.bots.some((candidate) => candidate.id === target.botId)) {
+        await refresh();
+      }
+      if (destroyed) return;
+      const afterRefresh = knownPushTarget(target);
+      if (afterRefresh) {
+        openPushTarget(target, afterRefresh);
+        return;
+      }
+      if (state.auth !== "ready") return;
+      if (!state.bots.some((candidate) => candidate.id === target.botId)) {
+        pendingPushTarget = null;
+        removePushParamsFromUrl();
+        updateToast("That chat is no longer available.");
+        return;
+      }
+      const outcome = await fetchPushTargetSessions(target);
+      if (destroyed) return;
+      const afterFetch = knownPushTarget(target);
+      if (afterFetch) {
+        openPushTarget(target, afterFetch);
+        return;
+      }
+      if (outcome === "missing") {
+        pendingPushTarget = null;
+        removePushParamsFromUrl();
+        updateToast("That chat is no longer available.");
+      }
+      // "unavailable" keeps the target; online/reconnect/event handling retries.
+    } finally {
+      pushTargetResolving = false;
+    }
+  }
+
+  /** Opens a notification target, fetching a bot or chat the window does not know. */
+  function applyPushTarget(target: PushTarget): void {
+    void resolvePushTarget(target);
+  }
+
+  function settlePendingPushTarget(): void {
+    if (!pendingPushTarget) return;
+    if (!knownPushTarget(pendingPushTarget)) return;
+    void resolvePushTarget(pendingPushTarget);
+  }
+
+  function applyPendingPushNavigation(): void {
+    if (typeof window === "undefined") return;
+    const fromUrl = readPushTargetFromSearch(window.location.search);
+    if (fromUrl) {
+      applyPushTarget(fromUrl);
+      return;
+    }
+    if (pendingPushTarget) applyPushTarget(pendingPushTarget);
+  }
+
+  async function loadPushConfig(): Promise<void> {
+    try {
+      const endpoint = await currentBrowserPushEndpoint();
+      const config = await transport.getPushConfig(endpoint);
+      setState((draft) => {
+        draft.push = config;
+      });
+    } catch {
+      setState((draft) => {
+        draft.push = {
+          available: false,
+          publicKey: null,
+          deviceSubscriptions: 0,
+          deviceSubscribed: false,
+          subscriptions: 0,
+        };
+      });
+    }
+  }
+
+  async function enablePushNotifications(): Promise<string | null> {
+    let config = state.push ?? null;
+    if (!config) {
+      try {
+        config = await transport.getPushConfig();
+        setState((draft) => {
+          draft.push = config;
+        });
+      } catch {
+        return "Could not reach notifications on this server.";
+      }
+    }
+    if (!config.available || !config.publicKey) {
+      return "Notifications are not configured on this server.";
+    }
+    const subscribed = await subscribeBrowserPush(config.publicKey);
+    if ("error" in subscribed) return subscribed.error;
+    try {
+      const saved = await transport.savePushSubscription(subscribed.subscription);
+      setState((draft) => {
+        draft.push = saved;
+      });
+      return null;
+    } catch (error) {
+      await unsubscribeBrowserPush();
+      if (handleAuthError(error)) return "Sign in again to turn on notifications.";
+      return error instanceof Error ? error.message : "Could not turn on notifications.";
+    }
+  }
+
+  async function disablePushNotifications(): Promise<string | null> {
+    const endpoint = await currentBrowserPushEndpoint();
+    try {
+      const saved = await transport.deletePushSubscription(endpoint);
+      await unsubscribeBrowserPush();
+      setState((draft) => {
+        draft.push = saved;
+      });
+      return null;
+    } catch (error) {
+      if (handleAuthError(error)) return "Sign in again to turn off notifications.";
+      return error instanceof Error ? error.message : "Could not turn off notifications.";
+    }
+  }
+
+  async function sendTestPushNotification(): Promise<string | null> {
+    try {
+      const result = await transport.sendTestPush();
+      if (result.sent > 0) return null;
+      if (result.failed > 0) {
+        // A rejected key removes the subscription on the Hub; show Off.
+        await loadPushConfig();
+        return "The push service did not accept the test notification.";
+      }
+      return "Turn on notifications for this device first.";
+    } catch (error) {
+      if (handleAuthError(error)) return "Sign in again to send a test notification.";
+      return error instanceof Error ? error.message : "Could not send a test notification.";
+    }
   }
 
   async function refresh(): Promise<void> {
@@ -1233,6 +1475,7 @@ export function createLiveStore(
       await loadMemories(activeBotId);
       await loadConnectors();
       applySignInReturn();
+      applyPendingPushNavigation();
       void loadRoutines();
       void loadUsage({ silent: true });
       void loadPasskeys();
@@ -2243,6 +2486,9 @@ export function createLiveStore(
     destroy() {
       destroyed = true;
       closeStreams();
+      if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+        navigator.serviceWorker.removeEventListener("message", onServiceWorkerMessage);
+      }
       if (typeof window !== "undefined") {
         window.removeEventListener("online", onWindowOnline);
         window.removeEventListener("offline", onWindowOffline);
@@ -2477,6 +2723,26 @@ export function createLiveStore(
             draft.pairing = null;
           });
         });
+    },
+
+    loadPushConfig() {
+      void loadPushConfig();
+    },
+
+    enablePushNotifications() {
+      return enablePushNotifications();
+    },
+
+    disablePushNotifications() {
+      return disablePushNotifications();
+    },
+
+    sendTestPushNotification() {
+      return sendTestPushNotification();
+    },
+
+    openApprovalTarget(target) {
+      applyPushTarget(target);
     },
 
     loadMachines() {
@@ -2780,6 +3046,7 @@ export function createLiveStore(
     setState((draft) => {
       draft.online = true;
     });
+    if (pendingPushTarget) void resolvePushTarget(pendingPushTarget);
   }
 
   function onWindowOffline(): void {

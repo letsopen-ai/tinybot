@@ -97,6 +97,31 @@ function sha256Hex(text) {
   return crypto.createHash("sha256").update(text).digest("hex");
 }
 
+function base64Url(buffer) {
+  return Buffer.from(buffer)
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "");
+}
+
+// A throwaway P-256 subscription for the screenshots. Nothing is sent to a
+// real push service; the Settings screen only needs a stored subscription.
+async function fakePushSubscription() {
+  const pair = await crypto.subtle.generateKey(
+    { name: "ECDH", namedCurve: "P-256" },
+    true,
+    ["deriveBits"],
+  );
+  const publicKey = Buffer.from(await crypto.subtle.exportKey("raw", pair.publicKey));
+  const auth = crypto.randomBytes(16);
+  return {
+    endpoint: "https://push.example.test/rehearsal-device",
+    expirationTime: null,
+    keys: { p256dh: base64Url(publicKey), auth: base64Url(auth) },
+  };
+}
+
 async function freePort() {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
@@ -651,6 +676,138 @@ async function main() {
     await page.waitFor(
       "!!document.getElementById('composer') && !document.getElementById('modal-title')",
       { label: "chat composer without an open modal" },
+    );
+  }
+
+  async function openNotifications(expected = "Off for this device") {
+    await openSettings();
+    await page.clickByText("Notifications", { exact: false });
+    await page.waitFor(
+      `document.body.innerText.includes(${JSON.stringify(expected)}) && document.body.innerText.includes('A notification says which bot needs approval')`,
+      { label: `notifications screen (${expected})`, timeout: 15000 },
+    );
+    await sleep(150);
+  }
+
+  async function captureNotificationStates() {
+    if (!SCREENSHOTS_DIR) return;
+    // Off: the default browser permission, before the owner presses the switch.
+    await openNotifications("Off for this device");
+    await shot("22-notifications-off");
+
+    // On: permission granted and a subscription stored for this device,
+    // without a real push service.
+    await page.send(
+      "Browser.setPermission",
+      { permission: { name: "notifications" }, setting: "granted", origin: webUrl },
+      page.sessionId,
+    );
+    await refreshCookie();
+    const subscription = await fakePushSubscription();
+    const saved = await api("/api/push/subscription", {
+      method: "POST",
+      body: subscription,
+    });
+    assert(saved.status === 200, `saving a screenshot subscription returned ${saved.status}`);
+    // There is no real push service in the rehearsal, so give this page the
+    // same browser subscription the Hub now stores for the device.
+    const injected = await page.send(
+      "Page.addScriptToEvaluateOnNewDocument",
+      {
+        source: `(() => {
+          const endpoint = ${JSON.stringify(subscription.endpoint)};
+          ServiceWorkerContainer.prototype.getRegistration = async function () {
+            return { pushManager: { getSubscription: async () => ({ endpoint }) } };
+          };
+        })();`,
+      },
+      page.sessionId,
+    );
+    await page.goto(`${webUrl}/`);
+    await page.waitFor("!!document.getElementById('composer')", { label: "app after notification subscription" });
+    await openNotifications("On for this device");
+    await shot("23-notifications-on");
+    await page.send(
+      "Page.removeScriptToEvaluateOnNewDocument",
+      { identifier: injected.identifier },
+      page.sessionId,
+    );
+
+    // Blocked: remove the row, deny permission, and reload.
+    await refreshCookie();
+    const removed = await api("/api/push/subscription", {
+      method: "DELETE",
+      body: { endpoint: subscription.endpoint },
+    });
+    assert(removed.status === 200, `removing the screenshot subscription returned ${removed.status}`);
+    await page.send(
+      "Browser.setPermission",
+      { permission: { name: "notifications" }, setting: "denied", origin: webUrl },
+      page.sessionId,
+    );
+    await page.goto(`${webUrl}/`);
+    await page.waitFor("!!document.getElementById('composer')", { label: "app after permission denial" });
+    await openNotifications("Blocked in this browser");
+    await shot("24-notifications-blocked");
+    await page.send(
+      "Browser.setPermission",
+      { permission: { name: "notifications" }, setting: "prompt", origin: webUrl },
+      page.sessionId,
+    );
+
+    // Unsupported: a page where Web Push globals are absent.
+    const noPushPage = await chrome.newPage({ width: 1280, height: 900 });
+    await noPushPage.send(
+      "Page.addScriptToEvaluateOnNewDocument",
+      { source: "delete window.PushManager; delete window.Notification;" },
+      noPushPage.sessionId,
+    );
+    await noPushPage.goto(`${webUrl}/`);
+    await noPushPage.waitFor("!!document.getElementById('composer')", {
+      label: "signed-in app without Web Push",
+    });
+    await noPushPage.clickByAria("Settings");
+    await noPushPage.waitFor("document.body.innerText.includes('Export data')", {
+      label: "settings without Web Push",
+    });
+    await noPushPage.clickByText("Notifications", { exact: false });
+    await noPushPage.waitFor("document.body.innerText.includes('Not supported in this browser')", {
+      label: "unsupported notification state",
+    });
+    if (SCREENSHOTS_DIR) {
+      await noPushPage.setViewport(1280, 900, false);
+      await noPushPage.screenshot(path.join(SCREENSHOTS_DIR, "25-notifications-unsupported-desktop.png"));
+      await noPushPage.setViewport(390, 844, true);
+      await noPushPage.screenshot(path.join(SCREENSHOTS_DIR, "25-notifications-unsupported-phone.png"));
+    }
+
+    // iPhone: push needs the installed Home Screen app.
+    await page.send(
+      "Network.setUserAgentOverride",
+      {
+        userAgent:
+          "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+        platform: "iPhone",
+      },
+      page.sessionId,
+    );
+    await page.goto(`${webUrl}/`);
+    await page.waitFor("!!document.getElementById('composer')", { label: "app after iPhone user agent" });
+    await openNotifications("Add tinyBot to the Home Screen");
+    await shot("26-notifications-iphone");
+    await page.send(
+      "Network.setUserAgentOverride",
+      {
+        userAgent:
+          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        platform: "MacIntel",
+      },
+      page.sessionId,
+    );
+    record(
+      "11b",
+      "pass",
+      "notifications settings showed off, on, blocked, unsupported and iPhone Home Screen states at desktop and phone widths",
     );
   }
 
@@ -1694,6 +1851,8 @@ async function main() {
       "pass",
       "passkey added with Chrome's virtual authenticator, listed and removed-from-view correctly; sign out then passkey sign-in created a normal device row and cookie; unsupported browser showed an explanation",
     );
+
+    await captureNotificationStates();
 
     // ---- Step 12: browser sign-in for a remote connector ----
     const oauthConnectorUrl = `${MCP_PUBLIC_ORIGIN}/oauth-mcp`;

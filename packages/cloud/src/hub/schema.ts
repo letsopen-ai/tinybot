@@ -42,6 +42,8 @@ export const SCHEMA_TABLES = [
   "usage_records",
   "usage_notices",
   "hub_settings",
+  "push_subscriptions",
+  "push_deliveries",
   "schema_migrations",
 ] as const;
 
@@ -723,6 +725,45 @@ export function initializeSchema(
       );
       sql.exec("ALTER TABLE connector_oauth_states ADD COLUMN resource TEXT");
       recordMigration(10, "connector_sign_in_generation");
+    });
+  }
+
+  // v11: Web Push subscriptions per signed-in device and one bounded delivery
+  // record per approval and subscription. The VAPID private key lives encrypted
+  // in hub_settings and is never returned. A delivery row is claimed before the
+  // network call, so a Durable Object restart cannot send the same approval
+  // twice.
+  if (!applied.has(11)) {
+    transaction(() => {
+      sql.exec(`
+        CREATE TABLE IF NOT EXISTS push_subscriptions (
+          id           TEXT PRIMARY KEY,
+          device_id    TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+          endpoint     TEXT NOT NULL UNIQUE,
+          origin       TEXT NOT NULL,
+          p256dh       TEXT NOT NULL,
+          auth         TEXT NOT NULL,
+          created_at   INTEGER NOT NULL,
+          updated_at   INTEGER NOT NULL,
+          last_sent_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_push_subscriptions_device
+          ON push_subscriptions (device_id);
+        CREATE TABLE IF NOT EXISTS push_deliveries (
+          approval_id     TEXT NOT NULL REFERENCES approvals(id) ON DELETE CASCADE,
+          subscription_id TEXT NOT NULL REFERENCES push_subscriptions(id) ON DELETE CASCADE,
+          status          TEXT NOT NULL DEFAULT 'pending'
+                          CHECK (status IN ('pending', 'sending', 'sent', 'failed', 'dropped')),
+          attempts        INTEGER NOT NULL DEFAULT 0,
+          last_error      TEXT,
+          created_at      INTEGER NOT NULL,
+          updated_at      INTEGER NOT NULL,
+          PRIMARY KEY (approval_id, subscription_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_push_deliveries_status
+          ON push_deliveries (status, updated_at);
+      `);
+      recordMigration(11, "web_push_v1");
     });
   }
 

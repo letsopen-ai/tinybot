@@ -115,7 +115,10 @@ SQLite storage when new code first opens them:
   tokenizer changes or is unavailable. They do not delete chats, bots,
   memories, routines, machines or connectors. The sign-in migrations only add
   connector sign-in state and a write generation; existing no-auth, token and
-  header connector rows keep working unchanged.
+  header connector rows keep working unchanged. The Web Push migration only
+  adds the `push_subscriptions` and `push_deliveries` tables, so existing
+  devices, bots, chats and approvals keep working. The Hub may create its VAPID
+  key on first use and stores it encrypted.
 - Each Bot Durable Object runs `#ensureSchema` in
   `packages/cloud/src/bot-do.ts`. It keeps no schema version table. It creates
   missing tables with `CREATE TABLE IF NOT EXISTS` and tries a short list of
@@ -134,10 +137,12 @@ Use these only when you mean to (see [deploy.md](deploy.md)):
 - `--rotate-session-key` replaces `SESSION_SIGNING_KEY`, signing every browser
   device out.
 - `--rotate-connector-key` replaces `CONNECTOR_MASTER_KEY`. Stored ChatGPT
-  tokens, connector secrets, and connector sign-in access/refresh tokens and
-  client secrets were encrypted with the old key and can no longer be read;
-  reconnect ChatGPT, re-enter connector secrets, and choose **Sign in again**
-  for sign-in connectors afterwards.
+  tokens, connector secrets, connector sign-in access/refresh tokens, client
+  secrets and the Web Push VAPID private key were encrypted with the old key
+  and can no longer be read; reconnect ChatGPT, re-enter connector secrets,
+  choose **Sign in again** for sign-in connectors, and turn notifications on
+  again for each device afterwards. The Hub creates a fresh VAPID key and drops
+  the old push subscriptions when it finds the old private key unreadable.
 - `--replace-custom-api-key` replaces `CUSTOM_API_KEY` when you provide a new
   key in the `CUSTOM_API_KEY` environment variable. Fill it from a hidden
   prompt (`read -rs CUSTOM_API_KEY; export CUSTOM_API_KEY`) instead of passing a

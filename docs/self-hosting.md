@@ -522,7 +522,42 @@ Remote HTTP MCP connectors are available from **Settings → Connectors**.
 Click **Remove connector** (then **Remove connector** again to confirm) to
 delete its stored secret, tools, and per-bot switches.
 
-## 11. Troubleshooting
+## 11. Notifications on your phone and computer
+
+Open **Settings → Notifications** to turn approval alerts on or off for the
+browser or installed app you are using. The screen shows the current state for
+this device, a switch, and **Send a test** once notifications are on. The
+browser asks for permission only after you press the switch, never when the
+page opens.
+
+On iPhone and iPad, notifications work only after you add tinyBot to the Home
+Screen; an ordinary Safari tab cannot receive them. If the browser has blocked
+notifications, allow them for the tinyBot address in browser settings and try
+again.
+
+The Hub creates its own Web Push (VAPID) key pair the first time a device asks
+for notifications. The private key is encrypted with `CONNECTOR_MASTER_KEY` in
+the Hub's storage, like connector tokens, and is never sent to the browser or
+written to logs. Self-hosting needs no extra key, account or service for push.
+
+Each subscription belongs to the device that signed in. Turning notifications
+off, signing out, or removing the device in **Settings → Devices** deletes its
+subscriptions. A push service that answers 404 or 410 is dropped. tinyBot sends
+with a short timeout, retries a small bounded number of times, and keeps at most
+10 subscriptions for the owner. A subscription endpoint must be a public HTTPS
+URL; tinyBot does not follow redirects.
+
+A bot waiting for approval sends one notification to each subscribed device,
+including approvals created by a routine. The notification names the bot and
+says it needs approval. It never includes tool arguments, message text, a
+connector address or a session title. Tapping it focuses an open tinyBot window
+or opens a new one, goes to that chat and shows the approval; if the approval was
+already answered, the card shows the result. A signed-out device signs in first,
+then lands there. When you answer, stop the run, or the approval expires while
+the app is open, the app closes that notification. tinyBot does not send a
+second push just to clear it.
+
+## 12. Troubleshooting
 
 These are messages the app really shows. Check the page or the Mac window
 named in the message first.

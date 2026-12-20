@@ -29,6 +29,7 @@ const paths = {
   link: "M9 15l6-6m-4-2 2-2a5 5 0 0 1 7 7l-3 3m-4 2-2 2a5 5 0 0 1-7-7l3-3",
   more: "M5 12h.1m6.9 0h.1m6.9 0h.1",
   clock: "M2 12a10 10 0 1 0 20 0 10 10 0 0 0-20 0ZM12 7v5l3 2",
+  bell: "M6 9a6 6 0 0 1 12 0c0 7 3 7 3 8H3c0-1 3-1 3-8ZM10 21h4",
 } as const;
 
 export type IconName = keyof typeof paths;
