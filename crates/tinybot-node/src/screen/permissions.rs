@@ -391,7 +391,7 @@ mod platform {
 
     /// Pure decision used by the Windows check and its test.
     #[cfg(windows)]
-    fn windows_support_from(session: u32, active: u32) -> ScreenSupport {
+    pub(super) fn windows_support_from(session: u32, active: u32) -> ScreenSupport {
         if active == u32::MAX {
             return ScreenSupport::Unavailable(
                 "No signed-in Windows desktop session was found, so screen control is not offered. Sign in to the desktop and try again; Files and Commands still work."
@@ -420,7 +420,7 @@ mod platform {
 
     /// Pure decision used by the Linux check and its test.
     #[cfg(all(unix, not(target_os = "macos")))]
-    fn linux_support_from(session_type: &str, wayland: bool, x11: bool) -> ScreenSupport {
+    pub(super) fn linux_support_from(session_type: &str, wayland: bool, x11: bool) -> ScreenSupport {
         if session_type.eq_ignore_ascii_case("wayland") || (wayland && !x11) {
             return ScreenSupport::Unavailable(
                 "Screen control is unavailable in this Wayland session. This Linux preview only controls the screen on an X11 desktop; Files and Commands still work."
