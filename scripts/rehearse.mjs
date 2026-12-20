@@ -371,6 +371,29 @@ async function main() {
 
   const threadText = () => page.evaluate("document.getElementById('thread')?.innerText || ''");
 
+  async function assertComposerCentred(label) {
+    await sleep(100);
+    const geometry = await page.evaluate(`(() => {
+      const textarea = document.getElementById('message');
+      const send = document.querySelector('#composer .send');
+      if (!textarea || !send) return null;
+      const textRect = textarea.getBoundingClientRect();
+      const sendRect = send.getBoundingClientRect();
+      const style = getComputedStyle(textarea);
+      const lineHeight = Number.parseFloat(style.lineHeight);
+      const paddingTop = Number.parseFloat(style.paddingTop);
+      const lineCenter = textRect.top + paddingTop + lineHeight / 2;
+      const buttonCenter = sendRect.top + sendRect.height / 2;
+      return { diff: lineCenter - buttonCenter };
+    })()`);
+    assert(geometry, `${label}: composer not found`);
+    assert(
+      Math.abs(geometry.diff) <= 1,
+      `${label}: composer text centre is ${geometry.diff.toFixed(2)}px from the send button centre`,
+    );
+    log(`${label}: text is centred on the send button`);
+  }
+
   async function sendMessage(question) {
     await page.fillByAria("Message", question);
     await page.clickByAria("Send message");
@@ -684,6 +707,11 @@ async function main() {
     await page.clickByText("Custom OpenAI-compatible API", { exact: true });
     await page.clickByText("Create bot", { exact: true });
     await page.waitFor("!!document.getElementById('composer')", { label: "chat after onboarding" });
+    await assertComposerCentred("desktop single-line composer");
+    await page.setViewport(390, 844, true);
+    await assertComposerCentred("phone single-line composer");
+    await page.setViewport(1280, 900, false);
+    await sleep(150);
     await openSettings();
     await page.clickByText("Model", { exact: false });
     await page.waitFor("document.body.innerText.includes('Cloud connection')", {
