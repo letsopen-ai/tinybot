@@ -709,10 +709,29 @@ async function main() {
       body: subscription,
     });
     assert(saved.status === 200, `saving a screenshot subscription returned ${saved.status}`);
+    // There is no real push service in the rehearsal, so give this page the
+    // same browser subscription the Hub now stores for the device.
+    const injected = await page.send(
+      "Page.addScriptToEvaluateOnNewDocument",
+      {
+        source: `(() => {
+          const endpoint = ${JSON.stringify(subscription.endpoint)};
+          ServiceWorkerContainer.prototype.getRegistration = async function () {
+            return { pushManager: { getSubscription: async () => ({ endpoint }) } };
+          };
+        })();`,
+      },
+      page.sessionId,
+    );
     await page.goto(`${webUrl}/`);
     await page.waitFor("!!document.getElementById('composer')", { label: "app after notification subscription" });
     await openNotifications("On for this device");
     await shot("23-notifications-on");
+    await page.send(
+      "Page.removeScriptToEvaluateOnNewDocument",
+      { identifier: injected.identifier },
+      page.sessionId,
+    );
 
     // Blocked: remove the row, deny permission, and reload.
     await refreshCookie();

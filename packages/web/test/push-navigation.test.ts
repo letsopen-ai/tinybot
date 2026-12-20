@@ -129,4 +129,101 @@ describe("notification navigation", () => {
     expect(store.getState().openSessionByBot.bot_1).toBe("sess_1");
     expect(store.getState().activeBotId).toBe("bot_1");
   });
+
+  it("fetches a routine-created chat that this open window did not know yet", async () => {
+    const server = serverWithBot();
+    const store = createAppStore({ transport: server, storage: memoryStorage() });
+    stores.push(store);
+    await waitFor(() => store.getState().auth === "ready");
+    server.sessions.set("bot_1", [
+      ...(server.sessions.get("bot_1") ?? []),
+      {
+        id: "sess_routine",
+        botId: "bot_1",
+        title: "Routine chat",
+        lastOpenedAt: 30,
+        createdAt: 30,
+        updatedAt: 30,
+      },
+    ]);
+    server.messages.set("sess_routine", []);
+    server.approvals.set(
+      "apr_routine",
+      approval({ id: "apr_routine", sessionId: "sess_routine" }),
+    );
+    store.openApprovalTarget({
+      botId: "bot_1",
+      sessionId: "sess_routine",
+      approvalId: "apr_routine",
+    });
+    await waitFor(() => store.getState().focusApprovalId === "apr_routine");
+    expect(store.getState().activeBotId).toBe("bot_1");
+    expect(store.getState().openSessionByBot.bot_1).toBe("sess_routine");
+    expect(
+      store.getState().sessions.find((session) => session.id === "sess_routine")?.approvals?.[0]?.id,
+    ).toBe("apr_routine");
+  });
+
+  it("keeps the target while disconnected and opens it when the chat arrives by event", async () => {
+    const server = serverWithBot();
+    const store = createAppStore({ transport: server, storage: memoryStorage() });
+    stores.push(store);
+    await waitFor(() => store.getState().auth === "ready");
+    const original = server.getSessions.bind(server);
+    server.getSessions = async () => {
+      throw new Error("offline");
+    };
+    store.openApprovalTarget({
+      botId: "bot_1",
+      sessionId: "sess_routine",
+      approvalId: "apr_routine",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(store.getState().focusApprovalId).toBeNull();
+
+    server.getSessions = original;
+    server.sessions.set("bot_1", [
+      ...(server.sessions.get("bot_1") ?? []),
+      {
+        id: "sess_routine",
+        botId: "bot_1",
+        title: "Routine chat",
+        lastOpenedAt: 31,
+        createdAt: 31,
+        updatedAt: 31,
+      },
+    ]);
+    server.messages.set("sess_routine", []);
+    server.approvals.set(
+      "apr_routine",
+      approval({ id: "apr_routine", sessionId: "sess_routine" }),
+    );
+    server.emit("bot_1", {
+      type: "routine.fired",
+      routineId: "rt_1",
+      sessionId: "sess_routine",
+      scheduledFor: Date.now(),
+      status: "started",
+    });
+    await waitFor(() => store.getState().focusApprovalId === "apr_routine");
+    expect(store.getState().openSessionByBot.bot_1).toBe("sess_routine");
+    expect(
+      store.getState().sessions.find((session) => session.id === "sess_routine")?.approvals?.[0]?.id,
+    ).toBe("apr_routine");
+  });
+
+  it("says briefly when the target chat no longer exists and clears it", async () => {
+    const server = serverWithBot();
+    const store = createAppStore({ transport: server, storage: memoryStorage() });
+    stores.push(store);
+    await waitFor(() => store.getState().auth === "ready");
+    store.openApprovalTarget({
+      botId: "bot_1",
+      sessionId: "sess_gone",
+      approvalId: "apr_gone",
+    });
+    await waitFor(() => store.getState().toast === "That chat is no longer available.");
+    expect(store.getState().focusApprovalId).toBeNull();
+    expect(store.getState().openSessionByBot.bot_1).not.toBe("sess_gone");
+  });
 });

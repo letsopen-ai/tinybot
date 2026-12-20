@@ -79,11 +79,14 @@ async function renderScreen(server: FakeLiveServer) {
 function installSupportedBrowser(input: {
   permission: NotificationPermission;
   endpoint?: string | null;
+  existingEndpoint?: string | null;
+  existingKey?: Uint8Array<ArrayBuffer> | null;
 }) {
+  const endpoint = input.endpoint ?? "https://push.example.test/device";
   const subscription = {
-    endpoint: input.endpoint ?? "https://push.example.test/device",
+    endpoint,
     toJSON: () => ({
-      endpoint: input.endpoint ?? "https://push.example.test/device",
+      endpoint,
       expirationTime: null,
       keys: {
         p256dh:
@@ -91,11 +94,19 @@ function installSupportedBrowser(input: {
         auth: "AAAAAAAAAAAAAAAAAAAAAA",
       },
     }),
+    options: {
+      userVisibleOnly: true,
+      applicationServerKey: input.existingKey ?? null,
+    },
     unsubscribe: async () => true,
   };
+  const existing =
+    input.existingEndpoint === undefined || input.existingEndpoint === null
+      ? null
+      : { ...subscription, endpoint: input.existingEndpoint };
   const registration = {
     pushManager: {
-      getSubscription: async () => null,
+      getSubscription: async () => existing,
       subscribe: async () => subscription,
     },
     getNotifications: async () => [],
@@ -165,6 +176,9 @@ describe("Notifications settings", () => {
 
     await user.click(toggle);
     expect(await screen.findByText("On for this device")).toBeTruthy();
+    expect(
+      screen.getByText("You get one notification each time a bot needs your approval."),
+    ).toBeTruthy();
     expect(server.calls.some((call) => call.method === "savePushSubscription")).toBe(true);
     expect(screen.getByRole("button", { name: "Send a test" })).toBeTruthy();
 
@@ -174,7 +188,10 @@ describe("Notifications settings", () => {
   });
 
   it("shows an existing device subscription as on and turns it off", async () => {
-    const subscription = installSupportedBrowser({ permission: "granted" });
+    const subscription = installSupportedBrowser({
+      permission: "granted",
+      existingEndpoint: "https://push.example.test/device",
+    });
     const server = serverWithBot();
     server.pushSubscriptions = [
       {
@@ -192,5 +209,47 @@ describe("Notifications settings", () => {
     await user.click(screen.getByRole("switch", { name: /Notifications for this device/ }));
     expect(await screen.findByText("Off for this device")).toBeTruthy();
     expect(server.calls.some((call) => call.method === "deletePushSubscription")).toBe(true);
+  });
+
+  it("shows off when this browser lost its subscription", async () => {
+    const subscription = installSupportedBrowser({
+      permission: "granted",
+      existingEndpoint: null,
+    });
+    const server = serverWithBot();
+    server.pushSubscriptions = [
+      {
+        endpoint: subscription.endpoint,
+        expirationTime: null,
+        keys: {
+          p256dh:
+            "BOr6m2xHfqg0jS8y0Xv8jV3oQe2xW1b4Q5f6Y7z8A9b0C1d2E3f4G5h6I7j8K9l0M1n2O3p4Q5r6S7t8U9v0W1x2Y3z4A5",
+          auth: "AAAAAAAAAAAAAAAAAAAAAA",
+        },
+      },
+    ];
+    await renderScreen(server);
+    expect(await screen.findByText("Off for this device")).toBeTruthy();
+  });
+
+  it("shows off when this browser has a different subscription endpoint", async () => {
+    installSupportedBrowser({
+      permission: "granted",
+      existingEndpoint: "https://push.example.test/another-browser",
+    });
+    const server = serverWithBot();
+    server.pushSubscriptions = [
+      {
+        endpoint: "https://push.example.test/device",
+        expirationTime: null,
+        keys: {
+          p256dh:
+            "BOr6m2xHfqg0jS8y0Xv8jV3oQe2xW1b4Q5f6Y7z8A9b0C1d2E3f4G5h6I7j8K9l0M1n2O3p4Q5r6S7t8U9v0W1x2Y3z4A5",
+          auth: "AAAAAAAAAAAAAAAAAAAAAA",
+        },
+      },
+    ];
+    await renderScreen(server);
+    expect(await screen.findByText("Off for this device")).toBeTruthy();
   });
 });

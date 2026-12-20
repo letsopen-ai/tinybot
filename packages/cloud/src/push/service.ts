@@ -34,6 +34,7 @@ const TTL_SECONDS = 24 * 60 * 60;
 
 let testFetch: typeof fetch | undefined;
 let testTimeoutMs: number | null = null;
+let testRetryDelayMs: number | null = null;
 
 /** Test-only hook: the fake push service never leaves the process. */
 export function setPushFetchForTests(fetchImpl?: typeof fetch): void {
@@ -43,6 +44,11 @@ export function setPushFetchForTests(fetchImpl?: typeof fetch): void {
 /** Test-only hook so a timeout test does not wait four seconds. */
 export function setPushTimeoutForTests(timeoutMs: number | null): void {
   testTimeoutMs = timeoutMs;
+}
+
+/** Test-only hook so a retry test can answer the approval between attempts. */
+export function setPushRetryDelayForTests(delayMs: number | null): void {
+  testRetryDelayMs = delayMs;
 }
 
 interface StoredVapid {
@@ -97,8 +103,9 @@ type SendResult =
   | { status: "gone"; error: string }
   | { status: "failed"; error: string; retryable: boolean };
 
-function isPushApproval(approval: ApprovalRecord): boolean {
-  return approval.status === "pending";
+function isPushApproval(approval: ApprovalRecord | null, now: number): boolean {
+  if (!approval || approval.status !== "pending") return false;
+  return approval.expiresAt === null || approval.expiresAt > now;
 }
 
 /** The only content in a phone notification: which bot wants an answer. */
@@ -131,6 +138,7 @@ function sleep(ms: number): Promise<void> {
 
 export class PushService {
   private readonly deps: PushServiceDeps;
+  private vapidCreation: Promise<StoredVapid> | null = null;
 
   constructor(deps: PushServiceDeps) {
     this.deps = deps;
@@ -167,41 +175,73 @@ export class PushService {
     return key;
   }
 
-  /** Creates the Hub key pair once and never exposes the private half. */
-  async #loadOrCreateVapid(origin: string): Promise<StoredVapid> {
-    const master = this.#masterKey();
+  /** Reads the stored VAPID key only when its private half is usable. */
+  async #readStoredVapid(master: string): Promise<StoredVapid | null> {
     const stored = this.#storedVapid();
-    if (stored) {
-      try {
-        await decryptSecret(stored.encryptedPrivateKey, master);
-        return stored;
-      } catch {
-        // A rotated master key made the old private key unreadable. The old
-        // subscriptions cannot be used with a new VAPID key, so forget them.
-        for (const subscription of this.deps.store.listPushSubscriptions()) {
-          this.deps.store.deletePushSubscriptionById(subscription.id);
-        }
+    if (!stored) return null;
+    try {
+      await decryptSecret(stored.encryptedPrivateKey, master);
+      return stored;
+    } catch {
+      // A rotated master key made the old private key unreadable. The old
+      // subscriptions cannot be used with a new VAPID key, so forget them.
+      for (const subscription of this.deps.store.listPushSubscriptions()) {
+        this.deps.store.deletePushSubscriptionById(subscription.id);
       }
+      return null;
     }
+  }
+
+  async #createVapid(master: string, origin: string): Promise<StoredVapid> {
     const pair = await generateVapidKeyPair();
     const created: StoredVapid = {
       publicKey: pair.publicKey,
       encryptedPrivateKey: await encryptSecret(JSON.stringify(pair.privateKeyJwk), master),
       subject: this.#vapidSubject(origin),
     };
+    // Another caller may have stored a key while this pair was being made.
+    // Only the first stored key wins; never replace it with a late duplicate.
+    const winner = await this.#readStoredVapid(master);
+    if (winner) return winner;
     this.deps.store.setSetting(VAPID_SETTING_KEY, created);
     return created;
+  }
+
+  /**
+   * Creates the Hub key pair once and never exposes the private half.
+   * Concurrent first calls share one generation and the write rechecks storage.
+   */
+  async #loadOrCreateVapid(origin: string): Promise<StoredVapid> {
+    const master = this.#masterKey();
+    const stored = await this.#readStoredVapid(master);
+    if (stored) return stored;
+    if (!this.vapidCreation) {
+      const creation = this.#createVapid(master, origin);
+      this.vapidCreation = creation.finally(() => {
+        if (this.vapidCreation === creation) this.vapidCreation = null;
+      });
+    }
+    return this.vapidCreation;
+  }
+
+  #deviceSubscribed(deviceId: string, endpoint: string | null | undefined): boolean {
+    if (!endpoint) return false;
+    return this.deps.store
+      .listPushSubscriptions({ deviceId })
+      .some((subscription) => subscription.endpoint === endpoint);
   }
 
   async getConfig(input: {
     deviceId: string;
     origin: string;
+    endpoint?: string | null;
   }): Promise<ApiPushConfig> {
     if (!this.deps.env.CONNECTOR_MASTER_KEY) {
       return {
         available: false,
         publicKey: null,
         deviceSubscriptions: 0,
+        deviceSubscribed: false,
         subscriptions: this.deps.store.countPushSubscriptions(),
       };
     }
@@ -210,6 +250,7 @@ export class PushService {
       available: true,
       publicKey: vapid.publicKey,
       deviceSubscriptions: this.deps.store.countPushSubscriptions(input.deviceId),
+      deviceSubscribed: this.#deviceSubscribed(input.deviceId, input.endpoint),
       subscriptions: this.deps.store.countPushSubscriptions(),
     };
   }
@@ -245,6 +286,7 @@ export class PushService {
       available: true,
       publicKey: (await this.#loadOrCreateVapid(input.origin)).publicKey,
       deviceSubscriptions: this.deps.store.countPushSubscriptions(input.deviceId),
+      deviceSubscribed: true,
       subscriptions: this.deps.store.countPushSubscriptions(),
     };
   }
@@ -255,6 +297,7 @@ export class PushService {
       available: true,
       publicKey: this.#storedVapid()?.publicKey ?? null,
       deviceSubscriptions: this.deps.store.countPushSubscriptions(deviceId),
+      deviceSubscribed: false,
       subscriptions: this.deps.store.countPushSubscriptions(),
     };
   }
@@ -270,6 +313,7 @@ export class PushService {
       available: Boolean(this.deps.env.CONNECTOR_MASTER_KEY),
       publicKey: stored?.publicKey ?? null,
       deviceSubscriptions: 0,
+      deviceSubscribed: false,
       subscriptions: this.deps.store.countPushSubscriptions(),
     };
   }
@@ -283,7 +327,7 @@ export class PushService {
    * work runs through waitUntil; a failure here must not fail the approval.
    */
   scheduleApproval(approval: ApprovalRecord): void {
-    if (!isPushApproval(approval)) return;
+    if (!isPushApproval(approval, this.deps.now())) return;
     try {
       const subscriptions = this.deps.store.listPushSubscriptions();
       if (subscriptions.length === 0) return;
@@ -348,7 +392,10 @@ export class PushService {
     let failed = 0;
     const payload = JSON.stringify(testPushPayload());
     for (const subscription of subscriptions) {
-      const result = await this.#send(vapid, subscription, payload, input.origin);
+      const result = await this.#send(vapid, subscription, payload, {
+        urgency: "normal",
+        ttlSeconds: TTL_SECONDS,
+      });
       if (result.status === "sent") {
         sent += 1;
         this.deps.store.markPushSubscriptionSent(subscription.id, this.deps.now());
@@ -367,7 +414,7 @@ export class PushService {
     if (!approval) return;
     const deliveries = this.deps.store.listPushDeliveries({ approvalId });
     if (deliveries.length === 0) return;
-    if (!isPushApproval(approval)) {
+    if (!isPushApproval(approval, this.deps.now())) {
       for (const delivery of deliveries) {
         if (delivery.status === "pending") {
           this.deps.store.finishPushDelivery(
@@ -413,6 +460,11 @@ export class PushService {
     await Promise.all(sends);
   }
 
+  #approvalTtlSeconds(approval: ApprovalRecord): number {
+    const expiresAt = approval.expiresAt ?? approval.createdAt + TTL_SECONDS * 1000;
+    return Math.max(0, Math.min(TTL_SECONDS, Math.floor((expiresAt - this.deps.now()) / 1000)));
+  }
+
   async #deliverOne(
     vapid: StoredVapid,
     approvalId: string,
@@ -420,10 +472,35 @@ export class PushService {
     payload: string,
   ): Promise<void> {
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+      // A waiting approval can be answered between retries. Re-read it before
+      // every attempt, including the first, so a stale notification is not sent.
+      const current = this.deps.store.getApproval(approvalId);
+      if (!current || !isPushApproval(current, this.deps.now())) {
+        this.deps.store.finishPushDelivery(
+          approvalId,
+          subscription.id,
+          { status: "dropped", error: "approval_resolved" },
+          this.deps.now(),
+        );
+        return;
+      }
+      const ttlSeconds = this.#approvalTtlSeconds(current);
+      if (ttlSeconds <= 0) {
+        this.deps.store.finishPushDelivery(
+          approvalId,
+          subscription.id,
+          { status: "dropped", error: "approval_expired" },
+          this.deps.now(),
+        );
+        return;
+      }
       if (!this.deps.store.claimPushDelivery(approvalId, subscription.id, this.deps.now())) {
         return;
       }
-      const result = await this.#send(vapid, subscription, payload, subscription.origin);
+      const result = await this.#send(vapid, subscription, payload, {
+        urgency: "high",
+        ttlSeconds,
+      });
       if (result.status === "sent") {
         this.deps.store.finishPushDelivery(
           approvalId,
@@ -461,7 +538,7 @@ export class PushService {
         { status: "pending", error: result.error },
         this.deps.now(),
       );
-      await sleep(RETRY_DELAY_MS);
+      await sleep(testRetryDelayMs ?? RETRY_DELAY_MS);
     }
   }
 
@@ -469,7 +546,7 @@ export class PushService {
     vapid: StoredVapid,
     subscription: PushSubscriptionRecord,
     payload: string,
-    origin: string,
+    options: { urgency: "high" | "normal"; ttlSeconds: number },
   ): Promise<SendResult> {
     const checked = validatePushEndpoint(subscription.endpoint);
     if (!checked.ok) {
@@ -485,7 +562,7 @@ export class PushService {
     }
     const jwt = await signVapidJwt(
       privateKeyJwk,
-      checked.origin ?? origin,
+      checked.origin,
       vapid.subject,
       this.deps.now(),
     );
@@ -502,8 +579,8 @@ export class PushService {
           authorization: `vapid t=${jwt}, k=${vapid.publicKey}`,
           "content-encoding": "aes128gcm",
           "content-type": "application/octet-stream",
-          ttl: String(TTL_SECONDS),
-          urgency: "normal",
+          ttl: String(options.ttlSeconds),
+          urgency: options.urgency,
         },
         body,
         redirect: "manual",
@@ -526,7 +603,14 @@ export class PushService {
     } catch {
       // The push service may have no body.
     }
-    if (response.status === 404 || response.status === 410) {
+    if (
+      response.status === 401 ||
+      response.status === 403 ||
+      response.status === 404 ||
+      response.status === 410
+    ) {
+      // 401/403 is the usual answer when the browser subscription belongs to
+      // a different VAPID key. Forget it so the device does not stay On.
       return { status: "gone", error: `http_${response.status}` };
     }
     if (response.status >= 200 && response.status < 300) {

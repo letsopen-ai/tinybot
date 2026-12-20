@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { base64UrlEncode } from "../src/machines/crypto";
 import {
   setPushFetchForTests,
+  setPushRetryDelayForTests,
   setPushTimeoutForTests,
 } from "../src/push/service";
 import { isValidVapidPublicKey } from "../src/push/crypto";
@@ -216,6 +217,7 @@ async function decryptPushBody(
 afterEach(() => {
   setPushFetchForTests(undefined);
   setPushTimeoutForTests(null);
+  setPushRetryDelayForTests(null);
 });
 
 describe("Web Push keys and subscriptions", () => {
@@ -248,6 +250,38 @@ describe("Web Push keys and subscriptions", () => {
       expect(row!.value_json).not.toContain('"d"');
       expect(stored.subject).toBe(ORIGIN);
     });
+  });
+
+  it("shares one created key when two first calls run at the same time", async () => {
+    const stub = hubStub("push-vapid-parallel");
+    const device = await createDevice(stub, "phone");
+    const [first, second] = await Promise.all([
+      stub.getPushConfig(device.id, ORIGIN),
+      stub.getPushConfig(device.id, ORIGIN),
+    ]);
+    expect(first.publicKey).toBeTruthy();
+    expect(second.publicKey).toBe(first.publicKey);
+  });
+
+  it("reports whether this browser endpoint is the one stored for the device", async () => {
+    const stub = hubStub("push-endpoint-match");
+    const device = await createDevice(stub, "phone");
+    const keys = await makeSubscription("https://push.example.test/this-browser");
+    await stub.savePushSubscription(device.id, keys.subscription, ORIGIN);
+    const matching = await stub.getPushConfig(
+      device.id,
+      ORIGIN,
+      keys.subscription.endpoint,
+    );
+    expect(matching.deviceSubscribed).toBe(true);
+    const other = await stub.getPushConfig(
+      device.id,
+      ORIGIN,
+      "https://push.example.test/another-browser",
+    );
+    expect(other.deviceSubscribed).toBe(false);
+    const noEndpoint = await stub.getPushConfig(device.id, ORIGIN);
+    expect(noEndpoint.deviceSubscribed).toBe(false);
   });
 
   it("keeps subscriptions on their signed-in device and removes them on sign-out", async () => {
@@ -365,7 +399,10 @@ describe("approval push delivery", () => {
       expect(call.redirect).toBe("manual");
       expect(call.headers.get("content-encoding")).toBe("aes128gcm");
       expect(call.headers.get("authorization")).toMatch(/^vapid t=.+, k=.+$/);
-      expect(call.headers.get("ttl")).toBe("86400");
+      const ttl = Number(call.headers.get("ttl"));
+      expect(ttl).toBeGreaterThan(0);
+      expect(ttl).toBeLessThanOrEqual(86400);
+      expect(call.headers.get("urgency")).toBe("high");
     }
 
     // The payload names the bot only; it carries no arguments, message text,
@@ -408,6 +445,69 @@ describe("approval push delivery", () => {
         .toArray();
       expect(rows).toHaveLength(0);
     });
+  });
+
+  it("drops a subscription when the push service rejects the VAPID key", async () => {
+    for (const status of [401, 403]) {
+      const stub = hubStub(`push-key-mismatch-${status}`);
+      const bot = await createBot(stub);
+      const device = await createDevice(stub, "phone");
+      const keys = await makeSubscription(`https://push.example.test/mismatch-${status}`);
+      await stub.savePushSubscription(device.id, keys.subscription, ORIGIN);
+      const fake = new FakePushService();
+      fake.status = status;
+      setPushFetchForTests(fake.fetch);
+      await createApproval(stub, bot.id);
+      await waitUntil(async () => fake.calls.length === 1);
+      await waitUntil(
+        async () => (await stub.getPushConfig(device.id, ORIGIN)).subscriptions === 0,
+      );
+      const config = await stub.getPushConfig(device.id, ORIGIN);
+      expect(config.deviceSubscribed).toBe(false);
+      expect(config.deviceSubscriptions).toBe(0);
+    }
+  });
+
+  it("uses a short TTL and high urgency for approvals, normal urgency for a test", async () => {
+    const stub = hubStub("push-urgency-ttl");
+    const bot = await createBot(stub);
+    const device = await createDevice(stub, "phone");
+    const keys = await makeSubscription("https://push.example.test/urgency");
+    await stub.savePushSubscription(device.id, keys.subscription, ORIGIN);
+    const fake = new FakePushService();
+    setPushFetchForTests(fake.fetch);
+    const now = Date.now();
+    await createApproval(stub, bot.id, {
+      createdAt: now,
+      expiresAt: now + 5_000,
+    });
+    await waitUntil(async () => fake.calls.length === 1);
+    const approvalCall = fake.calls[0]!;
+    expect(approvalCall.headers.get("urgency")).toBe("high");
+    const ttl = Number(approvalCall.headers.get("ttl"));
+    expect(ttl).toBeGreaterThan(0);
+    expect(ttl).toBeLessThanOrEqual(5);
+
+    const tested = await stub.sendTestPush(device.id, ORIGIN);
+    expect(tested.sent).toBe(1);
+    expect(fake.calls.at(-1)?.headers.get("urgency")).toBe("normal");
+  });
+
+  it("checks the approval again before a retry and does not send after it is answered", async () => {
+    const stub = hubStub("push-retry-resolved");
+    const bot = await createBot(stub);
+    const device = await createDevice(stub, "phone");
+    const keys = await makeSubscription("https://push.example.test/retry-resolved");
+    await stub.savePushSubscription(device.id, keys.subscription, ORIGIN);
+    const fake = new FakePushService();
+    fake.status = 500;
+    setPushFetchForTests(fake.fetch);
+    setPushRetryDelayForTests(500);
+    const approval = await createApproval(stub, bot.id);
+    await waitUntil(async () => fake.calls.length === 1);
+    await stub.resolveApproval(approval.id, { status: "cancelled" });
+    await sleep(700);
+    expect(fake.calls).toHaveLength(1);
   });
 
   it("times out a silent push service, retries a bounded number of times, then fails", async () => {

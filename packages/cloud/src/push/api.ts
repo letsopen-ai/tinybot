@@ -91,7 +91,14 @@ export async function handlePushApi(
       if (method !== "GET") {
         return json(errorBody("method_not_allowed", "method not allowed"), 405);
       }
-      return json(await hub.getPushConfig(auth.deviceId, url.origin));
+      const endpoint = url.searchParams.get("endpoint");
+      return json(
+        await hub.getPushConfig(
+          auth.deviceId,
+          url.origin,
+          endpoint && endpoint.length <= 2048 ? endpoint : null,
+        ),
+      );
     }
     if (parts.length === 3 && parts[2] === "subscription") {
       if (method === "POST" || method === "PUT") {

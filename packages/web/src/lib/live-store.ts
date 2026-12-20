@@ -592,6 +592,7 @@ export function createLiveStore(
   let hadOpenStream = false;
   let destroyed = false;
   let pendingPushTarget: PushTarget | null = null;
+  let pushTargetResolving = false;
 
   function emitChange(): void {
     for (const listener of listeners) listener();
@@ -802,6 +803,7 @@ export function createLiveStore(
           });
         }
       });
+      settlePendingPushTarget();
     } catch (error) {
       handleAuthError(error);
     }
@@ -1052,6 +1054,7 @@ export function createLiveStore(
           break;
       }
     });
+    settlePendingPushTarget();
     if (event.type === "run.finished") void loadUsage({ silent: true });
   }
 
@@ -1067,6 +1070,7 @@ export function createLiveStore(
             streamStatusByBot.set(botId, status);
             if (status === "open") {
               hadOpenStream = true;
+              if (pendingPushTarget) void resolvePushTarget(pendingPushTarget);
             }
             updateReconnecting();
           },
@@ -1120,16 +1124,17 @@ export function createLiveStore(
     }
   }
 
-  /** Opens the chat and approval from a notification, even after signing in. */
-  function applyPushTarget(target: PushTarget): void {
-    const bot = state.bots.find((candidate) => candidate.id === target.botId);
-    const session = state.sessions.find(
-      (candidate) => candidate.id === target.sessionId && candidate.botId === target.botId,
+  function knownPushTarget(target: PushTarget): Session | null {
+    if (!state.bots.some((candidate) => candidate.id === target.botId)) return null;
+    return (
+      state.sessions.find(
+        (candidate) =>
+          candidate.id === target.sessionId && candidate.botId === target.botId,
+      ) ?? null
     );
-    if (!bot || !session) {
-      pendingPushTarget = target;
-      return;
-    }
+  }
+
+  function openPushTarget(target: PushTarget, session: Session): void {
     pendingPushTarget = null;
     setState((draft) => {
       draft.activeBotId = target.botId;
@@ -1141,6 +1146,97 @@ export function createLiveStore(
     });
     if (!session.loaded) void loadHistory(target.botId, target.sessionId);
     removePushParamsFromUrl();
+  }
+
+  /**
+   * Fetches one bot's sessions for a notification target. "unavailable" means
+   * the app is offline or signed out, so the target stays pending.
+   */
+  async function fetchPushTargetSessions(
+    target: PushTarget,
+  ): Promise<"found" | "missing" | "unavailable"> {
+    try {
+      const { sessions } = await transport.getSessions(target.botId);
+      setState((draft) => {
+        for (const apiSession of sessions) {
+          const existing = draft.sessions.find(
+            (candidate) =>
+              candidate.id === apiSession.id && candidate.botId === target.botId,
+          );
+          if (existing) {
+            existing.title = apiSession.title;
+            existing.lastOpenedAt = apiSession.lastOpenedAt;
+            continue;
+          }
+          draft.sessions.push({
+            ...mapApiSession(apiSession, draftFor(apiSession.id)),
+            loaded: false,
+          });
+        }
+      });
+      return sessions.some((session) => session.id === target.sessionId)
+        ? "found"
+        : "missing";
+    } catch (error) {
+      if (handleAuthError(error)) return "unavailable";
+      return "unavailable";
+    }
+  }
+
+  async function resolvePushTarget(target: PushTarget): Promise<void> {
+    if (destroyed) return;
+    const known = knownPushTarget(target);
+    if (known) {
+      openPushTarget(target, known);
+      return;
+    }
+    pendingPushTarget = target;
+    if (pushTargetResolving) return;
+    pushTargetResolving = true;
+    try {
+      if (!state.bots.some((candidate) => candidate.id === target.botId)) {
+        await refresh();
+      }
+      if (destroyed) return;
+      const afterRefresh = knownPushTarget(target);
+      if (afterRefresh) {
+        openPushTarget(target, afterRefresh);
+        return;
+      }
+      if (state.auth !== "ready") return;
+      if (!state.bots.some((candidate) => candidate.id === target.botId)) {
+        pendingPushTarget = null;
+        removePushParamsFromUrl();
+        updateToast("That chat is no longer available.");
+        return;
+      }
+      const outcome = await fetchPushTargetSessions(target);
+      if (destroyed) return;
+      const afterFetch = knownPushTarget(target);
+      if (afterFetch) {
+        openPushTarget(target, afterFetch);
+        return;
+      }
+      if (outcome === "missing") {
+        pendingPushTarget = null;
+        removePushParamsFromUrl();
+        updateToast("That chat is no longer available.");
+      }
+      // "unavailable" keeps the target; online/reconnect/event handling retries.
+    } finally {
+      pushTargetResolving = false;
+    }
+  }
+
+  /** Opens a notification target, fetching a bot or chat the window does not know. */
+  function applyPushTarget(target: PushTarget): void {
+    void resolvePushTarget(target);
+  }
+
+  function settlePendingPushTarget(): void {
+    if (!pendingPushTarget) return;
+    if (!knownPushTarget(pendingPushTarget)) return;
+    void resolvePushTarget(pendingPushTarget);
   }
 
   function applyPendingPushNavigation(): void {
@@ -1155,7 +1251,8 @@ export function createLiveStore(
 
   async function loadPushConfig(): Promise<void> {
     try {
-      const config = await transport.getPushConfig();
+      const endpoint = await currentBrowserPushEndpoint();
+      const config = await transport.getPushConfig(endpoint);
       setState((draft) => {
         draft.push = config;
       });
@@ -1165,6 +1262,7 @@ export function createLiveStore(
           available: false,
           publicKey: null,
           deviceSubscriptions: 0,
+          deviceSubscribed: false,
           subscriptions: 0,
         };
       });
@@ -1220,9 +1318,12 @@ export function createLiveStore(
     try {
       const result = await transport.sendTestPush();
       if (result.sent > 0) return null;
-      return result.failed > 0
-        ? "The push service did not accept the test notification."
-        : "Turn on notifications for this device first.";
+      if (result.failed > 0) {
+        // A rejected key removes the subscription on the Hub; show Off.
+        await loadPushConfig();
+        return "The push service did not accept the test notification.";
+      }
+      return "Turn on notifications for this device first.";
     } catch (error) {
       if (handleAuthError(error)) return "Sign in again to send a test notification.";
       return error instanceof Error ? error.message : "Could not send a test notification.";
@@ -2945,6 +3046,7 @@ export function createLiveStore(
     setState((draft) => {
       draft.online = true;
     });
+    if (pendingPushTarget) void resolvePushTarget(pendingPushTarget);
   }
 
   function onWindowOffline(): void {

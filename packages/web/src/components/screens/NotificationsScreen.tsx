@@ -45,7 +45,7 @@ function statusText(input: {
   if (input.subscribed) {
     return {
       title: "On for this device",
-      detail: "The owner gets one notification for each approval that waits.",
+      detail: "You get one notification each time a bot needs your approval.",
     };
   }
   return {
@@ -68,8 +68,7 @@ export function NotificationsScreen() {
   const permission = notificationPermission();
   const config = state.push;
   const loading = state.mode === "live" && (config === null || config === undefined);
-  const serverSubscribed = (config?.deviceSubscriptions ?? 0) > 0;
-  const subscribed = serverSubscribed && permission === "granted";
+  const subscribed = config?.deviceSubscribed === true && permission === "granted";
   const available = config?.available === true;
   const status = statusText({
     support,

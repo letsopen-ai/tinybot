@@ -18,6 +18,8 @@ export interface ApiPushConfig {
   publicKey: string | null;
   /** Subscriptions for the signed-in device. */
   deviceSubscriptions: number;
+  /** True when the browser endpoint passed to GET /api/push is stored for this device. */
+  deviceSubscribed: boolean;
   /** Subscriptions for the owner across every signed-in device. */
   subscriptions: number;
 }

@@ -203,7 +203,7 @@ export interface LiveTransport {
     patch: ApiUsageSettingsPatch,
   ): Promise<{ usage: ApiUsageSummary; settings: ApiUsageSettings }>;
   acknowledgeUsageNotices(ids: string[]): Promise<{ ok: boolean; acknowledged: number }>;
-  getPushConfig(): Promise<ApiPushConfig>;
+  getPushConfig(endpoint?: string | null): Promise<ApiPushConfig>;
   savePushSubscription(
     subscription: ApiPushSubscription,
   ): Promise<ApiPushConfig & { subscribed: boolean }>;
@@ -686,8 +686,9 @@ export class LiveClient implements LiveTransport {
     });
   }
 
-  getPushConfig(): Promise<ApiPushConfig> {
-    return this.request("/api/push");
+  getPushConfig(endpoint?: string | null): Promise<ApiPushConfig> {
+    const query = endpoint ? `?endpoint=${encodeURIComponent(endpoint)}` : "";
+    return this.request(`/api/push${query}`);
   }
 
   savePushSubscription(

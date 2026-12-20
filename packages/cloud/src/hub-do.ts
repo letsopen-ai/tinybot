@@ -1032,8 +1032,12 @@ export class HubDO extends DurableObject<Env> {
   // Web Push
   // -------------------------------------------------------------------------
 
-  async getPushConfig(deviceId: string, origin: string): Promise<ApiPushConfig> {
-    return this.push.getConfig({ deviceId, origin });
+  async getPushConfig(
+    deviceId: string,
+    origin: string,
+    endpoint?: string | null,
+  ): Promise<ApiPushConfig> {
+    return this.push.getConfig({ deviceId, origin, endpoint });
   }
 
   async savePushSubscription(

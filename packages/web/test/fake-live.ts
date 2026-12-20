@@ -1285,13 +1285,16 @@ export class FakeLiveServer implements LiveTransport {
     return { ok: true, acknowledged };
   }
 
-  async getPushConfig(): Promise<ApiPushConfig> {
-    this.record("getPushConfig");
+  async getPushConfig(endpoint?: string | null): Promise<ApiPushConfig> {
+    this.record("getPushConfig", endpoint ?? null);
     this.requireAuth();
     return {
       available: true,
       publicKey: "BPublicVapidKeyForTests",
       deviceSubscriptions: this.pushSubscriptions.length,
+      deviceSubscribed: endpoint
+        ? this.pushSubscriptions.some((entry) => entry.endpoint === endpoint)
+        : false,
       subscriptions: this.pushSubscriptions.length,
     };
   }
@@ -1305,7 +1308,10 @@ export class FakeLiveServer implements LiveTransport {
       ...this.pushSubscriptions.filter((entry) => entry.endpoint !== subscription.endpoint),
       subscription,
     ];
-    return { ...(await this.getPushConfig()), subscribed: true };
+    return {
+      ...(await this.getPushConfig(subscription.endpoint)),
+      subscribed: true,
+    };
   }
 
   async deletePushSubscription(
@@ -1316,7 +1322,12 @@ export class FakeLiveServer implements LiveTransport {
     this.pushSubscriptions = endpoint
       ? this.pushSubscriptions.filter((entry) => entry.endpoint !== endpoint)
       : [];
-    return { ...(await this.getPushConfig()), subscribed: this.pushSubscriptions.length > 0 };
+    return {
+      ...(await this.getPushConfig(endpoint)),
+      subscribed: endpoint
+        ? this.pushSubscriptions.some((entry) => entry.endpoint === endpoint)
+        : false,
+    };
   }
 
   async sendTestPush(): Promise<ApiPushTestResult> {

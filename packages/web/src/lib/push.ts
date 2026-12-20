@@ -120,6 +120,26 @@ async function pushRegistration(): Promise<ServiceWorkerRegistration | null> {
   return navigator.serviceWorker.ready;
 }
 
+function keyBytes(value: BufferSource | null | undefined): Uint8Array<ArrayBuffer> | null {
+  if (!value) return null;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) {
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  }
+  return null;
+}
+
+function sameKey(
+  left: Uint8Array<ArrayBuffer>,
+  right: Uint8Array<ArrayBuffer>,
+): boolean {
+  if (left.byteLength !== right.byteLength) return false;
+  for (let index = 0; index < left.byteLength; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
 /** Asks for browser permission only from a button press, then subscribes. */
 export async function subscribeBrowserPush(
   publicKey: string,
@@ -150,12 +170,22 @@ export async function subscribeBrowserPush(
   try {
     const registration = await pushRegistration();
     if (!registration) return { error: "This browser does not support notifications." };
-    const existing = await registration.pushManager.getSubscription();
+    const applicationServerKey = base64UrlBytes(publicKey);
+    let existing = await registration.pushManager.getSubscription();
+    if (existing) {
+      const existingKey = keyBytes(existing.options?.applicationServerKey);
+      // A subscription made with a replaced Hub key is rejected by the push
+      // service on every send, so replace it with one bound to the current key.
+      if (!existingKey || !sameKey(existingKey, applicationServerKey)) {
+        await existing.unsubscribe().catch(() => undefined);
+        existing = null;
+      }
+    }
     const subscription =
       existing ??
       (await registration.pushManager.subscribe({
         userVisibleOnly: true,
-        applicationServerKey: base64UrlBytes(publicKey),
+        applicationServerKey,
       }));
     const json = subscription.toJSON() as {
       endpoint?: string;
@@ -181,8 +211,10 @@ export async function subscribeBrowserPush(
 export async function currentBrowserPushEndpoint(): Promise<string | null> {
   if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return null;
   try {
-    const registration =
-      (await navigator.serviceWorker.getRegistration()) ?? (await navigator.serviceWorker.ready);
+    // Do not await navigator.serviceWorker.ready: it never settles until a
+    // worker is registered, and the Settings screen must still load before
+    // notifications are turned on.
+    const registration = await navigator.serviceWorker.getRegistration();
     const subscription = await registration?.pushManager.getSubscription();
     return subscription?.endpoint ?? null;
   } catch {
