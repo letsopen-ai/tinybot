@@ -535,6 +535,19 @@ export function localDayKey(timestampMs) {
   return `${year}-${month}-${day}`;
 }
 
+/** Local-midnight boundaries for `days` calendar days, oldest first. */
+export function localDayStarts(nowMs, days = 31) {
+  const now = new Date(Number(nowMs) || Date.now());
+  const count = Math.max(1, Math.floor(Number(days) || 1));
+  const starts = [];
+  for (let offset = count - 1; offset >= 0; offset -= 1) {
+    starts.push(
+      new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset).getTime()
+    );
+  }
+  return starts;
+}
+
 export function dayLabel(timestampMs, nowMs) {
   const then = new Date(Number(timestampMs) || 0);
   const now = new Date(Number(nowMs) || Date.now());

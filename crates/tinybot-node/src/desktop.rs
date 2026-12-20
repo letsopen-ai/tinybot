@@ -756,14 +756,23 @@ impl DesktopApp {
     }
 
     pub fn recent_activity(&self) -> Result<Vec<ActivityItem>, String> {
+        self.recent_activity_with_day_starts(&[])
+    }
+
+    pub fn recent_activity_with_day_starts(
+        &self,
+        day_starts: &[u64],
+    ) -> Result<Vec<ActivityItem>, String> {
         let records = self
             .audit
             .read_all()
             .map_err(|err| format!("Could not read recent activity: {err}"))?;
-        Ok(crate::audit::merge_activity(records, ACTIVITY_LIMIT)
-            .into_iter()
-            .map(activity_item)
-            .collect())
+        Ok(
+            crate::audit::merge_activity(records, ACTIVITY_LIMIT, day_starts)
+                .into_iter()
+                .map(activity_item)
+                .collect(),
+        )
     }
 
     pub fn about(&self) -> AboutInfo {

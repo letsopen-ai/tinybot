@@ -438,16 +438,46 @@ fn activity_merge_detail(record: &AuditRecord) -> String {
     }
 }
 
-/// Collapses consecutive rows with the same bot, visible action, detail and
-/// result. Repeated screen work merges; blocked, failed and different native
-/// calls stay separate. The newest row supplies the time, and the limit is
-/// applied only after merging.
-pub fn merge_activity(records: Vec<AuditRecord>, limit: usize) -> Vec<MergedActivity> {
-    let mut records = records;
-    records.sort_by_key(|record| std::cmp::Reverse(record.timestamp));
+/// The UI passes local-midnight boundaries (oldest first), so merging uses the
+/// same calendar-day boundary as `localDayKey`, including DST shifts.
+fn local_day_index(timestamp: u64, day_starts: &[u64]) -> Option<usize> {
+    match day_starts.binary_search(&timestamp) {
+        Ok(index) => Some(index),
+        Err(0) => None,
+        Err(index) => Some(index - 1),
+    }
+}
+
+type ActivityMergeKey = (
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    Option<usize>,
+);
+
+/// Collapses consecutive rows with the same bot, visible action, detail,
+/// result and local day. Repeated screen work merges; blocked, failed,
+/// different native calls and different days stay separate. The newest row
+/// supplies the time, equal timestamps keep newest-first order, and the limit
+/// is applied only after merging.
+pub fn merge_activity(
+    records: Vec<AuditRecord>,
+    limit: usize,
+    day_starts: &[u64],
+) -> Vec<MergedActivity> {
+    let mut records: Vec<(usize, AuditRecord)> = records.into_iter().enumerate().collect();
+    // Later log lines are newer, so equal timestamps sort by descending index.
+    records.sort_by(|(left_index, left), (right_index, right)| {
+        right
+            .timestamp
+            .cmp(&left.timestamp)
+            .then_with(|| right_index.cmp(left_index))
+    });
     let mut merged: Vec<MergedActivity> = Vec::new();
-    let mut last_key: Option<(String, String, String, Option<String>, String)> = None;
-    for record in records {
+    let mut last_key: Option<ActivityMergeKey> = None;
+    for (_, record) in records {
         let action = if is_known_screen_tool(&record.tool) {
             "screen".to_string()
         } else {
@@ -460,6 +490,7 @@ pub fn merge_activity(records: Vec<AuditRecord>, limit: usize) -> Vec<MergedActi
             record.result.clone(),
             record.error.clone(),
             detail,
+            local_day_index(record.timestamp, day_starts),
         );
         if last_key.as_ref() == Some(&key)
             && let Some(row) = merged.last_mut()
@@ -652,12 +683,19 @@ impl AuditLog {
     }
 
     /// Newest-first records for the tray/settings "Recent activity" list.
-    /// Damaged lines are skipped and the result is capped at `limit`.
+    /// Equal timestamps keep the later log line first. Damaged lines are
+    /// skipped and the result is capped at `limit`.
     pub fn recent(&self, limit: usize) -> io::Result<Vec<AuditRecord>> {
-        let mut records = self.read_all()?;
-        records.sort_by_key(|left| std::cmp::Reverse(left.timestamp));
+        let mut records: Vec<(usize, AuditRecord)> =
+            self.read_all()?.into_iter().enumerate().collect();
+        records.sort_by(|(left_index, left), (right_index, right)| {
+            right
+                .timestamp
+                .cmp(&left.timestamp)
+                .then_with(|| right_index.cmp(left_index))
+        });
         records.truncate(limit);
-        Ok(records)
+        Ok(records.into_iter().map(|(_, record)| record).collect())
     }
 }
 
@@ -920,6 +958,22 @@ mod tests {
     }
 
     #[test]
+    fn recent_keeps_equal_timestamps_newest_first() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("audit.jsonl");
+        let clock = Arc::new(ManualClock::new(1_800_000_000_000));
+        let log = AuditLog::new(&path, clock);
+        let first = sample_record(1_800_000_000_000, "allow", "ok");
+        let second = sample_record(1_800_000_000_000, "allow", "ok");
+        log.append(&first).expect("append first");
+        log.append(&second).expect("append second");
+        let recent = log.recent(10).expect("recent");
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0], second);
+        assert_eq!(recent[1], first);
+    }
+
+    #[test]
     fn merge_activity_collapses_consecutive_screen_work_and_keeps_details() {
         let records = vec![
             activity_record(50, "Atlas", "click", "ok", "{\"x\":1}", None),
@@ -937,7 +991,7 @@ mod tests {
             ),
             activity_record(44, "Atlas", "run_exec", "ok", "{\"cmd\":\"rm\"}", None),
         ];
-        let merged = merge_activity(records, 200);
+        let merged = merge_activity(records, 200, &[0]);
         assert_eq!(merged.len(), 5);
         assert_eq!(merged[0].tool, "click");
         assert_eq!(merged[0].count, 3);
@@ -953,6 +1007,56 @@ mod tests {
     }
 
     #[test]
+    fn merge_activity_does_not_cross_the_supplied_local_day_boundary() {
+        // A 23-hour day models a daylight-saving change and is not UTC midnight.
+        let day_one = 1_700_000_123_456u64;
+        let day_two = day_one + 23 * 60 * 60 * 1000;
+        let records = vec![
+            activity_record(day_two + 100, "Atlas", "screenshot", "ok", "{}", None),
+            activity_record(day_two - 100, "Atlas", "click", "ok", "{}", None),
+            activity_record(day_one + 100, "Atlas", "click", "ok", "{}", None),
+        ];
+        let merged = merge_activity(records, 200, &[day_one, day_two]);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].timestamp, day_two + 100);
+        assert_eq!(merged[0].count, 1);
+        assert_eq!(merged[1].timestamp, day_two - 100);
+        assert_eq!(merged[1].count, 2);
+    }
+
+    #[test]
+    fn merge_activity_handles_a_25_hour_day() {
+        let day_one = 1_700_100_000_000u64;
+        let day_two = day_one + 25 * 60 * 60 * 1000;
+        let records = vec![
+            activity_record(day_two + 100, "Atlas", "screenshot", "ok", "{}", None),
+            activity_record(day_two - 100, "Atlas", "screenshot", "ok", "{}", None),
+        ];
+        let merged = merge_activity(records, 200, &[day_one, day_two]);
+        assert_eq!(merged.len(), 2);
+        assert!(merged.iter().all(|row| row.count == 1));
+    }
+
+    #[test]
+    fn merge_activity_keeps_equal_timestamps_newest_first() {
+        let records = vec![
+            activity_record(
+                100,
+                "Atlas",
+                "fs_read",
+                "ok",
+                "{\"path\":\"~/a.txt\"}",
+                None,
+            ),
+            activity_record(100, "Atlas", "fs_list", "ok", "{}", None),
+        ];
+        let merged = merge_activity(records, 200, &[0]);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].tool, "fs_list");
+        assert_eq!(merged[1].tool, "fs_read");
+    }
+
+    #[test]
     fn merge_activity_keeps_different_files_and_commands_apart() {
         let records = vec![
             activity_record(40, "Atlas", "fs_read", "ok", "{\"path\":\"~/a.txt\"}", None),
@@ -960,7 +1064,7 @@ mod tests {
             activity_record(38, "Atlas", "run_exec", "ok", "{\"cmd\":\"ls\"}", None),
             activity_record(37, "Atlas", "run_exec", "ok", "{\"cmd\":\"git\"}", None),
         ];
-        let merged = merge_activity(records, 200);
+        let merged = merge_activity(records, 200, &[0]);
         assert_eq!(merged.len(), 4);
         assert!(merged.iter().all(|row| row.count == 1));
     }
@@ -974,7 +1078,7 @@ mod tests {
             activity_record(6, "Nova", "click", "ok", "{}", None),
             activity_record(5, "Nova", "click", "ok", "{}", None),
         ];
-        let merged = merge_activity(records, 2);
+        let merged = merge_activity(records, 2, &[0]);
         assert_eq!(merged.len(), 2);
         assert_eq!(merged[0].bot, "Atlas");
         assert_eq!(merged[0].count, 2);

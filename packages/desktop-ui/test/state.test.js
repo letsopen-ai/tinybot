@@ -10,6 +10,8 @@ import {
   activityRowTitle,
   dayLabel,
   joinNames,
+  localDayKey,
+  localDayStarts,
   missingScreenPermissions,
   panelState,
   settingValue,
@@ -501,6 +503,68 @@ describe("activity wording", () => {
     expect(activityBotLine({ bot: "Nova", result: "rejected_local" })).toBe(
       "Nova, not allowed by this Mac's settings"
     );
+  });
+
+  it("keeps screen repeats separate across local midnight", () => {
+    const now = new Date(2026, 11, 20, 12, 0, 0).getTime();
+    const before = new Date(2026, 11, 19, 23, 59, 59, 900).getTime();
+    const after = new Date(2026, 11, 20, 0, 0, 0, 100).getTime();
+    expect(localDayKey(before)).not.toBe(localDayKey(after));
+    const view = activityView(
+      [
+        {
+          timestamp_ms: after,
+          bot: "Atlas",
+          tool: "screenshot",
+          result: "ok",
+          count: 3,
+        },
+        {
+          timestamp_ms: before,
+          bot: "Atlas",
+          tool: "screenshot",
+          result: "ok",
+          count: 2,
+        },
+      ],
+      now
+    );
+    expect(view.heading).toBe("What they did today");
+    expect(view.groups).toHaveLength(2);
+    expect(view.groups[0].items[0].count).toBe(3);
+    expect(view.groups[1].items[0].count).toBe(2);
+  });
+
+  it("keeps equal timestamps in newest-first order", () => {
+    const now = new Date(2026, 11, 20, 12, 0, 0).getTime();
+    const view = activityView(
+      [
+        { timestamp_ms: now, bot: "Atlas", tool: "fs_list", result: "ok" },
+        { timestamp_ms: now, bot: "Atlas", tool: "fs_read", result: "ok" },
+      ],
+      now
+    );
+    expect(view.groups[0].items.map((item) => item.tool)).toEqual([
+      "fs_list",
+      "fs_read",
+    ]);
+  });
+
+  it("builds local-midnight boundaries through a daylight-saving change", () => {
+    const now = new Date(2026, 2, 10, 12, 0, 0).getTime();
+    const starts = localDayStarts(now, 5);
+    expect(starts).toHaveLength(5);
+    expect(localDayKey(starts.at(-1))).toBe(localDayKey(now));
+    for (let index = 1; index < starts.length; index += 1) {
+      const previous = new Date(starts[index - 1]);
+      const expected = new Date(
+        previous.getFullYear(),
+        previous.getMonth(),
+        previous.getDate() + 1
+      ).getTime();
+      expect(starts[index]).toBe(expected);
+      expect(starts[index]).toBeGreaterThan(starts[index - 1]);
+    }
   });
 
   it("joins names and groups activity by day with matching headings", () => {

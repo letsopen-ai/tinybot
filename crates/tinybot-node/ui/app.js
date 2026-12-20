@@ -11,6 +11,7 @@ import {
   canStartWindowDrag,
   denyList,
   localDayKey,
+  localDayStarts,
   panelState,
   settingGroupAndField,
   settingValue,
@@ -1033,9 +1034,13 @@ export function createApp(options = {}) {
     }
   }
 
+  function activityArgs() {
+    return { dayStarts: localDayStarts(Date.now(), 31) };
+  }
+
   async function loadActivity(quiet = false) {
     try {
-      const items = await call("recent_activity");
+      const items = await call("recent_activity", activityArgs());
       renderActivity(items);
     } catch (err) {
       if (!quiet) showGlobalError(errorText(err));
@@ -1109,7 +1114,7 @@ export function createApp(options = {}) {
       void (async () => {
         try {
           applyState(await call("get_state"));
-          renderActivity(await call("recent_activity"));
+          renderActivity(await call("recent_activity", activityArgs()));
         } catch (_) {
           // A poll is retried; a transient bridge error is not a user action.
         } finally {
