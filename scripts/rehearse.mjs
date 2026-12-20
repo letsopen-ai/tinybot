@@ -34,6 +34,32 @@ const SCREENSHOTS_DIR = (() => {
   if (!value) throw new Error("--screenshots needs a directory");
   return path.resolve(process.cwd(), value);
 })();
+const LIVE_CONNECTORS = ARGS.includes("--live-connectors");
+const LIVE_SCREENSHOTS_DIR = (() => {
+  const index = ARGS.indexOf("--live-screenshots");
+  if (index === -1) return null;
+  const value = ARGS[index + 1];
+  if (!value) throw new Error("--live-screenshots needs a directory");
+  return path.resolve(process.cwd(), value);
+})();
+if (LIVE_SCREENSHOTS_DIR && !LIVE_CONNECTORS) {
+  throw new Error("--live-screenshots is only used with --live-connectors");
+}
+
+// Public, no-sign-in remote MCP servers used by the opt-in live check. CI never
+// runs this; the committed tests use local fake servers instead.
+const LIVE_MCP_SERVERS = [
+  {
+    name: "DeepWiki",
+    url: "https://mcp.deepwiki.com/mcp",
+    tool: "read_wiki_structure",
+  },
+  {
+    name: "Cloudflare docs",
+    url: "https://docs.mcp.cloudflare.com/mcp",
+    tool: "search_cloudflare_documentation",
+  },
+];
 
 const LOCAL_HOST = "127.0.0.1";
 const BOOTSTRAP_CODE = "rehearsal-setup-code";
@@ -302,6 +328,107 @@ async function main() {
     return cleanupPromise;
   }
 
+  async function startCloudDev() {
+    const webPort = await freePort();
+    // Use the localhost name so WebAuthn gets a valid RP ID; 127.0.0.1 is not
+    // a valid relying party ID for passkeys. The server still listens on loopback.
+    webUrl = `http://localhost:${webPort}`;
+    const cfBin = path.join(
+      ROOT,
+      "node_modules",
+      ".bin",
+      process.platform === "win32" ? "cf.cmd" : "cf",
+    );
+    if (!fs.existsSync(cfBin)) throw new Error("cf CLI is missing; run pnpm install first.");
+    const cfLogPath = path.join(tempRoot, "cf-dev.log");
+    if (logFd === null) logFd = fs.openSync(cfLogPath, "a");
+    const child = spawn(
+      cfBin,
+      [
+        "dev",
+        "--mode",
+        DEV_VARS_MODE,
+        "--",
+        "--host",
+        LOCAL_HOST,
+        "--port",
+        String(webPort),
+        "--strictPort",
+        "--mode",
+        DEV_VARS_MODE,
+      ],
+      {
+        cwd: CLOUD_DIR,
+        env: {
+          ...process.env,
+          TINYBOT_ENTRY: DEV_ENTRY_FILE_NAME,
+          TINYBOT_PERSIST_STATE: stateDir,
+        },
+        stdio: ["ignore", logFd, logFd],
+        detached: process.platform !== "win32",
+      },
+    );
+    cfDev = child;
+    let cfExited = false;
+    child.on("exit", () => {
+      cfExited = true;
+    });
+    log(`starting Cloudflare Vite dev server on ${webUrl}`);
+    const healthDeadline = Date.now() + 60000;
+    let healthy = false;
+    while (Date.now() < healthDeadline) {
+      if (cfExited) break;
+      try {
+        const response = await fetch(`${webUrl}/healthz`);
+        if (response.ok) {
+          healthy = true;
+          break;
+        }
+      } catch {
+        // Still starting.
+      }
+      await sleep(150);
+    }
+    if (!healthy) {
+      cfLog = fs.existsSync(cfLogPath) ? fs.readFileSync(cfLogPath, "utf8") : "";
+      throw new Error(`cf dev did not become healthy.\n${cfLog.slice(-3000)}`);
+    }
+  }
+
+  async function stopCloudDev() {
+    const child = cfDev;
+    if (!child) return;
+    cfDev = null;
+    if (process.platform !== "win32") {
+      try {
+        process.kill(-child.pid, "SIGTERM");
+      } catch {
+        // Already gone.
+      }
+    } else {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // Already gone.
+      }
+    }
+    const deadline = Date.now() + 1500;
+    while (child.exitCode === null && Date.now() < deadline) await sleep(50);
+    if (process.platform !== "win32") {
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    } else if (child.exitCode === null) {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    }
+  }
+
   async function handleSignal(signal, exitCode) {
     if (interruptedBySignal) return;
     interruptedBySignal = signal;
@@ -365,6 +492,21 @@ async function main() {
     await page.evaluate("document.querySelector('.appModal .content')?.scrollTo(0, 0)");
     await sleep(300);
     await page.screenshot(path.join(SCREENSHOTS_DIR, `${name}-phone.png`));
+    await page.setViewport(1280, 900, false);
+    await sleep(200);
+  }
+  async function liveShot(name, { bottom = false } = {}) {
+    if (!LIVE_SCREENSHOTS_DIR) return;
+    const scroll = bottom ? "scrollTo(0, element.scrollHeight)" : "scrollTo(0, 0)";
+    await page.setViewport(1280, 900, false);
+    const scrollThread = `(() => { const element = document.getElementById('thread'); if (element) element.${scroll}; })()`;
+    await page.evaluate(scrollThread);
+    await sleep(250);
+    await page.screenshot(path.join(LIVE_SCREENSHOTS_DIR, `${name}-desktop.png`));
+    await page.setViewport(390, 844, true);
+    await page.evaluate(scrollThread);
+    await sleep(350);
+    await page.screenshot(path.join(LIVE_SCREENSHOTS_DIR, `${name}-phone.png`));
     await page.setViewport(1280, 900, false);
     await sleep(200);
   }
@@ -545,70 +687,8 @@ async function main() {
     );
     createdDevEntry = true;
 
-    const webPort = await freePort();
-    // Use the localhost name so WebAuthn gets a valid RP ID; 127.0.0.1 is not
-    // a valid relying party ID for passkeys. The server still listens on loopback.
-    webUrl = `http://localhost:${webPort}`;
+    await startCloudDev();
     const chromePort = await freePort();
-    const cfBin = path.join(
-      ROOT,
-      "node_modules",
-      ".bin",
-      process.platform === "win32" ? "cf.cmd" : "cf",
-    );
-    if (!fs.existsSync(cfBin)) throw new Error("cf CLI is missing; run pnpm install first.");
-    const cfLogPath = path.join(tempRoot, "cf-dev.log");
-    logFd = fs.openSync(cfLogPath, "a");
-    cfDev = spawn(
-      cfBin,
-      [
-        "dev",
-        "--mode",
-        DEV_VARS_MODE,
-        "--",
-        "--host",
-        LOCAL_HOST,
-        "--port",
-        String(webPort),
-        "--strictPort",
-        "--mode",
-        DEV_VARS_MODE,
-      ],
-      {
-        cwd: CLOUD_DIR,
-        env: {
-          ...process.env,
-          TINYBOT_ENTRY: DEV_ENTRY_FILE_NAME,
-          TINYBOT_PERSIST_STATE: stateDir,
-        },
-        stdio: ["ignore", logFd, logFd],
-        detached: process.platform !== "win32",
-      },
-    );
-    let cfExited = false;
-    cfDev.on("exit", () => {
-      cfExited = true;
-    });
-    log(`starting Cloudflare Vite dev server on ${webUrl}`);
-    const healthDeadline = Date.now() + 60000;
-    let healthy = false;
-    while (Date.now() < healthDeadline) {
-      if (cfExited) break;
-      try {
-        const response = await fetch(`${webUrl}/healthz`);
-        if (response.ok) {
-          healthy = true;
-          break;
-        }
-      } catch {
-        // Still starting.
-      }
-      await sleep(150);
-    }
-    if (!healthy) {
-      cfLog = fs.existsSync(cfLogPath) ? fs.readFileSync(cfLogPath, "utf8") : "";
-      throw new Error(`cf dev did not become healthy.\n${cfLog.slice(-3000)}`);
-    }
 
     chrome = await launchChrome({
       port: chromePort,
@@ -1357,8 +1437,441 @@ async function main() {
       "passkey added with Chrome's virtual authenticator, listed and removed-from-view correctly; sign out then passkey sign-in created a normal device row and cookie; unsupported browser showed an explanation",
     );
 
+    if (LIVE_CONNECTORS) {
+      if (LIVE_SCREENSHOTS_DIR) fs.mkdirSync(LIVE_SCREENSHOTS_DIR, { recursive: true });
+      const bots = await api("/api/bots");
+      assert(
+        bots.status === 200 && Array.isArray(bots.data.bots) && bots.data.bots.length > 0,
+        "live check needs the rehearsal bot",
+      );
+      const botId = bots.data.bots[0].id;
+
+      async function liveAddConnector(server) {
+        const response = await api("/api/connectors", {
+          method: "POST",
+          body: { name: server.name, url: server.url, authKind: "none" },
+        });
+        assert(
+          response.status === 201,
+          `add ${server.name} failed: ${response.status} ${JSON.stringify(response.data)}`,
+        );
+        return response.data.connector;
+      }
+
+      async function liveTestConnector(connector) {
+        const response = await api(`/api/connectors/${connector.id}/test`, { method: "POST" });
+        assert(
+          response.status === 200,
+          `test ${connector.name} failed: ${response.status} ${JSON.stringify(response.data)}`,
+        );
+        return response.data.connector;
+      }
+
+      async function liveEnableConnector(connector) {
+        const response = await api(`/api/connectors/${connector.id}/bots/${botId}`, {
+          method: "PUT",
+          body: { enabled: true },
+        });
+        assert(
+          response.status === 200,
+          `enable ${connector.name} failed: ${response.status} ${JSON.stringify(response.data)}`,
+        );
+        return response.data.connector;
+      }
+
+      function toolStats(connector) {
+        const sizes = connector.tools.map((tool) =>
+          Buffer.byteLength(JSON.stringify(tool.inputSchema)),
+        );
+        return {
+          count: connector.tools.length,
+          maxBytes: sizes.length > 0 ? Math.max(...sizes) : 0,
+          names: connector.tools.map((tool) => tool.name),
+          readonly: connector.tools.filter((tool) => tool.readonly).length,
+        };
+      }
+
+      // Public servers are reached from the rehearsal Worker itself, not from a
+      // test double. This small probe only records what the vendor returns.
+      for (const server of LIVE_MCP_SERVERS) {
+        const response = await fetch(server.url, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: {
+              protocolVersion: "2025-03-26",
+              capabilities: {},
+              clientInfo: { name: "tinybot-rehearsal", version: "0.1.0" },
+            },
+          }),
+        });
+        assert(response.status === 200, `${server.name} initialize returned HTTP ${response.status}`);
+        const contentType = response.headers.get("content-type") ?? "";
+        const sessionId = response.headers.get("mcp-session-id");
+        const body = await response.text();
+        const version = body.match(/"protocolVersion"\s*:\s*"([^"]+)"/)?.[1] ?? "unknown";
+        record(
+          "L1",
+          "pass",
+          `${server.name}: initialize HTTP 200, protocol ${version}, ${contentType.includes("text/event-stream") ? "event-stream" : "JSON"} reply, session id ${sessionId ?? "none"}`,
+        );
+      }
+
+      // Add one connector through the owner UI. The other is added through the
+      // same API the UI calls, so both paths are exercised.
+      await openSettings();
+      await page.clickByText("Connectors", { exact: false });
+      await page.waitFor("document.body.innerText.includes('Add connector')", {
+        label: "connectors screen for live check",
+      });
+      await page.fillByAria("Connector name", LIVE_MCP_SERVERS[0].name);
+      await page.fillByAria("Connector address", LIVE_MCP_SERVERS[0].url);
+      await page.clickByText("Add connector", { exact: true });
+      await page.waitFor("document.body.innerText.includes('Connector saved.')", {
+        label: "live connector saved",
+      });
+      await page.clickByText(LIVE_MCP_SERVERS[0].name, { exact: false });
+      await page.waitFor("document.body.innerText.includes('Test and refresh tools')", {
+        label: "live connector detail",
+      });
+      await page.clickByText("Test and refresh tools", { exact: false });
+      await page.waitFor(
+        `document.body.innerText.includes(${JSON.stringify(LIVE_MCP_SERVERS[0].tool)})`,
+        { label: `${LIVE_MCP_SERVERS[0].name} tools listed`, timeout: 60000 },
+      );
+      const listed = await api("/api/connectors");
+      assert(listed.status === 200, "connector list unavailable after UI add");
+      const deepwiki = listed.data.connectors.find(
+        (entry) => entry.name === LIVE_MCP_SERVERS[0].name,
+      );
+      assert(deepwiki && deepwiki.status === "ready", "DeepWiki connector should be ready");
+      const deepwikiStats = toolStats(deepwiki);
+      assert(
+        deepwikiStats.names.includes(LIVE_MCP_SERVERS[0].tool),
+        `DeepWiki tool list should include ${LIVE_MCP_SERVERS[0].tool}`,
+      );
+      await page.clickByAria(`Enable ${deepwiki.name} for ${BOT_NAME}`);
+      await page.waitFor("document.body.innerText.includes('Connector on for this bot')", {
+        label: "live DeepWiki connector enabled",
+      });
+
+      const cloudflare = await liveTestConnector(await liveAddConnector(LIVE_MCP_SERVERS[1]));
+      await liveEnableConnector(cloudflare);
+      const cloudflareReady = (await api(`/api/connectors/${cloudflare.id}`)).data.connector;
+      const cloudflareStats = toolStats(cloudflareReady);
+      assert(
+        cloudflareReady.status === "ready" &&
+          cloudflareStats.names.includes(LIVE_MCP_SERVERS[1].tool),
+        `Cloudflare docs tool list should include ${LIVE_MCP_SERVERS[1].tool}`,
+      );
+      record(
+        "L2",
+        "pass",
+        `DeepWiki ready with ${deepwikiStats.count} tools (${deepwikiStats.readonly} read-only, largest schema ${deepwikiStats.maxBytes} B, no paging cursor); Cloudflare docs ready with ${cloudflareStats.count} tools (${cloudflareStats.readonly} read-only, largest schema ${cloudflareStats.maxBytes} B, no paging cursor)`,
+      );
+
+      await closeModal();
+      await page.clickByAria(`New chat with ${BOT_NAME}`);
+      await page.waitFor(
+        `document.querySelector('#thread')?.getAttribute('aria-label') === ${JSON.stringify(`New chat with ${BOT_NAME}`)}`,
+        { label: "live connector chat" },
+      );
+      modelServer.queue([{ kind: "text", text: "Live connector tools are present." }]);
+      await sendMessage("Check which connector tools you have.");
+      await waitReply("Live connector tools are present.");
+      const offered = lastModelRequest()?.toolNames ?? [];
+      for (const server of LIVE_MCP_SERVERS) {
+        assert(
+          offered.includes(server.tool),
+          `${server.tool} should be offered to the model, got ${offered.join(", ")}`,
+        );
+      }
+
+      // A read-only call, approved once.
+      modelServer.queue([
+        {
+          kind: "toolCall",
+          name: LIVE_MCP_SERVERS[0].tool,
+          args: { repoName: "cloudflare/workers-sdk" },
+          id: "call_live_deepwiki_1",
+        },
+        { kind: "echoLastToolResult", prefix: "", suffix: "\n\nDeepWiki result received." },
+      ]);
+      await sendMessage("Use the DeepWiki connector with approval.");
+      await page.waitFor("document.body.innerText.includes('Approval needed')", {
+        label: "DeepWiki approval card",
+        timeout: 20000,
+      });
+      const approvalText = await threadText();
+      assert(
+        approvalText.includes("mcp.deepwiki.com"),
+        "approval card should show the DeepWiki host",
+      );
+      assert(
+        approvalText.includes(LIVE_MCP_SERVERS[0].tool),
+        "approval card should show the DeepWiki tool name",
+      );
+      await liveShot("live-deepwiki-approval");
+      await page.clickByText("Allow once", { exact: true });
+      await waitReply("DeepWiki result received.", 60000);
+      assert((await threadText()).includes("Allowed once"), "approval should show Allowed once");
+      assert(
+        (await threadText()).includes("Available pages for cloudflare/workers-sdk"),
+        "the real DeepWiki result should appear in chat",
+      );
+      const deepwikiResult = lastModelRequest()?.toolResults?.at(-1)?.content ?? "";
+      assert(
+        deepwikiResult.includes("Available pages for cloudflare/workers-sdk"),
+        "the real DeepWiki result should reach the model",
+      );
+      await liveShot("live-deepwiki-result", { bottom: true });
+      record(
+        "L3",
+        "pass",
+        "DeepWiki read_wiki_structure approved once; real result shown in chat and handed to the model",
+      );
+
+      // Approval refused: the tool must not run.
+      modelServer.queue([
+        {
+          kind: "toolCall",
+          name: LIVE_MCP_SERVERS[0].tool,
+          args: { repoName: "facebook/react" },
+          id: "call_live_deepwiki_2",
+        },
+        { kind: "echoLastToolResult", prefix: "", suffix: "\n\nDeepWiki denial received." },
+      ]);
+      await sendMessage("Try another DeepWiki read, which I will deny.");
+      await page.waitFor("document.body.innerText.includes('Approval needed')", {
+        label: "second DeepWiki approval card",
+        timeout: 20000,
+      });
+      await page.clickByText("Deny", { exact: true });
+      await waitReply("DeepWiki denial received.", 20000);
+      assert((await threadText()).includes("Denied"), "approval should show Denied");
+      const deniedResult = lastModelRequest()?.toolResults?.at(-1)?.content ?? "";
+      assert(
+        deniedResult.includes("owner denied permission"),
+        "a refused approval should tell the model the tool did not run",
+      );
+      record("L4", "pass", "DeepWiki approval refused; the tool did not run and the model was told so");
+
+      // A real tool error result (MCP isError), still approved.
+      modelServer.queue([
+        {
+          kind: "toolCall",
+          name: LIVE_MCP_SERVERS[0].tool,
+          args: { repoName: "" },
+          id: "call_live_deepwiki_3",
+        },
+        { kind: "echoLastToolResult", prefix: "", suffix: "\n\nDeepWiki error received." },
+      ]);
+      await sendMessage("Ask DeepWiki about an empty repository name.");
+      await page.waitFor("document.body.innerText.includes('Approval needed')", {
+        label: "DeepWiki error approval card",
+        timeout: 20000,
+      });
+      await page.clickByText("Allow once", { exact: true });
+      await waitReply("DeepWiki error received.", 20000);
+      assert(
+        (await threadText()).includes("Invalid repoName"),
+        "the real DeepWiki tool error should appear in chat",
+      );
+      const errorResult = lastModelRequest()?.toolResults?.at(-1)?.content ?? "";
+      assert(
+        errorResult.includes("Invalid repoName"),
+        "the real DeepWiki tool error should reach the model",
+      );
+      record("L5", "pass", "DeepWiki returned a real tool error; chat and model both received it");
+
+      // A read-only call to the second real server, approved once.
+      modelServer.queue([
+        {
+          kind: "toolCall",
+          name: LIVE_MCP_SERVERS[1].tool,
+          args: { query: "cloudflare/workers-sdk" },
+          id: "call_live_cloudflare_1",
+        },
+        { kind: "echoLastToolResult", prefix: "", suffix: "\n\nCloudflare docs result received." },
+      ]);
+      await sendMessage("Search the Cloudflare docs for cloudflare/workers-sdk with approval.");
+      await page.waitFor("document.body.innerText.includes('Approval needed')", {
+        label: "Cloudflare approval card",
+        timeout: 20000,
+      });
+      const cloudflareApprovalText = await threadText();
+      assert(
+        cloudflareApprovalText.includes("docs.mcp.cloudflare.com"),
+        "approval card should show the Cloudflare docs host",
+      );
+      await page.clickByText("Allow once", { exact: true });
+      await waitReply("Cloudflare docs result received.", 90000);
+      const cloudflareResult = lastModelRequest()?.toolResults?.at(-1)?.content ?? "";
+      assert(
+        cloudflareResult.includes("developers.cloudflare.com"),
+        "the real Cloudflare docs result should reach the model",
+      );
+      assert(
+        (await threadText()).includes("developers.cloudflare.com"),
+        "the real Cloudflare docs result should appear in chat",
+      );
+      record(
+        "L6",
+        "pass",
+        "Cloudflare docs search_cloudflare_documentation approved once; real result shown in chat and handed to the model",
+      );
+
+      // A large real result is bounded before it reaches the model.
+      modelServer.queue([
+        {
+          kind: "toolCall",
+          name: "read_wiki_contents",
+          args: { repoName: "cloudflare/workers-sdk" },
+          id: "call_live_deepwiki_large",
+        },
+        {
+          kind: "echoLastToolSnippet",
+          maxChars: 240,
+          prefix: "",
+          suffix: "\n\nLarge DeepWiki result received.",
+        },
+      ]);
+      await sendMessage("Read the full DeepWiki contents with approval.");
+      await page.waitFor("document.body.innerText.includes('Approval needed')", {
+        label: "large DeepWiki approval card",
+        timeout: 20000,
+      });
+      await page.clickByText("Allow once", { exact: true });
+      await waitReply("Large DeepWiki result received.", 90000);
+      const largeResult = lastModelRequest()?.toolResults?.at(-1)?.content ?? "";
+      log(
+        `live large result: ${Buffer.byteLength(largeResult)} bytes; starts ${JSON.stringify(largeResult.slice(0, 160))}; ends ${JSON.stringify(largeResult.slice(-160))}`,
+      );
+      assert(
+        largeResult.includes("[Output truncated.]"),
+        "a result over 64 KB should be truncated before the model",
+      );
+      assert(
+        Buffer.byteLength(largeResult) < 70 * 1024,
+        `truncated result should stay bounded, got ${Buffer.byteLength(largeResult)} bytes`,
+      );
+      assert(
+        (await threadText()).includes("Large DeepWiki result received."),
+        "the assistant should still answer after a large result",
+      );
+      record(
+        "L7",
+        "pass",
+        `DeepWiki read_wiki_contents returned a large real result; the model received ${Buffer.byteLength(largeResult)} bytes with the truncation marker`,
+      );
+
+      // Restart the local Worker (which restarts its Durable Objects) and make
+      // another real connector call from the signed-in page.
+      await stopCloudDev();
+      await startCloudDev();
+      await page.goto(webUrl);
+      await page.waitFor("!!document.getElementById('composer')", {
+        label: "signed in after Worker restart",
+        timeout: 30000,
+      });
+      await refreshCookie();
+      await page.clickByAria(`New chat with ${BOT_NAME}`);
+      await page.waitFor(
+        `document.querySelector('#thread')?.getAttribute('aria-label') === ${JSON.stringify(`New chat with ${BOT_NAME}`)}`,
+        { label: "chat after Worker restart" },
+      );
+      modelServer.queue([
+        {
+          kind: "toolCall",
+          name: LIVE_MCP_SERVERS[0].tool,
+          args: { repoName: "cloudflare/workers-sdk" },
+          id: "call_live_after_restart",
+        },
+        {
+          kind: "echoLastToolResult",
+          prefix: "",
+          suffix: "\n\nAfter restart result received.",
+        },
+      ]);
+      await sendMessage("Use DeepWiki again after the restart.");
+      await page.waitFor("document.body.innerText.includes('Approval needed')", {
+        label: "approval after Worker restart",
+        timeout: 20000,
+      });
+      await page.clickByText("Allow once", { exact: true });
+      await waitReply("After restart result received.", 60000);
+      assert(
+        (await threadText()).includes("Available pages for cloudflare/workers-sdk"),
+        "the connector should still work after the Bot object restarted",
+      );
+      assert(
+        (lastModelRequest()?.toolResults?.at(-1)?.content ?? "").includes(
+          "Available pages for cloudflare/workers-sdk",
+        ),
+        "the restarted Bot should hand the real result to the model",
+      );
+      record(
+        "L8",
+        "pass",
+        "after restarting the Worker (and its Bot object) the saved connector still listed and called DeepWiki",
+      );
+
+      // Public address rules reject bad addresses before any network call.
+      for (const [url, expected] of [
+        ["http://mcp.deepwiki.com/mcp", "HTTPS"],
+        ["https://127.0.0.1/mcp", "public HTTPS address"],
+        ["https://mcp.deepwiki.com/mcp#fragment", "fragment"],
+      ]) {
+        const response = await api("/api/connectors", {
+          method: "POST",
+          body: { name: "Rejected address", url, authKind: "none" },
+        });
+        const message = JSON.stringify(response.data);
+        assert(response.status === 400, `${url} should be rejected, got ${response.status}`);
+        assert(
+          message.includes(expected),
+          `${url} should be rejected with "${expected}", got ${message}`,
+        );
+      }
+      record("L9", "pass", "bad addresses (plain HTTP, loopback, fragment) were rejected before any call");
+
+      // Removing the connectors takes their tools away from the model.
+      for (const connector of [deepwiki, cloudflare]) {
+        const response = await api(`/api/connectors/${connector.id}`, { method: "DELETE" });
+        assert(response.status === 200, `remove ${connector.name} failed: ${response.status}`);
+      }
+      const remaining = await api("/api/connectors");
+      assert(
+        remaining.status === 200 &&
+          !remaining.data.connectors.some((entry) =>
+            LIVE_MCP_SERVERS.some((server) => server.name === entry.name),
+          ),
+        "removed live connectors should be gone from the Hub",
+      );
+      modelServer.queue([{ kind: "text", text: "Live connectors removed." }]);
+      await sendMessage("Check the connector tools again.");
+      await waitReply("Live connectors removed.");
+      const afterRemoval = lastModelRequest()?.toolNames ?? [];
+      for (const server of LIVE_MCP_SERVERS) {
+        assert(
+          !afterRemoval.includes(server.tool),
+          `${server.tool} should be gone after removing its connector`,
+        );
+      }
+      record("L10", "pass", "both live connectors were removed; their tools left the model tool list");
+    }
+
     const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
-    log(`all eleven steps passed in ${elapsed}s`);
+    const liveChecks = results.filter((entry) => String(entry.step).startsWith("L")).length;
+    log(
+      `all eleven steps passed in ${elapsed}s${liveChecks > 0 ? `; ${liveChecks} live connector checks passed` : ""}`,
+    );
     if (SCREENSHOTS_DIR) log(`screenshots written to ${SCREENSHOTS_DIR}`);
     for (const entry of results) log(`${entry.step}. ${entry.status}: ${entry.note}`);
   } finally {

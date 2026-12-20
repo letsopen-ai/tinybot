@@ -69,14 +69,18 @@ function textOfContent(content) {
 }
 
 function resolveTurn(turn, body) {
-  if (turn.kind !== "echoLastToolResult") return turn;
+  if (turn.kind !== "echoLastToolResult" && turn.kind !== "echoLastToolSnippet") return turn;
   const toolResults = (body.messages || []).filter((message) => message.role === "tool");
   const last = toolResults.at(-1);
   const content = last ? textOfContent(last.content) : "(no tool result)";
+  const echoed =
+    turn.kind === "echoLastToolSnippet"
+      ? content.slice(0, Math.max(0, Number(turn.maxChars) || 240))
+      : content;
   return {
     ...turn,
     kind: "text",
-    text: `${turn.prefix ?? ""}${content}${turn.suffix ?? ""}`,
+    text: `${turn.prefix ?? ""}${echoed}${turn.suffix ?? ""}`,
   };
 }
 

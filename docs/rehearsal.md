@@ -73,6 +73,17 @@ the build after building once:
 pnpm run rehearse -- --skip-build
 ```
 
+The opt-in live check runs the same stack against two public remote MCP
+servers. It is off by default because it needs outbound network access; CI
+never runs it:
+
+```sh
+pnpm run rehearse -- --skip-build --live-connectors
+```
+
+Add `--live-screenshots <dir>` to save desktop and phone-width screenshots of
+the real approval card and result.
+
 The eleventh step uses Chrome's virtual WebAuthn authenticator (CDP
 `WebAuthn`) to add a passkey in **Settings → Devices**, sign out, and sign back
 in with that passkey. It also checks that a browser without WebAuthn gets an
@@ -119,11 +130,66 @@ servers, and the temporary localhost port).
     offer after a link sign-in, and the explanation shown in a browser without
     WebAuthn.
 
+## Live public MCP servers (opt-in)
+
+Last run: 2026-12-20, from the local rehearsal stack with the fake model
+provider. Both servers were confirmed public and sign-in free from the
+vendor's own documentation before the run:
+
+- **DeepWiki** — `https://mcp.deepwiki.com/mcp`. The vendor describes the
+  server as "a free, remote, no-authentication-required service" for public
+  repositories: <https://docs.devin.ai/work-with-devin/deepwiki-mcp>.
+- **Cloudflare docs** — `https://docs.mcp.cloudflare.com/mcp`. The vendor's
+  server README says "This public documentation server does not require
+  authentication" and "does not require OAuth":
+  <https://github.com/cloudflare/mcp-server-cloudflare/tree/main/apps/docs-ai-search>.
+
+What passed on both servers:
+
+- add through the owner UI for DeepWiki and through the same API the UI calls
+  for Cloudflare docs; both reached Ready;
+- `initialize` negotiated protocol `2025-03-26` and both servers answered with
+  an event-stream (`text/event-stream`) reply; neither server sent an
+  `mcp-session-id`, so both are stateless in this version;
+- DeepWiki listed 3 tools (`ask_wiki_question`, `read_wiki_contents`,
+  `read_wiki_structure`), largest input schema 356 bytes, no paging cursor;
+  Cloudflare docs listed 2 tools (`search_cloudflare_documentation`,
+  `migrate_pages_to_workers_guide`), largest input schema 136 bytes, no paging
+  cursor. DeepWiki does not mark its tools read-only; Cloudflare marks both;
+- an Ask approval was shown, allowed once, and the real result appeared in chat
+  and in the model tool result (`read_wiki_structure` for
+  `cloudflare/workers-sdk`, and `search_cloudflare_documentation` for
+  `cloudflare/workers-sdk`);
+- a second approval was refused and the model was told the tool did not run;
+- a real tool error was returned and shown to the model (an empty `repoName`);
+- a large real result (`read_wiki_contents`, about 816 KB from the server) was
+  bounded to 64 KB with the connector's own `[Output truncated.]` marker;
+- plain HTTP, loopback and fragment addresses were rejected before any call;
+- after restarting the local Worker (and therefore its Bot object) the saved
+  connector still listed and called DeepWiki;
+- removing both connectors removed their tools from the next model request.
+
+Not tested live:
+
+- OAuth sign-in. Neither chosen server needs it, and this version does not
+  support it.
+- Paging and session-id expiry: neither public server returned a
+  `nextCursor` or an `mcp-session-id`. The local fake server covers both.
+- A slow or dropped real server: the public servers did not offer a way to
+  induce that safely. The local fake server tests cover timeout, cancellation
+  and a dropped `tools/call` connection.
+- Read-only annotations for DeepWiki: the vendor does not send
+  `readOnlyHint`, so tinyBot treats those tools as unsafe for replay, which is
+  the conservative choice.
+- A real model provider and a real phone browser; the live check uses the
+  rehearsal's scripted model and Chrome at 390×844 for the phone screenshot.
+
 ## What this does not cover
 
 - A real Cloudflare deployment, custom domain, `PUBLIC_HOST` or Cloudflare
   sign-in.
 - Real model providers, real ChatGPT sign-in, or real AI Gateway.
+- Any remote MCP server requiring OAuth, a token or a custom header.
 - Real `cua-driver` screen control, macOS Full Disk Access or
   Accessibility/Screen Recording permission prompts, the tray app settings
   window or OS login items.

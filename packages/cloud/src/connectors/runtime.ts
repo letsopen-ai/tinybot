@@ -275,6 +275,14 @@ export class ConnectorRuntime {
           parameters: spec.inputSchema,
           replay: spec.readonly ? "safe" : "unsafe",
           executionMode: "parallel",
+          // The harness defaults to 50 KB and drops the tail, which would hide
+          // the connector's own truncation marker below. Match this runtime's
+          // bound so the model sees the same text the runtime produced.
+          outputLimits: {
+            maxBytes: MAX_RESULT_TEXT_BYTES,
+            maxLines: 100_000,
+            retain: "head",
+          },
           execute: (args, api, context) =>
             this.#executeTool(
               prepared,

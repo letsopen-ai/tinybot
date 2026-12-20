@@ -8,6 +8,7 @@ import {
   fauxProvider,
   fauxToolCall,
   type MutableModels,
+  type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type {
@@ -89,6 +90,7 @@ type ScriptedArgs = Record<string, string | number | boolean | null | string[]>;
 
 type ScriptedTurn =
   | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "echoLastToolResult"; readonly suffix?: string }
   | {
       readonly kind: "toolCall";
       readonly name: string;
@@ -3162,7 +3164,7 @@ export class BotDO extends DurableObject<Env> {
       this.ctx.storage.sql
         .exec<{ count: number }>("SELECT COUNT(*) AS count FROM bot_script_queue")
         .toArray()[0]?.count ?? 0;
-    const steps = Array.from({ length: count }, () => () => {
+    const steps = Array.from({ length: count }, () => (context: TranscriptContext) => {
       const row = this.ctx.storage.sql
         .exec<{ id: number; turn_json: string }>(
           "SELECT id, turn_json FROM bot_script_queue ORDER BY id ASC LIMIT 1",
@@ -3178,6 +3180,20 @@ export class BotDO extends DurableObject<Env> {
       );
       const turn = JSON.parse(row.turn_json) as ScriptedTurn;
       if (turn.kind === "text") return fauxAssistantMessage(turn.text);
+      if (turn.kind === "echoLastToolResult") {
+        const last = [...context.messages]
+          .reverse()
+          .find((message) => message.role === "toolResult");
+        const text =
+          last === undefined
+            ? "(no tool result)"
+            : last.content
+                .map((block) =>
+                  block.type === "text" ? block.text : `[image ${block.mimeType}]`,
+                )
+                .join("\n");
+        return fauxAssistantMessage(`${text}${turn.suffix ?? ""}`);
+      }
       if (turn.kind === "toolCalls") {
         return fauxAssistantMessage(
           turn.calls.map((call) => fauxToolCall(call.name, call.args, { id: call.id })),

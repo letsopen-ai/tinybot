@@ -28,6 +28,11 @@ export function chromeBinary() {
 export async function launchChrome({ port, userDataDir, width = 1280, height = 900, onSpawn }) {
   const binary = chromeBinary();
   fs.mkdirSync(userDataDir, { recursive: true });
+  // Give Chrome a file for stderr instead of a pipe. A pipe stays open in this
+  // Node process for as long as any Chrome child process (renderer, GPU) holds
+  // it, which can keep the rehearsal from exiting promptly.
+  const stderrPath = path.join(userDataDir, "chrome-stderr.log");
+  const stderrFd = fs.openSync(stderrPath, "a");
   const child = spawn(
     binary,
     [
@@ -49,13 +54,10 @@ export async function launchChrome({ port, userDataDir, width = 1280, height = 9
       `--window-size=${width},${height}`,
       "about:blank",
     ],
-    { stdio: ["ignore", "ignore", "pipe"], detached: process.platform !== "win32" },
+    { stdio: ["ignore", "ignore", stderrFd], detached: process.platform !== "win32" },
   );
+  fs.closeSync(stderrFd);
   onSpawn?.(child);
-  let stderr = "";
-  child.stderr.on("data", (chunk) => {
-    stderr += chunk.toString();
-  });
   let version;
   for (let attempt = 0; attempt < 200; attempt += 1) {
     try {
@@ -69,7 +71,10 @@ export async function launchChrome({ port, userDataDir, width = 1280, height = 9
     }
     await sleep(100);
   }
-  if (!version) throw new Error(`Chrome did not start: ${stderr.slice(-1000)}`);
+  if (!version) {
+    const stderr = fs.existsSync(stderrPath) ? fs.readFileSync(stderrPath, "utf8") : "";
+    throw new Error(`Chrome did not start: ${stderr.slice(-1000)}`);
+  }
 
   const socket = new WebSocket(version.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => {
