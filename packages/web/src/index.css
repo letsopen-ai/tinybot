@@ -259,6 +259,29 @@ nav button,
   color: var(--ink);
   padding: 6px 9px;
 }
+.botRunStatus.waiting {
+  background: var(--ink);
+  color: white;
+}
+.botCard.selected .botRunStatus.waiting {
+  color: white;
+}
+.sessionWaiting {
+  flex: none;
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: 0.2px;
+  border-radius: 10px;
+  padding: 4px 7px;
+  background: var(--paper);
+  color: var(--ink);
+}
+.selected .sessionWaiting {
+  background: color-mix(in srgb, var(--bot-accent) 35%, white);
+}
+.session[aria-current="true"] .sessionWaiting {
+  background: var(--frost);
+}
 .session {
   width: 100%;
   border-radius: 15px;
@@ -813,6 +836,7 @@ header {
   flex: 1;
   font-size: 16px;
   height: 50px;
+  white-space: nowrap;
   background: #ffffff22;
   color: white;
 }

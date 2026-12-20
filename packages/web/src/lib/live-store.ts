@@ -22,6 +22,7 @@ import {
   type ThemeId,
 } from "./api";
 import { API_THEME_COLORS } from "@tinybot/protocol";
+import { isWaitingApproval } from "./approvals";
 import {
   LiveApiError,
   type LiveDevice,
@@ -1040,6 +1041,24 @@ export function createLiveStore(
     return cloud;
   }
 
+  async function fetchWaitingApprovals(
+    botIds: readonly string[],
+  ): Promise<Map<string, ApiApproval[]>> {
+    const results = await Promise.all(
+      botIds.map(async (botId) => {
+        try {
+          const { approvals } = await transport.listApprovals(botId, "pending");
+          return [botId, approvals.filter((approval) => isWaitingApproval(approval))] as const;
+        } catch {
+          // An older Worker without the approvals list must not stop boot; the
+          // open chat still gets its approvals from history and live events.
+          return [botId, [] as ApiApproval[]] as const;
+        }
+      }),
+    );
+    return new Map(results);
+  }
+
   async function refresh(): Promise<void> {
     if (destroyed) return;
     setState((draft) => {
@@ -1092,15 +1111,18 @@ export function createLiveStore(
         return;
       }
 
-      const details = await Promise.all(
-        apiBots.map(async (bot) => {
-          const [detail, sessions] = await Promise.all([
-            transport.getBot(bot.id),
-            transport.getSessions(bot.id),
-          ]);
-          return { detail: detail.bot, sessions: sessions.sessions };
-        }),
-      );
+      const [details, pendingByBot] = await Promise.all([
+        Promise.all(
+          apiBots.map(async (bot) => {
+            const [detail, sessions] = await Promise.all([
+              transport.getBot(bot.id),
+              transport.getSessions(bot.id),
+            ]);
+            return { detail: detail.bot, sessions: sessions.sessions };
+          }),
+        ),
+        fetchWaitingApprovals(apiBots.map((bot) => bot.id)),
+      ]);
 
       const nextBots = details.map((entry, index) =>
         mapApiBot(entry.detail, state.bots.find((candidate) => candidate.id === entry.detail.id), index),
@@ -1162,6 +1184,18 @@ export function createLiveStore(
         applyHistoryToDraft(draft, botId, history, { initial: true });
         nextState.bots = draft.bots;
         nextState.sessions = draft.sessions;
+      }
+      // A session that is not open has no history yet, so take its waiting
+      // approvals from the bot list. Every session keeps its own approvals.
+      for (const [botId, approvals] of pendingByBot) {
+        for (const approval of approvals) {
+          const session = nextState.sessions.find(
+            (candidate) => candidate.botId === botId && candidate.id === approval.sessionId,
+          );
+          if (!session) continue;
+          const list = session.approvals ?? (session.approvals = []);
+          if (!list.some((candidate) => candidate.id === approval.id)) list.push(approval);
+        }
       }
       activeBotId = nextState.activeBotId;
       closeStreams();

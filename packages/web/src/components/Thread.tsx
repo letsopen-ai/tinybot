@@ -178,7 +178,11 @@ export function Thread() {
       lastMessageCountRef.current = session.messages.length;
       lastStreamTextRef.current = session.streamText;
       lastPendingApprovalRef.current = pendingApprovalId;
-      element.scrollTop = element.scrollHeight;
+      // Opening a session that waits for the owner lands on the approval, so
+      // the card is never left above the activity panel or off screen.
+      if (!pendingApprovalId || !scrollApprovalToTop(element, pendingApprovalId)) {
+        element.scrollTop = element.scrollHeight;
+      }
       return;
     }
     const countIncreased = session.messages.length > lastMessageCountRef.current;
@@ -197,6 +201,13 @@ export function Thread() {
         session.loaded === true ||
         (pendingChanged && pendingApprovalId !== null))
     ) {
+      if (
+        pendingChanged &&
+        pendingApprovalId &&
+        scrollApprovalToTop(element, pendingApprovalId)
+      ) {
+        return;
+      }
       element.scrollTop = element.scrollHeight;
     }
   }, [session.id, session.messages, session.streamText, session.loaded, pendingApprovalId]);
@@ -398,6 +409,19 @@ export function Thread() {
 
 function approvalKey(id: string): string {
   return `approval-${id}`;
+}
+
+function findApprovalCard(thread: HTMLElement, approvalId: string): HTMLElement | null {
+  const selectorId = approvalId.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return thread.querySelector<HTMLElement>(`[data-approval-id="${selectorId}"]`);
+}
+
+function scrollApprovalToTop(thread: HTMLElement, approvalId: string): boolean {
+  const card = findApprovalCard(thread, approvalId);
+  if (!card) return false;
+  const offset = card.getBoundingClientRect().top - thread.getBoundingClientRect().top;
+  thread.scrollTop = Math.max(0, thread.scrollTop + offset - 12);
+  return true;
 }
 
 function httpSampleIcon(botId: string): "plane" | "folder" {

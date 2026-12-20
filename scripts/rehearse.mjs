@@ -1285,9 +1285,78 @@ async function main() {
       (await threadText()).includes("rehearsal-mcp.tinybot.test"),
       "approval card should show the connector host",
     );
+    const waitingState = () =>
+      page.evaluate(`(() => {
+        const activity = document.querySelector('[aria-label="Task progress"]');
+        return {
+          headline: activity?.querySelector('h2')?.textContent ?? '',
+          waiting: activity?.getAttribute('data-waiting-approval') ?? null,
+          header: document.querySelector('header .bot small')?.textContent ?? '',
+          botPill: document.querySelector('.botRunStatus.waiting')?.textContent ?? '',
+          sessionMark: document.querySelector('.sessionWaiting')?.textContent ?? '',
+        };
+      })()`);
+    let waiting = await waitingState();
+    assert(waiting.waiting === "true", "the activity card should be in the waiting state");
+    assert(waiting.headline === "Waiting for you", `activity headline was ${waiting.headline}`);
+    assert(
+      waiting.header === "Waiting for your approval",
+      `header under the bot name was ${waiting.header}`,
+    );
+    assert(waiting.botPill === "Approval needed", `bot card status was ${waiting.botPill}`);
+    assert(
+      waiting.sessionMark === "Approval needed",
+      `session waiting mark was ${waiting.sessionMark}`,
+    );
     await shot("10-connector-approval");
+
+    // Reloading while the tool waits must restore the same state from the Hub.
+    await page.goto(webUrl);
+    await page.waitFor("!!document.getElementById('composer')", {
+      label: "chat after reload while waiting",
+      timeout: 30000,
+    });
+    await page.waitFor(
+      `document.querySelector('[aria-label="Task progress"]')?.getAttribute('data-waiting-approval') === 'true'`,
+      { label: "waiting state after reload", timeout: 15000 },
+    );
+    waiting = await waitingState();
+    assert(waiting.headline === "Waiting for you", `reload headline was ${waiting.headline}`);
+    assert(waiting.header === "Waiting for your approval", `reload header was ${waiting.header}`);
+    assert(waiting.sessionMark === "Approval needed", `reload session mark was ${waiting.sessionMark}`);
+    await shot("10b-connector-approval-reload");
+
+    // The same waiting state must stay visible while another session is open.
+    await page.clickByAria(`New chat with ${BOT_NAME}`);
+    await page.waitFor(
+      `document.querySelector('#thread')?.getAttribute('aria-label') === ${JSON.stringify(`New chat with ${BOT_NAME}`)}`,
+      { label: "another chat while waiting", timeout: 10000 },
+    );
+    await page.waitFor(
+      `document.querySelector('[aria-label="Task progress"]')?.getAttribute('data-waiting-approval') === 'true'`,
+      { label: "waiting task shown from another chat", timeout: 10000 },
+    );
+    assert(
+      (await threadText()).includes(`Task from`),
+      "the waiting task should name the chat it came from",
+    );
+    assert(
+      await page.evaluate("!!document.querySelector('.sessionWaiting')"),
+      "the waiting session should stay marked while another chat is open",
+    );
+    await shot("10c-connector-approval-other-chat");
+
+    await page.evaluate("document.querySelector('.sessionWaiting')?.closest('button')?.click()");
+    await page.waitFor(
+      `document.querySelector('#thread')?.innerText.includes('Approval needed')`,
+      { label: "back on the waiting approval", timeout: 10000 },
+    );
     await page.clickByText("Allow once", { exact: true });
     await waitReply("The connector replied.");
+    await page.waitFor(
+      "!document.querySelector('.botRunStatus.waiting') && !document.querySelector('.sessionWaiting')",
+      { label: "waiting state cleared after Allow once", timeout: 10000 },
+    );
     assert((await threadText()).includes("Allowed once"), "approval card should show Allowed once");
     assert(mcpServer.calls().length === 1 && mcpServer.calls()[0].name === "echo_note", "only echo_note should run");
     assert(

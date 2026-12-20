@@ -1,6 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import type { Bot, Session, TaskRun } from "@/lib/api";
+import { sessionAwaitingApproval, waitingApproval } from "@/lib/approvals";
 import { Icon, type IconName } from "./Icon";
 import { UsageMarks } from "./BotBits";
 
@@ -33,40 +34,73 @@ export function ActivityPanel({
   const store = useAppStore();
   const paused = run.paused;
   const source = state.sessions.find((session) => session.id === run.sessionId);
+  // The run belongs to the session that started it. Deriving the waiting state
+  // from that session's real pending approvals keeps it correct after a reload
+  // and while another chat is open.
+  const runSession = source ?? activeSession;
+  const approval = waitingApproval(runSession.approvals);
+  const awaiting = run.status !== "stopping" && sessionAwaitingApproval(runSession);
 
   if (run.live) {
     const statusLabel =
-      run.status === "paused" ? "Paused" : run.status === "stopping" ? "Stopping…" : "Working";
+      run.status === "stopping"
+        ? "Stopping…"
+        : awaiting
+          ? "Waiting for you"
+          : run.status === "paused"
+            ? "Paused"
+            : "Working";
+    const otherSession = runSession.id !== activeSession.id;
     const showSource =
       run.sessionId !== activeSession.id ||
       (run.sourceSessionTitle !== undefined && run.sourceSessionTitle !== activeSession.title);
     return (
-      <section className={`activity${paused ? " paused" : ""}`} aria-label="Task progress">
+      <section
+        className={`activity${paused ? " paused" : ""}${awaiting ? " awaiting" : ""}`}
+        aria-label="Task progress"
+        data-waiting-approval={awaiting ? "true" : undefined}
+      >
         {showSource ? (
           <b>Task from {run.sourceSessionTitle ?? source?.title ?? "another chat"}</b>
         ) : null}
         <div className="live">
           <i />
-          {bot.name} <span>·</span> {run.currentTool ?? "tinyBot"}
+          {bot.name} <span>·</span>{" "}
+          {approval
+            ? `${approval.connectorName} · ${approval.toolName}`
+            : (run.currentTool ?? "tinyBot")}
         </div>
         <div className="title">
-          <h2>{statusLabel}</h2>
+          <h2 aria-live="polite">{statusLabel}</h2>
         </div>
         <div className="doing">
           <span className="tile">
             <Icon name="model" size={23} />
           </span>
           <div>
-            <b>{run.currentTool ?? "Working on your request"}</b>
+            <b>
+              {approval
+                ? `${approval.connectorName} · ${approval.toolName}`
+                : (run.currentTool ?? "Working on your request")}
+            </b>
             <small>
-              {run.paused
-                ? "Paused between steps. Resume or stop from here."
-                : "Stay in any chat while this task runs."}
+              {awaiting
+                ? otherSession
+                  ? "Open the waiting chat to approve or deny. tinyBot continues after your answer."
+                  : "Approve or deny the request above. tinyBot continues after your answer."
+                : run.paused
+                  ? "Paused between steps. Resume or stop from here."
+                  : "Stay in any chat while this task runs."}
             </small>
           </div>
         </div>
         <div className="actions">
-          {run.status !== "stopping" ? (
+          {awaiting && otherSession ? (
+            <Button className="pill primary" onPress={() => store.selectSession(runSession.id)}>
+              <Icon name="lock" size={18} />
+              Open approval
+            </Button>
+          ) : run.status !== "stopping" ? (
             <Button
               className="pill"
               onPress={() => (paused ? store.resumeRun(bot.id) : store.pauseRun(bot.id))}
