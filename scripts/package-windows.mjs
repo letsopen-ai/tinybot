@@ -1,0 +1,155 @@
+#!/usr/bin/env node
+// Build the unsigned per-user Windows installer for the tinyBot desktop node.
+//
+// The installer is produced with NSIS, runs in the signed-in user's session,
+// never asks for elevation and never registers a Windows service. The pinned
+// cua-driver for windows x86_64 is downloaded, checked against
+// crates/tinybot-node/cua-driver.pin.windows.json, checked again after staging,
+// and installed beside tinyBot.exe. Nothing is uploaded.
+//
+// Usage:
+//   node scripts/package-windows.mjs
+
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  CRATE_DIR,
+  ROOT,
+  copyDriverFiles,
+  copyLicences,
+  packageVersion,
+  readPin,
+  stageDriverRelease,
+} from "./cua-driver-release.mjs";
+
+const TARGET_DIR = process.env.CARGO_TARGET_DIR
+  ? path.resolve(ROOT, process.env.CARGO_TARGET_DIR)
+  : path.join(ROOT, "target");
+const CACHE_DIR = path.join(TARGET_DIR, "windows-packaging");
+const STAGE_DIR = path.join(CACHE_DIR, "stage");
+const BUNDLE_DIR = path.join(TARGET_DIR, "release", "bundle", "nsis");
+const NSI_TEMPLATE = path.join(CRATE_DIR, "packaging", "windows", "tinybot.nsi");
+const ICON = path.join(CRATE_DIR, "icons", "icon.ico");
+const ARCH = "x86_64";
+
+function log(message) {
+  console.log(`==> ${message}`);
+}
+
+function fail(message) {
+  throw new Error(message);
+}
+
+function run(command, args, options = {}) {
+  const result = spawnSync(command, args, {
+    cwd: ROOT,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    ...options,
+  });
+  if (result.error) {
+    fail(
+      `could not run ${command}: ${result.error.message}. ` +
+        "On Windows, install NSIS first (choco install nsis).",
+    );
+  }
+  if (result.status !== 0) {
+    fail(
+      `${command} failed with exit code ${result.status}: ` +
+        `${(result.stderr || result.stdout || "").trim()}`,
+    );
+  }
+  return result;
+}
+
+function buildNodeBinary() {
+  log("Building tinyBot for Windows (release, no bundle step)");
+  run("cargo", ["build", "--release", "-p", "tinybot-node"]);
+  for (const name of ["tinybot-node.exe", "tinyBot.exe"]) {
+    const candidate = path.join(TARGET_DIR, "release", name);
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      return candidate;
+    }
+  }
+  fail("cargo build did not produce tinybot-node.exe or tinyBot.exe");
+}
+
+async function stage(pin, nodeBinary) {
+  fs.rmSync(STAGE_DIR, { recursive: true, force: true });
+  fs.mkdirSync(STAGE_DIR, { recursive: true });
+
+  fs.copyFileSync(nodeBinary, path.join(STAGE_DIR, "tinyBot.exe"));
+  const { releaseDir } = await stageDriverRelease(pin, CACHE_DIR);
+  const driverFiles = await copyDriverFiles(pin, releaseDir, STAGE_DIR);
+  copyLicences(releaseDir, STAGE_DIR);
+  log(
+    `Staged tinyBot.exe with cua-driver ${pin.version} (${driverFiles.join(", ")}), ` +
+      "each checked against the pin",
+  );
+}
+
+function renderInstallerScript(version, outFile) {
+  if (!fs.existsSync(NSI_TEMPLATE)) {
+    fail(`missing NSIS template: ${path.relative(ROOT, NSI_TEMPLATE)}`);
+  }
+  if (!fs.existsSync(ICON)) {
+    fail(`missing installer icon: ${path.relative(ROOT, ICON)}`);
+  }
+  const template = fs.readFileSync(NSI_TEMPLATE, "utf8");
+  const script = template
+    .replaceAll("@@VERSION@@", version)
+    .replaceAll("@@STAGE@@", STAGE_DIR.replaceAll("\\", "/"))
+    .replaceAll("@@OUTFILE@@", outFile.replaceAll("\\", "/"))
+    .replaceAll("@@ICON@@", ICON.replaceAll("\\", "/"));
+  const scriptPath = path.join(CACHE_DIR, "tinybot-installer.nsi");
+  fs.writeFileSync(scriptPath, script);
+  return scriptPath;
+}
+
+function checkStage(pin) {
+  for (const name of ["tinyBot.exe", "cua-driver.exe", "cua_driver_sdk.dll", ...Object.keys(pin.files)]) {
+    const file = path.join(STAGE_DIR, name);
+    if (!fs.existsSync(file) || fs.statSync(file).size === 0) {
+      fail(`packaging self-check: staged ${name} is missing or empty`);
+    }
+  }
+  for (const name of ["THIRD_PARTY_NOTICES.md", "cua-driver-LICENSE"]) {
+    const file = path.join(STAGE_DIR, name);
+    if (!fs.existsSync(file) || fs.statSync(file).size === 0) {
+      fail(`packaging self-check: licence file ${name} is missing or empty`);
+    }
+  }
+}
+
+function main() {
+  if (process.platform !== "win32") {
+    fail("the Windows installer can only be built on Windows");
+  }
+  if (process.arch !== "x64") {
+    fail(`the Windows preview is x86_64 only; this machine is ${process.arch}`);
+  }
+  const version = packageVersion();
+  const pin = readPin("windows", ARCH);
+  const nodeBinary = buildNodeBinary();
+  return stage(pin, nodeBinary).then(() => {
+    checkStage(pin);
+    fs.mkdirSync(BUNDLE_DIR, { recursive: true });
+    const outFile = path.join(BUNDLE_DIR, `tinyBot_${version}_${ARCH}-setup.exe`);
+    fs.rmSync(outFile, { force: true });
+    const scriptPath = renderInstallerScript(version, outFile);
+    log("Building the unsigned per-user NSIS installer");
+    run("makensis", [scriptPath]);
+    if (!fs.existsSync(outFile) || fs.statSync(outFile).size === 0) {
+      fail(`NSIS did not produce ${path.relative(ROOT, outFile)}`);
+    }
+    log(`Installer ready: ${path.relative(ROOT, outFile)} (unsigned, per-user)`);
+  });
+}
+
+main().catch((error) => {
+  console.error(`\nError: ${error.message}`);
+  process.exit(1);
+});

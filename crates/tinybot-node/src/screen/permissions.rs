@@ -34,6 +34,17 @@ impl fmt::Display for PermissionKind {
     }
 }
 
+/// Whether this platform and desktop session can support screen control at
+/// all. The answer is checked, never assumed: on Windows the daemon must run
+/// inside the signed-in desktop session, and on Linux it needs an X11 (or a
+/// supported Wayland) desktop. Unsupported means the screen group is reported
+/// as unavailable while Files and Commands keep working.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScreenSupport {
+    Supported,
+    Unavailable(String),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PermissionsSnapshot {
     pub accessibility: bool,
@@ -120,7 +131,9 @@ pub fn default_permission_requester() -> Arc<dyn PermissionRequester> {
 }
 
 /// Whether Full Disk Access is currently present. On macOS this only opens a
-/// protected TCC database read-only (no prompt); other platforms return true.
+/// protected TCC database read-only (no prompt); Full Disk Access does not
+/// exist on other platforms, so it is reported as not applicable rather than
+/// granted.
 pub fn full_disk_access_granted() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -128,7 +141,22 @@ pub fn full_disk_access_granted() -> bool {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        true
+        false
+    }
+}
+
+/// Checks whether this desktop session can support screen control, without
+/// starting the daemon and without claiming any permission.
+pub fn screen_support() -> ScreenSupport {
+    platform::screen_support()
+}
+
+/// The plain reason screen control is unavailable, or `None` when the platform
+/// supports it (macOS still needs its TCC grants).
+pub fn screen_unavailable_reason() -> Option<String> {
+    match screen_support() {
+        ScreenSupport::Supported => None,
+        ScreenSupport::Unavailable(reason) => Some(reason),
     }
 }
 
@@ -198,6 +226,12 @@ mod platform {
             }
         }
         false
+    }
+
+    /// Screen control on macOS is gated by TCC, which is reported separately and
+    /// never assumed.
+    pub(super) fn screen_support() -> super::ScreenSupport {
+        super::ScreenSupport::Supported
     }
 
     pub(super) fn snapshot() -> PermissionsSnapshot {
@@ -333,30 +367,110 @@ mod platform {
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
-    use super::PermissionsSnapshot;
+    use super::{PermissionsSnapshot, ScreenSupport};
 
+    #[cfg(windows)]
+    pub(super) fn screen_support() -> ScreenSupport {
+        use windows_sys::Win32::System::RemoteDesktop::{
+            ProcessIdToSessionId, WTSGetActiveConsoleSessionId,
+        };
+
+        let mut session = 0u32;
+        // SAFETY: both calls take plain values and one valid out pointer.
+        let ok = unsafe { ProcessIdToSessionId(std::process::id(), &mut session) };
+        if ok == 0 {
+            return ScreenSupport::Unavailable(
+                "tinyBot could not read which Windows session it runs in, so screen control is not offered. Files and Commands still work."
+                    .to_string(),
+            );
+        }
+        // SAFETY: no arguments and no shared state.
+        let active = unsafe { WTSGetActiveConsoleSessionId() };
+        if active == u32::MAX {
+            return ScreenSupport::Unavailable(
+                "No signed-in Windows desktop session was found, so screen control is not offered. Sign in to the desktop and try again; Files and Commands still work."
+                    .to_string(),
+            );
+        }
+        if session != active {
+            return ScreenSupport::Unavailable(format!(
+                "tinyBot is running in Windows session {session}, but the signed-in desktop is session {active}. Screen control needs a signed-in desktop session, so it is not offered here; Files and Commands still work."
+            ));
+        }
+        ScreenSupport::Supported
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub(super) fn screen_support() -> ScreenSupport {
+        let session_type = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
+        let wayland = std::env::var_os("WAYLAND_DISPLAY")
+            .filter(|value| !value.is_empty())
+            .is_some();
+        let x11 = std::env::var_os("DISPLAY")
+            .filter(|value| !value.is_empty())
+            .is_some();
+        if session_type.eq_ignore_ascii_case("wayland") || (wayland && !x11) {
+            return ScreenSupport::Unavailable(
+                "Screen control is unavailable in this Wayland session. This Linux preview only controls the screen on an X11 desktop; Files and Commands still work."
+                    .to_string(),
+            );
+        }
+        if !x11 {
+            return ScreenSupport::Unavailable(
+                "No X11 display was found for this Linux session, so screen control is not offered. Start tinyBot in a desktop session; Files and Commands still work."
+                    .to_string(),
+            );
+        }
+        ScreenSupport::Supported
+    }
+
+    #[cfg(not(any(windows, unix)))]
+    pub(super) fn screen_support() -> ScreenSupport {
+        ScreenSupport::Unavailable(
+            "Screen control is not available on this platform. Files and Commands still work."
+                .to_string(),
+        )
+    }
+
+    /// Windows and Linux have no per-app screen permission. The state is
+    /// derived from whether the desktop session can host the driver at all, so
+    /// nothing is reported as granted without this check.
     pub(super) fn snapshot() -> PermissionsSnapshot {
-        PermissionsSnapshot::granted()
+        match screen_support() {
+            ScreenSupport::Supported => PermissionsSnapshot {
+                accessibility: true,
+                screen_recording: true,
+                full_disk_access: false,
+            },
+            ScreenSupport::Unavailable(_) => PermissionsSnapshot::default(),
+        }
     }
 
     pub(super) fn request_accessibility() -> PermissionsSnapshot {
-        PermissionsSnapshot::granted()
+        snapshot()
     }
 
     pub(super) fn request_screen_recording() -> PermissionsSnapshot {
-        PermissionsSnapshot::granted()
+        snapshot()
     }
 
     pub(super) fn open_full_disk_access_settings() -> Result<(), String> {
-        Ok(())
+        Err(
+            "Full Disk Access is a macOS setting; there is nothing to open on this computer."
+                .to_string(),
+        )
     }
 
     pub(super) fn open_permission_settings(_kind: super::PermissionKind) -> Result<(), String> {
-        Ok(())
+        Err(
+            "This computer has no per-app screen permission to open. Check the Screen tile for its state."
+                .to_string(),
+        )
     }
 
     pub(super) fn reopen_app() -> Result<(), String> {
-        Ok(())
+        Err("Reopening tinyBot to apply a macOS permission does not apply on this computer."
+            .to_string())
     }
 }
 

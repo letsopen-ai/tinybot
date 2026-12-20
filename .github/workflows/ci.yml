@@ -46,13 +46,20 @@ jobs:
         run: pnpm run build
 
   rust:
-    name: Rust (check, test, protocol parity)
-    runs-on: ubuntu-latest
+    name: Rust (check, test, protocol parity) on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Install Tauri v2 Linux system dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \

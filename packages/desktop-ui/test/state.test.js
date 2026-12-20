@@ -135,6 +135,45 @@ describe("left panel state", () => {
     expect(ids(sr)).toEqual(["allow_screen_recording", "stop"]);
   });
 
+  it("does not offer macOS permission steps on Windows or Linux", () => {
+    const panel = panelState(
+      snapshot({
+        is_macos: false,
+        platform: "windows",
+        settings: settings({ screen: { enabled: true } }),
+        screen: {
+          state: "failed",
+          reason:
+            "No signed-in Windows desktop session was found, so screen control is not offered. Sign in to the desktop and try again; Files and Commands still work.",
+          driver_problem: null,
+        },
+        permissions: { accessibility: false, screen_recording: false, full_disk_access: false },
+        show_full_disk_access_step: false,
+      })
+    );
+    expect(panel.tone).toBe("apricot");
+    expect(panel.headline).toBe("Screen couldn’t start.");
+    expect(panel.body).not.toContain("macOS");
+    expect(ids(panel)).toEqual(["open_screen", "stop"]);
+
+    const unavailable = panelState(
+      snapshot({
+        is_macos: false,
+        platform: "linux",
+        settings: settings({ screen: { enabled: true } }),
+        screen: {
+          state: "needs_permission",
+          reason: "Screen control is unavailable in this Wayland session.",
+          driver_problem: null,
+        },
+        permissions: { accessibility: false, screen_recording: false, full_disk_access: false },
+      })
+    );
+    expect(unavailable.headline).toBe("Screen isn’t available here.");
+    expect(unavailable.body).toContain("Wayland");
+    expect(ids(unavailable)).toEqual(["open_screen", "stop"]);
+  });
+
   it("points a failed driver at the Screen detail while keeping Stop", () => {
     const panel = panelState(
       snapshot({

@@ -434,11 +434,16 @@ export function panelState(snapshot, options = {}) {
     const screen = snapshot.screen || {};
     const missing = snapshot.is_macos ? missingScreenPermissions(snapshot) : [];
     const failed = screen.state === "failed";
+    const macos = Boolean(snapshot && snapshot.is_macos);
     let headline = "Screen needs your permission.";
     let body = "Allow it in macOS so bots can use the screen.";
     if (failed) {
       headline = "Screen couldn’t start.";
       body = "Open Screen to see what went wrong, or stop the bots.";
+    } else if (!macos) {
+      // Windows and the Linux preview have no per-app permission to grant.
+      headline = "Screen isn’t available here.";
+      body = screen.reason || "Files and Commands still work.";
     } else if (missing.length === 2) {
       headline = "Bots can’t click or see.";
       body = "Accessibility and Screen Recording are off in macOS.";

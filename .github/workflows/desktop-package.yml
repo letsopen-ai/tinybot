@@ -1,0 +1,153 @@
+name: Desktop packages (Windows, Linux preview)
+
+# Builds, installs and self-checks the Windows installer and the Linux preview
+# package on hosted runners. Nothing is uploaded as an artifact and no release is
+# published. The macOS package stays in macos-package.yml.
+
+on:
+  pull_request:
+    paths:
+      - "crates/tinybot-node/**"
+      - "scripts/package-windows.mjs"
+      - "scripts/package-linux.mjs"
+      - "scripts/cua-driver-release.mjs"
+      - ".github/workflows/desktop-package.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+  workflow_dispatch:
+
+concurrency:
+  group: desktop-package-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows installer (install, self-check, local pairing test)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      # The same pairing path the app uses against the Hub, run against a
+      # loopback fake Hub inside the Rust integration test. There is no hosted
+      # Windows desktop to drive the installed window.
+      - name: Pair with a local fake Hub
+        run: cargo test -p tinybot-node --test node_core
+
+      - name: Install NSIS
+        run: choco install nsis -y --no-progress
+
+      - name: Build the unsigned per-user installer with the pinned driver
+        run: node scripts/package-windows.mjs
+
+      - name: Install the package silently
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem target/release/bundle/nsis/*.exe | Select-Object -First 1
+          if (-not $installer) { throw 'the installer was not built' }
+          Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait
+          $app = Join-Path $env:LOCALAPPDATA 'Programs\tinyBot\tinyBot.exe'
+          if (-not (Test-Path $app)) { throw 'tinyBot.exe was not installed for the current user' }
+          $driver = Join-Path (Split-Path $app) 'cua-driver.exe'
+          if (-not (Test-Path $driver)) { throw 'the bundled cua-driver.exe is missing' }
+          if (Test-Path (Join-Path (Split-Path $app) 'cua-driver-uia.exe')) {
+            throw 'the reserved cua-driver-uia helper must not be bundled'
+          }
+
+      - name: Run the installed app self-check
+        shell: pwsh
+        run: |
+          $app = Join-Path $env:LOCALAPPDATA 'Programs\tinyBot\tinyBot.exe'
+          $report = Join-Path $env:RUNNER_TEMP 'tinybot-self-check.json'
+          & $app --self-check-out $report
+          $code = $LASTEXITCODE
+          if (Test-Path $report) { Get-Content $report }
+          if ($code -ne 0) { throw "self-check failed with exit code $code" }
+          $json = Get-Content $report -Raw | ConvertFrom-Json
+          if (-not $json.ok) { throw 'self-check reported ok=false' }
+          $names = $json.checks | ForEach-Object { $_.name }
+          foreach ($required in @('bundled_driver', 'driver_version', 'driver_tools', 'key_store')) {
+            if ($names -notcontains $required) { throw "self-check is missing $required" }
+          }
+
+      - name: Uninstall the package
+        if: always()
+        shell: pwsh
+        run: |
+          $uninstaller = Join-Path $env:LOCALAPPDATA 'Programs\tinyBot\uninstall.exe'
+          if (Test-Path $uninstaller) {
+            Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait
+          }
+
+  linux:
+    name: Linux preview package (install, self-check, local pairing test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Tauri v2 Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            libssl-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            pkg-config \
+            dbus-x11 \
+            gnome-keyring
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Pair with a local fake Hub
+        run: cargo test -p tinybot-node --test node_core
+
+      - name: Build the preview .deb with the pinned driver and checksum
+        run: node scripts/package-linux.mjs
+
+      - name: Check the published SHA-256 checksum
+        run: cd target/release/bundle/deb && sha256sum -c tinybot_*.deb.sha256
+
+      - name: Install the package
+        run: sudo apt-get install -y ./target/release/bundle/deb/tinybot_*.deb
+
+      - name: Check the systemd user unit and desktop entry
+        run: |
+          test -f /usr/lib/systemd/user/tinybot.service
+          grep -q 'ExecStart=/usr/lib/tinybot/tinybot-node --hidden' /usr/lib/systemd/user/tinybot.service
+          test -f /usr/share/applications/tinybot.desktop
+          test -x /usr/lib/tinybot/tinybot-node
+          test -L /usr/bin/tinybot
+
+      # A hosted runner has no Secret Service and no X11 desktop. The keyring
+      # daemon gives the self-check a real credential store to probe; screen
+      # control is expected to be reported as unavailable here.
+      - name: Run the installed app self-check against the Secret Service
+        run: |
+          dbus-run-session -- bash -lc '
+            set -e
+            eval "$(printf "" | gnome-keyring-daemon --unlock --components=secrets)"
+            /usr/lib/tinybot/tinybot-node --self-check --self-check-out "$RUNNER_TEMP/tinybot-self-check.json" || {
+              cat "$RUNNER_TEMP/tinybot-self-check.json"
+              exit 1
+            }
+            cat "$RUNNER_TEMP/tinybot-self-check.json"
+          '

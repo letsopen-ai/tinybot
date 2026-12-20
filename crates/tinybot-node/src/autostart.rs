@@ -128,96 +128,94 @@ mod platform {
 mod platform {
     use super::*;
     use std::fs;
+    use std::path::Path;
+    use std::process::Command;
 
-    pub const DESKTOP_FILE_NAME: &str = "tinybot.desktop";
+    /// The systemd user unit installed by the Linux preview package.
+    pub const UNIT_NAME: &str = "tinybot.service";
+    pub const UNIT_PATH: &str = "/usr/lib/systemd/user/tinybot.service";
+    pub const UNIT_CONTENT: &str = include_str!("../packaging/linux/tinybot.service");
 
-    #[derive(Debug, Clone)]
-    pub struct SystemAutostart {
-        desktop_path: PathBuf,
-        program: PathBuf,
-    }
+    /// Start-at-login runs the packaged systemd user unit in the owner's
+    /// session (design v7 §5.4). A dev build without the package says so
+    /// plainly instead of writing a second, competing login item.
+    #[derive(Debug, Clone, Default)]
+    pub struct SystemAutostart;
 
-    impl Default for SystemAutostart {
-        fn default() -> Self {
-            let base = std::env::var_os("XDG_CONFIG_HOME")
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from)
-                .or_else(|| {
-                    std::env::var_os("HOME")
-                        .filter(|value| !value.is_empty())
-                        .map(|home| PathBuf::from(home).join(".config"))
-                });
-            let path = base
-                .map(|dir| dir.join("autostart").join(DESKTOP_FILE_NAME))
-                .unwrap_or_else(|| PathBuf::from(DESKTOP_FILE_NAME));
-            let program = std::env::current_exe().unwrap_or_default();
-            Self {
-                desktop_path: path,
-                program,
-            }
+    impl SystemAutostart {
+        pub fn with_paths(_path: impl Into<PathBuf>, _program: impl Into<PathBuf>) -> Self {
+            Self
         }
     }
 
-    impl SystemAutostart {
-        pub fn with_paths(desktop_path: impl Into<PathBuf>, program: impl Into<PathBuf>) -> Self {
-            Self {
-                desktop_path: desktop_path.into(),
-                program: program.into(),
-            }
+    fn systemctl(args: &[&str]) -> Result<std::process::Output, String> {
+        Command::new("systemctl")
+            .arg("--user")
+            .args(args)
+            .output()
+            .map_err(|err| {
+                format!(
+                    "could not run systemctl --user: {err}. Start at login on Linux needs systemd in this session."
+                )
+            })
+    }
+
+    fn legacy_desktop_path() -> Option<PathBuf> {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|value| !value.is_empty())
+                    .map(|home| PathBuf::from(home).join(".config"))
+            })?;
+        Some(base.join("autostart").join("tinybot.desktop"))
+    }
+
+    /// Removes the XDG autostart entry used by older Linux dev builds, so a
+    /// paired computer cannot start twice after switching to the unit.
+    fn remove_legacy_autostart() {
+        if let Some(path) = legacy_desktop_path() {
+            let _ = fs::remove_file(path);
         }
     }
 
     impl Autostart for SystemAutostart {
         fn is_enabled(&self) -> Result<bool, String> {
-            Ok(self.desktop_path.is_file())
+            let output = systemctl(&["is-enabled", UNIT_NAME])?;
+            Ok(output.status.success())
         }
 
         fn set_enabled(&self, enabled: bool) -> Result<(), String> {
+            if !Path::new(UNIT_PATH).is_file() {
+                return Err(
+                    "Start at login on Linux needs the installed tinyBot package, which provides /usr/lib/systemd/user/tinybot.service. Install the package first."
+                        .to_string(),
+                );
+            }
             if enabled {
-                let parent = self
-                    .desktop_path
-                    .parent()
-                    .ok_or_else(|| "autostart path has no parent directory".to_string())?;
-                fs::create_dir_all(parent)
-                    .map_err(|err| format!("could not create autostart folder: {err}"))?;
-                let program = self.program.to_string_lossy();
-                let entry = desktop_entry(&program);
-                fs::write(&self.desktop_path, entry)
-                    .map_err(|err| format!("could not write autostart entry: {err}"))
+                let output = systemctl(&["enable", UNIT_NAME])?;
+                if !output.status.success() {
+                    return Err(format!(
+                        "could not enable tinyBot's systemd user unit: {}",
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    ));
+                }
+                remove_legacy_autostart();
+                Ok(())
             } else {
-                match fs::remove_file(&self.desktop_path) {
-                    Ok(()) => Ok(()),
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                    Err(err) => Err(format!("could not remove autostart entry: {err}")),
+                let output = systemctl(&["disable", UNIT_NAME])?;
+                remove_legacy_autostart();
+                if output.status.success() || !self.is_enabled()? {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "could not disable tinyBot's systemd user unit: {}",
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    ))
                 }
             }
         }
-    }
-
-    fn quote_exec(program: &str) -> String {
-        let mut quoted = String::from("\"");
-        for ch in program.chars() {
-            if matches!(ch, '"' | '`' | '$' | '\\') {
-                quoted.push('\\');
-            }
-            quoted.push(ch);
-        }
-        quoted.push('"');
-        quoted
-    }
-
-    pub fn desktop_entry(program: &str) -> String {
-        format!(
-            "[Desktop Entry]\n\
-Type=Application\n\
-Name=tinyBot\n\
-Comment=tinyBot desktop node\n\
-Exec={} {}\n\
-Terminal=false\n\
-X-GNOME-Autostart-enabled=true\n",
-            quote_exec(program),
-            HIDDEN_FLAG
-        )
     }
 }
 
@@ -386,18 +384,10 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn desktop_entry_starts_off_and_round_trips() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("autostart").join("tinybot.desktop");
-        let manager = SystemAutostart::with_paths(&path, "/opt/tinybot/tinybot-node");
-        assert!(!manager.is_enabled().expect("off by default"));
-        manager.set_enabled(true).expect("enable");
-        assert!(manager.is_enabled().expect("enabled"));
-        let content = std::fs::read_to_string(&path).expect("desktop");
-        assert!(content.contains("X-GNOME-Autostart-enabled=true"));
-        assert!(content.contains("/opt/tinybot/tinybot-node"));
-        assert!(content.contains("--hidden"));
-        manager.set_enabled(false).expect("disable");
-        assert!(!manager.is_enabled().expect("disabled"));
+    fn the_linux_unit_runs_the_packaged_node_at_login() {
+        assert_eq!(platform::UNIT_NAME, "tinybot.service");
+        assert!(platform::UNIT_CONTENT.contains("ExecStart=/usr/lib/tinybot/tinybot-node --hidden"));
+        assert!(platform::UNIT_CONTENT.contains("WantedBy=graphical-session.target"));
+        assert!(platform::UNIT_CONTENT.contains("Restart=on-failure"));
     }
 }

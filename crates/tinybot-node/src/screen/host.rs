@@ -35,10 +35,82 @@ pub const PINNED_CUA_TAG: &str = "cua-driver-rs-v0.77.1";
 pub const PINNED_CUA_SHA: &str = "d1e7dc7e4111cf2eaab6a021a9e7ea72574e6558";
 /// Driver version reported by the pinned `cua-driver` binary.
 pub const PINNED_DRIVER_VERSION: &str = "0.77.1";
+/// SHA-256 of the pinned `cua-driver.exe` inside the Windows x86_64 release
+/// archive. The packaging script checks the archive against
+/// `cua-driver.pin.windows.json` and the app self-check checks this file.
+pub const PINNED_DRIVER_SHA256_WINDOWS_X86_64: &str =
+    "87f39b2c08dae07ef3e4a228666942a90e96d7cb63ca5e884d4a1d1fece4aee8";
+/// SHA-256 of the pinned `cua-driver` binary inside the Linux x86_64 release
+/// archive, checked the same way as the Windows binary.
+pub const PINNED_DRIVER_SHA256_LINUX_X86_64: &str =
+    "0a9c197765e64aa378615270cd962d6c780055b2b3a2f37022b00626b8d8bd01";
 
+/// Expected SHA-256 of the bundled driver for this build's platform, when a
+/// pinned file digest is published for it. macOS keeps its existing release
+/// archive check in `scripts/package-macos.mjs`.
+pub const fn pinned_driver_sha256() -> Option<&'static str> {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        Some(PINNED_DRIVER_SHA256_WINDOWS_X86_64)
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        Some(PINNED_DRIVER_SHA256_LINUX_X86_64)
+    }
+    #[cfg(not(any(
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "x86_64")
+    )))]
+    {
+        None
+    }
+}
+
+/// Environment variables the child may inherit. macOS is unchanged from the
+/// G-cua spike. Windows and Linux need the few variables that name the desktop
+/// session and the user's state folders; nothing else from the parent process
+/// is passed on.
+#[cfg(target_os = "macos")]
 const ALLOWED_BASE_ENV: &[&str] = &[
     "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE",
 ];
+
+#[cfg(windows)]
+const ALLOWED_BASE_ENV: &[&str] = &[
+    "PATH",
+    "PATHEXT",
+    "SYSTEMROOT",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "LOCALAPPDATA",
+    "APPDATA",
+];
+
+#[cfg(all(unix, not(target_os = "macos")))]
+const ALLOWED_BASE_ENV: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "TMPDIR",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "DISPLAY",
+    "XAUTHORITY",
+    "WAYLAND_DISPLAY",
+    "XDG_SESSION_TYPE",
+    "XDG_RUNTIME_DIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "DBUS_SESSION_BUS_ADDRESS",
+];
+
+#[cfg(not(any(target_os = "macos", windows, unix)))]
+const ALLOWED_BASE_ENV: &[&str] = &["PATH", "HOME", "USER", "TMPDIR"];
 
 const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(12);
 const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -666,6 +738,20 @@ async fn run_supervisor(inner: Arc<HostInner>) {
             continue;
         }
 
+        // Windows and Linux have no per-app screen permission, but screen
+        // control is only offered when this session can host the driver. Say
+        // so plainly and keep Files and Commands working.
+        if let Some(reason) = crate::screen::screen_unavailable_reason() {
+            let permissions = inner.requester.snapshot();
+            let current = inner.status();
+            let already = matches!(&current.state, ScreenState::Failed { reason: r } if r == &reason);
+            if !already {
+                inner.set_status_if_changed(ScreenState::Failed { reason }, permissions, None);
+            }
+            wait_for_event(&inner, &mut policy_rx, &mut watch_open).await;
+            continue;
+        }
+
         if inner.restart_requested.swap(false, Ordering::SeqCst) {
             if let Some(generation) = inner.take_current() {
                 inner.withdraw_tools(generation.seq);
@@ -1004,6 +1090,12 @@ fn resolve_binary(config: &ScreenHostConfig) -> Result<PathBuf, String> {
         "cua-driver binary not found next to the app (looked for {}); pass an explicit path",
         looked_for.join(", ")
     ))
+}
+
+/// Resolves the driver bundled next to this app without spawning it. Used by
+/// the `--self-check` diagnostic to verify the packaged file.
+pub fn bundled_driver_path() -> Result<PathBuf, String> {
+    resolve_binary(&ScreenHostConfig::default())
 }
 
 fn build_child_env(config: &ScreenHostConfig, host_pid: u32) -> BTreeMap<String, String> {

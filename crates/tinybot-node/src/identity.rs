@@ -135,7 +135,6 @@ pub enum KeyStoreError {
     InvalidKeyLength(usize),
     Unsupported(String),
 }
-
 impl fmt::Display for KeyStoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -230,17 +229,64 @@ impl OsKeyStore {
     }
 
     fn entry(&self) -> Result<keyring::Entry, KeyStoreError> {
-        keyring::Entry::new(&self.service, &self.account)
-            .map_err(|err| KeyStoreError::Keychain(err.to_string()))
+        keyring::Entry::new(&self.service, &self.account).map_err(keychain_error)
+    }
+
+    /// Writes, reads back and deletes one throwaway entry with a separate
+    /// account name. Used by `--self-check` to prove the OS credential store
+    /// actually works on this machine instead of assuming it does.
+    pub fn probe(&self) -> Result<(), KeyStoreError> {
+        let probe = Self::new(self.service.clone(), format!("{}-self-check", self.account));
+        let entry = probe.entry()?;
+        let secret = b"tinybot-self-check";
+        entry.set_secret(secret).map_err(keychain_error)?;
+        let read = entry.get_secret().map_err(keychain_error)?;
+        let matches = read == secret;
+        let _ = entry.delete_credential();
+        if matches {
+            Ok(())
+        } else {
+            Err(KeyStoreError::Keychain(
+                "the OS credential store returned a different value".to_string(),
+            ))
+        }
+    }
+}
+
+/// Turns a keyring failure into plain words. A missing credential store is
+/// reported with what the user can do; it is never silently replaced by a
+/// plain file on Windows or Linux.
+fn keychain_error(err: keyring::Error) -> KeyStoreError {
+    if matches!(err, keyring::Error::NoDefaultStore) {
+        return KeyStoreError::Keychain(keystore_unavailable_message().to_string());
+    }
+    KeyStoreError::Keychain(err.to_string())
+}
+
+/// What to tell the owner when the OS credential store is not available.
+pub const fn keystore_unavailable_message() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "The macOS Keychain is not available right now, so tinyBot cannot save its pairing key. Unlock the login keychain and try again."
+    }
+    #[cfg(windows)]
+    {
+        "The Windows Credential Manager is not available right now, so tinyBot cannot save its pairing key. Sign in to Windows with this account and try again. tinyBot never writes the key to a plain file."
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        "The Secret Service is not available, so tinyBot cannot save its pairing key. Start a Secret Service provider such as gnome-keyring or KWallet in this desktop session, then pair again. tinyBot never writes the key to a plain file."
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        "This computer has no supported credential store, so tinyBot cannot save its pairing key. tinyBot never writes the key to a plain file."
     }
 }
 
 impl KeyStore for OsKeyStore {
     fn store_private_key(&self, key: &[u8; PRIVATE_KEY_LEN]) -> Result<(), KeyStoreError> {
         let entry = self.entry()?;
-        entry
-            .set_secret(key)
-            .map_err(|err| KeyStoreError::Keychain(err.to_string()))
+        entry.set_secret(key).map_err(keychain_error)
     }
 
     fn load_private_key(&self) -> Result<Option<[u8; PRIVATE_KEY_LEN]>, KeyStoreError> {
@@ -254,7 +300,7 @@ impl KeyStore for OsKeyStore {
                 Ok(Some(arr))
             }
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(err) => Err(KeyStoreError::Keychain(err.to_string())),
+            Err(err) => Err(keychain_error(err)),
         }
     }
 
@@ -262,7 +308,7 @@ impl KeyStore for OsKeyStore {
         let entry = self.entry()?;
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(err) => Err(KeyStoreError::Keychain(err.to_string())),
+            Err(err) => Err(keychain_error(err)),
         }
     }
 }
@@ -297,6 +343,22 @@ impl FallbackKeyStore {
             primary: Arc::new(OsKeyStore::default()),
             fallback: Arc::new(FileKeyStore::new(fallback_path)),
         }
+    }
+}
+
+/// The production key store for this platform. macOS keeps its OS keychain with
+/// the existing 0600 file fallback. Windows and Linux must use the Windows
+/// Credential Manager or the Secret Service only: when that store is missing the
+/// app reports it plainly and never writes the key to a plain file.
+pub fn system_key_store(fallback_path: impl Into<PathBuf>) -> Arc<dyn KeyStore> {
+    #[cfg(target_os = "macos")]
+    {
+        Arc::new(FallbackKeyStore::system(fallback_path))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = fallback_path.into();
+        Arc::new(OsKeyStore::default())
     }
 }
 
