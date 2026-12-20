@@ -211,9 +211,7 @@ pub(crate) fn normalize_windows_prefix(path: PathBuf) -> PathBuf {
             unc.push(share);
             unc
         }
-        Prefix::Disk(drive) => {
-            PathBuf::from(format!("{}:", (drive as char).to_ascii_uppercase()))
-        }
+        Prefix::Disk(_) => PathBuf::from(prefix.as_os_str()),
         // `UNC` shares are kept as the user wrote them; only verbatim forms are
         // rewritten here.
         _ => PathBuf::from(prefix.as_os_str()),

@@ -19,7 +19,6 @@ InstallDir "$LOCALAPPDATA\Programs\tinyBot"
 InstallDirRegKey HKCU "${APP_KEY}" "InstallDir"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
-SetShellVarContext current
 
 VIProductVersion "@@VERSION@@.0"
 VIAddVersionKey "ProductName" "${PRODUCT_NAME}"

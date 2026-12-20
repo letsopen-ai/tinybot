@@ -142,9 +142,11 @@ jobs:
       # control is expected to be reported as unavailable here.
       - name: Run the installed app self-check against the Secret Service
         run: |
-          dbus-run-session -- bash -lc '
+          dbus-run-session -- bash -c '
             set -e
-            eval "$(printf "" | gnome-keyring-daemon --unlock --components=secrets)"
+            ci_unlock_value="$(head -c 24 /dev/urandom | base64)"
+            eval "$(printf "%s" "$ci_unlock_value" | gnome-keyring-daemon --unlock --components=secrets)"
+            unset ci_unlock_value
             /usr/lib/tinybot/tinybot-node --self-check --self-check-out "$RUNNER_TEMP/tinybot-self-check.json" || {
               cat "$RUNNER_TEMP/tinybot-self-check.json"
               exit 1
