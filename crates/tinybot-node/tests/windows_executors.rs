@@ -13,7 +13,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
@@ -295,45 +295,70 @@ fn result_text(frame: &Frame) -> String {
     text
 }
 
-fn sleep_script(fixture: &Fixture) -> PathBuf {
-    let script = fixture.temp.path().join("sleeper.ps1");
-    fs::write(
-        &script,
-        r#"param([string]$PidFile)
-$ping = Start-Process -FilePath "$env:SystemRoot\System32\PING.EXE" -ArgumentList @('-n','120','127.0.0.1') -PassThru -WindowStyle Hidden
-$ping.Id | Out-File -Encoding ascii -LiteralPath $PidFile
-Wait-Process -Id $ping.Id
-"#,
-    )
-    .expect("write sleeper script");
-    script
+fn process_tree_sleeper() -> &'static PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("support")
+            .join("process_tree_sleeper.rs");
+        let output = std::env::temp_dir()
+            .join(format!("tinybot-process-tree-sleeper-{}", std::process::id()))
+            .with_extension("exe");
+        let status = Command::new("rustc")
+            .arg("--edition")
+            .arg("2021")
+            .arg(&source)
+            .arg("-o")
+            .arg(&output)
+            .status()
+            .expect("run rustc for the process-tree sleeper");
+        assert!(status.success(), "the process-tree sleeper failed to compile");
+        output
+    })
 }
 
 fn process_alive(pid: u32) -> bool {
-    let output = Command::new("tasklist")
-        .args(["/FI", &format!("PID eq {pid}"), "/NH"])
-        .output();
-    output
-        .ok()
-        .map(|output| String::from_utf8_lossy(&output.stdout).contains(&pid.to_string()))
-        .unwrap_or(false)
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    const STILL_ACTIVE: u32 = 259;
+    // SAFETY: OpenProcess takes plain values; the handle is closed below.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let mut exit_code = 0u32;
+        let ok = GetExitCodeProcess(handle, &mut exit_code);
+        CloseHandle(handle);
+        ok != 0 && exit_code == STILL_ACTIVE
+    }
 }
 
-async fn wait_for_pid(path: &Path) -> u32 {
-    let deadline = Instant::now() + Duration::from_secs(10);
+async fn wait_for_process_pair(path: &Path) -> (u32, u32) {
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        if let Ok(raw) = fs::read_to_string(path)
-            && let Ok(pid) = raw.trim().parse::<u32>()
-        {
-            return pid;
+        if let Ok(raw) = fs::read_to_string(path) {
+            let mut parts = raw.split_whitespace();
+            let parent = parts.next().and_then(|value| value.parse::<u32>().ok());
+            let child = parts.next().and_then(|value| value.parse::<u32>().ok());
+            if let (Some(parent), Some(child)) = (parent, child) {
+                return (parent, child);
+            }
         }
-        assert!(Instant::now() < deadline, "the child pid was not written");
+        assert!(
+            Instant::now() < deadline,
+            "the sleeper did not write its parent and child pids"
+        );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
 
 async fn wait_until_gone(pid: u32) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(15);
     while process_alive(pid) {
         assert!(Instant::now() < deadline, "process {pid} survived");
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -483,8 +508,8 @@ async fn run_exec_timeout_kills_the_process_tree() {
     };
     fixture.write_settings(&settings);
     let project = fixture.abs(&fixture.proj);
-    let script = sleep_script(&fixture);
-    let pid_file = fixture.temp.path().join("timeout.pid");
+    let sleeper = process_tree_sleeper();
+    let pid_file = fixture.temp.path().join("timeout.pids");
     let engine = fixture.engine();
     let local = Arc::new(LocalExecutor::from_engine_with_search_path(
         &engine,
@@ -493,30 +518,32 @@ async fn run_exec_timeout_kills_the_process_tree() {
     let policy: Arc<dyn LocalPolicy> = Arc::new(engine);
     let mut node = spawn_and_connect(&fixture, policy, local).await;
 
+    let started = Instant::now();
     let call = call_frame(
         &node,
         "c:timeout",
         "run_exec",
         json!({
-            "cmd": "powershell.exe",
-            "args": [
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                fixture.abs(&script),
-                fixture.abs(&pid_file),
-            ],
+            "cmd": fixture.abs(sleeper),
+            "args": ["--pid-file", fixture.abs(&pid_file)],
             "cwd": project,
         }),
     );
     send_frame(&mut node.ws, &call).await;
-    let pid = wait_for_pid(&pid_file).await;
+    let (parent, child) = wait_for_process_pair(&pid_file).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(50),
+        "the sleeper took too long; the one-minute timeout could have fired first"
+    );
+    assert!(
+        process_alive(parent) && process_alive(child),
+        "the sleeper parent and child must both be running before the timeout"
+    );
     let frame = await_result(&mut node, "c:timeout", Duration::from_secs(90)).await;
     assert_eq!(result_status(&frame), ResultStatus::Timeout, "{frame:?}");
     assert!(result_error(&frame).contains("timed out"));
-    wait_until_gone(pid).await;
+    wait_until_gone(parent).await;
+    wait_until_gone(child).await;
 
     node.handle.shutdown().await;
 }
@@ -527,8 +554,8 @@ async fn local_stop_ends_the_whole_process_tree() {
     let settings = fixture.default_settings();
     fixture.write_settings(&settings);
     let project = fixture.abs(&fixture.proj);
-    let script = sleep_script(&fixture);
-    let pid_file = fixture.temp.path().join("stop.pid");
+    let sleeper = process_tree_sleeper();
+    let pid_file = fixture.temp.path().join("stop.pids");
     let engine = fixture.engine();
     let local = Arc::new(LocalExecutor::from_engine_with_search_path(
         &engine,
@@ -542,28 +569,25 @@ async fn local_stop_ends_the_whole_process_tree() {
         "c:stop",
         "run_exec",
         json!({
-            "cmd": "powershell.exe",
-            "args": [
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                fixture.abs(&script),
-                fixture.abs(&pid_file),
-            ],
+            "cmd": fixture.abs(sleeper),
+            "args": ["--pid-file", fixture.abs(&pid_file)],
             "cwd": project,
         }),
     );
     send_frame(&mut node.ws, &call).await;
-    let pid = wait_for_pid(&pid_file).await;
+    let (parent, child) = wait_for_process_pair(&pid_file).await;
+    assert!(
+        process_alive(parent) && process_alive(child),
+        "the sleeper parent and child must both be running before Stop"
+    );
 
     // The local Stop button pauses the node, which cancels every in-flight
-    // call; the child and its process tree must be gone.
+    // call; the parent, child and their process tree must be gone.
     node.handle.set_paused(true);
     let frame = await_result(&mut node, "c:stop", Duration::from_secs(15)).await;
     assert_eq!(result_status(&frame), ResultStatus::Cancelled, "{frame:?}");
-    wait_until_gone(pid).await;
+    wait_until_gone(parent).await;
+    wait_until_gone(child).await;
 
     node.handle.shutdown().await;
 }
