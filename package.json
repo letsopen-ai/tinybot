@@ -17,6 +17,8 @@
     "dev:cloud": "pnpm --filter @tinybot/cloud dev",
     "dev:web": "pnpm --filter @tinybot/web dev",
     "package:macos": "node scripts/package-macos.mjs",
+    "package:windows": "node scripts/package-windows.mjs",
+    "package:linux": "node scripts/package-linux.mjs",
     "deploy": "node scripts/deploy.mjs",
     "notices": "node scripts/notices.mjs",
     "notices:check": "node scripts/notices.mjs --check",

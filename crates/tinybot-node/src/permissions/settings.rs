@@ -25,7 +25,10 @@ const SETTINGS_FILE_NAME: &str = "settings.toml";
 
 /// Credential folders that start on the visible deny list. The user can
 /// remove any of them in the settings window; only tinyBot's own data folder
-/// is a fixed rule outside this list.
+/// is a fixed rule outside this list. Each platform gets the credential
+/// locations that exist there, so every default entry is a valid absolute or
+/// `~/` path on that platform.
+#[cfg(target_os = "macos")]
 pub const DEFAULT_FILES_DENY: &[&str] = &[
     "~/.ssh",
     "~/.codex",
@@ -43,6 +46,45 @@ pub const DEFAULT_FILES_DENY: &[&str] = &[
     "/Library/Keychains",
     "/etc/ssh",
 ];
+
+#[cfg(windows)]
+pub const DEFAULT_FILES_DENY: &[&str] = &[
+    "~/.ssh",
+    "~/.codex",
+    "~/.claude",
+    "~/.claude.json",
+    "~/.aws",
+    "~/.azure",
+    "~/.kube",
+    "~/.docker",
+    "~/AppData/Roaming/GitHub CLI",
+    "~/AppData/Roaming/gcloud",
+    "~/AppData/Roaming/gnupg",
+    "~/AppData/Local/1Password",
+    "~/AppData/Roaming/1Password",
+    "~/AppData/Local/Microsoft/Vault",
+    "~/AppData/Roaming/Microsoft/Credentials",
+];
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub const DEFAULT_FILES_DENY: &[&str] = &[
+    "~/.ssh",
+    "~/.codex",
+    "~/.claude",
+    "~/.claude.json",
+    "~/.aws",
+    "~/.gnupg",
+    "~/.kube",
+    "~/.docker",
+    "~/.config/gh",
+    "~/.config/gcloud",
+    "~/.config/op",
+    "~/.local/share/keyrings",
+    "/etc/ssh",
+];
+
+#[cfg(not(any(unix, windows)))]
+pub const DEFAULT_FILES_DENY: &[&str] = &["~/.ssh", "~/.aws"];
 
 /// Top-level `settings.toml`. Unknown keys and wrong types are rejected by
 /// serde so the fail-closed loader can close every group.

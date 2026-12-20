@@ -34,6 +34,17 @@ impl fmt::Display for PermissionKind {
     }
 }
 
+/// Whether this platform and desktop session can support screen control at
+/// all. The answer is checked, never assumed: on Windows the daemon must run
+/// inside the signed-in desktop session, and on Linux it needs an X11 (or a
+/// supported Wayland) desktop. Unsupported means the screen group is reported
+/// as unavailable while Files and Commands keep working.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScreenSupport {
+    Supported,
+    Unavailable(String),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PermissionsSnapshot {
     pub accessibility: bool,
@@ -120,7 +131,9 @@ pub fn default_permission_requester() -> Arc<dyn PermissionRequester> {
 }
 
 /// Whether Full Disk Access is currently present. On macOS this only opens a
-/// protected TCC database read-only (no prompt); other platforms return true.
+/// protected TCC database read-only (no prompt); Full Disk Access does not
+/// exist on other platforms, so it is reported as not applicable rather than
+/// granted.
 pub fn full_disk_access_granted() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -128,7 +141,22 @@ pub fn full_disk_access_granted() -> bool {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        true
+        false
+    }
+}
+
+/// Checks whether this desktop session can support screen control, without
+/// starting the daemon and without claiming any permission.
+pub fn screen_support() -> ScreenSupport {
+    platform::screen_support()
+}
+
+/// The plain reason screen control is unavailable, or `None` when the platform
+/// supports it (macOS still needs its TCC grants).
+pub fn screen_unavailable_reason() -> Option<String> {
+    match screen_support() {
+        ScreenSupport::Supported => None,
+        ScreenSupport::Unavailable(reason) => Some(reason),
     }
 }
 
@@ -198,6 +226,12 @@ mod platform {
             }
         }
         false
+    }
+
+    /// Screen control on macOS is gated by TCC, which is reported separately and
+    /// never assumed.
+    pub(super) fn screen_support() -> super::ScreenSupport {
+        super::ScreenSupport::Supported
     }
 
     pub(super) fn snapshot() -> PermissionsSnapshot {
@@ -333,36 +367,236 @@ mod platform {
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
-    use super::PermissionsSnapshot;
+    use super::{PermissionsSnapshot, ScreenSupport};
 
+    #[cfg(windows)]
+    pub(super) fn screen_support() -> ScreenSupport {
+        use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+
+        let mut session = 0u32;
+        // SAFETY: plain values and one valid out pointer.
+        let ok = unsafe { ProcessIdToSessionId(std::process::id(), &mut session) };
+        if ok == 0 {
+            return ScreenSupport::Unavailable(
+                "tinyBot could not read which Windows session it runs in, so screen control is not offered. Files and Commands still work."
+                    .to_string(),
+            );
+        }
+        windows_support_from(session, windows_session_state(session))
+    }
+
+    /// Reads the connection state of this process's own Windows session. A
+    /// signed-in Remote Desktop session is a real desktop even though it is not
+    /// the console session, while session 0 and disconnected sessions are not.
+    #[cfg(windows)]
+    fn windows_session_state(session: u32) -> Option<i32> {
+        use std::mem::size_of;
+        use windows_sys::Win32::System::RemoteDesktop::{
+            WTS_CURRENT_SERVER_HANDLE, WTSConnectState, WTSFreeMemory, WTSQuerySessionInformationW,
+            WTS_CONNECTSTATE_CLASS,
+        };
+
+        let mut buffer: *mut u16 = std::ptr::null_mut();
+        let mut bytes = 0u32;
+        // SAFETY: a valid out pointer pair; the buffer is freed below.
+        let ok = unsafe {
+            WTSQuerySessionInformationW(
+                WTS_CURRENT_SERVER_HANDLE,
+                session,
+                WTSConnectState,
+                &mut buffer,
+                &mut bytes,
+            )
+        };
+        if ok == 0 || buffer.is_null() {
+            if !buffer.is_null() {
+                // SAFETY: the caller gave us this buffer.
+                unsafe { WTSFreeMemory(buffer as *mut std::ffi::c_void) };
+            }
+            return None;
+        }
+        if (bytes as usize) < size_of::<WTS_CONNECTSTATE_CLASS>() {
+            // SAFETY: the caller gave us this buffer.
+            unsafe { WTSFreeMemory(buffer as *mut std::ffi::c_void) };
+            return None;
+        }
+        // SAFETY: WTSConnectState returns one WTS_CONNECTSTATE_CLASS.
+        let state = unsafe { *(buffer as *const WTS_CONNECTSTATE_CLASS) };
+        // SAFETY: the caller gave us this buffer.
+        unsafe { WTSFreeMemory(buffer as *mut std::ffi::c_void) };
+        Some(state)
+    }
+
+    /// Pure decision used by the Windows check and its test.
+    #[cfg(windows)]
+    pub(super) fn windows_support_from(session: u32, state: Option<i32>) -> ScreenSupport {
+        use windows_sys::Win32::System::RemoteDesktop::{
+            WTSActive, WTSDisconnected, WTSShadow,
+        };
+
+        if session == 0 {
+            return ScreenSupport::Unavailable(
+                "Windows session 0 is not a desktop session, so screen control is not offered. Start tinyBot in the signed-in desktop session; Files and Commands still work."
+                    .to_string(),
+            );
+        }
+        match state {
+            Some(WTSActive) => ScreenSupport::Supported,
+            Some(WTSDisconnected) | Some(WTSShadow) => ScreenSupport::Unavailable(
+                "This Windows desktop session is disconnected. Screen control returns when you sign in or reconnect; Files and Commands still work."
+                    .to_string(),
+            ),
+            Some(other) => ScreenSupport::Unavailable(format!(
+                "This Windows session is not an active desktop (state {other}), so screen control is not offered. Files and Commands still work."
+            )),
+            None => ScreenSupport::Unavailable(
+                "tinyBot could not read the state of its Windows session, so screen control is not offered. Files and Commands still work."
+                    .to_string(),
+            ),
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub(super) fn screen_support() -> ScreenSupport {
+        let session_type = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
+        let wayland = std::env::var_os("WAYLAND_DISPLAY")
+            .filter(|value| !value.is_empty())
+            .is_some();
+        let x11 = std::env::var_os("DISPLAY")
+            .filter(|value| !value.is_empty())
+            .is_some();
+        linux_support_from(&session_type, wayland, x11)
+    }
+
+    /// Pure decision used by the Linux check and its test.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub(super) fn linux_support_from(session_type: &str, wayland: bool, x11: bool) -> ScreenSupport {
+        if session_type.eq_ignore_ascii_case("wayland") || (wayland && !x11) {
+            return ScreenSupport::Unavailable(
+                "Screen control is unavailable in this Wayland session. This Linux preview only controls the screen on an X11 desktop; Files and Commands still work."
+                    .to_string(),
+            );
+        }
+        if !x11 {
+            return ScreenSupport::Unavailable(
+                "No X11 display was found for this Linux session, so screen control is not offered. Start tinyBot in a desktop session; Files and Commands still work."
+                    .to_string(),
+            );
+        }
+        ScreenSupport::Supported
+    }
+
+    #[cfg(not(any(windows, unix)))]
+    pub(super) fn screen_support() -> ScreenSupport {
+        ScreenSupport::Unavailable(
+            "Screen control is not available on this platform. Files and Commands still work."
+                .to_string(),
+        )
+    }
+
+    /// Windows and Linux have no per-app screen permission. The state is
+    /// derived from whether the desktop session can host the driver at all, so
+    /// nothing is reported as granted without this check.
     pub(super) fn snapshot() -> PermissionsSnapshot {
-        PermissionsSnapshot::granted()
+        match screen_support() {
+            ScreenSupport::Supported => PermissionsSnapshot {
+                accessibility: true,
+                screen_recording: true,
+                full_disk_access: false,
+            },
+            ScreenSupport::Unavailable(_) => PermissionsSnapshot::default(),
+        }
     }
 
     pub(super) fn request_accessibility() -> PermissionsSnapshot {
-        PermissionsSnapshot::granted()
+        snapshot()
     }
 
     pub(super) fn request_screen_recording() -> PermissionsSnapshot {
-        PermissionsSnapshot::granted()
+        snapshot()
     }
 
     pub(super) fn open_full_disk_access_settings() -> Result<(), String> {
-        Ok(())
+        Err(
+            "Full Disk Access is a macOS setting; there is nothing to open on this computer."
+                .to_string(),
+        )
     }
 
     pub(super) fn open_permission_settings(_kind: super::PermissionKind) -> Result<(), String> {
-        Ok(())
+        Err(
+            "This computer has no per-app screen permission to open. Check the Screen tile for its state."
+                .to_string(),
+        )
     }
 
     pub(super) fn reopen_app() -> Result<(), String> {
-        Ok(())
+        Err("Reopening tinyBot to apply a macOS permission does not apply on this computer."
+            .to_string())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn linux_screen_support_requires_a_real_x11_session() {
+        use platform::linux_support_from;
+        assert_eq!(
+            linux_support_from("wayland", false, true),
+            ScreenSupport::Unavailable(
+                "Screen control is unavailable in this Wayland session. This Linux preview only controls the screen on an X11 desktop; Files and Commands still work."
+                    .to_string()
+            )
+        );
+        assert!(matches!(
+            linux_support_from("", true, false),
+            ScreenSupport::Unavailable(reason) if reason.contains("Wayland")
+        ));
+        assert!(matches!(
+            linux_support_from("", false, false),
+            ScreenSupport::Unavailable(reason) if reason.contains("No X11 display")
+        ));
+        assert_eq!(
+            linux_support_from("x11", false, true),
+            ScreenSupport::Supported
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_screen_support_uses_the_process_session_state() {
+        use platform::windows_support_from;
+        use windows_sys::Win32::System::RemoteDesktop::{WTSActive, WTSDisconnected};
+
+        // A Remote Desktop session is active and usable, even though it is not
+        // the console session.
+        assert_eq!(
+            windows_support_from(3, Some(WTSActive)),
+            ScreenSupport::Supported
+        );
+        assert!(matches!(
+            windows_support_from(0, Some(WTSActive)),
+            ScreenSupport::Unavailable(reason) if reason.contains("session 0")
+        ));
+        assert!(matches!(
+            windows_support_from(3, Some(WTSDisconnected)),
+            ScreenSupport::Unavailable(reason) if reason.contains("disconnected")
+        ));
+        assert!(matches!(
+            windows_support_from(3, None),
+            ScreenSupport::Unavailable(reason) if reason.contains("could not read")
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_screen_support_is_supported_and_permissions_are_checked_separately() {
+        assert_eq!(screen_support(), ScreenSupport::Supported);
+        assert!(screen_unavailable_reason().is_none());
+    }
 
     #[test]
     fn reopen_forwarded_args_drop_the_hidden_login_flag() {

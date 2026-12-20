@@ -115,6 +115,7 @@ async fn main() {
         "ai.letsopen.tinybot.rehearsal",
     );
     screen_config.isolated_home_dir = Some(config_dir.join("cua-driver-home"));
+    screen_config.screen_support = Some(tinybot_node::screen::ScreenSupport::Supported);
     let config = DesktopAppConfig {
         paths,
         key_store,

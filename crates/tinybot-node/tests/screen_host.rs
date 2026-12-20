@@ -25,7 +25,7 @@ use tinybot_node::permissions::watcher::WatcherOptions;
 use tinybot_node::policy::{Decision, LocalPolicy};
 use tinybot_node::screen::{
     MAX_FRAME_BYTES, MAX_LONG_EDGE_PX, MAX_TEXT_BYTES, PermissionRequester, PermissionsSnapshot,
-    ScreenExecutor, ScreenHost, ScreenHostConfig, ScreenState, ScreenStatus,
+    ScreenExecutor, ScreenHost, ScreenHostConfig, ScreenState, ScreenStatus, ScreenSupport,
 };
 use tinybot_protocol::{
     Frame, JsonRpcId, McpToolsCallParams, McpToolsCallRequest, Origin, ResultStatus, ToolKind,
@@ -181,6 +181,7 @@ impl TestEnv {
         config.restart_delay = Duration::from_millis(80);
         config.crash_window = Duration::from_secs(10 * 60);
         config.max_crashes = 3;
+        config.screen_support = Some(ScreenSupport::Supported);
         tune(&mut config);
         let host = ScreenHost::with_permission_requester(
             Arc::clone(&engine),

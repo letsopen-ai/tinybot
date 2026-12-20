@@ -135,6 +135,76 @@ describe("left panel state", () => {
     expect(ids(sr)).toEqual(["allow_screen_recording", "stop"]);
   });
 
+  it("does not offer macOS permission steps on Windows or Linux", () => {
+    const panel = panelState(
+      snapshot({
+        is_macos: false,
+        platform: "windows",
+        settings: settings({ screen: { enabled: true } }),
+        screen: {
+          state: "failed",
+          reason:
+            "No signed-in Windows desktop session was found, so screen control is not offered. Sign in to the desktop and try again; Files and Commands still work.",
+          driver_problem: null,
+        },
+        permissions: { accessibility: false, screen_recording: false, full_disk_access: false },
+        show_full_disk_access_step: false,
+      })
+    );
+    expect(panel.tone).toBe("apricot");
+    expect(panel.headline).toBe("Screen couldn’t start.");
+    expect(panel.body).not.toContain("macOS");
+    expect(ids(panel)).toEqual(["open_screen", "stop"]);
+
+    const unavailable = panelState(
+      snapshot({
+        is_macos: false,
+        platform: "linux",
+        settings: settings({ screen: { enabled: true } }),
+        screen: {
+          state: "needs_permission",
+          reason: "Screen control is unavailable in this Wayland session.",
+          driver_problem: null,
+        },
+        permissions: { accessibility: false, screen_recording: false, full_disk_access: false },
+      })
+    );
+    expect(unavailable.headline).toBe("Screen isn’t available here.");
+    expect(unavailable.body).toContain("Wayland");
+    expect(ids(unavailable)).toEqual(["open_screen", "stop"]);
+  });
+
+  it("keeps an unavailable screen calm and out of the warning path", () => {
+    const unavailable = snapshot({
+      is_macos: false,
+      platform: "linux",
+      settings: settings({ screen: { enabled: true } }),
+      screen: {
+        state: "unavailable",
+        reason:
+          "Screen control is unavailable in this Wayland session. This Linux preview only controls the screen on an X11 desktop; Files and Commands still work.",
+        driver_problem: null,
+      },
+      permissions: { accessibility: false, screen_recording: false, full_disk_access: false },
+    });
+    expect(tileStatus(unavailable, "screen")).toBe("Unavailable");
+    expect(tileTone(unavailable, "screen")).toBe("neutral");
+
+    const panel = panelState(unavailable);
+    expect(panel.tone).toBe("neutral");
+    expect(panel.key).toBe("screen_unavailable");
+    expect(panel.headline).toBe("Screen isn’t available here.");
+    expect(panel.body).toContain("Wayland");
+    expect(ids(panel)).toEqual(["stop"]);
+    expect(ids(panel)).not.toContain("allow_accessibility");
+    expect(ids(panel)).not.toContain("allow_screen_recording");
+    expect(ids(panel)).not.toContain("open_screen");
+
+    // The rest of the window still reports that Files and Commands work.
+    expect(tileStatus(unavailable, "files")).toBe("2 blocked");
+    expect(tileStatus(unavailable, "commands")).toBe("On");
+  });
+
   it("points a failed driver at the Screen detail while keeping Stop", () => {
     const panel = panelState(
       snapshot({

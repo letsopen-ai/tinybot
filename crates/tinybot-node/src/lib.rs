@@ -26,6 +26,7 @@ pub mod picker;
 pub mod policy;
 pub mod proxy;
 pub mod screen;
+pub mod selfcheck;
 pub mod service;
 pub mod single_instance;
 pub mod tauri_app;

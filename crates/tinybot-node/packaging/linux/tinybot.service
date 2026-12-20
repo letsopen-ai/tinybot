@@ -1,0 +1,14 @@
+[Unit]
+Description=tinyBot desktop node
+Documentation=https://github.com/letsopen-ai/tinybot
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/tinybot/tinybot-node --hidden
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target
