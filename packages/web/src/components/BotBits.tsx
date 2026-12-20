@@ -4,6 +4,7 @@ import { usageMarksForMachine, type Bot, type Machine } from "@/lib/api";
 import { avatarForTheme, getBotTheme, usesEmeraldPoses } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { Icon } from "./Icon";
+import type { PoseName } from "./Art";
 
 export function computerGlyph(machine: Machine): "laptop" | "screen" {
   return machine.os === "macOS" ? "laptop" : "screen";
@@ -35,6 +36,81 @@ const MASCOT_LABEL: Record<MascotState, string> = {
 };
 
 /**
+ * Large, badge-free plush portrait for hero moments such as the empty-chat
+ * welcome. Mint Deep keeps its emerald pose set; every other theme shows its
+ * own portrait so a green character never appears on the wrong bot.
+ */
+export function HeroPortrait({
+  bot,
+  width = 128,
+  pose = "idle",
+  className,
+}: {
+  bot: Bot;
+  width?: number;
+  pose?: PoseName;
+  className?: string;
+}) {
+  const theme = getBotTheme(bot.theme);
+  const emerald = usesEmeraldPoses(theme.id);
+  return (
+    <span
+      className={cn("heroPortrait", emerald && "heroPortraitPose", className)}
+      style={
+        {
+          "--bot-accent": theme.hex,
+          width,
+          height: emerald ? Math.round(width * 1.25) : width,
+        } as CSSProperties
+      }
+    >
+      <img
+        src={emerald ? `/assets/poses/${pose}-card.webp` : theme.avatar}
+        alt=""
+        aria-hidden="true"
+        decoding="async"
+      />
+    </span>
+  );
+}
+
+/**
+ * Friendly empty-state block. It is static DOM: no API request, timer or
+ * observer, so it can never delay a live chat.
+ */
+export function MascotMoment({
+  bot,
+  family = false,
+  title,
+  body,
+}: {
+  bot?: Bot;
+  family?: boolean;
+  title: string;
+  body: string;
+}) {
+  return (
+    <div className="mascotMoment">
+      {family ? (
+        <img
+          className="mascotMomentFamily"
+          src="/assets/brand/family-5-lineup.webp"
+          width={1200}
+          height={675}
+          alt="Five tinybots plush characters in obsidian black, emerald green, apricot orange, citron lime and honey gold"
+          loading="lazy"
+          decoding="async"
+        />
+      ) : bot ? (
+        <HeroPortrait bot={bot} width={96} />
+      ) : null}
+      <b>{title}</b>
+      <small>{body}</small>
+    </div>
+  );
+}
+
+/**
  * State art for a bot. Only Mint Deep uses the emerald hero pose set; every
  * other theme shows its own plush portrait so a green character can never
  * appear on the wrong bot.
@@ -42,7 +118,7 @@ const MASCOT_LABEL: Record<MascotState, string> = {
 export function StateMascot({
   bot,
   state,
-  width = 46,
+  width = 72,
   className,
 }: {
   bot: Bot;

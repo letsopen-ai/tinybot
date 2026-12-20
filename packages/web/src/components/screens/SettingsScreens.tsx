@@ -12,11 +12,11 @@ import {
   type CloudConnectionId,
   type ModelConnection,
 } from "@/lib/api";
-import { getActiveBot, memoryById } from "@/lib/store";
+import { getActiveBot, getActiveSession, memoryById } from "@/lib/store";
 import { BOT_THEMES, getBotTheme } from "@/lib/theme";
 import { ChromeIcon, type ChromeIconName } from "../Art";
-import { Stamp } from "../BotBits";
-import { Icon, type IconName } from "../Icon";
+import { MascotMoment, Stamp } from "../BotBits";
+import { Icon } from "../Icon";
 import {
   LiveCloudScreen,
   LiveMemoryEditScreen,
@@ -58,27 +58,19 @@ function SettingsTabs({ current }: { current: "memory" | "model" | "theme" }) {
 }
 
 function SettingsRow({
-  icon,
   chrome,
   title,
   sub,
   onPress,
 }: {
-  icon: IconName;
-  chrome?: ChromeIconName;
+  chrome: ChromeIconName;
   title: string;
   sub?: string;
   onPress: () => void;
 }) {
   return (
     <button type="button" className="row" onClick={onPress}>
-      {chrome ? (
-        <ChromeIcon name={chrome} size={40} />
-      ) : (
-        <span className="tile">
-          <Icon name={icon} size={21} />
-        </span>
-      )}
+      <ChromeIcon name={chrome} size={40} />
       <span className="grow">
         <b>{title}</b>
         {sub ? <small>{sub}</small> : null}
@@ -99,44 +91,76 @@ export function SettingsScreen() {
     <>
       <p>Manage {bot.name} and your computers.</p>
       <SettingsRow
-        icon="memory"
         chrome="memory"
         title="Memory"
         sub={bot.autoMemory ? "Automatic memory on" : "Automatic memory off"}
         onPress={() => store.openScreen({ name: "memory" })}
       />
       <SettingsRow
-        icon="model"
+        chrome="model"
         title="Model"
         sub={modelLabelForBot(bot, state.cloud)}
         onPress={() => store.openScreen({ name: "model" })}
       />
       <SettingsRow
-        icon="screen"
         chrome="computers"
         title="Computers"
         sub={`${state.machines.length} paired computers`}
         onPress={() => store.openScreen({ name: "computers" })}
       />
       <SettingsRow
-        icon="link"
         chrome="connectors"
         title="Connectors"
         sub={`${state.connectors?.length ?? 0} configured`}
         onPress={() => store.openScreen({ name: "connectors" })}
       />
       <SettingsRow
-        icon="theme"
+        chrome="theme"
         title="Theme"
         sub={theme.label}
         onPress={() => store.openScreen({ name: "theme" })}
       />
       <SettingsRow
-        icon="bell"
         chrome="settings"
         title="Notifications"
         sub="Approval alerts on this device"
         onPress={() => store.openScreen({ name: "notifications" })}
+      />
+      <SettingsRow
+        chrome="routines"
+        title="Routines"
+        sub={`Scheduled tasks for ${bot.name}`}
+        onPress={() => store.openScreen({ name: "routines", botId: bot.id })}
+      />
+      <SettingsRow
+        chrome="usage"
+        title="Usage"
+        sub="Today, 7 days and 30 days of tokens"
+        onPress={() => store.openScreen({ name: "usage" })}
+      />
+      <SettingsRow
+        chrome="files"
+        title="Export data"
+        sub="Download chats, memories, routines, notes and bot settings"
+        onPress={() => store.openScreen({ name: "export" })}
+      />
+      <SettingsRow
+        chrome="chat"
+        title="Chat"
+        sub={`Rename or delete “${getActiveSession(state).title}”`}
+        onPress={() => store.openScreen({ name: "session" })}
+      />
+      <SettingsRow
+        chrome="permissions"
+        title="Devices"
+        sub="Invite a device, remove one, or sign out"
+        onPress={() => store.openScreen({ name: "devices" })}
+      />
+      <SettingsRow
+        chrome="plus"
+        title="New bot"
+        sub="Create another bot with its own colour and model"
+        onPress={() => store.openScreen({ name: "createBot" })}
       />
       <p>
         Open source · No tinybots subscription. Your Cloudflare account stores your data. The
@@ -182,7 +206,13 @@ export function MemoryScreen() {
       </button>
 
       <h3>Saved memories</h3>
-      {memories.length === 0 ? <p>No saved memories yet.</p> : null}
+      {memories.length === 0 ? (
+        <MascotMoment
+          bot={bot}
+          title="No saved memories yet."
+          body={`Save a preference or fact and ${bot.name} keeps it for later chats.`}
+        />
+      ) : null}
       {memories.map((memory) => {
         const owner =
           memory.ownerBotId === null
@@ -374,9 +404,7 @@ export function ModelScreen() {
       </p>
       {available.length === 0 ? (
         <button type="button" className="row" onClick={() => store.openRoot({ name: "computers" })}>
-          <span className="tile">
-            <Icon name="screen" size={21} />
-          </span>
+          <ChromeIcon name="computers" size={40} />
           <span className="grow">
             <b>No available CLI</b>
             <small>
@@ -405,7 +433,7 @@ export function ModelScreen() {
           {available.map((machine) => (
             <SettingsRow
               key={machine.id}
-              icon="screen"
+              chrome="computers"
               title={machine.name}
               sub="View reported tools"
               onPress={() => store.openScreen({ name: "machine", machineId: machine.id })}
@@ -470,9 +498,7 @@ function GatewayBody({ connection }: { connection: ModelConnection }) {
         aria-pressed={connection.state === "keys"}
         onClick={() => store.setGatewayBilling("keys")}
       >
-        <span className="tile">
-          <Icon name="lock" size={21} />
-        </span>
+        <ChromeIcon name="permissions" size={38} />
         <span className="grow">
           <b>Stored provider keys</b>
           <small>Only the default alias is used.</small>
@@ -485,9 +511,7 @@ function GatewayBody({ connection }: { connection: ModelConnection }) {
         aria-pressed={connection.state === "credits"}
         onClick={() => store.setGatewayBilling("credits")}
       >
-        <span className="tile">
-          <Icon name="model" size={21} />
-        </span>
+        <ChromeIcon name="model" size={38} />
         <span className="grow">
           <b>Cloudflare credits</b>
           <small>
@@ -648,15 +672,13 @@ export function CloudScreen({ connectionId }: { connectionId: CloudConnectionId 
     .map((candidate) => candidate.name);
   const selected = bot.model === connectionId;
   const issue = cloudIssue(connection);
-  const icon: IconName = connectionId === "gateway" ? "model" : "link";
+  const chrome: ChromeIconName = connectionId === "gateway" ? "model" : "connectors";
 
   return (
     <>
       {DEMO_NOTE}
       <div className="row">
-        <span className="tile">
-          <Icon name={icon} size={21} />
-        </span>
+        <ChromeIcon name={chrome} size={40} />
         <span className="grow">
           <b>{statusOf(connection)}</b>
           <small>

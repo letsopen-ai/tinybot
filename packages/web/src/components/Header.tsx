@@ -69,7 +69,7 @@ export function Header() {
         aria-label="Settings"
         onClick={() => store.openRoot({ name: "settings" })}
       >
-        <Icon name="settings" size={19} />
+        <ChromeIcon name="settings" size={24} />
         <span>Settings</span>
       </button>
     </header>

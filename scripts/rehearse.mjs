@@ -619,20 +619,25 @@ async function main() {
   }
 
   async function ask(question, expected, timeout = 25000) {
-    const beforeLength = await page.evaluate(
-      "document.getElementById('thread')?.innerText.length ?? 0",
+    // Measure only chat entries. An empty thread may show a static welcome
+    // block that is not an entry, so it can never shift this window.
+    const beforeEntries = await page.evaluate(
+      "document.getElementById('thread')?.querySelectorAll('.entry').length ?? 0",
     );
     await sendMessage(question);
     await page.waitFor(
       `(() => {
         const thread = document.getElementById('thread');
         if (!thread) return false;
-        const text = thread.innerText || '';
+        const text = Array.from(thread.querySelectorAll('.entry'))
+          .slice(${beforeEntries})
+          .map((entry) => entry.innerText || '')
+          .join('');
         const send = Array.from(document.querySelectorAll('button')).find(
           (button) => button.getAttribute('aria-label') === 'Send message',
         );
         return (
-          text.slice(${beforeLength}).includes(${JSON.stringify(expected)}) &&
+          text.includes(${JSON.stringify(expected)}) &&
           !document.querySelector('[aria-label="Task progress"]') &&
           (!send || !send.disabled)
         );
