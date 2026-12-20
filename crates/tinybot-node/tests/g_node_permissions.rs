@@ -233,6 +233,9 @@ fn fresh_defaults_are_deny_lists_with_files_and_commands_on() {
     for expected in [
         "~/AppData/Local/Microsoft/Vault",
         "~/AppData/Roaming/Microsoft/Credentials",
+        "~/AppData/Roaming/GitHub CLI",
+        "~/AppData/Roaming/gcloud",
+        "~/AppData/Roaming/gnupg",
     ] {
         assert!(
             defaults.files.deny.iter().any(|entry| entry == expected),

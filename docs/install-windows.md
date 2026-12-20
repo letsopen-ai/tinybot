@@ -35,13 +35,20 @@ The output is:
 
 `package:windows` in `package.json` runs the same script through pnpm.
 
-## Install
+## Install or upgrade
 
 1. Run `tinyBot_0.1.0_x64-setup.exe`.
 2. Keep the default folder or choose another folder under your own profile.
    The installer does not ask for administrator rights.
 3. Choose **Install**. Start menu shortcuts are created for tinyBot and its
    uninstaller.
+
+You can install a newer build over a running copy. The installer asks the
+running tinyBot to quit, waits for it, and only then replaces the program files;
+silent mode (`/S`) does the same. If a file still cannot be replaced, the
+installer stops with a clear message and a non-zero exit code instead of
+leaving a half-updated copy. Settings, the audit log and the pairing key are not
+touched by an upgrade.
 
 The installer writes:
 
@@ -106,18 +113,25 @@ a real computer:
 
 ## Uninstall
 
+You can uninstall while tinyBot is running. The uninstaller asks the running
+app to quit, ends it if it does not, and removes the start-at-login entry. It
+does **not** delete your settings, audit log or pairing key, so reinstalling
+keeps this computer paired. To remove those as well, unpair first:
+
 1. Open the tinyBot window and choose **Settings** with the gear, then
    **Unpair…**. This stops the node and the embedded driver, deletes the key
    from the Windows Credential Manager, and deletes
    `%APPDATA%\tinyBot\credentials.json`.
 2. Remove this computer in the tinyBot web app as well.
-3. If start at login is on, turn it off in Settings, then quit tinyBot.
-4. Open **Settings → Apps → Installed apps**, find **tinyBot**, and choose
+3. Open **Settings → Apps → Installed apps**, find **tinyBot**, and choose
    **Uninstall**. You can also run
    `%LOCALAPPDATA%\Programs\tinyBot\uninstall.exe`.
-5. To remove settings and the local audit log too, delete `%APPDATA%\tinyBot`.
+4. To remove settings and the local audit log, delete `%APPDATA%\tinyBot`.
    If a credential entry is left behind, open **Credential Manager → Windows
    Credentials** and remove the `ai.letsopen.tinybot` entry.
+
+If you skip **Unpair…**, the key stays in the Windows Credential Manager and
+the computer stays listed in the web app until you remove it there.
 
 ## Troubleshooting
 

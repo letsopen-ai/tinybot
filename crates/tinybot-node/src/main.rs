@@ -2,6 +2,13 @@
 
 fn main() {
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    // The installer and uninstaller use this to ask a running tinyBot to quit
+    // cleanly before replacing files.
+    if args.iter().any(|arg| arg == "--request-quit") {
+        let path = tinybot_node::desktop::AppPaths::system().instance_path();
+        let requested = tinybot_node::single_instance::request_quit(&path);
+        std::process::exit(if requested { 0 } else { 2 });
+    }
     if let Some(out) = tinybot_node::selfcheck::from_args(&args) {
         // A GUI-subsystem Windows build has no console of its own. Attaching to
         // the parent console is best effort; `--self-check-out` always works.

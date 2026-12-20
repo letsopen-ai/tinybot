@@ -650,6 +650,9 @@ export function createApp(options = {}) {
         case "needs_permission":
           line = "Screen needs macOS permission.";
           break;
+        case "unavailable":
+          line = "Screen isn’t available on this computer.";
+          break;
         case "failed":
           line = "Screen couldn’t start.";
           break;
@@ -663,6 +666,9 @@ export function createApp(options = {}) {
       }
     }
     body.appendChild(make("p", "stateLine", line));
+    if (screen.state === "unavailable" && screen.reason) {
+      body.appendChild(make("p", "hint", screen.reason));
+    }
     const problem = screen.driver_problem || "";
     if (problem) {
       body.appendChild(make("p", "problemText", problem));

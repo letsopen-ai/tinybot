@@ -14,6 +14,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 const SHOW_COMMAND: &[u8] = b"show\n";
+const QUIT_COMMAND: &[u8] = b"quit\n";
 const TINYBOT_REPLY: &[u8] = b"tinybot\n";
 const IO_TIMEOUT: Duration = Duration::from_millis(400);
 const HANDOVER_GRACE: Duration = Duration::from_millis(100);
@@ -21,6 +22,7 @@ const HANDOVER_GRACE: Duration = Duration::from_millis(100);
 pub struct SingleInstance {
     is_primary: bool,
     show_rx: Option<Receiver<()>>,
+    quit_rx: Option<Receiver<()>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     port: Option<u16>,
@@ -43,6 +45,7 @@ impl SingleInstance {
                     return Ok(Self {
                         is_primary: false,
                         show_rx: None,
+                        quit_rx: None,
                         stop: Arc::new(AtomicBool::new(false)),
                         thread: None,
                         port: None,
@@ -64,6 +67,7 @@ impl SingleInstance {
             let stop = Arc::new(AtomicBool::new(false));
             let stop_thread = Arc::clone(&stop);
             let (show_tx, show_rx) = mpsc::channel::<()>();
+            let (quit_tx, quit_rx) = mpsc::channel::<()>();
             let thread = thread::Builder::new()
                 .name("tinybot-single-instance".to_string())
                 .spawn(move || {
@@ -78,7 +82,14 @@ impl SingleInstance {
                         let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
                         let mut buf = [0u8; 64];
                         let n = stream.read(&mut buf).unwrap_or(0);
-                        if buf[..n].starts_with(b"show") {
+                        if buf[..n].starts_with(QUIT_COMMAND) {
+                            if stop_thread.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            let _ = stream.write_all(TINYBOT_REPLY);
+                            let _ = stream.flush();
+                            let _ = quit_tx.send(());
+                        } else if buf[..n].starts_with(b"show") {
                             if stop_thread.load(Ordering::SeqCst) {
                                 break;
                             }
@@ -92,6 +103,7 @@ impl SingleInstance {
             return Ok(Self {
                 is_primary: true,
                 show_rx: Some(show_rx),
+                quit_rx: Some(quit_rx),
                 stop,
                 thread: Some(thread),
                 port: Some(port),
@@ -106,6 +118,12 @@ impl SingleInstance {
 
     pub fn take_show_receiver(&mut self) -> Option<Receiver<()>> {
         self.show_rx.take()
+    }
+
+    /// Receives a request from the installer or the running app to quit
+    /// cleanly, so an upgrade or uninstall can replace files.
+    pub fn take_quit_receiver(&mut self) -> Option<Receiver<()>> {
+        self.quit_rx.take()
     }
 
     /// Stops the listener thread and removes the port file before another copy
@@ -144,18 +162,29 @@ fn connect_loopback(port: u16) -> io::Result<TcpStream> {
 /// Asks an existing tinyBot on `port` to show its window. Any other program
 /// (or no reply) returns false so this launch becomes the primary instance.
 fn signal_existing(port: u16) -> bool {
+    signal_command(port, SHOW_COMMAND)
+}
+
+fn signal_command(port: u16, command: &[u8]) -> bool {
     let Ok(mut stream) = connect_loopback(port) else {
         return false;
     };
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-    if stream.write_all(SHOW_COMMAND).is_err() {
+    if stream.write_all(command).is_err() {
         return false;
     }
     let _ = stream.shutdown(Shutdown::Write);
     let mut buf = [0u8; 64];
     let n = stream.read(&mut buf).unwrap_or(0);
     buf[..n].starts_with(TINYBOT_REPLY)
+}
+
+/// Asks a running tinyBot (from its port file) to quit cleanly. Returns true
+/// only when a tinyBot instance answered, so a script can tell the difference
+/// from "no tinyBot is running".
+pub fn request_quit(port_path: &Path) -> bool {
+    read_port_file(port_path).is_some_and(|port| signal_command(port, QUIT_COMMAND))
 }
 
 #[cfg(test)]
@@ -229,6 +258,20 @@ mod tests {
         fs::write(&path, format!("{port}\n")).expect("stale port file");
         let primary = SingleInstance::acquire(&path).expect("primary");
         assert!(primary.is_primary());
+    }
+
+    #[test]
+    fn installer_can_ask_the_primary_to_quit_cleanly() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("instance.port");
+        let mut primary = SingleInstance::acquire(&path).expect("primary");
+        let quit_rx = primary.take_quit_receiver().expect("quit receiver");
+        assert!(request_quit(&path), "a running tinyBot answers the quit request");
+        quit_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("primary received quit");
+        assert!(!request_quit(&path.join("missing")), "no port file means no running tinyBot");
+        drop(primary);
     }
 
     #[test]

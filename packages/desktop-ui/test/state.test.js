@@ -174,6 +174,37 @@ describe("left panel state", () => {
     expect(ids(unavailable)).toEqual(["open_screen", "stop"]);
   });
 
+  it("keeps an unavailable screen calm and out of the warning path", () => {
+    const unavailable = snapshot({
+      is_macos: false,
+      platform: "linux",
+      settings: settings({ screen: { enabled: true } }),
+      screen: {
+        state: "unavailable",
+        reason:
+          "Screen control is unavailable in this Wayland session. This Linux preview only controls the screen on an X11 desktop; Files and Commands still work.",
+        driver_problem: null,
+      },
+      permissions: { accessibility: false, screen_recording: false, full_disk_access: false },
+    });
+    expect(tileStatus(unavailable, "screen")).toBe("Unavailable");
+    expect(tileTone(unavailable, "screen")).toBe("neutral");
+
+    const panel = panelState(unavailable);
+    expect(panel.tone).toBe("neutral");
+    expect(panel.key).toBe("screen_unavailable");
+    expect(panel.headline).toBe("Screen isn’t available here.");
+    expect(panel.body).toContain("Wayland");
+    expect(ids(panel)).toEqual(["stop"]);
+    expect(ids(panel)).not.toContain("allow_accessibility");
+    expect(ids(panel)).not.toContain("allow_screen_recording");
+    expect(ids(panel)).not.toContain("open_screen");
+
+    // The rest of the window still reports that Files and Commands work.
+    expect(tileStatus(unavailable, "files")).toBe("2 blocked");
+    expect(tileStatus(unavailable, "commands")).toBe("On");
+  });
+
   it("points a failed driver at the Screen detail while keeping Stop", () => {
     const panel = panelState(
       snapshot({

@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -468,16 +468,34 @@ fn run_driver(binary: &Path, args: &[&str], state_home: &Path) -> Result<Output,
     let mut child = command
         .spawn()
         .map_err(|err| format!("could not run cua-driver {}: {err}", args.join(" ")))?;
+
+    // Drain both pipes while the child runs. A driver that writes more than the
+    // pipe buffer would otherwise block before it could exit.
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("cua-driver stdout was not piped".to_string());
+    };
+    let Some(stderr) = child.stderr.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("cua-driver stderr was not piped".to_string());
+    };
+    let stdout_reader = std::thread::spawn(move || read_all(stdout));
+    let stderr_reader = std::thread::spawn(move || read_all(stderr));
+
     let deadline = Instant::now() + DRIVER_TIMEOUT;
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(25));
             }
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
                 return Err(format!(
                     "cua-driver {} did not answer within {} seconds",
                     args.join(" "),
@@ -485,16 +503,34 @@ fn run_driver(binary: &Path, args: &[&str], state_home: &Path) -> Result<Output,
                 ));
             }
             Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
                 return Err(format!(
                     "could not check cua-driver {}: {err}",
                     args.join(" ")
                 ));
             }
         }
-    }
-    child
-        .wait_with_output()
-        .map_err(|err| format!("could not read cua-driver {} output: {err}", args.join(" ")))
+    };
+    let stdout = stdout_reader
+        .join()
+        .map_err(|_| "the cua-driver stdout reader stopped".to_string())?;
+    let stderr = stderr_reader
+        .join()
+        .map_err(|_| "the cua-driver stderr reader stopped".to_string())?;
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+fn read_all(mut pipe: impl Read) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let _ = pipe.read_to_end(&mut bytes);
+    bytes
 }
 
 /// Runs the check and writes the JSON report. Returns the process exit code.

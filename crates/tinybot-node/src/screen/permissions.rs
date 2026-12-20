@@ -371,12 +371,10 @@ mod platform {
 
     #[cfg(windows)]
     pub(super) fn screen_support() -> ScreenSupport {
-        use windows_sys::Win32::System::RemoteDesktop::{
-            ProcessIdToSessionId, WTSGetActiveConsoleSessionId,
-        };
+        use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 
         let mut session = 0u32;
-        // SAFETY: both calls take plain values and one valid out pointer.
+        // SAFETY: plain values and one valid out pointer.
         let ok = unsafe { ProcessIdToSessionId(std::process::id(), &mut session) };
         if ok == 0 {
             return ScreenSupport::Unavailable(
@@ -384,26 +382,78 @@ mod platform {
                     .to_string(),
             );
         }
-        // SAFETY: no arguments and no shared state.
-        let active = unsafe { WTSGetActiveConsoleSessionId() };
-        windows_support_from(session, active)
+        windows_support_from(session, windows_session_state(session))
+    }
+
+    /// Reads the connection state of this process's own Windows session. A
+    /// signed-in Remote Desktop session is a real desktop even though it is not
+    /// the console session, while session 0 and disconnected sessions are not.
+    #[cfg(windows)]
+    fn windows_session_state(session: u32) -> Option<i32> {
+        use std::mem::size_of;
+        use windows_sys::Win32::System::RemoteDesktop::{
+            WTS_CURRENT_SERVER_HANDLE, WTSConnectState, WTSFreeMemory, WTSQuerySessionInformationW,
+            WTS_CONNECTSTATE_CLASS,
+        };
+
+        let mut buffer: *mut u16 = std::ptr::null_mut();
+        let mut bytes = 0u32;
+        // SAFETY: a valid out pointer pair; the buffer is freed below.
+        let ok = unsafe {
+            WTSQuerySessionInformationW(
+                WTS_CURRENT_SERVER_HANDLE,
+                session,
+                WTSConnectState,
+                &mut buffer,
+                &mut bytes,
+            )
+        };
+        if ok == 0 || buffer.is_null() {
+            if !buffer.is_null() {
+                // SAFETY: the caller gave us this buffer.
+                unsafe { WTSFreeMemory(buffer as *mut std::ffi::c_void) };
+            }
+            return None;
+        }
+        if (bytes as usize) < size_of::<WTS_CONNECTSTATE_CLASS>() {
+            // SAFETY: the caller gave us this buffer.
+            unsafe { WTSFreeMemory(buffer as *mut std::ffi::c_void) };
+            return None;
+        }
+        // SAFETY: WTSConnectState returns one WTS_CONNECTSTATE_CLASS.
+        let state = unsafe { *(buffer as *const WTS_CONNECTSTATE_CLASS) };
+        // SAFETY: the caller gave us this buffer.
+        unsafe { WTSFreeMemory(buffer as *mut std::ffi::c_void) };
+        Some(state)
     }
 
     /// Pure decision used by the Windows check and its test.
     #[cfg(windows)]
-    pub(super) fn windows_support_from(session: u32, active: u32) -> ScreenSupport {
-        if active == u32::MAX {
+    pub(super) fn windows_support_from(session: u32, state: Option<i32>) -> ScreenSupport {
+        use windows_sys::Win32::System::RemoteDesktop::{
+            WTSActive, WTSDisconnected, WTSShadow,
+        };
+
+        if session == 0 {
             return ScreenSupport::Unavailable(
-                "No signed-in Windows desktop session was found, so screen control is not offered. Sign in to the desktop and try again; Files and Commands still work."
+                "Windows session 0 is not a desktop session, so screen control is not offered. Start tinyBot in the signed-in desktop session; Files and Commands still work."
                     .to_string(),
             );
         }
-        if session != active {
-            return ScreenSupport::Unavailable(format!(
-                "tinyBot is running in Windows session {session}, but the signed-in desktop is session {active}. Screen control needs a signed-in desktop session, so it is not offered here; Files and Commands still work."
-            ));
+        match state {
+            Some(WTSActive) => ScreenSupport::Supported,
+            Some(WTSDisconnected) | Some(WTSShadow) => ScreenSupport::Unavailable(
+                "This Windows desktop session is disconnected. Screen control returns when you sign in or reconnect; Files and Commands still work."
+                    .to_string(),
+            ),
+            Some(other) => ScreenSupport::Unavailable(format!(
+                "This Windows session is not an active desktop (state {other}), so screen control is not offered. Files and Commands still work."
+            )),
+            None => ScreenSupport::Unavailable(
+                "tinyBot could not read the state of its Windows session, so screen control is not offered. Files and Commands still work."
+                    .to_string(),
+            ),
         }
-        ScreenSupport::Supported
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -517,16 +567,27 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_screen_support_follows_the_active_console_session() {
+    fn windows_screen_support_uses_the_process_session_state() {
         use platform::windows_support_from;
-        assert_eq!(windows_support_from(1, 1), ScreenSupport::Supported);
+        use windows_sys::Win32::System::RemoteDesktop::{WTSActive, WTSDisconnected};
+
+        // A Remote Desktop session is active and usable, even though it is not
+        // the console session.
+        assert_eq!(
+            windows_support_from(3, Some(WTSActive)),
+            ScreenSupport::Supported
+        );
         assert!(matches!(
-            windows_support_from(0, 1),
+            windows_support_from(0, Some(WTSActive)),
             ScreenSupport::Unavailable(reason) if reason.contains("session 0")
         ));
         assert!(matches!(
-            windows_support_from(1, u32::MAX),
-            ScreenSupport::Unavailable(reason) if reason.contains("No signed-in Windows desktop")
+            windows_support_from(3, Some(WTSDisconnected)),
+            ScreenSupport::Unavailable(reason) if reason.contains("disconnected")
+        ));
+        assert!(matches!(
+            windows_support_from(3, None),
+            ScreenSupport::Unavailable(reason) if reason.contains("could not read")
         ));
     }
 

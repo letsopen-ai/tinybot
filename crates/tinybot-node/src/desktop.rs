@@ -897,6 +897,7 @@ impl DesktopApp {
                     })
                 }),
             ),
+            ScreenState::Unavailable { reason } => ("unavailable", Some(reason.clone())),
             ScreenState::Failed { reason } => ("failed", Some(reason.clone())),
         };
         let driver_problem = match &status.state {

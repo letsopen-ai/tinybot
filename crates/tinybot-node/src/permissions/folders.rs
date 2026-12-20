@@ -114,7 +114,8 @@ fn expand_home(raw: &str, home_dir: Option<&Path>) -> Result<PathBuf, String> {
 /// parent directories. `canonicalize` preserves the caller's letter case on
 /// case-insensitive filesystems, so e.g. `proj/PRIVATE` can otherwise compare
 /// as different from the actual `proj/private` directory.
-fn real_on_disk_path(canonical: &Path) -> PathBuf {    let mut real = PathBuf::new();
+fn real_on_disk_path(canonical: &Path) -> PathBuf {
+    let mut real = PathBuf::new();
     for component in canonical.components() {
         match component {
             Component::Prefix(prefix) => real.push(prefix.as_os_str()),
@@ -357,12 +358,50 @@ fn matches_alias_ref(input: &str) -> Option<(&str, &str)> {
     Some((alias, relative))
 }
 
+/// Windows device-namespace and local-share paths are refused before any
+/// resolution. They can alias the same local file under a spelling the deny
+/// list does not see, so refusing them is safer than guessing.
+#[cfg(windows)]
+pub(crate) fn local_alias_refusal(raw: &str) -> Option<&'static str> {
+    let text = raw.trim_start().replace('/', "\\");
+    if text.starts_with(r"\\?\") || text.starts_with(r"\\.\") {
+        return Some(
+            "tinyBot refused this device or extended-length path because local aliases could bypass the denied folders.",
+        );
+    }
+    let Some(rest) = text.strip_prefix(r"\\") else {
+        return None;
+    };
+    let mut parts = rest.splitn(2, '\\');
+    let server = parts.next().unwrap_or_default().to_ascii_lowercase();
+    let local_host = server == "localhost"
+        || server == "127.0.0.1"
+        || server == "[::1]"
+        || std::env::var("COMPUTERNAME")
+            .ok()
+            .is_some_and(|name| name.to_ascii_lowercase() == server);
+    if local_host {
+        return Some(
+            "tinyBot refused this local share path because a local alias could bypass the denied folders.",
+        );
+    }
+    None
+}
+
+#[cfg(not(windows))]
+pub(crate) fn local_alias_refusal(_raw: &str) -> Option<&'static str> {
+    None
+}
+
 /// Resolves any absolute path or `~/` path, following symlinks, removing `..`
 /// and matching the real on-disk letter case. The old `alias:/path` form gets
 /// a short error showing the new form.
 pub fn resolve_user_path(raw: &str, home_dir: Option<&Path>) -> Result<PathBuf, String> {
     if raw.trim().is_empty() || raw.contains('\0') {
         return Err("path must be a non-empty string without NUL bytes".to_string());
+    }
+    if let Some(reason) = local_alias_refusal(raw) {
+        return Err(reason.to_string());
     }
     if raw == "~" || raw.starts_with("~/") || raw.starts_with("~\\") {
         let expanded = expand_home(raw, home_dir)?;
@@ -395,6 +434,9 @@ pub fn resolve_path_from(
 ) -> Result<PathBuf, String> {
     if raw.is_empty() || raw.contains('\0') {
         return Err("path is empty or contains NUL".to_string());
+    }
+    if let Some(reason) = local_alias_refusal(raw) {
+        return Err(reason.to_string());
     }
     if raw == "~" || raw.starts_with("~/") || raw.starts_with("~\\") {
         let expanded = expand_home(raw, home_dir)?;
@@ -792,6 +834,34 @@ mod tests {
                 check(&settings, home.path(), &through_link).is_some(),
                 "a junction must not bypass the deny list"
             );
+        }
+
+        #[test]
+        fn local_device_and_share_aliases_are_refused() {
+            for raw in [
+                r"\\?\C:\Users\me\.ssh\id",
+                r"\\.\C:\Users\me",
+                r"\\localhost\C$\Users\me\.ssh\id",
+                r"\\127.0.0.1\D$\secret",
+                r"//?/C:/Users/me",
+                r"//localhost/C$/Users/me",
+            ] {
+                assert!(local_alias_refusal(raw).is_some(), "{raw} must be refused");
+            }
+            assert!(local_alias_refusal(r"\\server\share\dir").is_none());
+            assert!(local_alias_refusal(r"C:\Users\me").is_none());
+
+            let home = Path::new(r"C:\Users\me");
+            for raw in [
+                r"\\?\C:\Users\me\.ssh\id",
+                r"\\localhost\C$\Users\me\.ssh\id",
+                r"\\.\C:\Users\me",
+            ] {
+                assert!(
+                    resolve_user_path(raw, Some(home)).is_err(),
+                    "{raw} must be refused before resolution"
+                );
+            }
         }
 
         #[test]

@@ -177,6 +177,11 @@ pub enum ScreenState {
     Starting,
     Ready,
     NeedsPermission,
+    /// This desktop session cannot host screen control at all (Wayland, no
+    /// X11 display, a Windows session without a desktop). It is not a failure
+    /// and it must not be shown as one: Files and Commands keep working, and
+    /// the screen tools are not offered to the Hub.
+    Unavailable { reason: String },
     Failed { reason: String },
 }
 
@@ -535,6 +540,9 @@ impl ScreenHost {
                 ));
             }
             ScreenState::Off => return Err("screen is off or paused".into()),
+            ScreenState::Unavailable { reason } => {
+                return Err(format!("screen control is unavailable: {reason}"));
+            }
             ScreenState::Failed { reason } => {
                 return Err(format!("cua-driver is unavailable: {reason}"));
             }
@@ -755,9 +763,18 @@ async fn run_supervisor(inner: Arc<HostInner>) {
         if let ScreenSupport::Unavailable(reason) = support {
             let permissions = inner.requester.snapshot();
             let current = inner.status();
-            let already = matches!(&current.state, ScreenState::Failed { reason: r } if r == &reason);
+            let already = matches!(&current.state, ScreenState::Unavailable { reason: r } if r == &reason);
             if !already {
-                inner.set_status_if_changed(ScreenState::Failed { reason }, permissions, None);
+                // A session can become unavailable while a generation is
+                // already running (for example an RDP session that drops).
+                // Stop it and take the screen tools away from the Hub.
+                if let Some(generation) = inner.take_current() {
+                    inner.withdraw_tools(generation.seq);
+                    generation.stop_now();
+                }
+                let seq = inner.next_generation();
+                inner.engine.set_cua_tools(seq, Vec::new());
+                inner.set_status_if_changed(ScreenState::Unavailable { reason }, permissions, None);
             }
             wait_for_event(&inner, &mut policy_rx, &mut watch_open).await;
             continue;
