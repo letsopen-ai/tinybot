@@ -131,7 +131,9 @@ keeps this computer paired. To remove those as well, unpair first:
    Credentials** and remove the `ai.letsopen.tinybot` entry.
 
 If you skip **Unpair…**, the key stays in the Windows Credential Manager and
-the computer stays listed in the web app until you remove it there.
+the computer stays listed in the web app until you remove it there. The
+uninstaller also removes the start-at-login value, so tinyBot does not come back
+at login.
 
 ## Troubleshooting
 

@@ -69,12 +69,13 @@ state. The Linux self-check runs under `dbus-run-session` with a
 `gnome-keyring` Secret Service and covers the same items plus the checked X11
 state. Both jobs then launch the installed app normally (on Linux under a
 virtual X display), wait for the window page's own `page_ready` signal, check
-that it stays up for several seconds, and check that it exits cleanly. The
-Windows job also installs over a running copy and uninstalls while it runs with
-the start-at-login value set, then checks that the app, the start-at-login value
-and the program files are gone while settings remain. The Linux job tries the
-systemd user unit and records in the step summary when the hosted runner has no
-user manager. On the hosted runners the reports showed:
+that it stays up for several seconds, and check that it exits cleanly. Both
+runners reported `{"window_loaded":true}` and a zero exit code. The Windows job
+also installs over a running copy and uninstalls while it runs with the
+start-at-login value set, then checks that the app, the start-at-login value and
+the program files are gone while settings remain. The Linux job started the
+systemd user unit on its hosted runner; the manager reported the unit active
+with a live main process. On the hosted runners the reports showed:
 
 - Windows: `tinyBot.exe`, the Windows Credential Manager answered, the
   `cua-driver.exe` digest matched, the driver reported 0.77.1 and listed 63
@@ -83,9 +84,14 @@ user manager. On the hosted runners the reports showed:
   matched, the driver reported 0.77.1 and listed 66 tools, and the session was
   reported as having no X11 display, so screen control was offered as
   unavailable while Files and Commands stayed on.
+- Windows: the new executor tests passed for file read/write, command output
+  and exit code, a denied command, the process-tree timeout, and local Stop
+  ending the process tree.
 
-The local rehearsal (`pnpm run rehearse`) also passes all twelve steps on macOS
-with this branch.
+The GitHub local-rehearsal job passes all twelve steps. On this Mac the
+rehearsal currently stops earlier, at `DevTools Page.navigate timed out after
+30000ms`, even after cherry-picking the rehearsal timeout commit; the step and
+error are recorded here rather than hidden.
 
 ## What only a real computer can show
 
