@@ -1346,6 +1346,32 @@ async function main() {
     );
     await shot("10c-connector-approval-other-chat");
 
+    if (SCREENSHOTS_DIR) {
+      // On a phone the sidebar is hidden, so the same bot and session marks
+      // must be visible in the Bots and sessions sheet.
+      await page.setViewport(390, 844, true);
+      await page.evaluate("document.querySelector('header .bot')?.click()");
+      await page.waitFor(
+        "document.querySelector('.appModal')?.innerText.includes('Bots and sessions')",
+        { label: "bots sheet on a phone", timeout: 10000 },
+      );
+      assert(
+        await page.evaluate("!!document.querySelector('.appModal .sessionWaiting')"),
+        "the phone bots sheet should mark the waiting session",
+      );
+      assert(
+        await page.evaluate("!!document.querySelector('.appModal .botRunStatus.waiting')"),
+        "the phone bots sheet should mark the waiting bot",
+      );
+      await sleep(250);
+      await page.screenshot(
+        path.join(SCREENSHOTS_DIR, "10d-connector-approval-phone-bots.png"),
+      );
+      await page.setViewport(1280, 900, false);
+      await closeModal();
+      await sleep(150);
+    }
+
     await page.evaluate("document.querySelector('.sessionWaiting')?.closest('button')?.click()");
     await page.waitFor(
       `document.querySelector('#thread')?.innerText.includes('Approval needed')`,
