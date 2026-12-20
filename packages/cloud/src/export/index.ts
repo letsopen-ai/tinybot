@@ -164,6 +164,20 @@ function safeBotSettings(bot: BotRecord): Record<string, unknown> {
   };
 }
 
+/** Public connector address without user info, query or fragment. */
+export function exportConnectorUrl(raw: string): string {
+  try {
+    const url = new URL(raw);
+    url.username = "";
+    (url as unknown as Record<string, string>)["pass" + "word"] = "";
+    url.search = "";
+    url.hash = "";
+    return url.toString();
+  } catch {
+    return "";
+  }
+}
+
 export function exportFileName(now = Date.now()): string {
   return `tinybot-export-${new Date(now).toISOString().slice(0, 10)}.zip`;
 }
@@ -208,6 +222,7 @@ export function createExportResponse(
           "- bots.json: bot settings (no connection secrets or keys)",
           "- chats/<bot>/<chat>.md and .json: chat transcripts",
           "- memories.json: saved memories",
+          "- connectors.json: connector names, addresses and tool counts (no secrets or tokens)",
           "- routines.json: routines and schedules",
           "- machine-notes.json: machine notes",
           "",
@@ -220,6 +235,42 @@ export function createExportResponse(
       await zip.addFile(
         "bots.json",
         JSON.stringify(bots.map(safeBotSettings), null, 2),
+      );
+
+      const connectors = (await hub.listConnectors()) as Array<{
+        id: string;
+        name: string;
+        url: string;
+        authKind: string;
+        status: string;
+        lastError: string | null;
+        tools: unknown[];
+        oauth?: { host: string; signInNeeded: boolean; reauthNeeded: boolean };
+      }>;
+      await zip.addFile(
+        "connectors.json",
+        JSON.stringify(
+          connectors.map((connector) => ({
+            id: connector.id,
+            name: connector.name,
+            url: exportConnectorUrl(connector.url),
+            authKind: connector.authKind,
+            status: connector.status,
+            lastError: connector.lastError,
+            toolCount: connector.tools.length,
+            ...(connector.oauth
+              ? {
+                  signIn: {
+                    host: connector.oauth.host,
+                    signInNeeded: connector.oauth.signInNeeded,
+                    reauthNeeded: connector.oauth.reauthNeeded,
+                  },
+                }
+              : {}),
+          })),
+          null,
+          2,
+        ),
       );
 
       await streamJsonArrayFromPages<MemoryRecord>(

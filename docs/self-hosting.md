@@ -483,16 +483,28 @@ Remote HTTP MCP connectors are available from **Settings → Connectors**.
 
 1. Under **Add connector**, enter **Connector name** (1–80 characters) and
    **Connector address** (a public HTTPS address such as
-   `https://mcp.example.com/mcp`). OAuth sign-in is not supported in this
-   version.
+   `https://mcp.example.com/mcp`).
 2. Choose **No auth**, **Access token**, or **Custom header**. For **Access
    token**, enter the token. For **Custom header**, enter **Header name** and
    **Header value**. Secrets are encrypted in the Hub and never shown again.
-3. Click **Add connector**. The app says **Connector saved. Open it to test and
-   refresh its tools.**
-4. Open the connector you saved and click **Test and refresh tools**. It lists
-   up to 100 tools; descriptions are shortened to 1 KB. If the test fails, the
-   error appears at the top of the connector.
+   Leave **No auth** selected when the service should offer its own sign-in.
+3. Click **Add connector**. tinyBot checks the address once. If the service
+   needs sign-in, the connector shows one button, **Sign in to <host>**, and,
+   when the service uses a different sign-in host, a line saying **You'll sign
+   in at <auth host>**. Click it; the same tab opens the service's sign-in page,
+   and you return to the same connector, Ready with its tools listed. No client
+   IDs, scopes or protocol settings are needed. **Edit connection** holds the
+   name, address and authentication kind when you need to change them; the
+   normal page stays focused on the sign-in state, tools and bots.
+4. If the service does not need sign-in, it lists up to 100 tools; descriptions
+   are shortened to 1 KB. You can still use **Test and refresh tools** at any
+   time. If the test fails, a plain message appears at the top of the connector.
+   When access can no longer be refreshed, the connector shows **Sign in
+   again**, and the bot tells you in the chat that it needs you to sign in. If
+   one tool needs more access, the connection keeps working for the other
+   tools and offers sign-in for that tool. **Sign out** and **Remove
+   connector** delete the stored tokens and ask the service to revoke them when
+   it offers that.
 5. Under **Bots and tools**, switch the connector **On** for the bot you want.
    Each tool has three choices: **Off**, **Ask**, or **Allow**. Every tool,
    including read-only tools, starts at **Ask**. If the tool list has not been
@@ -655,9 +667,12 @@ named in the message first.
 - **once schedule must be in the future**. Pick a later date and time.
 - **bot already has 50 routines**. Delete or finish an active routine first.
   Finished one-off routines do not count.
-- **The connector server requires OAuth sign-in, which is not supported in
-  this version. Add an access token or one custom header instead.** Choose
-  **Access token** or **Custom header** on the connector and save a new secret.
+- **This service is not supported yet.** The service asks for sign-in but
+  offers neither the current client metadata method nor dynamic client
+  registration. Choose **Access token** or **Custom header** if the service
+  gives you one.
+- **Sign in again to <host>.** The stored access can no longer be refreshed.
+  Open the connector and press **Sign in again**.
 - **The connector server refused the saved access token or header.** Check or
   replace the connector's token or header value.
 - **The connector server could not be reached.** Check the public HTTPS

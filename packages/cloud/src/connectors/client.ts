@@ -3,8 +3,8 @@
  *
  * Covers initialize, tools/list with cursor paging, tools/call, JSON and
  * event-stream responses, mcp-session-id, one automatic new session after an
- * expired session, a deadline and cancellation. No OAuth sign-in: a server
- * that asks for it gets a clear error instead.
+ * expired session, a deadline and cancellation. Sign-in itself is handled by
+ * connectors/oauth.ts; a 401 carries its challenge back to the caller.
  */
 
 export type ConnectorAuth =
@@ -38,10 +38,20 @@ export type ConnectorClientErrorCode =
 
 export class ConnectorClientError extends Error {
   readonly code: ConnectorClientErrorCode;
-  constructor(code: ConnectorClientErrorCode, message: string) {
+  /** HTTP status when the server answered, so sign-in handling can react. */
+  readonly status?: number;
+  /** The server's WWW-Authenticate value, treated as untrusted data. */
+  readonly challenge?: string;
+  constructor(
+    code: ConnectorClientErrorCode,
+    message: string,
+    details: { status?: number; challenge?: string } = {},
+  ) {
     super(message);
     this.name = "ConnectorClientError";
     this.code = code;
+    this.status = details.status;
+    this.challenge = details.challenge;
   }
 }
 
@@ -61,6 +71,11 @@ export function setConnectorFetchForTests(fetchImpl?: typeof fetch): void {
 
 function activeFetch(): typeof fetch {
   return testFetch ?? fetch;
+}
+
+/** Shared with the sign-in code so tests use one fake network. */
+export function connectorFetch(): typeof fetch {
+  return activeFetch();
 }
 
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
@@ -322,16 +337,19 @@ export class StreamableHttpMcpClient {
     return headers;
   }
 
-  #authError(): ConnectorClientError {
+  #authError(response: Response): ConnectorClientError {
+    const challenge = response.headers.get("www-authenticate") ?? undefined;
     if (authKind(this.#auth) === "none") {
       return new ConnectorClientError(
         "oauth_required",
-        "This connector server requires OAuth sign-in, which is not supported in this version. Add an access token or one custom header instead.",
+        "This connector server requires sign-in. Add it in Settings > Connectors.",
+        { status: response.status, ...(challenge ? { challenge } : {}) },
       );
     }
     return new ConnectorClientError(
       "token_refused",
       "The connector server refused the saved access token or header.",
+      { status: response.status, ...(challenge ? { challenge } : {}) },
     );
   }
 
@@ -431,7 +449,7 @@ export class StreamableHttpMcpClient {
         );
       }
       if (response.status === 401 || response.status === 403) {
-        throw this.#authError();
+        throw this.#authError(response);
       }
       if (
         response.status === 404 &&

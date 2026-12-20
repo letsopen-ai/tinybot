@@ -749,6 +749,12 @@ export class ConnectorRuntime {
     if (code === "approval_arguments_mismatch") {
       return `The approved arguments differ from the arguments being run, so connector tool '${connectorName}' was not run. Ask for a new approval.`;
     }
+    if (code === "connector_sign_in_required" || code === "oauth_required") {
+      return `Connector '${connectorName}' needs the owner to sign in before it can be used. ${error} The owner can open Settings > Connectors and choose the sign-in button; do not retry this call now.`;
+    }
+    if (code === "token_refused") {
+      return `Connector '${connectorName}' refused the saved access. The owner can open Settings > Connectors to check it.`;
+    }
     return `Connector '${connectorName}' failed: ${error}`;
   }
 

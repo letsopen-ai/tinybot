@@ -2018,6 +2018,37 @@ ol.mdList {
 .connectorSummary {
   margin-bottom: 8px;
 }
+.connectorSignIn {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr);
+  align-items: center;
+  gap: 13px;
+  margin-bottom: 8px;
+}
+.connectorSignIn .tile {
+  width: 38px;
+  height: 38px;
+}
+.connectorSignIn .grow {
+  grid-column: 2;
+}
+.connectorSignIn .grow b {
+  margin: 0 0 3px;
+}
+.connectorSignIn .pill {
+  grid-column: 2;
+  justify-self: start;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
+}
+@media (max-width: 620px) {
+  .connectorSignIn .pill {
+    justify-self: stretch;
+  }
+}
 .connectorBot {
   display: flex;
   flex-direction: column;

@@ -33,6 +33,7 @@ export const SCHEMA_TABLES = [
   "connector_tools",
   "bot_connectors",
   "bot_connector_tools",
+  "connector_oauth_states",
   "routines",
   "routine_occurrences",
   "routine_tool_calls",
@@ -676,6 +677,52 @@ export function initializeSchema(
           ON webauthn_challenges (expires_at);
       `);
       recordMigration(8, "passkeys_v1");
+    });
+  }
+
+  // v9: browser sign-in for remote MCP connectors. OAuth endpoints and the
+  // client registration live in `oauth_json` (never secret). Access, refresh
+  // and client secrets stay in the existing encrypted_secret column. Pending
+  // sign-ins are single-use, hashed, short-lived, and bound to the owner's
+  // device and the exact connector.
+  if (!applied.has(9)) {
+    transaction(() => {
+      sql.exec("ALTER TABLE connectors ADD COLUMN oauth INTEGER NOT NULL DEFAULT 0");
+      sql.exec("ALTER TABLE connectors ADD COLUMN oauth_json TEXT");
+      sql.exec(`
+        CREATE TABLE IF NOT EXISTS connector_oauth_states (
+          state_hash        TEXT PRIMARY KEY,
+          binding_hash      TEXT NOT NULL,
+          device_id         TEXT NOT NULL,
+          connector_id      TEXT NOT NULL,
+          issuer            TEXT NOT NULL,
+          encrypted_verifier TEXT NOT NULL,
+          redirect_uri      TEXT NOT NULL,
+          scope             TEXT,
+          created_at        INTEGER NOT NULL,
+          expires_at        INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_connector_oauth_states_expires
+          ON connector_oauth_states (expires_at);
+      `);
+      recordMigration(9, "connector_sign_in_v1");
+    });
+  }
+
+  // v10: sign-in writes are generation-bound so a refresh or code exchange
+  // that was in flight while the owner signed out or changed the connector is
+  // discarded instead of storing tokens for a different configuration. The
+  // pending state also records the exact resource it was started for.
+  if (!applied.has(10)) {
+    transaction(() => {
+      sql.exec(
+        "ALTER TABLE connectors ADD COLUMN oauth_generation INTEGER NOT NULL DEFAULT 0",
+      );
+      sql.exec(
+        "ALTER TABLE connector_oauth_states ADD COLUMN generation INTEGER NOT NULL DEFAULT 0",
+      );
+      sql.exec("ALTER TABLE connector_oauth_states ADD COLUMN resource TEXT");
+      recordMigration(10, "connector_sign_in_generation");
     });
   }
 

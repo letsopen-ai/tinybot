@@ -1170,7 +1170,8 @@ export function createLiveStore(
       emitChange();
 
       await loadMemories(activeBotId);
-      void loadConnectors();
+      await loadConnectors();
+      applySignInReturn();
       void loadRoutines();
       void loadUsage({ silent: true });
       void loadPasskeys();
@@ -1369,6 +1370,29 @@ export function createLiveStore(
       }
       updateToast(error instanceof Error ? error.message : "Could not load connectors.");
     }
+  }
+
+  function applySignInReturn(): void {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const signin = params.get("signin");
+    if (!signin) return;
+    const connectorId = params.get("connector");
+    const message =
+      signin === "ready"
+        ? "Signed in. The connector is ready."
+        : signin === "cancelled"
+          ? "Sign-in was cancelled. You can try again."
+          : signin === "expired"
+            ? "That sign-in expired. Try again."
+            : "Sign-in didn't finish. Try again.";
+    window.history.replaceState({}, "", window.location.pathname);
+    setState((draft) => {
+      draft.modalStack = connectorId
+        ? [{ name: "connectors" }, { name: "connector", connectorId }]
+        : [{ name: "connectors" }];
+    });
+    updateToast(message);
   }
 
   function replaceConnector(connector: ApiConnector): void {
@@ -2535,10 +2559,13 @@ export function createLiveStore(
       try {
         const result = await transport.createConnector(input);
         replaceConnector(result.connector);
-        return null;
+        return { failure: null, connector: result.connector };
       } catch (error) {
-        if (handleAuthError(error)) return "Signed out.";
-        return error instanceof Error ? error.message : "Could not add the connector.";
+        if (handleAuthError(error)) return { failure: "Signed out.", connector: null };
+        return {
+          failure: error instanceof Error ? error.message : "Could not add the connector.",
+          connector: null,
+        };
       }
     },
 
@@ -2576,6 +2603,28 @@ export function createLiveStore(
       } catch (error) {
         if (handleAuthError(error)) return "Signed out.";
         return error instanceof Error ? error.message : "Could not test the connector.";
+      }
+    },
+
+    async beginConnectorSignIn(connectorId) {
+      try {
+        const result = await transport.beginConnectorSignIn(connectorId);
+        window.location.assign(result.authorizationUrl);
+        return null;
+      } catch (error) {
+        if (handleAuthError(error)) return "Signed out.";
+        return error instanceof Error ? error.message : "Could not start sign-in.";
+      }
+    },
+
+    async signOutConnector(connectorId) {
+      try {
+        const result = await transport.signOutConnector(connectorId);
+        replaceConnector(result.connector);
+        return null;
+      } catch (error) {
+        if (handleAuthError(error)) return "Signed out.";
+        return error instanceof Error ? error.message : "Could not sign out the connector.";
       }
     },
 

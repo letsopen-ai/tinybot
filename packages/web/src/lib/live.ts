@@ -159,6 +159,8 @@ export interface LiveTransport {
   ): Promise<{ connector: ApiConnector }>;
   deleteConnector(connectorId: string): Promise<{ deleted: boolean }>;
   testConnector(connectorId: string): Promise<{ connector: ApiConnector }>;
+  beginConnectorSignIn(connectorId: string): Promise<{ authorizationUrl: string }>;
+  signOutConnector(connectorId: string): Promise<{ connector: ApiConnector }>;
   setConnectorBotEnabled(
     connectorId: string,
     botId: string,
@@ -551,6 +553,18 @@ export class LiveClient implements LiveTransport {
 
   testConnector(connectorId: string): Promise<{ connector: ApiConnector }> {
     return this.request(`/api/connectors/${encodeURIComponent(connectorId)}/test`, {
+      method: "POST",
+    });
+  }
+
+  beginConnectorSignIn(connectorId: string): Promise<{ authorizationUrl: string }> {
+    return this.request(`/api/connectors/${encodeURIComponent(connectorId)}/sign-in`, {
+      method: "POST",
+    });
+  }
+
+  signOutConnector(connectorId: string): Promise<{ connector: ApiConnector }> {
+    return this.request(`/api/connectors/${encodeURIComponent(connectorId)}/sign-out`, {
       method: "POST",
     });
   }

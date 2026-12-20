@@ -8,12 +8,19 @@ import type {
   ConnectorToolsForBot,
   StoredConnectorTool,
 } from "./model";
+import type { OAuthStateInput } from "./oauth";
 
 export interface ConnectorRecord {
   id: string;
   name: string;
   url: string;
   authKind: ConnectorAuthKind;
+  /** True when this connector uses browser sign-in. */
+  oauth: boolean;
+  /** Bumped whenever a sign-in write must no longer land. */
+  oauthGeneration: number;
+  /** Non-secret sign-in endpoints and registration; never tokens. */
+  oauthJson: string | null;
   headerName: string | null;
   hasSecret: boolean;
   status: ConnectorStatus;
@@ -28,6 +35,9 @@ export interface ConnectorRow extends Record<string, SqlStorageValue> {
   name: string;
   url: string;
   auth_kind: string;
+  oauth: number;
+  oauth_generation: number;
+  oauth_json: string | null;
   header_name: string | null;
   encrypted_secret: string | null;
   status: string;
@@ -44,6 +54,21 @@ interface ConnectorToolRow extends Record<string, SqlStorageValue> {
   input_schema_json: string;
   readonly: number;
   ordinal: number;
+}
+
+export interface OAuthStateRow extends Record<string, SqlStorageValue> {
+  state_hash: string;
+  binding_hash: string;
+  device_id: string;
+  connector_id: string;
+  issuer: string;
+  generation: number;
+  resource: string | null;
+  encrypted_verifier: string;
+  redirect_uri: string;
+  scope: string | null;
+  created_at: number;
+  expires_at: number;
 }
 
 export interface ConnectorBotSettingsRow {
@@ -78,8 +103,12 @@ function parseSchema(json: string): Record<string, unknown> {
 }
 
 function rowToConnector(row: ConnectorRow): ConnectorRecord {
-  const authKind: ConnectorAuthKind =
-    row.auth_kind === "token" || row.auth_kind === "header" ? row.auth_kind : "none";
+  const oauth = row.oauth === 1;
+  const authKind: ConnectorAuthKind = oauth
+    ? "oauth"
+    : row.auth_kind === "token" || row.auth_kind === "header"
+      ? row.auth_kind
+      : "none";
   const status: ConnectorStatus =
     row.status === "ready" || row.status === "error" ? row.status : "untested";
   return {
@@ -87,6 +116,9 @@ function rowToConnector(row: ConnectorRow): ConnectorRecord {
     name: row.name,
     url: row.url,
     authKind,
+    oauth,
+    oauthGeneration: row.oauth_generation ?? 0,
+    oauthJson: row.oauth_json ?? null,
     headerName: row.header_name,
     hasSecret: Boolean(row.encrypted_secret),
     status,
@@ -119,6 +151,8 @@ export class ConnectorStore {
     name: string;
     url: string;
     authKind: ConnectorAuthKind;
+    oauth?: boolean;
+    oauthJson?: string | null;
     headerName?: string | null;
     encryptedSecret?: string | null;
     status?: ConnectorStatus;
@@ -131,13 +165,15 @@ export class ConnectorStore {
     const now = this.#now();
     this.sql.exec(
       `INSERT INTO connectors
-         (id, name, url, auth_kind, header_name, encrypted_secret, status,
+         (id, name, url, auth_kind, oauth, oauth_json, header_name, encrypted_secret, status,
           last_error, tools_synced_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
       id,
       name,
       input.url,
-      input.authKind,
+      input.oauth ? "token" : input.authKind,
+      input.oauth ? 1 : 0,
+      input.oauthJson ?? null,
       input.headerName ?? null,
       input.encryptedSecret ?? null,
       input.status ?? "untested",
@@ -177,6 +213,8 @@ export class ConnectorStore {
       name?: string;
       url?: string;
       authKind?: ConnectorAuthKind;
+      oauth?: boolean;
+      oauthJson?: string | null;
       headerName?: string | null;
       encryptedSecret?: string | null;
       status?: ConnectorStatus;
@@ -192,7 +230,10 @@ export class ConnectorStore {
       throw new Error("connector name must be 1-80 characters");
     }
     const url = patch.url ?? current.url;
+    const oauth = patch.oauth === undefined ? current.oauth : patch.oauth;
     const authKind = patch.authKind ?? current.authKind;
+    const oauthJson =
+      patch.oauthJson === undefined ? current.oauthJson : patch.oauthJson;
     const headerName = patch.headerName === undefined ? current.headerName : patch.headerName;
     const encryptedSecret =
       patch.encryptedSecret === undefined ? row.encrypted_secret : patch.encryptedSecret;
@@ -202,12 +243,15 @@ export class ConnectorStore {
       patch.toolsSyncedAt === undefined ? current.toolsSyncedAt : patch.toolsSyncedAt;
     this.sql.exec(
       `UPDATE connectors
-         SET name = ?, url = ?, auth_kind = ?, header_name = ?, encrypted_secret = ?,
+         SET name = ?, url = ?, auth_kind = ?, oauth = ?, oauth_json = ?,
+             header_name = ?, encrypted_secret = ?,
              status = ?, last_error = ?, tools_synced_at = ?, updated_at = ?
        WHERE id = ?`,
       name,
       url,
-      authKind,
+      oauth ? "token" : authKind === "oauth" ? "token" : authKind,
+      oauth ? 1 : 0,
+      oauthJson,
       headerName,
       encryptedSecret,
       status,
@@ -225,6 +269,7 @@ export class ConnectorStore {
       this.sql.exec("DELETE FROM connector_tools WHERE connector_id = ?", id);
       this.sql.exec("DELETE FROM bot_connectors WHERE connector_id = ?", id);
       this.sql.exec("DELETE FROM bot_connector_tools WHERE connector_id = ?", id);
+      this.sql.exec("DELETE FROM connector_oauth_states WHERE connector_id = ?", id);
       this.sql.exec("DELETE FROM connectors WHERE id = ?", id);
       return true;
     });
@@ -498,6 +543,149 @@ export class ConnectorStore {
     toolName: string,
   ): ConnectorToolPolicy {
     return this.#policyFor(connectorId, botId, toolName);
+  }
+
+  // -------------------------------------------------------------------------
+  // Browser sign-in state and tokens
+  // -------------------------------------------------------------------------
+
+  setConnectorOAuth(
+    id: string,
+    input: {
+      oauthJson: string | null;
+      encryptedSecret?: string | null;
+      status?: ConnectorStatus;
+      lastError?: string | null;
+      toolsSyncedAt?: number | null;
+    },
+  ): void {
+    const current = this.getConnector(id);
+    if (!current) throw new Error("connector does not exist");
+    const row = this.getConnectorRow(id)!;
+    this.sql.exec(
+      `UPDATE connectors
+         SET auth_kind = 'token', oauth = 1, oauth_json = ?, header_name = NULL,
+             encrypted_secret = ?, status = ?, last_error = ?, tools_synced_at = ?,
+             updated_at = ?
+       WHERE id = ?`,
+      input.oauthJson,
+      input.encryptedSecret === undefined ? row.encrypted_secret : input.encryptedSecret,
+      input.status ?? current.status,
+      input.lastError === undefined ? current.lastError : input.lastError,
+      input.toolsSyncedAt === undefined ? current.toolsSyncedAt : input.toolsSyncedAt,
+      this.#now(),
+      id,
+    );
+  }
+
+  clearConnectorOAuth(id: string, status: ConnectorStatus = "untested"): void {
+    this.sql.exec(
+      `UPDATE connectors
+         SET oauth = 1, oauth_json = NULL, auth_kind = 'token', header_name = NULL,
+             encrypted_secret = NULL, status = ?, last_error = NULL,
+             tools_synced_at = NULL, updated_at = ?
+       WHERE id = ?`,
+      status,
+      this.#now(),
+      id,
+    );
+    this.sql.exec("DELETE FROM connector_oauth_states WHERE connector_id = ?", id);
+  }
+
+  createOAuthState(input: OAuthStateInput): void {
+    this.sql.exec(
+      `INSERT OR REPLACE INTO connector_oauth_states
+         (state_hash, binding_hash, device_id, connector_id, issuer, generation,
+          resource, encrypted_verifier, redirect_uri, scope, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      input.stateHash,
+      input.bindingHash,
+      input.deviceId,
+      input.connectorId,
+      input.issuer,
+      input.generation,
+      input.resource,
+      input.encryptedVerifier,
+      input.redirectUri,
+      input.scope,
+      input.createdAt,
+      input.expiresAt,
+    );
+  }
+
+  bumpOAuthGeneration(id: string): number {
+    return this.#tx(() => {
+      this.sql.exec(
+        "UPDATE connectors SET oauth_generation = oauth_generation + 1, updated_at = ? WHERE id = ?",
+        this.#now(),
+        id,
+      );
+      return this.getConnector(id)?.oauthGeneration ?? 0;
+    });
+  }
+
+  /**
+   * Stores tokens or reauthentication state only when the connector still has
+   * the generation the in-flight work started with. The read and write are one
+   * synchronous transaction; callers encrypt before entering it.
+   */
+  setConnectorOAuthIfGeneration(
+    id: string,
+    expectedGeneration: number,
+    input: {
+      oauthJson: string | null;
+      encryptedSecret?: string | null;
+      status?: ConnectorStatus;
+      lastError?: string | null;
+      toolsSyncedAt?: number | null;
+    },
+  ): boolean {
+    return this.#tx(() => {
+      const row = this.getConnectorRow(id);
+      if (!row || (row.oauth_generation ?? 0) !== expectedGeneration) {
+        return false;
+      }
+      this.setConnectorOAuth(id, input);
+      return true;
+    });
+  }
+
+  deleteOAuthStates(connectorId: string): void {
+    this.sql.exec(
+      "DELETE FROM connector_oauth_states WHERE connector_id = ?",
+      connectorId,
+    );
+  }
+
+  isDeviceActive(deviceId: string): boolean {
+    return (
+      this.sql
+        .exec<{ id: string }>(
+          "SELECT id FROM devices WHERE id = ? AND revoked_at IS NULL",
+          deviceId,
+        )
+        .toArray().length > 0
+    );
+  }
+
+  takeOAuthState(stateHash: string): OAuthStateRow | null {
+    return this.#tx(() => {
+      const row =
+        this.sql
+          .exec<OAuthStateRow>(
+            "SELECT * FROM connector_oauth_states WHERE state_hash = ?",
+            stateHash,
+          )
+          .toArray()[0] ?? null;
+      if (row) {
+        this.sql.exec("DELETE FROM connector_oauth_states WHERE state_hash = ?", stateHash);
+      }
+      return row;
+    });
+  }
+
+  deleteExpiredOAuthStates(now: number): void {
+    this.sql.exec("DELETE FROM connector_oauth_states WHERE expires_at <= ?", now);
   }
 
   listBotIds(): string[] {

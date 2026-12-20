@@ -25,7 +25,16 @@ export function chromeBinary() {
   throw new Error("No Chrome or Chromium found. Set CHROME_PATH to run the rehearsal.");
 }
 
-export async function launchChrome({ port, userDataDir, width = 1280, height = 900, onSpawn }) {
+export async function launchChrome({
+  port,
+  userDataDir,
+  width = 1280,
+  height = 900,
+  onSpawn,
+  hostResolverRules = null,
+  ignoreCertificateErrors = false,
+  disableProxy = false,
+}) {
   const binary = chromeBinary();
   fs.mkdirSync(userDataDir, { recursive: true });
   // Give Chrome a file for stderr instead of a pipe. A pipe stays open in this
@@ -52,6 +61,9 @@ export async function launchChrome({ port, userDataDir, width = 1280, height = 9
       `--remote-debugging-port=${port}`,
       `--user-data-dir=${userDataDir}`,
       `--window-size=${width},${height}`,
+      ...(hostResolverRules ? [`--host-resolver-rules=${hostResolverRules}`] : []),
+      ...(ignoreCertificateErrors ? ["--ignore-certificate-errors"] : []),
+      ...(disableProxy ? ["--no-proxy-server"] : []),
       "about:blank",
     ],
     { stdio: ["ignore", "ignore", stderrFd], detached: process.platform !== "win32" },

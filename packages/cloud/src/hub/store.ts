@@ -63,6 +63,8 @@ export type HubErrorCode =
   | "connector_invalid"
   | "connector_tool_not_found"
   | "connector_secret_missing"
+  | "connector_sign_in_unavailable"
+  | "connector_sign_in_changed"
   | "approval_invalid_decision"
   | "approval_not_found"
   | "approval_already_resolved"

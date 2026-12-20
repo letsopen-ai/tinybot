@@ -468,7 +468,7 @@ export async function handleApi(
   const hub = getHub(env);
 
   try {
-    const connectorResponse = await handleConnectorApi(request, env, ctx, parts, method);
+    const connectorResponse = await handleConnectorApi(request, env, ctx, parts, method, auth);
     if (connectorResponse) return connectorResponse;
 
     // /api/usage[/settings|/notices/ack]

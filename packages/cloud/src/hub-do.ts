@@ -1037,8 +1037,29 @@ export class HubDO extends DurableObject<Env> {
     return this.connectors.deleteConnector(id);
   }
 
-  async refreshConnector(id: string): Promise<Awaited<ReturnType<ConnectorService["refreshConnector"]>>> {
-    return this.connectors.refreshConnector(id);
+  async refreshConnector(
+    id: string,
+    baseUrl?: string,
+  ): Promise<Awaited<ReturnType<ConnectorService["refreshConnector"]>>> {
+    return this.connectors.refreshConnector(id, baseUrl);
+  }
+
+  async beginConnectorSignIn(
+    id: string,
+    deviceId: string,
+    baseUrl?: string,
+  ): Promise<Awaited<ReturnType<ConnectorService["beginSignIn"]>>> {
+    return this.connectors.beginSignIn(id, deviceId, baseUrl);
+  }
+
+  async completeConnectorSignIn(
+    input: Parameters<ConnectorService["completeSignIn"]>[0],
+  ): Promise<Awaited<ReturnType<ConnectorService["completeSignIn"]>>> {
+    return this.connectors.completeSignIn(input);
+  }
+
+  async signOutConnector(id: string): Promise<Awaited<ReturnType<ConnectorService["signOut"]>>> {
+    return this.connectors.signOut(id);
   }
 
   async setConnectorBotEnabled(

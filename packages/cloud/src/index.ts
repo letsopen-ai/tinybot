@@ -12,6 +12,7 @@ import {
 } from "./http/security";
 import { renderSetupPage } from "./http/setup-page";
 import { handleMachineApi, handleMachinePublic } from "./machines";
+import { handleOAuthPublic } from "./connectors/oauth";
 
 export { BotDO, HubDO };
 export type { Env };
@@ -108,6 +109,11 @@ const worker: ExportedHandler<Env> = {
         }),
         { scriptNonce: page.nonce },
       );
+    }
+
+    const publicOAuthResponse = await handleOAuthPublic(request, env);
+    if (publicOAuthResponse) {
+      return withSecurityHeaders(publicOAuthResponse);
     }
 
     const publicMachineResponse = await handleMachinePublic(request, env);

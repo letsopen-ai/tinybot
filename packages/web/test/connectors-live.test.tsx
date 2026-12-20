@@ -130,18 +130,12 @@ describe("live web connectors screen", () => {
     await user.click(within(sheet).getByRole("button", { name: "Access token" }));
     await user.type(within(sheet).getByLabelText("Access token"), token);
     await user.click(within(sheet).getByRole("button", { name: "Add connector" }));
-    await screen.findByText("Connector saved. Open it to test and refresh its tools.");
+    let detail = await screen.findByRole("dialog", { name: "Docs search" });
+    await within(detail).findByText("search");
     const createCall = server.calls.find((call) => call.method === "createConnector")!;
     expect(createCall).toBeTruthy();
     expect((createCall.args[0] as { token: string }).token).toBe(token);
     expect(document.body.textContent).not.toContain(token);
-
-    const row = within(sheet).getByRole("button", { name: /Docs search/ });
-    await user.click(row);
-    let detail = dialog("Docs search");
-    expect(within(detail).getByText(/No tools stored yet/)).toBeTruthy();
-    await user.click(within(detail).getByRole("button", { name: "Test and refresh tools" }));
-    await within(detail).findByText("search");
     expect(within(detail).getByText("Read-only · Read a page")).toBeTruthy();
     expect(document.body.textContent).not.toContain(token);
 
@@ -230,13 +224,64 @@ describe("live web connectors screen", () => {
     await user.type(within(sheet).getByLabelText("Connector name"), "Broken");
     await user.type(within(sheet).getByLabelText("Connector address"), "https://mcp.example.test/mcp");
     await user.click(within(sheet).getByRole("button", { name: "Add connector" }));
-    await screen.findByText(/Connector saved/);
-    await user.click(within(sheet).getByRole("button", { name: /Broken/ }));
-    const detail = dialog("Broken");
-    await user.click(within(detail).getByRole("button", { name: "Test and refresh tools" }));
+    const detail = await screen.findByRole("dialog", { name: "Broken" });
     await within(detail).findByText("The connector server could not be reached.");
     expect(store.getState().connectors?.[0]?.status).toBe("error");
     expect(within(detail).queryByText(/Test finished/)).toBeNull();
+  });
+});
+
+describe("live web connector sign-in states", () => {
+  it("shows one clear sign-in button, a sign-in-again state, and a plain unsupported message", async () => {
+    const { server } = serverWithBot();
+    const { store, user } = renderLive(server);
+    await waitReady(store);
+
+    async function openConnectors(): Promise<void> {
+      await user.click(screen.getByRole("button", { name: /Settings/ }));
+      await user.click(within(dialog("Settings")).getByRole("button", { name: /Connectors/ }));
+    }
+
+    async function add(name: string, state: "sign_in" | "reauth" | "unsupported") {
+      server.config.connectorOAuth = state;
+      const sheet = dialog("Connectors");
+      await user.type(within(sheet).getByLabelText("Connector name"), name);
+      await user.type(
+        within(sheet).getByLabelText("Connector address"),
+        `https://${name.toLowerCase().replace(/ /g, "-")}.example.test/mcp`,
+      );
+      await user.click(within(sheet).getByRole("button", { name: "Add connector" }));
+      return screen.findByRole("dialog", { name });
+    }
+
+    await openConnectors();
+    let detail = await add("Sign in service", "sign_in");
+    const signIn = within(detail).getByRole("button", { name: /^Sign in to .*…$/ });
+    expect(signIn).toBeTruthy();
+    expect(detail.textContent).toContain("sign-in-service.example.test");
+    expect(detail.textContent).toContain("Sign-in needed");
+    expect(detail.querySelectorAll("button.pill.primary")).toHaveLength(1);
+    expect(within(detail).queryByLabelText("Connector name")).toBeNull();
+    expect(detail.textContent).not.toMatch(/OAuth|client ID|scope|PKCE/i);
+    await user.click(within(detail).getByRole("button", { name: "Edit connection" }));
+    expect(within(detail).getByLabelText("Connector name")).toBeTruthy();
+    await user.click(within(detail).getByRole("button", { name: "Close" }));
+    await openConnectors();
+
+    detail = await add("Expired service", "reauth");
+    expect(within(detail).getByRole("button", { name: "Sign in again" })).toBeTruthy();
+    expect(detail.textContent).toContain("can no longer refresh");
+    expect(detail.textContent).toContain("You'll sign in at auth.expired-service.example.test.");
+    await user.click(within(detail).getByRole("button", { name: "Close" }));
+    await openConnectors();
+
+    detail = await add("Unsupported service", "unsupported");
+    expect(
+      within(detail).getByText(
+        "This service is not supported yet. Use an access token if the service offers one.",
+      ),
+    ).toBeTruthy();
+    expect(within(detail).queryByRole("button", { name: /Sign in/ })).toBeNull();
   });
 });
 
