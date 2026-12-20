@@ -8,6 +8,7 @@ import type {
   ApiConnector,
   ApiImage,
   ApiMessageOutcome,
+  ApiPushConfig,
   ApiRoutine,
   ApiRunStatus,
   ConnectorAuthKind,
@@ -214,6 +215,7 @@ export type Screen =
   | { name: "createBot" }
   | { name: "session" }
   | { name: "devices" }
+  | { name: "notifications" }
   | { name: "routines"; botId?: string }
   | { name: "routineEdit"; botId: string; routineId?: string }
   | { name: "usage" }
@@ -266,6 +268,8 @@ export interface AppState {
   memoriesAvailable?: boolean;
   machinesAvailable?: boolean;
   devices?: DeviceInfo[];
+  push?: ApiPushConfig | null;
+  focusApprovalId?: string | null;
   passkeys?: PasskeyInfo[];
   passkeyAvailable?: boolean | null;
   passkeyCheckFailed?: boolean;
@@ -278,7 +282,14 @@ export interface AppState {
   usageNotices?: ApiUsageNotice[];
 }
 
-export type { ApiApproval, ApiApprovalDecision, ApiConnector, ConnectorAuthKind, ConnectorToolPolicy };
+export type {
+  ApiApproval,
+  ApiApprovalDecision,
+  ApiConnector,
+  ApiPushConfig,
+  ConnectorAuthKind,
+  ConnectorToolPolicy,
+};
 
 /** Trusted Hub DO events. Controls, receipts and notices derive from these. */
 export type HubEvent =

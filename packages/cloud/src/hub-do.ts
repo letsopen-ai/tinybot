@@ -36,6 +36,7 @@ import {
 } from "./hub/rpc-auth";
 import { initializeSchema, type InitializeSchemaResult } from "./hub/schema";
 import { RoutineScheduler } from "./routines/scheduler";
+import { PushService } from "./push/service";
 import { ConnectorService } from "./connectors/service";
 import { ConnectorStore } from "./connectors/store";
 import type { ApiApprovalDecision } from "@tinybot/protocol";
@@ -82,6 +83,9 @@ import {
   type StoredUsageSettings,
 } from "./usage";
 import type {
+  ApiPushConfig,
+  ApiPushSubscription,
+  ApiPushTestResult,
   ApiUsageSettingsPatch,
   ApiUsageSummary,
 } from "@tinybot/protocol";
@@ -159,6 +163,7 @@ export class HubDO extends DurableObject<Env> {
   private readonly store: HubStore;
   private readonly routines: RoutineScheduler;
   private readonly connectors: ConnectorService;
+  private readonly push: PushService;
   private readonly runTokens: RunTokenService;
   private testNowOverride: number | null = null;
   private readonly pendingCalls = new Map<string, PendingCall>();
@@ -180,6 +185,12 @@ export class HubDO extends DurableObject<Env> {
       env,
       { getApproval: (id) => this.store.getApproval(id) },
     );
+    this.push = new PushService({
+      store: this.store,
+      env,
+      now: () => this.now(),
+      waitUntil: (promise) => ctx.waitUntil(promise),
+    });
     this.routines = new RoutineScheduler({
       store: this.store,
       env,
@@ -191,6 +202,7 @@ export class HubDO extends DurableObject<Env> {
       this.schemaInfo = initializeSchema(ctx.storage.sql, { transactionSync });
       this.store.purgeDeletedMemories(this.now() - MEMORY_RETENTION_MS);
       this.store.purgeRoutineHistory(this.now() - MEMORY_RETENTION_MS);
+      this.push.resumePending();
       await this.refreshAlarm();
     });
     ctx.setWebSocketAutoResponse(
@@ -651,7 +663,9 @@ export class HubDO extends DurableObject<Env> {
   }
 
   async revokeDevice(deviceId: string, at?: number): Promise<DeviceRecord> {
-    return this.store.revokeDevice(deviceId, at);
+    const revoked = this.store.revokeDevice(deviceId, at);
+    this.push.removeDeviceSubscriptions(deviceId);
+    return revoked;
   }
 
   async createDeviceInvite(
@@ -975,7 +989,9 @@ export class HubDO extends DurableObject<Env> {
   // -------------------------------------------------------------------------
 
   async createApproval(input: Parameters<HubStore["createApproval"]>[0]): Promise<ApprovalRecord> {
-    return this.store.createApproval(input);
+    const approval = this.store.createApproval(input);
+    this.push.scheduleApproval(approval);
+    return approval;
   }
 
   async getApproval(id: string): Promise<ApprovalRecord | null> {
@@ -998,14 +1014,48 @@ export class HubDO extends DurableObject<Env> {
     id: string,
     input: Parameters<HubStore["resolveApproval"]>[1],
   ): Promise<ApprovalRecord> {
-    return this.store.resolveApproval(id, input);
+    const resolved = this.store.resolveApproval(id, input);
+    this.push.dropApproval(id);
+    return resolved;
   }
 
   async decideApproval(
     id: string,
     input: { decision: ApiApprovalDecision; decisionBy?: string | null; resolvedAt?: number },
   ): Promise<ApprovalRecord> {
-    return this.store.decideApproval(id, input);
+    const resolved = this.store.decideApproval(id, input);
+    this.push.dropApproval(id);
+    return resolved;
+  }
+
+  // -------------------------------------------------------------------------
+  // Web Push
+  // -------------------------------------------------------------------------
+
+  async getPushConfig(
+    deviceId: string,
+    origin: string,
+    endpoint?: string | null,
+  ): Promise<ApiPushConfig> {
+    return this.push.getConfig({ deviceId, origin, endpoint });
+  }
+
+  async savePushSubscription(
+    deviceId: string,
+    subscription: ApiPushSubscription,
+    origin: string,
+  ): Promise<ApiPushConfig> {
+    return this.push.saveSubscription({ deviceId, subscription, origin });
+  }
+
+  removePushSubscription(deviceId: string, endpoint: string): ApiPushConfig {
+    return endpoint
+      ? this.push.removeSubscription(deviceId, endpoint)
+      : this.push.removeAllForDevice(deviceId);
+  }
+
+  async sendTestPush(deviceId: string, origin: string): Promise<ApiPushTestResult> {
+    return this.push.sendTest({ deviceId, origin });
   }
 
   // -------------------------------------------------------------------------

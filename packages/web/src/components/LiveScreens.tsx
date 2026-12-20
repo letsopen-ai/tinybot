@@ -1259,7 +1259,18 @@ function SettingsRowLive({
   sub,
   onPress,
 }: {
-  icon: "memory" | "model" | "screen" | "theme" | "link" | "chat" | "plus" | "clock" | "note" | "up";
+  icon:
+    | "memory"
+    | "model"
+    | "screen"
+    | "theme"
+    | "link"
+    | "chat"
+    | "plus"
+    | "clock"
+    | "note"
+    | "up"
+    | "bell";
   chrome?: ChromeIconName;
   title: string;
   sub?: string;
@@ -1334,6 +1345,12 @@ export function LiveSettingsScreen() {
         title="Theme"
         sub={theme.label}
         onPress={() => store.openScreen({ name: "theme" })}
+      />
+      <SettingsRowLive
+        icon="bell"
+        title="Notifications"
+        sub="Approval alerts on this device"
+        onPress={() => store.openScreen({ name: "notifications" })}
       />
       <SettingsRowLive
         icon="clock"

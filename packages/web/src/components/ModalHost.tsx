@@ -27,6 +27,7 @@ import { ConnectorDetailScreen, ConnectorListScreen } from "./ConnectorScreens";
 import { RoutineEditScreen, RoutinesScreen } from "./screens/RoutinesScreens";
 import { UsageScreen } from "./screens/UsageScreens";
 import { ExportScreen } from "./screens/ExportScreens";
+import { NotificationsScreen } from "./screens/NotificationsScreen";
 import { Icon } from "./Icon";
 
 function titleForScreen(screen: Screen, state: AppState): string {
@@ -75,6 +76,8 @@ function titleForScreen(screen: Screen, state: AppState): string {
       return "Chat settings";
     case "devices":
       return "Devices";
+    case "notifications":
+      return "Notifications";
     case "routines":
       return "Routines";
     case "routineEdit":
@@ -134,6 +137,8 @@ function bodyForScreen(screen: Screen) {
       return <SessionScreen />;
     case "devices":
       return <DevicesScreen />;
+    case "notifications":
+      return <NotificationsScreen />;
     case "routines":
       return <RoutinesScreen botId={screen.botId} />;
     case "routineEdit":

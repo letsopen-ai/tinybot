@@ -17,7 +17,7 @@ use tinybot_node::permissions::engine::{EngineOptions, PermissionEngine};
 use tinybot_node::permissions::settings::{
     AgentsSettings, CommandsSettings, LimitsSettings, ScreenSettings, Settings, SettingsWriteError,
     ensure_settings_at_startup, load_settings, load_settings_full, parse_settings,
-    write_settings_atomic,
+    validate_denied_folder_path, write_settings_atomic,
 };
 use tinybot_node::permissions::tools::compute_tools_hash;
 use tinybot_node::permissions::watcher::WatcherOptions;
@@ -214,18 +214,46 @@ fn fresh_defaults_are_deny_lists_with_files_and_commands_on() {
     assert_eq!(defaults.commands.timeout_min, 10);
     assert_eq!(defaults.agents.timeout_min, 30);
     assert_eq!(defaults.limits.concurrency, 1);
+    for expected in ["~/.ssh", "~/.codex", "~/.claude", "~/.aws"] {
+        assert!(
+            defaults.files.deny.iter().any(|entry| entry == expected),
+            "missing default denied folder {expected}"
+        );
+    }
+    // Each platform lists the key stores that exist there. macOS keeps its
+    // existing defaults unchanged.
+    #[cfg(target_os = "macos")]
+    for expected in ["~/Library/Keychains", "/Library/Keychains"] {
+        assert!(
+            defaults.files.deny.iter().any(|entry| entry == expected),
+            "missing default denied folder {expected}"
+        );
+    }
+    #[cfg(windows)]
     for expected in [
-        "~/.ssh",
-        "~/.codex",
-        "~/.claude",
-        "~/.aws",
-        "~/Library/Keychains",
-        "/Library/Keychains",
+        "~/AppData/Local/Microsoft/Vault",
+        "~/AppData/Roaming/Microsoft/Credentials",
+        "~/AppData/Roaming/GitHub CLI",
+        "~/AppData/Roaming/gcloud",
+        "~/AppData/Roaming/gnupg",
     ] {
         assert!(
             defaults.files.deny.iter().any(|entry| entry == expected),
             "missing default denied folder {expected}"
         );
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    assert!(
+        defaults
+            .files
+            .deny
+            .iter()
+            .any(|entry| entry == "~/.local/share/keyrings"),
+        "missing default denied folder ~/.local/share/keyrings"
+    );
+    // Every default entry must be valid on this platform.
+    for entry in &defaults.files.deny {
+        validate_denied_folder_path(entry).expect("default deny entry is valid");
     }
 
     // Parsing an empty file produces the same defaults.
@@ -474,7 +502,7 @@ enabled = false
 
 [files]
 enabled = false
-deny = ["~/Secret", "/tmp/Denied"]
+deny = ["~/Secret", "~/Denied"]
 
 [commands]
 enabled = true
@@ -494,7 +522,7 @@ timeout_min = 45
     assert!(!loaded.settings.files.enabled);
     assert_eq!(
         loaded.settings.files.deny,
-        vec!["~/Secret".to_string(), "/tmp/Denied".to_string()]
+        vec!["~/Secret".to_string(), "~/Denied".to_string()]
     );
     assert!(loaded.settings.commands.enabled);
     assert_eq!(

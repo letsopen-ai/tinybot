@@ -32,9 +32,9 @@ use tinybot_node::permissions::settings::{
 use tinybot_node::picker::FolderPicker;
 use tinybot_node::proxy::ProxyMode;
 use tinybot_node::screen::{
-    PermissionKind, PermissionRequester, PermissionsSnapshot, ScreenHostConfig,
+    PermissionKind, PermissionRequester, PermissionsSnapshot, ScreenHostConfig, ScreenSupport,
 };
-use tinybot_protocol::{Frame, Origin, Platform, ResultStatus};
+use tinybot_protocol::{Frame, Origin, Platform, ResultStatus, ToolKind};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -315,6 +315,7 @@ fn test_config_with(
 ) -> DesktopAppConfig {
     screen_config.binary_path = Some(fake_driver().clone());
     screen_config.host_bundle_id = "ai.letsopen.tinybot.test".to_string();
+    screen_config.screen_support = Some(ScreenSupport::Supported);
     screen_config.startup_timeout = Duration::from_secs(3);
     screen_config.shutdown_timeout = Duration::from_millis(500);
     screen_config.restart_delay = Duration::from_millis(60);
@@ -351,6 +352,62 @@ fn create_paths(root: &str) -> (TempDir, AppPaths, PathBuf, PathBuf, PathBuf, Pa
         fs::create_dir_all(dir).expect("create test dir");
     }
     (temp, paths, home, project, fake_bin, control_dir)
+}
+
+#[tokio::test]
+async fn an_unavailable_screen_is_calm_and_offers_no_screen_tools() {
+    let (_temp, paths, home, _project, fake_bin, control_dir) =
+        create_paths("screen-unavailable");
+    let mut settings = Settings::default();
+    settings.screen.enabled = true;
+    write_settings_atomic(&paths.settings_path, &settings).expect("write settings");
+    let key_store = Arc::new(FileKeyStore::new(paths.config_dir.join("node.key")));
+    write_pairing(&paths, &key_store, "ws://127.0.0.1:9/ws/node".to_string());
+
+    let mut config = test_config(
+        paths.clone(),
+        key_store,
+        home,
+        FakeRequester::missing(),
+        FakeAutostart::new(),
+        FakePicker::new(),
+        Some(default_search_path(&fake_bin)),
+        ScreenHostConfig::new(None, "ai.letsopen.tinybot.test").with_isolated_home_dir(control_dir),
+    );
+    config.platform = Platform::Linux;
+    config.screen_host_config.screen_support = Some(ScreenSupport::Unavailable(
+        "Screen control is unavailable in this Wayland session.".to_string(),
+    ));
+    let app = DesktopApp::new(config);
+    app.start().await.expect("start");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let snapshot = loop {
+        let snapshot = app.snapshot().await;
+        if snapshot.screen.state == "unavailable" {
+            break snapshot;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "screen never became unavailable: {:?}",
+            snapshot.screen
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(
+        snapshot.screen.reason.as_deref(),
+        Some("Screen control is unavailable in this Wayland session.")
+    );
+    assert!(!snapshot.permissions.accessibility);
+    assert!(!snapshot.permissions.screen_recording);
+    assert!(!snapshot.show_full_disk_access_step);
+    let tools = app.tools_snapshot();
+    assert!(
+        tools.tools.iter().all(|tool| tool.kind != ToolKind::Screen),
+        "screen tools must not be offered while screen control is unavailable"
+    );
+
+    app.shutdown().await;
 }
 
 fn write_pairing(paths: &AppPaths, key_store: &FileKeyStore, ws_url: String) {

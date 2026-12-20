@@ -2834,3 +2834,32 @@ ol.mdList {
     padding: 10px;
   }
 }
+
+.notificationState {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+}
+.notificationState .tile {
+  flex: none;
+  background: white;
+}
+.notificationState .grow b {
+  display: block;
+  font-size: 15px;
+}
+.notificationState .grow small {
+  display: block;
+  margin-top: 3px;
+  color: var(--secondary);
+  line-height: 1.45;
+}
+.notificationState.on {
+  background: color-mix(in srgb, var(--accent) 13%, var(--frost));
+}
+.notificationMessage {
+  margin-top: 12px !important;
+}
+.content .row:disabled {
+  opacity: 0.62;
+}

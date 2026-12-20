@@ -220,7 +220,7 @@ function screenPermissionMissing(snapshot) {
 export function screenNeedsHelp(snapshot) {
   if (!snapshot || !settingValue(snapshot, "screen")) return false;
   const screen = snapshot.screen || {};
-  if (screen.state === "starting") return false;
+  if (screen.state === "starting" || screen.state === "unavailable") return false;
   if (screen.state === "failed" || screen.state === "needs_permission") return true;
   return screenPermissionMissing(snapshot);
 }
@@ -256,6 +256,7 @@ export function tileStatus(snapshot, key) {
     const screen = snapshot.screen || {};
     if (screen.state === "starting") return "Starting…";
     if (screen.state === "failed") return "Failed";
+    if (screen.state === "unavailable") return "Unavailable";
     if (screenNeedsHelp(snapshot)) return "Not allowed";
     return "On";
   }
@@ -293,6 +294,7 @@ export function tileTone(snapshot, key) {
   }
   if (!settingValue(snapshot, key)) return "off";
   const status = tileStatus(snapshot, key);
+  if (status === "Unavailable") return "neutral";
   if (status === "Not allowed" || status === "Failed") return "warn";
   if (!botsCanUseThisMac(snapshot)) return "neutral";
   if (status === "Limited") return "warn";
@@ -446,16 +448,35 @@ export function panelState(snapshot, options = {}) {
     );
   }
 
-  // 8. Screen is on but macOS permission is missing, or the driver failed.
+  // 8. Screen is on, but this desktop session cannot host screen control at
+  // all (Wayland, no X11 display, a Windows session without a desktop). This is
+  // calm, not a warning: Files and Commands still work.
+  if (screenOn && (snapshot.screen || {}).state === "unavailable") {
+    const reason = (snapshot.screen || {}).reason || "Files and Commands still work.";
+    return panel(
+      "neutral",
+      "screen_unavailable",
+      "Screen isn’t available here.",
+      reason,
+      withStop([], snapshot, opts)
+    );
+  }
+
+  // Screen is on but macOS permission is missing, or the driver failed.
   if (screenOn && screenNeedsHelp(snapshot)) {
     const screen = snapshot.screen || {};
     const missing = snapshot.is_macos ? missingScreenPermissions(snapshot) : [];
     const failed = screen.state === "failed";
+    const macos = Boolean(snapshot && snapshot.is_macos);
     let headline = "Screen needs your permission.";
     let body = "Allow it in macOS so bots can use the screen.";
     if (failed) {
       headline = "Screen couldn’t start.";
       body = "Open Screen to see what went wrong, or stop the bots.";
+    } else if (!macos) {
+      // Windows and the Linux preview have no per-app permission to grant.
+      headline = "Screen isn’t available here.";
+      body = screen.reason || "Files and Commands still work.";
     } else if (missing.length === 2) {
       headline = "Bots can’t click or see.";
       body = "Accessibility and Screen Recording are off in macOS.";

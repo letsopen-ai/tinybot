@@ -83,6 +83,8 @@ docs/
   upgrade.md                         upgrade, export and rollback guide, pinned versions
   rehearsal.md                       local Worker + web + Rust node rehearsal script
   install-macos.md                   build, install, permissions and uninstall the macOS app
+  install-windows.md                 build, install and uninstall the unsigned Windows preview
+  install-linux.md                   build, install and uninstall the Linux preview package
   cua-driver-followup.md             daily cua-driver update check and dependency audits
   design/
     prd.md                           product requirements
@@ -109,6 +111,7 @@ docs/
     g-cua-macos-report.md             Gate G-cua embedded cua-driver on macOS
     g-net-wss-report.md               Gate G-net outbound WSS and tool union
     g-agent-cli-report.md             Gate G-agent local CLI delegation
+    desktop-platforms-report.md       Windows and Linux preview build, packaging and platform findings
 ```
 
 The PRD and addendum PDFs are the delivered renderings. The Markdown next to them is the text in this repository, with links pointed at these files. A PDF of the English v7 translation is generated from `design/v7/design-v7.md`.
@@ -122,6 +125,12 @@ For the complete path from an empty setup to a bot using your Mac, including cos
 To upgrade the cloud Worker or the Mac app, export your data, understand rollback limits, and see the pinned versions, follow [upgrade.md](upgrade.md).
 
 To build the macOS desktop app from source, install an ad-hoc build, grant Accessibility and Screen Recording, or uninstall it, follow [install-macos.md](install-macos.md).
+
+To build the unsigned Windows installer (current user, no service) and run its self-check, follow [install-windows.md](install-windows.md).
+
+To build and install the Linux preview package with its systemd user unit and SHA-256 checksum, follow [install-linux.md](install-linux.md).
+
+The Windows and Linux preview findings, including what is still macOS-only and what the pinned cua-driver offers on each platform, are in [desktop-platforms-report.md](validation/desktop-platforms-report.md).
 
 To run the cloud Worker, web app and real headless Rust node together on localhost before deploying, follow [rehearsal.md](rehearsal.md).
 

@@ -15,6 +15,9 @@ import type {
   ApiEvent,
   ApiHistory,
   ApiMemory,
+  ApiPushConfig,
+  ApiPushSubscription,
+  ApiPushTestResult,
   ApiRunRoutineResult,
   ApiRoutine,
   ApiSendResult,
@@ -200,6 +203,14 @@ export interface LiveTransport {
     patch: ApiUsageSettingsPatch,
   ): Promise<{ usage: ApiUsageSummary; settings: ApiUsageSettings }>;
   acknowledgeUsageNotices(ids: string[]): Promise<{ ok: boolean; acknowledged: number }>;
+  getPushConfig(endpoint?: string | null): Promise<ApiPushConfig>;
+  savePushSubscription(
+    subscription: ApiPushSubscription,
+  ): Promise<ApiPushConfig & { subscribed: boolean }>;
+  deletePushSubscription(
+    endpoint: string | null,
+  ): Promise<ApiPushConfig & { subscribed: boolean }>;
+  sendTestPush(): Promise<ApiPushTestResult>;
   connectEvents(botId: string, getAfter: () => number, handlers: LiveEventHandlers): () => void;
 }
 
@@ -673,6 +684,33 @@ export class LiveClient implements LiveTransport {
       method: "POST",
       body: this.jsonBody({ ids }),
     });
+  }
+
+  getPushConfig(endpoint?: string | null): Promise<ApiPushConfig> {
+    const query = endpoint ? `?endpoint=${encodeURIComponent(endpoint)}` : "";
+    return this.request(`/api/push${query}`);
+  }
+
+  savePushSubscription(
+    subscription: ApiPushSubscription,
+  ): Promise<ApiPushConfig & { subscribed: boolean }> {
+    return this.request("/api/push/subscription", {
+      method: "POST",
+      body: this.jsonBody(subscription),
+    });
+  }
+
+  deletePushSubscription(
+    endpoint: string | null,
+  ): Promise<ApiPushConfig & { subscribed: boolean }> {
+    return this.request("/api/push/subscription", {
+      method: "DELETE",
+      body: this.jsonBody({ endpoint: endpoint ?? "" }),
+    });
+  }
+
+  sendTestPush(): Promise<ApiPushTestResult> {
+    return this.request("/api/push/test", { method: "POST" });
   }
 
   connectEvents(

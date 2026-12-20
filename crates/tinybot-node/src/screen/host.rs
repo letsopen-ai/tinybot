@@ -26,7 +26,8 @@ use crate::policy::LocalPolicy;
 
 use super::mcp::{McpClient, McpError};
 use super::permissions::{
-    PermissionKind, PermissionRequester, PermissionsSnapshot, default_permission_requester,
+    PermissionKind, PermissionRequester, PermissionsSnapshot, ScreenSupport,
+    default_permission_requester,
 };
 
 /// Pinned upstream release tag validated by Gate `G-cua`.
@@ -35,10 +36,82 @@ pub const PINNED_CUA_TAG: &str = "cua-driver-rs-v0.77.1";
 pub const PINNED_CUA_SHA: &str = "d1e7dc7e4111cf2eaab6a021a9e7ea72574e6558";
 /// Driver version reported by the pinned `cua-driver` binary.
 pub const PINNED_DRIVER_VERSION: &str = "0.77.1";
+/// SHA-256 of the pinned `cua-driver.exe` inside the Windows x86_64 release
+/// archive. The packaging script checks the archive against
+/// `cua-driver.pin.windows.json` and the app self-check checks this file.
+pub const PINNED_DRIVER_SHA256_WINDOWS_X86_64: &str =
+    "87f39b2c08dae07ef3e4a228666942a90e96d7cb63ca5e884d4a1d1fece4aee8";
+/// SHA-256 of the pinned `cua-driver` binary inside the Linux x86_64 release
+/// archive, checked the same way as the Windows binary.
+pub const PINNED_DRIVER_SHA256_LINUX_X86_64: &str =
+    "0a9c197765e64aa378615270cd962d6c780055b2b3a2f37022b00626b8d8bd01";
 
+/// Expected SHA-256 of the bundled driver for this build's platform, when a
+/// pinned file digest is published for it. macOS keeps its existing release
+/// archive check in `scripts/package-macos.mjs`.
+pub const fn pinned_driver_sha256() -> Option<&'static str> {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        Some(PINNED_DRIVER_SHA256_WINDOWS_X86_64)
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        Some(PINNED_DRIVER_SHA256_LINUX_X86_64)
+    }
+    #[cfg(not(any(
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "x86_64")
+    )))]
+    {
+        None
+    }
+}
+
+/// Environment variables the child may inherit. macOS is unchanged from the
+/// G-cua spike. Windows and Linux need the few variables that name the desktop
+/// session and the user's state folders; nothing else from the parent process
+/// is passed on.
+#[cfg(target_os = "macos")]
 const ALLOWED_BASE_ENV: &[&str] = &[
     "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE",
 ];
+
+#[cfg(windows)]
+const ALLOWED_BASE_ENV: &[&str] = &[
+    "PATH",
+    "PATHEXT",
+    "SYSTEMROOT",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "LOCALAPPDATA",
+    "APPDATA",
+];
+
+#[cfg(all(unix, not(target_os = "macos")))]
+const ALLOWED_BASE_ENV: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "TMPDIR",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "DISPLAY",
+    "XAUTHORITY",
+    "WAYLAND_DISPLAY",
+    "XDG_SESSION_TYPE",
+    "XDG_RUNTIME_DIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "DBUS_SESSION_BUS_ADDRESS",
+];
+
+#[cfg(not(any(target_os = "macos", windows, unix)))]
+const ALLOWED_BASE_ENV: &[&str] = &["PATH", "HOME", "USER", "TMPDIR"];
 
 const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(12);
 const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -56,6 +129,9 @@ pub struct ScreenHostConfig {
     pub host_bundle_id: String,
     /// Optional isolated `CUA_DRIVER_RS_HOME` state directory.
     pub isolated_home_dir: Option<PathBuf>,
+    /// The desktop-session check to use. `None` reads the platform check;
+    /// tests inject `Supported` for their fake driver on a headless machine.
+    pub screen_support: Option<ScreenSupport>,
     pub startup_timeout: Duration,
     pub shutdown_timeout: Duration,
     pub restart_delay: Duration,
@@ -69,6 +145,7 @@ impl ScreenHostConfig {
             binary_path,
             host_bundle_id: host_bundle_id.into(),
             isolated_home_dir: None,
+            screen_support: None,
             startup_timeout: DEFAULT_STARTUP_TIMEOUT,
             shutdown_timeout: DEFAULT_SHUTDOWN_TIMEOUT,
             restart_delay: DEFAULT_RESTART_DELAY,
@@ -100,6 +177,11 @@ pub enum ScreenState {
     Starting,
     Ready,
     NeedsPermission,
+    /// This desktop session cannot host screen control at all (Wayland, no
+    /// X11 display, a Windows session without a desktop). It is not a failure
+    /// and it must not be shown as one: Files and Commands keep working, and
+    /// the screen tools are not offered to the Hub.
+    Unavailable { reason: String },
     Failed { reason: String },
 }
 
@@ -458,6 +540,9 @@ impl ScreenHost {
                 ));
             }
             ScreenState::Off => return Err("screen is off or paused".into()),
+            ScreenState::Unavailable { reason } => {
+                return Err(format!("screen control is unavailable: {reason}"));
+            }
             ScreenState::Failed { reason } => {
                 return Err(format!("cua-driver is unavailable: {reason}"));
             }
@@ -661,6 +746,35 @@ async fn run_supervisor(inner: Arc<HostInner>) {
             if transitioned || !matches!(inner.status().state, ScreenState::Off) {
                 let permissions = inner.requester.snapshot();
                 inner.set_status_if_changed(ScreenState::Off, permissions, None);
+            }
+            wait_for_event(&inner, &mut policy_rx, &mut watch_open).await;
+            continue;
+        }
+
+        // Windows and Linux have no per-app screen permission, but screen
+        // control is only offered when this session can host the driver. Say
+        // so plainly and keep Files and Commands working. Tests inject
+        // `Supported` for their fake driver on a headless machine.
+        let support = inner
+            .config
+            .screen_support
+            .clone()
+            .unwrap_or_else(crate::screen::screen_support);
+        if let ScreenSupport::Unavailable(reason) = support {
+            let permissions = inner.requester.snapshot();
+            let current = inner.status();
+            let already = matches!(&current.state, ScreenState::Unavailable { reason: r } if r == &reason);
+            if !already {
+                // A session can become unavailable while a generation is
+                // already running (for example an RDP session that drops).
+                // Stop it and take the screen tools away from the Hub.
+                if let Some(generation) = inner.take_current() {
+                    inner.withdraw_tools(generation.seq);
+                    generation.stop_now();
+                }
+                let seq = inner.next_generation();
+                inner.engine.set_cua_tools(seq, Vec::new());
+                inner.set_status_if_changed(ScreenState::Unavailable { reason }, permissions, None);
             }
             wait_for_event(&inner, &mut policy_rx, &mut watch_open).await;
             continue;
@@ -1006,6 +1120,12 @@ fn resolve_binary(config: &ScreenHostConfig) -> Result<PathBuf, String> {
     ))
 }
 
+/// Resolves the driver bundled next to this app without spawning it. Used by
+/// the `--self-check` diagnostic to verify the packaged file.
+pub fn bundled_driver_path() -> Result<PathBuf, String> {
+    resolve_binary(&ScreenHostConfig::default())
+}
+
 fn build_child_env(config: &ScreenHostConfig, host_pid: u32) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
     for key in ALLOWED_BASE_ENV {
@@ -1300,13 +1420,12 @@ async fn probe_daemon_metadata(socket_path: &Path) -> Result<DaemonMetadata, Str
     }
     #[cfg(windows)]
     {
-        let stream = tokio::time::timeout(
-            Duration::from_millis(500),
-            tokio::net::windows::named_pipe::ClientOptions::new().open(socket_path),
-        )
-        .await
-        .map_err(|_| "metadata connect timeout".to_string())?
-        .map_err(|err| err.to_string())?;
+        // `ClientOptions::open` is synchronous on Windows (a named pipe is a
+        // file handle), so only waiting for the metadata response needs a
+        // deadline.
+        let stream = tokio::net::windows::named_pipe::ClientOptions::new()
+            .open(socket_path)
+            .map_err(|err| err.to_string())?;
         probe_metadata_stream(stream).await
     }
     #[cfg(not(any(unix, windows)))]

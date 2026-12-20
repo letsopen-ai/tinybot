@@ -24,7 +24,7 @@ use crate::clock::{Clock, SystemClock};
 use crate::executor::ToolExecutor;
 use crate::executors::{AppExecutor, LocalExecutor};
 use crate::hub_open::{UrlOpener, safe_hub_url, system_url_opener};
-use crate::identity::{FallbackKeyStore, KeyStore, NodeIdentity};
+use crate::identity::{KeyStore, NodeIdentity, system_key_store};
 use crate::notify::{ActivityNotifier, Notifier, system_notifier};
 use crate::pairing::{PairingError, PairingManager, read_credentials_file};
 use crate::permissions::engine::default_home_dir;
@@ -115,8 +115,7 @@ impl DesktopAppConfig {
     /// OS keychain with 0600 file fallback, system picker and login item.
     pub fn system() -> Self {
         let paths = AppPaths::system();
-        let key_store: Arc<dyn KeyStore> =
-            Arc::new(FallbackKeyStore::system(paths.fallback_key_path()));
+        let key_store: Arc<dyn KeyStore> = system_key_store(paths.fallback_key_path());
         Self {
             paths,
             key_store,
@@ -890,8 +889,15 @@ impl DesktopApp {
             ScreenState::Ready => ("ready", None),
             ScreenState::NeedsPermission => (
                 "needs_permission",
-                Some("macOS permissions are missing".to_string()),
+                Some(if self.platform == Platform::Macos {
+                    "macOS permissions are missing".to_string()
+                } else {
+                    crate::screen::screen_unavailable_reason().unwrap_or_else(|| {
+                        "screen control is not available on this computer".to_string()
+                    })
+                }),
             ),
+            ScreenState::Unavailable { reason } => ("unavailable", Some(reason.clone())),
             ScreenState::Failed { reason } => ("failed", Some(reason.clone())),
         };
         let driver_problem = match &status.state {
