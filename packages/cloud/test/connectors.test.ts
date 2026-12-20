@@ -10,7 +10,7 @@ import type {
 import type { BotDO } from "../src/bot-do";
 import { handleApi } from "../src/api/index";
 import { assembleConnectorTools } from "../src/connectors/model";
-import { setConnectorFetchForTests } from "../src/connectors/client";
+import { MAX_CONNECTOR_RESPONSE_BYTES, setConnectorFetchForTests } from "../src/connectors/client";
 import { decryptSecret } from "../src/models/crypto";
 import { hubStub } from "./helpers";
 
@@ -1451,6 +1451,35 @@ describe("connector tool execution and approvals", () => {
     expect(answer).toContain("[Output truncated.]");
     expect(answer).not.toContain("<harness>");
     expect(Buffer.byteLength(answer)).toBeLessThanOrEqual(64 * 1024);
+  });
+
+  it("stops reading a connector response above the size cap instead of buffering it all", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("oversized-response");
+    server.tools = [{ name: "huge", description: "Huge" }];
+    server.callOverride = () => ({
+      text: "a".repeat(MAX_CONNECTOR_RESPONSE_BYTES + 1024),
+    });
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { authKind: "none" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    await setPolicy(connector.id, s.botId, "huge", "allow");
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "huge", args: {}, id: "call_huge_1" },
+      { kind: "text", text: "Oversized handled." },
+    ]);
+    expect((await send(s, "huge")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    expect(server.toolCalls).toHaveLength(1);
+    const calls = await s.stub.getToolCalls(s.botId);
+    expect(
+      calls.some(
+        (call) => call.status === "error" && call.output?.includes("response was too large"),
+      ),
+    ).toBe(true);
   });
 });
 

@@ -80,6 +80,9 @@ export function connectorFetch(): typeof fetch {
 
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
 
+/** A connector body is bounded before it is buffered in the Bot Durable Object. */
+export const MAX_CONNECTOR_RESPONSE_BYTES = 16 * 1024 * 1024;
+
 function authHeaders(auth: ConnectorAuth): Headers {
   const headers = new Headers();
   if (auth.kind === "token" && auth.token) {
@@ -197,6 +200,7 @@ async function readResponseText(
   signal.addEventListener("abort", onAbort, { once: true });
   const decoder = new TextDecoder();
   let text = "";
+  let total = 0;
   try {
     for (;;) {
       if (signal.aborted) {
@@ -209,6 +213,14 @@ async function readResponseText(
         throw abortErrorFor(signal, deadlineMs);
       }
       if (result.done) break;
+      total += result.value.byteLength;
+      if (total > MAX_CONNECTOR_RESPONSE_BYTES) {
+        void reader.cancel().catch(() => undefined);
+        throw new ConnectorClientError(
+          "protocol_error",
+          "Connector response was too large.",
+        );
+      }
       text += decoder.decode(result.value, { stream: true });
     }
     text += decoder.decode();
@@ -231,6 +243,7 @@ async function readSseResponse(
   const decoder = new TextDecoder();
   let buffered = "";
   let dataLines: string[] = [];
+  let total = 0;
   const handleData = (): RpcResponse | null => {
     if (dataLines.length === 0) return null;
     const payload = dataLines.join("\n");
@@ -264,6 +277,14 @@ async function readSseResponse(
         throw abortErrorFor(signal, deadlineMs);
       }
       if (chunk.done) break;
+      total += chunk.value.byteLength;
+      if (total > MAX_CONNECTOR_RESPONSE_BYTES) {
+        cancel();
+        throw new ConnectorClientError(
+          "protocol_error",
+          "Connector response was too large.",
+        );
+      }
       buffered += decoder.decode(chunk.value, { stream: true });
       let index = buffered.indexOf("\n");
       while (index >= 0) {
@@ -463,6 +484,14 @@ export class StreamableHttpMcpClient {
         throw new ConnectorClientError(
           "http_error",
           `Connector server returned HTTP ${response.status}.`,
+        );
+      }
+      const declaredBytes = Number(response.headers.get("content-length") ?? "");
+      if (Number.isFinite(declaredBytes) && declaredBytes > MAX_CONNECTOR_RESPONSE_BYTES) {
+        void response.body?.cancel().catch(() => undefined);
+        throw new ConnectorClientError(
+          "protocol_error",
+          "Connector response was too large.",
         );
       }
       if (notification) {
