@@ -1,14 +1,13 @@
-// Pure state and wording helpers for the tinyBot desktop window.
+// Pure state and wording helpers for the tinybots desktop window.
 // Kept free of DOM access so the same rules can be tested without a webview.
 
-export const TILE_KEYS = ["screen", "files", "commands", "codex", "claude"];
+export const TILE_KEYS = ["screen", "files", "commands", "agents"];
 
 const TILE_NAMES = {
   screen: "Screen",
   files: "Files",
   commands: "Commands",
-  codex: "Codex",
-  claude: "Claude",
+  agents: "AI Agents",
 };
 
 // Every tool name the bundled cua-driver can expose. Keep this in step with
@@ -242,6 +241,16 @@ export function missingScreenPermissions(snapshot) {
 
 export function tileStatus(snapshot, key) {
   if (!snapshot) return "Starting…";
+  if (key === "agents") {
+    const enabled = [];
+    if (settingValue(snapshot, "codex")) enabled.push("Codex");
+    if (settingValue(snapshot, "claude")) enabled.push("Claude");
+    if (enabled.length === 0) return "Off";
+    const found =
+      (settingValue(snapshot, "codex") && snapshot.codex_found) ||
+      (settingValue(snapshot, "claude") && snapshot.claude_found);
+    return found ? enabled.join(" · ") : "Not found";
+  }
   if (!settingValue(snapshot, key)) return "Off";
   if (key === "screen") {
     const screen = snapshot.screen || {};
@@ -255,8 +264,6 @@ export function tileStatus(snapshot, key) {
     const count = denyList(snapshot, key).length;
     return count > 0 ? `${count} blocked` : "On";
   }
-  if (key === "codex" && !snapshot.codex_found) return "Not found";
-  if (key === "claude" && !snapshot.claude_found) return "Not found";
   return "On";
 }
 
@@ -274,6 +281,16 @@ export function botsCanUseThisMac(snapshot) {
 
 export function tileTone(snapshot, key) {
   if (!snapshot) return "neutral";
+  if (key === "agents") {
+    const codex = settingValue(snapshot, "codex");
+    const claude = settingValue(snapshot, "claude");
+    if (!codex && !claude) return "off";
+    if (!botsCanUseThisMac(snapshot)) return "neutral";
+    const missing = (codex && !snapshot.codex_found) || (claude && !snapshot.claude_found);
+    const found = (codex && snapshot.codex_found) || (claude && snapshot.claude_found);
+    if (missing || !found) return "warn";
+    return "on";
+  }
   if (!settingValue(snapshot, key)) return "off";
   const status = tileStatus(snapshot, key);
   if (status === "Not allowed" || status === "Failed") return "warn";
@@ -365,7 +382,7 @@ export function panelState(snapshot, options = {}) {
       "neutral",
       "pair",
       "Connect this Mac.",
-      "Pair it with your tinyBot account so bots can use it.",
+      "Pair it with your tinybots account so bots can use it.",
       actions,
       { showTiles: false, view: "pair" }
     );
@@ -391,7 +408,7 @@ export function panelState(snapshot, options = {}) {
       "apricot",
       "key_pending",
       "Answer the macOS dialog.",
-      "tinyBot is waiting for keychain access before it can connect.",
+      "tinybots is waiting for keychain access before it can connect.",
       actions
     );
   }
@@ -413,7 +430,7 @@ export function panelState(snapshot, options = {}) {
       "apricot",
       "settings_broken",
       "Settings need a fix.",
-      "tinyBot can’t read settings.toml, so bots can’t use this Mac.",
+      "tinybots can’t read settings.toml, so bots can’t use this Mac.",
       withStop([{ id: "reload_settings", label: "Reload", primary: true }], snapshot, opts)
     );
   }
@@ -424,7 +441,7 @@ export function panelState(snapshot, options = {}) {
       "neutral",
       "offline",
       "Reconnecting…",
-      "tinyBot is trying to reach your account. Bots can’t use this Mac until it connects.",
+      "tinybots is trying to reach your account. Bots can’t use this Mac until it connects.",
       withStop([], snapshot, opts)
     );
   }

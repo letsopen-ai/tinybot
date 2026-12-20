@@ -6,13 +6,13 @@ import {
   accessSummary,
   canUseMachine,
   GROUPS,
-  GROUP_ICONS,
   machineToolSummary,
 } from "@/lib/api";
 import { getActiveBot, getBot, getBotComputers } from "@/lib/store";
 import { BotCard } from "../BotCard";
+import { ChromeIcon, type ChromeIconName } from "../Art";
 import { computerGlyph, Stamp, UsageMarks } from "../BotBits";
-import { Icon, type IconName } from "../Icon";
+import { Icon } from "../Icon";
 
 export function BotsSheetBody() {
   const state = useAppState();
@@ -159,6 +159,10 @@ export function ConnectionsScreen({ forBotId }: { forBotId?: string }) {
 
 const TOOL_KEYS = ["screen", "folders", "commands", "agentCli"] as const;
 
+// The four local tool groups share the liquid-chrome primary icon set; the
+// Codex and Claude CLIs are one AI Agents group.
+const TOOL_CHROME: readonly ChromeIconName[] = ["screen", "files", "commands", "ai-agents"];
+
 function toolBadge(machine: { tools: Record<(typeof TOOL_KEYS)[number], boolean> }, index: number): string {
   const key = TOOL_KEYS[index]!;
   if (!machine.tools[key]) return "Off";
@@ -281,9 +285,12 @@ export function MachineDetailScreen({ machineId }: { machineId: string }) {
         </>
       )}
 
-      <h3>Local permissions</h3>
+      <h3 className="categoryHead">
+        <ChromeIcon name="permissions" size={44} />
+        Local permissions
+      </h3>
       <p>
-        Read-only here. Change the local rules only in the tinyBot desktop app on {machine.name}.
+        Read-only here. Change the local rules only in the tinybots desktop app on {machine.name}.
         Files and Commands start on; Screen, Codex and Claude start off.
       </p>
       <div className="list">
@@ -292,7 +299,7 @@ export function MachineDetailScreen({ machineId }: { machineId: string }) {
           const on = machine.tools[TOOL_KEYS[index]!];
           return (
             <div className="row" key={group}>
-              <Icon name={GROUP_ICONS[index] as IconName} size={21} />
+              <ChromeIcon name={TOOL_CHROME[index]!} size={38} />
               <b className="grow">{group}</b>
               <span className={`badge${on ? " on" : ""}`}>{badge}</span>
             </div>
@@ -495,7 +502,7 @@ export function PairScreen() {
     return (
       <>
         <p>
-          Install tinyBot on the new computer. In its tray menu, choose Pair, enter the Hub
+          Install tinybots on the new computer. In its tray menu, choose Pair, enter the Hub
           address and this one-time code. The code is valid for 10 minutes and can be used once.
         </p>
         <div className="item inviteItem">
@@ -528,7 +535,7 @@ export function PairScreen() {
   return (
     <>
       <p>
-        Install tinyBot on the new computer. In its tray menu, choose Pair and enter this one-time
+        Install tinybots on the new computer. In its tray menu, choose Pair and enter this one-time
         code.
       </p>
       {pairing ? (
@@ -609,7 +616,7 @@ export function ApprovalScreen() {
         </label>
       ))}
       <p>
-        All four tool groups stay off until you enable them in the tinyBot desktop app on this Mac.
+        All four tool groups stay off until you enable them in the tinybots desktop app on this Mac.
       </p>
       {error ? (
         <p id="error" role="alert">

@@ -124,7 +124,7 @@ describe("desktop window", () => {
       "Nothing is running right now."
     );
     expect(document.getElementById("tile-files-state").textContent).toBe("2 blocked");
-    expect(document.getElementById("tile-codex-state").textContent).toBe("Off");
+    expect(document.getElementById("tile-agents-state").textContent).toBe("Off");
     expect(document.getElementById("activity").textContent).toContain("Nothing yet.");
     expect(document.getElementById("panelActions").textContent).toContain("Stop all bots");
   });
@@ -286,7 +286,7 @@ describe("desktop window", () => {
     ).toBe(1);
     const hint = document.getElementById("panelHint");
     expect(hint.hidden).toBe(false);
-    expect(hint.textContent).toContain("Switch on tinyBot in the list");
+    expect(hint.textContent).toContain("Switch on tinybots in the list");
     expect(hint.textContent).toContain("turn it off and on again");
 
     // macOS returns false silently after the first refusal; the button still
@@ -298,7 +298,7 @@ describe("desktop window", () => {
     ).toBe(2);
   });
 
-  it("offers Reopen tinyBot for Screen Recording only after returning still off", async () => {
+  it("offers Reopen tinybots for Screen Recording only after returning still off", async () => {
     const { calls } = setup(
       snapshot({
         settings: settings({ screen: { enabled: true } }),
@@ -319,17 +319,17 @@ describe("desktop window", () => {
     allow.click();
     await tick();
     const detail = document.getElementById("detailBody");
-    expect(detail.textContent).toContain("Switch on tinyBot in the list");
+    expect(detail.textContent).toContain("Switch on tinybots in the list");
     expect(detail.textContent).toContain("turn it off and on again");
-    expect(detail.textContent).not.toContain("reopen tinyBot");
+    expect(detail.textContent).not.toContain("reopen tinybots");
     expect(document.querySelector('[data-focus-key="reopen-allow-screen-recording"]')).toBeNull();
 
     window.dispatchEvent(new Event("focus"));
     await tick();
     await tick();
-    expect(detail.textContent).toContain("reopen tinyBot");
+    expect(detail.textContent).toContain("reopen tinybots");
     expect(detail.textContent).not.toContain("turn it off and on again");
-    expect(document.getElementById("panelHint").textContent).toContain("reopen tinyBot");
+    expect(document.getElementById("panelHint").textContent).toContain("reopen tinybots");
     const reopen = document.querySelector('[data-focus-key="reopen-allow-screen-recording"]');
     expect(reopen).toBeTruthy();
     reopen.click();

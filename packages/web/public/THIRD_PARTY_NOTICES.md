@@ -1,6 +1,6 @@
 # @tinybot/web third-party notices
 
-tinyBot is licensed under the MIT License. The web app bundles the JavaScript packages and font asset listed below into the shipped browser build.
+tinybots is licensed under the MIT License. The web app bundles the JavaScript packages and font asset listed below into the shipped browser build.
 
 ## Font
 

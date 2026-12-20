@@ -246,7 +246,7 @@ export function UsageScreen() {
 
       <h3>Daily soft limit</h3>
       <p>
-        Optional. tinyBot shows a notice at 80% and 100% of the day’s limit. It never blocks a run.
+        Optional. tinybots shows a notice at 80% and 100% of the day’s limit. It never blocks a run.
         A money limit uses reported charges or your prices below.
       </p>
       <div className="choices" role="group" aria-label="Daily limit kind">
@@ -291,7 +291,7 @@ export function UsageScreen() {
       <h3>Prices per connection</h3>
       <p>
         Optional. Used only when you set them and the model service does not report a charge.
-        Cached tokens use the input price. tinyBot never invents prices.
+        Cached tokens use the input price. tinybots never invents prices.
       </p>
       {CONNECTIONS.map(({ kind, label }) => (
         <div className="usagePriceRow" key={kind}>

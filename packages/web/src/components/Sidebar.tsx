@@ -1,20 +1,8 @@
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import { BotCard } from "./BotCard";
-import { Icon, TinyBotMark } from "./Icon";
-
-export function Identity() {
-  return (
-    <div className="identity">
-      <TinyBotMark className="logo" size={51} />
-      <div>
-        <div className="word">
-          tiny<b>Bot</b>
-        </div>
-        <small>Your agent. Your machine.</small>
-      </div>
-    </div>
-  );
-}
+import { Identity } from "./Brand";
+import { ChromeIcon } from "./Art";
+import { Icon } from "./Icon";
 
 export function Sidebar() {
   const state = useAppState();
@@ -35,9 +23,7 @@ export function Sidebar() {
         aria-label="Routines"
         onClick={() => store.openRoot({ name: "routines" })}
       >
-        <span className="tile">
-          <Icon name="clock" size={20} />
-        </span>
+        <ChromeIcon name="routines" size={42} />
         <span className="grow">Routines</span>
         <Icon name="right" size={17} />
       </button>
@@ -59,9 +45,7 @@ export function Sidebar() {
         aria-label={`Computers, ${state.machines.length} paired`}
         onClick={() => store.openRoot({ name: "computers" })}
       >
-        <span className="tile">
-          <Icon name="screen" size={22} />
-        </span>
+        <ChromeIcon name="computers" size={42} />
         <span className="grow">Computers</span>
         <small>{state.machines.length} paired</small>
         <Icon name="right" size={17} />

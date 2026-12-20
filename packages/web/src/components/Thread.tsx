@@ -4,6 +4,7 @@ import { useAppState, useAppStore } from "@/lib/AppContext";
 import { cloudIssue, noneConnected, type MemoryReceipt, type Message } from "@/lib/api";
 import { getActiveBot, getActiveSession, getPinnedMachine, memoryById } from "@/lib/store";
 import { ActivityPanel } from "./ActivityPanel";
+import { Pose } from "./Art";
 import { Markdown } from "./Markdown";
 import { ReplyContent } from "./ReplyContent";
 import { Icon } from "./Icon";
@@ -347,7 +348,13 @@ export function Thread() {
 
       {session.taskReceipts.map((receipt) => (
         <div className="entry receiptEntry" key={receipt.id}>
-          <div className="bubble taskReceipt">{receipt.text}</div>
+          <div className={`bubble taskReceipt${receipt.kind === "completed" ? " completed" : ""}`}>
+            {receipt.kind === "completed" ? <Pose name="done" width={38} className="receiptPose" /> : null}
+            <span>
+              {receipt.kind === "completed" ? <small className="receiptKind">Completed</small> : null}
+              {receipt.text}
+            </span>
+          </div>
         </div>
       ))}
 
@@ -386,6 +393,7 @@ export function Thread() {
       !bot.run &&
       !session.blocked ? (
         <div className="suggest">
+          <Pose name="idle" width={64} className="suggestPose" />
           <Button
             className="pill primary"
             onPress={() => store.sendMessage(samplePrompt, session.id)}

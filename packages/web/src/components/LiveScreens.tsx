@@ -12,7 +12,9 @@ import {
 import { getActiveBot, getActiveSession } from "@/lib/store";
 import { BOT_THEMES, getBotTheme, type BotThemeToken } from "@/lib/theme";
 import { Stamp } from "./BotBits";
-import { Icon, TinyBotMark } from "./Icon";
+import { ChromeIcon, type ChromeIconName } from "./Art";
+import { Identity } from "./Brand";
+import { Icon } from "./Icon";
 
 export function PasskeyOffer() {
   const state = useAppState();
@@ -90,16 +92,8 @@ export function SignInPage() {
   return (
     <div className="signInPage">
       <main className="signInCard">
-        <div className="identity">
-          <TinyBotMark className="logo" size={51} />
-          <div>
-            <div className="word">
-              tiny<b>Bot</b>
-            </div>
-            <small>Your agent. Your machine.</small>
-          </div>
-        </div>
-        <h1>Sign in to tinyBot</h1>
+        <Identity />
+        <h1>Sign in to tinybots</h1>
         {canUsePasskey ? (
           <>
             <Button
@@ -115,7 +109,7 @@ export function SignInPage() {
         ) : null}
         {supported === false ? (
           <p className="passkeyHint">
-            This browser can’t use passkeys. Use your setup or invite link below, or open tinyBot
+            This browser can’t use passkeys. Use your setup or invite link below, or open tinybots
             in a browser with Face ID, Touch ID or a security key.
           </p>
         ) : null}
@@ -144,7 +138,7 @@ export function SignInPage() {
         <p>
           {canUsePasskey
             ? "Or open a setup link or an invite link from a device that is already signed in."
-            : "Open the setup link from your tinyBot deploy, or an invite link from a device that is already signed in. The link signs this browser in once."}
+            : "Open the setup link from your tinybots deploy, or an invite link from a device that is already signed in. The link signs this browser in once."}
         </p>
         {!canUsePasskey ? <p>If you just used a link, reload this page.</p> : null}
         <Button className="pill wide" onPress={() => store.refresh()}>
@@ -162,16 +156,8 @@ export function BootScreen() {
     return (
       <div className="signInPage">
         <main className="signInCard">
-          <div className="identity">
-            <TinyBotMark className="logo" size={51} />
-            <div>
-              <div className="word">
-                tiny<b>Bot</b>
-              </div>
-              <small>Your agent. Your machine.</small>
-            </div>
-          </div>
-          <h1>Can’t reach tinyBot</h1>
+          <Identity />
+          <h1>Can’t reach tinybots</h1>
           <p>{state.bootError ?? "Check your connection and try again."}</p>
           <Button className="pill primary wide" onPress={() => store.refresh()}>
             Try again
@@ -183,16 +169,8 @@ export function BootScreen() {
   return (
     <div className="signInPage">
       <main className="signInCard">
-        <div className="identity">
-          <TinyBotMark className="logo" size={51} />
-          <div>
-            <div className="word">
-              tiny<b>Bot</b>
-            </div>
-            <small>Your agent. Your machine.</small>
-          </div>
-        </div>
-        <h1>Loading tinyBot…</h1>
+        <Identity />
+        <h1>Loading tinybots…</h1>
       </main>
     </div>
   );
@@ -252,10 +230,15 @@ function CreateBotForm({ onDone }: { onDone?: () => void }) {
               onClick={() => setTheme(candidate.id)}
             >
               {selected ? <Icon name="check" size={17} /> : null}
-              <span
-                className="swatch"
-                style={{ background: candidate.hex }}
+              <img
+                className="choiceAvatar"
+                src={candidate.avatar}
+                width={30}
+                height={30}
+                alt=""
                 aria-hidden="true"
+                loading="lazy"
+                decoding="async"
               />
               {candidate.label}
             </button>
@@ -299,16 +282,17 @@ export function OnboardingScreen() {
   return (
     <div className="signInPage onboarding">
       <main className="signInCard">
-        <div className="identity">
-          <TinyBotMark className="logo" size={51} />
-          <div>
-            <div className="word">
-              tiny<b>Bot</b>
-            </div>
-            <small>Your agent. Your machine.</small>
-          </div>
-        </div>
+        <Identity />
         <PasskeyOffer />
+        <img
+          className="onboardingHero"
+          src="/assets/brand/family-5-lineup.webp"
+          width={1200}
+          height={675}
+          alt="Five tinybots plush characters in obsidian black, emerald green, apricot orange, citron lime and honey gold"
+          loading="lazy"
+          decoding="async"
+        />
         <h1>Create your first bot</h1>
         <CreateBotForm />
       </main>
@@ -460,7 +444,7 @@ export function DevicesScreen() {
 
   return (
     <>
-      <p>Signed-in browsers for this tinyBot. Removing a device signs it out.</p>
+      <p>Signed-in browsers for this tinybots. Removing a device signs it out.</p>
       <h3>Devices</h3>
       {devices.filter((device) => device.revokedAt === null).length === 0 ? (
         <p>No devices loaded yet.</p>
@@ -942,7 +926,7 @@ export function LiveModelScreen() {
         );
       })}
       <p>
-        The selected service receives task content. tinyBot never falls back to another connection
+        The selected service receives task content. tinybots never falls back to another connection
         automatically.
       </p>
     </>
@@ -1195,7 +1179,7 @@ function CustomBodyLive({ connection }: { connection: ModelConnection }) {
             : "Key not detected in Workers Secrets"}
         </b>
         <small>
-          Set it outside tinyBot. Fill <code>CUSTOM_API_KEY</code> from a hidden prompt and run{" "}
+          Set it outside tinybots. Fill <code>CUSTOM_API_KEY</code> from a hidden prompt and run{" "}
           <code>pnpm run deploy -- --host hub.example.com</code>, or run{" "}
           <code>pnpm exec cf workers secrets update CUSTOM_API_KEY --worker tinybot-cloud</code>.
           It is never shown or entered here.
@@ -1270,20 +1254,26 @@ export function LiveCloudScreen({ connectionId }: { connectionId: CloudConnectio
 
 function SettingsRowLive({
   icon,
+  chrome,
   title,
   sub,
   onPress,
 }: {
   icon: "memory" | "model" | "screen" | "theme" | "link" | "chat" | "plus" | "clock" | "note" | "up";
+  chrome?: ChromeIconName;
   title: string;
   sub?: string;
   onPress: () => void;
 }) {
   return (
     <button type="button" className="row" onClick={onPress}>
-      <span className="tile">
-        <Icon name={icon} size={21} />
-      </span>
+      {chrome ? (
+        <ChromeIcon name={chrome} size={40} />
+      ) : (
+        <span className="tile">
+          <Icon name={icon} size={21} />
+        </span>
+      )}
       <span className="grow">
         <b>{title}</b>
         {sub ? <small>{sub}</small> : null}
@@ -1306,6 +1296,7 @@ export function LiveSettingsScreen() {
       {state.memoriesAvailable !== false ? (
         <SettingsRowLive
           icon="memory"
+          chrome="memory"
           title="Memory"
           sub={bot.autoMemory ? "Automatic memory on" : "Automatic memory off"}
           onPress={() => store.openScreen({ name: "memory" })}
@@ -1323,6 +1314,7 @@ export function LiveSettingsScreen() {
       />
       <SettingsRowLive
         icon="screen"
+        chrome="computers"
         title="Computers"
         sub={
           state.machinesAvailable === false
@@ -1345,6 +1337,7 @@ export function LiveSettingsScreen() {
       />
       <SettingsRowLive
         icon="clock"
+        chrome="routines"
         title="Routines"
         sub={`Scheduled tasks for ${bot.name}`}
         onPress={() => store.openScreen({ name: "routines", botId: bot.id })}
@@ -1380,7 +1373,7 @@ export function LiveSettingsScreen() {
         onPress={() => store.openScreen({ name: "createBot" })}
       />
       <p>
-        Open source · No tinyBot subscription. Your Cloudflare account stores your data. The
+        Open source · No tinybots subscription. Your Cloudflare account stores your data. The
         selected model service receives task content, including any screenshots used.
       </p>
       <p>

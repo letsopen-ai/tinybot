@@ -84,7 +84,7 @@ function titleForScreen(screen: Screen, state: AppState): string {
     case "export":
       return "Export data";
     default:
-      return "tinyBot";
+      return "tinybots";
   }
 }
 

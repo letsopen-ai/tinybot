@@ -1,0 +1,69 @@
+/**
+ * Raster brand art: liquid-chrome category icons (40–56px and up) and the
+ * five shaggy-plush action poses. Tiny utility glyphs stay in Icon.tsx.
+ */
+import { cn } from "@/lib/utils";
+
+export type ChromeIconName =
+  | "screen"
+  | "files"
+  | "commands"
+  | "ai-agents"
+  | "computers"
+  | "routines"
+  | "memory"
+  | "permissions";
+
+export function ChromeIcon({
+  name,
+  size = 44,
+  className,
+  tone = "light",
+}: {
+  name: ChromeIconName;
+  size?: number;
+  className?: string;
+  tone?: "light" | "dark";
+}) {
+  return (
+    <img
+      className={cn("chromeIcon", className)}
+      src={`/assets/icons/chrome-${tone}/${name}.webp`}
+      width={size}
+      height={size}
+      alt=""
+      aria-hidden="true"
+      loading="lazy"
+      decoding="async"
+    />
+  );
+}
+
+export type PoseName = "idle" | "searching" | "working" | "waiting" | "done";
+
+const POSE_WIDTH = 246;
+const POSE_HEIGHT = 502;
+
+/** The full 246×502 panel keeps its charcoal card, so only width is needed. */
+export function Pose({
+  name,
+  width = 56,
+  className,
+}: {
+  name: PoseName;
+  width?: number;
+  className?: string;
+}) {
+  return (
+    <img
+      className={cn("pose", className)}
+      src={`/assets/poses/${name}.webp`}
+      width={width}
+      height={Math.round((width * POSE_HEIGHT) / POSE_WIDTH)}
+      alt=""
+      aria-hidden="true"
+      loading="lazy"
+      decoding="async"
+    />
+  );
+}

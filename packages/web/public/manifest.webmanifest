@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "tinyBot",
-  "short_name": "tinyBot",
-  "description": "Your agent. Your machine.",
+  "name": "tinybots",
+  "short_name": "tinybots",
+  "description": "Your bots. Your machines.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
@@ -26,12 +26,6 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
-    },
-    {
-      "src": "/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
     }
   ]
 }

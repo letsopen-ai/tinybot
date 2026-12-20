@@ -2,15 +2,9 @@ import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import type { Bot, Session, TaskRun } from "@/lib/api";
 import { waitingApprovalForRun } from "@/lib/approvals";
-import { Icon, type IconName } from "./Icon";
+import { Pose } from "./Art";
+import { Icon } from "./Icon";
 import { UsageMarks } from "./BotBits";
-
-const MODE_ICON: Record<TaskRun["mode"], IconName> = {
-  flight: "plane",
-  folder: "folder",
-  cli: "cli",
-  screen: "screen",
-};
 
 function modeSubtitle(run: TaskRun, machineNames: string): string {
   if (run.mode === "flight") {
@@ -68,15 +62,19 @@ export function ActivityPanel({
           {bot.name} <span>·</span>{" "}
           {approval
             ? `${approval.connectorName} · ${approval.toolName}`
-            : (run.currentTool ?? "tinyBot")}
+            : (run.currentTool ?? "tinybots")}
         </div>
         <div className="title">
           <h2 aria-live="polite">{statusLabel}</h2>
         </div>
         <div className="doing">
-          <span className="tile">
-            <Icon name="model" size={23} />
-          </span>
+          <Pose
+            name={
+              awaiting ? "waiting" : run.mode === "cli" || run.mode === "folder" ? "searching" : "working"
+            }
+            width={44}
+            className="doingPose"
+          />
           <div>
             <b>
               {approval
@@ -86,8 +84,8 @@ export function ActivityPanel({
             <small>
               {awaiting
                 ? otherSession
-                  ? "Open the waiting chat to approve or deny. tinyBot continues after your answer."
-                  : "Approve or deny the request above. tinyBot continues after your answer."
+                  ? "Open the waiting chat to approve or deny. tinybots continues after your answer."
+                  : "Approve or deny the request above. tinybots continues after your answer."
                 : run.paused
                   ? "Paused between steps. Resume or stop from here."
                   : "Stay in any chat while this task runs."}
@@ -151,9 +149,13 @@ export function ActivityPanel({
         ))}
       </div>
       <div className="doing">
-        <span className="tile">
-          <Icon name={MODE_ICON[run.mode]} size={23} />
-        </span>
+        <Pose
+          name={
+            paused ? "waiting" : run.mode === "cli" || run.mode === "folder" ? "searching" : "working"
+          }
+          width={44}
+          className="doingPose"
+        />
         <div>
           <b>{currentStep}</b>
           <small>{modeSubtitle(run, machineNames)}</small>

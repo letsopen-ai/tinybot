@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
-    <title>tinyBot — Your agent. Your machine.</title>
+    <title>tinybots — Your bots. Your machines.</title>
     <link rel="stylesheet" href="styles.css" />
     <script type="module" src="main.js"></script>
   </head>
@@ -23,35 +23,59 @@
       <main class="stage" id="stage">
         <div class="stageScroll" id="stageScroll" data-window-drag="true">
           <section id="mainView" class="view" aria-labelledby="canHeadTitle">
+            <div class="brand">
+              <img class="brandIcon" src="assets/app-icon.png" width="34" height="34" alt="" />
+              <div class="brandText">
+                <span class="brandWord" aria-label="tinybots"
+                  ><span class="brandTiny">tiny</span><span class="brandBots">bots</span></span
+                >
+                <small class="brandTagline">Your bots. Your machines.</small>
+              </div>
+            </div>
             <div class="hh">
               <h2 id="canHeadTitle">Bots can use</h2>
               <button id="settingsBtn" class="iconBtn" type="button" aria-label="Settings"></button>
             </div>
             <div class="tiles" id="tiles">
               <button id="tile-screen" class="tile neutral" type="button" data-view="screen" data-focus-key="tile-screen">
-                <span class="tileIcon" data-icon="screen"></span>
+                <span class="tileIcon">
+                  <picture>
+                    <source srcset="assets/icons/chrome-dark/screen.webp" media="(prefers-color-scheme: dark)" />
+                    <img src="assets/icons/chrome-light/screen.webp" width="48" height="48" alt="" />
+                  </picture>
+                </span>
                 <span class="tileName">Screen</span>
                 <small class="tileState" id="tile-screen-state">Starting…</small>
               </button>
               <button id="tile-files" class="tile neutral" type="button" data-view="files" data-focus-key="tile-files">
-                <span class="tileIcon" data-icon="folder"></span>
+                <span class="tileIcon">
+                  <picture>
+                    <source srcset="assets/icons/chrome-dark/files.webp" media="(prefers-color-scheme: dark)" />
+                    <img src="assets/icons/chrome-light/files.webp" width="48" height="48" alt="" />
+                  </picture>
+                </span>
                 <span class="tileName">Files</span>
                 <small class="tileState" id="tile-files-state">Starting…</small>
               </button>
               <button id="tile-commands" class="tile neutral" type="button" data-view="commands" data-focus-key="tile-commands">
-                <span class="tileIcon" data-icon="cli"></span>
+                <span class="tileIcon">
+                  <picture>
+                    <source srcset="assets/icons/chrome-dark/commands.webp" media="(prefers-color-scheme: dark)" />
+                    <img src="assets/icons/chrome-light/commands.webp" width="48" height="48" alt="" />
+                  </picture>
+                </span>
                 <span class="tileName">Commands</span>
                 <small class="tileState" id="tile-commands-state">Starting…</small>
               </button>
-              <button id="tile-codex" class="tile neutral" type="button" data-view="codex" data-focus-key="tile-codex">
-                <span class="tileIcon" data-icon="model"></span>
-                <span class="tileName">Codex</span>
-                <small class="tileState" id="tile-codex-state">Starting…</small>
-              </button>
-              <button id="tile-claude" class="tile neutral" type="button" data-view="claude" data-focus-key="tile-claude">
-                <span class="tileIcon" data-icon="model"></span>
-                <span class="tileName">Claude</span>
-                <small class="tileState" id="tile-claude-state">Starting…</small>
+              <button id="tile-agents" class="tile neutral" type="button" data-view="agents" data-focus-key="tile-agents">
+                <span class="tileIcon">
+                  <picture>
+                    <source srcset="assets/icons/chrome-dark/ai-agents.webp" media="(prefers-color-scheme: dark)" />
+                    <img src="assets/icons/chrome-light/ai-agents.webp" width="48" height="48" alt="" />
+                  </picture>
+                </span>
+                <span class="tileName">AI Agents</span>
+                <small class="tileState" id="tile-agents-state">Starting…</small>
               </button>
             </div>
 
@@ -131,8 +155,8 @@
               <pre id="aboutNotices" class="notices" aria-label="Third-party notices" tabindex="0" hidden></pre>
               <p id="keyProblem" class="problemText" role="alert" hidden></p>
               <p class="note">
-                Unpairing stops tinyBot on this Mac and removes its local credentials. Also remove
-                this Mac in the tinyBot web app. Only this Mac can resume a pause.
+                Unpairing stops tinybots on this Mac and removes its local credentials. Also remove
+                this Mac in the tinybots web app. Only this Mac can resume a pause.
               </p>
             </div>
           </section>
@@ -148,11 +172,11 @@
                 Open <strong>System Settings → Privacy &amp; Security → Full Disk Access</strong>.
               </li>
               <li>
-                Switch on <strong>tinyBot</strong>. If tinyBot is not in the list, click
+                Switch on <strong>tinybots</strong>. If tinybots is not in the list, click
                 <strong>+</strong> and choose it from Applications.
               </li>
               <li>
-                Come back to this window. tinyBot checks again when the window comes to the front
+                Come back to this window. tinybots checks again when the window comes to the front
                 and continues by itself.
               </li>
             </ol>
@@ -161,10 +185,10 @@
             </div>
             <div id="fdaReopenHint" class="fdaReopenHint" hidden>
               <p class="hint">
-                Still says Missing after you switched tinyBot on? macOS may need tinyBot to reopen
+                Still says Missing after you switched tinybots on? macOS may need tinybots to reopen
                 before it takes effect.
               </p>
-              <button id="reopenFdaStepBtn" class="btn" type="button">Reopen tinyBot</button>
+              <button id="reopenFdaStepBtn" class="btn" type="button">Reopen tinybots</button>
             </div>
             <p id="fdaStepMessage" class="message" role="alert"></p>
             </div>
@@ -176,7 +200,7 @@
             </div>
             <div class="pairBody" data-window-drag="false">
             <p class="lead">
-              In the tinyBot web app, choose <strong>Add computer</strong> to get a pairing code.
+              In the tinybots web app, choose <strong>Add computer</strong> to get a pairing code.
               Enter the Hub address and that code here.
             </p>
             <form id="pairForm" class="pairForm" novalidate>

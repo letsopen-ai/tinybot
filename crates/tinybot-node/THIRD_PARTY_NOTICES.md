@@ -1,6 +1,6 @@
-# tinyBot third-party notices
+# tinybots third-party notices
 
-tinyBot is licensed under the MIT License. This desktop node embeds the components and assets listed below, including the bundled screen driver and font.
+tinybots is licensed under the MIT License. This desktop node embeds the components and assets listed below, including the bundled screen driver and font.
 
 ## Bundled screen driver
 

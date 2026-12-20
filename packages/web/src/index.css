@@ -175,19 +175,30 @@ nav button,
   gap: 13px;
   margin: 10px 4px 39px;
 }
-.logo {
-  width: 51px;
+.brandMark {
+  flex: none;
+  display: block;
+  border-radius: 15px;
 }
-.word {
-  font-weight: 650;
+.wordmark {
+  font-weight: 750;
   letter-spacing: -1.4px;
-  color: var(--tiny-grey);
   font-size: 26px;
   line-height: 1.15;
+  white-space: nowrap;
 }
-.word b {
-  color: var(--ink);
+.wordmarkTiny {
+  color: var(--wordmark-tiny, var(--ink));
+}
+.wordmarkBots {
+  color: var(--wordmark-bots, #17a673);
   font-weight: 800;
+}
+/* Dark surfaces switch to white "tiny" and electric emerald "bots". */
+[data-scheme="dark"] .wordmark,
+.wordmark.onDark {
+  --wordmark-tiny: #ffffff;
+  --wordmark-bots: #00d64b;
 }
 .identity small {
   margin-top: 4px;
@@ -226,7 +237,7 @@ nav button,
   color: var(--ink);
 }
 .botCard.selected .stamp {
-  background: color-mix(in srgb, var(--bot-accent) 35%, white);
+  box-shadow: 0 0 0 2px #ffffff99;
 }
 .botCard + .botCard {
   margin-top: 12px;
@@ -247,10 +258,7 @@ nav button,
   width: 42px;
   height: 42px;
 }
-.botInfo .stamp svg {
-  width: 25px;
-  height: 25px;
-}
+
 .botRunStatus {
   font-size: 11px;
   font-weight: 750;
@@ -535,11 +543,17 @@ header {
   text-align: left;
 }
 .stamp {
-  background: var(--bot-accent, var(--accent));
   width: 49px;
   height: 49px;
   border-radius: 50%;
-  color: var(--ink);
+  overflow: hidden;
+  box-shadow: inset 0 0 0 1px #1015121f;
+}
+.stamp img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 .bot b {
   font-size: 20px;
@@ -627,6 +641,29 @@ header {
   background: var(--frost);
   color: var(--ink);
   border-radius: 21px 21px 21px 6px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.receiptPose {
+  flex: none;
+  border-radius: 8px;
+}
+.receiptKind {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--secondary);
+  font-size: 11px;
+  font-weight: 750;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.usageAvatar {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  object-fit: cover;
+  vertical-align: -3px;
 }
 .replyContent,
 .replyCard,
@@ -755,6 +792,12 @@ header {
 }
 .suggest {
   margin-top: 14px;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.suggestPose {
+  border-radius: 12px;
 }
 .primary,
 .send,
@@ -847,9 +890,9 @@ header {
   color: #d0d5db;
   margin-top: 3px;
 }
-.doing .tile {
-  color: var(--ink);
-  background: white;
+.doingPose {
+  flex: none;
+  border-radius: 10px;
 }
 .actions .pill {
   flex: 1;
@@ -1034,6 +1077,38 @@ button.active:hover {
 .row .tile {
   width: 38px;
   height: 38px;
+}
+.row .chromeIcon {
+  width: 40px;
+  height: 40px;
+}
+.chromeIcon {
+  flex: none;
+  display: block;
+  border-radius: 22%;
+}
+.categoryHead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.categoryHead .chromeIcon {
+  width: 44px;
+  height: 44px;
+}
+.choiceAvatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex: none;
+}
+.onboardingHero {
+  width: 100%;
+  height: auto;
+  display: block;
+  border-radius: 20px;
+  margin-bottom: 4px;
 }
 .content p {
   color: var(--secondary);
@@ -1387,10 +1462,6 @@ input[type="checkbox"] {
     width: 41px;
     height: 41px;
   }
-  .bot .stamp svg {
-    width: 25px;
-    height: 25px;
-  }
   .bot {
     gap: 9px;
     flex: none;
@@ -1689,6 +1760,14 @@ body {
   text-align: left;
   font-size: 14px;
   font-weight: 750;
+}
+.newBot.routinesEntry {
+  background: var(--paper);
+}
+.newBot .chromeIcon,
+.allComputers .chromeIcon {
+  width: 38px;
+  height: 38px;
 }
 .newBot .tile {
   width: 34px;
@@ -2231,6 +2310,10 @@ ol.mdList {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+.approvalPose {
+  flex: none;
+  border-radius: 8px;
 }
 .approvalHead .grow {
   display: flex;

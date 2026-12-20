@@ -653,8 +653,8 @@ export class FakeLiveServer implements LiveTransport {
     return {
       options: {
         challenge: "fake-registration-challenge",
-        rp: { id: "hub.example.test", name: "tinyBot" },
-        user: { id: "dGlueWJvdC1vd25lcg", name: "tinyBot owner", displayName: "tinyBot owner" },
+        rp: { id: "hub.example.test", name: "tinybots" },
+        user: { id: "dGlueWJvdC1vd25lcg", name: "tinybots owner", displayName: "tinybots owner" },
         pubKeyCredParams: [{ type: "public-key", alg: -7 }],
         timeout: 300_000,
         attestation: "none",

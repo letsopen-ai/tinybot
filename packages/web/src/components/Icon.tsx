@@ -63,21 +63,3 @@ export function Icon({
     </svg>
   );
 }
-
-export function TinyBotMark({ className, size = 56 }: { className?: string; size?: number }) {
-  return (
-    <svg
-      viewBox="0 0 56 56"
-      aria-hidden="true"
-      width={size}
-      height={size}
-      className={className}
-    >
-      <rect width="56" height="56" rx="17" fill="var(--accent)" />
-      <path d="M16 11v21" stroke="currentColor" strokeWidth="6.4" strokeLinecap="round" />
-      <circle cx="28.5" cy="32" r="15.7" fill="currentColor" />
-      <circle cx="28.5" cy="32" r="9.8" fill="white" />
-      <circle cx="28.5" cy="32" r="4.6" fill="var(--accent)" />
-    </svg>
-  );
-}

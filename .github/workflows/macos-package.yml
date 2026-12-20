@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   package:
-    name: Build and self-check tinyBot.app (Apple silicon)
+    name: Build and self-check tinybots.app (Apple silicon)
     runs-on: macos-15
     steps:
       - name: Checkout
@@ -43,13 +43,13 @@ jobs:
         with:
           node-version: 22
 
-      - name: Build ad-hoc tinyBot.app and dmg with the pinned cua-driver
+      - name: Build ad-hoc tinybots.app and dmg with the pinned cua-driver
         run: pnpm run package:macos
 
       - name: Upload dmg (short-lived artifact)
         uses: actions/upload-artifact@v4
         with:
-          name: tinyBot-macos-arm64-dmg
+          name: tinybots-macos-arm64-dmg
           path: target/release/bundle/dmg/*.dmg
           retention-days: 7
           if-no-files-found: error

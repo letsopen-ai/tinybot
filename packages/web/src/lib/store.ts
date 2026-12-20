@@ -332,7 +332,7 @@ function chooseForTask(
     }
     const tools = cli ? "Local agent CLI" : folder ? "Files" : "Screen";
     return {
-      error: `Enable ${tools} in the tinyBot desktop app on ${machine.name} first. Nothing ran.`,
+      error: `Enable ${tools} in the tinybots desktop app on ${machine.name} first. Nothing ran.`,
     };
   };
 

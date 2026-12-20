@@ -3,6 +3,7 @@ import type { ApiApproval, ApiApprovalDecision } from "@tinybot/protocol";
 import { Button } from "@/components/ui/button";
 import { useAppStore } from "@/lib/AppContext";
 import { isWaitingApproval } from "@/lib/approvals";
+import { Pose } from "./Art";
 import { Icon } from "./Icon";
 
 const PREVIEW_CHARS = 280;
@@ -94,9 +95,7 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
     >
       {pending ? (
         <div className="approvalHead">
-          <span className="tile">
-            <Icon name="link" size={20} />
-          </span>
+          <Pose name="waiting" width={38} className="approvalPose" />
           <span className="grow">
             <small>Approval needed</small>
             <b>

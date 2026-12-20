@@ -1,4 +1,4 @@
-// The tinyBot desktop window. Plain DOM: no framework and no build step.
+// The tinybots desktop window. Plain DOM: no framework and no build step.
 // Every user or bot supplied string is written with textContent, never HTML.
 
 import { createIcon } from "./icons.js";
@@ -39,7 +39,7 @@ function windowCommand(win, command) {
 function bridgeInvoke(win, command, args) {
   const core = win.__TAURI__ && win.__TAURI__.core;
   if (!core || typeof core.invoke !== "function") {
-    return Promise.reject(new Error("The tinyBot desktop bridge is unavailable."));
+    return Promise.reject(new Error("The tinybots desktop bridge is unavailable."));
   }
   return core.invoke(command, args || {});
 }
@@ -61,7 +61,7 @@ function hasPeriod(text) {
 export function createApp(options = {}) {
   const doc = options.doc || (typeof document !== "undefined" ? document : null);
   const win = options.win || (typeof window !== "undefined" ? window : null);
-  if (!doc || !win) throw new Error("tinyBot needs a document and a window.");
+  if (!doc || !win) throw new Error("tinybots needs a document and a window.");
 
   const call = options.invoke || ((command, args) => bridgeInvoke(win, command, args));
   const windowAction = options.invokeWindow || ((command) => windowCommand(win, command));
@@ -354,9 +354,9 @@ export function createApp(options = {}) {
   }
 
   const permissionHintText =
-    "Switch on tinyBot in the list. If it is already on, turn it off and on again.";
+    "Switch on tinybots in the list. If it is already on, turn it off and on again.";
   const permissionReopenHintText =
-    "Switch on tinyBot in the list. If it is already on, reopen tinyBot.";
+    "Switch on tinybots in the list. If it is already on, reopen tinybots.";
 
   function permissionStillOff(kind) {
     const permissions = (state && state.permissions) || {};
@@ -389,7 +389,7 @@ export function createApp(options = {}) {
   }
 
   function reopenButton(focusKey, className = "btn sm quiet", asPanelAction = false) {
-    const button = make("button", className, "Reopen tinyBot");
+    const button = make("button", className, "Reopen tinybots");
     button.type = "button";
     button.dataset.focusKey = focusKey;
     if (asPanelAction) {
@@ -582,7 +582,9 @@ export function createApp(options = {}) {
     setText($("detailTitle"), tileName(key));
     const box = $("detailSwitch");
     box.textContent = "";
-    box.appendChild(createSwitch(key));
+    // AI Agents carries one switch per agent in its detail body instead of a
+    // single group switch in the header.
+    if (key !== "agents") box.appendChild(createSwitch(key));
   }
 
   function addRow(list, name, removeLabel, onRemove, focusKey) {
@@ -735,7 +737,7 @@ export function createApp(options = {}) {
             applyState(updated);
           });
         });
-        const reopen = make("button", "btn sm quiet", "Reopen tinyBot");
+        const reopen = make("button", "btn sm quiet", "Reopen tinybots");
         reopen.type = "button";
         reopen.dataset.focusKey = "reopen-app";
         reopen.addEventListener("click", () => {
@@ -750,7 +752,7 @@ export function createApp(options = {}) {
           make(
             "p",
             "note",
-            "If it still says off after you switch it on, reopen tinyBot."
+            "If it still says off after you switch it on, reopen tinybots."
           )
         );
       }
@@ -812,7 +814,7 @@ export function createApp(options = {}) {
       make(
         "p",
         "note",
-        "tinyBot always blocks its own data folder, which holds its key and these settings."
+        "tinybots always blocks its own data folder, which holds its key and these settings."
       )
     );
     body.appendChild(
@@ -902,24 +904,28 @@ export function createApp(options = {}) {
     );
   }
 
-  function renderAgentDetail(body, key) {
-    const name = tileName(key);
-    const found = key === "codex" ? state && state.codex_found : state && state.claude_found;
-    let lead;
-    if (key === "codex") {
-      lead =
-        "Bots can hand work to Codex on this Mac. It uses your own ChatGPT/Codex subscription and quota; tinyBot never reads or stores your login. Codex works in a folder that isn’t denied and keeps its own sandbox, but can still read files you can read.";
-    } else {
-      lead =
-        "Bots can hand work to Claude on this Mac. It uses your own Claude subscription and quota; tinyBot never reads or stores your login.";
-    }
-    body.appendChild(make("p", "lead", lead));
-    const dl = make("dl", "rows");
+  function agentRow(name, key, found) {
+    const dl = make("dl", "rows agentRows");
     const row = doc.createElement("div");
     row.appendChild(make("dt", "", name));
-    row.appendChild(make("dd", "", found ? "Found on this Mac" : "Not found on this Mac"));
+    const dd = make("dd");
+    dd.appendChild(make("span", "", found ? "Found on this Mac" : "Not found on this Mac"));
+    dd.appendChild(createSwitch(key, name));
+    row.appendChild(dd);
     dl.appendChild(row);
-    body.appendChild(dl);
+    return dl;
+  }
+
+  function renderAgentsDetail(body) {
+    body.appendChild(
+      make(
+        "p",
+        "lead",
+        "Bots can hand work to Codex or Claude on this Mac. Each agent uses your own subscription and quota; tinybots never reads or stores your login. Codex works in a folder that isn’t denied and keeps its own sandbox, but can still read files you can read."
+      )
+    );
+    body.appendChild(agentRow("Codex", "codex", state && state.codex_found));
+    body.appendChild(agentRow("Claude", "claude", state && state.claude_found));
   }
 
   function renderDetail(force) {
@@ -935,7 +941,7 @@ export function createApp(options = {}) {
     if (key === "screen") renderScreenDetail(body);
     else if (key === "files") renderFilesDetail(body);
     else if (key === "commands") renderCommandsDetail(body);
-    else renderAgentDetail(body, key);
+    else renderAgentsDetail(body);
     updateControls();
   }
 
@@ -1278,7 +1284,7 @@ export function createApp(options = {}) {
           });
           applyState(updated);
           $("pairingCode").value = "";
-          showStatusMessage("Paired. tinyBot is connecting now.");
+          showStatusMessage("Paired. tinybots is connecting now.");
         },
         $("pairMessage")
       );
@@ -1290,7 +1296,7 @@ export function createApp(options = {}) {
         const confirmed = await confirmAction({
           title: "Unpair this Mac?",
           message:
-            "This stops tinyBot on this Mac and removes its local credentials. Also remove this Mac in the tinyBot web app; otherwise it will stay listed there.",
+            "This stops tinybots on this Mac and removes its local credentials. Also remove this Mac in the tinybots web app; otherwise it will stay listed there.",
           confirmLabel: "Unpair",
           danger: true,
         });
@@ -1298,7 +1304,7 @@ export function createApp(options = {}) {
         await withBusy(async () => {
           const updated = await call("unpair");
           applyState(updated);
-          showStatusMessage("This Mac is unpaired. Remove it in the tinyBot web app too.");
+          showStatusMessage("This Mac is unpaired. Remove it in the tinybots web app too.");
         });
       })();
     });
