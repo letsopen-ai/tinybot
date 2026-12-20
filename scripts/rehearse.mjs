@@ -76,6 +76,8 @@ let AUTH_PUBLIC_ORIGIN = "";
 let UNSUPPORTED_AUTH_ORIGIN = "";
 const MEMORY_TEXT = "Rehearsal fact: the bot should use metric units.";
 const BOT_NAME = "Sunny";
+const LONG_SESSION_TITLE =
+  "Rehearsal morning checks for the long weekend trip and the weather in Tokyo";
 const MACHINE_NAME = "rehearsal-mac";
 const DEV_VARS_MODE = "rehearsal";
 const DEV_VARS_FILE_NAME = `.dev.vars.${DEV_VARS_MODE}`;
@@ -492,6 +494,27 @@ async function main() {
       .join("; ");
   }
 
+  async function assertHeaderFits(width) {
+    await page.setViewport(width, 844, true);
+    await sleep(150);
+    const info = await page.evaluate(`(() => {
+      const label = document.querySelector('header .bot small');
+      if (!label) return null;
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      return {
+        lines: range.getClientRects().length,
+        label: label.getBoundingClientRect().width,
+        text: label.parentElement.getBoundingClientRect().width,
+        bot: label.closest('.bot').getBoundingClientRect().width,
+        header: document.querySelector('header').getBoundingClientRect().width,
+        height: label.getBoundingClientRect().height,
+        lineHeight: getComputedStyle(label).lineHeight,
+      };
+    })()`);
+    log(`header at ${width}px: ${JSON.stringify(info)}`);
+    assert(info?.lines === 1, `header status at ${width}px should be one line, got ${info?.lines}`);
+  }
   async function shot(name) {
     if (!SCREENSHOTS_DIR) return;
     await page.setViewport(1280, 900, false);
@@ -1240,6 +1263,12 @@ async function main() {
       "routine tokens should appear in usage",
     );
     await shot("09-routine-usage");
+    // Give the routine chat a long title so the sidebar clamp is exercised.
+    const renamed = await api(
+      `/api/bots/${routine.botId}/sessions/${routine.sessionId}`,
+      { method: "PATCH", body: { title: LONG_SESSION_TITLE } },
+    );
+    assert(renamed.status === 200, "the routine session should accept a long title");
     record(
       "7",
       "pass",
@@ -1300,9 +1329,17 @@ async function main() {
     assert(waiting.waiting === "true", "the activity card should be in the waiting state");
     assert(waiting.headline === "Waiting for you", `activity headline was ${waiting.headline}`);
     assert(
-      waiting.header === "Waiting for your approval",
+      waiting.header === "Approval needed",
       `header under the bot name was ${waiting.header}`,
     );
+    await assertHeaderFits(390);
+    await assertHeaderFits(360);
+    if (SCREENSHOTS_DIR) {
+      await page.screenshot(
+        path.join(SCREENSHOTS_DIR, "10f-connector-approval-phone-360.png"),
+      );
+    }
+    await page.setViewport(1280, 900, false);
     assert(waiting.botPill === "Approval needed", `bot card status was ${waiting.botPill}`);
     assert(
       waiting.sessionMark === "Approval needed",
@@ -1322,7 +1359,7 @@ async function main() {
     );
     waiting = await waitingState();
     assert(waiting.headline === "Waiting for you", `reload headline was ${waiting.headline}`);
-    assert(waiting.header === "Waiting for your approval", `reload header was ${waiting.header}`);
+    assert(waiting.header === "Approval needed", `reload header was ${waiting.header}`);
     assert(waiting.sessionMark === "Approval needed", `reload session mark was ${waiting.sessionMark}`);
     await shot("10b-connector-approval-reload");
 
@@ -1345,6 +1382,44 @@ async function main() {
       "the waiting session should stay marked while another chat is open",
     );
     await shot("10c-connector-approval-other-chat");
+
+    await page.clickByAria(`Show all sessions for ${BOT_NAME}`);
+    await page.waitFor(
+      `Array.from(document.querySelectorAll('button')).some((b) => (b.getAttribute('aria-label') || '') === ${JSON.stringify(`Open ${LONG_SESSION_TITLE} with ${BOT_NAME}`)})`,
+      { label: "long routine title in the sidebar", timeout: 10000 },
+    );
+    const rowLayout = await page.evaluate(`(() => {
+      const longTitle = ${JSON.stringify(LONG_SESSION_TITLE)};
+      const buttons = Array.from(document.querySelectorAll('.session'));
+      const routine = buttons.find(
+        (b) => (b.getAttribute('aria-label') || '') === 'Open ' + longTitle + ' with ' + ${JSON.stringify(BOT_NAME)},
+      );
+      const waiting = buttons.find((b) => b.querySelector('.sessionWaiting'));
+      const title = waiting?.querySelector('.sessionTitle');
+      const badge = waiting?.querySelector('.sessionWaiting');
+      const routineTitle = routine?.querySelector('.sessionTitle');
+      const lineHeight = routineTitle
+        ? parseFloat(getComputedStyle(routineTitle).lineHeight)
+        : 0;
+      return {
+        hasRoutineClock: !!routine?.querySelector('.routineMark'),
+        routineLines: routineTitle ? Math.round(routineTitle.getBoundingClientRect().height / lineHeight) : 0,
+        routineClamped: routineTitle ? routineTitle.scrollHeight > routineTitle.clientHeight + 1 : false,
+        badgeBelowTitle:
+          !!(title && badge) &&
+          badge.getBoundingClientRect().top >= title.getBoundingClientRect().bottom - 1,
+        badgeOwnLine:
+          !!(title && badge) &&
+          badge.getBoundingClientRect().left <= title.getBoundingClientRect().left + 1,
+      };
+    })()`);
+    log(`sidebar rows: ${JSON.stringify(rowLayout)}`);
+    assert(rowLayout.hasRoutineClock, "the routine session should keep its clock mark");
+    assert(rowLayout.routineLines === 2, `the long title should use two lines, got ${rowLayout.routineLines}`);
+    assert(rowLayout.routineClamped, "the long title should be clamped with an ellipsis");
+    assert(rowLayout.badgeBelowTitle, "the waiting label should sit under the session title");
+    assert(rowLayout.badgeOwnLine, "the waiting label should start its own line");
+    await shot("10e-connector-approval-sidebar-rows");
 
     if (SCREENSHOTS_DIR) {
       // On a phone the sidebar is hidden, so the same bot and session marks

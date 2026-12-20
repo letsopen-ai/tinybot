@@ -29,7 +29,7 @@ export function Header() {
           <b>
             {bot.name} <Icon name="down" size={17} />
           </b>
-          <small>{waiting ? "Waiting for your approval" : bot.role}</small>
+          <small>{waiting ? "Approval needed" : bot.role}</small>
         </span>
       </button>
       <button

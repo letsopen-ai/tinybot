@@ -570,7 +570,7 @@ describe("live web approval card", () => {
 
     const header = screen.getByRole("button", { name: /Bots and sessions, Sunny/ });
     expect(header.getAttribute("aria-label")).toContain("waiting for your approval");
-    expect(within(header).getByText("Waiting for your approval")).toBeTruthy();
+    expect(within(header).getByText("Approval needed")).toBeTruthy();
 
     const botCard = screen.getByRole("region", { name: "Sunny" });
     expect(within(botCard).getAllByText("Approval needed")).toHaveLength(2);
@@ -823,6 +823,146 @@ describe("live web approval card", () => {
     }
   });
 
+  it("clears an approval answered elsewhere when refresh reads the pending list", async () => {
+    const { server, session } = serverWithBot();
+    server.sessions.set("bot_1", [
+      { ...session, lastOpenedAt: 20 },
+      {
+        id: "sess_elsewhere",
+        botId: "bot_1",
+        title: "Elsewhere",
+        lastOpenedAt: 10,
+        createdAt: 2,
+        updatedAt: 2,
+      },
+    ]);
+    server.messages.set("sess_elsewhere", []);
+    const answered = approval({
+      id: "apr_elsewhere",
+      sessionId: "sess_elsewhere",
+      runId: "run_elsewhere",
+    });
+    server.approvals.set(answered.id, answered);
+
+    const { store } = renderLive(server);
+    await waitReady(store);
+    expect(
+      within(screen.getByRole("region", { name: "Sunny" })).getAllByText("Approval needed"),
+    ).toHaveLength(2);
+
+    // The answer comes from another device and this tab never sees the event.
+    answered.status = "approved";
+    answered.decision = "allow_once";
+    answered.resolvedAt = Date.now();
+    store.refresh();
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("region", { name: "Sunny" })).queryByText("Approval needed"),
+      ).toBeNull(),
+    );
+  });
+
+  it("clears an approval answered between the history and pending reads", async () => {
+    const { server, session } = serverWithBot();
+    server.sessions.set("bot_1", [
+      { ...session, lastOpenedAt: 20 },
+      {
+        id: "sess_between",
+        botId: "bot_1",
+        title: "Between reads",
+        lastOpenedAt: 10,
+        createdAt: 2,
+        updatedAt: 2,
+      },
+    ]);
+    server.messages.set("sess_between", []);
+    const answered = approval({
+      id: "apr_between",
+      sessionId: "sess_between",
+      runId: "run_between",
+    });
+    server.approvals.set(answered.id, answered);
+
+    const { store } = renderLive(server);
+    await waitReady(store);
+    expect(
+      within(screen.getByRole("region", { name: "Sunny" })).getAllByText("Approval needed"),
+    ).toHaveLength(2);
+
+    let answeredDuringRefresh = false;
+    server.beforeHistory = () => {
+      if (answeredDuringRefresh) return;
+      answeredDuringRefresh = true;
+      answered.status = "denied";
+      answered.decision = "deny";
+      answered.resolvedAt = Date.now();
+      server.emit(
+        "bot_1",
+        {
+          type: "approval.resolved",
+          sessionId: "sess_between",
+          runId: answered.runId,
+          approval: { ...answered },
+        },
+        false,
+      );
+    };
+    const historyCalls = server.calls.filter((call) => call.method === "getHistory").length;
+    store.refresh();
+    await waitFor(() => expect(answeredDuringRefresh).toBe(true));
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("region", { name: "Sunny" })).queryByText("Approval needed"),
+      ).toBeNull(),
+    );
+    const historyCallsAfter = server.calls.filter((call) => call.method === "getHistory").length;
+    expect(historyCallsAfter).toBeGreaterThan(historyCalls);
+    const methods = server.calls.map((call) => call.method);
+    expect(methods.lastIndexOf("listApprovals")).toBeGreaterThan(methods.lastIndexOf("getHistory"));
+  });
+
+  it("keeps known waiting marks when the pending list cannot be fetched", async () => {
+    const { server, session } = serverWithBot();
+    server.sessions.set("bot_1", [
+      { ...session, lastOpenedAt: 20 },
+      {
+        id: "sess_offline_list",
+        botId: "bot_1",
+        title: "Offline list",
+        lastOpenedAt: 10,
+        createdAt: 2,
+        updatedAt: 2,
+      },
+    ]);
+    server.messages.set("sess_offline_list", []);
+    server.approvals.set(
+      "apr_offline_list",
+      approval({
+        id: "apr_offline_list",
+        sessionId: "sess_offline_list",
+        runId: "run_offline_list",
+      }),
+    );
+
+    const { store } = renderLive(server);
+    await waitReady(store);
+    expect(
+      within(screen.getByRole("region", { name: "Sunny" })).getAllByText("Approval needed"),
+    ).toHaveLength(2);
+
+    server.config.failListApprovals = true;
+    const memoryCalls = server.calls.filter((call) => call.method === "getMemories").length;
+    store.refresh();
+    await waitFor(() =>
+      expect(server.calls.filter((call) => call.method === "getMemories").length).toBeGreaterThan(
+        memoryCalls,
+      ),
+    );
+    expect(
+      within(screen.getByRole("region", { name: "Sunny" })).getAllByText("Approval needed"),
+    ).toHaveLength(2);
+  });
+
   it("keeps the waiting task visible while another session is open and returns to its approval in one step", async () => {
     const { server, session } = serverWithBot();
     server.sessions.set("bot_1", [
@@ -854,7 +994,7 @@ describe("live web approval card", () => {
     expect(within(activity).getByText("Waiting for you")).toBeTruthy();
     expect(within(activity).getByText("Task from Hello")).toBeTruthy();
     const header = screen.getByRole("button", { name: /Bots and sessions, Sunny/ });
-    expect(within(header).getByText("Waiting for your approval")).toBeTruthy();
+    expect(within(header).getByText("Approval needed")).toBeTruthy();
     expect(within(botCard).getAllByText("Approval needed")).toHaveLength(2);
     const waitingRow = within(botCard).getByRole("button", { name: /Open Hello with Sunny/ });
     expect(waitingRow.getAttribute("aria-label")).toContain("approval needed");

@@ -112,7 +112,11 @@ export class FakeLiveServer implements LiveTransport {
     failRunRoutine: null as string | null,
     failPasskey: false,
     passkeyAvailableError: null as number | null,
+    failListApprovals: false,
   };
+
+  /** Runs before getHistory takes its snapshot, for ordering tests. */
+  beforeHistory: ((botId: string, sessionId: string) => void) | null = null;
 
   private id(prefix: string): string {
     this.counter += 1;
@@ -253,6 +257,7 @@ export class FakeLiveServer implements LiveTransport {
   async getHistory(botId: string, sessionId: string): Promise<ApiHistory> {
     this.record("getHistory", botId, sessionId);
     this.requireAuth();
+    this.beforeHistory?.(botId, sessionId);
     const session = (this.sessions.get(botId) ?? []).find((item) => item.id === sessionId);
     if (!session) throw new LiveApiError(404, "session_not_found", "session not found");
     const activeRun = this.activeRuns.get(botId) ?? null;
@@ -270,7 +275,7 @@ export class FakeLiveServer implements LiveTransport {
         ...(event.replaced ? { replaced: event.replaced } : {}),
         at: event.at,
       }));
-    return {
+    const history: ApiHistory = {
       session,
       messages: (this.messages.get(sessionId) ?? []).slice(),
       activeRun: activeRun
@@ -285,6 +290,7 @@ export class FakeLiveServer implements LiveTransport {
         .filter((approval) => approval.sessionId === sessionId && approval.botId === botId)
         .sort((a, b) => a.createdAt - b.createdAt),
     };
+    return history;
   }
 
   emit(
@@ -985,6 +991,9 @@ export class FakeLiveServer implements LiveTransport {
   ): Promise<{ approvals: ApiApproval[] }> {
     this.record("listApprovals", botId, status);
     this.requireAuth();
+    if (this.config.failListApprovals) {
+      throw new LiveApiError(503, "approvals_unavailable", "approval list unavailable");
+    }
     return {
       approvals: [...this.approvals.values()]
         .filter(

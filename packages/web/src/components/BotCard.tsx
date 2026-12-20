@@ -84,8 +84,10 @@ export function BotCard({ bot }: { bot: Bot }) {
               onPress={() => store.selectSession(session.id)}
             >
               <Icon name="chat" size={18} />
-              <span className="grow">{session.title}</span>
-              {waiting ? <small className="sessionWaiting">Approval needed</small> : null}
+              <span className="grow sessionText">
+                <span className="sessionTitle">{session.title}</span>
+                {waiting ? <small className="sessionWaiting">Approval needed</small> : null}
+              </span>
               {routineSessions.has(session.id) ? (
                 <span className="routineMark" role="img" aria-label="Routine chat">
                   <Icon name="clock" size={14} />
