@@ -34,6 +34,17 @@ pub struct AuditRecord {
     pub error: Option<String>,
 }
 
+/// One display row after consecutive identical actions are merged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergedActivity {
+    pub timestamp: u64,
+    pub bot: String,
+    pub tool: String,
+    pub result: String,
+    pub error: Option<String>,
+    pub count: usize,
+}
+
 /// Per-tool allowlist for argument fields that are safe to keep in the local
 /// audit log. Values that are content rather than metadata are reduced to a
 /// length or count; fields not listed here keep only their name.
@@ -415,6 +426,59 @@ pub fn status_label(status: ResultStatus) -> &'static str {
         ResultStatus::Cancelled => "cancelled",
         ResultStatus::Timeout => "timeout",
     }
+}
+
+/// A safe key that keeps different files, commands and agent tasks apart while
+/// letting repeated screen actions merge. It is never displayed.
+fn activity_merge_detail(record: &AuditRecord) -> String {
+    if is_known_screen_tool(&record.tool) {
+        String::new()
+    } else {
+        record.argument_summary.clone()
+    }
+}
+
+/// Collapses consecutive rows with the same bot, visible action, detail and
+/// result. Repeated screen work merges; blocked, failed and different native
+/// calls stay separate. The newest row supplies the time, and the limit is
+/// applied only after merging.
+pub fn merge_activity(records: Vec<AuditRecord>, limit: usize) -> Vec<MergedActivity> {
+    let mut records = records;
+    records.sort_by_key(|record| std::cmp::Reverse(record.timestamp));
+    let mut merged: Vec<MergedActivity> = Vec::new();
+    let mut last_key: Option<(String, String, String, Option<String>, String)> = None;
+    for record in records {
+        let action = if is_known_screen_tool(&record.tool) {
+            "screen".to_string()
+        } else {
+            record.tool.clone()
+        };
+        let detail = activity_merge_detail(&record);
+        let key = (
+            record.bot.clone(),
+            action,
+            record.result.clone(),
+            record.error.clone(),
+            detail,
+        );
+        if last_key.as_ref() == Some(&key)
+            && let Some(row) = merged.last_mut()
+        {
+            row.count += 1;
+            continue;
+        }
+        last_key = Some(key);
+        merged.push(MergedActivity {
+            timestamp: record.timestamp,
+            bot: record.bot,
+            tool: record.tool,
+            result: record.result,
+            error: record.error,
+            count: 1,
+        });
+    }
+    merged.truncate(limit);
+    merged
 }
 
 struct AuditCache {
@@ -831,6 +895,91 @@ mod tests {
                 & 0o777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    fn activity_record(
+        timestamp: u64,
+        bot: &str,
+        tool: &str,
+        result: &str,
+        argument_summary: &str,
+        error: Option<&str>,
+    ) -> AuditRecord {
+        AuditRecord {
+            timestamp,
+            bot: bot.to_string(),
+            origin: Origin::Chat,
+            call_id: format!("call_{timestamp}"),
+            tool: tool.to_string(),
+            argument_summary: argument_summary.to_string(),
+            local_decision: "allow".to_string(),
+            result: result.to_string(),
+            duration_ms: 1,
+            error: error.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn merge_activity_collapses_consecutive_screen_work_and_keeps_details() {
+        let records = vec![
+            activity_record(50, "Atlas", "click", "ok", "{\"x\":1}", None),
+            activity_record(49, "Atlas", "screenshot", "ok", "{}", None),
+            activity_record(48, "Atlas", "type_text", "ok", "{\"text_chars\":4}", None),
+            activity_record(47, "Atlas", "fs_read", "ok", "{\"path\":\"~/a.txt\"}", None),
+            activity_record(46, "Atlas", "fs_read", "ok", "{\"path\":\"~/b.txt\"}", None),
+            activity_record(
+                45,
+                "Atlas",
+                "run_exec",
+                "rejected_local",
+                "{\"cmd\":\"rm\"}",
+                Some("blocked"),
+            ),
+            activity_record(44, "Atlas", "run_exec", "ok", "{\"cmd\":\"rm\"}", None),
+        ];
+        let merged = merge_activity(records, 200);
+        assert_eq!(merged.len(), 5);
+        assert_eq!(merged[0].tool, "click");
+        assert_eq!(merged[0].count, 3);
+        assert_eq!(merged[0].timestamp, 50);
+        assert_eq!(merged[1].tool, "fs_read");
+        assert_eq!(merged[1].count, 1);
+        assert_eq!(merged[2].tool, "fs_read");
+        assert_eq!(merged[2].count, 1);
+        assert_eq!(merged[3].result, "rejected_local");
+        assert_eq!(merged[3].count, 1);
+        assert_eq!(merged[4].result, "ok");
+        assert_eq!(merged[4].count, 1);
+    }
+
+    #[test]
+    fn merge_activity_keeps_different_files_and_commands_apart() {
+        let records = vec![
+            activity_record(40, "Atlas", "fs_read", "ok", "{\"path\":\"~/a.txt\"}", None),
+            activity_record(39, "Atlas", "fs_read", "ok", "{\"path\":\"~/b.txt\"}", None),
+            activity_record(38, "Atlas", "run_exec", "ok", "{\"cmd\":\"ls\"}", None),
+            activity_record(37, "Atlas", "run_exec", "ok", "{\"cmd\":\"git\"}", None),
+        ];
+        let merged = merge_activity(records, 200);
+        assert_eq!(merged.len(), 4);
+        assert!(merged.iter().all(|row| row.count == 1));
+    }
+
+    #[test]
+    fn merge_activity_resets_on_a_different_row_and_applies_the_limit_afterwards() {
+        let records = vec![
+            activity_record(9, "Atlas", "click", "ok", "{}", None),
+            activity_record(8, "Atlas", "click", "ok", "{}", None),
+            activity_record(7, "Nova", "click", "ok", "{}", None),
+            activity_record(6, "Nova", "click", "ok", "{}", None),
+            activity_record(5, "Nova", "click", "ok", "{}", None),
+        ];
+        let merged = merge_activity(records, 2);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].bot, "Atlas");
+        assert_eq!(merged[0].count, 2);
+        assert_eq!(merged[1].bot, "Nova");
+        assert_eq!(merged[1].count, 3);
     }
 
     #[test]

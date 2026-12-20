@@ -32,7 +32,7 @@ afterEach(() => {
   document.head.innerHTML = "";
 });
 
-function setup(initialState, initialActivity = []) {
+function setup(initialState, initialActivity = [], options = {}) {
   const parsed = new DOMParser().parseFromString(html, "text/html");
   document.head.innerHTML = parsed.head.innerHTML;
   document.body.innerHTML = parsed.body.innerHTML;
@@ -82,13 +82,19 @@ function setup(initialState, initialActivity = []) {
         return state;
     }
   });
-  const app = createApp({ doc: document, win: window, invoke });
+  const app = createApp({
+    doc: document,
+    win: window,
+    invoke,
+    invokeWindow: options.invokeWindow,
+  });
   running.push(app);
   app.start();
   return {
     app,
     calls,
     invoke,
+    invokeWindow: options.invokeWindow,
     setState(next) {
       state = next;
     },
@@ -112,6 +118,45 @@ describe("desktop window", () => {
     expect(document.getElementById("tile-codex-state").textContent).toBe("Off");
     expect(document.getElementById("activity").textContent).toContain("Nothing yet.");
     expect(document.getElementById("panelActions").textContent).toContain("Stop all bots");
+  });
+
+  it("moves the window from the panel and stage but not from controls", async () => {
+    const invokeWindow = vi.fn(async () => {});
+    setup(snapshot(), [], { invokeWindow });
+    await tick();
+    const headline = document.getElementById("panelHeadline");
+    headline.dispatchEvent(
+      new MouseEvent("mousedown", { bubbles: true, button: 0, detail: 1, clientX: 120, clientY: 120 })
+    );
+    expect(invokeWindow).toHaveBeenCalledWith("start_dragging");
+
+    invokeWindow.mockClear();
+    document.getElementById("tile-files").dispatchEvent(
+      new MouseEvent("mousedown", { bubbles: true, button: 0, detail: 1, clientX: 120, clientY: 120 })
+    );
+    expect(invokeWindow).not.toHaveBeenCalled();
+
+    invokeWindow.mockClear();
+    document.getElementById("activity").dispatchEvent(
+      new MouseEvent("mousedown", { bubbles: true, button: 0, detail: 1, clientX: 120, clientY: 320 })
+    );
+    expect(invokeWindow).not.toHaveBeenCalled();
+  });
+
+  it("zooms on a top-band double-click only", async () => {
+    const invokeWindow = vi.fn(async () => {});
+    setup(snapshot(), [], { invokeWindow });
+    await tick();
+    document.getElementById("stageScroll").dispatchEvent(
+      new MouseEvent("dblclick", { bubbles: true, button: 0, clientX: 500, clientY: 10 })
+    );
+    expect(invokeWindow).toHaveBeenCalledWith("internal_toggle_maximize");
+
+    invokeWindow.mockClear();
+    document.getElementById("panelHeadline").dispatchEvent(
+      new MouseEvent("dblclick", { bubbles: true, button: 0, clientX: 120, clientY: 120 })
+    );
+    expect(invokeWindow).not.toHaveBeenCalled();
   });
 
   it("opens a detail view from the keyboard and returns focus to its tile on back", async () => {
@@ -226,6 +271,7 @@ describe("desktop window", () => {
         tool: "screenshot",
         result: "ok",
         error: null,
+        count: 4,
       },
     ]);
     await app.refresh();
@@ -233,7 +279,7 @@ describe("desktop window", () => {
     const activity = document.getElementById("activity");
     expect(activity.textContent).toContain("Ran a command");
     expect(activity.textContent).toContain("Atlas, stopped by you");
-    expect(activity.textContent).toContain("Used the screen");
+    expect(activity.textContent).toContain("Used the screen · 4 times");
     expect(document.getElementById("activityTitle").textContent).toBe(
       "What they did today"
     );

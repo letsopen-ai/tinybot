@@ -74,6 +74,89 @@ const SCREEN_TOOLS = new Set([
   "set_agent_cursor_badge",
 ]);
 
+const INTERACTIVE_TAGS = new Set([
+  "A",
+  "AUDIO",
+  "BUTTON",
+  "INPUT",
+  "LABEL",
+  "OPTION",
+  "SELECT",
+  "SUMMARY",
+  "TEXTAREA",
+  "VIDEO",
+]);
+
+const INTERACTIVE_ROLES = new Set([
+  "button",
+  "checkbox",
+  "combobox",
+  "gridcell",
+  "link",
+  "listbox",
+  "menuitem",
+  "menuitemcheckbox",
+  "menuitemradio",
+  "option",
+  "radio",
+  "searchbox",
+  "slider",
+  "spinbutton",
+  "switch",
+  "tab",
+  "textbox",
+]);
+
+function isInteractiveElement(el) {
+  if (!el || el.nodeType !== 1) return false;
+  if (INTERACTIVE_TAGS.has(el.tagName)) return true;
+  if (el.isContentEditable) return true;
+  const editable = el.getAttribute("contenteditable");
+  if (editable !== null && editable !== "false") return true;
+  const tabindex = el.getAttribute("tabindex");
+  if (tabindex !== null && tabindex !== "-1") return true;
+  const role = el.getAttribute("role");
+  return Boolean(role && INTERACTIVE_ROLES.has(role));
+}
+
+function isScrollbarPoint(el, point) {
+  if (!point || typeof point.clientX !== "number" || typeof point.clientY !== "number") {
+    return false;
+  }
+  if (typeof el.getBoundingClientRect !== "function") return false;
+  const vertical = el.scrollHeight > el.clientHeight;
+  const horizontal = el.scrollWidth > el.clientWidth;
+  if (!vertical && !horizontal) return false;
+  const rect = el.getBoundingClientRect();
+  if (!rect || !rect.width || !rect.height) return false;
+  const x = point.clientX - rect.left;
+  const y = point.clientY - rect.top;
+  if (vertical && x >= el.clientWidth) return true;
+  if (horizontal && y >= el.clientHeight) return true;
+  // macOS uses overlay scrollbars that sit inside the element's client box.
+  // Keep the narrow right/bottom edge clear so the thumb stays usable.
+  if (vertical && rect.width - el.clientWidth <= 0 && x >= rect.width - 16) return true;
+  if (horizontal && rect.height - el.clientHeight <= 0 && y >= rect.height - 16) return true;
+  return false;
+}
+
+/**
+ * Whether a pointer-down on this target may move the window. Interactive
+ * controls and anything marked `data-window-drag="false"` always win over a
+ * draggable ancestor; scrollbar hits never start a drag.
+ */
+export function canStartWindowDrag(target, point) {
+  let el = target;
+  if (el && el.nodeType !== 1) el = el.parentElement;
+  for (; el; el = el.parentElement) {
+    if (isInteractiveElement(el)) return false;
+    const flag = el.dataset ? el.dataset.windowDrag : undefined;
+    if (flag === "false") return false;
+    if (flag === "true") return !isScrollbarPoint(el, point);
+  }
+  return false;
+}
+
 const TOOL_WORDS = {
   fs_list: { label: "Listed a folder", icon: "folder" },
   fs_read: { label: "Read a file", icon: "folder" },
@@ -418,6 +501,12 @@ export function activityIcon(tool) {
   if (TOOL_WORDS[raw]) return TOOL_WORDS[raw].icon;
   if (SCREEN_TOOLS.has(raw)) return "screen";
   return "clock";
+}
+
+export function activityRowTitle(item) {
+  const label = activityLabel(item && item.tool);
+  const count = Number(item && item.count) || 1;
+  return count > 1 ? `${label} · ${count} times` : label;
 }
 
 export function activityReason(item) {

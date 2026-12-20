@@ -17,7 +17,7 @@ use serde::Serialize;
 use tinybot_protocol::Platform;
 
 use crate::NODE_VERSION;
-use crate::audit::{AuditLog, AuditRecord};
+use crate::audit::AuditLog;
 use crate::autostart::{Autostart, system_autostart};
 use crate::client::NodeMetrics;
 use crate::clock::{Clock, SystemClock};
@@ -168,6 +168,7 @@ pub struct ActivityItem {
     pub tool: String,
     pub result: String,
     pub error: Option<String>,
+    pub count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -757,9 +758,12 @@ impl DesktopApp {
     pub fn recent_activity(&self) -> Result<Vec<ActivityItem>, String> {
         let records = self
             .audit
-            .recent(ACTIVITY_LIMIT)
+            .read_all()
             .map_err(|err| format!("Could not read recent activity: {err}"))?;
-        Ok(records.into_iter().map(activity_item).collect())
+        Ok(crate::audit::merge_activity(records, ACTIVITY_LIMIT)
+            .into_iter()
+            .map(activity_item)
+            .collect())
     }
 
     pub fn about(&self) -> AboutInfo {
@@ -1013,13 +1017,14 @@ struct SettingsView {
     error: Option<String>,
 }
 
-fn activity_item(record: AuditRecord) -> ActivityItem {
+fn activity_item(record: crate::audit::MergedActivity) -> ActivityItem {
     ActivityItem {
         timestamp_ms: record.timestamp,
         bot: record.bot,
         tool: record.tool,
         result: record.result,
         error: record.error,
+        count: record.count,
     }
 }
 

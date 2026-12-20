@@ -3,9 +3,11 @@ import {
   activityBotLine,
   activityGroups,
   activityView,
+  canStartWindowDrag,
   activityIcon,
   activityLabel,
   activityReason,
+  activityRowTitle,
   dayLabel,
   joinNames,
   missingScreenPermissions,
@@ -252,6 +254,128 @@ describe("left panel state", () => {
   });
 });
 
+describe("window drag targets", () => {
+  it("drags the panel and tile gaps but not controls", () => {
+    const aside = document.createElement("aside");
+    aside.dataset.windowDrag = "true";
+    const headline = document.createElement("h1");
+    headline.textContent = "Bots can use this Mac.";
+    aside.appendChild(headline);
+    expect(canStartWindowDrag(headline)).toBe(true);
+
+    const button = document.createElement("button");
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    svg.appendChild(path);
+    button.appendChild(svg);
+    aside.appendChild(button);
+    expect(canStartWindowDrag(path)).toBe(false);
+
+    const tiles = document.createElement("div");
+    tiles.dataset.windowDrag = "true";
+    const tile = document.createElement("button");
+    tile.textContent = "Screen";
+    tiles.appendChild(tile);
+    expect(canStartWindowDrag(tiles)).toBe(true);
+    expect(canStartWindowDrag(tile)).toBe(false);
+
+    const input = document.createElement("input");
+    tiles.appendChild(input);
+    expect(canStartWindowDrag(input)).toBe(false);
+
+    const roleSwitch = document.createElement("div");
+    roleSwitch.setAttribute("role", "switch");
+    tiles.appendChild(roleSwitch);
+    expect(canStartWindowDrag(roleSwitch)).toBe(false);
+
+    const tabbable = document.createElement("span");
+    tabbable.setAttribute("tabindex", "0");
+    tiles.appendChild(tabbable);
+    expect(canStartWindowDrag(tabbable)).toBe(false);
+
+    const heading = document.createElement("h2");
+    heading.setAttribute("tabindex", "-1");
+    tiles.appendChild(heading);
+    expect(canStartWindowDrag(heading)).toBe(true);
+  });
+
+  it("leaves selectable text, lists and dialog content alone", () => {
+    const stage = document.createElement("div");
+    stage.dataset.windowDrag = "true";
+    const pathText = document.createElement("code");
+    pathText.dataset.windowDrag = "false";
+    pathText.textContent = "~/notes.txt";
+    stage.appendChild(pathText);
+    expect(canStartWindowDrag(pathText)).toBe(false);
+
+    const list = document.createElement("ul");
+    list.dataset.windowDrag = "false";
+    const item = document.createElement("li");
+    item.textContent = "Ran a command";
+    list.appendChild(item);
+    stage.appendChild(list);
+    expect(canStartWindowDrag(item)).toBe(false);
+
+    const dialog = document.createElement("dialog");
+    dialog.dataset.windowDrag = "true";
+    const title = document.createElement("h2");
+    title.textContent = "Unpair this Mac?";
+    const message = document.createElement("p");
+    message.dataset.windowDrag = "false";
+    const cancel = document.createElement("button");
+    dialog.append(title, message, cancel);
+    expect(canStartWindowDrag(title)).toBe(true);
+    expect(canStartWindowDrag(message)).toBe(false);
+    expect(canStartWindowDrag(cancel)).toBe(false);
+  });
+
+  it("never starts a drag on a scrollbar", () => {
+    const scroller = document.createElement("div");
+    scroller.dataset.windowDrag = "true";
+    Object.defineProperties(scroller, {
+      clientWidth: { value: 100, configurable: true },
+      clientHeight: { value: 100, configurable: true },
+      scrollWidth: { value: 100, configurable: true },
+      scrollHeight: { value: 200, configurable: true },
+    });
+    scroller.getBoundingClientRect = () => ({
+      left: 0,
+      top: 0,
+      width: 110,
+      height: 100,
+      right: 110,
+      bottom: 100,
+      x: 0,
+      y: 0,
+      toJSON() {},
+    });
+    expect(canStartWindowDrag(scroller, { clientX: 105, clientY: 50 })).toBe(false);
+    expect(canStartWindowDrag(scroller, { clientX: 50, clientY: 50 })).toBe(true);
+
+    const overlay = document.createElement("div");
+    overlay.dataset.windowDrag = "true";
+    Object.defineProperties(overlay, {
+      clientWidth: { value: 100, configurable: true },
+      clientHeight: { value: 100, configurable: true },
+      scrollWidth: { value: 100, configurable: true },
+      scrollHeight: { value: 200, configurable: true },
+    });
+    overlay.getBoundingClientRect = () => ({
+      left: 0,
+      top: 0,
+      width: 100,
+      height: 100,
+      right: 100,
+      bottom: 100,
+      x: 0,
+      y: 0,
+      toJSON() {},
+    });
+    expect(canStartWindowDrag(overlay, { clientX: 95, clientY: 50 })).toBe(false);
+    expect(canStartWindowDrag(overlay, { clientX: 50, clientY: 50 })).toBe(true);
+  });
+});
+
 describe("tiles", () => {
   it("uses plain status text", () => {
     expect(tileStatus(snapshot(), "files")).toBe("2 blocked");
@@ -345,6 +469,18 @@ describe("activity wording", () => {
     expect(activityIcon("run_exec")).toBe("cli");
     expect(activityIcon("screenshot")).toBe("screen");
     expect(activityIcon("mystery_tool")).toBe("clock");
+  });
+
+  it("shows a count on merged rows", () => {
+    expect(activityRowTitle({ tool: "screenshot", count: 1 })).toBe(
+      "Used the screen"
+    );
+    expect(activityRowTitle({ tool: "screenshot", count: 14 })).toBe(
+      "Used the screen · 14 times"
+    );
+    expect(activityRowTitle({ tool: "mystery_tool", count: 2 })).toBe(
+      "mystery_tool · 2 times"
+    );
   });
 
   it("explains why an action did not run", () => {
