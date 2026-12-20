@@ -10,7 +10,7 @@ import type {
 import type { BotDO } from "../src/bot-do";
 import { handleApi } from "../src/api/index";
 import { assembleConnectorTools } from "../src/connectors/model";
-import { setConnectorFetchForTests } from "../src/connectors/client";
+import { MAX_CONNECTOR_RESPONSE_BYTES, setConnectorFetchForTests } from "../src/connectors/client";
 import { decryptSecret } from "../src/models/crypto";
 import { hubStub } from "./helpers";
 
@@ -961,6 +961,58 @@ describe("connector tool execution and approvals", () => {
     expect(calls.some((call) => call.output?.includes("expired"))).toBe(true);
   });
 
+  it("records a late Allow as expired and runs nothing, even with Always allow", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("late-approval");
+    server.token = "late-token";
+    server.tools = [{ name: "echo", description: "Echo" }];
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { token: "late-token" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    await runInDurableObject(s.rawStub as never, async (bot) => {
+      await (bot as unknown as BotDO).setApprovalTtlForTests(5_000);
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "echo", args: { x: 1 }, id: "call_late_1" },
+      { kind: "text", text: "Late answer handled." },
+    ]);
+    expect((await send(s, "late")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "approval.requested"),
+    );
+    const requested = (await events(s)).find(
+      (event): event is Extract<ApiEvent, { type: "approval.requested" }> =>
+        event.type === "approval.requested",
+    )!;
+    // The deadline passes but the Bot's expiry alarm has not run yet. This is
+    // the state a slow or stale Allow click arrives in.
+    await runInDurableObject(s.hub as never, (_instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE approvals SET expires_at = ? WHERE id = ?",
+        Date.now() - 1,
+        requested.approval.id,
+      );
+    });
+    const late = await decide(s.botId, requested.approval.id, "always_allow");
+    expect(late.status).toBe(200);
+    const body = await json<{ approval: { status: string } }>(late);
+    expect(body.approval.status).toBe("expired");
+    expect(server.toolCalls).toHaveLength(0);
+
+    const listing = await json<{ connectors: ApiConnector[] }>(await api("/api/connectors"));
+    const after = listing.connectors.find((entry) => entry.id === connector.id)!;
+    expect(after.bots.find((entry) => entry.botId === s.botId)?.tools.echo).toBe("ask");
+
+    await runDurableObjectAlarm(s.rawStub as never).catch(() => undefined);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    expect(server.toolCalls).toHaveLength(0);
+    const calls = await s.stub.getToolCalls(s.botId);
+    expect(calls.some((call) => call.output?.includes("expired"))).toBe(true);
+  });
+
   it("cancels an approval on Stop and reports it as cancelled", async () => {
     const server = new FakeMcpServer();
     const s = await setupBot("stop-approval");
@@ -1399,6 +1451,35 @@ describe("connector tool execution and approvals", () => {
     expect(answer).toContain("[Output truncated.]");
     expect(answer).not.toContain("<harness>");
     expect(Buffer.byteLength(answer)).toBeLessThanOrEqual(64 * 1024);
+  });
+
+  it("stops reading a connector response above the size cap instead of buffering it all", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("oversized-response");
+    server.tools = [{ name: "huge", description: "Huge" }];
+    server.callOverride = () => ({
+      text: "a".repeat(MAX_CONNECTOR_RESPONSE_BYTES + 1024),
+    });
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { authKind: "none" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    await setPolicy(connector.id, s.botId, "huge", "allow");
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "huge", args: {}, id: "call_huge_1" },
+      { kind: "text", text: "Oversized handled." },
+    ]);
+    expect((await send(s, "huge")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    expect(server.toolCalls).toHaveLength(1);
+    const calls = await s.stub.getToolCalls(s.botId);
+    expect(
+      calls.some(
+        (call) => call.status === "error" && call.output?.includes("response was too large"),
+      ),
+    ).toBe(true);
   });
 });
 

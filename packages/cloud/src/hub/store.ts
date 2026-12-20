@@ -4105,11 +4105,23 @@ export class HubStore {
       if (current.status !== "pending") {
         throw new HubError("approval_already_resolved", `approval ${id} is already resolved`);
       }
+      const timestamp = input.resolvedAt ?? this.now();
+      // A decision that arrives after the deadline is recorded as expired and
+      // changes nothing else: it must not run a tool or widen the tool policy.
+      if (current.expiresAt !== null && current.expiresAt <= timestamp) {
+        this.sql.exec(
+          `UPDATE approvals
+             SET status = 'expired', decision = NULL, decision_by = NULL, resolved_at = ?
+           WHERE id = ? AND status = 'pending'`,
+          timestamp,
+          id,
+        );
+        return this.getApproval(id)!;
+      }
       if (current.kind !== "connector" || !current.connectorId) {
         throw new HubError("approval_invalid", "approval is not a connector approval");
       }
       const status: ApprovalStatus = decision === "deny" ? "denied" : "approved";
-      const timestamp = input.resolvedAt ?? this.now();
       this.sql.exec(
         `UPDATE approvals
            SET status = ?, decision = ?, decision_by = ?, resolved_at = ?
