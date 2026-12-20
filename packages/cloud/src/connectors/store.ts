@@ -638,6 +638,8 @@ export class ConnectorStore {
       status?: ConnectorStatus;
       lastError?: string | null;
       toolsSyncedAt?: number | null;
+      /** Completing a sign-in invalidates older in-flight refreshes. */
+      advanceGeneration?: boolean;
     },
   ): boolean {
     return this.#tx(() => {
@@ -646,6 +648,13 @@ export class ConnectorStore {
         return false;
       }
       this.setConnectorOAuth(id, input);
+      if (input.advanceGeneration) {
+        this.sql.exec(
+          "UPDATE connectors SET oauth_generation = oauth_generation + 1, updated_at = ? WHERE id = ?",
+          this.#now(),
+          id,
+        );
+      }
       return true;
     });
   }

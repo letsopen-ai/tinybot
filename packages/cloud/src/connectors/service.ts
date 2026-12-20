@@ -399,6 +399,7 @@ export class ConnectorService {
       oauthJson,
       encryptedSecret,
       ...(source === "signin" ? { lastError: null } : {}),
+      advanceGeneration: source === "signin",
     });
   }
 

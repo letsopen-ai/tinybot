@@ -53,6 +53,8 @@ class FakeOAuthServer {
   tokenType = "Bearer";
   tokenError: { code: string; status: number } | null = null;
   tokenDelayMs = 0;
+  refreshDelayMs = 0;
+  refreshError: { code: string; status: number } | null = null;
   registrationSecretExpiresAt: number | null = null;
   forbidTool: string | null = null;
   plain403 = false;
@@ -272,6 +274,17 @@ class FakeOAuthServer {
     if (this.tokenDelayMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, this.tokenDelayMs));
     }
+    if (params.get("grant_type") === "refresh_token") {
+      if (this.refreshDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, this.refreshDelayMs));
+      }
+      if (this.refreshError) {
+        return Response.json(
+          { error: this.refreshError.code },
+          { status: this.refreshError.status },
+        );
+      }
+    }
     this.tokenClientSecrets.push(params.get("client_secret"));
     if (this.dcrSecret && this.dcrAuthMethod === "client_secret_basic") {
       const form = (value: string) => new URLSearchParams({ value }).toString().slice("value=".length);
@@ -386,6 +399,15 @@ async function expireStoredAccess(
 
 async function delay(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await delay(10);
+  }
+  throw new Error("condition not met in time");
 }
 
 async function beginFor(
@@ -1408,5 +1430,51 @@ describe("connector sign-in safety and refresh", () => {
     ).connector;
     expect(tested.status).toBe("ready");
     expect(tested.oauth?.needsMoreAccess).toBe(false);
+  });
+
+  it("keeps the completed sign-in tokens when an older refresh lands afterwards", async () => {
+    async function run(
+      refreshError: { code: string; status: number } | null,
+    ): Promise<void> {
+      const { id, hub } = await signedIn();
+      await expireStoredAccess(hub, id);
+      oauthServer.refreshDelayMs = 400;
+      oauthServer.refreshError = refreshError;
+      const refreshing = hub.refreshConnector(id, "https://tinybot.test");
+      await waitFor(() =>
+        oauthServer.tokenRequests.some(
+          (request) => request.get("grant_type") === "refresh_token",
+        ),
+      );
+      const { begin, code } = await beginFor(hub, id);
+      const response = await callback(begin.authorizationUrl, code, {
+        cookie: begin.setCookie.split(";")[0]!,
+      });
+      expect(response.headers.get("location")).toContain("signin=ready");
+      const signInAccess = oauthServer.accessToken;
+      await refreshing;
+      const blob = await storedBlob(hub, id);
+      expect(blob?.accessToken).toBe(signInAccess);
+      const connector = (
+        await json<{ connector: ApiConnector }>(await api(`/api/connectors/${id}`))
+      ).connector;
+      expect(connector.status).toBe("ready");
+      expect(connector.hasSecret).toBe(true);
+      oauthServer.refreshDelayMs = 0;
+      oauthServer.refreshError = null;
+      const bot = await botWithTool(hub, id, "search");
+      const result = await hub.callConnectorTool({
+        connectorId: id,
+        botId: bot.id,
+        runId: "run_after_signin",
+        toolName: "search",
+        arguments: {},
+        callId: nextId("call_after_signin"),
+      });
+      expect(result.ok).toBe(true);
+    }
+
+    await run(null);
+    await run({ code: "invalid_grant", status: 400 });
   });
 });
