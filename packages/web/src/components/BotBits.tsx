@@ -135,7 +135,10 @@ export function StateMascot({
         {
           "--bot-accent": theme.hex,
           width,
-          height: Math.round(width * 1.25),
+          // Emerald poses keep the tall card ratio. Every other theme uses a
+          // square portrait with its state pill below it, so ears, goggles and
+          // headphones are never cropped and the face stays uncovered.
+          height: emerald ? Math.round(width * 1.25) : width + 22,
         } as CSSProperties
       }
     >
