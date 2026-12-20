@@ -1529,13 +1529,14 @@ async function main() {
     await page.fillByAria("Connector name", "OAuth notes");
     await page.fillByAria("Connector address", oauthConnectorUrl);
     await page.clickByText("Add connector", { exact: true });
+    const signInPrefix = "Sign in to rehearsal-mcp.tinybot.";
     await page.waitFor(
-      `document.body.innerText.includes(${JSON.stringify(`Sign in to ${oauthHost}`)})`,
+      `document.body.innerText.includes(${JSON.stringify(signInPrefix)})`,
       { label: "sign-in button", timeout: 20000 },
     );
     await shot("17-connector-sign-in");
 
-    await page.clickByText(`Sign in to ${oauthHost}`, { exact: true });
+    await page.clickByText(signInPrefix, { exact: false });
     await page.waitFor(
       "document.body.innerText.includes('Sign in to tinyBot') && document.body.innerText.includes('Approve')",
       { label: "service sign-in page", timeout: 20000 },

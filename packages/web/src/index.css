@@ -2039,8 +2039,9 @@ ol.mdList {
   grid-column: 2;
   justify-self: start;
   max-width: 100%;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   text-align: center;
 }
 @media (max-width: 620px) {

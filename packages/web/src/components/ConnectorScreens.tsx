@@ -25,6 +25,11 @@ function statusLabel(status: string): string {
   return status === "ready" ? "Ready" : status === "error" ? "Error" : "Not tested";
 }
 
+function shortHost(host: string, max = 24): string {
+  if (host.length <= max) return host;
+  return `${host.slice(0, Math.max(1, max - 1))}…`;
+}
+
 function authLabel(kind: ConnectorAuthKind): string {
   return kind === "none"
     ? "No auth"
@@ -347,7 +352,7 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
   const signInLabel = oauth?.reauthNeeded
     ? "Sign in again"
     : oauth?.signInNeeded
-      ? `Sign in to ${oauth.host}`
+      ? `Sign in to ${shortHost(oauth.host)}`
       : "";
   const signInTitle = oauth?.needsMoreAccess
     ? "More access needed"

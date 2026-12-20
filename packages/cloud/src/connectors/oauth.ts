@@ -353,6 +353,12 @@ function asString(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 
+/** RFC 7591 sends client_secret_expires_at in seconds; store milliseconds. */
+export function normalizeSecretExpiry(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return null;
+  return value < 10_000_000_000 ? value * 1000 : value;
+}
+
 function wellKnownCandidates(mcpUrl: string): string[] {
   const url = new URL(mcpUrl);
   const origin = url.origin;
@@ -630,10 +636,7 @@ export async function registerOAuthClient(
       registration: "dynamic",
       authorizationResponseIssSupported: discovery.authorizationResponseIssSupported,
       redirectUri,
-      clientSecretExpiresAt:
-        typeof body.client_secret_expires_at === "number"
-          ? body.client_secret_expires_at
-          : null,
+      clientSecretExpiresAt: normalizeSecretExpiry(body.client_secret_expires_at),
     },
     clientSecret: asString(body.client_secret),
   };
@@ -665,8 +668,7 @@ export function parseOAuthConfig(raw: string | null): OAuthConfig | null {
       registration,
       authorizationResponseIssSupported: value.authorizationResponseIssSupported === true,
       redirectUri: asString(value.redirectUri),
-      clientSecretExpiresAt:
-        typeof value.clientSecretExpiresAt === "number" ? value.clientSecretExpiresAt : null,
+      clientSecretExpiresAt: normalizeSecretExpiry(value.clientSecretExpiresAt),
       hasTokens: value.hasTokens === true,
       needsMoreAccess: value.needsMoreAccess === true,
     };

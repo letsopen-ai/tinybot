@@ -256,8 +256,9 @@ describe("live web connector sign-in states", () => {
 
     await openConnectors();
     let detail = await add("Sign in service", "sign_in");
-    const signIn = within(detail).getByRole("button", { name: "Sign in to sign-in-service.example.test" });
+    const signIn = within(detail).getByRole("button", { name: /^Sign in to .*…$/ });
     expect(signIn).toBeTruthy();
+    expect(detail.textContent).toContain("sign-in-service.example.test");
     expect(detail.textContent).toContain("Sign-in needed");
     expect(detail.querySelectorAll("button.pill.primary")).toHaveLength(1);
     expect(within(detail).queryByLabelText("Connector name")).toBeNull();

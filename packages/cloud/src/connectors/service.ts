@@ -335,7 +335,13 @@ export class ConnectorService {
           true,
         );
       }
-      const saved = await this.#saveTokens(record, config, next, expectedGeneration);
+      const saved = await this.#saveTokens(
+        record,
+        config,
+        next,
+        expectedGeneration,
+        "refresh",
+      );
       if (!saved) {
         await this.#revokeFreshTokens(config, next);
         throw new OAuthRequestError(
@@ -362,6 +368,7 @@ export class ConnectorService {
     config: OAuthConfig,
     tokens: OAuthTokens,
     expectedGeneration = record.oauthGeneration,
+    source: "refresh" | "signin" = "signin",
   ): Promise<boolean> {
     const blob: OAuthSecretBlob = {
       accessToken: tokens.accessToken,
@@ -372,13 +379,36 @@ export class ConnectorService {
       clientSecret: tokens.clientSecret,
     };
     const encryptedSecret = await encryptSecret(JSON.stringify(blob), this.#masterKey());
-    return this.store.setConnectorOAuthIfGeneration(record.id, expectedGeneration, {
-      oauthJson: serializeOAuthConfig({
+    let oauthJson: string;
+    if (source === "refresh") {
+      // A refresh keeps the current connection state, including any
+      // needs-more-access message, and any newer sign-in configuration.
+      const liveConfig = parseOAuthConfig(this.store.getConnector(record.id)?.oauthJson ?? null);
+      oauthJson = serializeOAuthConfig(
+        liveConfig
+          ? { ...configWithTokens(liveConfig, true) }
+          : { ...configWithTokens(config, true) },
+      );
+    } else {
+      oauthJson = serializeOAuthConfig({
         ...configWithTokens(config, true),
         needsMoreAccess: false,
-      }),
+      });
+    }
+    return this.store.setConnectorOAuthIfGeneration(record.id, expectedGeneration, {
+      oauthJson,
       encryptedSecret,
-      lastError: null,
+      ...(source === "signin" ? { lastError: null } : {}),
+    });
+  }
+
+  #clearNeedsMoreAccess(id: string): void {
+    const live = this.store.getConnector(id);
+    if (!live?.oauth) return;
+    const config = parseOAuthConfig(live.oauthJson);
+    if (!config?.needsMoreAccess) return;
+    this.store.setConnectorOAuth(id, {
+      oauthJson: serializeOAuthConfig({ ...config, needsMoreAccess: false }),
     });
   }
 
@@ -830,6 +860,7 @@ export class ConnectorService {
         status: "ready",
         lastError: null,
       });
+      this.#clearNeedsMoreAccess(id);
     } catch (error) {
       if (error instanceof SignInRequiredError) {
         return this.getConnector(id);
@@ -852,6 +883,7 @@ export class ConnectorService {
             status: "ready",
             lastError: null,
           });
+          this.#clearNeedsMoreAccess(id);
         } catch (retryError) {
           if (retryError instanceof ConnectorClientError && retryError.status === 401) {
             if (this.#unchanged(current)) {
@@ -972,6 +1004,7 @@ export class ConnectorService {
     }
     const redirectUri = callbackUrl(baseUrl);
     const existingConfig = parseOAuthConfig(record.oauthJson);
+    const originalSecret = this.store.getConnectorSecret(record.id);
     const existingBlob = await this.#oauthBlob(record);
     let registration: { config: OAuthConfig; clientSecret: string | null };
     try {
@@ -1054,12 +1087,22 @@ export class ConnectorService {
     const encryptedBlob = nextBlob
       ? await encryptSecret(JSON.stringify(nextBlob), this.#masterKey())
       : null;
-    const generation = this.store.bumpOAuthGeneration(record.id);
+    const live = this.store.getConnector(record.id);
+    if (
+      !live ||
+      !live.oauth ||
+      live.oauthGeneration !== record.oauthGeneration ||
+      live.url !== record.url ||
+      live.authKind !== record.authKind ||
+      this.store.getConnectorSecret(record.id) !== originalSecret
+    ) {
+      throw new HubError("connector_sign_in_changed", "The connector changed. Try again.");
+    }
     this.store.setConnectorOAuth(record.id, {
       oauthJson: serializeOAuthConfig(nextConfig),
       encryptedSecret: encryptedBlob,
-      status: record.status,
-      lastError: record.lastError,
+      status: live.status,
+      lastError: live.lastError,
     });
     this.store.createOAuthState({
       stateHash: begin.stateHash,
@@ -1067,7 +1110,7 @@ export class ConnectorService {
       deviceId,
       connectorId: record.id,
       issuer: begin.issuer,
-      generation,
+      generation: live.oauthGeneration,
       resource: nextConfig.resource,
       encryptedVerifier,
       redirectUri: begin.redirectUri,

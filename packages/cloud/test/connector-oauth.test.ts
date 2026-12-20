@@ -9,6 +9,7 @@ import {
 } from "../src/connectors/oauth";
 import { createExportResponse } from "../src/export/index";
 import { decryptSecret, encryptSecret } from "../src/models/crypto";
+import type { HubDO } from "../src/hub-do";
 import { hubStub } from "./helpers";
 
 const MASTER = ["test", "connector", "master", "key"].join("-");
@@ -1292,5 +1293,120 @@ describe("connector sign-in safety and refresh", () => {
     await expect(discoverOAuth({ connectorUrl: oauthServer.mcpUrl })).rejects.toThrow(
       /Try again/,
     );
+  });
+
+  it("treats client_secret_expires_at as seconds, not milliseconds", async () => {
+    oauthServer.useCimd = false;
+    oauthServer.dcrSecret = "dynamic-secret";
+    oauthServer.registrationSecretExpiresAt = Math.floor(Date.now() / 1000) + 3600;
+    const { id, hub } = await signedIn();
+    await expireStoredAccess(hub, id);
+    oauthServer.tokenRequests = [];
+    await hub.refreshConnector(id, "https://tinybot.test");
+    const connector = (
+      await json<{ connector: ApiConnector }>(await api(`/api/connectors/${id}`))
+    ).connector;
+    expect(oauthServer.registrationCalls).toBe(1);
+    expect((await connectorRow(hub, id))?.oauth_json).not.toBeNull();
+    expect(connector.oauth?.reauthNeeded).toBe(false);
+
+    oauthServer.registrationSecretExpiresAt = Math.floor(Date.now() / 1000) - 3600;
+    oauthServer.tokenError = null;
+    await hub.signOutConnector(id);
+    const past = await signedIn();
+    await expireStoredAccess(past.hub, past.id);
+    await past.hub.refreshConnector(past.id, "https://tinybot.test");
+    expect((await connectorRow(past.hub, past.id))?.oauth_json).toBeNull();
+  });
+
+  it("stops a pending sign-in if the connector changed during discovery", async () => {
+    const { id, hub } = await signedIn();
+    oauthServer.metadataDelayMs = 150;
+    await runInDurableObject(hub, async (instance: HubDO) => {
+      const pending = instance.beginConnectorSignIn(id, "dev_oauth", "https://tinybot.test");
+      await delay(30);
+      await instance.updateConnector(id, {
+        url: "https://mcp.example.test/mcp-alt",
+        authKind: "token",
+        token: "race-winner-token",
+      });
+      const error = await pending.then(
+        () => null,
+        (reason: unknown) => reason,
+      );
+      expect(String(error)).toMatch(/connector changed/i);
+    });
+    const changed = (
+      await json<{ connector: ApiConnector }>(await api(`/api/connectors/${id}`))
+    ).connector;
+    expect(changed.authKind).toBe("token");
+    const blob = await storedBlob(hub, id);
+    expect(blob?.token).toBe("race-winner-token");
+    const row = await connectorRow(hub, id);
+    expect(row?.oauth_json).toBeNull();
+  });
+
+  it("lets an in-flight refresh finish when a sign-in starts, so cancelling keeps a usable connection", async () => {
+    const { id, hub } = await signedIn();
+    const bot = await botWithTool(hub, id, "search");
+    await expireStoredAccess(hub, id);
+    oauthServer.tokenDelayMs = 150;
+    const refreshing = hub.refreshConnector(id, "https://tinybot.test");
+    await delay(20);
+    const pending = hub.beginConnectorSignIn(id, "dev_oauth", "https://tinybot.test");
+    await Promise.allSettled([refreshing, pending]);
+    const connector = (
+      await json<{ connector: ApiConnector }>(await api(`/api/connectors/${id}`))
+    ).connector;
+    expect(connector.hasSecret).toBe(true);
+    const result = await hub.callConnectorTool({
+      connectorId: id,
+      botId: bot.id,
+      runId: "run_after_cancel",
+      toolName: "search",
+      arguments: {},
+      callId: "call_after_cancel",
+    });
+    expect(result.ok).toBe(true);
+    expect(oauthServer.refreshRequests).toBe(1);
+  });
+
+  it("keeps a needs-more-access state through a token refresh and clears it on a successful test", async () => {
+    const { id, hub } = await signedIn();
+    const bot = await botWithTool(hub, id, "search");
+    await hub.setConnectorToolPolicy(id, bot.id, "write_note", "allow");
+    oauthServer.forbidTool = "write_note";
+    await hub.callConnectorTool({
+      connectorId: id,
+      botId: bot.id,
+      runId: "run_scope_refresh",
+      toolName: "write_note",
+      arguments: {},
+      callId: "call_scope_refresh",
+    });
+    await expireStoredAccess(hub, id);
+    const afterRefresh = await hub.callConnectorTool({
+      connectorId: id,
+      botId: bot.id,
+      runId: "run_scope_other",
+      toolName: "search",
+      arguments: {},
+      callId: "call_scope_other",
+    });
+    expect(afterRefresh.ok).toBe(true);
+    const stillNeeds = (
+      await json<{ connector: ApiConnector }>(await api(`/api/connectors/${id}`))
+    ).connector;
+    expect(stillNeeds.status).toBe("error");
+    expect(stillNeeds.oauth?.needsMoreAccess).toBe(true);
+    expect(stillNeeds.lastError).toContain("needs more access");
+
+    oauthServer.forbidTool = null;
+    await hub.refreshConnector(id, "https://tinybot.test");
+    const tested = (
+      await json<{ connector: ApiConnector }>(await api(`/api/connectors/${id}`))
+    ).connector;
+    expect(tested.status).toBe("ready");
+    expect(tested.oauth?.needsMoreAccess).toBe(false);
   });
 });
