@@ -90,6 +90,6 @@ mod tests {
     #[test]
     fn tauri_context_compiles() {
         let context = generate_context();
-        assert_eq!(context.package_info().name, "tinyBot");
+        assert_eq!(context.package_info().name, "tinybots");
     }
 }
