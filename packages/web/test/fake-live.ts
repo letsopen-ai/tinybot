@@ -855,19 +855,32 @@ export class FakeLiveServer implements LiveTransport {
     const host = new URL(connector.url).host;
     if (this.config.connectorOAuth === "unsupported") {
       connector.status = "error";
-      connector.lastError = "This service is not supported yet.";
+      connector.lastError =
+        "This service is not supported yet. Use an access token if the service offers one.";
     } else if (this.config.connectorOAuth === "sign_in") {
       connector.authKind = "oauth";
       connector.status = "untested";
       connector.lastError = null;
       connector.hasSecret = false;
-      connector.oauth = { host, signInNeeded: true, reauthNeeded: false };
+      connector.oauth = {
+        host,
+        signInHost: host,
+        signInNeeded: true,
+        reauthNeeded: false,
+        needsMoreAccess: false,
+      };
     } else if (this.config.connectorOAuth === "reauth") {
       connector.authKind = "oauth";
       connector.status = "error";
       connector.lastError = `Sign in again to ${host}.`;
       connector.hasSecret = false;
-      connector.oauth = { host, signInNeeded: true, reauthNeeded: true };
+      connector.oauth = {
+        host,
+        signInHost: `auth.${host}`,
+        signInNeeded: true,
+        reauthNeeded: true,
+        needsMoreAccess: false,
+      };
     } else if (this.config.connectorTestError) {
       connector.status = "error";
       connector.lastError = this.config.connectorTestError;
@@ -907,7 +920,7 @@ export class FakeLiveServer implements LiveTransport {
     connector.toolsSyncedAt = null;
     connector.tools = [];
     connector.oauth = connector.oauth
-      ? { ...connector.oauth, signInNeeded: true, reauthNeeded: false }
+      ? { ...connector.oauth, signInNeeded: true, reauthNeeded: false, needsMoreAccess: false }
       : connector.oauth;
     connector.updatedAt = Date.now();
     return { connector: structuredClone(connector) };

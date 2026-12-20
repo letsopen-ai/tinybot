@@ -113,9 +113,9 @@ SQLite storage when new code first opens them:
   TABLE ... ADD COLUMN`. The only drop is the optional full-text search table
   `memories_fts`, which is rebuilt from the `memories` table when the trigram
   tokenizer changes or is unavailable. They do not delete chats, bots,
-  memories, routines, machines or connectors. The sign-in migration only adds
-  connector sign-in state; existing no-auth, token and header connector rows
-  keep working unchanged.
+  memories, routines, machines or connectors. The sign-in migrations only add
+  connector sign-in state and a write generation; existing no-auth, token and
+  header connector rows keep working unchanged.
 - Each Bot Durable Object runs `#ensureSchema` in
   `packages/cloud/src/bot-do.ts`. It keeps no schema version table. It creates
   missing tables with `CREATE TABLE IF NOT EXISTS` and tries a short list of

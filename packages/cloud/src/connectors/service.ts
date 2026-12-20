@@ -24,13 +24,17 @@ import { approvalArgumentsMatch } from "./approval";
 import type { ConnectorRecord, ConnectorStore } from "./store";
 import {
   OAuthRequestError,
+  OAuthTokenError,
   OAuthUnsupportedError,
   SignInRequiredError,
   addStepUpScope,
   buildBeginSignIn,
+  callbackUrl,
+  canonicalResource,
   exchangeAuthorizationCode,
   discoverOAuth,
   fetchOAuthChallenge,
+  mergeScopes,
   parseOAuthConfig,
   refreshOAuthTokens,
   registerOAuthClient,
@@ -129,6 +133,17 @@ export function signInAgainMessage(host: string): string {
   return `Sign in again to ${host}.`;
 }
 
+function needsMoreAccessMessage(host: string): string {
+  return `This tool needs more access. Sign in again to ${host} to allow it.`;
+}
+
+function invalidClientError(error: unknown): boolean {
+  return (
+    error instanceof OAuthTokenError &&
+    (error.errorCode === "invalid_client" || error.errorCode === "unauthorized_client")
+  );
+}
+
 async function discoverOAuthForConnector(
   url: string,
   challenge: string | null | undefined,
@@ -178,7 +193,7 @@ export class ConnectorService {
 
   async #authFor(
     record: ConnectorRecord,
-    options: { forceRefresh?: boolean } = {},
+    options: { forceRefresh?: boolean; rejectedToken?: string } = {},
   ): Promise<{ auth: ConnectorAuth; config: OAuthConfig | null; tokens: OAuthTokens | null }> {
     if (record.authKind === "oauth") {
       const config = parseOAuthConfig(record.oauthJson);
@@ -197,7 +212,13 @@ export class ConnectorService {
       if (!needsRefresh) {
         return { auth: { kind: "token", token: tokens.accessToken }, config, tokens };
       }
-      const fresh = await this.#refreshWithLock(record, config, tokens);
+      const fresh = await this.#refreshWithLock(
+        record,
+        config,
+        tokens,
+        record.oauthGeneration,
+        options.rejectedToken,
+      );
       return { auth: { kind: "token", token: fresh.accessToken }, config, tokens: fresh };
     }
     if (record.authKind === "none") {
@@ -240,17 +261,31 @@ export class ConnectorService {
   /**
    * One refresh per connector at a time. Concurrent calls await the same
    * promise, so a rotated refresh token is stored once and never replayed.
+   * A rejected access token can be passed so a second 401 on the same token
+   * reuses the token the first call already refreshed.
    */
   #refreshWithLock(
     record: ConnectorRecord,
     config: OAuthConfig,
     stale: OAuthTokens,
+    expectedGeneration: number,
+    rejectedAccessToken?: string,
   ): Promise<OAuthTokens> {
     const running = this.#refreshes.get(record.id);
     if (running) return running;
     const task = (async () => {
+      const live = this.store.getConnector(record.id);
+      if (!live || !live.oauth || live.oauthGeneration !== expectedGeneration) {
+        throw new OAuthRequestError(
+          "The connector changed during sign-in. Try again.",
+          true,
+        );
+      }
       // Another call may have refreshed while this one waited for the lock.
       const current = tokenSet(await this.#oauthBlob(record));
+      if (current && rejectedAccessToken && current.accessToken !== rejectedAccessToken) {
+        return current;
+      }
       if (
         current &&
         current.accessToken !== stale.accessToken &&
@@ -258,11 +293,19 @@ export class ConnectorService {
       ) {
         return current;
       }
+      const host = connectorHostOnly(live.url);
+      if (
+        config.clientSecretExpiresAt !== null &&
+        config.clientSecretExpiresAt !== undefined &&
+        config.clientSecretExpiresAt > 0 &&
+        config.clientSecretExpiresAt <= Date.now()
+      ) {
+        await this.#dropRegistration(record, expectedGeneration);
+        throw new SignInRequiredError(`Sign in again to ${host}.`);
+      }
       if (!stale.refreshToken) {
-        await this.#markReauth(record, config);
-        throw new SignInRequiredError(
-          `Sign in again to ${connectorHostOnly(record.url)}.`,
-        );
+        await this.#markReauth(record, config, expectedGeneration);
+        throw new SignInRequiredError(`Sign in again to ${host}.`);
       }
       let next: OAuthTokens;
       try {
@@ -277,17 +320,29 @@ export class ConnectorService {
           clientSecret: stale.clientSecret,
         };
       } catch (error) {
-        if (error instanceof OAuthRequestError && !error.transient) {
-          await this.#markReauth(record, config);
-          throw new SignInRequiredError(
-            `Sign in again to ${connectorHostOnly(record.url)}.`,
-          );
+        if (invalidClientError(error)) {
+          await this.#dropRegistration(record, expectedGeneration);
+          throw new SignInRequiredError(`Sign in again to ${host}.`);
         }
-        throw error instanceof Error
-          ? error
-          : new OAuthRequestError("The sign-in could not be refreshed.");
+        if (error instanceof OAuthTokenError && error.errorCode === "invalid_grant") {
+          await this.#markReauth(record, config, expectedGeneration);
+          throw new SignInRequiredError(`Sign in again to ${host}.`);
+        }
+        throw new OAuthRequestError(
+          error instanceof Error
+            ? error.message
+            : "The sign-in could not be refreshed. Try again.",
+          true,
+        );
       }
-      await this.#saveTokens(record, config, next);
+      const saved = await this.#saveTokens(record, config, next, expectedGeneration);
+      if (!saved) {
+        await this.#revokeFreshTokens(config, next);
+        throw new OAuthRequestError(
+          "The connector changed during sign-in. Try again.",
+          true,
+        );
+      }
       return next;
     })();
     this.#refreshes.set(record.id, task);
@@ -306,7 +361,8 @@ export class ConnectorService {
     record: ConnectorRecord,
     config: OAuthConfig,
     tokens: OAuthTokens,
-  ): Promise<void> {
+    expectedGeneration = record.oauthGeneration,
+  ): Promise<boolean> {
     const blob: OAuthSecretBlob = {
       accessToken: tokens.accessToken,
       refreshToken: tokens.refreshToken,
@@ -316,8 +372,11 @@ export class ConnectorService {
       clientSecret: tokens.clientSecret,
     };
     const encryptedSecret = await encryptSecret(JSON.stringify(blob), this.#masterKey());
-    this.store.setConnectorOAuth(record.id, {
-      oauthJson: serializeOAuthConfig(configWithTokens(config, true)),
+    return this.store.setConnectorOAuthIfGeneration(record.id, expectedGeneration, {
+      oauthJson: serializeOAuthConfig({
+        ...configWithTokens(config, true),
+        needsMoreAccess: false,
+      }),
       encryptedSecret,
       lastError: null,
     });
@@ -326,20 +385,84 @@ export class ConnectorService {
   async #markReauth(
     record: ConnectorRecord,
     config: OAuthConfig,
+    expectedGeneration = record.oauthGeneration,
     nextConfig: OAuthConfig = config,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const blob = await this.#oauthBlob(record);
     const host = connectorHostOnly(record.url);
     const kept = blob?.clientSecret
       ? await encryptSecret(JSON.stringify({ clientSecret: blob.clientSecret }), this.#masterKey())
       : null;
-    this.store.setConnectorOAuth(record.id, {
-      oauthJson: serializeOAuthConfig(configWithTokens(nextConfig, false)),
+    return this.store.setConnectorOAuthIfGeneration(record.id, expectedGeneration, {
+      oauthJson: serializeOAuthConfig({
+        ...configWithTokens(nextConfig, false),
+        needsMoreAccess: false,
+      }),
       encryptedSecret: kept,
       status: "error",
       lastError: signInAgainMessage(host),
       toolsSyncedAt: null,
     });
+  }
+
+  async #markNeedsMoreAccess(
+    record: ConnectorRecord,
+    nextConfig: OAuthConfig,
+    expectedGeneration = record.oauthGeneration,
+  ): Promise<boolean> {
+    const host = connectorHostOnly(record.url);
+    return this.store.setConnectorOAuthIfGeneration(record.id, expectedGeneration, {
+      oauthJson: serializeOAuthConfig({
+        ...configWithTokens(nextConfig, true),
+        needsMoreAccess: true,
+      }),
+      status: "error",
+      lastError: needsMoreAccessMessage(host),
+    });
+  }
+
+  async #dropRegistration(
+    record: ConnectorRecord,
+    expectedGeneration = record.oauthGeneration,
+  ): Promise<void> {
+    const dropped = this.store.setConnectorOAuthIfGeneration(record.id, expectedGeneration, {
+      oauthJson: null,
+      encryptedSecret: null,
+      status: "untested",
+      lastError: null,
+      toolsSyncedAt: null,
+    });
+    if (dropped) {
+      this.store.deleteOAuthStates(record.id);
+      this.store.bumpOAuthGeneration(record.id);
+    }
+  }
+
+  async #revokeFreshTokens(config: OAuthConfig, tokens: OAuthTokens): Promise<void> {
+    if (tokens.refreshToken) {
+      await revokeOAuthToken({
+        config,
+        token: tokens.refreshToken,
+        tokenTypeHint: "refresh_token",
+        clientSecret: tokens.clientSecret,
+      });
+    }
+    await revokeOAuthToken({
+      config,
+      token: tokens.accessToken,
+      tokenTypeHint: "access_token",
+      clientSecret: tokens.clientSecret,
+    });
+  }
+
+  #unchanged(record: ConnectorRecord): boolean {
+    const live = this.store.getConnector(record.id);
+    return (
+      !!live &&
+      live.oauth === record.oauth &&
+      live.oauthGeneration === record.oauthGeneration &&
+      live.url === record.url
+    );
   }
 
   #redact(text: string, auth: ConnectorAuth): string {
@@ -373,9 +496,21 @@ export class ConnectorService {
     });
     const oauthConfig = record.oauth ? parseOAuthConfig(record.oauthJson) : null;
     const host = connectorHostOnly(record.url);
+    let signInHost = host;
+    if (oauthConfig) {
+      try {
+        signInHost = new URL(oauthConfig.authorizationEndpoint).host;
+      } catch {
+        signInHost = host;
+      }
+    }
     const hasTokens = oauthConfig?.hasTokens === true;
     const reauthNeeded =
-      record.oauth && record.status === "error" && record.lastError === signInAgainMessage(host);
+      record.oauth &&
+      record.status === "error" &&
+      (record.lastError === signInAgainMessage(host) ||
+        oauthConfig?.needsMoreAccess === true ||
+        record.lastError === needsMoreAccessMessage(host));
     return {
       id: record.id,
       name: record.name,
@@ -391,7 +526,15 @@ export class ConnectorService {
       tools: apiTools,
       bots,
       ...(record.oauth
-        ? { oauth: { host, signInNeeded: !hasTokens, reauthNeeded } }
+        ? {
+            oauth: {
+              host,
+              signInHost,
+              signInNeeded: !hasTokens,
+              reauthNeeded,
+              needsMoreAccess: oauthConfig?.needsMoreAccess === true,
+            },
+          }
         : {}),
     };
   }
@@ -488,17 +631,18 @@ export class ConnectorService {
       patch.authKind === undefined ? current.authKind : normalizeAuthKind(patch.authKind);
     const authKindChanged = authKind !== current.authKind;
     const wantOauth = authKind === "oauth";
-    let oauth = wantOauth;
+    const oauth = wantOauth;
     let oauthJson = current.oauthJson;
     let headerName = current.headerName;
     let encryptedSecret: string | null | undefined = undefined;
     let secretChanged = false;
     let headerNameChanged = false;
+
     if (wantOauth) {
       headerName = null;
-      if (!current.oauth) {
-        encryptedSecret = null;
+      if (!current.oauth || urlChanged) {
         oauthJson = null;
+        encryptedSecret = null;
         secretChanged = true;
       }
     } else if (authKind === "none") {
@@ -549,15 +693,15 @@ export class ConnectorService {
     ) {
       throw new HubError("connector_invalid", "a new secret is required when changing auth");
     }
+
     const authChanged = authKindChanged || secretChanged || headerNameChanged;
-    if (urlChanged && current.oauth) {
+    const mustRevokeStored = current.oauth && (urlChanged || authKindChanged);
+    if (mustRevokeStored) {
       await this.#revokeStoredTokens(current);
     }
-    if (urlChanged && (current.oauth || wantOauth)) {
-      // A token is only ever sent to the resource it was issued for.
-      oauth = true;
-      oauthJson = null;
-      encryptedSecret = null;
+    const invalidateSignIn = mustRevokeStored || (wantOauth && !current.oauth);
+    if (invalidateSignIn) {
+      this.store.bumpOAuthGeneration(id);
     }
     this.store.updateConnector(id, {
       name,
@@ -570,6 +714,9 @@ export class ConnectorService {
       status: urlChanged || authChanged ? "untested" : current.status,
       ...(urlChanged || authChanged ? { lastError: null, toolsSyncedAt: null } : {}),
     });
+    if (invalidateSignIn) {
+      this.store.deleteOAuthStates(id);
+    }
     if (urlChanged || authChanged) {
       this.store.clearConnectorTools(id, "untested");
     }
@@ -620,64 +767,115 @@ export class ConnectorService {
   }
 
   async refreshConnector(id: string, baseUrlInput?: string): Promise<ApiConnector> {
-    const current = this.store.getConnector(id);
+    let current = this.store.getConnector(id);
     if (!current) {
       throw new HubError("connector_not_found", `connector ${id} does not exist`);
     }
+    if (current.oauth && !parseOAuthConfig(current.oauthJson)) {
+      // The address or auth kind changed, or a registration was dropped. Check
+      // the new address again instead of leaving the connector stuck on sign-in.
+      let challenge: string | null;
+      try {
+        challenge = await fetchOAuthChallenge(current.url);
+      } catch (error) {
+        if (this.#unchanged(current)) {
+          this.store.setConnectorStatus(id, {
+            status: "error",
+            lastError: error instanceof Error ? error.message : "The connector could not be reached. Try again.",
+          });
+        }
+        return this.getConnector(id);
+      }
+      if (challenge) {
+        await this.#detectSignIn(
+          current,
+          new ConnectorClientError("oauth_required", "This service asks for sign-in.", {
+            status: 401,
+            challenge,
+          }),
+          baseUrlInput,
+        );
+        return this.getConnector(id);
+      }
+      this.store.bumpOAuthGeneration(id);
+      this.store.updateConnector(id, {
+        authKind: "none",
+        oauth: false,
+        oauthJson: null,
+        encryptedSecret: null,
+        headerName: null,
+        status: "untested",
+        lastError: null,
+        toolsSyncedAt: null,
+      });
+      this.store.deleteOAuthStates(id);
+      current = this.store.getConnector(id)!;
+    }
     let auth: ConnectorAuth = { kind: "none" };
     let config: OAuthConfig | null = null;
+    let tokens: OAuthTokens | null = null;
     try {
       const resolved = await this.#authFor(current);
       auth = resolved.auth;
       config = resolved.config;
+      tokens = resolved.tokens;
       const client = new StreamableHttpMcpClient({
         url: current.url,
         auth,
         deadlineMs: 60_000,
       });
       const listed = await client.listTools({ maxTools: 100 });
-      const tools = sanitizeConnectorTools(listed);
-      this.store.replaceConnectorTools(id, tools, { status: "ready", lastError: null });
+      if (!this.#unchanged(current)) return this.getConnector(id);
+      this.store.replaceConnectorTools(id, sanitizeConnectorTools(listed), {
+        status: "ready",
+        lastError: null,
+      });
     } catch (error) {
       if (error instanceof SignInRequiredError) {
-        // #authFor already marked a failed refresh; a missing first sign-in
-        // stays an ordinary "not connected yet" state with no scary error.
         return this.getConnector(id);
       }
       if (error instanceof ConnectorClientError && error.status === 401 && config) {
         // A 401 was rejected before any tool ran. Refresh once, then retry.
         try {
-          const fresh = await this.#authFor(current, { forceRefresh: true });
+          const fresh = await this.#authFor(current, {
+            forceRefresh: true,
+            ...(tokens ? { rejectedToken: tokens.accessToken } : {}),
+          });
           const retry = new StreamableHttpMcpClient({
             url: current.url,
             auth: fresh.auth,
             deadlineMs: 60_000,
           });
           const listed = await retry.listTools({ maxTools: 100 });
+          if (!this.#unchanged(current)) return this.getConnector(id);
           this.store.replaceConnectorTools(id, sanitizeConnectorTools(listed), {
             status: "ready",
             lastError: null,
           });
         } catch (retryError) {
-          await this.#handleRefreshError(current, retryError, auth);
+          if (retryError instanceof ConnectorClientError && retryError.status === 401) {
+            if (this.#unchanged(current)) {
+              await this.#markReauth(current, config, current.oauthGeneration);
+            }
+          } else {
+            await this.#handleRefreshError(current, retryError, auth);
+          }
         }
       } else if (error instanceof ConnectorClientError && error.status === 403 && config) {
-        if ((error.challenge ?? "").toLowerCase().includes("insufficient_scope")) {
-          const next = addStepUpScope(config, error.challenge);
-          await this.#markReauth(current, config, next);
-        } else {
-          await this.#markReauth(current, config);
+        const next = addStepUpScope(config, error.challenge);
+        if (this.#unchanged(current)) {
+          await this.#markNeedsMoreAccess(current, next, current.oauthGeneration);
         }
       } else if (error instanceof ConnectorClientError && error.status === 401) {
         if (current.authKind === "none") {
           await this.#detectSignIn(current, error, baseUrlInput);
-        } else {
+        } else if (this.#unchanged(current)) {
           this.store.setConnectorStatus(id, {
             status: "error",
             lastError: "The connector server refused the saved access token or header.",
           });
         }
-      } else {
+      } else if (this.#unchanged(current)) {
         const message = truncateText(this.#redact(safeErrorText(error), auth));
         this.store.setConnectorStatus(id, { status: "error", lastError: message });
       }
@@ -691,6 +889,7 @@ export class ConnectorService {
     auth: ConnectorAuth,
   ): Promise<void> {
     if (error instanceof SignInRequiredError) return;
+    if (!this.#unchanged(record)) return;
     if (error instanceof OAuthRequestError) {
       this.store.setConnectorStatus(record.id, {
         status: "error",
@@ -711,10 +910,12 @@ export class ConnectorService {
   ): Promise<void> {
     const baseUrl = this.#baseUrl(baseUrlInput);
     if (!baseUrl) {
-      this.store.setConnectorStatus(record.id, {
-        status: "error",
-        lastError: "Sign-in is available only on the tinyBot HTTPS address.",
-      });
+      if (this.#unchanged(record)) {
+        this.store.setConnectorStatus(record.id, {
+          status: "error",
+          lastError: "Sign-in is available only on the tinyBot HTTPS address.",
+        });
+      }
       return;
     }
     try {
@@ -725,18 +926,26 @@ export class ConnectorService {
             this.#masterKey(),
           )
         : null;
-      this.store.setConnectorOAuth(record.id, {
-        oauthJson: serializeOAuthConfig({ ...registration.config, hasTokens: false }),
-        encryptedSecret,
-        status: "untested",
-        lastError: null,
-        toolsSyncedAt: null,
-      });
-      this.store.clearConnectorTools(record.id, "untested");
+      const saved = this.store.setConnectorOAuthIfGeneration(
+        record.id,
+        record.oauthGeneration,
+        {
+          oauthJson: serializeOAuthConfig({ ...registration.config, hasTokens: false }),
+          encryptedSecret,
+          status: "untested",
+          lastError: null,
+          toolsSyncedAt: null,
+        },
+      );
+      if (saved) {
+        this.store.clearConnectorTools(record.id, "untested");
+        this.store.bumpOAuthGeneration(record.id);
+      }
     } catch (oauthError) {
+      if (!this.#unchanged(record)) return;
       const message =
         oauthError instanceof OAuthUnsupportedError
-          ? oauthError.message
+          ? `${oauthError.message} Use an access token if the service offers one.`
           : "This service needs sign-in, but tinyBot could not check how to connect. Try again.";
       this.store.setConnectorStatus(record.id, {
         status: "error",
@@ -761,55 +970,110 @@ export class ConnectorService {
         "Sign-in needs the tinyBot HTTPS address.",
       );
     }
-    let config = parseOAuthConfig(record.oauthJson);
-    let challenge: string | null = null;
-    if (!config) {
-      challenge = await fetchOAuthChallenge(record.url);
-      if (!challenge) {
+    const redirectUri = callbackUrl(baseUrl);
+    const existingConfig = parseOAuthConfig(record.oauthJson);
+    const existingBlob = await this.#oauthBlob(record);
+    let registration: { config: OAuthConfig; clientSecret: string | null };
+    try {
+      const challenge = await fetchOAuthChallenge(record.url);
+      if (!challenge && !existingConfig) {
         throw new HubError(
           "connector_sign_in_unavailable",
           "This service did not ask for sign-in.",
         );
       }
+      const discovery = await discoverOAuth({
+        connectorUrl: record.url,
+        challenge: challenge ?? null,
+      });
+      if (
+        !discovery.clientMetadataDocumentSupported &&
+        existingConfig?.registration === "dynamic" &&
+        existingConfig.issuer === discovery.authorizationServer &&
+        (existingConfig.redirectUri ?? redirectUri) === redirectUri &&
+        !(
+          existingConfig.clientSecretExpiresAt !== null &&
+          existingConfig.clientSecretExpiresAt !== undefined &&
+          existingConfig.clientSecretExpiresAt > 0 &&
+          existingConfig.clientSecretExpiresAt <= Date.now()
+        )
+      ) {
+        registration = {
+          config: {
+            ...existingConfig,
+            authorizationEndpoint: discovery.authorizationEndpoint,
+            tokenEndpoint: discovery.tokenEndpoint,
+            registrationEndpoint: discovery.registrationEndpoint,
+            revocationEndpoint: discovery.revocationEndpoint,
+            resource: discovery.resource,
+            scope: mergeScopes(existingConfig.scope, discovery.scope),
+            authorizationResponseIssSupported:
+              discovery.authorizationResponseIssSupported,
+            redirectUri,
+          },
+          clientSecret: existingBlob?.clientSecret ?? null,
+        };
+      } else {
+        registration = await registerOAuthClient(discovery, baseUrl);
+      }
+    } catch (error) {
+      if (error instanceof OAuthUnsupportedError) {
+        throw new HubError(
+          "connector_sign_in_unavailable",
+          `${error.message} Use an access token if the service offers one.`,
+        );
+      }
+      if (error instanceof OAuthRequestError) {
+        throw new HubError("connector_sign_in_unavailable", error.message);
+      }
+      throw error;
     }
+    const nextConfig: OAuthConfig = {
+      ...registration.config,
+      scope: mergeScopes(existingConfig?.scope ?? null, registration.config.scope),
+      hasTokens: existingConfig?.hasTokens === true,
+      needsMoreAccess:
+        existingConfig?.hasTokens === true && existingConfig.needsMoreAccess === true,
+    };
     const begin = await buildBeginSignIn({
       connectorId: record.id,
       deviceId,
       connectorUrl: record.url,
       baseUrl,
-      ...(challenge ? { challenge } : {}),
-      config,
+      config: nextConfig,
       now: Date.now(),
     });
     const encryptedVerifier = await encryptSecret(begin.encryptedVerifier, this.#masterKey());
-    if (begin.clientSecret) {
-      const existing = await this.#oauthBlob(record);
-      if (!existing?.clientSecret) {
-        this.store.setConnectorOAuth(record.id, {
-          oauthJson: serializeOAuthConfig(configWithTokens(begin.config, config?.hasTokens === true)),
-          encryptedSecret: await encryptSecret(
-            JSON.stringify({ clientSecret: begin.clientSecret }),
-            this.#masterKey(),
-          ),
-        });
-      }
-    }
+    const nextBlob =
+      registration.clientSecret || existingBlob?.accessToken
+        ? {
+            ...(existingBlob ?? {}),
+            clientSecret: registration.clientSecret,
+          }
+        : null;
+    const encryptedBlob = nextBlob
+      ? await encryptSecret(JSON.stringify(nextBlob), this.#masterKey())
+      : null;
+    const generation = this.store.bumpOAuthGeneration(record.id);
+    this.store.setConnectorOAuth(record.id, {
+      oauthJson: serializeOAuthConfig(nextConfig),
+      encryptedSecret: encryptedBlob,
+      status: record.status,
+      lastError: record.lastError,
+    });
     this.store.createOAuthState({
       stateHash: begin.stateHash,
       bindingHash: begin.bindingHash,
       deviceId,
       connectorId: record.id,
       issuer: begin.issuer,
+      generation,
+      resource: nextConfig.resource,
       encryptedVerifier,
       redirectUri: begin.redirectUri,
       scope: begin.scope,
       createdAt: Date.now(),
       expiresAt: Date.now() + 10 * 60 * 1000,
-    });
-    this.store.setConnectorOAuth(record.id, {
-      oauthJson: serializeOAuthConfig(configWithTokens(begin.config, config?.hasTokens === true)),
-      status: record.status,
-      lastError: record.lastError,
     });
     this.store.deleteExpiredOAuthStates(Date.now());
     return { authorizationUrl: begin.authorizationUrl, setCookie: stateCookie(begin.binding) };
@@ -840,12 +1104,18 @@ export class ConnectorService {
     if ((await sha256Hex(input.binding)) !== state.binding_hash) {
       return { connectorId, outcome: "expired" };
     }
+    if (!this.store.isDeviceActive(state.device_id)) {
+      return { connectorId, outcome: "expired" };
+    }
     const record = this.store.getConnector(connectorId);
-    if (!record || !record.oauth) {
-      return { connectorId: null, outcome: "expired" };
+    if (!record || !record.oauth || record.oauthGeneration !== state.generation) {
+      return { connectorId, outcome: "expired" };
+    }
+    if (state.resource !== canonicalResource(record.url)) {
+      return { connectorId, outcome: "error" };
     }
     const config = parseOAuthConfig(record.oauthJson);
-    if (!config || config.issuer !== state.issuer) {
+    if (!config || config.issuer !== state.issuer || config.resource !== state.resource) {
       return { connectorId, outcome: "error" };
     }
     if (input.iss !== null && input.iss !== state.issuer) {
@@ -871,6 +1141,7 @@ export class ConnectorService {
     }
     const blob = await this.#oauthBlob(record);
     const clientSecret = typeof blob?.clientSecret === "string" ? blob.clientSecret : null;
+    let full: OAuthTokens;
     try {
       const tokens = await exchangeAuthorizationCode({
         config,
@@ -879,19 +1150,20 @@ export class ConnectorService {
         codeVerifier: verifier,
         clientSecret,
       });
-      const full: OAuthTokens = {
+      full = {
         ...tokens,
         refreshToken: tokens.refreshToken,
         clientSecret,
       };
-      await this.#saveTokens(record, config, full);
     } catch {
-      this.store.setConnectorOAuth(record.id, {
-        oauthJson: serializeOAuthConfig(configWithTokens(config, false)),
-        status: "untested",
-        lastError: null,
-      });
+      // A failed new sign-in leaves the connector's existing tokens and state
+      // untouched. A dead registration is dropped on the refresh path.
       return { connectorId, outcome: "error" };
+    }
+    const saved = await this.#saveTokens(record, config, full, state.generation);
+    if (!saved) {
+      await this.#revokeFreshTokens(config, full);
+      return { connectorId, outcome: "expired" };
     }
     const refreshed = await this.refreshConnector(connectorId, input.baseUrl);
     return {
@@ -908,20 +1180,22 @@ export class ConnectorService {
     if (!record.oauth) {
       throw new HubError("connector_invalid", "this connector does not use sign-in");
     }
+    const generation = this.store.bumpOAuthGeneration(id);
+    this.store.deleteOAuthStates(id);
     await this.#revokeStoredTokens(record);
     const config = parseOAuthConfig(record.oauthJson);
     const blob = await this.#oauthBlob(record);
     const kept = blob?.clientSecret
       ? await encryptSecret(JSON.stringify({ clientSecret: blob.clientSecret }), this.#masterKey())
       : null;
-    this.store.setConnectorOAuth(record.id, {
+    const saved = this.store.setConnectorOAuthIfGeneration(id, generation, {
       oauthJson: config ? serializeOAuthConfig(configWithTokens(config, false)) : null,
       encryptedSecret: kept,
       status: "untested",
       lastError: null,
       toolsSyncedAt: null,
     });
-    this.store.clearConnectorTools(record.id, "untested");
+    if (saved) this.store.clearConnectorTools(id, "untested");
     return this.getConnector(id);
   }
 
@@ -1047,6 +1321,11 @@ export class ConnectorService {
         signal: controller.signal,
       });
     };
+    const signInRequired = () => ({
+      ok: false as const,
+      code: "connector_sign_in_required",
+      error: `The owner needs to sign in again to ${host} before this connector can be used. Settings > Connectors has the sign-in button.`,
+    });
     try {
       let result;
       try {
@@ -1060,27 +1339,31 @@ export class ConnectorService {
         ) {
           // 401 means the resource server rejected the token before running.
           // Refresh once and retry this request; nothing else is replayed.
-          const fresh = await this.#authFor(record, { forceRefresh: true });
-          auth = fresh.auth;
-          result = await run(auth);
+          try {
+            const fresh = await this.#authFor(record, {
+              forceRefresh: true,
+              ...(resolved.tokens ? { rejectedToken: resolved.tokens.accessToken } : {}),
+            });
+            auth = fresh.auth;
+            result = await run(auth);
+          } catch (retryError) {
+            if (retryError instanceof ConnectorClientError && retryError.status === 401) {
+              await this.#markReauth(record, resolved.config, record.oauthGeneration);
+              return signInRequired();
+            }
+            throw retryError;
+          }
         } else if (
           error instanceof ConnectorClientError &&
           error.status === 403 &&
           resolved.config !== null
         ) {
-          if ((error.challenge ?? "").toLowerCase().includes("insufficient_scope")) {
-            const next = addStepUpScope(resolved.config, error.challenge);
-            await this.#markReauth(record, resolved.config, next);
-            return {
-              ok: false,
-              code: "connector_sign_in_required",
-              error: `The connector needs more access. The owner can choose Sign in again to ${host} in Settings > Connectors.`,
-            };
-          }
+          const next = addStepUpScope(resolved.config, error.challenge);
+          await this.#markNeedsMoreAccess(record, next, record.oauthGeneration);
           return {
             ok: false,
-            code: "token_refused",
-            error: "The connector server refused the saved access.",
+            code: "connector_sign_in_required",
+            error: `This tool needs more access. The owner can choose Sign in again to ${host} in Settings > Connectors; other tools keep working.`,
           };
         } else {
           throw error;

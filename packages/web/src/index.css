@@ -2038,7 +2038,10 @@ ol.mdList {
 .connectorSignIn .pill {
   grid-column: 2;
   justify-self: start;
-  white-space: nowrap;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
 }
 @media (max-width: 620px) {
   .connectorSignIn .pill {

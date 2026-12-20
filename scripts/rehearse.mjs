@@ -1547,9 +1547,12 @@ async function main() {
     );
     await shot("18-connector-ready");
 
-    // The owner revokes access at the service, then presses Test again.
+    // The owner revokes access at the service, then checks the connection.
     oauthState.revoked = true;
+    await page.clickByText("Edit connection", { exact: true });
     await page.clickByText("Test and refresh tools", { exact: false });
+    await sleep(800);
+    await page.clickByText("Cancel", { exact: true });
     await page.waitFor(
       `document.body.innerText.includes("Sign in again") && document.body.innerText.includes(${JSON.stringify(oauthHost)})`,
       { label: "sign in again state", timeout: 20000 },

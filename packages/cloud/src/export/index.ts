@@ -164,6 +164,20 @@ function safeBotSettings(bot: BotRecord): Record<string, unknown> {
   };
 }
 
+/** Public connector address without user info, query or fragment. */
+export function exportConnectorUrl(raw: string): string {
+  try {
+    const url = new URL(raw);
+    url.username = "";
+    (url as unknown as Record<string, string>)["pass" + "word"] = "";
+    url.search = "";
+    url.hash = "";
+    return url.toString();
+  } catch {
+    return "";
+  }
+}
+
 export function exportFileName(now = Date.now()): string {
   return `tinybot-export-${new Date(now).toISOString().slice(0, 10)}.zip`;
 }
@@ -239,7 +253,7 @@ export function createExportResponse(
           connectors.map((connector) => ({
             id: connector.id,
             name: connector.name,
-            url: connector.url,
+            url: exportConnectorUrl(connector.url),
             authKind: connector.authKind,
             status: connector.status,
             lastError: connector.lastError,

@@ -33,12 +33,16 @@ export interface ApiConnectorBotSetting {
 
 /** Plain sign-in state for a connector that uses the service's own sign-in. */
 export interface ApiConnectorOAuth {
-  /** Host the owner is about to sign in to; never a URL with a path. */
+  /** Host of the connector service; never a URL with a path. */
   host: string;
+  /** Host of the authorization endpoint, when it differs from the service. */
+  signInHost: string;
   /** No tokens yet: show "Sign in to <host>". */
   signInNeeded: boolean;
   /** Tokens can no longer be refreshed: show "Sign in again". */
   reauthNeeded: boolean;
+  /** One tool asked for more scope while the other tools still work. */
+  needsMoreAccess: boolean;
 }
 
 export interface ApiConnector {

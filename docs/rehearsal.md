@@ -138,11 +138,12 @@ servers, and the temporary localhost port).
     offer after a link sign-in, and the explanation shown in a browser without
     WebAuthn.
 12. Add a connector to the fake sign-in endpoint. Check the one **Sign in to
-    <host>** button, the same-tab service page, and the returned connector Ready
-    with its tools. Revoke access at the fake service, check **Sign in again**
-    and the plain message, cancel a sign-in and return to the connector, then
-    add the fake service that offers no supported registration and check
-    **This service is not supported yet.**
+    <host>** button and the separate sign-in-host line, the same-tab service
+    page, and the returned connector Ready with its tools. Revoke access at the
+    fake service, use **Edit connection** to test, check **Sign in again** and
+    the plain message, cancel a sign-in and return to the connector, then add
+    the fake service that offers no supported registration and check the
+    unsupported message and its access-token fallback.
 
 ## Live public MCP servers (opt-in)
 

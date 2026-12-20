@@ -258,18 +258,28 @@ describe("live web connector sign-in states", () => {
     let detail = await add("Sign in service", "sign_in");
     const signIn = within(detail).getByRole("button", { name: "Sign in to sign-in-service.example.test" });
     expect(signIn).toBeTruthy();
+    expect(detail.textContent).toContain("Sign-in needed");
+    expect(detail.querySelectorAll("button.pill.primary")).toHaveLength(1);
+    expect(within(detail).queryByLabelText("Connector name")).toBeNull();
     expect(detail.textContent).not.toMatch(/OAuth|client ID|scope|PKCE/i);
+    await user.click(within(detail).getByRole("button", { name: "Edit connection" }));
+    expect(within(detail).getByLabelText("Connector name")).toBeTruthy();
     await user.click(within(detail).getByRole("button", { name: "Close" }));
     await openConnectors();
 
     detail = await add("Expired service", "reauth");
     expect(within(detail).getByRole("button", { name: "Sign in again" })).toBeTruthy();
     expect(detail.textContent).toContain("can no longer refresh");
+    expect(detail.textContent).toContain("You'll sign in at auth.expired-service.example.test.");
     await user.click(within(detail).getByRole("button", { name: "Close" }));
     await openConnectors();
 
     detail = await add("Unsupported service", "unsupported");
-    expect(within(detail).getByText("This service is not supported yet.")).toBeTruthy();
+    expect(
+      within(detail).getByText(
+        "This service is not supported yet. Use an access token if the service offers one.",
+      ),
+    ).toBeTruthy();
     expect(within(detail).queryByRole("button", { name: /Sign in/ })).toBeNull();
   });
 });

@@ -489,17 +489,22 @@ Remote HTTP MCP connectors are available from **Settings → Connectors**.
    **Header value**. Secrets are encrypted in the Hub and never shown again.
    Leave **No auth** selected when the service should offer its own sign-in.
 3. Click **Add connector**. tinyBot checks the address once. If the service
-   needs sign-in, the connector shows one button, **Sign in to <host>**. Click
-   it; the same tab opens the service's sign-in page, and you return to the
-   same connector, Ready with its tools listed. No client IDs, scopes or
-   protocol settings are needed.
+   needs sign-in, the connector shows one button, **Sign in to <host>**, and,
+   when the service uses a different sign-in host, a line saying **You'll sign
+   in at <auth host>**. Click it; the same tab opens the service's sign-in page,
+   and you return to the same connector, Ready with its tools listed. No client
+   IDs, scopes or protocol settings are needed. **Edit connection** holds the
+   name, address and authentication kind when you need to change them; the
+   normal page stays focused on the sign-in state, tools and bots.
 4. If the service does not need sign-in, it lists up to 100 tools; descriptions
    are shortened to 1 KB. You can still use **Test and refresh tools** at any
    time. If the test fails, a plain message appears at the top of the connector.
    When access can no longer be refreshed, the connector shows **Sign in
-   again**, and the bot tells you in the chat that it needs you to sign in.
-   **Sign out** and **Remove connector** delete the stored tokens and ask the
-   service to revoke them when it offers that.
+   again**, and the bot tells you in the chat that it needs you to sign in. If
+   one tool needs more access, the connection keeps working for the other
+   tools and offers sign-in for that tool. **Sign out** and **Remove
+   connector** delete the stored tokens and ask the service to revoke them when
+   it offers that.
 5. Under **Bots and tools**, switch the connector **On** for the bot you want.
    Each tool has three choices: **Off**, **Ask**, or **Allow**. Every tool,
    including read-only tools, starts at **Ask**. If the tool list has not been

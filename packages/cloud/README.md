@@ -113,7 +113,11 @@ fallbacks), OAuth/OpenID authorization-server metadata, Client ID Metadata
 Documents first and Dynamic Client Registration as the fallback, authorization
 code with PKCE S256, the `resource` parameter on both requests, exact issuer
 checks, least scope from the challenge, refresh with rotation (one shared
-refresh per connector), and best-effort revocation. The public client metadata
+refresh per connector, no scope on refresh), registration reuse only while the
+issuer and redirect address are unchanged, generation-bound token writes that
+are discarded if the owner signs out or edits the connector meanwhile, and
+best-effort revocation. A tool that needs more scope keeps the other tools
+working and only offers sign-in for that tool. The public client metadata
 document is served at `/oauth/client-metadata.json`; the same-tab callback is
 `/oauth/callback`. The callback uses a short-lived single-use state and a
 separate Lax binding cookie, never the Strict device cookie.
@@ -127,8 +131,9 @@ separate Lax binding cookie, never the Strict device cookie.
   usable discovery turns the connector into a sign-in connector.
 - `POST /api/connectors/:id/sign-in` — start the same-tab sign-in; returns
   `{ "authorizationUrl": "..." }`.
-- `POST /api/connectors/:id/sign-out` — revoke (best effort) and delete the
-  stored tokens.
+- `POST /api/connectors/:id/sign-out` — revoke (best effort), delete the stored
+  tokens and pending sign-in states, and keep the registration for a clean
+  retry.
 - `PUT /api/connectors/:id/bots/:botId` — switch the connector on or off for
   one bot (`{ "enabled": true }`). Connectors start off.
 - `PUT /api/connectors/:id/bots/:botId/tools/:tool` — set `Off`, `Ask`, or

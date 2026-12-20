@@ -52,6 +52,18 @@ export class OAuthRequestError extends Error {
   }
 }
 
+export class OAuthTokenError extends OAuthRequestError {
+  /** The server's OAuth error code, never shown to the owner verbatim. */
+  readonly errorCode: string;
+  readonly status: number;
+  constructor(errorCode: string, status: number, message: string, transient = false) {
+    super(message, transient);
+    this.name = "OAuthTokenError";
+    this.errorCode = errorCode;
+    this.status = status;
+  }
+}
+
 export interface OAuthConfig {
   issuer: string;
   authorizationEndpoint: string;
@@ -64,8 +76,14 @@ export interface OAuthConfig {
   scope: string | null;
   registration: "metadata" | "dynamic";
   authorizationResponseIssSupported: boolean;
+  /** Redirect address this registration was made for. */
+  redirectUri?: string | null;
+  /** Dynamic registration secret expiry, when the server sent one. */
+  clientSecretExpiresAt?: number | null;
   /** Set when tokens are stored; the API uses it to show Sign out. */
   hasTokens?: boolean;
+  /** A tool asked for more scope; keep the working tokens and offer sign-in. */
+  needsMoreAccess?: boolean;
 }
 
 export interface OAuthTokens {
@@ -96,6 +114,8 @@ export interface OAuthStateInput {
   deviceId: string;
   connectorId: string;
   issuer: string;
+  generation: number;
+  resource: string | null;
   encryptedVerifier: string;
   redirectUri: string;
   scope: string | null;
@@ -305,7 +325,12 @@ async function fetchJsonDocument(
 ): Promise<Record<string, unknown>> {
   const result = await fetchDocument(url, what);
   if (result.status < 200 || result.status >= 300) {
-    throw new OAuthRequestError(`${what} could not be read.`);
+    const temporary =
+      result.status >= 500 || result.status === 408 || result.status === 429;
+    throw new OAuthRequestError(
+      temporary ? `${what} could not be read. Try again.` : `${what} could not be read.`,
+      temporary,
+    );
   }
   try {
     const parsed: unknown = JSON.parse(result.text);
@@ -425,6 +450,20 @@ export async function discoverOAuth(input: {
   const params = parseBearerChallenge(input.challenge);
   const resource = canonicalResource(input.connectorUrl);
   const prm = await protectedResourceMetadata(input.connectorUrl, params);
+  const declaredResource = asString(prm.resource);
+  if (declaredResource) {
+    let declared: string;
+    try {
+      declared = canonicalResource(declaredResource);
+    } catch {
+      throw new OAuthUnsupportedError("This service named an invalid sign-in resource.");
+    }
+    if (declared !== resource) {
+      throw new OAuthUnsupportedError(
+        "This service's sign-in information does not match the connector address.",
+      );
+    }
+  }
   const servers = stringArray(prm.authorization_servers).map((item) => checkedIssuer(item));
   const issuer = servers[0];
   if (!issuer) {
@@ -434,6 +473,7 @@ export async function discoverOAuth(input: {
   let metadata: Record<string, unknown> | null = null;
   let lastError: unknown = null;
   let definitive: OAuthRequestError | null = null;
+  let temporary = false;
   for (const candidate of authorizationServerCandidates(issuer)) {
     try {
       const document = await fetchJsonDocument(candidate, "The sign-in server information");
@@ -442,6 +482,9 @@ export async function discoverOAuth(input: {
       break;
     } catch (error) {
       lastError = error;
+      if (error instanceof OAuthRequestError && error.transient) {
+        temporary = true;
+      }
       if (
         error instanceof OAuthRequestError &&
         /too large|took too long|could not be reached|redirected/.test(error.message)
@@ -455,6 +498,12 @@ export async function discoverOAuth(input: {
   if (!metadata) {
     if (definitive) throw definitive;
     void lastError;
+    if (temporary) {
+      throw new OAuthRequestError(
+        "The sign-in server could not be reached. Try again.",
+        true,
+      );
+    }
     throw new OAuthUnsupportedError("This service did not share how to sign in.");
   }
 
@@ -528,6 +577,8 @@ export async function registerOAuthClient(
         scope: discovery.scope,
         registration: "metadata",
         authorizationResponseIssSupported: discovery.authorizationResponseIssSupported,
+        redirectUri,
+        clientSecretExpiresAt: null,
       },
       clientSecret: null,
     };
@@ -578,6 +629,11 @@ export async function registerOAuthClient(
       scope: discovery.scope,
       registration: "dynamic",
       authorizationResponseIssSupported: discovery.authorizationResponseIssSupported,
+      redirectUri,
+      clientSecretExpiresAt:
+        typeof body.client_secret_expires_at === "number"
+          ? body.client_secret_expires_at
+          : null,
     },
     clientSecret: asString(body.client_secret),
   };
@@ -608,7 +664,11 @@ export function parseOAuthConfig(raw: string | null): OAuthConfig | null {
       scope: asString(value.scope),
       registration,
       authorizationResponseIssSupported: value.authorizationResponseIssSupported === true,
+      redirectUri: asString(value.redirectUri),
+      clientSecretExpiresAt:
+        typeof value.clientSecretExpiresAt === "number" ? value.clientSecretExpiresAt : null,
       hasTokens: value.hasTokens === true,
+      needsMoreAccess: value.needsMoreAccess === true,
     };
   } catch {
     return null;
@@ -619,7 +679,7 @@ export function serializeOAuthConfig(config: OAuthConfig): string {
   return JSON.stringify(config);
 }
 
-function unionScope(left: string | null, right: string | null): string | null {
+export function mergeScopes(left: string | null, right: string | null): string | null {
   const parts = new Set<string>();
   for (const scope of [left, right]) {
     if (!scope) continue;
@@ -632,7 +692,7 @@ export function addStepUpScope(config: OAuthConfig, challenge: string | null | u
   const params = parseBearerChallenge(challenge);
   const extra = asString(params.scope);
   if (!extra) return config;
-  return { ...config, scope: unionScope(config.scope, extra) };
+  return { ...config, scope: mergeScopes(config.scope, extra) };
 }
 
 export function authorizationUrl(
@@ -675,17 +735,24 @@ function tokenHeaders(): Record<string, string> {
   return headers;
 }
 
+function formEncode(value: string): string {
+  return new URLSearchParams({ value }).toString().slice("value=".length);
+}
+
 async function tokenRequest(
   config: OAuthConfig,
   fields: Record<string, string>,
   clientSecret: string | null,
-): Promise<{ ok: true; tokens: TokenRequestResult } | { ok: false; invalidGrant: boolean; message: string }> {
+): Promise<
+  | { ok: true; tokens: TokenRequestResult }
+  | { ok: false; errorCode: string; status: number; message: string }
+> {
   const url = checkedHttps(config.tokenEndpoint, "The token address");
   const body = tokenRequestBody(config, fields);
   const headers = tokenHeaders();
   if (clientSecret) {
     if (config.tokenEndpointAuthMethod === "client_secret_basic") {
-      headers.authorization = `Basic ${btoa(`${config.clientId}:${clientSecret}`)}`;
+      headers.authorization = `Basic ${btoa(`${formEncode(config.clientId)}:${formEncode(clientSecret)}`)}`;
     } else {
       body.set("client_secret", clientSecret);
     }
@@ -701,7 +768,12 @@ async function tokenRequest(
       signal: controller.signal,
     });
     if (response.status >= 300 && response.status < 400) {
-      return { ok: false, invalidGrant: false, message: "The sign-in server redirected the token request." };
+      return {
+        ok: false,
+        errorCode: "redirect",
+        status: response.status,
+        message: "The sign-in server redirected the token request.",
+      };
     }
     const text = await readLimited(response, MAX_TOKEN_BYTES, "The sign-in answer");
     if (response.status < 200 || response.status >= 300) {
@@ -716,8 +788,9 @@ async function tokenRequest(
       }
       return {
         ok: false,
-        invalidGrant: errorCode === "invalid_grant" || response.status === 400,
-        message: "The sign-in server did not accept the request.",
+        errorCode: errorCode || "token_error",
+        status: response.status,
+        message: "The sign-in server did not accept the request. Try again.",
       };
     }
     let parsed: Record<string, unknown>;
@@ -727,28 +800,64 @@ async function tokenRequest(
         ? (value as Record<string, unknown>)
         : {};
     } catch {
-      return { ok: false, invalidGrant: false, message: "The sign-in server sent an invalid answer." };
+      return {
+        ok: false,
+        errorCode: "invalid_response",
+        status: response.status,
+        message: "The sign-in server sent an invalid answer.",
+      };
     }
     const accessToken = asString(parsed.access_token);
     if (!accessToken) {
-      return { ok: false, invalidGrant: false, message: "The sign-in server sent no access token." };
+      return {
+        ok: false,
+        errorCode: "invalid_response",
+        status: response.status,
+        message: "The sign-in server sent no access token.",
+      };
     }
-    const expiresIn = typeof parsed.expires_in === "number" ? parsed.expires_in : null;
+    const tokenType = asString(parsed.token_type) ?? "Bearer";
+    if (tokenType.toLowerCase() !== "bearer") {
+      return {
+        ok: false,
+        errorCode: "invalid_token_type",
+        status: response.status,
+        message: "The sign-in server sent an access token tinyBot cannot use.",
+      };
+    }
+    let expiresIn: number | null = null;
+    if (typeof parsed.expires_in === "number") {
+      expiresIn = parsed.expires_in;
+    } else if (typeof parsed.expires_in === "string" && parsed.expires_in.trim() !== "") {
+      const parsedNumber = Number(parsed.expires_in);
+      if (Number.isFinite(parsedNumber)) expiresIn = parsedNumber;
+    }
+    if (expiresIn !== null && expiresIn < 0) expiresIn = 0;
     return {
       ok: true,
       tokens: {
         accessToken,
         refreshToken: asString(parsed.refresh_token),
-        tokenType: asString(parsed.token_type) ?? "Bearer",
+        tokenType: "Bearer",
         expiresAt: expiresIn === null ? null : Date.now() + expiresIn * 1000,
         scope: asString(parsed.scope),
       },
     };
   } catch (error) {
     if ((error as Error).name === "AbortError") {
-      return { ok: false, invalidGrant: false, message: "The sign-in server took too long." };
+      return {
+        ok: false,
+        errorCode: "timeout",
+        status: 0,
+        message: "The sign-in server took too long.",
+      };
     }
-    return { ok: false, invalidGrant: false, message: "The sign-in server could not be reached." };
+    return {
+      ok: false,
+      errorCode: "unreachable",
+      status: 0,
+      message: "The sign-in server could not be reached.",
+    };
   } finally {
     clearTimeout(timer);
   }
@@ -772,7 +881,7 @@ export async function exchangeAuthorizationCode(input: {
     input.clientSecret,
   );
   if (!result.ok) {
-    throw new OAuthRequestError(result.message);
+    throw new OAuthTokenError(result.errorCode, result.status, result.message, result.status === 0);
   }
   return result.tokens;
 }
@@ -787,15 +896,11 @@ export async function refreshOAuthTokens(input: {
     {
       grant_type: "refresh_token",
       refresh_token: input.refreshToken,
-      ...(input.config.scope ? { scope: input.config.scope } : {}),
     },
     input.clientSecret,
   );
   if (!result.ok) {
-    throw new OAuthRequestError(
-      result.invalidGrant ? "The sign-in has expired." : result.message,
-      !result.invalidGrant,
-    );
+    throw new OAuthTokenError(result.errorCode, result.status, result.message, result.status === 0);
   }
   return result.tokens;
 }
@@ -821,7 +926,7 @@ export async function revokeOAuthToken(input: {
     };
     if (input.clientSecret) {
       if (input.config.tokenEndpointAuthMethod === "client_secret_basic") {
-        headers.authorization = `Basic ${btoa(`${input.config.clientId}:${input.clientSecret}`)}`;
+        headers.authorization = `Basic ${btoa(`${formEncode(input.config.clientId)}:${formEncode(input.clientSecret)}`)}`;
       } else {
         body.set("client_secret", input.clientSecret);
       }

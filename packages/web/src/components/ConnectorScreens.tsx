@@ -317,6 +317,7 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const [editingConnection, setEditingConnection] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
 
   useEffect(() => {
@@ -327,11 +328,16 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
     setHeaderName(connector.headerName ?? "");
   }, [connector?.id, connector?.authKind, connector?.name, connector?.url, connector?.headerName]);
 
+  useEffect(() => {
+    setEditingConnection(false);
+  }, [connectorId]);
+
   if (!connector) {
     return <p>Connector not found.</p>;
   }
   const current = connector;
   const oauth = current.oauth;
+  const isOauth = current.authKind === "oauth";
   const secretMissing =
     (authKind === "token" && !token.trim() && (!current.hasSecret || current.authKind !== "token")) ||
     (authKind === "header" &&
@@ -343,12 +349,29 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
     : oauth?.signInNeeded
       ? `Sign in to ${oauth.host}`
       : "";
+  const signInTitle = oauth?.needsMoreAccess
+    ? "More access needed"
+    : oauth?.reauthNeeded
+      ? "Sign in again"
+      : "Sign in needed";
+  const authHostLine =
+    oauth && oauth.signInHost !== oauth.host
+      ? ` You'll sign in at ${oauth.signInHost}.`
+      : "";
+  const summaryState = oauth?.reauthNeeded
+    ? "Sign in again"
+    : oauth?.signInNeeded
+      ? "Sign-in needed"
+      : statusLabel(current.status);
+  const showConnectionFields = !isOauth || editingConnection;
 
   async function save(): Promise<void> {
     if (secretMissing) {
       setError("Enter the connector's secret for this authentication type.");
       return;
     }
+    const addressOrAuthChanged =
+      url.trim() !== current.url || authKind !== current.authKind;
     setBusy(true);
     setError("");
     setMessage("");
@@ -361,13 +384,20 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
         ? { headerName: headerName.trim(), ...(headerValue ? { headerValue } : {}) }
         : {}),
     });
-    setBusy(false);
     if (failure) {
+      setBusy(false);
       setError(failure);
       return;
     }
     setToken("");
     setHeaderValue("");
+    if (isOauth) {
+      setEditingConnection(false);
+      if (addressOrAuthChanged) {
+        await store.testConnector(current.id);
+      }
+    }
+    setBusy(false);
     setMessage("Saved. Run Test and refresh tools if the address or auth changed.");
   }
 
@@ -425,9 +455,7 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
   return (
     <>
       <div className="item connectorSummary">
-        <small>
-          Remote MCP connector · {oauth?.reauthNeeded ? "Sign in again" : statusLabel(current.status)}
-        </small>
+        <small>Remote MCP connector · {summaryState}</small>
         <b>{current.name}</b>
         <small>{current.url}</small>
       </div>
@@ -436,17 +464,19 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
           {current.lastError}
         </div>
       ) : null}
-      {oauth && signInLabel ? (
+      {oauth && signInLabel && !editingConnection ? (
         <div className="item connectorSignIn">
           <span className="tile">
             <Icon name="lock" size={21} />
           </span>
           <span className="grow">
-            <b>{oauth.reauthNeeded ? "Sign in again" : "Sign in needed"}</b>
+            <b>{signInTitle}</b>
             <small>
-              {oauth.reauthNeeded
-                ? `${oauth.host} can no longer refresh the saved access. Sign in again to keep using it.`
-                : `${oauth.host} asks you to sign in before tinyBot can use this connector.`}
+              {oauth.needsMoreAccess
+                ? `${oauth.host} needs more access for one tool. Other tools keep working.${authHostLine}`
+                : oauth.reauthNeeded
+                  ? `${oauth.host} can no longer refresh the saved access. Sign in again to keep using it.${authHostLine}`
+                  : `${oauth.host} asks you to sign in before tinyBot can use this connector.${authHostLine}`}
             </small>
           </span>
           <Button className="pill primary" onPress={() => void signIn()} isDisabled={busy}>
@@ -454,41 +484,77 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
           </Button>
         </div>
       ) : null}
-
-      <ConnectorFields
-        name={name}
-        url={url}
-        authKind={authKind}
-        token={token}
-        headerName={headerName}
-        headerValue={headerValue}
-        hasSecret={current.hasSecret}
-        showSignInOption
-        onName={setName}
-        onUrl={setUrl}
-        onAuthKind={setAuthKind}
-        onToken={setToken}
-        onHeaderName={setHeaderName}
-        onHeaderValue={setHeaderValue}
-      />
-      {error ? (
-        <p id="error" role="alert">
-          {error}
-        </p>
-      ) : null}
-      {message ? <p role="status">{message}</p> : null}
-      <Button className="pill primary wide" onPress={() => void save()} isDisabled={busy}>
-        Save changes
-      </Button>
-      <Button className="pill wide" onPress={() => void test()} isDisabled={busy}>
-        <Icon name="link" size={17} />
-        Test and refresh tools
-      </Button>
       {oauth && current.hasSecret ? (
         <Button className="pill wide" onPress={() => void signOut()} isDisabled={busy}>
           Sign out
         </Button>
       ) : null}
+      {isOauth && !editingConnection ? (
+        <Button
+          className="pill wide"
+          onPress={() => setEditingConnection(true)}
+          isDisabled={busy}
+        >
+          <Icon name="edit" size={17} />
+          Edit connection
+        </Button>
+      ) : null}
+
+      {showConnectionFields ? (
+        <>
+          <ConnectorFields
+            name={name}
+            url={url}
+            authKind={authKind}
+            token={token}
+            headerName={headerName}
+            headerValue={headerValue}
+            hasSecret={current.hasSecret}
+            showSignInOption
+            onName={setName}
+            onUrl={setUrl}
+            onAuthKind={setAuthKind}
+            onToken={setToken}
+            onHeaderName={setHeaderName}
+            onHeaderValue={setHeaderValue}
+          />
+          {error ? (
+            <p id="error" role="alert">
+              {error}
+            </p>
+          ) : null}
+          {message ? <p role="status">{message}</p> : null}
+          <Button className="pill wide" onPress={() => void save()} isDisabled={busy}>
+            Save changes
+          </Button>
+          <Button className="pill wide" onPress={() => void test()} isDisabled={busy}>
+            <Icon name="link" size={17} />
+            Test and refresh tools
+          </Button>
+          {isOauth ? (
+            <Button
+              className="pill wide"
+              onPress={() => {
+                setEditingConnection(false);
+                setError("");
+                setMessage("");
+              }}
+              isDisabled={busy}
+            >
+              Cancel
+            </Button>
+          ) : null}
+        </>
+      ) : (
+        <>
+          {error ? (
+            <p id="error" role="alert">
+              {error}
+            </p>
+          ) : null}
+          {message ? <p role="status">{message}</p> : null}
+        </>
+      )}
 
       <h3>Tools</h3>
       {!showTools ? (
