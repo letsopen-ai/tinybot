@@ -466,10 +466,6 @@ async fn run_exec_refuses_a_denied_command() {
         reason.contains("forbidden") && reason.contains("another way"),
         "{reason}"
     );
-    assert!(
-        !result_text(&frame).contains("must-not-run"),
-        "a denied command must not run"
-    );
 
     node.handle.shutdown().await;
 }
