@@ -1,7 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import type { Bot, Session, TaskRun } from "@/lib/api";
-import { sessionAwaitingApproval, waitingApproval } from "@/lib/approvals";
+import { waitingApprovalForRun } from "@/lib/approvals";
 import { Icon, type IconName } from "./Icon";
 import { UsageMarks } from "./BotBits";
 
@@ -38,8 +38,8 @@ export function ActivityPanel({
   // from that session's real pending approvals keeps it correct after a reload
   // and while another chat is open.
   const runSession = source ?? activeSession;
-  const approval = waitingApproval(runSession.approvals);
-  const awaiting = run.status !== "stopping" && sessionAwaitingApproval(runSession);
+  const approval = waitingApprovalForRun(runSession.approvals, run.id);
+  const awaiting = run.status !== "stopping" && approval !== null;
 
   if (run.live) {
     const statusLabel =

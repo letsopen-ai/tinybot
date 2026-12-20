@@ -27,6 +27,15 @@ export function waitingApproval(
   return waitingApprovals(approvals, now)[0] ?? null;
 }
 
+/** The waiting approval that belongs to one run, if any. */
+export function waitingApprovalForRun(
+  approvals: ApiApproval[] | undefined,
+  runId: string,
+  now = Date.now(),
+): ApiApproval | null {
+  return waitingApprovals(approvals, now).find((approval) => approval.runId === runId) ?? null;
+}
+
 /** True while this session is waiting for the owner to answer an approval. */
 export function sessionAwaitingApproval(
   session: Pick<Session, "approvals">,

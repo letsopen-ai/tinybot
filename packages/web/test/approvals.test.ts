@@ -5,6 +5,7 @@ import {
   sessionAwaitingApproval,
   sessionsAwaitingApproval,
   waitingApproval,
+  waitingApprovalForRun,
   waitingApprovals,
 } from "../src/lib/approvals";
 
@@ -50,6 +51,8 @@ describe("approval waiting state", () => {
     expect(waitingApproval(list, NOW)?.id).toBe("apr_1");
     expect(waitingApproval([], NOW)).toBeNull();
     expect(waitingApproval(undefined, NOW)).toBeNull();
+    expect(waitingApprovalForRun(list, "run_1", NOW)?.id).toBe("apr_1");
+    expect(waitingApprovalForRun(list, "run_other", NOW)).toBeNull();
   });
 
   it("keeps each session's waiting state separate and only for its own bot", () => {
