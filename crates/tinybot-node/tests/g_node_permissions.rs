@@ -474,7 +474,7 @@ enabled = false
 
 [files]
 enabled = false
-deny = ["~/Secret", "/tmp/Denied"]
+deny = ["~/Secret", "~/Denied"]
 
 [commands]
 enabled = true
@@ -494,7 +494,7 @@ timeout_min = 45
     assert!(!loaded.settings.files.enabled);
     assert_eq!(
         loaded.settings.files.deny,
-        vec!["~/Secret".to_string(), "/tmp/Denied".to_string()]
+        vec!["~/Secret".to_string(), "~/Denied".to_string()]
     );
     assert!(loaded.settings.commands.enabled);
     assert_eq!(
