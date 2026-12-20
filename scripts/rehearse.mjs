@@ -793,7 +793,7 @@ async function main() {
     );
     await page.goto(`${webUrl}/`);
     await page.waitFor("!!document.getElementById('composer')", { label: "app after iPhone user agent" });
-    await openNotifications("Add tinyBot to the Home Screen");
+    await openNotifications("Add tinybots to the Home Screen");
     await shot("26-notifications-iphone");
     await page.send(
       "Network.setUserAgentOverride",
@@ -998,7 +998,7 @@ async function main() {
     const codeValue = await page.evaluate("document.getElementById('code')?.value ?? ''");
     if (codeValue !== BOOTSTRAP_CODE) await page.fill("#code", BOOTSTRAP_CODE);
     await page.clickByText("Sign in this device", { exact: true });
-    await page.waitFor("document.body.innerText.includes('Create your first bot')", {
+    await page.waitFor("document.body.innerText.includes('Name your first bot')", {
       label: "onboarding",
     });
     // A link sign-in offers a passkey once; dismissing it must stick.
@@ -1016,7 +1016,7 @@ async function main() {
     );
     await refreshCookie();
     await page.goto(`${webUrl}/`);
-    await page.waitFor("document.body.innerText.includes('Create your first bot')", {
+    await page.waitFor("document.body.innerText.includes('Name your first bot')", {
       label: "signed in after reload",
     });
     assert(
