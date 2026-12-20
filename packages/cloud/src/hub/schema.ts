@@ -779,6 +779,21 @@ export function initializeSchema(
     });
   }
 
+  // v13: remember which passkey signed a device in, so the Devices screen can
+  // say which other devices are known to use a passkey before it is removed.
+  // Devices that existed before this migration are marked unknown instead of
+  // guessing; setup and invite sign-ins keep a null passkey and are not
+  // unknown.
+  if (!applied.has(13)) {
+    transaction(() => {
+      sql.exec("ALTER TABLE devices ADD COLUMN sign_in_passkey_id TEXT");
+      sql.exec(
+        "ALTER TABLE devices ADD COLUMN passkey_signin_unknown INTEGER NOT NULL DEFAULT 0 CHECK (passkey_signin_unknown IN (0, 1))",
+      );
+      sql.exec("UPDATE devices SET passkey_signin_unknown = 1");
+      recordMigration(13, "device_passkey_signin");
+    });
+  }
 
   const version = getSchemaVersion(sql);
   return {

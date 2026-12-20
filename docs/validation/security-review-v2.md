@@ -88,7 +88,7 @@ These are real, reproduced or directly visible in the code, but fixing them woul
 change what the owner sees or does, or needs a product decision. They are listed
 so they are not mistaken for missed checks.
 
-### 1. A passkey still signs in after its device is revoked (Low–Medium)
+### 1. A kept passkey still signs in after its device is revoked (Low–Medium)
 
 **Reproduced.** Register a passkey from device A, revoke device A with
 `DELETE /api/auth/devices/:id`, then sign in with the same passkey. The sign-in
@@ -97,18 +97,29 @@ by credential id and does not check that the passkey's `device_id` still belongs
 to an active device. This was reproduced with a temporary local test and then
 removed from the tree.
 
-**Why it is not fixed here.** The Devices screen and `docs/self-hosting.md`
-already say plainly that removing a device does not remove its passkey, and that
-an owner who loses a device must remove both. Automatically refusing or deleting
-a passkey when its registering device is revoked would change owner-visible
-behaviour: a passkey synced through iCloud Keychain or another passkey manager
-would stop working after an unrelated device row is removed, and the owner would
-need to add a new passkey from a signed-in device.
+**Update after the review.** Removing a device now asks the owner what to do
+with the passkeys that device added, every time. The question names the
+passkeys and the other devices known to use them. Choosing **Remove device and
+passkeys** deletes the device, its push subscriptions and exactly those
+passkeys in one transaction, so the passkey can no longer sign in. The owner can
+still choose **Remove device only**, which keeps today's behaviour: the device
+is revoked but its passkeys keep working. The old dialog could not express that
+choice, so this is a deliberate, visible decision rather than a silent gap.
+Sign-in records which passkey created a device (schema v13). A conflict stops the
+removal if a passkey was added, removed or used by another device after the
+dialog opened. Devices created before v13 are marked as unknown instead of
+guessing.
 
-**Recommendation.** Either delete passkeys whose `device_id` is revoked, or
-refuse passkey sign-in for them, and update the Devices text. Recovery stays the
-existing one-time setup link (`pnpm run deploy -- --new-bootstrap`) followed by a
-new passkey.
+**What remains.** Refusing or deleting a kept passkey automatically would still
+change owner-visible behaviour: a passkey synced through iCloud Keychain or
+another passkey manager would stop working after an unrelated device row is
+removed. The explicit choice leaves that decision with the owner. The sign-in
+path still does not reject a passkey whose registering device was revoked, which
+is what makes **Remove device only** work.
+
+**Recommendation.** Keep the explicit choice and its conflict check. Recovery
+stays the existing one-time setup link (`pnpm run deploy -- --new-bootstrap`) or
+an invite link from a signed-in device, followed by a new passkey.
 
 ### 2. Push subscription keys are stored without encryption (Low)
 
@@ -147,7 +158,8 @@ and the web passkey tests.
   evict an owner's registration challenge. A distributed flood can still fill
   the 1,000 sign-in challenge cap and evict an older sign-in challenge; starting
   sign-in again fixes that.
-- The revoked-device/passkey gap above is the one confirmed limitation.
+- A kept passkey can still sign in after its device is revoked; the owner is
+  now asked before that choice is made. This is the one confirmed limitation.
 
 ### Connector sign-in (OAuth, #75 and #77)
 
@@ -297,8 +309,10 @@ and `test/connector-oauth.test.ts` plus the connector web tests.
 
 ## Accepted limits and follow-ups
 
-- Passkey device revocation and passkey removal are separate, as documented.
-  The revoked-device gap above is the most important follow-up.
+- Passkey device revocation and passkey removal are separate operations, but
+  the device-removal dialog now offers to do both in one transaction. Choosing
+  **Remove device only** still leaves the passkeys able to sign in; the
+  revoked-device gap above is the most important follow-up.
 - The passkey sign-in bucket is in Worker memory, not a global lockout; a large
   distributed flood can temporarily fill the 1,000 sign-in challenge cap. The
   registration challenge cap is per device and cannot be evicted by a stranger.

@@ -4,7 +4,13 @@ import {
   startAuthentication,
   startRegistration,
 } from "@simplewebauthn/browser";
-import type { AppActions, AppStore } from "./store";
+import type {
+  AppActions,
+  AppStore,
+  DeviceRemovalResult,
+  LogoutResult,
+  PasskeyRemovalResult,
+} from "./store";
 import { passkeyDeviceLabel } from "./passkey-label";
 import {
   type AppState,
@@ -25,6 +31,7 @@ import { API_THEME_COLORS } from "@tinybot/protocol";
 import {
   LiveApiError,
   type LiveDevice,
+  type LiveDeviceRemovalChoice,
   type LiveInvite,
   type LivePasskey,
   type LiveTransport,
@@ -289,6 +296,9 @@ function mapLivePasskey(passkey: LivePasskey): PasskeyInfo {
     name: passkey.name,
     createdAt: passkey.createdAt,
     lastUsedAt: passkey.lastUsedAt,
+    deviceId: passkey.deviceId ?? "",
+    usedBy: passkey.usedBy ?? [],
+    unknownUse: passkey.unknownUse ?? false,
   };
 }
 
@@ -1564,27 +1574,31 @@ export function createLiveStore(
     }
   }
 
-  async function loadDevices(): Promise<void> {
+  async function loadDevices(): Promise<boolean> {
     try {
       const result = await transport.getDevices();
       setState((draft) => {
         draft.devices = result.devices.map(mapLiveDevice);
       });
+      return true;
     } catch (error) {
-      if (handleAuthError(error)) return;
+      if (handleAuthError(error)) return false;
       updateToast(error instanceof Error ? error.message : "Could not load devices.");
+      return false;
     }
   }
 
-  async function loadPasskeys(): Promise<void> {
+  async function loadPasskeys(): Promise<boolean> {
     try {
       const result = await transport.listPasskeys();
       setState((draft) => {
         draft.passkeys = result.passkeys.map(mapLivePasskey);
       });
+      return true;
     } catch (error) {
-      if (handleAuthError(error)) return;
+      if (handleAuthError(error)) return false;
       // Leave the list unknown so the app does not imply there are no passkeys.
+      return false;
     }
   }
 
@@ -1627,18 +1641,96 @@ export function createLiveStore(
     }
   }
 
-  async function removePasskey(passkeyId: string): Promise<boolean> {
+  async function removePasskey(
+    passkeyId: string,
+    knownUsedBy?: string[],
+  ): Promise<PasskeyRemovalResult> {
     try {
-      await transport.deletePasskey(passkeyId);
+      await transport.deletePasskey(passkeyId, knownUsedBy);
       setState((draft) => {
         draft.passkeys = (draft.passkeys ?? []).filter((passkey) => passkey.id !== passkeyId);
       });
-      return true;
+      return { ok: true, conflict: false };
     } catch (error) {
-      if (handleAuthError(error)) return false;
+      if (error instanceof LiveApiError && error.status === 409) {
+        return { ok: false, conflict: true };
+      }
+      if (handleAuthError(error)) return { ok: false, conflict: false };
       updateToast("Could not remove that passkey.");
-      return false;
+      return { ok: false, conflict: false };
     }
+  }
+
+  async function removeDevice(
+    deviceId: string,
+    choice?: LiveDeviceRemovalChoice,
+  ): Promise<DeviceRemovalResult> {
+    try {
+      const result = await transport.revokeDevice(deviceId, choice);
+      const current = state.devices?.find((device) => device.id === deviceId)?.current === true;
+      const removed = new Set(choice?.passkeys === "remove" ? (choice.passkeyIds ?? []) : []);
+      if (current) {
+        closeStreams();
+        setState((draft) => {
+          draft.auth = "signin";
+          draft.bots = [];
+          draft.sessions = [];
+          draft.devices = [];
+          draft.passkeys = [];
+          draft.modalStack = [];
+        });
+        return { ok: true, conflict: false, signedOut: true };
+      }
+      setState((draft) => {
+        draft.devices = (draft.devices ?? []).map((device) =>
+          device.id === deviceId ? { ...device, ...mapLiveDevice(result.device) } : device,
+        );
+        draft.passkeys = (draft.passkeys ?? []).filter(
+          (passkey) => !removed.has(passkey.id),
+        );
+      });
+      return { ok: true, conflict: false, signedOut: false };
+    } catch (error) {
+      if (error instanceof LiveApiError && error.status === 409) {
+        return { ok: false, conflict: true, signedOut: false };
+      }
+      if (handleAuthError(error)) return { ok: false, conflict: false, signedOut: false };
+      updateToast("Could not remove that device.");
+      return { ok: false, conflict: false, signedOut: false };
+    }
+  }
+
+  async function logout(choice?: LiveDeviceRemovalChoice): Promise<LogoutResult> {
+    try {
+      await transport.logout(choice);
+    } catch (error) {
+      if (error instanceof LiveApiError && error.status === 409) {
+        return { ok: false, conflict: true };
+      }
+      if (handleAuthError(error)) return { ok: false, conflict: false };
+      updateToast("Could not sign out.");
+      return { ok: false, conflict: false };
+    }
+    closeStreams();
+    cursorByBot.clear();
+    includedSeqBySession.clear();
+    finishedRunIds.clear();
+    setState((draft) => {
+      draft.auth = "signin";
+      draft.bots = [];
+      draft.sessions = [];
+      draft.machines = [];
+      draft.memories = [];
+      draft.devices = [];
+      draft.invite = null;
+      draft.connectors = [];
+      draft.cloud = defaultCloud();
+      draft.activeBotId = "";
+      draft.openSessionByBot = {};
+      draft.modalStack = [];
+      draft.pairing = null;
+    });
+    return { ok: true, conflict: false };
   }
 
   async function signInWithPasskey(): Promise<string | null> {
@@ -2639,11 +2731,11 @@ export function createLiveStore(
     },
 
     loadDevices() {
-      void loadDevices();
+      return loadDevices();
     },
 
     loadPasskeys() {
-      void loadPasskeys();
+      return loadPasskeys();
     },
 
     loadPasskeyStatus() {
@@ -2654,8 +2746,8 @@ export function createLiveStore(
       return addPasskey(name);
     },
 
-    removePasskey(passkeyId) {
-      return removePasskey(passkeyId);
+    removePasskey(passkeyId, knownUsedBy) {
+      return removePasskey(passkeyId, knownUsedBy);
     },
 
     signInWithPasskey() {
@@ -2677,59 +2769,12 @@ export function createLiveStore(
         });
     },
 
-    revokeDevice(deviceId) {
-      void transport
-        .revokeDevice(deviceId)
-        .then((result) => {
-          const current = state.devices?.find((device) => device.id === deviceId)?.current;
-          if (current) {
-            closeStreams();
-            setState((draft) => {
-              draft.auth = "signin";
-              draft.bots = [];
-              draft.sessions = [];
-              draft.devices = [];
-              draft.modalStack = [];
-            });
-            return;
-          }
-          setState((draft) => {
-            draft.devices = (draft.devices ?? []).map((device) =>
-              device.id === deviceId ? { ...device, ...mapLiveDevice(result.device) } : device,
-            );
-          });
-        })
-        .catch((error) => {
-          if (handleAuthError(error)) return;
-          updateToast("Could not remove that device.");
-        });
+    revokeDevice(deviceId, choice) {
+      return removeDevice(deviceId, choice);
     },
 
-    logout() {
-      void transport
-        .logout()
-        .catch(() => undefined)
-        .finally(() => {
-          closeStreams();
-          cursorByBot.clear();
-          includedSeqBySession.clear();
-          finishedRunIds.clear();
-          setState((draft) => {
-            draft.auth = "signin";
-            draft.bots = [];
-            draft.sessions = [];
-            draft.machines = [];
-            draft.memories = [];
-            draft.devices = [];
-            draft.invite = null;
-            draft.connectors = [];
-            draft.cloud = defaultCloud();
-            draft.activeBotId = "";
-            draft.openSessionByBot = {};
-            draft.modalStack = [];
-            draft.pairing = null;
-          });
-        });
+    logout(choice) {
+      return logout(choice);
     },
 
     loadPushConfig() {

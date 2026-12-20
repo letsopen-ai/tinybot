@@ -336,6 +336,9 @@ describe("live app: memory, model, devices and computers", () => {
     expect(within(sheet).getByRole("button", { name: "Copy link" })).toBeTruthy();
     const laptop = within(sheet).getByText("Laptop").closest(".item") as HTMLElement;
     await user.click(within(laptop).getByRole("button", { name: "Remove" }));
+    const confirm = await screen.findByRole("dialog", { name: "Remove Laptop?" });
+    expect(within(confirm).getByText("This device has no passkeys.")).toBeTruthy();
+    await user.click(within(confirm).getByRole("button", { name: "Remove device" }));
     await waitFor(() => expect(server.calls.some((call) => call.method === "revokeDevice")).toBe(true));
     await user.click(within(sheet).getByRole("button", { name: "Sign out" }));
     await screen.findByText("Sign in to tinybots");
