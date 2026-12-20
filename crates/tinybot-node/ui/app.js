@@ -6,10 +6,12 @@ import {
   TILE_KEYS,
   activityBotLine,
   activityIcon,
-  activityLabel,
+  activityRowTitle,
   activityView,
+  canStartWindowDrag,
   denyList,
   localDayKey,
+  localDayStarts,
   panelState,
   settingGroupAndField,
   settingValue,
@@ -20,6 +22,19 @@ import {
 
 const POLL_MS = 2000;
 const STATUS_MS = 5000;
+const TOP_BAND_PX = 40;
+
+function windowCommand(win, command) {
+  const internals = win.__TAURI_INTERNALS__;
+  if (internals && typeof internals.invoke === "function") {
+    return internals.invoke(`plugin:window|${command}`);
+  }
+  const core = win.__TAURI__ && win.__TAURI__.core;
+  if (core && typeof core.invoke === "function") {
+    return core.invoke(`plugin:window|${command}`);
+  }
+  return Promise.resolve();
+}
 
 function bridgeInvoke(win, command, args) {
   const core = win.__TAURI__ && win.__TAURI__.core;
@@ -49,6 +64,7 @@ export function createApp(options = {}) {
   if (!doc || !win) throw new Error("tinyBot needs a document and a window.");
 
   const call = options.invoke || ((command, args) => bridgeInvoke(win, command, args));
+  const windowAction = options.invokeWindow || ((command) => windowCommand(win, command));
   const $ = (id) => doc.getElementById(id);
 
   let state = null;
@@ -69,6 +85,15 @@ export function createApp(options = {}) {
   let activityDay = "";
   const expandedActivity = new Set();
   let detailSignatureCache = "";
+
+  function runWindowAction(command) {
+    try {
+      const result = windowAction(command);
+      if (result && typeof result.catch === "function") result.catch(() => {});
+    } catch (_) {
+      // A failed native window command must not break the UI.
+    }
+  }
 
   function make(tag, className, text) {
     const el = doc.createElement(tag);
@@ -402,7 +427,7 @@ export function createApp(options = {}) {
           const icon = make("span", "actIcon");
           icon.appendChild(createIcon(doc, activityIcon(item.tool), 16));
           const main = make("span", "actMain");
-          main.appendChild(make("b", "actTitle", activityLabel(item.tool)));
+          main.appendChild(make("b", "actTitle", activityRowTitle(item)));
           main.appendChild(make("small", "actBot", activityBotLine(item)));
           if (item.error) {
             const open = expandedActivity.has(actKey);
@@ -1009,9 +1034,13 @@ export function createApp(options = {}) {
     }
   }
 
+  function activityArgs() {
+    return { dayStarts: localDayStarts(Date.now(), 31) };
+  }
+
   async function loadActivity(quiet = false) {
     try {
-      const items = await call("recent_activity");
+      const items = await call("recent_activity", activityArgs());
       renderActivity(items);
     } catch (err) {
       if (!quiet) showGlobalError(errorText(err));
@@ -1085,7 +1114,7 @@ export function createApp(options = {}) {
       void (async () => {
         try {
           applyState(await call("get_state"));
-          renderActivity(await call("recent_activity"));
+          renderActivity(await call("recent_activity", activityArgs()));
         } catch (_) {
           // A poll is retried; a transient bridge error is not a user action.
         } finally {
@@ -1096,6 +1125,26 @@ export function createApp(options = {}) {
   }
 
   function bindEvents() {
+    doc.addEventListener("mousedown", (event) => {
+      if (event.button !== 0) return;
+      if (!canStartWindowDrag(event.target, { clientX: event.clientX, clientY: event.clientY })) {
+        return;
+      }
+      // A double-click must not start a second drag.
+      if (event.detail !== 1) return;
+      event.preventDefault();
+      runWindowAction("start_dragging");
+    });
+
+    doc.addEventListener("dblclick", (event) => {
+      if (event.button !== 0 || event.clientY > TOP_BAND_PX) return;
+      if (!canStartWindowDrag(event.target, { clientX: event.clientX, clientY: event.clientY })) {
+        return;
+      }
+      event.preventDefault();
+      runWindowAction("internal_toggle_maximize");
+    });
+
     $("tiles").addEventListener("click", (event) => {
       const tile = event.target.closest("[data-view]");
       if (tile) openDetail(tile.dataset.view, event.detail === 0);

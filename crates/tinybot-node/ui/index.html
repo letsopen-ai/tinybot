@@ -9,11 +9,10 @@
     <script type="module" src="main.js"></script>
   </head>
   <body>
-    <div class="dragRegion" data-tauri-drag-region aria-hidden="true"></div>
     <div id="srStatus" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 
     <div class="app">
-      <aside id="panel" class="now" data-tone="neutral" aria-labelledby="panelHeadline">
+      <aside id="panel" class="now" data-tone="neutral" data-window-drag="true" aria-labelledby="panelHeadline">
         <div class="panelText">
           <h1 id="panelHeadline">Starting…</h1>
           <p id="panelBody">Getting this Mac ready.</p>
@@ -22,7 +21,7 @@
       </aside>
 
       <main class="stage" id="stage">
-        <div class="stageScroll" id="stageScroll">
+        <div class="stageScroll" id="stageScroll" data-window-drag="true">
           <section id="mainView" class="view" aria-labelledby="canHeadTitle">
             <div class="hh">
               <h2 id="canHeadTitle">Bots can use</h2>
@@ -56,13 +55,13 @@
               </button>
             </div>
 
-            <div id="brokenBanner" class="brokenBanner" role="alert" hidden>
+            <div id="brokenBanner" class="brokenBanner" role="alert" data-window-drag="false" hidden>
               <p><strong>settings.toml could not be read.</strong> <span id="brokenReason"></span></p>
             </div>
 
             <h2 id="activityTitle" class="activityTitle">What they did today</h2>
-            <div id="activity" class="activity"></div>
-            <p class="note activityNote">Kept on this Mac and never uploaded.</p>
+            <div id="activity" class="activity" data-window-drag="false"></div>
+            <p class="note activityNote" data-window-drag="false">Kept on this Mac and never uploaded.</p>
           </section>
 
           <section id="detailView" class="view detail" aria-labelledby="detailTitle" hidden>
@@ -71,7 +70,7 @@
               <h1 id="detailTitle" tabindex="-1">Screen</h1>
               <div id="detailSwitch" class="detailSwitch"></div>
             </div>
-            <div id="detailBody" class="detailBody"></div>
+            <div id="detailBody" class="detailBody" data-window-drag="false"></div>
           </section>
 
           <section id="settingsView" class="view detail" aria-labelledby="settingsTitle" hidden>
@@ -79,7 +78,7 @@
               <button id="settingsBackBtn" class="iconBtn" type="button" aria-label="Back"></button>
               <h1 id="settingsTitle" tabindex="-1">Settings</h1>
             </div>
-            <div class="settingsBody">
+            <div class="settingsBody" data-window-drag="false">
               <dl class="rows">
                 <div>
                   <dt>Connected to</dt>
@@ -142,6 +141,7 @@
             <div class="sh">
               <h1 id="fdaStepTitle" tabindex="-1">Three quick steps</h1>
             </div>
+            <div class="fdaBody" data-window-drag="false">
             <p class="lead">Open System Settings once, then come back here.</p>
             <ol class="fdaSteps">
               <li>
@@ -167,12 +167,14 @@
               <button id="reopenFdaStepBtn" class="btn" type="button">Reopen tinyBot</button>
             </div>
             <p id="fdaStepMessage" class="message" role="alert"></p>
+            </div>
           </section>
 
           <section id="pairView" class="view pairView" aria-labelledby="pairTitle" hidden>
             <div class="sh">
               <h1 id="pairTitle" tabindex="-1">Enter your pairing code</h1>
             </div>
+            <div class="pairBody" data-window-drag="false">
             <p class="lead">
               In the tinyBot web app, choose <strong>Add computer</strong> to get a pairing code.
               Enter the Hub address and that code here.
@@ -211,6 +213,7 @@
               site you use in your browser.
             </p>
             <p id="pairMessage" class="message" role="alert"></p>
+            </div>
           </section>
         </div>
 
@@ -234,12 +237,13 @@
     <dialog
       id="confirmDialog"
       class="confirmDialog"
+      data-window-drag="true"
       aria-labelledby="confirmTitle"
       aria-describedby="confirmMessage"
     >
       <div class="confirmForm">
         <h2 id="confirmTitle">Confirm</h2>
-        <p id="confirmMessage" class="confirmMessage"></p>
+        <p id="confirmMessage" class="confirmMessage" data-window-drag="false"></p>
         <div class="confirmActions">
           <button id="confirmCancelBtn" class="btn" type="button">Cancel</button>
           <button id="confirmOkBtn" class="btn primary" type="button">Confirm</button>

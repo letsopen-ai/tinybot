@@ -95,8 +95,9 @@ tiles, **What they did today** lists local actions in plain words, grouped by
 day. Nothing in that list is uploaded.
 
 On macOS the title bar is hidden and the state colour runs under the real
-traffic lights; the top strip drags the window. Other systems keep the normal
-title bar.
+traffic lights. The left panel, the top band and empty space around the tiles
+drag the window; controls and text you can copy keep working normally. Other
+systems keep the normal title bar.
 
 ## Allow Full Disk Access on first launch
 

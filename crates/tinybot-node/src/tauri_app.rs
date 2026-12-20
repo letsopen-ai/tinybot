@@ -238,8 +238,11 @@ async fn pick_folder(state: tauri::State<'_, AppState>) -> Result<Option<String>
 }
 
 #[tauri::command]
-fn recent_activity(state: tauri::State<'_, AppState>) -> Result<Vec<ActivityItem>, String> {
-    state.core.recent_activity()
+fn recent_activity(
+    state: tauri::State<'_, AppState>,
+    day_starts: Vec<u64>,
+) -> Result<Vec<ActivityItem>, String> {
+    state.core.recent_activity_with_day_starts(&day_starts)
 }
 
 #[tauri::command]

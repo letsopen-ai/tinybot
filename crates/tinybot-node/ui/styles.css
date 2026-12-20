@@ -121,16 +121,6 @@ select:focus-visible,
   border: 0;
 }
 
-.dragRegion {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 14px;
-  z-index: 60;
-  -webkit-app-region: drag;
-}
-
 .app {
   display: grid;
   grid-template-columns: 330px minmax(0, 1fr);
