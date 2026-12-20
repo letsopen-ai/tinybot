@@ -209,12 +209,20 @@ export async function copyDriverFiles(pin, releaseDir, destDir) {
   return copied;
 }
 
-export function copyLicences(releaseDir, destDir, crateDir = CRATE_DIR) {
+export function noticesFileFor(platform, crateDir = CRATE_DIR) {
+  if (platform === "windows" || platform === "linux") {
+    return path.join(crateDir, "packaging", platform, "THIRD_PARTY_NOTICES.md");
+  }
+  if (platform === "macos") return path.join(crateDir, "THIRD_PARTY_NOTICES.md");
+  throw new Error(`unknown platform for notices: ${platform}`);
+}
+
+export function copyLicences(releaseDir, destDir, platform, crateDir = CRATE_DIR) {
   fs.mkdirSync(destDir, { recursive: true });
   for (const [source, target] of [
     [path.join(releaseDir, "LICENSE"), "cua-driver-LICENSE"],
     [path.join(releaseDir, "THIRD_PARTY_NOTICES.md"), "cua-driver-THIRD_PARTY_NOTICES.md"],
-    [path.join(crateDir, "THIRD_PARTY_NOTICES.md"), "THIRD_PARTY_NOTICES.md"],
+    [noticesFileFor(platform, crateDir), "THIRD_PARTY_NOTICES.md"],
     [path.join(crateDir, "ui", "FONT-LICENSE.txt"), "FONT-LICENSE.txt"],
   ]) {
     if (fs.existsSync(source)) {

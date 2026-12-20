@@ -8,8 +8,8 @@ tinyBot is licensed under the MIT License. The web app bundles the JavaScript pa
 
 ## Packages
 
-Generated from the lockfile and installed package metadata by `node scripts/notices.mjs`. Do not edit by hand.
-It lists the required production dependency graph for `packages/web` in `pnpm-lock.yaml` (including its workspace dependency `@tinybot/protocol`). License identifiers and texts come from the installed `node_modules` packages.
+Generated from the lockfiles, installed package metadata and the committed license text store by `node scripts/notices.mjs`. Do not edit by hand.
+It lists the required production dependency graph for `packages/web` in `pnpm-lock.yaml` (including its workspace dependency `@tinybot/protocol`). License identifiers and texts come from the installed `node_modules` packages or, where a package ships none, from `third-party-licenses/npm/`.
 
 - `@internationalized/date 3.12.4` — `Apache-2.0`
 - `@internationalized/number 3.6.10` — `Apache-2.0`
@@ -33,11 +33,18 @@ It lists the required production dependency graph for `packages/web` in `pnpm-lo
 - `use-sync-external-store 1.7.0` — `MIT`
 - `zod 4.6.7` — `MIT`
 
-## Packages without a bundled license text
+## License text sources
 
-The package metadata gives the identifiers below, but the installed package did not contain a license file to copy. No license text was invented.
+The installed copies of the packages below contain no license file. Their texts were copied from the source shown, at the tag or commit shown, or from the standard SPDX text where upstream ships none. No text or copyright holder was invented.
 
-- `client-only 0.0.1` — `MIT`
+- `client-only 0.0.1` — https://github.com/facebook/react/blob/f0efa1164b7ca8523b081223954d05c88e92053b/LICENSE (commit f0efa1164b7ca8523b081223954d05c88e92053b)
+  The published package declares MIT but contains no licence file and no repository field; its bugs URL points to facebook/react. The text is the React project MIT licence at the commit current when 0.0.1 was published (2022-09-03).
+
+## License obligations
+
+These licenses put conditions on distributing the apps. They are allowed only because the project can meet the conditions below.
+
+- **OFL-1.1** (Plus Jakarta Sans font): OFL-1.1 allows bundling and embedding the font in the apps. Keep the license with the font, do not sell the font on its own, and do not use a Reserved Font Name for a modified version.
 
 ## License texts
 
@@ -735,6 +742,35 @@ SOFTWARE.
 ### License text 6
 
 Used by:
+- `client-only 0.0.1`
+
+```text
+MIT License
+
+Copyright (c) Facebook, Inc. and its affiliates.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### License text 7
+
+Used by:
 - `clsx 2.1.1`
 
 ```text
@@ -749,7 +785,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License text 7
+### License text 8
 
 Used by:
 - `react 19.3.1`
@@ -781,7 +817,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 8
+### License text 9
 
 Used by:
 - `tailwind-merge 3.7.3`
@@ -810,7 +846,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 9
+### License text 10
 
 Used by:
 - `tslib 2.9.1`
@@ -830,7 +866,7 @@ OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### License text 10
+### License text 11
 
 Used by:
 - `zod 4.6.7`
@@ -859,7 +895,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 11
+### License text 12
 
 Used by:
 - Plus Jakarta Sans font

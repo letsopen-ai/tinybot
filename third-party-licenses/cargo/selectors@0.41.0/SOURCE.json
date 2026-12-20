@@ -1,0 +1,11 @@
+{
+  "license": "MPL-2.0",
+  "texts": [
+    {
+      "file": "LICENSE.txt",
+      "url": "https://spdx.org/licenses/MPL-2.0.html",
+      "ref": "standard SPDX MPL-2.0 text"
+    }
+  ],
+  "note": "Upstream declares MPL-2.0 but ships no licence file in the crate or repository. This is the standard SPDX text. Upstream states the copyright holder as The Servo Project Developers (the crate authors) and states no year."
+}

@@ -1,0 +1,11 @@
+{
+  "license": "MIT",
+  "texts": [
+    {
+      "file": "LICENSE.txt",
+      "url": "https://github.com/facebook/react/blob/f0efa1164b7ca8523b081223954d05c88e92053b/LICENSE",
+      "ref": "commit f0efa1164b7ca8523b081223954d05c88e92053b"
+    }
+  ],
+  "note": "The published package declares MIT but contains no licence file and no repository field; its bugs URL points to facebook/react. The text is the React project MIT licence at the commit current when 0.0.1 was published (2022-09-03)."
+}

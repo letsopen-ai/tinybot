@@ -1,0 +1,11 @@
+{
+  "license": "Apache-2.0",
+  "texts": [
+    {
+      "file": "LICENSE.txt",
+      "url": "https://github.com/aws/aws-sdk-js-v3/blob/b5db347ecd8ee77b023b18e2878ae4d7f1ca986c/LICENSE",
+      "ref": "commit b5db347ecd8ee77b023b18e2878ae4d7f1ca986c (nearest release tag v3.973.0)"
+    }
+  ],
+  "note": "The package patch version has no matching repository tag; AWS tags only x.y.0 releases. The Apache-2.0 text is identical at v3.973.0, at the commit that published the 3.973.2 packages and at v3.974.0."
+}
