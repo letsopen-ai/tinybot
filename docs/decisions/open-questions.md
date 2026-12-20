@@ -19,7 +19,7 @@ This resolves the corresponding “Interactive replies” questions in the [adde
 
 Resolved in [Phase 0 decisions §2](phase0-decisions.md#2-desktop-window-ui-shell-details-and-platform-order-phase-2):
 
-- Desktop v1 is a tray-only Tauri v2 (`2.13.x`) single-process node. **Open tinyBot** launches the owner’s live tinyBot URL in the browser or installed PWA; there is no bundled chat UI and no v1 desktop chat window.
+- Desktop v1 is a tray-only Tauri v2 (`2.13.x`) single-process node. **Open tinybots** launches the owner’s live tinybots URL in the browser or installed PWA; there is no bundled chat UI and no v1 desktop chat window.
 - The Rust host launches `cua-driver` directly, without `cua-driver-sdk::EmbeddedCuaDriverHost` and without Tauri’s shell plugin, and passes `CUA_DRIVER_RS_UPDATE_CHECK=0` alongside `DO_NOT_TRACK=1` and `CUA_DRIVER_RS_TELEMETRY_ENABLED=0`.
 - The mobile bottom sheet uses React Aria’s own `Sheet` (not Vaul or Base UI).
 - The computer icon row cap is locked at **4 icons + `+N`** overflow.
@@ -55,10 +55,10 @@ These secondary items were outside the four locked groups and are not decided by
 
 ### Owner validation and release sign-off
 
-- **Consumer CLI subscription terms before public release.** Confirm whether interactive tinyBot-triggered `claude -p` and `codex exec` use fits Anthropic’s and OpenAI’s current terms, including the higher risk of unattended scheduled Routines calling `agent_claude`; see [G-agent report, §5 “Policy, Terms & Subscription Compliance Notes for Owner Review”](../validation/g-agent-cli-report.md) and the addendum’s local CLI delegation note.
+- **Consumer CLI subscription terms before public release.** Confirm whether interactive tinybots-triggered `claude -p` and `codex exec` use fits Anthropic’s and OpenAI’s current terms, including the higher risk of unattended scheduled Routines calling `agent_claude`; see [G-agent report, §5 “Policy, Terms & Subscription Compliance Notes for Owner Review”](../validation/g-agent-cli-report.md) and the addendum’s local CLI delegation note.
 - **Live DeepSeek 4.1 Flash 1214 peak/off-peak measurements.** The three live routes were skipped for missing credentials. Run the documented benchmark with real keys during Shanghai peak and off-peak windows to capture latency, served model version, vision, native `tool_calls`, `parallel_tool_calls: false`, streaming, and `json-render` compliance; see [G-pi report, §3 “Three-Route Matrix Table”](../validation/g-pi-deepseek-report.md) and [§4 item 3](../validation/g-pi-deepseek-report.md).
 - **Post-deploy live-domain Clash soak.** After deploying `HubDO` to the owner’s Cloudflare custom domain, soak 1–2 nodes under Clash (`DOMAIN-SUFFIX,<domain>,PROXY`) across a macOS sleep/wake cycle and verify automatic reconnect plus `status` re-sync within the backoff window; see [G-net report, §6.3 “Remaining Owner-Side Live Verification”](../validation/g-net-wss-report.md) and criterion 11 in [§2](../validation/g-net-wss-report.md).
-- **macOS production packaging sign-off.** After building and notarizing the Developer ID-signed `tinyBot.app`, grant Accessibility and Screen Recording once to `tinyBot.app`, verify only tinyBot appears in System Settings, and confirm live pixels and the agent cursor; see [G-cua report, §4.6 “Self-Check Raw JSON Outputs”](../validation/g-cua-macos-report.md).
+- **macOS production packaging sign-off.** After building and notarizing the Developer ID-signed `tinybots.app`, grant Accessibility and Screen Recording once to `tinybots.app`, verify only tinybots appears in System Settings, and confirm live pixels and the agent cursor; see [G-cua report, §4.6 “Self-Check Raw JSON Outputs”](../validation/g-cua-macos-report.md).
 
 ### Prototype details not covered by the locks
 
@@ -78,7 +78,7 @@ These were listed in the addendum’s [“Open questions for Chen”](../design/
 - Should one account support multiple gateways or key aliases beyond `default`?
 - Which token refresh failures should be retried before requiring reconnection?
 - Should tunnels ever allow plain HTTP? What rules should govern private addresses and redirects for custom endpoints?
-- Should custom headers vary by bot? How should tinyBot choose between Responses and Chat Completions?
+- Should custom headers vary by bot? How should tinybots choose between Responses and Chat Completions?
 
 ### SkyDive v3 proposals deferred to post-v1
 

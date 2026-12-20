@@ -1,6 +1,6 @@
 import { env, createExecutionContext, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { ApiConnector } from "@tinybot/protocol";
+import type { ApiConnector } from "@tinybots/protocol";
 import { handleApi } from "../src/api/index";
 import { setConnectorFetchForTests } from "../src/connectors/client";
 import {
@@ -585,7 +585,7 @@ describe("connector browser sign-in", () => {
     const document = (await metadata!.json()) as Record<string, unknown>;
     expect(document.client_id).toBe("https://tinybot.test/oauth/client-metadata.json");
     expect(document.redirect_uris).toEqual(["https://tinybot.test/oauth/callback"]);
-    expect(document.client_name).toBe("tinyBot");
+    expect(document.client_name).toBe("tinybots");
 
     const begin = await hub.beginConnectorSignIn(created.id, "dev_oauth", "https://tinybot.test");
     const authorize = new URL(begin.authorizationUrl);

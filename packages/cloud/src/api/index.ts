@@ -17,7 +17,7 @@ import {
   type ApiSendResult,
   type ApiSession,
   type ApiRoutineAction,
-} from "@tinybot/protocol";
+} from "@tinybots/protocol";
 import type { Env } from "../env";
 import { getHub } from "../auth/session";
 import type {

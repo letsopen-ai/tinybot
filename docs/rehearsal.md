@@ -21,12 +21,12 @@ only:
   reached through a Chrome host-resolver rule for a public-shaped rehearsal
   host (self-signed certificate, ignored only by this headless Chrome);
 - the real Rust `DesktopApp` code through the headless
-  `crates/tinybot-node/examples/headless.rs` example, using a temporary config
+  `crates/tinybots-node/examples/headless.rs` example, using a temporary config
   directory, temporary home and file key store;
 - headless Chrome driven over the DevTools protocol for the web steps.
 
 The production address checks are not weakened. A temporary dev entry file at
-`packages/cloud/rehearsal-dev-entry.ts`, selected with `TINYBOT_ENTRY`, uses
+`packages/cloud/rehearsal-dev-entry.ts`, selected with `TINYBOTS_ENTRY`, uses
 the existing test fetch hooks to redirect two placeholder public HTTPS test
 origins (`https://rehearsal-model.tinybot.test` and
 `https://rehearsal-mcp.tinybot.test` and
@@ -35,8 +35,8 @@ The fake sign-in page refuses a client metadata document or redirect URI that
 does not match exactly, and its token endpoint checks PKCE and the resource
 parameter. Production
 keeps `src/index.ts` and its public HTTPS-only checks, and its `production`
-mode still ignores `TINYBOT_ENTRY`.
-`TINYBOT_PERSIST_STATE` points the Cloudflare Vite plugin at a temporary state
+mode still ignores `TINYBOTS_ENTRY`.
+`TINYBOTS_PERSIST_STATE` points the Cloudflare Vite plugin at a temporary state
 directory so the repository's `.cloudflare/state` is untouched.
 
 The rehearsal never reads, overwrites or restores a developer's own
@@ -52,7 +52,7 @@ entry files and temporary directory are removed, and the script exits
 non-zero.
 
 The script never launches the tray app, touches the real OS keychain or real
-tinyBot settings folder, starts the real `cua-driver`, installs a login item,
+tinybots settings folder, starts the real `cua-driver`, installs a login item,
 or runs real Codex/Claude. Fake executables (`codex`, `claude`, `cua-driver`,
 `tb-echo`, `tb-slow`) live in the temporary `bin` folder and are the only
 programs on the node's `PATH`. No process is left behind and the temporary
@@ -72,7 +72,7 @@ pnpm install --frozen-lockfile
 pnpm run rehearse
 ```
 
-The first run builds `@tinybot/web` and the headless Rust example, then walks
+The first run builds `@tinybots/web` and the headless Rust example, then walks
 all twelve steps and exits non-zero on the first failure. With a warm build it
 takes about half a minute; allow a couple of minutes for a cold build. To skip
 the build after building once:
@@ -195,7 +195,7 @@ Not tested live:
   induce that safely. The local fake server tests cover timeout, cancellation
   and a dropped `tools/call` connection.
 - Read-only annotations for DeepWiki: the vendor does not send
-  `readOnlyHint`, so tinyBot treats those tools as unsafe for replay, which is
+  `readOnlyHint`, so tinybots treats those tools as unsafe for replay, which is
   the conservative choice.
 - A real model provider and a real phone browser; the live check uses the
   rehearsal's scripted model and Chrome at 390×844 for the phone screenshot.

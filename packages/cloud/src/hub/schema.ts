@@ -1,4 +1,4 @@
-import type { Platform } from "@tinybot/protocol";
+import type { Platform } from "@tinybots/protocol";
 
 /**
  * Versioned SQLite schema for the singleton Hub Durable Object.

@@ -188,7 +188,7 @@ describe("passkey registration and sign-in", () => {
     const authenticator = await TestAuthenticator.create({ rpID: RP_ID });
 
     const options = await registrationOptions(testEnv, deviceA.cookie);
-    expect(options.rp).toMatchObject({ id: RP_ID, name: "tinyBot" });
+    expect(options.rp).toMatchObject({ id: RP_ID, name: "tinybots" });
     expect(options.authenticatorSelection).toMatchObject({
       residentKey: "required",
       requireResidentKey: true,

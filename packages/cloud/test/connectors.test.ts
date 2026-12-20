@@ -6,7 +6,7 @@ import type {
   ApiEvent,
   ApiHistory,
   ApiSendResult,
-} from "@tinybot/protocol";
+} from "@tinybots/protocol";
 import type { BotDO } from "../src/bot-do";
 import { handleApi } from "../src/api/index";
 import { assembleConnectorTools } from "../src/connectors/model";

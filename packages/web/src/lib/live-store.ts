@@ -21,7 +21,7 @@ import {
   type TaskRun,
   type ThemeId,
 } from "./api";
-import { API_THEME_COLORS } from "@tinybot/protocol";
+import { API_THEME_COLORS } from "@tinybots/protocol";
 import {
   LiveApiError,
   type LiveDevice,
@@ -56,13 +56,15 @@ import type {
   ApiSendResult,
   ApiSession,
   ApiUsageSettingsPatch,
-} from "@tinybot/protocol";
+} from "@tinybots/protocol";
 
 export interface LiveStoreOptions {
   now?: () => number;
   storage?: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null;
 }
 
+// Kept from the pre-rebrand build so unsent drafts survive the upgrade. This is
+// a local browser key, not a brand surface.
 const DRAFTS_KEY = "tinybot.drafts.v1";
 
 const API_TO_UI: Record<string, CloudConnectionId> = {

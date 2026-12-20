@@ -56,9 +56,9 @@ async function readBody(request) {
 export async function startFakeMcpServer({
   host = "127.0.0.1",
   port = 0,
-  publicOrigin = "https://rehearsal-mcp.tinybot.test",
-  authOrigin = "https://rehearsal-auth.tinybot.test",
-  unsupportedIssuer = "https://rehearsal-auth.tinybot.test/unsupported",
+  publicOrigin = "https://rehearsal-mcp.tinybots.test",
+  authOrigin = "https://rehearsal-auth.tinybots.test",
+  unsupportedIssuer = "https://rehearsal-auth.tinybots.test/unsupported",
   oauth = null,
 } = {}) {
   let calls = [];

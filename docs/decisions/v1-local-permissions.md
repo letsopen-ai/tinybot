@@ -14,7 +14,7 @@ v7 §5.2 and §7.3.
   it is inside a folder on the user's denied list, checked after resolving
   symlinks, `..`, letter case and not-yet-existing targets. Listing a parent
   such as `~` is allowed; a denied child can appear by name but cannot be
-  opened. tinyBot's own data folder, which holds its key and these settings, is
+  opened. tinybots' own data folder, which holds its key and these settings, is
   a fixed rule that the file tools always refuse. No file deletion tool; one
   call stays within 1 MiB.
 - **Denied folders:** start with the existing credential paths (`~/.ssh`,
@@ -54,16 +54,16 @@ v7 §5.2 and §7.3.
   lengths for typed text and agent prompts, only named non-printing keys or
   modifier chords for key presses, and only the program name and argument count
   for `run_exec`.
-- **macOS Full Disk Access:** tinyBot is not sandboxed; bots can open
+- **macOS Full Disk Access:** tinybots is not sandboxed; bots can open
   everything on the Mac except the blocked folders. Without Full Disk Access,
   macOS blocks bots from some folders, such as Desktop, Documents and Mail. On
-  first launch, before pairing, tinyBot shows a short three-step first step
+  first launch, before pairing, tinybots shows a short three-step first step
   explaining why it wants Full Disk Access. The user opens System Settings at
-  Privacy & Security > Full Disk Access, switches tinyBot on (or adds it with
-  `+` from Applications), and returns; tinyBot rechecks when the window comes
+  Privacy & Security > Full Disk Access, switches tinybots on (or adds it with
+  `+` from Applications), and returns; tinybots rechecks when the window comes
   to the front and continues by itself. A "Not now" option skips the step. If
   System Settings was opened from that step and access is still missing, the
-  window says macOS may need tinyBot to reopen and offers Reopen tinyBot. A
+  window says macOS may need tinybots to reopen and offers Reopen tinybots. A
   Full Disk Access row with its state stays at the top of the Files card,
   including for already paired computers. Without it the app works; a file
   refused by macOS gives the bot and the user a message naming Full Disk

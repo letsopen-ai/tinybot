@@ -7,7 +7,7 @@ import {
   type Origin,
   type Platform,
   type ToolDescriptor,
-} from "@tinybot/protocol";
+} from "@tinybots/protocol";
 import {
   THEME_COLORS,
   deriveCapabilitiesFromToolSet,

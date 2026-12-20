@@ -17,7 +17,7 @@ import {
   settingValue,
   tileStatus,
   tileTone,
-} from "../../../crates/tinybot-node/ui/state.js";
+} from "../../../crates/tinybots-node/ui/state.js";
 import { settings, snapshot } from "./fixtures.js";
 
 const ids = (panel) => panel.actions.map((action) => action.id);

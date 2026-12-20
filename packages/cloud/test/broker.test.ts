@@ -8,8 +8,8 @@ import {
   type ResultFrame,
   type StatusFrame,
   type ToolDescriptor,
-} from "@tinybot/protocol";
-import type { ApiEvent, ApiHistory, ApiSendResult } from "@tinybot/protocol";
+} from "@tinybots/protocol";
+import type { ApiEvent, ApiHistory, ApiSendResult } from "@tinybots/protocol";
 import type { Env } from "../src/env";
 import type { BotDO } from "../src/bot-do";
 import { handleApi } from "../src/api";
@@ -740,13 +740,13 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
           id: frame.id,
           status: "paused",
           error:
-            "tinyBot is paused on this computer; the call was refused before it started and was not run. Press Resume to accept calls",
+            "tinybots is paused on this computer; the call was refused before it started and was not run. Press Resume to accept calls",
         });
       } else if (path === "old-not-run") {
         node.result({
           id: frame.id,
           status: "paused",
-          error: "tinyBot is paused on this computer; press Resume to accept calls",
+          error: "tinybots is paused on this computer; press Resume to accept calls",
         });
       } else if (path === "old-stopped") {
         node.result({
@@ -759,7 +759,7 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
           id: frame.id,
           status: "cancelled",
           error:
-            "Stopped while running on this computer; the call may have partly finished and tinyBot is now paused. Press Resume to accept calls",
+            "Stopped while running on this computer; the call may have partly finished and tinybots is now paused. Press Resume to accept calls",
         });
       } else if (path === "ambiguous-paused") {
         node.result({ id: frame.id, status: "paused" });

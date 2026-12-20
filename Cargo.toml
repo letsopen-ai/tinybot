@@ -1,17 +1,17 @@
 [workspace]
 resolver = "2"
 members = [
-  "crates/tinybot-protocol",
-  "crates/tinybot-node",
+  "crates/tinybots-protocol",
+  "crates/tinybots-node",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/letsopen-ai/tinybot"
+repository = "https://github.com/letsopen-ai/tinybots"
 
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-tinybot-protocol = { path = "crates/tinybot-protocol" }
+tinybots-protocol = { path = "crates/tinybots-protocol" }

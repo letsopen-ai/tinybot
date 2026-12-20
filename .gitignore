@@ -14,7 +14,7 @@ build/
 .cloudflare/
 .dev.vars
 .dev.vars.*
-# Temporary local dev entries used with TINYBOT_ENTRY (never commit)
+# Temporary local dev entries used with TINYBOTS_ENTRY (never commit)
 packages/cloud/dev-entry.ts
 packages/cloud/rehearsal-dev-entry.ts
 
@@ -24,7 +24,7 @@ packages/cloud/rehearsal-dev-entry.ts
 **/*.rs.bk
 
 # Tauri generated artifacts
-crates/tinybot-node/gen/schemas/
+crates/tinybots-node/gen/schemas/
 
 # Test & coverage outputs
 coverage/

@@ -37,7 +37,7 @@ interface VectorFile {
 const vectorsPath = resolve(import.meta.dirname, "../test-vectors/frames.json");
 const vectors = JSON.parse(readFileSync(vectorsPath, "utf8")) as VectorFile;
 
-describe("@tinybot/protocol thin-envelope v7 §6.4", () => {
+describe("@tinybots/protocol thin-envelope v7 §6.4", () => {
   it("declares exactly the 10 allowed frame types", () => {
     expect(FRAME_TYPES).toEqual([
       "hello",

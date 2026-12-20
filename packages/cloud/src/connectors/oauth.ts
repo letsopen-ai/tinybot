@@ -8,7 +8,7 @@
  * with PKCE S256, the resource parameter on both requests, issuer checks, and
  * short-lived single-use state.
  *
- * No general OAuth framework: this file is only the client side tinyBot needs.
+ * No general OAuth framework: this file is only the client side tinybots needs.
  * All discovered URLs pass the same public-HTTPS rules as connector addresses.
  * Tokens, refresh tokens, client secrets and PKCE verifiers are encrypted by
  * the caller with CONNECTOR_MASTER_KEY and never reach the browser or logs.
@@ -27,6 +27,8 @@ const TOKEN_TIMEOUT_MS = 10_000;
 
 export const OAUTH_CLIENT_METADATA_PATH = "/oauth/client-metadata.json";
 export const OAUTH_CALLBACK_PATH = "/oauth/callback";
+// Kept from the pre-rebrand build so an OAuth sign-in already in flight during
+// an upgrade still completes. It is short-lived and not a brand surface.
 export const OAUTH_STATE_COOKIE = "tinybot_signin";
 
 export class OAuthUnsupportedError extends Error {
@@ -428,7 +430,7 @@ export async function fetchOAuthChallenge(connectorUrl: string): Promise<string 
         params: {
           protocolVersion: "2025-03-26",
           capabilities: {},
-          clientInfo: { name: "tinybot", version: "0.1.0" },
+          clientInfo: { name: "tinybots", version: "0.1.0" },
         },
       }),
       redirect: "manual",
@@ -526,7 +528,7 @@ export async function discoverOAuth(input: {
 
   const pkce = stringArray(metadata.code_challenge_methods_supported);
   if (!pkce.includes("S256")) {
-    throw new OAuthUnsupportedError("This service cannot use the secure sign-in tinyBot needs.");
+    throw new OAuthUnsupportedError("This service cannot use the secure sign-in tinybots needs.");
   }
 
   const prmScopes = stringArray(prm.scopes_supported);
@@ -596,7 +598,7 @@ export async function registerOAuthClient(
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
-      client_name: "tinyBot",
+      client_name: "tinybots",
       client_uri: baseUrl,
       redirect_uris: [redirectUri],
       grant_types: ["authorization_code", "refresh_token"],
@@ -824,7 +826,7 @@ async function tokenRequest(
         ok: false,
         errorCode: "invalid_token_type",
         status: response.status,
-        message: "The sign-in server sent an access token tinyBot cannot use.",
+        message: "The sign-in server sent an access token tinybots cannot use.",
       };
     }
     let expiresIn: number | null = null;
@@ -1021,7 +1023,7 @@ export function clientMetadataDocument(origin: string): Record<string, unknown> 
   const base = origin.replace(/\/+$/, "");
   return {
     client_id: `${base}${OAUTH_CLIENT_METADATA_PATH}`,
-    client_name: "tinyBot",
+    client_name: "tinybots",
     client_uri: base,
     redirect_uris: [`${base}${OAUTH_CALLBACK_PATH}`],
     grant_types: ["authorization_code", "refresh_token"],

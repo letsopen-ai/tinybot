@@ -1,4 +1,4 @@
-import { TOOL_KINDS, type ToolDescriptor } from "@tinybot/protocol";
+import { TOOL_KINDS, type ToolDescriptor } from "@tinybots/protocol";
 import type { SqlDatabase } from "./schema";
 
 /**

@@ -13,7 +13,7 @@ import type {
   ApiUsageSummary,
   ApiUsageTotals,
   Origin,
-} from "@tinybot/protocol";
+} from "@tinybots/protocol";
 import type { BotRecord, UsageNoticeRecord, UsageRecord } from "../hub/store";
 import { HubError, MODEL_CONNECTION_KINDS } from "../hub/store";
 import {

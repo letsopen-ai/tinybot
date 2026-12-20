@@ -10,8 +10,8 @@ import type {
   Frame,
   StatusFrame,
   ToolDescriptor,
-} from "@tinybot/protocol";
-import { parseFrameJson, serializeFrame } from "@tinybot/protocol";
+} from "@tinybots/protocol";
+import { parseFrameJson, serializeFrame } from "@tinybots/protocol";
 import { handleApi } from "../src/api/index";
 import type { BotDO } from "../src/bot-do";
 import type { HubDO } from "../src/hub-do";

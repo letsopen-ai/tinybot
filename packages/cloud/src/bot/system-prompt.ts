@@ -1,4 +1,4 @@
-import type { ApiMemory, Origin } from "@tinybot/protocol";
+import type { ApiMemory, Origin } from "@tinybots/protocol";
 import type { MachineForBot } from "../hub/store";
 import { formatPromptMemoryBlock } from "../memory/selection";
 
@@ -7,7 +7,7 @@ import { formatPromptMemoryBlock } from "../memory/selection";
  * it without touching the agent loop.
  */
 const DEFAULT_PERSONA = [
-  "You are tinyBot, a helpful personal assistant.",
+  "You are tinybots, a helpful personal assistant.",
   "Answer the user directly and concisely.",
   "Use the tools you are given when they genuinely help, and say what you actually did.",
   "Never claim to have run a tool or completed an action that you did not.",

@@ -1,6 +1,6 @@
 /**
  * Shared memory API types. Worker-free so both the cloud Worker and web app
- * can import them from `@tinybot/protocol`.
+ * can import them from `@tinybots/protocol`.
  */
 
 export const API_MEMORY_SCOPES = ["bot", "global"] as const;

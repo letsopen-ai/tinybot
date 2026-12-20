@@ -1,5 +1,5 @@
 {
-  "name": "@tinybot/cloud",
+  "name": "@tinybots/cloud",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -17,7 +17,7 @@
     "@earendil-works/pi-telemetry": "1.10.0",
     "@json-render/core": "0.24.0",
     "@simplewebauthn/server": "14.2.1",
-    "@tinybot/protocol": "workspace:*",
+    "@tinybots/protocol": "workspace:*",
     "agents": "0.37.1",
     "zod": "^4.6.7"
   },

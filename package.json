@@ -1,5 +1,5 @@
 {
-  "name": "tinybot",
+  "name": "tinybots",
   "version": "0.1.0",
   "private": true,
   "description": "tinybots — Your bots. Your machines.",
@@ -11,11 +11,11 @@
   "scripts": {
     "typecheck": "pnpm -r run typecheck",
     "test": "pnpm -r run test",
-    "build": "pnpm --filter @tinybot/protocol build && pnpm --filter @tinybot/web build && pnpm --filter @tinybot/cloud build",
-    "test:protocol": "pnpm --filter @tinybot/protocol test",
-    "build:web": "pnpm --filter @tinybot/web build",
-    "dev:cloud": "pnpm --filter @tinybot/cloud dev",
-    "dev:web": "pnpm --filter @tinybot/web dev",
+    "build": "pnpm --filter @tinybots/protocol build && pnpm --filter @tinybots/web build && pnpm --filter @tinybots/cloud build",
+    "test:protocol": "pnpm --filter @tinybots/protocol test",
+    "build:web": "pnpm --filter @tinybots/web build",
+    "dev:cloud": "pnpm --filter @tinybots/cloud dev",
+    "dev:web": "pnpm --filter @tinybots/web dev",
     "package:macos": "node scripts/package-macos.mjs",
     "package:windows": "node scripts/package-windows.mjs",
     "package:linux": "node scripts/package-linux.mjs",

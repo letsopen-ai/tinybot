@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use tinybot_g_net_wss_node::client::{sample_tool, spawn_node, MockToolExecutor, NodeConfig};
 use tinybot_g_net_wss_node::crypto::NodeIdentity;
 use tinybot_g_net_wss_node::proxy::{connect_outbound_ws, ProxyMode};
-use tinybot_protocol::{Frame, Platform, ToolKind};
+use tinybots_protocol::{Frame, Platform, ToolKind};
 use tokio_tungstenite::tungstenite::Message;
 
 struct WranglerGuard {

@@ -235,9 +235,9 @@ The MPL-2.0 packages below are used unmodified. The source for each exact versio
 
 test("all committed notices have full texts and exact MPL source links", () => {
   const notices = [
-    ["crates/tinybot-node/THIRD_PARTY_NOTICES.md", "cargo"],
-    ["crates/tinybot-node/packaging/windows/THIRD_PARTY_NOTICES.md", "cargo"],
-    ["crates/tinybot-node/packaging/linux/THIRD_PARTY_NOTICES.md", "cargo"],
+    ["crates/tinybots-node/THIRD_PARTY_NOTICES.md", "cargo"],
+    ["crates/tinybots-node/packaging/windows/THIRD_PARTY_NOTICES.md", "cargo"],
+    ["crates/tinybots-node/packaging/linux/THIRD_PARTY_NOTICES.md", "cargo"],
     ["packages/web/THIRD_PARTY_NOTICES.md", "npm"],
     ["packages/cloud/THIRD_PARTY_NOTICES.md", "npm"],
   ];

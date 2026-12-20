@@ -1,4 +1,4 @@
-import { FRAME_TYPES } from "@tinybot/protocol";
+import { FRAME_TYPES } from "@tinybots/protocol";
 import { handleApi } from "./api";
 import { authenticateRequest } from "./auth/session";
 import { handleAuthRequest } from "./auth/routes";
@@ -20,6 +20,7 @@ export type { Env };
 export function createHealthResponse(): Response {
   return Response.json({
     ok: true,
+    // Matches the live Worker name; see cloudflare.config.ts for why it is not renamed here.
     service: "tinybot-cloud",
     protocolFrames: FRAME_TYPES.length,
   });
@@ -130,7 +131,7 @@ const worker: ExportedHandler<Env> = {
         if (url.pathname === "/api/export" && request.method === "GET") {
           return withSecurityHeaders(
             new Response(
-              "Sign in to tinyBot to download your data export. Open the app, sign in again, then press Download export.\n",
+              "Sign in to tinybots to download your data export. Open the app, sign in again, then press Download export.\n",
               {
                 status: 401,
                 headers: {

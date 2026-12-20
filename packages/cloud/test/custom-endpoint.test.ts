@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
-import type { ApiEvent, ApiHistory } from "@tinybot/protocol";
+import type { ApiEvent, ApiHistory } from "@tinybots/protocol";
 import type { BotDO } from "../src/bot-do";
 import { setModelFetchForTests } from "../src/models/connections";
 import { hubStub } from "./helpers";

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { ApiRoutine, ApiRoutineSchedule } from "@tinybot/protocol";
+import type { ApiRoutine, ApiRoutineSchedule } from "@tinybots/protocol";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import { getActiveBot } from "@/lib/store";

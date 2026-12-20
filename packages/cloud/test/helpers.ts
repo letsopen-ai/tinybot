@@ -1,6 +1,6 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { expect } from "vitest";
-import type { Platform } from "@tinybot/protocol";
+import type { Platform } from "@tinybots/protocol";
 import type { HubDO } from "../src/hub-do";
 import type { MachineRecord } from "../src/hub/store";
 

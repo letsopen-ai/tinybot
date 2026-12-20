@@ -9,7 +9,7 @@ import {
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import type { ApiImage, Origin } from "@tinybot/protocol";
+import type { ApiImage, Origin } from "@tinybots/protocol";
 import type { MemoryKind, MemoryScope } from "../hub/store";
 import type {
   CachedRunImage,
@@ -24,6 +24,8 @@ import {
 } from "../routines/tools";
 
 /** Delivered when a paused run resumes, or a test releases a held tool call. */
+// The signal name is a persisted workflow identifier; it stays unchanged so
+// runs and histories created before the rebrand keep resuming.
 export const PauseSignal = defineSignal({
   name: "tinybot.pause",
   version: 1,

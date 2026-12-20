@@ -2,11 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { createApp } from "../../../crates/tinybot-node/ui/app.js";
+import { createApp } from "../../../crates/tinybots-node/ui/app.js";
 import { settings, snapshot } from "./fixtures.js";
 
 const html = fs.readFileSync(
-  path.resolve(process.cwd(), "../../crates/tinybot-node/ui/index.html"),
+  path.resolve(process.cwd(), "../../crates/tinybots-node/ui/index.html"),
   "utf8"
 );
 

@@ -33,15 +33,15 @@ node scripts/package-linux.mjs
 ```
 
 The script downloads the official pinned `cua-driver` Linux release, checks the
-archive SHA-256 against `crates/tinybot-node/cua-driver.pin.linux.json`, checks
+archive SHA-256 against `crates/tinybots-node/cua-driver.pin.linux.json`, checks
 each staged file again, builds the node, writes the package tree with the
 systemd unit and desktop entry, and builds the `.deb` with `dpkg-deb`. It then
 lists the package contents and refuses to continue if anything is missing.
 
 The outputs are:
 
-- `target/release/bundle/deb/tinybot_0.1.0_amd64.deb`
-- `target/release/bundle/deb/tinybot_0.1.0_amd64.deb.sha256`
+- `target/release/bundle/deb/tinybots_0.1.0_amd64.deb`
+- `target/release/bundle/deb/tinybots_0.1.0_amd64.deb.sha256`
 
 `package:linux` in `package.json` runs the same script through pnpm.
 
@@ -51,25 +51,25 @@ Check the published checksum before installing:
 
 ```sh
 cd target/release/bundle/deb
-sha256sum -c tinybot_0.1.0_amd64.deb.sha256
+sha256sum -c tinybots_0.1.0_amd64.deb.sha256
 ```
 
 Then install the package with your package manager so its dependencies resolve:
 
 ```sh
-sudo apt-get install -y ./tinybot_0.1.0_amd64.deb
+sudo apt-get install -y ./tinybots_0.1.0_amd64.deb
 ```
 
 The package installs:
 
-- `/usr/lib/tinybot/tinybot-node` and the pinned driver files beside it
-- `/usr/bin/tinybot` (a symlink to the binary)
-- `/usr/lib/systemd/user/tinybot.service`
-- `/usr/share/applications/tinybot.desktop` and the icons
-- `/usr/share/doc/tinybot/` licence and notice files
+- `/usr/lib/tinybots/tinybots-node` and the pinned driver files beside it
+- `/usr/bin/tinybots` (a symlink to the binary)
+- `/usr/lib/systemd/user/tinybots.service`
+- `/usr/share/applications/tinybots.desktop` and the icons
+- `/usr/share/doc/tinybots/` licence and notice files
 
 It does not enable or start the unit, so installing the package does not start
-tinybots at login. Start tinybots from the application menu, or run `tinybot`.
+tinybots at login. Start tinybots from the application menu, or run `tinybots`.
 
 The `.deb` is not signed. Check the SHA-256 file from the build you trust, or
 build the package yourself.
@@ -80,16 +80,16 @@ The tinybots window has the same **Start at login** switch as on macOS. On Linux
 it enables the packaged systemd user unit:
 
 ```sh
-systemctl --user enable tinybot.service
+systemctl --user enable tinybots.service
 ```
 
-You can also do that by hand. The unit starts `tinybot-node --hidden` inside
+You can also do that by hand. The unit starts `tinybots-node --hidden` inside
 your session and restarts it if it exits unexpectedly:
 
 ```sh
 systemctl --user daemon-reload
-systemctl --user enable --now tinybot.service
-systemctl --user status tinybot.service
+systemctl --user enable --now tinybots.service
+systemctl --user status tinybots.service
 ```
 
 If the package is not installed, the switch says so instead of writing a second
@@ -98,8 +98,8 @@ login item.
 ## Run the self-check
 
 ```sh
-tinybot --self-check --self-check-out /tmp/tinybot-self-check.json
-cat /tmp/tinybot-self-check.json
+tinybots --self-check --self-check-out /tmp/tinybots-self-check.json
+cat /tmp/tinybots-self-check.json
 ```
 
 It exits non-zero when a required check fails. The JSON report covers:
@@ -116,7 +116,7 @@ No absolute path is printed.
 ## What the preview does
 
 - **Files and Commands** start on. The deny list is checked after resolving
-  symlinks, `..`, letter case and not-yet-existing targets. tinybots's own data
+  symlinks, `..`, letter case and not-yet-existing targets. tinybots' own data
   folder is always refused.
 - **Secrets** go in the Secret Service. If no Secret Service provider is
   running, tinybots says so plainly, refuses to save the pairing key and never
@@ -148,23 +148,42 @@ unavailable there and cannot be proven. After installing on a real computer:
 On a Wayland desktop, expect the Screen tile to say screen control is
 unavailable; this preview does not offer it there.
 
+## Upgrading from a pre-rebrand preview
+
+The package is now named `tinybots` and declares `Provides`, `Conflicts` and
+`Replaces: tinybot`, so installing the new `.deb` replaces the old preview
+package instead of keeping both. The unit moved from `tinybot.service` to
+`tinybots.service`, the binary to `/usr/lib/tinybots/tinybots-node`, and the
+command to `/usr/bin/tinybots`.
+
+If a preview build left `tinybot.service` enabled, disable it once:
+
+```sh
+systemctl --user disable --now tinybot.service
+systemctl --user daemon-reload
+```
+
+An upgraded install keeps using `~/.config/tinyBot`, so settings, the audit log
+and the pairing survive; a fresh install uses `~/.config/tinybots`.
+
 ## Uninstall
 
 1. Open the tinybots window, choose **Settings** with the gear and **Unpair…**.
    This stops the node and driver, deletes the key from the Secret Service and
-   deletes `~/.config/tinyBot/credentials.json`.
+   deletes `~/.config/tinybots/credentials.json`.
 2. Turn off **Start at login** if it is on, then quit tinybots.
 3. Remove the unit and the package:
 
    ```sh
-   systemctl --user disable --now tinybot.service
-   sudo apt-get remove tinybot
+   systemctl --user disable --now tinybots.service
+   sudo apt-get remove tinybots
    ```
 
 4. To remove settings, the audit log and any leftover pause file, delete
-   `~/.config/tinyBot`. To remove the key by hand, delete the Secret Service
-   entry with service `ai.letsopen.tinybot` and account
-   `node-ed25519-private-key`.
+   `~/.config/tinybots` or the older `~/.config/tinyBot` if you upgraded from a
+   preview build. To remove the key by hand, delete the Secret Service entry
+   with service `ai.letsopen.tinybots` (or older `ai.letsopen.tinybot`) and
+   account `node-ed25519-private-key`.
 
 ## Troubleshooting
 
@@ -175,5 +194,5 @@ unavailable; this preview does not offer it there.
 - **Screen says unavailable.** Check that `DISPLAY` is set and that you are on
   X11 (`echo $XDG_SESSION_TYPE`). Wayland is not supported for screen control in
   this preview.
-- **`apt-get install ./tinybot_...deb` cannot find `libwebkit2gtk-4.1-0`.**
+- **`apt-get install ./tinybots_...deb` cannot find `libwebkit2gtk-4.1-0`.**
   Install the Tauri runtime packages listed in **Build** for your distribution.

@@ -2,7 +2,7 @@ import type {
   ConnectorAuthKind,
   ConnectorStatus,
   ConnectorToolPolicy,
-} from "@tinybot/protocol";
+} from "@tinybots/protocol";
 import type { SqlDatabase } from "../hub/schema";
 import type {
   ConnectorToolsForBot,

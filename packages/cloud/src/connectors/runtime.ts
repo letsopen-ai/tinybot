@@ -13,7 +13,7 @@ import type {
   ApiApproval,
   ApiApprovalDecision,
   ApiApprovalStatus,
-} from "@tinybot/protocol";
+} from "@tinybots/protocol";
 import type { SqlDatabase } from "../hub/schema";
 import type { ApprovalRecord } from "../hub/store";
 import { PauseSignal } from "../bot/tools";

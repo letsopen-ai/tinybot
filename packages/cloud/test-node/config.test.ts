@@ -23,8 +23,13 @@ async function loadConfig(
   mode = "production",
 ): Promise<ConfigValue> {
   vi.resetModules();
-  const previous = { PUBLIC_HOST: process.env.PUBLIC_HOST, TINYBOT_ENTRY: process.env.TINYBOT_ENTRY };
+  const previous = {
+    PUBLIC_HOST: process.env.PUBLIC_HOST,
+    TINYBOTS_ENTRY: process.env.TINYBOTS_ENTRY,
+    TINYBOT_ENTRY: process.env.TINYBOT_ENTRY,
+  };
   delete process.env.PUBLIC_HOST;
+  delete process.env.TINYBOTS_ENTRY;
   delete process.env.TINYBOT_ENTRY;
   Object.assign(process.env, env);
   try {
@@ -108,7 +113,7 @@ describe("cloudflare.config.ts", () => {
   });
 
   it("uses local development bindings, no AI binding, and an optional entry file", async () => {
-    const config = await loadConfig({ TINYBOT_ENTRY: "dev-entry.ts" }, "development");
+    const config = await loadConfig({ TINYBOTS_ENTRY: "dev-entry.ts" }, "development");
     expect(config.worker.entrypoint).toBe("dev-entry.ts");
     expect(config.worker.env.AI).toBeUndefined();
     expect(config.worker.env.SESSION_SIGNING_KEY).toEqual({ type: "secret" });
@@ -118,7 +123,7 @@ describe("cloudflare.config.ts", () => {
   });
 
   it("allows the local rehearsal mode to use its own entry and optional secrets", async () => {
-    const config = await loadConfig({ TINYBOT_ENTRY: "rehearsal-dev-entry.ts" }, "rehearsal");
+    const config = await loadConfig({ TINYBOTS_ENTRY: "rehearsal-dev-entry.ts" }, "rehearsal");
     expect(config.worker.entrypoint).toBe("rehearsal-dev-entry.ts");
     expect(config.worker.env.AI).toBeUndefined();
     expect(config.worker.env.SESSION_SIGNING_KEY).toEqual({ type: "secret" });
@@ -127,12 +132,17 @@ describe("cloudflare.config.ts", () => {
     expect(config.worker.env.BOOTSTRAP_CODE_HASH).toEqual({ type: "secret" });
   });
 
-  it("ignores TINYBOT_ENTRY outside local development", async () => {
-    const production = await loadConfig({ TINYBOT_ENTRY: "dev-entry.ts" }, "production");
+  it("still accepts the pre-rebrand TINYBOT_ENTRY in local development", async () => {
+    const config = await loadConfig({ TINYBOT_ENTRY: "legacy-dev-entry.ts" }, "development");
+    expect(config.worker.entrypoint).toBe("legacy-dev-entry.ts");
+  });
+
+  it("ignores TINYBOTS_ENTRY outside local development", async () => {
+    const production = await loadConfig({ TINYBOTS_ENTRY: "dev-entry.ts" }, "production");
     expect(production.worker.entrypoint).toBe("src/index.ts");
-    const tests = await loadConfig({ TINYBOT_ENTRY: "dev-entry.ts" }, "test");
+    const tests = await loadConfig({ TINYBOTS_ENTRY: "dev-entry.ts" }, "test");
     expect(tests.worker.entrypoint).toBe("src/index.ts");
-    const development = await loadConfig({ TINYBOT_ENTRY: "dev-entry.ts" }, "development");
+    const development = await loadConfig({ TINYBOTS_ENTRY: "dev-entry.ts" }, "development");
     expect(development.worker.entrypoint).toBe("dev-entry.ts");
   });
 });

@@ -15,7 +15,7 @@ import type {
   ConnectorToolPolicy,
   ApiUsageNotice,
   ApiUsageSummary,
-} from "@tinybot/protocol";
+} from "@tinybots/protocol";
 import type { BotThemeToken } from "./theme";
 
 export type ThemeId = BotThemeToken["id"];
@@ -313,7 +313,7 @@ export type BotEvent =
   | { type: "memory.undone"; memoryId: string }
   | { type: "memory.restored"; memoryId: string };
 
-export type TinyBotEvent = HubEvent | BotEvent;
+export type TinybotsEvent = HubEvent | BotEvent;
 
 export interface AppSnapshot {
   bots: Bot[];
@@ -326,14 +326,14 @@ export interface AppSnapshot {
 }
 
 /**
- * Typed API adapter boundary. The default MockTinyBotApi keeps the full Card
+ * Typed API adapter boundary. The default MockTinybotsApi keeps the full Card
  * Studio PWA interactive with no backend; a live transport can later plug into
  * the Worker's `/api/*` and WebSocket endpoints behind the same interface.
  */
-export interface TinyBotApi {
+export interface TinybotsApi {
   readonly mode: "mock" | "live";
   loadSnapshot(): AppSnapshot;
-  subscribe(listener: (event: TinyBotEvent) => void): () => void;
+  subscribe(listener: (event: TinybotsEvent) => void): () => void;
 }
 
 const hoursAgo = (now: number, hours: number): number => now - hours * 3_600_000;
@@ -689,29 +689,29 @@ export function createDemoSnapshot(now: number = Date.now()): AppSnapshot {
   };
 }
 
-export class MockTinyBotApi implements TinyBotApi {
+export class MockTinybotsApi implements TinybotsApi {
   readonly mode = "mock" as const;
-  private readonly listeners = new Set<(event: TinyBotEvent) => void>();
+  private readonly listeners = new Set<(event: TinybotsEvent) => void>();
 
   loadSnapshot(): AppSnapshot {
     return createDemoSnapshot();
   }
 
-  subscribe(listener: (event: TinyBotEvent) => void): () => void {
+  subscribe(listener: (event: TinybotsEvent) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
 
-  emit(event: TinyBotEvent): void {
+  emit(event: TinybotsEvent): void {
     for (const listener of this.listeners) listener(event);
   }
 }
 
-export function createApiAdapter(options: { endpoint?: string } = {}): TinyBotApi {
+export function createApiAdapter(options: { endpoint?: string } = {}): TinybotsApi {
   // The standalone PWA uses the in-memory demo transport until a live Worker
-  // endpoint is attached. Keep the same TinyBotApi contract for that switch.
-  if (!options.endpoint) return new MockTinyBotApi();
-  return new MockTinyBotApi();
+  // endpoint is attached. Keep the same TinybotsApi contract for that switch.
+  if (!options.endpoint) return new MockTinybotsApi();
+  return new MockTinybotsApi();
 }
 
 export function canUseMachine(machine: Machine, botId: string): boolean {

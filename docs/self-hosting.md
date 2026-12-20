@@ -1,7 +1,7 @@
-# Self-host tinyBot and use it with a Mac
+# Self-host tinybots and use it with a Mac
 
 This is one complete path from an empty setup to a bot doing useful work on your
-Mac. tinyBot runs in your own Cloudflare account. The project runs no service,
+Mac. tinybots runs in your own Cloudflare account. The project runs no service,
 receives no data, and has no subscription.
 
 ## 1. What you need and what costs money
@@ -11,7 +11,7 @@ You need:
 - A Cloudflare account with **Workers Paid**. Workers Free now allows
   SQLite-backed Durable Objects, but it caps CPU time at 10 ms per invocation
   and has daily Durable Object request and duration limits (100,000 requests
-  and 13,000 GB-s per day). tinyBot runs its agent loop and other work in
+  and 13,000 GB-s per day). tinybots runs its agent loop and other work in
   Workers and Durable Objects and needs more: Workers Paid gives a 30-second
   default CPU limit per invocation (up to 5 minutes), 10,000 subrequests per
   request, and the paid monthly allocations. Cloudflare documents these limits
@@ -41,7 +41,7 @@ What costs money:
   Gateway or Workers AI uses your Cloudflare credits or provider keys; a
   custom API is billed by its operator; the ChatGPT legacy token uses your
   ChatGPT plan.
-- tinyBot itself is free and open source under the MIT License. The project
+- tinybots itself is free and open source under the MIT License. The project
   receives no payment and operates no service.
 
 ### If you use a proxy such as Clash
@@ -59,7 +59,7 @@ For `hub.example.com` that is:
 DOMAIN-SUFFIX,hub.example.com,PROXY
 ```
 
-Use either a system proxy or TUN. Only TCP 443 is needed. tinyBot only gives
+Use either a system proxy or TUN. Only TCP 443 is needed. tinybots only gives
 this example; it does not change Clash or any other proxy for you.
 
 ## 2. Deploy the cloud Worker
@@ -79,10 +79,10 @@ that setup link. It works once.
 ## 3. First sign-in
 
 1. Open the setup link on the phone or computer you want to use first.
-2. On the **Sign in to tinyBot** page, enter a **Device name** (for example
+2. On the **Sign in to tinybots** page, enter a **Device name** (for example
    `My phone`) and check that the **One-time code** field is filled in. If it is
    empty, paste the part after `#` from the link.
-3. Click **Sign in this device**. The browser is signed in and opens tinyBot.
+3. Click **Sign in this device**. The browser is signed in and opens tinybots.
    A device invite can be made later from **Settings → Devices**.
 
 The browser now shows **Create your first bot**.
@@ -96,7 +96,7 @@ The browser now shows **Create your first bot**.
 ### Add a passkey (optional)
 
 A passkey lets a phone or computer sign in with Face ID, Touch ID or the
-screen lock, so you do not need a new setup or invite link every time. tinyBot
+screen lock, so you do not need a new setup or invite link every time. tinybots
 has one owner; a passkey is not an account, username or email.
 
 1. Open **Settings → Devices**.
@@ -108,7 +108,7 @@ has one owner; a passkey is not an account, username or email.
 
 On the signed-out screen, **Sign in with passkey** is the main button. The setup
 and invite links stay below it as the way in for a new browser and as recovery.
-After a link sign-in, tinyBot offers once to add a passkey; choose **Not now**
+After a link sign-in, tinybots offers once to add a passkey; choose **Not now**
 to dismiss it.
 
 Removing a passkey only stops passkey sign-in with that passkey. It does not
@@ -118,7 +118,7 @@ out, but it does not remove its passkey. If you lose a device, remove both.
 ### If you lose every signed-in device
 
 The private part of a passkey is stored on your devices and in the system
-keychain. tinyBot stores only its public key. If you lose all of them, run:
+keychain. tinybots stores only its public key. If you lose all of them, run:
 
 ```sh
 pnpm run deploy -- --new-bootstrap
@@ -130,14 +130,14 @@ new passkey in **Settings → Devices**. A setup link works once.
 ### Changing the domain
 
 Passkeys are bound to the hostname, for example `hub.example.com`. If you move
-tinyBot to a different domain, existing passkeys stop working and must be added
+tinybots to a different domain, existing passkeys stop working and must be added
 again. The setup link is the way back in: run `pnpm run deploy -- --new-bootstrap`
 after the move and open the new link on each browser. Device cookies also do
 not carry across domains.
 
 ## 4. Choose a model connection and send a message
 
-Open **Settings → Model**. You have three choices. tinyBot does not fall back
+Open **Settings → Model**. You have three choices. tinybots does not fall back
 from one connection to another automatically, so choose the one you configured
 and select it for your bot with **Use for \<bot\>** or the tick next to the
 connection.
@@ -147,13 +147,13 @@ connection.
 1. In the Cloudflare dashboard, create an AI Gateway. Add a provider key under
    its **default** alias, or enable Unified Billing so Cloudflare credits pay
    for usage.
-2. In tinyBot open **Settings → Model → Cloudflare AI Gateway**.
+2. In tinybots open **Settings → Model → Cloudflare AI Gateway**.
 3. Enter **Gateway ID** (for example `default`) and **Model ID** (for example
    `@cf/deepseek-ai/deepseek-v4.1-flash-1017` or `provider/model`).
 4. Click **Save gateway**. A ready connection shows **Ready**.
 
 The Worker uses its Cloudflare AI binding; you do not need a separate
-Cloudflare API token in tinyBot. `@cf/...` models need no provider key and are
+Cloudflare API token in tinybots. `@cf/...` models need no provider key and are
 billed as Workers AI usage on your Cloudflare account. The pinned Pi package
 knows `@cf/deepseek-ai/deepseek-v4.1-flash-1017` as a model that accepts both
 text and images; a model ID it does not recognise is treated as text only, and
@@ -181,7 +181,7 @@ CUSTOM_API_KEY --worker tinybot-cloud` to update the Worker secret directly.
 
 1. The endpoint must be a public HTTPS address reachable from Cloudflare.
    Localhost and private LAN addresses need a public tunnel or proxy.
-2. In tinyBot open **Settings → Model → Custom OpenAI-compatible API**.
+2. In tinybots open **Settings → Model → Custom OpenAI-compatible API**.
 3. Enter **Base endpoint URL** (for example `https://llm.example.com/v1`) and
    **Model ID**, then click **Save custom API**.
 4. A successful save shows **Saved. Settings stored and CUSTOM_API_KEY is
@@ -197,7 +197,7 @@ This is marked **Unofficial connection** in the app: terms and availability can
 change, usage counts against your ChatGPT plan, and this remote setup is
 outside OpenAI's supported local sign-in route.
 
-1. In tinyBot open **Settings → Model → ChatGPT (legacy token)**.
+1. In tinybots open **Settings → Model → ChatGPT (legacy token)**.
 2. Fill in **Access token** (required), and optionally **Refresh token**,
    **Account ID** and **Model ID**.
 3. Click **Connect ChatGPT**.
@@ -220,36 +220,36 @@ Use **Refresh token** to refresh it, **Replace token** to enter a new one, or
 ## 5. Install the Mac app
 
 Follow **[install-macos.md](install-macos.md)**. It covers the Apple silicon
-build, installing `tinyBot.app` in `Applications`, the ad-hoc macOS warning,
+build, installing `tinybots.app` in `Applications`, the ad-hoc macOS warning,
 Full Disk Access, Accessibility and Screen Recording, and uninstall. The pinned `cua-driver` is
 built into the app; do not install it separately.
 
 ## 6. Pair your Mac
 
-1. In the tinyBot web app, click **Computers** in the sidebar and then
+1. In the tinybots web app, click **Computers** in the sidebar and then
    **Add computer**.
 2. The **Add computer** sheet shows the **Hub address** with **Copy address**
    and a six-digit one-time code. The code is valid for 10 minutes and can be
    used once. If it says **Code expired**, click **Create a new code**.
-3. On the Mac, open tinyBot. On first launch before pairing it shows the
+3. On the Mac, open tinybots. On first launch before pairing it shows the
    **Allow Full Disk Access** first step. Click **Open System Settings**, switch
-   on **tinyBot** under **Privacy & Security → Full Disk Access** (if tinyBot
+   on **tinybots** under **Privacy & Security → Full Disk Access** (if tinybots
    is not listed, click **+** and choose it from Applications), then return to
-   the tinyBot window. It checks again when the window comes to the front and
+   the tinybots window. It checks again when the window comes to the front and
    continues by itself. If macOS still says **Missing**, click **Reopen
-   tinyBot**. Choose **Not now** to continue to pairing without it; you can
+   tinybots**. Choose **Not now** to continue to pairing without it; you can
    grant it later from the **Full Disk Access** row.
 4. The **Enter your pairing code** form appears. Enter the **Hub address** (for
    example `https://hub.example.com`) and the **Pairing code** (the spacer is
    optional), then click **Pair this Mac**.
 
-The pairing form is in the tinyBot window on the Mac. The tray menu has
-**Stop**, **Resume**, **Open tinyBot**, **Open settings** and **Quit**, not a
-separate pairing entry. **Open tinyBot** opens this computer's Hub address in
+The pairing form is in the tinybots window on the Mac. The tray menu has
+**Stop**, **Resume**, **Open tinybots**, **Open settings** and **Quit**, not a
+separate pairing entry. **Open tinybots** opens this computer's Hub address in
 your default browser; it stays disabled until the computer is paired and the
 saved address is a valid `http(s)` URL.
 
-When pairing succeeds the Mac shows **Paired. tinyBot is connecting now.** and
+When pairing succeeds the Mac shows **Paired. tinybots is connecting now.** and
 its status becomes **Online**. Back in the web app the computer appears under
 **Computers** after it pairs; there is no separate approval click in this
 version. Every bot can use every paired computer by default.
@@ -280,16 +280,16 @@ notice saying what changed.
 
 ### Full Disk Access on macOS
 
-tinyBot is not sandboxed: bots can open everything on the Mac except the
+tinybots is not sandboxed: bots can open everything on the Mac except the
 folders you block. Without Full Disk Access, macOS blocks bots from some
 folders, such as Desktop, Documents and Mail. macOS has no permission prompt
-for this, so tinyBot shows a short three-step first step before pairing: click
-**Open System Settings**, switch on **tinyBot** under **System Settings →
-Privacy & Security → Full Disk Access** (if tinyBot is not in the list, click
-**+** and choose it from Applications), then return to the window. tinyBot
+for this, so tinybots shows a short three-step first step before pairing: click
+**Open System Settings**, switch on **tinybots** under **System Settings →
+Privacy & Security → Full Disk Access** (if tinybots is not in the list, click
+**+** and choose it from Applications), then return to the window. tinybots
 checks the state again when the window comes to the front and continues by
 itself once granted. If macOS still says **Missing** after you opened System
-Settings from that step, click **Reopen tinyBot**; macOS may need a fresh
+Settings from that step, click **Reopen tinybots**; macOS may need a fresh
 process before a change takes effect. **Not now** continues to pairing and the
 app still works.
 
@@ -307,7 +307,7 @@ it.
 On macOS the **Accessibility** and **Screen Recording** rows in the Screen
 detail show **Allowed** or **Off**. A missing row has an **Allow…** button;
 click it and follow the prompt. You can also open **System Settings → Privacy &
-Security** and turn on `tinyBot` under both lists. Return to the tinyBot
+Security** and turn on `tinybots` under both lists. Return to the tinybots
 window; it checks again when it comes to the front. The status line shows one
 of:
 
@@ -318,7 +318,7 @@ of:
 - **Screen is off.**
 - **Screen is off while paused. Press Resume to start it again.**
 
-Only `tinyBot` should appear in those macOS lists. After rebuilding the ad-hoc
+Only `tinybots` should appear in those macOS lists. After rebuilding the ad-hoc
 app you may need to grant the permissions again.
 
 ### Files
@@ -333,7 +333,7 @@ reject.
 
 Paths are checked after resolving symlinks, `..`, letter case and files that do
 not exist yet. Listing a parent such as your home folder is allowed; a denied
-folder can appear in that listing by name but cannot be opened. **tinyBot
+folder can appear in that listing by name but cannot be opened. **tinybots
 always blocks its own data folder**, which holds its key and these settings.
 
 File reads, writes and listings return at most 1 MiB per call, and binary files
@@ -388,7 +388,7 @@ Commands details say this plainly.
 
 **Codex** and **Claude** are separate switches, off by default. Each detail
 says **Found on this Mac** or **Not found on this Mac** for the `codex` or
-`claude` command on your PATH. tinyBot never reads or stores their login;
+`claude` command on your PATH. tinybots never reads or stores their login;
 install and sign in to the CLI yourself. Both use your own subscription and
 quota. Codex and Claude may work in any folder that is not on the denied
 folder list and keep their own sandbox options. A local agent stops after 30
@@ -410,7 +410,7 @@ minutes by default; its output text is capped at 64 KiB.
 ### Stop, Resume and Unpair
 
 The tray status is **Not paired**, **Offline**, **Online**, **Working**, or
-**Paused**. The tray menu has **Stop**, **Resume**, **Open tinyBot**, **Open
+**Paused**. The tray menu has **Stop**, **Resume**, **Open tinybots**, **Open
 settings** and **Quit**. **Stop** kills running work on this Mac at once and
 pauses it until you click **Resume** on the same Mac; the web app cannot resume
 it. **Quit** stops the node and the embedded driver. **Unpair…** in Settings
@@ -418,12 +418,12 @@ stops the node, removes the local key and credentials, and leaves the rest of
 the local settings file in place; also remove the computer in the web app.
 
 When a bot starts using this Mac after more than ten quiet minutes, macOS shows
-one notification: **tinyBot** — “*bot name* is using this computer”. There is
+one notification: **tinybots** — “*bot name* is using this computer”. There is
 one per quiet period, the first bot action after launch counts, and calls that
-are refused or arrive while tinyBot is paused raise none. The notification names
+are refused or arrive while tinybots is paused raise none. The notification names
 the bot only; it never includes commands, arguments, paths or file contents.
-Clicking it shows the tinyBot window. macOS asks once for notification
-permission when tinyBot runs paired; if you deny it, nothing else changes and
+Clicking it shows the tinybots window. macOS asks once for notification
+permission when tinybots runs paired; if you deny it, nothing else changes and
 calls still run. There is no setting for this.
 
 ## 8. Try one useful task
@@ -488,7 +488,7 @@ Remote HTTP MCP connectors are available from **Settings → Connectors**.
    token**, enter the token. For **Custom header**, enter **Header name** and
    **Header value**. Secrets are encrypted in the Hub and never shown again.
    Leave **No auth** selected when the service should offer its own sign-in.
-3. Click **Add connector**. tinyBot checks the address once. If the service
+3. Click **Add connector**. tinybots checks the address once. If the service
    needs sign-in, the connector shows one button, **Sign in to <host>**, and,
    when the service uses a different sign-in host, a line saying **You'll sign
    in at <auth host>**. Click it; the same tab opens the service's sign-in page,
@@ -530,9 +530,9 @@ this device, a switch, and **Send a test** once notifications are on. The
 browser asks for permission only after you press the switch, never when the
 page opens.
 
-On iPhone and iPad, notifications work only after you add tinyBot to the Home
+On iPhone and iPad, notifications work only after you add tinybots to the Home
 Screen; an ordinary Safari tab cannot receive them. If the browser has blocked
-notifications, allow them for the tinyBot address in browser settings and try
+notifications, allow them for the tinybots address in browser settings and try
 again.
 
 The Hub creates its own Web Push (VAPID) key pair the first time a device asks
@@ -542,19 +542,19 @@ written to logs. Self-hosting needs no extra key, account or service for push.
 
 Each subscription belongs to the device that signed in. Turning notifications
 off, signing out, or removing the device in **Settings → Devices** deletes its
-subscriptions. A push service that answers 404 or 410 is dropped. tinyBot sends
+subscriptions. A push service that answers 404 or 410 is dropped. tinybots sends
 with a short timeout, retries a small bounded number of times, and keeps at most
 10 subscriptions for the owner. A subscription endpoint must be a public HTTPS
-URL; tinyBot does not follow redirects.
+URL; tinybots does not follow redirects.
 
 A bot waiting for approval sends one notification to each subscribed device,
 including approvals created by a routine. The notification names the bot and
 says it needs approval. It never includes tool arguments, message text, a
-connector address or a session title. Tapping it focuses an open tinyBot window
+connector address or a session title. Tapping it focuses an open tinybots window
 or opens a new one, goes to that chat and shows the approval; if the approval was
 already answered, the card shows the result. A signed-out device signs in first,
 then lands there. When you answer, stop the run, or the approval expires while
-the app is open, the app closes that notification. tinyBot does not send a
+the app is open, the app closes that notification. tinybots does not send a
 second push just to clear it.
 
 ## 12. Troubleshooting
@@ -575,7 +575,7 @@ named in the message first.
   sign-in screen could not reach the Hub. Check your connection, then click
   **Retry**.
 - **This browser can’t use passkeys.** Use your setup or invite link, or open
-  tinyBot in a browser with Face ID, Touch ID or a security key.
+  tinybots in a browser with Face ID, Touch ID or a security key.
 - **That passkey didn’t work.** Try again. If it still fails, the passkey may
   have been removed or the domain may have changed. Use the setup or invite
   link and add a new passkey.
@@ -585,9 +585,9 @@ named in the message first.
   passkey** and approve the prompt when you are ready.
 - **Too many attempts. Try again shortly.** Wait a minute, then try the sign-in
   again.
-- **Open this page on the tinyBot address.** Open the page on your custom
+- **Open this page on the tinybots address.** Open the page on your custom
   domain (`https://hub.example.com`), not another host or `workers.dev`.
-- **Network error. Try again.** or **Can’t reach tinyBot** / **Network error.
+- **Network error. Try again.** or **Can’t reach tinybots** / **Network error.
   Check your connection.** Check your internet, your proxy rule and the custom
   domain, then click **Reload** or **Try again**.
 - **Offline — reconnecting when your connection returns.** or **Reconnecting to
@@ -596,13 +596,13 @@ named in the message first.
 
 **Pairing the Mac**
 
-- **Enter the Hub address, for example https://tinybot.example.com.** or **The
+- **Enter the Hub address, for example https://tinybots.example.com.** or **The
   Hub address must start with http:// or https://.** or **The Hub address must
   not include a query string or fragment.** Enter only the base address, for
   example `https://hub.example.com`.
 - **That pairing code is wrong or has already been used. Create a new code in
-  the tinyBot web app and try again.** Codes are one-time. Create a new code.
-- **That pairing code has expired. Create a new code in the tinyBot web app
+  the tinybots web app and try again.** Codes are one-time. Create a new code.
+- **That pairing code has expired. Create a new code in the tinybots web app
   and try again.** Codes last 10 minutes. Create a new code.
 - **Too many pairing attempts. Wait a minute and try again.** Wait a minute.
 - **Could not reach the Hub at \<address\>. Check the address and your
@@ -658,12 +658,12 @@ named in the message first.
   **Screen Recording** as in step 7. If a row still says **Off**, click
   **Allow…** again.
 - **Full Disk Access is off**, or a file error says **Without Full Disk
-  Access, macOS blocks tinyBot from some folders, such as Desktop, Documents
-  and Mail. Grant tinyBot Full Disk Access in System Settings → Privacy &
+  Access, macOS blocks tinybots from some folders, such as Desktop, Documents
+  and Mail. Grant tinybots Full Disk Access in System Settings → Privacy &
   Security → Full Disk Access**. Open System Settings from the first step or
-  from the Files detail, switch on **tinyBot** (click **+** and choose it from
+  from the Files detail, switch on **tinybots** (click **+** and choose it from
   Applications if it is not listed), then return. If it still says off, click
-  **Reopen tinyBot**. The app works without it, but macOS blocks some folders.
+  **Reopen tinybots**. The app works without it, but macOS blocks some folders.
 - **cua-driver needs permission: Accessibility, Screen Recording** or
   **cua-driver is starting or restarting; retry shortly**. Grant the missing
   permission or wait a few seconds for the driver to start.
@@ -677,11 +677,11 @@ named in the message first.
 - **The user has forbidden this on this computer … Do not look for another way
   around it.** The path is inside a folder in **Files → Folders bots can't
   open**, the command is in **Commands → Commands bots can't run**, or the
-  path is tinyBot's own data folder. Remove the entry from the denied list to
-  allow it again; tinyBot's own data folder always stays closed to the file
+  path is tinybots' own data folder. Remove the entry from the denied list to
+  allow it again; tinybots' own data folder always stays closed to the file
   tools.
 - **Files are turned off on this computer** or **Commands are turned off on
-  this computer**. Turn on the matching switch in the tinyBot window.
+  this computer**. Turn on the matching switch in the tinybots window.
 - **alias:/path is no longer supported. Use an absolute path or a ~/ path
   instead…** Use an absolute path such as `/Users/you/notes.txt` or a home path
   such as `~/notes.txt`.
@@ -725,4 +725,4 @@ named in the message first.
 
 For local problems, open **What they did today** on the Mac to see the latest
 tool result. The full local log is
-`~/Library/Application Support/tinyBot/audit.jsonl`.
+`~/Library/Application Support/tinybots/audit.jsonl`.

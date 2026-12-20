@@ -1,5 +1,5 @@
 /**
- * Shared HTTP and WebSocket API types for the tinyBot cloud Worker.
+ * Shared HTTP and WebSocket API types for the tinybots cloud Worker.
  *
  * This module is deliberately Worker-free: the web app and Worker both import
  * it, so it contains only serializable types and small constants.

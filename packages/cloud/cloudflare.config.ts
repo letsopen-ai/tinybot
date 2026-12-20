@@ -3,10 +3,19 @@ import { bindings, defineConfig, exports } from "cf/config";
 export default defineConfig(({ mode }) => {
 	const publicHost = process.env.PUBLIC_HOST?.trim();
 	const localDev = mode === "development" || mode === "rehearsal";
-	const entrypoint = (localDev ? process.env.TINYBOT_ENTRY?.trim() : undefined) || "src/index.ts";
+	// Keep the pre-rebrand variable working for existing local scripts; new
+	// setup uses TINYBOTS_ENTRY.
+	const entrypoint =
+		(localDev
+			? (process.env.TINYBOTS_ENTRY ?? process.env.TINYBOT_ENTRY)?.trim()
+			: undefined) || "src/index.ts";
 
 	return {
 		worker: {
+			// Intentionally still `tinybot-cloud`: the live Worker, its custom
+			// domain and its Durable Object namespaces are bound to this name.
+			// Renaming it starts a fresh Worker with empty state; the rename is
+			// a separate, controlled migration step documented in docs/deploy.md.
 			name: "tinybot-cloud",
 			compatibilityDate: "2026-12-01",
 			compatibilityFlags: [

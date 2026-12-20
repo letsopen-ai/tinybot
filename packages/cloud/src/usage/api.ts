@@ -2,7 +2,7 @@ import type {
   ApiUsageSettings,
   ApiUsageSettingsPatch,
   ApiUsageSummary,
-} from "@tinybot/protocol";
+} from "@tinybots/protocol";
 import { HubError } from "../hub/store";
 import { isValidTimeZone } from "../routines/schedule";
 

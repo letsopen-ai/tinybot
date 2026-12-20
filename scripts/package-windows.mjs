@@ -4,8 +4,8 @@
 // The installer is produced with NSIS, runs in the signed-in user's session,
 // never asks for elevation and never registers a Windows service. The pinned
 // cua-driver for windows x86_64 is downloaded, checked against
-// crates/tinybot-node/cua-driver.pin.windows.json, checked again after staging,
-// and installed beside tinyBot.exe. Nothing is uploaded.
+// crates/tinybots-node/cua-driver.pin.windows.json, checked again after staging,
+// and installed beside tinybots.exe. Nothing is uploaded.
 //
 // Usage:
 //   node scripts/package-windows.mjs
@@ -31,7 +31,7 @@ const TARGET_DIR = process.env.CARGO_TARGET_DIR
 const CACHE_DIR = path.join(TARGET_DIR, "windows-packaging");
 const STAGE_DIR = path.join(CACHE_DIR, "stage");
 const BUNDLE_DIR = path.join(TARGET_DIR, "release", "bundle", "nsis");
-const NSI_TEMPLATE = path.join(CRATE_DIR, "packaging", "windows", "tinybot.nsi");
+const NSI_TEMPLATE = path.join(CRATE_DIR, "packaging", "windows", "tinybots.nsi");
 const ICON = path.join(CRATE_DIR, "icons", "icon.ico");
 const ARCH = "x86_64";
 
@@ -67,26 +67,26 @@ function run(command, args, options = {}) {
 
 function buildNodeBinary() {
   log("Building tinybots for Windows (release, no bundle step)");
-  run("cargo", ["build", "--release", "-p", "tinybot-node"]);
-  for (const name of ["tinybot-node.exe", "tinyBot.exe"]) {
+  run("cargo", ["build", "--release", "-p", "tinybots-node"]);
+  for (const name of ["tinybots-node.exe", "tinybots.exe"]) {
     const candidate = path.join(TARGET_DIR, "release", name);
     if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
       return candidate;
     }
   }
-  fail("cargo build did not produce tinybot-node.exe or tinyBot.exe");
+  fail("cargo build did not produce tinybots-node.exe or tinybots.exe");
 }
 
 async function stage(pin, nodeBinary) {
   fs.rmSync(STAGE_DIR, { recursive: true, force: true });
   fs.mkdirSync(STAGE_DIR, { recursive: true });
 
-  fs.copyFileSync(nodeBinary, path.join(STAGE_DIR, "tinyBot.exe"));
+  fs.copyFileSync(nodeBinary, path.join(STAGE_DIR, "tinybots.exe"));
   const { releaseDir } = await stageDriverRelease(pin, CACHE_DIR);
   const driverFiles = await copyDriverFiles(pin, releaseDir, STAGE_DIR);
   copyLicences(releaseDir, STAGE_DIR, "windows");
   log(
-    `Staged tinyBot.exe with cua-driver ${pin.version} (${driverFiles.join(", ")}), ` +
+    `Staged tinybots.exe with cua-driver ${pin.version} (${driverFiles.join(", ")}), ` +
       "each checked against the pin",
   );
 }
@@ -104,13 +104,13 @@ function renderInstallerScript(version, outFile) {
     .replaceAll("@@STAGE@@", STAGE_DIR.replaceAll("\\", "/"))
     .replaceAll("@@OUTFILE@@", outFile.replaceAll("\\", "/"))
     .replaceAll("@@ICON@@", ICON.replaceAll("\\", "/"));
-  const scriptPath = path.join(CACHE_DIR, "tinybot-installer.nsi");
+  const scriptPath = path.join(CACHE_DIR, "tinybots-installer.nsi");
   fs.writeFileSync(scriptPath, script);
   return scriptPath;
 }
 
 function checkStage(pin) {
-  for (const name of ["tinyBot.exe", "cua-driver.exe", "cua_driver_sdk.dll", ...Object.keys(pin.files)]) {
+  for (const name of ["tinybots.exe", "cua-driver.exe", "cua_driver_sdk.dll", ...Object.keys(pin.files)]) {
     const file = path.join(STAGE_DIR, name);
     if (!fs.existsSync(file) || fs.statSync(file).size === 0) {
       fail(`packaging self-check: staged ${name} is missing or empty`);
@@ -165,7 +165,7 @@ function main() {
   return stage(pin, nodeBinary).then(() => {
     checkStage(pin);
     fs.mkdirSync(BUNDLE_DIR, { recursive: true });
-    const outFile = path.join(BUNDLE_DIR, `tinyBot_${version}_${ARCH}-setup.exe`);
+    const outFile = path.join(BUNDLE_DIR, `tinybots_${version}_${ARCH}-setup.exe`);
     fs.rmSync(outFile, { force: true });
     const scriptPath = renderInstallerScript(version, outFile);
     const makensis = findMakensis();

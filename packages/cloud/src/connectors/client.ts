@@ -559,7 +559,7 @@ export class StreamableHttpMcpClient {
       {
         protocolVersion: MCP_PROTOCOL_VERSION,
         capabilities: {},
-        clientInfo: { name: "tinybot", version: "0.1.0" },
+        clientInfo: { name: "tinybots", version: "0.1.0" },
       },
       { signal, allowSessionExpired: false },
     );

@@ -4,7 +4,7 @@ import type {
   ApiConnectorTool,
   ConnectorAuthKind,
   ConnectorToolPolicy,
-} from "@tinybot/protocol";
+} from "@tinybots/protocol";
 import type { Env } from "../env";
 import { decryptSecret, encryptSecret } from "../models/crypto";
 import { HubError, type ApprovalRecord } from "../hub/store";
@@ -946,7 +946,7 @@ export class ConnectorService {
       if (this.#unchanged(record)) {
         this.store.setConnectorStatus(record.id, {
           status: "error",
-          lastError: "Sign-in is available only on the tinyBot HTTPS address.",
+          lastError: "Sign-in is available only on the tinybots HTTPS address.",
         });
       }
       return;
@@ -979,7 +979,7 @@ export class ConnectorService {
       const message =
         oauthError instanceof OAuthUnsupportedError
           ? `${oauthError.message} Use an access token if the service offers one.`
-          : "This service needs sign-in, but tinyBot could not check how to connect. Try again.";
+          : "This service needs sign-in, but tinybots could not check how to connect. Try again.";
       this.store.setConnectorStatus(record.id, {
         status: "error",
         lastError: message,
@@ -1000,7 +1000,7 @@ export class ConnectorService {
     if (!baseUrl) {
       throw new HubError(
         "connector_sign_in_unavailable",
-        "Sign-in needs the tinyBot HTTPS address.",
+        "Sign-in needs the tinybots HTTPS address.",
       );
     }
     const redirectUri = callbackUrl(baseUrl);

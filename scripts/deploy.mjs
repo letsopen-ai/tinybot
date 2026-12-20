@@ -19,6 +19,9 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CLOUD_DIR = path.join(ROOT, "packages/cloud");
+// Intentionally unchanged: the live Worker, custom domain and Durable Object
+// namespaces are bound to this name. Renaming it starts a new Worker with empty
+// state; see docs/deploy.md for the controlled migration.
 const WORKER_NAME = "tinybot-cloud";
 
 const SECRETS = {
@@ -314,7 +317,7 @@ function putSecret(name, value, failureHint) {
 }
 
 function writeSecretsFile(secrets) {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "tinybot-deploy-"));
+  const dir = mkdtempSync(path.join(os.tmpdir(), "tinybots-deploy-"));
   const file = path.join(dir, "secrets.json");
   writeFileSync(file, JSON.stringify(secrets), { mode: 0o600 });
   chmodSync(file, 0o600);

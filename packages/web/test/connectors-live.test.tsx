@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import App from "../src/App";
 import { createAppStore, type AppStore } from "../src/lib/store";
 import { sessionsAwaitingApproval } from "../src/lib/approvals";
-import type { ApiApproval, ApiRun } from "@tinybot/protocol";
+import type { ApiApproval, ApiRun } from "@tinybots/protocol";
 import { FakeLiveServer } from "./fake-live";
 
 const stores: AppStore[] = [];

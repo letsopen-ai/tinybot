@@ -1,4 +1,4 @@
-# tinyBot documentation
+# tinybots documentation
 
 Design, the clickable prototype, research, Phase 0 validation reports, and the decision record. Dates below use Asia/Shanghai.
 
@@ -41,13 +41,13 @@ The v7 text is left as it was locked. These points in the addendum win:
 The owner authorized four locked decision groups in [Phase 0 decisions](decisions/phase0-decisions.md):
 
 - **Interactive reply and control authority (Phase 1).** Approvals, Pause/Stop, Undo/Restore, blocked-send notices, task cards, and receipts render only from Bot DO and Hub DO events. The presentational-only `json-render` catalog is enforced in the Bot DO with prose fallback.
-- **Desktop window, UI shell details, and platform order (Phase 2).** Tray-only Tauri v2 (`2.13.x`) single-process node with **Open tinyBot** launching the owner’s live URL; direct Rust `cua-driver` host with hardened environment flags; React Aria `Sheet`; 4 icons + `+N`; macOS first, Windows second, Linux in preview.
+- **Desktop window, UI shell details, and platform order (Phase 2).** Tray-only Tauri v2 (`2.13.x`) single-process node with **Open tinybots** launching the owner’s live URL; direct Rust `cua-driver` host with hardened environment flags; React Aria `Sheet`; 4 icons + `+N`; macOS first, Windows second, Linux in preview.
 - **Model connections and wire defaults (Phase 0 and Phase 1).** Allow `@cf/...` IDs; reserve the ChatGPT legacy token for OpenAI only; keep the 1 MiB pre-base64 and 1.6 MiB post-JSON screenshot caps; use static idle pings and trimmed tool-union schemas; harden the Codex CLI template and warn about its read-side scope.
 - **SkyDive v3 scope for v1.** Ship v7, the addendum, and the Phase 0 locks first; stage SkyDive v3 Phase 1 proposals for immediate post-v1; keep Live Mode in research.
 
 ### Local permissions for v1 (19 December 2026)
 
-After trying the Mac app, the owner chose [simple deny-list local permissions for v1](decisions/v1-local-permissions.md): everything the user has not explicitly forbidden is allowed. Files and Commands are separate switches on by default; folders bots can't open start with the credential paths as visible removable entries, and commands bots can't run start empty. tinyBot's own data folder is always closed to the file tools. Screen, Codex and Claude keep their separate switches and off-by-default setting. A broken or missing `settings.toml` turns everything off, and an old-format file is backed up and converted once with a notice in the window. On macOS, first launch shows a Full Disk Access first step before pairing, with a persistent row at the top of the Files detail.
+After trying the Mac app, the owner chose [simple deny-list local permissions for v1](decisions/v1-local-permissions.md): everything the user has not explicitly forbidden is allowed. Files and Commands are separate switches on by default; folders bots can't open start with the credential paths as visible removable entries, and commands bots can't run start empty. tinybots' own data folder is always closed to the file tools. Screen, Codex and Claude keep their separate switches and off-by-default setting. A broken or missing `settings.toml` turns everything off, and an old-format file is backed up and converted once with a notice in the window. On macOS, first launch shows a Full Disk Access first step before pairing, with a persistent row at the top of the Files detail.
 
 ### Other decisions in the addendum
 
@@ -58,14 +58,14 @@ After trying the Mac app, the owner chose [simple deny-list local permissions fo
 - **Navigation.** The desktop sidebar lists bots and sessions, with one **Computers** entry at the bottom. Phones keep the bottom bar.
 - **Computer icons.** One icon per accessible computer, sorted by that bot’s last use. An icon is active only while that bot is using the machine. One task may use several machines.
 - **Selected card.** The selected bot’s card is filled with its theme colour.
-- **Visual baseline.** Direction 3, “Card Studio”, chosen 10 December. Colours: Mint Deep `#17A673` (default), Apricot `#F6A35D`, Citron `#C0D956`, Honey `#E8BE47`. The wordmark is **tinyBot**. The tagline is “Your agent. Your machine.” The logo is a flat 2D lowercase `b`.
+- **Visual baseline.** Direction 3, “Card Studio”, chosen 10 December. Colours: Mint Deep `#17A673` (default), Apricot `#F6A35D`, Citron `#C0D956`, Honey `#E8BE47`. The wordmark is **tinybots**. The tagline is “Your agent. Your machine.” The logo is a flat 2D lowercase `b`.
 - **UI, 16 December 20:30.** **shadcn/ui** on **React Aria** for the app shell. **Vercel `json-render`** for interactive content inside replies. This closes the comparisons with HeroUI, Thesys OpenUI, Meta Astryx and Radix.
 
 ## Recommendations, not decisions
 
 Recommendations not adopted by the addendum or the [Phase 0 decisions](decisions/phase0-decisions.md) remain recommendations.
 
-- **Adopted Phase 0 recommendations.** Opus round 6’s UI details (React Aria `Sheet`, Tauri v2 `2.13.x`, **Open tinyBot** launching the live URL, direct Rust `cua-driver` hosting) and Opus’s authority rule and Bot DO reply validation are now decisions, recorded in [Phase 0 decisions](decisions/phase0-decisions.md). They are no longer open recommendations.
+- **Adopted Phase 0 recommendations.** Opus round 6’s UI details (React Aria `Sheet`, Tauri v2 `2.13.x`, **Open tinybots** launching the live URL, direct Rust `cua-driver` hosting) and Opus’s authority rule and Bot DO reply validation are now decisions, recorded in [Phase 0 decisions](decisions/phase0-decisions.md). They are no longer open recommendations.
 - **SkyDive research.** [v3](research/skydive/tinybot-skydive-research-v3.md) (17 December 2026) is the latest report. Its contents remain recommendations only except where [Phase 0 decisions §4](decisions/phase0-decisions.md#4-skydive-v3-scope-for-v1) locks the v1 scope: v7 plus addendum plus Phase 0 locks ship first, SkyDive v3 Phase 1 proposals are staged for immediate post-v1, and Live Mode stays in research. [v1](research/skydive/tinybot-skydive-research.md) and [v2](research/skydive/tinybot-skydive-research-v2.md) are earlier versions of that discussion.
 - **UI library history.** Files under [research/ui-library/history/](research/ui-library/history/) and [research/skydive/history/](research/skydive/history/) are earlier working papers. The six `tinybot-*.md` reports are the final UI-library reports. Where Chen later chose a library, that choice is in the addendum above, not in the research paper.
 
@@ -118,7 +118,7 @@ The PRD and addendum PDFs are the delivered renderings. The Markdown next to the
 
 Open the prototype at [prototype/app/index.html](prototype/app/index.html). It runs in the current tab. Reload to reset it.
 
-To deploy tinyBot to your own Cloudflare account and sign in from your phone, follow [deploy.md](deploy.md).
+To deploy tinybots to your own Cloudflare account and sign in from your phone, follow [deploy.md](deploy.md).
 
 For the complete path from an empty setup to a bot using your Mac, including costs, model connections, pairing, local permissions, routines, connectors, and troubleshooting, follow [self-hosting.md](self-hosting.md).
 
@@ -136,7 +136,7 @@ To run the cloud Worker, web app and real headless Rust node together on localho
 
 For the daily cua-driver update check, its local dry-run, and the dependency audit workflows, follow [cua-driver-followup.md](cua-driver-followup.md).
 
-Third-party notices, including license identifiers and texts, are in [crates/tinybot-node/THIRD_PARTY_NOTICES.md](../crates/tinybot-node/THIRD_PARTY_NOTICES.md) for macOS, [crates/tinybot-node/packaging/windows/THIRD_PARTY_NOTICES.md](../crates/tinybot-node/packaging/windows/THIRD_PARTY_NOTICES.md) for Windows, [crates/tinybot-node/packaging/linux/THIRD_PARTY_NOTICES.md](../crates/tinybot-node/packaging/linux/THIRD_PARTY_NOTICES.md) for Linux, [packages/web/THIRD_PARTY_NOTICES.md](../packages/web/THIRD_PARTY_NOTICES.md) (also served by the web app at `/THIRD_PARTY_NOTICES.md`), and [packages/cloud/THIRD_PARTY_NOTICES.md](../packages/cloud/THIRD_PARTY_NOTICES.md). They are generated from `Cargo.lock`, `pnpm-lock.yaml`, the installed package metadata, and the committed license texts in [third-party-licenses/](../third-party-licenses/README.md) with `pnpm run notices`.
+Third-party notices, including license identifiers and texts, are in [crates/tinybots-node/THIRD_PARTY_NOTICES.md](../crates/tinybots-node/THIRD_PARTY_NOTICES.md) for macOS, [crates/tinybots-node/packaging/windows/THIRD_PARTY_NOTICES.md](../crates/tinybots-node/packaging/windows/THIRD_PARTY_NOTICES.md) for Windows, [crates/tinybots-node/packaging/linux/THIRD_PARTY_NOTICES.md](../crates/tinybots-node/packaging/linux/THIRD_PARTY_NOTICES.md) for Linux, [packages/web/THIRD_PARTY_NOTICES.md](../packages/web/THIRD_PARTY_NOTICES.md) (also served by the web app at `/THIRD_PARTY_NOTICES.md`), and [packages/cloud/THIRD_PARTY_NOTICES.md](../packages/cloud/THIRD_PARTY_NOTICES.md). They are generated from `Cargo.lock`, `pnpm-lock.yaml`, the installed package metadata, and the committed license texts in [third-party-licenses/](../third-party-licenses/README.md) with `pnpm run notices`.
 
 Run `pnpm run notices:check` to verify every bundled package has a full license text rather than only a pointer, every stored text still matches its package version, every MPL-2.0 package links to the exact source version, and every license is on the allowed list. It reads only the lockfiles, the store, and the committed notices, so it does not build Rust, read `node_modules`, or use the network. It also fails when a lockfile changed since the notices were generated.
 

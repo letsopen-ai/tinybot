@@ -1,6 +1,6 @@
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import type { ToolDescriptor } from "@tinybot/protocol";
+import type { ToolDescriptor } from "@tinybots/protocol";
 import {
   MAX_TOOL_INPUT_SCHEMA_BYTES,
   MAX_TOOL_SET_JSON_BYTES,

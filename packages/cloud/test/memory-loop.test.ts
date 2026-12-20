@@ -6,7 +6,7 @@ import {
   runInDurableObject,
 } from "cloudflare:test";
 import { createExecutionContext } from "cloudflare:test";
-import type { ApiEvent, ApiHistory, ApiMemory, ApiMemoryReceipt } from "@tinybot/protocol";
+import type { ApiEvent, ApiHistory, ApiMemory, ApiMemoryReceipt } from "@tinybots/protocol";
 import type { BotDO } from "../src/bot-do";
 import { handleApi } from "../src/api/index";
 import { setModelFetchForTests } from "../src/models/connections";

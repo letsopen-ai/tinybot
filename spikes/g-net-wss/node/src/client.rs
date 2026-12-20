@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{anyhow, bail, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Map, Value};
-use tinybot_protocol::{
+use tinybots_protocol::{
     Frame, JsonRpcId, McpJsonRpcResponse, McpToolsCallRequest, Platform, ResultStatus,
     ToolDescriptor,
 };
@@ -649,7 +649,7 @@ async fn run_single_session(
 pub fn sample_tool(
     name: &str,
     description: &str,
-    kind: tinybot_protocol::ToolKind,
+    kind: tinybots_protocol::ToolKind,
     readonly: bool,
 ) -> ToolDescriptor {
     let mut props = Map::new();
@@ -660,7 +660,7 @@ pub fn sample_tool(
     schema.insert("type".to_string(), json!("object"));
     schema.insert("properties".to_string(), Value::Object(props));
     ToolDescriptor {
-        def: tinybot_protocol::McpToolDefinition {
+        def: tinybots_protocol::McpToolDefinition {
             name: name.to_string(),
             description: Some(description.to_string()),
             input_schema: schema,
@@ -676,7 +676,7 @@ pub fn dummy_call_request(tool_name: &str, args: Map<String, Value>) -> McpTools
         jsonrpc: "2.0".to_string(),
         id: JsonRpcId::Number(1),
         method: "tools/call".to_string(),
-        params: tinybot_protocol::McpToolsCallParams {
+        params: tinybots_protocol::McpToolsCallParams {
             name: tool_name.to_string(),
             arguments: Some(args),
             extra: Default::default(),

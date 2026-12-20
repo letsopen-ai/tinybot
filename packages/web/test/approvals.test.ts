@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ApiApproval } from "@tinybot/protocol";
+import type { ApiApproval } from "@tinybots/protocol";
 import {
   isWaitingApproval,
   sessionAwaitingApproval,

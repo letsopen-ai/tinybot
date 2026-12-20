@@ -14,7 +14,7 @@ import type {
   MachineCallResult,
   MachineCancelResult,
   MachineJsonRpcResponse,
-} from "@tinybot/protocol";
+} from "@tinybots/protocol";
 import type { RpcMachineInfo } from "../hub-do";
 import type {
   BotRecord,

@@ -1,5 +1,5 @@
 import type { Spec } from "@json-render/core";
-import { parseReplyText, validateReplyPayload } from "@tinybot/protocol";
+import { parseReplyText, validateReplyPayload } from "@tinybots/protocol";
 
 export interface ValidatedReply {
   /** Prose safe to show even when the interactive block was rejected. */

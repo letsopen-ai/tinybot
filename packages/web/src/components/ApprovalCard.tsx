@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { ApiApproval, ApiApprovalDecision } from "@tinybot/protocol";
+import type { ApiApproval, ApiApprovalDecision } from "@tinybots/protocol";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import { isWaitingApproval } from "@/lib/approvals";

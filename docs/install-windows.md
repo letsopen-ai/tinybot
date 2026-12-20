@@ -25,19 +25,19 @@ node scripts\package-windows.mjs
 ```
 
 The script downloads the official pinned `cua-driver` Windows release, checks
-the archive SHA-256 against `crates/tinybot-node/cua-driver.pin.windows.json`,
+the archive SHA-256 against `crates/tinybots-node/cua-driver.pin.windows.json`,
 checks every file it stages again, builds the node and creates the installer.
 It stops with a plain message if a checksum does not match.
 
 The output is:
 
-- `target\release\bundle\nsis\tinyBot_0.1.0_x64-setup.exe`
+- `target\release\bundle\nsis\tinybots_0.1.0_x64-setup.exe`
 
 `package:windows` in `package.json` runs the same script through pnpm.
 
 ## Install or upgrade
 
-1. Run `tinyBot_0.1.0_x64-setup.exe`.
+1. Run `tinybots_0.1.0_x64-setup.exe`.
 2. Keep the default folder or choose another folder under your own profile.
    The installer does not ask for administrator rights.
 3. Choose **Install**. Start menu shortcuts are created for tinybots and its
@@ -52,8 +52,8 @@ touched by an upgrade.
 
 The installer writes:
 
-- `%LOCALAPPDATA%\Programs\tinyBot\tinyBot.exe`
-- `%LOCALAPPDATA%\Programs\tinyBot\cua-driver.exe`, `cua_driver_sdk.dll` and
+- `%LOCALAPPDATA%\Programs\tinybots\tinybots.exe`
+- `%LOCALAPPDATA%\Programs\tinybots\cua-driver.exe`, `cua_driver_sdk.dll` and
   `cua-cursor-theme.exe` (the pinned driver; the reserved
   `cua-driver-uia.exe` helper is deliberately not bundled)
 - the licence and third-party notice files
@@ -67,8 +67,8 @@ is a switch in the tinybots window and off by default; it uses the per-user
 The installed app can check itself without opening a window:
 
 ```bat
-"%LOCALAPPDATA%\Programs\tinyBot\tinyBot.exe" --self-check-out "%TEMP%\tinybot-self-check.json"
-type "%TEMP%\tinybot-self-check.json"
+"%LOCALAPPDATA%\Programs\tinybots\tinybots.exe" --self-check-out "%TEMP%\tinybots-self-check.json"
+type "%TEMP%\tinybots-self-check.json"
 ```
 
 It exits non-zero when a required check fails. The JSON report covers:
@@ -86,7 +86,7 @@ No absolute path is printed, so the report is safe to attach to a bug report.
 
 - **Files and Commands** start on, as on macOS. The deny list is checked after
   resolving symlinks, junctions, 8.3 short names, `..`, drive letters, UNC
-  paths and letter case. tinybots's own data folder is always refused.
+  paths and letter case. tinybots' own data folder is always refused.
 - **Screen** starts off. It needs tinybots to run in the same Windows session as
   the signed-in desktop. When that is not the case, the Screen tile says so and
   Files and Commands keep working. An elevated or UWP target is not supported in
@@ -111,6 +111,19 @@ a real computer:
 2. Open **Screen**, turn it on and check that the tile reaches **On**.
 3. Ask a bot for one screenshot and one click in a window you can see.
 
+## Upgrading from a pre-rebrand preview
+
+The rebranded installer looks for the old per-user preview under
+`%LOCALAPPDATA%\Programs\tinyBot`, runs its uninstaller when it is registered,
+and removes leftover program files, shortcuts and registry entries. It does not
+delete user data: an upgraded install keeps using
+`%APPDATA%\tinyBot` (settings, audit log, pause file and the 0600 key
+fallback), so the computer stays paired. A fresh install uses
+`%APPDATA%\tinybots`.
+
+The start-at-login value is now `tinybots`; the app removes the old `tinyBot`
+value when you next toggle the switch, and the uninstaller removes both.
+
 ## Uninstall
 
 You can uninstall while tinybots is running. The uninstaller asks the running
@@ -121,14 +134,16 @@ keeps this computer paired. To remove those as well, unpair first:
 1. Open the tinybots window and choose **Settings** with the gear, then
    **Unpair…**. This stops the node and the embedded driver, deletes the key
    from the Windows Credential Manager, and deletes
-   `%APPDATA%\tinyBot\credentials.json`.
+   `%APPDATA%\tinybots\credentials.json`.
 2. Remove this computer in the tinybots web app as well.
 3. Open **Settings → Apps → Installed apps**, find **tinybots**, and choose
    **Uninstall**. You can also run
-   `%LOCALAPPDATA%\Programs\tinyBot\uninstall.exe`.
-4. To remove settings and the local audit log, delete `%APPDATA%\tinyBot`.
-   If a credential entry is left behind, open **Credential Manager → Windows
-   Credentials** and remove the `ai.letsopen.tinybot` entry.
+   `%LOCALAPPDATA%\Programs\tinybots\uninstall.exe`.
+4. To remove settings and the local audit log, delete `%APPDATA%\tinybots` or
+   the older `%APPDATA%\tinyBot` if you upgraded from a preview build. If a
+   credential entry is left behind, open **Credential Manager → Windows
+   Credentials** and remove the `ai.letsopen.tinybots` (or older
+   `ai.letsopen.tinybot`) entry.
 
 If you skip **Unpair…**, the key stays in the Windows Credential Manager and
 the computer stays listed in the web app until you remove it there. The

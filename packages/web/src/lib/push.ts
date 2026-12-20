@@ -1,4 +1,4 @@
-import type { ApiPushSubscription } from "@tinybot/protocol";
+import type { ApiPushSubscription } from "@tinybots/protocol";
 
 /** The app destination carried by a notification click. */
 export interface PushTarget {
@@ -7,6 +7,8 @@ export interface PushTarget {
   approvalId: string;
 }
 
+// Kept from the pre-rebrand build so a service worker that was cached before
+// the upgrade can still hand a notification click to the new page.
 export const PUSH_MESSAGE_TYPE = "tinybot:open-approval";
 
 export function approvalNotificationTag(approvalId: string): string {

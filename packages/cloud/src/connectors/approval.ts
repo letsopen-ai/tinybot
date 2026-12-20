@@ -1,6 +1,6 @@
 import { defineSignal } from "@earendil-works/pi-durable";
 import { obj, oneOf } from "@earendil-works/pi-schema";
-import type { ApiApproval, ApiApprovalDecision } from "@tinybot/protocol";
+import type { ApiApproval, ApiApprovalDecision } from "@tinybots/protocol";
 import type { ApprovalRecord } from "../hub/store";
 
 export const APPROVAL_TTL_MS = 24 * 60 * 60 * 1000;

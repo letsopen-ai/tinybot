@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { CURRENT_TIMING_LARGE } from "./test-helpers";
 import type { Spec } from "@json-render/core";
-import { parseReplyText } from "@tinybot/protocol";
+import { parseReplyText } from "@tinybots/protocol";
 import { REPLY_ACTION, SAMPLE_REPLY_SPEC, validateReplyPayload } from "../src/lib/json-render";
 import { ReplyContent } from "../src/components/ReplyContent";
 import { render, screen } from "@testing-library/react";

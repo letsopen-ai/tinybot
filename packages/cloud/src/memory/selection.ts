@@ -1,4 +1,4 @@
-import type { ApiMemory } from "@tinybot/protocol";
+import type { ApiMemory } from "@tinybots/protocol";
 
 /** Roughly 4,000 tokens of remembered notes at run start. */
 export const PROMPT_MEMORY_TOKEN_BUDGET = 4000;

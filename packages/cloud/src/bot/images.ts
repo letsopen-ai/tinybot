@@ -1,4 +1,4 @@
-import type { ApiImage } from "@tinybot/protocol";
+import type { ApiImage } from "@tinybots/protocol";
 
 /** The most one shown image may weigh, matching the screenshot frame cap. */
 export const MAX_IMAGE_BYTES = 1024 * 1024;

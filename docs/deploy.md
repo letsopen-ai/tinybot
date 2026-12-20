@@ -1,4 +1,4 @@
-# Deploy tinyBot to your own Cloudflare account
+# Deploy tinybots to your own Cloudflare account
 
 This guide covers the one-command Worker deploy, the first-device sign-in link,
 and optional Cloudflare Access. The deploy script runs from the repository root
@@ -10,7 +10,7 @@ and is safe to run again. Everything Cloudflare-related uses the official
 - A Cloudflare account with **Workers Paid** and a domain hosted on Cloudflare.
   Workers Free allows SQLite-backed Durable Objects, but caps CPU time at 10 ms
   per invocation and has daily Durable Object request and duration limits;
-  tinyBot's agent loop and Durable Objects need the paid limits (30-second
+  tinybots' agent loop and Durable Objects need the paid limits (30-second
   default CPU per invocation, up to 5 minutes, and higher request/subrequest
   allocations). `*.workers.dev` is disabled and is blocked in some regions.
 - A spending limit set in the Cloudflare dashboard under **Billing → Limits**.
@@ -21,6 +21,29 @@ and is safe to run again. Everything Cloudflare-related uses the official
   script stops early without it because the CLI cannot prompt for an account in
   this mode. Run
   `pnpm exec cf auth whoami` to see account IDs.
+
+## Worker name and the tinybots rename
+
+The Worker name is intentionally still `tinybot-cloud`, and the Durable Object
+classes are still exported as `HubDO` and `BotDO`. Cloudflare binds a custom
+domain and the Durable Object namespaces to the Worker name; renaming the
+Worker in `packages/cloud/cloudflare.config.ts` creates a new Worker with empty
+state and does not move the live domain or the existing namespaces. Leave the
+name alone for the rebrand merge.
+
+Renaming the live Worker later is a separate, controlled migration:
+
+1. Deploy the current code to the existing `tinybot-cloud` Worker and confirm
+   the custom domain and data are healthy.
+2. Change the Worker name and the two `bindings.durableObject({ worker })`
+   values in `packages/cloud/cloudflare.config.ts`, then deploy with the `cf`
+   CLI to create the new Worker.
+3. Re-bind the same Durable Object namespaces to the new Worker, move the custom
+   domain, and verify before deleting the old Worker. Keep the old Worker and
+   its storage until the new one has served real traffic.
+
+The `cf` CLI is the only supported path for this repository; do not use the
+legacy Cloudflare CLI against this account.
 
 ## Deploy
 
@@ -87,7 +110,7 @@ An already signed-in browser can also add a **passkey** in
 **Settings → Devices**. Passkeys use WebAuthn (Face ID, Touch ID or a security
 key) and create a normal device row and cookie. They are bound to this hostname:
 changing the domain makes existing passkeys unusable, and the setup link is the
-way back in. tinyBot still has one owner; there are no accounts, usernames or
+way back in. tinybots still has one owner; there are no accounts, usernames or
 emails.
 
 An already signed-in browser can create a 10-minute single-use invite for
@@ -121,9 +144,9 @@ when you mean to change state:
 Cloudflare Access is off by default and the deploy script does not configure
 it. If you want an extra login layer in front of the Worker, you can put a
 Cloudflare Access application on the same custom domain in your Cloudflare
-dashboard; tinyBot's own device cookie and sign-in checks still apply behind
+dashboard; tinybots' own device cookie and sign-in checks still apply behind
 it. Access is optional because it can be unreachable in some regions (see
-design v7 §9.3), so it should not be required for the owner to reach tinyBot.
+design v7 §9.3), so it should not be required for the owner to reach tinybots.
 
 ## Local development only
 
@@ -136,7 +159,7 @@ pnpm run build:web
 pnpm run dev:cloud
 ```
 
-The `dev:cloud` script runs `pnpm exec cf dev` for `@tinybot/cloud`; it runs
+The `dev:cloud` script runs `pnpm exec cf dev` for `@tinybots/cloud`; it runs
 locally without signing in to Cloudflare. For local sign-in testing, put
 development-only values in `packages/cloud/.dev.vars` (never commit it),
 including `SESSION_SIGNING_KEY`, `CONNECTOR_MASTER_KEY`, the SHA-256 hex digest

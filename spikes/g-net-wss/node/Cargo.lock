@@ -1340,7 +1340,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "tinybot-protocol",
+ "tinybots-protocol",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
@@ -1349,7 +1349,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tinybot-protocol"
+name = "tinybots-protocol"
 version = "0.1.0"
 dependencies = [
  "serde",

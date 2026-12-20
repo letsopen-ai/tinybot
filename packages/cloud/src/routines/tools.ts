@@ -5,7 +5,7 @@ import {
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { arr, bool, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import type { Origin } from "@tinybot/protocol";
+import type { Origin } from "@tinybots/protocol";
 import type { MemoryToolOutcome } from "../bot/tools";
 
 export interface RoutineToolRun {

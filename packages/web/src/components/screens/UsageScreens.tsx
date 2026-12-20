@@ -4,7 +4,7 @@ import type {
   ApiUsagePrice,
   ApiUsagePrices,
   ApiUsageTotals,
-} from "@tinybot/protocol";
+} from "@tinybots/protocol";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import { Icon } from "../Icon";
