@@ -1057,7 +1057,6 @@ export function DevicesScreen() {
                               users={users}
                               currentDeviceId={currentDevice?.id}
                             />
-                            <KnownUseSentence count={users.length} />
                             {passkey.unknownUse ? (
                               <span>
                                 Some devices signed in before this was tracked, so others may use

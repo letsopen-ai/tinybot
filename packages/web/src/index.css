@@ -1136,14 +1136,15 @@ button.active:hover {
   list-style: disc outside;
 }
 .passkeyLoadError {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
   margin-top: 12px;
 }
-.passkeyLoadError p {
+.content .passkeyLoadError p {
   margin: 0;
+  line-height: 1.4;
 }
 .passkeyConfirmList {
   list-style: none;
@@ -1151,7 +1152,7 @@ button.active:hover {
   display: grid;
   gap: 9px;
 }
-.passkeyConfirmList li {
+.passkeyConfirmList > li {
   display: grid;
   gap: 4px;
   padding: 13px 15px;
@@ -1161,8 +1162,14 @@ button.active:hover {
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
-.passkeyConfirmList b {
+.passkeyConfirmList > li > b {
   font-size: 14px;
+}
+.passkeyConfirmList > li > .knownUse {
+  margin-top: 0;
+}
+.confirmBody .knownUseLabel {
+  margin-top: 0;
 }
 @media (max-width: 680px) {
   .confirmModal {

@@ -604,10 +604,10 @@ describe("live app: removing devices and passkeys", () => {
     expect(within(second).getByText("Known to be used by:")).toBeTruthy();
     expect(within(second).getByText("Phone (the one you are using)")).toBeTruthy();
     expect(
-      within(second).getByText(
-        "That device stays signed in, but this passkey will no longer sign it in.",
-      ),
+      within(second).getByText(/The other devices known to use them stay signed in now/),
     ).toBeTruthy();
+    expect(within(second).queryByText(/That device stays signed in/)).toBeNull();
+    expect(within(second).queryByText(/Those devices stay signed in/)).toBeNull();
     expect(within(second).getByText("Cancel")).toBeTruthy();
     expect(document.activeElement?.textContent).toBe("Cancel");
     await user.click(
