@@ -35,6 +35,8 @@ import type {
 import {
   LiveApiError,
   type LiveDevice,
+  type LiveDeviceRemovalChoice,
+  type LiveDeviceRemovalResult,
   type LiveEventHandlers,
   type LiveInvite,
   type LivePasskey,
@@ -118,6 +120,10 @@ export class FakeLiveServer implements LiveTransport {
     failPasskey: false,
     passkeyAvailableError: null as number | null,
     failListApprovals: false,
+    failRemoveDevice: false,
+    deviceRemovalConflict: false,
+    failRemovePasskey: false,
+    passkeyRemovalConflict: false,
   };
 
   /** Runs before getHistory takes its snapshot, for ordering tests. */
@@ -585,17 +591,45 @@ export class FakeLiveServer implements LiveTransport {
     return invite;
   }
 
-  async revokeDevice(deviceId: string): Promise<{ device: LiveDevice }> {
-    this.record("revokeDevice", deviceId);
+  async revokeDevice(
+    deviceId: string,
+    choice?: LiveDeviceRemovalChoice,
+  ): Promise<LiveDeviceRemovalResult> {
+    this.record("revokeDevice", deviceId, choice);
     this.requireAuth();
+    if (this.config.deviceRemovalConflict) {
+      throw new LiveApiError(409, "device_passkeys_changed", "passkeys changed");
+    }
+    if (this.config.failRemoveDevice) {
+      throw new LiveApiError(500, "remove_failed", "could not remove device");
+    }
     const device = this.devices.find((item) => item.id === deviceId);
     if (!device) throw new LiveApiError(404, "device_not_found", "device not found");
+    let removedPasskeys = 0;
+    if (choice?.passkeys === "remove") {
+      const ids = new Set(choice.passkeyIds ?? []);
+      const before = this.passkeys.length;
+      this.passkeys = this.passkeys.filter(
+        (passkey) => !(ids.has(passkey.id) && passkey.deviceId === deviceId),
+      );
+      removedPasskeys = before - this.passkeys.length;
+    }
     device.revokedAt = Date.now();
-    return { device: { ...device } };
+    return { device: { ...device }, removedPasskeys };
   }
 
-  async logout(): Promise<{ ok: true }> {
-    this.record("logout");
+  async logout(choice?: LiveDeviceRemovalChoice): Promise<{ ok: true }> {
+    this.record("logout", choice);
+    if (this.config.deviceRemovalConflict) {
+      throw new LiveApiError(409, "device_passkeys_changed", "passkeys changed");
+    }
+    if (this.config.failRemoveDevice) {
+      throw new LiveApiError(500, "remove_failed", "could not remove device");
+    }
+    if (choice?.passkeys === "remove") {
+      const ids = new Set(choice.passkeyIds ?? []);
+      this.passkeys = this.passkeys.filter((passkey) => !ids.has(passkey.id));
+    }
     return { ok: true };
   }
 
@@ -685,14 +719,23 @@ export class FakeLiveServer implements LiveTransport {
       name: name ?? "Passkey",
       createdAt: Date.now(),
       lastUsedAt: null,
+      deviceId: this.devices.find((device) => device.current)?.id ?? "",
+      usedBy: [],
+      unknownUse: false,
     };
     this.passkeys.push(passkey);
     return { passkey };
   }
 
-  async deletePasskey(passkeyId: string): Promise<{ deleted: boolean }> {
-    this.record("deletePasskey", passkeyId);
+  async deletePasskey(passkeyId: string, knownUsedBy?: string[]): Promise<{ deleted: boolean }> {
+    this.record("deletePasskey", passkeyId, knownUsedBy);
     this.requireAuth();
+    if (this.config.passkeyRemovalConflict) {
+      throw new LiveApiError(409, "device_passkeys_changed", "passkeys changed");
+    }
+    if (this.config.failRemovePasskey) {
+      throw new LiveApiError(500, "remove_failed", "could not remove passkey");
+    }
     this.passkeys = this.passkeys.filter((passkey) => passkey.id !== passkeyId);
     return { deleted: true };
   }

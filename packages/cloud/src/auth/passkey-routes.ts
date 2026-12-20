@@ -7,7 +7,8 @@ import {
   type RegistrationResponseJSON,
 } from "@simplewebauthn/server";
 import type { Env } from "../env";
-import type { PasskeyRecord } from "../hub/store";
+import type { DeviceRecord, PasskeyRecord } from "../hub/store";
+import { knownPasskeyUse } from "../hub/passkey-usage";
 import { jsonError, jsonResponse } from "../http/security";
 import { base64UrlDecode, base64UrlEncode } from "./crypto";
 import { checkSignInRateLimit } from "./rate-limit";
@@ -59,18 +60,67 @@ async function readJsonBody(request: Request): Promise<Record<string, unknown> |
   return raw as Record<string, unknown>;
 }
 
-function publicPasskey(passkey: PasskeyRecord): {
+function publicPasskey(
+  passkey: PasskeyRecord,
+  devices: readonly DeviceRecord[],
+): {
   id: string;
   name: string;
   createdAt: number;
   lastUsedAt: number | null;
+  deviceId: string;
+  usedBy: Array<{ deviceId: string; label: string }>;
+  unknownUse: boolean;
 } {
+  const usage = knownPasskeyUse(passkey, devices);
   return {
     id: passkey.id,
     name: passkey.name,
     createdAt: passkey.createdAt,
     lastUsedAt: passkey.lastUsedAt,
+    deviceId: passkey.deviceId,
+    usedBy: usage.usedBy,
+    unknownUse: usage.unknownUse,
   };
+}
+
+async function readOptionalJsonBody(
+  request: Request,
+): Promise<{ present: boolean; body: Record<string, unknown> | null }> {
+  const contentLength = Number(request.headers.get("content-length") ?? "0");
+  if (Number.isFinite(contentLength) && contentLength > MAX_WEBAUTHN_RESPONSE_BYTES) {
+    return { present: true, body: null };
+  }
+  let text: string;
+  try {
+    text = await request.text();
+  } catch {
+    return { present: true, body: null };
+  }
+  if (!text.trim()) return { present: false, body: {} };
+  try {
+    const raw = JSON.parse(text) as unknown;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return { present: true, body: null };
+    }
+    return { present: true, body: raw as Record<string, unknown> };
+  } catch {
+    return { present: true, body: null };
+  }
+}
+
+function parseExpectedUsedBy(
+  body: Record<string, unknown>,
+): string[] | null | undefined {
+  if (!("knownUsedBy" in body)) return undefined;
+  const value = body.knownUsedBy;
+  if (!Array.isArray(value) || value.length > 50) return null;
+  const ids = value.filter((id): id is string => typeof id === "string");
+  if (ids.length !== value.length || ids.some((id) => !id || id.length > 128)) {
+    return null;
+  }
+  if (new Set(ids).size !== ids.length) return null;
+  return ids;
 }
 
 /** Never returns credential IDs, public keys or a count. */
@@ -152,6 +202,7 @@ async function handleSignInVerify(request: Request, env: Env): Promise<Response>
   if (!publicKey) {
     return jsonError(401, "invalid_passkey");
   }
+  let newCounter: number;
   try {
     const verification = await verifyAuthenticationResponse({
       response: body.response as AuthenticationResponseJSON,
@@ -168,18 +219,17 @@ async function handleSignInVerify(request: Request, env: Env): Promise<Response>
     if (!verification.verified) {
       return jsonError(401, "invalid_passkey");
     }
-    await hub.touchPasskey(
-      passkey.id,
-      verification.authenticationInfo.newCounter,
-      Date.now(),
-    );
+    newCounter = verification.authenticationInfo.newCounter;
   } catch {
     // Unknown credential, wrong origin/rpID/challenge, missing UV and a bad
     // signature all look the same to a signed-out caller.
     return jsonError(401, "invalid_passkey");
   }
 
-  const issued = await issueDevice(env, cleanDeviceLabel(body.label));
+  const issued = await issueDevice(env, cleanDeviceLabel(body.label), {
+    id: passkey.id,
+    counter: newCounter,
+  });
   if (!issued) {
     return jsonError(500, "auth_not_configured");
   }
@@ -190,8 +240,11 @@ async function handleSignInVerify(request: Request, env: Env): Promise<Response>
 }
 
 async function handleListPasskeys(env: Env): Promise<Response> {
-  const passkeys = await getHub(env).listPasskeys();
-  return jsonResponse({ passkeys: passkeys.map(publicPasskey) });
+  const hub = getHub(env);
+  const [passkeys, devices] = await Promise.all([hub.listPasskeys(), hub.listDevices()]);
+  return jsonResponse({
+    passkeys: passkeys.map((passkey) => publicPasskey(passkey, devices)),
+  });
 }
 
 async function handleRegistrationOptions(
@@ -284,18 +337,37 @@ async function handleRegistrationVerify(
         (transport): transport is string => typeof transport === "string",
       ),
     });
-    return jsonResponse({ passkey: publicPasskey(passkey) }, { status: 201 });
+    const devices = await hub.listDevices();
+    return jsonResponse({ passkey: publicPasskey(passkey, devices) }, { status: 201 });
   } catch {
     return jsonError(400, "invalid_passkey");
   }
 }
 
-async function handleDeletePasskey(env: Env, passkeyId: string): Promise<Response> {
+async function handleDeletePasskey(
+  request: Request,
+  env: Env,
+  passkeyId: string,
+): Promise<Response> {
   if (!passkeyId || passkeyId.length > 128) {
     return jsonError(400, "invalid_request");
   }
-  const removed = await getHub(env).deletePasskey(passkeyId);
-  if (!removed) {
+  const optional = await readOptionalJsonBody(request);
+  if (optional.body === null) {
+    return jsonError(400, "invalid_request");
+  }
+  const expectedUsedBy = parseExpectedUsedBy(optional.body);
+  if (expectedUsedBy === null) {
+    return jsonError(400, "invalid_request");
+  }
+  const result = await getHub(env).tryDeletePasskey(passkeyId, expectedUsedBy);
+  if (!result.ok) {
+    if (result.code === "device_passkeys_changed") {
+      return jsonError(409, "device_passkeys_changed");
+    }
+    return jsonError(404, "passkey_not_found");
+  }
+  if (!result.passkey) {
     return jsonError(404, "passkey_not_found");
   }
   // Removing a passkey only stops passkey sign-in with it. Device cookies and
@@ -373,7 +445,7 @@ export async function handlePasskeyAuthenticatedRequest(
     } catch {
       return jsonError(400, "invalid_request");
     }
-    return handleDeletePasskey(env, passkeyId);
+    return handleDeletePasskey(request, env, passkeyId);
   }
   return null;
 }

@@ -1070,6 +1070,83 @@ button.active:hover {
   max-height: 90dvh;
   outline: none;
 }
+.confirmModal {
+  width: min(560px, 94vw);
+}
+.confirmBody {
+  padding: 24px 26px 26px;
+  overflow: auto;
+  min-height: 0;
+}
+.confirmBody h2 {
+  font-size: 23px;
+  letter-spacing: -0.7px;
+  overflow-wrap: anywhere;
+}
+.confirmBody p {
+  margin-top: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.confirmBody b {
+  overflow-wrap: anywhere;
+}
+.confirmNote,
+.confirmWarning {
+  color: var(--secondary);
+  font-size: 13px;
+}
+.confirmWarning {
+  padding: 12px 14px;
+  border-radius: 15px;
+  background: var(--frost);
+  color: var(--ink);
+}
+.confirmActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 20px;
+}
+.confirmActions .pill {
+  flex: 1 1 180px;
+  white-space: normal;
+  height: auto;
+  min-height: 43px;
+  padding-top: 9px;
+  padding-bottom: 9px;
+}
+.passkeyConfirmList {
+  list-style: none;
+  margin: 16px 0 0;
+  display: grid;
+  gap: 9px;
+}
+.passkeyConfirmList li {
+  display: grid;
+  gap: 4px;
+  padding: 13px 15px;
+  border-radius: 16px;
+  background: var(--frost);
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.passkeyConfirmList b {
+  font-size: 14px;
+}
+@media (max-width: 680px) {
+  .confirmModal {
+    width: 100%;
+    max-width: 100vw;
+  }
+  .confirmBody {
+    padding: 20px 18px 22px;
+  }
+  .confirmActions .pill {
+    flex-basis: 100%;
+  }
+}
 .modalHead {
   padding: 23px 26px 18px;
   gap: 12px;

@@ -304,6 +304,366 @@ describe("passkey registration and sign-in", () => {
     await expect(unavailable.json()).resolves.toEqual({ available: false });
   });
 
+  it("removes a device with exactly the chosen passkeys and leaves other passkeys alone", async () => {
+    const code = "passkey-remove-device-choice";
+    const testEnv = makeEnv({ BOOTSTRAP_CODE_HASH: await sha256Hex(code) });
+    const deviceA = await bootstrapSignedIn(testEnv, code);
+    const phonePasskey = await TestAuthenticator.create({ rpID: RP_ID });
+    const first = await registerPasskey(testEnv, deviceA.cookie, phonePasskey, "Phone Face ID");
+
+    const signIn = await signInOptions(testEnv);
+    const assertion = await phonePasskey.authenticationResponse({
+      challenge: String(signIn.challenge),
+      origin: ORIGIN,
+      counter: 1,
+    });
+    const signedIn = await verifySignIn(testEnv, assertion);
+    expect(signedIn.status).toBe(200);
+    const deviceB = (await signedIn.json()) as { device: { id: string } };
+    const cookieB = cookieFrom(signedIn)!;
+
+    const laptopPasskey = await TestAuthenticator.create({ rpID: RP_ID });
+    const second = await registerPasskey(
+      testEnv,
+      cookieB,
+      laptopPasskey,
+      "Laptop Windows Hello",
+    );
+
+    const listed = await call(
+      testEnv,
+      makeRequest("/api/auth/passkeys", { cookie: cookieB }),
+    );
+    const passkeys = ((await listed.json()) as {
+      passkeys: Array<{
+        id: string;
+        deviceId: string;
+        usedBy: Array<{ deviceId: string; label: string }>;
+        unknownUse: boolean;
+      }>;
+    }).passkeys;
+    const firstListed = passkeys.find((passkey) => passkey.id === first.id)!;
+    expect(firstListed.deviceId).toBe(deviceA.deviceId);
+    expect(firstListed.usedBy.map((device) => device.deviceId).sort()).toEqual(
+      [deviceA.deviceId, deviceB.device.id].sort(),
+    );
+    expect(firstListed.unknownUse).toBe(false);
+    expect(passkeys.find((passkey) => passkey.id === second.id)?.deviceId).toBe(
+      deviceB.device.id,
+    );
+
+    const removed = await call(
+      testEnv,
+      makeRequest(`/api/auth/devices/${deviceA.deviceId}`, {
+        method: "DELETE",
+        cookie: cookieB,
+        body: {
+          passkeys: "remove",
+          passkeyIds: [first.id],
+          knownUse: [{ passkeyId: first.id, deviceIds: [deviceB.device.id] }],
+        },
+      }),
+    );
+    expect(removed.status).toBe(200);
+    await expect(removed.json()).resolves.toMatchObject({ removedPasskeys: 1 });
+
+    const after = await call(
+      testEnv,
+      makeRequest("/api/auth/passkeys", { cookie: cookieB }),
+    );
+    const remaining = ((await after.json()) as {
+      passkeys: Array<{ id: string; name: string }>;
+    }).passkeys;
+    expect(remaining.map((passkey) => passkey.id)).toEqual([second.id]);
+    expect(remaining[0]!.name).toBe("Laptop Windows Hello");
+
+    const devices = await call(
+      testEnv,
+      makeRequest("/api/auth/devices", { cookie: cookieB }),
+    );
+    const deviceList = ((await devices.json()) as {
+      devices: Array<{ id: string; revokedAt: number | null }>;
+    }).devices;
+    expect(deviceList.find((device) => device.id === deviceA.deviceId)?.revokedAt).not.toBeNull();
+
+    // The removed passkey no longer signs in, while the other device's passkey does.
+    const staleOptions = await signInOptions(testEnv);
+    const staleAssertion = await phonePasskey.authenticationResponse({
+      challenge: String(staleOptions.challenge),
+      origin: ORIGIN,
+      counter: 2,
+    });
+    expect((await verifySignIn(testEnv, staleAssertion)).status).toBe(401);
+
+    const keptOptions = await signInOptions(testEnv);
+    const keptAssertion = await laptopPasskey.authenticationResponse({
+      challenge: String(keptOptions.challenge),
+      origin: ORIGIN,
+      counter: 1,
+    });
+    expect((await verifySignIn(testEnv, keptAssertion)).status).toBe(200);
+
+    // Repeating the old choice is stale: the device has no passkeys left.
+    const repeated = await call(
+      testEnv,
+      makeRequest(`/api/auth/devices/${deviceA.deviceId}`, {
+        method: "DELETE",
+        cookie: cookieB,
+        body: {
+          passkeys: "remove",
+          passkeyIds: [first.id],
+          knownUse: [{ passkeyId: first.id, deviceIds: [deviceB.device.id] }],
+        },
+      }),
+    );
+    expect(repeated.status).toBe(409);
+    await expect(repeated.json()).resolves.toEqual({ error: "device_passkeys_changed" });
+  });
+
+  it("keeps passkeys when the passkey choice is omitted or explicit", async () => {
+    const code = "passkey-remove-device-keep";
+    const testEnv = makeEnv({ BOOTSTRAP_CODE_HASH: await sha256Hex(code) });
+    const deviceA = await bootstrapSignedIn(testEnv, code);
+    const authenticator = await TestAuthenticator.create({ rpID: RP_ID });
+    const passkey = await registerPasskey(testEnv, deviceA.cookie, authenticator, "Kept passkey");
+    const hub = env.HUB.get(env.HUB.idFromName(HUB_INSTANCE_NAME));
+    await hub.createDevice({ id: "dev_other", label: "Other", tokenHash: "other-token" });
+
+    const omitted = await call(
+      testEnv,
+      makeRequest(`/api/auth/devices/${deviceA.deviceId}`, {
+        method: "DELETE",
+        cookie: deviceA.cookie,
+      }),
+    );
+    expect(omitted.status).toBe(200);
+    await expect(omitted.json()).resolves.toMatchObject({ removedPasskeys: 0 });
+
+    const stillListed = await call(
+      testEnv,
+      makeRequest("/api/auth/passkeys", { cookie: deviceA.cookie }),
+    );
+    // The current device cookie is cleared, so authenticate with the other device.
+    expect(stillListed.status).toBe(401);
+    const hubPasskeys = await hub.listPasskeys();
+    expect(hubPasskeys.map((entry) => entry.id)).toEqual([passkey.id]);
+
+    const options = await signInOptions(testEnv);
+    const assertion = await authenticator.authenticationResponse({
+      challenge: String(options.challenge),
+      origin: ORIGIN,
+      counter: 1,
+    });
+    const signedIn = await verifySignIn(testEnv, assertion);
+    expect(signedIn.status).toBe(200);
+    const cookie = cookieFrom(signedIn)!;
+
+    const explicitKeep = await call(
+      testEnv,
+      makeRequest("/api/auth/devices/dev_other", {
+        method: "DELETE",
+        cookie,
+        body: { passkeys: "keep" },
+      }),
+    );
+    expect(explicitKeep.status).toBe(200);
+    expect((await hub.listPasskeys()).map((entry) => entry.id)).toEqual([passkey.id]);
+  });
+
+  it("removes the chosen passkey when the current device signs out", async () => {
+    const code = "passkey-logout-choice";
+    const testEnv = makeEnv({ BOOTSTRAP_CODE_HASH: await sha256Hex(code) });
+    const deviceA = await bootstrapSignedIn(testEnv, code);
+    const authenticator = await TestAuthenticator.create({ rpID: RP_ID });
+    const first = await registerPasskey(testEnv, deviceA.cookie, authenticator, "First passkey");
+    const hub = env.HUB.get(env.HUB.idFromName(HUB_INSTANCE_NAME));
+    expect((await hub.getDevice(deviceA.deviceId))?.signInPasskeyId).toBeNull();
+    expect((await hub.getDevice(deviceA.deviceId))?.passkeySignInUnknown).toBe(false);
+
+    const options = await signInOptions(testEnv);
+    const assertion = await authenticator.authenticationResponse({
+      challenge: String(options.challenge),
+      origin: ORIGIN,
+      counter: 1,
+    });
+    const signedIn = await verifySignIn(testEnv, assertion);
+    expect(signedIn.status).toBe(200);
+    const deviceB = (await signedIn.json()) as { device: { id: string } };
+    const cookieB = cookieFrom(signedIn)!;
+    expect((await hub.getDevice(deviceB.device.id))?.signInPasskeyId).toBe(first.id);
+    const secondAuthenticator = await TestAuthenticator.create({ rpID: RP_ID });
+    const second = await registerPasskey(
+      testEnv,
+      cookieB,
+      secondAuthenticator,
+      "Sign-out passkey",
+    );
+
+    const logout = await call(
+      testEnv,
+      makeRequest("/api/auth/logout", {
+        method: "POST",
+        cookie: cookieB,
+        body: {
+          passkeys: "remove",
+          passkeyIds: [second.id],
+          knownUse: [{ passkeyId: second.id, deviceIds: [] }],
+        },
+      }),
+    );
+    expect(logout.status).toBe(200);
+    expect(logout.headers.get("set-cookie")).toContain("Max-Age=0");
+    expect((await hub.listPasskeys()).map((entry) => entry.id)).toEqual([first.id]);
+    const stillSignedIn = await call(
+      testEnv,
+      makeRequest("/api/auth/me", { cookie: deviceA.cookie }),
+    );
+    expect(stillSignedIn.status).toBe(200);
+    const unavailableOptions = await signInOptions(testEnv);
+    const removedAssertion = await secondAuthenticator.authenticationResponse({
+      challenge: String(unavailableOptions.challenge),
+      origin: ORIGIN,
+      counter: 1,
+    });
+    expect((await verifySignIn(testEnv, removedAssertion)).status).toBe(401);
+  });
+
+  it("returns a conflict when passkey use changes after the dialog opens", async () => {
+    const code = "passkey-remove-device-conflict";
+    const testEnv = makeEnv({ BOOTSTRAP_CODE_HASH: await sha256Hex(code) });
+    const deviceA = await bootstrapSignedIn(testEnv, code);
+    const authenticator = await TestAuthenticator.create({ rpID: RP_ID });
+    const passkey = await registerPasskey(testEnv, deviceA.cookie, authenticator, "Shared passkey");
+
+    // The dialog opened before any other device signed in with this passkey.
+    const options = await signInOptions(testEnv);
+    const assertion = await authenticator.authenticationResponse({
+      challenge: String(options.challenge),
+      origin: ORIGIN,
+      counter: 1,
+    });
+    const signedIn = await verifySignIn(testEnv, assertion);
+    expect(signedIn.status).toBe(200);
+    const deviceB = (await signedIn.json()) as { device: { id: string } };
+    const cookieB = cookieFrom(signedIn)!;
+
+    const stale = await call(
+      testEnv,
+      makeRequest(`/api/auth/devices/${deviceA.deviceId}`, {
+        method: "DELETE",
+        cookie: cookieB,
+        body: {
+          passkeys: "remove",
+          passkeyIds: [passkey.id],
+          knownUse: [{ passkeyId: passkey.id, deviceIds: [] }],
+        },
+      }),
+    );
+    expect(stale.status).toBe(409);
+    await expect(stale.json()).resolves.toEqual({ error: "device_passkeys_changed" });
+    const devicesAfterConflict = await call(
+      testEnv,
+      makeRequest("/api/auth/devices", { cookie: cookieB }),
+    );
+    const listed = ((await devicesAfterConflict.json()) as {
+      devices: Array<{ id: string; revokedAt: number | null }>;
+    }).devices;
+    expect(listed.find((device) => device.id === deviceA.deviceId)?.revokedAt).toBeNull();
+    expect((await env.HUB.get(env.HUB.idFromName(HUB_INSTANCE_NAME)).listPasskeys()).length).toBe(1);
+
+    const fresh = await call(
+      testEnv,
+      makeRequest(`/api/auth/devices/${deviceA.deviceId}`, {
+        method: "DELETE",
+        cookie: cookieB,
+        body: {
+          passkeys: "remove",
+          passkeyIds: [passkey.id],
+          knownUse: [{ passkeyId: passkey.id, deviceIds: [deviceB.device.id] }],
+        },
+      }),
+    );
+    expect(fresh.status).toBe(200);
+  });
+
+  it("marks older sign-ins as unknown and applies the same check to direct passkey removal", async () => {
+    const code = "passkey-usage-unknown";
+    const testEnv = makeEnv({ BOOTSTRAP_CODE_HASH: await sha256Hex(code) });
+    const deviceA = await bootstrapSignedIn(testEnv, code);
+    const authenticator = await TestAuthenticator.create({ rpID: RP_ID });
+    const passkey = await registerPasskey(testEnv, deviceA.cookie, authenticator, "Old passkey");
+
+    const hub = env.HUB.get(env.HUB.idFromName(HUB_INSTANCE_NAME));
+    const legacy = await hub.createDevice({
+      id: "dev_legacy_usage",
+      label: "Older laptop",
+      tokenHash: "legacy-usage-token",
+    });
+    const freshList = await call(
+      testEnv,
+      makeRequest("/api/auth/passkeys", { cookie: deviceA.cookie }),
+    );
+    const freshPasskey = ((await freshList.json()) as {
+      passkeys: Array<{ id: string; unknownUse: boolean }>;
+    }).passkeys.find((entry) => entry.id === passkey.id)!;
+    expect(freshPasskey.unknownUse).toBe(false);
+
+    await runInDurableObject(hub, (_instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE devices SET passkey_signin_unknown = 1 WHERE id = ?",
+        legacy.id,
+      );
+    });
+
+    const unknownList = await call(
+      testEnv,
+      makeRequest("/api/auth/passkeys", { cookie: deviceA.cookie }),
+    );
+    const unknownPasskey = ((await unknownList.json()) as {
+      passkeys: Array<{ id: string; usedBy: Array<{ deviceId: string }>; unknownUse: boolean }>;
+    }).passkeys.find((entry) => entry.id === passkey.id)!;
+    expect(unknownPasskey.unknownUse).toBe(true);
+    expect(unknownPasskey.usedBy.map((device) => device.deviceId)).toEqual([deviceA.deviceId]);
+
+    // Sign in from a recorded device, then remove the passkey directly only
+    // after confirming the current known users.
+    const options = await signInOptions(testEnv);
+    const assertion = await authenticator.authenticationResponse({
+      challenge: String(options.challenge),
+      origin: ORIGIN,
+      counter: 1,
+    });
+    const signedIn = await verifySignIn(testEnv, assertion);
+    const cookieB = cookieFrom(signedIn)!;
+    const deviceB = (await signedIn.json()) as { device: { id: string } };
+
+    const conflict = await call(
+      testEnv,
+      makeRequest(`/api/auth/passkeys/${passkey.id}`, {
+        method: "DELETE",
+        cookie: cookieB,
+        body: { knownUsedBy: [deviceA.deviceId] },
+      }),
+    );
+    expect(conflict.status).toBe(409);
+    expect((await hub.listPasskeys()).length).toBe(1);
+
+    const removed = await call(
+      testEnv,
+      makeRequest(`/api/auth/passkeys/${passkey.id}`, {
+        method: "DELETE",
+        cookie: cookieB,
+        body: { knownUsedBy: [deviceA.deviceId, deviceB.device.id] },
+      }),
+    );
+    expect(removed.status).toBe(200);
+    await expect(removed.json()).resolves.toEqual({ deleted: true });
+    for (const cookie of [deviceA.cookie, cookieB]) {
+      const me = await call(testEnv, makeRequest("/api/auth/me", { cookie }));
+      expect(me.status).toBe(200);
+    }
+  });
+
   it("rejects wrong origin, rpID, challenge and missing user verification", async () => {
     const code = "passkey-wrong-values";
     const testEnv = makeEnv({ BOOTSTRAP_CODE_HASH: await sha256Hex(code) });

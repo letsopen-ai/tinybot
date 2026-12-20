@@ -20,6 +20,7 @@ import {
 } from "./capabilities";
 import { RUN_TOKEN_SETTING_KEY } from "./rpc-auth";
 import { hasMemoriesFts, type SqlDatabase } from "./schema";
+import { knownPasskeyUse, sameDeviceIds } from "./passkey-usage";
 import { filterMemoryText } from "../memory/filter";
 import { connectorHostOnly } from "../connectors/address";
 import {
@@ -90,6 +91,7 @@ export type HubErrorCode =
   | "invalid_passkey"
   | "passkey_exists"
   | "passkey_not_found"
+  | "device_passkeys_changed"
   | "invalid_webauthn_challenge"
   | "invalid_usage_record"
   | "invalid_setting"
@@ -260,6 +262,22 @@ export interface DeviceRecord {
   createdAt: number;
   lastSeenAt: number | null;
   revokedAt: number | null;
+  /** Passkey used for this device's passkey sign-in, if it has been recorded. */
+  signInPasskeyId: string | null;
+  /** True for devices created before sign-in passkeys were recorded. */
+  passkeySignInUnknown: boolean;
+}
+
+export interface PasskeyRemovalChoice {
+  /** Exactly the passkeys that belonged to the device when the owner chose. */
+  passkeyIds: readonly string[];
+  /** Device ids the owner was shown as known users, keyed by passkey id. */
+  knownUsedBy: Readonly<Record<string, readonly string[]>>;
+}
+
+export interface DeviceRemovalResult {
+  device: DeviceRecord;
+  removedPasskeyIds: string[];
 }
 
 export interface DeviceInviteRecord {
@@ -569,6 +587,8 @@ type DeviceRow = {
   created_at: number;
   last_seen_at: number | null;
   revoked_at: number | null;
+  sign_in_passkey_id: string | null;
+  passkey_signin_unknown: number;
 } & Record<string, SqlStorageValue>;
 
 type PasskeyRow = {
@@ -871,6 +891,8 @@ function rowToDevice(row: DeviceRow): DeviceRecord {
     createdAt: row.created_at,
     lastSeenAt: row.last_seen_at,
     revokedAt: row.revoked_at,
+    signInPasskeyId: row.sign_in_passkey_id,
+    passkeySignInUnknown: row.passkey_signin_unknown === 1,
   };
 }
 
@@ -2044,6 +2066,9 @@ export class HubStore {
     label: string;
     tokenHash: string;
     createdAt?: number;
+    /** Set by passkey sign-in; the device and passkey use commit together. */
+    signInPasskeyId?: string | null;
+    signInPasskeyCounter?: number;
   }): DeviceRecord {
     const label = input.label.trim();
     if (!label || !input.tokenHash) {
@@ -2051,24 +2076,42 @@ export class HubStore {
     }
     const id = input.id ?? newId("dev_");
     const timestamp = input.createdAt ?? this.now();
-    try {
-      this.sql.exec(
-        `INSERT INTO devices
-           (id, label, token_hash, created_at, last_seen_at, revoked_at)
-         VALUES (?, ?, ?, ?, ?, NULL)`,
-        id,
-        label,
-        input.tokenHash,
-        timestamp,
-        timestamp,
-      );
-    } catch (error) {
-      if (isUniqueConstraintError(error)) {
-        throw new HubError("device_token_exists", "device token hash already exists");
+    return this.tx(() => {
+      if (input.signInPasskeyId) {
+        const passkey = this.getPasskey(input.signInPasskeyId);
+        if (!passkey) {
+          throw new HubError("passkey_not_found", "passkey no longer exists");
+        }
       }
-      throw error;
-    }
-    return this.getDevice(id)!;
+      try {
+        this.sql.exec(
+          `INSERT INTO devices
+             (id, label, token_hash, created_at, last_seen_at, revoked_at,
+              sign_in_passkey_id, passkey_signin_unknown)
+           VALUES (?, ?, ?, ?, ?, NULL, ?, 0)`,
+          id,
+          label,
+          input.tokenHash,
+          timestamp,
+          timestamp,
+          input.signInPasskeyId ?? null,
+        );
+      } catch (error) {
+        if (isUniqueConstraintError(error)) {
+          throw new HubError("device_token_exists", "device token hash already exists");
+        }
+        throw error;
+      }
+      if (input.signInPasskeyId) {
+        this.sql.exec(
+          "UPDATE passkeys SET counter = ?, last_used_at = ? WHERE id = ?",
+          Math.max(0, Math.trunc(input.signInPasskeyCounter ?? 0)),
+          timestamp,
+          input.signInPasskeyId,
+        );
+      }
+      return this.getDevice(id)!;
+    });
   }
 
   getDevice(deviceId: string): DeviceRecord | null {
@@ -2138,11 +2181,73 @@ export class HubStore {
   }
 
   revokeDevice(deviceId: string, at?: number): DeviceRecord {
-    if (!this.getDevice(deviceId)) {
-      throw new HubError("device_not_found", `device ${deviceId} does not exist`);
-    }
-    this.sql.exec("UPDATE devices SET revoked_at = ? WHERE id = ?", at ?? this.now(), deviceId);
-    return this.getDevice(deviceId)!;
+    return this.removeDevice(deviceId, { at }).device;
+  }
+
+  /**
+   * Revokes the device, deletes its push subscriptions, and optionally deletes
+   * the passkeys that belonged to it, in one transaction. The passkey choice
+   * is checked against current rows first so a stale dialog changes nothing.
+   */
+  removeDevice(
+    deviceId: string,
+    input: { at?: number; passkeys?: PasskeyRemovalChoice } = {},
+  ): DeviceRemovalResult {
+    const timestamp = input.at ?? this.now();
+    return this.tx(() => {
+      if (!this.getDevice(deviceId)) {
+        throw new HubError("device_not_found", `device ${deviceId} does not exist`);
+      }
+      const removedPasskeyIds: string[] = [];
+      if (input.passkeys) {
+        const devicePasskeys = this.listPasskeys().filter(
+          (passkey) => passkey.deviceId === deviceId,
+        );
+        if (
+          !sameDeviceIds(
+            devicePasskeys.map((passkey) => passkey.id),
+            input.passkeys.passkeyIds,
+          )
+        ) {
+          throw new HubError(
+            "device_passkeys_changed",
+            "the passkeys for this device changed since the dialog opened",
+          );
+        }
+        const devices = this.listDevices();
+        for (const passkey of devicePasskeys) {
+          const expected = input.passkeys.knownUsedBy[passkey.id];
+          if (!expected) {
+            throw new HubError(
+              "device_passkeys_changed",
+              "the selected passkeys changed since the dialog opened",
+            );
+          }
+          const usage = knownPasskeyUse(passkey, devices, deviceId);
+          if (!sameDeviceIds(expected, usage.usedBy.map((device) => device.deviceId))) {
+            throw new HubError(
+              "device_passkeys_changed",
+              "passkey use changed since the dialog opened",
+            );
+          }
+        }
+        for (const passkey of devicePasskeys) {
+          this.sql.exec("DELETE FROM passkeys WHERE id = ? AND device_id = ?", passkey.id, deviceId);
+          removedPasskeyIds.push(passkey.id);
+        }
+      }
+      this.sql.exec(
+        "DELETE FROM push_deliveries WHERE subscription_id IN (SELECT id FROM push_subscriptions WHERE device_id = ?)",
+        deviceId,
+      );
+      this.sql.exec("DELETE FROM push_subscriptions WHERE device_id = ?", deviceId);
+      this.sql.exec(
+        "UPDATE devices SET revoked_at = ? WHERE id = ?",
+        timestamp,
+        deviceId,
+      );
+      return { device: this.getDevice(deviceId)!, removedPasskeyIds };
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -2579,11 +2684,25 @@ export class HubStore {
     return this.getPasskey(passkeyId)!;
   }
 
-  deletePasskey(passkeyId: string): PasskeyRecord | null {
-    const existing = this.getPasskey(passkeyId);
-    if (!existing) return null;
-    this.sql.exec("DELETE FROM passkeys WHERE id = ?", passkeyId);
-    return existing;
+  deletePasskey(
+    passkeyId: string,
+    expectedUsedBy?: readonly string[],
+  ): PasskeyRecord | null {
+    return this.tx(() => {
+      const existing = this.getPasskey(passkeyId);
+      if (!existing) return null;
+      if (expectedUsedBy) {
+        const usage = knownPasskeyUse(existing, this.listDevices());
+        if (!sameDeviceIds(expectedUsedBy, usage.usedBy.map((device) => device.deviceId))) {
+          throw new HubError(
+            "device_passkeys_changed",
+            "passkey use changed since the dialog opened",
+          );
+        }
+      }
+      this.sql.exec("DELETE FROM passkeys WHERE id = ?", passkeyId);
+      return existing;
+    });
   }
 
   /**

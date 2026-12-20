@@ -4,7 +4,11 @@ import type {
   ApiUsageSettingsPatch,
 } from "@tinybot/protocol";
 import { createLiveStore } from "./live-store";
-import { LiveClient, type LiveTransport } from "./live";
+import {
+  LiveClient,
+  type LiveDeviceRemovalChoice,
+  type LiveTransport,
+} from "./live";
 import {
   type ApiApprovalDecision,
   type ApiConnector,
@@ -32,6 +36,20 @@ import {
   sortedSessionsForBot,
   updateCloudConnection,
 } from "./api";
+
+export interface PasskeyRemovalResult {
+  ok: boolean;
+  conflict: boolean;
+}
+
+export interface DeviceRemovalResult extends PasskeyRemovalResult {
+  signedOut: boolean;
+}
+
+export interface LogoutResult {
+  ok: boolean;
+  conflict: boolean;
+}
 
 export interface TaskTiming {
   step1: number;
@@ -114,14 +132,17 @@ export interface AppActions {
   deleteSession(sessionId: string): boolean | Promise<boolean>;
   retryMessage(sessionId: string, messageId: string): void;
   clickReply(sessionId: string, messageId: string, elementId: string): void;
-  loadDevices(): void;
+  loadDevices(): void | Promise<void>;
   createInvite(): void;
-  revokeDevice(deviceId: string): void;
-  logout(): void;
-  loadPasskeys(): void;
+  revokeDevice(
+    deviceId: string,
+    choice?: LiveDeviceRemovalChoice,
+  ): Promise<DeviceRemovalResult>;
+  logout(choice?: LiveDeviceRemovalChoice): Promise<LogoutResult>;
+  loadPasskeys(): void | Promise<void>;
   loadPasskeyStatus(): void;
   addPasskey(name: string): Promise<string | null>;
-  removePasskey(passkeyId: string): Promise<boolean>;
+  removePasskey(passkeyId: string, knownUsedBy?: string[]): Promise<PasskeyRemovalResult>;
   signInWithPasskey(): Promise<string | null>;
   loadMachines(): void;
   renameMachine(machineId: string, name: string): string | null | Promise<string | null>;
@@ -1251,7 +1272,7 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
     },
 
     removePasskey() {
-      return Promise.resolve(false);
+      return Promise.resolve({ ok: false, conflict: false });
     },
 
     signInWithPasskey() {
@@ -1263,11 +1284,11 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
     },
 
     revokeDevice() {
-      // Device removal is available in the live app.
+      return Promise.resolve({ ok: false, conflict: false, signedOut: false });
     },
 
     logout() {
-      // Sign out is available in the live app.
+      return Promise.resolve({ ok: false, conflict: false });
     },
 
     loadPushConfig() {
