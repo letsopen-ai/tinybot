@@ -386,6 +386,12 @@ mod platform {
         }
         // SAFETY: no arguments and no shared state.
         let active = unsafe { WTSGetActiveConsoleSessionId() };
+        windows_support_from(session, active)
+    }
+
+    /// Pure decision used by the Windows check and its test.
+    #[cfg(windows)]
+    fn windows_support_from(session: u32, active: u32) -> ScreenSupport {
         if active == u32::MAX {
             return ScreenSupport::Unavailable(
                 "No signed-in Windows desktop session was found, so screen control is not offered. Sign in to the desktop and try again; Files and Commands still work."
@@ -409,6 +415,12 @@ mod platform {
         let x11 = std::env::var_os("DISPLAY")
             .filter(|value| !value.is_empty())
             .is_some();
+        linux_support_from(&session_type, wayland, x11)
+    }
+
+    /// Pure decision used by the Linux check and its test.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn linux_support_from(session_type: &str, wayland: bool, x11: bool) -> ScreenSupport {
         if session_type.eq_ignore_ascii_case("wayland") || (wayland && !x11) {
             return ScreenSupport::Unavailable(
                 "Screen control is unavailable in this Wayland session. This Linux preview only controls the screen on an X11 desktop; Files and Commands still work."
@@ -477,6 +489,53 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn linux_screen_support_requires_a_real_x11_session() {
+        use platform::linux_support_from;
+        assert_eq!(
+            linux_support_from("wayland", false, true),
+            ScreenSupport::Unavailable(
+                "Screen control is unavailable in this Wayland session. This Linux preview only controls the screen on an X11 desktop; Files and Commands still work."
+                    .to_string()
+            )
+        );
+        assert!(matches!(
+            linux_support_from("", true, false),
+            ScreenSupport::Unavailable(reason) if reason.contains("Wayland")
+        ));
+        assert!(matches!(
+            linux_support_from("", false, false),
+            ScreenSupport::Unavailable(reason) if reason.contains("No X11 display")
+        ));
+        assert_eq!(
+            linux_support_from("x11", false, true),
+            ScreenSupport::Supported
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_screen_support_follows_the_active_console_session() {
+        use platform::windows_support_from;
+        assert_eq!(windows_support_from(1, 1), ScreenSupport::Supported);
+        assert!(matches!(
+            windows_support_from(0, 1),
+            ScreenSupport::Unavailable(reason) if reason.contains("session 0")
+        ));
+        assert!(matches!(
+            windows_support_from(1, u32::MAX),
+            ScreenSupport::Unavailable(reason) if reason.contains("No signed-in Windows desktop")
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_screen_support_is_supported_and_permissions_are_checked_separately() {
+        assert_eq!(screen_support(), ScreenSupport::Supported);
+        assert!(screen_unavailable_reason().is_none());
+    }
 
     #[test]
     fn reopen_forwarded_args_drop_the_hidden_login_flag() {

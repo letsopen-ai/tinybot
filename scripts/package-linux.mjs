@@ -236,11 +236,14 @@ function checkPackageContents() {
     `${INSTALL_DIR}/cua-driver`,
     "usr/lib/systemd/user/tinybot.service",
     "usr/share/applications/tinybot.desktop",
-    "usr/bin/tinybot",
   ]) {
     if (!fs.existsSync(path.join(STAGE_DIR, relative))) {
       fail(`packaging self-check: staged ${relative} is missing`);
     }
+  }
+  const binLink = path.join(STAGE_DIR, "usr/bin/tinybot");
+  if (!fs.lstatSync(binLink, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    fail("packaging self-check: staged usr/bin/tinybot is missing or is not a symlink");
   }
 }
 

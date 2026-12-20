@@ -740,8 +740,13 @@ async fn run_supervisor(inner: Arc<HostInner>) {
 
         // Windows and Linux have no per-app screen permission, but screen
         // control is only offered when this session can host the driver. Say
-        // so plainly and keep Files and Commands working.
-        if let Some(reason) = crate::screen::screen_unavailable_reason() {
+        // so plainly and keep Files and Commands working. The platform
+        // requester makes that call; an injected test requester may still
+        // start the fake driver on a headless test machine.
+        #[cfg(not(target_os = "macos"))]
+        if !inner.requester.snapshot().all_granted()
+            && let Some(reason) = crate::screen::screen_unavailable_reason()
+        {
             let permissions = inner.requester.snapshot();
             let current = inner.status();
             let already = matches!(&current.state, ScreenState::Failed { reason: r } if r == &reason);
@@ -1392,13 +1397,12 @@ async fn probe_daemon_metadata(socket_path: &Path) -> Result<DaemonMetadata, Str
     }
     #[cfg(windows)]
     {
-        let stream = tokio::time::timeout(
-            Duration::from_millis(500),
-            tokio::net::windows::named_pipe::ClientOptions::new().open(socket_path),
-        )
-        .await
-        .map_err(|_| "metadata connect timeout".to_string())?
-        .map_err(|err| err.to_string())?;
+        // `ClientOptions::open` is synchronous on Windows (a named pipe is a
+        // file handle), so only waiting for the metadata response needs a
+        // deadline.
+        let stream = tokio::net::windows::named_pipe::ClientOptions::new()
+            .open(socket_path)
+            .map_err(|err| err.to_string())?;
         probe_metadata_stream(stream).await
     }
     #[cfg(not(any(unix, windows)))]

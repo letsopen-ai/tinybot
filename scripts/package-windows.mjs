@@ -124,6 +124,29 @@ function checkStage(pin) {
   }
 }
 
+function findMakensis() {
+  const explicit = (process.env.MAKENSIS ?? "").trim();
+  const candidates = [
+    explicit,
+    "makensis",
+    "C:/Program Files (x86)/NSIS/makensis.exe",
+    "C:/Program Files/NSIS/makensis.exe",
+    "C:/ProgramData/chocolatey/bin/makensis.exe",
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    if (candidate === "makensis" || fs.existsSync(candidate)) {
+      const probe = spawnSync(candidate, ["/VERSION"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      if (!probe.error && probe.status === 0) {
+        return candidate;
+      }
+    }
+  }
+  return null;
+}
+
 function main() {
   if (process.platform !== "win32") {
     fail("the Windows installer can only be built on Windows");
@@ -140,8 +163,14 @@ function main() {
     const outFile = path.join(BUNDLE_DIR, `tinyBot_${version}_${ARCH}-setup.exe`);
     fs.rmSync(outFile, { force: true });
     const scriptPath = renderInstallerScript(version, outFile);
+    const makensis = findMakensis();
+    if (!makensis) {
+      fail(
+        "NSIS was not found. Install it with `choco install nsis` and run again, or set MAKENSIS to its path.",
+      );
+    }
     log("Building the unsigned per-user NSIS installer");
-    run("makensis", [scriptPath]);
+    run(makensis, [scriptPath]);
     if (!fs.existsSync(outFile) || fs.statSync(outFile).size === 0) {
       fail(`NSIS did not produce ${path.relative(ROOT, outFile)}`);
     }
