@@ -3,7 +3,8 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "../src/App";
 import { createAppStore, type AppStore } from "../src/lib/store";
-import type { ApiApproval } from "@tinybot/protocol";
+import { sessionsAwaitingApproval } from "../src/lib/approvals";
+import type { ApiApproval, ApiRun } from "@tinybot/protocol";
 import { FakeLiveServer } from "./fake-live";
 
 const stores: AppStore[] = [];
@@ -93,6 +94,36 @@ function approval(overrides: Partial<ApiApproval> = {}): ApiApproval {
 async function waitReady(store: AppStore): Promise<void> {
   await screen.findByRole("button", { name: /Settings/ });
   await waitFor(() => expect(store.getState().sessions[0]?.loaded).toBe(true));
+}
+
+function apiRun(overrides: Partial<ApiRun> = {}): ApiRun {
+  return {
+    id: "run_1",
+    botId: "bot_1",
+    sessionId: "sess_1",
+    sessionTitle: "Hello",
+    sourceSessionId: "sess_1",
+    sourceSessionTitle: "Hello",
+    status: "running",
+    startedAt: 10,
+    updatedAt: 10,
+    ...overrides,
+  };
+}
+
+function startRun(server: FakeLiveServer, run: ApiRun): void {
+  server.setActiveRun(run);
+  server.emit(run.botId, { type: "run.started", sessionId: run.sessionId, run });
+}
+
+function requestApproval(server: FakeLiveServer, value: ApiApproval): void {
+  server.approvals.set(value.id, value);
+  server.emit(value.botId, {
+    type: "approval.requested",
+    sessionId: value.sessionId,
+    runId: value.runId,
+    approval: { ...value },
+  });
 }
 
 describe("live web connectors screen", () => {
@@ -520,5 +551,460 @@ describe("live web approval card", () => {
       "Just sent from phone",
       "late",
     ]);
+  });
+
+  it("waits in the activity card, session row, bot card and header, then returns to Working after Allow once", async () => {
+    const { server } = serverWithBot();
+    const { store, user } = renderLive(server);
+    await waitReady(store);
+
+    const run = apiRun();
+    startRun(server, run);
+    const waiting = approval({ id: "apr_waiting", runId: run.id });
+    requestApproval(server, waiting);
+
+    const activity = await screen.findByLabelText("Task progress");
+    await waitFor(() => expect(within(activity).getByText("Waiting for you")).toBeTruthy());
+    expect(activity.getAttribute("data-waiting-approval")).toBe("true");
+    expect(within(activity).getByText("Docs search · search")).toBeTruthy();
+
+    const header = screen.getByRole("button", { name: /Bots and sessions, Sunny/ });
+    expect(header.getAttribute("aria-label")).toContain("waiting for your approval");
+    expect(within(header).getByText("Approval needed")).toBeTruthy();
+
+    const botCard = screen.getByRole("region", { name: "Sunny" });
+    expect(within(botCard).getAllByText("Approval needed")).toHaveLength(2);
+    const sessionButton = within(botCard).getByRole("button", { name: /Open Hello with Sunny/ });
+    expect(sessionButton.getAttribute("aria-label")).toContain("approval needed");
+
+    const card = await screen.findByLabelText("Approval for Docs search search");
+    expect(within(card).getByText("Approval needed")).toBeTruthy();
+    await user.click(within(card).getByRole("button", { name: "Allow once" }));
+
+    await waitFor(() => expect(within(activity).getByText("Working")).toBeTruthy());
+    expect(activity.getAttribute("data-waiting-approval")).toBeNull();
+    expect(within(header).getByText("Assistant")).toBeTruthy();
+    expect(within(botCard).queryByText("Approval needed")).toBeNull();
+    expect(
+      within(botCard).getByRole("button", { name: /Open Hello with Sunny/ }).getAttribute("aria-label"),
+    ).toBe("Open Hello with Sunny");
+    expect(within(card).getByText("Allowed once")).toBeTruthy();
+  });
+
+  it("clears the waiting state on Deny and on Stop", async () => {
+    const { server } = serverWithBot();
+    const { store, user } = renderLive(server);
+    await waitReady(store);
+
+    const run = apiRun();
+    startRun(server, run);
+    const denied = approval({ id: "apr_deny_waiting", runId: run.id, toolName: "delete_page" });
+    requestApproval(server, denied);
+    const activity = await screen.findByLabelText("Task progress");
+    await waitFor(() => expect(within(activity).getByText("Waiting for you")).toBeTruthy());
+
+    const deniedCard = await screen.findByLabelText("Approval for Docs search delete_page");
+    await user.click(within(deniedCard).getByRole("button", { name: "Deny" }));
+    await waitFor(() => expect(within(activity).getByText("Working")).toBeTruthy());
+    expect(screen.queryByText("Approval needed")).toBeNull();
+    expect(within(deniedCard).getByText("Denied")).toBeTruthy();
+
+    const stopped = approval({ id: "apr_stop_waiting", runId: run.id, toolName: "append" });
+    requestApproval(server, stopped);
+    await waitFor(() => expect(within(activity).getByText("Waiting for you")).toBeTruthy());
+    await user.click(within(activity).getByRole("button", { name: "Stop" }));
+
+    await waitFor(() => expect(screen.queryByLabelText("Task progress")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("Approval needed")).toBeNull());
+    const stoppedCard = screen.getByLabelText("Approval for Docs search append");
+    expect(within(stoppedCard).getByText("Cancelled")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /waiting for your approval/ })).toBeNull();
+  });
+
+  it("stops counting an approval as waiting once its deadline has passed", async () => {
+    const { server } = serverWithBot();
+    const { store } = renderLive(server);
+    await waitReady(store);
+
+    const run = apiRun({ id: "run_expired" });
+    startRun(server, run);
+    const expired = approval({
+      id: "apr_expired_waiting",
+      runId: run.id,
+      expiresAt: Date.now() - 1_000,
+    });
+    requestApproval(server, expired);
+
+    const activity = await screen.findByLabelText("Task progress");
+    await waitFor(() => expect(within(activity).getByText("Working")).toBeTruthy());
+    expect(activity.getAttribute("data-waiting-approval")).toBeNull();
+    expect(screen.queryByText("Approval needed")).toBeNull();
+    expect(within(screen.getByRole("button", { name: /Bots and sessions, Sunny/ })).getByText("Assistant")).toBeTruthy();
+
+    const card = screen.getByLabelText("Approval for Docs search search");
+    expect(within(card).getByText("Expired after 24 hours")).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: "Allow once" })).toBeNull();
+  });
+
+  it("keeps the waiting state after a reload and clears it when the answer is stored", async () => {
+    const { server } = serverWithBot();
+    const storage = memoryStorage();
+    const first = renderLive(server, storage);
+    await waitReady(first.store);
+
+    const run = apiRun({ id: "run_reload" });
+    startRun(server, run);
+    requestApproval(server, approval({ id: "apr_reload", runId: run.id }));
+    await waitFor(() =>
+      expect(within(screen.getByLabelText("Task progress")).getByText("Waiting for you")).toBeTruthy(),
+    );
+
+    first.unmount();
+    const reloaded = renderLive(server, storage);
+    await waitReady(reloaded.store);
+    const activity = await screen.findByLabelText("Task progress");
+    await waitFor(() => expect(within(activity).getByText("Waiting for you")).toBeTruthy());
+    expect(screen.getByRole("region", { name: "Sunny" }).textContent).toContain("Approval needed");
+    expect(
+      screen.getByRole("button", { name: /Bots and sessions, Sunny/ }).getAttribute("aria-label"),
+    ).toContain("waiting for your approval");
+
+    await reloaded.user.click(
+      within(await screen.findByLabelText("Approval for Docs search search")).getByRole("button", {
+        name: "Deny",
+      }),
+    );
+    await waitFor(() => expect(within(activity).getByText("Working")).toBeTruthy());
+    expect(screen.queryByText("Approval needed")).toBeNull();
+  });
+
+  it("clears the waiting state when a reconnect replays the answer", async () => {
+    const { server } = serverWithBot();
+    const { store } = renderLive(server);
+    await waitReady(store);
+
+    const run = apiRun({ id: "run_reconnect" });
+    startRun(server, run);
+    const waiting = approval({ id: "apr_reconnect", runId: run.id });
+    requestApproval(server, waiting);
+    const activity = await screen.findByLabelText("Task progress");
+    await waitFor(() => expect(within(activity).getByText("Waiting for you")).toBeTruthy());
+
+    server.simulateDisconnect("bot_1");
+    waiting.status = "approved";
+    waiting.decision = "allow_once";
+    waiting.resolvedAt = Date.now();
+    server.emit(
+      "bot_1",
+      {
+        type: "approval.resolved",
+        sessionId: "sess_1",
+        runId: run.id,
+        approval: { ...waiting },
+      },
+      false,
+    );
+    server.simulateReconnect("bot_1");
+
+    await waitFor(() => expect(within(activity).getByText("Working")).toBeTruthy());
+    expect(screen.queryByText("Approval needed")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: /Bots and sessions, Sunny/ }).getAttribute("aria-label"),
+    ).toBe("Bots and sessions, Sunny");
+  });
+
+  it("keeps two waiting sessions separate, shows them while another session is open, and opens the approval in one step", async () => {
+    const { server, session } = serverWithBot();
+    server.sessions.set("bot_1", [
+      { ...session, lastOpenedAt: 30 },
+      {
+        id: "sess_2",
+        botId: "bot_1",
+        title: "Second chat",
+        lastOpenedAt: 20,
+        createdAt: 2,
+        updatedAt: 2,
+      },
+      {
+        id: "sess_3",
+        botId: "bot_1",
+        title: "Third chat",
+        lastOpenedAt: 10,
+        createdAt: 3,
+        updatedAt: 3,
+      },
+    ]);
+    server.messages.set("sess_2", []);
+    server.messages.set("sess_3", []);
+    server.approvals.set(
+      "apr_second",
+      approval({ id: "apr_second", sessionId: "sess_2", runId: "run_second", toolName: "append" }),
+    );
+    server.approvals.set(
+      "apr_third",
+      approval({ id: "apr_third", sessionId: "sess_3", runId: "run_third", toolName: "delete_page" }),
+    );
+
+    const { store, user } = renderLive(server);
+    await waitReady(store);
+    const botCard = screen.getByRole("region", { name: "Sunny" });
+    expect(within(botCard).getByText("2 approvals")).toBeTruthy();
+    // Both waiting sessions stay visible while the first session is open.
+    expect(within(botCard).getAllByText("Approval needed")).toHaveLength(2);
+    const secondRow = within(botCard).getByRole("button", { name: /Open Second chat with Sunny/ });
+    const thirdRow = within(botCard).getByRole("button", { name: /Open Third chat with Sunny/ });
+    expect(secondRow.getAttribute("aria-label")).toContain("approval needed");
+    expect(thirdRow.getAttribute("aria-label")).toContain("approval needed");
+    expect(within(botCard).queryByText(/more session/)).toBeNull();
+
+    await user.click(secondRow);
+    expect(await screen.findByLabelText("Approval for Docs search append")).toBeTruthy();
+    expect(screen.queryByLabelText("Approval for Docs search delete_page")).toBeNull();
+    expect(
+      within(botCard)
+        .getByRole("button", { name: /Open Second chat with Sunny/ })
+        .getAttribute("aria-current"),
+    ).toBe("true");
+
+    await user.click(thirdRow);
+    expect(await screen.findByLabelText("Approval for Docs search delete_page")).toBeTruthy();
+    expect(screen.queryByLabelText("Approval for Docs search append")).toBeNull();
+
+    await user.click(secondRow);
+    const secondCard = await screen.findByLabelText("Approval for Docs search append");
+    await user.click(within(secondCard).getByRole("button", { name: "Allow once" }));
+    await waitFor(() =>
+      expect(within(botCard).queryByText("2 approvals")).toBeNull(),
+    );
+    expect(within(botCard).getAllByText("Approval needed")).toHaveLength(2);
+    expect(
+      within(botCard).getByRole("button", { name: /Open Second chat with Sunny/ }).getAttribute(
+        "aria-label",
+      ),
+    ).toBe("Open Second chat with Sunny");
+    expect(
+      within(botCard).getByRole("button", { name: /Open Third chat with Sunny/ }).getAttribute(
+        "aria-label",
+      ),
+    ).toContain("approval needed");
+  });
+
+  it("shows the same waiting state in another open tab and clears it there too", async () => {
+    const { server } = serverWithBot();
+    const tabA = createAppStore({ transport: server, storage: memoryStorage() });
+    const tabB = createAppStore({ transport: server, storage: memoryStorage() });
+    stores.push(tabA, tabB);
+    await waitFor(() => expect(tabA.getState().auth).toBe("ready"));
+    await waitFor(() => expect(tabB.getState().auth).toBe("ready"));
+
+    const run = apiRun({ id: "run_tabs" });
+    startRun(server, run);
+    const waiting = approval({ id: "apr_tabs", runId: run.id });
+    requestApproval(server, waiting);
+    for (const tab of [tabA, tabB]) {
+      await waitFor(() =>
+        expect(sessionsAwaitingApproval(tab.getState().sessions, "bot_1").size).toBe(1),
+      );
+    }
+
+    waiting.status = "denied";
+    waiting.decision = "deny";
+    waiting.resolvedAt = Date.now();
+    server.emit("bot_1", {
+      type: "approval.resolved",
+      sessionId: "sess_1",
+      runId: run.id,
+      approval: { ...waiting },
+    });
+    for (const tab of [tabA, tabB]) {
+      await waitFor(() =>
+        expect(sessionsAwaitingApproval(tab.getState().sessions, "bot_1").size).toBe(0),
+      );
+    }
+  });
+
+  it("clears an approval answered elsewhere when refresh reads the pending list", async () => {
+    const { server, session } = serverWithBot();
+    server.sessions.set("bot_1", [
+      { ...session, lastOpenedAt: 20 },
+      {
+        id: "sess_elsewhere",
+        botId: "bot_1",
+        title: "Elsewhere",
+        lastOpenedAt: 10,
+        createdAt: 2,
+        updatedAt: 2,
+      },
+    ]);
+    server.messages.set("sess_elsewhere", []);
+    const answered = approval({
+      id: "apr_elsewhere",
+      sessionId: "sess_elsewhere",
+      runId: "run_elsewhere",
+    });
+    server.approvals.set(answered.id, answered);
+
+    const { store } = renderLive(server);
+    await waitReady(store);
+    expect(
+      within(screen.getByRole("region", { name: "Sunny" })).getAllByText("Approval needed"),
+    ).toHaveLength(2);
+
+    // The answer comes from another device and this tab never sees the event.
+    answered.status = "approved";
+    answered.decision = "allow_once";
+    answered.resolvedAt = Date.now();
+    store.refresh();
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("region", { name: "Sunny" })).queryByText("Approval needed"),
+      ).toBeNull(),
+    );
+  });
+
+  it("clears an approval answered between the history and pending reads", async () => {
+    const { server, session } = serverWithBot();
+    server.sessions.set("bot_1", [
+      { ...session, lastOpenedAt: 20 },
+      {
+        id: "sess_between",
+        botId: "bot_1",
+        title: "Between reads",
+        lastOpenedAt: 10,
+        createdAt: 2,
+        updatedAt: 2,
+      },
+    ]);
+    server.messages.set("sess_between", []);
+    const answered = approval({
+      id: "apr_between",
+      sessionId: "sess_between",
+      runId: "run_between",
+    });
+    server.approvals.set(answered.id, answered);
+
+    const { store } = renderLive(server);
+    await waitReady(store);
+    expect(
+      within(screen.getByRole("region", { name: "Sunny" })).getAllByText("Approval needed"),
+    ).toHaveLength(2);
+
+    let answeredDuringRefresh = false;
+    server.beforeHistory = () => {
+      if (answeredDuringRefresh) return;
+      answeredDuringRefresh = true;
+      answered.status = "denied";
+      answered.decision = "deny";
+      answered.resolvedAt = Date.now();
+      server.emit(
+        "bot_1",
+        {
+          type: "approval.resolved",
+          sessionId: "sess_between",
+          runId: answered.runId,
+          approval: { ...answered },
+        },
+        false,
+      );
+    };
+    const historyCalls = server.calls.filter((call) => call.method === "getHistory").length;
+    store.refresh();
+    await waitFor(() => expect(answeredDuringRefresh).toBe(true));
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("region", { name: "Sunny" })).queryByText("Approval needed"),
+      ).toBeNull(),
+    );
+    const historyCallsAfter = server.calls.filter((call) => call.method === "getHistory").length;
+    expect(historyCallsAfter).toBeGreaterThan(historyCalls);
+    const methods = server.calls.map((call) => call.method);
+    expect(methods.lastIndexOf("listApprovals")).toBeGreaterThan(methods.lastIndexOf("getHistory"));
+  });
+
+  it("keeps known waiting marks when the pending list cannot be fetched", async () => {
+    const { server, session } = serverWithBot();
+    server.sessions.set("bot_1", [
+      { ...session, lastOpenedAt: 20 },
+      {
+        id: "sess_offline_list",
+        botId: "bot_1",
+        title: "Offline list",
+        lastOpenedAt: 10,
+        createdAt: 2,
+        updatedAt: 2,
+      },
+    ]);
+    server.messages.set("sess_offline_list", []);
+    server.approvals.set(
+      "apr_offline_list",
+      approval({
+        id: "apr_offline_list",
+        sessionId: "sess_offline_list",
+        runId: "run_offline_list",
+      }),
+    );
+
+    const { store } = renderLive(server);
+    await waitReady(store);
+    expect(
+      within(screen.getByRole("region", { name: "Sunny" })).getAllByText("Approval needed"),
+    ).toHaveLength(2);
+
+    server.config.failListApprovals = true;
+    const memoryCalls = server.calls.filter((call) => call.method === "getMemories").length;
+    store.refresh();
+    await waitFor(() =>
+      expect(server.calls.filter((call) => call.method === "getMemories").length).toBeGreaterThan(
+        memoryCalls,
+      ),
+    );
+    expect(
+      within(screen.getByRole("region", { name: "Sunny" })).getAllByText("Approval needed"),
+    ).toHaveLength(2);
+  });
+
+  it("keeps the waiting task visible while another session is open and returns to its approval in one step", async () => {
+    const { server, session } = serverWithBot();
+    server.sessions.set("bot_1", [
+      { ...session, lastOpenedAt: 20 },
+      {
+        id: "sess_other",
+        botId: "bot_1",
+        title: "Other chat",
+        lastOpenedAt: 10,
+        createdAt: 2,
+        updatedAt: 2,
+      },
+    ]);
+    server.messages.set("sess_other", []);
+    const { store, user } = renderLive(server);
+    await waitReady(store);
+
+    const run = apiRun({ id: "run_other_session" });
+    startRun(server, run);
+    requestApproval(server, approval({ id: "apr_other_session", runId: run.id }));
+    await waitFor(() =>
+      expect(within(screen.getByLabelText("Task progress")).getByText("Waiting for you")).toBeTruthy(),
+    );
+
+    const botCard = screen.getByRole("region", { name: "Sunny" });
+    await user.click(within(botCard).getByRole("button", { name: "Show all sessions for Sunny" }));
+    await user.click(within(botCard).getByRole("button", { name: /Open Other chat with Sunny/ }));
+    const activity = await screen.findByLabelText("Task progress");
+    expect(within(activity).getByText("Waiting for you")).toBeTruthy();
+    expect(within(activity).getByText("Task from Hello")).toBeTruthy();
+    const header = screen.getByRole("button", { name: /Bots and sessions, Sunny/ });
+    expect(within(header).getByText("Approval needed")).toBeTruthy();
+    expect(within(botCard).getAllByText("Approval needed")).toHaveLength(2);
+    const waitingRow = within(botCard).getByRole("button", { name: /Open Hello with Sunny/ });
+    expect(waitingRow.getAttribute("aria-label")).toContain("approval needed");
+    expect(
+      within(botCard).getByRole("button", { name: /Open Other chat with Sunny/ }).getAttribute(
+        "aria-label",
+      ),
+    ).toBe("Open Other chat with Sunny");
+
+    await user.click(within(activity).getByRole("button", { name: "Open approval" }));
+    expect(await screen.findByLabelText("Approval for Docs search search")).toBeTruthy();
   });
 });

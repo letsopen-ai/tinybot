@@ -513,7 +513,11 @@ Remote HTTP MCP connectors are available from **Settings → Connectors**.
    with **Allow once**, **Always allow**, and **Deny**. Always allow changes
    that bot's tool setting to **Allow**. Pending approvals expire after 24
    hours or when the run is stopped. Connector results return at most 64 KB of
-   text, and a request has a 60-second deadline.
+   text, and a request has a 60-second deadline. While a decision is pending,
+   the chat's task card says **Waiting for you**, and the bot and its waiting
+   session are marked **Approval needed** in the sidebar (or under the bot name
+   on a phone). Opening that session shows the card. The marks clear when you
+   answer, stop the run, or the approval expires.
 
 Click **Remove connector** (then **Remove connector** again to confirm) to
 delete its stored secret, tools, and per-bot switches.

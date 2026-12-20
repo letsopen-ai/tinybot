@@ -112,7 +112,11 @@ export class FakeLiveServer implements LiveTransport {
     failRunRoutine: null as string | null,
     failPasskey: false,
     passkeyAvailableError: null as number | null,
+    failListApprovals: false,
   };
+
+  /** Runs before getHistory takes its snapshot, for ordering tests. */
+  beforeHistory: ((botId: string, sessionId: string) => void) | null = null;
 
   private id(prefix: string): string {
     this.counter += 1;
@@ -253,6 +257,7 @@ export class FakeLiveServer implements LiveTransport {
   async getHistory(botId: string, sessionId: string): Promise<ApiHistory> {
     this.record("getHistory", botId, sessionId);
     this.requireAuth();
+    this.beforeHistory?.(botId, sessionId);
     const session = (this.sessions.get(botId) ?? []).find((item) => item.id === sessionId);
     if (!session) throw new LiveApiError(404, "session_not_found", "session not found");
     const activeRun = this.activeRuns.get(botId) ?? null;
@@ -270,7 +275,7 @@ export class FakeLiveServer implements LiveTransport {
         ...(event.replaced ? { replaced: event.replaced } : {}),
         at: event.at,
       }));
-    return {
+    const history: ApiHistory = {
       session,
       messages: (this.messages.get(sessionId) ?? []).slice(),
       activeRun: activeRun
@@ -285,6 +290,7 @@ export class FakeLiveServer implements LiveTransport {
         .filter((approval) => approval.sessionId === sessionId && approval.botId === botId)
         .sort((a, b) => a.createdAt - b.createdAt),
     };
+    return history;
   }
 
   emit(
@@ -448,6 +454,20 @@ export class FakeLiveServer implements LiveTransport {
     const user = [...(this.messages.get(sessionId) ?? [])].reverse().find((item) => item.role === "user" && item.runId === run.id);
     if (user) user.outcome = { status: "stopped", text: "Stopped before an answer." };
     this.emit(botId, { type: "run.finished", sessionId, runId: run.id, status: "stopped", text: "Stopped before an answer." });
+    // The real Bot DO cancels waiting approvals with the run.
+    for (const approval of this.approvals.values()) {
+      if (approval.botId !== botId || approval.runId !== run.id || approval.status !== "pending") {
+        continue;
+      }
+      approval.status = "cancelled";
+      approval.resolvedAt = Date.now();
+      this.emit(botId, {
+        type: "approval.resolved",
+        sessionId: approval.sessionId,
+        runId: approval.runId,
+        approval: { ...approval },
+      });
+    }
     return { stopped: true, runId: run.id };
   }
 
@@ -965,6 +985,25 @@ export class FakeLiveServer implements LiveTransport {
     return { connector: structuredClone(connector) };
   }
 
+  async listApprovals(
+    botId: string,
+    status?: ApiApproval["status"],
+  ): Promise<{ approvals: ApiApproval[] }> {
+    this.record("listApprovals", botId, status);
+    this.requireAuth();
+    if (this.config.failListApprovals) {
+      throw new LiveApiError(503, "approvals_unavailable", "approval list unavailable");
+    }
+    return {
+      approvals: [...this.approvals.values()]
+        .filter(
+          (approval) =>
+            approval.botId === botId && (!status || approval.status === status),
+        )
+        .sort((a, b) => a.createdAt - b.createdAt),
+    };
+  }
+
   async decideApproval(
     botId: string,
     approvalId: string,
@@ -1263,6 +1302,16 @@ export class FakeLiveServer implements LiveTransport {
   simulateDisconnect(botId: string): void {
     for (const listener of this.listeners.get(botId) ?? []) {
       listener.handlers.onStatus("closed");
+    }
+  }
+
+  /** Replays the events the client missed, as the real WebSocket does. */
+  simulateReconnect(botId: string): void {
+    for (const listener of this.listeners.get(botId) ?? []) {
+      listener.handlers.onStatus("open");
+      for (const event of this.events.get(botId) ?? []) {
+        if (event.seq > listener.getAfter()) listener.handlers.onEvent(event);
+      }
     }
   }
 }

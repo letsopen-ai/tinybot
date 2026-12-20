@@ -177,6 +177,10 @@ export interface LiveTransport {
     approvalId: string,
     decision: ApiApprovalDecision,
   ): Promise<{ approval: ApiApproval }>;
+  listApprovals(
+    botId: string,
+    status?: ApiApproval["status"],
+  ): Promise<{ approvals: ApiApproval[] }>;
   createMemory(
     botId: string,
     input: { text: string; kind: string; scope: string },
@@ -601,6 +605,14 @@ export class LiveClient implements LiveTransport {
       `/api/bots/${encodeURIComponent(botId)}/approvals/${encodeURIComponent(approvalId)}`,
       { method: "POST", body: this.jsonBody({ decision }) },
     );
+  }
+
+  listApprovals(
+    botId: string,
+    status?: ApiApproval["status"],
+  ): Promise<{ approvals: ApiApproval[] }> {
+    const query = status ? `?status=${encodeURIComponent(status)}` : "";
+    return this.request(`/api/bots/${encodeURIComponent(botId)}/approvals${query}`);
   }
 
   getRoutines(botId?: string): Promise<{ routines: ApiRoutine[] }> {

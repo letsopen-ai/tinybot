@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { ApiApproval, ApiApprovalDecision } from "@tinybot/protocol";
 import { Button } from "@/components/ui/button";
 import { useAppStore } from "@/lib/AppContext";
+import { isWaitingApproval } from "@/lib/approvals";
 import { Icon } from "./Icon";
 
 const PREVIEW_CHARS = 280;
@@ -14,14 +15,16 @@ function prettyArguments(approval: ApiApproval): string {
   }
 }
 
-function finalLabel(approval: ApiApproval): string {
+function finalLabel(approval: ApiApproval, pending: boolean): string {
+  if (pending) return "Waiting for your decision";
   if (approval.status === "approved") {
     return approval.decision === "always_allow" ? "Always allowed" : "Allowed once";
   }
   if (approval.status === "denied") return "Denied";
   if (approval.status === "expired") return "Expired after 24 hours";
   if (approval.status === "cancelled") return "Cancelled";
-  return "Waiting for your decision";
+  // The deadline has passed but the Hub has not recorded the expiry yet.
+  return "Expired after 24 hours";
 }
 
 export function ApprovalCard({ approval }: { approval: ApiApproval }) {
@@ -32,8 +35,8 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
   const text = prettyArguments(approval);
   const long = text.length > PREVIEW_CHARS;
   const shown = expanded || !long ? text : `${text.slice(0, PREVIEW_CHARS)}…`;
-  const pending = approval.status === "pending";
-  const label = finalLabel(approval);
+  const pending = isWaitingApproval(approval);
+  const label = finalLabel(approval, pending);
 
   async function decide(decision: ApiApprovalDecision): Promise<void> {
     if (busy) return;

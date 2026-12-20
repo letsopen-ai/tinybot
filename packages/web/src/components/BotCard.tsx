@@ -7,6 +7,10 @@ import {
   type Bot,
 } from "@/lib/api";
 import { usageStateForBot } from "@/lib/store";
+import {
+  sessionAwaitingApproval,
+  sessionsAwaitingApproval,
+} from "@/lib/approvals";
 import { getBotTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { Icon } from "./Icon";
@@ -26,8 +30,17 @@ export function BotCard({ bot }: { bot: Bot }) {
   );
   const preferredSessionId = state.openSessionByBot[bot.id];
   const activeSessionId = selected ? (preferredSessionId ?? sessions[0]?.id) : undefined;
-  const visibleSessions = bot.expanded ? sessions : sessions.slice(0, 1);
+  const waitingSessionIds = sessionsAwaitingApproval(state.sessions, bot.id);
+  const waitingCount = waitingSessionIds.size;
+  const botWaiting = waitingCount > 0;
+  // A waiting session stays visible even while another session is open, so the
+  // owner can open the approval in one step.
+  const visibleSessions = bot.expanded
+    ? sessions
+    : sessions.filter((session, index) => index === 0 || waitingSessionIds.has(session.id));
   const moreCount = Math.max(0, sessions.length - 1);
+  const hiddenCount = sessions.length - visibleSessions.length;
+  const showExpand = bot.expanded ? moreCount > 0 : hiddenCount > 0;
   const computers = computersForBot(state.machines, state.bots, bot.id);
   const shown = computers.slice(0, COMPUTER_ICON_LIMIT);
   const extra = computers.length - shown.length;
@@ -45,7 +58,11 @@ export function BotCard({ bot }: { bot: Bot }) {
           <b>{bot.name}</b>
           <small>{bot.role}</small>
         </div>
-        {bot.run ? (
+        {botWaiting ? (
+          <small className="botRunStatus waiting" data-status={bot.id} aria-live="polite">
+            {waitingCount === 1 ? "Approval needed" : `${waitingCount} approvals`}
+          </small>
+        ) : bot.run ? (
           <small className="botRunStatus" data-status={bot.id}>
             {bot.run.paused ? "Paused" : "Working"}
           </small>
@@ -55,16 +72,22 @@ export function BotCard({ bot }: { bot: Bot }) {
       <div data-sessions={bot.id}>
         {visibleSessions.map((session) => {
           const open = selected && session.id === activeSessionId;
+          const waiting = sessionAwaitingApproval(session);
           return (
             <Button
               key={session.id}
               className="session"
-              aria-label={`Open ${session.title} with ${bot.name}`}
+              aria-label={`Open ${session.title} with ${bot.name}${
+                waiting ? ", approval needed" : ""
+              }`}
               aria-current={open ? "true" : undefined}
               onPress={() => store.selectSession(session.id)}
             >
               <Icon name="chat" size={18} />
-              <span className="grow">{session.title}</span>
+              <span className="grow sessionText">
+                <span className="sessionTitle">{session.title}</span>
+                {waiting ? <small className="sessionWaiting">Approval needed</small> : null}
+              </span>
               {routineSessions.has(session.id) ? (
                 <span className="routineMark" role="img" aria-label="Routine chat">
                   <Icon name="clock" size={14} />
@@ -74,7 +97,7 @@ export function BotCard({ bot }: { bot: Bot }) {
             </Button>
           );
         })}
-        {moreCount > 0 ? (
+        {showExpand ? (
           <Button
             key="expand"
             className="expandSessions"
@@ -86,7 +109,7 @@ export function BotCard({ bot }: { bot: Bot }) {
             <span>
               {bot.expanded
                 ? "Show fewer"
-                : `${moreCount} more session${moreCount === 1 ? "" : "s"}`}
+                : `${hiddenCount} more session${hiddenCount === 1 ? "" : "s"}`}
             </span>
           </Button>
         ) : null}

@@ -76,6 +76,8 @@ let AUTH_PUBLIC_ORIGIN = "";
 let UNSUPPORTED_AUTH_ORIGIN = "";
 const MEMORY_TEXT = "Rehearsal fact: the bot should use metric units.";
 const BOT_NAME = "Sunny";
+const LONG_SESSION_TITLE =
+  "Rehearsal morning checks for the long weekend trip and the weather in Tokyo";
 const MACHINE_NAME = "rehearsal-mac";
 const DEV_VARS_MODE = "rehearsal";
 const DEV_VARS_FILE_NAME = `.dev.vars.${DEV_VARS_MODE}`;
@@ -492,6 +494,27 @@ async function main() {
       .join("; ");
   }
 
+  async function assertHeaderFits(width) {
+    await page.setViewport(width, 844, true);
+    await sleep(150);
+    const info = await page.evaluate(`(() => {
+      const label = document.querySelector('header .bot small');
+      if (!label) return null;
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      return {
+        lines: range.getClientRects().length,
+        label: label.getBoundingClientRect().width,
+        text: label.parentElement.getBoundingClientRect().width,
+        bot: label.closest('.bot').getBoundingClientRect().width,
+        header: document.querySelector('header').getBoundingClientRect().width,
+        height: label.getBoundingClientRect().height,
+        lineHeight: getComputedStyle(label).lineHeight,
+      };
+    })()`);
+    log(`header at ${width}px: ${JSON.stringify(info)}`);
+    assert(info?.lines === 1, `header status at ${width}px should be one line, got ${info?.lines}`);
+  }
   async function shot(name) {
     if (!SCREENSHOTS_DIR) return;
     await page.setViewport(1280, 900, false);
@@ -1240,6 +1263,12 @@ async function main() {
       "routine tokens should appear in usage",
     );
     await shot("09-routine-usage");
+    // Give the routine chat a long title so the sidebar clamp is exercised.
+    const renamed = await api(
+      `/api/bots/${routine.botId}/sessions/${routine.sessionId}`,
+      { method: "PATCH", body: { title: LONG_SESSION_TITLE } },
+    );
+    assert(renamed.status === 200, "the routine session should accept a long title");
     record(
       "7",
       "pass",
@@ -1285,9 +1314,150 @@ async function main() {
       (await threadText()).includes("rehearsal-mcp.tinybot.test"),
       "approval card should show the connector host",
     );
+    const waitingState = () =>
+      page.evaluate(`(() => {
+        const activity = document.querySelector('[aria-label="Task progress"]');
+        return {
+          headline: activity?.querySelector('h2')?.textContent ?? '',
+          waiting: activity?.getAttribute('data-waiting-approval') ?? null,
+          header: document.querySelector('header .bot small')?.textContent ?? '',
+          botPill: document.querySelector('.botRunStatus.waiting')?.textContent ?? '',
+          sessionMark: document.querySelector('.sessionWaiting')?.textContent ?? '',
+        };
+      })()`);
+    let waiting = await waitingState();
+    assert(waiting.waiting === "true", "the activity card should be in the waiting state");
+    assert(waiting.headline === "Waiting for you", `activity headline was ${waiting.headline}`);
+    assert(
+      waiting.header === "Approval needed",
+      `header under the bot name was ${waiting.header}`,
+    );
+    await assertHeaderFits(390);
+    await assertHeaderFits(360);
+    if (SCREENSHOTS_DIR) {
+      await page.screenshot(
+        path.join(SCREENSHOTS_DIR, "10f-connector-approval-phone-360.png"),
+      );
+    }
+    await page.setViewport(1280, 900, false);
+    assert(waiting.botPill === "Approval needed", `bot card status was ${waiting.botPill}`);
+    assert(
+      waiting.sessionMark === "Approval needed",
+      `session waiting mark was ${waiting.sessionMark}`,
+    );
     await shot("10-connector-approval");
+
+    // Reloading while the tool waits must restore the same state from the Hub.
+    await page.goto(webUrl);
+    await page.waitFor("!!document.getElementById('composer')", {
+      label: "chat after reload while waiting",
+      timeout: 30000,
+    });
+    await page.waitFor(
+      `document.querySelector('[aria-label="Task progress"]')?.getAttribute('data-waiting-approval') === 'true'`,
+      { label: "waiting state after reload", timeout: 15000 },
+    );
+    waiting = await waitingState();
+    assert(waiting.headline === "Waiting for you", `reload headline was ${waiting.headline}`);
+    assert(waiting.header === "Approval needed", `reload header was ${waiting.header}`);
+    assert(waiting.sessionMark === "Approval needed", `reload session mark was ${waiting.sessionMark}`);
+    await shot("10b-connector-approval-reload");
+
+    // The same waiting state must stay visible while another session is open.
+    await page.clickByAria(`New chat with ${BOT_NAME}`);
+    await page.waitFor(
+      `document.querySelector('#thread')?.getAttribute('aria-label') === ${JSON.stringify(`New chat with ${BOT_NAME}`)}`,
+      { label: "another chat while waiting", timeout: 10000 },
+    );
+    await page.waitFor(
+      `document.querySelector('[aria-label="Task progress"]')?.getAttribute('data-waiting-approval') === 'true'`,
+      { label: "waiting task shown from another chat", timeout: 10000 },
+    );
+    assert(
+      (await threadText()).includes(`Task from`),
+      "the waiting task should name the chat it came from",
+    );
+    assert(
+      await page.evaluate("!!document.querySelector('.sessionWaiting')"),
+      "the waiting session should stay marked while another chat is open",
+    );
+    await shot("10c-connector-approval-other-chat");
+
+    await page.clickByAria(`Show all sessions for ${BOT_NAME}`);
+    await page.waitFor(
+      `Array.from(document.querySelectorAll('button')).some((b) => (b.getAttribute('aria-label') || '') === ${JSON.stringify(`Open ${LONG_SESSION_TITLE} with ${BOT_NAME}`)})`,
+      { label: "long routine title in the sidebar", timeout: 10000 },
+    );
+    const rowLayout = await page.evaluate(`(() => {
+      const longTitle = ${JSON.stringify(LONG_SESSION_TITLE)};
+      const buttons = Array.from(document.querySelectorAll('.session'));
+      const routine = buttons.find(
+        (b) => (b.getAttribute('aria-label') || '') === 'Open ' + longTitle + ' with ' + ${JSON.stringify(BOT_NAME)},
+      );
+      const waiting = buttons.find((b) => b.querySelector('.sessionWaiting'));
+      const title = waiting?.querySelector('.sessionTitle');
+      const badge = waiting?.querySelector('.sessionWaiting');
+      const routineTitle = routine?.querySelector('.sessionTitle');
+      const lineHeight = routineTitle
+        ? parseFloat(getComputedStyle(routineTitle).lineHeight)
+        : 0;
+      return {
+        hasRoutineClock: !!routine?.querySelector('.routineMark'),
+        routineLines: routineTitle ? Math.round(routineTitle.getBoundingClientRect().height / lineHeight) : 0,
+        routineClamped: routineTitle ? routineTitle.scrollHeight > routineTitle.clientHeight + 1 : false,
+        badgeBelowTitle:
+          !!(title && badge) &&
+          badge.getBoundingClientRect().top >= title.getBoundingClientRect().bottom - 1,
+        badgeOwnLine:
+          !!(title && badge) &&
+          badge.getBoundingClientRect().left <= title.getBoundingClientRect().left + 1,
+      };
+    })()`);
+    log(`sidebar rows: ${JSON.stringify(rowLayout)}`);
+    assert(rowLayout.hasRoutineClock, "the routine session should keep its clock mark");
+    assert(rowLayout.routineLines === 2, `the long title should use two lines, got ${rowLayout.routineLines}`);
+    assert(rowLayout.routineClamped, "the long title should be clamped with an ellipsis");
+    assert(rowLayout.badgeBelowTitle, "the waiting label should sit under the session title");
+    assert(rowLayout.badgeOwnLine, "the waiting label should start its own line");
+    await shot("10e-connector-approval-sidebar-rows");
+
+    if (SCREENSHOTS_DIR) {
+      // On a phone the sidebar is hidden, so the same bot and session marks
+      // must be visible in the Bots and sessions sheet.
+      await page.setViewport(390, 844, true);
+      await page.evaluate("document.querySelector('header .bot')?.click()");
+      await page.waitFor(
+        "document.querySelector('.appModal')?.innerText.includes('Bots and sessions')",
+        { label: "bots sheet on a phone", timeout: 10000 },
+      );
+      assert(
+        await page.evaluate("!!document.querySelector('.appModal .sessionWaiting')"),
+        "the phone bots sheet should mark the waiting session",
+      );
+      assert(
+        await page.evaluate("!!document.querySelector('.appModal .botRunStatus.waiting')"),
+        "the phone bots sheet should mark the waiting bot",
+      );
+      await sleep(250);
+      await page.screenshot(
+        path.join(SCREENSHOTS_DIR, "10d-connector-approval-phone-bots.png"),
+      );
+      await page.setViewport(1280, 900, false);
+      await closeModal();
+      await sleep(150);
+    }
+
+    await page.evaluate("document.querySelector('.sessionWaiting')?.closest('button')?.click()");
+    await page.waitFor(
+      `document.querySelector('#thread')?.innerText.includes('Approval needed')`,
+      { label: "back on the waiting approval", timeout: 10000 },
+    );
     await page.clickByText("Allow once", { exact: true });
     await waitReply("The connector replied.");
+    await page.waitFor(
+      "!document.querySelector('.botRunStatus.waiting') && !document.querySelector('.sessionWaiting')",
+      { label: "waiting state cleared after Allow once", timeout: 10000 },
+    );
     assert((await threadText()).includes("Allowed once"), "approval card should show Allowed once");
     assert(mcpServer.calls().length === 1 && mcpServer.calls()[0].name === "echo_note", "only echo_note should run");
     assert(

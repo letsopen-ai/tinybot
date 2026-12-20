@@ -430,6 +430,31 @@ function upsertApproval(session: Session, approval: ApiApproval): void {
   else list[index] = { ...list[index], ...approval };
 }
 
+/**
+ * Applies one bot's successful pending list to every session of that bot.
+ * The list is authoritative for approvals that were still pending, so a local
+ * pending entry missing from it is dropped (it was answered, stopped or
+ * expired elsewhere). Resolved entries stay for their cards.
+ */
+function reconcilePendingApprovals(
+  draft: AppState,
+  botId: string,
+  pending: readonly ApiApproval[],
+): void {
+  const pendingIds = new Set(pending.map((approval) => approval.id));
+  for (const session of draft.sessions) {
+    if (session.botId !== botId) continue;
+    const kept = (session.approvals ?? []).filter(
+      (approval) => approval.status !== "pending" || pendingIds.has(approval.id),
+    );
+    for (const approval of pending) {
+      if (approval.sessionId !== session.id) continue;
+      if (!kept.some((candidate) => candidate.id === approval.id)) kept.push(approval);
+    }
+    session.approvals = kept;
+  }
+}
+
 function statusMessageForConnection(connection: ApiConnection): string {
   switch (connection.kind) {
     case "ai_gateway":
@@ -1040,6 +1065,29 @@ export function createLiveStore(
     return cloud;
   }
 
+  /**
+   * The bot's pending approvals, or null when the list could not be fetched.
+   * Null is not the same as an empty list: on failure the caller keeps the
+   * approvals it already knows instead of clearing every waiting mark.
+   */
+  async function fetchPendingApprovals(
+    botIds: readonly string[],
+  ): Promise<Map<string, ApiApproval[] | null>> {
+    const results = await Promise.all(
+      botIds.map(async (botId) => {
+        try {
+          const { approvals } = await transport.listApprovals(botId, "pending");
+          return [botId, approvals] as const;
+        } catch {
+          // An older Worker without the approvals list must not stop boot; the
+          // open chat still gets its approvals from history and live events.
+          return [botId, null] as const;
+        }
+      }),
+    );
+    return new Map(results);
+  }
+
   async function refresh(): Promise<void> {
     if (destroyed) return;
     setState((draft) => {
@@ -1138,6 +1186,12 @@ export function createLiveStore(
         }),
       );
 
+      // Read the pending list after the histories above. The histories carry
+      // the event sequence this refresh resumes from, so an approval answered
+      // between the two reads is either absent from this list (and clears the
+      // stale mark) or its resolved event is replayed by the new stream.
+      const pendingByBot = await fetchPendingApprovals(apiBots.map((bot) => bot.id));
+
       let activeBotId = nextBots.some((bot) => bot.id === state.activeBotId)
         ? state.activeBotId
         : nextBots[0]!.id;
@@ -1162,6 +1216,13 @@ export function createLiveStore(
         applyHistoryToDraft(draft, botId, history, { initial: true });
         nextState.bots = draft.bots;
         nextState.sessions = draft.sessions;
+      }
+      // A session that is not open has no history yet, so the bot's pending
+      // list is the truth for it. Drop local pending entries the list no
+      // longer has, and add the pending entries it does have.
+      for (const [botId, approvals] of pendingByBot) {
+        if (approvals === null) continue;
+        reconcilePendingApprovals(nextState, botId, approvals);
       }
       activeBotId = nextState.activeBotId;
       closeStreams();
