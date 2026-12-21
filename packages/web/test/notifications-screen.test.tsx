@@ -177,7 +177,7 @@ describe("Notifications settings", () => {
     await user.click(toggle);
     expect(await screen.findByText("On for this device")).toBeTruthy();
     expect(
-      screen.getByText("You get one notification each time a bot needs your approval."),
+      screen.getByText("You get approval alerts, plus routine and long-chat finish alerts when they are on."),
     ).toBeTruthy();
     expect(server.calls.some((call) => call.method === "savePushSubscription")).toBe(true);
     expect(screen.getByRole("button", { name: "Send a test" })).toBeTruthy();
@@ -185,6 +185,20 @@ describe("Notifications settings", () => {
     await user.click(screen.getByRole("button", { name: "Send a test" }));
     expect(await screen.findByText("Test notification sent.")).toBeTruthy();
     expect(server.calls.some((call) => call.method === "sendTestPush")).toBe(true);
+  });
+
+  it("turns routine and long-chat finish alerts off for every device", async () => {
+    installSupportedBrowser({ permission: "granted" });
+    const server = serverWithBot();
+    const { user } = await renderScreen(server);
+    const toggle = await screen.findByRole("switch", { name: "Routine and long-chat alerts" });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    await user.click(toggle);
+    expect(await screen.findByText("Routine and long-chat alerts are off.")).toBeTruthy();
+    expect(
+      screen.getByRole("switch", { name: "Routine and long-chat alerts" }).getAttribute("aria-checked"),
+    ).toBe("false");
+    expect(server.calls.some((call) => call.method === "setRunNotifications" && call.args[0] === false)).toBe(true);
   });
 
   it("shows an existing device subscription as on and turns it off", async () => {

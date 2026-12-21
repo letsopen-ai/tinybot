@@ -307,6 +307,10 @@ export function Thread() {
       if (session.draft.trim()) store.sendMessage(session.draft, session.id);
       return;
     }
+    if (blocked.reason === "daily_limit") {
+      store.openScreen({ name: "usage" });
+      return;
+    }
     const connection = recoveryConnection(blocked.reason);
     store.openRoot({ name: "settings" });
     store.openSettingsSection("model");

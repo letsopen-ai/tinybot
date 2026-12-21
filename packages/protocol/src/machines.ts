@@ -130,6 +130,11 @@ export interface MachineCallFailure {
 
 export type MachineCallResult = MachineCallSuccess | MachineCallFailure;
 
+/** Result of dispatching a long job that will be delivered later by signal. */
+export type MachineDispatchResult =
+  | { ok: true; machineId: string; callId: string }
+  | MachineCallFailure;
+
 export interface MachineCancelResult {
   ok: boolean;
   code?: "machine_offline" | "call_not_found";

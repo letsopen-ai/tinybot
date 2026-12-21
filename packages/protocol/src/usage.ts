@@ -23,8 +23,10 @@ export interface ApiUsageDailyLimit {
 export interface ApiUsageSettings {
   /** Owner IANA time zone; days for sums and limits follow it. */
   timeZone: string;
-  /** Optional daily soft limit. It never blocks a run. */
+  /** Optional daily limit. Soft notice by default; blocks runs only when hardStop is on. */
   dailyLimit: ApiUsageDailyLimit | null;
+  /** When true, the daily limit blocks new runs once reached. Off by default. */
+  hardStop: boolean;
   /** Optional owner prices per connection kind. */
   prices: ApiUsagePrices;
 }
@@ -32,6 +34,7 @@ export interface ApiUsageSettings {
 export interface ApiUsageSettingsPatch {
   timeZone?: string;
   dailyLimit?: ApiUsageDailyLimit | null;
+  hardStop?: boolean;
   prices?: ApiUsagePrices;
 }
 

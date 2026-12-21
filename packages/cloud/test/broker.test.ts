@@ -374,7 +374,7 @@ interface BotRpc {
   stop(botId: string, sessionId: string): Promise<{ stopped: boolean }>;
   pause(botId: string, sessionId: string): Promise<{ paused: boolean }>;
   resume(botId: string, sessionId: string): Promise<{ resumed: boolean }>;
-  getDebugState(botId: string): Promise<{ parkedTools: unknown[] }>;
+  getDebugState(botId: string): Promise<{ parkedTools: unknown[]; asyncJobs?: unknown[] }>;
 }
 
 interface Setup {
@@ -1711,6 +1711,132 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
         (event) => event.type === "run.finished" && event.status === "done",
       ),
     );
+  });
+  it("parks a long command once, survives a Bot DO restart, and delivers the stored result", async () => {
+    const s = await setupBot("async-restart");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    let callFrame: CallFrame | null = null;
+    const node = await connectNode(identity, pair.machine_id, { tools: [RUN_EXEC] }, (frame) => {
+      callFrame = frame;
+    });
+    await s.stub.scriptTurns([
+      {
+        kind: "toolCall",
+        name: "run_exec",
+        args: { cmd: "make", args: ["test"], cwd: "a:/repo" },
+        id: "call_async_1",
+      },
+      { kind: "text", text: "Command finished after restart." },
+    ]);
+    const result = await s.stub.sendMessage({
+      botId: s.botId,
+      sessionId: s.sessionId,
+      sessionTitle: "Chat",
+      text: "Run the tests",
+    });
+    expect(result.accepted).toBe(true);
+    if (!result.accepted) return;
+    await waitUntil(async () => callFrame !== null);
+    expect(callFrame!.deadline_ms).toBe(660_000);
+    await waitUntil(async () => {
+      const state = await s.stub.getDebugState(s.botId);
+      return (state.asyncJobs?.length ?? 0) === 1;
+    });
+    // While parked the bot has no blocking tool call; the job is in the Hub.
+    expect((await s.stub.getDebugState(s.botId)).parkedTools).toHaveLength(0);
+
+    const freshRaw = await restartBotDo(s.rawStub, s.botId);
+    const fresh = freshRaw as unknown as BotRpc;
+    await runDurableObjectAlarm(freshRaw as never).catch(() => undefined);
+    node.ok(callFrame!.id, "all tests passed");
+
+    await waitUntil(async () =>
+      (await fresh.listEvents(s.botId, 0)).some(
+        (event) =>
+          event.type === "run.finished" &&
+          event.runId === result.run.id &&
+          event.status === "done",
+      ),
+      10_000,
+    );
+    expect(node.calls()).toHaveLength(1);
+    const stored = await s.hub.getMachineCallResult(callFrame!.id);
+    expect(stored?.ok).toBe(true);
+    const history = await fresh.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.at(-1)?.text).toBe("Command finished after restart.");
+    expect((await fresh.getDebugState(s.botId)).asyncJobs).toHaveLength(0);
+  });
+
+  it("cancels a parked Codex job on Stop", async () => {
+    const s = await setupBot("async-stop");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    let callFrame: CallFrame | null = null;
+    const node = await connectNode(identity, pair.machine_id, { tools: [AGENT_CODEX] }, (frame) => {
+      callFrame = frame;
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "agent_codex", args: { task: "refactor", cwd: "a:/repo" }, id: "call_async_stop" },
+      { kind: "text", text: "This must not appear." },
+    ]);
+    const result = await s.stub.sendMessage({
+      botId: s.botId,
+      sessionId: s.sessionId,
+      sessionTitle: "Chat",
+      text: "Run Codex",
+    });
+    expect(result.accepted).toBe(true);
+    await waitUntil(async () => callFrame !== null);
+    expect(callFrame!.deadline_ms).toBe(1_860_000);
+    await waitUntil(async () => (await s.hub.listUsageMarks(pair.machine_id)).length === 1);
+    await s.stub.stop(s.botId, s.sessionId);
+    await waitUntil(async () => node.cancels().some((cancel) => cancel.id === callFrame!.id));
+    await waitUntil(async () =>
+      (await s.stub.listEvents(s.botId, 0)).some(
+        (event) => event.type === "run.finished" && event.status === "stopped",
+      ),
+    );
+    expect(node.calls()).toHaveLength(1);
+    await waitUntil(async () => (await s.hub.listUsageMarks(pair.machine_id)).length === 0);
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.map((message) => message.role)).toEqual(["user"]);
+  });
+
+  it("never re-runs an unsafe computer call during a transient model retry", async () => {
+    const s = await setupBot("unsafe-retry");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    const node = await connectNode(identity, pair.machine_id, { tools: [CLICK] }, (frame) => {
+      node.ok(frame.id, "clicked once");
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "cua_click", args: { x: 1 }, id: "call_unsafe_retry" },
+      { kind: "error", message: "429 Too Many Requests: rate limit" },
+      { kind: "text", text: "Finished after the model retry." },
+    ]);
+    const result = await s.stub.sendMessage({
+      botId: s.botId,
+      sessionId: s.sessionId,
+      sessionTitle: "Chat",
+      text: "Click once",
+    });
+    expect(result.accepted).toBe(true);
+    if (!result.accepted) return;
+    await waitUntil(async () =>
+      (await s.stub.listEvents(s.botId, 0)).some(
+        (event) =>
+          event.type === "run.finished" &&
+          event.runId === result.run.id &&
+          event.status === "done",
+      ),
+      12_000,
+    );
+    expect(node.calls()).toHaveLength(1);
+    const calls = await s.stub.getToolCalls(s.botId, result.run.id);
+    expect(calls.filter((call) => call.status === "started")).toHaveLength(1);
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.at(-1)?.text).toBe("Finished after the model retry.");
   });
 });
 

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import {
@@ -103,6 +103,12 @@ export function SettingsScreen() {
         onPress={() => store.openScreen({ name: "model" })}
       />
       <SettingsRow
+        chrome="usage"
+        title="Limits"
+        sub="Turns, per-run caps and routine guards"
+        onPress={() => store.openScreen({ name: "limits" })}
+      />
+      <SettingsRow
         chrome="computers"
         title="Computers"
         sub={`${state.machines.length} paired computers`}
@@ -171,6 +177,164 @@ export function SettingsScreen() {
           Third-party notices and license texts
         </a>
       </p>
+    </>
+  );
+}
+
+export function LimitsScreen() {
+  const state = useAppState();
+  const store = useAppStore();
+  const bot = getActiveBot(state);
+  const [maxTurns, setMaxTurns] = useState("");
+  const [tokenLimit, setTokenLimit] = useState("");
+  const [moneyLimit, setMoneyLimit] = useState("");
+  const [routineCaps, setRoutineCaps] = useState(bot.routineCaps !== false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const savedKey = `${bot.id}:${bot.maxTurns ?? ""}:${bot.runTokenLimit ?? ""}:${bot.runMoneyLimitUsd ?? ""}:${bot.routineCaps !== false}`;
+  useEffect(() => {
+    setMaxTurns(bot.maxTurns === null || bot.maxTurns === undefined ? "" : String(bot.maxTurns));
+    setTokenLimit(
+      bot.runTokenLimit === null || bot.runTokenLimit === undefined ? "" : String(bot.runTokenLimit),
+    );
+    setMoneyLimit(
+      bot.runMoneyLimitUsd === null || bot.runMoneyLimitUsd === undefined
+        ? ""
+        : String(bot.runMoneyLimitUsd),
+    );
+    setRoutineCaps(bot.routineCaps !== false);
+  }, [savedKey]);
+
+  async function save(): Promise<void> {
+    setError("");
+    setMessage("");
+    let parsedTurns: number | null = null;
+    if (maxTurns.trim()) {
+      const value = Number(maxTurns);
+      if (!Number.isInteger(value) || value < 1 || value > 1000) {
+        setError("Turn limit must be a whole number from 1 to 1000, or blank for the default.");
+        return;
+      }
+      parsedTurns = value;
+    }
+    let parsedTokens: number | null = null;
+    if (tokenLimit.trim()) {
+      const value = Number(tokenLimit);
+      if (!Number.isInteger(value) || value < 1) {
+        setError("Token cap must be a positive whole number, or blank for the default.");
+        return;
+      }
+      parsedTokens = value;
+    }
+    let parsedMoney: number | null = null;
+    if (moneyLimit.trim()) {
+      const value = Number(moneyLimit);
+      if (!Number.isFinite(value) || value <= 0) {
+        setError("Cost cap must be a positive number, or blank for the default.");
+        return;
+      }
+      parsedMoney = value;
+    }
+    setBusy(true);
+    const failure = await store.updateBotLimits(bot.id, {
+      maxTurns: parsedTurns,
+      runTokenLimit: parsedTokens,
+      runMoneyLimitUsd: parsedMoney,
+      routineCaps,
+    });
+    setBusy(false);
+    if (failure) {
+      setError(failure);
+      return;
+    }
+    setMessage("Limits saved.");
+  }
+
+  return (
+    <>
+      <p>
+        Keep chat and unattended routine runs bounded for {bot.name}. Limits apply to each run,
+        not the whole day.
+      </p>
+      <label>
+        Turn limit
+        <input
+          type="number"
+          min={1}
+          max={1000}
+          step={1}
+          inputMode="numeric"
+          aria-label="Turn limit"
+          placeholder="50 chat · 20 routine"
+          value={maxTurns}
+          onChange={(event) => setMaxTurns(event.target.value)}
+        />
+      </label>
+      <small>Default: 50 tool rounds for chats and 20 for routines.</small>
+      <label>
+        Per-run token cap
+        <input
+          type="number"
+          min={1}
+          step={1}
+          inputMode="numeric"
+          aria-label="Per-run token cap"
+          placeholder="Routine default 250,000 · chat off"
+          value={tokenLimit}
+          onChange={(event) => setTokenLimit(event.target.value)}
+        />
+      </label>
+      <small>
+        Checked during the run. Blank uses 250,000 tokens for routines and no cap for chats.
+      </small>
+      <label>
+        Per-run cost cap (USD)
+        <input
+          type="number"
+          min={0}
+          step="any"
+          inputMode="decimal"
+          aria-label="Per-run cost cap in USD"
+          placeholder="Routine default $2 · chat off"
+          value={moneyLimit}
+          onChange={(event) => setMoneyLimit(event.target.value)}
+        />
+      </label>
+      <small>
+        Checked during the run using reported charges or the prices in Usage. Blank uses $2 for
+        routines when prices are set and no cap for chats.
+      </small>
+      <button
+        type="button"
+        className="row"
+        role="switch"
+        aria-checked={routineCaps}
+        aria-label="Default caps for routines"
+        onClick={() => setRoutineCaps((current) => !current)}
+      >
+        <span className="grow">
+          <b>Default caps for routines</b>
+          <small>
+            Keep the built-in 250,000 token and $2 routine defaults on for new routine runs.
+          </small>
+        </span>
+        <span className="switch" />
+      </button>
+      {error ? (
+        <p id="error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {message ? (
+        <p role="status">
+          <Icon name="check" size={16} /> {message}
+        </p>
+      ) : null}
+      <Button className="pill primary wide" onPress={() => void save()} isDisabled={busy}>
+        Save limits
+      </Button>
     </>
   );
 }

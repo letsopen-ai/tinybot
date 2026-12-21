@@ -18,6 +18,7 @@ import {
   MemoryEditScreen,
   MemoryScreen,
   MemorySourceScreen,
+  LimitsScreen,
   ModelScreen,
   SettingsScreen,
   ThemeScreen,
@@ -49,6 +50,8 @@ function titleForScreen(screen: Screen, state: AppState): string {
     case "model":
     case "theme":
       return "Settings";
+    case "limits":
+      return "Limits";
     case "connectors":
       return "Connectors";
     case "connector":
@@ -113,6 +116,8 @@ function bodyForScreen(screen: Screen) {
       return <ModelScreen />;
     case "theme":
       return <ThemeScreen />;
+    case "limits":
+      return <LimitsScreen />;
     case "connectors":
       return <ConnectorListScreen />;
     case "connector":

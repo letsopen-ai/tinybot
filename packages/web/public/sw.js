@@ -39,19 +39,19 @@ self.addEventListener("push", (event) => {
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const data = event.notification.data || {};
-  const target =
-    data && typeof data === "object" && data.type === "approval"
-      ? {
-          botId: typeof data.botId === "string" ? data.botId : "",
-          sessionId: typeof data.sessionId === "string" ? data.sessionId : "",
-          approvalId: typeof data.approvalId === "string" ? data.approvalId : "",
-        }
-      : null;
+  const isApproval = data && typeof data === "object" && data.type === "approval";
+  const isRun = data && typeof data === "object" && data.type === "run";
+  const botId = data && typeof data.botId === "string" ? data.botId : "";
+  const sessionId = data && typeof data.sessionId === "string" ? data.sessionId : "";
+  const approvalId =
+    isApproval && typeof data.approvalId === "string" ? data.approvalId : "";
+  const target = botId && sessionId ? { botId, sessionId, ...(approvalId ? { approvalId } : {}) } : null;
+  const messageType = isApproval ? "tinybot:open-approval" : isRun ? "tinybot:open-chat" : null;
   const url = new URL("/", self.location.origin);
-  if (target && target.botId && target.sessionId && target.approvalId) {
+  if (target) {
     url.searchParams.set("bot", target.botId);
     url.searchParams.set("session", target.sessionId);
-    url.searchParams.set("approval", target.approvalId);
+    if (target.approvalId) url.searchParams.set("approval", target.approvalId);
   }
 
   event.waitUntil(
@@ -70,8 +70,8 @@ self.addEventListener("notificationclick", (event) => {
         if (!sameOrigin) continue;
         try {
           await client.focus();
-          if (target && target.botId && target.sessionId && target.approvalId) {
-            client.postMessage({ type: "tinybot:open-approval", target });
+          if (target && messageType) {
+            client.postMessage({ type: messageType, target });
           }
           return;
         } catch {

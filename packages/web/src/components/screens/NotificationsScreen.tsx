@@ -45,12 +45,12 @@ function statusText(input: {
   if (input.subscribed) {
     return {
       title: "On for this device",
-      detail: "You get one notification each time a bot needs your approval.",
+      detail: "You get approval alerts, plus routine and long-chat finish alerts when they are on.",
     };
   }
   return {
     title: "Off for this device",
-    detail: "Turn on notifications to get an alert when a bot needs an approval.",
+    detail: "Turn on notifications to get approval and finish alerts on this device.",
   };
 }
 
@@ -80,6 +80,7 @@ export function NotificationsScreen() {
   const canTurnOn =
     support === "supported" && available && permission !== "denied" && permission !== "unsupported";
   const canTurnOff = support === "supported" && available && subscribed;
+  const runNotifications = config?.runNotifications !== false;
 
   async function enable(): Promise<void> {
     if (busy) return;
@@ -97,6 +98,20 @@ export function NotificationsScreen() {
     const failure = await store.disablePushNotifications();
     setBusy(false);
     setMessage(failure ?? "Notifications are off for this device.");
+  }
+
+  async function toggleRunNotifications(): Promise<void> {
+    if (busy) return;
+    setBusy(true);
+    setMessage("");
+    const failure = await store.setRunNotifications(!runNotifications);
+    setBusy(false);
+    setMessage(
+      failure ??
+        (runNotifications
+          ? "Routine and long-chat alerts are off."
+          : "Routine and long-chat alerts are on."),
+    );
   }
 
   async function sendTest(): Promise<void> {
@@ -140,6 +155,28 @@ export function NotificationsScreen() {
         </button>
       ) : null}
 
+      {support === "supported" && available ? (
+        <button
+          type="button"
+          className="row"
+          role="switch"
+          aria-checked={runNotifications}
+          aria-label="Routine and long-chat alerts"
+          onClick={() => void toggleRunNotifications()}
+          disabled={busy}
+        >
+          <span className="grow">
+            <b>Routine and long-chat alerts</b>
+            <small>
+              {runNotifications
+                ? "Notify when a routine finishes, fails, or hits a limit, or when a long chat task finishes while you are away."
+                : "Finish and failure alerts are off on all devices."}
+            </small>
+          </span>
+          <span className="switch" />
+        </button>
+      ) : null}
+
       {subscribed ? (
         <Button className="pill wide" onPress={() => void sendTest()} isDisabled={busy}>
           Send a test
@@ -152,8 +189,8 @@ export function NotificationsScreen() {
         </p>
       ) : null}
       <p>
-        A notification says which bot needs approval, never the tool arguments, message
-        text, connector address or chat title.
+        Approval, finish and failure notifications name the bot and say what happened. They
+        never include tool arguments, message text, connector address or chat title.
       </p>
     </>
   );

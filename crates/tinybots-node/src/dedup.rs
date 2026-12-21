@@ -1,4 +1,4 @@
-//! Bounded 10-minute `call_id` result cache and content fingerprinting.
+//! Bounded `call_id` result cache and content fingerprinting.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -6,7 +6,10 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 use tinybots_protocol::{Frame, McpToolsCallRequest, Origin};
 
-pub const DEFAULT_CALL_ID_TTL: Duration = Duration::from_secs(10 * 60);
+/// Long enough to outlive the longest node job deadline (31 minutes for
+/// Codex/Claude) plus the Hub's grace window, so a restart can still recover
+/// a cached result instead of losing it.
+pub const DEFAULT_CALL_ID_TTL: Duration = Duration::from_secs(45 * 60);
 pub const DEFAULT_DEDUP_MAX_ENTRIES: usize = 1024;
 pub const DEFAULT_DEDUP_MAX_BYTES: usize = 64 * 1024 * 1024;
 
@@ -245,7 +248,12 @@ mod tests {
     }
 
     #[test]
-    fn expires_after_ten_minutes() {
+    fn dedup_cache_outlives_the_longest_job_deadline() {
+        assert!(DEFAULT_CALL_ID_TTL > Duration::from_secs(31 * 60 + 10));
+    }
+
+    #[test]
+    fn expires_after_the_configured_ttl() {
         let mut cache = ResultCache::new(DEFAULT_CALL_ID_TTL, 8, 1024 * 1024);
         let now = Instant::now();
         let fp = "fp".to_string();
@@ -256,12 +264,12 @@ mod tests {
             64,
             now,
         );
-        let just_before = now + Duration::from_secs(599);
+        let just_before = now + Duration::from_secs(45 * 60 - 1);
         assert!(matches!(
             cache.lookup("run:1", &fp, just_before),
             CacheLookup::Cached(_)
         ));
-        let after = now + Duration::from_secs(601);
+        let after = now + Duration::from_secs(45 * 60 + 1);
         assert_eq!(cache.lookup("run:1", &fp, after), CacheLookup::Miss);
         assert!(cache.is_empty());
     }

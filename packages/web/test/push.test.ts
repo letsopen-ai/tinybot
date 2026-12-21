@@ -4,6 +4,7 @@ import vm from "node:vm";
 import { describe, expect, it } from "vitest";
 import {
   PUSH_MESSAGE_TYPE,
+  RUN_MESSAGE_TYPE,
   isIosWithoutHomeScreen,
   parsePushTargetMessage,
   pushTargetUrl,
@@ -88,17 +89,35 @@ function clickEvent(data: unknown) {
 }
 
 describe("push click destination", () => {
-  it("reads and writes the approval destination", () => {
+  it("reads and writes approval and chat destinations", () => {
     expect(readPushTargetFromSearch("?bot=bot_1&session=sess_1&approval=apr_1")).toEqual(TARGET);
-    expect(readPushTargetFromSearch("?bot=bot_1&session=sess_1")).toBeNull();
+    expect(readPushTargetFromSearch("?bot=bot_1&session=sess_1")).toEqual({
+      botId: "bot_1",
+      sessionId: "sess_1",
+    });
+    expect(readPushTargetFromSearch("?bot=bot_1")).toBeNull();
     expect(readPushTargetFromSearch("")).toBeNull();
     const url = new URL(pushTargetUrl(TARGET, "https://hub.example.test"));
     expect(url.origin).toBe("https://hub.example.test");
     expect(readPushTargetFromSearch(url.search)).toEqual(TARGET);
+    const chatUrl = new URL(
+      pushTargetUrl({ botId: "bot_1", sessionId: "sess_1" }, "https://hub.example.test"),
+    );
+    expect(chatUrl.searchParams.get("approval")).toBeNull();
+    expect(readPushTargetFromSearch(chatUrl.search)).toEqual({
+      botId: "bot_1",
+      sessionId: "sess_1",
+    });
   });
 
   it("accepts only our own service worker message shape", () => {
     expect(parsePushTargetMessage({ type: PUSH_MESSAGE_TYPE, target: TARGET })).toEqual(TARGET);
+    expect(
+      parsePushTargetMessage({
+        type: RUN_MESSAGE_TYPE,
+        target: { botId: "bot_1", sessionId: "sess_1" },
+      }),
+    ).toEqual({ botId: "bot_1", sessionId: "sess_1" });
     expect(parsePushTargetMessage({ type: "other", target: TARGET })).toBeNull();
     expect(parsePushTargetMessage({ type: PUSH_MESSAGE_TYPE, target: { botId: "bot_1" } })).toBeNull();
     expect(parsePushTargetMessage(null)).toBeNull();
@@ -159,6 +178,44 @@ describe("service worker", () => {
     expect(client.focused).toBe(true);
     expect(client.messages[0]).toEqual({ type: PUSH_MESSAGE_TYPE, target: TARGET });
     expect(worker.opened).toEqual([]);
+  });
+
+  it("focuses an open window and posts a finished-chat target without an approval", async () => {
+    const client: FakeWindowClient = {
+      url: "https://hub.example.test/",
+      focused: false,
+      messages: [],
+      focus: async () => {
+        client.focused = true;
+      },
+      postMessage: (message) => {
+        client.messages.push(message);
+      },
+    };
+    const worker = loadServiceWorker([client]);
+    const event = clickEvent({ type: "run", botId: "bot_1", sessionId: "sess_1" });
+    worker.listeners.get("notificationclick")!(event);
+    await event.settled();
+    expect(event.closed()).toBe(true);
+    expect(client.focused).toBe(true);
+    expect(client.messages[0]).toEqual({
+      type: RUN_MESSAGE_TYPE,
+      target: { botId: "bot_1", sessionId: "sess_1" },
+    });
+    expect(worker.opened).toEqual([]);
+  });
+
+  it("opens a window on the chat from a finished-chat notification", async () => {
+    const worker = loadServiceWorker([]);
+    const event = clickEvent({ type: "run", botId: "bot_1", sessionId: "sess_1" });
+    worker.listeners.get("notificationclick")!(event);
+    await event.settled();
+    expect(worker.opened).toHaveLength(1);
+    const opened = new URL(worker.opened[0]!);
+    expect(readPushTargetFromSearch(opened.search)).toEqual({
+      botId: "bot_1",
+      sessionId: "sess_1",
+    });
   });
 
   it("opens a window with the same destination when none is open, e.g. after signing out", async () => {

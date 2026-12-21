@@ -795,6 +795,22 @@ export function initializeSchema(
     });
   }
 
+  // v14: unattended safety settings per bot (turn ceiling, per-run token and
+  // money caps, routine caps) and durable long-job results on machine_calls.
+  if (!applied.has(14)) {
+    transaction(() => {
+      sql.exec("ALTER TABLE bots ADD COLUMN max_turns INTEGER");
+      sql.exec("ALTER TABLE bots ADD COLUMN run_token_limit INTEGER");
+      sql.exec("ALTER TABLE bots ADD COLUMN run_money_limit_usd REAL");
+      sql.exec(
+        "ALTER TABLE bots ADD COLUMN routine_caps INTEGER NOT NULL DEFAULT 1 CHECK (routine_caps IN (0, 1))",
+      );
+      sql.exec("ALTER TABLE machine_calls ADD COLUMN async INTEGER NOT NULL DEFAULT 0");
+      sql.exec("ALTER TABLE machine_calls ADD COLUMN result_json TEXT");
+      recordMigration(14, "unattended_safety");
+    });
+  }
+
   const version = getSchemaVersion(sql);
   return {
     version,

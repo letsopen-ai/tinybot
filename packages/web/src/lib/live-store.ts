@@ -169,12 +169,13 @@ function mapApiRun(run: ApiRun, existing?: TaskRun | null): TaskRun {
     sessionId: run.sourceSessionId ?? run.sessionId,
     machines: [],
     mode: "screen",
-    title: paused ? "Paused" : "Working",
+    title: run.retrying ? "Retrying…" : paused ? "Paused" : "Working",
     toolLabel: existing?.currentTool ?? "tinybots",
     steps: ["Working", "Finishing", "Done"],
     step: 1,
     totalSteps: 3,
     paused,
+    retrying: run.retrying === true,
     startedAt: run.startedAt,
     dueAt: 0,
     remainingMs: 0,
@@ -207,6 +208,10 @@ function mapApiBot(
     model: model ?? "gateway",
     modelSet: bot.modelConnectionId !== null,
     autoMemory: bot.autoMemory,
+    maxTurns: bot.maxTurns ?? null,
+    runTokenLimit: bot.runTokenLimit ?? null,
+    runMoneyLimitUsd: bot.runMoneyLimitUsd ?? null,
+    routineCaps: bot.routineCaps !== false,
     delegateToCodex: false,
     pin: bot.pinnedMachineId,
     lastUsed: existing?.lastUsed ?? {},
@@ -1001,6 +1006,16 @@ export function createLiveStore(
           }
           break;
         }
+        case "run.retrying": {
+          if (bot?.run && bot.run.id === event.runId) {
+            bot.run = {
+              ...bot.run,
+              retrying: event.retrying,
+              title: event.retrying ? "Retrying…" : bot.run.paused ? "Paused" : "Working",
+            };
+          }
+          break;
+        }
         case "run.finished": {
           finishedRunIds.add(event.runId);
           const session = ensureSession(draft, botId, event.sessionId);
@@ -1155,7 +1170,7 @@ export function createLiveStore(
       draft.activeBotId = target.botId;
       draft.openSessionByBot[target.botId] = target.sessionId;
       draft.modalStack = [];
-      draft.focusApprovalId = target.approvalId;
+      draft.focusApprovalId = target.approvalId ?? null;
       const item = draft.sessions.find((candidate) => candidate.id === target.sessionId);
       if (item) item.lastOpenedAt = now();
     });
@@ -1279,6 +1294,7 @@ export function createLiveStore(
           deviceSubscriptions: 0,
           deviceSubscribed: false,
           subscriptions: 0,
+          runNotifications: true,
         };
       });
     }
@@ -1343,6 +1359,54 @@ export function createLiveStore(
       if (handleAuthError(error)) return "Sign in again to send a test notification.";
       return error instanceof Error ? error.message : "Could not send a test notification.";
     }
+  }
+
+  async function saveBotLimits(
+    botId: string,
+    patch: {
+      maxTurns?: number | null;
+      runTokenLimit?: number | null;
+      runMoneyLimitUsd?: number | null;
+      routineCaps?: boolean;
+    },
+  ): Promise<string | null> {
+    try {
+      await transport.updateBot(botId, patch);
+      setState((draft) => {
+        const bot = draft.bots.find((candidate) => candidate.id === botId);
+        if (!bot) return;
+        if (patch.maxTurns !== undefined) bot.maxTurns = patch.maxTurns;
+        if (patch.runTokenLimit !== undefined) bot.runTokenLimit = patch.runTokenLimit;
+        if (patch.runMoneyLimitUsd !== undefined) {
+          bot.runMoneyLimitUsd = patch.runMoneyLimitUsd;
+        }
+        if (patch.routineCaps !== undefined) bot.routineCaps = patch.routineCaps;
+      });
+      return null;
+    } catch (error) {
+      if (handleAuthError(error)) return "Sign in again to save the limits.";
+      return error instanceof Error ? error.message : "Could not save the limits.";
+    }
+  }
+
+  async function saveRunNotifications(enabled: boolean): Promise<string | null> {
+    try {
+      const config = await transport.setRunNotifications(enabled);
+      setState((draft) => {
+        draft.push = config;
+      });
+      return null;
+    } catch (error) {
+      if (handleAuthError(error)) return "Sign in again to change notifications.";
+      return error instanceof Error
+        ? error.message
+        : "Could not change notification settings.";
+    }
+  }
+
+  function sendSessionPresence(botId: string, sessionId: string, viewing: boolean): void {
+    if (destroyed) return;
+    void transport.setSessionPresence(botId, sessionId, viewing).catch(() => undefined);
   }
 
   async function refresh(): Promise<void> {
@@ -2112,6 +2176,18 @@ export function createLiveStore(
         if (bot) bot.autoMemory = enabled;
       });
       void updateBotPatch(botId, { autoMemory: enabled });
+    },
+
+    updateBotLimits(botId, patch) {
+      return saveBotLimits(botId, patch);
+    },
+
+    setRunNotifications(enabled) {
+      return saveRunNotifications(enabled);
+    },
+
+    setSessionPresence(botId, sessionId, viewing) {
+      sendSessionPresence(botId, sessionId, viewing);
     },
 
     setDelegateToCodex() {

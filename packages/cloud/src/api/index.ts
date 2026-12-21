@@ -75,6 +75,12 @@ interface ShownImageBytes {
 
 interface BotRpc {
   getActiveRun(botId: string): Promise<ApiRun | null>;
+  setSessionPresence(
+    botId: string,
+    sessionId: string,
+    deviceId: string,
+    viewing: boolean,
+  ): Promise<void>;
   getShownImage(botId: string, imageId: string): Promise<ShownImageBytes | null>;
   ensureSession(botId: string, sessionId: string, title: string): Promise<void>;
   getHistory(botId: string, session: SessionRecord): Promise<ApiHistory>;
@@ -218,6 +224,43 @@ function memoryRouteInput(input: {
   };
 }
 
+function botSafetyFields(body: Record<string, unknown>): {
+  maxTurns?: number | null;
+  runTokenLimit?: number | null;
+  runMoneyLimitUsd?: number | null;
+  routineCaps?: boolean;
+} {
+  const out: {
+    maxTurns?: number | null;
+    runTokenLimit?: number | null;
+    runMoneyLimitUsd?: number | null;
+    routineCaps?: boolean;
+  } = {};
+  if (Object.hasOwn(body, "maxTurns")) {
+    if (body.maxTurns === null) out.maxTurns = null;
+    else if (typeof body.maxTurns === "number") out.maxTurns = body.maxTurns;
+    else throw new HubError("invalid_setting", "maxTurns must be an integer or null");
+  }
+  if (Object.hasOwn(body, "runTokenLimit")) {
+    if (body.runTokenLimit === null) out.runTokenLimit = null;
+    else if (typeof body.runTokenLimit === "number") out.runTokenLimit = body.runTokenLimit;
+    else throw new HubError("invalid_setting", "runTokenLimit must be an integer or null");
+  }
+  if (Object.hasOwn(body, "runMoneyLimitUsd")) {
+    if (body.runMoneyLimitUsd === null) out.runMoneyLimitUsd = null;
+    else if (typeof body.runMoneyLimitUsd === "number") {
+      out.runMoneyLimitUsd = body.runMoneyLimitUsd;
+    } else {
+      throw new HubError("invalid_setting", "runMoneyLimitUsd must be a number or null");
+    }
+  }
+  if (Object.hasOwn(body, "routineCaps")) {
+    if (typeof body.routineCaps === "boolean") out.routineCaps = body.routineCaps;
+    else throw new HubError("invalid_setting", "routineCaps must be a boolean");
+  }
+  return out;
+}
+
 function toApiBot(bot: BotRecord, activeRun?: ApiBot["activeRun"]): ApiBot {
   return {
     id: bot.id,
@@ -228,6 +271,10 @@ function toApiBot(bot: BotRecord, activeRun?: ApiBot["activeRun"]): ApiBot {
     modelId: bot.modelId,
     autoMemory: bot.autoMemory,
     pinnedMachineId: bot.pinnedMachineId,
+    maxTurns: bot.maxTurns,
+    runTokenLimit: bot.runTokenLimit,
+    runMoneyLimitUsd: bot.runMoneyLimitUsd,
+    routineCaps: bot.routineCaps,
     createdAt: bot.createdAt,
     updatedAt: bot.updatedAt,
     ...(activeRun === undefined ? {} : { activeRun }),
@@ -524,6 +571,7 @@ export async function handleApi(
           modelConnectionId: stringField(body.modelConnectionId) ?? null,
           modelId: stringField(body.modelId) ?? null,
           autoMemory: body.autoMemory === false ? false : true,
+          ...botSafetyFields(body),
         });
         return json({ bot: toApiBot(created) }, 201);
       }
@@ -568,6 +616,7 @@ export async function handleApi(
           modelId: body.modelId === null ? null : stringField(body.modelId),
           autoMemory: typeof body.autoMemory === "boolean" ? body.autoMemory : undefined,
           pinnedMachineId,
+          ...botSafetyFields(body),
         });
         return json({ bot: toApiBot(updated) });
       }
@@ -890,6 +939,13 @@ export async function handleApi(
       if (parts[5] === "resume" && parts.length === 6) {
         if (method !== "POST") return json(errorBody("method_not_allowed", "method not allowed"), 405);
         return json(await stub.resume(botId, sessionId));
+      }
+      if (parts[5] === "presence" && parts.length === 6) {
+        if (method !== "POST") return json(errorBody("method_not_allowed", "method not allowed"), 405);
+        const body = await readJson<Record<string, unknown>>(request);
+        const viewing = body.viewing === true;
+        await stub.setSessionPresence(botId, sessionId, auth.deviceId, viewing);
+        return json({ ok: true, viewing });
       }
     }
 

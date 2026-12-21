@@ -175,6 +175,14 @@ export interface BotRecord {
   modelId: string | null;
   autoMemory: boolean;
   pinnedMachineId: string | null;
+  /** Per-run turn ceiling; null uses the default (50 chat, 20 routine). */
+  maxTurns: number | null;
+  /** Per-run token ceiling; null uses the default (250,000 routine, none chat). */
+  runTokenLimit: number | null;
+  /** Per-run cost ceiling in USD; null uses the default ($2 routine when prices are set). */
+  runMoneyLimitUsd: number | null;
+  /** Whether the default routine run caps apply. Default true. */
+  routineCaps: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -498,6 +506,10 @@ type BotRow = {
   model_id: string | null;
   auto_memory: number;
   pinned_machine_id: string | null;
+  max_turns: number | null;
+  run_token_limit: number | null;
+  run_money_limit_usd: number | null;
+  routine_caps: number;
   created_at: number;
   updated_at: number;
 } & Record<string, SqlStorageValue>;
@@ -778,6 +790,30 @@ export function normalizeCanonicalMemory(text: string): string {
     .replace(/[\s.!?,;:]+$/u, "");
 }
 
+function normalizeMaxTurns(value: number | null | undefined): number | null {
+  if (value === undefined || value === null) return null;
+  if (!Number.isInteger(value) || value < 1 || value > 1000) {
+    throw new HubError("invalid_setting", "maxTurns must be an integer from 1 to 1000 or null");
+  }
+  return value;
+}
+
+function normalizeRunTokenLimit(value: number | null | undefined): number | null {
+  if (value === undefined || value === null) return null;
+  if (!Number.isInteger(value) || value < 1) {
+    throw new HubError("invalid_setting", "runTokenLimit must be a positive integer or null");
+  }
+  return value;
+}
+
+function normalizeRunMoneyLimit(value: number | null | undefined): number | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    throw new HubError("invalid_setting", "runMoneyLimitUsd must be a positive number or null");
+  }
+  return value;
+}
+
 function rowToBot(row: BotRow): BotRecord {
   return {
     id: row.id,
@@ -788,6 +824,10 @@ function rowToBot(row: BotRow): BotRecord {
     modelId: row.model_id,
     autoMemory: row.auto_memory === 1,
     pinnedMachineId: row.pinned_machine_id,
+    maxTurns: row.max_turns ?? null,
+    runTokenLimit: row.run_token_limit ?? null,
+    runMoneyLimitUsd: row.run_money_limit_usd ?? null,
+    routineCaps: row.routine_caps !== 0,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -1165,6 +1205,10 @@ export class HubStore {
     modelConnectionId?: string | null;
     modelId?: string | null;
     autoMemory?: boolean;
+    maxTurns?: number | null;
+    runTokenLimit?: number | null;
+    runMoneyLimitUsd?: number | null;
+    routineCaps?: boolean;
     createdAt?: number;
   }): BotRecord {
     const name = input.name.trim();
@@ -1176,13 +1220,18 @@ export class HubStore {
     if (input.modelConnectionId) {
       this.assertModelConnectionExists(input.modelConnectionId);
     }
+    const maxTurns = normalizeMaxTurns(input.maxTurns);
+    const runTokenLimit = normalizeRunTokenLimit(input.runTokenLimit);
+    const runMoneyLimitUsd = normalizeRunMoneyLimit(input.runMoneyLimitUsd);
+    const routineCaps = input.routineCaps !== false;
     const id = input.id ?? newId("bot_");
     const timestamp = input.createdAt ?? this.now();
     this.sql.exec(
       `INSERT INTO bots
          (id, name, theme_color, avatar, model_connection_id, model_id, auto_memory,
-          pinned_machine_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+          pinned_machine_id, max_turns, run_token_limit, run_money_limit_usd, routine_caps,
+          created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
       id,
       name,
       themeColor,
@@ -1190,6 +1239,10 @@ export class HubStore {
       input.modelConnectionId ?? null,
       input.modelId ?? null,
       input.autoMemory === false ? 0 : 1,
+      maxTurns,
+      runTokenLimit,
+      runMoneyLimitUsd,
+      routineCaps ? 1 : 0,
       timestamp,
       timestamp,
     );
@@ -1218,6 +1271,10 @@ export class HubStore {
       modelId?: string | null;
       autoMemory?: boolean;
       pinnedMachineId?: string | null;
+      maxTurns?: number | null;
+      runTokenLimit?: number | null;
+      runMoneyLimitUsd?: number | null;
+      routineCaps?: boolean;
     },
   ): BotRecord {
     const current = this.getBot(botId);
@@ -1257,11 +1314,23 @@ export class HubStore {
         }
       }
     }
+    const maxTurns =
+      patch.maxTurns === undefined ? current.maxTurns : normalizeMaxTurns(patch.maxTurns);
+    const runTokenLimit =
+      patch.runTokenLimit === undefined
+        ? current.runTokenLimit
+        : normalizeRunTokenLimit(patch.runTokenLimit);
+    const runMoneyLimitUsd =
+      patch.runMoneyLimitUsd === undefined
+        ? current.runMoneyLimitUsd
+        : normalizeRunMoneyLimit(patch.runMoneyLimitUsd);
+    const routineCaps = patch.routineCaps === undefined ? current.routineCaps : patch.routineCaps;
     const updatedAt = this.now();
     this.sql.exec(
       `UPDATE bots
          SET name = ?, theme_color = ?, avatar = ?, model_connection_id = ?, model_id = ?,
-             auto_memory = ?, pinned_machine_id = ?, updated_at = ?
+             auto_memory = ?, pinned_machine_id = ?, max_turns = ?, run_token_limit = ?,
+             run_money_limit_usd = ?, routine_caps = ?, updated_at = ?
        WHERE id = ?`,
       name,
       themeColor,
@@ -1270,6 +1339,10 @@ export class HubStore {
       modelId,
       autoMemory ? 1 : 0,
       pinnedMachineId,
+      maxTurns,
+      runTokenLimit,
+      runMoneyLimitUsd,
+      routineCaps ? 1 : 0,
       updatedAt,
       botId,
     );

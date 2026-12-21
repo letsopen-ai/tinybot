@@ -11,6 +11,7 @@ import {
   type MachineCallInput,
   type MachineCallResult,
   type MachineCancelResult,
+  type MachineDispatchResult,
   type MachineJsonRpcResponse,
   type MachineState,
   type Platform,
@@ -39,7 +40,7 @@ import { RoutineScheduler } from "./routines/scheduler";
 import { PushService } from "./push/service";
 import { ConnectorService } from "./connectors/service";
 import { ConnectorStore } from "./connectors/store";
-import type { ApiApprovalDecision } from "@tinybots/protocol";
+import type { ApiApprovalDecision, Origin } from "@tinybots/protocol";
 import {
   HubError,
   HubStore,
@@ -75,6 +76,7 @@ import { isValidTimeZone } from "./routines/schedule";
 import {
   USAGE_SETTINGS_KEY,
   buildUsageSummary,
+  dailyLimitStatus,
   defaultUsageSettings,
   evaluateDailyLimit,
   localDayKey,
@@ -124,7 +126,9 @@ interface NodeWsAttachment {
 interface PendingCall {
   callId: string;
   machineId: string;
+  botId: string;
   connectionId: string;
+  async: boolean;
   resolve: (result: MachineCallResult) => void;
   timer?: ReturnType<typeof setTimeout>;
 }
@@ -1296,6 +1300,29 @@ export class HubDO extends DurableObject<Env> {
     return this.usageSettings();
   }
 
+  async getDailyLimitStatus(now = this.now()): Promise<ReturnType<typeof dailyLimitStatus>> {
+    const settings = this.usageSettings();
+    const range = summaryDayRange(now, settings.timeZone, 1);
+    const records = this.store.listUsage({ from: range.from, to: range.tomorrow });
+    return dailyLimitStatus(records, settings, now);
+  }
+
+  async notifyRunOutcome(input: {
+    botId: string;
+    sessionId: string;
+    runId: string;
+    origin: Origin;
+    outcome: "finished" | "failed" | "ceiling";
+    reason?: string | null;
+  }): Promise<void> {
+    this.push.scheduleRunOutcome(input);
+  }
+
+  async setRunNotifications(enabled: boolean): Promise<boolean> {
+    this.push.setRunNotifications(enabled);
+    return this.push.runNotificationsEnabled();
+  }
+
   async acknowledgeUsageNotices(ids: readonly string[]): Promise<number> {
     return this.store.acknowledgeUsageNotices(ids);
   }
@@ -1585,13 +1612,45 @@ export class HubDO extends DurableObject<Env> {
     return this.toMachineInfo(machine);
   }
 
+  private notifyAsyncResult(botId: string, callId: string, result: MachineCallResult): void {
+    try {
+      const stub = this.env.BOT.get(this.env.BOT.idFromName(botId)) as unknown as {
+        deliverAsyncJob(callId: string, resultJson: string): Promise<string>;
+      };
+      this.ctx.waitUntil(
+        stub.deliverAsyncJob(callId, JSON.stringify(result)).catch(() => undefined),
+      );
+    } catch {
+      // The Bot DO pulls the stored result on its next start if a signal is lost.
+    }
+  }
+
+  private finishFailedPending(
+    pending: PendingCall,
+    code: "unknown" | "timeout",
+    error: string,
+    status = "unknown",
+  ): MachineCallResult {
+    const result: MachineCallResult = {
+      ok: false,
+      machineId: pending.machineId,
+      callId: pending.callId,
+      code,
+      error,
+    };
+    this.ctx.storage.sql.exec(
+      "UPDATE machine_calls SET status = ?, result_json = ?, updated_at = ? WHERE call_id = ? AND status = 'dispatching'",
+      status,
+      pending.async ? JSON.stringify(result) : null,
+      Date.now(),
+      pending.callId,
+    );
+    if (pending.async) this.notifyAsyncResult(pending.botId, pending.callId, result);
+    return result;
+  }
+
   private failPendingCallsForConnection(connectionId: string, error: string): void {
     const now = Date.now();
-    this.ctx.storage.sql.exec(
-      "UPDATE machine_calls SET status = 'unknown', updated_at = ? WHERE connection_id = ? AND status = 'dispatching'",
-      now,
-      connectionId,
-    );
     for (const [callId, pending] of [...this.pendingCalls.entries()]) {
       if (pending.connectionId !== connectionId) {
         continue;
@@ -1600,23 +1659,20 @@ export class HubDO extends DurableObject<Env> {
         clearTimeout(pending.timer);
       }
       this.pendingCalls.delete(callId);
-      pending.resolve({
-        ok: false,
-        machineId: pending.machineId,
-        callId,
-        code: "unknown",
-        error,
-      });
+      const result = this.finishFailedPending(pending, "unknown", error);
+      pending.resolve(result);
     }
+    // Rows left dispatching without an in-memory pending entry (for example
+    // before a Hub restart) are marked unknown as before.
+    this.ctx.storage.sql.exec(
+      "UPDATE machine_calls SET status = 'unknown', updated_at = ? WHERE connection_id = ? AND status = 'dispatching'",
+      now,
+      connectionId,
+    );
   }
 
   private failPendingCallsForMachine(machineId: string, error: string): void {
     const now = Date.now();
-    this.ctx.storage.sql.exec(
-      "UPDATE machine_calls SET status = 'unknown', updated_at = ? WHERE machine_id = ? AND status = 'dispatching'",
-      now,
-      machineId,
-    );
     for (const [callId, pending] of [...this.pendingCalls.entries()]) {
       if (pending.machineId !== machineId) {
         continue;
@@ -1625,17 +1681,60 @@ export class HubDO extends DurableObject<Env> {
         clearTimeout(pending.timer);
       }
       this.pendingCalls.delete(callId);
-      pending.resolve({
-        ok: false,
-        machineId,
-        callId,
-        code: "unknown",
-        error,
-      });
+      const result = this.finishFailedPending(pending, "unknown", error);
+      pending.resolve(result);
     }
+    this.ctx.storage.sql.exec(
+      "UPDATE machine_calls SET status = 'unknown', updated_at = ? WHERE machine_id = ? AND status = 'dispatching'",
+      now,
+      machineId,
+    );
   }
 
   async callMachine(input: MachineCallInput): Promise<MachineCallResult> {
+    return (await this.startMachineCall(input, false)) as MachineCallResult;
+  }
+
+  /** Starts a long node job and returns as soon as the call frame is sent. */
+  async dispatchMachineCall(input: MachineCallInput): Promise<MachineDispatchResult> {
+    return (await this.startMachineCall(input, true)) as MachineDispatchResult;
+  }
+
+  /** The stored terminal result for a dispatched call, or null while it is still running. */
+  async getMachineCallResult(callId: string): Promise<MachineCallResult | null> {
+    const row = this.ctx.storage.sql
+      .exec<{
+        machine_id: string;
+        bot_id: string;
+        status: string;
+        result_json: string | null;
+      }>(
+        "SELECT machine_id, bot_id, status, result_json FROM machine_calls WHERE call_id = ?",
+        callId,
+      )
+      .toArray()[0];
+    if (!row) return null;
+    if (row.result_json) {
+      try {
+        return JSON.parse(row.result_json) as MachineCallResult;
+      } catch {
+        // Fall through to a generic failure below.
+      }
+    }
+    if (row.status === "dispatching") return null;
+    return {
+      ok: false,
+      machineId: row.machine_id,
+      callId,
+      code: row.status === "timeout" ? "timeout" : "unknown",
+      error: row.status === "timeout" ? "call deadline exceeded" : "result unavailable",
+    };
+  }
+
+  private async startMachineCall(
+    input: MachineCallInput,
+    asyncJob: boolean,
+  ): Promise<MachineCallResult | MachineDispatchResult> {
     const { machineId, botId, origin, callId, tool } = input;
     const args = input.arguments ?? {};
     if (
@@ -1724,8 +1823,9 @@ export class HubDO extends DurableObject<Env> {
     };
     this.ctx.storage.sql.exec(
       `INSERT INTO machine_calls
-         (call_id, machine_id, connection_id, bot_id, origin, tool_name, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'dispatching', ?, ?)
+         (call_id, machine_id, connection_id, bot_id, origin, tool_name, status, async,
+          result_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'dispatching', ?, NULL, ?, ?)
        ON CONFLICT(call_id) DO UPDATE SET
          machine_id = excluded.machine_id,
          connection_id = excluded.connection_id,
@@ -1733,6 +1833,8 @@ export class HubDO extends DurableObject<Env> {
          origin = excluded.origin,
          tool_name = excluded.tool_name,
          status = 'dispatching',
+         async = excluded.async,
+         result_json = NULL,
          created_at = excluded.created_at,
          updated_at = excluded.updated_at`,
       callId,
@@ -1741,6 +1843,7 @@ export class HubDO extends DurableObject<Env> {
       botId,
       origin,
       tool,
+      asyncJob ? 1 : 0,
       now,
       now,
     );
@@ -1752,7 +1855,9 @@ export class HubDO extends DurableObject<Env> {
     const pending: PendingCall = {
       callId,
       machineId,
+      botId,
       connectionId: socket.att.connectionId,
+      async: asyncJob,
       resolve: resolveCall,
     };
     if (deadlineMs !== undefined) {
@@ -1762,11 +1867,6 @@ export class HubDO extends DurableObject<Env> {
           return;
         }
         this.pendingCalls.delete(callId);
-        this.ctx.storage.sql.exec(
-          "UPDATE machine_calls SET status = 'timeout', updated_at = ? WHERE call_id = ? AND status = 'dispatching'",
-          Date.now(),
-          callId,
-        );
         const live = this.findOnlineSocket(machineId);
         if (live) {
           const cancel: CancelFrame = { t: "cancel", m: machineId, id: callId };
@@ -1776,13 +1876,13 @@ export class HubDO extends DurableObject<Env> {
             // Socket may be closing.
           }
         }
-        current.resolve({
-          ok: false,
-          machineId,
-          callId,
-          code: "timeout",
-          error: "call deadline exceeded",
-        });
+        const result = this.finishFailedPending(
+          current,
+          "timeout",
+          "call deadline exceeded",
+          "timeout",
+        );
+        current.resolve(result);
       }, deadlineMs + DEADLINE_GRACE_MS);
     }
     this.pendingCalls.set(callId, pending);
@@ -1794,19 +1894,22 @@ export class HubDO extends DurableObject<Env> {
         clearTimeout(pending.timer);
       }
       this.pendingCalls.delete(callId);
-      this.ctx.storage.sql.exec(
-        "UPDATE machine_calls SET status = 'unknown', updated_at = ? WHERE call_id = ? AND status = 'dispatching'",
-        Date.now(),
-        callId,
-      );
-      return {
+      const failure: MachineCallResult = {
         ok: false,
         machineId,
         callId,
         code: "unknown",
         error: "failed to send call to machine",
       };
+      this.ctx.storage.sql.exec(
+        "UPDATE machine_calls SET status = 'unknown', result_json = ?, updated_at = ? WHERE call_id = ? AND status = 'dispatching'",
+        asyncJob ? JSON.stringify(failure) : null,
+        Date.now(),
+        callId,
+      );
+      return failure;
     }
+    if (asyncJob) return { ok: true, machineId, callId };
     return promise;
   }
 
@@ -1995,8 +2098,14 @@ export class HubDO extends DurableObject<Env> {
         return;
       case "result": {
         const row = this.ctx.storage.sql
-          .exec<{ machine_id: string; connection_id: string; status: string }>(
-            "SELECT machine_id, connection_id, status FROM machine_calls WHERE call_id = ?",
+          .exec<{
+            machine_id: string;
+            connection_id: string;
+            status: string;
+            bot_id: string;
+            async: number;
+          }>(
+            "SELECT machine_id, connection_id, status, bot_id, async FROM machine_calls WHERE call_id = ?",
             frame.id,
           )
           .toArray()[0];
@@ -2008,30 +2117,44 @@ export class HubDO extends DurableObject<Env> {
         ) {
           return;
         }
-        this.ctx.storage.sql.exec(
-          "UPDATE machine_calls SET status = ?, updated_at = ? WHERE call_id = ?",
-          frame.status,
-          now,
-          frame.id,
-        );
+        const resultFrame: ResultFrame = frame;
+        const result: MachineCallResult = {
+          ok: true,
+          machineId: boundMachineId,
+          callId: resultFrame.id,
+          status: resultFrame.status,
+          ms: resultFrame.ms,
+          ...(resultFrame.mcp !== undefined
+            ? { mcp: resultFrame.mcp as unknown as MachineJsonRpcResponse }
+            : {}),
+          ...(resultFrame.error !== undefined ? { error: resultFrame.error } : {}),
+        };
+        if (row.async === 1) {
+          this.ctx.storage.sql.exec(
+            "UPDATE machine_calls SET status = ?, result_json = ?, updated_at = ? WHERE call_id = ?",
+            frame.status,
+            JSON.stringify(result),
+            now,
+            frame.id,
+          );
+        } else {
+          this.ctx.storage.sql.exec(
+            "UPDATE machine_calls SET status = ?, updated_at = ? WHERE call_id = ?",
+            frame.status,
+            now,
+            frame.id,
+          );
+        }
         const pending = this.pendingCalls.get(frame.id);
         if (pending) {
           if (pending.timer) {
             clearTimeout(pending.timer);
           }
           this.pendingCalls.delete(frame.id);
-          const result: ResultFrame = frame;
-          pending.resolve({
-            ok: true,
-            machineId: boundMachineId,
-            callId: result.id,
-            status: result.status,
-            ms: result.ms,
-            ...(result.mcp !== undefined
-              ? { mcp: result.mcp as unknown as MachineJsonRpcResponse }
-              : {}),
-            ...(result.error !== undefined ? { error: result.error } : {}),
-          });
+          pending.resolve(result);
+        }
+        if (row.async === 1) {
+          this.notifyAsyncResult(row.bot_id, frame.id, result);
         }
         return;
       }

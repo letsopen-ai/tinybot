@@ -188,5 +188,5 @@ export function UsageMarks({ machineId }: { machineId: string }) {
 
 export function botStatus(bot: Bot): string {
   if (!bot.run) return "";
-  return bot.run.paused ? "Paused" : "Working";
+  return bot.run.retrying ? "Retrying…" : bot.run.paused ? "Paused" : "Working";
 }

@@ -125,6 +125,27 @@ export async function handlePushApi(
       }
       return json(errorBody("method_not_allowed", "method not allowed"), 405);
     }
+    if (parts.length === 3 && parts[2] === "preferences") {
+      if (method !== "PUT" && method !== "POST") {
+        return json(errorBody("method_not_allowed", "method not allowed"), 405);
+      }
+      const body = await readBody(request);
+      if (typeof body.runNotifications !== "boolean") {
+        return json(
+          errorBody("invalid_setting", "runNotifications must be true or false"),
+          400,
+        );
+      }
+      await hub.setRunNotifications(body.runNotifications);
+      const endpoint = url.searchParams.get("endpoint");
+      return json(
+        await hub.getPushConfig(
+          auth.deviceId,
+          url.origin,
+          endpoint && endpoint.length <= 2048 ? endpoint : null,
+        ),
+      );
+    }
     if (parts.length === 3 && parts[2] === "test") {
       if (method !== "POST") {
         return json(errorBody("method_not_allowed", "method not allowed"), 405);

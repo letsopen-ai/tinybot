@@ -62,6 +62,7 @@ export interface ConnectorRuntimeDeps {
   isPaused(runId: string): boolean;
   shouldHoldTool(runId: string): boolean;
   verifyRunToken(runId: string, toolName?: string): Promise<boolean>;
+  checkCeiling?(runId: string): Promise<string | null>;
   parkTool(input: { runId: string; taskId: number; callId: string; toolName: string }): void;
   clearParkedTool(callId: string): void;
   recordToolCall(input: {
@@ -446,6 +447,11 @@ export class ConnectorRuntime {
       const text = "Run credential is missing or expired.";
       this.deps.recordToolCall({ runId: run.id, callId: api.callId, toolName, status: "error", output: text });
       return { isError: true, output: [{ type: "text", text }] };
+    }
+    const ceiling = await this.deps.checkCeiling?.(run.id).catch(() => null);
+    if (ceiling) {
+      this.deps.recordToolCall({ runId: run.id, callId: api.callId, toolName, status: "error", output: ceiling });
+      return { isError: true, output: [{ type: "text", text: ceiling }] };
     }
 
     const args =

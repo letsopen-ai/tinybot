@@ -70,6 +70,10 @@ export interface Bot {
   theme: ThemeId;
   model: CloudConnectionId;
   autoMemory: boolean;
+  maxTurns?: number | null;
+  runTokenLimit?: number | null;
+  runMoneyLimitUsd?: number | null;
+  routineCaps?: boolean;
   delegateToCodex: boolean;
   pin: string | null;
   lastUsed: Record<string, number>;
@@ -158,6 +162,7 @@ export interface TaskRun {
   step: number;
   totalSteps: 3;
   paused: boolean;
+  retrying?: boolean;
   startedAt: number;
   dueAt: number;
   remainingMs: number;
@@ -216,6 +221,7 @@ export type Screen =
   | { name: "session" }
   | { name: "devices" }
   | { name: "notifications" }
+  | { name: "limits" }
   | { name: "routines"; botId?: string }
   | { name: "routineEdit"; botId: string; routineId?: string }
   | { name: "usage" }

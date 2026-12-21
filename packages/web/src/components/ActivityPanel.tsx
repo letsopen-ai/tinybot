@@ -33,6 +33,7 @@ export function ActivityPanel({
   const runSession = source ?? activeSession;
   const approval = waitingApprovalForRun(runSession.approvals, run.id);
   const awaiting = run.status !== "stopping" && approval !== null;
+  const retrying = run.retrying === true && !paused && !awaiting;
   const mascotState = awaiting || paused ? "waiting" : run.mode === "cli" || run.mode === "folder" ? "searching" : "working";
 
   if (run.live) {
@@ -41,9 +42,11 @@ export function ActivityPanel({
         ? "Stopping…"
         : awaiting
           ? "Waiting for you"
-          : run.status === "paused"
-            ? "Paused"
-            : "Working";
+          : retrying
+            ? "Retrying…"
+            : run.status === "paused"
+              ? "Paused"
+              : "Working";
     const otherSession = runSession.id !== activeSession.id;
     const showSource =
       run.sessionId !== activeSession.id ||
@@ -80,9 +83,11 @@ export function ActivityPanel({
                 ? otherSession
                   ? "Open the waiting chat to approve or deny. tinybots continues after your answer."
                   : "Approve or deny the request above. tinybots continues after your answer."
-                : run.paused
-                  ? "Paused between steps. Resume or stop from here."
-                  : "Stay in any chat while this task runs."}
+                : retrying
+                  ? "The model request failed transiently. Trying again in a moment."
+                  : run.paused
+                    ? "Paused between steps. Resume or stop from here."
+                    : "Stay in any chat while this task runs."}
             </small>
           </div>
         </div>

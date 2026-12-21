@@ -18,6 +18,7 @@ export interface RoutineToolRun {
 export interface RoutineToolDeps {
   currentRun(): RoutineToolRun | null;
   verifyRunToken(runId: string, toolName?: string): Promise<boolean>;
+  checkCeiling?(runId: string): Promise<string | null>;
   recordToolCall(input: {
     runId: string | null;
     callId: string;
@@ -121,6 +122,11 @@ async function runTool(
     const text = "Run credential is missing or expired.";
     deps.recordToolCall({ runId, callId: api.callId, toolName, status: "error", output: text });
     return { isError: true, output: [{ type: "text", text }] };
+  }
+  const ceiling = await deps.checkCeiling?.(run.id);
+  if (ceiling) {
+    deps.recordToolCall({ runId, callId: api.callId, toolName, status: "error", output: ceiling });
+    return { isError: true, output: [{ type: "text", text: ceiling }] };
   }
   deps.recordToolCall({ runId, callId: api.callId, toolName, status: "started" });
   const outcome = await execute(run);

@@ -102,6 +102,8 @@ export class FakeLiveServer implements LiveTransport {
   activeRuns = new Map<string, ApiRun>();
   pushSubscriptions: ApiPushSubscription[] = [];
   pushTestResult: ApiPushTestResult = { sent: 1, failed: 0 };
+  runNotifications = true;
+  presence: Array<{ botId: string; sessionId: string; viewing: boolean }> = [];
 
   config = {
     auth401: false,
@@ -171,6 +173,10 @@ export class FakeLiveServer implements LiveTransport {
     modelConnectionId?: string | null;
     modelId?: string | null;
     autoMemory?: boolean;
+    maxTurns?: number | null;
+    runTokenLimit?: number | null;
+    runMoneyLimitUsd?: number | null;
+    routineCaps?: boolean;
   }): Promise<{ bot: ApiBot }> {
     this.record("createBot", input);
     this.requireAuth();
@@ -183,6 +189,10 @@ export class FakeLiveServer implements LiveTransport {
       modelId: input.modelId ?? null,
       autoMemory: input.autoMemory !== false,
       pinnedMachineId: null,
+      maxTurns: input.maxTurns ?? null,
+      runTokenLimit: input.runTokenLimit ?? null,
+      runMoneyLimitUsd: input.runMoneyLimitUsd ?? null,
+      routineCaps: input.routineCaps !== false,
       createdAt: now,
       updatedAt: now,
     };
@@ -200,6 +210,10 @@ export class FakeLiveServer implements LiveTransport {
       modelId?: string | null;
       autoMemory?: boolean;
       pinnedMachineId?: string | null;
+      maxTurns?: number | null;
+      runTokenLimit?: number | null;
+      runMoneyLimitUsd?: number | null;
+      routineCaps?: boolean;
     },
   ): Promise<{ bot: ApiBot }> {
     this.record("updateBot", botId, patch);
@@ -212,6 +226,10 @@ export class FakeLiveServer implements LiveTransport {
     if (patch.modelId !== undefined) bot.modelId = patch.modelId;
     if (patch.autoMemory !== undefined) bot.autoMemory = patch.autoMemory;
     if (patch.pinnedMachineId !== undefined) bot.pinnedMachineId = patch.pinnedMachineId;
+    if (patch.maxTurns !== undefined) bot.maxTurns = patch.maxTurns;
+    if (patch.runTokenLimit !== undefined) bot.runTokenLimit = patch.runTokenLimit;
+    if (patch.runMoneyLimitUsd !== undefined) bot.runMoneyLimitUsd = patch.runMoneyLimitUsd;
+    if (patch.routineCaps !== undefined) bot.routineCaps = patch.routineCaps;
     bot.updatedAt = Date.now();
     return { bot: this.withActiveRun(bot) };
   }
@@ -1279,7 +1297,7 @@ export class FakeLiveServer implements LiveTransport {
     return {
       timeZone,
       todayDate: new Date().toISOString().slice(0, 10),
-      settings: { timeZone, dailyLimit: null, prices: {} },
+      settings: { timeZone, dailyLimit: null, hardStop: false, prices: {} },
       today: { from: now - 86_400_000, to: now + 86_400_000, ...totals },
       last7: { from: now - 7 * 86_400_000, to: now + 86_400_000, ...totals },
       last30: { from: now - 30 * 86_400_000, to: now + 86_400_000, ...totals },
@@ -1314,6 +1332,8 @@ export class FakeLiveServer implements LiveTransport {
       timeZone: patch.timeZone ?? this.usage.settings.timeZone,
       dailyLimit:
         patch.dailyLimit !== undefined ? patch.dailyLimit : this.usage.settings.dailyLimit,
+      hardStop:
+        patch.hardStop !== undefined ? patch.hardStop : this.usage.settings.hardStop === true,
       prices: patch.prices !== undefined ? patch.prices : this.usage.settings.prices,
     };
     this.usage = { ...this.usage, settings: next, timeZone: next.timeZone };
@@ -1345,6 +1365,7 @@ export class FakeLiveServer implements LiveTransport {
         ? this.pushSubscriptions.some((entry) => entry.endpoint === endpoint)
         : false,
       subscriptions: this.pushSubscriptions.length,
+      runNotifications: this.runNotifications,
     };
   }
 
@@ -1383,6 +1404,24 @@ export class FakeLiveServer implements LiveTransport {
     this.record("sendTestPush");
     this.requireAuth();
     return this.pushTestResult;
+  }
+
+  async setRunNotifications(enabled: boolean): Promise<ApiPushConfig> {
+    this.record("setRunNotifications", enabled);
+    this.requireAuth();
+    this.runNotifications = enabled;
+    return this.getPushConfig();
+  }
+
+  async setSessionPresence(
+    botId: string,
+    sessionId: string,
+    viewing: boolean,
+  ): Promise<{ ok: boolean; viewing: boolean }> {
+    this.record("setSessionPresence", botId, sessionId, viewing);
+    this.requireAuth();
+    this.presence.push({ botId, sessionId, viewing });
+    return { ok: true, viewing };
   }
 
   connectEvents(

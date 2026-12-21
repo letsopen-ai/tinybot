@@ -13,6 +13,7 @@ import type {
   MachineCallInput,
   MachineCallResult,
   MachineCancelResult,
+  MachineDispatchResult,
   MachineJsonRpcResponse,
 } from "@tinybots/protocol";
 import type { RpcMachineInfo } from "../hub-do";
@@ -22,7 +23,7 @@ import type {
   MachineNoteRecord,
   UsageMarkRecord,
 } from "../hub/store";
-import { PauseSignal, type ToolDeps } from "../bot/tools";
+import { AsyncJobSignal, PauseSignal, type ToolDeps } from "../bot/tools";
 import {
   assembleMachineTools,
   capabilityLabels,
@@ -50,6 +51,8 @@ export interface BrokerHub {
     at?: number,
   ): Promise<MachineNoteRecord>;
   callMachine(input: MachineCallInput): Promise<MachineCallResult>;
+  dispatchMachineCall(input: MachineCallInput): Promise<MachineDispatchResult>;
+  getMachineCallResult(callId: string): Promise<MachineCallResult | null>;
   cancelMachineCall(machineId: string, callId: string): Promise<MachineCancelResult>;
   setUsageMark(input: {
     machineId: string;
@@ -299,6 +302,11 @@ function deadlineForTool(spec: AssembledMachineTool): number {
   return DEADLINES.other;
 }
 
+/** Commands and agent CLIs can run for minutes, so they park instead of holding the tool call. */
+function isLongJob(spec: AssembledMachineTool): boolean {
+  return deadlineForTool(spec) > 60_000;
+}
+
 function truncateUtf8Text(input: string, maxBytes: number): { text: string; truncated: boolean } {
   const encoder = new TextEncoder();
   const bytes = encoder.encode(input);
@@ -545,7 +553,7 @@ export class MachineBroker {
             );
           },
           cancel: async (_args, api) => {
-            await this.#cancelToolCall(runId, api.callId);
+            await this.#cancelToolCall(runId, api.callId, api.checkpoint, prepared, spec);
           },
         }),
       );
@@ -791,6 +799,17 @@ export class MachineBroker {
 
     const run = this.#deps.currentRun();
     const runId = run?.id ?? prepared.runId;
+    const ceiling = await this.#deps.checkCeiling(runId);
+    if (ceiling) {
+      this.#deps.recordToolCall({
+        runId,
+        callId: api.callId,
+        toolName,
+        status: "error",
+        output: ceiling,
+      });
+      return { isError: true, output: [{ type: "text", text: ceiling }] };
+    }
     if (run && !(await this.#deps.verifyRunToken(run.id, toolName))) {
       const text = "Run credential is missing or expired.";
       this.#deps.recordToolCall({
@@ -829,6 +848,10 @@ export class MachineBroker {
       return { isError: true, output: [{ type: "text", text: resolved.error }] };
     }
     const target = resolved.machine;
+
+    if (isLongJob(spec)) {
+      return this.#executeLongJob(prepared, spec, api, context, order, target, wireArgs, runId);
+    }
 
     const toolKey = `${runId}:${api.callId}`;
     const controller = new AbortController();
@@ -997,6 +1020,206 @@ export class MachineBroker {
       return {
         isError: formatted.isError,
         output: formatted.output,
+      };
+    } finally {
+      control.removeEventListener("abort", onRunAbort);
+      this.#activeCalls.delete(toolKey);
+      releasePermit?.();
+      releaseWrite?.();
+    }
+  }
+
+  async #executeLongJob(
+    prepared: PreparedRun,
+    spec: AssembledMachineTool,
+    api: Parameters<ToolRegistration["execute"]>[1],
+    context: Parameters<ToolRegistration["execute"]>[2],
+    order: number,
+    target: BrokerMachine,
+    wireArgs: Record<string, unknown>,
+    runId: string,
+  ): Promise<ToolExecutionResult | ToolPark> {
+    const toolName = spec.name;
+    const run = this.#deps.currentRun();
+    const toolKey = `${runId}:${api.callId}`;
+    const deadlineMs = deadlineForTool(spec);
+    const checkpoint = api.checkpoint as
+      | { stage?: string; callId?: string; machineId?: string }
+      | undefined;
+
+    if (checkpoint?.stage === "async_job" && typeof checkpoint.callId === "string") {
+      const callId = checkpoint.callId;
+      const signal = await api.readSignal(AsyncJobSignal, callId, context);
+      let result: MachineCallResult | null = null;
+      if (signal?.kind === "value") {
+        try {
+          result = JSON.parse(signal.value.resultJson) as MachineCallResult;
+        } catch {
+          result = null;
+        }
+      }
+      if (!result) {
+        result = await this.#hub.getMachineCallResult(callId).catch(() => null);
+      }
+      if (!result) {
+        const text = "Async job signal missing or expired.";
+        this.#recordFinished(runId, api.callId, toolName, target.name, "error", text);
+        this.#deps.clearAsyncJob(callId);
+        return { isError: true, output: [{ type: "text", text }] };
+      }
+      const formatted = await this.#formatResult(prepared, target, result, deadlineMs, false);
+      const skippedOffline =
+        !result.ok && result.code === "machine_offline" && run?.origin === "routine";
+      if (skippedOffline) {
+        await this.#recordSkippedAction(
+          prepared,
+          runId,
+          callId,
+          toolName,
+          target.id,
+          target.name,
+        );
+      }
+      this.#recordFinished(
+        runId,
+        api.callId,
+        toolName,
+        target.name,
+        skippedOffline ? "skipped_machine_offline" : formatted.isError ? "error" : "finished",
+        summarizeForHistory(formatted.output),
+      );
+      this.#deps.clearAsyncJob(callId);
+      return { isError: formatted.isError, output: formatted.output };
+    }
+
+    const control = this.#controlFor(runId);
+    const controller = new AbortController();
+    if (control.aborted) controller.abort();
+    const onRunAbort = () => controller.abort();
+    control.addEventListener("abort", onRunAbort, { once: true });
+    const active: ActiveCall = {
+      runId,
+      machineId: target.id,
+      callId: toolKey,
+      toolName,
+      controller,
+    };
+    this.#activeCalls.set(toolKey, active);
+
+    let releaseWrite: (() => void) | undefined;
+    let releasePermit: (() => void) | undefined;
+    try {
+      const stoppedEarly = () => {
+        const text = "Run was stopped before the call was sent; the call was not run.";
+        this.#recordFinished(runId, api.callId, toolName, target.name, "error", text);
+        return { isError: true as const, output: [{ type: "text" as const, text }] };
+      };
+      if (control.aborted || controller.signal.aborted) {
+        return stoppedEarly();
+      }
+      if (!spec.readonly) {
+        try {
+          releaseWrite = await this.#writeQueueFor(target.id).acquire(order, controller.signal);
+        } catch {
+          return stoppedEarly();
+        }
+        if (control.aborted || controller.signal.aborted) {
+          return stoppedEarly();
+        }
+      }
+
+      const liveInfo = await this.#hub.getMachineInfo(target.id).catch(() => null);
+      if (!liveInfo) {
+        const text = `Computer '${target.name}' is no longer available (it was removed or revoked). Nothing was sent.`;
+        this.#recordFinished(runId, api.callId, toolName, target.name, "error", text);
+        return { isError: true, output: [{ type: "text", text }] };
+      }
+      if (!liveInfo.online) {
+        const text = await this.#offlineMessage(
+          prepared,
+          target.name,
+          liveInfo.lastSeen ?? target.lastSeen,
+        );
+        if (run?.origin === "routine") {
+          await this.#recordSkippedAction(prepared, runId, toolKey, toolName, target.id, target.name);
+        }
+        this.#recordFinished(
+          runId,
+          api.callId,
+          toolName,
+          target.name,
+          run?.origin === "routine" ? "skipped_machine_offline" : "error",
+          text,
+        );
+        return { isError: true, output: [{ type: "text", text }] };
+      }
+      if (liveInfo.paused) {
+        const text = `Computer '${target.name}' is paused by its user; nothing was sent.`;
+        this.#recordFinished(runId, api.callId, toolName, target.name, "error", text);
+        return { isError: true, output: [{ type: "text", text }] };
+      }
+
+      this.#deps.recordToolCall({
+        runId,
+        callId: api.callId,
+        toolName,
+        status: "started",
+        machineName: target.name,
+      });
+      void this.#markMachineUsed(prepared, target, spec.wireName);
+      try {
+        releasePermit = await this.#semaphore.acquire(controller.signal);
+      } catch {
+        return stoppedEarly();
+      }
+      if (control.aborted || controller.signal.aborted) {
+        return stoppedEarly();
+      }
+
+      // Record the parked handle before dispatch, so a result that arrives
+      // immediately can still wake this exact task.
+      this.#deps.recordAsyncJob({
+        runId,
+        taskId: api.taskId as never,
+        callId: toolKey,
+        machineId: target.id,
+        toolName,
+      });
+      const dispatched = await this.#hub.dispatchMachineCall({
+        machineId: target.id,
+        botId: prepared.botId,
+        origin: run?.origin ?? "chat",
+        callId: toolKey,
+        tool: spec.wireName,
+        arguments: wireArgs,
+        deadlineMs,
+      });
+      if (!dispatched.ok) {
+        this.#deps.clearAsyncJob(toolKey);
+        const formatted = await this.#formatResult(prepared, target, dispatched, deadlineMs, false);
+        const skippedOffline =
+          dispatched.code === "machine_offline" && run?.origin === "routine";
+        if (skippedOffline) {
+          await this.#recordSkippedAction(prepared, runId, toolKey, toolName, target.id, target.name);
+        }
+        this.#recordFinished(
+          runId,
+          api.callId,
+          toolName,
+          target.name,
+          skippedOffline ? "skipped_machine_offline" : formatted.isError ? "error" : "finished",
+          summarizeForHistory(formatted.output),
+        );
+        return { isError: formatted.isError, output: formatted.output };
+      }
+      return {
+        kind: "sleep",
+        checkpoint: {
+          stage: "async_job",
+          callId: toolKey,
+          machineId: target.id,
+        },
+        signals: [AsyncJobSignal.key(toolKey)],
       };
     } finally {
       control.removeEventListener("abort", onRunAbort);
@@ -1670,12 +1893,43 @@ export class MachineBroker {
     }
   }
 
-  async #cancelToolCall(runId: string, toolCallId: string): Promise<void> {
+  async #cancelToolCall(
+    runId: string,
+    toolCallId: string,
+    checkpoint?: unknown,
+    prepared?: PreparedRun,
+    spec?: AssembledMachineTool,
+  ): Promise<void> {
     const toolKey = `${runId}:${toolCallId}`;
     const active = this.#activeCalls.get(toolKey);
-    if (!active) return;
-    active.controller.abort();
-    await this.#hub.cancelMachineCall(active.machineId, active.callId).catch(() => undefined);
+    if (active) {
+      active.controller.abort();
+      await this.#hub.cancelMachineCall(active.machineId, active.callId).catch(() => undefined);
+      this.#deps.clearAsyncJob(active.callId);
+    }
+    if (
+      checkpoint &&
+      typeof checkpoint === "object" &&
+      (checkpoint as { stage?: unknown }).stage === "async_job"
+    ) {
+      const record = checkpoint as { callId?: unknown; machineId?: unknown };
+      const callId = typeof record.callId === "string" ? record.callId : null;
+      const machineId = typeof record.machineId === "string" ? record.machineId : null;
+      if (!callId || !machineId) return;
+      await this.#hub.cancelMachineCall(machineId, callId).catch(() => undefined);
+      this.#deps.clearAsyncJob(callId);
+      const machineName =
+        prepared?.machines.find((machine) => machine.id === machineId)?.name ?? "the computer";
+      const text = stoppedWhileRunningMessage(machineName);
+      this.#deps.recordToolCall({
+        runId,
+        callId: toolCallId,
+        toolName: spec?.name ?? "unknown",
+        status: "error",
+        output: text,
+        machineName,
+      });
+    }
   }
 
   async cancelRun(runId: string): Promise<void> {

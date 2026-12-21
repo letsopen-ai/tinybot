@@ -70,7 +70,7 @@ export function BotCard({ bot }: { bot: Bot }) {
           </small>
         ) : bot.run ? (
           <small className="botRunStatus" data-status={bot.id}>
-            {bot.run.paused ? "Paused" : "Working"}
+            {bot.run.retrying ? "Retrying…" : bot.run.paused ? "Paused" : "Working"}
           </small>
         ) : null}
       </div>

@@ -27,6 +27,7 @@ import {
 import { validatePushEndpoint } from "./endpoint";
 
 const VAPID_SETTING_KEY = "web_push_vapid";
+const RUN_NOTIFICATIONS_KEY = "run_notifications";
 const MAX_ATTEMPTS = 3;
 const RETRY_DELAY_MS = 120;
 const DEFAULT_TIMEOUT_MS = 4000;
@@ -119,6 +120,47 @@ export function approvalPushPayload(bot: BotRecord, approval: ApprovalRecord): R
       approvalId: approval.id,
       botId: approval.botId,
       sessionId: approval.sessionId,
+    },
+  };
+}
+
+/** Short, plain completion/failure text. Never includes chat or routine content. */
+export function runOutcomePushPayload(
+  bot: BotRecord,
+  input: {
+    sessionId: string;
+    runId: string;
+    origin: "chat" | "routine";
+    outcome: "finished" | "failed" | "ceiling";
+  },
+): Record<string, unknown> {
+  const routine = input.origin === "routine";
+  const title =
+    input.outcome === "finished"
+      ? `${bot.name} finished`
+      : input.outcome === "ceiling"
+        ? `${bot.name} hit the run limit`
+        : `${bot.name} needs attention`;
+  const body =
+    input.outcome === "finished"
+      ? routine
+        ? "Your routine finished. Tap to open the chat."
+        : "Your task finished. Tap to open the chat."
+      : input.outcome === "ceiling"
+        ? routine
+          ? "Your routine stopped at its run limit. Tap to open the chat."
+          : "Your task stopped at its run limit. Tap to open the chat."
+        : routine
+          ? "Your routine failed. Tap to open the chat."
+          : "Your task failed. Tap to open the chat.";
+  return {
+    title,
+    body,
+    tag: `run-${input.runId}`,
+    data: {
+      type: "run",
+      botId: bot.id,
+      sessionId: input.sessionId,
     },
   };
 }
@@ -251,6 +293,7 @@ export class PushService {
         deviceSubscriptions: 0,
         deviceSubscribed: false,
         subscriptions: this.deps.store.countPushSubscriptions(),
+        runNotifications: this.runNotificationsEnabled(),
       };
     }
     const vapid = await this.#loadOrCreateVapid(input.origin);
@@ -260,6 +303,7 @@ export class PushService {
       deviceSubscriptions: this.deps.store.countPushSubscriptions(input.deviceId),
       deviceSubscribed: this.#deviceSubscribed(input.deviceId, input.endpoint),
       subscriptions: this.deps.store.countPushSubscriptions(),
+      runNotifications: this.runNotificationsEnabled(),
     };
   }
 
@@ -296,6 +340,7 @@ export class PushService {
       deviceSubscriptions: this.deps.store.countPushSubscriptions(input.deviceId),
       deviceSubscribed: true,
       subscriptions: this.deps.store.countPushSubscriptions(),
+      runNotifications: this.runNotificationsEnabled(),
     };
   }
 
@@ -307,6 +352,7 @@ export class PushService {
       deviceSubscriptions: this.deps.store.countPushSubscriptions(deviceId),
       deviceSubscribed: false,
       subscriptions: this.deps.store.countPushSubscriptions(),
+      runNotifications: this.runNotificationsEnabled(),
     };
   }
 
@@ -323,11 +369,78 @@ export class PushService {
       deviceSubscriptions: 0,
       deviceSubscribed: false,
       subscriptions: this.deps.store.countPushSubscriptions(),
+      runNotifications: this.runNotificationsEnabled(),
     };
   }
 
   limits(): { owner: number; device: number } {
     return { owner: MAX_PUSH_SUBSCRIPTIONS, device: MAX_PUSH_SUBSCRIPTIONS_PER_DEVICE };
+  }
+
+  runNotificationsEnabled(): boolean {
+    const raw = this.deps.store.getSetting(RUN_NOTIFICATIONS_KEY);
+    return raw !== false;
+  }
+
+  setRunNotifications(enabled: boolean): void {
+    this.deps.store.setSetting(RUN_NOTIFICATIONS_KEY, enabled === true);
+  }
+
+  /**
+   * Best-effort push when a routine or long chat run finishes, fails, or stops
+   * at a ceiling. The setting and subscriptions are checked first; nothing is
+   * sent when the owner has turned run notifications off.
+   */
+  scheduleRunOutcome(input: {
+    botId: string;
+    sessionId: string;
+    runId: string;
+    origin: "chat" | "routine";
+    outcome: "finished" | "failed" | "ceiling";
+  }): void {
+    if (!this.runNotificationsEnabled()) return;
+    try {
+      const subscriptions = this.deps.store.listPushSubscriptions();
+      if (subscriptions.length === 0) return;
+      const bot = this.deps.store.getBot(input.botId);
+      if (!bot) return;
+      const payload = JSON.stringify(runOutcomePushPayload(bot, input));
+      this.deps.waitUntil(this.dispatchRunOutcome(subscriptions, payload).catch(() => undefined));
+    } catch {
+      // Run notifications are best effort and never affect the run itself.
+    }
+  }
+
+  private async dispatchRunOutcome(
+    subscriptions: readonly PushSubscriptionRecord[],
+    payload: string,
+  ): Promise<void> {
+    let vapid: StoredVapid;
+    try {
+      vapid = await this.#loadOrCreateVapid(this.#vapidSubject("https://localhost"));
+    } catch {
+      return;
+    }
+    await Promise.all(
+      subscriptions.map(async (subscription) => {
+        for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+          const result = await this.#send(vapid, subscription, payload, {
+            urgency: "normal",
+            ttlSeconds: TTL_SECONDS,
+          });
+          if (result.status === "sent") {
+            this.deps.store.markPushSubscriptionSent(subscription.id, this.deps.now());
+            return;
+          }
+          if (result.status === "gone") {
+            this.deps.store.deletePushSubscriptionById(subscription.id);
+            return;
+          }
+          if (!result.retryable || attempt === MAX_ATTEMPTS - 1) return;
+          await sleep(testRetryDelayMs ?? RETRY_DELAY_MS);
+        }
+      }),
+    );
   }
 
   /**

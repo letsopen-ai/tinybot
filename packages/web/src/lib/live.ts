@@ -107,6 +107,10 @@ export interface LiveTransport {
     modelConnectionId?: string | null;
     modelId?: string | null;
     autoMemory?: boolean;
+    maxTurns?: number | null;
+    runTokenLimit?: number | null;
+    runMoneyLimitUsd?: number | null;
+    routineCaps?: boolean;
   }): Promise<{ bot: ApiBot }>;
   updateBot(
     botId: string,
@@ -118,6 +122,10 @@ export interface LiveTransport {
       modelId?: string | null;
       autoMemory?: boolean;
       pinnedMachineId?: string | null;
+      maxTurns?: number | null;
+      runTokenLimit?: number | null;
+      runMoneyLimitUsd?: number | null;
+      routineCaps?: boolean;
     },
   ): Promise<{ bot: ApiBot }>;
   getSessions(botId: string): Promise<{ sessions: ApiSession[] }>;
@@ -130,6 +138,11 @@ export interface LiveTransport {
     sessionId: string,
     body: { text: string; clientId?: string; timeZone?: string },
   ): Promise<ApiSendResult>;
+  setSessionPresence(
+    botId: string,
+    sessionId: string,
+    viewing: boolean,
+  ): Promise<{ ok: boolean; viewing: boolean }>;
   clickReply(
     botId: string,
     sessionId: string,
@@ -241,6 +254,7 @@ export interface LiveTransport {
     endpoint: string | null,
   ): Promise<ApiPushConfig & { subscribed: boolean }>;
   sendTestPush(): Promise<ApiPushTestResult>;
+  setRunNotifications(enabled: boolean): Promise<ApiPushConfig>;
   connectEvents(botId: string, getAfter: () => number, handlers: LiveEventHandlers): () => void;
 }
 
@@ -315,6 +329,10 @@ export class LiveClient implements LiveTransport {
     modelConnectionId?: string | null;
     modelId?: string | null;
     autoMemory?: boolean;
+    maxTurns?: number | null;
+    runTokenLimit?: number | null;
+    runMoneyLimitUsd?: number | null;
+    routineCaps?: boolean;
   }): Promise<{ bot: ApiBot }> {
     return this.request("/api/bots", { method: "POST", body: this.jsonBody(input) });
   }
@@ -329,6 +347,10 @@ export class LiveClient implements LiveTransport {
       modelId?: string | null;
       autoMemory?: boolean;
       pinnedMachineId?: string | null;
+      maxTurns?: number | null;
+      runTokenLimit?: number | null;
+      runMoneyLimitUsd?: number | null;
+      routineCaps?: boolean;
     },
   ): Promise<{ bot: ApiBot }> {
     return this.request(`/api/bots/${encodeURIComponent(botId)}`, {
@@ -376,6 +398,17 @@ export class LiveClient implements LiveTransport {
       `/api/bots/${encodeURIComponent(botId)}/sessions/${encodeURIComponent(sessionId)}/messages`,
       { method: "POST", body: this.jsonBody(body) },
       [400, 409],
+    );
+  }
+
+  setSessionPresence(
+    botId: string,
+    sessionId: string,
+    viewing: boolean,
+  ): Promise<{ ok: boolean; viewing: boolean }> {
+    return this.request(
+      `/api/bots/${encodeURIComponent(botId)}/sessions/${encodeURIComponent(sessionId)}/presence`,
+      { method: "POST", body: this.jsonBody({ viewing }) },
     );
   }
 
@@ -751,6 +784,13 @@ export class LiveClient implements LiveTransport {
 
   sendTestPush(): Promise<ApiPushTestResult> {
     return this.request("/api/push/test", { method: "POST" });
+  }
+
+  setRunNotifications(enabled: boolean): Promise<ApiPushConfig> {
+    return this.request("/api/push/preferences", {
+      method: "PUT",
+      body: this.jsonBody({ runNotifications: enabled }),
+    });
   }
 
   connectEvents(
