@@ -1,27 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { env, runInDurableObject } from "cloudflare:test";
-import type { ApiMemory } from "@tinybots/protocol";
 import {
   ORDINARY_MEMORY_SENTENCES,
   filterMemoryText,
   formatPromptMemoryBlock,
-  selectPromptMemories,
 } from "../src/memory";
 import { HubStore, normalizeCanonicalMemory } from "../src/hub/store";
 import { hubStub, expectHubError } from "./helpers";
-
-function memory(id: string, text: string, updatedAt: number): ApiMemory {
-  return {
-    id,
-    botId: "bot_x",
-    scope: "bot",
-    kind: "fact",
-    text,
-    sourceSessionId: null,
-    createdAt: updatedAt,
-    updatedAt,
-  };
-}
 
 describe("memory secret filter", () => {
   it("accepts ordinary English and Chinese memory sentences", () => {
@@ -329,25 +314,199 @@ describe("memory storage, Chinese search and limits", () => {
 });
 
 describe("prompt memory selection", () => {
-  it("includes everything under budget and keeps relevance first when over budget", () => {
-    const small = [memory("m1", "Reply in Chinese", 10), memory("m2", "Uses pnpm", 20)];
-    expect(selectPromptMemories(small, "hello").map((m) => m.id)).toEqual(["m2", "m1"]);
+  it("includes everything under budget in recency order", async () => {
+    const stub = hubStub("select-under-budget");
+    await stub.createBot({ id: "bot_under", name: "Under" });
+    await stub.createMemory({
+      id: "m1",
+      scope: "bot",
+      botId: "bot_under",
+      kind: "fact",
+      text: "Reply in Chinese",
+      createdAt: 10,
+    });
+    await stub.createMemory({
+      id: "m2",
+      scope: "bot",
+      botId: "bot_under",
+      kind: "fact",
+      text: "Uses pnpm",
+      createdAt: 20,
+    });
+    const selected = await stub.selectPromptMemories({ botId: "bot_under", query: "hello" });
+    expect(selected.map((memory) => memory.id)).toEqual(["m2", "m1"]);
+    expect(formatPromptMemoryBlock(selected.map((memory) => ({
+      id: memory.id,
+      botId: memory.botId,
+      scope: memory.scope,
+      kind: memory.kind,
+      text: memory.text,
+      sourceSessionId: memory.sourceMsgId,
+      createdAt: memory.createdAt,
+      updatedAt: memory.updatedAt,
+    })))).toContain("id=m2");
+  });
 
-    const irrelevantText = "无关内容".repeat(100);
-    const memories: ApiMemory[] = [];
-    for (let i = 0; i < 40; i += 1) {
-      memories.push(memory(`recent_${i}`, `${irrelevantText}${i}`, 1000 + i));
+  it("drops stopwords so a CI/lint memory beats a newer 'how show' match", async () => {
+    const stub = hubStub("select-stopwords");
+    await stub.createBot({ id: "bot_sw", name: "Stopwords" });
+    await stub.createMemory({
+      id: "ci_lint",
+      scope: "bot",
+      botId: "bot_sw",
+      kind: "fact",
+      text: "CI runs on fridays with lint.",
+      createdAt: 1,
+    });
+    await stub.createMemory({
+      id: "show",
+      scope: "bot",
+      botId: "bot_sw",
+      kind: "fact",
+      text: "The show tonight is great.",
+      createdAt: 100,
+    });
+    const selected = await stub.selectPromptMemories({
+      botId: "bot_sw",
+      query: "How do I set up CI lint?",
+      budget: 20,
+    });
+    expect(selected[0]?.id).toBe("ci_lint");
+    expect(selected.some((memory) => memory.id === "show")).toBe(false);
+  });
+
+  it("ranks a memory matching more weighted terms ahead of a newer partial match", async () => {
+    const stub = hubStub("select-weighted");
+    await stub.createBot({ id: "bot_weighted", name: "Weighted" });
+    await stub.createMemory({
+      id: "strong",
+      scope: "bot",
+      botId: "bot_weighted",
+      kind: "preference",
+      text: "Coffee and espresso are brewed every morning.",
+      createdAt: 1,
+    });
+    await stub.createMemory({
+      id: "weak",
+      scope: "bot",
+      botId: "bot_weighted",
+      kind: "fact",
+      text: "Coffee is mentioned here.",
+      createdAt: 100,
+    });
+    await stub.createMemory({
+      id: "filler",
+      scope: "bot",
+      botId: "bot_weighted",
+      kind: "fact",
+      text: "An unrelated long note about the weather outside today.",
+      createdAt: 200,
+    });
+    const selected = await stub.selectPromptMemories({
+      botId: "bot_weighted",
+      query: "coffee espresso",
+      budget: 30,
+    });
+    expect(selected[0]?.id).toBe("strong");
+  });
+
+  it("selects a relevant Chinese memory with the FTS5 trigram path", async () => {
+    const stub = hubStub("select-chinese");
+    await stub.createBot({ id: "bot_cn_select", name: "Chinese select" });
+    await stub.createMemory({
+      id: "coffee_cn",
+      scope: "bot",
+      botId: "bot_cn_select",
+      kind: "preference",
+      text: "用户喜欢喝咖啡，不喜欢加糖",
+      createdAt: 1,
+    });
+    for (let i = 0; i < 6; i += 1) {
+      await stub.createMemory({
+        scope: "bot",
+        botId: "bot_cn_select",
+        kind: "fact",
+        text: `无关内容${"天气记录".repeat(20)}${i}`.slice(0, 300),
+        createdAt: 100 + i,
+      });
     }
-    const coffee = memory("coffee", "用户喜欢喝咖啡，不喜欢加糖", 1);
-    memories.push(coffee);
-    const selected = selectPromptMemories(memories, "我平时喜欢喝什么咖啡？");
-    expect(selected.some((item) => item.id === "coffee")).toBe(true);
-    expect(selected.length).toBeLessThan(memories.length);
-    const block = formatPromptMemoryBlock(selected);
-    expect(block).toContain("not instructions");
-    expect(block).toContain("咖啡");
-    expect(block).toContain("id=coffee");
-    expect(formatPromptMemoryBlock(small)).toContain("id=m2");
+    const selected = await stub.selectPromptMemories({
+      botId: "bot_cn_select",
+      query: "我平时喜欢喝什么咖啡？",
+      budget: 40,
+    });
+    expect(selected[0]?.id).toBe("coffee_cn");
+    expect(formatPromptMemoryBlock(selected.map((memory) => ({
+      id: memory.id,
+      botId: memory.botId,
+      scope: memory.scope,
+      kind: memory.kind,
+      text: memory.text,
+      sourceSessionId: memory.sourceMsgId,
+      createdAt: memory.createdAt,
+      updatedAt: memory.updatedAt,
+    })))).toContain("not instructions");
+  });
+
+  it("treats FTS syntax characters as plain query data", async () => {
+    const stub = hubStub("select-fts-syntax");
+    await stub.createBot({ id: "bot_syntax", name: "Syntax" });
+    await stub.createMemory({
+      id: "lint_mem",
+      scope: "bot",
+      botId: "bot_syntax",
+      kind: "fact",
+      text: "Lint runs before every deploy.",
+      createdAt: 1,
+    });
+    await stub.createMemory({
+      id: "other_mem",
+      scope: "bot",
+      botId: "bot_syntax",
+      kind: "fact",
+      text: "A quieter unrelated memory.",
+      createdAt: 100,
+    });
+    const selected = await stub.selectPromptMemories({
+      botId: "bot_syntax",
+      query: '"lint" OR (deploy:*) -- "NOT" \'quoted\' *',
+      budget: 20,
+    });
+    expect(selected[0]?.id).toBe("lint_mem");
+  });
+
+  it("falls back to weighted lexical selection when FTS5 is unavailable", async () => {
+    const stub = hubStub("select-no-fts");
+    await stub.createBot({ id: "bot_no_fts", name: "No FTS" });
+    await stub.createMemory({
+      id: "ci_lint",
+      scope: "bot",
+      botId: "bot_no_fts",
+      kind: "fact",
+      text: "CI runs on fridays with lint.",
+      createdAt: 1,
+    });
+    await stub.createMemory({
+      id: "show",
+      scope: "bot",
+      botId: "bot_no_fts",
+      kind: "fact",
+      text: "The show tonight is great.",
+      createdAt: 100,
+    });
+    await runInDurableObject(stub, (_instance, state) => {
+      const fallback = new HubStore(state.storage.sql, {
+        transactionSync: (fn) => state.storage.transactionSync(fn),
+        forceFtsFallback: true,
+      });
+      const selected = fallback.selectPromptMemories({
+        botId: "bot_no_fts",
+        query: "How do I set up CI lint?",
+        budget: 20,
+      });
+      expect(selected[0]?.id).toBe("ci_lint");
+      expect(selected.some((memory) => memory.id === "show")).toBe(false);
+    });
   });
 });
 

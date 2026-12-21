@@ -74,6 +74,10 @@ export interface ApiBot {
   name: string;
   themeColor: ApiThemeColor;
   avatar?: ApiBotAvatar;
+  /** A short personality label shown with the bot. */
+  personality: string;
+  /** Free-form instructions (a SOUL.md): who this bot is, how it works, what it never does. */
+  soul: string;
   modelConnectionId: string | null;
   modelId: string | null;
   autoMemory: boolean;

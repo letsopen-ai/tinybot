@@ -83,6 +83,13 @@ export interface ToolDeps extends RoutineToolDeps {
     runId: string;
     sessionId: string;
   }): Promise<MemoryToolOutcome>;
+  /** Ask the owner to confirm a proposed change to this bot's own soul. */
+  proposeSoul(input: {
+    callId: string;
+    text: string;
+    runId: string;
+    sessionId: string;
+  }): Promise<MemoryToolOutcome>;
   /** Caches a screenshot or connector image for this run without storing it. */
   registerRunImage(input: RegisterRunImageInput): RegisterRunImageResult;
   getRunImage(runId: string, id: string): CachedRunImage | null;
@@ -100,10 +107,12 @@ export type BotToolName =
   | "current_time"
   | "memory_save"
   | "memory_forget"
+  | "soul_propose"
   | "show_image"
   | RoutineToolName;
 
 export const MEMORY_TOOL_NAMES: readonly BotToolName[] = ["memory_save", "memory_forget"];
+export const SOUL_TOOL_NAMES: readonly BotToolName[] = ["soul_propose"];
 export { ROUTINE_TOOL_NAMES };
 
 /** Typed registry that later tasks extend with memory, MCP and computer tools. */
@@ -382,6 +391,75 @@ const memoryForgetTool = (deps: ToolDeps): ToolRegistration =>
     },
   });
 
+const soulProposeTool = (deps: ToolDeps): ToolRegistration =>
+  defineTool({
+    name: "soul_propose",
+    description:
+      "Propose an update to your own soul (identity and instructions). This never writes directly: it creates an approval card the owner must confirm. Provide the complete proposed soul text, not a fragment. Only propose this when the owner asks you to change how you are or what you do.",
+    replay: "safe",
+    parameters: obj({
+      soul: str(),
+    }),
+    execute: async (args, api, context): Promise<ToolExecutionResult> => {
+      void context;
+      const run = deps.currentRun();
+      const runId = run?.id ?? null;
+      if (!run) {
+        const text = "No active run.";
+        deps.recordToolCall({
+          runId,
+          callId: api.callId,
+          toolName: "soul_propose",
+          status: "error",
+          output: text,
+        });
+        return { isError: true, output: [{ type: "text", text }] };
+      }
+      if (!(await deps.verifyRunToken(run.id, "soul_propose"))) {
+        const text = "Run credential is missing or expired.";
+        deps.recordToolCall({
+          runId: run.id,
+          callId: api.callId,
+          toolName: "soul_propose",
+          status: "error",
+          output: text,
+        });
+        return { isError: true, output: [{ type: "text", text }] };
+      }
+      deps.recordToolCall({
+        runId: run.id,
+        callId: api.callId,
+        toolName: "soul_propose",
+        status: "started",
+      });
+      const outcome = await deps.proposeSoul({
+        callId: api.callId,
+        text: args.soul,
+        runId: run.id,
+        sessionId: run.sessionId,
+      });
+      deps.recordToolCall({
+        runId: run.id,
+        callId: api.callId,
+        toolName: "soul_propose",
+        status: outcome.ok ? "finished" : "error",
+        output: outcome.text,
+      });
+      return outcome.ok
+        ? { output: [{ type: "text", text: outcome.text }] }
+        : { isError: true, output: [{ type: "text", text: outcome.text }] };
+    },
+    cancel: async (_args, api) => {
+      deps.recordToolCall({
+        runId: deps.currentRun()?.id ?? null,
+        callId: api.callId,
+        toolName: "soul_propose",
+        status: "error",
+        output: "cancelled",
+      });
+    },
+  });
+
 const showImageTool = (deps: ToolDeps): ToolRegistration =>
   defineTool({
     name: "show_image",
@@ -491,6 +569,7 @@ export function createToolRegistry(deps: ToolDeps): BotToolRegistry {
     current_time: currentTimeTool(deps),
     memory_save: memorySaveTool(deps),
     memory_forget: memoryForgetTool(deps),
+    soul_propose: soulProposeTool(deps),
     show_image: showImageTool(deps),
     ...createRoutineTools(deps),
   } as const;

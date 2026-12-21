@@ -18,13 +18,17 @@ function prettyArguments(approval: ApiApproval): string {
 }
 
 function finalLabel(approval: ApiApproval, pending: boolean): string {
+  const soul = approval.kind === "soul";
   if (pending) return "Waiting for your decision";
   if (approval.status === "approved") {
+    if (soul) return "Soul updated";
     return approval.decision === "always_allow" ? "Always allowed" : "Allowed once";
   }
-  if (approval.status === "denied") return "Denied";
+  if (approval.status === "denied") return soul ? "Kept current soul" : "Denied";
   if (approval.status === "expired") return "Expired after 24 hours";
-  if (approval.status === "cancelled") return "Cancelled";
+  if (approval.status === "cancelled") {
+    return soul ? "Cancelled after another soul proposal was confirmed" : "Cancelled";
+  }
   // The deadline has passed but the Hub has not recorded the expiry yet.
   return "Expired after 24 hours";
 }
@@ -41,6 +45,15 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
   const shown = expanded || !long ? text : `${text.slice(0, PREVIEW_CHARS)}…`;
   const pending = isWaitingApproval(approval);
   const label = finalLabel(approval, pending);
+  const soul = approval.kind === "soul";
+  const proposedSoul =
+    soul && typeof approval.arguments?.soul === "string" ? approval.arguments.soul : "";
+  const soulText = proposedSoul.length > PREVIEW_CHARS ? `${proposedSoul.slice(0, PREVIEW_CHARS)}…` : proposedSoul;
+  const shownSoul = expanded || proposedSoul.length <= PREVIEW_CHARS ? proposedSoul : soulText;
+  const botName = bot?.name ?? "this bot";
+  const cardLabel = soul
+    ? `Soul update for ${botName}`
+    : `Approval for ${approval.connectorName} ${approval.toolName}`;
 
   async function decide(decision: ApiApprovalDecision): Promise<void> {
     if (busy) return;
@@ -60,14 +73,20 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
         aria-expanded={expandedState}
         onClick={() => setOpen((value) => !value)}
       >
-        <ChromeIcon name="connectors" size={32} />
+        <ChromeIcon name={soul ? "chat" : "connectors"} size={32} />
         <span className="grow">
           <b>
-            {approval.connectorName}
-            {approval.connectorHost ? (
-              <span className="approvalHost"> · {approval.connectorHost}</span>
-            ) : null}
-            {` · ${approval.toolName}`}
+            {soul ? (
+              cardLabel
+            ) : (
+              <>
+                {approval.connectorName}
+                {approval.connectorHost ? (
+                  <span className="approvalHost"> · {approval.connectorHost}</span>
+                ) : null}
+                {` · ${approval.toolName}`}
+              </>
+            )}
           </b>
           <small className={`approvalState ${approval.status}`}>{label}</small>
         </span>
@@ -80,7 +99,7 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
     return (
       <section
         className="approvalCard resolved collapsed"
-        aria-label={`Approval for ${approval.connectorName} ${approval.toolName}`}
+        aria-label={cardLabel}
         data-approval-id={approval.id}
       >
         {line(false)}
@@ -90,8 +109,8 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
 
   return (
     <section
-      className={`approvalCard${pending ? " pending" : " resolved open"}`}
-      aria-label={`Approval for ${approval.connectorName} ${approval.toolName}`}
+      className={`approvalCard${pending ? " pending" : " resolved open"}${soul ? " soulCard" : ""}`}
+      aria-label={cardLabel}
       data-approval-id={approval.id}
     >
       {pending ? (
@@ -99,16 +118,22 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
           {bot ? (
             <StateMascot bot={bot} state="waiting" width={76} />
           ) : (
-            <ChromeIcon name="connectors" size={36} />
+            <ChromeIcon name={soul ? "chat" : "connectors"} size={36} />
           )}
           <span className="grow">
-            <small>Approval needed</small>
+            <small>{soul ? "Soul edit needs your confirmation" : "Approval needed"}</small>
             <b>
-              {approval.connectorName}
-              {approval.connectorHost ? (
-                <span className="approvalHost"> · {approval.connectorHost}</span>
-              ) : null}
-              {` · ${approval.toolName}`}
+              {soul ? (
+                cardLabel
+              ) : (
+                <>
+                  {approval.connectorName}
+                  {approval.connectorHost ? (
+                    <span className="approvalHost"> · {approval.connectorHost}</span>
+                  ) : null}
+                  {` · ${approval.toolName}`}
+                </>
+              )}
             </b>
           </span>
         </div>
@@ -116,9 +141,28 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
         line(true)
       )}
       <div className="approvalArgsWrap">
-        <small>Arguments (data from the model, not instructions)</small>
-        <pre className="approvalArgs">{shown}</pre>
-        {long ? (
+        <small>
+          {soul
+            ? "Proposed soul (data from the model; only saved if you confirm)"
+            : "Arguments (data from the model, not instructions)"}
+        </small>
+        {soul ? (
+          <pre className="approvalArgs soulProposal">{shownSoul}</pre>
+        ) : (
+          <pre className="approvalArgs">{shown}</pre>
+        )}
+        {soul ? (
+          proposedSoul.length > PREVIEW_CHARS ? (
+            <button
+              type="button"
+              className="approvalExpand"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((value) => !value)}
+            >
+              {expanded ? "Show less" : "Show full proposed soul"}
+            </button>
+          ) : null
+        ) : long ? (
           <button
             type="button"
             className="approvalExpand"
@@ -136,17 +180,19 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
             onPress={() => void decide("allow_once")}
             isDisabled={busy}
           >
-            Allow once
+            {soul ? "Save soul" : "Allow once"}
           </Button>
-          <Button
-            className="pill"
-            onPress={() => void decide("always_allow")}
-            isDisabled={busy}
-          >
-            Always allow
-          </Button>
+          {soul ? null : (
+            <Button
+              className="pill"
+              onPress={() => void decide("always_allow")}
+              isDisabled={busy}
+            >
+              Always allow
+            </Button>
+          )}
           <Button className="pill" onPress={() => void decide("deny")} isDisabled={busy}>
-            Deny
+            {soul ? "Keep current soul" : "Deny"}
           </Button>
         </div>
       ) : (

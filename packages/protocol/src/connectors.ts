@@ -81,6 +81,8 @@ export type ApiApprovalDecision = "allow_once" | "always_allow" | "deny";
 /** A trusted connector approval record; cards are built only from these. */
 export interface ApiApproval {
   id: string;
+  /** Present only for non-connector approvals, such as a proposed soul edit. */
+  kind?: "soul";
   runId: string;
   botId: string;
   sessionId: string;

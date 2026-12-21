@@ -869,6 +869,14 @@ export class HubDO extends DurableObject<Env> {
     return this.store.searchMemories(query, filter);
   }
 
+  async selectPromptMemories(input: {
+    botId: string;
+    query: string;
+    budget?: number;
+  }): Promise<MemoryRecord[]> {
+    return this.store.selectPromptMemories(input);
+  }
+
   // -------------------------------------------------------------------------
   // Model connections
   // -------------------------------------------------------------------------
@@ -1066,8 +1074,31 @@ export class HubDO extends DurableObject<Env> {
     id: string,
     input: { decision: ApiApprovalDecision; decisionBy?: string | null; resolvedAt?: number },
   ): Promise<ApprovalRecord> {
+    const before = this.store.getApproval(id);
+    const soulSiblings =
+      before?.kind === "soul" && before.status === "pending" && input.decision !== "deny"
+        ? this.store
+            .listApprovals({ botId: before.botId, status: "pending" })
+            .filter((approval) => approval.kind === "soul" && approval.id !== id)
+        : [];
     const resolved = this.store.decideApproval(id, input);
     this.push.dropApproval(id);
+    // Confirming a soul proposal cancels any other pending soul proposals for
+    // the same bot. Drop their pushes and emit resolved events so their cards
+    // do not stay stale in open chats.
+    for (const sibling of soulSiblings) {
+      const updated = this.store.getApproval(sibling.id);
+      if (!updated || updated.status !== "cancelled") continue;
+      this.push.dropApproval(updated.id);
+      try {
+        const bot = this.env.BOT.get(this.env.BOT.idFromName(updated.botId)) as unknown as {
+          applyApprovalDecision(botId: string, approvalId: string): Promise<void>;
+        };
+        await bot.applyApprovalDecision(updated.botId, updated.id);
+      } catch {
+        // The decision is saved; a missing Bot DO must not undo it.
+      }
+    }
     return resolved;
   }
 
