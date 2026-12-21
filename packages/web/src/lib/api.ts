@@ -66,6 +66,8 @@ export interface Bot {
   id: string;
   name: string;
   role: string;
+  personality: string;
+  soul: string;
   glyph: BotGlyph;
   theme: ThemeId;
   model: CloudConnectionId;
@@ -205,6 +207,7 @@ export type Screen =
   | { name: "machineNotes"; machineId: string }
   | { name: "manageAccess"; machineId: string }
   | { name: "settings" }
+  | { name: "soul" }
   | { name: "memory" }
   | { name: "model" }
   | { name: "theme" }
@@ -476,6 +479,8 @@ export function createDemoSnapshot(now: number = Date.now()): AppSnapshot {
       id: sunnyId,
       name: "Sunny",
       role: "Travel helper",
+      personality: "Warm, practical travel helper.",
+      soul: "You are Sunny, a warm travel helper.\nBe concise and practical, confirm details before booking, and never invent a reservation.",
       glyph: "sun",
       theme: "apricot",
       model: "gateway",
@@ -495,6 +500,8 @@ export function createDemoSnapshot(now: number = Date.now()): AppSnapshot {
       id: pipId,
       name: "Pip",
       role: "Project helper",
+      personality: "Calm, organised project helper.",
+      soul: "You are Pip, a calm project helper.\nKeep notes tidy, ask before changing shared files, and always say what you changed.",
       glyph: "cube",
       theme: "mint-deep",
       model: "chatgpt",

@@ -1,4 +1,10 @@
 import { useEffect, useState } from "react";
+import {
+  DEFAULT_BOT_PERSONALITY,
+  MAX_BOT_PERSONALITY_CHARS,
+  MAX_BOT_SOUL_CHARS,
+  defaultBotSoul,
+} from "@tinybots/protocol";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import {
@@ -10,6 +16,7 @@ import {
   noneConnected,
   statusOf,
   type CloudConnectionId,
+  type MemoryItem,
   type ModelConnection,
 } from "@/lib/api";
 import { getActiveBot, getActiveSession, memoryById } from "@/lib/store";
@@ -24,8 +31,15 @@ import {
   LiveMemorySourceScreen,
   LiveModelScreen,
   LiveSettingsScreen,
+  LiveSettingsTabs,
   LiveThemeScreen,
 } from "../LiveScreens";
+
+/** Limits text by Unicode code points, matching the server and the counter. */
+function clampCodePoints(value: string, max: number): string {
+  const chars = [...value];
+  return chars.length > max ? chars.slice(0, max).join("") : value;
+}
 
 const DEMO_NOTE = (
   <small className="demoNote">
@@ -34,9 +48,10 @@ const DEMO_NOTE = (
   </small>
 );
 
-function SettingsTabs({ current }: { current: "memory" | "model" | "theme" }) {
+function SettingsTabs({ current }: { current: "soul" | "memory" | "model" | "theme" }) {
   const store = useAppStore();
-  const tabs: ReadonlyArray<{ key: "memory" | "model" | "theme"; label: string }> = [
+  const tabs: ReadonlyArray<{ key: "soul" | "memory" | "model" | "theme"; label: string }> = [
+    { key: "soul", label: "Soul" },
     { key: "memory", label: "Memory" },
     { key: "model", label: "Model" },
     { key: "theme", label: "Theme" },
@@ -80,6 +95,106 @@ function SettingsRow({
   );
 }
 
+export function SoulScreen() {
+  const state = useAppState();
+  const store = useAppStore();
+  const bot = getActiveBot(state);
+  const [personality, setPersonality] = useState(bot.personality);
+  const [soul, setSoul] = useState(bot.soul);
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setPersonality(bot.personality);
+    setSoul(bot.soul);
+    setMessage("");
+  }, [bot.id, bot.personality, bot.soul]);
+
+  async function save(next?: { personality: string; soul: string }): Promise<void> {
+    const value = next ?? { personality, soul };
+    if (!value.soul.trim()) {
+      setMessage("Write a soul before saving.");
+      return;
+    }
+    setBusy(true);
+    const ok = await Promise.resolve(store.saveSoul(bot.id, value));
+    setBusy(false);
+    setMessage(ok ? "Soul saved." : "Could not save the soul. Check the length limits.");
+  }
+
+  const personalityCount = [...personality].length;
+  const soulCount = [...soul].length;
+
+  return (
+    <>
+      {state.mode === "live" ? (
+        <LiveSettingsTabs current="soul" />
+      ) : (
+        <SettingsTabs current="soul" />
+      )}
+      <div className="preview soulPreview">
+        <Stamp bot={bot} size={29} />
+        <h2>{bot.name}</h2>
+        <small>{personality.trim() || "No personality yet"}</small>
+      </div>
+      <p>
+        This is {bot.name}’s own character. It is used in every chat and routine run and is not
+        shared with other bots.
+      </p>
+      <label>
+        Personality
+        <input
+          aria-label="Bot personality"
+          value={personality}
+          placeholder="A few words about how this bot feels"
+          onChange={(event) =>
+            setPersonality(clampCodePoints(event.target.value, MAX_BOT_PERSONALITY_CHARS))
+          }
+        />
+      </label>
+      <small className="charCount">
+        {personalityCount} / {MAX_BOT_PERSONALITY_CHARS} characters
+      </small>
+      <label>
+        Soul instructions
+        <textarea
+          aria-label="Soul instructions"
+          className="soulEditor"
+          rows={4}
+          value={soul}
+          placeholder={defaultBotSoul(bot.name)}
+          onChange={(event) => setSoul(clampCodePoints(event.target.value, MAX_BOT_SOUL_CHARS))}
+        />
+      </label>
+      <small className="charCount">
+        {soulCount} / {MAX_BOT_SOUL_CHARS} characters · like a SOUL.md: who it is, how it works,
+        what it never does
+      </small>
+      {message ? <p role="status">{message}</p> : null}
+      <Button
+        className="pill primary wide"
+        onPress={() => void save()}
+        isDisabled={busy || !soul.trim()}
+      >
+        Save soul
+      </Button>
+      <Button
+        className="pill wide"
+        onPress={() =>
+          void save({ personality: DEFAULT_BOT_PERSONALITY, soul: defaultBotSoul(bot.name) })
+        }
+        isDisabled={busy}
+      >
+        Use default soul
+      </Button>
+      <p>
+        {bot.name} can propose a soul edit with the soul_propose tool, but a proposal only takes
+        effect after you confirm it in chat. A proposal never writes silently.
+      </p>
+    </>
+  );
+}
+
 export function SettingsScreen() {
   const state = useAppState();
   if (state.mode === "live") return <LiveSettingsScreen />;
@@ -90,6 +205,12 @@ export function SettingsScreen() {
   return (
     <>
       <p>Manage {bot.name} and your computers.</p>
+      <SettingsRow
+        chrome="chat"
+        title="Soul"
+        sub={bot.personality.trim() || "Personality and instructions for this bot"}
+        onPress={() => store.openScreen({ name: "soul" })}
+      />
       <SettingsRow
         chrome="memory"
         title="Memory"
@@ -165,7 +286,7 @@ export function SettingsScreen() {
       <SettingsRow
         chrome="plus"
         title="New bot"
-        sub="Create another bot with its own colour and model"
+        sub="Create another bot with its own soul, colour and model"
         onPress={() => store.openScreen({ name: "createBot" })}
       />
       <p>
@@ -347,8 +468,16 @@ export function MemoryScreen() {
   }
   const store = useAppStore();
   const bot = getActiveBot(state);
-  const memories = state.memories
-    .filter((memory) => memory.ownerBotId === null || memory.ownerBotId === bot.id)
+  const ownMemories = state.memories
+    .filter((memory) => memory.ownerBotId === bot.id && memory.scope !== "global")
+    .slice()
+    .reverse();
+  const sharedMemories = state.memories
+    .filter(
+      (memory) =>
+        memory.scope === "global" ||
+        (memory.scope !== "bot" && memory.ownerBotId === null),
+    )
     .slice()
     .reverse();
 
@@ -369,65 +498,83 @@ export function MemoryScreen() {
         <span className="switch" />
       </button>
 
-      <h3>Saved memories</h3>
-      {memories.length === 0 ? (
+      <h3>Memories for {bot.name}</h3>
+      <p className="sectionHint">Only {bot.name} sees these. Other bots cannot read them.</p>
+      {ownMemories.length === 0 ? (
         <MascotMoment
           bot={bot}
           title="No saved memories yet."
           body={`Save a preference or fact and ${bot.name} keeps it for later chats.`}
         />
       ) : null}
-      {memories.map((memory) => {
-        const owner =
-          memory.ownerBotId === null
-            ? "All bots"
-            : (state.bots.find((candidate) => candidate.id === memory.ownerBotId)?.name ??
-              memory.ownerBotId);
-        return (
-          <div className={`item${memory.deleted ? " deleted" : ""}`} key={memory.id}>
-            <small>
-              {owner}
-              {memory.deleted ? " · Removed" : ""}
-            </small>
-            <b>{memory.text}</b>
-            <div className="links">
-              {!memory.deleted ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      store.openScreen({ name: "memorySource", memoryId: memory.id })
-                    }
-                  >
-                    Source
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => store.openScreen({ name: "memoryEdit", memoryId: memory.id })}
-                  >
-                    Edit
-                  </button>
-                </>
-              ) : null}
-              <button
-                type="button"
-                onClick={() =>
-                  memory.deleted
-                    ? store.restoreMemory(memory.id)
-                    : store.deleteMemory(memory.id)
-                }
-              >
-                {memory.deleted ? "Restore" : "Delete"}
-              </button>
-            </div>
-          </div>
-        );
-      })}
+      {ownMemories.map((memory) => (
+        <MemoryRow key={memory.id} memory={memory} owner={bot.name} />
+      ))}
+      <h3>Shared with all bots</h3>
+      <p className="sectionHint">Owner-wide memories every bot can read.</p>
+      {sharedMemories.length === 0 ? (
+        <p className="emptyHint">No shared memories yet.</p>
+      ) : null}
+      {sharedMemories.map((memory) => (
+        <MemoryRow key={memory.id} memory={memory} owner="Shared with all bots" shared />
+      ))}
       <p>
         Deleted memories can be restored for 30 days. Turning memory off stops new automatic
         saves.
       </p>
     </>
+  );
+}
+
+function MemoryRow({
+  memory,
+  owner,
+  shared = false,
+}: {
+  memory: MemoryItem;
+  owner: string;
+  shared?: boolean;
+}) {
+  const store = useAppStore();
+  return (
+    <div className={`item${memory.deleted ? " deleted" : ""}`} key={memory.id}>
+      <small>
+        {shared ? (
+          <span className="sharedTag">Shared with all bots</span>
+        ) : (
+          `${owner} · `
+        )}
+        {memory.kind ?? "fact"}
+        {memory.deleted ? " · Removed" : ""}
+      </small>
+      <b>{memory.text}</b>
+      <div className="links">
+        {!memory.deleted ? (
+          <>
+            <button
+              type="button"
+              onClick={() => store.openScreen({ name: "memorySource", memoryId: memory.id })}
+            >
+              Source
+            </button>
+            <button
+              type="button"
+              onClick={() => store.openScreen({ name: "memoryEdit", memoryId: memory.id })}
+            >
+              Edit
+            </button>
+          </>
+        ) : null}
+        <button
+          type="button"
+          onClick={() =>
+            memory.deleted ? store.restoreMemory(memory.id) : store.deleteMemory(memory.id)
+          }
+        >
+          {memory.deleted ? "Restore" : "Delete"}
+        </button>
+      </div>
+    </div>
   );
 }
 

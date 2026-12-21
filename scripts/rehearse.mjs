@@ -75,6 +75,10 @@ const AUTH_PUBLIC_HOST = "rehearsal-auth.tinybots.test";
 let AUTH_PUBLIC_ORIGIN = "";
 let UNSUPPORTED_AUTH_ORIGIN = "";
 const MEMORY_TEXT = "Rehearsal fact: the bot should use metric units.";
+const SHARED_MEMORY_TEXT = "Rehearsal shared convention: dates use ISO format.";
+const SOUL_TEXT =
+  "You are Sunny, a calm travel planner. Keep answers brief and never invent a booking.";
+const PERSONALITY_TEXT = "Calm and organised";
 const BOT_NAME = "Sunny";
 const LONG_SESSION_TITLE =
   "Rehearsal morning checks for the long weekend trip and the weather in Tokyo";
@@ -542,14 +546,33 @@ async function main() {
     log(`header at ${width}px: ${JSON.stringify(info)}`);
     assert(info?.lines === 1, `header status at ${width}px should be one line, got ${info?.lines}`);
   }
-  async function shot(name) {
+  async function shot(name, { bottom = false, dark = false } = {}) {
     if (!SCREENSHOTS_DIR) return;
+    const scroll = bottom ? "scrollTo(0, element.scrollHeight)" : "scrollTo(0, 0)";
     await page.setViewport(1280, 900, false);
-    await page.evaluate("document.querySelector('.appModal .content')?.scrollTo(0, 0)");
+    await page.evaluate(
+      `(() => { const element = document.querySelector('.appModal .content'); if (element) element.${scroll}; })()`,
+    );
     await sleep(200);
     await page.screenshot(path.join(SCREENSHOTS_DIR, `${name}-desktop.png`));
+    if (dark) {
+      await page.send(
+        "Emulation.setEmulatedMedia",
+        { features: [{ name: "prefers-color-scheme", value: "dark" }] },
+        page.sessionId,
+      );
+      await sleep(150);
+      await page.screenshot(path.join(SCREENSHOTS_DIR, `${name}-dark-desktop.png`));
+      await page.send(
+        "Emulation.setEmulatedMedia",
+        { features: [{ name: "prefers-color-scheme", value: "light" }] },
+        page.sessionId,
+      );
+    }
     await page.setViewport(390, 844, true);
-    await page.evaluate("document.querySelector('.appModal .content')?.scrollTo(0, 0)");
+    await page.evaluate(
+      `(() => { const element = document.querySelector('.appModal .content'); if (element) element.${scroll}; })()`,
+    );
     await sleep(300);
     await page.screenshot(path.join(SCREENSHOTS_DIR, `${name}-phone.png`));
     await page.setViewport(1280, 900, false);
@@ -1075,6 +1098,29 @@ async function main() {
     await closeModal();
     await page.waitFor("!!document.getElementById('composer')", { label: "chat after model settings" });
 
+    // Give this bot its own soul and verify the settings editor shows limits.
+    await openSettings();
+    await page.clickByText("Soul", { exact: false });
+    await page.waitFor("!!document.querySelector('[aria-label=\"Soul instructions\"]')", {
+      label: "soul settings",
+    });
+    await page.fillByAria("Bot personality", PERSONALITY_TEXT);
+    await page.fillByAria("Soul instructions", SOUL_TEXT);
+    await page.waitFor(
+      "document.body.innerText.includes('characters') && document.body.innerText.includes('/ 4000')",
+      { label: "soul character limit" },
+    );
+    await page.clickByText("Save soul", { exact: true });
+    await page.waitFor("document.body.innerText.includes('Soul saved.')", {
+      label: "soul saved",
+    });
+    await shot("02a-soul-settings", { dark: true });
+    await shot("02a-soul-save", { bottom: true });
+    await closeModal();
+    await page.waitFor("!!document.getElementById('composer')", {
+      label: "chat after soul settings",
+    });
+
     modelServer.reset();
     modelServer.queue([
       {
@@ -1100,14 +1146,25 @@ async function main() {
     assert(sawPartial, "the answer should appear as a stream before the final message");
     const firstRequest = lastModelRequest();
     assert(firstRequest?.toolNames?.length > 0, "the fake model request should include tools");
+    assert(
+      firstRequest?.systemText?.includes(SOUL_TEXT) &&
+        firstRequest?.systemText?.includes(PERSONALITY_TEXT) &&
+        firstRequest?.systemText?.includes(BOT_NAME),
+      "the model prompt should use this bot's name, personality and soul",
+    );
     await shot("02-chat-streamed");
 
-    // Save a memory from Settings, then start a new chat and verify it is used.
+    // Save a bot memory and a shared memory from Settings, then start a new
+    // chat and verify the bot memory is used and the groups are labelled.
     await openSettings();
     await page.clickByText("Memory", { exact: false });
     await page.waitFor("!!document.querySelector('[aria-label=\"New memory text\"]')", {
       label: "memory settings",
     });
+    await page.waitFor(
+      `document.body.innerText.includes(${JSON.stringify(`Memories for ${BOT_NAME}`)}) && document.body.innerText.includes('Shared with all bots')`,
+      { label: "memory sections" },
+    );
     await page.fillByAria("New memory text", MEMORY_TEXT);
     await page.clickByText("Save memory", { exact: true });
     await page.waitFor("document.body.innerText.includes('Memory saved.')", {
@@ -1116,6 +1173,24 @@ async function main() {
     await page.waitFor(`document.body.innerText.includes(${JSON.stringify(MEMORY_TEXT)})`, {
       label: "memory listed",
     });
+    const choseShared = await page.evaluate(
+      `(() => {
+        const button = Array.from(document.querySelectorAll('button')).find(
+          (item) => item.innerText.trim() === 'Shared with all bots',
+        );
+        if (!button) return false;
+        button.click();
+        return true;
+      })()`,
+    );
+    assert(choseShared, "the shared memory scope choice should be available");
+    await page.fillByAria("New memory text", SHARED_MEMORY_TEXT);
+    await page.clickByText("Save memory", { exact: true });
+    await page.waitFor(`document.body.innerText.includes(${JSON.stringify(SHARED_MEMORY_TEXT)})`, {
+      label: "shared memory listed",
+    });
+    await shot("02b-memory-settings", { dark: true });
+    await shot("02b-memory-shared", { bottom: true, dark: true });
     await closeModal();
     await page.clickByAria(`New chat with ${BOT_NAME}`);
     await page.waitFor(
@@ -1130,11 +1205,50 @@ async function main() {
       memoryRequest?.systemText?.includes(MEMORY_TEXT),
       "a new session's model prompt should include the saved memory",
     );
+    assert(
+      memoryRequest?.systemText?.includes(SHARED_MEMORY_TEXT),
+      "a new session's model prompt should include shared memory",
+    );
     await shot("03-memory-new-session");
+
+    // A bot can propose an edit to its own soul, but only the owner's
+    // confirmation applies it.
+    const PROPOSED_SOUL_TEXT =
+      "You are Sunny, a concise travel planner. Always confirm details before booking.";
+    modelServer.reset();
+    modelServer.queue([
+      {
+        kind: "toolCall",
+        name: "soul_propose",
+        args: { soul: PROPOSED_SOUL_TEXT },
+        id: "call_soul_propose_1",
+      },
+      { kind: "text", text: "I proposed a shorter soul. Please confirm it in the card." },
+    ]);
+    await sendMessage("Propose a shorter soul for yourself.");
+    await waitReply("I proposed a shorter soul.");
+    await page.waitFor("document.body.innerText.includes('Soul edit needs your confirmation')", {
+      label: "soul proposal card",
+    });
+    let botsAfterProposal = (await api("/api/bots")).data.bots;
+    assert(
+      botsAfterProposal[0]?.soul === SOUL_TEXT,
+      "a soul proposal must not write until the owner confirms it",
+    );
+    await shot("02d-soul-approval", { dark: true });
+    await page.clickByText("Save soul", { exact: true });
+    await page.waitFor("document.body.innerText.includes('Soul updated')", {
+      label: "soul approved",
+    });
+    botsAfterProposal = (await api("/api/bots")).data.bots;
+    assert(
+      botsAfterProposal[0]?.soul === PROPOSED_SOUL_TEXT,
+      "confirming the soul proposal should update the bot soul",
+    );
     record(
       "2",
       "pass",
-      "custom connection accepted, reply streamed, memory saved and included in a new session's prompt",
+      "custom connection accepted, reply streamed, bot soul used in the prompt, bot and shared memories saved and labelled separately, and a bot soul proposal required owner confirmation before it applied",
     );
 
     // ---- Step 3: pairing code in web app, pair node, see computer online ----

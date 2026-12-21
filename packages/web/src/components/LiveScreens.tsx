@@ -307,7 +307,10 @@ export function CreateBotScreen() {
   const store = useAppStore();
   return (
     <>
-      <p>Create another bot with its own name, colour and model connection.</p>
+      <p>
+        Create another bot with its own name, colour, model connection and soul. It starts with
+        a sensible soul you can edit in Settings → Soul.
+      </p>
       <CreateBotForm onDone={() => store.setToast("Creating your bot…")} />
     </>
   );
@@ -1131,7 +1134,7 @@ export function LiveThemeScreen() {
       <div className="preview">
         <Stamp bot={bot} size={29} />
         <h2>{bot.name}</h2>
-        <small>Assistant</small>
+        <small>{bot.personality || "Assistant"}</small>
       </div>
       <label>
         Bot name
@@ -1176,12 +1179,13 @@ export function LiveThemeScreen() {
   );
 }
 
-function LiveSettingsTabs({ current }: { current: "memory" | "model" | "theme" }) {
+export function LiveSettingsTabs({ current }: { current: "soul" | "memory" | "model" | "theme" }) {
   const store = useAppStore();
   return (
     <div className="tabs">
       {(
         [
+          { key: "soul", label: "Soul" },
           { key: "memory", label: "Memory" },
           { key: "model", label: "Model" },
           { key: "theme", label: "Theme" },
@@ -1218,6 +1222,13 @@ export function LiveMemoryScreen() {
     .filter((memory) => !memory.deleted || memory.ownerBotId === null || memory.ownerBotId === bot.id)
     .slice()
     .sort((a, b) => a.createdAt - b.createdAt);
+  const ownMemories = memories.filter(
+    (memory) => memory.scope !== "global" && memory.ownerBotId === bot.id,
+  );
+  const sharedMemories = memories.filter(
+    (memory) =>
+      memory.scope === "global" || (memory.scope !== "bot" && memory.ownerBotId === null),
+  );
 
   async function add(): Promise<void> {
     if (!text.trim()) return;
@@ -1281,7 +1292,7 @@ export function LiveMemoryScreen() {
             aria-pressed={scope === option}
             onClick={() => setScope(option)}
           >
-            {option === "bot" ? `Only ${bot.name}` : "All bots"}
+            {option === "bot" ? `Only ${bot.name}` : "Shared with all bots"}
           </button>
         ))}
       </div>
@@ -1290,30 +1301,56 @@ export function LiveMemoryScreen() {
         Save memory
       </Button>
 
-      <h3>Saved memories</h3>
-      {memories.length === 0 ? (
+      <h3>Memories for {bot.name}</h3>
+      <p className="sectionHint">Only {bot.name} sees these. Other bots cannot read them.</p>
+      {ownMemories.length === 0 ? (
         <MascotMoment
           bot={bot}
           title="No saved memories yet."
           body={`Save a preference or fact and ${bot.name} keeps it for later chats.`}
         />
       ) : null}
-      {memories.map((memory) => (
-        <LiveMemoryRow key={memory.id} memory={memory} botName={bot.name} />
+      {ownMemories.map((memory) => (
+        <LiveMemoryRow key={memory.id} memory={memory} botName={bot.name} shared={false} />
+      ))}
+      <h3>Shared with all bots</h3>
+      <p className="sectionHint">Owner-wide memories every bot can read.</p>
+      {sharedMemories.length === 0 ? (
+        <p className="emptyHint">No shared memories yet.</p>
+      ) : null}
+      {sharedMemories.map((memory) => (
+        <LiveMemoryRow key={memory.id} memory={memory} botName={bot.name} shared />
       ))}
       <p>Deleted memories can be restored from their chat receipt or this list.</p>
     </>
   );
 }
 
-function LiveMemoryRow({ memory, botName }: { memory: MemoryItem; botName: string }) {
+function LiveMemoryRow({
+  memory,
+  botName,
+  shared,
+}: {
+  memory: MemoryItem;
+  botName: string;
+  shared: boolean;
+}) {
   const state = useAppState();
   const store = useAppStore();
-  const owner = memory.ownerBotId === null ? "All bots" : (state.bots.find((bot) => bot.id === memory.ownerBotId)?.name ?? botName);
+  const owner = shared
+    ? "Shared with all bots"
+    : memory.ownerBotId === null
+      ? "Shared with all bots"
+      : (state.bots.find((bot) => bot.id === memory.ownerBotId)?.name ?? botName);
   return (
     <div className={`item${memory.deleted ? " deleted" : ""}`} key={memory.id}>
       <small>
-        {owner} · {memory.kind ?? "fact"}
+        {shared ? (
+          <span className="sharedTag">Shared with all bots</span>
+        ) : (
+          `${owner} · `
+        )}
+        {memory.kind ?? "fact"}
         {memory.deleted ? " · Removed" : ""}
       </small>
       <b>{memory.text}</b>
@@ -1847,6 +1884,12 @@ export function LiveSettingsScreen() {
   return (
     <>
       <p>Manage {bot.name} and your computers.</p>
+      <SettingsRowLive
+        chrome="chat"
+        title="Soul"
+        sub={bot.personality.trim() || "Personality and instructions for this bot"}
+        onPress={() => store.openScreen({ name: "soul" })}
+      />
       {state.memoriesAvailable !== false ? (
         <SettingsRowLive
           chrome="memory"
@@ -1932,7 +1975,7 @@ export function LiveSettingsScreen() {
       <SettingsRowLive
         chrome="plus"
         title="New bot"
-        sub="Create another bot with its own colour and model"
+        sub="Create another bot with its own soul, colour and model"
         onPress={() => store.openScreen({ name: "createBot" })}
       />
       <p>

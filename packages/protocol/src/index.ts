@@ -7,3 +7,4 @@ export * from "./machines";
 export * from "./routines";
 export * from "./usage";
 export * from "./push";
+export * from "./soul";

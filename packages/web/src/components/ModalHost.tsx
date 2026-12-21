@@ -21,6 +21,7 @@ import {
   LimitsScreen,
   ModelScreen,
   SettingsScreen,
+  SoulScreen,
   ThemeScreen,
 } from "./screens/SettingsScreens";
 import { CreateBotScreen, DevicesScreen, SessionScreen } from "./LiveScreens";
@@ -46,6 +47,7 @@ function titleForScreen(screen: Screen, state: AppState): string {
     case "manageAccess":
       return "Manage agent access";
     case "settings":
+    case "soul":
     case "memory":
     case "model":
     case "theme":
@@ -110,6 +112,8 @@ function bodyForScreen(screen: Screen) {
       return <ManageAccessScreen machineId={screen.machineId} />;
     case "settings":
       return <SettingsScreen />;
+    case "soul":
+      return <SoulScreen />;
     case "memory":
       return <MemoryScreen />;
     case "model":

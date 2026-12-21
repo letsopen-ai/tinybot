@@ -26,13 +26,15 @@ export function parseApprovalArguments(json: string | null): Record<string, unkn
 }
 
 export function toApiApproval(record: ApprovalRecord): ApiApproval {
+  const soul = record.kind === "soul";
   return {
     id: record.id,
+    ...(soul ? { kind: "soul" as const } : {}),
     runId: record.runId,
     botId: record.botId,
     sessionId: record.sessionId ?? "",
     connectorId: record.connectorId ?? record.machineId,
-    connectorName: record.connectorName ?? "Connector",
+    connectorName: record.connectorName ?? (soul ? "Soul" : "Connector"),
     connectorHost: record.connectorHost ?? "",
     toolName: record.toolName,
     arguments: parseApprovalArguments(record.argumentsJson),

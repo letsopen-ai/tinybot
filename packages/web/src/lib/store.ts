@@ -113,7 +113,7 @@ export interface AppActions {
   replaceScreen(screen: Screen): void;
   backScreen(): void;
   closeModal(): void;
-  openSettingsSection(section: "memory" | "model" | "theme", root?: boolean): void;
+  openSettingsSection(section: "soul" | "memory" | "model" | "theme", root?: boolean): void;
   openBotComputers(botId?: string): void;
   openMachineFromComputers(machineId: string): void;
   openMachineFromBot(botId: string, machineId: string): void;
@@ -138,6 +138,7 @@ export interface AppActions {
     connectionId: CloudConnectionId;
   }): void;
   renameBot(botId: string, name: string): boolean | Promise<boolean>;
+  saveSoul(botId: string, input: { personality: string; soul: string }): boolean | Promise<boolean>;
   createSession(botId: string, title?: string): void;
   renameSession(sessionId: string, title: string): string | null | Promise<string | null>;
   deleteSession(sessionId: string): boolean | Promise<boolean>;
@@ -963,7 +964,10 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
           return;
         }
         const top = draft.modalStack.at(-1);
-        if (top && (top.name === "memory" || top.name === "model" || top.name === "theme")) {
+        if (
+          top &&
+          (top.name === "soul" || top.name === "memory" || top.name === "model" || top.name === "theme")
+        ) {
           draft.modalStack = [...draft.modalStack.slice(0, -1), { name: section }];
         } else {
           draft.modalStack = [...draft.modalStack, { name: section }];
@@ -1263,6 +1267,22 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
 
     renameBot() {
       return false;
+    },
+
+    saveSoul(botId, input) {
+      const soul = input.soul.trim();
+      const personality = input.personality.trim();
+      if (!soul || [...soul].length > 4000 || [...personality].length > 200) return false;
+      let saved = false;
+      setState((draft) => {
+        const bot = draft.bots.find((candidate) => candidate.id === botId);
+        if (!bot) return;
+        bot.personality = personality;
+        bot.role = personality || "Assistant";
+        bot.soul = soul;
+        saved = true;
+      });
+      return saved;
     },
 
     createSession() {

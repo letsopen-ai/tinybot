@@ -111,9 +111,10 @@ servers, and the temporary localhost port).
 ## What it walks through
 
 1. Open the one-time setup link and sign in; reload and stay signed in.
-2. Set up the custom model connection, send a message and see a streamed
-   answer; save a memory, start a new chat and verify the memory is in the
-   model prompt.
+2. Set up the custom model connection and this bot's soul, send a message and
+   see a streamed answer; save a bot memory and a shared memory, start a new
+   chat and verify both are in the model prompt; then have the bot propose a
+   soul edit and confirm it in the approval card.
 3. Create a pairing code in the web app, pair the node and see the computer
    online.
 4. Confirm Files and Commands work under the deny-list defaults: read and write
