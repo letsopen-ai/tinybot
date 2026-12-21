@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { Dialog, Modal, ModalOverlay } from "react-aria-components";
 import { browserSupportsWebAuthn } from "@simplewebauthn/browser";
 import { Button } from "@/components/ui/button";
+import type { ApiChatGptDeviceLogin } from "@tinybots/protocol";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import {
   CLOUD_CONNECTION_IDS,
@@ -1586,41 +1587,100 @@ function GatewayBodyLive({ connection }: { connection: ModelConnection }) {
   );
 }
 
+const CHATGPT_DEVICE_POLL_MS = 2000;
+
 function ChatGptBodyLive({ connection }: { connection: ModelConnection }) {
   const store = useAppStore();
-  const [showForm, setShowForm] = useState(connection.apiStatus !== "connected");
-  const [accessToken, setAccessToken] = useState("");
-  const [refreshToken, setRefreshToken] = useState("");
-  const [accountId, setAccountId] = useState("");
-  const [modelId, setModelId] = useState(connection.config?.modelId ?? connection.model ?? "");
+  const [login, setLogin] = useState<ApiChatGptDeviceLogin | null>(null);
   const [result, setResult] = useState("");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    setShowForm(connection.apiStatus !== "connected");
-  }, [connection.apiStatus]);
+    let cancelled = false;
+    void store.pollChatGptDeviceLogin().then((next) => {
+      if (cancelled) return;
+      if (next.status === "pending") {
+        setLogin(next);
+        return;
+      }
+      if (next.status === "expired" || next.status === "failed") {
+        setLogin(next);
+        if (next.message) setResult(next.message);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [store]);
 
-  async function save(): Promise<void> {
-    if (!accessToken.trim()) {
-      setResult("Enter the ChatGPT access token to connect.");
+  useEffect(() => {
+    if (!login || login.status !== "pending") return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      void store.pollChatGptDeviceLogin().then((next) => {
+        if (cancelled) return;
+        if (next.status === "connected") {
+          setLogin(null);
+          setResult("Connected. The ChatGPT token is saved encrypted and never shown again.");
+          return;
+        }
+        if (next.status === "pending") {
+          setLogin((current) =>
+            current && current.status === "pending"
+              ? {
+                  ...current,
+                  ...next,
+                  userCode: next.userCode ?? current.userCode,
+                  verificationUri: next.verificationUri ?? current.verificationUri,
+                  expiresAt: next.expiresAt ?? current.expiresAt,
+                  intervalSeconds: next.intervalSeconds ?? current.intervalSeconds,
+                }
+              : current,
+          );
+          return;
+        }
+        setLogin(next);
+        if (next.status === "expired") {
+          setResult(next.message ?? "The ChatGPT sign-in code expired. Try again.");
+        } else if (next.status === "failed") {
+          setResult(next.message ?? "ChatGPT sign-in failed. Try again.");
+        }
+      });
+    }, CHATGPT_DEVICE_POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [login?.status, store]);
+
+  async function startSignIn(): Promise<void> {
+    setBusy(true);
+    setResult("");
+    const next = await store.startChatGptDeviceLogin();
+    setBusy(false);
+    if (next.status === "pending") {
+      setLogin(next);
       return;
     }
-    setBusy(true);
-    const message = await store.saveChatGptConnection({
-      accessToken,
-      refreshToken,
-      accountId,
-      modelId,
-    });
-    setBusy(false);
-    setResult(message);
-    if (connection.apiStatus !== "connected") {
-      setAccessToken("");
-      setRefreshToken("");
-    } else {
-      setAccessToken("");
-      setRefreshToken("");
+    if (next.status === "connected") {
+      setLogin(null);
+      setResult("Connected. The ChatGPT token is saved encrypted and never shown again.");
+      return;
     }
+    setLogin(next);
+    if (next.status === "failed") {
+      setResult(next.message ?? "Could not start ChatGPT sign-in. Try again.");
+    } else if (next.status === "expired") {
+      setResult(next.message ?? "The ChatGPT sign-in code expired. Try again.");
+    }
+  }
+
+  async function cancelSignIn(): Promise<void> {
+    setBusy(true);
+    await store.cancelChatGptDeviceLogin();
+    setBusy(false);
+    setLogin(null);
+    setResult("");
   }
 
   async function refresh(): Promise<void> {
@@ -1630,6 +1690,16 @@ function ChatGptBodyLive({ connection }: { connection: ModelConnection }) {
     setResult(message);
   }
 
+  const pending = login?.status === "pending";
+  const connected = connection.apiStatus === "connected";
+  const expired = connection.apiStatus === "expired" || login?.status === "expired";
+  const actionLabel =
+    login?.status === "failed"
+      ? "Try again"
+      : expired
+        ? "Reconnect ChatGPT"
+        : "Connect ChatGPT";
+
   return (
     <>
       <div className="notice">
@@ -1638,88 +1708,75 @@ function ChatGptBodyLive({ connection }: { connection: ModelConnection }) {
         Terms and availability can change at any time. Usage counts against your ChatGPT plan.
       </div>
       <p>
-        Tokens are encrypted at rest in your Cloudflare account and never shown again. This remote
-        setup falls outside OpenAI’s supported local sign-in route.
+        Sign in with your ChatGPT account in a new tab using a one-time code. Tokens are encrypted
+        at rest in your Cloudflare account and never shown to this browser.
       </p>
-      {connection.apiStatus === "expired" ? (
+      {connection.apiStatus === "expired" && !pending ? (
         <div className="notice">
-          The ChatGPT connection expired. Reconnect with a new token to continue.
+          The ChatGPT connection expired. Reconnect with ChatGPT to continue.
         </div>
       ) : null}
-      {connection.apiStatus === "connected" && !showForm ? (
+      {connected && !pending ? (
         <>
           <div className="item">
             <small>Status</small>
             <b>Connected · token hidden</b>
             {connection.config?.modelId ? <small>Model: {connection.config.modelId}</small> : null}
           </div>
-          <Button className="pill wide" onPress={() => void refresh()} isDisabled={busy}>
-            Refresh token
-          </Button>
-          <Button className="pill wide" onPress={() => setShowForm(true)}>
-            Replace token
-          </Button>
-        </>
-      ) : null}
-      {showForm ? (
-        <>
-          <label>
-            Access token
-            <input
-              type="password"
-              aria-label="ChatGPT access token"
-              autoComplete="off"
-              value={accessToken}
-              onChange={(event) => setAccessToken(event.target.value)}
-            />
-          </label>
-          <label>
-            Refresh token (optional)
-            <input
-              type="password"
-              aria-label="ChatGPT refresh token"
-              autoComplete="off"
-              value={refreshToken}
-              onChange={(event) => setRefreshToken(event.target.value)}
-            />
-          </label>
-          <label>
-            Account ID (optional)
-            <input
-              aria-label="ChatGPT account ID"
-              autoComplete="off"
-              value={accountId}
-              onChange={(event) => setAccountId(event.target.value)}
-            />
-          </label>
-          <label>
-            Model ID
-            <input
-              aria-label="ChatGPT model ID"
-              autoComplete="off"
-              value={modelId}
-              placeholder="gpt-5.6-luna"
-              onChange={(event) => setModelId(event.target.value)}
-            />
-          </label>
           {result ? (
             <div className="notice" role="status">
               {result}
             </div>
           ) : null}
-          <Button className="pill primary wide" onPress={() => void save()} isDisabled={busy}>
-            {connection.apiStatus === "expired" ? "Reconnect ChatGPT" : "Connect ChatGPT"}
+          <Button className="pill wide" onPress={() => void refresh()} isDisabled={busy}>
+            Refresh token
           </Button>
-          {connection.apiStatus === "connected" ? (
-            <Button className="pill wide" onPress={() => setShowForm(false)}>
-              Cancel
-            </Button>
-          ) : null}
+          <Button className="pill primary wide" onPress={() => void startSignIn()} isDisabled={busy}>
+            Reconnect ChatGPT
+          </Button>
         </>
-      ) : result ? (
-        <div className="notice" role="status">
-          {result}
-        </div>
+      ) : null}
+      {pending && login ? (
+        <>
+          <div className="item" role="status" aria-live="polite">
+            <small>Sign in with ChatGPT</small>
+            <b>Enter this one-time code on the ChatGPT sign-in page</b>
+            <div className="item">
+              <small>One-time code</small>
+              <b aria-label="ChatGPT sign-in code">{login.userCode ?? ""}</b>
+            </div>
+            {login.verificationUri ? (
+              <a
+                className="pill primary wide"
+                href={login.verificationUri}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Open ChatGPT sign-in
+              </a>
+            ) : null}
+            <small>Waiting for you to finish signing in… The code expires in 15 minutes.</small>
+          </div>
+          <Button className="pill wide" onPress={() => void cancelSignIn()} isDisabled={busy}>
+            Cancel sign-in
+          </Button>
+        </>
+      ) : null}
+      {!connected && !pending ? (
+        <>
+          {result ? (
+            <div className="notice" role="status">
+              {result}
+            </div>
+          ) : null}
+          <Button
+            className="pill primary wide"
+            onPress={() => void startSignIn()}
+            isDisabled={busy}
+          >
+            {actionLabel}
+          </Button>
+        </>
       ) : null}
     </>
   );

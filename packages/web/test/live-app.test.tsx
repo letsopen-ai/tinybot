@@ -204,7 +204,8 @@ describe("live app: sign-in, onboarding and chat", () => {
     expect(input.value).toBe("Remember my draft");
     await user.click(within(alert).getByRole("button", { name: /Open Model/ }));
     await screen.findByRole("dialog", { name: "ChatGPT (legacy token)" });
-    expect(screen.getByLabelText("ChatGPT access token")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Connect ChatGPT" })).toBeTruthy();
+    expect(screen.queryByLabelText("ChatGPT access token")).toBeNull();
   });
 });
 
@@ -393,13 +394,31 @@ describe("live app: memory, model, devices and computers", () => {
     sheet = dialog("Settings");
     await user.click(within(sheet).getByRole("button", { name: "ChatGPT (legacy token), Not configured" }));
     cloud = dialog("ChatGPT (legacy token)");
-    await user.type(within(cloud).getByLabelText("ChatGPT access token"), "secret-access-token");
-    await user.type(within(cloud).getByLabelText("ChatGPT refresh token"), "secret-refresh-token");
-    await user.click(within(cloud).getByRole("button", { name: "Connect ChatGPT" }));
-    await within(cloud).findByText(/Connected\. The ChatGPT token is saved encrypted/);
     expect(within(cloud).queryByLabelText("ChatGPT access token")).toBeNull();
-    expect(document.body.textContent).not.toContain("secret-access-token");
+    expect(within(cloud).queryByLabelText("ChatGPT refresh token")).toBeNull();
+    server.chatGptDevicePolls = [
+      {
+        status: "connected",
+        connection: {
+          ...server.connections[1]!,
+          status: "connected",
+          hasSecret: true,
+          config: { modelId: "gpt-5.6-luna", accountId: "acct_device" },
+          updatedAt: Date.now(),
+        },
+      },
+    ];
+    await user.click(within(cloud).getByRole("button", { name: "Connect ChatGPT" }));
+    expect(within(cloud).getByLabelText("ChatGPT sign-in code").textContent).toBe("ABCD-EFGH");
+    const signInLink = within(cloud).getByRole("link", { name: "Open ChatGPT sign-in" });
+    expect(signInLink.getAttribute("href")).toBe("https://auth.openai.com/codex/device");
+    expect(signInLink.getAttribute("target")).toBe("_blank");
+    expect(cloud.textContent).toContain("Waiting for you to finish signing in");
+    await within(cloud).findByText(/Connected\. The ChatGPT token is saved encrypted/, {}, { timeout: 6000 });
     expect(cloud.textContent).toContain("token hidden");
+    expect(server.calls.some((call) => call.method === "startChatGptDeviceLogin")).toBe(true);
+    expect(server.calls.some((call) => call.method === "getChatGptDeviceLoginStatus")).toBe(true);
+    expect(server.calls.some((call) => call.method === "putConnection" && call.args[0] === "chatgpt_legacy")).toBe(false);
   });
 
   it("manages devices, invite links and sign out", async () => {

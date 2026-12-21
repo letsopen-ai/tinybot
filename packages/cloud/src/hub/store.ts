@@ -370,6 +370,25 @@ export interface ModelConnectionRecord {
   updatedAt: number;
 }
 
+export type ChatGptDeviceLoginRecordStatus =
+  | "pending"
+  | "connected"
+  | "expired"
+  | "failed"
+  | "cancelled";
+
+export interface ChatGptDeviceLoginRecord {
+  generation: number;
+  status: ChatGptDeviceLoginRecordStatus;
+  deviceAuthId: string;
+  userCode: string;
+  verificationUri: string;
+  intervalMs: number;
+  expiresAt: number;
+  message: string | null;
+  updatedAt: number;
+}
+
 export interface RoutineRecord {
   id: string;
   botId: string;
@@ -680,6 +699,19 @@ type ModelConnectionRow = {
   config_json: string;
   encrypted_secret: string | null;
   status: string;
+  updated_at: number;
+} & Record<string, SqlStorageValue>;
+
+type ChatGptDeviceLoginRow = {
+  id: number;
+  generation: number;
+  status: string;
+  device_auth_id: string;
+  user_code: string;
+  verification_uri: string;
+  interval_ms: number;
+  expires_at: number;
+  message: string | null;
   updated_at: number;
 } & Record<string, SqlStorageValue>;
 
@@ -1035,6 +1067,20 @@ function rowToModelConnection(row: ModelConnectionRow): ModelConnectionRecord {
     configJson: row.config_json,
     hasSecret: row.encrypted_secret !== null,
     status: row.status as ModelConnectionStatus,
+    updatedAt: row.updated_at,
+  };
+}
+
+function rowToChatGptDeviceLogin(row: ChatGptDeviceLoginRow): ChatGptDeviceLoginRecord {
+  return {
+    generation: row.generation,
+    status: row.status as ChatGptDeviceLoginRecordStatus,
+    deviceAuthId: row.device_auth_id,
+    userCode: row.user_code,
+    verificationUri: row.verification_uri,
+    intervalMs: row.interval_ms,
+    expiresAt: row.expires_at,
+    message: row.message,
     updatedAt: row.updated_at,
   };
 }
@@ -3764,6 +3810,43 @@ export class HubStore {
       .exec<ModelConnectionRow>("SELECT * FROM model_connections ORDER BY rowid ASC")
       .toArray()
       .map(rowToModelConnection);
+  }
+
+  getChatGptDeviceLogin(): ChatGptDeviceLoginRecord | null {
+    const row = this.sql
+      .exec<ChatGptDeviceLoginRow>("SELECT * FROM chatgpt_device_login WHERE id = 1")
+      .toArray()[0];
+    return row ? rowToChatGptDeviceLogin(row) : null;
+  }
+
+  saveChatGptDeviceLogin(input: ChatGptDeviceLoginRecord): void {
+    this.tx(() => {
+      this.sql.exec(
+        `INSERT INTO chatgpt_device_login
+           (id, generation, status, device_auth_id, user_code, verification_uri,
+            interval_ms, expires_at, message, updated_at)
+         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           generation = excluded.generation,
+           status = excluded.status,
+           device_auth_id = excluded.device_auth_id,
+           user_code = excluded.user_code,
+           verification_uri = excluded.verification_uri,
+           interval_ms = excluded.interval_ms,
+           expires_at = excluded.expires_at,
+           message = excluded.message,
+           updated_at = excluded.updated_at`,
+        input.generation,
+        input.status,
+        input.deviceAuthId,
+        input.userCode,
+        input.verificationUri,
+        input.intervalMs,
+        input.expiresAt,
+        input.message,
+        input.updatedAt,
+      );
+    });
   }
 
   // -------------------------------------------------------------------------

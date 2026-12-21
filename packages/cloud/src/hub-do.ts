@@ -37,6 +37,11 @@ import {
 } from "./hub/rpc-auth";
 import { initializeSchema, type InitializeSchemaResult } from "./hub/schema";
 import { RoutineScheduler } from "./routines/scheduler";
+import {
+  ChatGptDeviceLoginService,
+  type ChatGptDeviceStatusResult,
+} from "./models/chatgpt-device";
+import type { ApiChatGptDeviceLogin } from "@tinybots/protocol";
 import { PushService } from "./push/service";
 import { ConnectorService } from "./connectors/service";
 import { ConnectorStore } from "./connectors/store";
@@ -171,6 +176,7 @@ export interface RpcMachineInfo {
 export class HubDO extends DurableObject<Env> {
   private readonly store: HubStore;
   private readonly routines: RoutineScheduler;
+  private readonly chatGptDevice: ChatGptDeviceLoginService;
   private readonly connectors: ConnectorService;
   private readonly push: PushService;
   private readonly runTokens: RunTokenService;
@@ -208,6 +214,11 @@ export class HubDO extends DurableObject<Env> {
       now: () => this.now(),
       notifyOutcome: (input) => this.push.scheduleRunOutcome(input),
     });
+    this.chatGptDevice = new ChatGptDeviceLoginService({
+      store: this.store,
+      env,
+      now: () => this.now(),
+    });
     this.runTokens = new RunTokenService({ sql: ctx.storage.sql });
     ctx.blockConcurrencyWhile(async () => {
       this.schemaInfo = initializeSchema(ctx.storage.sql, { transactionSync });
@@ -238,6 +249,7 @@ export class HubDO extends DurableObject<Env> {
   async alarm(): Promise<void> {
     this.restorePendingCalls();
     await this.routines.alarm();
+    await this.chatGptDevice.alarm();
     this.expireUnauthenticatedNodeSockets();
     this.pruneMachineCalls();
     await this.refreshAlarm();
@@ -308,9 +320,10 @@ export class HubDO extends DurableObject<Env> {
 
   private async refreshAlarm(): Promise<void> {
     const routineAt = this.routines.nextAlarmAt();
+    const chatGptAt = this.chatGptDevice.nextAlarmAt();
     const handshakeAt = this.nextUnauthenticatedDeadline();
     const machineAt = this.nextMachineCallDeadline();
-    const candidates = [routineAt, handshakeAt, machineAt].filter(
+    const candidates = [routineAt, chatGptAt, handshakeAt, machineAt].filter(
       (value): value is number => value !== null,
     );
     if (candidates.length === 0) {
@@ -926,6 +939,24 @@ export class HubDO extends DurableObject<Env> {
 
   async listModelConnections(): Promise<ModelConnectionRecord[]> {
     return this.store.listModelConnections();
+  }
+
+  async startChatGptDeviceLogin(): Promise<ApiChatGptDeviceLogin> {
+    const started = await this.chatGptDevice.start();
+    await this.refreshAlarm();
+    return started;
+  }
+
+  async getChatGptDeviceLoginStatus(): Promise<ChatGptDeviceStatusResult> {
+    const status = this.chatGptDevice.status();
+    await this.refreshAlarm();
+    return status;
+  }
+
+  async cancelChatGptDeviceLogin(): Promise<ChatGptDeviceStatusResult> {
+    const status = this.chatGptDevice.cancel();
+    await this.refreshAlarm();
+    return status;
   }
 
   // -------------------------------------------------------------------------
