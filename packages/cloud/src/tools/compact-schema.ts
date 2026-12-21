@@ -119,6 +119,40 @@ const CRITICAL_FIELD_NAMES = new Set([
   "y1",
   "y2",
 ]);
+/**
+ * The smaller set of fields whose prose changes behavior for the eager screen
+ * core (`click`, `drag`, `hotkey`, ...): coordinates, modifiers, key names,
+ * scroll amounts, element references and window/app targeting. The eager core
+ * keeps only these; the full Stage 0 schema (with every critical field doc) is
+ * always available on demand through `cua_help` and the catalog.
+ */
+export const HIGH_RISK_FIELD_NAMES: ReadonlySet<string> = new Set([
+  "amount",
+  "button",
+  "count",
+  "direction",
+  "element_token",
+  "from_zoom",
+  "from_x",
+  "from_y",
+  "key",
+  "keys",
+  "machine",
+  "modifiers",
+  "pid",
+  "text",
+  "to_x",
+  "to_y",
+  "value",
+  "window",
+  "window_id",
+  "x",
+  "y",
+]);
+
+/** How much field prose an eager tool keeps in its model-facing schema. */
+export type FieldDescriptionPolicy = "critical" | "high-risk";
+
 
 export function compactDescription(
   input: string | undefined,
@@ -191,10 +225,11 @@ function compactNode(
   propertyName: string | null,
   includesPropertyDescription: boolean,
   requiredHere: ReadonlySet<string> = EMPTY_REQUIRED,
+  policy: FieldDescriptionPolicy = "critical",
 ): unknown {
   if (Array.isArray(node)) {
     return node.map((entry) =>
-      compactNode(entry, propertyName, includesPropertyDescription, EMPTY_REQUIRED),
+      compactNode(entry, propertyName, includesPropertyDescription, EMPTY_REQUIRED, policy),
     );
   }
   if (!isPlainObject(node)) {
@@ -216,7 +251,9 @@ function compactNode(
         propertyName !== null &&
         typeof value === "string" &&
         !ALWAYS_STRIP_DESCRIPTION_NAMES.has(propertyName) &&
-        (CRITICAL_FIELD_NAMES.has(propertyName) || requiredHere.has(propertyName));
+        (policy === "high-risk"
+          ? HIGH_RISK_FIELD_NAMES.has(propertyName)
+          : CRITICAL_FIELD_NAMES.has(propertyName) || requiredHere.has(propertyName));
       if (keepDescription) {
         const compact = compactDescription(value, MAX_MODEL_FIELD_DESCRIPTION_BYTES);
         if (compact.length > 0) out[key] = compact;
@@ -230,16 +267,16 @@ function compactNode(
     if (key === "properties" && isPlainObject(value)) {
       const props: Record<string, unknown> = {};
       for (const propKey of canonicalKeys(value)) {
-        props[propKey] = compactNode(value[propKey], propKey, true, requiredNames);
+        props[propKey] = compactNode(value[propKey], propKey, true, requiredNames, policy);
       }
       out[key] = props;
       continue;
     }
     if (key === "items" || key === "additionalProperties" || key === "contains") {
-      out[key] = compactNode(value, null, false, EMPTY_REQUIRED);
+      out[key] = compactNode(value, null, false, EMPTY_REQUIRED, policy);
       continue;
     }
-    out[key] = compactNode(value, null, false, EMPTY_REQUIRED);
+    out[key] = compactNode(value, null, false, EMPTY_REQUIRED, policy);
   }
   return out;
 }
@@ -251,6 +288,7 @@ function compactNode(
  */
 export function compactInputSchema(
   input: Record<string, unknown> | undefined,
+  options?: { fieldDescriptions?: FieldDescriptionPolicy },
 ): Record<string, unknown> {
   if (!isPlainObject(input)) return { type: "object", properties: {} };
   let cloned: unknown;
@@ -285,7 +323,13 @@ export function compactInputSchema(
     }
   }
 
-  const compacted = compactNode(cloned, null, false, EMPTY_REQUIRED) as Record<string, unknown>;
+  const compacted = compactNode(
+    cloned,
+    null,
+    false,
+    EMPTY_REQUIRED,
+    options?.fieldDescriptions ?? "critical",
+  ) as Record<string, unknown>;
   delete compacted.$defs;
   delete compacted.definitions;
   // Keep definitions under their original container keyword so existing
@@ -300,11 +344,23 @@ export function compactInputSchema(
         null,
         false,
         EMPTY_REQUIRED,
+        options?.fieldDescriptions ?? "critical",
       );
     }
     compacted[containerKey] = emitted;
   }
   return compacted;
+}
+
+/**
+ * Schema used by the eager screen core: same semantic constraints and tool
+ * description, but field prose only for the high-risk fields above. Models can
+ * still fetch the full Stage 0 schema with `cua_help({ action })`.
+ */
+export function compactCoreInputSchema(
+  input: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  return compactInputSchema(input, { fieldDescriptions: "high-risk" });
 }
 
 export interface CompactedToolDefinition {

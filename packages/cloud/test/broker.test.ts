@@ -3540,14 +3540,17 @@ describe("cache-safe conversation prefixes (integration)", () => {
     }) as typeof fetch);
 
     await sendCustomTurn(s, "Hello before rename");
-    expect(bodyToolsJson(bodies.at(-1)!)).toContain("old-mac");
+    // One computer needs no `machine` argument in its tool schemas, so the
+    // frozen machine name lives in the leading prompt instead.
+    expect(bodySystemPrompt(bodies.at(-1)!)).toContain("old-mac");
+    expect(bodyToolsJson(bodies.at(-1)!)).toContain('"cua_click"');
     await s.hub.renameMachine(pair.machine_id, "new-mac");
     phase = "click";
     await sendCustomTurn(s, "Click after rename");
     const clickBodies = bodies.slice(-2);
     expect(bodySystemPrompt(clickBodies[0]!)).toContain("new-mac");
-    expect(bodyToolsJson(clickBodies[0]!)).toContain("new-mac");
-    expect(bodyToolsJson(clickBodies[0]!)).not.toContain("old-mac");
+    expect(bodySystemPrompt(clickBodies[0]!)).not.toContain("old-mac");
+    expect(bodyToolsJson(clickBodies[0]!)).toContain('"cua_click"');
     const clickResultBody = clickBodies[1]!;
     const toolMessages = (clickResultBody.messages as Array<Record<string, unknown>>).filter(
       (message) => message.role === "tool",
@@ -3951,9 +3954,11 @@ describe("truncated tool results and run-scoped artifacts (integration)", () => 
     for (const text of thirdCleared) {
       expect(text.startsWith("[Earlier tool result cleared to save context:")).toBe(true);
       expect(text).toMatch(/artifact=art_/);
-      // Prior-run artifacts are gone: do not advertise artifact_read.
-      expect(text).not.toContain("artifact_read");
-      expect(text).toContain("no longer available; re-run the tool");
+      // Prior-run artifacts are gone, but the placeholder wording is stable:
+      // flipping it would rewrite old history and bust the cached prefix.
+      expect(text).toContain("artifact_read");
+      expect(text).toContain("re-run the tool if it was evicted");
+      expect(text).not.toContain("no longer available");
     }
     // The always-present parts of the placeholder stayed identical.
     expect(thirdCleared.map((text) => text.split("artifact=")[0])).toEqual(
@@ -4014,5 +4019,358 @@ describe("truncated tool results and run-scoped artifacts (integration)", () => 
     const calls = await s.stub.getToolCalls(s.botId);
     const listCall = calls.find((call) => call.tool_name === "list_computers" && call.status === "finished");
     expect((listCall?.output ?? "").length).toBeLessThanOrEqual(2000);
+  });
+});
+
+describe("deferred screen catalog (Stage 1)", () => {
+  const GET_CONFIG: ToolDescriptor = {
+    def: {
+      name: "get_config",
+      description: "Read the driver configuration.",
+      inputSchema: {
+        type: "object",
+        properties: { section: { type: "string", description: "Config section." } },
+      },
+    },
+    kind: "screen",
+    readonly: true,
+  };
+  const KILL_APP: ToolDescriptor = {
+    def: {
+      name: "kill_app",
+      description: "Quit a running app.",
+      inputSchema: {
+        type: "object",
+        properties: { name: { type: "string", description: "App name." } },
+        required: ["name"],
+      },
+    },
+    kind: "screen",
+    readonly: false,
+  };
+
+  it("keeps the tool array frozen while cua_help/cua_observe/cua_act reach the hidden tail", async () => {
+    const s = await setupCustomImageBot("deferred-screen");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "deferred-mac");
+    const nodeCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const node = await connectNode(
+      identity,
+      pair.machine_id,
+      { tools: [CLICK, GET_CONFIG, KILL_APP] },
+      (frame) => {
+        nodeCalls.push({
+          name: String(frame.mcp.params.name),
+          args: (frame.mcp.params.arguments ?? {}) as Record<string, unknown>,
+        });
+        node.ok(frame.id, `ran ${String(frame.mcp.params.name)}`);
+      },
+    );
+
+    const script: Array<{ name: string; args: Record<string, unknown> }> = [
+      { name: "cua_help", args: { action: "get_config" } },
+      { name: "cua_observe", args: { action: "get_config", args: { section: "cursor" } } },
+      { name: "cua_act", args: { action: "kill_app", args: {} } },
+      { name: "cua_observe", args: { action: "kill_app" } },
+      { name: "cua_act", args: { action: "kill_ap" } },
+      {
+        name: "cua_act",
+        args: { machine: pair.name, action: "kill_app", args: { name: "Finder" } },
+      },
+      { name: "cua_help", args: { query: "config" } },
+    ];
+    const bodies: Array<Record<string, unknown>> = [];
+    let callIndex = 0;
+    let awaitingResult = false;
+    setModelFetchForTests((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input.clone() : new Request(input, init);
+      const url = new URL(request.url);
+      if (request.method === "GET" && url.pathname.endsWith("/models")) {
+        return Response.json({ data: [{ id: "conn-model" }] });
+      }
+      const rawBody = await request.text();
+      bodies.push(rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {});
+      if (awaitingResult) {
+        awaitingResult = false;
+        return sseText(`Reply ${callIndex}.`);
+      }
+      const call = script[callIndex];
+      if (!call) return sseText("Done.");
+      callIndex += 1;
+      awaitingResult = true;
+      return sseToolCalls([
+        {
+          id: `deferred_call_${callIndex}`,
+          name: call.name,
+          args: JSON.stringify(call.args),
+        },
+      ]);
+    }) as typeof fetch);
+
+    const toolTextOf = (body: Record<string, unknown>): string => {
+      const messages = Array.isArray(body.messages)
+        ? (body.messages as Array<Record<string, unknown>>)
+        : [];
+      return messages
+        .filter((message) => message.role === "tool")
+        .map((message) => String(message.content))
+        .join("\n");
+    };
+
+    // 1. cua_help returns the hidden action's schema and how to run it.
+    await sendCustomTurn(s, "How do I read the config?");
+    const helpBody = bodies.at(-1)!;
+    const helpText = toolTextOf(helpBody);
+    expect(helpText).toContain("cua_get_config");
+    expect(helpText).toContain("Args schema:");
+    expect(helpText).toContain('cua_observe({ action: "get_config"');
+    expect(nodeCalls).toHaveLength(0);
+
+    // 2. cua_observe dispatches the hidden read-only action and audits it by
+    // its real name.
+    await sendCustomTurn(s, "Read the cursor config.");
+    expect(toolTextOf(bodies.at(-1)!)).toContain("ran get_config");
+    expect(nodeCalls).toHaveLength(1);
+    expect(nodeCalls[0]).toEqual({ name: "get_config", args: { section: "cursor" } });
+    let calls = await s.stub.getToolCalls(s.botId);
+    expect(
+      calls.some((call) => call.tool_name === "cua_get_config" && call.status === "finished"),
+    ).toBe(true);
+    expect(calls.some((call) => call.tool_name === "cua_observe")).toBe(false);
+
+    // 3. Missing required args are rejected against the real hidden schema.
+    await sendCustomTurn(s, "Quit the app.");
+    const invalidText = toolTextOf(bodies.at(-1)!);
+    expect(invalidText).toContain("Invalid args for 'cua_kill_app'");
+    expect(invalidText).toContain("args.name");
+    expect(invalidText).toContain("Nothing ran");
+    expect(nodeCalls).toHaveLength(1);
+
+    // 4. cua_observe refuses an action that changes the screen.
+    await sendCustomTurn(s, "Observe quitting.");
+    expect(toolTextOf(bodies.at(-1)!)).toContain(
+      "cua_observe only runs read-only actions",
+    );
+    expect(nodeCalls).toHaveLength(1);
+
+    // 5. Unknown actions suggest the closest real action.
+    await sendCustomTurn(s, "Typo an action.");
+    const typoText = toolTextOf(bodies.at(-1)!);
+    expect(typoText).toContain("Unknown screen action 'kill_ap'");
+    expect(typoText).toContain("cua_kill_app");
+    expect(nodeCalls).toHaveLength(1);
+
+    // 6. cua_act dispatches with machine targeting and the real args.
+    await sendCustomTurn(s, "Quit Finder.");
+    expect(toolTextOf(bodies.at(-1)!)).toContain("ran kill_app");
+    expect(nodeCalls).toHaveLength(2);
+    expect(nodeCalls[1]).toEqual({ name: "kill_app", args: { name: "Finder" } });
+    calls = await s.stub.getToolCalls(s.botId);
+    const killCall = calls.find(
+      (call) => call.tool_name === "cua_kill_app" && call.status === "finished",
+    );
+    expect(killCall).toBeDefined();
+    expect(killCall?.machine_name).toBe(pair.name);
+    expect(calls.some((call) => call.tool_name === "cua_act")).toBe(false);
+
+    // 7. cua_help searches the hidden tail.
+    await sendCustomTurn(s, "Find config actions.");
+    expect(toolTextOf(bodies.at(-1)!)).toContain("cua_get_config");
+
+    // The top-level tool array is byte-identical on every request: docs and
+    // schemas arrived only as tool results.
+    const toolArrays = new Set(bodies.map((body) => bodyToolsJson(body)));
+    expect(toolArrays.size).toBe(1);
+    const toolsJson = bodyToolsJson(bodies.at(-1)!);
+    expect(toolsJson).toContain('"cua_click"');
+    expect(toolsJson).toContain('"cua_help"');
+    expect(toolsJson).toContain('"cua_observe"');
+    expect(toolsJson).toContain('"cua_act"');
+    expect(toolsJson).not.toContain('"cua_get_config"');
+    expect(toolsJson).not.toContain('"cua_kill_app"');
+    await expect(s.stub.getDebugState(s.botId)).resolves.toMatchObject({
+      parkedTools: [],
+    });
+    expect(node.calls()).toHaveLength(2);
+  });
+
+  it("routes a deferred action to the requested computer when definitions differ", async () => {
+    const s = await setupCustomImageBot("deferred-two-machines");
+    const macIdentity = await generateIdentity();
+    const winIdentity = await generateIdentity();
+    const mac = await pairMachine(macIdentity, "mac-deferred", "macos");
+    const win = await pairMachine(winIdentity, "win-deferred", "windows");
+    const macKill: ToolDescriptor = {
+      ...KILL_APP,
+      def: { ...KILL_APP.def, description: "Quit an app on macOS." },
+    };
+    const winKill: ToolDescriptor = {
+      ...KILL_APP,
+      def: { ...KILL_APP.def, description: "Quit an app on Windows." },
+    };
+    const macNode = await connectNode(
+      macIdentity,
+      mac.machine_id,
+      { tools: [CLICK, macKill] },
+      (frame) => macNode.ok(frame.id, "mac killed"),
+    );
+    const winNode = await connectNode(
+      winIdentity,
+      win.machine_id,
+      { tools: [CLICK, winKill], platform: "windows" },
+      (frame) => winNode.ok(frame.id, "win killed"),
+    );
+    let awaiting = false;
+    setModelFetchForTests((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input.clone() : new Request(input, init);
+      const url = new URL(request.url);
+      if (request.method === "GET" && url.pathname.endsWith("/models")) {
+        return Response.json({ data: [{ id: "conn-model" }] });
+      }
+      if (awaiting) {
+        awaiting = false;
+        return sseText("Killed on Windows.");
+      }
+      awaiting = true;
+      return sseToolCalls([
+        {
+          id: "call_deferred_two_1",
+          name: "cua_act",
+          args: JSON.stringify({
+            machine: win.name,
+            action: "kill_app",
+            args: { name: "Notepad" },
+          }),
+        },
+      ]);
+    }) as typeof fetch);
+    await sendCustomTurn(s, "Quit Notepad on Windows");
+    expect(macNode.calls()).toHaveLength(0);
+    expect(winNode.calls()).toHaveLength(1);
+    expect(winNode.calls()[0]!.mcp.params.name).toBe("kill_app");
+    expect(winNode.calls()[0]!.mcp.params.arguments).toEqual({ name: "Notepad" });
+    const calls = await s.stub.getToolCalls(s.botId);
+    // The audit names the real action variant, not the dispatcher.
+    expect(
+      calls.some(
+        (call) =>
+          call.tool_name.startsWith("cua_kill_app") &&
+          call.status === "finished" &&
+          call.machine_name === win.name,
+      ),
+    ).toBe(true);
+    expect(calls.some((call) => call.tool_name === "cua_act")).toBe(false);
+    expect(macNode.calls()).toHaveLength(0);
+  });
+
+  it("exposes no cua tools at all when the computer has Screen off", async () => {
+    const s = await setupCustomImageBot("deferred-screen-off");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "no-screen-mac");
+    await connectNode(identity, pair.machine_id, { tools: [FS_READ] });
+    const bodies: Array<Record<string, unknown>> = [];
+    setModelFetchForTests((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input.clone() : new Request(input, init);
+      const url = new URL(request.url);
+      if (request.method === "GET" && url.pathname.endsWith("/models")) {
+        return Response.json({ data: [{ id: "conn-model" }] });
+      }
+      const rawBody = await request.text();
+      bodies.push(rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {});
+      return sseText("No screen here.");
+    }) as typeof fetch);
+
+    await sendCustomTurn(s, "What can you do?");
+    const toolsJson = bodyToolsJson(bodies.at(-1)!);
+    expect(toolsJson).toContain('"fs_read"');
+    expect(toolsJson).not.toContain("cua_");
+    expect(toolsJson).not.toContain("cua_help");
+  });
+});
+
+describe("stale frozen machine coverage", () => {
+  it("refreshes the prefix when a newly allowed machine is missing from it", async () => {
+    const s = await setupCustomImageBot("stale-machine");
+    const firstIdentity = await generateIdentity();
+    const first = await pairMachine(firstIdentity, "first-mac");
+    const firstNode = await connectNode(
+      firstIdentity,
+      first.machine_id,
+      { tools: [CLICK] },
+      (frame) => firstNode.ok(frame.id, "clicked"),
+    );
+    setModelFetchForTests((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input.clone() : new Request(input, init);
+      const url = new URL(request.url);
+      if (request.method === "GET" && url.pathname.endsWith("/models")) {
+        return Response.json({ data: [{ id: "conn-model" }] });
+      }
+      return sseText("Hello.");
+    }) as typeof fetch);
+
+    await sendCustomTurn(s, "Hello before the second machine.");
+    // A second machine joins the account, then the live boundary fingerprint
+    // is written into the old prefix so normal boundary invalidation does not
+    // fire. Only the missing-machine check can refresh it.
+    const secondIdentity = await generateIdentity();
+    await pairMachine(secondIdentity, "second-mac");
+    const bot = (await s.hub.getBot(s.botId))!;
+    const machines = await s.hub.listMachinesForBot(s.botId);
+    const fingerprint = computeBoundaryFingerprint({
+      bot: {
+        name: bot.name,
+        personality: bot.personality,
+        soul: bot.soul,
+        autoMemory: bot.autoMemory,
+        pinnedMachineId: bot.pinnedMachineId,
+      },
+      machines: machines.map((machine) => ({
+        id: machine.id,
+        name: machine.name,
+        platform: machine.platform,
+        toolsHash: machine.toolsHash,
+        capabilities: machine.capabilities,
+      })),
+      connectors: [],
+    });
+    await runInDurableObject(s.rawStub as never, async (_bot, state) => {
+      const row = state.storage.sql
+        .exec<{ prefix_json: string }>(
+          "SELECT prefix_json FROM bot_session_prefix WHERE session_id = ?",
+          s.sessionId,
+        )
+        .toArray()[0]!;
+      const prefix = JSON.parse(row.prefix_json) as Record<string, unknown>;
+      prefix.boundaryFingerprint = fingerprint;
+      state.storage.sql.exec(
+        "UPDATE bot_session_prefix SET prefix_json = ? WHERE session_id = ?",
+        JSON.stringify(prefix),
+        s.sessionId,
+      );
+    });
+
+    await sendCustomTurn(s, "Hello after the second machine.");
+    const prefix = await runInDurableObject(s.rawStub as never, async (_bot, state) => {
+      const row = state.storage.sql
+        .exec<{ prefix_json: string }>(
+          "SELECT prefix_json FROM bot_session_prefix WHERE session_id = ?",
+          s.sessionId,
+        )
+        .toArray()[0]!;
+      return JSON.parse(row.prefix_json) as {
+        broker: {
+          machines: Array<{ name: string }>;
+          specs: Array<{ wireName: string; inputSchema: Record<string, unknown> }>;
+        };
+      };
+    });
+    expect(prefix.broker.machines.map((machine) => machine.name).sort()).toEqual([
+      "first-mac",
+      "second-mac",
+    ]);
+    const click = prefix.broker.specs.find((spec) => spec.wireName === "click")!;
+    const props = click.inputSchema.properties as Record<string, Record<string, unknown>>;
+    expect(String(props.machine?.description)).toContain("first-mac");
+    expect(String(props.machine?.description)).toContain("second-mac");
   });
 });

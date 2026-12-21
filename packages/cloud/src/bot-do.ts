@@ -50,7 +50,9 @@ import {
   composeRuntimeContextNote,
   computeBoundaryFingerprint,
   formatMemoryUpdateContext,
+  frozenPrefixMissesMachines,
   isValidFrozenPrefix,
+  memoryIdFromSnapshotKey,
   memorySnapshotKey,
   staleInjectedMemoryKeys,
   type FrozenConversationPrefix,
@@ -2830,45 +2832,59 @@ export class BotDO extends DurableObject<Env> {
     return model ? model.input.includes("image") : false;
   }
 
-  async #computeLiveBoundaryFingerprint(
-    bot: BotRecord,
-  ): Promise<string | null> {
+  /**
+   * Fingerprint of the current configuration boundary, plus the live machine
+   * ids when they could be read. The two reads fail independently: a connector
+   * read error must not hide a newly allowed machine, or the stale frozen
+   * prefix would keep answering "Access denied" for it.
+   */
+  async #computeLiveBoundaryFingerprint(bot: BotRecord): Promise<{
+    fingerprint: string | null;
+    machineIds: string[] | null;
+  }> {
+    const hub = this.#hub();
+    const [machinesResult, connectorsResult] = await Promise.allSettled([
+      hub.listMachinesForBot(bot.id),
+      hub.listConnectorToolsForBot(bot.id) as Promise<ConnectorToolsForBot[]>,
+    ]);
+    const machines = machinesResult.status === "fulfilled" ? machinesResult.value : null;
+    const connectorTools =
+      connectorsResult.status === "fulfilled" ? connectorsResult.value : null;
+    const machineIds = machines ? machines.map((machine) => machine.id).sort() : null;
+    if (!machines || !connectorTools) return { fingerprint: null, machineIds };
     try {
-      const hub = this.#hub();
-      const [machines, connectorTools] = await Promise.all([
-        hub.listMachinesForBot(bot.id),
-        hub.listConnectorToolsForBot(bot.id) as Promise<ConnectorToolsForBot[]>,
-      ]);
-      const connectors = connectorTools;
-      return computeBoundaryFingerprint({
-        bot: {
-          name: bot.name,
-          personality: bot.personality,
-          soul: bot.soul,
-          autoMemory: bot.autoMemory,
-          pinnedMachineId: bot.pinnedMachineId,
-        },
-        machines: machines.map((machine) => ({
-          id: machine.id,
-          name: machine.name,
-          platform: machine.platform,
-          toolsHash: machine.toolsHash,
-          capabilities: machine.capabilities,
-        })),
-        connectors: connectors.map((connector) => ({
-          connectorId: connector.connectorId,
-          connectorName: connector.connectorName,
-          tools: connector.tools.map((tool) => ({
-            name: tool.name,
-            description: tool.description,
-            inputSchema: tool.inputSchema,
-            readonly: tool.readonly,
-            policy: tool.policy,
+      return {
+        fingerprint: computeBoundaryFingerprint({
+          bot: {
+            name: bot.name,
+            personality: bot.personality,
+            soul: bot.soul,
+            autoMemory: bot.autoMemory,
+            pinnedMachineId: bot.pinnedMachineId,
+          },
+          machines: machines.map((machine) => ({
+            id: machine.id,
+            name: machine.name,
+            platform: machine.platform,
+            toolsHash: machine.toolsHash,
+            capabilities: machine.capabilities,
           })),
-        })),
-      });
+          connectors: connectorTools.map((connector) => ({
+            connectorId: connector.connectorId,
+            connectorName: connector.connectorName,
+            tools: connector.tools.map((tool) => ({
+              name: tool.name,
+              description: tool.description,
+              inputSchema: tool.inputSchema,
+              readonly: tool.readonly,
+              policy: tool.policy,
+            })),
+          })),
+        }),
+        machineIds,
+      };
     } catch {
-      return null;
+      return { fingerprint: null, machineIds };
     }
   }
 
@@ -2913,20 +2929,17 @@ export class BotDO extends DurableObject<Env> {
     // Deliberate config/capability boundaries rebuild this conversation's
     // prefix. Normal turns (date, online/lastSeen, notes, memory recalls) stay
     // completely frozen.
-    const boundaryFingerprint = await this.#computeLiveBoundaryFingerprint(bot);
+    const liveBoundary = await this.#computeLiveBoundaryFingerprint(bot);
+    const boundaryFingerprint = liveBoundary.fingerprint;
     if (prefix && prefix.memoryEnabled !== bot.autoMemory) {
       prefix = null;
     }
-    if (
-      prefix &&
-      boundaryFingerprint !== null &&
-      prefix.boundaryFingerprint !== boundaryFingerprint
-    ) {
-      prefix = null;
-    }
 
-    // A previously snapshotted/injected memory that was forgotten or updated
-    // must not linger as stale prompt state.
+    // Stale-memory detection runs before boundary invalidation: a same-turn
+    // boundary refresh must still report forgotten/updated notes instead of
+    // silently dropping them with the old prefix.
+    let staleMemoryKeys: string[] = [];
+    let staleActiveMemories: ApiMemory[] = [];
     if (prefix && prefix.injectedMemoryKeys.length > 0) {
       try {
         const activeMemories = await this.#listActiveMemoriesForBot(bot.id);
@@ -2935,11 +2948,101 @@ export class BotDO extends DurableObject<Env> {
           activeMemories,
         );
         if (staleKeys.length > 0) {
+          staleMemoryKeys = staleKeys;
+          staleActiveMemories = activeMemories;
           memoryUpdateNote = formatMemoryUpdateContext(staleKeys, activeMemories);
-          prefix = null;
         }
       } catch {
         // Keep the frozen prefix if memory state cannot be checked right now.
+      }
+    }
+
+    if (
+      prefix &&
+      boundaryFingerprint !== null &&
+      prefix.boundaryFingerprint !== boundaryFingerprint
+    ) {
+      prefix = null;
+    }
+    // Fingerprinting can fail transiently (a connector/hub read error). When
+    // the machine list is still readable and a newly allowed machine is absent
+    // from the frozen prefix, refresh now rather than answering "Access
+    // denied" for its tool calls.
+    if (
+      prefix &&
+      boundaryFingerprint === null &&
+      frozenPrefixMissesMachines(
+        prefix.broker.machines.map((machine) => machine.id),
+        liveBoundary.machineIds,
+      )
+    ) {
+      prefix = null;
+    }
+    if (staleMemoryKeys.length > 0) {
+      prefix = null;
+    }
+
+    if (prefix) {
+      const setup = await this.#broker.prepareRunInput({
+        runId,
+        sessionId,
+        pinnedMachineId: prefix.broker.pinnedMachineId,
+        reservedToolNames,
+        supportsImages,
+        now,
+        frozen: prefix.broker,
+      });
+      if (setup.staleMachineIds.length > 0) {
+        // The broker saw a newly allowed machine that the frozen snapshot
+        // cannot target (fingerprinting failed above): rebuild instead of
+        // denying access to that machine for the rest of the conversation.
+        prefix = null;
+      } else {
+        this.#registry.install(setup.extension);
+        const connectorSetup = await this.#connectors.prepareRunInput({
+          runId,
+          sessionId,
+          reservedToolNames: [...reservedToolNames, ...setup.modelToolNames],
+          supportsImages,
+          now,
+          frozen: prefix.connectors,
+        });
+        this.#registry.install(connectorSetup.extension);
+
+        const newMemories: ApiMemory[] = [];
+        if (bot.autoMemory && prefix.memoryEnabled) {
+          const selected = await hub.selectPromptMemories({
+            botId: bot.id,
+            query: userText,
+          });
+          const injected = new Set(prefix.injectedMemoryKeys);
+          for (const record of selected) {
+            const memory = toApiMemory(record);
+            const key = memorySnapshotKey(memory);
+            if (injected.has(key)) continue;
+            injected.add(key);
+            prefix.injectedMemoryKeys.push(key);
+            newMemories.push(memory);
+          }
+        }
+        const baseLines = [
+          currentDateLine(now, timeZone),
+          ...setup.volatilePrompt.split("\n"),
+          ...(routineContextLine(origin, routineName)
+            ? [routineContextLine(origin, routineName)]
+            : []),
+        ];
+        const baseBody = baseLines.join("\n");
+        const baseChanged = baseBody !== prefix.lastBaseNote;
+        if (baseChanged || newMemories.length > 0) {
+          contextNote = composeRuntimeContextNote(
+            baseChanged ? baseBody : null,
+            newMemories,
+          );
+          if (baseChanged) prefix.lastBaseNote = baseBody;
+          if (contextNote) prefix.lastContextNote = contextNote;
+          this.#writePrefix(sessionId, prefix);
+        }
       }
     }
 
@@ -2966,6 +3069,16 @@ export class BotDO extends DurableObject<Env> {
       if (bot.autoMemory) {
         const selected = await hub.selectPromptMemories({ botId: bot.id, query: userText });
         memories = selected.map(toApiMemory);
+        // A same-turn rebuild must not drop an updated note just because the
+        // memory query did not select it again: its current text goes into the
+        // new snapshot (the update note then points above for the fresh text).
+        for (const key of staleMemoryKeys) {
+          const id = memoryIdFromSnapshotKey(key);
+          const updated = staleActiveMemories.find((memory) => memory.id === id);
+          if (updated && !memories.some((memory) => memory.id === id)) {
+            memories.push(updated);
+          }
+        }
       }
       const initialMemoryKeys = memories.map(memorySnapshotKey);
       const instructions = buildStaticConversationPrompt({

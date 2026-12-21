@@ -3,6 +3,7 @@ import type { ApiMemory } from "@tinybots/protocol";
 import {
   computeBoundaryFingerprint,
   formatMemoryUpdateContext,
+  frozenPrefixMissesMachines,
   memorySnapshotKey,
   staleInjectedMemoryKeys,
   type PrefixBoundaryInput,
@@ -207,5 +208,15 @@ describe("injected memory tracking", () => {
     const forgottenNote = formatMemoryUpdateContext([originalKey], []);
     expect(forgottenNote).toContain("Forgotten remembered note id=mem_test");
     expect(forgottenNote).toContain("do not use it");
+  });
+});
+
+describe("transient boundary fingerprint failures", () => {
+  it("refreshes a frozen prefix when a newly allowed machine is missing", () => {
+    expect(frozenPrefixMissesMachines(["m1"], ["m1", "m2"])).toBe(true);
+    expect(frozenPrefixMissesMachines(["m1", "m2"], ["m1", "m2"])).toBe(false);
+    expect(frozenPrefixMissesMachines(["m1"], ["m1"])).toBe(false);
+    // No live machine list (the Hub read failed too): nothing to compare.
+    expect(frozenPrefixMissesMachines(["m1"], null)).toBe(false);
   });
 });

@@ -1180,3 +1180,49 @@ describe("memory HTTP routes", () => {
     expect(actions).toContain("restored");
   });
 });
+
+describe("memory update notes across a boundary refresh", () => {
+  it("keeps updated notes through a same-turn boundary refresh", async () => {
+    setModelFetchForTests(mockFetch);
+    const s = await setupBot("boundary-refresh");
+    const memory = await s.hub.createMemory({
+      scope: "bot",
+      botId: s.botId,
+      kind: "fact",
+      text: "User likes tea",
+    });
+    scenario = { kind: "text", text: "Noted." };
+    await send(s, "Remember my drink.");
+    requests = [];
+
+    // The note is updated and a deliberate boundary rebuild happens in the
+    // same turn. The update note must survive the rebuild (it used to be
+    // dropped because stale detection ran after prefix invalidation).
+    await s.hub.updateMemory(memory.id, { text: "User likes coffee" });
+    await runInDurableObject(s.stub as never, (_bot, state) => {
+      const row = state.storage.sql
+        .exec<{ prefix_json: string }>(
+          "SELECT prefix_json FROM bot_session_prefix WHERE session_id = ?",
+          s.sessionId,
+        )
+        .toArray()[0]!;
+      const prefix = JSON.parse(row.prefix_json) as Record<string, unknown>;
+      prefix.boundaryFingerprint = "stale-boundary";
+      state.storage.sql.exec(
+        "UPDATE bot_session_prefix SET prefix_json = ? WHERE session_id = ?",
+        JSON.stringify(prefix),
+        s.sessionId,
+      );
+    });
+
+    scenario = { kind: "text", text: "Okay." };
+    await send(s, "What do I drink now?");
+    const body = requestBodyText(requests.at(-1)!);
+    // The updated text is forced into the rebuilt memory snapshot and the
+    // context note names the changed note.
+    expect(body).toContain("User likes coffee");
+    expect(body).toContain("Remembered notes changed since this conversation started");
+    expect(body).toContain(`Updated remembered note id=${memory.id}`);
+    expect(body).not.toContain("User likes tea");
+  });
+});

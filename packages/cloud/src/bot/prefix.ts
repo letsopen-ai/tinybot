@@ -7,7 +7,12 @@ import {
   formatRuntimeContextHeader,
 } from "./system-prompt";
 
-export const CONVERSATION_PREFIX_VERSION = 2;
+/**
+ * Bumped to 3 for Stage 1 (unified ToolCatalog + deferred tail): the frozen
+ * prefix now records which tools are eager and which are deferred, so older
+ * snapshots rebuild once at a deliberate cache boundary.
+ */
+export const CONVERSATION_PREFIX_VERSION = 3;
 
 /**
  * Persisted immutable prefix for one Hub session/conversation. Built on the
@@ -62,6 +67,20 @@ export function staleInjectedMemoryKeys(
   return injectedKeys.filter(
     (key) => currentByKey.get(memoryIdFromSnapshotKey(key)) !== key,
   );
+}
+
+/**
+ * True when a newly allowed machine is missing from a frozen prefix. Used when
+ * the boundary fingerprint could not be computed (null): refresh the prefix
+ * now instead of answering "Access denied" for the new machine's tools.
+ */
+export function frozenPrefixMissesMachines(
+  frozenMachineIds: readonly string[],
+  liveMachineIds: readonly string[] | null,
+): boolean {
+  if (!liveMachineIds) return false;
+  const frozen = new Set(frozenMachineIds);
+  return liveMachineIds.some((id) => !frozen.has(id));
 }
 
 export function formatMemoryUpdateContext(
@@ -199,6 +218,8 @@ export function isValidFrozenPrefix(value: unknown): value is FrozenConversation
     typeof prefix.instructions === "string" &&
     typeof prefix.boundaryFingerprint === "string" &&
     Array.isArray(prefix.toolOrder) &&
+    Array.isArray(prefix.broker?.exposed) &&
+    Array.isArray(prefix.connectors?.exposed) &&
     !!prefix.broker &&
     typeof prefix.broker === "object" &&
     Array.isArray(prefix.broker.specs) &&

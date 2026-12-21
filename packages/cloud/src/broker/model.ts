@@ -57,8 +57,13 @@ export interface FrozenBrokerMachine {
 /** Frozen per-conversation machine metadata and model-facing tool specs. */
 export interface FrozenBrokerPrefix {
   machines: FrozenBrokerMachine[];
+  /** Every machine tool in the catalog, eager or deferred. */
   specs: AssembledMachineTool[];
   pinnedMachineId: string | null;
+  /** Model-facing eager tool names, frozen for the whole conversation. */
+  exposed?: string[];
+  /** Screen tools reachable only through cua_help/cua_observe/cua_act. */
+  deferred?: string[];
 }
 
 export const SCREEN_TOOL_PREFIX = "cua_";
@@ -298,6 +303,9 @@ export function assembleMachineTools(input: {
         name: exposedName,
         wireName: descriptor.def.name,
         description,
+        // Always inject the optional target so a `machine` argument from the
+        // model/settings is accepted even with one computer (node schemas use
+        // `additionalProperties: false`), and targeting stays explicit.
         inputSchema: injectMachineParameter(
           descriptor.def.inputSchema,
           allMachineNames.length > 0 ? allMachineNames.join(", ") : "none",
