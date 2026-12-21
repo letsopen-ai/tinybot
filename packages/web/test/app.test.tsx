@@ -45,7 +45,7 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
     expect(sunny.classList.contains("selected")).toBe(true);
     expect(sunny.style.getPropertyValue("--bot-accent")).toBe("#F6A35D");
     expect(pip.classList.contains("selected")).toBe(false);
-    expect(pip.style.getPropertyValue("--bot-accent")).toBe("#17A673");
+    expect(pip.style.getPropertyValue("--bot-accent")).toBe("#05CA47");
 
     expect(
       within(sunny).getByRole("button", { name: "Open Tokyo flight with Sunny" }).getAttribute("aria-current"),
@@ -159,7 +159,7 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
     await user.click(honey);
     expect(store.getState().bots.find((bot) => bot.id === "sunny")?.theme).toBe("honey");
     expect(card(container, "Sunny").style.getPropertyValue("--bot-accent")).toBe("#E8BE47");
-    expect(card(container, "Pip").style.getPropertyValue("--bot-accent")).toBe("#17A673");
+    expect(card(container, "Pip").style.getPropertyValue("--bot-accent")).toBe("#05CA47");
     await user.click(within(sheet).getByRole("button", { name: "Close" }));
 
     // Change Sunny's model.
@@ -185,7 +185,7 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
     // Switch to Pip: independent theme, model and pin.
     await user.click(within(card(container, "Pip")).getByRole("button", { name: "Open Project notes with Pip" }));
     expect(screen.getByRole("button", { name: /Computers for Pip, Pip chooses per task/ })).toBeTruthy();
-    expect(card(container, "Pip").style.getPropertyValue("--bot-accent")).toBe("#17A673");
+    expect(card(container, "Pip").style.getPropertyValue("--bot-accent")).toBe("#05CA47");
     await user.click(screen.getByRole("button", { name: "Settings" }));
     await user.click(within(dialog("Settings")).getByRole("button", { name: /Model/ }));
     sheet = dialog("Settings");

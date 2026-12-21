@@ -192,14 +192,14 @@ nav button,
   color: var(--wordmark-tiny, var(--ink));
 }
 .wordmarkBots {
-  color: var(--wordmark-bots, #17a673);
+  color: var(--wordmark-bots, #00822b);
   font-weight: 800;
 }
 /* Dark surfaces switch to white "tiny" and electric emerald "bots". */
 [data-scheme="dark"] .wordmark,
 .wordmark.onDark {
   --wordmark-tiny: #ffffff;
-  --wordmark-bots: #00d64b;
+  --wordmark-bots: #00e04b;
 }
 .identity small {
   margin-top: 4px;
@@ -933,6 +933,10 @@ header {
 }
 .stateMascotPose {
   background: #1a1a1a;
+}
+.stateMascotPose img {
+  object-fit: contain;
+  object-position: 50% 50%;
 }
 /* A theme portrait is a square frame with the state pill underneath, so the
  * whole head, ears, goggles and headphones stay visible and the pill never
@@ -2037,8 +2041,23 @@ body {
 }
 .appRoot {
   box-sizing: border-box;
+  --accent-ink: var(--accent);
+  --accent-bright: var(--accent);
+  --on-accent: var(--ink);
+}
+.appRoot[data-theme="mint-deep"] {
+  --accent-ink: var(--tinybots-green-deep, #00822B);
+  --accent-bright: var(--tinybots-green-bright, #00E04B);
+}
+.appRoot[data-theme="obsidian"] {
+  --accent-ink: var(--ink);
+  --accent-bright: #a7b2bc;
 }
 
+/* Dark activity cards use the bright companion so text and bars pop. */
+.appRoot[data-theme="mint-deep"] .activity {
+  --accent: var(--accent-bright);
+}
 /* The Obsidian accent is ink, so the dark activity card uses a readable slate. */
 .appRoot[data-theme="obsidian"] .activity {
   --accent: #a7b2bc;
@@ -2300,7 +2319,7 @@ h6.mdHeading {
   font-size: 14px;
 }
 .markdown a {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -2584,7 +2603,7 @@ ol.mdList {
   font-weight: 650;
 }
 .approvalState.approved {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .approvalState.denied,
 .approvalState.cancelled,
@@ -2628,7 +2647,7 @@ ol.mdList {
   align-self: flex-start;
   border: 0;
   background: none;
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   font: inherit;
   font-weight: 700;
   font-size: 12px;

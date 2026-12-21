@@ -8,7 +8,7 @@ describe("@tinybots/web Card Studio & json-render configuration", () => {
   it("defines the exact Card Studio design tokens", () => {
     expect(CARD_STUDIO_TOKENS).toEqual({
       obsidian: "#1D2228",
-      mintDeep: "#17A673",
+      mintDeep: "#05CA47",
       apricot: "#F6A35D",
       citron: "#C0D956",
       honey: "#E8BE47",
@@ -17,7 +17,7 @@ describe("@tinybots/web Card Studio & json-render configuration", () => {
       frost: "#F3F5F7",
       tinyGrey: "#6E7781",
     });
-    expect(BOT_THEMES[0]?.hex).toBe("#17A673");
+    expect(BOT_THEMES[0]?.hex).toBe("#05CA47");
     expect(BOT_THEMES.at(-1)).toMatchObject({
       id: "obsidian",
       hex: "#1D2228",

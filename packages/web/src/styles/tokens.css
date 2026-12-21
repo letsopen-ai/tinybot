@@ -1,8 +1,16 @@
 /* Card Studio visual baseline tokens (design addendum 2026-12-16) */
 :root {
+  /* Brand green family, sampled from the Obsidian Black app icon (#05CA47).
+   * Vivid green fills use dark ink; the deep and bright companions keep the
+   * exact hue while clearing WCAG AA on light and dark text surfaces. */
+  --tinybots-green: #05CA47;
+  --tinybots-green-bright: #00E04B;
+  --tinybots-green-deep: #00822B;
+  --tinybots-on-green: #0A110C;
+
   /* Bot theme palette */
   --tinybot-obsidian: #1D2228;
-  --tinybot-mint-deep: #17A673;
+  --tinybot-mint-deep: #05CA47;
   --tinybot-apricot: #F6A35D;
   --tinybot-citron: #C0D956;
   --tinybot-honey: #E8BE47;
@@ -16,6 +24,7 @@
 
   /* Active theme aliases */
   --accent: var(--tinybot-mint-deep);
+  --on-accent: var(--tinybots-on-green);
   --ink: var(--tinybot-ink);
   --paper: var(--tinybot-paper);
   --frost: var(--tinybot-frost);
