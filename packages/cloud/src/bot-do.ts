@@ -500,6 +500,14 @@ export class BotDO extends DurableObject<Env> {
       }) => this.#recordAsyncJob(input),
       clearAsyncJob: (callId: string) => this.#clearAsyncJob(callId),
       listAsyncJobs: (runId: string) => this.#listAsyncJobs(runId),
+      listAllAsyncJobs: () => this.#listAllAsyncJobs(),
+      afterAsyncDispatch: async () => {
+        const raw = this.#getKv("test_after_async_dispatch_delay_ms");
+        const ms = raw ? Number(raw) : NaN;
+        if (Number.isFinite(ms) && ms > 0) {
+          await new Promise((resolve) => setTimeout(resolve, ms));
+        }
+      },
       longJobDeadlineMs: () => {
         const raw = this.#getKv("test_long_job_deadline_ms");
         const value = raw ? Number(raw) : NaN;
@@ -1023,6 +1031,7 @@ export class BotDO extends DurableObject<Env> {
         });
         this.#registry.install(connectorSetup.extension);
       }
+      this.#broker.restoreAsyncReservations();
     } catch {
       // Recovery continues; computer and connector tools fail closed if unavailable.
     }
@@ -1321,6 +1330,7 @@ export class BotDO extends DurableObject<Env> {
 
   #clearAsyncJob(callId: string): void {
     this.ctx.storage.sql.exec("DELETE FROM bot_async_jobs WHERE call_id = ?", callId);
+    this.#broker.releaseAsyncJobReservation(callId);
   }
 
   #listAsyncJobs(runId: string): Array<{
@@ -1341,8 +1351,32 @@ export class BotDO extends DurableObject<Env> {
       }));
   }
 
-  #clearRunAsyncJobs(runId: string): void {
-    this.ctx.storage.sql.exec("DELETE FROM bot_async_jobs WHERE run_id = ?", runId);
+  #listAllAsyncJobs(): Array<{
+    runId: string;
+    callId: string;
+    machineId: string;
+    toolName: string;
+  }> {
+    return this.ctx.storage.sql
+      .exec<AsyncJobRow>("SELECT * FROM bot_async_jobs ORDER BY created_at ASC")
+      .toArray()
+      .map((row) => ({
+        runId: row.run_id,
+        callId: row.call_id,
+        machineId: row.machine_id,
+        toolName: row.tool_name,
+      }));
+  }
+
+  async #settleRunAsyncJobs(runId: string): Promise<void> {
+    for (const job of this.#listAsyncJobs(runId)) {
+      try {
+        await this.#hub().ackMachineCallResult(job.callId);
+      } catch {
+        continue;
+      }
+      this.#clearAsyncJob(job.callId);
+    }
   }
 
   async #cancelRemainingAsyncJobs(runId: string): Promise<void> {
@@ -1354,8 +1388,8 @@ export class BotDO extends DurableObject<Env> {
       await this.#hub()
         .ackMachineCallResult(job.callId)
         .catch(() => undefined);
+      this.#clearAsyncJob(job.callId);
     }
-    this.#clearRunAsyncJobs(runId);
   }
 
   /** After a Bot DO restart, pull any parked job results the Hub already stored. */
@@ -1372,10 +1406,10 @@ export class BotDO extends DurableObject<Env> {
       }
       const run = this.#runRow(job.run_id);
       if (!run || !ACTIVE_STATUSES.includes(`'${run.status}'`)) {
-        this.#clearAsyncJob(job.call_id);
         if (result) {
           await this.#hub().ackMachineCallResult(job.call_id).catch(() => undefined);
         }
+        this.#clearAsyncJob(job.call_id);
         continue;
       }
       if (!result) continue;
@@ -1390,11 +1424,11 @@ export class BotDO extends DurableObject<Env> {
       } catch {
         outcome = "closed";
       }
-      if (outcome === "closed" || outcome === "duplicate") {
+      // A duplicate means the wake signal is already queued for the task; keep
+      // the row so a later missing-row delivery cannot ack the unconsumed result.
+      if (outcome === "closed" || outcome === "not_found") {
+        await this.#hub().ackMachineCallResult(job.call_id).catch(() => undefined);
         this.#clearAsyncJob(job.call_id);
-        if (outcome === "closed") {
-          await this.#hub().ackMachineCallResult(job.call_id).catch(() => undefined);
-        }
       }
     }
   }
@@ -1405,7 +1439,11 @@ export class BotDO extends DurableObject<Env> {
     const row = this.ctx.storage.sql
       .exec<AsyncJobRow>("SELECT * FROM bot_async_jobs WHERE call_id = ?", callId)
       .toArray()[0];
-    if (!row) return "not_found";
+    if (!row) {
+      this.#broker.releaseAsyncJobReservation(callId);
+      await this.#hub().ackMachineCallResult(callId).catch(() => undefined);
+      return "not_found";
+    }
     let outcome: string;
     try {
       outcome = await this.pi.signal(
@@ -1417,11 +1455,11 @@ export class BotDO extends DurableObject<Env> {
     } catch {
       outcome = "closed";
     }
-    if (outcome === "closed" || outcome === "duplicate" || outcome === "not_found") {
+    // Keep the row on duplicate: the wake signal is already queued and the
+    // task still has to consume the stored result.
+    if (outcome === "closed" || outcome === "not_found") {
+      await this.#hub().ackMachineCallResult(callId).catch(() => undefined);
       this.#clearAsyncJob(callId);
-      if (outcome !== "duplicate") {
-        await this.#hub().ackMachineCallResult(callId).catch(() => undefined);
-      }
     }
     return outcome;
   }
@@ -1489,6 +1527,11 @@ export class BotDO extends DurableObject<Env> {
     else this.#setKv("test_long_job_deadline_ms", String(Math.max(1, Math.floor(deadlineMs))));
     if (graceMs === null) this.#deleteKv("test_async_job_grace_ms");
     else this.#setKv("test_async_job_grace_ms", String(Math.max(0, Math.floor(graceMs))));
+  }
+
+  setAfterAsyncDispatchDelayForTests(ms: number | null): void {
+    if (ms === null) this.#deleteKv("test_after_async_dispatch_delay_ms");
+    else this.#setKv("test_after_async_dispatch_delay_ms", String(Math.max(0, Math.floor(ms))));
   }
 
   #buildRunCaps(
@@ -3416,7 +3459,7 @@ export class BotDO extends DurableObject<Env> {
           this.#ceilingTimers.delete(run.id);
         }
         await this.#broker.endRun(run.id).catch(() => undefined);
-        this.#clearRunAsyncJobs(run.id);
+        await this.#settleRunAsyncJobs(run.id).catch(() => undefined);
         this.#runImages.clearRun(run.id);
         this.#connectors.endRun(run.id);
         this.#runTokens.delete(run.id);

@@ -80,6 +80,14 @@ export interface ToolDeps extends RoutineToolDeps {
     machineId: string;
     toolName: string;
   }>;
+  listAllAsyncJobs?(): Array<{
+    runId: string;
+    callId: string;
+    machineId: string;
+    toolName: string;
+  }>;
+  /** Test-only delay after a long-job dispatch and before parking. */
+  afterAsyncDispatch?: () => Promise<void>;
   /** Test-only override for long node job deadlines. */
   longJobDeadlineMs?: () => number | null;
   /** Extra time after a long job deadline before the parked tool wakes itself. */
@@ -478,6 +486,8 @@ const soulProposeTool = (deps: ToolDeps): ToolRegistration =>
         });
         return { isError: true, output: [{ type: "text", text }] };
       }
+      const ceiling = await ceilingBlock(deps, run, "soul_propose", api.callId);
+      if (ceiling) return ceiling;
       deps.recordToolCall({
         runId: run.id,
         callId: api.callId,
