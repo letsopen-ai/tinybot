@@ -4,12 +4,13 @@ import type { ApiPushSubscription } from "@tinybots/protocol";
 export interface PushTarget {
   botId: string;
   sessionId: string;
-  approvalId: string;
+  approvalId?: string;
 }
 
 // Kept from the pre-rebrand build so a service worker that was cached before
 // the upgrade can still hand a notification click to the new page.
 export const PUSH_MESSAGE_TYPE = "tinybot:open-approval";
+export const RUN_MESSAGE_TYPE = "tinybot:open-chat";
 
 export function approvalNotificationTag(approvalId: string): string {
   return `approval-${approvalId}`;
@@ -26,8 +27,8 @@ export function readPushTargetFromSearch(search: string): PushTarget | null {
   const botId = readString(params, "bot");
   const sessionId = readString(params, "session");
   const approvalId = readString(params, "approval");
-  if (!botId || !sessionId || !approvalId) return null;
-  return { botId, sessionId, approvalId };
+  if (!botId || !sessionId) return null;
+  return approvalId ? { botId, sessionId, approvalId } : { botId, sessionId };
 }
 
 /** The URL a service worker opens when the app is closed. */
@@ -35,7 +36,7 @@ export function pushTargetUrl(target: PushTarget, origin: string): string {
   const url = new URL("/", origin);
   url.searchParams.set("bot", target.botId);
   url.searchParams.set("session", target.sessionId);
-  url.searchParams.set("approval", target.approvalId);
+  if (target.approvalId) url.searchParams.set("approval", target.approvalId);
   return url.toString();
 }
 
@@ -43,20 +44,22 @@ export function pushTargetUrl(target: PushTarget, origin: string): string {
 export function parsePushTargetMessage(value: unknown): PushTarget | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
-  if (record.type !== PUSH_MESSAGE_TYPE) return null;
+  if (record.type !== PUSH_MESSAGE_TYPE && record.type !== RUN_MESSAGE_TYPE) return null;
   const target = record.target;
   if (!target || typeof target !== "object" || Array.isArray(target)) return null;
   const fields = target as Record<string, unknown>;
   if (
     typeof fields.botId !== "string" ||
     typeof fields.sessionId !== "string" ||
-    typeof fields.approvalId !== "string" ||
     !fields.botId ||
-    !fields.sessionId ||
-    !fields.approvalId
+    !fields.sessionId
   ) {
     return null;
   }
+  if (fields.approvalId === undefined) {
+    return { botId: fields.botId, sessionId: fields.sessionId };
+  }
+  if (typeof fields.approvalId !== "string" || !fields.approvalId) return null;
   return {
     botId: fields.botId,
     sessionId: fields.sessionId,

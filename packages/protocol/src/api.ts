@@ -54,6 +54,7 @@ export type ApiBlockedReason =
   | "endpoint_unreachable"
   | "key_rejected"
   | "bot_busy"
+  | "daily_limit"
   | "invalid_request";
 
 /**
@@ -82,6 +83,14 @@ export interface ApiBot {
   modelId: string | null;
   autoMemory: boolean;
   pinnedMachineId: string | null;
+  /** Per-run turn ceiling; absent/null uses the default (50 chat, 20 routine). */
+  maxTurns?: number | null;
+  /** Per-run token ceiling; absent/null uses the default (250,000 for routines, none for chats). */
+  runTokenLimit?: number | null;
+  /** Per-run cost ceiling in USD; absent/null uses the default ($2 for routines when prices are set). */
+  runMoneyLimitUsd?: number | null;
+  /** Whether the default routine run caps apply. Default true. */
+  routineCaps?: boolean;
   createdAt: number;
   updatedAt: number;
   /** Only on a single-bot response. */
@@ -155,6 +164,8 @@ export interface ApiRun {
   updatedAt: number;
   /** Text streamed so far for an active run, included with history. */
   streamText?: string;
+  /** True while the model request is backing off between retries. */
+  retrying?: boolean;
 }
 
 export interface ApiHistory {
@@ -216,6 +227,7 @@ export const API_EVENT_TYPES = [
   "run.image",
   "run.paused",
   "run.resumed",
+  "run.retrying",
   "run.finished",
   "run.blocked",
   "connection.status",
@@ -250,6 +262,8 @@ export type ApiEvent =
       sessionId: string;
       runId: string;
       text: string;
+      /** Replaces the streamed text so far (for example after a model retry). */
+      replace?: boolean;
     })
   | (ApiEventBase & {
       type: "run.tool";
@@ -275,6 +289,12 @@ export type ApiEvent =
       type: "run.resumed";
       sessionId: string;
       runId: string;
+    })
+  | (ApiEventBase & {
+      type: "run.retrying";
+      sessionId: string;
+      runId: string;
+      retrying: boolean;
     })
   | (ApiEventBase & {
       type: "run.finished";

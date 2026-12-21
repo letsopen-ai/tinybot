@@ -624,6 +624,93 @@ describe("approval push delivery", () => {
     expect(fake.calls).toHaveLength(1);
   });
 
+  it("pushes a short routine finish notification that opens the chat, unless turned off", async () => {
+    const stub = hubStub("push-run-outcome");
+    const bot = await createBot(stub, "Sunny");
+    const device = await createDevice(stub, "phone");
+    const keys = await makeSubscription("https://push.example.test/run-outcome");
+    await stub.savePushSubscription(device.id, keys.subscription, ORIGIN);
+    const fake = new FakePushService();
+    setPushFetchForTests(fake.fetch);
+
+    await stub.notifyRunOutcome({
+      botId: bot.id,
+      sessionId: "sess_routine_1",
+      runId: "run_routine_1",
+      origin: "routine",
+      outcome: "finished",
+    });
+    await waitUntil(async () => fake.calls.length === 1);
+    const payload = JSON.parse(await decryptPushBody(fake.calls[0]!.body, keys)) as {
+      title: string;
+      body: string;
+      tag: string;
+      data: Record<string, string>;
+    };
+    expect(payload).toEqual({
+      title: "Sunny finished",
+      body: "Your routine finished. Tap to open the chat.",
+      tag: "run-run_routine_1",
+      data: {
+        type: "run",
+        botId: bot.id,
+        sessionId: "sess_routine_1",
+      },
+    });
+    expect(payload.title.length).toBeLessThan(80);
+    expect(payload.body.length).toBeLessThan(120);
+    expect(fake.calls[0]!.headers.get("urgency")).toBe("normal");
+
+    await stub.setRunNotifications(false);
+    await stub.notifyRunOutcome({
+      botId: bot.id,
+      sessionId: "sess_routine_1",
+      runId: "run_routine_2",
+      origin: "routine",
+      outcome: "failed",
+    });
+    await sleep(80);
+    expect(fake.calls).toHaveLength(1);
+  });
+
+  it("sends a run outcome at most once per run and outcome across a restart", async () => {
+    const name = "push-run-idempotent";
+    const stub = hubStub(name);
+    const bot = await createBot(stub, "Sunny");
+    const device = await createDevice(stub, "phone");
+    const keys = await makeSubscription("https://push.example.test/run-idempotent");
+    await stub.savePushSubscription(device.id, keys.subscription, ORIGIN);
+    const fake = new FakePushService();
+    setPushFetchForTests(fake.fetch);
+
+    const input = {
+      botId: bot.id,
+      sessionId: "sess_idem",
+      runId: "run_idem_1",
+      origin: "routine" as const,
+      outcome: "finished" as const,
+    };
+    await stub.notifyRunOutcome(input);
+    await waitUntil(async () => fake.calls.length === 1);
+
+    const restarted = await restartHub(stub, name);
+    await restarted.notifyRunOutcome(input);
+    await sleep(80);
+    expect(fake.calls).toHaveLength(1);
+
+    await restarted.notifyRunOutcome({
+      ...input,
+      runId: "run_idem_2",
+    });
+    await waitUntil(async () => fake.calls.length === 2);
+    await restarted.notifyRunOutcome({
+      ...input,
+      runId: "run_idem_2",
+      outcome: "failed",
+    });
+    await waitUntil(async () => fake.calls.length === 3);
+  });
+
   it("uses the same approval path for a routine run", async () => {
     const stub = hubStub("push-routine");
     const bot = await createBot(stub);

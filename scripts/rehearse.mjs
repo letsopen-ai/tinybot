@@ -711,7 +711,7 @@ async function main() {
     await openSettings();
     await page.clickByText("Notifications", { exact: false });
     await page.waitFor(
-      `document.body.innerText.includes(${JSON.stringify(expected)}) && document.body.innerText.includes('A notification says which bot needs approval')`,
+      `document.body.innerText.includes(${JSON.stringify(expected)}) && document.body.innerText.includes('Approval, finish and failure notifications name the bot')`,
       { label: `notifications screen (${expected})`, timeout: 15000 },
     );
     await sleep(150);
@@ -755,6 +755,17 @@ async function main() {
     await page.waitFor("!!document.getElementById('composer')", { label: "app after notification subscription" });
     await openNotifications("On for this device");
     await shot("23-notifications-on");
+    await page.clickByAria("Routine and long-chat alerts");
+    await page.waitFor("document.body.innerText.includes('Finish and failure alerts are off')", {
+      label: "run notification switch off",
+    });
+    await shot("23b-notifications-run-alerts-off");
+    const pushOff = await api("/api/push");
+    assert(pushOff.data.runNotifications === false, "run notifications setting should be off");
+    await page.clickByAria("Routine and long-chat alerts");
+    await page.waitFor("document.body.innerText.includes('Notify when a routine finishes')", {
+      label: "run notification switch on",
+    });
     await page.send(
       "Page.removeScriptToEvaluateOnNewDocument",
       { identifier: injected.identifier },
@@ -1451,6 +1462,9 @@ async function main() {
       "pass",
       "Pause then Resume held and finished a running command; Stop cancelled a running command, killed its process and left a stopped receipt (Resume is only offered for Paused runs per PRD)",
     );
+    // The stopped run never asked for its queued second turn; clear it before
+    // the next scenario so the scripted model starts from a clean queue.
+    modelServer.reset();
 
     // ---- Step 6: stop node -> offline message; start node -> reconnects itself ----
     node.child.kill("SIGKILL");
@@ -1546,6 +1560,110 @@ async function main() {
       "routine tokens should appear in usage",
     );
     await shot("09-routine-usage");
+    await page.clickByText("Tokens", { exact: true });
+    await page.fillByAria("Daily limit amount", "99000000");
+    await page.clickByAria("Hard stop at the daily limit");
+    await page.evaluate(
+      "document.querySelector('[aria-label=\"Hard stop at the daily limit\"]')?.scrollIntoView({ block: 'center' })",
+    );
+    await sleep(120);
+    if (SCREENSHOTS_DIR) {
+      await page.setViewport(1280, 900, false);
+      await page.evaluate(
+        "document.querySelector('[aria-label=\"Hard stop at the daily limit\"]')?.scrollIntoView({ block: 'center' })",
+      );
+      await sleep(120);
+      await page.screenshot(path.join(SCREENSHOTS_DIR, "09c-usage-hardstop-desktop.png"));
+      await page.setViewport(390, 844, true);
+      await page.evaluate(
+        "document.querySelector('[aria-label=\"Hard stop at the daily limit\"]')?.scrollIntoView({ block: 'center' })",
+      );
+      await sleep(200);
+      await page.screenshot(path.join(SCREENSHOTS_DIR, "09c-usage-hardstop-phone.png"));
+      await page.setViewport(1280, 900, false);
+      await sleep(120);
+    }
+    await page.clickByText("Save usage settings", { exact: true });
+    await page.waitFor("document.body.innerText.includes('Usage settings saved.')", {
+      label: "usage hard stop saved",
+    });
+    const usageHardStop = await api("/api/usage?timeZone=UTC");
+    assert(
+      usageHardStop.data.usage.settings.hardStop === true,
+      "the daily hard stop switch should save",
+    );
+    await closeModal();
+    await openSettings();
+    await page.clickByText("Limits", { exact: false });
+    await page.waitFor("document.body.innerText.includes('Save limits')", {
+      label: "limits screen",
+    });
+    await shot("09b-limits");
+    await page.fillByAria("Turn limit", "60");
+    await page.clickByText("Save limits", { exact: true });
+    await page.waitFor("document.body.innerText.includes('Limits saved.')", {
+      label: "limits saved",
+    });
+    const botsAfterLimits = await api("/api/bots");
+    const savedBot = botsAfterLimits.data.bots.find((bot) => bot.id === routine.botId);
+    assert(savedBot?.maxTurns === 60, "the bot turn limit should save from Settings");
+    await closeModal();
+    await page.clickByAria(`New chat with ${BOT_NAME}`);
+    await page.waitFor("!document.querySelector('[aria-label=\"Task progress\"]')", {
+      label: "idle before retry check",
+    });
+    modelServer.queue([
+      { kind: "error", status: 429, message: "429 Too Many Requests: fake rate limit" },
+      { kind: "error", status: 503, message: "503 Service Unavailable" },
+      { kind: "text", text: "Recovered after retry." },
+    ]);
+    await sendMessage("Retry the rehearsal check.");
+    await page.waitFor("document.body.innerText.includes('Retrying…')", {
+      label: "retrying run state",
+      timeout: 5000,
+    });
+    if (SCREENSHOTS_DIR) {
+      await page.setViewport(1280, 900, false);
+      await page.screenshot(path.join(SCREENSHOTS_DIR, "09d-retrying-desktop.png"));
+      await page.setViewport(390, 844, true);
+      await page.screenshot(path.join(SCREENSHOTS_DIR, "09d-retrying-phone.png"));
+      await page.setViewport(1280, 900, false);
+    }
+    await waitReply("Recovered after retry.", 20000);
+    record("7b", "pass", "retry state shown and a transient model error recovered");
+    const capped = await api(`/api/bots/${routine.botId}`, {
+      method: "PATCH",
+      body: { runTokenLimit: 1 },
+    });
+    assert(capped.status === 200, "setting a small per-run token cap should work");
+    modelServer.queue([
+      { kind: "toolCall", name: "current_time", args: {}, id: "call_ceiling_1" },
+      { kind: "text", text: "This answer must not appear after a ceiling." },
+    ]);
+    await sendMessage("Hit the run ceiling.");
+    await page.waitFor(
+      "document.getElementById('thread')?.innerText.includes('per-run token limit (1 tokens)') && !document.querySelector('[aria-label=\"Task progress\"]')",
+      { label: "run ceiling message in chat", timeout: 15000 },
+    );
+    assert(
+      !(await threadText()).includes("This answer must not appear after a ceiling."),
+      "a ceiling must end the run before the next model answer",
+    );
+    if (SCREENSHOTS_DIR) {
+      await page.setViewport(1280, 900, false);
+      await page.screenshot(path.join(SCREENSHOTS_DIR, "09e-run-ceiling-desktop.png"));
+      await page.setViewport(390, 844, true);
+      await page.screenshot(path.join(SCREENSHOTS_DIR, "09e-run-ceiling-phone.png"));
+      await page.setViewport(1280, 900, false);
+    }
+    const cleared = await api(`/api/bots/${routine.botId}`, {
+      method: "PATCH",
+      body: { runTokenLimit: null },
+    });
+    assert(cleared.status === 200, "clearing the per-run token cap should work");
+    record("7c", "pass", "a per-run token ceiling stopped the run with a clear chat message");
+    // The capped run never asked for its queued second turn.
+    modelServer.reset();
     // Give the routine chat a long title so the sidebar clamp is exercised.
     const renamed = await api(
       `/api/bots/${routine.botId}/sessions/${routine.sessionId}`,

@@ -22,6 +22,8 @@ export interface ApiPushConfig {
   deviceSubscribed: boolean;
   /** Subscriptions for the owner across every signed-in device. */
   subscriptions: number;
+  /** Whether routine and long-chat finish/failure notifications are on. */
+  runNotifications?: boolean;
 }
 
 export interface ApiPushSubscriptionResult {

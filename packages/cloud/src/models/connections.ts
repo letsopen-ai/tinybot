@@ -191,6 +191,11 @@ const BLOCKED_COPY: Record<ApiBlocked["reason"], { message: string; recovery: st
     message: "This bot is already running a task. Stop it or wait for it to finish.",
     recovery: "Open the running session",
   },
+  daily_limit: {
+    message:
+      "You reached today's daily limit and the hard stop is on. Raise or turn off the hard stop in Usage, then send again.",
+    recovery: "Open Usage",
+  },
   invalid_request: {
     message: "The request could not be started.",
     recovery: "Try again",

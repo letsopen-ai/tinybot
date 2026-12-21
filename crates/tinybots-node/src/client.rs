@@ -1,6 +1,7 @@
 //! Outbound WSS desktop node client implementing design v7 §6.1–§6.7:
 //! Ed25519 challenge-response, strict protocol gate, policy gate at execution
-//! time, 10-minute `call_id` dedup, static idle/active heartbeats, exponential
+//! time, 45-minute `call_id` dedup (outliving long jobs), static idle/active
+//! heartbeats, exponential
 //! reconnect backoff with jitter, revocation handling and local JSONL auditing.
 
 use std::collections::{BTreeMap, HashMap};

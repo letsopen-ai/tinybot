@@ -71,6 +71,12 @@ export async function handleUsageApi(
           ? null
           : (body.dailyLimit as ApiUsageSettingsPatch["dailyLimit"]);
     }
+    if (Object.hasOwn(body, "hardStop")) {
+      if (typeof body.hardStop !== "boolean") {
+        throw new HubError("invalid_setting", "hardStop must be true or false");
+      }
+      patch.hardStop = body.hardStop;
+    }
     if (body.prices !== undefined) {
       patch.prices = body.prices as ApiUsageSettingsPatch["prices"];
     }

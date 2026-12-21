@@ -92,6 +92,17 @@ export interface AppActions {
   setTheme(botId: string, theme: ThemeId): void;
   selectModel(botId: string, connectionId: CloudConnectionId): boolean;
   setAutoMemory(botId: string, enabled: boolean): void;
+  updateBotLimits(
+    botId: string,
+    patch: {
+      maxTurns?: number | null;
+      runTokenLimit?: number | null;
+      runMoneyLimitUsd?: number | null;
+      routineCaps?: boolean;
+    },
+  ): Promise<string | null>;
+  setRunNotifications(enabled: boolean): Promise<string | null>;
+  setSessionPresence(botId: string, sessionId: string, viewing: boolean): void;
   setDelegateToCodex(botId: string, enabled: boolean): void;
   undoMemory(memoryId: string): void;
   restoreMemory(memoryId: string): void;
@@ -218,7 +229,7 @@ export interface AppActions {
   openApprovalTarget(target: {
     botId: string;
     sessionId: string;
-    approvalId: string;
+    approvalId?: string;
   }): void;
 }
 
@@ -839,6 +850,28 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
         const bot = draft.bots.find((candidate) => candidate.id === botId);
         if (bot) bot.autoMemory = enabled;
       });
+    },
+
+    updateBotLimits(botId, patch) {
+      setState((draft) => {
+        const bot = draft.bots.find((candidate) => candidate.id === botId);
+        if (!bot) return;
+        if (patch.maxTurns !== undefined) bot.maxTurns = patch.maxTurns;
+        if (patch.runTokenLimit !== undefined) bot.runTokenLimit = patch.runTokenLimit;
+        if (patch.runMoneyLimitUsd !== undefined) {
+          bot.runMoneyLimitUsd = patch.runMoneyLimitUsd;
+        }
+        if (patch.routineCaps !== undefined) bot.routineCaps = patch.routineCaps;
+      });
+      return Promise.resolve(null);
+    },
+
+    setRunNotifications() {
+      return Promise.resolve("Notifications are available in the live app.");
+    },
+
+    setSessionPresence() {
+      // Presence is only sent in the live app.
     },
 
     setDelegateToCodex(botId, enabled) {

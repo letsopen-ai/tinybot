@@ -239,6 +239,7 @@ function usageSummary(overrides: Partial<ApiUsageSummary> = {}): ApiUsageSummary
     settings: {
       timeZone: "UTC",
       dailyLimit: { kind: "tokens", amount: 1000 },
+      hardStop: false,
       prices: { custom_openai: { inputPerMillion: 1, outputPerMillion: 2 } },
     },
     today: { from: 0, to: 1, ...totals },
@@ -549,6 +550,7 @@ describe("live usage and export screens", () => {
     const saveCall = server.calls.find((call) => call.method === "saveUsageSettings")!;
     expect(saveCall.args[0]).toEqual({
       dailyLimit: { kind: "tokens", amount: 2000 },
+      hardStop: false,
       prices: { custom_openai: { inputPerMillion: 1, outputPerMillion: 2 } },
     });
   });
@@ -559,7 +561,7 @@ describe("live usage and export screens", () => {
     const totals = emptyTotals({ inputTokens: 10, totalTokens: 10, recordCount: 1 });
     server.usage = usageSummary({
       timeZone: browserZone,
-      settings: { timeZone: browserZone, dailyLimit: null, prices: {} },
+      settings: { timeZone: browserZone, dailyLimit: null, hardStop: false, prices: {} },
       today: { from: 0, to: 1, ...totals },
       last7: { from: 0, to: 2, ...totals },
       last30: { from: 0, to: 3, ...totals },
@@ -582,6 +584,46 @@ describe("live usage and export screens", () => {
     expect((await within(sheet).findAllByText(/Cost: no reported or set price/)).length).toBeGreaterThan(0);
     expect((within(sheet).getByRole("button", { name: "Money" }) as HTMLButtonElement).disabled).toBe(true);
     expect(within(sheet).getByText(/Set a price per million input and output tokens/)).toBeTruthy();
+  });
+
+  it("turns the daily hard stop on explicitly, off by default", async () => {
+    const { server } = serverWithBot();
+    const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    const totals = emptyTotals({ inputTokens: 10, totalTokens: 10, recordCount: 1 });
+    server.usage = usageSummary({
+      timeZone: browserZone,
+      settings: {
+        timeZone: browserZone,
+        dailyLimit: { kind: "tokens", amount: 1000 },
+        hardStop: false,
+        prices: {},
+      },
+      today: { from: 0, to: 1, ...totals },
+      last7: { from: 0, to: 2, ...totals },
+      last30: { from: 0, to: 3, ...totals },
+      bots: [],
+      notices: [],
+    });
+    const { user } = renderLive(server);
+    await waitReady();
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.click(within(dialog("Settings")).getByRole("button", { name: /Usage/ }));
+    const sheet = dialog("Usage");
+    const toggle = await within(sheet).findByRole("switch", {
+      name: "Hard stop at the daily limit",
+    });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(within(sheet).getByText(/Off by default: the daily limit only shows a notice/)).toBeTruthy();
+    await user.click(toggle);
+    expect(
+      within(sheet)
+        .getByRole("switch", { name: "Hard stop at the daily limit" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    await user.click(within(sheet).getByRole("button", { name: "Save usage settings" }));
+    await within(sheet).findByText("Usage settings saved.");
+    const saveCall = server.calls.find((call) => call.method === "saveUsageSettings")!;
+    expect(saveCall.args[0]).toMatchObject({ hardStop: true });
   });
 
   it("explains export contents and links directly to the zip download", async () => {

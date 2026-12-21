@@ -32,6 +32,13 @@ export const PauseSignal = defineSignal({
   schema: obj({ resume: bool() }),
 });
 
+/** Delivered when a parked long node job has a terminal result in the Hub. */
+export const AsyncJobSignal = defineSignal({
+  name: "tinybot.async_job",
+  version: 1,
+  schema: obj({ callId: str() }),
+});
+
 export interface ToolRun {
   id: string;
   sessionId: string;
@@ -60,6 +67,25 @@ export interface ToolDeps extends RoutineToolDeps {
   verifyRunToken(runId: string, toolName?: string): Promise<boolean>;
   parkTool(input: { runId: string; taskId: TaskId; callId: string; toolName: string }): void;
   clearParkedTool(callId: string): void;
+  recordAsyncJob(input: {
+    runId: string;
+    taskId: TaskId;
+    callId: string;
+    machineId: string;
+    toolName: string;
+  }): void;
+  clearAsyncJob(callId: string): void;
+  listAsyncJobs(runId: string): Array<{
+    callId: string;
+    machineId: string;
+    toolName: string;
+  }>;
+  /** Test-only override for long node job deadlines. */
+  longJobDeadlineMs?: () => number | null;
+  /** Extra time after a long job deadline before the parked tool wakes itself. */
+  asyncJobGraceMs?: () => number;
+  /** Returns a plain ceiling message and stops the run if the per-run cap was hit. */
+  checkCeiling(runId: string): Promise<string | null>;
   recordToolCall(input: {
     runId: string | null;
     callId: string;
@@ -122,6 +148,24 @@ export interface BotToolRegistry {
   readonly extension: Extension;
 }
 
+async function ceilingBlock(
+  deps: ToolDeps,
+  run: ToolRun,
+  toolName: string,
+  callId: string,
+): Promise<ToolExecutionResult | null> {
+  const reason = await deps.checkCeiling(run.id);
+  if (!reason) return null;
+  deps.recordToolCall({
+    runId: run.id,
+    callId,
+    toolName,
+    status: "error",
+    output: reason,
+  });
+  return { isError: true, output: [{ type: "text", text: reason }] };
+}
+
 const currentTimeTool = (deps: ToolDeps): ToolRegistration =>
   defineTool({
     name: "current_time",
@@ -181,6 +225,10 @@ const currentTimeTool = (deps: ToolDeps): ToolRegistration =>
           isError: true,
           output: [{ type: "text", text: "Run credential is missing or expired." }],
         };
+      }
+      if (run) {
+        const blocked = await ceilingBlock(deps, run, "current_time", api.callId);
+        if (blocked) return blocked;
       }
       deps.recordToolCall({
         runId,
@@ -285,6 +333,8 @@ const memorySaveTool = (deps: ToolDeps): ToolRegistration =>
         });
         return { isError: true, output: [{ type: "text", text }] };
       }
+      const ceiling = await ceilingBlock(deps, run, "memory_save", api.callId);
+      if (ceiling) return ceiling;
       deps.recordToolCall({
         runId,
         callId: api.callId,
@@ -357,6 +407,8 @@ const memoryForgetTool = (deps: ToolDeps): ToolRegistration =>
         });
         return { isError: true, output: [{ type: "text", text }] };
       }
+      const ceiling = await ceilingBlock(deps, run, "memory_forget", api.callId);
+      if (ceiling) return ceiling;
       deps.recordToolCall({
         runId,
         callId: api.callId,
@@ -529,6 +581,8 @@ const showImageTool = (deps: ToolDeps): ToolRegistration =>
         });
         return { isError: true, output: [{ type: "text", text }] };
       }
+      const ceiling = await ceilingBlock(deps, run, "show_image", api.callId);
+      if (ceiling) return ceiling;
       deps.recordToolCall({
         runId: run.id,
         callId: api.callId,

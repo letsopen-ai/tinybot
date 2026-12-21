@@ -28,7 +28,7 @@ export const USAGE_SETTINGS_KEY = "usage_settings";
 export interface StoredUsageSettings extends ApiUsageSettings {}
 
 export function defaultUsageSettings(): StoredUsageSettings {
-  return { timeZone: "UTC", dailyLimit: null, prices: {} };
+  return { timeZone: "UTC", dailyLimit: null, hardStop: false, prices: {} };
 }
 
 function normalizePrice(value: unknown, label: string): ApiUsagePrice {
@@ -82,6 +82,13 @@ export function normalizeUsageSettings(
   }
   const dailyLimit =
     raw.dailyLimit !== undefined ? normalizeLimit(raw.dailyLimit) : base.dailyLimit;
+  let hardStop = base.hardStop === true;
+  if (raw.hardStop !== undefined) {
+    if (typeof raw.hardStop !== "boolean") {
+      throw new HubError("invalid_setting", "hardStop must be true or false");
+    }
+    hardStop = raw.hardStop;
+  }
   let prices: ApiUsagePrices = { ...base.prices };
   if (raw.prices !== undefined) {
     if (!raw.prices || typeof raw.prices !== "object" || Array.isArray(raw.prices)) {
@@ -101,7 +108,7 @@ export function normalizeUsageSettings(
       "set a price per million tokens for a connection before using a daily money limit",
     );
   }
-  return { timeZone, dailyLimit, prices };
+  return { timeZone, dailyLimit, hardStop, prices };
 }
 
 export function mergeUsageSettings(
@@ -314,6 +321,58 @@ export function evaluateDailyLimit(
   return out;
 }
 
+export interface DailyLimitStatus {
+  hardStop: boolean;
+  limit: ApiUsageDailyLimit | null;
+  kind: ApiUsageDailyLimit["kind"] | null;
+  used: number;
+  limitAmount: number | null;
+  reached: boolean;
+  hasCost: boolean;
+  day: string;
+  timeZone: string;
+}
+
+/** The owner's local-day total against the optional daily limit. */
+export function dailyLimitStatus(
+  records: readonly UsageRecord[],
+  settings: ApiUsageSettings,
+  now: number,
+): DailyLimitStatus {
+  const window = localDayWindow(now, settings.timeZone);
+  const dayRecords = records.filter(
+    (record) => record.createdAt >= window.from && record.createdAt < window.to,
+  );
+  const totals = computeUsageTotals(dayRecords, settings.prices);
+  const limit = settings.dailyLimit;
+  if (!limit) {
+    return {
+      hardStop: settings.hardStop === true,
+      limit: null,
+      kind: null,
+      used: 0,
+      limitAmount: null,
+      reached: false,
+      hasCost: totals.hasCost,
+      day: window.day,
+      timeZone: settings.timeZone,
+    };
+  }
+  const used = limit.kind === "tokens" ? totals.totalTokens : totals.costUsd;
+  const evaluable = limit.kind !== "money" || totals.hasCost;
+  return {
+    hardStop: settings.hardStop === true,
+    limit,
+    kind: limit.kind,
+    used,
+    limitAmount: limit.amount,
+    reached: evaluable && used >= limit.amount,
+    hasCost: totals.hasCost,
+    day: window.day,
+    timeZone: settings.timeZone,
+  };
+}
+
 export function usageNoticeToApi(record: UsageNoticeRecord): ApiUsageNotice {
   return {
     id: record.id,
@@ -389,6 +448,7 @@ export function buildUsageSummary(input: {
     settings: {
       timeZone: input.settings.timeZone,
       dailyLimit: input.settings.dailyLimit,
+      hardStop: input.settings.hardStop === true,
       prices: input.settings.prices,
     },
     today,

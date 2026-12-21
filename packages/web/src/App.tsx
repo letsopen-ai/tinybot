@@ -1,6 +1,6 @@
 import { type CSSProperties, useEffect } from "react";
 import { AppStoreContext, useAppState, useAppStore } from "@/lib/AppContext";
-import { createAppStore, getActiveBot, type AppStore } from "@/lib/store";
+import { createAppStore, getActiveBot, getActiveSession, type AppStore } from "@/lib/store";
 import { getBotTheme, onAccentForTheme } from "@/lib/theme";
 import { Header } from "@/components/Header";
 import { Sidebar } from "@/components/Sidebar";
@@ -43,7 +43,8 @@ function UsageNotices() {
         <div className="usageNotice" role="status" key={notice.id}>
           <span>
             <b>Usage notice</b> Today reached {notice.level}% of your daily{" "}
-            {notice.kind === "tokens" ? "token" : "cost"} limit. Runs are never blocked.
+            {notice.kind === "tokens" ? "token" : "cost"} limit. Runs stop only when the
+            hard stop is on.
           </span>
           <button
             type="button"
@@ -60,6 +61,7 @@ function UsageNotices() {
 
 function AppView() {
   const state = useAppState();
+  const store = useAppStore();
   const bot = getActiveBot(state);
   const theme = getBotTheme(bot.theme);
   const style = {
@@ -75,6 +77,28 @@ function AppView() {
       `color-mix(in srgb, ${theme.hex} 14%, var(--paper))`,
     );
   }, [theme.hex]);
+
+  const session = getActiveSession(state);
+  const sessionId = session?.id ?? "";
+  useEffect(() => {
+    if (state.mode !== "live" || state.auth !== "ready" || !bot.id || !sessionId) return;
+    let visible = document.visibilityState === "visible";
+    const send = () => store.setSessionPresence(bot.id, sessionId, visible);
+    send();
+    const onVisibility = () => {
+      visible = document.visibilityState === "visible";
+      send();
+    };
+    const timer = window.setInterval(() => {
+      if (visible) send();
+    }, 30_000);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      store.setSessionPresence(bot.id, sessionId, false);
+    };
+  }, [store, state.mode, state.auth, bot.id, sessionId]);
 
   return (
     <div className="appRoot" style={style} data-bot={bot.id} data-theme={theme.id}>

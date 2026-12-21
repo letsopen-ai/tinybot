@@ -41,6 +41,15 @@ export interface RoutineSchedulerDeps {
   env: Env;
   storage: DurableObjectStorage;
   now(): number;
+  /** Best-effort push when a routine fails before or after starting. */
+  notifyOutcome?: (input: {
+    botId: string;
+    sessionId: string;
+    runId: string;
+    origin: "routine";
+    outcome: "failed";
+    reason?: string | null;
+  }) => void;
 }
 
 export interface RunRoutineNowResult {
@@ -67,12 +76,14 @@ export class RoutineScheduler {
   readonly #env: Env;
   readonly #storage: DurableObjectStorage;
   readonly #now: () => number;
+  readonly #notifyOutcome: RoutineSchedulerDeps["notifyOutcome"];
 
   constructor(deps: RoutineSchedulerDeps) {
     this.#store = deps.store;
     this.#env = deps.env;
     this.#storage = deps.storage;
     this.#now = deps.now;
+    this.#notifyOutcome = deps.notifyOutcome;
   }
 
   #botStub(botId: string): BotRoutineRpc {
@@ -157,6 +168,20 @@ export class RoutineScheduler {
       status,
       reason,
     });
+    if (status === "failed") {
+      try {
+        this.#notifyOutcome?.({
+          botId: routine.botId,
+          sessionId: routine.sessionId ?? "",
+          runId: `routine-${occurrenceKey}`,
+          origin: "routine",
+          outcome: "failed",
+          reason,
+        });
+      } catch {
+        // Notifications are best effort.
+      }
+    }
     return updated;
   }
 
@@ -536,6 +561,18 @@ export class RoutineScheduler {
         status: "failed",
         reason,
       });
+      try {
+        this.#notifyOutcome?.({
+          botId: routine.botId,
+          sessionId: routine.sessionId ?? "",
+          runId: `routine-${occurrenceKey}`,
+          origin: "routine",
+          outcome: "failed",
+          reason,
+        });
+      } catch {
+        // Notifications are best effort.
+      }
       return { started: false, routine: updated, reason };
     } catch (error) {
       const reason = shortReason(
@@ -561,6 +598,18 @@ export class RoutineScheduler {
         reason,
       });
       const updated = this.#store.getRoutine(routine.id) ?? routine;
+      try {
+        this.#notifyOutcome?.({
+          botId: routine.botId,
+          sessionId: routine.sessionId ?? "",
+          runId: `routine-${occurrenceKey}`,
+          origin: "routine",
+          outcome: "failed",
+          reason,
+        });
+      } catch {
+        // Notifications are best effort.
+      }
       return { started: false, routine: updated, reason };
     }
   }

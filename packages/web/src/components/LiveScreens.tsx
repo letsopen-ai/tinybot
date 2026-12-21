@@ -1909,6 +1909,12 @@ export function LiveSettingsScreen() {
         onPress={() => store.openScreen({ name: "model" })}
       />
       <SettingsRowLive
+        chrome="usage"
+        title="Limits"
+        sub="Turns, per-run caps and routine guards"
+        onPress={() => store.openScreen({ name: "limits" })}
+      />
+      <SettingsRowLive
         chrome="computers"
         title="Computers"
         sub={

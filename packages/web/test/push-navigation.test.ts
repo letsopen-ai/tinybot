@@ -132,6 +132,17 @@ describe("notification navigation", () => {
     expect(store.getState().activeBotId).toBe("bot_1");
   });
 
+  it("opens the right bot and chat from a finished-run notification", async () => {
+    const server = serverWithBot();
+    const store = createAppStore({ transport: server, storage: memoryStorage() });
+    stores.push(store);
+    await waitFor(() => store.getState().auth === "ready");
+    store.openApprovalTarget({ botId: "bot_1", sessionId: "sess_1" });
+    await waitFor(() => store.getState().openSessionByBot.bot_1 === "sess_1");
+    expect(store.getState().activeBotId).toBe("bot_1");
+    expect(store.getState().focusApprovalId).toBeNull();
+  });
+
   it("fetches a routine-created chat that this open window did not know yet", async () => {
     const server = serverWithBot();
     const store = createAppStore({ transport: server, storage: memoryStorage() });

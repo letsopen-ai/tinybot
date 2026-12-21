@@ -100,6 +100,7 @@ export function UsageScreen() {
 
   const [limitKind, setLimitKind] = useState<"none" | "tokens" | "money">("none");
   const [limitAmount, setLimitAmount] = useState("");
+  const [hardStop, setHardStop] = useState(false);
   const [priceInputs, setPriceInputs] = useState<Record<string, { input: string; output: string }>>(
     {},
   );
@@ -115,6 +116,7 @@ export function UsageScreen() {
     if (!settings) return;
     setLimitKind(settings.dailyLimit?.kind ?? "none");
     setLimitAmount(settings.dailyLimit ? String(settings.dailyLimit.amount) : "");
+    setHardStop(settings.hardStop === true);
     const next: Record<string, { input: string; output: string }> = {};
     for (const { kind } of CONNECTIONS) {
       const price = settings.prices[kind];
@@ -182,7 +184,7 @@ export function UsageScreen() {
     if (limitKind !== "none") {
       const amount = Number(limitAmount);
       if (!Number.isFinite(amount) || amount <= 0) {
-        setError("Enter a positive daily soft limit.");
+        setError("Enter a positive daily limit.");
         return;
       }
       if (limitKind === "money" && Object.keys(prices).length === 0) {
@@ -192,7 +194,11 @@ export function UsageScreen() {
       dailyLimit = { kind: limitKind, amount };
     }
     setBusy(true);
-    const failure = await store.saveUsageSettings({ dailyLimit, prices });
+    const failure = await store.saveUsageSettings({
+      dailyLimit,
+      hardStop: limitKind !== "none" && hardStop,
+      prices,
+    });
     setBusy(false);
     if (failure) {
       setError(failure);
@@ -260,10 +266,11 @@ export function UsageScreen() {
         </div>
       ))}
 
-      <h3>Daily soft limit</h3>
+      <h3>Daily limit</h3>
       <p>
-        Optional. tinybots shows a notice at 80% and 100% of the day’s limit. It never blocks a run.
-        A money limit uses reported charges or your prices below.
+        Optional. tinybots shows a notice at 80% and 100% of the day’s limit. By default it is a
+        soft notice and never blocks a run. A money limit uses reported charges or your prices
+        below.
       </p>
       <div className="choices" role="group" aria-label="Daily limit kind">
         {(
@@ -297,6 +304,26 @@ export function UsageScreen() {
             onChange={(event) => setLimitAmount(event.target.value)}
           />
         </label>
+      ) : null}
+      {limitKind !== "none" ? (
+        <button
+          type="button"
+          className="row"
+          role="switch"
+          aria-checked={hardStop}
+          aria-label="Hard stop at the daily limit"
+          onClick={() => setHardStop((current) => !current)}
+        >
+          <span className="grow">
+            <b>Hard stop at the daily limit</b>
+            <small>
+              {hardStop
+                ? "New runs and runs that cross the limit stop when the daily limit is reached."
+                : "Off by default: the daily limit only shows a notice."}
+            </small>
+          </span>
+          <span className="switch" />
+        </button>
       ) : null}
       {!moneyAllowed ? (
         <small className="usagePriceHint">
