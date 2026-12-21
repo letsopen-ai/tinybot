@@ -254,7 +254,7 @@ describe("ChatGPT device-code sign-in UI", () => {
     expect(within(cloud).getByRole("link", { name: "Open ChatGPT sign-in" }).getAttribute("href")).toBe(
       "https://auth.openai.com/codex/device",
     );
-    expect(within(cloud).getByText(/Code expires in \d{2}:\d{2}/)).toBeTruthy();
+    expect(within(cloud).getByText(/Code expires in \d{1,2}:\d{2}/)).toBeTruthy();
     expect(within(cloud).getByRole("button", { name: "Cancel sign-in" })).toBeTruthy();
     expect(cloud.textContent).not.toMatch(/legacy/i);
   }, 10_000);
@@ -313,6 +313,67 @@ describe("ChatGPT device-code sign-in UI", () => {
     expect(
       within(group).getByRole("button", { name: /GPT-6.2-Sol/ }).getAttribute("aria-pressed"),
     ).toBe("true");
+  }, 10_000);
+
+  it("handles a saved model that is missing from the live catalog without enabling a failing save", async () => {
+    const server = serverWithBot();
+    server.connections[1] = {
+      ...server.connections[1]!,
+      status: "connected",
+      hasSecret: true,
+      config: { modelId: "gpt-4o-custom", accountId: "acct_device" },
+      updatedAt: 1,
+    };
+    const { user, store } = renderLive(server);
+    const cloud = await openChatGptDialog(user);
+    const group = await within(cloud).findByRole("group", { name: "Available Codex models" });
+    const current = within(group).getByRole("button", { name: /gpt-4o-custom/ });
+    expect(current.getAttribute("aria-pressed")).toBe("true");
+    expect(current.textContent).toContain("Not in the current Codex list");
+    expect(cloud.textContent).toContain("is not in the current Codex list");
+    const save = within(cloud).getByRole("button", { name: "Save model" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    expect(server.calls.some((call) => call.method === "updateChatGptModel")).toBe(false);
+
+    await user.click(within(group).getByRole("button", { name: /GPT-6.2-Sol/ }));
+    expect(save.disabled).toBe(false);
+    await user.click(save);
+    await waitFor(() =>
+      expect(server.calls.some((call) => call.method === "updateChatGptModel")).toBe(true),
+    );
+    expect(server.calls.find((call) => call.method === "updateChatGptModel")?.args[0]).toBe(
+      "gpt-6.2-sol",
+    );
+    expect(store.getState().cloud.chatgpt?.config?.modelId).toBe("gpt-6.2-sol");
+    await within(cloud).findByText("Saved GPT-6.2-Sol.");
+    expect(cloud.textContent).not.toContain("is not in the current Codex list");
+  }, 10_000);
+
+  it("switches to the expired state and stops polling when the pending code expires client-side", async () => {
+    const server = serverWithBot();
+    const { user } = renderLive(server);
+    const cloud = await openChatGptDialog(user);
+    await waitForMountStatus(server);
+    server.chatGptDeviceStart = {
+      status: "pending",
+      userCode: "EXP1-RE00",
+      verificationUri: "https://auth.openai.com/codex/device",
+      expiresAt: Date.now() + 1500,
+      intervalSeconds: 5,
+    };
+    await user.click(within(cloud).getByRole("button", { name: "Connect ChatGPT" }));
+    expect(within(cloud).getByLabelText("ChatGPT sign-in code").textContent).toBe("EXP1-RE00");
+    expect(within(cloud).getByText(/Code expires in \d{1,2}:\d{2}/)).toBeTruthy();
+
+    await within(cloud).findByRole("button", { name: "Reconnect ChatGPT" }, { timeout: 3500 });
+    expect(within(cloud).queryByLabelText("ChatGPT sign-in code")).toBeNull();
+    expect(within(cloud).queryByRole("button", { name: "Cancel sign-in" })).toBeNull();
+    expect(cloud.textContent).not.toContain("Waiting for you to finish signing in");
+    expect(cloud.textContent).toContain("The ChatGPT sign-in code expired. Try again.");
+
+    const callsAtExpiry = statusCalls(server);
+    await new Promise((resolve) => setTimeout(resolve, 2300));
+    expect(statusCalls(server)).toBe(callsAtExpiry);
   }, 10_000);
 
   it("resumes a persisted pending login after remount without starting a new one", async () => {

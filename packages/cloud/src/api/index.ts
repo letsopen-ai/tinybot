@@ -487,21 +487,31 @@ async function updateConnection(
   }
 
   // chatgpt_legacy: tokens are encrypted at rest, never returned.
-  const accessToken = stringField(body.accessToken);
-  const refreshToken = stringField(body.refreshToken);
-  const modelId = stringField(body.modelId) ?? config.modelId;
-  const accountId = stringField(body.accountId) ?? config.accountId;
-  const expiresAt = numberField(body.expiresAt) ?? config.expiresAt;
-  if (!accessToken) {
-    if (modelId && !Object.hasOwn(body, "accessToken")) {
-      const result = await updateChatGptModel(hub, env, modelId);
-      if (!result.ok || !result.record) {
-        return json(errorBody("invalid_model", result.error ?? "Unknown Codex model"), 400);
-      }
-      return json({ connection: describeConnection(result.record) });
+  const hasAccessTokenField = Object.hasOwn(body, "accessToken");
+  const hasModelIdField = Object.hasOwn(body, "modelId");
+  const modelIdField = hasModelIdField ? stringField(body.modelId) : undefined;
+  if (hasModelIdField && !modelIdField) {
+    return json(errorBody("invalid_model", "modelId must be a non-empty string"), 400);
+  }
+  const hasTokenPayloadFields =
+    Object.hasOwn(body, "refreshToken") ||
+    Object.hasOwn(body, "accountId") ||
+    Object.hasOwn(body, "expiresAt");
+  if (!hasAccessTokenField && !hasTokenPayloadFields && modelIdField) {
+    const result = await updateChatGptModel(hub, env, modelIdField);
+    if (!result.ok || !result.record) {
+      return json(errorBody("invalid_model", result.error ?? "Unknown Codex model"), 400);
     }
+    return json({ connection: describeConnection(result.record) });
+  }
+  const accessToken = stringField(body.accessToken);
+  if (!accessToken) {
     return json(errorBody("invalid_setting", "accessToken is required"), 400);
   }
+  const refreshToken = stringField(body.refreshToken);
+  const modelId = modelIdField ?? config.modelId;
+  const accountId = stringField(body.accountId) ?? config.accountId;
+  const expiresAt = numberField(body.expiresAt) ?? config.expiresAt;
   if (!env.CONNECTOR_MASTER_KEY) {
     return json(
       errorBody(

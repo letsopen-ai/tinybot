@@ -1601,9 +1601,14 @@ function ChatGptBodyLive({ connection }: { connection: ModelConnection }) {
   const [now, setNow] = useState(() => Date.now());
   const [catalog, setCatalog] = useState<ApiCodexModelCatalog | null>(null);
 
+  const expiresAt = login?.expiresAt;
+  const remainingMs = expiresAt ? Math.max(0, expiresAt - now) : 0;
+  const loginExpired =
+    login?.status === "pending" && expiresAt !== undefined && remainingMs <= 0;
   const connected = connection.apiStatus === "connected";
-  const pending = login?.status === "pending";
-  const expired = connection.apiStatus === "expired" || login?.status === "expired";
+  const pending = login?.status === "pending" && !loginExpired;
+  const expired =
+    connection.apiStatus === "expired" || login?.status === "expired" || loginExpired;
   const actionLabel =
     login?.status === "failed"
       ? "Try again"
@@ -1647,7 +1652,7 @@ function ChatGptBodyLive({ connection }: { connection: ModelConnection }) {
   }, [store, connected]);
 
   useEffect(() => {
-    if (!login || login.status !== "pending") return;
+    if (!pending || !login || login.status !== "pending") return;
     let cancelled = false;
     const timer = window.setInterval(() => {
       void store.pollChatGptDeviceLogin().then((next) => {
@@ -1684,7 +1689,7 @@ function ChatGptBodyLive({ connection }: { connection: ModelConnection }) {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [login?.status, store]);
+  }, [pending, login?.status, store]);
 
   async function startSignIn(): Promise<void> {
     setBusy(true);
@@ -1724,8 +1729,6 @@ function ChatGptBodyLive({ connection }: { connection: ModelConnection }) {
     setResult(message);
   }
 
-  const expiresAt = login?.expiresAt;
-  const remainingMs = expiresAt ? Math.max(0, expiresAt - now) : 0;
   const currentModelId =
     connection.config?.modelId ?? connection.model ?? catalog?.defaultModelId ?? CHATGPT_DEFAULT_MODEL;
 
@@ -1743,6 +1746,11 @@ function ChatGptBodyLive({ connection }: { connection: ModelConnection }) {
       {connection.apiStatus === "expired" && !pending ? (
         <div className="notice" role="status">
           The ChatGPT connection expired. Reconnect with ChatGPT to continue.
+        </div>
+      ) : null}
+      {loginExpired && !result ? (
+        <div className="notice" role="status">
+          The ChatGPT sign-in code expired. Try again.
         </div>
       ) : null}
       {connected && !pending ? (
@@ -1805,9 +1813,7 @@ function ChatGptBodyLive({ connection }: { connection: ModelConnection }) {
               <span>Waiting for you to finish signing in…</span>
               <small>
                 {expiresAt
-                  ? remainingMs > 0
-                    ? `Code expires in ${formatCountdown(remainingMs)}`
-                    : "Code expired"
+                  ? `Code expires in ${formatCountdown(remainingMs)}`
                   : "Code expires in 15:00"}
               </small>
             </div>

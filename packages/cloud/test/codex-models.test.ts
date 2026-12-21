@@ -390,6 +390,53 @@ describe("ChatGPT model selection endpoint", () => {
     expect(unknown.status).toBe(400);
   });
 
+  it("keeps token-based PUT requiring accessToken and rejects blank or non-string modelId", async () => {
+    await storeConnection({ modelId: "gpt-5.6-luna" });
+    const beforeSecret = await hubStub("hub").getModelConnectionSecret("chatgpt_legacy");
+    setCodexModelsFetchForTests(
+      (async () => {
+        throw new Error("unexpected live fetch for rejected payload");
+      }) as typeof fetch,
+    );
+
+    for (const body of [{}, { refreshToken: "refresh-only" }]) {
+      const response = await api("/api/model/connections/chatgpt_legacy", {
+        method: "PUT",
+        body: JSON.stringify(body),
+      });
+      expect(response.status).toBe(400);
+      const error = await json<{ error: { code: string; message: string } }>(response);
+      expect(error.error.message).toBe("accessToken is required");
+    }
+
+    for (const body of [
+      { modelId: "   " },
+      { modelId: "gpt-6.2-sol", refreshToken: "refresh-only" },
+      { accessToken: "", modelId: "gpt-6.2-sol" },
+      { accessToken: 42 },
+    ]) {
+      const response = await api("/api/model/connections/chatgpt_legacy", {
+        method: "PUT",
+        body: JSON.stringify(body),
+      });
+      expect(response.status).toBe(400);
+    }
+
+    for (const body of [{ modelId: "" }, { modelId: 42 }]) {
+      const response = await api("/api/model/connections/chatgpt_legacy", {
+        method: "PUT",
+        body: JSON.stringify(body),
+      });
+      expect(response.status).toBe(400);
+      expect((await json<{ error: { code: string } }>(response)).error.code).toBe("invalid_model");
+    }
+
+    const record = await hubStub("hub").getModelConnection("chatgpt_legacy");
+    expect(record?.status).toBe("connected");
+    expect(JSON.parse(record!.configJson).modelId).toBe("gpt-5.6-luna");
+    expect(await hubStub("hub").getModelConnectionSecret("chatgpt_legacy")).toBe(beforeSecret);
+  });
+
   it("supports a model-only PUT on the connection without re-entering a token", async () => {
     await storeConnection({ modelId: "gpt-5.6-luna" });
     const { fetchImpl } = scriptedFetch([() => jsonResponse(liveCatalog())]);

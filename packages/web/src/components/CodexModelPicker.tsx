@@ -27,16 +27,30 @@ export function CodexModelPicker({
     setSelected(savedModelId);
   }, [savedModelId]);
 
-  const models = (catalog?.models ?? [])
+  const catalogModels = (catalog?.models ?? [])
     .slice()
     .sort((a, b) => a.priority - b.priority);
-  const savedModel = models.find((model) => model.id === savedModelId);
+  const savedInCatalog = catalogModels.some((model) => model.id === savedModelId);
+  const models = savedInCatalog
+    ? catalogModels
+    : [
+        {
+          id: savedModelId,
+          displayName: savedModelId,
+          description:
+            "Saved on this connection. Not in the current Codex list; choose an available model to replace it.",
+          priority: Number.MIN_SAFE_INTEGER,
+        },
+        ...catalogModels,
+      ];
+  const selectedInCatalog = catalogModels.some((model) => model.id === selected);
+  const savedModel = catalogModels.find((model) => model.id === savedModelId);
   const savedLabel = savedModel?.displayName ?? savedModelId;
   const selectedModel = models.find((model) => model.id === selected);
   const selectedLabel = selectedModel?.displayName ?? selected;
 
   async function save(): Promise<void> {
-    if (!selected) return;
+    if (!selected || !selectedInCatalog) return;
     setSaving(true);
     setMessage("");
     const failure = await onSave(selected);
@@ -61,6 +75,12 @@ export function CodexModelPicker({
       </p>
       {catalog ? (
         <>
+          {!savedInCatalog ? (
+            <p className="modelWarning" role="status">
+              Saved model <b>{savedModelId}</b> is not in the current Codex list. Choose an
+              available model to replace it.
+            </p>
+          ) : null}
           <div className="modelList" role="group" aria-label="Available Codex models">
             {models.map((model) => {
               const active = selected === model.id;
@@ -97,7 +117,7 @@ export function CodexModelPicker({
           <Button
             className="pill primary wide"
             onPress={() => void save()}
-            isDisabled={saving || !selected}
+            isDisabled={saving || !selected || !selectedInCatalog}
           >
             {saving ? "Saving model…" : "Save model"}
           </Button>
