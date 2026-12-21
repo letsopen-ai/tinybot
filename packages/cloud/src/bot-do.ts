@@ -500,6 +500,14 @@ export class BotDO extends DurableObject<Env> {
       }) => this.#recordAsyncJob(input),
       clearAsyncJob: (callId: string) => this.#clearAsyncJob(callId),
       listAsyncJobs: (runId: string) => this.#listAsyncJobs(runId),
+      listAllAsyncJobs: () => this.#listAllAsyncJobs(),
+      afterAsyncDispatch: async () => {
+        const raw = this.#getKv("test_after_async_dispatch_delay_ms");
+        const ms = raw ? Number(raw) : NaN;
+        if (Number.isFinite(ms) && ms > 0) {
+          await new Promise((resolve) => setTimeout(resolve, ms));
+        }
+      },
       longJobDeadlineMs: () => {
         const raw = this.#getKv("test_long_job_deadline_ms");
         const value = raw ? Number(raw) : NaN;
@@ -1023,6 +1031,7 @@ export class BotDO extends DurableObject<Env> {
         });
         this.#registry.install(connectorSetup.extension);
       }
+      this.#broker.restoreAsyncReservations();
     } catch {
       // Recovery continues; computer and connector tools fail closed if unavailable.
     }
@@ -1341,6 +1350,23 @@ export class BotDO extends DurableObject<Env> {
       }));
   }
 
+  #listAllAsyncJobs(): Array<{
+    runId: string;
+    callId: string;
+    machineId: string;
+    toolName: string;
+  }> {
+    return this.ctx.storage.sql
+      .exec<AsyncJobRow>("SELECT * FROM bot_async_jobs ORDER BY created_at ASC")
+      .toArray()
+      .map((row) => ({
+        runId: row.run_id,
+        callId: row.call_id,
+        machineId: row.machine_id,
+        toolName: row.tool_name,
+      }));
+  }
+
   #clearRunAsyncJobs(runId: string): void {
     this.ctx.storage.sql.exec("DELETE FROM bot_async_jobs WHERE run_id = ?", runId);
   }
@@ -1405,7 +1431,10 @@ export class BotDO extends DurableObject<Env> {
     const row = this.ctx.storage.sql
       .exec<AsyncJobRow>("SELECT * FROM bot_async_jobs WHERE call_id = ?", callId)
       .toArray()[0];
-    if (!row) return "not_found";
+    if (!row) {
+      await this.#hub().ackMachineCallResult(callId).catch(() => undefined);
+      return "not_found";
+    }
     let outcome: string;
     try {
       outcome = await this.pi.signal(
@@ -1489,6 +1518,11 @@ export class BotDO extends DurableObject<Env> {
     else this.#setKv("test_long_job_deadline_ms", String(Math.max(1, Math.floor(deadlineMs))));
     if (graceMs === null) this.#deleteKv("test_async_job_grace_ms");
     else this.#setKv("test_async_job_grace_ms", String(Math.max(0, Math.floor(graceMs))));
+  }
+
+  setAfterAsyncDispatchDelayForTests(ms: number | null): void {
+    if (ms === null) this.#deleteKv("test_after_async_dispatch_delay_ms");
+    else this.#setKv("test_after_async_dispatch_delay_ms", String(Math.max(0, Math.floor(ms))));
   }
 
   #buildRunCaps(

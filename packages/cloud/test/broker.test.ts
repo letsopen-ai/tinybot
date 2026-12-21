@@ -376,6 +376,7 @@ interface BotRpc {
   resume(botId: string, sessionId: string): Promise<{ resumed: boolean }>;
   getDebugState(botId: string): Promise<{ parkedTools: unknown[]; asyncJobs?: unknown[] }>;
   setAsyncJobTimingForTests(deadlineMs: number | null, graceMs?: number | null): Promise<void>;
+  setAfterAsyncDispatchDelayForTests(ms: number | null): Promise<void>;
   deliverAsyncJob(callId: string): Promise<string>;
 }
 
@@ -2135,6 +2136,209 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
       expect(await bot.deliverAsyncJob("call_missing_task")).not.toBe("delivered");
     });
     expect((await s.stub.getDebugState(s.botId)).asyncJobs).toHaveLength(0);
+  });
+  it("replays a long job safely when the Bot DO crashes after dispatch and before the park", async () => {
+    const s = await setupBot("crash-before-park");
+    await runInDurableObject(s.rawStub as never, async (bot: BotDO) => {
+      await bot.setAfterAsyncDispatchDelayForTests(800);
+    });
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    let callFrame: CallFrame | null = null;
+    const node = await connectNode(identity, pair.machine_id, { tools: [RUN_EXEC] }, (frame) => {
+      callFrame = frame;
+    });
+    await s.stub.scriptTurns([
+      {
+        kind: "toolCall",
+        name: "run_exec",
+        args: { cmd: "make", args: ["once"], cwd: "a:/repo" },
+        id: "call_crash_before_park",
+      },
+      { kind: "echoLastToolResult" },
+    ]);
+    const result = await s.stub.sendMessage({
+      botId: s.botId,
+      sessionId: s.sessionId,
+      sessionTitle: "Chat",
+      text: "Dispatch once across a crash",
+    });
+    expect(result.accepted).toBe(true);
+    if (!result.accepted) return;
+    await waitUntil(async () => callFrame !== null);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const freshRaw = await restartBotDo(s.rawStub, s.botId);
+    const fresh = freshRaw as unknown as BotRpc;
+    await runInDurableObject(freshRaw as never, async (bot: BotDO) => {
+      await bot.setAfterAsyncDispatchDelayForTests(null);
+    });
+    await runDurableObjectAlarm(freshRaw as never).catch(() => undefined);
+    node.ok(callFrame!.id, "ran exactly once");
+    await waitUntil(async () =>
+      (await fresh.listEvents(s.botId, 0)).some(
+        (event) =>
+          event.type === "run.finished" &&
+          event.runId === result.run.id &&
+          event.status === "done",
+      ),
+      10_000,
+    );
+    expect(node.calls()).toHaveLength(1);
+    const history = await fresh.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.at(-1)?.text).toContain("ran exactly once");
+    expect((await fresh.getDebugState(s.botId)).asyncJobs).toHaveLength(0);
+  });
+
+  it("makes dispatchMachineCall idempotent while pending and when a result is stored", async () => {
+    const s = await setupBot("dispatch-idempotent");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    const node = await connectNode(identity, pair.machine_id, { tools: [RUN_EXEC] });
+    const input = {
+      machineId: pair.machine_id,
+      botId: s.botId,
+      origin: "chat" as const,
+      callId: "call_dispatch_idem",
+      tool: "run_exec",
+      arguments: { cmd: "make", args: [], cwd: "a:/repo" },
+      deadlineMs: 5000,
+    };
+    const first = await s.hub.dispatchMachineCall(input);
+    expect(first.ok).toBe(true);
+    await waitUntil(async () => node.calls().length === 1);
+    const again = await s.hub.dispatchMachineCall(input);
+    expect(again.ok).toBe(true);
+    expect(again.ok && again.result).toBeUndefined();
+    expect(node.calls()).toHaveLength(1);
+    node.ok(input.callId, "single run");
+    await waitUntil(async () => {
+      const row = await runInDurableObject(s.hub, (_instance, state) =>
+        state.storage.sql
+          .exec<{ result_json: string | null }>(
+            "SELECT result_json FROM machine_calls WHERE call_id = ?",
+            input.callId,
+          )
+          .toArray()[0],
+      );
+      return Boolean(row?.result_json);
+    });
+    const terminal = await s.hub.dispatchMachineCall(input);
+    expect(terminal.ok).toBe(true);
+    if (terminal.ok) {
+      expect(terminal.result?.ok).toBe(true);
+      expect(terminal.result?.ok && terminal.result.status).toBe("ok");
+    }
+    expect(node.calls()).toHaveLength(1);
+    await s.hub.ackMachineCallResult(input.callId);
+  });
+
+  it("restores the per-machine reservation for a parked job after a Bot DO restart", async () => {
+    const s = await setupBot("reservation-restart");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    let firstFrame: CallFrame | null = null;
+    let secondFrame: CallFrame | null = null;
+    const node = await connectNode(identity, pair.machine_id, { tools: [RUN_EXEC] }, (frame) => {
+      if (frame.id.endsWith("call_res_a")) firstFrame = frame;
+      else secondFrame = frame;
+    });
+    await s.stub.scriptTurns([
+      {
+        kind: "toolCalls",
+        calls: [
+          { name: "run_exec", args: { cmd: "a", args: [], cwd: "a:/repo" }, id: "call_res_a" },
+          { name: "run_exec", args: { cmd: "b", args: [], cwd: "a:/repo" }, id: "call_res_b" },
+        ],
+      },
+      { kind: "text", text: "Both commands ran in order." },
+    ]);
+    const result = await s.stub.sendMessage({
+      botId: s.botId,
+      sessionId: s.sessionId,
+      sessionTitle: "Chat",
+      text: "Run A then B",
+    });
+    expect(result.accepted).toBe(true);
+    if (!result.accepted) return;
+    await waitUntil(async () => firstFrame !== null);
+    await waitUntil(async () => (await s.stub.getDebugState(s.botId)).asyncJobs?.length === 1);
+    const freshRaw = await restartBotDo(s.rawStub, s.botId);
+    const fresh = freshRaw as unknown as BotRpc;
+    await runDurableObjectAlarm(freshRaw as never).catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    // B must still wait for A after the restart instead of dispatching beside it.
+    expect(secondFrame).toBeNull();
+    node.ok(firstFrame!.id, "A done");
+    await waitUntil(async () => secondFrame !== null, 5000);
+    node.ok(secondFrame!.id, "B done");
+    await waitUntil(async () =>
+      (await fresh.listEvents(s.botId, 0)).some(
+        (event) =>
+          event.type === "run.finished" &&
+          event.runId === result.run.id &&
+          event.status === "done",
+      ),
+      10_000,
+    );
+    expect(node.calls().map((call) => call.id)).toEqual([
+      firstFrame!.id,
+      secondFrame!.id,
+    ]);
+    expect(node.calls()).toHaveLength(2);
+  });
+
+  it("acks a missing-row delivery and prunes old rows on ack without an alarm", async () => {
+    const s = await setupBot("cleanup-no-alarm");
+    const missingCallId = "run_cleanup:call_missing";
+    await runInDurableObject(s.hub, (_instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO machine_calls
+           (call_id, machine_id, connection_id, bot_id, origin, tool_name, status, async,
+            result_json, created_at, updated_at)
+         VALUES (?, 'm_cleanup', 'c_cleanup', ?, 'chat', 'run_exec', 'ok', 1, ?, 1, 1)`,
+        missingCallId,
+        s.botId,
+        JSON.stringify({ ok: true, machineId: "m_cleanup", callId: missingCallId, status: "ok", ms: 1 }),
+      );
+      state.storage.sql.exec(
+        `INSERT INTO machine_calls
+           (call_id, machine_id, connection_id, bot_id, origin, tool_name, status, async,
+            result_json, created_at, updated_at)
+         VALUES ('run_prune:old', 'm_cleanup', 'c_cleanup', ?, 'chat', 'run_exec', 'ok', 1, NULL, ?, ?)`,
+        s.botId,
+        Date.now() - 48 * 60 * 60 * 1000,
+        Date.now() - 48 * 60 * 60 * 1000,
+      );
+      state.storage.sql.exec(
+        `INSERT INTO push_run_notifications (run_id, outcome, created_at)
+         VALUES ('run_prune_old', 'finished', ?)`,
+        Date.now() - 40 * 24 * 60 * 60 * 1000,
+      );
+    });
+    const outcome = await s.stub.deliverAsyncJob(missingCallId);
+    expect(outcome).toBe("not_found");
+    const state = await runInDurableObject(s.hub, (_instance, storage) => {
+      const missing = storage.storage.sql
+        .exec<{ result_json: string | null }>(
+          "SELECT result_json FROM machine_calls WHERE call_id = ?",
+          missingCallId,
+        )
+        .toArray()[0];
+      const oldCall = storage.storage.sql
+        .exec<{ call_id: string }>(
+          "SELECT call_id FROM machine_calls WHERE call_id = 'run_prune:old'",
+        )
+        .toArray();
+      const oldPush = storage.storage.sql
+        .exec<{ run_id: string }>(
+          "SELECT run_id FROM push_run_notifications WHERE run_id = 'run_prune_old'",
+        )
+        .toArray();
+      return { missing, oldCall, oldPush };
+    });
+    expect(state.missing?.result_json).toBeNull();
+    expect(state.oldCall).toHaveLength(0);
+    expect(state.oldPush).toHaveLength(0);
   });
 });
 

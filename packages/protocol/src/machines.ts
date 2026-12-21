@@ -132,7 +132,13 @@ export type MachineCallResult = MachineCallSuccess | MachineCallFailure;
 
 /** Result of dispatching a long job that will be delivered later by signal. */
 export type MachineDispatchResult =
-  | { ok: true; machineId: string; callId: string }
+  | {
+      ok: true;
+      machineId: string;
+      callId: string;
+      /** Present when an idempotent replay finds the call already finished. */
+      result?: MachineCallResult;
+    }
   | MachineCallFailure;
 
 export interface MachineCancelResult {

@@ -451,6 +451,38 @@ export class MachineBroker {
     this.#hub = hub;
   }
 
+  /** Rebuilds per-machine reservations for parked jobs after a Bot DO restart. */
+  restoreAsyncReservations(): void {
+    let jobs: Array<{ runId: string; callId: string; machineId: string }> = [];
+    try {
+      jobs = this.#deps.listAllAsyncJobs?.() ?? [];
+    } catch {
+      jobs = [];
+    }
+    for (const job of jobs) {
+      if (this.#asyncReservations.has(job.callId)) continue;
+      const entry: { runId: string; releaseWrite?: () => void; releasePermit?: () => void } = {
+        runId: job.runId,
+      };
+      this.#asyncReservations.set(job.callId, entry);
+      const order = ++this.#orderSeq;
+      void this.#writeQueueFor(job.machineId)
+        .acquire(order)
+        .then((release) => {
+          if (this.#asyncReservations.get(job.callId) === entry) entry.releaseWrite = release;
+          else release();
+        })
+        .catch(() => undefined);
+      void this.#semaphore
+        .acquire()
+        .then((release) => {
+          if (this.#asyncReservations.get(job.callId) === entry) entry.releasePermit = release;
+          else release();
+        })
+        .catch(() => undefined);
+    }
+  }
+
   prepareRunInput(input: {
     runId: string;
     sessionId: string;
@@ -544,7 +576,7 @@ export class MachineBroker {
           name: spec.name,
           description: spec.description,
           parameters: spec.inputSchema,
-          replay: spec.readonly ? "safe" : "unsafe",
+          replay: spec.readonly || isLongJob(spec) ? "safe" : "unsafe",
           executionMode: "parallel",
           execute: (args, api, context) => {
             const order = ++this.#orderSeq;
@@ -1058,45 +1090,33 @@ export class MachineBroker {
 
     if (checkpoint?.stage === "async_job" && typeof checkpoint.callId === "string") {
       const callId = checkpoint.callId;
-      await api.readSignal(AsyncJobSignal, callId, context);
-      const result = await this.#hub.getMachineCallResult(callId).catch(() => null);
-      if (!result) {
-        const machineName = target.name;
-        const text =
-          api.wake?.reason === "expired"
-            ? `Call to computer '${machineName}' timed out after ${Math.round(deadlineMs / 1000)}s. The action may or may not have completed; it was not retried.`
-            : `The result for the job on '${machineName}' was not available. The action may or may not have completed; it was not retried.`;
-        this.#recordFinished(runId, api.callId, toolName, target.name, "error", text);
-        this.#deps.clearAsyncJob(callId);
-        await this.#hub.ackMachineCallResult(callId).catch(() => undefined);
-        this.#releaseAsyncReservation(callId);
-        return { isError: true, output: [{ type: "text", text }] };
-      }
-      const formatted = await this.#formatResult(prepared, target, result, deadlineMs, false);
-      const skippedOffline =
-        !result.ok && result.code === "machine_offline" && run?.origin === "routine";
-      if (skippedOffline) {
-        await this.#recordSkippedAction(
+      try {
+        await api.readSignal(AsyncJobSignal, callId, context);
+        const result = await this.#hub.getMachineCallResult(callId).catch(() => null);
+        if (!result) {
+          const machineName = target.name;
+          const text =
+            api.wake?.reason === "expired"
+              ? `Call to computer '${machineName}' timed out after ${Math.round(deadlineMs / 1000)}s. The action may or may not have completed; it was not retried.`
+              : `The result for the job on '${machineName}' was not available. The action may or may not have completed; it was not retried.`;
+          this.#recordFinished(runId, api.callId, toolName, target.name, "error", text);
+          this.#deps.clearAsyncJob(callId);
+          await this.#hub.ackMachineCallResult(callId).catch(() => undefined);
+          return { isError: true, output: [{ type: "text", text }] };
+        }
+        return await this.#completeAsyncJob(
           prepared,
+          spec,
+          target,
           runId,
+          api.callId,
           callId,
-          toolName,
-          target.id,
-          target.name,
+          result,
+          deadlineMs,
         );
+      } finally {
+        this.#releaseAsyncReservation(callId);
       }
-      this.#recordFinished(
-        runId,
-        api.callId,
-        toolName,
-        target.name,
-        skippedOffline ? "skipped_machine_offline" : formatted.isError ? "error" : "finished",
-        summarizeForHistory(formatted.output),
-      );
-      this.#deps.clearAsyncJob(callId);
-      await this.#hub.ackMachineCallResult(callId).catch(() => undefined);
-      this.#releaseAsyncReservation(callId);
-      return { isError: formatted.isError, output: formatted.output };
     }
 
     const control = this.#controlFor(runId);
@@ -1116,6 +1136,7 @@ export class MachineBroker {
     let releaseWrite: (() => void) | undefined;
     let releasePermit: (() => void) | undefined;
     let parked = false;
+    const reuseReservation = this.#asyncReservations.has(toolKey);
     try {
       const stoppedEarly = () => {
         const text = "Run was stopped before the call was sent; the call was not run.";
@@ -1125,7 +1146,7 @@ export class MachineBroker {
       if (control.aborted || controller.signal.aborted) {
         return stoppedEarly();
       }
-      if (!spec.readonly) {
+      if (!spec.readonly && !reuseReservation) {
         try {
           releaseWrite = await this.#writeQueueFor(target.id).acquire(order, controller.signal);
         } catch {
@@ -1175,13 +1196,15 @@ export class MachineBroker {
         machineName: target.name,
       });
       void this.#markMachineUsed(prepared, target, spec.wireName);
-      try {
-        releasePermit = await this.#semaphore.acquire(controller.signal);
-      } catch {
-        return stoppedEarly();
-      }
-      if (control.aborted || controller.signal.aborted) {
-        return stoppedEarly();
+      if (!reuseReservation) {
+        try {
+          releasePermit = await this.#semaphore.acquire(controller.signal);
+        } catch {
+          return stoppedEarly();
+        }
+        if (control.aborted || controller.signal.aborted) {
+          return stoppedEarly();
+        }
       }
 
       // Record the parked handle before dispatch, so a result that arrives
@@ -1202,6 +1225,7 @@ export class MachineBroker {
         arguments: wireArgs,
         deadlineMs,
       });
+      await this.#deps.afterAsyncDispatch?.();
       if (!dispatched.ok) {
         this.#deps.clearAsyncJob(toolKey);
         const formatted = await this.#formatResult(prepared, target, dispatched, deadlineMs, false);
@@ -1220,14 +1244,28 @@ export class MachineBroker {
         );
         return { isError: formatted.isError, output: formatted.output };
       }
+      if (dispatched.result) {
+        return await this.#completeAsyncJob(
+          prepared,
+          spec,
+          target,
+          runId,
+          api.callId,
+          toolKey,
+          dispatched.result,
+          deadlineMs,
+        );
+      }
       parked = true;
-      this.#asyncReservations.set(toolKey, {
-        runId,
-        releaseWrite,
-        releasePermit,
-      });
-      releaseWrite = undefined;
-      releasePermit = undefined;
+      if (!reuseReservation) {
+        this.#asyncReservations.set(toolKey, {
+          runId,
+          releaseWrite,
+          releasePermit,
+        });
+        releaseWrite = undefined;
+        releasePermit = undefined;
+      }
       const grace = Math.max(0, this.#deps.asyncJobGraceMs?.() ?? 15_000);
       return {
         kind: "sleep",
@@ -1245,6 +1283,7 @@ export class MachineBroker {
       if (!parked) {
         releasePermit?.();
         releaseWrite?.();
+        if (reuseReservation) this.#releaseAsyncReservation(toolKey);
       }
     }
   }
@@ -1911,6 +1950,38 @@ export class MachineBroker {
         target.name,
       );
     }
+  }
+
+  async #completeAsyncJob(
+    prepared: PreparedRun,
+    spec: AssembledMachineTool,
+    target: BrokerMachine,
+    runId: string,
+    toolCallId: string,
+    callId: string,
+    result: MachineCallResult,
+    deadlineMs: number,
+  ): Promise<ToolExecutionResult> {
+    const toolName = spec.name;
+    const run = this.#deps.currentRun();
+    const formatted = await this.#formatResult(prepared, target, result, deadlineMs, false);
+    const skippedOffline =
+      !result.ok && result.code === "machine_offline" && run?.origin === "routine";
+    if (skippedOffline) {
+      await this.#recordSkippedAction(prepared, runId, callId, toolName, target.id, target.name);
+    }
+    this.#recordFinished(
+      runId,
+      toolCallId,
+      toolName,
+      target.name,
+      skippedOffline ? "skipped_machine_offline" : formatted.isError ? "error" : "finished",
+      summarizeForHistory(formatted.output),
+    );
+    this.#deps.clearAsyncJob(callId);
+    await this.#hub.ackMachineCallResult(callId).catch(() => undefined);
+    this.#releaseAsyncReservation(callId);
+    return { isError: formatted.isError, output: formatted.output };
   }
 
   #releaseAsyncReservation(callId: string): void {

@@ -206,7 +206,11 @@ export class HubDO extends DurableObject<Env> {
       env,
       storage: ctx.storage,
       now: () => this.now(),
-      notifyOutcome: (input) => this.push.scheduleRunOutcome(input),
+      notifyOutcome: (input) => {
+        this.push.scheduleRunOutcome(input);
+        this.pruneMachineCalls();
+        void this.refreshAlarm().catch(() => undefined);
+      },
     });
     this.runTokens = new RunTokenService({ sql: ctx.storage.sql });
     ctx.blockConcurrencyWhile(async () => {
@@ -306,11 +310,33 @@ export class HubDO extends DurableObject<Env> {
     return typeof row?.at === "number" ? row.at : null;
   }
 
+  private nextCleanupDeadline(): number | null {
+    const call = this.ctx.storage.sql
+      .exec<{ at: number | null }>(
+        "SELECT MIN(updated_at) AS at FROM machine_calls WHERE status <> 'dispatching'",
+      )
+      .toArray()[0];
+    const push = this.ctx.storage.sql
+      .exec<{ at: number | null }>(
+        "SELECT MIN(created_at) AS at FROM push_run_notifications",
+      )
+      .toArray()[0];
+    const candidates: number[] = [];
+    if (typeof call?.at === "number") {
+      candidates.push(call.at + MACHINE_CALL_RETENTION_MS + 1_000);
+    }
+    if (typeof push?.at === "number") {
+      candidates.push(push.at + RUN_NOTIFICATION_RETENTION_MS + 1_000);
+    }
+    return candidates.length > 0 ? Math.min(...candidates) : null;
+  }
+
   private async refreshAlarm(): Promise<void> {
     const routineAt = this.routines.nextAlarmAt();
     const handshakeAt = this.nextUnauthenticatedDeadline();
     const machineAt = this.nextMachineCallDeadline();
-    const candidates = [routineAt, handshakeAt, machineAt].filter(
+    const cleanupAt = this.nextCleanupDeadline();
+    const candidates = [routineAt, handshakeAt, machineAt, cleanupAt].filter(
       (value): value is number => value !== null,
     );
     if (candidates.length === 0) {
@@ -1372,6 +1398,8 @@ export class HubDO extends DurableObject<Env> {
     reason?: string | null;
   }): Promise<void> {
     this.push.scheduleRunOutcome(input);
+    this.pruneMachineCalls();
+    await this.refreshAlarm().catch(() => undefined);
   }
 
   async setRunNotifications(enabled: boolean): Promise<boolean> {
@@ -1957,7 +1985,7 @@ export class HubDO extends DurableObject<Env> {
     try {
       const cutoff = Date.now() - MACHINE_CALL_RETENTION_MS;
       this.ctx.storage.sql.exec(
-        "DELETE FROM machine_calls WHERE status <> 'dispatching' AND updated_at < ?",
+        "DELETE FROM machine_calls WHERE status <> 'dispatching' AND updated_at <= ?",
         cutoff,
       );
       this.store.pruneRunOutcomeNotifications(Date.now() - RUN_NOTIFICATION_RETENTION_MS);
@@ -2011,6 +2039,8 @@ export class HubDO extends DurableObject<Env> {
       Date.now(),
       callId,
     );
+    this.pruneMachineCalls();
+    await this.refreshAlarm().catch(() => undefined);
   }
 
   private async startMachineCall(
@@ -2028,6 +2058,61 @@ export class HubDO extends DurableObject<Env> {
         (!Number.isFinite(input.deadlineMs) || input.deadlineMs <= 0))
     ) {
       return { ok: false, machineId, callId, code: "invalid_call", error: "invalid call input" };
+    }
+    if (asyncJob) {
+      const existing = this.ctx.storage.sql
+        .exec<{
+          machine_id: string;
+          bot_id: string;
+          tool_name: string;
+          status: string;
+          async: number;
+        }>(
+          "SELECT machine_id, bot_id, tool_name, status, async FROM machine_calls WHERE call_id = ?",
+          callId,
+        )
+        .toArray()[0];
+      if (existing) {
+        if (
+          existing.machine_id !== machineId ||
+          existing.bot_id !== botId ||
+          existing.tool_name !== tool
+        ) {
+          return {
+            ok: false,
+            machineId,
+            callId,
+            code: "invalid_call",
+            error: "call_id was already used for a different call",
+          };
+        }
+        if (existing.status === "dispatching") {
+          if (!this.pendingCalls.has(callId)) this.restorePendingCalls();
+          const current = this.ctx.storage.sql
+            .exec<{ status: string }>(
+              "SELECT status FROM machine_calls WHERE call_id = ?",
+              callId,
+            )
+            .toArray()[0];
+          if (current?.status === "dispatching") {
+            return { ok: true, machineId, callId };
+          }
+        }
+        const result = await this.getMachineCallResult(callId);
+        return {
+          ok: true,
+          machineId,
+          callId,
+          result:
+            result ??
+            this.failureResult(
+              machineId,
+              callId,
+              "unknown",
+              "the previous call finished without a stored result",
+            ),
+        };
+      }
     }
     if (this.pendingCalls.has(callId)) {
       return {

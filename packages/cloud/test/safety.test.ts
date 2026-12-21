@@ -181,6 +181,29 @@ describe("unattended safety ceilings", () => {
     expect(calls.some((call) => call.output?.includes("per-run token limit"))).toBe(true);
   });
 
+  it("blocks soul_propose at the per-run ceiling like other tools", async () => {
+    const s = await setupBot("soul-ceiling", { runTokenLimit: 1000 });
+    await s.stub.scriptTurns([
+      {
+        kind: "toolCall",
+        name: "soul_propose",
+        args: { soul: "A new soul that must not be proposed." },
+        id: "call_soul_ceiling",
+        usage: { input: 800, output: 400 },
+      },
+      { kind: "text", text: "This answer must not appear." },
+    ]);
+    const result = await send(s, "Update your soul");
+    expect(result.accepted).toBe(true);
+    if (!result.accepted) return;
+    const finish = await waitFinished(s, result.run.id);
+    expect(finish.type === "run.finished" && finish.status).toBe("failed");
+    const calls = await s.stub.getToolCalls(s.botId, result.run.id);
+    expect(calls.some((call) => call.output?.includes("per-run token limit"))).toBe(true);
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.map((message) => message.role)).toEqual(["user"]);
+  });
+
   it("checks the per-run money cap when prices are set", async () => {
     const s = await setupBot("money", { runMoneyLimitUsd: 1 });
     await s.hub.saveUsageSettings({
