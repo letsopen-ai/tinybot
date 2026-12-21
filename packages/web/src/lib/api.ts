@@ -2,6 +2,8 @@ import type {
   ApiApproval,
   ApiApprovalDecision,
   ApiBlocked,
+  ApiCodexModel,
+  ApiCodexModelCatalog,
   ApiConnection,
   ApiConnectionKind,
   ApiConnectionStatus,
@@ -360,6 +362,92 @@ export const GROUPS = ["Screen", "Files", "Commands", "AI Agents"] as const;
 export const GROUP_ICONS = ["screen", "folder", "commands", "cli"] as const;
 
 export const CLOUD_CONNECTION_IDS: readonly CloudConnectionId[] = ["gateway", "chatgpt", "custom"];
+export const CHATGPT_CONNECTION_LABEL = "ChatGPT (Codex)";
+export const CHATGPT_DEFAULT_MODEL = "gpt-6.2-sol";
+
+export const DEFAULT_CODEX_MODELS: readonly ApiCodexModel[] = [
+  {
+    id: "gpt-6.3-astra",
+    displayName: "GPT-6.3-Astra",
+    description: "Our most capable and intuitive model.",
+    priority: 1,
+    defaultReasoningLevel: "low",
+  },
+  {
+    id: "gpt-6.2-astra",
+    displayName: "GPT-6.2-Astra",
+    description: "Previous generation model for complex coding and professional work.",
+    priority: 2,
+    defaultReasoningLevel: "low",
+  },
+  {
+    id: "gpt-6.2-sol",
+    displayName: "GPT-6.2-Sol",
+    description: "Fast, go-to model for coding and everyday work.",
+    priority: 3,
+    defaultReasoningLevel: "low",
+  },
+  {
+    id: "gpt-6.1-terra",
+    displayName: "GPT-6.1 Terra",
+    description: "Efficient model that excels at visual understanding and computer use.",
+    priority: 5,
+    defaultReasoningLevel: "low",
+  },
+  {
+    id: "gpt-6.1-sol",
+    displayName: "GPT-6.1-Sol",
+    description: "Previous generation model for coding and everyday work.",
+    priority: 6,
+    defaultReasoningLevel: "low",
+  },
+  {
+    id: "gpt-6-astra",
+    displayName: "GPT-6-Astra",
+    description: "Previous generation model for complex coding and professional work.",
+    priority: 7,
+    defaultReasoningLevel: "low",
+  },
+  {
+    id: "gpt-6-sol",
+    displayName: "GPT-6-Sol",
+    description: "Earlier model for coding and everyday work.",
+    priority: 8,
+    defaultReasoningLevel: "medium",
+  },
+  {
+    id: "gpt-6-luna",
+    displayName: "GPT-6-Luna",
+    description: "Fast and affordable model for easier tasks.",
+    priority: 9,
+    defaultReasoningLevel: "medium",
+  },
+  {
+    id: "gpt-5.6-luna",
+    displayName: "GPT-5.6-Luna",
+    description: "Earlier fast model for simpler tasks.",
+    priority: 12,
+    defaultReasoningLevel: "medium",
+  },
+];
+
+export const DEFAULT_CODEX_CATALOG: ApiCodexModelCatalog = {
+  models: [...DEFAULT_CODEX_MODELS],
+  defaultModelId: CHATGPT_DEFAULT_MODEL,
+  source: "bundled",
+  status: "fallback",
+};
+
+export function connectionDisplayLabel(
+  kind: ApiConnectionKind,
+  label: string | undefined,
+): string {
+  if (kind === "chatgpt_legacy") {
+    return !label || /legacy/i.test(label) ? CHATGPT_CONNECTION_LABEL : label;
+  }
+  if (kind === "ai_gateway") return label ?? "Cloudflare AI Gateway";
+  return label ?? "Custom OpenAI-compatible API";
+}
 
 export function createDemoSnapshot(now: number = Date.now()): AppSnapshot {
   const sunnyId = "sunny";
@@ -684,9 +772,11 @@ export function createDemoSnapshot(now: number = Date.now()): AppSnapshot {
     },
     chatgpt: {
       id: "chatgpt",
-      name: "ChatGPT (legacy token)",
-      short: "ChatGPT plan",
+      name: CHATGPT_CONNECTION_LABEL,
+      short: "ChatGPT",
       state: "connected",
+      model: CHATGPT_DEFAULT_MODEL,
+      config: { modelId: CHATGPT_DEFAULT_MODEL },
     },
     custom: {
       id: "custom",
@@ -884,7 +974,7 @@ export function modelLabelForBot(
   const connection = cloud[bot.model];
   const issue = cloudIssue(connection);
   if (issue) return statusOf(connection);
-  return `${connection.short} · ${connection.model ?? "legacy token"}`;
+  return `${connection.short} · ${connection.model ?? "default model"}`;
 }
 
 export function machineToolSummary(machine: Machine): string {

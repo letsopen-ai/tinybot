@@ -2,8 +2,10 @@ import type { ApiChatGptDeviceLogin, ApiConnection } from "@tinybots/protocol";
 import type { Env } from "../env";
 import type { ChatGptDeviceLoginRecord, HubStore } from "../hub/store";
 import {
+  CHATGPT_DEFAULT_MODEL,
   describeConnection,
   encryptChatGptSecret,
+  normalizeConnectionLabel,
   parseConnectionConfig,
   type ChatGptSecret,
 } from "./connections";
@@ -24,7 +26,6 @@ const SLOW_DOWN_STEP_MS = 5_000;
 const DEFAULT_EXPIRY_MS = 15 * 60 * 1000;
 const DEFAULT_TOKEN_LIFETIME_MS = 60 * 60 * 1000;
 const CHATGPT_CONNECTION_ID = "chatgpt_legacy";
-const CHATGPT_DEFAULT_MODEL = "gpt-5.6-luna";
 
 let testFetch: typeof fetch | undefined;
 
@@ -529,7 +530,7 @@ export class ChatGptDeviceLoginService {
     this.#store.upsertModelConnection({
       id: CHATGPT_CONNECTION_ID,
       kind: "chatgpt_legacy",
-      label: existing?.label ?? "ChatGPT (legacy token)",
+      label: normalizeConnectionLabel("chatgpt_legacy", existing?.label),
       configJson: JSON.stringify(nextConfig),
       encryptedSecret: encrypted,
       status: "connected",

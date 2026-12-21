@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "../src/App";
@@ -25,6 +25,15 @@ function setupWithStore(store: AppStore) {
   const user = userEvent.setup();
   const view = render(<App store={store} />);
   return { store, user, ...view };
+}
+
+function stubClipboard() {
+  const writeText = vi.fn(async (_text: string) => undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  return writeText;
 }
 
 function card(container: HTMLElement, botName: string): HTMLElement {
@@ -190,7 +199,7 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
     await user.click(within(dialog("Settings")).getByRole("button", { name: /Model/ }));
     sheet = dialog("Settings");
     expect(
-      within(sheet).getByRole("button", { name: "Use ChatGPT (legacy token) for Pip" }).getAttribute("aria-pressed"),
+      within(sheet).getByRole("button", { name: "Use ChatGPT (Codex) for Pip" }).getAttribute("aria-pressed"),
     ).toBe("true");
     await user.click(within(sheet).getByRole("button", { name: "Close" }));
     expect(card(container, "Sunny").style.getPropertyValue("--bot-accent")).toBe("#E8BE47");
@@ -413,12 +422,12 @@ describe("chat, activity, receipts and blocked sends", () => {
     await user.click(within(dialog("Settings")).getByRole("button", { name: /Model/ }));
     let sheet = dialog("Settings");
     expect(within(sheet).getByText("Cloudflare AI Gateway")).toBeTruthy();
-    expect(within(sheet).getByText("ChatGPT (legacy token)")).toBeTruthy();
+    expect(within(sheet).getByText("ChatGPT (Codex)")).toBeTruthy();
     expect(within(sheet).getByText("Custom OpenAI-compatible API")).toBeTruthy();
     expect(sheet.querySelectorAll("input, textarea")).toHaveLength(0);
-    await user.click(within(sheet).getByRole("button", { name: "Use ChatGPT (legacy token) for Sunny" }));
-    await user.click(within(sheet).getByRole("button", { name: /ChatGPT \(legacy token\), Connected/ }));
-    sheet = dialog("ChatGPT (legacy token)");
+    await user.click(within(sheet).getByRole("button", { name: "Use ChatGPT (Codex) for Sunny" }));
+    await user.click(within(sheet).getByRole("button", { name: /ChatGPT \(Codex\), Connected/ }));
+    sheet = dialog("ChatGPT (Codex)");
     expect(sheet.querySelectorAll("input, textarea")).toHaveLength(0);
     await user.click(within(sheet).getByRole("button", { name: "Mark as expired" }));
     expect(within(sheet).getByText("Expired · Reconnect needed")).toBeTruthy();
@@ -445,12 +454,12 @@ describe("chat, activity, receipts and blocked sends", () => {
     // Open Model from the blocked notice, reconnect ChatGPT and resend explicitly.
     await user.click(within(alert).getByRole("button", { name: /Open Model/ }));
     sheet = dialog("Settings");
-    await user.click(within(sheet).getByRole("button", { name: /ChatGPT \(legacy token\), Expired/ }));
-    sheet = dialog("ChatGPT (legacy token)");
+    await user.click(within(sheet).getByRole("button", { name: /ChatGPT \(Codex\), Expired/ }));
+    sheet = dialog("ChatGPT (Codex)");
     await user.click(within(sheet).getByRole("button", { name: "Reconnect ChatGPT" }));
-    sheet = dialog("ChatGPT (legacy token)");
+    sheet = dialog("ChatGPT (Codex)");
     await user.click(within(sheet).getByRole("button", { name: "Simulate sign-in" }));
-    sheet = dialog("ChatGPT (legacy token)");
+    sheet = dialog("ChatGPT (Codex)");
     expect(within(sheet).getByText("Connected")).toBeTruthy();
     await user.click(within(sheet).getByRole("button", { name: "Close" }));
 
@@ -644,5 +653,86 @@ describe("settings, memory, computers and pairing views", () => {
     expect(mac.notes[0]).toMatchObject({ authorBotId: "pip", text: "Design drafts are in Projects." });
     expect(mac.notes[1]).toMatchObject({ authorBotId: "sunny", text: "Gate B is nearby." });
     expect(screen.queryByText("New note as Pip")).toBeTruthy();
+  });
+});
+
+
+describe("static ChatGPT polish, model picker and copy controls", () => {
+  it("copies the pairing code without spaces and copies the Hub address from an icon inside the field", async () => {
+    const { user } = setup();
+    const writeText = stubClipboard();
+    await user.click(screen.getByRole("button", { name: /Computers, 6 paired/ }));
+    let sheet = dialog("Computers");
+    await user.click(within(sheet).getByRole("button", { name: "Add computer" }));
+    sheet = dialog("Add computer");
+    const code = within(sheet).getByText(/\d{3} \d{3}/).textContent ?? "";
+    expect(code).toMatch(/\d{3} \d{3}/);
+    expect(within(sheet).queryByRole("button", { name: "Copy address" })).toBeNull();
+    const field = within(sheet)
+      .getByText(window.location.origin)
+      .closest(".hubAddressField") as HTMLElement;
+    expect(field).toBeTruthy();
+    const addressButton = within(field).getByRole("button", { name: "Copy Hub address" });
+    await user.click(addressButton);
+    expect(writeText).toHaveBeenLastCalledWith(window.location.origin);
+    expect(addressButton.textContent).toContain("Copied");
+    expect(addressButton.querySelector("svg path")?.getAttribute("d")).toBe("M4 12l5 5L20 6");
+
+    const copy = within(sheet).getByRole("button", { name: "Copy pairing code" });
+    await user.click(copy);
+    expect(writeText).toHaveBeenLastCalledWith(code.replace(/\s+/g, ""));
+    expect(copy.textContent).toContain("Copied");
+  });
+
+  it("shows the Codex model selector, saves a model, and polishes the device-code screen", async () => {
+    const { user, store } = setup();
+    const writeText = stubClipboard();
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.click(within(dialog("Settings")).getByRole("button", { name: /Model/ }));
+    await user.click(
+      within(dialog("Settings")).getByRole("button", { name: /ChatGPT \(Codex\), Connected/ }),
+    );
+    let cloud = dialog("ChatGPT (Codex)");
+    expect(cloud.textContent).not.toMatch(/legacy/i);
+    expect(cloud.querySelectorAll("input, textarea")).toHaveLength(0);
+    const group = within(cloud).getByRole("group", { name: "Available Codex models" });
+    const names = within(group)
+      .getAllByRole("button")
+      .map((button) => button.querySelector("b")?.textContent);
+    expect(names.slice(0, 3)).toEqual(["GPT-6.3-Astra", "GPT-6.2-Astra", "GPT-6.2-Sol"]);
+    expect(within(group).getByRole("button", { name: /GPT-6\.2-Sol/ }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(within(group).getByText("Fast, go-to model for coding and everyday work.")).toBeTruthy();
+
+    await user.click(within(group).getByRole("button", { name: /GPT-6\.1 Terra/ }));
+    await user.click(within(cloud).getByRole("button", { name: "Save model" }));
+    await within(cloud).findByText("Saved GPT-6.1 Terra.");
+    expect(store.getState().cloud.chatgpt?.config?.modelId).toBe("gpt-6.1-terra");
+    expect(store.getState().cloud.chatgpt?.model).toBe("gpt-6.1-terra");
+    expect(
+      within(group).getByRole("button", { name: /GPT-6\.1 Terra/ }).getAttribute("aria-pressed"),
+    ).toBe("true");
+
+    await user.click(within(cloud).getByRole("button", { name: "Reconnect ChatGPT" }));
+    const signIn = dialog("ChatGPT (Codex)");
+    expect(within(signIn).getByLabelText("ChatGPT sign-in code").textContent).toBe("ABCD-EFGH");
+    const copy = within(signIn).getByRole("button", { name: "Copy ChatGPT sign-in code" });
+    await user.click(copy);
+    expect(writeText).toHaveBeenLastCalledWith("ABCD-EFGH");
+    expect(copy.textContent).toContain("Copied");
+    expect(within(signIn).getByRole("link", { name: "Open ChatGPT sign-in" }).getAttribute("href")).toBe(
+      "https://auth.openai.com/codex/device",
+    );
+    expect(within(signIn).getByText(/Code expires in \d{2}:\d{2}/)).toBeTruthy();
+    await user.click(within(signIn).getByRole("button", { name: "Cancel sign-in" }));
+    cloud = dialog("ChatGPT (Codex)");
+    expect(within(cloud).getByRole("group", { name: "Available Codex models" })).toBeTruthy();
+
+    await user.click(within(cloud).getByRole("button", { name: "Reconnect ChatGPT" }));
+    const again = dialog("ChatGPT (Codex)");
+    await user.click(within(again).getByRole("button", { name: "Simulate sign-in" }));
+    cloud = dialog("ChatGPT (Codex)");
+    expect(within(cloud).getByText("Connected · token hidden")).toBeTruthy();
   });
 });

@@ -8,7 +8,7 @@ import { stream as completionsStream, streamSimple as completionsStreamSimple } 
 import { stream as codexStream, streamSimple as codexStreamSimple } from "@earendil-works/pi-ai/api/openai-codex-responses";
 import { createAI } from "agents/models/pi-ai";
 import type { ApiBlocked, ApiConnection } from "@tinybots/protocol";
-import type { ModelConnectionRecord } from "../hub/store";
+import type { ModelConnectionKind, ModelConnectionRecord } from "../hub/store";
 import { validateRemoteUrl } from "../connectors/address";
 import { decryptSecret, encryptSecret } from "./crypto";
 
@@ -100,12 +100,25 @@ function effectiveModelId(config: ConnectionConfig, options: ConnectionCheckOpti
   return override && override.length > 0 ? override : config.modelId;
 }
 
-const CHATGPT_DEFAULT_MODEL = "gpt-5.6-luna";
+export const CHATGPT_DEFAULT_MODEL = "gpt-6.2-sol";
+export const CHATGPT_CONNECTION_LABEL = "ChatGPT (Codex)";
 const CHATGPT_BASE_URL = "https://chatgpt.com/backend-api";
 const OPENAI_TOKEN_URL = "https://auth.openai.com/oauth/token";
 const OPENAI_OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
 
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+
+/** Clean display label; older stored rows may still hold the old token label. */
+export function normalizeConnectionLabel(
+  kind: ModelConnectionKind,
+  label: string | undefined,
+): string {
+  if (kind === "chatgpt_legacy") {
+    return !label || /legacy/i.test(label) ? CHATGPT_CONNECTION_LABEL : label;
+  }
+  if (kind === "ai_gateway") return label || "Cloudflare AI Gateway";
+  return label || "Custom OpenAI-compatible API";
+}
 
 export function parseConnectionConfig(record: ModelConnectionRecord): ConnectionConfig {
   try {
@@ -123,7 +136,7 @@ export function describeConnection(record: ModelConnectionRecord): ApiConnection
   return {
     id: record.id,
     kind: record.kind,
-    label: record.label,
+    label: normalizeConnectionLabel(record.kind, record.label),
     status: record.status,
     config: {
       ...(config.gatewayId ? { gatewayId: config.gatewayId } : {}),
@@ -528,11 +541,11 @@ export function createModelRuntime(
   const accountId = secret.accountId ?? config.accountId;
   const provider = createProvider({
     id: "chatgpt-legacy",
-    name: "ChatGPT (legacy token)",
+    name: CHATGPT_CONNECTION_LABEL,
     baseUrl,
     auth: {
       apiKey: {
-        name: "ChatGPT legacy token",
+        name: "ChatGPT token",
         resolve: async () => ({
           auth: {
             apiKey: secret.accessToken,

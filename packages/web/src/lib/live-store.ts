@@ -13,6 +13,10 @@ import type {
 } from "./store";
 import { passkeyDeviceLabel } from "./passkey-label";
 import {
+  CHATGPT_CONNECTION_LABEL,
+  CHATGPT_DEFAULT_MODEL,
+  DEFAULT_CODEX_CATALOG,
+  connectionDisplayLabel,
   type AppState,
   type Bot,
   type CloudConnectionId,
@@ -89,7 +93,7 @@ const UI_TO_API: Record<CloudConnectionId, string> = {
 
 const SHORT_LABEL: Record<CloudConnectionId, string> = {
   gateway: "AI Gateway",
-  chatgpt: "ChatGPT plan",
+  chatgpt: "ChatGPT",
   custom: "Custom API",
 };
 
@@ -104,10 +108,11 @@ function defaultCloud(): Record<CloudConnectionId, ModelConnection> {
     },
     chatgpt: {
       id: "chatgpt",
-      name: "ChatGPT (legacy token)",
+      name: CHATGPT_CONNECTION_LABEL,
       short: SHORT_LABEL.chatgpt,
       state: "off",
       apiStatus: "not_configured",
+      config: { modelId: CHATGPT_DEFAULT_MODEL },
     },
     custom: {
       id: "custom",
@@ -141,7 +146,7 @@ function mapConnection(connection: ApiConnection): ModelConnection {
   }
   return {
     id,
-    name: connection.label,
+    name: connectionDisplayLabel(connection.kind, connection.label),
     short: SHORT_LABEL[id],
     state,
     model: connection.config.modelId,
@@ -3032,6 +3037,34 @@ export function createLiveStore(
         .catch((error) => {
           if (handleAuthError(error)) return "Signed out.";
           return error instanceof Error ? error.message : "Could not save the ChatGPT connection.";
+        });
+    },
+
+    loadChatGptModels() {
+      return transport
+        .getChatGptModels()
+        .catch((error) => {
+          if (handleAuthError(error)) return DEFAULT_CODEX_CATALOG;
+          return {
+            ...DEFAULT_CODEX_CATALOG,
+            message: "Could not load the live model list. Showing built-in models.",
+          };
+        });
+    },
+
+    saveChatGptModel(modelId) {
+      return transport
+        .updateChatGptModel(modelId)
+        .then((result) => {
+          const mapped = mapConnection(result.connection);
+          setState((draft) => {
+            draft.cloud = { ...draft.cloud, chatgpt: mapped };
+          });
+          return null;
+        })
+        .catch((error) => {
+          if (handleAuthError(error)) return "Signed out.";
+          return error instanceof Error ? error.message : "Could not save the model.";
         });
     },
 
