@@ -351,6 +351,23 @@ describe("live app: memory, model, devices and computers", () => {
     expect(within(sheet).queryByText("Other bot private memory.")).toBeNull();
   });
 
+  it("clamps soul and personality by Unicode code points", async () => {
+    const { server } = serverWithBot();
+    const { user } = renderLive(server);
+    await waitReady();
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    const sheet = dialog("Settings");
+    await user.click(within(sheet).getByRole("button", { name: /Soul/ }));
+    const soulEditor = within(sheet).getByLabelText("Soul instructions") as HTMLTextAreaElement;
+    fireEvent.change(soulEditor, { target: { value: "😀".repeat(4001) } });
+    expect([...soulEditor.value].length).toBe(4000);
+    expect(soulEditor.value.length).toBe(8000);
+    const personality = within(sheet).getByLabelText("Bot personality") as HTMLInputElement;
+    fireEvent.change(personality, { target: { value: "😀".repeat(201) } });
+    expect([...personality.value].length).toBe(200);
+    expect(personality.value.length).toBe(400);
+  });
+
   it("saves real model settings with readable results and never shows saved tokens or asks for CUSTOM_API_KEY", async () => {
     const { server } = serverWithBot();
     const { user } = renderLive(server);

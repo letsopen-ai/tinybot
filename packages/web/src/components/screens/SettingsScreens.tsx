@@ -35,6 +35,12 @@ import {
   LiveThemeScreen,
 } from "../LiveScreens";
 
+/** Limits text by Unicode code points, matching the server and the counter. */
+function clampCodePoints(value: string, max: number): string {
+  const chars = [...value];
+  return chars.length > max ? chars.slice(0, max).join("") : value;
+}
+
 const DEMO_NOTE = (
   <small className="demoNote">
     <Icon name="lock" size={15} />
@@ -140,9 +146,10 @@ export function SoulScreen() {
         <input
           aria-label="Bot personality"
           value={personality}
-          maxLength={MAX_BOT_PERSONALITY_CHARS}
           placeholder="A few words about how this bot feels"
-          onChange={(event) => setPersonality(event.target.value)}
+          onChange={(event) =>
+            setPersonality(clampCodePoints(event.target.value, MAX_BOT_PERSONALITY_CHARS))
+          }
         />
       </label>
       <small className="charCount">
@@ -153,11 +160,10 @@ export function SoulScreen() {
         <textarea
           aria-label="Soul instructions"
           className="soulEditor"
-          rows={12}
+          rows={4}
           value={soul}
-          maxLength={MAX_BOT_SOUL_CHARS}
           placeholder={defaultBotSoul(bot.name)}
-          onChange={(event) => setSoul(event.target.value)}
+          onChange={(event) => setSoul(clampCodePoints(event.target.value, MAX_BOT_SOUL_CHARS))}
         />
       </label>
       <small className="charCount">

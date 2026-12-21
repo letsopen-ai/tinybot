@@ -423,6 +423,49 @@ describe("live web approval card", () => {
     ).toBeTruthy();
   });
 
+  it("renders a soul proposal with Save soul / Keep current soul and a neutral cancelled label", async () => {
+    const { server } = serverWithBot();
+    const { store, user } = renderLive(server);
+    await waitReady(store);
+    const soul = approval({
+      id: "apr_soul",
+      kind: "soul",
+      connectorId: "",
+      connectorName: "Soul",
+      connectorHost: "",
+      toolName: "soul_propose",
+      arguments: { soul: "You are Sunny, a calm travel planner." },
+      argsSummary: "Proposed soul update",
+    });
+    requestApproval(server, soul);
+    const card = await screen.findByLabelText("Soul update for Sunny");
+    expect(within(card).getByText("Soul edit needs your confirmation")).toBeTruthy();
+    expect(card.textContent).toContain("You are Sunny, a calm travel planner.");
+    expect(within(card).getByRole("button", { name: "Save soul" })).toBeTruthy();
+    expect(within(card).getByRole("button", { name: "Keep current soul" })).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: "Always allow" })).toBeNull();
+    await user.click(within(card).getByRole("button", { name: "Keep current soul" }));
+    await waitFor(() => expect(within(card).getByText("Kept current soul")).toBeTruthy());
+
+    const cancelled = { ...soul, id: "apr_soul_old", status: "cancelled" as const, resolvedAt: 2 };
+    server.approvals.set(cancelled.id, cancelled);
+    server.emit("bot_1", {
+      type: "approval.resolved",
+      sessionId: "sess_1",
+      runId: "run_1",
+      approval: { ...cancelled },
+    });
+    await waitFor(() => {
+      const oldCard = screen
+        .getAllByLabelText("Soul update for Sunny")
+        .find((element) => element.getAttribute("data-approval-id") === "apr_soul_old");
+      expect(oldCard).toBeTruthy();
+      expect(
+        within(oldCard!).getByText("Cancelled after another soul proposal was confirmed"),
+      ).toBeTruthy();
+    });
+  });
+
   it("places answered approvals in time order among messages as short openable lines and keeps pending cards visible", async () => {
     const { server } = serverWithBot();
     server.messages.set("sess_1", [

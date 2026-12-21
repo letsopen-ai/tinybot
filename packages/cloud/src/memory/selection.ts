@@ -3,6 +3,126 @@ import type { ApiMemory } from "@tinybots/protocol";
 /** Roughly 4,000 tokens of remembered notes at run start. */
 export const PROMPT_MEMORY_TOKEN_BUDGET = 4000;
 
+const STOPWORDS = new Set([
+  "a",
+  "about",
+  "after",
+  "again",
+  "all",
+  "also",
+  "am",
+  "an",
+  "and",
+  "any",
+  "are",
+  "as",
+  "at",
+  "be",
+  "because",
+  "been",
+  "before",
+  "being",
+  "but",
+  "by",
+  "can",
+  "could",
+  "did",
+  "do",
+  "does",
+  "doing",
+  "done",
+  "for",
+  "from",
+  "get",
+  "got",
+  "had",
+  "has",
+  "have",
+  "having",
+  "he",
+  "her",
+  "here",
+  "him",
+  "his",
+  "how",
+  "i",
+  "if",
+  "in",
+  "into",
+  "is",
+  "it",
+  "its",
+  "just",
+  "know",
+  "like",
+  "make",
+  "me",
+  "more",
+  "most",
+  "my",
+  "need",
+  "no",
+  "not",
+  "now",
+  "of",
+  "ok",
+  "okay",
+  "on",
+  "one",
+  "only",
+  "or",
+  "our",
+  "out",
+  "over",
+  "please",
+  "really",
+  "set",
+  "she",
+  "should",
+  "so",
+  "some",
+  "tell",
+  "thank",
+  "thanks",
+  "that",
+  "the",
+  "their",
+  "them",
+  "then",
+  "there",
+  "these",
+  "they",
+  "thing",
+  "things",
+  "this",
+  "those",
+  "to",
+  "too",
+  "up",
+  "us",
+  "use",
+  "used",
+  "using",
+  "very",
+  "want",
+  "was",
+  "we",
+  "were",
+  "what",
+  "when",
+  "where",
+  "which",
+  "who",
+  "why",
+  "will",
+  "with",
+  "would",
+  "yes",
+  "you",
+  "your",
+  "yours",
+]);
+
 function isCjk(codePoint: number): boolean {
   return (
     (codePoint >= 0x3400 && codePoint <= 0x9fff) ||
@@ -26,7 +146,7 @@ export function memoryQueryTerms(text: string): Set<string> {
   const lower = text.toLowerCase();
   const terms = new Set<string>();
   for (const word of lower.match(/[a-z0-9]+/g) ?? []) {
-    if (word.length >= 2) terms.add(word);
+    if (word.length >= 2 && !STOPWORDS.has(word)) terms.add(word);
   }
   for (const run of lower.match(/[\u3400-\u9fff]+/g) ?? []) {
     const chars = [...run];
@@ -47,50 +167,10 @@ export function promptRelevanceScore(
   const text = memoryText.toLowerCase();
   let score = 0;
   for (const term of terms) {
-    if (text.includes(term)) score += 1;
+    if (text.includes(term)) score += Math.min(6, Math.max(1, [...term].length));
   }
   if (query.length >= 2 && query.includes(text)) score += 2;
   return score;
-}
-
-function relevanceScore(memory: ApiMemory, terms: ReadonlySet<string>, query: string): number {
-  return promptRelevanceScore(memory.text, terms, query);
-}
-
-/**
- * Keep every memory when it fits the budget. Otherwise rank by relevance to
- * the user's message, then by recency, and fill up to the budget.
- */
-export function selectPromptMemories(
-  memories: readonly ApiMemory[],
-  userText: string,
-  budget = PROMPT_MEMORY_TOKEN_BUDGET,
-): ApiMemory[] {
-  const tokenCost = (memory: ApiMemory) =>
-    estimateMemoryTokens(formatPromptMemoryLine(memory)) + 1;
-  const total = memories.reduce((sum, memory) => sum + tokenCost(memory), 0);
-  const byRecent = [...memories].sort(
-    (a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt,
-  );
-  if (total <= budget) return byRecent;
-
-  const terms = memoryQueryTerms(userText);
-  const query = userText.toLowerCase();
-  const ranked = [...memories].sort((a, b) => {
-    const difference = relevanceScore(b, terms, query) - relevanceScore(a, terms, query);
-    if (difference !== 0) return difference;
-    return b.updatedAt - a.updatedAt || b.createdAt - a.createdAt;
-  });
-
-  const selected: ApiMemory[] = [];
-  let used = 0;
-  for (const memory of ranked) {
-    const cost = tokenCost(memory);
-    if (used + cost > budget) continue;
-    selected.push(memory);
-    used += cost;
-  }
-  return selected;
 }
 
 export interface PromptMemoryLineInput {

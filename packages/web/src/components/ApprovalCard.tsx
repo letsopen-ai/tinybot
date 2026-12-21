@@ -26,7 +26,9 @@ function finalLabel(approval: ApiApproval, pending: boolean): string {
   }
   if (approval.status === "denied") return soul ? "Kept current soul" : "Denied";
   if (approval.status === "expired") return "Expired after 24 hours";
-  if (approval.status === "cancelled") return soul ? "Replaced by a newer proposal" : "Cancelled";
+  if (approval.status === "cancelled") {
+    return soul ? "Cancelled after another soul proposal was confirmed" : "Cancelled";
+  }
   // The deadline has passed but the Hub has not recorded the expiry yet.
   return "Expired after 24 hours";
 }

@@ -3494,12 +3494,15 @@ export class HubStore {
       scores.set(memory.id, promptRelevanceScore(memory.text, terms, query));
     }
 
-    // Use the existing trigram FTS5 table for relevance. Short terms and CJK
-    // bigrams still contribute through the lexical score above.
+    // Use the existing trigram FTS5 table for relevance. Stopwords and short
+    // terms are filtered out before querying; short terms and CJK bigrams still
+    // contribute through the weighted lexical score above.
     if (!this.forceFtsFallback && hasMemoriesFts(this.sql)) {
       const ftsTerms = new Set<string>();
-      for (const word of query.match(/[a-z0-9]+/g) ?? []) {
-        if (word.length >= 3 && word.length <= 64) ftsTerms.add(word);
+      for (const term of terms) {
+        if (/^[a-z0-9]+$/.test(term) && term.length >= 3 && term.length <= 64) {
+          ftsTerms.add(term);
+        }
       }
       for (const run of query.match(/[\u3400-\u9fff]+/g) ?? []) {
         const chars = [...run];
@@ -3509,29 +3512,34 @@ export class HubStore {
       }
       const termsList = [...ftsTerms].slice(0, 32);
       if (termsList.length > 0) {
+        // Every term is quoted, so quotes, hyphens, colons, parentheses and
+        // FTS keywords in the user's message are treated as plain data.
         const ftsQuery = termsList
           .map((term) => `"${term.replace(/"/g, '""')}"`)
           .join(" OR ");
         try {
           const rows = this.sql
-            .exec<{ id: string }>(
-              `SELECT m.id AS id
+            .exec<{ id: string; rank: number }>(
+              `SELECT m.id AS id, bm25(memories_fts) AS rank
                FROM memories_fts
                JOIN memories m ON m.id = memories_fts.memory_id
                WHERE memories_fts MATCH ?
                  AND m.deleted_at IS NULL
                  AND ((m.scope = 'global' AND m.bot_id IS NULL)
                    OR (m.scope = 'bot' AND m.bot_id = ?))
-               ORDER BY bm25(memories_fts), m.updated_at DESC
+               ORDER BY bm25(memories_fts) ASC, m.updated_at DESC
                LIMIT 400`,
               ftsQuery,
               input.botId,
             )
             .toArray();
-          const maxIndex = Math.max(0, rows.length - 1);
+          const best = Math.max(1, rows.length - 1);
           rows.forEach((row, index) => {
-            // Strong FTS relevance; bm25 order above breaks ties between matches.
-            scores.set(row.id, (scores.get(row.id) ?? 0) + 1000 + (maxIndex - index));
+            // bm25 order is authoritative for FTS matches. Normalize it to a
+            // graded boost instead of a flat score, then add term-weighted
+            // lexical relevance; recency below is only the final tiebreak.
+            const position = rows.length === 1 ? 1 : (rows.length - 1 - index) / best;
+            scores.set(row.id, (scores.get(row.id) ?? 0) + 2 + position * 8);
           });
         } catch {
           // Fall back to lexical relevance when the FTS query cannot parse.

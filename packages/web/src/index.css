@@ -3197,7 +3197,7 @@ ol.mdList {
   margin-bottom: 6px;
 }
 .content label textarea.soulEditor {
-  min-height: 250px;
+  min-height: 112px;
   line-height: 1.55;
   resize: vertical;
 }
