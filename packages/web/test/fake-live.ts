@@ -1406,11 +1406,11 @@ export class FakeLiveServer implements LiveTransport {
     return this.pushTestResult;
   }
 
-  async setRunNotifications(enabled: boolean): Promise<ApiPushConfig> {
-    this.record("setRunNotifications", enabled);
+  async setRunNotifications(enabled: boolean, endpoint?: string | null): Promise<ApiPushConfig> {
+    this.record("setRunNotifications", enabled, endpoint ?? null);
     this.requireAuth();
     this.runNotifications = enabled;
-    return this.getPushConfig();
+    return this.getPushConfig(endpoint ?? null);
   }
 
   async setSessionPresence(

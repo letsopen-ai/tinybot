@@ -154,6 +154,18 @@ export async function startFakeModelServer({ host = "127.0.0.1", port = 0 } = {}
       }
       const turn = resolveTurn(rawTurn, body);
       if (turn.delayMs) await sleep(turn.delayMs);
+      if (turn.kind === "error") {
+        response.writeHead(turn.status || 500, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify({
+            error: {
+              message: turn.message || "fake model error",
+              type: turn.type || "server_error",
+            },
+          }),
+        );
+        return;
+      }
       const usage = turn.usage || { prompt_tokens: 21, completion_tokens: 7, total_tokens: 28 };
       const calls =
         turn.kind === "toolCall"

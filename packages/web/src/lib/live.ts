@@ -254,7 +254,7 @@ export interface LiveTransport {
     endpoint: string | null,
   ): Promise<ApiPushConfig & { subscribed: boolean }>;
   sendTestPush(): Promise<ApiPushTestResult>;
-  setRunNotifications(enabled: boolean): Promise<ApiPushConfig>;
+  setRunNotifications(enabled: boolean, endpoint?: string | null): Promise<ApiPushConfig>;
   connectEvents(botId: string, getAfter: () => number, handlers: LiveEventHandlers): () => void;
 }
 
@@ -786,8 +786,9 @@ export class LiveClient implements LiveTransport {
     return this.request("/api/push/test", { method: "POST" });
   }
 
-  setRunNotifications(enabled: boolean): Promise<ApiPushConfig> {
-    return this.request("/api/push/preferences", {
+  setRunNotifications(enabled: boolean, endpoint?: string | null): Promise<ApiPushConfig> {
+    const query = endpoint ? `?endpoint=${encodeURIComponent(endpoint)}` : "";
+    return this.request(`/api/push/preferences${query}`, {
       method: "PUT",
       body: this.jsonBody({ runNotifications: enabled }),
     });

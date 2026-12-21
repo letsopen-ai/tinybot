@@ -1391,7 +1391,8 @@ export function createLiveStore(
 
   async function saveRunNotifications(enabled: boolean): Promise<string | null> {
     try {
-      const config = await transport.setRunNotifications(enabled);
+      const endpoint = await currentBrowserPushEndpoint();
+      const config = await transport.setRunNotifications(enabled, endpoint);
       setState((draft) => {
         draft.push = config;
       });

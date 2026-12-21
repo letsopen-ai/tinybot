@@ -98,7 +98,7 @@ const VIEWER_TTL_MS = 60_000;
 const MODEL_RETRY = {
   enabled: true,
   maxRetries: 3,
-  baseDelayMs: 250,
+  baseDelayMs: 750,
   maxAgentDelayMs: 8_000,
 };
 

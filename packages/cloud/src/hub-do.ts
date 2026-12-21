@@ -201,6 +201,7 @@ export class HubDO extends DurableObject<Env> {
       env,
       storage: ctx.storage,
       now: () => this.now(),
+      notifyOutcome: (input) => this.push.scheduleRunOutcome(input),
     });
     this.runTokens = new RunTokenService({ sql: ctx.storage.sql });
     ctx.blockConcurrencyWhile(async () => {

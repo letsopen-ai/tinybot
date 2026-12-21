@@ -184,7 +184,7 @@ export function UsageScreen() {
     if (limitKind !== "none") {
       const amount = Number(limitAmount);
       if (!Number.isFinite(amount) || amount <= 0) {
-        setError("Enter a positive daily soft limit.");
+        setError("Enter a positive daily limit.");
         return;
       }
       if (limitKind === "money" && Object.keys(prices).length === 0) {
