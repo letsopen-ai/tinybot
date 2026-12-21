@@ -1986,7 +1986,7 @@ async fn default_config_heartbeats_and_frame_cap_match_design() {
     assert_eq!(config.active_heartbeat, Duration::from_secs(5));
     assert_eq!(config.heartbeat_abort_timeout, Duration::from_secs(5));
     assert_eq!(config.idle_heartbeat_timeout, Duration::from_secs(10));
-    assert_eq!(config.call_id_ttl, Duration::from_secs(600));
+    assert_eq!(config.call_id_ttl, Duration::from_secs(45 * 60));
     assert_eq!(config.max_result_frame_bytes, 1_677_721);
 }
 
