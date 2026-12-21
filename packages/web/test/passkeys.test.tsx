@@ -257,6 +257,71 @@ describe("live app: passkeys", () => {
     await waitFor(() => expect(screen.queryByText(/Sign in faster next time/)).toBeNull());
     expect(window.location.search).toBe("");
   });
+
+  it("adds a passkey from the onboarding passkey offer", async () => {
+    window.history.replaceState({}, "", "/?passkey=offer");
+    const server = serverWithBot();
+    server.bots = [];
+    server.sessions.clear();
+    server.passkeys = [];
+    const { store, user } = renderLive(server);
+    await screen.findByText("Name your first bot");
+    await screen.findByText(/Sign in faster next time/);
+    await user.click(screen.getByRole("button", { name: "Add passkey" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Devices" });
+    expect(screen.queryByText(/Sign in faster next time/)).toBeNull();
+    await user.type(within(dialog).getByLabelText("Passkey name"), "Laptop");
+    await user.click(within(dialog).getByRole("button", { name: "Add passkey" }));
+
+    await within(dialog).findByText(
+      "Passkey added. It also works on devices that share your iCloud Keychain or passkey manager.",
+    );
+    expect(startRegistration).toHaveBeenCalledOnce();
+    expect(server.passkeys).toHaveLength(1);
+    expect(server.passkeys[0]!.name).toBe("Laptop");
+    expect(store.getState().passkeys?.[0]?.name).toBe("Laptop");
+    expect(screen.getByText("Name your first bot")).toBeTruthy();
+  });
+
+  it("shows an onboarding passkey error and allows retry", async () => {
+    window.history.replaceState({}, "", "/?passkey=offer");
+    const server = serverWithBot();
+    server.bots = [];
+    server.sessions.clear();
+    server.passkeys = [];
+    vi.mocked(startRegistration).mockRejectedValueOnce(
+      new WebAuthnError({
+        message: "cancelled",
+        code: "ERROR_CEREMONY_ABORTED",
+        cause: new Error("cancelled"),
+      }),
+    );
+    const { user } = renderLive(server);
+    await screen.findByText("Name your first bot");
+    await screen.findByText(/Sign in faster next time/);
+    await user.click(screen.getByRole("button", { name: "Add passkey" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Devices" });
+    await user.click(within(dialog).getByRole("button", { name: "Add passkey" }));
+    await within(dialog).findByText(
+      "Passkey setup was cancelled or timed out. Try again when you are ready.",
+    );
+    expect(screen.getByRole("dialog", { name: "Devices" })).toBeTruthy();
+    const retry = within(dialog).getByRole("button", { name: "Add passkey" });
+    await waitFor(() =>
+      expect(
+        retry.hasAttribute("disabled") || retry.getAttribute("data-disabled") !== null,
+      ).toBe(false),
+    );
+
+    await user.click(retry);
+    await within(dialog).findByText(
+      "Passkey added. It also works on devices that share your iCloud Keychain or passkey manager.",
+    );
+    expect(startRegistration).toHaveBeenCalledTimes(2);
+    expect(server.passkeys).toHaveLength(1);
+  });
 });
 
 describe("live app: removing devices and passkeys", () => {
