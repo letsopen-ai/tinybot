@@ -118,6 +118,36 @@ function sortCatalog(models: ApiProviderModel[], recommendedId: string): ApiProv
     .map(({ model }) => model);
 }
 
+function ensureRecommendedModel(
+  kind: ApiProviderCatalogKind,
+  models: ApiProviderModel[],
+): ApiProviderModel[] {
+  if (models.length === 0) return models;
+  const recommendedId = API_RECOMMENDED_MODELS[kind];
+  const normalized = models.map((model) => ({
+    ...model,
+    recommended: model.id === recommendedId,
+  }));
+  if (normalized.some((model) => model.id === recommendedId)) return normalized;
+  const bundled = API_PROVIDER_FALLBACK_MODELS[kind].find(
+    (model) => model.id === recommendedId,
+  );
+  const fallbackModel: ApiProviderModel = bundled
+    ? { ...bundled, recommended: true }
+    : {
+        id: recommendedId,
+        name: recommendedId,
+        displayName: recommendedId,
+        description: "Recommended default model",
+        contextWindow: 128_000,
+        maxTokens: 32_000,
+        input: ["text"],
+        supportsTools: true,
+        recommended: true,
+      };
+  return [{ ...fallbackModel, recommended: true }, ...normalized];
+}
+
 export function parseOpenCodeGoModels(raw: unknown): ApiProviderModel[] {
   const root = asRecord(raw);
   const list = root?.data;
@@ -162,7 +192,7 @@ export function parseOpenCodeGoModels(raw: unknown): ApiProviderModel[] {
       ),
     );
   }
-  return sortCatalog(models, recommendedId);
+  return ensureRecommendedModel("opencode_go", sortCatalog(models, recommendedId));
 }
 
 export function parseOpenRouterModels(raw: unknown): ApiProviderModel[] {
@@ -214,10 +244,14 @@ export function parseOpenRouterModels(raw: unknown): ApiProviderModel[] {
   const sorted = sortCatalog(models, recommendedId);
   // Prefer tool-capable models after the recommended pick without losing the
   // upstream popularity order inside each group.
-  const recommended = sorted.filter((model) => model.recommended);
-  const toolCapable = sorted.filter((model) => !model.recommended && model.supportsTools);
-  const rest = sorted.filter((model) => !model.recommended && !model.supportsTools);
-  return [...recommended, ...toolCapable, ...rest];
+  const ranked = sorted.map((model) => ({
+    ...model,
+    recommended: model.id === recommendedId,
+  }));
+  const recommended = ranked.filter((model) => model.recommended);
+  const toolCapable = ranked.filter((model) => !model.recommended && model.supportsTools);
+  const rest = ranked.filter((model) => !model.recommended && !model.supportsTools);
+  return ensureRecommendedModel("openrouter", [...recommended, ...toolCapable, ...rest]);
 }
 
 function parseLiveModels(kind: ApiProviderCatalogKind, raw: unknown): ApiProviderModel[] {
@@ -258,46 +292,64 @@ export async function getProviderModelCatalog(
   const fallback = (message: string): ApiProviderModelCatalog =>
     bundledProviderModelCatalog(kind, message);
 
-  let response: Response;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? CATALOG_TIMEOUT_MS);
+  const timeoutMs = options.timeoutMs ?? CATALOG_TIMEOUT_MS;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    response = await activeFetch(options.fetchImpl)(PROVIDER_CATALOG_URLS[kind], {
-      method: "GET",
-      headers: {
-        accept: "application/json",
-        "user-agent": USER_AGENT,
-      },
-      redirect: "manual",
-      signal: controller.signal,
+    let response: Response;
+    try {
+      response = await activeFetch(options.fetchImpl)(PROVIDER_CATALOG_URLS[kind], {
+        method: "GET",
+        headers: {
+          accept: "application/json",
+          "user-agent": USER_AGENT,
+        },
+        redirect: "manual",
+        signal: controller.signal,
+      });
+    } catch {
+      return fallback("Could not load the live model list. Showing built-in models.");
+    }
+    if (!response.ok) {
+      return fallback(
+        "The provider could not load the live model list. Showing built-in models.",
+      );
+    }
+
+    let abortBody: (() => void) | undefined;
+    const abortPromise = new Promise<never>((_resolve, reject) => {
+      abortBody = () => reject(new Error("catalog_timeout"));
+      if (controller.signal.aborted) abortBody();
+      else controller.signal.addEventListener("abort", abortBody, { once: true });
     });
-  } catch {
-    return fallback("Could not load the live model list. Showing built-in models.");
+    let raw: unknown;
+    try {
+      raw = await Promise.race([response.json(), abortPromise]);
+    } catch {
+      return fallback(
+        controller.signal.aborted
+          ? "Could not load the live model list. Showing built-in models."
+          : "The provider returned an unreadable model list. Showing built-in models.",
+      );
+    } finally {
+      if (abortBody) controller.signal.removeEventListener("abort", abortBody);
+    }
+    const models = ensureRecommendedModel(kind, parseLiveModels(kind, raw));
+    if (models.length === 0) {
+      return fallback("The provider returned no available chat models. Showing built-in models.");
+    }
+    liveCache.set(kind, { at: now(), models });
+    return {
+      provider: kind,
+      models: models.map((model) => ({ ...model })),
+      defaultModelId: recommendedId,
+      recommendedModelId: recommendedId,
+      source: "live",
+      status: "ok",
+    };
   } finally {
     clearTimeout(timer);
   }
-  if (!response.ok) {
-    return fallback("The provider could not load the live model list. Showing built-in models.");
-  }
-  let raw: unknown;
-  try {
-    raw = await response.json();
-  } catch {
-    return fallback("The provider returned an unreadable model list. Showing built-in models.");
-  }
-  const models = parseLiveModels(kind, raw);
-  if (models.length === 0) {
-    return fallback("The provider returned no available chat models. Showing built-in models.");
-  }
-  liveCache.set(kind, { at: now(), models });
-  return {
-    provider: kind,
-    models: models.map((model) => ({ ...model })),
-    defaultModelId: recommendedId,
-    recommendedModelId: recommendedId,
-    source: "live",
-    status: "ok",
-  };
 }
 
 export function defaultModelIdForProvider(kind: ApiProviderCatalogKind): string {

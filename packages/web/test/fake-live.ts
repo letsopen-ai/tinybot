@@ -625,17 +625,53 @@ export class FakeLiveServer implements LiveTransport {
       if (typeof body.modelId === "string") config.modelId = body.modelId;
       status = config.baseUrl && config.modelId ? "key_stored" : "not_configured";
     } else if (meta.kind === "opencode_go" || meta.kind === "openrouter") {
-      if (typeof body.modelId === "string") config.modelId = body.modelId;
+      const hasModelIdField = Object.hasOwn(body, "modelId");
+      const hasApiKeyField = Object.hasOwn(body, "apiKey");
+      if (!hasModelIdField && !hasApiKeyField) {
+        throw new LiveApiError(400, "invalid_setting", "apiKey or modelId is required");
+      }
+      let nextModelId: string | undefined;
+      if (hasModelIdField) {
+        if (typeof body.modelId !== "string" || body.modelId.trim().length === 0) {
+          throw new LiveApiError(400, "invalid_model", "modelId must be a non-empty string");
+        }
+        nextModelId = body.modelId.trim();
+        if (
+          nextModelId.length > 256 ||
+          !/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/.test(nextModelId)
+        ) {
+          throw new LiveApiError(400, "invalid_model", "modelId is not a valid model id");
+        }
+      }
+      let apiKey: string | undefined;
+      if (hasApiKeyField) {
+        if (typeof body.apiKey !== "string") {
+          throw new LiveApiError(400, "invalid_setting", "apiKey must be a non-empty string");
+        }
+        apiKey = body.apiKey.trim();
+        if (apiKey.length === 0) {
+          throw new LiveApiError(400, "invalid_setting", "apiKey must be a non-empty string");
+        }
+        if (apiKey.length > 1024 || /[\s\u0000-\u001f\u007f]/.test(apiKey)) {
+          throw new LiveApiError(400, "invalid_setting", "apiKey is not valid");
+        }
+      }
+      if (!apiKey && !existing.hasSecret) {
+        throw new LiveApiError(
+          400,
+          "invalid_setting",
+          "apiKey is required before saving a model",
+        );
+      }
+      if (nextModelId) config.modelId = nextModelId;
       if (!config.modelId) {
         config.modelId =
           meta.kind === "opencode_go"
             ? "deepseek-v4.1-flash"
             : "deepseek/deepseek-v4.1-flash-1214";
       }
-      if (typeof body.apiKey === "string" && body.apiKey.trim().length > 0) {
-        hasSecret = true;
-      }
-      status = hasSecret ? "connected" : "key_missing";
+      if (apiKey) hasSecret = true;
+      status = "connected";
     } else {
       if (typeof body.accountId === "string") config.accountId = body.accountId;
       if (typeof body.modelId === "string") config.modelId = body.modelId;

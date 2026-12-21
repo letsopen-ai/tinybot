@@ -158,11 +158,13 @@ describe("static provider settings screens", () => {
     expect(within(cloud).queryByRole("option", { name: /Gemini 3\.8 Flash/ })).toBeNull();
     await user.click(within(cloud).getByRole("option", { name: /OpenAI: GPT-6\.2 Sol/ }));
 
-    // Model-only save before any key reports key missing.
+    // Model-only save before any key is rejected with a clear error.
     await user.click(within(cloud).getByRole("button", { name: "Save model" }));
-    expect(store.getState().cloud.openrouter?.model).toBe("openai/gpt-6.2-sol");
+    expect((await within(cloud).findByRole("alert")).textContent).toMatch(/API key before choosing a model/);
+    expect(store.getState().cloud.openrouter?.model).toBe(
+      API_RECOMMENDED_MODELS.openrouter,
+    );
     expect(store.getState().cloud.openrouter?.hasSecret).toBe(false);
-    expect(store.getState().cloud.openrouter?.state).toBe("settings");
 
     const key = "sk-openrouter-demo-secret-456";
     await user.type(within(cloud).getByLabelText("OpenRouter API key"), key);
@@ -171,6 +173,14 @@ describe("static provider settings screens", () => {
     expect(store.getState().cloud.openrouter?.model).toBe("openai/gpt-6.2-sol");
     expect(JSON.stringify(store.getState().cloud.openrouter)).not.toContain(key);
     expect(cloud.textContent).not.toContain(key);
+
+    // After a key is configured, model changes save independently and preserve it.
+    await user.clear(search);
+    await user.type(search, "astra");
+    await user.click(within(cloud).getByRole("option", { name: /OpenAI: GPT-6\.3 Astra/ }));
+    await user.click(within(cloud).getByRole("button", { name: "Save model" }));
+    expect(store.getState().cloud.openrouter?.model).toBe("openai/gpt-6.3-astra");
+    expect(store.getState().cloud.openrouter?.hasSecret).toBe(true);
   });
 
   it("offers AI Gateway recommended models while keeping a free-text editable Model ID", async () => {
@@ -264,15 +274,19 @@ describe("live provider settings screens", () => {
     expect(within(cloud).queryByRole("option", { name: /GPT-6\.2 Sol/ })).toBeNull();
     const option = within(cloud).getByRole("option", { name: /Needle Model/ });
     await user.click(option);
+    // Saving a model before any stored key is rejected clearly.
     await user.click(within(cloud).getByRole("button", { name: "Save model" }));
-    await waitFor(() => expect(store.getState().cloud.openrouter?.model).toBe("search-only/needle-model"));
+    const modelAlert = await within(cloud).findByRole("alert");
+    expect(modelAlert.textContent).toMatch(/apiKey is required/i);
+    expect(store.getState().cloud.openrouter?.model).toBe(
+      API_RECOMMENDED_MODELS.openrouter,
+    );
     expect(store.getState().cloud.openrouter?.hasSecret).toBe(false);
-    expect(store.getState().cloud.openrouter?.apiStatus).toBe("key_missing");
-    expect(cloud.textContent).toContain("Add an OpenRouter API key to connect");
 
     // Missing master key error from the server is shown clearly.
     server.config.failPutConnection = "CONNECTOR_MASTER_KEY is required to encrypt provider API keys";
-    await user.type(within(cloud).getByLabelText("OpenRouter API key"), "sk-test-key-value");
+    const keyValue = "sk-test-key-value";
+    await user.type(within(cloud).getByLabelText("OpenRouter API key"), keyValue);
     await user.click(within(cloud).getByRole("button", { name: "Save key" }));
     const alert = await within(cloud).findByRole("alert");
     expect(alert.textContent).toContain("CONNECTOR_MASTER_KEY");
@@ -282,7 +296,43 @@ describe("live provider settings screens", () => {
     await user.click(within(cloud).getByRole("button", { name: "Save key" }));
     await waitFor(() => expect(store.getState().cloud.openrouter?.hasSecret).toBe(true));
     expect(store.getState().cloud.openrouter?.model).toBe("search-only/needle-model");
-    expect(JSON.stringify(store.getState().cloud)).not.toContain("sk-test-key-value");
+    expect(JSON.stringify(store.getState().cloud)).not.toContain(keyValue);
+
+    // Model-only save works now and keeps the stored key.
+    await user.clear(search);
+    await user.type(search, "gpt-6.3");
+    await user.click(within(cloud).getByRole("option", { name: /OpenAI: GPT-6\.3 Astra/ }));
+    await user.click(within(cloud).getByRole("button", { name: "Save model" }));
+    await waitFor(() =>
+      expect(store.getState().cloud.openrouter?.model).toBe("openai/gpt-6.3-astra"),
+    );
+    expect(store.getState().cloud.openrouter?.hasSecret).toBe(true);
+    expect(store.getState().cloud.openrouter?.apiStatus).toBe("connected");
+  });
+
+  it("recovers to the matching provider screen for missing-key blocked results", async () => {
+    for (const [reason, name] of [
+      ["opencode_go_missing_key", "OpenCode Go"],
+      ["openrouter_missing_key", "OpenRouter"],
+    ] as const) {
+      const server = serverWithBot();
+      server.config.nextBlocked = {
+        reason,
+        message: `Save an ${name} API key in Settings → Model, then send again.`,
+        recovery: "Open Model",
+        nothingRan: true,
+      };
+      const { user, unmount } = renderLive(server);
+      await screen.findByRole("button", { name: /Settings/ });
+      await user.type(screen.getByLabelText("Message"), "Hello?");
+      await user.click(screen.getByRole("button", { name: "Send message" }));
+      const alert = await screen.findByRole("alert");
+      await user.click(within(alert).getByRole("button", { name: /Open Model/ }));
+      const providerDialog = await screen.findByRole("dialog", { name });
+      expect(within(providerDialog).getByRole("button", { name: "Save key" })).toBeTruthy();
+      expect(within(providerDialog).getByLabelText(`${name} API key`)).toBeTruthy();
+      unmount();
+    }
   });
 
   it("preselects the recommended AI Gateway model only when the field is empty", async () => {

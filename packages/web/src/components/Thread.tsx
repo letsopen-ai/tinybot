@@ -1,7 +1,14 @@
 import { useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
-import { cloudIssue, noneConnected, type Bot, type MemoryReceipt, type Message } from "@/lib/api";
+import {
+  cloudIssue,
+  noneConnected,
+  type Bot,
+  type CloudConnectionId,
+  type MemoryReceipt,
+  type Message,
+} from "@/lib/api";
 import { getActiveBot, getActiveSession, getPinnedMachine, memoryById } from "@/lib/store";
 import { ActivityPanel } from "./ActivityPanel";
 import { Markdown } from "./Markdown";
@@ -163,12 +170,14 @@ function WelcomeThread({ bot }: { bot: Bot }) {
   );
 }
 
-function recoveryConnection(reason: string): "gateway" | "chatgpt" | "custom" | null {
+function recoveryConnection(reason: string): CloudConnectionId | null {
   if (reason.startsWith("gateway")) return "gateway";
   if (reason.startsWith("chatgpt")) return "chatgpt";
   if (reason.startsWith("custom") || reason === "endpoint_unreachable" || reason === "key_rejected") {
     return "custom";
   }
+  if (reason.startsWith("opencode_go")) return "opencode";
+  if (reason.startsWith("openrouter")) return "openrouter";
   return null;
 }
 

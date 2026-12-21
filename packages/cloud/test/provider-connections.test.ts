@@ -221,17 +221,19 @@ describe("OpenCode Go and OpenRouter connections API", () => {
     expect(updatedBody.connection.config.modelId).toBe("deepseek-v4-pro");
     expect(await hub.getModelConnectionSecret("opencode_go")).toBe(ciphertext);
 
-    // A fresh provider without a key records the model and reports key_missing.
+    // A fresh provider without a key cannot save a model until a key is supplied.
     const missingKey = await api("/api/model/connections/openrouter", {
       method: "PUT",
       body: JSON.stringify({ modelId: "deepseek/deepseek-v4.1-flash-1214" }),
     });
-    expect(missingKey.status).toBe(200);
-    const missingBody = await json<{
-      connection: { status: string; hasSecret: boolean };
-    }>(missingKey);
-    expect(missingBody.connection.status).toBe("key_missing");
-    expect(missingBody.connection.hasSecret).toBe(false);
+    expect(missingKey.status).toBe(400);
+    const missingBody = await json<{ error: { code: string; message: string } }>(missingKey);
+    expect(missingBody.error.code).toBe("invalid_setting");
+    expect(missingBody.error.message).toMatch(/apiKey is required/i);
+    const openrouterRecord = await hub.getModelConnection("openrouter");
+    expect(openrouterRecord?.hasSecret).toBe(false);
+    expect(openrouterRecord?.status).toBe("not_configured");
+    expect(JSON.parse(openrouterRecord!.configJson)).toEqual({});
 
     // Listing never exposes any key or ciphertext.
     const listText = await (await api("/api/model/connections")).text();
@@ -260,6 +262,93 @@ describe("OpenCode Go and OpenRouter connections API", () => {
     expect(clearedBody.connection.hasSecret).toBe(false);
     expect(clearedBody.connection.config).toEqual({});
     expect(await hub.getModelConnectionSecret("opencode_go")).toBeNull();
+  });
+
+  it("rejects blank or invalid model and key fields without mutating stored state", async () => {
+    const hub = hubStub("hub");
+    await hub.upsertModelConnection({
+      id: "opencode_go",
+      kind: "opencode_go",
+      label: "OpenCode Go",
+      configJson: "{}",
+      encryptedSecret: null,
+      status: "not_configured",
+    });
+    await hub.upsertModelConnection({
+      id: "openrouter",
+      kind: "openrouter",
+      label: "OpenRouter",
+      configJson: "{}",
+      encryptedSecret: null,
+      status: "not_configured",
+    });
+    const stored = await api("/api/model/connections/opencode_go", {
+      method: "PUT",
+      body: JSON.stringify({ apiKey: API_KEY, modelId: "deepseek-v4.1-flash" }),
+    });
+    expect(stored.status).toBe(200);
+    const beforeSecret = await hub.getModelConnectionSecret("opencode_go");
+    expect(beforeSecret).toBeTruthy();
+
+    for (const body of [
+      {},
+      { modelId: "" },
+      { modelId: "   " },
+      { modelId: 42 },
+      { modelId: null },
+      { modelId: "bad model id" },
+      { modelId: "-not-leading-alnum" },
+      { apiKey: API_KEY, modelId: "" },
+      { apiKey: "", modelId: "deepseek-v4-pro" },
+      { apiKey: "   ", modelId: "deepseek-v4-pro" },
+      { apiKey: 42 },
+      { apiKey: null },
+      { apiKey: "bad key with spaces" },
+      { apiKey: "line\nbreak" },
+    ]) {
+      const response = await api("/api/model/connections/opencode_go", {
+        method: "PUT",
+        body: JSON.stringify(body),
+      });
+      expect(response.status, JSON.stringify(body)).toBe(400);
+      const error = await json<{ error: { code: string; message: string } }>(response);
+      expect(["invalid_model", "invalid_setting"]).toContain(error.error.code);
+      if (Object.hasOwn(body, "modelId") && typeof (body as Record<string, unknown>).modelId !== "undefined") {
+        // Invalid model payloads report invalid_model; key validation errors report invalid_setting.
+        if (error.error.code === "invalid_model") {
+          expect(error.error.message).toMatch(/modelId/);
+        }
+      }
+      if (Object.hasOwn(body, "apiKey")) {
+        if (error.error.code === "invalid_setting") {
+          expect(error.error.message).toMatch(/apiKey/i);
+        }
+      }
+    }
+
+    // No stored key: model-only and empty payloads are rejected and nothing is written.
+    for (const body of [
+      { modelId: "deepseek/deepseek-v4.1-flash-1214" },
+      { modelId: 42 },
+      {},
+    ]) {
+      const response = await api("/api/model/connections/openrouter", {
+        method: "PUT",
+        body: JSON.stringify(body),
+      });
+      expect(response.status).toBe(400);
+    }
+    const openrouter = await hub.getModelConnection("openrouter");
+    expect(openrouter?.hasSecret).toBe(false);
+    expect(openrouter?.status).toBe("not_configured");
+    expect(JSON.parse(openrouter!.configJson)).toEqual({});
+
+    // None of the rejected requests changed the valid OpenCode Go key/config.
+    const after = await hub.getModelConnection("opencode_go");
+    expect(after?.hasSecret).toBe(true);
+    expect(after?.status).toBe("connected");
+    expect(JSON.parse(after!.configJson).modelId).toBe("deepseek-v4.1-flash");
+    expect(await hub.getModelConnectionSecret("opencode_go")).toBe(beforeSecret);
   });
 
   it("defaults new connections to the recommended model and stores keys for OpenRouter too", async () => {
@@ -416,6 +505,85 @@ describe("provider model catalogs", () => {
     expect(fallback).toEqual([]);
     const bundled = bundledProviderModelCatalog("opencode_go");
     expect(bundled.models[0]?.recommended).toBe(true);
+  });
+
+  it("includes the recommended default even when a live catalog omits it", async () => {
+    const opencodeMissing = {
+      data: [
+        {
+          id: "other-chat",
+          type: "chat",
+          name: "Other Chat",
+          modalities: { input: ["text"], output: ["text"] },
+          limit: { context: 128000, output: 16000 },
+        },
+      ],
+    };
+    const openrouterMissing = {
+      data: [
+        {
+          id: "other/model",
+          name: "Other Model",
+          architecture: { input_modalities: ["text"], output_modalities: ["text"] },
+          supported_parameters: ["tools"],
+          context_length: 128000,
+          top_provider: { max_completion_tokens: 16000 },
+        },
+      ],
+    };
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      return Response.json(url.includes("opencode.ai") ? opencodeMissing : openrouterMissing);
+    }) as typeof fetch;
+    const opencode = await getProviderModelCatalog("opencode_go", { fetchImpl, force: true });
+    expect(opencode.source).toBe("live");
+    expect(opencode.defaultModelId).toBe("deepseek-v4.1-flash");
+    expect(opencode.models.some((model) => model.id === "deepseek-v4.1-flash")).toBe(true);
+    expect(opencode.models.find((model) => model.id === "deepseek-v4.1-flash")?.recommended).toBe(
+      true,
+    );
+    expect(opencode.models.filter((model) => model.recommended)).toHaveLength(1);
+    expect(opencode.models.find((model) => model.id === "other-chat")?.recommended).toBe(false);
+
+    const openrouter = await getProviderModelCatalog("openrouter", { fetchImpl, force: true });
+    expect(openrouter.source).toBe("live");
+    expect(openrouter.defaultModelId).toBe("deepseek/deepseek-v4.1-flash-1214");
+    expect(
+      openrouter.models.find((model) => model.id === "deepseek/deepseek-v4.1-flash-1214")
+        ?.recommended,
+    ).toBe(true);
+    expect(openrouter.models.filter((model) => model.recommended)).toHaveLength(1);
+
+    const parsed = parseOpenRouterModels(openrouterMissing);
+    expect(parsed[0]?.id).toBe("deepseek/deepseek-v4.1-flash-1214");
+    expect(parsed[0]?.recommended).toBe(true);
+    const parsedOpenCode = parseOpenCodeGoModels(opencodeMissing);
+    expect(parsedOpenCode[0]?.id).toBe("deepseek-v4.1-flash");
+    expect(parsedOpenCode[0]?.recommended).toBe(true);
+  });
+
+  it("keeps the timeout active while reading a slow catalog body", async () => {
+    let fetchCompleted = false;
+    const slowBodyFetch = (async () => {
+      fetchCompleted = true;
+      return {
+        ok: true,
+        status: 200,
+        json: () => new Promise<unknown>(() => {}),
+      } as unknown as Response;
+    }) as unknown as typeof fetch;
+    const startedAt = Date.now();
+    const catalog = await getProviderModelCatalog("opencode_go", {
+      fetchImpl: slowBodyFetch,
+      force: true,
+      timeoutMs: 30,
+    });
+    expect(fetchCompleted).toBe(true);
+    expect(catalog.source).toBe("bundled");
+    expect(catalog.status).toBe("fallback");
+    expect(catalog.defaultModelId).toBe("deepseek-v4.1-flash");
+    expect(catalog.message).toMatch(/Could not load|unreadable|built-in/i);
+    expect(Date.now() - startedAt).toBeLessThan(2000);
   });
 
   it("serves catalogs over the authenticated API without secrets", async () => {

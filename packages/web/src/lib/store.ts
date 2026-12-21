@@ -1468,8 +1468,15 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
       const connection = state.cloud[id];
       if (!connection) return { ok: false, message: "Unknown connection." };
       if (!modelId && !apiKey) return { ok: false, message: "Enter an API key or choose a model." };
+      const hasStoredSecret = connection.hasSecret === true;
+      if (!apiKey && !hasStoredSecret) {
+        return {
+          ok: false,
+          message: `Save ${id === "openrouter" ? "an" : "a"} ${connection.name} API key before choosing a model.`,
+        };
+      }
       const nextModel = modelId || connection.config?.modelId || connection.model || "";
-      const hasSecret = Boolean(apiKey) || connection.hasSecret === true;
+      const hasSecret = Boolean(apiKey) || hasStoredSecret;
       setState((draft) => {
         const current = draft.cloud[id];
         draft.cloud = {
@@ -1493,9 +1500,7 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
       }
       return {
         ok: true,
-        message: hasSecret
-          ? `Saved. ${connection.name} model updated to ${nextModel}.`
-          : `Saved. Add ${id === "openrouter" ? "an" : "a"} ${connection.name} API key to connect.`,
+        message: `Saved. ${connection.name} model updated to ${nextModel}.`,
       };
     },
 

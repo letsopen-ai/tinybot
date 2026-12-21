@@ -497,8 +497,50 @@ async function updateConnection(
   }
 
   if (kind === "opencode_go" || kind === "openrouter") {
-    const apiKey = stringField(body.apiKey);
-    const modelIdInput = stringField(body.modelId);
+    const hasModelIdField = Object.hasOwn(body, "modelId");
+    const hasApiKeyField = Object.hasOwn(body, "apiKey");
+    if (!hasModelIdField && !hasApiKeyField) {
+      return json(errorBody("invalid_setting", "apiKey or modelId is required"), 400);
+    }
+
+    const rawModelId = body.modelId;
+    let modelIdInput: string | undefined;
+    if (hasModelIdField) {
+      if (typeof rawModelId !== "string" || rawModelId.trim().length === 0) {
+        return json(errorBody("invalid_model", "modelId must be a non-empty string"), 400);
+      }
+      modelIdInput = rawModelId.trim();
+      if (
+        modelIdInput.length > 256 ||
+        !/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/.test(modelIdInput)
+      ) {
+        return json(errorBody("invalid_model", "modelId is not a valid model id"), 400);
+      }
+    }
+
+    let apiKey: string | undefined;
+    if (hasApiKeyField) {
+      if (typeof body.apiKey !== "string") {
+        return json(errorBody("invalid_setting", "apiKey must be a non-empty string"), 400);
+      }
+      apiKey = body.apiKey.trim();
+      if (apiKey.length === 0) {
+        return json(errorBody("invalid_setting", "apiKey must be a non-empty string"), 400);
+      }
+      if (apiKey.length > 1024 || /[\s\u0000-\u001f\u007f]/.test(apiKey)) {
+        return json(errorBody("invalid_setting", "apiKey is not valid"), 400);
+      }
+    }
+
+    const storedSecret = existing ? await hub.getModelConnectionSecret(id) : null;
+    const hasStoredKey = storedSecret !== null && storedSecret.length > 0;
+    if (!apiKey && !hasStoredKey) {
+      return json(
+        errorBody("invalid_setting", "apiKey is required before saving a model"),
+        400,
+      );
+    }
+
     let encryptedSecret: string | undefined;
     if (apiKey) {
       if (!env.CONNECTOR_MASTER_KEY) {
@@ -518,7 +560,6 @@ async function updateConnection(
       (kind === "opencode_go"
         ? API_RECOMMENDED_MODELS.opencode_go
         : API_RECOMMENDED_MODELS.openrouter);
-    const hasKey = Boolean(apiKey) || existing?.hasSecret === true;
     const nextConfig = { ...config, modelId };
     const record = await hub.upsertModelConnection({
       id,
@@ -526,7 +567,7 @@ async function updateConnection(
       label: existing?.label ?? defaultConnectionLabel(kind),
       configJson: JSON.stringify(nextConfig),
       ...(encryptedSecret !== undefined ? { encryptedSecret } : {}),
-      status: hasKey ? "connected" : "key_missing",
+      status: "connected",
     });
     return json({ connection: describeConnection(record) });
   }
