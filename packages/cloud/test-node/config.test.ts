@@ -53,7 +53,7 @@ describe("cloudflare.config.ts", () => {
     const config = await loadConfig();
     const worker = config.worker;
 
-    expect(worker.name).toBe("tinybot-cloud");
+    expect(worker.name).toBe("tinybots-cloud");
     expect(worker.entrypoint).toBe("src/index.ts");
     expect(worker.compatibilityDate).toBe("2026-12-01");
     expect(worker.compatibilityFlags).toEqual(["nodejs_compat"]);
@@ -70,12 +70,12 @@ describe("cloudflare.config.ts", () => {
     });
     expect(worker.env.HUB).toEqual({
       type: "durable-object",
-      worker: "tinybot-cloud",
+      worker: "tinybots-cloud",
       exportName: "HubDO",
     });
     expect(worker.env.BOT).toEqual({
       type: "durable-object",
-      worker: "tinybot-cloud",
+      worker: "tinybots-cloud",
       exportName: "BotDO",
     });
     expect(worker.env.AI).toEqual({ type: "ai" });

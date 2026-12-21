@@ -19,10 +19,10 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CLOUD_DIR = path.join(ROOT, "packages/cloud");
-// Intentionally unchanged: the live Worker, custom domain and Durable Object
-// namespaces are bound to this name. Renaming it starts a new Worker with empty
-// state; see docs/deploy.md for the controlled migration.
-const WORKER_NAME = "tinybot-cloud";
+// Fresh Worker for the tinybots rebrand (Option B): deploying under this name
+// creates its own clean Durable Object namespaces. The hosted legacy Worker is
+// retired only after the new hostname is verified and its 301 redirect is live.
+const WORKER_NAME = "tinybots-cloud";
 
 const SECRETS = {
   session: "SESSION_SIGNING_KEY",

@@ -22,25 +22,21 @@ and is safe to run again. Everything Cloudflare-related uses the official
   this mode. Run
   `pnpm exec cf auth whoami` to see account IDs.
 
-## Worker name and the tinybots rename
+## Worker name and domain
 
-The Worker name is intentionally still `tinybot-cloud`, and the Durable Object
-classes are still exported as `HubDO` and `BotDO`. Cloudflare binds a custom
-domain and the Durable Object namespaces to the Worker name; renaming the
-Worker in `packages/cloud/cloudflare.config.ts` creates a new Worker with empty
-state and does not move the live domain or the existing namespaces. Leave the
-name alone for the rebrand merge.
+The Worker is `tinybots-cloud`. Its two Durable Object bindings (`HUB` and `BOT`)
+point at the same Worker, and the classes are exported as `HubDO` and `BotDO`.
+The rebrand uses a **fresh Worker and fresh Durable Object namespaces** (Option B,
+clean fresh start): deployment does not copy the previous Worker's storage,
+secrets or paired computers. Starting clean also gives the new deployment its
+own namespaces, so existing stored state is never mixed with or wiped by the
+new code.
 
-Renaming the live Worker later is a separate, controlled migration:
-
-1. Deploy the current code to the existing `tinybot-cloud` Worker and confirm
-   the custom domain and data are healthy.
-2. Change the Worker name and the two `bindings.durableObject({ worker })`
-   values in `packages/cloud/cloudflare.config.ts`, then deploy with the `cf`
-   CLI to create the new Worker.
-3. Re-bind the same Durable Object namespaces to the new Worker, move the custom
-   domain, and verify before deleting the old Worker. Keep the old Worker and
-   its storage until the new one has served real traffic.
+The hosted site runs at `https://tinybots.letsopen.ai`. After the new Worker is
+healthy, the legacy hostname serves a permanent web-only 301 redirect to
+`https://tinybots.letsopen.ai/$1`, and the previous Worker is retired only once
+that redirect is verified. A self-hosted deployment uses its own hostname with
+`pnpm run deploy -- --host hub.example.com`.
 
 The `cf` CLI is the only supported path for this repository; do not use the
 legacy Cloudflare CLI against this account.

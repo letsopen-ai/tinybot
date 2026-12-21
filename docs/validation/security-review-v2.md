@@ -11,7 +11,7 @@ new work depends on.
 Reviewed commit: `516f80d3911f1af2731a11d27e9ab95b98cc632a` (`origin/main`).
 
 Everything was checked locally. No Cloudflare deployment or sign-in, no real
-credentials, no request to `tinybot.letsopen.ai`, and no requests to third-party
+credentials, no request to `tinybots.letsopen.ai`, and no requests to third-party
 services. Tests used fake local model, MCP, OAuth and push servers; the
 rehearsal used `cf dev`, a temporary home, the headless Rust node and headless
 Chrome.

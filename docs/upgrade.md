@@ -68,9 +68,10 @@ to recreate them yourself.
 The Phase 2 rebrand changes the macOS bundle identifier from
 `ai.letsopen.tinybot` to `ai.letsopen.tinybots`, the Rust crate and binary paths,
 the npm package names, the Windows installer identifiers and the Linux package
-and unit names. It does not change the Cloudflare Worker name, Durable Object
-class names or wire identifiers, so the cloud side needs no data migration for
-this step.
+and unit names. On the cloud side the rebrand moves to a fresh `tinybots-cloud`
+Worker with fresh Durable Object namespaces (Option B, clean fresh start), so
+the new hosted deployment starts empty with a new setup link; see
+[deploy.md](deploy.md). Wire identifiers are unchanged.
 
 - **macOS permissions.** macOS treats a new `CFBundleIdentifier` as a new app.
   After the first launch of the rebranded build, grant **Screen Recording**,

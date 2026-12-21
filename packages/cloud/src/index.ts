@@ -21,7 +21,7 @@ export function createHealthResponse(): Response {
   return Response.json({
     ok: true,
     // Matches the live Worker name; see cloudflare.config.ts for why it is not renamed here.
-    service: "tinybot-cloud",
+    service: "tinybots-cloud",
     protocolFrames: FRAME_TYPES.length,
   });
 }

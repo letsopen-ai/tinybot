@@ -496,7 +496,7 @@ function statusMessageForConnection(connection: ApiConnection): string {
         return "Saved. Settings stored and CUSTOM_API_KEY is present in Workers Secrets.";
       }
       if (connection.status === "key_missing") {
-        return "Saved. CUSTOM_API_KEY is missing. Set it as a Worker secret: fill CUSTOM_API_KEY from a hidden prompt and run `pnpm run deploy -- --host hub.example.com`, or run `pnpm exec cf workers secrets update CUSTOM_API_KEY --worker tinybot-cloud`, then reload.";
+        return "Saved. CUSTOM_API_KEY is missing. Set it as a Worker secret: fill CUSTOM_API_KEY from a hidden prompt and run `pnpm run deploy -- --host hub.example.com`, or run `pnpm exec cf workers secrets update CUSTOM_API_KEY --worker tinybots-cloud`, then reload.";
       }
       if (connection.status === "key_rejected") return "Saved, but the endpoint rejected the key. Replace the Worker secret.";
       if (connection.status === "unreachable") return "Saved, but the endpoint is unreachable from Cloudflare.";

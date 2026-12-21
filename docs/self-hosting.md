@@ -187,7 +187,7 @@ Replace `hub.example.com` with your hostname. `read -rs` does not echo the key,
 and the deploy script passes it to the Cloudflare CLI through standard input or
 a private temporary secrets file, never in command arguments. From the
 repository root you can also run `pnpm exec cf workers secrets update
-CUSTOM_API_KEY --worker tinybot-cloud` to update the Worker secret directly.
+CUSTOM_API_KEY --worker tinybots-cloud` to update the Worker secret directly.
 
 1. The endpoint must be a public HTTPS address reachable from Cloudflare.
    Localhost and private LAN addresses need a public tunnel or proxy.
@@ -649,7 +649,7 @@ named in the message first.
   **Saved. CUSTOM_API_KEY is missing. Set it as a Worker secret: fill
   CUSTOM_API_KEY from a hidden prompt and run
   `pnpm run deploy -- --host hub.example.com`, or run
-  `pnpm exec cf workers secrets update CUSTOM_API_KEY --worker tinybot-cloud`,
+  `pnpm exec cf workers secrets update CUSTOM_API_KEY --worker tinybots-cloud`,
   then reload.** Store the secret with the hidden-prompt recipe above, then
   reload the page.
 - **The custom endpoint is unreachable. Check the endpoint in Settings →

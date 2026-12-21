@@ -12,11 +12,10 @@ export default defineConfig(({ mode }) => {
 
 	return {
 		worker: {
-			// Intentionally still `tinybot-cloud`: the live Worker, its custom
-			// domain and its Durable Object namespaces are bound to this name.
-			// Renaming it starts a fresh Worker with empty state; the rename is
-			// a separate, controlled migration step documented in docs/deploy.md.
-			name: "tinybot-cloud",
+			// Fresh Worker for the tinybots rebrand: this name gets its own clean
+			// Durable Object namespaces (Option B fresh start). The two DO
+			// bindings below use the same name so they resolve to this Worker.
+			name: "tinybots-cloud",
 			compatibilityDate: "2026-12-01",
 			compatibilityFlags: [
 				"nodejs_compat",
@@ -30,11 +29,11 @@ export default defineConfig(({ mode }) => {
 			},
 			env: {
 				HUB: bindings.durableObject({
-					worker: "tinybot-cloud",
+					worker: "tinybots-cloud",
 					exportName: "HubDO",
 				}),
 				BOT: bindings.durableObject({
-					worker: "tinybot-cloud",
+					worker: "tinybots-cloud",
 					exportName: "BotDO",
 				}),
 				// AI bindings always proxy to the remote service, so local
