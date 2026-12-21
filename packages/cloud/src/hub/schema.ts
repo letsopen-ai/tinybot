@@ -67,6 +67,16 @@ export const DEFAULT_MODEL_CONNECTIONS = [
     kind: "custom_openai",
     label: "Custom OpenAI-compatible API",
   },
+  {
+    id: "opencode_go",
+    kind: "opencode_go",
+    label: "OpenCode Go",
+  },
+  {
+    id: "openrouter",
+    kind: "openrouter",
+    label: "OpenRouter",
+  },
 ] as const;
 
 const CORE_SCHEMA_SQL = `
@@ -89,7 +99,7 @@ CREATE TABLE IF NOT EXISTS device_invites (
 
 CREATE TABLE IF NOT EXISTS model_connections (
   id               TEXT PRIMARY KEY,
-  kind             TEXT NOT NULL CHECK (kind IN ('ai_gateway', 'chatgpt_legacy', 'custom_openai')),
+  kind             TEXT NOT NULL CHECK (kind IN ('ai_gateway', 'chatgpt_legacy', 'custom_openai', 'opencode_go', 'openrouter')),
   label            TEXT NOT NULL,
   config_json      TEXT NOT NULL DEFAULT '{}',
   encrypted_secret TEXT,
@@ -256,7 +266,7 @@ CREATE TABLE IF NOT EXISTS usage_records (
   bot_id             TEXT NOT NULL,
   run_id             TEXT,
   connection_kind    TEXT NOT NULL
-                     CHECK (connection_kind IN ('ai_gateway', 'chatgpt_legacy', 'custom_openai')),
+                     CHECK (connection_kind IN ('ai_gateway', 'chatgpt_legacy', 'custom_openai', 'opencode_go', 'openrouter')),
   model_id           TEXT NOT NULL,
   input_tokens       INTEGER NOT NULL DEFAULT 0,
   output_tokens      INTEGER NOT NULL DEFAULT 0,
@@ -870,6 +880,75 @@ export function initializeSchema(
         );
       `);
       recordMigration(16, "chatgpt_device_login");
+    });
+  }
+
+  // v17: first-class OpenCode Go and OpenRouter model connections. SQLite
+  // cannot alter a CHECK constraint in place, so rebuild both tables with the
+  // expanded kind list while copying every existing row (including encrypted
+  // secrets and usage history) exactly. Then seed the two new default rows.
+  if (!applied.has(17)) {
+    transaction(() => {
+      sql.exec(`
+        CREATE TABLE model_connections_v17 (
+          id               TEXT PRIMARY KEY,
+          kind             TEXT NOT NULL CHECK (kind IN ('ai_gateway', 'chatgpt_legacy', 'custom_openai', 'opencode_go', 'openrouter')),
+          label            TEXT NOT NULL,
+          config_json      TEXT NOT NULL DEFAULT '{}',
+          encrypted_secret TEXT,
+          status           TEXT NOT NULL,
+          updated_at       INTEGER NOT NULL
+        );
+        INSERT INTO model_connections_v17
+          (id, kind, label, config_json, encrypted_secret, status, updated_at)
+        SELECT id, kind, label, config_json, encrypted_secret, status, updated_at
+          FROM model_connections;
+        DROP TABLE model_connections;
+        ALTER TABLE model_connections_v17 RENAME TO model_connections;
+
+        CREATE TABLE usage_records_v17 (
+          id                 TEXT PRIMARY KEY,
+          day_utc            TEXT NOT NULL,
+          bot_id             TEXT NOT NULL,
+          run_id             TEXT,
+          connection_kind    TEXT NOT NULL
+                             CHECK (connection_kind IN ('ai_gateway', 'chatgpt_legacy', 'custom_openai', 'opencode_go', 'openrouter')),
+          model_id           TEXT NOT NULL,
+          input_tokens       INTEGER NOT NULL DEFAULT 0,
+          output_tokens      INTEGER NOT NULL DEFAULT 0,
+          cached_tokens      INTEGER NOT NULL DEFAULT 0,
+          estimated_cost_usd REAL NOT NULL DEFAULT 0,
+          created_at         INTEGER NOT NULL,
+          origin             TEXT NOT NULL DEFAULT 'chat',
+          reported_cost_usd  REAL
+        );
+        INSERT INTO usage_records_v17
+          (id, day_utc, bot_id, run_id, connection_kind, model_id,
+           input_tokens, output_tokens, cached_tokens, estimated_cost_usd,
+           created_at, origin, reported_cost_usd)
+        SELECT id, day_utc, bot_id, run_id, connection_kind, model_id,
+               input_tokens, output_tokens, cached_tokens, estimated_cost_usd,
+               created_at, origin, reported_cost_usd
+          FROM usage_records;
+        DROP TABLE usage_records;
+        ALTER TABLE usage_records_v17 RENAME TO usage_records;
+        CREATE INDEX IF NOT EXISTS idx_usage_day_bot
+          ON usage_records (day_utc, bot_id);
+      `);
+      const timestamp = now();
+      for (const connection of DEFAULT_MODEL_CONNECTIONS) {
+        if (connection.kind !== "opencode_go" && connection.kind !== "openrouter") continue;
+        sql.exec(
+          `INSERT OR IGNORE INTO model_connections
+             (id, kind, label, config_json, encrypted_secret, status, updated_at)
+           VALUES (?, ?, ?, '{}', NULL, 'not_configured', ?)`,
+          connection.id,
+          connection.kind,
+          connection.label,
+          timestamp,
+        );
+      }
+      recordMigration(17, "model_connection_providers");
     });
   }
 

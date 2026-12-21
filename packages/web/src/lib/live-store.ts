@@ -32,6 +32,7 @@ import {
   type ThemeId,
 } from "./api";
 import { API_THEME_COLORS } from "@tinybots/protocol";
+import { bundledProviderModelCatalog } from "@tinybots/protocol";
 import {
   LiveApiError,
   type LiveDevice,
@@ -83,18 +84,29 @@ const API_TO_UI: Record<string, CloudConnectionId> = {
   ai_gateway: "gateway",
   chatgpt_legacy: "chatgpt",
   custom_openai: "custom",
+  opencode_go: "opencode",
+  openrouter: "openrouter",
 };
 
 const UI_TO_API: Record<CloudConnectionId, string> = {
   gateway: "ai_gateway",
   chatgpt: "chatgpt_legacy",
   custom: "custom_openai",
+  opencode: "opencode_go",
+  openrouter: "openrouter",
 };
 
 const SHORT_LABEL: Record<CloudConnectionId, string> = {
   gateway: "AI Gateway",
   chatgpt: "ChatGPT",
   custom: "Custom API",
+  opencode: "OpenCode Go",
+  openrouter: "OpenRouter",
+};
+
+const PROVIDER_RECOMMENDED_MODELS: Partial<Record<CloudConnectionId, string>> = {
+  opencode: "deepseek-v4.1-flash",
+  openrouter: "deepseek/deepseek-v4.1-flash-1214",
 };
 
 function defaultCloud(): Record<CloudConnectionId, ModelConnection> {
@@ -121,6 +133,24 @@ function defaultCloud(): Record<CloudConnectionId, ModelConnection> {
       state: "off",
       apiStatus: "not_configured",
     },
+    opencode: {
+      id: "opencode",
+      name: "OpenCode Go",
+      short: SHORT_LABEL.opencode,
+      state: "off",
+      model: PROVIDER_RECOMMENDED_MODELS.opencode,
+      apiStatus: "not_configured",
+      config: { modelId: PROVIDER_RECOMMENDED_MODELS.opencode },
+    },
+    openrouter: {
+      id: "openrouter",
+      name: "OpenRouter",
+      short: SHORT_LABEL.openrouter,
+      state: "off",
+      model: PROVIDER_RECOMMENDED_MODELS.openrouter,
+      apiStatus: "not_configured",
+      config: { modelId: PROVIDER_RECOMMENDED_MODELS.openrouter },
+    },
   };
 }
 
@@ -132,6 +162,17 @@ function mapConnection(connection: ApiConnection): ModelConnection {
     state = status === "not_configured" ? "off" : "keys";
   } else if (id === "chatgpt") {
     state = status === "connected" ? "connected" : status === "expired" ? "expired" : "off";
+  } else if (id === "opencode" || id === "openrouter") {
+    state =
+      status === "connected" || status === "key_stored"
+        ? "stored"
+        : status === "key_missing"
+          ? "settings"
+          : status === "unreachable"
+            ? "unreachable"
+            : status === "key_rejected"
+              ? "rejected"
+              : "off";
   } else {
     state =
       status === "key_stored"
@@ -153,7 +194,9 @@ function mapConnection(connection: ApiConnection): ModelConnection {
     gatewayId: connection.config.gatewayId,
     gatewayModel: connection.config.modelId,
     baseUrl: connection.config.baseUrl,
-    keyStored: status === "key_stored",
+    keyStored:
+      status === "key_stored" ||
+      ((id === "opencode" || id === "openrouter") && connection.hasSecret),
     apiStatus: status,
     hasSecret: connection.hasSecret,
     apiKind: connection.kind,
@@ -504,6 +547,24 @@ function statusMessageForConnection(connection: ApiConnection): string {
       }
       if (connection.status === "expired") return "The ChatGPT connection expired. Reconnect with a new token.";
       return "ChatGPT is not connected.";
+    case "opencode_go":
+    case "openrouter": {
+      const name = connection.kind === "opencode_go" ? "OpenCode Go" : "OpenRouter";
+      const article = connection.kind === "openrouter" ? "an" : "a";
+      if (connection.status === "connected") {
+        return `Saved. ${name} API key is stored encrypted and never shown again.`;
+      }
+      if (connection.status === "key_missing") {
+        return `Saved. Add ${article} ${name} API key to connect.`;
+      }
+      if (connection.status === "key_rejected") {
+        return `Saved, but ${name} rejected the API key. Replace it.`;
+      }
+      if (connection.status === "unreachable") {
+        return `Saved, but ${name} is unreachable from Cloudflare.`;
+      }
+      return `Saved. ${name} is not configured yet.`;
+    }
     case "custom_openai":
       if (connection.status === "key_stored") {
         return "Saved. Settings stored and CUSTOM_API_KEY is present in Workers Secrets.";
@@ -3252,6 +3313,54 @@ export function createLiveStore(
         }
         updateToast(error instanceof Error ? error.message : "Could not record the approval.");
       }
+    },
+
+    saveProviderConnection(id, input) {
+      const body: Record<string, unknown> = {};
+      const apiKey = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
+      const modelId = typeof input.modelId === "string" ? input.modelId.trim() : "";
+      if (apiKey) body.apiKey = apiKey;
+      if (modelId) body.modelId = modelId;
+      return transport
+        .putConnection(UI_TO_API[id], body)
+        .then((result) => {
+          const mapped = mapConnection(result.connection);
+          setState((draft) => {
+            draft.cloud = { ...draft.cloud, [mapped.id]: mapped };
+          });
+          if (apiKey) {
+            return { ok: true, message: statusMessageForConnection(result.connection) };
+          }
+          return {
+            ok: true,
+            message:
+              result.connection.status === "key_missing"
+                ? statusMessageForConnection(result.connection)
+                : `Saved. ${mapped.name} model updated to ${mapped.model ?? modelId}.`,
+          };
+        })
+        .catch((error) => {
+          if (handleAuthError(error)) return { ok: false, message: "Signed out." };
+          return {
+            ok: false,
+            message: error instanceof Error ? error.message : `Could not save ${id}.`,
+          };
+        });
+    },
+
+    loadProviderModels(id) {
+      const kind = id === "opencode" ? "opencode_go" : "openrouter";
+      return transport
+        .getConnectionModels(UI_TO_API[id])
+        .catch((error) => {
+          if (handleAuthError(error)) return bundledProviderModelCatalog(kind, "Signed out.");
+          return bundledProviderModelCatalog(
+            kind,
+            error instanceof Error
+              ? error.message
+              : "Could not load the live model list. Showing built-in models.",
+          );
+        });
     },
 
     saveCustomConnection(baseUrl, modelId) {

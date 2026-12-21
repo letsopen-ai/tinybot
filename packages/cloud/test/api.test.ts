@@ -200,6 +200,8 @@ describe("authenticated /api surface", () => {
       "ai_gateway",
       "chatgpt_legacy",
       "custom_openai",
+      "opencode_go",
+      "openrouter",
     ]);
 
     const stored = await api("/api/model/connections/chatgpt_legacy", {

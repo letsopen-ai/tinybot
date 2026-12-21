@@ -2,7 +2,11 @@ import { useEffect, useId, useState } from "react";
 import { Dialog, Modal, ModalOverlay } from "react-aria-components";
 import { browserSupportsWebAuthn } from "@simplewebauthn/browser";
 import { Button } from "@/components/ui/button";
-import type { ApiChatGptDeviceLogin, ApiCodexModelCatalog } from "@tinybots/protocol";
+import {
+  API_AI_GATEWAY_RECOMMENDED_MODELS,
+  type ApiChatGptDeviceLogin,
+  type ApiCodexModelCatalog,
+} from "@tinybots/protocol";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import {
   CHATGPT_DEFAULT_MODEL,
@@ -23,6 +27,7 @@ import { Icon } from "./Icon";
 import { CopyButton } from "./CopyButton";
 import { CodexModelPicker } from "./CodexModelPicker";
 import { codeForClipboard, formatCountdown } from "@/lib/clipboard";
+import { ProviderKeyBody } from "./ProviderConnectionForm";
 
 export function PasskeyOffer() {
   const state = useAppState();
@@ -1536,16 +1541,20 @@ export function LiveModelScreen() {
   );
 }
 
+const DEFAULT_GATEWAY_MODEL = API_AI_GATEWAY_RECOMMENDED_MODELS[0]!.id;
+
 function GatewayBodyLive({ connection }: { connection: ModelConnection }) {
   const store = useAppStore();
   const [gatewayId, setGatewayId] = useState(connection.config?.gatewayId ?? connection.gatewayId ?? "");
-  const [modelId, setModelId] = useState(connection.config?.modelId ?? connection.model ?? "");
+  const [modelId, setModelId] = useState(
+    connection.config?.modelId ?? connection.model ?? DEFAULT_GATEWAY_MODEL,
+  );
   const [result, setResult] = useState("");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     setGatewayId(connection.config?.gatewayId ?? connection.gatewayId ?? "");
-    setModelId(connection.config?.modelId ?? connection.model ?? "");
+    setModelId(connection.config?.modelId ?? connection.model ?? DEFAULT_GATEWAY_MODEL);
   }, [connection.config?.gatewayId, connection.config?.modelId, connection.gatewayId, connection.model]);
 
   async function save(): Promise<void> {
@@ -1570,6 +1579,25 @@ function GatewayBodyLive({ connection }: { connection: ModelConnection }) {
           onChange={(event) => setGatewayId(event.target.value)}
         />
       </label>
+      <h3>Recommended models</h3>
+      <div className="choices" role="group" aria-label="Recommended gateway models">
+        {API_AI_GATEWAY_RECOMMENDED_MODELS.map((model) => (
+          <button
+            type="button"
+            key={model.id}
+            className={`pill${modelId === model.id ? " primary" : ""}`}
+            aria-pressed={modelId === model.id}
+            title={model.id}
+            onClick={() => setModelId(model.id)}
+          >
+            {model.recommended ? <span className="badge on">Recommended</span> : null}
+            {model.label}
+          </button>
+        ))}
+      </div>
+      <small>
+        Pick a verified Workers AI model above or enter any provider/model or @cf/... ID below.
+      </small>
       <label>
         Model ID
         <input
@@ -1956,6 +1984,12 @@ export function LiveCloudScreen({ connectionId }: { connectionId: CloudConnectio
       {connectionId === "gateway" ? <GatewayBodyLive connection={connection} /> : null}
       {connectionId === "chatgpt" ? <ChatGptBodyLive connection={connection} /> : null}
       {connectionId === "custom" ? <CustomBodyLive connection={connection} /> : null}
+      {connectionId === "opencode" ? (
+        <ProviderKeyBody connection={connection} providerKind="opencode_go" />
+      ) : null}
+      {connectionId === "openrouter" ? (
+        <ProviderKeyBody connection={connection} providerKind="openrouter" />
+      ) : null}
 
       {!selected && usable ? (
         <Button

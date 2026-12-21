@@ -3607,3 +3607,39 @@ ol.mdList {
     max-width: 50%;
   }
 }
+
+.providerModelList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 320px;
+  overflow-y: auto;
+  margin: 8px 0 12px;
+  padding: 2px;
+}
+.providerModelOption {
+  width: 100%;
+  text-align: left;
+  gap: 10px;
+  padding: 10px 12px;
+}
+.providerModelOption.selected {
+  border-color: var(--accent);
+  background: var(--tint);
+}
+.providerModelOption.selected > svg {
+  color: var(--accent);
+}
+.providerModelOption b {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.providerModelOption .badge {
+  padding: 2px 8px;
+  font-size: 11px;
+}
+.providerModelList > small {
+  padding: 10px;
+}

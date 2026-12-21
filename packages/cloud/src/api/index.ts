@@ -1,5 +1,6 @@
 import {
   API_BOT_AVATARS,
+  API_RECOMMENDED_MODELS,
   type ApiBlocked,
   type ApiBot,
   type ApiBotAvatar,
@@ -34,14 +35,17 @@ import { THEME_COLORS } from "../hub/capabilities";
 import type { HubDO } from "../hub-do";
 import {
   CHATGPT_DEFAULT_MODEL,
+  defaultConnectionLabel,
   describeConnection,
   encryptChatGptSecret,
+  encryptProviderApiKey,
   normalizeConnectionLabel,
   parseConnectionConfig,
   refreshChatGptSecret,
   type ChatGptSecret,
 } from "../models/connections";
 import { getCodexModelCatalog, updateChatGptModel } from "../models/codex-models";
+import { getProviderModelCatalog } from "../models/provider-catalog";
 import { decryptSecret } from "../models/crypto";
 import { validateRemoteUrl } from "../connectors/address";
 import { handleConnectorApi } from "../connectors/api";
@@ -414,7 +418,13 @@ export function hubErrorFrom(error: unknown): HubErrorLike | null {
 }
 
 function connectionKind(id: string): ModelConnectionKind | null {
-  return id === "ai_gateway" || id === "chatgpt_legacy" || id === "custom_openai" ? id : null;
+  return id === "ai_gateway" ||
+    id === "chatgpt_legacy" ||
+    id === "custom_openai" ||
+    id === "opencode_go" ||
+    id === "openrouter"
+    ? id
+    : null;
 }
 
 async function getBotOrThrow(hub: HubStub, botId: string): Promise<BotRecord> {
@@ -482,6 +492,82 @@ async function updateConnection(
         : env.CUSTOM_API_KEY
           ? "key_stored"
           : "key_missing",
+    });
+    return json({ connection: describeConnection(record) });
+  }
+
+  if (kind === "opencode_go" || kind === "openrouter") {
+    const hasModelIdField = Object.hasOwn(body, "modelId");
+    const hasApiKeyField = Object.hasOwn(body, "apiKey");
+    if (!hasModelIdField && !hasApiKeyField) {
+      return json(errorBody("invalid_setting", "apiKey or modelId is required"), 400);
+    }
+
+    const rawModelId = body.modelId;
+    let modelIdInput: string | undefined;
+    if (hasModelIdField) {
+      if (typeof rawModelId !== "string" || rawModelId.trim().length === 0) {
+        return json(errorBody("invalid_model", "modelId must be a non-empty string"), 400);
+      }
+      modelIdInput = rawModelId.trim();
+      if (
+        modelIdInput.length > 256 ||
+        !/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/.test(modelIdInput)
+      ) {
+        return json(errorBody("invalid_model", "modelId is not a valid model id"), 400);
+      }
+    }
+
+    let apiKey: string | undefined;
+    if (hasApiKeyField) {
+      if (typeof body.apiKey !== "string") {
+        return json(errorBody("invalid_setting", "apiKey must be a non-empty string"), 400);
+      }
+      apiKey = body.apiKey.trim();
+      if (apiKey.length === 0) {
+        return json(errorBody("invalid_setting", "apiKey must be a non-empty string"), 400);
+      }
+      if (apiKey.length > 1024 || /[\s\u0000-\u001f\u007f]/.test(apiKey)) {
+        return json(errorBody("invalid_setting", "apiKey is not valid"), 400);
+      }
+    }
+
+    const storedSecret = existing ? await hub.getModelConnectionSecret(id) : null;
+    const hasStoredKey = storedSecret !== null && storedSecret.length > 0;
+    if (!apiKey && !hasStoredKey) {
+      return json(
+        errorBody("invalid_setting", "apiKey is required before saving a model"),
+        400,
+      );
+    }
+
+    let encryptedSecret: string | undefined;
+    if (apiKey) {
+      if (!env.CONNECTOR_MASTER_KEY) {
+        return json(
+          errorBody(
+            "connector_master_key_missing",
+            "CONNECTOR_MASTER_KEY is required to encrypt provider API keys",
+          ),
+          400,
+        );
+      }
+      encryptedSecret = await encryptProviderApiKey(apiKey, env.CONNECTOR_MASTER_KEY);
+    }
+    const modelId =
+      modelIdInput ??
+      config.modelId ??
+      (kind === "opencode_go"
+        ? API_RECOMMENDED_MODELS.opencode_go
+        : API_RECOMMENDED_MODELS.openrouter);
+    const nextConfig = { ...config, modelId };
+    const record = await hub.upsertModelConnection({
+      id,
+      kind,
+      label: existing?.label ?? defaultConnectionLabel(kind),
+      configJson: JSON.stringify(nextConfig),
+      ...(encryptedSecret !== undefined ? { encryptedSecret } : {}),
+      status: "connected",
     });
     return json({ connection: describeConnection(record) });
   }
@@ -1164,6 +1250,18 @@ export async function handleApi(
           return json(errorBody("invalid_model", result.error ?? "Unknown Codex model"), 400);
         }
         return json({ connection: describeConnection(result.record) });
+      }
+      if (
+        parts.length === 5 &&
+        (parts[4] === "models" || parts[4] === "catalog") &&
+        (kind === "opencode_go" || kind === "openrouter")
+      ) {
+        if (method !== "GET") {
+          return json(errorBody("method_not_allowed", "method not allowed"), 405);
+        }
+        const force = url.searchParams.get("refresh") === "1";
+        const catalog = await getProviderModelCatalog(kind, { force });
+        return json(catalog);
       }
       if (parts.length === 6 && parts[4] === "device" && kind === "chatgpt_legacy") {
         const action = parts[5];

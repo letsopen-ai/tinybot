@@ -19,6 +19,7 @@ import type {
   ApiMemory,
   ApiPushConfig,
   ApiPushSubscription,
+  ApiProviderModelCatalog,
   ApiPushTestResult,
   ApiRunRoutineResult,
   ApiRoutine,
@@ -164,6 +165,7 @@ export interface LiveTransport {
   putConnection(id: string, body: Record<string, unknown>): Promise<{ connection: ApiConnection }>;
   refreshConnection(id: string): Promise<{ connection: ApiConnection }>;
   deleteConnection(id: string): Promise<{ connection: ApiConnection }>;
+  getConnectionModels(id: string): Promise<ApiProviderModelCatalog>;
   startChatGptDeviceLogin(): Promise<ApiChatGptDeviceLogin>;
   getChatGptDeviceLoginStatus(): Promise<ApiChatGptDeviceLogin>;
   cancelChatGptDeviceLogin(): Promise<ApiChatGptDeviceLogin>;
@@ -495,6 +497,10 @@ export class LiveClient implements LiveTransport {
     return this.request(`/api/model/connections/${encodeURIComponent(id)}`, {
       method: "DELETE",
     });
+  }
+
+  getConnectionModels(id: string): Promise<ApiProviderModelCatalog> {
+    return this.request(`/api/model/connections/${encodeURIComponent(id)}/models`);
   }
 
   startChatGptDeviceLogin(): Promise<ApiChatGptDeviceLogin> {

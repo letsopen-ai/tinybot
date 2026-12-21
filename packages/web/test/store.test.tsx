@@ -55,7 +55,13 @@ describe("typed demo state and session behavior", () => {
       "Archive Mac",
     ]);
     expect(snapshot.machines.every((machine) => machine.botAccess === null)).toBe(true);
-    expect(Object.keys(snapshot.cloud)).toEqual(["gateway", "chatgpt", "custom"]);
+    expect(Object.keys(snapshot.cloud)).toEqual([
+      "gateway",
+      "chatgpt",
+      "custom",
+      "opencode",
+      "openrouter",
+    ]);
     expect(snapshot.cloud.gateway?.model).toBe("google/sample");
     expect(snapshot.cloud.custom?.keyStored).toBe(true);
   });

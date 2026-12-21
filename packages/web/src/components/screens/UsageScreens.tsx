@@ -14,6 +14,8 @@ const CONNECTIONS: ReadonlyArray<{ kind: ApiConnectionKind; label: string }> = [
   { kind: "ai_gateway", label: "Cloudflare AI Gateway" },
   { kind: "chatgpt_legacy", label: "ChatGPT (Codex)" },
   { kind: "custom_openai", label: "Custom OpenAI-compatible API" },
+  { kind: "opencode_go", label: "OpenCode Go" },
+  { kind: "openrouter", label: "OpenRouter" },
 ];
 
 const numberFormat = new Intl.NumberFormat("en-US");

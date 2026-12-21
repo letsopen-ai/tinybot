@@ -67,8 +67,20 @@ describe("HubStore: devices, invites, model connections and settings", () => {
   it("seeds three cloud model connections, preserves omitted fields and protects secrets", async () => {
     const stub = hubStub("tables-model-connections");
     const seeded = await stub.listModelConnections();
-    expect(seeded.map((c) => c.id)).toEqual(["ai_gateway", "chatgpt_legacy", "custom_openai"]);
-    expect(seeded.map((c) => c.kind)).toEqual(["ai_gateway", "chatgpt_legacy", "custom_openai"]);
+    expect(seeded.map((c) => c.id)).toEqual([
+      "ai_gateway",
+      "chatgpt_legacy",
+      "custom_openai",
+      "opencode_go",
+      "openrouter",
+    ]);
+    expect(seeded.map((c) => c.kind)).toEqual([
+      "ai_gateway",
+      "chatgpt_legacy",
+      "custom_openai",
+      "opencode_go",
+      "openrouter",
+    ]);
     expect(seeded.every((c) => c.status === "not_configured")).toBe(true);
     expect(seeded.every((c) => c.hasSecret === false)).toBe(true);
     for (const connection of seeded) {
@@ -135,7 +147,7 @@ describe("HubStore: devices, invites, model connections and settings", () => {
 
     // listModelConnections only exposes hasSecret, never the stored secret.
     const listed = await stub.listModelConnections();
-    expect(listed.length).toBe(3);
+    expect(listed.length).toBe(5);
     for (const connection of listed) {
       expect(connection).not.toHaveProperty("encryptedSecret");
       expect(typeof connection.hasSecret).toBe("boolean");
@@ -162,7 +174,7 @@ describe("HubStore: devices, invites, model connections and settings", () => {
       updatedAt: 9_000,
     });
     expect(gateway.status).toBe("connected");
-    expect((await stub.listModelConnections()).length).toBe(3);
+    expect((await stub.listModelConnections()).length).toBe(5);
   });
 
   it("stores typed hub settings, including daily soft budget and bootstrap state", async () => {

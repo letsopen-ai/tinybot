@@ -25,6 +25,8 @@ export const API_CONNECTION_KINDS = [
   "ai_gateway",
   "chatgpt_legacy",
   "custom_openai",
+  "opencode_go",
+  "openrouter",
 ] as const;
 export type ApiConnectionKind = (typeof API_CONNECTION_KINDS)[number];
 
@@ -51,6 +53,8 @@ export type ApiBlockedReason =
   | "chatgpt_expired"
   | "custom_missing_settings"
   | "custom_missing_key"
+  | "opencode_go_missing_key"
+  | "openrouter_missing_key"
   | "endpoint_unreachable"
   | "key_rejected"
   | "bot_busy"

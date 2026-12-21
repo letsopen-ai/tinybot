@@ -71,8 +71,10 @@ All bodies are JSON. Errors are `{ "error": { "code", "message" } }`.
 | `POST /api/routines/:routineId/resume` | Resume a routine and compute its next run |
 | `POST /api/routines/:routineId/run` | Run a routine now (`202`, or `409` when the bot is busy) |
 | `GET /api/bots/:botId/model` | The bot's selected connection and status (no secrets) |
-| `GET /api/model/connections` | The three connections and their status |
-| `PUT /api/model/connections/:id` | Configure `ai_gateway`, `chatgpt_legacy`, or `custom_openai` |
+| `GET /api/model/connections` | The five model connections and their status (never secrets) |
+| `PUT /api/model/connections/:id` | Configure `ai_gateway`, `chatgpt_legacy`, `custom_openai`, `opencode_go`, or `openrouter` |
+| `GET /api/model/connections/opencode_go/models` | Live OpenCode Go chat model catalog with bundled fallback |
+| `GET /api/model/connections/openrouter/models` | Live OpenRouter chat model catalog with bundled fallback |
 | `POST /api/model/connections/chatgpt_legacy/refresh` | Refresh an encrypted ChatGPT token |
 | `POST /api/model/connections/chatgpt_legacy/device/start` | Start ChatGPT device-code sign-in; returns `{ status: "pending", userCode, verificationUri, expiresAt, intervalSeconds }` (never the device code or tokens) |
 | `GET /api/model/connections/chatgpt_legacy/device/status` | Poll device sign-in state: `pending`, `connected` (with the normal connection descriptor), `expired`, `failed`, or `not_started` |
@@ -83,19 +85,22 @@ A refused send keeps the draft and starts no run, memory write, or tool call.
 `blocked.reason` is one of `no_connection`, `gateway_missing`,
 `gateway_unreachable`, `gateway_rejected`, `chatgpt_missing`,
 `chatgpt_expired`, `custom_missing_settings`, `custom_missing_key`,
-`endpoint_unreachable`, `key_rejected`, or `bot_busy`. A busy bot includes the
+`opencode_go_missing_key`, `openrouter_missing_key`, `endpoint_unreachable`,
+`key_rejected`, or `bot_busy`. A busy bot includes the
 active run and its source session.
 
 ### Model connections
 
-The three connections are built and checked in this order. There is no
+The five connections are built and checked independently. There is no
 automatic fallback.
 
 1. **Cloudflare AI Gateway** — `gatewayId` and `modelId`, including `@cf/...`
    IDs, through the `AI` binding and `env.AI.run`.
 2. **Custom OpenAI-compatible API** — HTTPS `baseUrl`, `modelId`, and the
    Worker secret `CUSTOM_API_KEY`. Keys are never stored in Hub SQLite.
-3. **ChatGPT (device-code sign-in)** — the web UI starts the same OAuth
+3. **OpenCode Go** — OpenAI-compatible `POST https://opencode.ai/inference/go/openai/v1/chat/completions` with the stored encrypted API key, `x-opencode-session`, and the tinybots User-Agent. New connections default to the recommended DeepSeek V4.1 Flash 1214 model.
+4. **OpenRouter** — OpenAI-compatible `POST https://openrouter.ai/api/v1/chat/completions` with the stored encrypted API key, attribution headers, and a live searchable catalog. New connections default to the recommended DeepSeek V4.1 Flash 1214 model.
+5. **ChatGPT (device-code sign-in)** — the web UI starts the same OAuth
    device-code channel Codex CLI uses (`codex login --device-auth`):
    `https://auth.openai.com/api/accounts/deviceauth/usercode` and
    `/deviceauth/token`, with token exchange at
