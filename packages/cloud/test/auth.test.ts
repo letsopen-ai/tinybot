@@ -555,7 +555,12 @@ describe("Worker static assets, setup page and security headers", () => {
     expect(setup.headers.get("content-type")).toContain("text/html");
     const setupHtml = await setup.text();
     expect(setupHtml).toContain("tinybots");
-    expect(setupHtml).toContain("#17A673");
+    expect(setupHtml).toContain("Your bots. Your machines.");
+    expect(setupHtml).toContain("/assets/app-icon.png");
+    expect(setupHtml).toContain('class="word-tiny">tiny</span><span class="word-bots">bots');
+    expect(setupHtml).toContain("#05CA47");
+    expect(setupHtml).not.toContain("tinyBot");
+    expect(setupHtml).not.toContain("Your agent");
     const nonceMatch = /nonce="([^"]+)"/.exec(setupHtml);
     expect(nonceMatch).not.toBeNull();
     expect(setup.headers.get("content-security-policy")).toContain(

@@ -5,9 +5,17 @@ export interface BotThemeToken {
   readonly avatar: string;
 }
 
+/** Unified brand green family matched to the Obsidian app icon background. */
+export const BRAND_GREEN = {
+  vivid: "#05CA47",
+  bright: "#00E04B",
+  deep: "#00822B",
+  ink: "#0A110C",
+} as const;
+
 export const CARD_STUDIO_TOKENS = {
   obsidian: "#1D2228",
-  mintDeep: "#17A673",
+  mintDeep: BRAND_GREEN.vivid,
   apricot: "#F6A35D",
   citron: "#C0D956",
   honey: "#E8BE47",
@@ -68,7 +76,16 @@ export function usesEmeraldPoses(id: BotThemeToken["id"]): boolean {
   return id === "mint-deep";
 }
 
+/** Text and icon colour that reads crisply on a filled bot accent. */
+export function onAccentForTheme(id: BotThemeToken["id"]): string {
+  if (id === "obsidian") return "#FFFFFF";
+  if (id === "mint-deep") return BRAND_GREEN.ink;
+  return "var(--ink)";
+}
+
 /** Accent for text and chrome on the dark activity card. */
 export function darkSurfaceAccent(id: BotThemeToken["id"]): string {
-  return id === "obsidian" ? "#A7B2BC" : getBotTheme(id).hex;
+  if (id === "obsidian") return "#A7B2BC";
+  if (id === "mint-deep") return BRAND_GREEN.bright;
+  return getBotTheme(id).hex;
 }

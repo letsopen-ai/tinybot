@@ -40,7 +40,7 @@ function page(title, body) {
   main{background:#fff;border:1px solid #dedbd4;border-radius:20px;padding:28px;max-width:360px;width:calc(100% - 40px)}
   h1{font-size:20px;margin:0 0 8px} p{color:#5c6369;margin:0 0 20px}
   a{display:block;text-align:center;text-decoration:none;padding:12px 16px;border-radius:999px;font-weight:700;margin-top:10px}
-  .yes{background:#17a673;color:#fff}.no{background:#f1efea;color:#1d2328}
+  .yes{background:#05ca47;color:#0a110c}.no{background:#f1efea;color:#1d2328}
 </style></head><body><main>${body}</main></body></html>`;
 }
 

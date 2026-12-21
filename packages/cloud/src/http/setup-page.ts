@@ -12,18 +12,27 @@ export function renderSetupPage(): { html: string; nonce: string } {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#17A673" />
+    <meta name="theme-color" content="#05CA47" />
     <meta name="referrer" content="no-referrer" />
     <title>tinybots — Sign in</title>
     <style>
+      @font-face {
+        font-family: "Plus Jakarta Sans";
+        src: url("/fonts/jakarta.woff2") format("woff2");
+        font-weight: 200 800;
+        font-style: normal;
+        font-display: swap;
+      }
       :root {
-        --accent: #17A673;
-        --ink: #1D2228;
+        --brand: #05CA47;
+        --brand-ink: #0A110C;
+        --brand-text: #00822B;
+        --ink: #131815;
+        --muted: #545E68;
         --paper: #FFFFFF;
         --frost: #F3F5F7;
-        --grey: #6E7781;
         --line: #E5E9ED;
-        --tint: #E4F5EE;
+        --tint: color-mix(in srgb, var(--brand) 12%, var(--paper));
       }
       * { box-sizing: border-box; }
       body {
@@ -35,7 +44,7 @@ export function renderSetupPage(): { html: string; nonce: string } {
         padding: 24px;
         background: var(--frost);
         color: var(--ink);
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
       }
       main {
         width: 100%;
@@ -47,22 +56,24 @@ export function renderSetupPage(): { html: string; nonce: string } {
       }
       header { display: flex; align-items: center; gap: 14px; }
       .mark {
+        display: block;
         width: 44px;
         height: 44px;
+        flex: none;
         border-radius: 14px;
-        background: var(--accent);
-        color: var(--ink);
-        display: grid;
-        place-items: center;
-        font-size: 26px;
-        font-weight: 900;
-        line-height: 1;
       }
-      h1 { margin: 0; font-size: 22px; letter-spacing: -0.02em; }
-      h1 strong { font-weight: 800; }
-      .tag { margin: 2px 0 0; font-size: 13px; color: var(--grey); font-weight: 600; }
-      p.lead { margin: 22px 0 16px; font-size: 14px; line-height: 1.5; color: var(--grey); }
-      label { display: block; margin: 14px 0 6px; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--grey); }
+      h1 {
+        margin: 0;
+        font-size: 22px;
+        font-weight: 750;
+        letter-spacing: -0.03em;
+        line-height: 1.1;
+      }
+      .word-tiny { color: var(--ink); font-weight: 750; }
+      .word-bots { color: var(--brand-text); font-weight: 800; }
+      .tag { margin: 3px 0 0; font-size: 13px; color: var(--muted); font-weight: 600; }
+      p.lead { margin: 22px 0 16px; font-size: 14px; line-height: 1.5; color: var(--muted); }
+      label { display: block; margin: 14px 0 6px; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
       input {
         width: 100%;
         padding: 12px 14px;
@@ -71,31 +82,47 @@ export function renderSetupPage(): { html: string; nonce: string } {
         background: var(--frost);
         color: var(--ink);
         font-size: 15px;
+        font-weight: 600;
       }
-      input:focus { outline: 2px solid var(--accent); outline-offset: 1px; background: var(--paper); }
+      input::placeholder { color: #5A655F; opacity: 1; }
+      input:focus {
+        outline: 2px solid var(--brand-text);
+        outline-offset: 1px;
+        border-color: var(--brand);
+        background: var(--paper);
+      }
       button {
         width: 100%;
         margin-top: 22px;
         padding: 13px 16px;
         border: 0;
         border-radius: 16px;
-        background: var(--accent);
-        color: var(--ink);
+        background: var(--brand);
+        color: var(--brand-ink);
         font-size: 15px;
         font-weight: 800;
         cursor: pointer;
+        transition: background-color 0.12s ease, transform 0.12s ease;
       }
-      button:disabled { opacity: 0.6; cursor: default; }
-      #status { min-height: 20px; margin: 14px 0 0; font-size: 13px; font-weight: 600; color: var(--grey); }
+      button:hover:not(:disabled) { background: #04BD42; }
+      button:active:not(:disabled) { background: #049F38; transform: translateY(1px); }
+      button:focus-visible { outline: 3px solid var(--brand-text); outline-offset: 2px; }
+      button:disabled {
+        opacity: 1;
+        cursor: default;
+        background: #A6E8BD;
+        color: var(--brand-ink);
+      }
+      #status { min-height: 20px; margin: 14px 0 0; font-size: 13px; font-weight: 600; color: var(--muted); }
     </style>
   </head>
   <body>
     <main>
       <header>
-        <div class="mark" aria-hidden="true">b</div>
+        <img class="mark" src="/assets/app-icon.png" width="44" height="44" alt="" decoding="async" />
         <div>
-          <h1>tiny<strong>Bot</strong></h1>
-          <p class="tag">Your agent. Your machine.</p>
+          <h1 aria-label="tinybots"><span class="word-tiny">tiny</span><span class="word-bots">bots</span></h1>
+          <p class="tag">Your bots. Your machines.</p>
         </div>
       </header>
       <p class="lead">One-time sign-in for this device. The code stays in this page until you submit it.</p>

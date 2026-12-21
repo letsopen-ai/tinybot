@@ -11,7 +11,7 @@ import {
   sessionAwaitingApproval,
   sessionsAwaitingApproval,
 } from "@/lib/approvals";
-import { getBotTheme } from "@/lib/theme";
+import { getBotTheme, onAccentForTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { Icon } from "./Icon";
 import { computerGlyph, Stamp } from "./BotBits";
@@ -54,7 +54,7 @@ export function BotCard({ bot }: { bot: Bot }) {
       style={
         {
           "--bot-accent": accent,
-          "--on-accent": theme.id === "obsidian" ? "#FFFFFF" : "var(--ink)",
+          "--on-accent": onAccentForTheme(theme.id),
         } as CSSProperties
       }
     >
