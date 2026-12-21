@@ -40,7 +40,21 @@ import {
   type RoutineRecord,
   type SessionRecord,
 } from "./hub/store";
-import { buildSystemPrompt } from "./bot/system-prompt";
+import {
+  buildStaticConversationPrompt,
+  currentDateLine,
+  routineContextLine,
+} from "./bot/system-prompt";
+import {
+  CONVERSATION_PREFIX_VERSION,
+  composeRuntimeContextNote,
+  isValidFrozenPrefix,
+  memorySnapshotKey,
+  type FrozenConversationPrefix,
+} from "./bot/prefix";
+import { RunArtifactCache } from "./bot/artifacts";
+import type { RegisterRunArtifactInput } from "./bot/artifacts";
+import type { HistoryHygieneOptions } from "./bot/history";
 import {
   decodeImageBase64,
   MAX_IMAGES_PER_BOT_BYTES,
@@ -447,6 +461,7 @@ export class BotDO extends DurableObject<Env> {
   readonly #broker: MachineBroker;
   readonly #connectors: ConnectorRuntime;
   readonly #runImages = new RunImageCache();
+  readonly #runArtifacts = new RunArtifactCache();
   readonly #runTokens = new Map<string, string>();
   readonly #loops = new Map<string, Promise<void>>();
   readonly #runFailures = new Map<string, string>();
@@ -546,6 +561,26 @@ export class BotDO extends DurableObject<Env> {
       }) => this.#proposeSoulFromTool(input),
       registerRunImage: (input: RegisterRunImageInput) => this.#runImages.add(input),
       getRunImage: (runId: string, id: string) => this.#runImages.get(runId, id),
+      registerRunArtifact: (input: RegisterRunArtifactInput) =>
+        this.#runArtifacts.add(input),
+      getRunArtifact: (runId: string, id: string) => this.#runArtifacts.get(runId, id),
+      historyHygieneOptions: () => this.#historyHygieneOptions(),
+      clearedToolResultIds: (sessionId: string) =>
+        this.#readPrefix(sessionId)?.clearedToolResultIds ?? [],
+      markToolResultsCleared: (sessionId: string, toolCallIds: readonly string[]) => {
+        const prefix = this.#readPrefix(sessionId);
+        if (!prefix) return;
+        const known = new Set(prefix.clearedToolResultIds);
+        let changed = false;
+        for (const id of toolCallIds) {
+          if (!known.has(id)) {
+            known.add(id);
+            prefix.clearedToolResultIds.push(id);
+            changed = true;
+          }
+        }
+        if (changed) this.#writePrefix(sessionId, prefix);
+      },
       showImage: (input: {
         callId: string;
         runId: string;
@@ -773,6 +808,13 @@ export class BotDO extends DurableObject<Env> {
         ON bot_images (message_id, created_at ASC);
       CREATE UNIQUE INDEX IF NOT EXISTS idx_bot_images_call
         ON bot_images (run_id, call_id);
+      CREATE TABLE IF NOT EXISTS bot_session_prefix (
+        session_id TEXT PRIMARY KEY,
+        version INTEGER NOT NULL,
+        prefix_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS bot_parked_tools (
         task_id INTEGER PRIMARY KEY,
         run_id TEXT NOT NULL,
@@ -844,6 +886,102 @@ export class BotDO extends DurableObject<Env> {
 
   #deleteKv(key: string): void {
     this.ctx.storage.sql.exec("DELETE FROM bot_kv WHERE k = ?", key);
+  }
+
+  #readPrefix(sessionId: string): FrozenConversationPrefix | null {
+    const row = this.ctx.storage.sql
+      .exec<{ prefix_json: string }>(
+        "SELECT prefix_json FROM bot_session_prefix WHERE session_id = ?",
+        sessionId,
+      )
+      .toArray()[0];
+    if (!row) return null;
+    try {
+      const parsed: unknown = JSON.parse(row.prefix_json);
+      if (isValidFrozenPrefix(parsed)) {
+        if (!Array.isArray(parsed.clearedToolResultIds)) parsed.clearedToolResultIds = [];
+        return parsed;
+      }
+    } catch {
+      // Corrupt snapshot: rebuild it on this run.
+    }
+    this.ctx.storage.sql.exec("DELETE FROM bot_session_prefix WHERE session_id = ?", sessionId);
+    return null;
+  }
+
+  #writePrefix(sessionId: string, prefix: FrozenConversationPrefix): void {
+    const now = this.#now();
+    this.ctx.storage.sql.exec(
+      `INSERT INTO bot_session_prefix (session_id, version, prefix_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(session_id) DO UPDATE SET
+         version = excluded.version,
+         prefix_json = excluded.prefix_json,
+         updated_at = excluded.updated_at`,
+      sessionId,
+      prefix.version,
+      JSON.stringify(prefix),
+      now,
+      now,
+    );
+  }
+
+  /** Explicit cache epoch: rebuild the conversation prefix on the next run. */
+  async refreshSessionPrefix(botId: string, sessionId: string): Promise<void> {
+    void botId;
+    await this.#ensureReady();
+    this.ctx.storage.sql.exec(
+      "DELETE FROM bot_session_prefix WHERE session_id = ?",
+      sessionId,
+    );
+  }
+
+  #historyHygieneOptions(): Partial<HistoryHygieneOptions> {
+    const options: Partial<HistoryHygieneOptions> = {};
+    const readNumber = (key: string): number | undefined => {
+      const raw = this.#getKv(key);
+      if (raw === undefined) return undefined;
+      const value = Number(raw);
+      return Number.isFinite(value) && value > 0 ? Math.floor(value) : undefined;
+    };
+    const highWaterTokens = readNumber("test_history_high_water_tokens");
+    if (highWaterTokens !== undefined) options.highWaterTokens = highWaterTokens;
+    const minClearTokens = readNumber("test_history_min_clear_tokens");
+    if (minClearTokens !== undefined) options.minClearTokens = minClearTokens;
+    const keepRecentToolPairs = readNumber("test_history_keep_recent_tool_pairs");
+    if (keepRecentToolPairs !== undefined) options.keepRecentToolPairs = keepRecentToolPairs;
+    const bulkyResultMinBytes = readNumber("test_history_bulky_min_bytes");
+    if (bulkyResultMinBytes !== undefined) options.bulkyResultMinBytes = bulkyResultMinBytes;
+    return options;
+  }
+
+  async setHistoryHygieneForTests(
+    input: {
+      highWaterTokens?: number;
+      minClearTokens?: number;
+      keepRecentToolPairs?: number;
+      bulkyResultMinBytes?: number;
+    } | null,
+  ): Promise<void> {
+    if (input === null) {
+      this.#deleteKv("test_history_high_water_tokens");
+      this.#deleteKv("test_history_min_clear_tokens");
+      this.#deleteKv("test_history_keep_recent_tool_pairs");
+      this.#deleteKv("test_history_bulky_min_bytes");
+      return;
+    }
+    if (input.highWaterTokens !== undefined) {
+      this.#setKv("test_history_high_water_tokens", String(input.highWaterTokens));
+    }
+    if (input.minClearTokens !== undefined) {
+      this.#setKv("test_history_min_clear_tokens", String(input.minClearTokens));
+    }
+    if (input.keepRecentToolPairs !== undefined) {
+      this.#setKv("test_history_keep_recent_tool_pairs", String(input.keepRecentToolPairs));
+    }
+    if (input.bulkyResultMinBytes !== undefined) {
+      this.#setKv("test_history_bulky_min_bytes", String(input.bulkyResultMinBytes));
+    }
   }
 
   #hub(): ReturnType<typeof getHub> {
@@ -1008,15 +1146,19 @@ export class BotDO extends DurableObject<Env> {
             entry.extension.name !== CONNECTOR_EXTENSION_NAME,
         )
         .map((entry) => entry.tool.name);
+      const prefix = this.#readPrefix(run.session_id);
+      const supportsImages =
+        prefix?.supportsImages ?? this.#modelSupportsImagesForId(run.model_id);
       let brokerToolNames = this.#broker.toolNamesForRun(run.id);
       if (brokerToolNames.length === 0) {
         const setup = await this.#broker.prepareRunInput({
           runId: run.id,
           sessionId: run.session_id,
-          pinnedMachineId: bot?.pinnedMachineId ?? null,
+          pinnedMachineId: prefix ? prefix.broker.pinnedMachineId : (bot?.pinnedMachineId ?? null),
           reservedToolNames: baseReserved,
-          supportsImages: this.#modelSupportsImagesForId(run.model_id),
+          supportsImages,
           now: new Date(),
+          frozen: prefix?.broker ?? null,
         });
         this.#registry.install(setup.extension);
         brokerToolNames = setup.modelToolNames;
@@ -1026,8 +1168,9 @@ export class BotDO extends DurableObject<Env> {
           runId: run.id,
           sessionId: run.session_id,
           reservedToolNames: [...baseReserved, ...brokerToolNames],
-          supportsImages: this.#modelSupportsImagesForId(run.model_id),
+          supportsImages,
           now: new Date(),
+          frozen: prefix?.connectors ?? null,
         });
         this.#registry.install(connectorSetup.extension);
       }
@@ -1115,6 +1258,8 @@ export class BotDO extends DurableObject<Env> {
     );
     this.ctx.storage.sql.exec("DELETE FROM bot_messages WHERE session_id = ?", sessionId);
     this.ctx.storage.sql.exec("DELETE FROM bot_sessions WHERE hub_id = ?", sessionId);
+    this.ctx.storage.sql.exec("DELETE FROM bot_session_prefix WHERE session_id = ?", sessionId);
+    this.#runArtifacts.clearSession(sessionId);
   }
 
   async getActiveRun(botId: string): Promise<any> {
@@ -2691,13 +2836,9 @@ export class BotDO extends DurableObject<Env> {
     sessionId: string,
     origin: Origin = "chat",
     routineName?: string,
-  ): Promise<string[]> {
+  ): Promise<{ modelToolNames: string[]; contextNote: string | null }> {
     const hub = this.#hub();
-    let memories: ApiMemory[] = [];
-    if (bot.autoMemory) {
-      const selected = await hub.selectPromptMemories({ botId: bot.id, query: userText });
-      memories = selected.map(toApiMemory);
-    }
+    const now = new Date();
     const reservedToolNames = this.#registry
       .snapshot()
       .tools()
@@ -2706,63 +2847,172 @@ export class BotDO extends DurableObject<Env> {
           entry.extension.name !== BROKER_EXTENSION_NAME &&
           entry.extension.name !== CONNECTOR_EXTENSION_NAME,
       )
-      .map((entry) => entry.tool.name);
-    const supportsImages = this.#modelSupportsImages(modelRef.provider, modelRef.id);
-    const setup = await this.#broker.prepareRunInput({
-      runId,
-      sessionId,
-      pinnedMachineId: bot.pinnedMachineId,
-      reservedToolNames,
-      supportsImages,
-      now: new Date(),
-    });
-    this.#registry.install(setup.extension);
-    const connectorSetup = await this.#connectors.prepareRunInput({
-      runId,
-      sessionId,
-      reservedToolNames: [...reservedToolNames, ...setup.modelToolNames],
-      supportsImages,
-      now: new Date(),
-    });
-    this.#registry.install(connectorSetup.extension);
-    const connectorPrompt = connectorSetup.promptText;
-    const prompt = buildSystemPrompt({
-      now: new Date(),
-      timeZone,
-      machines: setup.machines,
-      pinnedMachineId: bot.pinnedMachineId,
-      botName: bot.name,
-      botPersonality: bot.personality,
-      botSoul: bot.soul,
-      computerPrompt: [setup.promptText, connectorPrompt].filter(Boolean).join("\n"),
-      memoryEnabled: bot.autoMemory,
-      memories,
-      origin,
-      ...(routineName ? { routineName } : {}),
-    });
+      .map((entry) => entry.tool.name)
+      .sort();
+    let prefix = this.#readPrefix(sessionId);
+    let contextNote: string | null = null;
+
+    if (!prefix) {
+      const supportsImages = this.#modelSupportsImages(modelRef.provider, modelRef.id);
+      const setup = await this.#broker.prepareRunInput({
+        runId,
+        sessionId,
+        pinnedMachineId: bot.pinnedMachineId,
+        reservedToolNames,
+        supportsImages,
+        now,
+      });
+      this.#registry.install(setup.extension);
+      const connectorSetup = await this.#connectors.prepareRunInput({
+        runId,
+        sessionId,
+        reservedToolNames: [...reservedToolNames, ...setup.modelToolNames],
+        supportsImages,
+        now,
+      });
+      this.#registry.install(connectorSetup.extension);
+
+      let memories: ApiMemory[] = [];
+      if (bot.autoMemory) {
+        const selected = await hub.selectPromptMemories({ botId: bot.id, query: userText });
+        memories = selected.map(toApiMemory);
+      }
+      const initialMemoryKeys = memories.map(memorySnapshotKey);
+      const instructions = buildStaticConversationPrompt({
+        machines: setup.frozen.machines,
+        pinnedMachineId: setup.frozen.pinnedMachineId,
+        botName: bot.name,
+        botPersonality: bot.personality,
+        botSoul: bot.soul,
+        memoryEnabled: bot.autoMemory,
+        memories,
+        computerPrompt: [setup.promptText, connectorSetup.promptText]
+          .filter(Boolean)
+          .join("\n"),
+      });
+      const allowedBotNames = new Set<string>(
+        this.#tools.names.filter(
+          (name) => bot.autoMemory || !MEMORY_TOOL_NAMES.includes(name),
+        ),
+      );
+      const machineAndConnectorNames = new Set([
+        ...setup.modelToolNames,
+        ...connectorSetup.modelToolNames,
+      ]);
+      const toolOrder = Array.from(
+        new Set(
+          this.#registry
+            .snapshot()
+            .tools()
+            .map((entry) => entry.tool.name)
+            .filter(
+              (name) => allowedBotNames.has(name) || machineAndConnectorNames.has(name),
+            ),
+        ),
+      ).sort();
+      const baseLines = [
+        currentDateLine(now, timeZone),
+        ...setup.volatilePrompt.split("\n"),
+        ...(routineContextLine(origin, routineName)
+          ? [routineContextLine(origin, routineName)]
+          : []),
+      ];
+      const baseBody = baseLines.join("\n");
+      contextNote = composeRuntimeContextNote(baseBody, []);
+      prefix = {
+        version: CONVERSATION_PREFIX_VERSION,
+        instructions,
+        broker: setup.frozen,
+        connectors: connectorSetup.frozen,
+        toolOrder,
+        memoryEnabled: bot.autoMemory,
+        supportsImages,
+        initialMemoryKeys,
+        injectedMemoryKeys: [...initialMemoryKeys],
+        lastBaseNote: baseBody,
+        lastContextNote: contextNote,
+        clearedToolResultIds: [],
+      };
+      this.#writePrefix(sessionId, prefix);
+    } else {
+      const setup = await this.#broker.prepareRunInput({
+        runId,
+        sessionId,
+        pinnedMachineId: prefix.broker.pinnedMachineId,
+        reservedToolNames,
+        supportsImages: prefix.supportsImages,
+        now,
+        frozen: prefix.broker,
+      });
+      this.#registry.install(setup.extension);
+      const connectorSetup = await this.#connectors.prepareRunInput({
+        runId,
+        sessionId,
+        reservedToolNames: [...reservedToolNames, ...setup.modelToolNames],
+        supportsImages: prefix.supportsImages,
+        now,
+        frozen: prefix.connectors,
+      });
+      this.#registry.install(connectorSetup.extension);
+
+      const newMemories: ApiMemory[] = [];
+      if (prefix.memoryEnabled) {
+        const selected = await hub.selectPromptMemories({ botId: bot.id, query: userText });
+        const injected = new Set(prefix.injectedMemoryKeys);
+        for (const record of selected) {
+          const memory = toApiMemory(record);
+          const key = memorySnapshotKey(memory);
+          if (injected.has(key)) continue;
+          injected.add(key);
+          prefix.injectedMemoryKeys.push(key);
+          newMemories.push(memory);
+        }
+      }
+      const baseLines = [
+        currentDateLine(now, timeZone),
+        ...setup.volatilePrompt.split("\n"),
+        ...(routineContextLine(origin, routineName)
+          ? [routineContextLine(origin, routineName)]
+          : []),
+      ];
+      const baseBody = baseLines.join("\n");
+      const baseChanged = baseBody !== prefix.lastBaseNote;
+      if (baseChanged || newMemories.length > 0) {
+        contextNote = composeRuntimeContextNote(
+          baseChanged ? baseBody : null,
+          newMemories,
+        );
+        if (baseChanged) prefix.lastBaseNote = baseBody;
+        if (contextNote) prefix.lastContextNote = contextNote;
+        this.#writePrefix(sessionId, prefix);
+      }
+    }
+
     await piSession.setModel(modelRef);
     const conversation = await this.pi.conversation(piSession.id);
-    const modelToolNames = [...setup.modelToolNames, ...connectorSetup.modelToolNames];
-    if (!conversation) return modelToolNames;
-    const allowedNames = this.#tools.names.filter(
-      (name) => bot.autoMemory || !MEMORY_TOOL_NAMES.includes(name),
+    if (!conversation) {
+      return { modelToolNames: [...prefix.toolOrder], contextNote };
+    }
+    const byName = new Map(
+      this.#registry
+        .snapshot()
+        .tools()
+        .map((entry) => [entry.tool.name, entry.tool] as const),
     );
-    const allowed = new Set<string>([...allowedNames, ...modelToolNames]);
+    const modelTools = prefix.toolOrder
+      .map((name) => byName.get(name))
+      .filter((tool) => tool !== undefined);
     const maxTurns = bot.maxTurns ?? defaultMaxTurns(origin, bot);
     await conversation.configure(
       {
         model: { provider: modelRef.provider, modelId: modelRef.id },
-        instructions: prompt,
+        instructions: prefix.instructions,
         maxTurns,
-        modelTools: this.#registry
-          .snapshot()
-          .tools()
-          .map((entry) => entry.tool)
-          .filter((tool) => allowed.has(tool.name)),
+        modelTools,
       },
       BACKGROUND_CONTEXT,
     );
-    return modelToolNames;
+    return { modelToolNames: [...prefix.toolOrder], contextNote };
   }
 
   #addTestUsage(usage: ScriptedUsage): void {
@@ -2844,19 +3094,22 @@ export class BotDO extends DurableObject<Env> {
     try {
       const machines = await this.#hub().listMachinesForBot(run.bot_id);
       const bot = await this.#hub().getBot(run.bot_id);
-      const allowedTools = this.#tools.names.filter(
-        (name) => bot?.autoMemory !== false || !MEMORY_TOOL_NAMES.includes(name),
-      );
+      const prefix = this.#readPrefix(run.session_id);
+      const allowedTools = prefix
+        ? [...prefix.toolOrder]
+        : [
+            ...this.#tools.names.filter(
+              (name) => bot?.autoMemory !== false || !MEMORY_TOOL_NAMES.includes(name),
+            ),
+            ...this.#broker.toolNamesForRun(run.id),
+            ...this.#connectors.toolNamesForRun(run.id),
+          ];
       const token = await this.#hub().issueRunToken({
         runId: run.id,
         botId: run.bot_id,
         sessionId: run.session_id,
         allowedMachineIds: machines.map((machine) => machine.id),
-        allowedTools: [
-          ...allowedTools,
-          ...this.#broker.toolNamesForRun(run.id),
-          ...this.#connectors.toolNamesForRun(run.id),
-        ],
+        allowedTools: [...new Set(allowedTools)],
       });
       this.#runTokens.set(runId, token);
       return token;
@@ -3239,7 +3492,7 @@ export class BotDO extends DurableObject<Env> {
     this.#appendEvent("session.message", { sessionId: input.sessionId, message: userMessage });
 
     const machines = await hub.listMachinesForBot(input.botId);
-    const brokerToolNames = await this.#configureSession(
+    const configured = await this.#configureSession(
       piSession,
       bot,
       checked.modelRef,
@@ -3250,6 +3503,7 @@ export class BotDO extends DurableObject<Env> {
       meta.origin,
       meta.routine?.name,
     );
+    const modelToolNames = configured.modelToolNames;
 
     const usageBefore = await this.#sumUsage();
     const startedAt = this.#now();
@@ -3278,15 +3532,12 @@ export class BotDO extends DurableObject<Env> {
       meta.routine?.scheduledFor ?? null,
     );
     try {
-      const allowedTools = this.#tools.names.filter(
-        (name) => bot.autoMemory || !MEMORY_TOOL_NAMES.includes(name),
-      );
       const token = await hub.issueRunToken({
         runId,
         botId: input.botId,
         sessionId: input.sessionId,
         allowedMachineIds: machines.map((machine) => machine.id),
-        allowedTools: [...allowedTools, ...brokerToolNames],
+        allowedTools: [...new Set(modelToolNames)],
       });
       this.#runTokens.set(runId, token);
     } catch {
@@ -3305,7 +3556,10 @@ export class BotDO extends DurableObject<Env> {
     this.#appendEvent("run.started", { sessionId: input.sessionId, run: runRecord });
 
     try {
-      await piSession.submit(input.text, { operationId: runId, whenBusy: "reject" });
+      const submitText = configured.contextNote
+        ? `${text}\n\n${configured.contextNote}`
+        : text;
+      await piSession.submit(submitText, { operationId: runId, whenBusy: "reject" });
     } catch {
       const reason = "The run could not start.";
       const finishedAt = this.#now();
@@ -3319,6 +3573,7 @@ export class BotDO extends DurableObject<Env> {
       this.#runCaps.delete(runId);
       await this.#broker.endRun(runId).catch(() => undefined);
       this.#runImages.clearRun(runId);
+      this.#runArtifacts.clearRun(runId);
       this.#appendEvent("run.finished", {
         sessionId: input.sessionId,
         runId,
@@ -3461,6 +3716,7 @@ export class BotDO extends DurableObject<Env> {
         await this.#broker.endRun(run.id).catch(() => undefined);
         await this.#settleRunAsyncJobs(run.id).catch(() => undefined);
         this.#runImages.clearRun(run.id);
+        this.#runArtifacts.clearRun(run.id);
         this.#connectors.endRun(run.id);
         this.#runTokens.delete(run.id);
         this.#runFailures.delete(run.id);

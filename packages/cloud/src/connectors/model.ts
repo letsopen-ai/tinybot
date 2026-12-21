@@ -4,6 +4,11 @@ import {
   utf8ByteLength,
 } from "../hub/capabilities";
 import { fitModelToolName } from "../broker/model";
+import {
+  MAX_MODEL_TOOL_DESCRIPTION_BYTES,
+  compactDescription,
+  compactInputSchema,
+} from "../tools/compact-schema";
 
 export const MAX_CONNECTOR_TOOLS = 100;
 export const MAX_CONNECTOR_DESCRIPTION_BYTES = 1024;
@@ -26,6 +31,11 @@ export interface ConnectorToolsForBot {
   connectorId: string;
   connectorName: string;
   tools: ConnectorToolWithPolicy[];
+}
+
+export interface FrozenConnectorPrefix {
+  specs: AssembledConnectorTool[];
+  connectorNames: string[];
 }
 
 export interface AssembledConnectorTool {
@@ -117,8 +127,13 @@ export function assembleConnectorTools(input: {
 }): AssembledConnectorTool[] {
   const used = new Set<string>();
   const assembled: AssembledConnectorTool[] = [];
-  for (const connector of input.connectors) {
-    for (const tool of connector.tools) {
+  const connectors = [...input.connectors].sort(
+    (a, b) =>
+      a.connectorName.localeCompare(b.connectorName) || a.connectorId.localeCompare(b.connectorId),
+  );
+  for (const connector of connectors) {
+    const tools = [...connector.tools].sort((a, b) => a.name.localeCompare(b.name));
+    for (const tool of tools) {
       if (tool.policy === "off") continue;
       const name = uniqueConnectorToolName(tool.name, input.reservedNames, used);
       used.add(name);
@@ -127,12 +142,13 @@ export function assembleConnectorTools(input: {
         connectorName: connector.connectorName,
         wireName: tool.name,
         name,
-        description: tool.description,
-        inputSchema: cloneSchema(tool.inputSchema),
+        description: compactDescription(tool.description, MAX_MODEL_TOOL_DESCRIPTION_BYTES),
+        inputSchema: compactInputSchema(cloneSchema(tool.inputSchema)),
         readonly: tool.readonly,
       });
     }
   }
+  assembled.sort((a, b) => a.name.localeCompare(b.name));
   return assembled;
 }
 

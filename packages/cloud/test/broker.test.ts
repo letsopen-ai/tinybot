@@ -3250,3 +3250,420 @@ describe("shown images in chat", () => {
     expect(stored.every((row) => row.data !== null && row.byte_length > 0)).toBe(true);
   });
 });
+
+function bodySystemPrompt(body: Record<string, unknown>): string {
+  const messages = Array.isArray(body.messages)
+    ? (body.messages as Array<Record<string, unknown>>)
+    : [];
+  const system = messages.find((message) => message.role === "system");
+  if (!system) return "";
+  return typeof system.content === "string"
+    ? system.content
+    : JSON.stringify(system.content);
+}
+
+function bodyToolsJson(body: Record<string, unknown>): string {
+  return JSON.stringify(body.tools ?? []);
+}
+
+function bodyMessagesJson(body: Record<string, unknown>): string {
+  return JSON.stringify(body.messages ?? []);
+}
+
+async function sendCustomTurn(
+  s: { botId: string; sessionId: string; stub: BotRpc },
+  text: string,
+  sessionId = s.sessionId,
+): Promise<string> {
+  const before = (await s.stub.listEvents(s.botId, 0)).filter(
+    (event) => event.type === "run.finished",
+  ).length;
+  const result = await s.stub.sendMessage({
+    botId: s.botId,
+    sessionId,
+    sessionTitle: "Chat",
+    text,
+  });
+  expect(result.accepted).toBe(true);
+  if (!result.accepted) throw new Error("send refused");
+  await waitUntil(async () =>
+    (await s.stub.listEvents(s.botId, 0)).filter(
+      (event) => event.type === "run.finished" && event.runId === result.run.id,
+    ).length > 0 || (await s.stub.listEvents(s.botId, 0)).filter((event) => event.type === "run.finished").length > before,
+  );
+  return result.run.id;
+}
+
+describe("cache-safe conversation prefixes (integration)", () => {
+  it("freezes leading instructions and tools while runtime context notes follow state changes", async () => {
+    const s = await setupCustomImageBot("prefix-freeze");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "prefix-mac");
+    const node = await connectNode(identity, pair.machine_id, { tools: [CLICK] }, (frame) => {
+      node.ok(frame.id, "clicked");
+    });
+    await s.hub.createMemory({
+      id: "mem_prefix_initial",
+      scope: "bot",
+      botId: s.botId,
+      kind: "fact",
+      text: "Initial memory: the owner prefers metric units.",
+      createdAt: 1,
+    });
+    const bodies: Array<Record<string, unknown>> = [];
+    let replies = 0;
+    setModelFetchForTests((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input.clone() : new Request(input, init);
+      const url = new URL(request.url);
+      if (request.method === "GET" && url.pathname.endsWith("/models")) {
+        return Response.json({ data: [{ id: "conn-model" }] });
+      }
+      const rawBody = await request.text();
+      const body = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
+      bodies.push(body);
+      replies += 1;
+      return sseText(`Reply ${replies}.`);
+    }) as typeof fetch);
+
+    await sendCustomTurn(s, "Hello first turn");
+    const body1 = bodies.at(-1)!;
+    const system1 = bodySystemPrompt(body1);
+    const tools1 = bodyToolsJson(body1);
+    expect(system1).toContain("Never claim to have run a tool");
+    expect(system1).toContain("Initial memory: the owner prefers metric units.");
+    expect(system1).not.toContain("Current date:");
+    expect(system1).not.toContain("Computer status:");
+    expect(system1).not.toContain("Machine notes:");
+    expect(bodyMessagesJson(body1)).toContain("Current date:");
+    expect(bodyMessagesJson(body1)).toContain("Computer status:");
+    expect(bodyMessagesJson(body1)).toContain("Machine notes:");
+
+    // Volatile/state changes after the conversation started.
+    node.close();
+    await waitUntil(async () => (await s.hub.getMachineInfo(pair.machine_id))?.online === false);
+    await s.hub.addMachineNote(pair.machine_id, s.botId, "Mid-conversation machine note");
+    await s.hub.updateBot(s.botId, {
+      soul: "You are the newly updated prefix soul.",
+      personality: "Slightly different",
+    });
+    await s.hub.createMemory({
+      id: "mem_prefix_new",
+      scope: "bot",
+      botId: s.botId,
+      kind: "fact",
+      text: "Newly saved fact about xylophone tuning.",
+      createdAt: 2,
+    });
+
+    await sendCustomTurn(s, "Please tell me about xylophone tuning");
+    const body2 = bodies.at(-1)!;
+    const system2 = bodySystemPrompt(body2);
+    expect(system2).toBe(system1);
+    expect(bodyToolsJson(body2)).toBe(tools1);
+    expect(system2).not.toContain("Mid-conversation machine note");
+    expect(system2).not.toContain("newly updated prefix soul");
+    expect(system2).not.toContain("xylophone tuning");
+    const messages2 = bodyMessagesJson(body2);
+    expect(messages2).toContain("Mid-conversation machine note");
+    expect(messages2).toContain("Newly recalled remembered notes");
+    expect(messages2).toContain("xylophone tuning");
+    expect(messages2).toContain("Initial memory: the owner prefers metric units.");
+
+    // A new conversation picks up the new soul, personality and memories.
+    await s.hub.createSession({ id: "sess_prefix_second", botId: s.botId, title: "Second" });
+    await s.stub.ensureSession(s.botId, "sess_prefix_second", "Second");
+    await sendCustomTurn(s, "Hello new conversation", "sess_prefix_second");
+    const body3 = bodies.at(-1)!;
+    const system3 = bodySystemPrompt(body3);
+    expect(system3).toContain("newly updated prefix soul");
+    expect(system3).toContain("Personality: Slightly different.");
+    expect(system3).toContain("xylophone tuning");
+    expect(system3).toContain("Initial memory");
+    expect(bodyToolsJson(body3)).toBe(tools1);
+
+    // Explicit refresh epoch rebuilds the first conversation's prefix.
+    await runInDurableObject(s.rawStub as never, async (bot: BotDO) => {
+      await bot.refreshSessionPrefix(s.botId, s.sessionId);
+    });
+    await sendCustomTurn(s, "Hello after refresh");
+    const body4 = bodies.at(-1)!;
+    const system4 = bodySystemPrompt(body4);
+    expect(system4).toContain("newly updated prefix soul");
+    expect(system4).toContain("xylophone tuning");
+    expect(system4).not.toBe(system1);
+    expect(bodyToolsJson(body4)).toBe(tools1);
+  });
+
+  it("shows newly paired machine tools only in a new conversation or after a refresh epoch", async () => {
+    const s = await setupCustomImageBot("prefix-machine-tools");
+    const bodies: Array<Record<string, unknown>> = [];
+    setModelFetchForTests((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input.clone() : new Request(input, init);
+      const url = new URL(request.url);
+      if (request.method === "GET" && url.pathname.endsWith("/models")) {
+        return Response.json({ data: [{ id: "conn-model" }] });
+      }
+      const rawBody = await request.text();
+      bodies.push(rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {});
+      return sseText("Machine checked.");
+    }) as typeof fetch);
+
+    await sendCustomTurn(s, "First turn without a machine");
+    const toolsBefore = bodyToolsJson(bodies.at(-1)!);
+    expect(toolsBefore).not.toContain('"cua_click"');
+
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "late-mac");
+    const node = await connectNode(identity, pair.machine_id, { tools: [CLICK] }, (frame) => {
+      node.ok(frame.id, "clicked");
+    });
+    await sendCustomTurn(s, "Second turn after pairing");
+    expect(bodyToolsJson(bodies.at(-1)!)).toBe(toolsBefore);
+    expect(bodySystemPrompt(bodies.at(-1)!)).not.toContain("late-mac");
+
+    await s.hub.createSession({ id: "sess_prefix_machine_new", botId: s.botId, title: "New" });
+    await s.stub.ensureSession(s.botId, "sess_prefix_machine_new", "New");
+    await sendCustomTurn(s, "New conversation sees the machine", "sess_prefix_machine_new");
+    const newBody = bodies.at(-1)!;
+    expect(bodyToolsJson(newBody)).toContain('"cua_click"');
+    expect(bodySystemPrompt(newBody)).toContain("late-mac");
+
+    await runInDurableObject(s.rawStub as never, async (bot: BotDO) => {
+      await bot.refreshSessionPrefix(s.botId, s.sessionId);
+    });
+    await sendCustomTurn(s, "Same conversation after refresh");
+    const refreshedBody = bodies.at(-1)!;
+    expect(bodyToolsJson(refreshedBody)).toContain('"cua_click"');
+    expect(bodySystemPrompt(refreshedBody)).toContain("late-mac");
+    expect(node.calls()).toHaveLength(0);
+  });
+
+  it("freezes memory tool availability per conversation when a setting changes", async () => {
+    const s = await setupCustomImageBot("prefix-settings");
+    const bodies: Array<Record<string, unknown>> = [];
+    setModelFetchForTests((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input.clone() : new Request(input, init);
+      const url = new URL(request.url);
+      if (request.method === "GET" && url.pathname.endsWith("/models")) {
+        return Response.json({ data: [{ id: "conn-model" }] });
+      }
+      const rawBody = await request.text();
+      bodies.push(rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {});
+      return sseText("Fine.");
+    }) as typeof fetch);
+
+    await sendCustomTurn(s, "First memory conversation turn");
+    const tools1 = bodyToolsJson(bodies.at(-1)!);
+    expect(tools1).toContain('"memory_save"');
+    await s.hub.updateBot(s.botId, { autoMemory: false });
+    await sendCustomTurn(s, "Second turn after memory setting changed");
+    const body2 = bodies.at(-1)!;
+    expect(bodyToolsJson(body2)).toBe(tools1);
+    expect(bodySystemPrompt(body2)).toBe(bodySystemPrompt(bodies[0]!));
+    expect(bodySystemPrompt(body2)).toContain("Automatic memory:");
+
+    await s.hub.createSession({ id: "sess_prefix_settings_new", botId: s.botId, title: "New" });
+    await s.stub.ensureSession(s.botId, "sess_prefix_settings_new", "New");
+    await sendCustomTurn(s, "New conversation with memory off", "sess_prefix_settings_new");
+    const body3 = bodies.at(-1)!;
+    expect(bodyToolsJson(body3)).not.toContain('"memory_save"');
+    expect(bodySystemPrompt(body3)).not.toContain("Automatic memory:");
+  });
+});
+
+describe("truncated tool results and run-scoped artifacts (integration)", () => {
+  it("caps results at 8 KiB, serves full output via artifact_read, and drops it after the run", async () => {
+    const s = await setupCustomImageBot("artifact-flow");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "artifact-mac");
+    const huge =
+      `HEAD_MARK_${"a".repeat(5000)}_MIDDLE_SECRET_XYZ_` +
+      `${"m".repeat(3000)}_DEEP_SECRET_NEVER_READ_${"b".repeat(6000)}_TAIL_MARK`;
+    const node = await connectNode(identity, pair.machine_id, { tools: [FS_READ] }, (frame) => {
+      node.ok(frame.id, huge);
+    });
+    const bodies: Array<Record<string, unknown>> = [];
+    let savedArtifactId = "";
+    let mode: "main" | "old" = "main";
+    let requestCount = 0;
+    setModelFetchForTests((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input.clone() : new Request(input, init);
+      const url = new URL(request.url);
+      if (request.method === "GET" && url.pathname.endsWith("/models")) {
+        return Response.json({ data: [{ id: "conn-model" }] });
+      }
+      const rawBody = await request.text();
+      const body = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
+      bodies.push(body);
+      requestCount += 1;
+      const toolTexts = (Array.isArray(body.messages) ? (body.messages as Array<Record<string, unknown>>) : [])
+        .filter((message) => message.role === "tool")
+        .map((message) => (typeof message.content === "string" ? message.content : JSON.stringify(message.content)));
+      if (mode === "old") {
+        if (requestCount === 1) {
+          return sseToolCalls([
+            { id: "call_old_art", name: "artifact_read", args: JSON.stringify({ id: savedArtifactId }) },
+          ]);
+        }
+        return sseText("Old artifact checked.");
+      }
+      if (requestCount === 1) {
+        return sseToolCalls([
+          { id: "call_big_fs", name: "fs_read", args: JSON.stringify({ path: "a:/big" }) },
+        ]);
+      }
+      if (requestCount === 2) {
+        const text = toolTexts.at(-1) ?? "";
+        const id = /art_[A-Za-z0-9-]+/.exec(text)?.[0] ?? "";
+        expect(id).toMatch(/^art_/);
+        savedArtifactId = id;
+        return sseToolCalls([
+          {
+            id: "call_artifact_read",
+            name: "artifact_read",
+            args: JSON.stringify({ id, offset: 4500, limit: 1200 }),
+          },
+        ]);
+      }
+      return sseText("Full output retrieved.");
+    }) as typeof fetch);
+
+    await sendCustomTurn(s, "Read the huge file");
+    const firstToolRequest = bodies[1]!;
+    const firstToolText =
+      ((firstToolRequest.messages as Array<Record<string, unknown>>)
+        .filter((message) => message.role === "tool")
+        .map((message) => String(message.content))
+        .join("\n"));
+    expect(new TextEncoder().encode(firstToolText).length).toBeLessThanOrEqual(8 * 1024);
+    expect(firstToolText).toContain("[Output truncated.]");
+    expect(firstToolText).toContain("artifact_read");
+    expect(firstToolText).toContain("HEAD_MARK_");
+    expect(firstToolText).toContain("_TAIL_MARK");
+    expect(firstToolText).not.toContain("MIDDLE_SECRET_XYZ");
+    expect(firstToolText).not.toContain("DEEP_SECRET_NEVER_READ");
+    expect(savedArtifactId).toMatch(/^art_/);
+
+    const artifactResult = bodies[2]!;
+    const artifactText =
+      ((artifactResult.messages as Array<Record<string, unknown>>)
+        .filter((message) => message.role === "tool")
+        .map((message) => String(message.content))
+        .join("\n"));
+    expect(artifactText).toContain("MIDDLE_SECRET_XYZ");
+    expect(artifactText).not.toContain("DEEP_SECRET_NEVER_READ");
+
+    // The full output only lived in the run's in-memory artifact cache; the
+    // unrequested middle never entered DO SQLite or Hub storage.
+    expect(await botStorageContains(s.rawStub, "DEEP_SECRET_NEVER_READ")).toBe(false);
+    expect(await hubStorageContains("DEEP_SECRET_NEVER_READ")).toBe(false);
+
+    // A later run in the same conversation cannot read the previous run's artifact.
+    mode = "old";
+    requestCount = 0;
+    await sendCustomTurn(s, "Check the old artifact");
+    const oldRequest = bodies.at(-1)!;
+    const oldToolText =
+      ((oldRequest.messages as Array<Record<string, unknown>>)
+        .filter((message) => message.role === "tool")
+        .map((message) => String(message.content))
+        .join("\n"));
+    expect(oldToolText).toContain("no longer available");
+  });
+
+  it("clears the oldest bulky results in one batch above the high-water mark", async () => {
+    const s = await setupCustomImageBot("history-clear");
+    await runInDurableObject(s.rawStub as never, async (bot: BotDO) => {
+      await bot.setHistoryHygieneForTests({
+        highWaterTokens: 8000,
+        minClearTokens: 4000,
+        keepRecentToolPairs: 6,
+      });
+    });
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "clear-mac");
+    let fsCalls = 0;
+    const node = await connectNode(identity, pair.machine_id, { tools: [FS_READ] }, (frame) => {
+      fsCalls += 1;
+      const path = String(frame.mcp.params.arguments?.path ?? fsCalls);
+      node.ok(frame.id, `START_${path}_${"p".repeat(16_000)}_END`);
+    });
+    const bodies: Array<Record<string, unknown>> = [];
+    let requestCount = 0;
+    let phase: "many" | "one-more" = "many";
+    setModelFetchForTests((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input.clone() : new Request(input, init);
+      const url = new URL(request.url);
+      if (request.method === "GET" && url.pathname.endsWith("/models")) {
+        return Response.json({ data: [{ id: "conn-model" }] });
+      }
+      const rawBody = await request.text();
+      const body = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
+      bodies.push(body);
+      requestCount += 1;
+      if (requestCount === 1) {
+        if (phase === "one-more") {
+          return sseToolCalls([
+            { id: "call_clear_10", name: "fs_read", args: JSON.stringify({ path: "a:/f10" }) },
+          ]);
+        }
+        return sseToolCalls(
+          Array.from({ length: 10 }, (_, index) => ({
+            id: `call_clear_${index}`,
+            name: "fs_read",
+            args: JSON.stringify({ path: `a:/f${index}` }),
+          })),
+        );
+      }
+      return sseText("All reads processed.");
+    }) as typeof fetch);
+
+    await sendCustomTurn(s, "Run many reads");
+    expect(fsCalls).toBe(10);
+    const secondBody = bodies[1]!;
+    const messages = secondBody.messages as Array<Record<string, unknown>>;
+    const toolMessages = messages.filter((message) => message.role === "tool");
+    expect(toolMessages).toHaveLength(10);
+    const cleared = toolMessages.slice(0, 4);
+    const kept = toolMessages.slice(4);
+    for (const message of cleared) {
+      const text = String(message.content);
+      expect(text.startsWith("[Earlier tool result cleared to save context:")).toBe(true);
+      expect(text).toContain("tool=fs_read");
+      expect(text).toMatch(/callId=call_clear_/);
+      expect(text).toMatch(/artifact=art_/);
+      expect(text).toContain("artifact_read");
+    }
+    for (const message of kept) {
+      const text = String(message.content);
+      expect(text.startsWith("[Output truncated.]")).toBe(true);
+      expect(text).toContain("START_");
+      expect(text).toContain("_END");
+    }
+    const userMessage = messages.find((message) => message.role === "user");
+    expect(String(userMessage?.content)).toContain("Run many reads");
+    const assistantCallMessage = messages.find(
+      (message) => message.role === "assistant" && Array.isArray(message.tool_calls),
+    );
+    expect(assistantCallMessage).toBeDefined();
+    expect((assistantCallMessage!.tool_calls as unknown[]).length).toBe(10);
+
+    // The next turn keeps the same placeholders and does not clear one extra
+    // result for a tiny additional history growth.
+    const firstClearedTexts = cleared.map((message) => String(message.content));
+    phase = "one-more";
+    requestCount = 0;
+    await sendCustomTurn(s, "One more read");
+    expect(fsCalls).toBe(11);
+    const thirdBody = bodies.at(-1)!;
+    const thirdToolMessages = (thirdBody.messages as Array<Record<string, unknown>>).filter(
+      (message) => message.role === "tool",
+    );
+    expect(thirdToolMessages).toHaveLength(11);
+    expect(
+      thirdToolMessages.slice(0, 4).map((message) => String(message.content)),
+    ).toEqual(firstClearedTexts);
+    expect(String(thirdToolMessages[4]!.content).startsWith("[Output truncated.]")).toBe(true);
+    expect(String(thirdToolMessages[10]!.content).startsWith("[Output truncated.]")).toBe(true);
+  });
+});

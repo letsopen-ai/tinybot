@@ -1449,8 +1449,11 @@ describe("connector tool execution and approvals", () => {
     const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
     const answer = history.messages.at(-1)?.text ?? "";
     expect(answer).toContain("[Output truncated.]");
+    expect(answer).toContain("Full output saved as artifact art_");
+    expect(answer).toContain("artifact_read");
     expect(answer).not.toContain("<harness>");
-    expect(Buffer.byteLength(answer)).toBeLessThanOrEqual(64 * 1024);
+    // Concise default cap is 8 KiB plus the scripted echo suffix.
+    expect(Buffer.byteLength(answer)).toBeLessThanOrEqual(8 * 1024 + 64);
   });
 
   it("stops reading a connector response above the size cap instead of buffering it all", async () => {

@@ -1,11 +1,15 @@
 import type { Platform, ToolDescriptor, ToolKind } from "@tinybots/protocol";
 import {
-  MAX_TOOL_DESCRIPTION_BYTES,
   MAX_TOOLS_PER_MACHINE,
   canonicalJson,
   truncateUtf8,
   utf8ByteLength,
 } from "../hub/capabilities";
+import {
+  MAX_MODEL_TOOL_DESCRIPTION_BYTES,
+  compactDescription,
+  compactInputSchema,
+} from "../tools/compact-schema";
 
 /** A computer as seen by one bot at the start of a run. */
 export interface BrokerMachine {
@@ -39,6 +43,20 @@ export interface AssembledMachineTool {
   availableOn: string[];
   /** True when this tool was split out because definitions differed. */
   disambiguated: boolean;
+}
+
+export interface FrozenBrokerMachine {
+  id: string;
+  name: string;
+  platform: Platform;
+  capabilities: BrokerMachine["capabilities"];
+}
+
+/** Frozen per-conversation machine metadata and model-facing tool specs. */
+export interface FrozenBrokerPrefix {
+  machines: FrozenBrokerMachine[];
+  specs: AssembledMachineTool[];
+  pinnedMachineId: string | null;
 }
 
 export const SCREEN_TOOL_PREFIX = "cua_";
@@ -92,7 +110,7 @@ export function sanitizeToolsForBroker(input: readonly unknown[]): ToolDescripto
     if (typeof entry.readonly !== "boolean") continue;
     const description =
       typeof def.description === "string"
-        ? truncateUtf8(def.description, MAX_TOOL_DESCRIPTION_BYTES)
+        ? truncateUtf8(def.description, 1024)
         : "";
     seen.add(def.name);
     out.push({
@@ -131,13 +149,14 @@ export function injectMachineParameter(
       : {};
   existingProps.machine = {
     type: "string",
-    description: `Name of the computer to run on (${machinesHint}).`,
+    description: `Computer to run on: ${machinesHint}.`,
   };
-  return {
+  const withMachine = {
     ...base,
     type: typeof base.type === "string" ? base.type : "object",
     properties: existingProps,
   };
+  return compactInputSchema(withMachine);
 }
 
 function definitionKey(descriptor: ToolDescriptor): string {
@@ -205,7 +224,10 @@ export function assembleMachineTools(input: {
   reservedNames: ReadonlySet<string>;
 }): AssembledMachineTool[] {
   const { machines, reservedNames } = input;
-  const allMachineNames = machines.map((machine) => machine.name).sort();
+  const orderedMachines = [...machines].sort((a, b) =>
+    a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
+  );
+  const allMachineNames = orderedMachines.map((machine) => machine.name);
   const used = new Set<string>();
   const assembled: AssembledMachineTool[] = [];
 
@@ -215,8 +237,13 @@ export function assembleMachineTools(input: {
     Map<string, { descriptor: ToolDescriptor; machines: BrokerMachine[] }>
   >();
 
-  for (const machine of machines) {
-    for (const descriptor of machine.tools.slice(0, MAX_TOOLS_PER_MACHINE)) {
+  for (const machine of orderedMachines) {
+    const sortedTools = [...machine.tools.slice(0, MAX_TOOLS_PER_MACHINE)].sort(
+      (a, b) =>
+        toModelToolName(a).localeCompare(toModelToolName(b)) ||
+        definitionKey(a).localeCompare(definitionKey(b)),
+    );
+    for (const descriptor of sortedTools) {
       const modelName = toModelToolName(descriptor);
       const key = definitionKey(descriptor);
       let byDefinition = groups.get(modelName);
@@ -251,13 +278,12 @@ export function assembleMachineTools(input: {
       const isPartial = availableOn.length < allMachineNames.length;
       const onlySuffix = isPartial ? ` (only: ${availableOn.join(", ")})` : "";
       const suffixBytes = utf8ByteLength(onlySuffix);
-      const budget = Math.max(0, MAX_TOOL_DESCRIPTION_BYTES - suffixBytes);
+      const budget = Math.max(0, MAX_MODEL_TOOL_DESCRIPTION_BYTES - suffixBytes);
       const rawDescription = descriptor.def.description ?? "";
-      const bounded =
-        utf8ByteLength(rawDescription) > budget
-          ? truncateUtf8(rawDescription, budget)
-          : rawDescription;
-      const description = `${bounded}${onlySuffix}`;
+      let description = `${compactDescription(rawDescription, budget)}${onlySuffix}`;
+      if (utf8ByteLength(description) > MAX_MODEL_TOOL_DESCRIPTION_BYTES) {
+        description = truncateUtf8(description, MAX_MODEL_TOOL_DESCRIPTION_BYTES);
+      }
 
       assembled.push({
         name: exposedName,
@@ -275,6 +301,7 @@ export function assembleMachineTools(input: {
     }
   }
 
+  assembled.sort((a, b) => a.name.localeCompare(b.name));
   return assembled;
 }
 
