@@ -25,8 +25,8 @@ const PLATFORMS = [
     id: "macos",
     label: "macOS",
     triple: "aarch64-apple-darwin",
-    pinFile: "crates/tinybot-node/cua-driver.pin.json",
-    notices: "crates/tinybot-node/THIRD_PARTY_NOTICES.md",
+    pinFile: "crates/tinybots-node/cua-driver.pin.json",
+    notices: "crates/tinybots-node/THIRD_PARTY_NOTICES.md",
     bundle:
       "The macOS package bundles the official pinned release archive for Apple silicon, checked against the SHA-256 in `cua-driver.pin.json`.",
   },
@@ -34,8 +34,8 @@ const PLATFORMS = [
     id: "windows",
     label: "Windows",
     triple: "x86_64-pc-windows-msvc",
-    pinFile: "crates/tinybot-node/cua-driver.pin.windows.json",
-    notices: "crates/tinybot-node/packaging/windows/THIRD_PARTY_NOTICES.md",
+    pinFile: "crates/tinybots-node/cua-driver.pin.windows.json",
+    notices: "crates/tinybots-node/packaging/windows/THIRD_PARTY_NOTICES.md",
     bundle:
       "The Windows installer bundles the official pinned x86_64 release archive, checked against the SHA-256 in `cua-driver.pin.windows.json`.",
   },
@@ -43,8 +43,8 @@ const PLATFORMS = [
     id: "linux",
     label: "Linux",
     triple: "x86_64-unknown-linux-gnu",
-    pinFile: "crates/tinybot-node/cua-driver.pin.linux.json",
-    notices: "crates/tinybot-node/packaging/linux/THIRD_PARTY_NOTICES.md",
+    pinFile: "crates/tinybots-node/cua-driver.pin.linux.json",
+    notices: "crates/tinybots-node/packaging/linux/THIRD_PARTY_NOTICES.md",
     bundle:
       "The Linux preview package bundles the official pinned x86_64 release archive, checked against the SHA-256 in `cua-driver.pin.linux.json`.",
   },
@@ -76,7 +76,7 @@ const ALLOWED_LICENSES = new Set([
 const LICENSE_OBLIGATIONS = new Map([
   [
     "MPL-2.0",
-    "MPL-2.0 is file-level copyleft. We use these packages unmodified and tell recipients where to obtain the source of each exact version in the source list below. Keep this notice and the license text with the apps, and keep any future changes to MPL-covered files under MPL-2.0. tinyBot's own code and the other components do not have to be MPL-licensed.",
+    "MPL-2.0 is file-level copyleft. We use these packages unmodified and tell recipients where to obtain the source of each exact version in the source list below. Keep this notice and the license text with the apps, and keep any future changes to MPL-covered files under MPL-2.0. tinybots' own code and the other components do not have to be MPL-licensed.",
   ],
   [
     "CC-BY-4.0",
@@ -157,10 +157,10 @@ const EXCLUDED_ROOT_DEPENDENCIES = new Set(["rcgen", "tempfile", "tauri-build"])
 function cargoPackagesForTarget(triple, metadata) {
   const byId = new Map(metadata.packages.map((pkg) => [pkg.id, pkg]));
   const nodes = new Map(metadata.resolve.nodes.map((node) => [node.id, node]));
-  const root = metadata.packages.find((pkg) => pkg.name === "tinybot-node");
-  if (!root) throw new Error("Cargo metadata has no tinybot-node package");
+  const root = metadata.packages.find((pkg) => pkg.name === "tinybots-node");
+  if (!root) throw new Error("Cargo metadata has no tinybots-node package");
   const rootNode = nodes.get(root.id);
-  if (!rootNode) throw new Error("Cargo metadata has no resolve node for tinybot-node");
+  if (!rootNode) throw new Error("Cargo metadata has no resolve node for tinybots-node");
 
   const visited = new Set();
   const queue = [];
@@ -175,7 +175,7 @@ function cargoPackagesForTarget(triple, metadata) {
     visited.add(id);
     const pkg = byId.get(id);
     if (!pkg) continue;
-    if (pkg.name === "tinybot-node" || pkg.name === "tinybot-protocol") continue;
+    if (pkg.name === "tinybots-node" || pkg.name === "tinybots-protocol") continue;
     for (const dependency of nodes.get(id)?.dependencies ?? []) {
       const child = byId.get(dependency);
       if (child && !EXCLUDED_ROOT_DEPENDENCIES.has(child.name)) queue.push(dependency);
@@ -186,7 +186,7 @@ function cargoPackagesForTarget(triple, metadata) {
     [...visited]
       .map((id) => byId.get(id))
       .filter(Boolean)
-      .filter((pkg) => !pkg.name.startsWith("tinybot-"))
+      .filter((pkg) => !pkg.name.startsWith("tinybots-"))
       .map((pkg) => packageKey(pkg.name, pkg.version)),
   ).map((key) => {
     const [name, ...rest] = key.split(" ");
@@ -1020,8 +1020,8 @@ function desktopNotices(platform, storeIndex) {
   const metadata = cargoMetadataForTarget(platform.triple);
   const packages = cargoLicenseInfo(cargoPackagesForTarget(platform.triple, metadata), storeIndex);
   const pin = readPin(platform);
-  const fontText = read("crates/tinybot-node/ui/FONT-LICENSE.txt");
-  const cuaText = read("crates/tinybot-node/cua-driver-LICENSE");
+  const fontText = read("crates/tinybots-node/ui/FONT-LICENSE.txt");
+  const cuaText = read("crates/tinybots-node/cua-driver-LICENSE");
   const lockHash = sha256(read("Cargo.lock"));
   return renderPackageNotices({
     title: `tinybots desktop node (${platform.label}) third-party notices`,
@@ -1029,7 +1029,7 @@ function desktopNotices(platform, storeIndex) {
     sourceNote: `${GENERATED_BY}
 Target: \`${platform.triple}\`.
 Cargo.lock SHA-256: \`${lockHash}\`.
-It lists the Rust crates reachable from \`tinybot-node\` for this target in \`Cargo.lock\`, excluding dev-only and packaging build tools. License identifiers come from \`cargo metadata --offline --filter-platform\`; license texts come from the installed crate sources or, where the crate ships none, from \`third-party-licenses/cargo/\`.`,
+It lists the Rust crates reachable from \`tinybots-node\` for this target in \`Cargo.lock\`, excluding dev-only and packaging build tools. License identifiers come from \`cargo metadata --offline --filter-platform\`; license texts come from the installed crate sources or, where the crate ships none, from \`third-party-licenses/cargo/\`.`,
     packages,
     extraItems: [
       {
@@ -1066,10 +1066,10 @@ function webNotices(storeIndex) {
   );
   const fontText = read("packages/web/public/fonts/FONT-LICENSE.txt");
   return renderPackageNotices({
-    title: "@tinybot/web third-party notices",
+    title: "@tinybots/web third-party notices",
     intro: `tinybots is licensed under the MIT License. The web app bundles the JavaScript packages and font asset listed below into the shipped browser build.`,
     sourceNote: `${GENERATED_BY}
-It lists the required production dependency graph for \`packages/web\` in \`pnpm-lock.yaml\` (including its workspace dependency \`@tinybot/protocol\`). License identifiers and texts come from the installed \`node_modules\` packages or, where a package ships none, from \`third-party-licenses/npm/\`.`,
+It lists the required production dependency graph for \`packages/web\` in \`pnpm-lock.yaml\` (including its workspace dependency \`@tinybots/protocol\`). License identifiers and texts come from the installed \`node_modules\` packages or, where a package ships none, from \`third-party-licenses/npm/\`.`,
     packages,
     extraItems: [
       {
@@ -1094,10 +1094,10 @@ function cloudNotices(storeIndex) {
     storeIndex,
   );
   return renderPackageNotices({
-    title: "@tinybot/cloud third-party notices",
+    title: "@tinybots/cloud third-party notices",
     intro: `tinybots is licensed under the MIT License. The Cloudflare Worker bundles the JavaScript packages listed below into the deployed Worker.`,
     sourceNote: `${GENERATED_BY}
-It lists the required production dependency graph for \`packages/cloud\` in \`pnpm-lock.yaml\` (including its workspace dependency \`@tinybot/protocol\`). License identifiers and texts come from the installed \`node_modules\` packages or, where a package ships none, from \`third-party-licenses/npm/\`.`,
+It lists the required production dependency graph for \`packages/cloud\` in \`pnpm-lock.yaml\` (including its workspace dependency \`@tinybots/protocol\`). License identifiers and texts come from the installed \`node_modules\` packages or, where a package ships none, from \`third-party-licenses/npm/\`.`,
     packages,
   });
 }

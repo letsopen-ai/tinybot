@@ -1,6 +1,6 @@
 /**
  * Shared routine API types. Worker-free so both the cloud Worker and web app
- * can import them from `@tinybot/protocol`.
+ * can import them from `@tinybots/protocol`.
  */
 
 /** Local wall-clock schedule kinds. All times use 24-hour "HH:MM". */

@@ -30,7 +30,7 @@ import type {
   MachineListResponse,
   MachineResponse,
   PairingCodeResponse,
-} from "@tinybot/protocol";
+} from "@tinybots/protocol";
 
 export class LiveApiError extends Error {
   readonly status: number;

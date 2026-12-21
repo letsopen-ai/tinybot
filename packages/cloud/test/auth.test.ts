@@ -554,7 +554,7 @@ describe("Worker static assets, setup page and security headers", () => {
     expect(setup.status).toBe(200);
     expect(setup.headers.get("content-type")).toContain("text/html");
     const setupHtml = await setup.text();
-    expect(setupHtml).toContain("tinyBot");
+    expect(setupHtml).toContain("tinybots");
     expect(setupHtml).toContain("#17A673");
     const nonceMatch = /nonce="([^"]+)"/.exec(setupHtml);
     expect(nonceMatch).not.toBeNull();

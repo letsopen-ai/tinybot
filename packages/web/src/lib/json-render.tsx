@@ -10,13 +10,13 @@ import {
   type InvalidReply,
   type ReplyValidation,
   type ValidatedReply,
-} from "@tinybot/protocol";
+} from "@tinybots/protocol";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 /**
  * Restricted presentational catalog for Vercel json-render reply blocks.
- * The catalog and validator live in @tinybot/protocol so the Bot DO and the
+ * The catalog and validator live in @tinybots/protocol so the Bot DO and the
  * web client accept exactly the same trees, props and actions.
  */
 export {
@@ -28,7 +28,7 @@ export {
   type ValidatedReply,
 };
 
-export const tinybotReplyCatalog = defineCatalog(schema, {
+export const tinybotsReplyCatalog = defineCatalog(schema, {
   components: REPLY_CATALOG_COMPONENTS,
   actions: {
     REPLY_ACTION: {
@@ -44,7 +44,7 @@ export interface ReplyActionContextValue {
 
 export const ReplyActionContext = createContext<ReplyActionContextValue | null>(null);
 
-const { registry: baseReplyRegistry } = defineRegistry(tinybotReplyCatalog, {
+const { registry: baseReplyRegistry } = defineRegistry(tinybotsReplyCatalog, {
   components: {
     Card: ({ props, children }) => (
       <div className="replyCard">
@@ -108,7 +108,7 @@ function ReplyActionButton({ element, emit }: ComponentRenderProps<ReplyActionBu
   );
 }
 
-export const tinybotReplyRegistry = {
+export const tinybotsReplyRegistry = {
   ...baseReplyRegistry,
   ActionButton: ReplyActionButton,
 };

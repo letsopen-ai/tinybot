@@ -25,7 +25,7 @@ import type {
   ApiApprovalDecision,
   ApiRun,
   Origin,
-} from "@tinybot/protocol";
+} from "@tinybots/protocol";
 import type { Env } from "./env";
 import { getHub } from "./auth/session";
 import {

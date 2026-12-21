@@ -6,7 +6,7 @@ import type {
   ApiUsageNotice,
   ApiUsageSummary,
   ApiUsageTotals,
-} from "@tinybot/protocol";
+} from "@tinybots/protocol";
 import App from "../src/App";
 import { createAppStore, type AppStore } from "../src/lib/store";
 import { FakeLiveServer } from "./fake-live";

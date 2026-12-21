@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ApiImage } from "@tinybot/protocol";
+import type { ApiImage } from "@tinybots/protocol";
 import App from "../src/App";
 import { createAppStore, type AppStore } from "../src/lib/store";
 import { FakeLiveServer } from "./fake-live";

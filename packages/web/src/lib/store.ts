@@ -2,7 +2,7 @@ import type {
   ApiCreateRoutineRequest,
   ApiUpdateRoutineRequest,
   ApiUsageSettingsPatch,
-} from "@tinybot/protocol";
+} from "@tinybots/protocol";
 import { createLiveStore } from "./live-store";
 import {
   LiveClient,
@@ -26,8 +26,8 @@ import {
   type TaskReceipt,
   type TaskRun,
   type ThemeId,
-  type TinyBotApi,
-  type TinyBotEvent,
+  type TinybotsApi,
+  type TinybotsEvent,
   canUseMachine,
   cloudIssue,
   createApiAdapter,
@@ -63,7 +63,7 @@ export interface Scheduler {
 }
 
 export interface CreateAppStoreOptions {
-  api?: TinyBotApi;
+  api?: TinybotsApi;
   transport?: LiveTransport;
   now?: () => number;
   timing?: Partial<TaskTiming>;
@@ -118,7 +118,7 @@ export interface AppActions {
   setCustomState(state: "off" | "settings" | "stored" | "unreachable" | "rejected"): void;
   disconnectConnection(id: CloudConnectionId): void;
   setToast(text: string | null): void;
-  dispatch(event: TinyBotEvent): void;
+  dispatch(event: TinybotsEvent): void;
   destroy(): void;
   refresh(): void;
   createBot(input: {

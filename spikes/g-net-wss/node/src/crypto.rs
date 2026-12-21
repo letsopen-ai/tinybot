@@ -6,7 +6,7 @@ use base64::Engine;
 use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
 use rand::rngs::OsRng;
 use sha2::{Digest, Sha256};
-use tinybot_protocol::ToolDescriptor;
+use tinybots_protocol::ToolDescriptor;
 
 #[derive(Clone)]
 pub struct NodeIdentity {

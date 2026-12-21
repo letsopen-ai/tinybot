@@ -2,13 +2,13 @@
 
 Self-contained validation spike for GitHub issue #5 (`[P0-4]`), implementing:
 
-- **`hub/`** — Minimal Cloudflare Worker + SQLite `HubDO` (using DO WebSocket Hibernation API `ctx.acceptWebSocket` + `setWebSocketAutoResponse` + `@tinybot/protocol`):
+- **`hub/`** — Minimal Cloudflare Worker + SQLite `HubDO` (using DO WebSocket Hibernation API `ctx.acceptWebSocket` + `setWebSocketAutoResponse` + `@tinybots/protocol`):
   - Ed25519 challenge-response (`hello` → `challenge` → `auth` verifying `sig(nonce || machine_id || hub_id)` → `status`)
   - Strict identity binding (`m` checked on every frame; mismatch drops connection with `1008` and logs `security_events`)
   - Tool-list hash deduplication (`tool_sets(hash, tools)`) & `machines.tools_hash`
   - Two-machine union tool assembly (`cua_` prefix, `machine: string` without dynamic `enum`, `(only: ...)` partial annotations, `cua_` + `machine` stripping on forward, shared system-prompt/UI capability derivation)
   - WebSocket payload ceiling probe (`/ws/payload-probe`) and real 63-tool `cua-driver` token measurements
-- **`node/`** — Standalone Rust outbound WSS node client reusing `crates/tinybot-protocol`:
+- **`node/`** — Standalone Rust outbound WSS node client reusing `crates/tinybots-protocol`:
   - Ed25519 challenge signing (`ed25519-dalek`), `tools_hash` reporting, downstream `m` validation, local permission check (`rejected_local` + immediate `status`), `call_id` idempotency cache
   - Idle 30s static `{"t":"ping"}` (zero-wakeup DO auto-response) / active 5s heartbeats, 5s missing-heartbeat in-flight abort, exponential reconnect backoff, permanent stop on `revoked`
   - Proxy detection (`HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` / `NO_PROXY` + macOS `scutil --proxy` fallback) and outbound WSS tunneling over direct TLS, HTTP `CONNECT`, and SOCKS5 (`socks5h`)

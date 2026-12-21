@@ -18,7 +18,7 @@ import {
   type ResultFrame,
   type RevokedFrame,
   type ToolDescriptor,
-} from "@tinybot/protocol";
+} from "@tinybots/protocol";
 import { countToolSets, type MachineCapabilities, type RpcStoredToolSet } from "./hub/capabilities";
 import { generateChallengeNonce, verifyEd25519Challenge } from "./machines/crypto";
 import {
@@ -39,7 +39,7 @@ import { RoutineScheduler } from "./routines/scheduler";
 import { PushService } from "./push/service";
 import { ConnectorService } from "./connectors/service";
 import { ConnectorStore } from "./connectors/store";
-import type { ApiApprovalDecision } from "@tinybot/protocol";
+import type { ApiApprovalDecision } from "@tinybots/protocol";
 import {
   HubError,
   HubStore,
@@ -89,7 +89,7 @@ import type {
   ApiPushTestResult,
   ApiUsageSettingsPatch,
   ApiUsageSummary,
-} from "@tinybot/protocol";
+} from "@tinybots/protocol";
 
 export const DEFAULT_HUB_ID = "hub_main";
 export const AUTO_PING_REQUEST = '{"t":"ping"}';

@@ -67,7 +67,7 @@ export async function startFakeOAuthServer({
 } = {}) {
   const codes = new Map();
   const handle = async (request, response) => {
-    const url = new URL(request.url, "https://rehearsal-auth.tinybot.test");
+    const url = new URL(request.url, "https://rehearsal-auth.tinybots.test");
     if (url.pathname === "/.well-known/oauth-authorization-server") {
       sendJson(response, {
         issuer,

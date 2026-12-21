@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { Dialog, Modal, ModalOverlay } from "react-aria-components";
-import type { ApiImage } from "@tinybot/protocol";
+import type { ApiImage } from "@tinybots/protocol";
 import { Icon } from "./Icon";
 import { Button } from "./ui/button";
 

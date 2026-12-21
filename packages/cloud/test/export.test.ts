@@ -149,7 +149,7 @@ describe("owner data export", () => {
     const response = await api("/api/export");
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toBe("application/zip");
-    expect(response.headers.get("content-disposition")).toMatch(/filename="tinybot-export-\d{4}-\d{2}-\d{2}\.zip"/);
+    expect(response.headers.get("content-disposition")).toMatch(/filename="tinybots-export-\d{4}-\d{2}-\d{2}\.zip"/);
     const bytes = new Uint8Array(await response.arrayBuffer());
     const files = unzipStore(bytes);
     const names = [...files.keys()];
@@ -297,7 +297,7 @@ describe("owner data export", () => {
     );
     expect(response.status).toBe(401);
     expect(response.headers.get("content-type")).toContain("text/plain");
-    expect(await response.text()).toContain("Sign in to tinyBot");
+    expect(await response.text()).toContain("Sign in to tinybots");
   });
 
   it("serves usage settings and summaries through the authenticated API routes", async () => {

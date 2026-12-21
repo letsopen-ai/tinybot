@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(SCRIPT_DIR, "..");
-export const CRATE_DIR = path.join(ROOT, "crates", "tinybot-node");
+export const CRATE_DIR = path.join(ROOT, "crates", "tinybots-node");
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
 

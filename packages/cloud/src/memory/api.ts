@@ -1,4 +1,4 @@
-import type { ApiMemory, ApiMemoryAction, ApiMemoryReceipt } from "@tinybot/protocol";
+import type { ApiMemory, ApiMemoryAction, ApiMemoryReceipt } from "@tinybots/protocol";
 import type { MemoryRecord } from "../hub/store";
 
 export function toApiMemory(record: MemoryRecord): ApiMemory {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
-import type { ApiEvent, ApiHistory, ApiSendResult } from "@tinybot/protocol";
+import type { ApiEvent, ApiHistory, ApiSendResult } from "@tinybots/protocol";
 import type { BotDO } from "../src/bot-do";
 import { hubStub } from "./helpers";
 

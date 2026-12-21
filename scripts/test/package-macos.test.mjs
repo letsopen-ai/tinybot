@@ -14,7 +14,7 @@ import {
 const IDENTITY = "Developer ID Application: Example Corp (EXAMPLE123)";
 
 function withTempDir(fn) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tinybot-signing-test-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tinybots-signing-test-"));
   try {
     return fn(dir);
   } finally {
@@ -137,7 +137,7 @@ test("APPLE_SIGNING_KEYCHAIN pointing at a missing file fails early without prin
 });
 
 test("errSecInternalComponent failures add a locked-keychain hint", () => {
-  const keychain = path.join(os.tmpdir(), "tinybot-example", "signing.keychain-db");
+  const keychain = path.join(os.tmpdir(), "tinybots-example", "signing.keychain-db");
   const output =
     `tinybots.app: errSecInternalComponent\n${keychain}: user interaction is not allowed`;
   const message = formatCodesignFailure(1, output, {

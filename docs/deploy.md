@@ -1,4 +1,4 @@
-# Deploy tinyBot to your own Cloudflare account
+# Deploy tinybots to your own Cloudflare account
 
 This guide covers the one-command Worker deploy, the first-device sign-in link,
 and optional Cloudflare Access. The deploy script runs from the repository root
@@ -10,7 +10,7 @@ and is safe to run again. Everything Cloudflare-related uses the official
 - A Cloudflare account with **Workers Paid** and a domain hosted on Cloudflare.
   Workers Free allows SQLite-backed Durable Objects, but caps CPU time at 10 ms
   per invocation and has daily Durable Object request and duration limits;
-  tinyBot's agent loop and Durable Objects need the paid limits (30-second
+  tinybots' agent loop and Durable Objects need the paid limits (30-second
   default CPU per invocation, up to 5 minutes, and higher request/subrequest
   allocations). `*.workers.dev` is disabled and is blocked in some regions.
 - A spending limit set in the Cloudflare dashboard under **Billing → Limits**.
@@ -21,6 +21,25 @@ and is safe to run again. Everything Cloudflare-related uses the official
   script stops early without it because the CLI cannot prompt for an account in
   this mode. Run
   `pnpm exec cf auth whoami` to see account IDs.
+
+## Worker name and domain
+
+The Worker is `tinybots-cloud`. Its two Durable Object bindings (`HUB` and `BOT`)
+point at the same Worker, and the classes are exported as `HubDO` and `BotDO`.
+The rebrand uses a **fresh Worker and fresh Durable Object namespaces** (Option B,
+clean fresh start): deployment does not copy the previous Worker's storage,
+secrets or paired computers. Starting clean also gives the new deployment its
+own namespaces, so existing stored state is never mixed with or wiped by the
+new code.
+
+The hosted site runs at `https://tinybots.letsopen.ai`. After the new Worker is
+healthy, the legacy hostname serves a permanent web-only 301 redirect to
+`https://tinybots.letsopen.ai/$1`, and the previous Worker is retired only once
+that redirect is verified. A self-hosted deployment uses its own hostname with
+`pnpm run deploy -- --host hub.example.com`.
+
+The `cf` CLI is the only supported path for this repository; do not use the
+legacy Cloudflare CLI against this account.
 
 ## Deploy
 
@@ -87,7 +106,7 @@ An already signed-in browser can also add a **passkey** in
 **Settings → Devices**. Passkeys use WebAuthn (Face ID, Touch ID or a security
 key) and create a normal device row and cookie. They are bound to this hostname:
 changing the domain makes existing passkeys unusable, and the setup link is the
-way back in. tinyBot still has one owner; there are no accounts, usernames or
+way back in. tinybots still has one owner; there are no accounts, usernames or
 emails.
 
 An already signed-in browser can create a 10-minute single-use invite for
@@ -121,9 +140,9 @@ when you mean to change state:
 Cloudflare Access is off by default and the deploy script does not configure
 it. If you want an extra login layer in front of the Worker, you can put a
 Cloudflare Access application on the same custom domain in your Cloudflare
-dashboard; tinyBot's own device cookie and sign-in checks still apply behind
+dashboard; tinybots' own device cookie and sign-in checks still apply behind
 it. Access is optional because it can be unreachable in some regions (see
-design v7 §9.3), so it should not be required for the owner to reach tinyBot.
+design v7 §9.3), so it should not be required for the owner to reach tinybots.
 
 ## Local development only
 
@@ -136,7 +155,7 @@ pnpm run build:web
 pnpm run dev:cloud
 ```
 
-The `dev:cloud` script runs `pnpm exec cf dev` for `@tinybot/cloud`; it runs
+The `dev:cloud` script runs `pnpm exec cf dev` for `@tinybots/cloud`; it runs
 locally without signing in to Cloudflare. For local sign-in testing, put
 development-only values in `packages/cloud/.dev.vars` (never commit it),
 including `SESSION_SIGNING_KEY`, `CONNECTOR_MASTER_KEY`, the SHA-256 hex digest

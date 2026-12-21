@@ -10,7 +10,7 @@ import {
   type PairingCodeResponse,
   type Platform,
   type ToolDescriptor,
-} from "@tinybot/protocol";
+} from "@tinybots/protocol";
 import { getHub } from "../auth/session";
 import type { Env } from "../env";
 import { DEFAULT_HUB_ID, type RpcMachineInfo } from "../hub-do";

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { ConnectorAuthKind, ConnectorToolPolicy } from "@tinybot/protocol";
+import type { ConnectorAuthKind, ConnectorToolPolicy } from "@tinybots/protocol";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import { ChromeIcon } from "./Art";

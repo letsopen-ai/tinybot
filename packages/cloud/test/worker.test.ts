@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import worker, { BotDO, HubDO } from "../src/index";
 import type { Env } from "../src/env";
 
-describe("@tinybot/cloud Worker skeleton", () => {
+describe("@tinybots/cloud Worker skeleton", () => {
   it("serves GET /healthz with protocol frame count", async () => {
     const request = new Request("https://tinybot.example/healthz");
     const response = await worker.fetch!(
@@ -14,7 +14,7 @@ describe("@tinybot/cloud Worker skeleton", () => {
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({
       ok: true,
-      service: "tinybot-cloud",
+      service: "tinybots-cloud",
       protocolFrames: 10,
     });
   });

@@ -3,11 +3,19 @@ import { bindings, defineConfig, exports } from "cf/config";
 export default defineConfig(({ mode }) => {
 	const publicHost = process.env.PUBLIC_HOST?.trim();
 	const localDev = mode === "development" || mode === "rehearsal";
-	const entrypoint = (localDev ? process.env.TINYBOT_ENTRY?.trim() : undefined) || "src/index.ts";
+	// Keep the pre-rebrand variable working for existing local scripts; new
+	// setup uses TINYBOTS_ENTRY.
+	const entrypoint =
+		(localDev
+			? (process.env.TINYBOTS_ENTRY ?? process.env.TINYBOT_ENTRY)?.trim()
+			: undefined) || "src/index.ts";
 
 	return {
 		worker: {
-			name: "tinybot-cloud",
+			// Fresh Worker for the tinybots rebrand: this name gets its own clean
+			// Durable Object namespaces (Option B fresh start). The two DO
+			// bindings below use the same name so they resolve to this Worker.
+			name: "tinybots-cloud",
 			compatibilityDate: "2026-12-01",
 			compatibilityFlags: [
 				"nodejs_compat",
@@ -21,11 +29,11 @@ export default defineConfig(({ mode }) => {
 			},
 			env: {
 				HUB: bindings.durableObject({
-					worker: "tinybot-cloud",
+					worker: "tinybots-cloud",
 					exportName: "HubDO",
 				}),
 				BOT: bindings.durableObject({
-					worker: "tinybot-cloud",
+					worker: "tinybots-cloud",
 					exportName: "BotDO",
 				}),
 				// AI bindings always proxy to the remote service, so local

@@ -13,7 +13,7 @@ import {
   type ResultFrame,
   type RevokedFrame,
   type ToolDescriptor,
-} from "@tinybot/protocol";
+} from "@tinybots/protocol";
 import { generateChallengeNonce, sha256Hex, verifyEd25519Challenge } from "./crypto";
 import {
   assembleUnionTools,

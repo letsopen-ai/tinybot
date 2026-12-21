@@ -85,7 +85,7 @@ test("each platform has its own committed notices file", () => {
 });
 
 test("packaging copies the notices for its own platform", () => {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "tinybot-notices-test-"));
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "tinybots-notices-test-"));
   const release = path.join(temp, "release");
   fs.mkdirSync(release, { recursive: true });
   fs.writeFileSync(path.join(release, "LICENSE"), "driver license\n");

@@ -8,7 +8,7 @@ importers:
 
   .:
     dependencies:
-      '@tinybot/protocol':
+      '@tinybots/protocol':
         specifier: file:../../../packages/protocol
         version: file:../../../packages/protocol
       zod:
@@ -557,7 +557,7 @@ packages:
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
 
-  '@tinybot/protocol@file:../../../packages/protocol':
+  '@tinybots/protocol@file:../../../packages/protocol':
     resolution: {directory: ../../../packages/protocol, type: directory}
 
   '@types/chai@5.2.3':
@@ -1456,7 +1456,7 @@ snapshots:
 
   '@standard-schema/spec@1.1.0': {}
 
-  '@tinybot/protocol@file:../../../packages/protocol':
+  '@tinybots/protocol@file:../../../packages/protocol':
     dependencies:
       zod: 4.6.7
 

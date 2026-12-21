@@ -1,4 +1,4 @@
-import type { Platform } from "@tinybot/protocol";
+import type { Platform } from "@tinybots/protocol";
 import type { MachineRecord } from "../hub/store";
 
 export const MACHINE_NAME_MAX_LENGTH = 16;

@@ -4,7 +4,7 @@
 //
 // This script is Apple silicon only. It downloads the official pinned
 // cua-driver macOS release, verifies its SHA-256 against the committed value
-// in crates/tinybot-node/cua-driver.pin.json, thins it to arm64, injects it at
+// in crates/tinybots-node/cua-driver.pin.json, thins it to arm64, injects it at
 // tinybots.app/Contents/Helpers/cua-driver, signs the helper first and the app
 // second, and checks the resulting app and dmg.
 
@@ -19,14 +19,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(SCRIPT_DIR, "..");
-const CRATE_DIR = path.join(ROOT, "crates", "tinybot-node");
+const CRATE_DIR = path.join(ROOT, "crates", "tinybots-node");
 const PIN_PATH = path.join(CRATE_DIR, "cua-driver.pin.json");
 const ENTITLEMENTS_PATH = path.join(CRATE_DIR, "packaging", "macos", "entitlements.plist");
 const NOTICES_PATH = path.join(CRATE_DIR, "THIRD_PARTY_NOTICES.md");
 const FONT_LICENSE_PATH = path.join(CRATE_DIR, "ui", "FONT-LICENSE.txt");
 
 const PRODUCT_NAME = "tinybots";
-const BUNDLE_IDENTIFIER = "ai.letsopen.tinybot";
+const BUNDLE_IDENTIFIER = "ai.letsopen.tinybots";
 const APP_ARCH = "arm64";
 const TAURI_TARGET = "aarch64";
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { createExecutionContext, runInDurableObject } from "cloudflare:test";
-import type { ApiEvent } from "@tinybot/protocol";
+import type { ApiEvent } from "@tinybots/protocol";
 import { handleApi, hubErrorFrom } from "../src/api/index";
 import type { HubDO } from "../src/hub-do";
 import { addActiveMachine, hubStub } from "./helpers";

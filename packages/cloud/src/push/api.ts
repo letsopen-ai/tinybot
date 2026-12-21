@@ -1,4 +1,4 @@
-import type { ApiPushSubscription } from "@tinybot/protocol";
+import type { ApiPushSubscription } from "@tinybots/protocol";
 import type { Env } from "../env";
 import { getHub } from "../auth/session";
 import { HubError } from "../hub/store";

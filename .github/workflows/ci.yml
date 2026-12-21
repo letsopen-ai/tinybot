@@ -42,7 +42,7 @@ jobs:
       - name: Run unit tests (including protocol test vectors)
         run: pnpm run test
 
-      - name: Build workspaces (including @tinybot/web and @tinybot/cloud with cf build)
+      - name: Build workspaces (including @tinybots/web and @tinybots/cloud with cf build)
         run: pnpm run build
 
   rust:
@@ -122,10 +122,10 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build web app
-        run: pnpm --filter @tinybot/web build
+        run: pnpm --filter @tinybots/web build
 
       - name: Build headless Rust node example
-        run: cargo build -p tinybot-node --example headless
+        run: cargo build -p tinybots-node --example headless
 
       - name: Run local rehearsal
         run: node scripts/rehearse.mjs --skip-build

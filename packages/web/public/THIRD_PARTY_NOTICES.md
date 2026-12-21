@@ -1,4 +1,4 @@
-# @tinybot/web third-party notices
+# @tinybots/web third-party notices
 
 tinybots is licensed under the MIT License. The web app bundles the JavaScript packages and font asset listed below into the shipped browser build.
 
@@ -9,7 +9,7 @@ tinybots is licensed under the MIT License. The web app bundles the JavaScript p
 ## Packages
 
 Generated from the lockfiles, installed package metadata and the committed license text store by `node scripts/notices.mjs`. Do not edit by hand.
-It lists the required production dependency graph for `packages/web` in `pnpm-lock.yaml` (including its workspace dependency `@tinybot/protocol`). License identifiers and texts come from the installed `node_modules` packages or, where a package ships none, from `third-party-licenses/npm/`.
+It lists the required production dependency graph for `packages/web` in `pnpm-lock.yaml` (including its workspace dependency `@tinybots/protocol`). License identifiers and texts come from the installed `node_modules` packages or, where a package ships none, from `third-party-licenses/npm/`.
 
 - `@internationalized/date 3.12.4` — `Apache-2.0`
 - `@internationalized/number 3.6.10` — `Apache-2.0`

@@ -9,7 +9,7 @@ import {
 } from "../src/models/connections";
 import { decryptSecret, encryptSecret } from "../src/models/crypto";
 import { buildSystemPrompt } from "../src/bot/system-prompt";
-import { parseReplyText, REPLY_ACTION, validateReplyPayload } from "@tinybot/protocol";
+import { parseReplyText, REPLY_ACTION, validateReplyPayload } from "@tinybots/protocol";
 
 const NOW = 1_800_000_000_000;
 const TEST_ACCESS = ["test", "access"].join("-");

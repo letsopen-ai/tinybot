@@ -47,7 +47,7 @@ importers:
       '@simplewebauthn/server':
         specifier: 14.2.1
         version: 14.2.1
-      '@tinybot/protocol':
+      '@tinybots/protocol':
         specifier: workspace:*
         version: link:../protocol
       agents:
@@ -99,7 +99,7 @@ importers:
       '@simplewebauthn/browser':
         specifier: 14.2.0
         version: 14.2.0
-      '@tinybot/protocol':
+      '@tinybots/protocol':
         specifier: workspace:*
         version: link:../protocol
       clsx:

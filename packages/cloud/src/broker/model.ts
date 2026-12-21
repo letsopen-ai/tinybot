@@ -1,4 +1,4 @@
-import type { Platform, ToolDescriptor, ToolKind } from "@tinybot/protocol";
+import type { Platform, ToolDescriptor, ToolKind } from "@tinybots/protocol";
 import {
   MAX_TOOL_DESCRIPTION_BYTES,
   MAX_TOOLS_PER_MACHINE,

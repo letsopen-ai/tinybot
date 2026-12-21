@@ -21,11 +21,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(SCRIPT_DIR, "..");
-export const PIN_PATH = path.join(ROOT, "crates", "tinybot-node", "cua-driver.pin.json");
+export const PIN_PATH = path.join(ROOT, "crates", "tinybots-node", "cua-driver.pin.json");
 export const HOST_CONSTANTS_PATH = path.join(
   ROOT,
   "crates",
-  "tinybot-node",
+  "tinybots-node",
   "src",
   "screen",
   "host.rs",
@@ -222,7 +222,7 @@ async function githubRequestOnce(url, options = {}) {
   const { token, method = "GET", body, headers: extraHeaders } = options;
   const headers = {
     Accept: "application/vnd.github+json",
-    "User-Agent": "tinybot-cua-driver-followup",
+    "User-Agent": "tinybots-cua-driver-followup",
     "X-GitHub-Api-Version": "2022-11-28",
     ...extraHeaders,
   };
@@ -323,7 +323,7 @@ async function fetchUpstreamReleases(token, options = {}) {
 
 async function downloadArchive({ url, dest, expectedSha256, token, label }) {
   fs.mkdirSync(path.dirname(dest), { recursive: true });
-  const headers = { "User-Agent": "tinybot-cua-driver-followup" };
+  const headers = { "User-Agent": "tinybots-cua-driver-followup" };
   if (token) headers.Authorization = `Bearer ${token}`;
   let response;
   try {
@@ -865,7 +865,7 @@ export async function main(argv = process.argv.slice(2)) {
   log(`New stable release: ${tag} (${version})`);
   log(`Asset: ${assetName}`);
 
-  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "tinybot-cua-followup-"));
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "tinybots-cua-followup-"));
   try {
     const newArchive = path.join(workDir, assetName);
     const downloadUrl = `https://github.com/${UPSTREAM_REPO}/releases/download/${tag}/${assetName}`;

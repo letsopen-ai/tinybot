@@ -7,7 +7,7 @@ import {
 import { stream as completionsStream, streamSimple as completionsStreamSimple } from "@earendil-works/pi-ai/api/openai-completions";
 import { stream as codexStream, streamSimple as codexStreamSimple } from "@earendil-works/pi-ai/api/openai-codex-responses";
 import { createAI } from "agents/models/pi-ai";
-import type { ApiBlocked, ApiConnection } from "@tinybot/protocol";
+import type { ApiBlocked, ApiConnection } from "@tinybots/protocol";
 import type { ModelConnectionRecord } from "../hub/store";
 import { validateRemoteUrl } from "../connectors/address";
 import { decryptSecret, encryptSecret } from "./crypto";

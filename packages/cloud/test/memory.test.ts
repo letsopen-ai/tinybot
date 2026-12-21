@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { env, runInDurableObject } from "cloudflare:test";
-import type { ApiMemory } from "@tinybot/protocol";
+import type { ApiMemory } from "@tinybots/protocol";
 import {
   ORDINARY_MEMORY_SENTENCES,
   filterMemoryText,

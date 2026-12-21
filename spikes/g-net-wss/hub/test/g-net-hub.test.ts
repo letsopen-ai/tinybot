@@ -9,7 +9,7 @@ import {
   type ResultFrame,
   type StatusFrame,
   type ToolDescriptor,
-} from "@tinybot/protocol";
+} from "@tinybots/protocol";
 import { base64UrlEncode, sha256Hex, signEd25519Challenge } from "../src/crypto";
 import {
   assembleUnionTools,

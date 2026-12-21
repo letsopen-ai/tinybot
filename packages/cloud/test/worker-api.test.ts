@@ -1,6 +1,6 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import type { ApiEvent } from "@tinybot/protocol";
+import type { ApiEvent } from "@tinybots/protocol";
 import worker from "../src/index";
 import type { Env } from "../src/env";
 import { sha256Hex } from "../src/auth/crypto";

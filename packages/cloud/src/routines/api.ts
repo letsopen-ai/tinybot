@@ -1,4 +1,4 @@
-import type { ApiRoutine, ApiRoutineOutcome } from "@tinybot/protocol";
+import type { ApiRoutine, ApiRoutineOutcome } from "@tinybots/protocol";
 import type { RoutineRecord } from "../hub/store";
 import { describeNextRun, describeRoutineSchedule } from "./schedule";
 

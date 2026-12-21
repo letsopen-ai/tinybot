@@ -11,7 +11,7 @@ use tinybot_g_net_wss_node::client::{
 };
 use tinybot_g_net_wss_node::crypto::NodeIdentity;
 use tinybot_g_net_wss_node::proxy::{connect_outbound_ws, ProxyKind, ProxyMode, ProxySource};
-use tinybot_protocol::{Frame, Origin, Platform, ResultStatus, ToolKind};
+use tinybots_protocol::{Frame, Origin, Platform, ResultStatus, ToolKind};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;

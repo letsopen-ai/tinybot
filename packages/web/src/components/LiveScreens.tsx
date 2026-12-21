@@ -1742,7 +1742,7 @@ function CustomBodyLive({ connection }: { connection: ModelConnection }) {
         <small>
           Set it outside tinybots. Fill <code>CUSTOM_API_KEY</code> from a hidden prompt and run{" "}
           <code>pnpm run deploy -- --host hub.example.com</code>, or run{" "}
-          <code>pnpm exec cf workers secrets update CUSTOM_API_KEY --worker tinybot-cloud</code>.
+          <code>pnpm exec cf workers secrets update CUSTOM_API_KEY --worker tinybots-cloud</code>.
           It is never shown or entered here.
         </small>
       </div>

@@ -1,4 +1,4 @@
-import type { ApiMessage } from "@tinybot/protocol";
+import type { ApiMessage } from "@tinybots/protocol";
 import { getHub } from "../auth/session";
 import type {
   BotRecord,
@@ -180,7 +180,7 @@ export function exportConnectorUrl(raw: string): string {
 }
 
 export function exportFileName(now = Date.now()): string {
-  return `tinybot-export-${new Date(now).toISOString().slice(0, 10)}.zip`;
+  return `tinybots-export-${new Date(now).toISOString().slice(0, 10)}.zip`;
 }
 
 export function createExportResponse(
@@ -216,7 +216,7 @@ export function createExportResponse(
       await zip.addFile(
         "README.txt",
         [
-          "tinyBot export",
+          "tinybots export",
           `Created: ${new Date(startedAt).toISOString()}`,
           "",
           "Contents:",

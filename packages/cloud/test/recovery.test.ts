@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
-import type { ApiRun } from "@tinybot/protocol";
+import type { ApiRun } from "@tinybots/protocol";
 import type { BotDO } from "../src/bot-do";
 import { decryptSecret } from "../src/models/crypto";
 import { encryptChatGptSecret, setModelFetchForTests } from "../src/models/connections";

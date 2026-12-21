@@ -1,4 +1,4 @@
-import type { McpToolDefinition, Platform, ToolDescriptor, ToolKind } from "@tinybot/protocol";
+import type { McpToolDefinition, Platform, ToolDescriptor, ToolKind } from "@tinybots/protocol";
 
 export const MAX_TOOLS_PER_MACHINE = 100;
 export const MAX_DESCRIPTION_BYTES = 1024;

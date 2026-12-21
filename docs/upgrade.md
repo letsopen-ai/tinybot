@@ -1,8 +1,8 @@
-# Upgrade, export and roll back tinyBot
+# Upgrade, export and roll back tinybots
 
-tinyBot has two parts that are upgraded separately: the cloud Worker in your
+tinybots has two parts that are upgraded separately: the cloud Worker in your
 Cloudflare account and the Mac desktop app. You can upgrade either one first;
-paired Macs may run different tinyBot versions. Before you upgrade, read the
+paired Macs may run different tinybots versions. Before you upgrade, read the
 export and rollback limits below.
 
 ## Pinned versions
@@ -17,9 +17,9 @@ These are the exact versions in this repository. They are not ranges.
 | `@earendil-works/pi-schema` | `1.10.0` | `packages/cloud/package.json` and `pnpm-lock.yaml` |
 | `@earendil-works/pi-telemetry` | `1.10.0` | `packages/cloud/package.json` and `pnpm-lock.yaml` |
 | `@earendil-works/chord` | `1.10.0` | `packages/cloud/package.json` and `pnpm-lock.yaml` |
-| `cua-driver` | `0.77.1`, tag `cua-driver-rs-v0.77.1`, commit `d1e7dc7e4111cf2eaab6a021a9e7ea72574e6558` | `crates/tinybot-node/cua-driver.pin.json` and `crates/tinybot-node/src/screen/host.rs` |
+| `cua-driver` | `0.77.1`, tag `cua-driver-rs-v0.77.1`, commit `d1e7dc7e4111cf2eaab6a021a9e7ea72574e6558` | `crates/tinybots-node/cua-driver.pin.json` and `crates/tinybots-node/src/screen/host.rs` |
 
-The Mac app puts the pinned `cua-driver` inside `tinyBot.app`; you do not update
+The Mac app puts the pinned `cua-driver` inside `tinybots.app`; you do not update
 the driver separately. `pnpm run package:macos` downloads that exact release,
 checks its SHA-256 against `cua-driver.pin.json`, checks its reported version,
 and fails if either does not match.
@@ -29,14 +29,14 @@ lockfile together, and rerun the G-pi checks described in
 [validation/g-pi-deepseek-report.md](validation/g-pi-deepseek-report.md) before
 upgrading `agents` or `@earendil-works/pi-durable`. A `cua-driver` change also
 updates `cua-driver.pin.json` and the pinned constants in
-`crates/tinybot-node/src/screen/host.rs`, then runs the macOS packaging
+`crates/tinybots-node/src/screen/host.rs`, then runs the macOS packaging
 self-check.
 
 ## Export before you upgrade
 
 In the web app open **Settings → Export data** and click **Download export**.
 The browser downloads a file named like
-`tinybot-export-YYYY-MM-DD.zip`. The screen also lists what is in it.
+`tinybots-export-YYYY-MM-DD.zip`. The screen also lists what is in it.
 
 The zip contains:
 
@@ -58,10 +58,54 @@ and limits, action history, the computer registry or tool cache, shown image
 files, or the Mac's local settings, pairing key and audit log.
 
 **There is no restore or import feature.** The code has an export download only;
-there is no route or screen that reads a zip back into tinyBot. Treat the export
+there is no route or screen that reads a zip back into tinybots. Treat the export
 as a readable copy for your records or for moving data by hand, not as a backup
 that can be loaded back. To restore individual memories or chats you would have
 to recreate them yourself.
+
+## Upgrade from a pre-rebrand preview
+
+The Phase 2 rebrand changes the macOS bundle identifier from
+`ai.letsopen.tinybot` to `ai.letsopen.tinybots`, the Rust crate and binary paths,
+the npm package names, the Windows installer identifiers and the Linux package
+and unit names. On the cloud side the rebrand moves to a fresh `tinybots-cloud`
+Worker with fresh Durable Object namespaces (Option B, clean fresh start), so
+the new hosted deployment starts empty with a new setup link; see
+[deploy.md](deploy.md). Wire identifiers are unchanged.
+
+- **macOS permissions.** macOS treats a new `CFBundleIdentifier` as a new app.
+  After the first launch of the rebranded build, grant **Screen Recording**,
+  **Accessibility** and **Full Disk Access** once more in System Settings. Remove
+  the old `tinyBot` entries if both names appear.
+- **macOS Keychain.** The node reads the existing
+  `ai.letsopen.tinybot` / `node-ed25519-private-key` entry once, saves the same
+  key under `ai.letsopen.tinybots`, and removes the old entry when macOS allows
+  it. macOS may ask for permission to read the old item. If access is denied the
+  app keeps using the 0600 fallback file, so you can also pair again.
+- **Login item.** The LaunchAgent label is now `ai.letsopen.tinybots`. An
+  existing `ai.letsopen.tinybot.plist` still counts as enabled; it is replaced
+  the next time you toggle **Start at login**. The macOS installer does not
+  create a login item.
+- **Local data.** The app reuses an existing pre-rebrand data folder in place:
+  `~/Library/Application Support/tinyBot`, `%APPDATA%\tinyBot` or
+  `~/.config/tinyBot`. Nothing is moved or copied, so settings, the audit log,
+  the pause marker, the key fallback and the pairing survive. New installs use
+  `tinybots` instead.
+- **Windows preview.** The rebranded installer removes the old
+  `%LOCALAPPDATA%\Programs\tinyBot` program files, shortcuts and registry
+  entries. It leaves `%APPDATA%\tinyBot` (or `%APPDATA%\tinybots`) in place.
+  The start-at-login value is renamed from `tinyBot` to `tinybots`; the app
+  removes the old value when you toggle the switch or uninstall.
+- **Linux preview.** The package is now `tinybots` with `Provides`, `Conflicts`
+  and `Replaces: tinybot`, so `apt-get install ./tinybots_...deb` replaces the
+  old preview package. The unit is `tinybots.service`, the binary is
+  `/usr/lib/tinybots/tinybots-node` and the command is `/usr/bin/tinybots`. If
+  an old `tinybot.service` is still enabled from a preview build, run
+  `systemctl --user disable --now tinybot.service` once, then enable
+  `tinybots.service` again if you want start-at-login.
+- **GitHub.** The repository may be renamed to
+  `github.com/letsopen-ai/tinybots` at the same time. GitHub redirects the old
+  URL, and `Cargo.toml` and the systemd unit already use the new URL.
 
 ## Upgrade the cloud Worker
 
@@ -150,7 +194,7 @@ Use these only when you mean to (see [deploy.md](deploy.md)):
 
 ## Upgrade the Mac app
 
-1. Quit tinyBot from the tray with **Quit** so the node and embedded driver
+1. Quit tinybots from the tray with **Quit** so the node and embedded driver
    stop.
 2. Update your copy of the repository to the newer version. From the repository
    root, run:
@@ -160,20 +204,21 @@ Use these only when you mean to (see [deploy.md](deploy.md)):
    pnpm run package:macos
    ```
 
-   This builds `target/release/bundle/macos/tinyBot.app` and a dmg such as
-   `target/release/bundle/dmg/tinyBot_0.1.0_aarch64.dmg`. See
+   This builds `target/release/bundle/macos/tinybots.app` and a dmg such as
+   `target/release/bundle/dmg/tinybots_0.1.0_aarch64.dmg`. See
    [install-macos.md](install-macos.md) for the build requirements, signing and
    notarization options. The build checks that the bundled `cua-driver` matches
    the pin and runs its self-check.
 
-3. Open the new dmg, drag `tinyBot` into **Applications**, and choose
+3. Open the new dmg, drag `tinybots` into **Applications**, and choose
    **Replace** when macOS asks.
-4. Open tinyBot. If the build is ad-hoc signed, macOS may treat it as a new
+4. Open tinybots. If the build is ad-hoc signed, macOS may treat it as a new
    app and require **Accessibility** and **Screen Recording** again. Follow the
    permission steps in [install-macos.md](install-macos.md). The pairing key in
-   the login keychain and the files in
-   `~/Library/Application Support/tinyBot` are kept; you do not need to pair
-   again unless you unpair or remove this computer.
+   the login keychain and the files in the local data folder are kept; you do
+   not need to pair again unless you unpair or remove this computer. A fresh
+   install uses `~/Library/Application Support/tinybots`; an upgraded install
+   keeps using the existing `tinyBot` folder described above.
 5. Open **About** in the window to confirm the version. Check that the Mac
    shows **Online** in the web app's **Computers** screen.
 
@@ -182,7 +227,7 @@ install yourself.
 
 ## Roll back
 
-Read this part before you need it. tinyBot does not have an automatic rollback
+Read this part before you need it. tinybots does not have an automatic rollback
 command, a database downgrade, or a data restore feature.
 
 ### Rolling back the cloud Worker
@@ -217,8 +262,8 @@ restore the database because there is no import feature.
 ### Rolling back the Mac app
 
 There is no built-in rollback or automatic updater. Keep the previous dmg or
-`tinyBot.app` before you upgrade. To roll back, quit tinyBot from the tray and
-replace `Applications/tinyBot.app` with the older copy. An ad-hoc rebuild may
+`tinybots.app` before you upgrade. To roll back, quit tinybots from the tray and
+replace `Applications/tinybots.app` with the older copy. An ad-hoc rebuild may
 need **Accessibility** and **Screen Recording** granted again. Local settings,
 the audit log and the pairing key stay on the Mac.
 

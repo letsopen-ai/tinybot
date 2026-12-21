@@ -7,7 +7,7 @@
 //
 // Usage:
 //   pnpm run build:web
-//   cargo build -p tinybot-node --example headless
+//   cargo build -p tinybots-node --example headless
 //   node scripts/rehearse.mjs [--skip-build] [--screenshots <dir>]
 
 import crypto from "node:crypto";
@@ -67,11 +67,11 @@ const LIVE_MCP_SERVERS = [
 
 const LOCAL_HOST = "127.0.0.1";
 const BOOTSTRAP_CODE = "rehearsal-setup-code";
-const MODEL_PUBLIC_ORIGIN = "https://rehearsal-model.tinybot.test";
+const MODEL_PUBLIC_ORIGIN = "https://rehearsal-model.tinybots.test";
 const MODEL_BASE_URL = `${MODEL_PUBLIC_ORIGIN}/v1`;
-const MCP_PUBLIC_ORIGIN = "https://rehearsal-mcp.tinybot.test";
+const MCP_PUBLIC_ORIGIN = "https://rehearsal-mcp.tinybots.test";
 const MCP_PUBLIC_URL = `${MCP_PUBLIC_ORIGIN}/mcp`;
-const AUTH_PUBLIC_HOST = "rehearsal-auth.tinybot.test";
+const AUTH_PUBLIC_HOST = "rehearsal-auth.tinybots.test";
 let AUTH_PUBLIC_ORIGIN = "";
 let UNSUPPORTED_AUTH_ORIGIN = "";
 const MEMORY_TEXT = "Rehearsal fact: the bot should use metric units.";
@@ -398,8 +398,8 @@ async function main() {
         cwd: CLOUD_DIR,
         env: {
           ...process.env,
-          TINYBOT_ENTRY: DEV_ENTRY_FILE_NAME,
-          TINYBOT_PERSIST_STATE: stateDir,
+          TINYBOTS_ENTRY: DEV_ENTRY_FILE_NAME,
+          TINYBOTS_PERSIST_STATE: stateDir,
         },
         stdio: ["ignore", logFd, logFd],
         detached: process.platform !== "win32",
@@ -817,7 +817,7 @@ async function main() {
   }
 
   try {
-    tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "tinybot-rehearsal-"));
+    tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "tinybots-rehearsal-"));
     configDir = path.join(tempRoot, "config");
     homeDir = path.join(tempRoot, "home");
     binDir = path.join(tempRoot, "bin");
@@ -841,9 +841,9 @@ async function main() {
     );
     if (!SKIP_BUILD) {
       log("building web app");
-      runCommand("pnpm", ["--filter", "@tinybot/web", "build"], { timeout: 180000 });
+      runCommand("pnpm", ["--filter", "@tinybots/web", "build"], { timeout: 180000 });
       log("building headless Rust node example");
-      runCommand("cargo", ["build", "-p", "tinybot-node", "--example", "headless"], {
+      runCommand("cargo", ["build", "-p", "tinybots-node", "--example", "headless"], {
         timeout: 300000,
       });
     }
@@ -1480,7 +1480,7 @@ async function main() {
       timeout: 15000,
     });
     assert(
-      (await threadText()).includes("rehearsal-mcp.tinybot.test"),
+      (await threadText()).includes("rehearsal-mcp.tinybots.test"),
       "approval card should show the connector host",
     );
     const waitingState = () =>
@@ -1875,7 +1875,7 @@ async function main() {
     await page.fillByAria("Connector name", "OAuth notes");
     await page.fillByAria("Connector address", oauthConnectorUrl);
     await page.clickByText("Add connector", { exact: true });
-    const signInPrefix = "Sign in to rehearsal-mcp.tinybot.";
+    const signInPrefix = "Sign in to rehearsal-mcp.tinybots.";
     await page.waitFor(
       `document.body.innerText.includes(${JSON.stringify(signInPrefix)})`,
       { label: "sign-in button", timeout: 20000 },
@@ -2010,7 +2010,7 @@ async function main() {
             params: {
               protocolVersion: "2025-03-26",
               capabilities: {},
-              clientInfo: { name: "tinybot-rehearsal", version: "0.1.0" },
+              clientInfo: { name: "tinybots-rehearsal", version: "0.1.0" },
             },
           }),
         });
@@ -2377,6 +2377,6 @@ async function main() {
 main().catch((error) => {
   if (interruptedBySignal) return;
   console.error(`[rehearsal] FAILED: ${error.message}`);
-  if (process.env.TINYBOT_REHEARSAL_DEBUG && error.stack) console.error(error.stack);
+  if (process.env.TINYBOTS_REHEARSAL_DEBUG && error.stack) console.error(error.stack);
   process.exitCode = 1;
 });

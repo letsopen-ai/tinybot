@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { SAMPLE_REPLY_SPEC, tinybotReplyCatalog } from "../src/lib/json-render";
+import { SAMPLE_REPLY_SPEC, tinybotsReplyCatalog } from "../src/lib/json-render";
 import { BOT_THEMES, CARD_STUDIO_TOKENS } from "../src/lib/theme";
 
-describe("@tinybot/web Card Studio & json-render configuration", () => {
+describe("@tinybots/web Card Studio & json-render configuration", () => {
   it("defines the exact Card Studio design tokens", () => {
     expect(CARD_STUDIO_TOKENS).toEqual({
       obsidian: "#1D2228",
@@ -33,7 +33,7 @@ describe("@tinybot/web Card Studio & json-render configuration", () => {
   });
 
   it("validates the sample json-render reply spec against the catalog", () => {
-    const result = tinybotReplyCatalog.validate(SAMPLE_REPLY_SPEC);
+    const result = tinybotsReplyCatalog.validate(SAMPLE_REPLY_SPEC);
     expect(result.success).toBe(true);
   });
 
@@ -42,7 +42,7 @@ describe("@tinybot/web Card Studio & json-render configuration", () => {
       resolve(import.meta.dirname, "../public/THIRD_PARTY_NOTICES.md"),
       "utf8",
     );
-    expect(notices).toContain("# @tinybot/web third-party notices");
+    expect(notices).toContain("# @tinybots/web third-party notices");
     expect(notices).toContain("## Packages");
     expect(notices).toContain("## License texts");
     expect(notices).toContain("## License obligations");

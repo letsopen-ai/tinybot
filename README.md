@@ -17,8 +17,8 @@ packages/
   web/                React + Vite + Tailwind CSS PWA shell (shadcn/ui on React Aria + Vercel json-render)
   desktop-ui/         Plain DOM tests for the Tauri node's local window
 crates/
-  tinybot-protocol/   Rust serde thin-envelope protocol types (wire-parity tested against shared vectors)
-  tinybot-node/       Single-process Rust + Tauri v2 desktop node skeleton
+  tinybots-protocol/  Rust serde thin-envelope protocol types (wire-parity tested against shared vectors)
+  tinybots-node/      Single-process Rust + Tauri v2 desktop node skeleton
 docs/                 Locked design v7, PRD, addendum, prototype, and research reports
 ```
 
@@ -41,9 +41,9 @@ pnpm run build
 Run individual workspaces:
 
 ```sh
-pnpm --filter @tinybot/protocol test
-pnpm --filter @tinybot/cloud test
-pnpm --filter @tinybot/web build
+pnpm --filter @tinybots/protocol test
+pnpm --filter @tinybots/cloud test
+pnpm --filter @tinybots/web build
 ```
 
 ### Rust workspaces & cross-language protocol parity
@@ -53,7 +53,7 @@ cargo check --workspace
 cargo test --workspace
 ```
 
-Both `packages/protocol` and `crates/tinybot-protocol` validate and round-trip the shared vectors in `packages/protocol/test-vectors/frames.json`.
+Both `packages/protocol` and `crates/tinybots-protocol` validate and round-trip the shared vectors in `packages/protocol/test-vectors/frames.json`.
 
 ### macOS desktop app
 

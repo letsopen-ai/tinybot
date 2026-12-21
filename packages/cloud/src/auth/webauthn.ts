@@ -8,9 +8,12 @@ export const WEBAUTHN_TIMEOUT_MS = WEBAUTHN_CHALLENGE_TTL_MS;
 export const MAX_WEBAUTHN_RESPONSE_BYTES = 64 * 1024;
 export const MAX_PASSKEY_NAME_LENGTH = 64;
 
+// Stored as the WebAuthn user handle on existing passkeys. It is intentionally
+// kept from the pre-rebrand build so signing in with an existing passkey keeps
+// working; only the display names follow the tinybots brand.
 export const PASSKEY_USER_ID = "tinybot-owner";
-export const PASSKEY_USER_NAME = "tinyBot owner";
-export const PASSKEY_RP_NAME = "tinyBot";
+export const PASSKEY_USER_NAME = "tinybots owner";
+export const PASSKEY_RP_NAME = "tinybots";
 
 export interface WebAuthnConfig {
   rpID: string;

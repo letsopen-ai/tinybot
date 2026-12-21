@@ -1,4 +1,4 @@
-import type { ApiRoutineSchedule } from "@tinybot/protocol";
+import type { ApiRoutineSchedule } from "@tinybots/protocol";
 
 export class RoutineScheduleError extends Error {
   constructor(message: string) {

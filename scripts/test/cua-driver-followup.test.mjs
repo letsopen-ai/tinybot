@@ -238,7 +238,7 @@ test("a create whose response is lost does not duplicate the issue", async () =>
 });
 
 test("the full result is in the step summary when the issue call fails", async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tinybot-followup-summary-"));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tinybots-followup-summary-"));
   try {
     const { pin, releases } = fixture("releases-update.json");
     const update = findUpdate(releases, pin);

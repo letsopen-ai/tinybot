@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=tinybots
-Comment=Your bots. Your machines.
-Exec=/usr/lib/tinybot/tinybot-node
-Icon=tinybot
-Terminal=false
-Categories=Utility;Network;
-StartupWMClass=tinybot-node

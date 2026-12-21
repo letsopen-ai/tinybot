@@ -1,4 +1,4 @@
-import type { ApiApprovalDecision } from "@tinybot/protocol";
+import type { ApiApprovalDecision } from "@tinybots/protocol";
 import type { Env } from "../env";
 import { getHub } from "../auth/session";
 import { HubError } from "../hub/store";

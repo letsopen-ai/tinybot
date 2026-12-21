@@ -1,4 +1,4 @@
-import type { ConnectorToolPolicy } from "@tinybot/protocol";
+import type { ConnectorToolPolicy } from "@tinybots/protocol";
 import {
   truncateUtf8,
   utf8ByteLength,

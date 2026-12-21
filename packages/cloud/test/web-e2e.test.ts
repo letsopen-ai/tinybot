@@ -1,6 +1,6 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import type { ApiBot, ApiEvent, ApiHistory, ApiSendResult, ApiSession } from "@tinybot/protocol";
+import type { ApiBot, ApiEvent, ApiHistory, ApiSendResult, ApiSession } from "@tinybots/protocol";
 import worker from "../src/index";
 import type { Env } from "../src/env";
 import type { BotDO } from "../src/bot-do";

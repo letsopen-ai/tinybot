@@ -5,7 +5,7 @@
  * CONNECTOR_MASTER_KEY. Sending happens in waitUntil after the approval is
  * stored, so a slow or broken push service never delays or fails the run.
  */
-import type { ApiPushConfig, ApiPushSubscription, ApiPushTestResult } from "@tinybot/protocol";
+import type { ApiPushConfig, ApiPushSubscription, ApiPushTestResult } from "@tinybots/protocol";
 import { decryptSecret, encryptSecret } from "../models/crypto";
 import {
   MAX_PUSH_SUBSCRIPTIONS,

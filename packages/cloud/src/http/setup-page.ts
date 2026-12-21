@@ -14,7 +14,7 @@ export function renderSetupPage(): { html: string; nonce: string } {
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#17A673" />
     <meta name="referrer" content="no-referrer" />
-    <title>tinyBot — Sign in</title>
+    <title>tinybots — Sign in</title>
     <style>
       :root {
         --accent: #17A673;
@@ -141,12 +141,12 @@ export function renderSetupPage(): { html: string; nonce: string } {
               else if (response.status === 401) status.textContent = isInvite
                 ? "That invite is invalid, expired or already used."
                 : "That setup code is invalid or already used.";
-              else if (response.status === 403) status.textContent = "Open this page on the tinyBot address.";
+              else if (response.status === 403) status.textContent = "Open this page on the tinybots address.";
               else status.textContent = "Sign-in failed. Try again.";
               submit.disabled = false;
               return;
             }
-            status.textContent = "Signed in. Opening tinyBot…";
+            status.textContent = "Signed in. Opening tinybots…";
             location.replace("/?passkey=offer");
           } catch (error) {
             status.textContent = "Network error. Try again.";

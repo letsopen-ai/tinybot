@@ -4141,7 +4141,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tinybot-node"
+name = "tinybots-node"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -4165,7 +4165,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tempfile",
- "tinybot-protocol",
+ "tinybots-protocol",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
@@ -4176,7 +4176,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tinybot-protocol"
+name = "tinybots-protocol"
 version = "0.1.0"
 dependencies = [
  "serde",

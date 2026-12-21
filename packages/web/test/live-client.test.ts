@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ApiEvent } from "@tinybot/protocol";
+import type { ApiEvent } from "@tinybots/protocol";
 import { LiveClient } from "../src/lib/live";
 
 class FakeSocket {

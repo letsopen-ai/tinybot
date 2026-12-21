@@ -3,7 +3,7 @@ import { JSONUIProvider, Renderer } from "@json-render/react";
 import {
   REPLY_ACTION,
   ReplyActionContext,
-  tinybotReplyRegistry,
+  tinybotsReplyRegistry,
   validateReplyPayload,
 } from "@/lib/json-render";
 
@@ -90,8 +90,8 @@ export function ReplyContent({ payload, prose, onReplyAction, onReplyClick }: Re
     <ReplyErrorBoundary fallback={fallback}>
       <ReplyActionContext.Provider value={{ pressElement }}>
         <div className="replyContent">
-          <JSONUIProvider registry={tinybotReplyRegistry} handlers={handlers}>
-            <Renderer spec={validation.spec} registry={tinybotReplyRegistry} />
+          <JSONUIProvider registry={tinybotsReplyRegistry} handlers={handlers}>
+            <Renderer spec={validation.spec} registry={tinybotsReplyRegistry} />
           </JSONUIProvider>
         </div>
       </ReplyActionContext.Provider>

@@ -27,7 +27,7 @@ import {
   type TaskRun,
   type ThemeId,
 } from "./api";
-import { API_THEME_COLORS } from "@tinybot/protocol";
+import { API_THEME_COLORS } from "@tinybots/protocol";
 import {
   LiveApiError,
   type LiveDevice,
@@ -63,13 +63,15 @@ import type {
   ApiSendResult,
   ApiSession,
   ApiUsageSettingsPatch,
-} from "@tinybot/protocol";
+} from "@tinybots/protocol";
 
 export interface LiveStoreOptions {
   now?: () => number;
   storage?: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null;
 }
 
+// Kept from the pre-rebrand build so unsent drafts survive the upgrade. This is
+// a local browser key, not a brand surface.
 const DRAFTS_KEY = "tinybot.drafts.v1";
 
 const API_TO_UI: Record<string, CloudConnectionId> = {
@@ -494,7 +496,7 @@ function statusMessageForConnection(connection: ApiConnection): string {
         return "Saved. Settings stored and CUSTOM_API_KEY is present in Workers Secrets.";
       }
       if (connection.status === "key_missing") {
-        return "Saved. CUSTOM_API_KEY is missing. Set it as a Worker secret: fill CUSTOM_API_KEY from a hidden prompt and run `pnpm run deploy -- --host hub.example.com`, or run `pnpm exec cf workers secrets update CUSTOM_API_KEY --worker tinybot-cloud`, then reload.";
+        return "Saved. CUSTOM_API_KEY is missing. Set it as a Worker secret: fill CUSTOM_API_KEY from a hidden prompt and run `pnpm run deploy -- --host hub.example.com`, or run `pnpm exec cf workers secrets update CUSTOM_API_KEY --worker tinybots-cloud`, then reload.";
       }
       if (connection.status === "key_rejected") return "Saved, but the endpoint rejected the key. Replace the Worker secret.";
       if (connection.status === "unreachable") return "Saved, but the endpoint is unreachable from Cloudflare.";

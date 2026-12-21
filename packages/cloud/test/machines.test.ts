@@ -7,7 +7,7 @@ import {
   type ResultFrame,
   type StatusFrame,
   type ToolDescriptor,
-} from "@tinybot/protocol";
+} from "@tinybots/protocol";
 import { computeToolSetHash } from "../src/hub/capabilities";
 import type { Env } from "../src/env";
 import type { HubDO } from "../src/hub-do";

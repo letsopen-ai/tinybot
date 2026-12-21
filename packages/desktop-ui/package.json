@@ -1,11 +1,11 @@
 {
-  "name": "@tinybot/desktop-ui",
+  "name": "@tinybots/desktop-ui",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
     "test": "vitest run",
-    "typecheck": "node --check ../../crates/tinybot-node/ui/state.js && node --check ../../crates/tinybot-node/ui/icons.js && node --check ../../crates/tinybot-node/ui/app.js && node --check ../../crates/tinybot-node/ui/main.js"
+    "typecheck": "node --check ../../crates/tinybots-node/ui/state.js && node --check ../../crates/tinybots-node/ui/icons.js && node --check ../../crates/tinybots-node/ui/app.js && node --check ../../crates/tinybots-node/ui/main.js"
   },
   "devDependencies": {
     "jsdom": "^31.3.0",

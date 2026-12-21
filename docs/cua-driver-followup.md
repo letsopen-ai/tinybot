@@ -68,7 +68,7 @@ fail the `pnpm audit` job; `cargo audit` fails on any unignored vulnerability.
 the reason from
 [`validation/security-review-v1.md`](validation/security-review-v1.md): for
 `curve25519-dalek` 4.1.3 the advisory affects only the AVX-512 backend, which
-requires a nightly compiler and an x86_64 CPU with AVX-512 features; tinyBot
+requires a nightly compiler and an x86_64 CPU with AVX-512 features; tinybots
 uses stable Rust, so that backend is not compiled in. The ignore should be
 removed when upgrading to `curve25519-dalek` >=5.1.0 or a compatible
 `ed25519-dalek`.

@@ -25,7 +25,7 @@ import type {
   ApiUsageSettingsPatch,
   ApiUsageSummary,
   ApiUsageTotals,
-} from "@tinybot/protocol";
+} from "@tinybots/protocol";
 import type {
   AuthenticationResponseJSON,
   PublicKeyCredentialCreationOptionsJSON,
