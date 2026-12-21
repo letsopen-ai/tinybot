@@ -9,6 +9,7 @@ import type {
   ApiApprovalDecision,
   ApiBlocked,
   ApiBot,
+  ApiChatGptDeviceLogin,
   ApiConnection,
   ApiConnector,
   ApiCreateRoutineRequest,
@@ -160,6 +161,9 @@ export interface LiveTransport {
   putConnection(id: string, body: Record<string, unknown>): Promise<{ connection: ApiConnection }>;
   refreshConnection(id: string): Promise<{ connection: ApiConnection }>;
   deleteConnection(id: string): Promise<{ connection: ApiConnection }>;
+  startChatGptDeviceLogin(): Promise<ApiChatGptDeviceLogin>;
+  getChatGptDeviceLoginStatus(): Promise<ApiChatGptDeviceLogin>;
+  cancelChatGptDeviceLogin(): Promise<ApiChatGptDeviceLogin>;
   getDevices(): Promise<{ devices: LiveDevice[] }>;
   createInvite(): Promise<LiveInvite>;
   revokeDevice(
@@ -476,6 +480,24 @@ export class LiveClient implements LiveTransport {
   deleteConnection(id: string): Promise<{ connection: ApiConnection }> {
     return this.request(`/api/model/connections/${encodeURIComponent(id)}`, {
       method: "DELETE",
+    });
+  }
+
+  startChatGptDeviceLogin(): Promise<ApiChatGptDeviceLogin> {
+    return this.request("/api/model/connections/chatgpt_legacy/device/start", {
+      method: "POST",
+      body: this.jsonBody({}),
+    });
+  }
+
+  getChatGptDeviceLoginStatus(): Promise<ApiChatGptDeviceLogin> {
+    return this.request("/api/model/connections/chatgpt_legacy/device/status");
+  }
+
+  cancelChatGptDeviceLogin(): Promise<ApiChatGptDeviceLogin> {
+    return this.request("/api/model/connections/chatgpt_legacy/device/cancel", {
+      method: "POST",
+      body: this.jsonBody({}),
     });
   }
 

@@ -3,6 +3,7 @@ import type {
   ApiApprovalDecision,
   ApiBot,
   ApiBlocked,
+  ApiChatGptDeviceLogin,
   ApiConnection,
   ApiConnector,
   ApiConnectorTool,
@@ -104,6 +105,9 @@ export class FakeLiveServer implements LiveTransport {
   pushTestResult: ApiPushTestResult = { sent: 1, failed: 0 };
   runNotifications = true;
   presence: Array<{ botId: string; sessionId: string; viewing: boolean }> = [];
+  chatGptDevice: ApiChatGptDeviceLogin = { status: "not_started" };
+  chatGptDeviceStart: ApiChatGptDeviceLogin | null = null;
+  chatGptDevicePolls: ApiChatGptDeviceLogin[] = [];
 
   config = {
     auth401: false,
@@ -128,6 +132,7 @@ export class FakeLiveServer implements LiveTransport {
     deviceRemovalConflict: false,
     failRemovePasskey: false,
     passkeyRemovalConflict: false,
+    failChatGptDeviceStart: null as string | null,
   };
 
   /** Runs before getHistory takes its snapshot, for ordering tests. */
@@ -573,6 +578,60 @@ export class FakeLiveServer implements LiveTransport {
     };
     this.connections = this.connections.map((item) => (item.id === id ? connection : item));
     return { connection };
+  }
+
+  private applyChatGptDeviceResult(result: ApiChatGptDeviceLogin): ApiChatGptDeviceLogin {
+    this.chatGptDevice = result;
+    if (result.status === "connected") {
+      const existing = this.connections.find((connection) => connection.id === "chatgpt_legacy")!;
+      const connection: ApiConnection =
+        result.connection ??
+        {
+          ...existing,
+          status: "connected",
+          hasSecret: true,
+          config: {
+            modelId: "gpt-5.6-luna",
+            accountId: "acct_device",
+            expiresAt: Date.now() + 3_600_000,
+          },
+          updatedAt: Date.now(),
+        };
+      this.connections = this.connections.map((item) =>
+        item.id === "chatgpt_legacy" ? connection : item,
+      );
+      return { status: "connected", connection };
+    }
+    return result;
+  }
+
+  async startChatGptDeviceLogin(): Promise<ApiChatGptDeviceLogin> {
+    this.record("startChatGptDeviceLogin");
+    this.requireAuth();
+    if (this.config.failChatGptDeviceStart) {
+      throw new LiveApiError(502, "chatgpt_device_unavailable", this.config.failChatGptDeviceStart);
+    }
+    const pending: ApiChatGptDeviceLogin = this.chatGptDeviceStart ?? {
+      status: "pending",
+      userCode: "ABCD-EFGH",
+      verificationUri: "https://auth.openai.com/codex/device",
+      expiresAt: Date.now() + 15 * 60 * 1000,
+      intervalSeconds: 5,
+    };
+    return this.applyChatGptDeviceResult(pending);
+  }
+
+  async getChatGptDeviceLoginStatus(): Promise<ApiChatGptDeviceLogin> {
+    this.record("getChatGptDeviceLoginStatus");
+    this.requireAuth();
+    const next = this.chatGptDevicePolls.shift();
+    return this.applyChatGptDeviceResult(next ?? this.chatGptDevice);
+  }
+
+  async cancelChatGptDeviceLogin(): Promise<ApiChatGptDeviceLogin> {
+    this.record("cancelChatGptDeviceLogin");
+    this.requireAuth();
+    return this.applyChatGptDeviceResult({ status: "not_started" });
   }
 
   async refreshConnection(id: string): Promise<{ connection: ApiConnection }> {

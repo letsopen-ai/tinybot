@@ -846,16 +846,31 @@ function ChatGptBody({ connection }: { connection: ModelConnection }) {
         Terms and availability can change at any time. Usage counts against your ChatGPT plan.
       </div>
       <p>
-        Your token stays encrypted at rest in your Cloudflare account and is never shown. This
-        remote setup falls outside OpenAI’s supported local sign-in route.
+        Sign in with your ChatGPT account in a new tab using a one-time code. Tokens stay encrypted
+        at rest in your Cloudflare account and are never shown in this browser.
       </p>
       {connection.state === "connected" ? (
-        <Button className="pill wide" onPress={() => store.setChatGptState("expired")}>
-          Mark as expired
-        </Button>
+        <>
+          <div className="item">
+            <small>Status</small>
+            <b>Connected · token hidden</b>
+            {connection.config?.modelId ? <small>Model: {connection.config.modelId}</small> : null}
+          </div>
+          <Button
+            className="pill primary wide"
+            onPress={() => store.openScreen({ name: "chatgptSignIn" })}
+          >
+            Reconnect ChatGPT
+          </Button>
+          <Button className="pill wide" onPress={() => store.setChatGptState("expired")}>
+            Mark as expired
+          </Button>
+        </>
       ) : connection.state === "expired" ? (
         <>
-          <p>Token refresh failed. Reconnect to continue.</p>
+          <div className="notice">
+            The ChatGPT connection expired. Reconnect with ChatGPT to continue.
+          </div>
           <Button
             className="pill primary wide"
             onPress={() => store.openScreen({ name: "chatgptSignIn" })}
@@ -1028,9 +1043,21 @@ export function ChatGptSignInScreen() {
     <>
       {DEMO_NOTE}
       <div className="item">
-        <b>Demo sign-in</b>
-        In the product, you sign in directly with OpenAI. This demo only changes the connection
-        status.
+        <small>Sign in with ChatGPT</small>
+        <b>Enter this one-time code on the ChatGPT sign-in page</b>
+        <div className="item">
+          <small>One-time code</small>
+          <b aria-label="ChatGPT sign-in code">ABCD-EFGH</b>
+        </div>
+        <a
+          className="pill primary wide"
+          href="https://auth.openai.com/codex/device"
+          target="_blank"
+          rel="noreferrer"
+        >
+          Open ChatGPT sign-in
+        </a>
+        <small>Waiting for you to finish signing in… The code expires in 15 minutes.</small>
       </div>
       <Button
         className="pill primary wide"
