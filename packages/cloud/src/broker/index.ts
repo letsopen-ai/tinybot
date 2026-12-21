@@ -41,6 +41,7 @@ import {
 } from "../tools/compact-schema";
 import {
   CUA_ACT_TOOL,
+  CUA_DISPATCH_TOOL_NAMES,
   CUA_HELP_TOOL,
   CUA_META_TOOL_NAMES,
   CUA_OBSERVE_TOOL,
@@ -478,26 +479,37 @@ function brokerExposure(specs: readonly AssembledMachineTool[]): BrokerExposure 
   };
 }
 
+/**
+ * Resolves an action name to every screen variant that matches it. A split
+ * action (same wire name, different definitions on different computers) has
+ * one spec per machine, so the dispatcher can pick the right variant.
+ */
+function resolveScreenSpecCandidates(
+  specs: readonly AssembledMachineTool[],
+  action: string,
+): AssembledMachineTool[] {
+  const needle = action.trim().toLowerCase();
+  if (!needle) return [];
+  const bare = needle.startsWith(SCREEN_TOOL_PREFIX)
+    ? needle.slice(SCREEN_TOOL_PREFIX.length)
+    : needle;
+  const screen = specs.filter((spec) => spec.kind === "screen");
+  const byModel = screen.filter((spec) => spec.name.toLowerCase() === needle);
+  const candidates =
+    byModel.length > 0
+      ? byModel
+      : screen.filter((spec) => spec.wireName.toLowerCase() === bare);
+  return candidates
+    .slice()
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
 /** Resolves `scroll`, `cua_scroll` or a model/catalog name to one screen spec. */
 function resolveScreenSpec(
   specs: readonly AssembledMachineTool[],
   action: string,
 ): AssembledMachineTool | null {
-  const needle = action.trim().toLowerCase();
-  if (!needle) return null;
-  const prefixed = needle.startsWith(SCREEN_TOOL_PREFIX)
-    ? needle
-    : `${SCREEN_TOOL_PREFIX}${needle}`;
-  return (
-    specs.find(
-      (spec) =>
-        spec.kind === "screen" &&
-        (spec.name.toLowerCase() === needle ||
-          spec.name.toLowerCase() === prefixed ||
-          spec.wireName.toLowerCase() === needle ||
-          spec.wireName.toLowerCase() === prefixed),
-    ) ?? null
-  );
+  return resolveScreenSpecCandidates(specs, action)[0] ?? null;
 }
 
 function screenSpecAvailableOn(
@@ -512,17 +524,118 @@ function screenSpecAvailableOn(
     : spec.availableOn.includes(machine.name);
 }
 
-function screenTargetLabel(
+function screenTargetNames(
   spec: AssembledMachineTool,
   prepared: PreparedRun,
-): string {
+): string[] {
   const names =
     Array.isArray(spec.availableOnIds) && spec.availableOnIds.length > 0
       ? spec.availableOnIds
           .map((id) => prepared.machines.find((machine) => machine.id === id)?.name)
           .filter((name): name is string => typeof name === "string")
       : [...spec.availableOn];
-  return names.length > 0 ? [...new Set(names)].sort().join(", ") : "none";
+  return [...new Set(names)].sort();
+}
+
+function screenTargetLabel(
+  spec: AssembledMachineTool,
+  prepared: PreparedRun,
+): string {
+  const names = screenTargetNames(spec, prepared);
+  return names.length > 0 ? names.join(", ") : "none";
+}
+
+type ScreenDispatchResolution =
+  | { ok: true; spec: AssembledMachineTool }
+  | { ok: false; error: string };
+
+/**
+ * Picks the screen variant the dispatcher may run. Machine targeting is
+ * resolved first (from `machine` or `args.machine`), then the mode is
+ * enforced on the resolved variant: `cua_observe` only ever selects a
+ * read-only variant, even when another computer reports the same action as
+ * mutating.
+ */
+function resolveScreenDispatchTarget(
+  prepared: PreparedRun,
+  mode: "observe" | "act",
+  action: string,
+  machineName: string | null,
+): ScreenDispatchResolution {
+  const screenSpecs = prepared.specs.filter((spec) => spec.kind === "screen");
+  const candidates = resolveScreenSpecCandidates(screenSpecs, action);
+  if (candidates.length === 0) {
+    const suggestions = suggestCatalogNames(prepared.catalog, action);
+    return {
+      ok: false,
+      error: `Unknown screen action '${action}'.${
+        suggestions.length > 0 ? ` Closest: ${suggestions.join(", ")}.` : ""
+      } Call cua_help to search. Nothing ran.`,
+    };
+  }
+
+  let pool = candidates;
+  if (machineName) {
+    const knownMachine = prepared.machines.some(
+      (machine) => machine.name === machineName,
+    );
+    if (knownMachine) {
+      const available = pool.filter((spec) =>
+        screenSpecAvailableOn(spec, prepared, machineName),
+      );
+      if (available.length === 0) {
+        const names = [
+          ...new Set(pool.flatMap((spec) => screenTargetNames(spec, prepared))),
+        ].sort();
+        return {
+          ok: false,
+          error: `Tool '${candidates[0]!.name}' is not available on computer '${machineName}'; it exists on: ${names.join(", ") || "none"}. Nothing ran.`,
+        };
+      }
+      pool = available;
+    }
+  }
+
+  if (mode === "observe") {
+    const readonly = pool.filter((spec) => spec.readonly);
+    if (readonly.length === 0) {
+      const target = pool[0]!;
+      return {
+        ok: false,
+        error: `cua_observe only runs read-only actions; '${target.name}' changes the screen. Use cua_act for it, or cua_help({ action: "${target.wireName}" }) for its args. Nothing ran.`,
+      };
+    }
+    // Never dispatch a mutating alternate through the replay-safe tool.
+    return { ok: true, spec: readonly[0]! };
+  }
+  return { ok: true, spec: pool[0]! };
+}
+
+/** Best-effort target for the cancel path; errors are ignored there. */
+function screenDispatchSpecFromArgs(
+  prepared: PreparedRun,
+  mode: "observe" | "act",
+  rawArgs: unknown,
+): AssembledMachineTool | null {
+  const params = isPlainArgsObject(rawArgs) ? rawArgs : {};
+  const action = typeof params.action === "string" ? params.action.trim() : "";
+  if (!action) return null;
+  const inner = isPlainArgsObject(params.args) ? params.args : {};
+  const paramsMachine =
+    typeof params.machine === "string" && params.machine.trim().length > 0
+      ? params.machine.trim()
+      : null;
+  const argsMachine =
+    typeof inner.machine === "string" && inner.machine.trim().length > 0
+      ? inner.machine.trim()
+      : null;
+  const resolution = resolveScreenDispatchTarget(
+    prepared,
+    mode,
+    action,
+    paramsMachine ?? argsMachine,
+  );
+  return resolution.ok ? resolution.spec : null;
 }
 
 export class MachineBroker {
@@ -800,6 +913,11 @@ export class MachineBroker {
         api: Parameters<ToolRegistration["execute"]>[1],
         context: Parameters<ToolRegistration["execute"]>[2],
       ) => Promise<ToolExecutionResult | ToolPark>,
+      cancel?: (
+        args: unknown,
+        api: Parameters<ToolRegistration["execute"]>[1],
+        context: Parameters<ToolRegistration["execute"]>[2],
+      ) => Promise<void>,
     ): void => {
       const definition = metaDefinitions.get(name);
       if (!definition) return;
@@ -810,21 +928,46 @@ export class MachineBroker {
           parameters: definition.inputSchema,
           replay: definition.replay,
           executionMode: "parallel",
+          ...(cancel ? { cancel } : {}),
           execute,
         }),
       );
+    };
+    const cancelScreenDispatch = (
+      mode: "observe" | "act",
+    ): ((
+      args: unknown,
+      api: Parameters<ToolRegistration["execute"]>[1],
+    ) => Promise<void>) => {
+      return async (args, api) => {
+        const spec = screenDispatchSpecFromArgs(prepared, mode, args);
+        this.#deps.clearParkedTool(api.callId);
+        await this.#cancelToolCall(
+          runId,
+          api.callId,
+          api.checkpoint,
+          prepared,
+          spec ?? undefined,
+        );
+      };
     };
     if (exposedNames.has(CUA_HELP_TOOL)) {
       registerMetaTool(CUA_HELP_TOOL, (args) => this.#executeCuaHelp(prepared, args));
     }
     if (exposedNames.has(CUA_OBSERVE_TOOL)) {
-      registerMetaTool(CUA_OBSERVE_TOOL, (args, api, context) =>
-        this.#executeCuaDispatch(prepared, "observe", args, api, context),
+      registerMetaTool(
+        CUA_OBSERVE_TOOL,
+        (args, api, context) =>
+          this.#executeCuaDispatch(prepared, "observe", args, api, context),
+        cancelScreenDispatch("observe"),
       );
     }
     if (exposedNames.has(CUA_ACT_TOOL)) {
-      registerMetaTool(CUA_ACT_TOOL, (args, api, context) =>
-        this.#executeCuaDispatch(prepared, "act", args, api, context),
+      registerMetaTool(
+        CUA_ACT_TOOL,
+        (args, api, context) =>
+          this.#executeCuaDispatch(prepared, "act", args, api, context),
+        cancelScreenDispatch("act"),
       );
     }
 
@@ -902,27 +1045,36 @@ export class MachineBroker {
               call.arguments && typeof call.arguments === "object"
                 ? (call.arguments as Record<string, unknown>)
                 : {};
-            const metaAction =
-              typeof callArgs.action === "string" ? callArgs.action : null;
+            const screenDispatch = CUA_DISPATCH_TOOL_NAMES.includes(call.name);
             const targetSpec = prepared.specs.find(
               (spec) => spec.name === call.name,
-            ) ?? (metaAction && CUA_META_TOOL_NAMES.includes(call.name)
-              ? resolveScreenSpec(prepared.specs, metaAction)
+            ) ?? (screenDispatch
+              ? screenDispatchSpecFromArgs(
+                  prepared,
+                  call.name === CUA_OBSERVE_TOOL ? "observe" : "act",
+                  call.arguments,
+                )
               : null);
             if (!targetSpec) return undefined;
             const interrupted = result.diagnostics?.some(
               (diagnostic) => diagnostic.code === "interrupted",
             );
             if (!interrupted) return undefined;
-            const text = CUA_META_TOOL_NAMES.includes(call.name)
+            const text = screenDispatch
               ? `Result: outcome unknown. The bot restarted during '${targetSpec.name}'; the action may or may not have run and was not repeated automatically.`
               : "Result: outcome unknown. The bot restarted during the call; the action may or may not have run and was not repeated automatically.";
+            const dispatchArgs = isPlainArgsObject(callArgs.args)
+              ? callArgs.args
+              : {};
             const machineName =
               typeof callArgs.machine === "string" && callArgs.machine.length > 0
                 ? callArgs.machine
-                : prepared.machines.length === 1
-                  ? prepared.machines[0]!.name
-                  : undefined;
+                : typeof dispatchArgs.machine === "string" &&
+                    dispatchArgs.machine.length > 0
+                  ? dispatchArgs.machine
+                  : prepared.machines.length === 1
+                    ? prepared.machines[0]!.name
+                    : undefined;
             this.#deps.recordToolCall({
               runId: prepared.runId,
               callId: call.id,
@@ -1254,7 +1406,6 @@ export class MachineBroker {
     const dispatcher = mode === "observe" ? CUA_OBSERVE_TOOL : CUA_ACT_TOOL;
     const params = isPlainArgsObject(rawArgs) ? rawArgs : {};
     const action = typeof params.action === "string" ? params.action.trim() : "";
-    const screenSpecs = prepared.specs.filter((spec) => spec.kind === "screen");
     const fail = (text: string): ToolExecutionResult => ({
       isError: true,
       output: [{ type: "text", text }],
@@ -1264,55 +1415,48 @@ export class MachineBroker {
         `${dispatcher} needs an action name. Call cua_help with no filter to list screen actions.`,
       );
     }
-    let spec = resolveScreenSpec(screenSpecs, action);
-    if (!spec) {
-      const suggestions = suggestCatalogNames(prepared.catalog, action);
-      return fail(
-        `Unknown screen action '${action}'.${
-          suggestions.length > 0 ? ` Closest: ${suggestions.join(", ")}.` : ""
-        } Call cua_help to search. Nothing ran.`,
-      );
-    }
-    if (mode === "observe" && !spec.readonly) {
-      return fail(
-        `cua_observe only runs read-only actions; '${spec.name}' changes the screen. Use cua_act for it, or cua_help({ action: "${spec.wireName}" }) for its args. Nothing ran.`,
-      );
-    }
+
+    // Parse and validate the args object before resolving variants, because
+    // `args.machine` is a valid targeting source.
     let inner: Record<string, unknown> = {};
     if (params.args !== undefined) {
       if (!isPlainArgsObject(params.args)) {
         return fail(
-          `'args' for '${spec.wireName}' must be a JSON object, not ${
+          `'args' must be a JSON object, not ${
             Array.isArray(params.args) ? "an array" : typeof params.args
           }. Nothing ran.`,
         );
       }
       inner = { ...params.args };
     }
-    if (typeof params.machine === "string" && params.machine.trim().length > 0) {
-      const machine = params.machine.trim();
-      // Two computers can report different definitions of the same action;
-      // pick the variant that exists on the requested computer.
-      if (!screenSpecAvailableOn(spec, prepared, machine)) {
-        const wireName = spec.wireName;
-        const alternate = screenSpecs.find(
-          (candidate) =>
-            candidate.wireName === wireName &&
-            screenSpecAvailableOn(candidate, prepared, machine),
-        );
-        if (alternate) spec = alternate;
-      }
-      if (
-        typeof inner.machine === "string" &&
-        inner.machine.trim().length > 0 &&
-        inner.machine.trim() !== machine
-      ) {
-        return fail(
-          `Conflicting machine targets for '${spec.wireName}': machine='${machine}' but args.machine='${inner.machine}'. Use one of them. Nothing ran.`,
-        );
-      }
-      inner.machine = machine;
+    const paramsMachine =
+      typeof params.machine === "string" && params.machine.trim().length > 0
+        ? params.machine.trim()
+        : null;
+    const argsMachine =
+      typeof inner.machine === "string" && inner.machine.trim().length > 0
+        ? inner.machine.trim()
+        : null;
+    if (paramsMachine && argsMachine && paramsMachine !== argsMachine) {
+      return fail(
+        `Conflicting machine targets: machine='${paramsMachine}' but args.machine='${argsMachine}'. Use one of them. Nothing ran.`,
+      );
     }
+    const machineName = paramsMachine ?? argsMachine;
+    if (machineName) inner.machine = machineName;
+
+    // Target resolution happens before the mode check: `cua_observe` must
+    // evaluate read-only on the variant it will actually run, never on an
+    // arbitrary first match.
+    const resolution = resolveScreenDispatchTarget(
+      prepared,
+      mode,
+      action,
+      machineName,
+    );
+    if (!resolution.ok) return fail(resolution.error);
+    const spec = resolution.spec;
+
     const check = checkToolArguments(spec.inputSchema, inner);
     if (!check.ok) {
       return fail(formatArgumentErrors(spec.name, check));

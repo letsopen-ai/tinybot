@@ -38,6 +38,7 @@ import { FULL_RESULT_MAX_BYTES, formatToolTextResult } from "../bot/tool-results
 import {
   CONNECTOR_CALL_TOOL,
   CONNECTOR_DESCRIBE_TOOL,
+  CONNECTOR_DISPATCH_TOOL_NAMES,
   CONNECTOR_META_TOOL_NAMES,
   CONNECTOR_READ_TOOL,
   CONNECTOR_SEARCH_TOOL,
@@ -100,6 +101,7 @@ export interface ConnectorRuntimeDeps {
     toolName: string;
     status: "started" | "finished" | "error";
     output?: string;
+    /** The connector/server name for connector audit rows. */
     machineName?: string;
   }): void;
   registerRunImage(input: RegisterRunImageInput): RegisterRunImageResult;
@@ -205,6 +207,19 @@ function resolveConnectorSpec(
     (spec) => spec.wireName.toLowerCase() === needle,
   );
   return byWire.length === 1 ? byWire[0]! : null;
+}
+
+/**
+ * Audit identity for one connector tool. The row carries the namespaced
+ * catalog name (server + wire tool) as `tool_name` and the server/connector
+ * name in `machine_name`, which the existing tool-event UI renders as
+ * "tool · server". `wireName` is the suffix of catalogName.
+ */
+function connectorAuditTarget(spec: AssembledConnectorTool): {
+  toolName: string;
+  machineName: string;
+} {
+  return { toolName: spec.catalogName, machineName: spec.connectorName };
 }
 
 interface ActiveConnectorCall {
@@ -377,6 +392,7 @@ export class ConnectorRuntime {
               prepared,
               specByName.get(spec.name) ?? spec,
               api,
+              spec.name,
             );
           },
         }),
@@ -393,6 +409,11 @@ export class ConnectorRuntime {
         api: Parameters<ToolRegistration["execute"]>[1],
         context: Parameters<ToolRegistration["execute"]>[2],
       ) => Promise<ToolExecutionResult | ToolPark>,
+      cancel?: (
+        args: unknown,
+        api: Parameters<ToolRegistration["execute"]>[1],
+        context: Parameters<ToolRegistration["execute"]>[2],
+      ) => Promise<void>,
       outputLimits?: ToolRegistration["outputLimits"],
     ): void => {
       const definition = metaDefinitions.get(name);
@@ -404,10 +425,24 @@ export class ConnectorRuntime {
           parameters: definition.inputSchema,
           replay: definition.replay,
           executionMode: "parallel",
+          ...(cancel ? { cancel } : {}),
           ...(outputLimits ? { outputLimits } : {}),
           execute,
         }),
       );
+    };
+    const cancelConnectorDispatch = (
+      dispatcher: string,
+    ): ((
+      args: unknown,
+      api: Parameters<ToolRegistration["execute"]>[1],
+    ) => Promise<void>) => {
+      return async (args, api) => {
+        const params = isPlainArgsObject(args) ? args : {};
+        const name = typeof params.tool === "string" ? params.tool.trim() : "";
+        const spec = name ? resolveConnectorSpec(prepared, name) : null;
+        await this.#cancelTool(prepared, spec, api, dispatcher);
+      };
     };
     if (exposedSet.has(CONNECTOR_SEARCH_TOOL)) {
       registerMetaTool(CONNECTOR_SEARCH_TOOL, (args) =>
@@ -420,13 +455,19 @@ export class ConnectorRuntime {
       );
     }
     if (exposedSet.has(CONNECTOR_READ_TOOL)) {
-      registerMetaTool(CONNECTOR_READ_TOOL, (args, api, context) =>
-        this.#executeConnectorDispatch(prepared, "read", args, api, context),
+      registerMetaTool(
+        CONNECTOR_READ_TOOL,
+        (args, api, context) =>
+          this.#executeConnectorDispatch(prepared, "read", args, api, context),
+        cancelConnectorDispatch(CONNECTOR_READ_TOOL),
       );
     }
     if (exposedSet.has(CONNECTOR_CALL_TOOL)) {
-      registerMetaTool(CONNECTOR_CALL_TOOL, (args, api, context) =>
-        this.#executeConnectorDispatch(prepared, "call", args, api, context),
+      registerMetaTool(
+        CONNECTOR_CALL_TOOL,
+        (args, api, context) =>
+          this.#executeConnectorDispatch(prepared, "call", args, api, context),
+        cancelConnectorDispatch(CONNECTOR_CALL_TOOL),
       );
     }
 
@@ -463,7 +504,7 @@ export class ConnectorRuntime {
               typeof callArgs.tool === "string" ? callArgs.tool : null;
             const spec =
               prepared.specs.find((candidate) => candidate.name === call.name) ??
-              (metaTool && CONNECTOR_META_TOOL_NAMES.includes(call.name)
+              (metaTool && CONNECTOR_DISPATCH_TOOL_NAMES.includes(call.name)
                 ? resolveConnectorSpec(prepared, metaTool)
                 : null);
             if (!spec) return undefined;
@@ -471,15 +512,15 @@ export class ConnectorRuntime {
               (diagnostic) => diagnostic.code === "interrupted",
             );
             if (!interrupted) return undefined;
-            const text = `Result: outcome unknown. The bot restarted during the call to connector tool '${spec.name}'${
-              spec.connectorName ? ` on '${spec.connectorName}'` : ""
-            }; the action may or may not have run and was not repeated automatically.`;
+            const audit = connectorAuditTarget(spec);
+            const text = `Result: outcome unknown. The bot restarted during the call to connector tool '${audit.toolName}' on '${spec.connectorName}'; the action may or may not have run and was not repeated automatically.`;
             this.deps.recordToolCall({
               runId: prepared.runId,
               callId: call.id,
-              toolName: spec.name,
+              toolName: audit.toolName,
               status: "error",
               output: text,
+              machineName: audit.machineName,
             });
             return {
               ...result,
@@ -590,7 +631,7 @@ export class ConnectorRuntime {
     api: Parameters<ToolRegistration["execute"]>[1],
     context: Parameters<ToolRegistration["execute"]>[2],
   ): Promise<ToolExecutionResult | ToolPark> {
-    return this.#guardedExecute(prepared, spec, rawArgs, api, context, spec.name);
+    return this.#guardedExecute(prepared, spec, rawArgs, api, context, spec.name, "direct");
   }
 
   /**
@@ -606,25 +647,47 @@ export class ConnectorRuntime {
     api: Parameters<ToolRegistration["execute"]>[1],
     context: Parameters<ToolRegistration["execute"]>[2],
     authToolName: string,
+    mode: "direct" | "read" | "call",
   ): Promise<ToolExecutionResult | ToolPark> {
-    const toolName = spec.name;
-    const park = await this.#maybePark(toolName, api, context);
+    const audit = connectorAuditTarget(spec);
+    const park = await this.#maybePark(audit.toolName, api, context);
     if (park) return park;
 
     const run = this.deps.currentRun();
     if (!run) {
       const text = "No active run.";
-      this.deps.recordToolCall({ runId: null, callId: api.callId, toolName, status: "error", output: text });
+      this.deps.recordToolCall({
+        runId: null,
+        callId: api.callId,
+        toolName: audit.toolName,
+        status: "error",
+        output: text,
+        machineName: audit.machineName,
+      });
       return { isError: true, output: [{ type: "text", text }] };
     }
     if (!(await this.deps.verifyRunToken(run.id, authToolName))) {
       const text = "Run credential is missing or expired.";
-      this.deps.recordToolCall({ runId: run.id, callId: api.callId, toolName, status: "error", output: text });
+      this.deps.recordToolCall({
+        runId: run.id,
+        callId: api.callId,
+        toolName: audit.toolName,
+        status: "error",
+        output: text,
+        machineName: audit.machineName,
+      });
       return { isError: true, output: [{ type: "text", text }] };
     }
     const ceiling = await this.deps.checkCeiling?.(run.id).catch(() => null);
     if (ceiling) {
-      this.deps.recordToolCall({ runId: run.id, callId: api.callId, toolName, status: "error", output: ceiling });
+      this.deps.recordToolCall({
+        runId: run.id,
+        callId: api.callId,
+        toolName: audit.toolName,
+        status: "error",
+        output: ceiling,
+        machineName: audit.machineName,
+      });
       return { isError: true, output: [{ type: "text", text: ceiling }] };
     }
 
@@ -632,7 +695,7 @@ export class ConnectorRuntime {
       rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)
         ? (rawArgs as Record<string, unknown>)
         : {};
-    return this.#executeInner(prepared, spec, args, api, context, run);
+    return this.#executeInner(prepared, spec, args, api, context, run, mode);
   }
 
   #boundedText(prepared: PreparedConnectorRun, label: string, text: string): string {
@@ -813,7 +876,15 @@ export class ConnectorRuntime {
     if (!check.ok) {
       return fail(formatArgumentErrors(spec.catalogName, check, CONNECTOR_DESCRIBE_TOOL));
     }
-    return this.#guardedExecute(prepared, spec, args, api, context, dispatcher);
+    return this.#guardedExecute(
+      prepared,
+      spec,
+      args,
+      api,
+      context,
+      dispatcher,
+      mode,
+    );
   }
 
   async #executeInner(
@@ -823,8 +894,10 @@ export class ConnectorRuntime {
     api: Parameters<ToolRegistration["execute"]>[1],
     context: Parameters<ToolRegistration["execute"]>[2],
     run: ConnectorRunLike,
+    mode: "direct" | "read" | "call",
   ): Promise<ToolExecutionResult | ToolPark> {
-    const toolName = spec.name;
+    const audit = connectorAuditTarget(spec);
+    const toolName = audit.toolName;
     const checkpoint = api.checkpoint as ApprovalCheckpoint | undefined;
     const existingApprovalId =
       checkpoint?.stage === "approval" && typeof checkpoint.approvalId === "string"
@@ -838,6 +911,7 @@ export class ConnectorRuntime {
           toolName,
           status: "error",
           output: text,
+          machineName: audit.machineName,
         });
       }
       return { isError: true, output: [{ type: "text" as const, text }] };
@@ -863,6 +937,17 @@ export class ConnectorRuntime {
     }
     const connectorName = accessResult.access.connector.name;
     const policy = accessResult.access.policy;
+    const liveReadonly = accessResult.access.tool.readonly === true;
+    // The frozen prefix can be stale (a transient fingerprint failure keeps
+    // it). Never run a live mutating tool through the replay-safe dispatcher,
+    // and fail closed for a direct tool the conversation cached as read-only.
+    if (!liveReadonly && (mode === "read" || (mode === "direct" && spec.readonly))) {
+      return fail(
+        mode === "read"
+          ? `connector_read only runs read-only tools; '${spec.catalogName}' on '${connectorName}' changes data according to the connector. Use connector_call for it. Nothing ran.`
+          : `Connector tool '${spec.catalogName}' on '${connectorName}' is no longer read-only, but this conversation cached it as read-only. Nothing ran.`,
+      );
+    }
     let approvalId: string | null = null;
 
     if (policy === "ask") {
@@ -964,6 +1049,7 @@ export class ConnectorRuntime {
         callId: api.callId,
         toolName,
         status: "started",
+        machineName: audit.machineName,
       });
       let result: ConnectorCallResult;
       try {
@@ -990,7 +1076,7 @@ export class ConnectorRuntime {
           result.code,
           result.error,
           control.aborted,
-          spec.readonly,
+          liveReadonly,
         );
         this.deps.recordToolCall({
           runId: run.id,
@@ -998,6 +1084,7 @@ export class ConnectorRuntime {
           toolName,
           status: "error",
           output: text,
+          machineName: audit.machineName,
         });
         return { isError: true, output: [{ type: "text", text }] };
       }
@@ -1008,6 +1095,7 @@ export class ConnectorRuntime {
         toolName,
         status: formatted.isError ? "error" : "finished",
         output: summarizeForHistory(formatted.output),
+        machineName: audit.machineName,
       });
       return { isError: formatted.isError, output: formatted.output };
     } finally {
@@ -1061,7 +1149,7 @@ export class ConnectorRuntime {
           runId: this.deps.currentRun()?.id ?? "",
           taskId: api.taskId as unknown as number,
           callId: api.callId,
-          toolName: spec.name,
+          toolName: spec.catalogName,
         });
         return {
           park: {
@@ -1083,7 +1171,7 @@ export class ConnectorRuntime {
     ) {
       return { approvalId };
     }
-    return { error: approvalErrorMessage(spec.name, approval?.status ?? null) };
+    return { error: approvalErrorMessage(spec.catalogName, approval?.status ?? null) };
   }
 
   #formatCallError(
@@ -1261,8 +1349,9 @@ export class ConnectorRuntime {
 
   async #cancelTool(
     prepared: PreparedConnectorRun,
-    spec: AssembledConnectorTool,
+    spec: AssembledConnectorTool | null,
     api: Parameters<ToolRegistration["execute"]>[1],
+    fallbackName: string,
   ): Promise<void> {
     const checkpoint = api.checkpoint as ApprovalCheckpoint | undefined;
     if (checkpoint?.stage === "approval" && typeof checkpoint.approvalId === "string") {
@@ -1278,12 +1367,16 @@ export class ConnectorRuntime {
       active.controller.abort();
       await this.hub.cancelConnectorCall(active.callId).catch(() => undefined);
     }
+    const audit = spec
+      ? connectorAuditTarget(spec)
+      : { toolName: fallbackName, machineName: undefined };
     this.deps.recordToolCall({
       runId,
       callId: api.callId,
-      toolName: spec.name,
+      toolName: audit.toolName,
       status: "error",
       output: "cancelled",
+      ...(audit.machineName ? { machineName: audit.machineName } : {}),
     });
   }
 

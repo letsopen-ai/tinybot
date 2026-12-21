@@ -15,10 +15,13 @@ import { compactCoreInputSchema } from "../src/tools/compact-schema";
 import {
   CUA_ACT_TOOL,
   CUA_CORE_WIRE_NAMES,
+  CUA_DISPATCH_TOOL_NAMES,
   CUA_HELP_TOOL,
   CUA_OBSERVE_TOOL,
   CONNECTOR_DEFER_TOOL_THRESHOLD,
   CONNECTOR_DESCRIBE_TOOL,
+  CONNECTOR_DISPATCH_TOOL_NAMES,
+  CONNECTOR_SEARCH_TOOL,
   buildConnectorCatalog,
   buildScreenCatalog,
   checkToolArguments,
@@ -221,6 +224,61 @@ describe("unified tool catalog: eager core and deferred tail", () => {
     }
   });
 
+  it("gives split screen variants unique catalog ids", () => {
+    const first = {
+      ...cuaMachine(),
+      id: "m_one",
+      name: "one",
+      tools: [
+        {
+          def: {
+            name: "click",
+            description: "Click on macOS.",
+            inputSchema: {
+              type: "object",
+              properties: { x: { type: "number" } },
+            },
+          },
+          kind: "screen" as const,
+          readonly: false,
+        },
+      ],
+    };
+    const second = {
+      ...cuaMachine(),
+      id: "m_two",
+      name: "two",
+      tools: [
+        {
+          def: {
+            name: "click",
+            description: "Click on Windows.",
+            inputSchema: {
+              type: "object",
+              properties: { x: { type: "number" } },
+            },
+          },
+          kind: "screen" as const,
+          readonly: false,
+        },
+      ],
+    };
+    const assembled = assembleMachineTools({
+      machines: [first, second],
+      reservedNames: new Set(),
+    });
+    expect(assembled.map((spec) => spec.name)).toEqual([
+      "cua_click__one",
+      "cua_click__two",
+    ]);
+    const catalog = buildScreenCatalog(assembled);
+    expect(catalog.map((tool) => tool.id)).toEqual([
+      "screen:cua_click__one",
+      "screen:cua_click__two",
+    ]);
+    expect(new Set(catalog.map((tool) => tool.id)).size).toBe(2);
+  });
+
   it("describes the eager core with high-risk docs only and the full schema on demand", () => {
     const specs = assembleMachineTools({
       machines: [cuaMachine()],
@@ -355,8 +413,52 @@ describe("BM25 connector search", () => {
     expect(linear.length).toBeLessThanOrEqual(3);
     expect(linear.every((tool) => tool.connectorName === "Linear")).toBe(true);
     expect(searchCatalog(catalog, "zzzzz")).toEqual([]);
-    // A query with no usable words falls back to catalog order.
-    expect(searchCatalog(catalog, "the of", { limit: 2 })).toHaveLength(2);
+    // A non-empty query with no usable tokens (punctuation or stopwords) is
+    // not a match for the first N entries.
+    expect(searchCatalog(catalog, "the of", { limit: 2 })).toEqual([]);
+    expect(searchCatalog(catalog, "--- !!! ???", { limit: 2 })).toEqual([]);
+    expect(searchCatalog(catalog, "", { limit: 2 })).toEqual([]);
+  });
+
+  it("matches CJK names, descriptions and arguments", () => {
+    const connectors = [
+      {
+        connectorId: "c_cjk",
+        connectorName: "Docs CN",
+        tools: [
+          {
+            name: "create_doc",
+            description: "创建文档并写入内容",
+            inputSchema: {
+              type: "object",
+              properties: {
+                标题: { type: "string", description: "文档标题" },
+              },
+              required: ["标题"],
+            },
+            readonly: false,
+            policy: "allow" as const,
+          },
+        ],
+      },
+    ];
+    const cjk = buildConnectorCatalog(
+      assembleConnectorTools({ connectors, reservedNames: new Set() }),
+    );
+    expect(searchCatalog(cjk, "文档").map((tool) => tool.wireName)).toEqual([
+      "create_doc",
+    ]);
+    expect(searchCatalog(cjk, "创建").map((tool) => tool.wireName)).toEqual([
+      "create_doc",
+    ]);
+    // Parameter names are indexed too.
+    expect(searchCatalog(cjk, "标题").map((tool) => tool.wireName)).toEqual([
+      "create_doc",
+    ]);
+    // A single CJK character still matches longer CJK text.
+    expect(searchCatalog(cjk, "文").map((tool) => tool.wireName)).toEqual([
+      "create_doc",
+    ]);
   });
 
   it("returns one-line summaries with required parameters", () => {
@@ -438,9 +540,16 @@ describe("screen meta-tool definitions", () => {
     expect(definitions.find((entry) => entry.name === CUA_ACT_TOOL)?.replay).toBe(
       "unsafe",
     );
-    expect(definitions.find((entry) => entry.name === CUA_OBSERVE_TOOL)?.replay).toBe(
-      "safe",
-    );
+
+    // Only dispatch tools may map an interrupted call to a target.
+    expect(CUA_DISPATCH_TOOL_NAMES).toEqual([CUA_OBSERVE_TOOL, CUA_ACT_TOOL]);
+    expect(CUA_DISPATCH_TOOL_NAMES).not.toContain(CUA_HELP_TOOL);
+    expect(CONNECTOR_DISPATCH_TOOL_NAMES).toEqual([
+      "connector_read",
+      "connector_call",
+    ]);
+    expect(CONNECTOR_DISPATCH_TOOL_NAMES).not.toContain(CONNECTOR_SEARCH_TOOL);
+    expect(CONNECTOR_DISPATCH_TOOL_NAMES).not.toContain(CONNECTOR_DESCRIBE_TOOL);
   });
 
   it("exposes no cua tools at all when Screen is off", () => {

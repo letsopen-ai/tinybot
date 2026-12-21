@@ -4263,6 +4263,231 @@ describe("deferred screen catalog (Stage 1)", () => {
     expect(macNode.calls()).toHaveLength(0);
   });
 
+  it("resolves the target variant before enforcing read-only, including args.machine", async () => {
+    const s = await setupCustomImageBot("observe-variant");
+    const macIdentity = await generateIdentity();
+    const winIdentity = await generateIdentity();
+    const mac = await pairMachine(macIdentity, "observe-mac", "macos");
+    const win = await pairMachine(winIdentity, "observe-win", "windows");
+    const macKill: ToolDescriptor = {
+      def: {
+        name: "kill_app",
+        description: "Quit an app on macOS.",
+        inputSchema: {
+          type: "object",
+          properties: { name: { type: "string", description: "App name." } },
+          required: ["name"],
+        },
+      },
+      kind: "screen",
+      readonly: true,
+    };
+    const winKill: ToolDescriptor = {
+      def: {
+        name: "kill_app",
+        description: "Quit an app on Windows.",
+        inputSchema: {
+          type: "object",
+          properties: { target: { type: "string", description: "App target." } },
+          required: ["target"],
+        },
+      },
+      kind: "screen",
+      readonly: false,
+    };
+    const macCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const winCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const macNode = await connectNode(
+      macIdentity,
+      mac.machine_id,
+      { tools: [CLICK, macKill] },
+      (frame) => {
+        macCalls.push({
+          name: String(frame.mcp.params.name),
+          args: (frame.mcp.params.arguments ?? {}) as Record<string, unknown>,
+        });
+        macNode.ok(frame.id, "mac observed");
+      },
+    );
+    const winNode = await connectNode(
+      winIdentity,
+      win.machine_id,
+      { tools: [CLICK, winKill], platform: "windows" },
+      (frame) => {
+        winCalls.push({
+          name: String(frame.mcp.params.name),
+          args: (frame.mcp.params.arguments ?? {}) as Record<string, unknown>,
+        });
+        winNode.ok(frame.id, "win acted");
+      },
+    );
+
+    const script: Array<{ name: string; args: Record<string, unknown> }> = [
+      {
+        name: "cua_observe",
+        args: {
+          action: "kill_app",
+          machine: win.name,
+          args: { target: "Notepad" },
+        },
+      },
+      {
+        name: "cua_act",
+        args: {
+          action: "kill_app",
+          // Targeting only inside args.machine must select the Windows variant
+          // before schema validation.
+          args: { target: "Notepad", machine: win.name },
+        },
+      },
+      {
+        name: "cua_observe",
+        args: { action: "kill_app", args: { name: "Finder" } },
+      },
+    ];
+    const bodies: Array<Record<string, unknown>> = [];
+    let callIndex = 0;
+    let awaitingResult = false;
+    setModelFetchForTests((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input.clone() : new Request(input, init);
+      const url = new URL(request.url);
+      if (request.method === "GET" && url.pathname.endsWith("/models")) {
+        return Response.json({ data: [{ id: "conn-model" }] });
+      }
+      const rawBody = await request.text();
+      bodies.push(rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {});
+      if (awaitingResult) {
+        awaitingResult = false;
+        return sseText(`Variant reply ${callIndex}.`);
+      }
+      const call = script[callIndex];
+      if (!call) return sseText("Done.");
+      callIndex += 1;
+      awaitingResult = true;
+      return sseToolCalls([
+        {
+          id: `observe_variant_${callIndex}`,
+          name: call.name,
+          args: JSON.stringify(call.args),
+        },
+      ]);
+    }) as typeof fetch);
+    const lastToolText = (): string => {
+      const messages = Array.isArray(bodies.at(-1)?.messages)
+        ? (bodies.at(-1)!.messages as Array<Record<string, unknown>>)
+        : [];
+      return messages
+        .filter((message) => message.role === "tool")
+        .map((message) => String(message.content))
+        .join("\n");
+    };
+
+    // 1. cua_observe must not run the mutating Windows variant: resolving the
+    // machine first would have allowed it before this fix.
+    await sendCustomTurn(s, "Observe quitting on Windows.");
+    expect(lastToolText()).toContain("cua_observe only runs read-only actions");
+    expect(winCalls).toHaveLength(0);
+    expect(macCalls).toHaveLength(0);
+
+    // 2. args.machine selects the Windows variant and validates its schema
+    // ({target}); the request would fail validation against the macOS variant.
+    await sendCustomTurn(s, "Act on Windows.");
+    expect(winCalls).toHaveLength(1);
+    expect(winCalls[0]).toEqual({ name: "kill_app", args: { target: "Notepad" } });
+    expect(macCalls).toHaveLength(0);
+
+    // 3. Without a machine, cua_observe picks the read-only macOS variant and
+    // never the mutating alternate.
+    await sendCustomTurn(s, "Observe quitting.");
+    expect(macCalls).toHaveLength(1);
+    expect(macCalls[0]).toEqual({ name: "kill_app", args: { name: "Finder" } });
+    expect(winCalls).toHaveLength(1);
+
+    const calls = await s.stub.getToolCalls(s.botId);
+    const audited = calls.filter(
+      (call) => call.tool_name.startsWith("cua_kill_app") && call.status === "finished",
+    );
+    expect(audited.map((call) => call.machine_name).sort()).toEqual([
+      mac.name,
+      win.name,
+    ]);
+    expect(calls.some((call) => call.tool_name === "cua_observe")).toBe(false);
+    expect(calls.some((call) => call.tool_name === "cua_act")).toBe(false);
+    // The tool array stayed frozen across the dispatches.
+    expect(new Set(bodies.map((body) => bodyToolsJson(body))).size).toBe(1);
+  });
+
+  it("clears a parked dispatch call on Stop through its cancel handler", async () => {
+    const s = await setupCustomImageBot("dispatch-cancel");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "cancel-mac");
+    const node = await connectNode(
+      identity,
+      pair.machine_id,
+      { tools: [CLICK, KILL_APP] },
+      (frame) => node.ok(frame.id, "ran"),
+    );
+    setModelFetchForTests((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input.clone() : new Request(input, init);
+      const url = new URL(request.url);
+      if (request.method === "GET" && url.pathname.endsWith("/models")) {
+        return Response.json({ data: [{ id: "conn-model" }] });
+      }
+      return sseToolCalls([
+        {
+          id: "call_dispatch_cancel_1",
+          name: "cua_act",
+          args: JSON.stringify({ action: "kill_app", args: { name: "Finder" } }),
+        },
+      ]);
+    }) as typeof fetch);
+
+    await runInDurableObject(s.rawStub as never, async (bot: BotDO) => {
+      await bot.setHoldTool(null, true);
+    });
+    try {
+      const sent = await s.stub.sendMessage({
+        botId: s.botId,
+        sessionId: s.sessionId,
+        sessionTitle: "Chat",
+        text: "Quit Finder while paused.",
+      });
+      expect(sent.accepted).toBe(true);
+      if (!sent.accepted) throw new Error("send refused");
+      await waitUntil(async () => {
+        const state = await s.stub.getDebugState(s.botId);
+        return state.parkedTools.length > 0;
+      });
+      const parked = await s.stub.getDebugState(s.botId);
+      expect(parked.parkedTools).toHaveLength(1);
+      expect(
+        JSON.stringify(parked.parkedTools[0]).includes("cua_kill_app"),
+      ).toBe(true);
+      expect(node.calls()).toHaveLength(0);
+
+      const stopped = await s.stub.stop(s.botId, s.sessionId);
+      expect(stopped.stopped).toBe(true);
+      await waitUntil(async () =>
+        (await s.stub.listEvents(s.botId, 0)).some(
+          (event) => event.type === "run.finished" && event.runId === sent.run.id,
+        ),
+      );
+      // The dispatch cancel handler ran per-tool cleanup for the parked call.
+      const after = await s.stub.getDebugState(s.botId);
+      expect(after.parkedTools).toHaveLength(0);
+      const calls = await s.stub.getToolCalls(s.botId);
+      // Nothing ran and no false audit row claims the dispatcher itself failed.
+      expect(calls.some((call) => call.status === "finished")).toBe(false);
+      expect(calls.some((call) => call.tool_name === "cua_act")).toBe(false);
+      expect(calls.some((call) => call.tool_name === "cua_observe")).toBe(false);
+      expect(node.calls()).toHaveLength(0);
+    } finally {
+      await runInDurableObject(s.rawStub as never, async (bot: BotDO) => {
+        await bot.setHoldTool(null, false);
+      });
+    }
+  });
+
   it("exposes no cua tools at all when the computer has Screen off", async () => {
     const s = await setupCustomImageBot("deferred-screen-off");
     const identity = await generateIdentity();

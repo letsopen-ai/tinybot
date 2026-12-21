@@ -15,6 +15,7 @@ import {
 } from "../src/connectors/model";
 import { MAX_CONNECTOR_RESPONSE_BYTES, setConnectorFetchForTests } from "../src/connectors/client";
 import { decryptSecret } from "../src/models/crypto";
+import { computeBoundaryFingerprint } from "../src/bot/prefix";
 import { hubStub } from "./helpers";
 
 interface BotRpc {
@@ -38,6 +39,7 @@ interface BotRpc {
       tool_name: string;
       status: string;
       output: string | null;
+      machine_name: string | null;
     }>
   >;
   stop(botId: string, sessionId: string): Promise<{ stopped: boolean; runId?: string }>;
@@ -406,6 +408,17 @@ async function events(s: Setup): Promise<ApiEvent[]> {
   return s.stub.listEvents(s.botId, 0);
 }
 
+/** The namespaced catalog name audit rows use for one connector tool. */
+async function connectorCatalogName(s: Setup, wireName: string): Promise<string> {
+  const connectors = (await s.hub.listConnectorToolsForBot(
+    s.botId,
+  )) as ConnectorToolsForBot[];
+  const specs = assembleConnectorTools({ connectors, reservedNames: new Set() });
+  const spec = specs.find((candidate) => candidate.wireName === wireName);
+  if (!spec) throw new Error(`missing connector tool ${wireName}`);
+  return spec.catalogName;
+}
+
 async function createConnector(
   server: FakeMcpServer,
   overrides: Record<string, unknown> = {},
@@ -677,7 +690,11 @@ describe("connector tool execution and approvals", () => {
       (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
     );
     const calls = await s.stub.getToolCalls(s.botId);
-    expect(calls.some((call) => call.tool_name === "echo" && call.status === "finished")).toBe(true);
+    const echoName = await connectorCatalogName(s, "echo");
+    expect(
+      calls.some((call) => call.tool_name === echoName && call.status === "finished"),
+    ).toBe(true);
+    expect(calls.some((call) => call.machine_name === connector.name)).toBe(true);
     expect(server.toolCalls[0]).toMatchObject({ name: "echo", args: { q: "hi" } });
     const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
     expect(history.messages.at(-1)?.text).toBe("Echoed.");
@@ -1287,11 +1304,12 @@ describe("connector tool execution and approvals", () => {
       { kind: "toolCall", name: "echo", args: {}, id: "call_stop_body_1" },
       { kind: "text", text: "Must not appear." },
     ]);
+    const echoName = await connectorCatalogName(s, "echo");
     expect((await send(s, "slow body")).accepted).toBe(true);
     await waitUntil(async () => server.toolCalls.length === 1);
     await waitUntil(async () =>
       (await events(s)).some(
-        (event) => event.type === "run.tool" && event.toolName === "echo",
+        (event) => event.type === "run.tool" && event.toolName === echoName,
       ),
     );
     const stopped = await s.stub.stop(s.botId, s.sessionId);
@@ -1723,7 +1741,7 @@ describe("deferred connector catalog (Stage 1)", () => {
   }
 
   it("defers a large connector set and reaches it through search, describe and call", async () => {
-    const { server, s, specs } = await largeConnectorSetup("deferred-connectors");
+    const { server, s, specs, connector } = await largeConnectorSetup("deferred-connectors");
     expect(specs).toHaveLength(12);
     const writePage = catalogName(specs, "write_page");
     const listItems = catalogName(specs, "list_items");
@@ -1824,8 +1842,9 @@ describe("deferred connector catalog (Stage 1)", () => {
     });
     const calls = await s.stub.getToolCalls(s.botId);
     expect(
-      calls.some((call) => call.tool_name === "write_page" && call.status === "finished"),
+      calls.some((call) => call.tool_name === writePage && call.status === "finished"),
     ).toBe(true);
+    expect(calls.some((call) => call.machine_name === connector.name)).toBe(true);
     expect(calls.some((call) => call.tool_name === "connector_call")).toBe(false);
 
     // connector_read refuses mutating tools without dispatching them.
@@ -1899,8 +1918,9 @@ describe("deferred connector catalog (Stage 1)", () => {
     expect(server.toolCalls.some((call) => call.name === "delete_item")).toBe(true);
     const calls = await s.stub.getToolCalls(s.botId);
     expect(
-      calls.some((call) => call.tool_name === "delete_item" && call.status === "finished"),
+      calls.some((call) => call.tool_name === deleteItem && call.status === "finished"),
     ).toBe(true);
+    expect(calls.some((call) => call.machine_name === connector.name)).toBe(true);
     expect(calls.some((call) => call.tool_name === "connector_call")).toBe(false);
 
     // Turning a tool Off removes it from the rebuilt catalog and nothing is
@@ -1919,6 +1939,157 @@ describe("deferred connector catalog (Stage 1)", () => {
     const offAnswer = await lastAnswer(s);
     expect(offAnswer).toMatch(/Unknown connector tool|is off/i);
     expect(server.toolCalls.some((call) => call.name === "write_page")).toBe(false);
+  });
+
+  it("blocks connector_read when the live tool is no longer read-only", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("stale-readonly");
+    const tools = largeTools();
+    const writePageTool = tools.find((tool) => tool.name === "write_page")!;
+    // The first snapshot says write_page is read-only; the prefix freezes that.
+    writePageTool.annotations = { readOnlyHint: true };
+    server.tools = tools;
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { authKind: "none" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    await setPolicy(connector.id, s.botId, "write_page", "allow");
+    const writePage = await connectorCatalogName(s, "write_page");
+    server.callOverride = (name, args) => ({ text: `ran ${name} ${JSON.stringify(args)}` });
+
+    await s.stub.scriptTurns([{ kind: "text", text: "Ready." }]);
+    await sendTurn(s, "Hello");
+    expect(server.toolCalls).toHaveLength(0);
+
+    // The live tool changes to mutating, and the connector tools are refreshed
+    // in the Hub. Keep the stale frozen prefix to model a transient boundary
+    // fingerprint failure: only the live readonly check can catch this.
+    server.tools = largeTools();
+    await testConnector(connector.id);
+    const bot = (await s.hub.getBot(s.botId))!;
+    const machines = await s.hub.listMachinesForBot(s.botId);
+    const liveConnectors = (await s.hub.listConnectorToolsForBot(
+      s.botId,
+    )) as ConnectorToolsForBot[];
+    const fingerprint = computeBoundaryFingerprint({
+      bot: {
+        name: bot.name,
+        personality: bot.personality,
+        soul: bot.soul,
+        autoMemory: bot.autoMemory,
+        pinnedMachineId: bot.pinnedMachineId,
+      },
+      machines: machines.map((machine) => ({
+        id: machine.id,
+        name: machine.name,
+        platform: machine.platform,
+        toolsHash: machine.toolsHash,
+        capabilities: machine.capabilities,
+      })),
+      connectors: liveConnectors.map((liveConnector) => ({
+        connectorId: liveConnector.connectorId,
+        connectorName: liveConnector.connectorName,
+        tools: liveConnector.tools.map((tool) => ({
+          name: tool.name,
+          description: tool.description,
+          inputSchema: tool.inputSchema,
+          readonly: tool.readonly,
+          policy: tool.policy,
+        })),
+      })),
+    });
+    await runInDurableObject(s.rawStub as never, async (_bot, state) => {
+      const row = state.storage.sql
+        .exec<{ prefix_json: string }>(
+          "SELECT prefix_json FROM bot_session_prefix WHERE session_id = ?",
+          s.sessionId,
+        )
+        .toArray()[0]!;
+      const prefix = JSON.parse(row.prefix_json) as Record<string, unknown>;
+      prefix.boundaryFingerprint = fingerprint;
+      state.storage.sql.exec(
+        "UPDATE bot_session_prefix SET prefix_json = ? WHERE session_id = ?",
+        JSON.stringify(prefix),
+        s.sessionId,
+      );
+    });
+
+    await s.stub.scriptTurns([
+      {
+        kind: "toolCall",
+        name: "connector_read",
+        args: {
+          tool: writePage,
+          args: { path: "docs/x.md", body: "stale" },
+        },
+        id: "call_stale_readonly_1",
+      },
+      { kind: "echoLastToolResult", suffix: "" },
+    ]);
+    await sendTurn(s, "Read the write tool");
+    const answer = await lastAnswer(s);
+    expect(answer).toContain("connector_read only runs read-only tools");
+    expect(answer).toContain("changes data according to the connector");
+    // The live mutating tool was never dispatched.
+    expect(server.toolCalls.some((call) => call.name === "write_page")).toBe(false);
+    const calls = await s.stub.getToolCalls(s.botId);
+    expect(
+      calls.some(
+        (call) =>
+          call.tool_name === writePage &&
+          call.status === "error" &&
+          call.output?.includes("connector_read only runs read-only tools"),
+      ),
+    ).toBe(true);
+  });
+
+  it("runs cancel cleanup for a parked connector_read", async () => {
+    const { s, specs, connector } = await largeConnectorSetup("deferred-cancel");
+    const listItems = catalogName(specs, "list_items");
+    await runInDurableObject(s.rawStub as never, async (bot) => {
+      await (bot as BotDO).setHoldTool(null, true);
+    });
+    try {
+      await s.stub.scriptTurns([
+        {
+          kind: "toolCall",
+          name: "connector_read",
+          args: { tool: listItems, args: {} },
+          id: "call_connector_cancel_1",
+        },
+        { kind: "text", text: "Must not appear." },
+      ]);
+      const sent = await send(s, "Read while paused");
+      expect(sent.accepted).toBe(true);
+      if (!sent.accepted) throw new Error("send refused");
+      await waitUntil(async () => {
+        const state = await s.stub.getDebugState(s.botId);
+        return state.parkedTools.length > 0;
+      });
+      const stopped = await s.stub.stop(s.botId, s.sessionId);
+      expect(stopped.stopped).toBe(true);
+      await waitUntil(async () =>
+        (await events(s)).some(
+          (event) => event.type === "run.finished" && event.runId === sent.run.id,
+        ),
+      );
+      const calls = await s.stub.getToolCalls(s.botId);
+      // The cancel handler recorded the real target tool and server.
+      expect(
+        calls.some(
+          (call) =>
+            call.tool_name === listItems &&
+            call.status === "error" &&
+            call.output === "cancelled" &&
+            call.machine_name === connector.name,
+        ),
+      ).toBe(true);
+      expect(calls.some((call) => call.tool_name === "connector_read")).toBe(false);
+    } finally {
+      await runInDurableObject(s.rawStub as never, async (bot) => {
+        await (bot as BotDO).setHoldTool(null, false);
+      });
+    }
   });
 
   it("applies the run ceiling to connector_call", async () => {

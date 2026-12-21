@@ -131,6 +131,20 @@ export const CONNECTOR_META_TOOL_NAMES: readonly string[] = [
 ];
 
 /**
+ * Meta-tools that actually dispatch a target action. Discovery tools
+ * (`cua_help`, `connector_search`, `connector_describe`) must never map an
+ * interrupted call to a target: no target action could have run.
+ */
+export const CUA_DISPATCH_TOOL_NAMES: readonly string[] = [
+  CUA_OBSERVE_TOOL,
+  CUA_ACT_TOOL,
+];
+export const CONNECTOR_DISPATCH_TOOL_NAMES: readonly string[] = [
+  CONNECTOR_READ_TOOL,
+  CONNECTOR_CALL_TOOL,
+];
+
+/**
  * Auto deferral threshold (the Claude Code `ENABLE_TOOL_SEARCH=auto` shape):
  * expose connector definitions directly while the whole enabled set is small,
  * then defer the long tail behind the connector meta-tools. Pinned
@@ -308,7 +322,9 @@ export function buildScreenCatalog(
   for (const spec of specs) {
     if (spec.kind !== "screen") continue;
     tools.push({
-      id: `screen:${spec.wireName}`,
+      // Split variants of one wire action (e.g. cua_click__mbp / cua_click__win)
+      // need distinct stable ids.
+      id: `screen:${spec.name}`,
       source: "screen",
       modelName: spec.name,
       catalogName: spec.name,
@@ -496,11 +512,55 @@ const STOPWORDS = new Set([
   "with",
 ]);
 
+const CJK_CHAR = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/u;
+
+function isCjkChar(char: string): boolean {
+  return CJK_CHAR.test(char);
+}
+
+/**
+ * Search tokens for names, descriptions and arguments.
+ *
+ * Runs of Unicode letters/numbers become lowercase tokens (so accented and
+ * non-Latin names work). CJK text has no spaces, so each CJK character and
+ * each adjacent bigram becomes a token: a short CJK query matches the same
+ * character/bigram inside longer CJK text. Punctuation and stopwords produce
+ * no tokens.
+ */
 export function tokenizeSearchText(input: string): string[] {
-  return input
-    .toLowerCase()
-    .split(/[^a-z0-9]+/g)
-    .filter((token) => token.length > 1 && !STOPWORDS.has(token));
+  const tokens: string[] = [];
+  const runs = input.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  for (const run of runs) {
+    let latin = "";
+    let cjk: string[] = [];
+    const flushLatin = (): void => {
+      if (latin.length > 0 && !STOPWORDS.has(latin)) tokens.push(latin);
+      latin = "";
+    };
+    const flushCjk = (): void => {
+      for (let index = 0; index < cjk.length; index += 1) {
+        tokens.push(cjk[index]!);
+        if (index + 1 < cjk.length) tokens.push(`${cjk[index]}${cjk[index + 1]}`);
+      }
+      cjk = [];
+    };
+    for (const char of Array.from(run)) {
+      if (isCjkChar(char)) {
+        flushLatin();
+        cjk.push(char);
+      } else {
+        flushCjk();
+        latin += char;
+      }
+    }
+    flushLatin();
+    flushCjk();
+  }
+  // Single ASCII letters are not useful terms, but a one-character CJK token
+  // is meaningful (and already emitted above).
+  return tokens.filter(
+    (token) => isCjkChar(token) || token.length > 1,
+  );
 }
 
 function schemaPropertyNames(schema: Record<string, unknown>): string[] {
@@ -549,7 +609,9 @@ export function searchCatalog(
         (tool) =>
           (tool.connectorName ?? "").toLowerCase() === server ||
           (tool.connectorId ?? "").toLowerCase() === server ||
-          (tool.connectorName ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "_") === server,
+          (tool.connectorName ?? "")
+            .toLowerCase()
+            .replace(/[^\p{L}\p{N}]+/gu, "_") === server,
       )
     : [...tools];
   const limit = Math.max(
@@ -557,12 +619,9 @@ export function searchCatalog(
     Math.min(MAX_SEARCH_RESULTS, Math.floor(options.limit ?? DEFAULT_SEARCH_RESULTS)),
   );
   const tokens = tokenizeSearchText(query);
-  if (tokens.length === 0) {
-    return candidates
-      .slice()
-      .sort((a, b) => a.catalogName.localeCompare(b.catalogName))
-      .slice(0, limit);
-  }
+  // A non-empty query with no usable words (punctuation, stopwords) is not a
+  // match for the first N entries.
+  if (tokens.length === 0) return [];
 
   const documents = candidates.map(searchDocument);
   const totalDocs = documents.length;
