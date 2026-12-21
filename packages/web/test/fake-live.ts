@@ -168,6 +168,9 @@ export class FakeLiveServer implements LiveTransport {
   async createBot(input: {
     name: string;
     themeColor?: string;
+    avatar?: string;
+    personality?: string;
+    soul?: string;
     modelConnectionId?: string | null;
     modelId?: string | null;
     autoMemory?: boolean;
@@ -179,6 +182,8 @@ export class FakeLiveServer implements LiveTransport {
       id: this.id("bot"),
       name: input.name,
       themeColor: (input.themeColor ?? "mint-deep") as ApiBot["themeColor"],
+      personality: input.personality ?? "Warm, curious and concise.",
+      soul: input.soul ?? `You are ${input.name}, a helpful personal assistant.`,
       modelConnectionId: input.modelConnectionId ?? null,
       modelId: input.modelId ?? null,
       autoMemory: input.autoMemory !== false,
@@ -196,6 +201,9 @@ export class FakeLiveServer implements LiveTransport {
     patch: {
       name?: string;
       themeColor?: string;
+      avatar?: string;
+      personality?: string;
+      soul?: string;
       modelConnectionId?: string | null;
       modelId?: string | null;
       autoMemory?: boolean;
@@ -208,6 +216,8 @@ export class FakeLiveServer implements LiveTransport {
     if (!bot) throw new LiveApiError(404, "bot_not_found", "bot not found");
     if (patch.name !== undefined) bot.name = patch.name;
     if (patch.themeColor !== undefined) bot.themeColor = patch.themeColor as ApiBot["themeColor"];
+    if (patch.personality !== undefined) bot.personality = patch.personality;
+    if (patch.soul !== undefined) bot.soul = patch.soul;
     if (patch.modelConnectionId !== undefined) bot.modelConnectionId = patch.modelConnectionId;
     if (patch.modelId !== undefined) bot.modelId = patch.modelId;
     if (patch.autoMemory !== undefined) bot.autoMemory = patch.autoMemory;

@@ -58,11 +58,8 @@ import {
   type MemoryToolOutcome,
   type ToolRun,
 } from "./bot/tools";
-import {
-  memoryReceiptFromEvent,
-  selectPromptMemories,
-  toApiMemory,
-} from "./memory";
+import { memoryReceiptFromEvent, toApiMemory } from "./memory";
+import { MAX_BOT_SOUL_CHARS } from "./bot/soul";
 import { BROKER_EXTENSION_NAME, MachineBroker, type BrokerHub } from "./broker";
 import { toApiRoutine, routineToolText } from "./routines/api";
 import type { RoutineStartInput, RoutineStartResult } from "./routines/scheduler";
@@ -445,6 +442,12 @@ export class BotDO extends DurableObject<Env> {
       }) => this.#saveMemoryFromTool(input),
       forgetMemory: (input: { callId: string; id: string; runId: string; sessionId: string }) =>
         this.#forgetMemoryFromTool(input),
+      proposeSoul: (input: {
+        callId: string;
+        text: string;
+        runId: string;
+        sessionId: string;
+      }) => this.#proposeSoulFromTool(input),
       registerRunImage: (input: RegisterRunImageInput) => this.#runImages.add(input),
       getRunImage: (runId: string, id: string) => this.#runImages.get(runId, id),
       showImage: (input: {
@@ -1462,6 +1465,55 @@ export class BotDO extends DurableObject<Env> {
     return { ok: true, text: result.outcomeText };
   }
 
+  async #proposeSoulFromTool(input: {
+    callId: string;
+    text: string;
+    runId: string;
+    sessionId: string;
+  }): Promise<MemoryToolOutcome> {
+    const hub = this.#hub();
+    const bot = await hub.getBot(this.botId);
+    if (!bot) return { ok: false, text: "This bot no longer exists." };
+    const text = input.text.trim();
+    if (text.length === 0 || [...text].length > MAX_BOT_SOUL_CHARS) {
+      return {
+        ok: false,
+        text: `Proposed soul text must be 1–${MAX_BOT_SOUL_CHARS} characters.`,
+      };
+    }
+    if (text === bot.soul) {
+      return { ok: true, text: "That is already my soul; no change was proposed." };
+    }
+    const existing = (await hub.listApprovals({ runId: input.runId, botId: this.botId })).find(
+      (approval) =>
+        approval.kind === "soul" &&
+        approval.callId === input.callId &&
+        approval.status === "pending",
+    );
+    if (existing) {
+      return {
+        ok: true,
+        text: `Proposed an update to my soul (approval ${existing.id}). It will only apply after the owner confirms it.`,
+      };
+    }
+    const record = await hub.createApproval({
+      runId: input.runId,
+      botId: this.botId,
+      toolName: "soul_propose",
+      argsSummary: `Proposed soul update (${[...text].length} characters)`,
+      kind: "soul",
+      connectorName: "Soul",
+      sessionId: input.sessionId,
+      callId: input.callId,
+      argumentsJson: JSON.stringify({ soul: text }),
+    });
+    this.#emitApprovalEvent("requested", toApiApproval(record));
+    return {
+      ok: true,
+      text: `Proposed an update to my soul (approval ${record.id}). It will only apply after the owner confirms it.`,
+    };
+  }
+
   // -------------------------------------------------------------------------
   // Shown images
   // -------------------------------------------------------------------------
@@ -2093,11 +2145,8 @@ export class BotDO extends DurableObject<Env> {
     const hub = this.#hub();
     let memories: ApiMemory[] = [];
     if (bot.autoMemory) {
-      const [global, own] = await Promise.all([
-        hub.listMemories({ scope: "global", botId: null }),
-        hub.listMemories({ scope: "bot", botId: bot.id }),
-      ]);
-      memories = selectPromptMemories([...global, ...own].map(toApiMemory), userText);
+      const selected = await hub.selectPromptMemories({ botId: bot.id, query: userText });
+      memories = selected.map(toApiMemory);
     }
     const reservedToolNames = this.#registry
       .snapshot()
@@ -2132,6 +2181,9 @@ export class BotDO extends DurableObject<Env> {
       timeZone,
       machines: setup.machines,
       pinnedMachineId: bot.pinnedMachineId,
+      botName: bot.name,
+      botPersonality: bot.personality,
+      botSoul: bot.soul,
       computerPrompt: [setup.promptText, connectorPrompt].filter(Boolean).join("\n"),
       memoryEnabled: bot.autoMemory,
       memories,
@@ -3212,7 +3264,12 @@ export class BotDO extends DurableObject<Env> {
     await this.#ensureReady();
     const hub = this.#hub();
     const approval = await hub.getApproval(approvalId).catch(() => null);
-    if (!approval || approval.botId !== this.botId || approval.kind !== "connector") return;
+    if (!approval || approval.botId !== this.botId) return;
+    if (approval.kind === "soul") {
+      this.#emitApprovalEvent("resolved", toApiApproval(approval));
+      return;
+    }
+    if (approval.kind !== "connector") return;
     if (approval.decision) {
       const outcome = await this.#connectors.wakeApproval(approvalId, approval.decision);
       if (outcome === "failed") {

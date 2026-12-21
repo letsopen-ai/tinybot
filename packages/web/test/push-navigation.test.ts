@@ -65,6 +65,8 @@ function serverWithBot() {
     id: "bot_1",
     name: "Sunny",
     themeColor: "apricot",
+    personality: "Warm and concise.",
+    soul: "You are Sunny, a helpful personal assistant.",
     modelConnectionId: "ai_gateway",
     modelId: "fake-model",
     autoMemory: true,

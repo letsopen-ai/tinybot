@@ -22,7 +22,7 @@ export function estimateMemoryTokens(text: string): number {
   return cjk + Math.ceil(other / 4);
 }
 
-function queryTerms(text: string): Set<string> {
+export function memoryQueryTerms(text: string): Set<string> {
   const lower = text.toLowerCase();
   const terms = new Set<string>();
   for (const word of lower.match(/[a-z0-9]+/g) ?? []) {
@@ -38,14 +38,23 @@ function queryTerms(text: string): Set<string> {
   return terms;
 }
 
-function relevanceScore(memory: ApiMemory, terms: ReadonlySet<string>, query: string): number {
-  const text = memory.text.toLowerCase();
+/** Relevance of one memory text to the current message, kept separate from recency. */
+export function promptRelevanceScore(
+  memoryText: string,
+  terms: ReadonlySet<string>,
+  query: string,
+): number {
+  const text = memoryText.toLowerCase();
   let score = 0;
   for (const term of terms) {
     if (text.includes(term)) score += 1;
   }
   if (query.length >= 2 && query.includes(text)) score += 2;
   return score;
+}
+
+function relevanceScore(memory: ApiMemory, terms: ReadonlySet<string>, query: string): number {
+  return promptRelevanceScore(memory.text, terms, query);
 }
 
 /**
@@ -65,7 +74,7 @@ export function selectPromptMemories(
   );
   if (total <= budget) return byRecent;
 
-  const terms = queryTerms(userText);
+  const terms = memoryQueryTerms(userText);
   const query = userText.toLowerCase();
   const ranked = [...memories].sort((a, b) => {
     const difference = relevanceScore(b, terms, query) - relevanceScore(a, terms, query);
@@ -84,7 +93,14 @@ export function selectPromptMemories(
   return selected;
 }
 
-export function formatPromptMemoryLine(memory: ApiMemory): string {
+export interface PromptMemoryLineInput {
+  id: string;
+  scope: string;
+  kind: string;
+  text: string;
+}
+
+export function formatPromptMemoryLine(memory: PromptMemoryLineInput): string {
   return `- [${memory.scope} · ${memory.kind}] id=${memory.id}: ${memory.text}`;
 }
 

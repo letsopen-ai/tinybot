@@ -201,7 +201,9 @@ function mapApiBot(
   return {
     id: bot.id,
     name: bot.name,
-    role: "Assistant",
+    role: bot.personality || "Assistant",
+    personality: bot.personality ?? "",
+    soul: bot.soul ?? "",
     glyph: existing?.glyph ?? (index % 2 === 0 ? "sun" : "cube"),
     theme,
     model: model ?? "gateway",
@@ -1056,6 +1058,10 @@ export function createLiveStore(
         case "approval.resolved": {
           const session = ensureSession(draft, botId, event.sessionId);
           upsertApproval(session, event.approval);
+          if (event.approval.kind === "soul" && event.approval.status === "approved") {
+            const proposed = event.approval.arguments?.soul;
+            if (bot && typeof proposed === "string") bot.soul = proposed;
+          }
           void closeApprovalNotification(event.approval.id);
           if (bot?.run && bot.run.id === event.runId) {
             bot.run = {
@@ -2420,7 +2426,13 @@ export function createLiveStore(
           draft.modalStack = [{ name: "settings" }, { name: section }];
         } else {
           const top = draft.modalStack.at(-1);
-          if (top && (top.name === "memory" || top.name === "model" || top.name === "theme")) {
+          if (
+            top &&
+            (top.name === "soul" ||
+              top.name === "memory" ||
+              top.name === "model" ||
+              top.name === "theme")
+          ) {
             draft.modalStack = [...draft.modalStack.slice(0, -1), { name: section }];
           } else {
             draft.modalStack = [...draft.modalStack, { name: section }];
@@ -2643,6 +2655,24 @@ export function createLiveStore(
         setState((draft) => {
           const bot = draft.bots.find((candidate) => candidate.id === botId);
           if (bot) bot.name = updated.name;
+        });
+        return true;
+      });
+    },
+
+    saveSoul(botId, input) {
+      const personality = input.personality.trim();
+      const soul = input.soul.trim();
+      if (!soul) return Promise.resolve(false);
+      return updateBotPatch(botId, { personality, soul }).then((updated) => {
+        if (!updated) return false;
+        setState((draft) => {
+          const bot = draft.bots.find((candidate) => candidate.id === botId);
+          if (bot) {
+            bot.personality = updated.personality;
+            bot.soul = updated.soul;
+            bot.role = updated.personality || "Assistant";
+          }
         });
         return true;
       });
@@ -3042,6 +3072,11 @@ export function createLiveStore(
             if (session.botId !== botId) continue;
             const approval = session.approvals?.find((candidate) => candidate.id === approvalId);
             if (approval) upsertApproval(session, result.approval);
+          }
+          if (result.approval.kind === "soul" && result.approval.status === "approved") {
+            const proposed = result.approval.arguments?.soul;
+            const bot = draft.bots.find((candidate) => candidate.id === botId);
+            if (bot && typeof proposed === "string") bot.soul = proposed;
           }
         });
       } catch (error) {

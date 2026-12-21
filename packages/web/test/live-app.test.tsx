@@ -37,6 +37,8 @@ function serverWithBot() {
     id: "bot_1",
     name: "Sunny",
     themeColor: "apricot",
+    personality: "Warm and concise.",
+    soul: "You are Sunny, a helpful personal assistant.",
     modelConnectionId: "ai_gateway",
     modelId: "fake-model",
     autoMemory: true,
@@ -282,6 +284,71 @@ describe("live app: memory, model, devices and computers", () => {
     });
     await screen.findByText(/Added from settings\./);
     expect(screen.getAllByRole("button", { name: "Undo" }).length).toBeGreaterThan(0);
+  });
+
+  it("edits a bot's soul and shows its memories separately from shared memories", async () => {
+    const { server } = serverWithBot();
+    server.memories.push(
+      {
+        id: "mem_shared",
+        botId: null,
+        scope: "global",
+        kind: "convention",
+        text: "Shared convention: use metric units.",
+        sourceSessionId: null,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      {
+        id: "mem_sunny",
+        botId: "bot_1",
+        scope: "bot",
+        kind: "preference",
+        text: "Sunny remembers window seats.",
+        sourceSessionId: "sess_1",
+        createdAt: 2,
+        updatedAt: 2,
+      },
+      {
+        id: "mem_other",
+        botId: "bot_other",
+        scope: "bot",
+        kind: "fact",
+        text: "Other bot private memory.",
+        sourceSessionId: null,
+        createdAt: 3,
+        updatedAt: 3,
+      },
+    );
+    const { user, store } = renderLive(server);
+    await waitReady();
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    let sheet = dialog("Settings");
+    await user.click(within(sheet).getByRole("button", { name: /Soul/ }));
+    sheet = dialog("Settings");
+    const soulEditor = within(sheet).getByLabelText("Soul instructions") as HTMLTextAreaElement;
+    expect(soulEditor.value).toBe("You are Sunny, a helpful personal assistant.");
+    await user.clear(soulEditor);
+    await user.type(soulEditor, "You are Sunny, a calm travel planner.");
+    const personality = within(sheet).getByLabelText("Bot personality");
+    await user.clear(personality);
+    await user.type(personality, "Calm and organised");
+    await user.click(within(sheet).getByRole("button", { name: "Save soul" }));
+    await within(sheet).findByText("Soul saved.");
+    const patch = server.calls.filter((call) => call.method === "updateBot").at(-1)!;
+    expect(patch.args[1]).toMatchObject({
+      personality: "Calm and organised",
+      soul: "You are Sunny, a calm travel planner.",
+    });
+    expect(store.getState().bots[0]?.soul).toBe("You are Sunny, a calm travel planner.");
+
+    await user.click(within(sheet).getByRole("button", { name: /Memory/ }));
+    sheet = dialog("Settings");
+    await within(sheet).findByText("Memories for Sunny");
+    expect(within(sheet).getByText("Shared with all bots", { selector: "h3" })).toBeTruthy();
+    expect(within(sheet).getByText("Sunny remembers window seats.")).toBeTruthy();
+    expect(within(sheet).getByText("Shared convention: use metric units.")).toBeTruthy();
+    expect(within(sheet).queryByText("Other bot private memory.")).toBeNull();
   });
 
   it("saves real model settings with readable results and never shows saved tokens or asks for CUSTOM_API_KEY", async () => {

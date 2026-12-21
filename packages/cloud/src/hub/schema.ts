@@ -795,6 +795,30 @@ export function initializeSchema(
     });
   }
 
+  // v14: give every bot its own identity (a short personality and a free-form
+  // SOUL.md-style set of instructions). Existing bots migrate with a default
+  // soul written from their current name; existing memories are left intact
+  // in their bot/global scopes.
+  if (!applied.has(14)) {
+    transaction(() => {
+      sql.exec(
+        "ALTER TABLE bots ADD COLUMN personality TEXT NOT NULL DEFAULT 'Warm, curious and concise.'",
+      );
+      sql.exec("ALTER TABLE bots ADD COLUMN soul TEXT NOT NULL DEFAULT ''");
+      sql.exec(`
+        UPDATE bots
+           SET soul = 'You are ' || name || ', a helpful personal assistant.' || char(10) ||
+                      'Be direct and kind. Answer concisely unless the task needs detail.' || char(10) ||
+                      'Use the tools you are given when they genuinely help, and say what you actually did.' || char(10) ||
+                      'Never claim to have run a tool or completed an action that you did not.' || char(10) ||
+                      'If a task needs a computer, use a machine from the list; do not silently switch machines.' || char(10) ||
+                      'Interactive reply blocks are presentational only: never create approval, pause, stop, receipt, or undo controls.'
+         WHERE soul = ''
+      `);
+      recordMigration(14, "bot_soul");
+    });
+  }
+
   const version = getSchemaVersion(sql);
   return {
     version,

@@ -22,6 +22,19 @@ import { RUN_TOKEN_SETTING_KEY } from "./rpc-auth";
 import { hasMemoriesFts, type SqlDatabase } from "./schema";
 import { knownPasskeyUse, sameDeviceIds } from "./passkey-usage";
 import { filterMemoryText } from "../memory/filter";
+import {
+  PROMPT_MEMORY_TOKEN_BUDGET,
+  estimateMemoryTokens,
+  formatPromptMemoryLine,
+  memoryQueryTerms,
+  promptRelevanceScore,
+} from "../memory/selection";
+import {
+  DEFAULT_BOT_PERSONALITY,
+  MAX_BOT_PERSONALITY_CHARS,
+  MAX_BOT_SOUL_CHARS,
+  defaultBotSoul,
+} from "../bot/soul";
 import { connectorHostOnly } from "../connectors/address";
 import {
   describeNextRun,
@@ -37,6 +50,8 @@ import {
 export type HubErrorCode =
   | "bot_not_found"
   | "invalid_bot_name"
+  | "invalid_bot_personality"
+  | "invalid_bot_soul"
   | "invalid_theme_color"
   | "invalid_bot_avatar"
   | "invalid_session_title"
@@ -171,6 +186,8 @@ export interface BotRecord {
   name: string;
   themeColor: ThemeColor;
   avatar: ApiBotAvatar;
+  personality: string;
+  soul: string;
   modelConnectionId: string | null;
   modelId: string | null;
   autoMemory: boolean;
@@ -407,7 +424,7 @@ type RoutineToolCallRow = {
   created_at: number;
 } & Record<string, SqlStorageValue>;
 
-export type ApprovalKind = "computer" | "connector";
+export type ApprovalKind = "computer" | "connector" | "soul";
 
 export interface ApprovalRecord {
   id: string;
@@ -494,6 +511,8 @@ type BotRow = {
   name: string;
   theme_color: string;
   avatar: string;
+  personality: string;
+  soul: string;
   model_connection_id: string | null;
   model_id: string | null;
   auto_memory: number;
@@ -784,6 +803,8 @@ function rowToBot(row: BotRow): BotRecord {
     name: row.name,
     themeColor: row.theme_color as ThemeColor,
     avatar: isBotAvatar(row.avatar) ? row.avatar : "auto",
+    personality: row.personality ?? DEFAULT_BOT_PERSONALITY,
+    soul: row.soul || defaultBotSoul(row.name),
     modelConnectionId: row.model_connection_id,
     modelId: row.model_id,
     autoMemory: row.auto_memory === 1,
@@ -1035,7 +1056,8 @@ function rowToApproval(row: ApprovalRow): ApprovalRecord {
     decisionBy: row.decision_by,
     createdAt: row.created_at,
     resolvedAt: row.resolved_at,
-    kind: row.kind === "connector" ? "connector" : "computer",
+    kind:
+      row.kind === "connector" || row.kind === "soul" ? row.kind : "computer",
     connectorId: row.connector_id ?? null,
     connectorName: row.connector_name ?? null,
     connectorHost: null,
@@ -1157,11 +1179,35 @@ export class HubStore {
     }
   }
 
+  private validatePersonality(value: string): string {
+    const personality = value.trim();
+    if ([...personality].length > MAX_BOT_PERSONALITY_CHARS) {
+      throw new HubError(
+        "invalid_bot_personality",
+        `bot personality must be at most ${MAX_BOT_PERSONALITY_CHARS} characters`,
+      );
+    }
+    return personality;
+  }
+
+  private validateSoul(value: string): string {
+    const soul = value.trim();
+    if (soul.length === 0 || [...soul].length > MAX_BOT_SOUL_CHARS) {
+      throw new HubError(
+        "invalid_bot_soul",
+        `bot soul must be 1–${MAX_BOT_SOUL_CHARS} characters`,
+      );
+    }
+    return soul;
+  }
+
   createBot(input: {
     id?: string;
     name: string;
     themeColor?: ThemeColor | string;
     avatar?: ApiBotAvatar | string;
+    personality?: string;
+    soul?: string;
     modelConnectionId?: string | null;
     modelId?: string | null;
     autoMemory?: boolean;
@@ -1173,6 +1219,14 @@ export class HubStore {
     }
     const themeColor = this.validateThemeColor(input.themeColor ?? "mint-deep");
     const avatar = this.validateAvatar(input.avatar ?? "auto");
+    const personality = this.validatePersonality(
+      input.personality === undefined ? DEFAULT_BOT_PERSONALITY : input.personality,
+    );
+    const soul = this.validateSoul(
+      input.soul === undefined || input.soul.trim().length === 0
+        ? defaultBotSoul(name)
+        : input.soul,
+    );
     if (input.modelConnectionId) {
       this.assertModelConnectionExists(input.modelConnectionId);
     }
@@ -1180,13 +1234,15 @@ export class HubStore {
     const timestamp = input.createdAt ?? this.now();
     this.sql.exec(
       `INSERT INTO bots
-         (id, name, theme_color, avatar, model_connection_id, model_id, auto_memory,
-          pinned_machine_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+         (id, name, theme_color, avatar, personality, soul, model_connection_id, model_id,
+          auto_memory, pinned_machine_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
       id,
       name,
       themeColor,
       avatar,
+      personality,
+      soul,
       input.modelConnectionId ?? null,
       input.modelId ?? null,
       input.autoMemory === false ? 0 : 1,
@@ -1214,6 +1270,8 @@ export class HubStore {
       name?: string;
       themeColor?: ThemeColor | string;
       avatar?: ApiBotAvatar | string;
+      personality?: string;
+      soul?: string;
       modelConnectionId?: string | null;
       modelId?: string | null;
       autoMemory?: boolean;
@@ -1234,6 +1292,16 @@ export class HubStore {
         : this.validateThemeColor(patch.themeColor);
     const avatar =
       patch.avatar === undefined ? current.avatar : this.validateAvatar(patch.avatar);
+    const personality =
+      patch.personality === undefined
+        ? current.personality
+        : this.validatePersonality(patch.personality);
+    const soul =
+      patch.soul !== undefined
+        ? this.validateSoul(patch.soul)
+        : patch.name !== undefined && current.soul === defaultBotSoul(current.name)
+          ? defaultBotSoul(name)
+          : current.soul;
     const modelConnectionId =
       patch.modelConnectionId === undefined ? current.modelConnectionId : patch.modelConnectionId;
     if (modelConnectionId) {
@@ -1260,12 +1328,15 @@ export class HubStore {
     const updatedAt = this.now();
     this.sql.exec(
       `UPDATE bots
-         SET name = ?, theme_color = ?, avatar = ?, model_connection_id = ?, model_id = ?,
-             auto_memory = ?, pinned_machine_id = ?, updated_at = ?
+         SET name = ?, theme_color = ?, avatar = ?, personality = ?, soul = ?,
+             model_connection_id = ?, model_id = ?, auto_memory = ?, pinned_machine_id = ?,
+             updated_at = ?
        WHERE id = ?`,
       name,
       themeColor,
       avatar,
+      personality,
+      soul,
       modelConnectionId,
       modelId,
       autoMemory ? 1 : 0,
@@ -3393,6 +3464,97 @@ export class HubStore {
       .map(rowToMemory);
   }
 
+  /**
+   * Choose which of a bot's own (and shared global) memories go into a prompt.
+   * Everything fits under budget in recency order; otherwise FTS5 relevance
+   * ranks matches to the current message first, then recency fills the rest.
+   */
+  selectPromptMemories(input: {
+    botId: string;
+    query: string;
+    budget?: number;
+  }): MemoryRecord[] {
+    const budget = Math.max(1, Math.floor(input.budget ?? PROMPT_MEMORY_TOKEN_BUDGET));
+    const memories = [
+      ...this.listMemories({ scope: "global", botId: null }),
+      ...this.listMemories({ scope: "bot", botId: input.botId }),
+    ];
+    const tokenCost = (memory: MemoryRecord) =>
+      estimateMemoryTokens(formatPromptMemoryLine(memory)) + 1;
+    const total = memories.reduce((sum, memory) => sum + tokenCost(memory), 0);
+    const byRecent = [...memories].sort(
+      (a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt,
+    );
+    if (total <= budget) return byRecent;
+
+    const terms = memoryQueryTerms(input.query);
+    const query = input.query.toLowerCase();
+    const scores = new Map<string, number>();
+    for (const memory of memories) {
+      scores.set(memory.id, promptRelevanceScore(memory.text, terms, query));
+    }
+
+    // Use the existing trigram FTS5 table for relevance. Short terms and CJK
+    // bigrams still contribute through the lexical score above.
+    if (!this.forceFtsFallback && hasMemoriesFts(this.sql)) {
+      const ftsTerms = new Set<string>();
+      for (const word of query.match(/[a-z0-9]+/g) ?? []) {
+        if (word.length >= 3 && word.length <= 64) ftsTerms.add(word);
+      }
+      for (const run of query.match(/[\u3400-\u9fff]+/g) ?? []) {
+        const chars = [...run];
+        for (let i = 0; i < chars.length - 2; i += 1) {
+          ftsTerms.add(`${chars[i]}${chars[i + 1]}${chars[i + 2]}`);
+        }
+      }
+      const termsList = [...ftsTerms].slice(0, 32);
+      if (termsList.length > 0) {
+        const ftsQuery = termsList
+          .map((term) => `"${term.replace(/"/g, '""')}"`)
+          .join(" OR ");
+        try {
+          const rows = this.sql
+            .exec<{ id: string }>(
+              `SELECT m.id AS id
+               FROM memories_fts
+               JOIN memories m ON m.id = memories_fts.memory_id
+               WHERE memories_fts MATCH ?
+                 AND m.deleted_at IS NULL
+                 AND ((m.scope = 'global' AND m.bot_id IS NULL)
+                   OR (m.scope = 'bot' AND m.bot_id = ?))
+               ORDER BY bm25(memories_fts), m.updated_at DESC
+               LIMIT 400`,
+              ftsQuery,
+              input.botId,
+            )
+            .toArray();
+          const maxIndex = Math.max(0, rows.length - 1);
+          rows.forEach((row, index) => {
+            // Strong FTS relevance; bm25 order above breaks ties between matches.
+            scores.set(row.id, (scores.get(row.id) ?? 0) + 1000 + (maxIndex - index));
+          });
+        } catch {
+          // Fall back to lexical relevance when the FTS query cannot parse.
+        }
+      }
+    }
+
+    const ranked = [...memories].sort((a, b) => {
+      const difference = (scores.get(b.id) ?? 0) - (scores.get(a.id) ?? 0);
+      if (difference !== 0) return difference;
+      return b.updatedAt - a.updatedAt || b.createdAt - a.createdAt;
+    });
+    const selected: MemoryRecord[] = [];
+    let used = 0;
+    for (const memory of ranked) {
+      const cost = tokenCost(memory);
+      if (used + cost > budget) continue;
+      selected.push(memory);
+      used += cost;
+    }
+    return selected;
+  }
+
   // -------------------------------------------------------------------------
   // Model connections
   // -------------------------------------------------------------------------
@@ -4107,7 +4269,12 @@ export class HubStore {
   }): ApprovalRecord {
     const kind = input.kind ?? "computer";
     const machineId = input.machineId ?? input.connectorId ?? "";
-    if (!input.runId || !input.botId || (!machineId && !input.connectorId) || !input.toolName) {
+    if (
+      !input.runId ||
+      !input.botId ||
+      !input.toolName ||
+      (kind !== "soul" && !machineId && !input.connectorId)
+    ) {
       throw new HubError("approval_invalid", "approval requires run, bot, machine, tool");
     }
     const id = input.id ?? newId("apr_");
@@ -4270,10 +4437,59 @@ export class HubStore {
         );
         return this.getApproval(id)!;
       }
+      const status: ApprovalStatus = decision === "deny" ? "denied" : "approved";
+      if (current.kind === "soul") {
+        let proposedSoul = "";
+        try {
+          const parsed = JSON.parse(current.argumentsJson ?? "{}") as Record<string, unknown>;
+          if (typeof parsed.soul === "string") proposedSoul = parsed.soul;
+        } catch {
+          proposedSoul = "";
+        }
+        if (status === "approved") {
+          const soul = this.validateSoul(proposedSoul);
+          this.sql.exec(
+            `UPDATE approvals
+               SET status = ?, decision = ?, decision_by = ?, resolved_at = ?
+             WHERE id = ? AND status = 'pending'`,
+            status,
+            decision,
+            input.decisionBy ?? null,
+            timestamp,
+            id,
+          );
+          this.sql.exec(
+            "UPDATE bots SET soul = ?, updated_at = ? WHERE id = ?",
+            soul,
+            timestamp,
+            current.botId,
+          );
+          // A newer proposal supersedes any older pending soul proposal.
+          this.sql.exec(
+            `UPDATE approvals
+               SET status = 'cancelled', resolved_at = ?
+             WHERE bot_id = ? AND kind = 'soul' AND status = 'pending' AND id <> ?`,
+            timestamp,
+            current.botId,
+            id,
+          );
+        } else {
+          this.sql.exec(
+            `UPDATE approvals
+               SET status = ?, decision = ?, decision_by = ?, resolved_at = ?
+             WHERE id = ? AND status = 'pending'`,
+            status,
+            decision,
+            input.decisionBy ?? null,
+            timestamp,
+            id,
+          );
+        }
+        return this.getApproval(id)!;
+      }
       if (current.kind !== "connector" || !current.connectorId) {
         throw new HubError("approval_invalid", "approval is not a connector approval");
       }
-      const status: ApprovalStatus = decision === "deny" ? "denied" : "approved";
       this.sql.exec(
         `UPDATE approvals
            SET status = ?, decision = ?, decision_by = ?, resolved_at = ?

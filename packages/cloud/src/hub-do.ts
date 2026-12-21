@@ -869,6 +869,14 @@ export class HubDO extends DurableObject<Env> {
     return this.store.searchMemories(query, filter);
   }
 
+  async selectPromptMemories(input: {
+    botId: string;
+    query: string;
+    budget?: number;
+  }): Promise<MemoryRecord[]> {
+    return this.store.selectPromptMemories(input);
+  }
+
   // -------------------------------------------------------------------------
   // Model connections
   // -------------------------------------------------------------------------

@@ -10,7 +10,7 @@ import type { ApiEvent, ApiHistory, ApiMemory, ApiMemoryReceipt } from "@tinybot
 import type { BotDO } from "../src/bot-do";
 import { handleApi } from "../src/api/index";
 import { setModelFetchForTests } from "../src/models/connections";
-import { hubStub } from "./helpers";
+import { expectHubError, hubStub } from "./helpers";
 
 interface BotRpc {
   configureTestModel(input?: unknown): Promise<void>;
@@ -764,6 +764,181 @@ describe("automatic memory tools and prompt injection", () => {
     expect(body).toContain("用户喜欢喝咖啡，不喜欢加糖");
     // Whole global+bot list is over budget, so not every memory fits.
     expect(body).not.toContain("无关的长期记录38");
+  });
+});
+
+describe("per-bot soul and memory isolation", () => {
+  it("uses each bot's name, personality and soul in its system prompt", async () => {
+    setModelFetchForTests(mockFetch);
+    const a = await setupBot("soul-a");
+    const b = await setupBot("soul-b");
+    await a.hub.updateBot(a.botId, {
+      personality: "Dry and precise",
+      soul: "You are the archivist of the lighthouse. Never use emoji and always cite dates.",
+    });
+    await b.hub.updateBot(b.botId, {
+      personality: "Bright and playful",
+      soul: "You are a cheerful baker. Suggest one small kind step.",
+    });
+
+    requests = [];
+    scenario = { kind: "text", text: "Hello." };
+    await send(a, "Hello from A");
+    const aPrompt = systemPromptText(requests.at(-1)!);
+    expect(aPrompt).toContain("You are the archivist of the lighthouse.");
+    expect(aPrompt).toContain("Personality: Dry and precise.");
+    expect(aPrompt).toContain(`Your name is ${a.botId.replace("bot_mem_", "Memory ")}.`);
+    expect(aPrompt).not.toContain("cheerful baker");
+    expect(aPrompt).not.toContain("You are tinybots");
+
+    requests = [];
+    await send(b, "Hello from B");
+    const bPrompt = systemPromptText(requests.at(-1)!);
+    expect(bPrompt).toContain("You are a cheerful baker.");
+    expect(bPrompt).toContain("Personality: Bright and playful.");
+    expect(bPrompt).not.toContain("archivist of the lighthouse");
+  });
+
+  it("keeps bot A's memory invisible to bot B in prompts, lists and forget", async () => {
+    setModelFetchForTests(mockFetch);
+    const a = await setupBot("iso-read-a");
+    const b = await setupBot("iso-read-b");
+    const secret = "Bot B keeps its spare key under the green fern.";
+    const bMemory = await b.hub.createMemory({
+      scope: "bot",
+      botId: b.botId,
+      kind: "fact",
+      text: secret,
+    });
+
+    const listedForA = await api(`/api/bots/${a.botId}/memories`);
+    expect(listedForA.status).toBe(200);
+    const { memories } = (await listedForA.json()) as { memories: ApiMemory[] };
+    expect(memories.map((memory) => memory.text)).not.toContain(secret);
+
+    requests = [];
+    scenario = { kind: "text", text: "I do not know." };
+    await send(a, "Where is the spare key under the green fern?");
+    expect(systemPromptText(requests.at(-1)!)).not.toContain(secret);
+
+    await expectHubError(
+      a.hub,
+      (hub) =>
+        hub.applyMemoryForget({
+          callId: "call_cross_forget",
+          runId: "run_cross",
+          botId: a.botId,
+          sessionId: a.sessionId,
+          id: bMemory.id,
+        }),
+      /does not exist/,
+    );
+    expect((await b.hub.getMemory(bMemory.id))?.deletedAt).toBeNull();
+  });
+
+  it("selects an older relevant memory with FTS5 when the prompt budget is exceeded", async () => {
+    setModelFetchForTests(mockFetch);
+    const s = await setupBot("fts-over-budget");
+    await s.hub.createMemory({
+      id: "mem_xylophone",
+      scope: "bot",
+      botId: s.botId,
+      kind: "fact",
+      text: "My xylophone tuning note is kept in the blue case.",
+      createdAt: 1,
+    });
+    for (let i = 0; i < 70; i += 1) {
+      await s.hub.createMemory({
+        scope: "bot",
+        botId: s.botId,
+        kind: "fact",
+        text: `Unrelated long record ${i}: ${"the weather was ordinary today ".repeat(7)}`.slice(0, 300),
+        createdAt: 1000 + i,
+      });
+    }
+
+    scenario = { kind: "text", text: "Found it." };
+    await send(s, "Where is my xylophone tuning note?");
+    const prompt = systemPromptText(requests.at(-1)!);
+    expect(prompt).toContain("xylophone tuning note is kept in the blue case");
+    expect(prompt).not.toContain("Unrelated long record 0:");
+    // FTS5 relevance puts the older matching memory ahead of newer irrelevant ones.
+    expect(prompt.indexOf("mem_xylophone")).toBeLessThan(
+      prompt.indexOf("Unrelated long record 69"),
+    );
+  });
+
+  it("requires owner confirmation before a proposed soul edit is applied", async () => {
+    setModelFetchForTests(mockFetch);
+    const s = await setupBot("soul-confirm");
+    const original = (await s.hub.getBot(s.botId))!.soul;
+    const proposed = "You are a calm night librarian. Keep answers short and never invent citations.";
+
+    scenario = {
+      kind: "tool",
+      name: "soul_propose",
+      args: { soul: proposed },
+      afterText: "I proposed the change and need your confirmation.",
+    };
+    await send(s, "Please become a night librarian.");
+    await waitUntil(async () =>
+      (await s.hub.listApprovals({ botId: s.botId })).some((approval) => approval.kind === "soul"),
+    );
+    expect((await s.hub.getBot(s.botId))!.soul).toBe(original);
+    const pending = (await s.hub.listApprovals({ botId: s.botId })).find(
+      (approval) => approval.kind === "soul",
+    )!;
+    expect(pending.status).toBe("pending");
+    expect(JSON.parse(pending.argumentsJson ?? "{}")).toEqual({ soul: proposed });
+
+    const denied = await api(`/api/bots/${s.botId}/approvals/${pending.id}`, {
+      method: "POST",
+      body: JSON.stringify({ decision: "deny" }),
+    });
+    expect(denied.status).toBe(200);
+    expect((await s.hub.getBot(s.botId))!.soul).toBe(original);
+
+    scenario = {
+      kind: "tool",
+      name: "soul_propose",
+      args: { soul: proposed },
+      afterText: "Proposed again.",
+    };
+    await send(s, "Please propose it again.");
+    await waitUntil(async () => {
+      const list = await s.hub.listApprovals({ botId: s.botId });
+      return list.filter((approval) => approval.kind === "soul" && approval.status === "pending").length === 1;
+    });
+    const second = (await s.hub.listApprovals({ botId: s.botId })).find(
+      (approval) => approval.kind === "soul" && approval.status === "pending",
+    )!;
+    const approved = await api(`/api/bots/${s.botId}/approvals/${second.id}`, {
+      method: "POST",
+      body: JSON.stringify({ decision: "allow_once" }),
+    });
+    expect(approved.status).toBe(200);
+    const approvedBody = (await approved.json()) as { approval: { kind?: string; status: string } };
+    expect(approvedBody.approval).toMatchObject({ kind: "soul", status: "approved" });
+    expect((await s.hub.getBot(s.botId))!.soul).toBe(proposed);
+  });
+
+  it("validates soul and personality defaults and length limits on bots", async () => {
+    const stub = hubStub("hub-soul-limits");
+    const created = await stub.createBot({ id: "bot_soul_default", name: "Nova" });
+    expect(created.personality).toBe("Warm, curious and concise.");
+    expect(created.soul).toContain("You are Nova, a helpful personal assistant.");
+    await expectHubError(
+      stub,
+      (hub) => hub.updateBot("bot_soul_default", { soul: "x".repeat(4001) }),
+      /bot soul must/,
+    );
+    await expectHubError(
+      stub,
+      (hub) => hub.updateBot("bot_soul_default", { personality: "x".repeat(201) }),
+      /bot personality must/,
+    );
+    const renamed = await stub.updateBot("bot_soul_default", { name: "Nova Prime" });
+    expect(renamed.soul).toContain("You are Nova Prime, a helpful personal assistant.");
   });
 });
 

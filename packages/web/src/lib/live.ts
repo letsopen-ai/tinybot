@@ -104,6 +104,8 @@ export interface LiveTransport {
     name: string;
     themeColor?: string;
     avatar?: string;
+    personality?: string;
+    soul?: string;
     modelConnectionId?: string | null;
     modelId?: string | null;
     autoMemory?: boolean;
@@ -114,6 +116,8 @@ export interface LiveTransport {
       name?: string;
       themeColor?: string;
       avatar?: string;
+      personality?: string;
+      soul?: string;
       modelConnectionId?: string | null;
       modelId?: string | null;
       autoMemory?: boolean;
@@ -312,6 +316,8 @@ export class LiveClient implements LiveTransport {
     name: string;
     themeColor?: string;
     avatar?: string;
+    personality?: string;
+    soul?: string;
     modelConnectionId?: string | null;
     modelId?: string | null;
     autoMemory?: boolean;
@@ -325,6 +331,8 @@ export class LiveClient implements LiveTransport {
       name?: string;
       themeColor?: string;
       avatar?: string;
+      personality?: string;
+      soul?: string;
       modelConnectionId?: string | null;
       modelId?: string | null;
       autoMemory?: boolean;

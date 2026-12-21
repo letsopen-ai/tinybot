@@ -226,6 +226,8 @@ function toApiBot(bot: BotRecord, activeRun?: ApiBot["activeRun"]): ApiBot {
     avatar: bot.avatar,
     modelConnectionId: bot.modelConnectionId,
     modelId: bot.modelId,
+    personality: bot.personality,
+    soul: bot.soul,
     autoMemory: bot.autoMemory,
     pinnedMachineId: bot.pinnedMachineId,
     createdAt: bot.createdAt,
@@ -303,6 +305,12 @@ export function hubErrorFrom(error: unknown): HubErrorLike | null {
   }
   if (/bot name must/i.test(message)) {
     return { code: "invalid_bot_name", message, status: 400 };
+  }
+  if (/bot personality must/i.test(message)) {
+    return { code: "invalid_bot_personality", message, status: 400 };
+  }
+  if (/bot soul must/i.test(message)) {
+    return { code: "invalid_bot_soul", message, status: 400 };
   }
   if (/session title must/i.test(message)) {
     return { code: "invalid_session_title", message, status: 400 };
@@ -517,10 +525,18 @@ export async function handleApi(
         if (!isBotAvatar(avatar)) {
           return json(errorBody("invalid_bot_avatar", "unsupported bot avatar"), 400);
         }
+        if (Object.hasOwn(body, "personality") && typeof body.personality !== "string") {
+          return json(errorBody("invalid_bot_personality", "personality must be a string"), 400);
+        }
+        if (Object.hasOwn(body, "soul") && typeof body.soul !== "string") {
+          return json(errorBody("invalid_bot_soul", "soul must be a string"), 400);
+        }
         const created = await hub.createBot({
           name,
           themeColor,
           avatar,
+          ...(typeof body.personality === "string" ? { personality: body.personality } : {}),
+          ...(typeof body.soul === "string" ? { soul: body.soul } : {}),
           modelConnectionId: stringField(body.modelConnectionId) ?? null,
           modelId: stringField(body.modelId) ?? null,
           autoMemory: body.autoMemory === false ? false : true,
@@ -557,10 +573,18 @@ export async function handleApi(
         if (Object.hasOwn(body, "pinnedMachineId") && body.pinnedMachineId !== null && pinnedMachineId === undefined) {
           return json(errorBody("invalid_setting", "pinnedMachineId must be a string or null"), 400);
         }
+        if (Object.hasOwn(body, "personality") && typeof body.personality !== "string") {
+          return json(errorBody("invalid_bot_personality", "personality must be a string"), 400);
+        }
+        if (Object.hasOwn(body, "soul") && typeof body.soul !== "string") {
+          return json(errorBody("invalid_bot_soul", "soul must be a string"), 400);
+        }
         const updated = await hub.updateBot(botId, {
           name: stringField(body.name),
           themeColor,
           avatar,
+          ...(typeof body.personality === "string" ? { personality: body.personality } : {}),
+          ...(typeof body.soul === "string" ? { soul: body.soul } : {}),
           modelConnectionId:
             body.modelConnectionId === null
               ? null
