@@ -971,7 +971,10 @@ export function createLiveStore(
         case "run.delta": {
           const session = ensureSession(draft, botId, event.sessionId);
           session.streamRunId = event.runId;
-          session.streamText = `${session.streamText ?? ""}${event.text}`;
+          session.streamText = event.replace
+            ? event.text
+            : `${session.streamText ?? ""}${event.text}`;
+          if (session.streamText === "") delete session.streamText;
           if (bot?.run) {
             bot.run = { ...bot.run, status: bot.run.paused ? "paused" : "running" };
           }

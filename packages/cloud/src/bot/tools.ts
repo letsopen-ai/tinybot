@@ -36,7 +36,7 @@ export const PauseSignal = defineSignal({
 export const AsyncJobSignal = defineSignal({
   name: "tinybot.async_job",
   version: 1,
-  schema: obj({ resultJson: str() }),
+  schema: obj({ callId: str() }),
 });
 
 export interface ToolRun {
@@ -80,6 +80,10 @@ export interface ToolDeps extends RoutineToolDeps {
     machineId: string;
     toolName: string;
   }>;
+  /** Test-only override for long node job deadlines. */
+  longJobDeadlineMs?: () => number | null;
+  /** Extra time after a long job deadline before the parked tool wakes itself. */
+  asyncJobGraceMs?: () => number;
   /** Returns a plain ceiling message and stops the run if the per-run cap was hit. */
   checkCeiling(runId: string): Promise<string | null>;
   recordToolCall(input: {

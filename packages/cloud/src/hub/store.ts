@@ -2671,6 +2671,33 @@ export class HubStore {
     return stale;
   }
 
+  /**
+   * Claims one completion notification per run and outcome. The row survives
+   * a Hub restart, so a late duplicate wake or recovery cannot send twice.
+   */
+  claimRunOutcomeNotification(
+    runId: string,
+    outcome: "finished" | "failed" | "ceiling",
+    at?: number,
+  ): boolean {
+    const result = this.sql.exec(
+      `INSERT OR IGNORE INTO push_run_notifications (run_id, outcome, created_at)
+       VALUES (?, ?, ?)`,
+      runId,
+      outcome,
+      at ?? this.now(),
+    );
+    return result.rowsWritten > 0;
+  }
+
+  pruneRunOutcomeNotifications(before: number): number {
+    const result = this.sql.exec(
+      "DELETE FROM push_run_notifications WHERE created_at < ?",
+      before,
+    );
+    return result.rowsWritten;
+  }
+
   createDeviceInvite(input: {
     codeHash: string;
     createdByDeviceId: string;

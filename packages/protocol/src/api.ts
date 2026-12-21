@@ -262,6 +262,8 @@ export type ApiEvent =
       sessionId: string;
       runId: string;
       text: string;
+      /** Replaces the streamed text so far (for example after a model retry). */
+      replace?: boolean;
     })
   | (ApiEventBase & {
       type: "run.tool";

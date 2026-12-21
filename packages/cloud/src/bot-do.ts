@@ -133,7 +133,7 @@ interface ScriptedUsage {
 type ScriptedTurn =
   | { readonly kind: "text"; readonly text: string; readonly usage?: ScriptedUsage }
   | { readonly kind: "echoLastToolResult"; readonly suffix?: string }
-  | { readonly kind: "error"; readonly message: string }
+  | { readonly kind: "error"; readonly message: string; readonly text?: string }
   | {
       readonly kind: "toolCall";
       readonly name: string;
@@ -352,6 +352,14 @@ function assistantTextFromEntries(entries: readonly EntryRecord[], since: number
     if (!entry.model) continue;
     for (const message of entry.model) {
       if (message.role !== "assistant" || message.timestamp < since) continue;
+      if (
+        message.stopReason === "error" ||
+        message.stopReason === "aborted" ||
+        message.stopReason === "pending" ||
+        message.stopReason === "deferred"
+      ) {
+        continue;
+      }
       const text = message.content
         .filter((block): block is { type: "text"; text: string } => block.type === "text")
         .map((block) => block.text)
@@ -381,6 +389,11 @@ function visibleStreamText(text: string): string {
     if (partial?.index !== undefined) visible = visible.slice(0, partial.index);
   }
   return visible.replace(/\s+$/, "");
+}
+
+function defaultMaxTurns(origin: string, bot: Pick<BotRecord, "routineCaps">): number {
+  if (origin === "routine" && bot.routineCaps !== false) return DEFAULT_ROUTINE_MAX_TURNS;
+  return DEFAULT_CHAT_MAX_TURNS;
 }
 
 function failureText(raw: string | undefined): string {
@@ -487,6 +500,16 @@ export class BotDO extends DurableObject<Env> {
       }) => this.#recordAsyncJob(input),
       clearAsyncJob: (callId: string) => this.#clearAsyncJob(callId),
       listAsyncJobs: (runId: string) => this.#listAsyncJobs(runId),
+      longJobDeadlineMs: () => {
+        const raw = this.#getKv("test_long_job_deadline_ms");
+        const value = raw ? Number(raw) : NaN;
+        return Number.isFinite(value) && value > 0 ? value : null;
+      },
+      asyncJobGraceMs: () => {
+        const raw = this.#getKv("test_async_job_grace_ms");
+        const value = raw ? Number(raw) : NaN;
+        return Number.isFinite(value) && value >= 0 ? value : 15_000;
+      },
       checkCeiling: (runId: string) => this.#checkRunCeiling(runId),
       recordToolCall: (input: {
         runId: string | null;
@@ -561,7 +584,7 @@ export class BotDO extends DurableObject<Env> {
     this.#broker = new MachineBroker(
       this.botId,
       toolDeps,
-      this.#hub() as unknown as BrokerHub,
+      this.#liveHub<BrokerHub>(),
     );
     this.#connectors = new ConnectorRuntime(
       this.botId,
@@ -591,7 +614,7 @@ export class BotDO extends DurableObject<Env> {
         connectorDeadlineMs: () => this.#connectorDeadlineMs(),
         sql: this.ctx.storage.sql,
       },
-      this.#hub() as unknown as ConnectorHub,
+      this.#liveHub<ConnectorHub>(),
     );
     this.#registry.install(this.#tools.extension);
 
@@ -817,6 +840,22 @@ export class BotDO extends DurableObject<Env> {
 
   #hub(): ReturnType<typeof getHub> {
     return getHub(this.env);
+  }
+
+  /** Routes each call through a fresh Hub stub so a Hub restart is retried. */
+  #liveHub<T extends object>(): T {
+    return new Proxy({} as T, {
+      get: (_target, property) => {
+        const hub = this.#hub() as unknown as Record<PropertyKey, unknown>;
+        const value = hub[property];
+        if (typeof value !== "function") return value;
+        return (...args: unknown[]) => {
+          const fresh = this.#hub() as unknown as Record<PropertyKey, unknown>;
+          const method = fresh[property] as (...methodArgs: unknown[]) => unknown;
+          return method(...args);
+        };
+      },
+    });
   }
 
   #now(): number {
@@ -1312,6 +1351,9 @@ export class BotDO extends DurableObject<Env> {
       await this.#hub()
         .cancelMachineCall(job.machineId, job.callId)
         .catch(() => undefined);
+      await this.#hub()
+        .ackMachineCallResult(job.callId)
+        .catch(() => undefined);
     }
     this.#clearRunAsyncJobs(runId);
   }
@@ -1328,37 +1370,60 @@ export class BotDO extends DurableObject<Env> {
       } catch {
         result = null;
       }
+      const run = this.#runRow(job.run_id);
+      if (!run || !ACTIVE_STATUSES.includes(`'${run.status}'`)) {
+        this.#clearAsyncJob(job.call_id);
+        if (result) {
+          await this.#hub().ackMachineCallResult(job.call_id).catch(() => undefined);
+        }
+        continue;
+      }
       if (!result) continue;
+      let outcome: string = "not_found";
       try {
-        await this.pi.signal(
+        outcome = await this.pi.signal(
           job.task_id as never,
           AsyncJobSignal,
           job.call_id,
-          { resultJson: JSON.stringify(result) },
+          { callId: job.call_id },
         );
       } catch {
-        // The task may have ended already; cleanup below clears stale rows.
+        outcome = "closed";
+      }
+      if (outcome === "closed" || outcome === "duplicate") {
+        this.#clearAsyncJob(job.call_id);
+        if (outcome === "closed") {
+          await this.#hub().ackMachineCallResult(job.call_id).catch(() => undefined);
+        }
       }
     }
   }
 
   /** Hub RPC: wake the parked tool task once a durable result is stored. */
-  async deliverAsyncJob(callId: string, resultJson: string): Promise<string> {
+  async deliverAsyncJob(callId: string): Promise<string> {
     await this.#ensureReady();
     const row = this.ctx.storage.sql
       .exec<AsyncJobRow>("SELECT * FROM bot_async_jobs WHERE call_id = ?", callId)
       .toArray()[0];
     if (!row) return "not_found";
+    let outcome: string;
     try {
-      return await this.pi.signal(
+      outcome = await this.pi.signal(
         row.task_id as never,
         AsyncJobSignal,
         callId,
-        { resultJson },
+        { callId },
       );
     } catch {
-      return "not_found";
+      outcome = "closed";
     }
+    if (outcome === "closed" || outcome === "duplicate" || outcome === "not_found") {
+      this.#clearAsyncJob(callId);
+      if (outcome !== "duplicate") {
+        await this.#hub().ackMachineCallResult(callId).catch(() => undefined);
+      }
+    }
+    return outcome;
   }
 
   async setSessionPresence(
@@ -1419,6 +1484,13 @@ export class BotDO extends DurableObject<Env> {
     this.#setKv("long_chat_notify_ms", String(Math.max(0, Math.floor(ms))));
   }
 
+  setAsyncJobTimingForTests(deadlineMs: number | null, graceMs: number | null = null): void {
+    if (deadlineMs === null) this.#deleteKv("test_long_job_deadline_ms");
+    else this.#setKv("test_long_job_deadline_ms", String(Math.max(1, Math.floor(deadlineMs))));
+    if (graceMs === null) this.#deleteKv("test_async_job_grace_ms");
+    else this.#setKv("test_async_job_grace_ms", String(Math.max(0, Math.floor(graceMs))));
+  }
+
   #buildRunCaps(
     bot: BotRecord,
     settings: {
@@ -1433,8 +1505,7 @@ export class BotDO extends DurableObject<Env> {
     const routine = origin === "routine";
     const routineDefaults = routine && bot.routineCaps !== false;
     return {
-      maxTurns:
-        bot.maxTurns ?? (routine ? DEFAULT_ROUTINE_MAX_TURNS : DEFAULT_CHAT_MAX_TURNS),
+      maxTurns: bot.maxTurns ?? defaultMaxTurns(origin, bot),
       tokenLimit:
         bot.runTokenLimit ?? (routineDefaults ? DEFAULT_ROUTINE_RUN_TOKENS : null),
       moneyLimitUsd:
@@ -1509,13 +1580,13 @@ export class BotDO extends DurableObject<Env> {
     let reason: string | null = null;
     if (caps.tokenLimit !== null && tokens >= caps.tokenLimit) {
       const limit = new Intl.NumberFormat("en-US").format(caps.tokenLimit);
-      reason = `This run stopped because it reached the per-run token limit (${limit} tokens).`;
+      reason = `This run stopped at the per-run token limit (${limit} tokens). You can change limits in Settings → Limits.`;
     } else if (
       caps.moneyLimitUsd !== null &&
       costUsd !== null &&
       costUsd >= caps.moneyLimitUsd
     ) {
-      reason = `This run stopped because it reached the per-run cost limit (${this.#formatLimitMoney(caps.moneyLimitUsd)}).`;
+      reason = `This run stopped at the per-run cost limit (${this.#formatLimitMoney(caps.moneyLimitUsd)}). You can change limits in Settings → Limits.`;
     }
 
     if (!reason && caps.hardStop && caps.dailyLimit) {
@@ -1523,10 +1594,10 @@ export class BotDO extends DurableObject<Env> {
       if (status?.limit) {
         if (status.kind === "tokens") {
           if (status.used + tokens >= status.limitAmount!) {
-            reason = `This run stopped because today's daily token limit was reached and the hard stop is on (${new Intl.NumberFormat("en-US").format(status.limitAmount!)} tokens).`;
+            reason = `This run stopped because today's daily token limit was reached and the hard stop is on (${new Intl.NumberFormat("en-US").format(status.limitAmount!)} tokens). You can change the hard stop in Usage.`;
           }
         } else if (costUsd !== null && status.used + costUsd >= status.limitAmount!) {
-          reason = `This run stopped because today's daily cost limit was reached and the hard stop is on (${this.#formatLimitMoney(status.limitAmount!)}).`;
+          reason = `This run stopped because today's daily cost limit was reached and the hard stop is on (${this.#formatLimitMoney(status.limitAmount!)}). You can change the hard stop in Usage.`;
         }
       }
     }
@@ -2634,9 +2705,7 @@ export class BotDO extends DurableObject<Env> {
       (name) => bot.autoMemory || !MEMORY_TOOL_NAMES.includes(name),
     );
     const allowed = new Set<string>([...allowedNames, ...modelToolNames]);
-    const maxTurns =
-      bot.maxTurns ??
-      (origin === "routine" ? DEFAULT_ROUTINE_MAX_TURNS : DEFAULT_CHAT_MAX_TURNS);
+    const maxTurns = bot.maxTurns ?? defaultMaxTurns(origin, bot);
     await conversation.configure(
       {
         model: { provider: modelRef.provider, modelId: modelRef.id },
@@ -3274,15 +3343,29 @@ export class BotDO extends DurableObject<Env> {
               runId: run.id,
               retrying: retryingNow,
             });
+            if (retryingNow) {
+              // The failed attempt's partial text is discarded; the next
+              // attempt replaces the streamed answer from the start.
+              emitted = "";
+              this.#replaceRunDelta(run.id, run.session_id, "");
+            }
           }
           this.#scheduleCeilingCheck(run.id);
           const completed = assistantTextFromEntries(call.value.entries, run.started_at);
-          const combined = joinAssistantText(completed, liveAssistantText(live));
+          const combined = joinAssistantText(
+            completed,
+            retryingNow ? "" : liveAssistantText(live),
+          );
           const visible = visibleStreamText(combined);
-          if (visible.length > emitted.length && visible.startsWith(emitted)) {
-            const delta = visible.slice(emitted.length);
-            emitted = visible;
-            if (delta.length > 0) this.#queueDelta(run.id, run.session_id, delta);
+          if (visible !== emitted) {
+            if (visible.startsWith(emitted)) {
+              const delta = visible.slice(emitted.length);
+              emitted = visible;
+              if (delta.length > 0) this.#queueDelta(run.id, run.session_id, delta);
+            } else {
+              emitted = visible;
+              this.#replaceRunDelta(run.id, run.session_id, visible);
+            }
           }
         });
         const result = await piSession.wait(run.id);
@@ -3370,6 +3453,22 @@ export class BotDO extends DurableObject<Env> {
     }
   }
 
+  #replaceRunDelta(runId: string, sessionId: string, text: string): void {
+    const timer = this.#deltaTimers.get(runId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.#deltaTimers.delete(runId);
+    }
+    this.#deltaBuffers.delete(runId);
+    this.#deleteRunDeltas(runId);
+    this.#appendEvent("run.delta", {
+      sessionId,
+      runId,
+      text,
+      replace: true,
+    });
+  }
+
   #flushDelta(runId: string): void {
     const timer = this.#deltaTimers.get(runId);
     if (timer !== undefined) {
@@ -3434,14 +3533,20 @@ export class BotDO extends DurableObject<Env> {
   }
 
   #hasRunDelta(runId: string): boolean {
-    return (
-      (this.ctx.storage.sql
-        .exec<{ count: number }>(
-          "SELECT COUNT(*) AS count FROM bot_events WHERE event_type = 'run.delta' AND run_id = ?",
-          runId,
-        )
-        .toArray()[0]?.count ?? 0) > 0
-    );
+    for (const row of this.ctx.storage.sql
+      .exec<{ data_json: string }>(
+        "SELECT data_json FROM bot_events WHERE event_type = 'run.delta' AND run_id = ? ORDER BY seq ASC",
+        runId,
+      )
+      .toArray()) {
+      try {
+        const data = JSON.parse(row.data_json) as { text?: unknown };
+        if (typeof data.text === "string" && data.text.length > 0) return true;
+      } catch {
+        // Ignore a corrupt delta row.
+      }
+    }
+    return false;
   }
 
   async #finalizeRun(
@@ -3465,13 +3570,13 @@ export class BotDO extends DurableObject<Env> {
     const caps = await this.#ensureRunCaps(run).catch(() => null);
     const maxTurns =
       caps?.maxTurns ??
-      (run.origin === "routine" ? DEFAULT_ROUTINE_MAX_TURNS : DEFAULT_CHAT_MAX_TURNS);
+      defaultMaxTurns(run.origin, { routineCaps: true });
     const turnLimited =
       !stopped &&
       !ceilingReason &&
       result.status === "unanswered" &&
       result.reason === "turn_limit";
-    const turnLimitMessage = `This run stopped after reaching the turn limit (${maxTurns} turns).`;
+    const turnLimitMessage = `This run stopped at the turn limit (${maxTurns} turns). You can change limits in Settings → Limits.`;
     const status: "done" | "stopped" | "failed" = stopped
       ? "stopped"
       : ceilingReason || turnLimited
@@ -3824,7 +3929,7 @@ export class BotDO extends DurableObject<Env> {
       };
       if (turn.kind === "text") return withUsage(fauxAssistantMessage(turn.text));
       if (turn.kind === "error") {
-        return fauxAssistantMessage("", {
+        return fauxAssistantMessage(turn.text ?? "", {
           stopReason: "error",
           errorMessage: turn.message,
         });

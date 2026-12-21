@@ -118,6 +118,10 @@ async function waitFinished(s: Setup, runId?: string, timeoutMs = 8000): Promise
 
 beforeEach(async () => {
   const hub = hubStub("hub");
+  await runInDurableObject(hub, (_instance, state) => {
+    state.storage.sql.exec("DELETE FROM usage_records");
+    state.storage.sql.exec("DELETE FROM usage_notices");
+  });
   await hub.saveUsageSettings({
     timeZone: "UTC",
     dailyLimit: null,
@@ -276,15 +280,23 @@ describe("unattended safety ceilings", () => {
         kind: "toolCall",
         name: "current_time",
         args: {},
-        id: "call_routine_uncapped",
+        id: "call_routine_uncapped_0",
         usage: { input: 200_000, output: 100_000 },
       },
+      ...Array.from({ length: 21 }, (_, index) => ({
+        kind: "toolCall",
+        name: "current_time",
+        args: {},
+        id: `call_routine_uncapped_${index + 1}`,
+      })),
       { kind: "text", text: "Finished without the routine cap." },
     ]);
     const started = await s.hub.runRoutineNow(routine.id);
     expect(started.started).toBe(true);
-    const finish = await waitFinished(s, started.runId);
+    const finish = await waitFinished(s, started.runId, 12_000);
     expect(finish.type === "run.finished" && finish.status).toBe("done");
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.at(-1)?.text).toBe("Finished without the routine cap.");
   });
 
   it("keeps the daily limit soft unless the hard stop switch is on", async () => {
@@ -322,6 +334,37 @@ describe("unattended safety ceilings", () => {
     const events = await s.stub.listEvents(s.botId, 0);
     expect(events.some((event) => event.type === "run.blocked" && event.blocked.reason === "daily_limit")).toBe(true);
   });
+  it("stops an active run when it crosses the daily hard stop", async () => {
+    const s = await setupBot("hard-stop-cross");
+    const before = await s.hub.getDailyLimitStatus();
+    const limit = before.used + 100;
+    await s.hub.saveUsageSettings({
+      dailyLimit: { kind: "tokens", amount: limit },
+      hardStop: true,
+    });
+    await s.stub.scriptTurns([
+      {
+        kind: "toolCall",
+        name: "current_time",
+        args: {},
+        id: "call_cross_limit",
+        usage: { input: 120, output: 0 },
+      },
+      { kind: "text", text: "This answer must not appear." },
+    ]);
+    const result = await send(s, "Cross the daily limit");
+    expect(result.accepted).toBe(true);
+    if (!result.accepted) return;
+    const finish = await waitFinished(s, result.run.id);
+    expect(finish.type === "run.finished" && finish.status).toBe("failed");
+    const text = finish.type === "run.finished" ? finish.text ?? "" : "";
+    expect(text).toContain("daily token limit");
+    expect(text).toContain("hard stop");
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.map((message) => message.role)).toEqual(["user"]);
+    expect(history.messages[0]?.outcome?.text).toContain("hard stop");
+  });
+
   it("saves per-bot safety settings through the bot API", async () => {
     const s = await setupBot("api-limits");
     const response = await handleApi(
@@ -406,6 +449,89 @@ describe("transient model retries", () => {
     const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
     expect(history.messages.map((message) => message.role)).toEqual(["user"]);
     expect(history.messages.at(-1)?.outcome?.text).toContain("model");
+  });
+  it("does not retry a non-retryable 401", async () => {
+    const s = await setupBot("retry-401");
+    await s.stub.scriptTurns([
+      { kind: "error", message: "401 invalid api key" },
+      { kind: "text", text: "This answer must not appear." },
+    ]);
+    const result = await send(s, "Use a bad key");
+    expect(result.accepted).toBe(true);
+    if (!result.accepted) return;
+    const finish = await waitFinished(s, result.run.id, 3000);
+    expect(finish.type === "run.finished" && finish.status).toBe("failed");
+    const events = await s.stub.listEvents(s.botId, 0);
+    expect(events.some((event) => event.type === "run.retrying")).toBe(false);
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.map((message) => message.role)).toEqual(["user"]);
+    expect(history.messages[0]?.outcome?.text).toContain("rejected the key");
+  });
+
+  it("stops a run during retry backoff without producing an answer", async () => {
+    const s = await setupBot("stop-retry");
+    await s.stub.scriptTurns([
+      { kind: "error", message: "429 Too Many Requests: rate limit exceeded" },
+      { kind: "text", text: "This answer must not appear." },
+    ]);
+    const result = await send(s, "Stop while retrying");
+    expect(result.accepted).toBe(true);
+    if (!result.accepted) return;
+    await waitUntil(async () =>
+      (await s.stub.listEvents(s.botId, 0)).some(
+        (event) =>
+          event.type === "run.retrying" && event.runId === result.run.id && event.retrying,
+      ),
+    );
+    await s.stub.stop(s.botId, s.sessionId);
+    const finish = await waitFinished(s, result.run.id, 5000);
+    expect(finish.type === "run.finished" && finish.status).toBe("stopped");
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.map((message) => message.role)).toEqual(["user"]);
+  });
+
+  it("replaces partial streamed text after a retry so the answer appears once", async () => {
+    const s = await setupBot("retry-partial");
+    const response = await s.rawStub.fetch(
+      new Request("https://bot.test/api/bots/x/events", {
+        headers: { upgrade: "websocket" },
+      }),
+    );
+    const socket = response.webSocket!;
+    socket.accept();
+    const received: ApiEvent[] = [];
+    socket.addEventListener("message", (event) => {
+      received.push(JSON.parse(String(event.data)) as ApiEvent);
+    });
+    await s.stub.scriptTurns([
+      { kind: "error", message: "429 Too Many Requests: rate limit", text: "Partial draft." },
+      { kind: "text", text: "Final answer once." },
+    ]);
+    const result = await send(s, "Retry after partial");
+    expect(result.accepted).toBe(true);
+    if (!result.accepted) return;
+    const finish = await waitFinished(s, result.run.id, 12_000);
+    expect(finish.type === "run.finished" && finish.status).toBe("done");
+    let streamed = "";
+    let sawReplace = false;
+    for (const event of received) {
+      if (event.type !== "run.delta" || event.runId !== result.run.id) continue;
+      if (event.replace) {
+        sawReplace = true;
+        streamed = event.text;
+      } else {
+        streamed += event.text;
+      }
+    }
+    expect(sawReplace).toBe(true);
+    expect(streamed).toBe("Final answer once.");
+    expect(streamed).not.toContain("Partial draft.");
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.map((message) => message.text)).toEqual([
+      "Retry after partial",
+      "Final answer once.",
+    ]);
+    socket.close();
   });
 });
 

@@ -101,6 +101,9 @@ const PAIRING_ATTEMPTS_KEY = "__pairing_attempts";
 const MAX_PAIRING_FAILURES = 10;
 const PAIRING_ATTEMPT_WINDOW_MS = 10 * 60 * 1000;
 const DEADLINE_GRACE_MS = 10_000;
+const MAX_MACHINE_RESULT_BYTES = 64 * 1024;
+const MACHINE_CALL_RETENTION_MS = 24 * 60 * 60 * 1000;
+const RUN_NOTIFICATION_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const NODE_HANDSHAKE_TIMEOUT_MS = 15_000;
 export const MAX_UNAUTHENTICATED_NODE_SOCKETS = 8;
 
@@ -130,6 +133,7 @@ interface PendingCall {
   connectionId: string;
   async: boolean;
   resolve: (result: MachineCallResult) => void;
+  deadlineAt?: number;
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -171,6 +175,7 @@ export class HubDO extends DurableObject<Env> {
   private readonly push: PushService;
   private readonly runTokens: RunTokenService;
   private testNowOverride: number | null = null;
+  private machineDeadlineGraceMs = DEADLINE_GRACE_MS;
   private readonly pendingCalls = new Map<string, PendingCall>();
   private schemaInfo: InitializeSchemaResult = {
     version: 0,
@@ -208,6 +213,8 @@ export class HubDO extends DurableObject<Env> {
       this.schemaInfo = initializeSchema(ctx.storage.sql, { transactionSync });
       this.store.purgeDeletedMemories(this.now() - MEMORY_RETENTION_MS);
       this.store.purgeRoutineHistory(this.now() - MEMORY_RETENTION_MS);
+      this.pruneMachineCalls();
+      this.restorePendingCalls();
       this.push.resumePending();
       await this.refreshAlarm();
     });
@@ -229,9 +236,16 @@ export class HubDO extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    this.restorePendingCalls();
     await this.routines.alarm();
     this.expireUnauthenticatedNodeSockets();
+    this.pruneMachineCalls();
     await this.refreshAlarm();
+  }
+
+  setMachineDeadlineGraceForTests(ms: number | null): void {
+    this.machineDeadlineGraceMs =
+      typeof ms === "number" && Number.isFinite(ms) && ms >= 0 ? ms : DEADLINE_GRACE_MS;
   }
 
   private isUnauthenticatedNodeSocket(att: NodeWsAttachment): boolean {
@@ -283,10 +297,20 @@ export class HubDO extends DurableObject<Env> {
    * node handshake deadline. This lets the Hub hibernate between alarms and
    * avoids in-memory timers that would keep it awake.
    */
+  private nextMachineCallDeadline(): number | null {
+    const row = this.ctx.storage.sql
+      .exec<{ at: number | null }>(
+        "SELECT MIN(deadline_at) AS at FROM machine_calls WHERE status = 'dispatching' AND deadline_at IS NOT NULL",
+      )
+      .toArray()[0];
+    return typeof row?.at === "number" ? row.at : null;
+  }
+
   private async refreshAlarm(): Promise<void> {
     const routineAt = this.routines.nextAlarmAt();
     const handshakeAt = this.nextUnauthenticatedDeadline();
-    const candidates = [routineAt, handshakeAt].filter(
+    const machineAt = this.nextMachineCallDeadline();
+    const candidates = [routineAt, handshakeAt, machineAt].filter(
       (value): value is number => value !== null,
     );
     if (candidates.length === 0) {
@@ -1644,17 +1668,136 @@ export class HubDO extends DurableObject<Env> {
     return this.toMachineInfo(machine);
   }
 
-  private notifyAsyncResult(botId: string, callId: string, result: MachineCallResult): void {
+  private notifyAsyncResult(botId: string, callId: string): void {
     try {
       const stub = this.env.BOT.get(this.env.BOT.idFromName(botId)) as unknown as {
-        deliverAsyncJob(callId: string, resultJson: string): Promise<string>;
+        deliverAsyncJob(callId: string): Promise<string>;
       };
-      this.ctx.waitUntil(
-        stub.deliverAsyncJob(callId, JSON.stringify(result)).catch(() => undefined),
-      );
+      this.ctx.waitUntil(stub.deliverAsyncJob(callId).catch(() => undefined));
     } catch {
       // The Bot DO pulls the stored result on its next start if a signal is lost.
     }
+  }
+
+  private capResultForStorage(result: MachineCallResult): MachineCallResult {
+    const encoder = new TextEncoder();
+    const limit = MAX_MACHINE_RESULT_BYTES;
+    if (encoder.encode(JSON.stringify(result)).length <= limit) return result;
+    const fallback: MachineCallResult = result.ok
+      ? {
+          ok: true,
+          machineId: result.machineId,
+          callId: result.callId,
+          status: "too_large",
+          ms: result.ms,
+        }
+      : {
+          ok: false,
+          machineId: result.machineId,
+          callId: result.callId,
+          code: result.code,
+          error: "Result was too large to store (over 64 KiB).",
+        };
+    if (!result.ok || !result.mcp) return fallback;
+    try {
+      const mcp = result.mcp;
+      const rawResult = mcp.result as unknown;
+      if (!rawResult || typeof rawResult !== "object" || Array.isArray(rawResult)) {
+        return fallback;
+      }
+      const record = rawResult as Record<string, unknown>;
+      const content = Array.isArray(record.content) ? record.content : null;
+      if (!content) return fallback;
+      const texts: string[] = [];
+      for (const block of content) {
+        if (!block || typeof block !== "object") continue;
+        const item = block as Record<string, unknown>;
+        if (item.type === "text" && typeof item.text === "string") {
+          texts.push(item.text);
+        } else if (item.type === "image") {
+          texts.push("[image omitted: result exceeded the 64 KiB storage limit]");
+        }
+      }
+      const base: MachineCallResult = {
+        ...result,
+        mcp: { ...mcp, result: { ...record, content: [] } } as unknown as MachineJsonRpcResponse,
+      };
+      const baseBytes = encoder.encode(JSON.stringify(base)).length;
+      const budget = Math.max(0, limit - baseBytes - 128);
+      const marker = "\n[Output truncated to fit the 64 KiB result limit.]";
+      let bounded = `${texts.join("\n")}${marker}`;
+      while (encoder.encode(bounded).length > budget && bounded.length > marker.length) {
+        const ratio = budget / encoder.encode(bounded).length;
+        const nextLength = Math.max(0, Math.floor(bounded.length * ratio * 0.9) - marker.length);
+        if (nextLength <= 0) {
+          bounded = marker.trim();
+          break;
+        }
+        bounded = `${bounded.slice(0, nextLength)}${marker}`;
+      }
+      const capped: MachineCallResult = {
+        ...result,
+        mcp: {
+          ...mcp,
+          result: { ...record, content: [{ type: "text", text: bounded }] },
+        } as unknown as MachineJsonRpcResponse,
+      };
+      return encoder.encode(JSON.stringify(capped)).length <= limit ? capped : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  private storeResultJson(result: MachineCallResult): string {
+    return JSON.stringify(this.capResultForStorage(result));
+  }
+
+  private failureResult(
+    machineId: string,
+    callId: string,
+    code: "unknown" | "timeout",
+    error: string,
+  ): MachineCallResult {
+    return { ok: false, machineId, callId, code, error };
+  }
+
+  private hasSocketConnection(connectionId: string): boolean {
+    for (const ws of this.ctx.getWebSockets("node")) {
+      if (ws.readyState !== 1) continue;
+      const att = this.getAttachment(ws);
+      if (att.stage === "authenticated" && att.connectionId === connectionId) return true;
+    }
+    return false;
+  }
+
+  private schedulePendingTimer(pending: PendingCall): void {
+    if (pending.timer) clearTimeout(pending.timer);
+    if (pending.deadlineAt === undefined) return;
+    const delay = Math.max(0, pending.deadlineAt - Date.now());
+    pending.timer = setTimeout(() => this.expirePendingCall(pending), delay);
+  }
+
+  private expirePendingCall(pending: PendingCall): void {
+    if (this.pendingCalls.get(pending.callId) !== pending) return;
+    if (pending.timer) clearTimeout(pending.timer);
+    this.pendingCalls.delete(pending.callId);
+    const live = this.findOnlineSocket(pending.machineId);
+    if (live) {
+      const cancel: CancelFrame = { t: "cancel", m: pending.machineId, id: pending.callId };
+      try {
+        live.ws.send(serializeFrame(cancel));
+      } catch {
+        // Socket may be closing.
+      }
+    }
+    const result = this.finishFailedPending(
+      pending,
+      "timeout",
+      "call deadline exceeded",
+      "timeout",
+    );
+    pending.resolve(result);
+    void this.refreshAlarm().catch(() => undefined);
   }
 
   private finishFailedPending(
@@ -1663,64 +1806,164 @@ export class HubDO extends DurableObject<Env> {
     error: string,
     status = "unknown",
   ): MachineCallResult {
-    const result: MachineCallResult = {
-      ok: false,
-      machineId: pending.machineId,
-      callId: pending.callId,
-      code,
-      error,
-    };
+    const result = this.failureResult(pending.machineId, pending.callId, code, error);
+    const stored = pending.async ? this.storeResultJson(result) : null;
     this.ctx.storage.sql.exec(
       "UPDATE machine_calls SET status = ?, result_json = ?, updated_at = ? WHERE call_id = ? AND status = 'dispatching'",
       status,
-      pending.async ? JSON.stringify(result) : null,
+      stored,
       Date.now(),
       pending.callId,
     );
-    if (pending.async) this.notifyAsyncResult(pending.botId, pending.callId, result);
+    if (pending.async) this.notifyAsyncResult(pending.botId, pending.callId);
     return result;
   }
 
+  private failStaleMachineRows(
+    column: "connection_id" | "machine_id",
+    value: string,
+    error: string,
+    handled: ReadonlySet<string>,
+  ): void {
+    const rows = this.ctx.storage.sql
+      .exec<{
+        call_id: string;
+        machine_id: string;
+        bot_id: string;
+        async: number;
+      }>(
+        `SELECT call_id, machine_id, bot_id, async FROM machine_calls
+         WHERE ${column} = ? AND status = 'dispatching'`,
+        value,
+      )
+      .toArray();
+    for (const row of rows) {
+      if (handled.has(row.call_id)) continue;
+      const result = this.failureResult(row.machine_id, row.call_id, "unknown", error);
+      const stored = row.async === 1 ? this.storeResultJson(result) : null;
+      this.ctx.storage.sql.exec(
+        "UPDATE machine_calls SET status = 'unknown', result_json = ?, updated_at = ? WHERE call_id = ? AND status = 'dispatching'",
+        stored,
+        Date.now(),
+        row.call_id,
+      );
+      if (row.async === 1) this.notifyAsyncResult(row.bot_id, row.call_id);
+    }
+  }
+
   private failPendingCallsForConnection(connectionId: string, error: string): void {
-    const now = Date.now();
+    const handled = new Set<string>();
     for (const [callId, pending] of [...this.pendingCalls.entries()]) {
       if (pending.connectionId !== connectionId) {
         continue;
       }
-      if (pending.timer) {
-        clearTimeout(pending.timer);
-      }
+      if (pending.timer) clearTimeout(pending.timer);
       this.pendingCalls.delete(callId);
       const result = this.finishFailedPending(pending, "unknown", error);
       pending.resolve(result);
+      handled.add(callId);
     }
-    // Rows left dispatching without an in-memory pending entry (for example
-    // before a Hub restart) are marked unknown as before.
-    this.ctx.storage.sql.exec(
-      "UPDATE machine_calls SET status = 'unknown', updated_at = ? WHERE connection_id = ? AND status = 'dispatching'",
-      now,
-      connectionId,
-    );
+    this.failStaleMachineRows("connection_id", connectionId, error, handled);
   }
 
   private failPendingCallsForMachine(machineId: string, error: string): void {
-    const now = Date.now();
+    const handled = new Set<string>();
     for (const [callId, pending] of [...this.pendingCalls.entries()]) {
       if (pending.machineId !== machineId) {
         continue;
       }
-      if (pending.timer) {
-        clearTimeout(pending.timer);
-      }
+      if (pending.timer) clearTimeout(pending.timer);
       this.pendingCalls.delete(callId);
       const result = this.finishFailedPending(pending, "unknown", error);
       pending.resolve(result);
+      handled.add(callId);
     }
-    this.ctx.storage.sql.exec(
-      "UPDATE machine_calls SET status = 'unknown', updated_at = ? WHERE machine_id = ? AND status = 'dispatching'",
-      now,
-      machineId,
-    );
+    this.failStaleMachineRows("machine_id", machineId, error, handled);
+  }
+
+  /**
+   * Rebuilds in-memory deadlines from machine_calls after a Hub restart,
+   * hibernation or alarm. Expired rows get a stored failure and a Bot wake;
+   * rows on dead connections fail immediately instead of waiting forever.
+   */
+  private restorePendingCalls(): void {
+    const now = Date.now();
+    const rows = this.ctx.storage.sql
+      .exec<{
+        call_id: string;
+        machine_id: string;
+        connection_id: string;
+        bot_id: string;
+        async: number;
+        deadline_at: number | null;
+      }>(
+        `SELECT call_id, machine_id, connection_id, bot_id, async, deadline_at
+         FROM machine_calls WHERE status = 'dispatching' ORDER BY created_at ASC`,
+      )
+      .toArray();
+    for (const row of rows) {
+      const existing = this.pendingCalls.get(row.call_id);
+      const deadlineAt =
+        typeof row.deadline_at === "number" ? row.deadline_at : undefined;
+      if (existing) {
+        if (existing.deadlineAt !== deadlineAt) {
+          existing.deadlineAt = deadlineAt;
+          this.schedulePendingTimer(existing);
+        } else if (deadlineAt !== undefined && now < deadlineAt && !existing.timer) {
+          this.schedulePendingTimer(existing);
+        }
+        if (deadlineAt !== undefined && now >= deadlineAt) {
+          this.expirePendingCall(existing);
+        }
+        continue;
+      }
+      if (!this.hasSocketConnection(row.connection_id)) {
+        const result = this.failureResult(
+          row.machine_id,
+          row.call_id,
+          "unknown",
+          "machine connection was lost while the call was in flight",
+        );
+        const stored = row.async === 1 ? this.storeResultJson(result) : null;
+        this.ctx.storage.sql.exec(
+          "UPDATE machine_calls SET status = 'unknown', result_json = ?, updated_at = ? WHERE call_id = ? AND status = 'dispatching'",
+          stored,
+          now,
+          row.call_id,
+        );
+        if (row.async === 1) {
+          this.notifyAsyncResult(row.bot_id, row.call_id);
+        }
+        continue;
+      }
+      const pending: PendingCall = {
+        callId: row.call_id,
+        machineId: row.machine_id,
+        botId: row.bot_id,
+        connectionId: row.connection_id,
+        async: row.async === 1,
+        deadlineAt,
+        resolve: () => undefined,
+      };
+      this.pendingCalls.set(row.call_id, pending);
+      if (deadlineAt !== undefined) {
+        if (now >= deadlineAt) this.expirePendingCall(pending);
+        else this.schedulePendingTimer(pending);
+      }
+    }
+  }
+
+  private pruneMachineCalls(): void {
+    try {
+      const cutoff = Date.now() - MACHINE_CALL_RETENTION_MS;
+      this.ctx.storage.sql.exec(
+        "DELETE FROM machine_calls WHERE status <> 'dispatching' AND updated_at < ?",
+        cutoff,
+      );
+      this.store.pruneRunOutcomeNotifications(Date.now() - RUN_NOTIFICATION_RETENTION_MS);
+    } catch {
+      // Cleanup is best effort.
+    }
   }
 
   async callMachine(input: MachineCallInput): Promise<MachineCallResult> {
@@ -1737,11 +1980,10 @@ export class HubDO extends DurableObject<Env> {
     const row = this.ctx.storage.sql
       .exec<{
         machine_id: string;
-        bot_id: string;
         status: string;
         result_json: string | null;
       }>(
-        "SELECT machine_id, bot_id, status, result_json FROM machine_calls WHERE call_id = ?",
+        "SELECT machine_id, status, result_json FROM machine_calls WHERE call_id = ?",
         callId,
       )
       .toArray()[0];
@@ -1754,13 +1996,21 @@ export class HubDO extends DurableObject<Env> {
       }
     }
     if (row.status === "dispatching") return null;
-    return {
-      ok: false,
-      machineId: row.machine_id,
+    return this.failureResult(
+      row.machine_id,
       callId,
-      code: row.status === "timeout" ? "timeout" : "unknown",
-      error: row.status === "timeout" ? "call deadline exceeded" : "result unavailable",
-    };
+      row.status === "timeout" ? "timeout" : "unknown",
+      row.status === "timeout" ? "call deadline exceeded" : "result unavailable",
+    );
+  }
+
+  /** Clears the result body once the Bot DO has consumed it. */
+  async ackMachineCallResult(callId: string): Promise<void> {
+    this.ctx.storage.sql.exec(
+      "UPDATE machine_calls SET result_json = NULL, updated_at = ? WHERE call_id = ?",
+      Date.now(),
+      callId,
+    );
   }
 
   private async startMachineCall(
@@ -1777,13 +2027,7 @@ export class HubDO extends DurableObject<Env> {
       (input.deadlineMs !== undefined &&
         (!Number.isFinite(input.deadlineMs) || input.deadlineMs <= 0))
     ) {
-      return {
-        ok: false,
-        machineId,
-        callId,
-        code: "invalid_call",
-        error: "invalid call input",
-      };
+      return { ok: false, machineId, callId, code: "invalid_call", error: "invalid call input" };
     }
     if (this.pendingCalls.has(callId)) {
       return {
@@ -1837,6 +2081,8 @@ export class HubDO extends DurableObject<Env> {
     }
 
     const deadlineMs = input.deadlineMs !== undefined ? Math.floor(input.deadlineMs) : undefined;
+    const deadlineAt =
+      deadlineMs !== undefined ? now + deadlineMs + this.machineDeadlineGraceMs : null;
     const botName = this.store.getBot(botId)?.name;
     const callFrame: CallFrame = {
       t: "call",
@@ -1856,8 +2102,8 @@ export class HubDO extends DurableObject<Env> {
     this.ctx.storage.sql.exec(
       `INSERT INTO machine_calls
          (call_id, machine_id, connection_id, bot_id, origin, tool_name, status, async,
-          result_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'dispatching', ?, NULL, ?, ?)
+          result_json, deadline_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'dispatching', ?, NULL, ?, ?, ?)
        ON CONFLICT(call_id) DO UPDATE SET
          machine_id = excluded.machine_id,
          connection_id = excluded.connection_id,
@@ -1867,6 +2113,7 @@ export class HubDO extends DurableObject<Env> {
          status = 'dispatching',
          async = excluded.async,
          result_json = NULL,
+         deadline_at = excluded.deadline_at,
          created_at = excluded.created_at,
          updated_at = excluded.updated_at`,
       callId,
@@ -1876,6 +2123,7 @@ export class HubDO extends DurableObject<Env> {
       origin,
       tool,
       asyncJob ? 1 : 0,
+      deadlineAt,
       now,
       now,
     );
@@ -1890,57 +2138,32 @@ export class HubDO extends DurableObject<Env> {
       botId,
       connectionId: socket.att.connectionId,
       async: asyncJob,
+      deadlineAt: deadlineAt ?? undefined,
       resolve: resolveCall,
     };
-    if (deadlineMs !== undefined) {
-      pending.timer = setTimeout(() => {
-        const current = this.pendingCalls.get(callId);
-        if (!current) {
-          return;
-        }
-        this.pendingCalls.delete(callId);
-        const live = this.findOnlineSocket(machineId);
-        if (live) {
-          const cancel: CancelFrame = { t: "cancel", m: machineId, id: callId };
-          try {
-            live.ws.send(serializeFrame(cancel));
-          } catch {
-            // Socket may be closing.
-          }
-        }
-        const result = this.finishFailedPending(
-          current,
-          "timeout",
-          "call deadline exceeded",
-          "timeout",
-        );
-        current.resolve(result);
-      }, deadlineMs + DEADLINE_GRACE_MS);
-    }
     this.pendingCalls.set(callId, pending);
+    if (deadlineAt !== null) this.schedulePendingTimer(pending);
 
     try {
       socket.ws.send(serializeFrame(callFrame));
     } catch {
-      if (pending.timer) {
-        clearTimeout(pending.timer);
-      }
+      if (pending.timer) clearTimeout(pending.timer);
       this.pendingCalls.delete(callId);
-      const failure: MachineCallResult = {
-        ok: false,
+      const failure = this.failureResult(
         machineId,
         callId,
-        code: "unknown",
-        error: "failed to send call to machine",
-      };
+        "unknown",
+        "failed to send call to machine",
+      );
       this.ctx.storage.sql.exec(
-        "UPDATE machine_calls SET status = 'unknown', result_json = ?, updated_at = ? WHERE call_id = ? AND status = 'dispatching'",
-        asyncJob ? JSON.stringify(failure) : null,
+        "UPDATE machine_calls SET status = 'unknown', result_json = NULL, updated_at = ? WHERE call_id = ? AND status = 'dispatching'",
         Date.now(),
         callId,
       );
+      void this.refreshAlarm().catch(() => undefined);
       return failure;
     }
+    void this.refreshAlarm().catch(() => undefined);
     if (asyncJob) return { ok: true, machineId, callId };
     return promise;
   }
@@ -2161,11 +2384,12 @@ export class HubDO extends DurableObject<Env> {
             : {}),
           ...(resultFrame.error !== undefined ? { error: resultFrame.error } : {}),
         };
+        const deliverable = row.async === 1 ? this.capResultForStorage(result) : result;
         if (row.async === 1) {
           this.ctx.storage.sql.exec(
             "UPDATE machine_calls SET status = ?, result_json = ?, updated_at = ? WHERE call_id = ?",
             frame.status,
-            JSON.stringify(result),
+            JSON.stringify(deliverable),
             now,
             frame.id,
           );
@@ -2183,11 +2407,12 @@ export class HubDO extends DurableObject<Env> {
             clearTimeout(pending.timer);
           }
           this.pendingCalls.delete(frame.id);
-          pending.resolve(result);
+          pending.resolve(deliverable);
         }
         if (row.async === 1) {
-          this.notifyAsyncResult(row.bot_id, frame.id, result);
+          this.notifyAsyncResult(row.bot_id, frame.id);
         }
+        void this.refreshAlarm().catch(() => undefined);
         return;
       }
       case "hello":

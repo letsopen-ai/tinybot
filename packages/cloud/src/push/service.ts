@@ -90,6 +90,11 @@ interface PushStoreView {
     at?: number,
   ): void;
   failStalePushDeliveries(at?: number): number;
+  claimRunOutcomeNotification(
+    runId: string,
+    outcome: "finished" | "failed" | "ceiling",
+    at?: number,
+  ): boolean;
 }
 
 export interface PushServiceDeps {
@@ -404,6 +409,9 @@ export class PushService {
       if (subscriptions.length === 0) return;
       const bot = this.deps.store.getBot(input.botId);
       if (!bot) return;
+      if (!this.deps.store.claimRunOutcomeNotification(input.runId, input.outcome, this.deps.now())) {
+        return;
+      }
       const payload = JSON.stringify(runOutcomePushPayload(bot, input));
       this.deps.waitUntil(this.dispatchRunOutcome(subscriptions, payload).catch(() => undefined));
     } catch {

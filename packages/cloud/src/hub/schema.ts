@@ -44,6 +44,7 @@ export const SCHEMA_TABLES = [
   "hub_settings",
   "push_subscriptions",
   "push_deliveries",
+  "push_run_notifications",
   "schema_migrations",
 ] as const;
 
@@ -831,6 +832,18 @@ export function initializeSchema(
       );
       sql.exec("ALTER TABLE machine_calls ADD COLUMN async INTEGER NOT NULL DEFAULT 0");
       sql.exec("ALTER TABLE machine_calls ADD COLUMN result_json TEXT");
+      sql.exec("ALTER TABLE machine_calls ADD COLUMN deadline_at INTEGER");
+      sql.exec(
+        "CREATE INDEX IF NOT EXISTS idx_machine_calls_status_deadline ON machine_calls (status, deadline_at)",
+      );
+      sql.exec(`
+        CREATE TABLE IF NOT EXISTS push_run_notifications (
+          run_id     TEXT NOT NULL,
+          outcome    TEXT NOT NULL CHECK (outcome IN ('finished', 'failed', 'ceiling')),
+          created_at INTEGER NOT NULL,
+          PRIMARY KEY (run_id, outcome)
+        );
+      `);
       recordMigration(15, "unattended_safety");
     });
   }
