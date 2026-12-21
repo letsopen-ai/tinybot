@@ -1901,7 +1901,22 @@ input[type="checkbox"] {
     font-size: 23px;
   }
   .content {
-    padding: 0 18px 24px;
+    padding: 0 18px calc(24px + env(safe-area-inset-bottom, 0px));
+  }
+  .soulPreview {
+    padding: 12px;
+  }
+  .soulPreview .stamp {
+    width: 56px;
+    height: 56px;
+    margin-bottom: 6px;
+    border-radius: 18px;
+  }
+  .soulPreview h2 {
+    font-size: 1.3em;
+  }
+  .content label textarea.soulEditor {
+    min-height: 96px;
   }
   .tabs button {
     padding: 0 10px;
