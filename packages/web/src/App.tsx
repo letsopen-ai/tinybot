@@ -125,7 +125,14 @@ function AppGate() {
   if (state.mode === "live") {
     if (state.auth === "loading" || state.auth === "error") return <BootScreen />;
     if (state.auth === "signin") return <SignInPage />;
-    if (state.bots.length === 0) return <OnboardingScreen />;
+    if (state.bots.length === 0) {
+      return (
+        <>
+          <OnboardingScreen />
+          <ModalHost />
+        </>
+      );
+    }
   }
   return <AppView />;
 }
