@@ -1125,6 +1125,47 @@ export async function handleApi(
           return json({ connection: describeConnection(updated) }, 409);
         }
       }
+      if (parts.length === 6 && parts[4] === "device" && kind === "chatgpt_legacy") {
+        const action = parts[5];
+        if (action === "start") {
+          if (method !== "POST") {
+            return json(errorBody("method_not_allowed", "method not allowed"), 405);
+          }
+          if (!env.CONNECTOR_MASTER_KEY) {
+            return json(
+              errorBody(
+                "connector_master_key_missing",
+                "CONNECTOR_MASTER_KEY is required to encrypt ChatGPT tokens",
+              ),
+              400,
+            );
+          }
+          try {
+            return json(await hub.startChatGptDeviceLogin());
+          } catch (error) {
+            const raw = error instanceof Error ? error.message : "";
+            const message =
+              raw.length <= 240 &&
+              /^(Could not |OpenAI |ChatGPT |Device-code |CONNECTOR_MASTER_KEY)/.test(raw)
+                ? raw
+                : "Could not start ChatGPT sign-in. Try again.";
+            return json(errorBody("chatgpt_device_unavailable", message), 502);
+          }
+        }
+        if (action === "status") {
+          if (method !== "GET") {
+            return json(errorBody("method_not_allowed", "method not allowed"), 405);
+          }
+          return json(await hub.getChatGptDeviceLoginStatus());
+        }
+        if (action === "cancel") {
+          if (method !== "POST") {
+            return json(errorBody("method_not_allowed", "method not allowed"), 405);
+          }
+          return json(await hub.cancelChatGptDeviceLogin());
+        }
+        return json(errorBody("not_found", "not found"), 404);
+      }
     }
 
     return json(errorBody("not_found", "not found"), 404);

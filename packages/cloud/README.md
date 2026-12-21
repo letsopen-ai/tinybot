@@ -74,6 +74,9 @@ All bodies are JSON. Errors are `{ "error": { "code", "message" } }`.
 | `GET /api/model/connections` | The three connections and their status |
 | `PUT /api/model/connections/:id` | Configure `ai_gateway`, `chatgpt_legacy`, or `custom_openai` |
 | `POST /api/model/connections/chatgpt_legacy/refresh` | Refresh an encrypted ChatGPT token |
+| `POST /api/model/connections/chatgpt_legacy/device/start` | Start ChatGPT device-code sign-in; returns `{ status: "pending", userCode, verificationUri, expiresAt, intervalSeconds }` (never the device code or tokens) |
+| `GET /api/model/connections/chatgpt_legacy/device/status` | Poll device sign-in state: `pending`, `connected` (with the normal connection descriptor), `expired`, `failed`, or `not_started` |
+| `POST /api/model/connections/chatgpt_legacy/device/cancel` | Cancel the pending device sign-in and clear its stored provider code |
 | `DELETE /api/model/connections/:id` | Disconnect and clear the stored secret |
 
 A refused send keeps the draft and starts no run, memory write, or tool call.
@@ -92,9 +95,30 @@ automatic fallback.
    IDs, through the `AI` binding and `env.AI.run`.
 2. **Custom OpenAI-compatible API** — HTTPS `baseUrl`, `modelId`, and the
    Worker secret `CUSTOM_API_KEY`. Keys are never stored in Hub SQLite.
-3. **ChatGPT legacy token** — OAuth tokens encrypted with
-   `CONNECTOR_MASTER_KEY`, refresh in the API, and an explicit `expired` state
-   that requires reconnecting.
+3. **ChatGPT (device-code sign-in)** — the web UI starts the same OAuth
+   device-code channel Codex CLI uses (`codex login --device-auth`):
+   `https://auth.openai.com/api/accounts/deviceauth/usercode` and
+   `/deviceauth/token`, with token exchange at
+   `https://auth.openai.com/oauth/token` and redirect URI
+   `https://auth.openai.com/deviceauth/callback`. The public Codex client
+   metadata lives at `https://chatgpt.com/oauth/codex/client.json`; the
+   usercode endpoint currently requires the Codex app client ID
+   `app_EMoamEEZ73f0CkXaXp7hrann`. The Hub persists one pending login in
+   `chatgpt_device_login` (generation, user code, interval, expiry, status)
+   and polls from the Hub Durable Object alarm, honoring `interval` and
+   `slow_down` and stopping on expiry, completion, failure, or cancellation.
+   Starting a new login replaces the old one. On authorization the Worker
+   exchanges the returned code, parses `account_id` and expiry from the token
+   response/JWT claims when needed, encrypts the `ChatGptSecret` with
+   `CONNECTOR_MASTER_KEY`, and stores it through the existing
+   `chatgpt_legacy` connection path. Tokens, device codes, and provider error
+   bodies never reach the browser or logs; refresh remains
+   `POST /api/model/connections/chatgpt_legacy/refresh` and an explicit
+   `expired` state still requires reconnecting. The raw-token
+   `PUT /api/model/connections/chatgpt_legacy` remains only as a legacy
+   fallback and is no longer exposed by the web UI; the web screen shows a
+   one-time code, a link to the verification page, waiting/connected/expired/
+   failed states, and a retry button.
 
 ## Remote connectors and approvals
 

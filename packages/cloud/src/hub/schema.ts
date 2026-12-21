@@ -29,6 +29,7 @@ export const SCHEMA_TABLES = [
   "machine_notes",
   "machine_usage_marks",
   "model_connections",
+  "chatgpt_device_login",
   "connectors",
   "connector_tools",
   "bot_connectors",
@@ -845,6 +846,30 @@ export function initializeSchema(
         );
       `);
       recordMigration(15, "unattended_safety");
+    });
+  }
+
+  // v16: single pending ChatGPT device-code sign-in. Only the provider's
+  // device_auth_id/user_code and poll schedule are stored (never OAuth
+  // tokens); tokens stay encrypted in model_connections.encrypted_secret.
+  if (!applied.has(16)) {
+    transaction(() => {
+      sql.exec(`
+        CREATE TABLE IF NOT EXISTS chatgpt_device_login (
+          id               INTEGER PRIMARY KEY CHECK (id = 1),
+          generation       INTEGER NOT NULL,
+          status           TEXT NOT NULL
+                           CHECK (status IN ('pending', 'connected', 'expired', 'failed', 'cancelled')),
+          device_auth_id   TEXT NOT NULL DEFAULT '',
+          user_code        TEXT NOT NULL DEFAULT '',
+          verification_uri TEXT NOT NULL DEFAULT '',
+          interval_ms      INTEGER NOT NULL DEFAULT 5000,
+          expires_at       INTEGER NOT NULL,
+          message          TEXT,
+          updated_at       INTEGER NOT NULL
+        );
+      `);
+      recordMigration(16, "chatgpt_device_login");
     });
   }
 

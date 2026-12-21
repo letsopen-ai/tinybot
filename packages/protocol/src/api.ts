@@ -219,6 +219,27 @@ export interface ApiBotModel {
   connection: ApiConnection | null;
 }
 
+export type ApiChatGptDeviceLoginStatus =
+  | "pending"
+  | "connected"
+  | "expired"
+  | "failed"
+  | "not_started";
+
+/**
+ * Device-code sign-in state for the ChatGPT connection. Never includes the
+ * provider's device code, tokens, or other secrets.
+ */
+export interface ApiChatGptDeviceLogin {
+  status: ApiChatGptDeviceLoginStatus;
+  userCode?: string;
+  verificationUri?: string;
+  expiresAt?: number;
+  intervalSeconds?: number;
+  message?: string;
+  connection?: ApiConnection;
+}
+
 export const API_EVENT_TYPES = [
   "session.message",
   "run.started",

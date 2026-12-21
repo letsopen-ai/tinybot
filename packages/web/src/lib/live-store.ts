@@ -49,6 +49,7 @@ import type {
   ApiApproval,
   ApiApprovalDecision,
   ApiBot,
+  ApiChatGptDeviceLogin,
   ApiConnection,
   ApiConnector,
   ApiEvent,
@@ -519,6 +520,16 @@ export function createLiveStore(
 ): AppStore {
   const now = options.now ?? (() => Date.now());
   const storage = options.storage ?? (typeof localStorage !== "undefined" ? localStorage : null);
+
+  function applyChatGptDeviceResult(result: ApiChatGptDeviceLogin): ApiChatGptDeviceLogin {
+    if (result.status === "connected" && result.connection) {
+      const mapped = mapConnection(result.connection);
+      setState((draft) => {
+        draft.cloud = { ...draft.cloud, chatgpt: mapped };
+      });
+    }
+    return result;
+  }
 
   function readDrafts(): Record<string, string> {
     if (!storage) return {};
@@ -3040,6 +3051,47 @@ export function createLiveStore(
           if (handleAuthError(error)) return "Signed out.";
           return error instanceof Error ? error.message : "Could not refresh ChatGPT.";
         });
+    },
+
+    startChatGptDeviceLogin() {
+      return transport
+        .startChatGptDeviceLogin()
+        .then((result) => applyChatGptDeviceResult(result))
+        .catch((error) => {
+          if (handleAuthError(error)) {
+            return { status: "failed", message: "Signed out." } as ApiChatGptDeviceLogin;
+          }
+          return {
+            status: "failed",
+            message:
+              error instanceof Error ? error.message : "Could not start ChatGPT sign-in.",
+          } as ApiChatGptDeviceLogin;
+        });
+    },
+
+    pollChatGptDeviceLogin() {
+      return transport
+        .getChatGptDeviceLoginStatus()
+        .then((result) => applyChatGptDeviceResult(result))
+        .catch((error) => {
+          if (handleAuthError(error)) {
+            return { status: "failed", message: "Signed out." } as ApiChatGptDeviceLogin;
+          }
+          return {
+            status: "failed",
+            message:
+              error instanceof Error ? error.message : "Could not check ChatGPT sign-in.",
+          } as ApiChatGptDeviceLogin;
+        });
+    },
+
+    async cancelChatGptDeviceLogin() {
+      try {
+        const result = await transport.cancelChatGptDeviceLogin();
+        applyChatGptDeviceResult(result);
+      } catch (error) {
+        handleAuthError(error);
+      }
     },
 
     loadConnectors() {

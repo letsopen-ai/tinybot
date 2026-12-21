@@ -1,4 +1,5 @@
 import type {
+  ApiChatGptDeviceLogin,
   ApiCreateRoutineRequest,
   ApiUpdateRoutineRequest,
   ApiUsageSettingsPatch,
@@ -174,6 +175,9 @@ export interface AppActions {
     expiresAt?: number;
   }): Promise<string> | string;
   refreshChatGptConnection(): Promise<string> | string;
+  startChatGptDeviceLogin(): Promise<ApiChatGptDeviceLogin>;
+  pollChatGptDeviceLogin(): Promise<ApiChatGptDeviceLogin>;
+  cancelChatGptDeviceLogin(): Promise<void>;
   saveCustomConnection(baseUrl: string, modelId: string): Promise<string> | string;
   loadConnectors(): void;
   createConnector(input: {
@@ -1394,6 +1398,24 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
 
     refreshChatGptConnection() {
       return "";
+    },
+
+    startChatGptDeviceLogin() {
+      return Promise.resolve({
+        status: "pending" as const,
+        userCode: "ABCD-EFGH",
+        verificationUri: "https://auth.openai.com/codex/device",
+        expiresAt: Date.now() + 15 * 60 * 1000,
+        intervalSeconds: 5,
+      });
+    },
+
+    pollChatGptDeviceLogin() {
+      return Promise.resolve({ status: "not_started" as const });
+    },
+
+    cancelChatGptDeviceLogin() {
+      return Promise.resolve();
     },
 
     saveCustomConnection() {
