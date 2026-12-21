@@ -16,6 +16,7 @@ import type {
   ApiMessage,
   ApiPushConfig,
   ApiPushSubscription,
+  ApiProviderModelCatalog,
   ApiPushTestResult,
   ApiRoutine,
   ApiRun,
@@ -28,6 +29,7 @@ import type {
   ApiUsageSummary,
   ApiUsageTotals,
 } from "@tinybots/protocol";
+import { bundledProviderModelCatalog, type ApiProviderCatalogKind } from "@tinybots/protocol";
 import type {
   AuthenticationResponseJSON,
   PublicKeyCredentialCreationOptionsJSON,
@@ -55,6 +57,8 @@ const API_IDS: Record<string, { kind: ApiConnection["kind"]; label: string }> = 
   ai_gateway: { kind: "ai_gateway", label: "Cloudflare AI Gateway" },
   chatgpt_legacy: { kind: "chatgpt_legacy", label: "ChatGPT (Codex)" },
   custom_openai: { kind: "custom_openai", label: "Custom OpenAI-compatible API" },
+  opencode_go: { kind: "opencode_go", label: "OpenCode Go" },
+  openrouter: { kind: "openrouter", label: "OpenRouter" },
 };
 
 export class FakeLiveServer implements LiveTransport {
@@ -90,6 +94,24 @@ export class FakeLiveServer implements LiveTransport {
       label: "Custom OpenAI-compatible API",
       status: "not_configured",
       config: {},
+      hasSecret: false,
+      updatedAt: 1,
+    },
+    {
+      id: "opencode_go",
+      kind: "opencode_go",
+      label: "OpenCode Go",
+      status: "not_configured",
+      config: { modelId: "deepseek-v4.1-flash" },
+      hasSecret: false,
+      updatedAt: 1,
+    },
+    {
+      id: "openrouter",
+      kind: "openrouter",
+      label: "OpenRouter",
+      status: "not_configured",
+      config: { modelId: "deepseek/deepseek-v4.1-flash-1214" },
       hasSecret: false,
       updatedAt: 1,
     },
@@ -142,6 +164,8 @@ export class FakeLiveServer implements LiveTransport {
     failRemovePasskey: false,
     passkeyRemovalConflict: false,
     failChatGptDeviceStart: null as string | null,
+    failPutConnection: null as string | null,
+    providerCatalogs: {} as Partial<Record<ApiProviderCatalogKind, ApiProviderModelCatalog>>,
   };
 
   /** Runs before getHistory takes its snapshot, for ordering tests. */
@@ -583,6 +607,9 @@ export class FakeLiveServer implements LiveTransport {
   async putConnection(id: string, body: Record<string, unknown>): Promise<{ connection: ApiConnection }> {
     this.record("putConnection", id, body);
     this.requireAuth();
+    if (this.config.failPutConnection) {
+      throw new LiveApiError(400, "connector_master_key_missing", this.config.failPutConnection);
+    }
     const meta = API_IDS[id];
     if (!meta) throw new LiveApiError(404, "model_connection_not_found", "unknown connection");
     const existing = this.connections.find((connection) => connection.id === id)!;
@@ -597,6 +624,18 @@ export class FakeLiveServer implements LiveTransport {
       if (typeof body.baseUrl === "string") config.baseUrl = body.baseUrl;
       if (typeof body.modelId === "string") config.modelId = body.modelId;
       status = config.baseUrl && config.modelId ? "key_stored" : "not_configured";
+    } else if (meta.kind === "opencode_go" || meta.kind === "openrouter") {
+      if (typeof body.modelId === "string") config.modelId = body.modelId;
+      if (!config.modelId) {
+        config.modelId =
+          meta.kind === "opencode_go"
+            ? "deepseek-v4.1-flash"
+            : "deepseek/deepseek-v4.1-flash-1214";
+      }
+      if (typeof body.apiKey === "string" && body.apiKey.trim().length > 0) {
+        hasSecret = true;
+      }
+      status = hasSecret ? "connected" : "key_missing";
     } else {
       if (typeof body.accountId === "string") config.accountId = body.accountId;
       if (typeof body.modelId === "string") config.modelId = body.modelId;
@@ -697,6 +736,19 @@ export class FakeLiveServer implements LiveTransport {
     };
     this.connections = this.connections.map((item) => (item.id === id ? connection : item));
     return { connection };
+  }
+
+  async getConnectionModels(id: string): Promise<ApiProviderModelCatalog> {
+    this.record("getConnectionModels", id);
+    this.requireAuth();
+    const meta = API_IDS[id];
+    if (!meta || (meta.kind !== "opencode_go" && meta.kind !== "openrouter")) {
+      throw new LiveApiError(404, "model_connection_not_found", "unknown connection");
+    }
+    return (
+      this.config.providerCatalogs[meta.kind] ??
+      bundledProviderModelCatalog(meta.kind)
+    );
   }
 
   async getDevices(): Promise<{ devices: LiveDevice[] }> {

@@ -151,7 +151,7 @@ export const START_RETRY_LIMIT = 3;
 export const START_RETRY_MS = 5_000;
 
 export const PLATFORMS: readonly Platform[] = ["macos", "windows", "linux"];
-export const MODEL_CONNECTION_KINDS = ["ai_gateway", "chatgpt_legacy", "custom_openai"] as const;
+export const MODEL_CONNECTION_KINDS = ["ai_gateway", "chatgpt_legacy", "custom_openai", "opencode_go", "openrouter"] as const;
 export type ModelConnectionKind = (typeof MODEL_CONNECTION_KINDS)[number];
 
 export const MODEL_CONNECTION_STATUSES = [

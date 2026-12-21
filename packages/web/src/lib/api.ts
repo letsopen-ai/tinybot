@@ -23,7 +23,7 @@ import type { BotThemeToken } from "./theme";
 export type ThemeId = BotThemeToken["id"];
 export type BotGlyph = "sun" | "cube";
 export type MachineOs = "macOS" | "Windows" | "Linux";
-export type CloudConnectionId = "gateway" | "chatgpt" | "custom";
+export type CloudConnectionId = "gateway" | "chatgpt" | "custom" | "opencode" | "openrouter";
 export type GatewayState = "off" | "keys" | "credits";
 export type ChatGptState = "off" | "connected" | "expired";
 export type CustomState = "off" | "settings" | "stored" | "unreachable" | "rejected";
@@ -361,7 +361,13 @@ const minutesAgo = (now: number, minutes: number): number => now - minutes * 60_
 export const GROUPS = ["Screen", "Files", "Commands", "AI Agents"] as const;
 export const GROUP_ICONS = ["screen", "folder", "commands", "cli"] as const;
 
-export const CLOUD_CONNECTION_IDS: readonly CloudConnectionId[] = ["gateway", "chatgpt", "custom"];
+export const CLOUD_CONNECTION_IDS: readonly CloudConnectionId[] = [
+  "gateway",
+  "chatgpt",
+  "custom",
+  "opencode",
+  "openrouter",
+];
 export const CHATGPT_CONNECTION_LABEL = "ChatGPT (Codex)";
 export const CHATGPT_DEFAULT_MODEL = "gpt-6.2-sol";
 
@@ -446,6 +452,8 @@ export function connectionDisplayLabel(
     return !label || /legacy/i.test(label) ? CHATGPT_CONNECTION_LABEL : label;
   }
   if (kind === "ai_gateway") return label ?? "Cloudflare AI Gateway";
+  if (kind === "opencode_go") return label ?? "OpenCode Go";
+  if (kind === "openrouter") return label ?? "OpenRouter";
   return label ?? "Custom OpenAI-compatible API";
 }
 
@@ -787,6 +795,30 @@ export function createDemoSnapshot(now: number = Date.now()): AppSnapshot {
       model: "sample-model",
       keyStored: true,
     },
+    opencode: {
+      id: "opencode",
+      name: "OpenCode Go",
+      short: "OpenCode Go",
+      state: "off",
+      model: "deepseek-v4.1-flash",
+      keyStored: false,
+      hasSecret: false,
+      apiKind: "opencode_go",
+      apiStatus: "not_configured",
+      config: { modelId: "deepseek-v4.1-flash" },
+    },
+    openrouter: {
+      id: "openrouter",
+      name: "OpenRouter",
+      short: "OpenRouter",
+      state: "off",
+      model: "deepseek/deepseek-v4.1-flash-1214",
+      keyStored: false,
+      hasSecret: false,
+      apiKind: "openrouter",
+      apiStatus: "not_configured",
+      config: { modelId: "deepseek/deepseek-v4.1-flash-1214" },
+    },
   };
 
   return {
@@ -915,6 +947,20 @@ const STATUS_TEXT: Record<CloudConnectionId, Record<string, string>> = {
     unreachable: "Endpoint unreachable",
     rejected: "Key rejected",
   },
+  opencode: {
+    off: "Not configured",
+    settings: "API key missing",
+    stored: "Connected · key hidden",
+    unreachable: "Unreachable",
+    rejected: "Key rejected",
+  },
+  openrouter: {
+    off: "Not configured",
+    settings: "API key missing",
+    stored: "Connected · key hidden",
+    unreachable: "Unreachable",
+    rejected: "Key rejected",
+  },
 };
 
 const API_STATUS_TEXT: Record<string, string> = {
@@ -949,6 +995,18 @@ export function cloudIssue(connection: ModelConnection): string {
       if (connection.state === "settings") return "Save a key for the custom API";
       if (connection.state === "unreachable") return "The custom endpoint is unreachable. Check the endpoint";
       if (connection.state === "rejected") return "The custom endpoint rejected the key. Replace it";
+      return "";
+    case "opencode":
+      if (connection.state === "off") return "Configure OpenCode Go";
+      if (connection.state === "settings") return "Save an API key for OpenCode Go";
+      if (connection.state === "unreachable") return "OpenCode Go is unreachable";
+      if (connection.state === "rejected") return "OpenCode Go rejected the key. Replace it";
+      return "";
+    case "openrouter":
+      if (connection.state === "off") return "Configure OpenRouter";
+      if (connection.state === "settings") return "Save an API key for OpenRouter";
+      if (connection.state === "unreachable") return "OpenRouter is unreachable";
+      if (connection.state === "rejected") return "OpenRouter rejected the key. Replace it";
       return "";
     default:
       return "";

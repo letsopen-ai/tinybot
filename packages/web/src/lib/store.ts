@@ -1,9 +1,11 @@
-import type {
-  ApiChatGptDeviceLogin,
-  ApiCodexModelCatalog,
-  ApiCreateRoutineRequest,
-  ApiUpdateRoutineRequest,
-  ApiUsageSettingsPatch,
+import {
+  bundledProviderModelCatalog,
+  type ApiChatGptDeviceLogin,
+  type ApiCodexModelCatalog,
+  type ApiCreateRoutineRequest,
+  type ApiProviderModelCatalog,
+  type ApiUpdateRoutineRequest,
+  type ApiUsageSettingsPatch,
 } from "@tinybots/protocol";
 import { createLiveStore } from "./live-store";
 import {
@@ -183,6 +185,15 @@ export interface AppActions {
   loadChatGptModels(): Promise<ApiCodexModelCatalog>;
   saveChatGptModel(modelId: string): Promise<string | null>;
   saveCustomConnection(baseUrl: string, modelId: string): Promise<string> | string;
+  saveProviderConnection(
+    id: "opencode" | "openrouter",
+    input: { apiKey?: string; modelId?: string },
+  ):
+    | Promise<{ ok: boolean; message: string }>
+    | { ok: boolean; message: string };
+  loadProviderModels(
+    id: "opencode" | "openrouter",
+  ): Promise<ApiProviderModelCatalog> | ApiProviderModelCatalog;
   loadConnectors(): void;
   createConnector(input: {
     name: string;
@@ -1220,7 +1231,16 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
     disconnectConnection(id) {
       setState((draft) => {
         const patch: Partial<ModelConnection> =
-          id === "custom" ? { state: "off", keyStored: false } : { state: "off" };
+          id === "custom"
+            ? { state: "off", keyStored: false }
+            : id === "opencode" || id === "openrouter"
+              ? {
+                  state: "off",
+                  keyStored: false,
+                  hasSecret: false,
+                  apiStatus: "not_configured",
+                }
+              : { state: "off" };
         draft.cloud = updateCloudConnection(draft.cloud, id, patch);
         resolveBlocked(draft);
       });
@@ -1440,6 +1460,47 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
 
     saveCustomConnection() {
       return "";
+    },
+
+    saveProviderConnection(id, input) {
+      const apiKey = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
+      const modelId = typeof input.modelId === "string" ? input.modelId.trim() : "";
+      const connection = state.cloud[id];
+      if (!connection) return { ok: false, message: "Unknown connection." };
+      if (!modelId && !apiKey) return { ok: false, message: "Enter an API key or choose a model." };
+      const nextModel = modelId || connection.config?.modelId || connection.model || "";
+      const hasSecret = Boolean(apiKey) || connection.hasSecret === true;
+      setState((draft) => {
+        const current = draft.cloud[id];
+        draft.cloud = {
+          ...draft.cloud,
+          [id]: {
+            ...current,
+            model: nextModel,
+            config: { ...(current.config ?? {}), modelId: nextModel },
+            state: hasSecret ? "stored" : "settings",
+            keyStored: hasSecret,
+            hasSecret,
+            apiStatus: hasSecret ? "connected" : "key_missing",
+          },
+        };
+      });
+      if (apiKey) {
+        return {
+          ok: true,
+          message: `Saved. ${connection.name} API key is stored encrypted and never shown again.`,
+        };
+      }
+      return {
+        ok: true,
+        message: hasSecret
+          ? `Saved. ${connection.name} model updated to ${nextModel}.`
+          : `Saved. Add ${id === "openrouter" ? "an" : "a"} ${connection.name} API key to connect.`,
+      };
+    },
+
+    loadProviderModels(id) {
+      return bundledProviderModelCatalog(id === "opencode" ? "opencode_go" : "openrouter");
     },
 
     loadConnectors() {

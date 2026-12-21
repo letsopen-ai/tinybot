@@ -7,10 +7,20 @@ import {
 import { stream as completionsStream, streamSimple as completionsStreamSimple } from "@earendil-works/pi-ai/api/openai-completions";
 import { stream as codexStream, streamSimple as codexStreamSimple } from "@earendil-works/pi-ai/api/openai-codex-responses";
 import { createAI } from "agents/models/pi-ai";
-import type { ApiBlocked, ApiConnection } from "@tinybots/protocol";
+import {
+  API_OPENCODE_GO_BASE_URL,
+  API_OPENROUTER_BASE_URL,
+  type ApiBlocked,
+  type ApiConnection,
+} from "@tinybots/protocol";
 import type { ModelConnectionKind, ModelConnectionRecord } from "../hub/store";
 import { validateRemoteUrl } from "../connectors/address";
 import { decryptSecret, encryptSecret } from "./crypto";
+import {
+  defaultModelIdForProvider,
+  lookupProviderModel,
+  setProviderCatalogFetchForTests,
+} from "./provider-catalog";
 
 export interface GatewayConfig {
   gatewayId?: string;
@@ -79,6 +89,7 @@ let testFetch: typeof fetch | undefined;
 /** Test-only hook so a custom endpoint can be mocked inside workerd. */
 export function setModelFetchForTests(fetchImpl?: typeof fetch): void {
   testFetch = fetchImpl;
+  setProviderCatalogFetchForTests(fetchImpl);
 }
 
 function activeFetch(explicit?: typeof fetch): typeof fetch {
@@ -103,6 +114,10 @@ function effectiveModelId(config: ConnectionConfig, options: ConnectionCheckOpti
 export const CHATGPT_DEFAULT_MODEL = "gpt-6.2-sol";
 export const CHATGPT_CONNECTION_LABEL = "ChatGPT (Codex)";
 const CHATGPT_BASE_URL = "https://chatgpt.com/backend-api";
+const OPENCODE_GO_LABEL = "OpenCode Go";
+const OPENROUTER_LABEL = "OpenRouter";
+const TINYBOTS_USER_AGENT = "tinybots/0.1.0";
+const OPENROUTER_REFERER = "https://tinybots.letsopen.ai";
 const OPENAI_TOKEN_URL = "https://auth.openai.com/oauth/token";
 const OPENAI_OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
 
@@ -117,6 +132,8 @@ export function normalizeConnectionLabel(
     return !label || /legacy/i.test(label) ? CHATGPT_CONNECTION_LABEL : label;
   }
   if (kind === "ai_gateway") return label || "Cloudflare AI Gateway";
+  if (kind === "opencode_go") return label || "OpenCode Go";
+  if (kind === "openrouter") return label || "OpenRouter";
   return label || "Custom OpenAI-compatible API";
 }
 
@@ -190,6 +207,14 @@ const BLOCKED_COPY: Record<ApiBlocked["reason"], { message: string; recovery: st
   },
   custom_missing_key: {
     message: "Save a key for the custom API in Settings → Model, then send again.",
+    recovery: "Open Model",
+  },
+  opencode_go_missing_key: {
+    message: "Save an OpenCode Go API key in Settings → Model, then send again.",
+    recovery: "Open Model",
+  },
+  openrouter_missing_key: {
+    message: "Save an OpenRouter API key in Settings → Model, then send again.",
     recovery: "Open Model",
   },
   endpoint_unreachable: {
@@ -324,6 +349,8 @@ export async function refreshChatGptSecret(
 export interface CheckedConnection {
   record: ModelConnectionRecord;
   config: ConnectionConfig;
+  /** Decrypted provider API key for the duration of this check only. */
+  apiKey?: string;
   chatGptSecret?: ChatGptSecret;
   /** True when the pre-turn check refreshed and rotated the ChatGPT token. */
   refreshed?: boolean;
@@ -398,6 +425,24 @@ export async function checkConnection(
     return { ok: true, connection: { record, config } };
   }
 
+  if (record.kind === "opencode_go" || record.kind === "openrouter") {
+    const apiKey = await decryptProviderApiKey(secretCiphertext, env.CONNECTOR_MASTER_KEY);
+    if (!apiKey) {
+      return {
+        ok: false,
+        blocked: blockedResult(
+          record.kind === "opencode_go" ? "opencode_go_missing_key" : "openrouter_missing_key",
+        ),
+      };
+    }
+    const modelId =
+      effectiveModelId(config, options) ?? defaultModelIdForProvider(record.kind);
+    return {
+      ok: true,
+      connection: { record, config: { ...config, modelId }, apiKey },
+    };
+  }
+
   // chatgpt_legacy
   const secret = await loadChatGptSecret(record, secretCiphertext, env);
   if (!secret) {
@@ -432,24 +477,70 @@ export async function encryptChatGptSecret(
   return encryptSecret(JSON.stringify(secret), masterSecret);
 }
 
-function openAICompatibleModel(input: {
+/** Encrypt a provider API key at rest; ciphertext only, never logged. */
+export async function encryptProviderApiKey(
+  apiKey: string,
+  masterSecret: string,
+): Promise<string> {
+  return encryptSecret(apiKey, masterSecret);
+}
+
+/** Decrypt a stored provider API key; returns null when unavailable/corrupt. */
+export async function decryptProviderApiKey(
+  ciphertext: string | null,
+  masterSecret: string | undefined,
+): Promise<string | null> {
+  if (!ciphertext || !masterSecret) return null;
+  try {
+    const plaintext = await decryptSecret(ciphertext, masterSecret);
+    const key = plaintext.trim();
+    return key.length > 0 ? key : null;
+  } catch {
+    return null;
+  }
+}
+
+export function defaultConnectionLabel(kind: ModelConnectionRecord["kind"]): string {
+  switch (kind) {
+    case "ai_gateway":
+      return "Cloudflare AI Gateway";
+    case "chatgpt_legacy":
+      return "ChatGPT (legacy token)";
+    case "custom_openai":
+      return "Custom OpenAI-compatible API";
+    case "opencode_go":
+      return OPENCODE_GO_LABEL;
+    case "openrouter":
+      return OPENROUTER_LABEL;
+  }
+}
+
+function openAICompatibleModel<TApi extends "openai-completions" | "openai-codex-responses">(input: {
   provider: string;
   modelId: string;
   baseUrl: string;
-  api: "openai-completions" | "openai-codex-responses";
-}): Model<string> {
+  api: TApi;
+  name?: string;
+  input?: ("text" | "image")[];
+  contextWindow?: number;
+  maxTokens?: number;
+  headers?: Record<string, string>;
+  compat?: Record<string, unknown>;
+}): Model<TApi> {
   return {
     id: input.modelId,
-    name: input.modelId,
+    name: input.name ?? input.modelId,
     api: input.api,
     provider: input.provider,
     baseUrl: input.baseUrl,
     reasoning: true,
-    input: ["text", "image"],
+    input: input.input ?? ["text", "image"],
     cost: ZERO_COST,
-    contextWindow: 272_000,
-    maxTokens: 32_000,
-  };
+    contextWindow: input.contextWindow ?? 272_000,
+    maxTokens: input.maxTokens ?? 32_000,
+    ...(input.headers ? { headers: input.headers } : {}),
+    ...(input.compat ? { compat: input.compat } : {}),
+  } as unknown as Model<TApi>;
 }
 
 export function createModelRuntime(
@@ -482,6 +573,112 @@ export function createModelRuntime(
       model: { provider: model.provider, id: model.id },
       kind: record.kind,
       modelId: model.id,
+    };
+  }
+
+  if (record.kind === "opencode_go" || record.kind === "openrouter") {
+    const providerKind = record.kind;
+    const modelId =
+      effectiveModelId(config, options) ?? defaultModelIdForProvider(providerKind);
+    const apiKey = checked.apiKey ?? "";
+    if (!apiKey) {
+      throw new Error(
+        providerKind === "opencode_go"
+          ? "OpenCode Go API key is missing"
+          : "OpenRouter API key is missing",
+      );
+    }
+    const meta = lookupProviderModel(providerKind, modelId);
+    const isOpenCode = providerKind === "opencode_go";
+    const providerId = isOpenCode ? "opencode-go" : "openrouter";
+    const providerName = isOpenCode ? OPENCODE_GO_LABEL : OPENROUTER_LABEL;
+    const baseUrl = isOpenCode ? API_OPENCODE_GO_BASE_URL : API_OPENROUTER_BASE_URL;
+    const headers: Record<string, string> = isOpenCode
+      ? { "User-Agent": TINYBOTS_USER_AGENT, "x-opencode-client": "tinybots" }
+      : {
+          "User-Agent": TINYBOTS_USER_AGENT,
+          "HTTP-Referer": OPENROUTER_REFERER,
+          "X-Title": "tinybots",
+        };
+    const model = openAICompatibleModel({
+      provider: providerId,
+      modelId,
+      name: meta.name,
+      baseUrl,
+      api: "openai-completions",
+      input: meta.input,
+      contextWindow: meta.contextWindow,
+      maxTokens: meta.maxTokens,
+      headers,
+      ...(isOpenCode
+        ? {
+            compat: {
+              supportsStore: false,
+              supportsStrictMode: true,
+              maxTokensField: "max_tokens",
+            },
+          }
+        : {}),
+    });
+    const fallbackOpenCodeSession = `tinybots-${record.id}-${modelId}`;
+    const withOpenCodeSession = <
+      T extends { sessionId?: string; headers?: Record<string, string | null> },
+    >(
+      streamOptions: T | undefined,
+    ): T | undefined => {
+      if (!isOpenCode) return streamOptions;
+      const sessionId = streamOptions?.sessionId || fallbackOpenCodeSession;
+      const existing = streamOptions?.headers ?? {};
+      const hasHeader = Object.keys(existing).some(
+        (name) => name.toLowerCase() === "x-opencode-session",
+      );
+      if (hasHeader && streamOptions) return streamOptions;
+      return {
+        ...(streamOptions ?? ({} as T)),
+        headers: { ...existing, "x-opencode-session": sessionId },
+      };
+    };
+    const provider = createProvider({
+      id: providerId,
+      name: providerName,
+      baseUrl,
+      auth: {
+        apiKey: {
+          name: isOpenCode ? "OpenCode Go API key" : "OpenRouter API key",
+          resolve: async () => ({ auth: { apiKey } }),
+        },
+      },
+      models: [model],
+      api: {
+        "openai-completions": {
+          stream: (streamModel, context, streamOptions) =>
+            completionsStream(
+              streamModel as Model<"openai-completions">,
+              context,
+              {
+                ...withOpenCodeSession(streamOptions),
+                fetch: noRedirectFetch(activeFetch(streamOptions?.fetch)),
+              },
+            ),
+          streamSimple: (streamModel, context, streamOptions) =>
+            completionsStreamSimple(
+              streamModel as Model<"openai-completions">,
+              context,
+              {
+                ...withOpenCodeSession(streamOptions),
+                fetch: noRedirectFetch(activeFetch(streamOptions?.fetch)),
+              },
+            ),
+        },
+      },
+    });
+    const models = createModels();
+    models.setProvider(provider);
+    return {
+      models,
+      model: { provider: providerId, id: modelId },
+      kind: record.kind,
+      modelId,
     };
   }
 

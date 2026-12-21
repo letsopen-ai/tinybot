@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  API_AI_GATEWAY_RECOMMENDED_MODELS,
   DEFAULT_BOT_PERSONALITY,
   MAX_BOT_PERSONALITY_CHARS,
   MAX_BOT_SOUL_CHARS,
@@ -30,6 +31,7 @@ import { Icon } from "../Icon";
 import { CopyButton } from "../CopyButton";
 import { CodexModelPicker } from "../CodexModelPicker";
 import { codeForClipboard, formatCountdown } from "@/lib/clipboard";
+import { ProviderKeyBody } from "../ProviderConnectionForm";
 import {
   LiveCloudScreen,
   LiveMemoryEditScreen,
@@ -790,6 +792,8 @@ function CloudChoices({
 
 function GatewayBody({ connection }: { connection: ModelConnection }) {
   const store = useAppStore();
+  const recommended = API_AI_GATEWAY_RECOMMENDED_MODELS[0]!;
+  const modelValue = connection.model ?? connection.gatewayModel ?? recommended.id;
   return (
     <>
       <p>
@@ -802,12 +806,31 @@ function GatewayBody({ connection }: { connection: ModelConnection }) {
         selected={connection.gatewayId}
         onSelect={(value) => store.setGatewayId(value)}
       />
-      <h3>Model ID</h3>
-      <CloudChoices
-        values={["@cf/meta/llama-3.1-8b-instruct", "google/sample", "openai/sample"]}
-        selected={connection.model}
-        onSelect={(value) => store.setGatewayModel(value)}
-      />
+      <h3>Recommended models</h3>
+      <div className="choices" role="group" aria-label="Recommended gateway models">
+        {API_AI_GATEWAY_RECOMMENDED_MODELS.map((model) => (
+          <button
+            type="button"
+            key={model.id}
+            className={`pill${modelValue === model.id ? " primary" : ""}`}
+            aria-pressed={modelValue === model.id}
+            title={model.id}
+            onClick={() => store.setGatewayModel(model.id)}
+          >
+            {model.recommended ? <span className="badge on">Recommended</span> : null}
+            {model.label}
+          </button>
+        ))}
+      </div>
+      <label>
+        Model ID
+        <input
+          aria-label="Model ID"
+          value={modelValue}
+          placeholder="provider/model or @cf/..."
+          onChange={(event) => store.setGatewayModel(event.target.value)}
+        />
+      </label>
       <h3>{connection.state === "off" ? "Choose billing to connect" : "Gateway billing"}</h3>
       <button
         type="button"
@@ -1047,6 +1070,12 @@ export function CloudScreen({ connectionId }: { connectionId: CloudConnectionId 
       {connectionId === "gateway" ? <GatewayBody connection={connection} /> : null}
       {connectionId === "chatgpt" ? <ChatGptBody connection={connection} /> : null}
       {connectionId === "custom" ? <CustomBody connection={connection} /> : null}
+      {connectionId === "opencode" ? (
+        <ProviderKeyBody connection={connection} providerKind="opencode_go" />
+      ) : null}
+      {connectionId === "openrouter" ? (
+        <ProviderKeyBody connection={connection} providerKind="openrouter" />
+      ) : null}
 
       {!selected && !issue ? (
         <Button

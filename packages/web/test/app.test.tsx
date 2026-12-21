@@ -554,7 +554,8 @@ describe("settings, memory, computers and pairing views", () => {
     sheet = dialog("Settings");
     await user.click(within(sheet).getByRole("button", { name: /Cloudflare AI Gateway, Stored provider keys/ }));
     let cloud = dialog("Cloudflare AI Gateway");
-    expect(cloud.querySelectorAll("input, textarea")).toHaveLength(0);
+    expect(cloud.querySelectorAll("input, textarea")).toHaveLength(1);
+    expect(within(cloud).getByLabelText("Model ID")).toHaveProperty("value", "google/sample");
     await user.click(within(cloud).getByRole("button", { name: "sample-lab" }));
     await user.click(within(cloud).getByRole("button", { name: /Cloudflare credits/ }));
     expect(store.getState().cloud.gateway).toMatchObject({ gatewayId: "sample-lab", state: "credits" });
