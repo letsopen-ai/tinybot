@@ -85,14 +85,23 @@ async function openChatGptDialog(user: ReturnType<typeof userEvent.setup>) {
   return screen.findByRole("dialog", { name: "ChatGPT (legacy token)" });
 }
 
+function statusCalls(server: FakeLiveServer): number {
+  return server.calls.filter((call) => call.method === "getChatGptDeviceLoginStatus").length;
+}
+
+async function waitForMountStatus(server: FakeLiveServer, minimum = 1): Promise<void> {
+  await waitFor(() => statusCalls(server) >= minimum);
+}
+
 describe("ChatGPT device-code sign-in UI", () => {
   it("shows the one-time code and verification link, then retries after expiry", async () => {
     const server = serverWithBot();
+    const { user } = renderLive(server);
+    const cloud = await openChatGptDialog(user);
+    await waitForMountStatus(server);
     server.chatGptDevicePolls = [
       { status: "expired", message: "The ChatGPT sign-in code expired. Try again." },
     ];
-    const { user } = renderLive(server);
-    const cloud = await openChatGptDialog(user);
     await user.click(within(cloud).getByRole("button", { name: "Connect ChatGPT" }));
     expect(within(cloud).getByLabelText("ChatGPT sign-in code").textContent).toBe("ABCD-EFGH");
     const link = within(cloud).getByRole("link", { name: "Open ChatGPT sign-in" });
@@ -131,23 +140,28 @@ describe("ChatGPT device-code sign-in UI", () => {
     const server = serverWithBot();
     const { user, unmount } = renderLive(server);
     const cloud = await openChatGptDialog(user);
+    await waitForMountStatus(server);
+    const baseline = statusCalls(server);
     await user.click(within(cloud).getByRole("button", { name: "Connect ChatGPT" }));
     expect(within(cloud).getByLabelText("ChatGPT sign-in code")).toBeTruthy();
     await user.click(within(cloud).getByRole("button", { name: "Cancel sign-in" }));
     expect(within(cloud).queryByLabelText("ChatGPT sign-in code")).toBeNull();
     expect(server.calls.some((call) => call.method === "cancelChatGptDeviceLogin")).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, 2200));
-    expect(server.calls.some((call) => call.method === "getChatGptDeviceLoginStatus")).toBe(false);
+    expect(statusCalls(server)).toBe(baseline);
 
     await user.click(within(cloud).getByRole("button", { name: "Connect ChatGPT" }));
     expect(within(cloud).getByLabelText("ChatGPT sign-in code")).toBeTruthy();
     unmount();
     await new Promise((resolve) => setTimeout(resolve, 2200));
-    expect(server.calls.some((call) => call.method === "getChatGptDeviceLoginStatus")).toBe(false);
+    expect(statusCalls(server)).toBe(baseline);
   }, 10_000);
 
   it("polls status, updates the store, and shows connected without a token form", async () => {
     const server = serverWithBot();
+    const { user, store } = renderLive(server);
+    const cloud = await openChatGptDialog(user);
+    await waitForMountStatus(server);
     server.chatGptDevicePolls = [
       {
         status: "connected",
@@ -162,8 +176,6 @@ describe("ChatGPT device-code sign-in UI", () => {
         },
       },
     ];
-    const { user, store } = renderLive(server);
-    const cloud = await openChatGptDialog(user);
     await user.click(within(cloud).getByRole("button", { name: "Connect ChatGPT" }));
     expect(within(cloud).getByLabelText("ChatGPT sign-in code")).toBeTruthy();
     await within(cloud).findByText(/Connected\. The ChatGPT token is saved encrypted/, {}, {
@@ -175,6 +187,66 @@ describe("ChatGPT device-code sign-in UI", () => {
     expect(store.getState().cloud.chatgpt?.state).toBe("connected");
     expect(store.getState().cloud.chatgpt?.hasSecret).toBe(true);
     expect(JSON.stringify(store.getState().cloud.chatgpt)).not.toContain("accessToken");
+  }, 10_000);
+
+  it("shows the code and polls when reconnecting while already connected", async () => {
+    const server = serverWithBot();
+    const existing = {
+      ...server.connections[1]!,
+      status: "connected" as const,
+      hasSecret: true,
+      config: { modelId: "gpt-5.6-luna", accountId: "acct_device" },
+      updatedAt: 1,
+    };
+    server.connections[1] = existing;
+    const { user } = renderLive(server);
+    const cloud = await openChatGptDialog(user);
+    await waitForMountStatus(server);
+    expect(within(cloud).getByText("Connected · token hidden")).toBeTruthy();
+    server.chatGptDevicePolls = [
+      {
+        status: "connected",
+        connection: { ...existing, updatedAt: 20 },
+      },
+    ];
+    const before = statusCalls(server);
+    await user.click(within(cloud).getByRole("button", { name: "Reconnect ChatGPT" }));
+    expect(within(cloud).getByLabelText("ChatGPT sign-in code").textContent).toBe("ABCD-EFGH");
+    expect(within(cloud).getByRole("link", { name: "Open ChatGPT sign-in" })).toBeTruthy();
+    await within(cloud).findByText(/Connected\. The ChatGPT token is saved encrypted/, {}, {
+      timeout: 6000,
+    });
+    expect(statusCalls(server)).toBeGreaterThan(before);
+    expect(server.calls.some((call) => call.method === "startChatGptDeviceLogin")).toBe(true);
+    expect(within(cloud).getByText("Connected · token hidden")).toBeTruthy();
+  }, 10_000);
+
+  it("resumes a persisted pending login after remount without starting a new one", async () => {
+    const server = serverWithBot();
+    server.chatGptDevice = {
+      status: "pending",
+      userCode: "RESU-ME1",
+      verificationUri: "https://auth.openai.com/codex/device",
+      expiresAt: Date.now() + 15 * 60 * 1000,
+      intervalSeconds: 5,
+    };
+    const first = renderLive(server);
+    const cloud = await openChatGptDialog(first.user);
+    await waitFor(
+      () => within(cloud).queryByLabelText("ChatGPT sign-in code")?.textContent === "RESU-ME1",
+    );
+    await waitForMountStatus(server);
+    expect(server.calls.some((call) => call.method === "startChatGptDeviceLogin")).toBe(false);
+    first.unmount();
+
+    const second = renderLive(server);
+    const cloudAgain = await openChatGptDialog(second.user);
+    await waitFor(
+      () => within(cloudAgain).queryByLabelText("ChatGPT sign-in code")?.textContent === "RESU-ME1",
+    );
+    await waitForMountStatus(server, 2);
+    expect(server.calls.some((call) => call.method === "startChatGptDeviceLogin")).toBe(false);
+    expect(statusCalls(server)).toBeGreaterThanOrEqual(2);
   }, 10_000);
 });
 

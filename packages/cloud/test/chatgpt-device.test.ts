@@ -71,6 +71,10 @@ async function fireAlarm(hub: ReturnType<typeof hubStub>): Promise<void> {
   });
 }
 
+async function alarmAt(hub: ReturnType<typeof hubStub>): Promise<number | null> {
+  return runInDurableObject(hub, async (_instance, state) => state.storage.getAlarm());
+}
+
 async function resetHub(): Promise<void> {
   const hub = hubStub("hub");
   await runInDurableObject(hub, async (instance, state) => {
@@ -192,6 +196,7 @@ describe("ChatGPT device-code sign-in", () => {
     expect(JSON.parse(calls[0]!.body)).toEqual({
       client_id: "app_EMoamEEZ73f0CkXaXp7hrann",
     });
+    expect(await alarmAt(hub)).toBe(NOW + 5_000);
 
     const pending = await json<Record<string, unknown>>(
       await api("/api/model/connections/chatgpt_legacy/device/status"),
@@ -221,6 +226,7 @@ describe("ChatGPT device-code sign-in", () => {
       await api("/api/model/connections/chatgpt_legacy/device/status"),
     );
     expect(slowed.intervalSeconds).toBe(10);
+    expect(await alarmAt(hub)).toBe(NOW + 20_000);
     await hub.setTestNow(NOW + 15_000);
     await fireAlarm(hub);
     expect(calls).toHaveLength(3);
@@ -300,6 +306,93 @@ describe("ChatGPT device-code sign-in", () => {
     await hub.setTestNow(NOW + 120_000);
     await fireAlarm(hub);
     expect(calls).toHaveLength(1);
+  });
+
+  it("maps provider expired and denied poll responses to terminal states", async () => {
+    const { calls, fetchImpl } = scriptedFetch([
+      () =>
+        jsonResponse({
+          device_auth_id: DEVICE_ID,
+          user_code: USER_CODE,
+          interval: "5",
+          expires_at: new Date(NOW + 900_000).toISOString(),
+        }),
+      () => jsonResponse({ error: { code: "deviceauth_expired" } }, 403),
+      () =>
+        jsonResponse({
+          device_auth_id: `${DEVICE_ID}_denied`,
+          user_code: "DENY-CODE",
+          interval: "5",
+          expires_at: new Date(NOW + 900_000).toISOString(),
+        }),
+      () => jsonResponse({ error: { code: "deviceauth_access_denied" } }, 403),
+    ]);
+    setChatGptDeviceFetchForTests(fetchImpl);
+    const hub = hubStub("hub");
+
+    await api("/api/model/connections/chatgpt_legacy/device/start", { method: "POST" });
+    await hub.setTestNow(NOW + 5_000);
+    await fireAlarm(hub);
+    expect(calls).toHaveLength(2);
+    const expired = await json<{ status: string; message: string }>(
+      await api("/api/model/connections/chatgpt_legacy/device/status"),
+    );
+    expect(expired.status).toBe("expired");
+    expect(expired.message).toMatch(/expired/i);
+    expect(await alarmAt(hub)).toBeNull();
+
+    await api("/api/model/connections/chatgpt_legacy/device/start", { method: "POST" });
+    await hub.setTestNow(NOW + 10_000);
+    await fireAlarm(hub);
+    expect(calls).toHaveLength(4);
+    const denied = await json<{ status: string; message: string }>(
+      await api("/api/model/connections/chatgpt_legacy/device/status"),
+    );
+    expect(denied.status).toBe("failed");
+    expect(denied.message).toMatch(/denied/i);
+    expect(await alarmAt(hub)).toBeNull();
+  });
+
+  it("parses epoch-second provider expiry and prefers expires_in when expires_at is null", async () => {
+    const epochSeconds = Math.floor((NOW + 600_000) / 1000);
+    const { calls, fetchImpl } = scriptedFetch([
+      () =>
+        jsonResponse({
+          device_auth_id: DEVICE_ID,
+          user_code: USER_CODE,
+          interval: "5",
+          expires_at: epochSeconds,
+        }),
+      () =>
+        jsonResponse({
+          authorization_code: AUTH_CODE,
+          code_challenge: "challenge",
+          code_verifier: CODE_VERIFIER,
+        }),
+      () =>
+        jsonResponse({
+          access_token: ACCESS,
+          refresh_token: REFRESH,
+          id_token: idToken(ACCOUNT_ID, Math.floor((NOW + 3_600_000) / 1000)),
+          expires_at: null,
+          expires_in: 7200,
+        }),
+    ]);
+    setChatGptDeviceFetchForTests(fetchImpl);
+    const hub = hubStub("hub");
+    const started = await json<{ expiresAt: number }>(
+      await api("/api/model/connections/chatgpt_legacy/device/start", { method: "POST" }),
+    );
+    expect(started.expiresAt).toBe(epochSeconds * 1000);
+    await hub.setTestNow(NOW + 5_000);
+    await fireAlarm(hub);
+    expect(calls).toHaveLength(3);
+    const status = await json<{
+      status: string;
+      connection: { config: { expiresAt: number } };
+    }>(await api("/api/model/connections/chatgpt_legacy/device/status"));
+    expect(status.status).toBe("connected");
+    expect(status.connection.config.expiresAt).toBe(NOW + 5_000 + 7_200_000);
   });
 
   it("reports a failed token exchange without leaking tokens or storing a secret", async () => {

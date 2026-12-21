@@ -78,14 +78,21 @@ function intervalMsFrom(value: unknown): number {
   return Math.min(MAX_INTERVAL_MS, Math.max(MIN_INTERVAL_MS, Math.round(seconds * 1000)));
 }
 
+function hasExpiryValue(value: unknown): boolean {
+  return value !== null && value !== undefined && (typeof value !== "string" || value.trim().length > 0);
+}
+
 function expiryFrom(value: unknown, now: number): number {
   if (typeof value === "string" && value.trim().length > 0) {
     const parsed = Date.parse(value);
-    if (Number.isFinite(parsed) && parsed > now) return parsed;
+    if (Number.isFinite(parsed)) return parsed;
   }
   const requested = parsePositiveNumber(value);
   if (requested !== undefined) {
     if (requested > 1_000_000_000_000) return Math.round(requested);
+    // Epoch seconds (for example 1766380000) are absolute timestamps; small
+    // numbers are relative lifetimes in seconds.
+    if (requested >= 1_000_000_000) return Math.round(requested * 1000);
     return now + Math.round(requested * 1000);
   }
   return now + DEFAULT_EXPIRY_MS;
@@ -581,7 +588,7 @@ export class ChatGptDeviceLoginService {
     const now = this.#now();
     const expiresIn = parsePositiveNumber(body?.expires_in);
     const expiresAt =
-      (body?.expires_at !== undefined ? expiryFrom(body.expires_at, now) : undefined) ??
+      (body && hasExpiryValue(body.expires_at) ? expiryFrom(body.expires_at, now) : undefined) ??
       (expiresIn !== undefined ? now + Math.round(expiresIn * 1000) : undefined) ??
       tokenExpiryFromToken(body?.access_token) ??
       tokenExpiryFromToken(body?.id_token) ??

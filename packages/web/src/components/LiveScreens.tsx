@@ -1596,10 +1596,22 @@ function ChatGptBodyLive({ connection }: { connection: ModelConnection }) {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (connection.apiStatus === "connected" && login?.status === "pending") {
-      setLogin(null);
-    }
-  }, [connection.apiStatus, login?.status]);
+    let cancelled = false;
+    void store.pollChatGptDeviceLogin().then((next) => {
+      if (cancelled) return;
+      if (next.status === "pending") {
+        setLogin(next);
+        return;
+      }
+      if (next.status === "expired" || next.status === "failed") {
+        setLogin(next);
+        if (next.message) setResult(next.message);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [store]);
 
   useEffect(() => {
     if (!login || login.status !== "pending") return;
