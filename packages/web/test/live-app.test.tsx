@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "../src/App";
@@ -73,6 +73,15 @@ function dialog(name: string | RegExp): HTMLElement {
 
 async function waitReady(): Promise<void> {
   await screen.findByRole("button", { name: /Settings/ });
+}
+
+function stubClipboard() {
+  const writeText = vi.fn(async (_text: string) => undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  return writeText;
 }
 
 describe("live app: sign-in, onboarding and chat", () => {
@@ -203,7 +212,7 @@ describe("live app: sign-in, onboarding and chat", () => {
     expect(alert.textContent).toContain("Nothing ran");
     expect(input.value).toBe("Remember my draft");
     await user.click(within(alert).getByRole("button", { name: /Open Model/ }));
-    await screen.findByRole("dialog", { name: "ChatGPT (legacy token)" });
+    await screen.findByRole("dialog", { name: "ChatGPT (Codex)" });
     expect(screen.getByRole("button", { name: "Connect ChatGPT" })).toBeTruthy();
     expect(screen.queryByLabelText("ChatGPT access token")).toBeNull();
   });
@@ -392,8 +401,8 @@ describe("live app: memory, model, devices and computers", () => {
     await user.click(within(cloud).getByRole("button", { name: "Back" }));
 
     sheet = dialog("Settings");
-    await user.click(within(sheet).getByRole("button", { name: "ChatGPT (legacy token), Not configured" }));
-    cloud = dialog("ChatGPT (legacy token)");
+    await user.click(within(sheet).getByRole("button", { name: "ChatGPT (Codex), Not configured" }));
+    cloud = dialog("ChatGPT (Codex)");
     expect(within(cloud).queryByLabelText("ChatGPT access token")).toBeNull();
     expect(within(cloud).queryByLabelText("ChatGPT refresh token")).toBeNull();
     server.chatGptDevicePolls = [
@@ -403,7 +412,7 @@ describe("live app: memory, model, devices and computers", () => {
           ...server.connections[1]!,
           status: "connected",
           hasSecret: true,
-          config: { modelId: "gpt-5.6-luna", accountId: "acct_device" },
+          config: { modelId: "gpt-6.2-sol", accountId: "acct_device" },
           updatedAt: Date.now(),
         },
       },
@@ -490,7 +499,7 @@ describe("live app: memory, model, devices and computers", () => {
     await within(sheet).findByText("123 456");
     expect(within(sheet).getByText("Valid for 10:00")).toBeTruthy();
     expect(within(sheet).getByText(window.location.origin)).toBeTruthy();
-    expect(within(sheet).getByRole("button", { name: "Copy address" })).toBeTruthy();
+    expect(within(sheet).getByRole("button", { name: "Copy Hub address" })).toBeTruthy();
     expect(within(sheet).queryByRole("button", { name: "Simulate code entry" })).toBeNull();
     await user.click(within(sheet).getByRole("button", { name: "Close" }));
 
@@ -508,6 +517,40 @@ describe("live app: memory, model, devices and computers", () => {
     expect(within(sheet).queryByText("Manage agent access")).toBeNull();
     expect(within(sheet).queryByText("Machine notes")).toBeNull();
   });
+
+  it("copies the pairing code without the display space and copies the Hub address from an icon inside the field", async () => {
+    const { server } = serverWithBot();
+    const { user } = renderLive(server);
+    await waitReady();
+    await user.click(screen.getByRole("button", { name: /Computers, 0 paired/ }));
+    let sheet = dialog("Computers");
+    await user.click(within(sheet).getByRole("button", { name: "Add computer" }));
+    sheet = dialog("Add computer");
+    await within(sheet).findByText("123 456");
+    const writeText = stubClipboard();
+
+    expect(within(sheet).queryByRole("button", { name: "Copy address" })).toBeNull();
+    const addressField = within(sheet)
+      .getByText(window.location.origin)
+      .closest(".hubAddressField") as HTMLElement;
+    expect(addressField).toBeTruthy();
+    const addressButton = within(addressField).getByRole("button", {
+      name: "Copy Hub address",
+    });
+    expect(addressButton.textContent?.trim()).toBe("");
+    await user.click(addressButton);
+    expect(writeText).toHaveBeenLastCalledWith(window.location.origin);
+    expect(addressButton.textContent).toContain("Copied");
+    expect(addressButton.querySelector("svg path")?.getAttribute("d")).toBe(
+      "M4 12l5 5L20 6",
+    );
+
+    const codeButton = within(sheet).getByRole("button", { name: "Copy pairing code" });
+    await user.click(codeButton);
+    expect(writeText).toHaveBeenLastCalledWith("123456");
+    expect(codeButton.textContent).toContain("Copied");
+    expect(codeButton.querySelector("svg path")?.getAttribute("d")).toBe("M4 12l5 5L20 6");
+  }, 10_000);
 
   it("scrolls to the newest message, goes to the bottom after sending, and follows streamed text unless scrolled up", async () => {
     const { server } = serverWithBot();

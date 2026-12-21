@@ -84,7 +84,7 @@ async function resetHub(): Promise<void> {
   await hub.upsertModelConnection({
     id: "chatgpt_legacy",
     kind: "chatgpt_legacy",
-    label: "ChatGPT (legacy token)",
+    label: "ChatGPT (Codex)",
     configJson: "{}",
     encryptedSecret: null,
     status: "not_configured",
@@ -241,6 +241,7 @@ describe("ChatGPT device-code sign-in", () => {
       status: string;
       connection: {
         status: string;
+        label: string;
         hasSecret: boolean;
         config: { accountId: string; modelId: string; expiresAt: number };
       };
@@ -248,8 +249,9 @@ describe("ChatGPT device-code sign-in", () => {
     expect(connected.status).toBe("connected");
     expect(connected.connection.status).toBe("connected");
     expect(connected.connection.hasSecret).toBe(true);
+    expect(connected.connection.label).toBe("ChatGPT (Codex)");
     expect(connected.connection.config.accountId).toBe(ACCOUNT_ID);
-    expect(connected.connection.config.modelId).toBe("gpt-5.6-luna");
+    expect(connected.connection.config.modelId).toBe("gpt-6.2-sol");
     expect(connected.connection.config.expiresAt).toBe(NOW + 20_000 + 3_600_000);
     const connectedText = JSON.stringify(connected);
     expect(connectedText).not.toContain(ACCESS);
@@ -534,6 +536,52 @@ describe("ChatGPT device-code sign-in", () => {
     expect(connected.connection.status).toBe("connected");
   });
 
+  it("preserves an existing stored model selection and cleans an old stored label on login", async () => {
+    const hub = hubStub("hub");
+    await hub.upsertModelConnection({
+      id: "chatgpt_legacy",
+      kind: "chatgpt_legacy",
+      label: "ChatGPT (legacy token)",
+      configJson: JSON.stringify({ modelId: "gpt-6.1-sol" }),
+      encryptedSecret: null,
+      status: "not_configured",
+    });
+    const { fetchImpl } = scriptedFetch([
+      () =>
+        jsonResponse({
+          device_auth_id: DEVICE_ID,
+          user_code: USER_CODE,
+          interval: "5",
+          expires_at: new Date(NOW + 900_000).toISOString(),
+        }),
+      () =>
+        jsonResponse({
+          authorization_code: AUTH_CODE,
+          code_challenge: "challenge",
+          code_verifier: CODE_VERIFIER,
+        }),
+      () =>
+        jsonResponse({
+          access_token: ACCESS,
+          refresh_token: REFRESH,
+          id_token: idToken(),
+          expires_in: 3600,
+        }),
+    ]);
+    setChatGptDeviceFetchForTests(fetchImpl);
+    await api("/api/model/connections/chatgpt_legacy/device/start", { method: "POST" });
+    await hub.setTestNow(NOW + 5_000);
+    await fireAlarm(hub);
+    const connected = await json<{
+      status: string;
+      connection: { label: string; config: { modelId: string }; status: string };
+    }>(await api("/api/model/connections/chatgpt_legacy/device/status"));
+    expect(connected.status).toBe("connected");
+    expect(connected.connection.label).toBe("ChatGPT (Codex)");
+    expect(connected.connection.config.modelId).toBe("gpt-6.1-sol");
+    expect(connected.connection.status).toBe("connected");
+  });
+
   it("requires the normal device auth cookie before device endpoints", async () => {
     const testEnv = {
       HUB: env.HUB,
@@ -552,6 +600,8 @@ describe("ChatGPT device-code sign-in", () => {
       ["/api/model/connections/chatgpt_legacy/device/start", "POST"],
       ["/api/model/connections/chatgpt_legacy/device/status", "GET"],
       ["/api/model/connections/chatgpt_legacy/device/cancel", "POST"],
+      ["/api/model/connections/chatgpt_legacy/models", "GET"],
+      ["/api/model/connections/chatgpt_legacy/model", "PUT"],
     ] as const) {
       const response = await worker.fetch!(
         new Request(`https://hub.example.test${path}`, {

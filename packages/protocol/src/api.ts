@@ -240,6 +240,29 @@ export interface ApiChatGptDeviceLogin {
   connection?: ApiConnection;
 }
 
+/** One visible Codex model offered for the ChatGPT connection. */
+export interface ApiCodexModel {
+  id: string;
+  displayName: string;
+  description: string;
+  priority: number;
+  defaultReasoningLevel?: string;
+}
+
+/**
+ * Model picker catalog for the ChatGPT connection. `source` reports whether
+ * the list came from the live provider or the bundled fallback; nothing here
+ * contains a token or account credential.
+ */
+export interface ApiCodexModelCatalog {
+  models: ApiCodexModel[];
+  defaultModelId: string;
+  source: "live" | "bundled";
+  status: "ok" | "fallback";
+  message?: string;
+  refreshed?: boolean;
+}
+
 export const API_EVENT_TYPES = [
   "session.message",
   "run.started",

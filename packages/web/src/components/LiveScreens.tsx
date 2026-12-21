@@ -2,9 +2,10 @@ import { useEffect, useId, useState } from "react";
 import { Dialog, Modal, ModalOverlay } from "react-aria-components";
 import { browserSupportsWebAuthn } from "@simplewebauthn/browser";
 import { Button } from "@/components/ui/button";
-import type { ApiChatGptDeviceLogin } from "@tinybots/protocol";
+import type { ApiChatGptDeviceLogin, ApiCodexModelCatalog } from "@tinybots/protocol";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import {
+  CHATGPT_DEFAULT_MODEL,
   CLOUD_CONNECTION_IDS,
   statusOf,
   type CloudConnectionId,
@@ -19,6 +20,9 @@ import { MascotMoment, Stamp } from "./BotBits";
 import { ChromeIcon, type ChromeIconName } from "./Art";
 import { Identity } from "./Brand";
 import { Icon } from "./Icon";
+import { CopyButton } from "./CopyButton";
+import { CodexModelPicker } from "./CodexModelPicker";
+import { codeForClipboard, formatCountdown } from "@/lib/clipboard";
 
 export function PasskeyOffer() {
   const state = useAppState();
@@ -1594,6 +1598,18 @@ function ChatGptBodyLive({ connection }: { connection: ModelConnection }) {
   const [login, setLogin] = useState<ApiChatGptDeviceLogin | null>(null);
   const [result, setResult] = useState("");
   const [busy, setBusy] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  const [catalog, setCatalog] = useState<ApiCodexModelCatalog | null>(null);
+
+  const connected = connection.apiStatus === "connected";
+  const pending = login?.status === "pending";
+  const expired = connection.apiStatus === "expired" || login?.status === "expired";
+  const actionLabel =
+    login?.status === "failed"
+      ? "Try again"
+      : expired
+        ? "Reconnect ChatGPT"
+        : "Connect ChatGPT";
 
   useEffect(() => {
     let cancelled = false;
@@ -1612,6 +1628,23 @@ function ChatGptBodyLive({ connection }: { connection: ModelConnection }) {
       cancelled = true;
     };
   }, [store]);
+
+  useEffect(() => {
+    if (!pending || !login) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [pending, login?.expiresAt]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void store.loadChatGptModels().then((next) => {
+      if (!cancelled) setCatalog(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [store, connected]);
 
   useEffect(() => {
     if (!login || login.status !== "pending") return;
@@ -1660,6 +1693,7 @@ function ChatGptBodyLive({ connection }: { connection: ModelConnection }) {
     setBusy(false);
     if (next.status === "pending") {
       setLogin(next);
+      setNow(Date.now());
       return;
     }
     if (next.status === "connected") {
@@ -1690,72 +1724,93 @@ function ChatGptBodyLive({ connection }: { connection: ModelConnection }) {
     setResult(message);
   }
 
-  const pending = login?.status === "pending";
-  const connected = connection.apiStatus === "connected";
-  const expired = connection.apiStatus === "expired" || login?.status === "expired";
-  const actionLabel =
-    login?.status === "failed"
-      ? "Try again"
-      : expired
-        ? "Reconnect ChatGPT"
-        : "Connect ChatGPT";
+  const expiresAt = login?.expiresAt;
+  const remainingMs = expiresAt ? Math.max(0, expiresAt - now) : 0;
+  const currentModelId =
+    connection.config?.modelId ?? connection.model ?? catalog?.defaultModelId ?? CHATGPT_DEFAULT_MODEL;
 
   return (
     <>
-      <div className="notice">
+      <div className="notice chatGptNotice">
         <b>Unofficial connection</b>
         <br />
         Terms and availability can change at any time. Usage counts against your ChatGPT plan.
       </div>
-      <p>
+      <p className="chatGptPrivacy">
         Sign in with your ChatGPT account in a new tab using a one-time code. Tokens are encrypted
         at rest in your Cloudflare account and never shown to this browser.
       </p>
       {connection.apiStatus === "expired" && !pending ? (
-        <div className="notice">
+        <div className="notice" role="status">
           The ChatGPT connection expired. Reconnect with ChatGPT to continue.
         </div>
       ) : null}
       {connected && !pending ? (
         <>
-          <div className="item">
+          <div className="item chatGptStatus">
             <small>Status</small>
             <b>Connected · token hidden</b>
-            {connection.config?.modelId ? <small>Model: {connection.config.modelId}</small> : null}
+            <small>Model: {connection.config?.modelId ?? connection.model ?? CHATGPT_DEFAULT_MODEL}</small>
           </div>
           {result ? (
             <div className="notice" role="status">
               {result}
             </div>
           ) : null}
-          <Button className="pill wide" onPress={() => void refresh()} isDisabled={busy}>
-            Refresh token
-          </Button>
-          <Button className="pill primary wide" onPress={() => void startSignIn()} isDisabled={busy}>
-            Reconnect ChatGPT
-          </Button>
+          <div className="chatGptActions">
+            <Button className="pill wide" onPress={() => void refresh()} isDisabled={busy}>
+              Refresh token
+            </Button>
+            <Button
+              className="pill primary wide"
+              onPress={() => void startSignIn()}
+              isDisabled={busy}
+            >
+              Reconnect ChatGPT
+            </Button>
+          </div>
         </>
       ) : null}
       {pending && login ? (
         <>
-          <div className="item" role="status" aria-live="polite">
+          <div className="deviceCodeCard">
             <small>Sign in with ChatGPT</small>
-            <b>Enter this one-time code on the ChatGPT sign-in page</b>
-            <div className="item">
-              <small>One-time code</small>
-              <b aria-label="ChatGPT sign-in code">{login.userCode ?? ""}</b>
+            <h3>Enter this one-time code on the ChatGPT sign-in page</h3>
+            <p className="deviceCodeHelp">
+              Open the ChatGPT sign-in page in a new tab, then enter this code before it expires.
+            </p>
+            <div className="deviceCodeRow">
+              <b className="deviceCode" aria-label="ChatGPT sign-in code">
+                {login.userCode ?? ""}
+              </b>
+              <CopyButton
+                text={codeForClipboard(login.userCode ?? "")}
+                label="Copy ChatGPT sign-in code"
+                copyLabel="Copy code"
+                className="pill copyCodeButton"
+              />
             </div>
             {login.verificationUri ? (
               <a
-                className="pill primary wide"
+                className="pill primary wide deviceCodeLink"
                 href={login.verificationUri}
                 target="_blank"
                 rel="noreferrer"
               >
+                <Icon name="link" size={17} />
                 Open ChatGPT sign-in
               </a>
             ) : null}
-            <small>Waiting for you to finish signing in… The code expires in 15 minutes.</small>
+            <div className="deviceCodeMeta" role="status" aria-live="polite">
+              <span>Waiting for you to finish signing in…</span>
+              <small>
+                {expiresAt
+                  ? remainingMs > 0
+                    ? `Code expires in ${formatCountdown(remainingMs)}`
+                    : "Code expired"
+                  : "Code expires in 15:00"}
+              </small>
+            </div>
           </div>
           <Button className="pill wide" onPress={() => void cancelSignIn()} isDisabled={busy}>
             Cancel sign-in
@@ -1778,6 +1833,11 @@ function ChatGptBodyLive({ connection }: { connection: ModelConnection }) {
           </Button>
         </>
       ) : null}
+      <CodexModelPicker
+        catalog={catalog}
+        currentModelId={currentModelId}
+        onSave={(modelId) => store.saveChatGptModel(modelId)}
+      />
     </>
   );
 }

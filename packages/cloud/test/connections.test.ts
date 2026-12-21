@@ -95,6 +95,7 @@ describe("model connections", () => {
     if (!checked.ok) return;
     const runtime = createModelRuntime(checked.connection, { CONNECTOR_MASTER_KEY: MASTER });
     expect(runtime.model).toEqual({ provider: "chatgpt-legacy", id: "gpt-5.6-luna" });
+    expect(runtime.models.getProvider("chatgpt-legacy")?.name).toBe("ChatGPT (Codex)");
 
     const refreshed = await refreshChatGptSecret(secret, (async () =>
       new Response(

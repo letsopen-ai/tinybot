@@ -32,7 +32,7 @@ describe("restart recovery", () => {
     await hub.upsertModelConnection({
       id: "chatgpt_legacy",
       kind: "chatgpt_legacy",
-      label: "ChatGPT (legacy token)",
+      label: "ChatGPT (Codex)",
       configJson: JSON.stringify({ modelId: "gpt-5.6-luna", expiresAt: Date.now() - 60_000 }),
       encryptedSecret: ciphertext,
       status: "connected",

@@ -7,8 +7,11 @@ import {
 } from "@tinybots/protocol";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
+import type { ApiCodexModelCatalog } from "@tinybots/protocol";
 import {
+  CHATGPT_DEFAULT_MODEL,
   CLOUD_CONNECTION_IDS,
+  DEFAULT_CODEX_CATALOG,
   canUseMachine,
   cloudIssue,
   hasCliAccess,
@@ -24,6 +27,9 @@ import { BOT_THEMES, getBotTheme } from "@/lib/theme";
 import { ChromeIcon, type ChromeIconName } from "../Art";
 import { MascotMoment, Stamp } from "../BotBits";
 import { Icon } from "../Icon";
+import { CopyButton } from "../CopyButton";
+import { CodexModelPicker } from "../CodexModelPicker";
+import { codeForClipboard, formatCountdown } from "@/lib/clipboard";
 import {
   LiveCloudScreen,
   LiveMemoryEditScreen,
@@ -838,37 +844,54 @@ function GatewayBody({ connection }: { connection: ModelConnection }) {
 
 function ChatGptBody({ connection }: { connection: ModelConnection }) {
   const store = useAppStore();
+  const [catalog, setCatalog] = useState<ApiCodexModelCatalog>(DEFAULT_CODEX_CATALOG);
+
+  useEffect(() => {
+    let cancelled = false;
+    void store.loadChatGptModels().then((next) => {
+      if (!cancelled) setCatalog(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [store]);
+
+  const currentModelId =
+    connection.config?.modelId ?? connection.model ?? catalog.defaultModelId ?? CHATGPT_DEFAULT_MODEL;
+
   return (
     <>
-      <div className="notice">
+      <div className="notice chatGptNotice">
         <b>Unofficial connection</b>
         <br />
         Terms and availability can change at any time. Usage counts against your ChatGPT plan.
       </div>
-      <p>
+      <p className="chatGptPrivacy">
         Sign in with your ChatGPT account in a new tab using a one-time code. Tokens stay encrypted
         at rest in your Cloudflare account and are never shown in this browser.
       </p>
       {connection.state === "connected" ? (
         <>
-          <div className="item">
+          <div className="item chatGptStatus">
             <small>Status</small>
             <b>Connected · token hidden</b>
-            {connection.config?.modelId ? <small>Model: {connection.config.modelId}</small> : null}
+            <small>Model: {currentModelId}</small>
           </div>
-          <Button
-            className="pill primary wide"
-            onPress={() => store.openScreen({ name: "chatgptSignIn" })}
-          >
-            Reconnect ChatGPT
-          </Button>
-          <Button className="pill wide" onPress={() => store.setChatGptState("expired")}>
-            Mark as expired
-          </Button>
+          <div className="chatGptActions">
+            <Button
+              className="pill primary wide"
+              onPress={() => store.openScreen({ name: "chatgptSignIn" })}
+            >
+              Reconnect ChatGPT
+            </Button>
+            <Button className="pill wide" onPress={() => store.setChatGptState("expired")}>
+              Mark as expired
+            </Button>
+          </div>
         </>
       ) : connection.state === "expired" ? (
         <>
-          <div className="notice">
+          <div className="notice" role="status">
             The ChatGPT connection expired. Reconnect with ChatGPT to continue.
           </div>
           <Button
@@ -886,6 +909,11 @@ function ChatGptBody({ connection }: { connection: ModelConnection }) {
           Connect ChatGPT
         </Button>
       )}
+      <CodexModelPicker
+        catalog={catalog}
+        currentModelId={currentModelId}
+        onSave={(modelId) => store.saveChatGptModel(modelId)}
+      />
     </>
   );
 }
@@ -1039,26 +1067,55 @@ export function CloudScreen({ connectionId }: { connectionId: CloudConnectionId 
 
 export function ChatGptSignInScreen() {
   const store = useAppStore();
+  const [now, setNow] = useState(() => Date.now());
+  const [expiresAt] = useState(() => Date.now() + 15 * 60 * 1000);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const remainingMs = Math.max(0, expiresAt - now);
+
   return (
     <>
       {DEMO_NOTE}
-      <div className="item">
+      <div className="deviceCodeCard">
         <small>Sign in with ChatGPT</small>
-        <b>Enter this one-time code on the ChatGPT sign-in page</b>
-        <div className="item">
-          <small>One-time code</small>
-          <b aria-label="ChatGPT sign-in code">ABCD-EFGH</b>
+        <h3>Enter this one-time code on the ChatGPT sign-in page</h3>
+        <p className="deviceCodeHelp">
+          Open the ChatGPT sign-in page in a new tab, then enter this code before it expires.
+        </p>
+        <div className="deviceCodeRow">
+          <b className="deviceCode" aria-label="ChatGPT sign-in code">
+            ABCD-EFGH
+          </b>
+          <CopyButton
+            text={codeForClipboard("ABCD-EFGH")}
+            label="Copy ChatGPT sign-in code"
+            copyLabel="Copy code"
+            className="pill copyCodeButton"
+          />
         </div>
         <a
-          className="pill primary wide"
+          className="pill primary wide deviceCodeLink"
           href="https://auth.openai.com/codex/device"
           target="_blank"
           rel="noreferrer"
         >
+          <Icon name="link" size={17} />
           Open ChatGPT sign-in
         </a>
-        <small>Waiting for you to finish signing in… The code expires in 15 minutes.</small>
+        <div className="deviceCodeMeta" role="status" aria-live="polite">
+          <span>Waiting for you to finish signing in…</span>
+          <small>
+            {remainingMs > 0 ? `Code expires in ${formatCountdown(remainingMs)}` : "Code expired"}
+          </small>
+        </div>
       </div>
+      <Button className="pill wide" onPress={() => store.backScreen()}>
+        Cancel sign-in
+      </Button>
       <Button
         className="pill primary wide"
         onPress={() => {

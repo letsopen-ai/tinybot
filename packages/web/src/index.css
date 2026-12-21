@@ -3253,3 +3253,344 @@ ol.mdList {
 .approvalCard.soulCard {
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
 }
+
+/* Copy controls, device-code sign-in and Codex model picker */
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.copyButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: none;
+  border-radius: 100px;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+  font-weight: 750;
+  line-height: 1;
+  padding: 8px 12px;
+  white-space: nowrap;
+  transition:
+    background 0.12s,
+    border-color 0.12s,
+    transform 0.12s;
+}
+.copyButton:hover:not(:disabled) {
+  background: var(--frost);
+  filter: none;
+}
+.copyButton.copied {
+  background: var(--tint);
+  border-color: var(--accent);
+  color: var(--ink);
+}
+.copyButton.copied svg {
+  color: var(--accent);
+}
+.pill.copyCodeButton {
+  height: 36px;
+  padding: 0 13px;
+  font-size: 12.5px;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+.pill.copyCodeButton.copied {
+  background: var(--tint);
+  border-color: var(--accent);
+}
+.copyIconButton {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 10px;
+  background: var(--frost);
+  border: 1px solid transparent;
+  color: var(--ink);
+}
+.copyIconButton:hover:not(:disabled) {
+  background: var(--line);
+}
+.copyIconButton.copied {
+  background: var(--tint);
+  border-color: var(--accent);
+}
+.copyIconButton.copied svg {
+  color: var(--accent);
+}
+
+.hubAddressField {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 5px 6px 5px 12px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.hubAddressField code,
+.inviteItem .hubAddressField code {
+  flex: 1;
+  min-width: 0;
+  display: block;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border-radius: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.pairCodeCard {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+.pairCodeRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.pairCodeValue {
+  font-size: 38px;
+  font-weight: 800;
+  letter-spacing: 3px;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.chatGptPrivacy {
+  margin: 12px 0;
+}
+.chatGptStatus b {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.chatGptStatus b::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--tint);
+  flex: none;
+}
+.chatGptActions {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-top: 12px;
+}
+.chatGptActions .pill {
+  margin-top: 0;
+}
+
+.deviceCodeCard {
+  margin-top: 14px;
+  padding: 18px;
+  border-radius: 22px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+  background: color-mix(in srgb, var(--accent) 7%, var(--paper));
+}
+.deviceCodeCard > small {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--secondary);
+}
+.deviceCodeCard h3 {
+  margin: 5px 0 6px;
+  font-size: 18px;
+  line-height: 1.3;
+  letter-spacing: -0.45px;
+}
+.content .deviceCodeCard .deviceCodeHelp {
+  margin: 0 0 13px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.deviceCodeRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 13px 14px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  margin-bottom: 12px;
+}
+.deviceCode {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: block;
+  margin: 0;
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: clamp(28px, 7vw, 38px);
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  line-height: 1.1;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.deviceCodeLink,
+.content a.pill {
+  text-decoration: none;
+}
+.deviceCodeLink {
+  margin-top: 0;
+}
+.deviceCodeMeta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 12px;
+}
+.deviceCodeMeta span {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.deviceCodeMeta small {
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.modelPicker {
+  margin-top: 16px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--paper);
+}
+.modelPickerHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.modelPickerHead b {
+  display: block;
+  margin-top: 2px;
+  font-size: 15px;
+}
+.modelCurrent {
+  flex: none;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 5px 10px;
+  border-radius: 100px;
+  background: var(--tint);
+  font-size: 12px;
+  font-weight: 750;
+}
+.content .modelHelp {
+  margin: 8px 0 10px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.modelHelp b {
+  color: var(--ink);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.modelList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.modelOption {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  padding: 11px 12px;
+  border-radius: 14px;
+  background: var(--frost);
+  border: 1px solid transparent;
+  color: var(--ink);
+  font-weight: 650;
+}
+.modelOption:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 7%, var(--frost));
+  filter: none;
+}
+.modelOption.selected {
+  background: var(--tint);
+  border-color: var(--accent);
+}
+.modelOption b {
+  display: block;
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.3;
+}
+.modelOption small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.modelOption > svg {
+  color: var(--accent);
+}
+.modelSource {
+  display: block;
+  margin-top: 8px;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.content .modelMessage {
+  margin: 9px 0 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.modelPicker .wide {
+  margin-top: 10px;
+  height: 42px;
+}
+
+@media (max-width: 480px) {
+  .deviceCodeCard {
+    padding: 15px;
+  }
+  .deviceCodeCode,
+  .deviceCode {
+    font-size: 30px;
+  }
+  .pairCodeValue {
+    font-size: 32px;
+    letter-spacing: 2px;
+  }
+  .pairCodeRow {
+    gap: 9px;
+  }
+  .modelPicker {
+    padding: 13px;
+  }
+  .modelCurrent {
+    max-width: 50%;
+  }
+}

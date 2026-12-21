@@ -10,6 +10,7 @@ import type {
   ApiBlocked,
   ApiBot,
   ApiChatGptDeviceLogin,
+  ApiCodexModelCatalog,
   ApiConnection,
   ApiConnector,
   ApiCreateRoutineRequest,
@@ -158,6 +159,8 @@ export interface LiveTransport {
   pause(botId: string, sessionId: string): Promise<{ paused: boolean; runId?: string }>;
   resume(botId: string, sessionId: string): Promise<{ resumed: boolean; runId?: string }>;
   getConnections(): Promise<{ connections: ApiConnection[] }>;
+  getChatGptModels(): Promise<ApiCodexModelCatalog>;
+  updateChatGptModel(modelId: string): Promise<{ connection: ApiConnection }>;
   putConnection(id: string, body: Record<string, unknown>): Promise<{ connection: ApiConnection }>;
   refreshConnection(id: string): Promise<{ connection: ApiConnection }>;
   deleteConnection(id: string): Promise<{ connection: ApiConnection }>;
@@ -460,6 +463,17 @@ export class LiveClient implements LiveTransport {
 
   getConnections(): Promise<{ connections: ApiConnection[] }> {
     return this.request("/api/model/connections");
+  }
+
+  getChatGptModels(): Promise<ApiCodexModelCatalog> {
+    return this.request("/api/model/connections/chatgpt_legacy/models");
+  }
+
+  updateChatGptModel(modelId: string): Promise<{ connection: ApiConnection }> {
+    return this.request("/api/model/connections/chatgpt_legacy/model", {
+      method: "PUT",
+      body: this.jsonBody({ modelId }),
+    });
   }
 
   putConnection(id: string, body: Record<string, unknown>): Promise<{ connection: ApiConnection }> {

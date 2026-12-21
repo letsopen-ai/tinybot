@@ -1,5 +1,6 @@
 import type {
   ApiChatGptDeviceLogin,
+  ApiCodexModelCatalog,
   ApiCreateRoutineRequest,
   ApiUpdateRoutineRequest,
   ApiUsageSettingsPatch,
@@ -33,6 +34,7 @@ import {
   cloudIssue,
   createApiAdapter,
   createDemoSnapshot,
+  DEFAULT_CODEX_CATALOG,
   hasCliAccess,
   sortedSessionsForBot,
   updateCloudConnection,
@@ -178,6 +180,8 @@ export interface AppActions {
   startChatGptDeviceLogin(): Promise<ApiChatGptDeviceLogin>;
   pollChatGptDeviceLogin(): Promise<ApiChatGptDeviceLogin>;
   cancelChatGptDeviceLogin(): Promise<void>;
+  loadChatGptModels(): Promise<ApiCodexModelCatalog>;
+  saveChatGptModel(modelId: string): Promise<string | null>;
   saveCustomConnection(baseUrl: string, modelId: string): Promise<string> | string;
   loadConnectors(): void;
   createConnector(input: {
@@ -1416,6 +1420,22 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
 
     cancelChatGptDeviceLogin() {
       return Promise.resolve();
+    },
+
+    loadChatGptModels() {
+      return Promise.resolve(DEFAULT_CODEX_CATALOG);
+    },
+
+    saveChatGptModel(modelId) {
+      setState((draft) => {
+        const current = draft.cloud.chatgpt;
+        draft.cloud = updateCloudConnection(draft.cloud, "chatgpt", {
+          model: modelId,
+          config: { ...current.config, modelId },
+        });
+        resolveBlocked(draft);
+      });
+      return Promise.resolve(null);
     },
 
     saveCustomConnection() {

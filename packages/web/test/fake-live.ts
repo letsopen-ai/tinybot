@@ -4,6 +4,7 @@ import type {
   ApiBot,
   ApiBlocked,
   ApiChatGptDeviceLogin,
+  ApiCodexModelCatalog,
   ApiConnection,
   ApiConnector,
   ApiConnectorTool,
@@ -34,6 +35,10 @@ import type {
   RegistrationResponseJSON,
 } from "@simplewebauthn/browser";
 import {
+  CHATGPT_DEFAULT_MODEL,
+  DEFAULT_CODEX_CATALOG,
+} from "../src/lib/api";
+import {
   LiveApiError,
   type LiveDevice,
   type LiveDeviceRemovalChoice,
@@ -48,7 +53,7 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 
 const API_IDS: Record<string, { kind: ApiConnection["kind"]; label: string }> = {
   ai_gateway: { kind: "ai_gateway", label: "Cloudflare AI Gateway" },
-  chatgpt_legacy: { kind: "chatgpt_legacy", label: "ChatGPT (legacy token)" },
+  chatgpt_legacy: { kind: "chatgpt_legacy", label: "ChatGPT (Codex)" },
   custom_openai: { kind: "custom_openai", label: "Custom OpenAI-compatible API" },
 };
 
@@ -73,7 +78,7 @@ export class FakeLiveServer implements LiveTransport {
     {
       id: "chatgpt_legacy",
       kind: "chatgpt_legacy",
-      label: "ChatGPT (legacy token)",
+      label: "ChatGPT (Codex)",
       status: "not_configured",
       config: {},
       hasSecret: false,
@@ -108,6 +113,10 @@ export class FakeLiveServer implements LiveTransport {
   chatGptDevice: ApiChatGptDeviceLogin = { status: "not_started" };
   chatGptDeviceStart: ApiChatGptDeviceLogin | null = null;
   chatGptDevicePolls: ApiChatGptDeviceLogin[] = [];
+  chatGptModels: ApiCodexModelCatalog = {
+    ...DEFAULT_CODEX_CATALOG,
+    models: DEFAULT_CODEX_CATALOG.models.map((model) => ({ ...model })),
+  };
 
   config = {
     auth401: false,
@@ -543,6 +552,34 @@ export class FakeLiveServer implements LiveTransport {
     return { connections: this.connections.map((connection) => ({ ...connection })) };
   }
 
+  async getChatGptModels(): Promise<ApiCodexModelCatalog> {
+    this.record("getChatGptModels");
+    this.requireAuth();
+    return {
+      ...this.chatGptModels,
+      models: this.chatGptModels.models.map((model) => ({ ...model })),
+    };
+  }
+
+  async updateChatGptModel(modelId: string): Promise<{ connection: ApiConnection }> {
+    this.record("updateChatGptModel", modelId);
+    this.requireAuth();
+    const known = this.chatGptModels.models.some((model) => model.id === modelId);
+    if (!modelId.trim() || !known) {
+      throw new LiveApiError(400, "invalid_model", `Unknown Codex model ${modelId}`);
+    }
+    const existing = this.connections.find((connection) => connection.id === "chatgpt_legacy")!;
+    const connection: ApiConnection = {
+      ...existing,
+      config: { ...existing.config, modelId },
+      updatedAt: Date.now(),
+    };
+    this.connections = this.connections.map((item) =>
+      item.id === "chatgpt_legacy" ? connection : item,
+    );
+    return { connection };
+  }
+
   async putConnection(id: string, body: Record<string, unknown>): Promise<{ connection: ApiConnection }> {
     this.record("putConnection", id, body);
     this.requireAuth();
@@ -591,7 +628,7 @@ export class FakeLiveServer implements LiveTransport {
           status: "connected",
           hasSecret: true,
           config: {
-            modelId: "gpt-5.6-luna",
+            modelId: CHATGPT_DEFAULT_MODEL,
             accountId: "acct_device",
             expiresAt: Date.now() + 3_600_000,
           },

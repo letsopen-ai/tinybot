@@ -60,7 +60,7 @@ export const DEFAULT_MODEL_CONNECTIONS = [
   {
     id: "chatgpt_legacy",
     kind: "chatgpt_legacy",
-    label: "ChatGPT (legacy token)",
+    label: "ChatGPT (Codex)",
   },
   {
     id: "custom_openai",

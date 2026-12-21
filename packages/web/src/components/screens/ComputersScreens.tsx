@@ -13,6 +13,8 @@ import { BotCard } from "../BotCard";
 import { ChromeIcon, type ChromeIconName } from "../Art";
 import { MascotMoment, Stamp, UsageMarks } from "../BotBits";
 import { Icon } from "../Icon";
+import { CopyButton } from "../CopyButton";
+import { codeForClipboard } from "@/lib/clipboard";
 
 export function BotsSheetBody() {
   const state = useAppState();
@@ -468,7 +470,6 @@ export function PairScreen() {
   const pairing = state.pairing;
   const live = state.mode === "live";
   const [currentTime, setCurrentTime] = useState(() => Date.now());
-  const [copiedAddress, setCopiedAddress] = useState(false);
   const hubAddress =
     typeof window !== "undefined" && window.location?.origin ? window.location.origin : "";
 
@@ -492,23 +493,16 @@ export function PairScreen() {
     );
   }
 
+  const displayCode = pairing
+    ? `${pairing.code.slice(0, 3)} ${pairing.code.slice(3)}`
+    : "------";
+
   if (live) {
     const remainingMs = pairing ? pairing.expiresAt - currentTime : 0;
     const remaining = Math.min(600, Math.max(0, Math.ceil(remainingMs / 1000)));
     const minutes = Math.floor(remaining / 60);
     const seconds = String(remaining % 60).padStart(2, "0");
     const expired = !pairing || remaining <= 0;
-
-    async function copyHubAddress(): Promise<void> {
-      if (!hubAddress) return;
-      try {
-        await navigator.clipboard.writeText(hubAddress);
-        setCopiedAddress(true);
-        window.setTimeout(() => setCopiedAddress(false), 1800);
-      } catch {
-        setCopiedAddress(false);
-      }
-    }
 
     return (
       <>
@@ -518,15 +512,29 @@ export function PairScreen() {
         </p>
         <div className="item inviteItem">
           <small>Hub address</small>
-          <code>{hubAddress}</code>
-          <div className="links">
-            <button type="button" onClick={() => void copyHubAddress()}>
-              {copiedAddress ? "Copied" : "Copy address"}
-            </button>
+          <div className="hubAddressField">
+            <code>{hubAddress}</code>
+            {hubAddress ? (
+              <CopyButton
+                text={hubAddress}
+                label="Copy Hub address"
+                iconOnly
+                className="copyIconButton"
+              />
+            ) : null}
           </div>
         </div>
-        <div className="code">
-          {pairing ? `${pairing.code.slice(0, 3)} ${pairing.code.slice(3)}` : "------"}
+        <div className="code pairCodeCard">
+          <div className="pairCodeRow">
+            <span className="pairCodeValue">{displayCode}</span>
+            {pairing ? (
+              <CopyButton
+                text={codeForClipboard(displayCode)}
+                label="Copy pairing code"
+                className="pill copyCodeButton"
+              />
+            ) : null}
+          </div>
           <small>
             {expired
               ? "Code expired"
@@ -546,20 +554,36 @@ export function PairScreen() {
   return (
     <>
       <p>
-        Install tinybots on the new computer. In its tray menu, choose Pair and enter this one-time
-        code.
+        Install tinybots on the new computer. In its tray menu, choose Pair and enter the Hub
+        address and this one-time code.
       </p>
-      {pairing ? (
-        <div className="code">
-          {pairing.code.slice(0, 3)} {pairing.code.slice(3)}
-          <small>Valid for 10 minutes</small>
+      <div className="item inviteItem">
+        <small>Hub address</small>
+        <div className="hubAddressField">
+          <code>{hubAddress}</code>
+          {hubAddress ? (
+            <CopyButton
+              text={hubAddress}
+              label="Copy Hub address"
+              iconOnly
+              className="copyIconButton"
+            />
+          ) : null}
         </div>
-      ) : (
-        <div className="code">
-          ------
-          <small>Valid for 10 minutes</small>
+      </div>
+      <div className="code pairCodeCard">
+        <div className="pairCodeRow">
+          <span className="pairCodeValue">{displayCode}</span>
+          {pairing ? (
+            <CopyButton
+              text={codeForClipboard(displayCode)}
+              label="Copy pairing code"
+              className="pill copyCodeButton"
+            />
+          ) : null}
         </div>
-      )}
+        <small>Valid for 10 minutes</small>
+      </div>
       <p>This demo simulates entering the code in the desktop app on a new Mac.</p>
       <Button
         className="pill primary wide"

@@ -33,12 +33,15 @@ import { toApiRoutine } from "../routines/api";
 import { THEME_COLORS } from "../hub/capabilities";
 import type { HubDO } from "../hub-do";
 import {
+  CHATGPT_DEFAULT_MODEL,
   describeConnection,
   encryptChatGptSecret,
+  normalizeConnectionLabel,
   parseConnectionConfig,
   refreshChatGptSecret,
   type ChatGptSecret,
 } from "../models/connections";
+import { getCodexModelCatalog, updateChatGptModel } from "../models/codex-models";
 import { decryptSecret } from "../models/crypto";
 import { validateRemoteUrl } from "../connectors/address";
 import { handleConnectorApi } from "../connectors/api";
@@ -490,6 +493,13 @@ async function updateConnection(
   const accountId = stringField(body.accountId) ?? config.accountId;
   const expiresAt = numberField(body.expiresAt) ?? config.expiresAt;
   if (!accessToken) {
+    if (modelId && !Object.hasOwn(body, "accessToken")) {
+      const result = await updateChatGptModel(hub, env, modelId);
+      if (!result.ok || !result.record) {
+        return json(errorBody("invalid_model", result.error ?? "Unknown Codex model"), 400);
+      }
+      return json({ connection: describeConnection(result.record) });
+    }
     return json(errorBody("invalid_setting", "accessToken is required"), 400);
   }
   if (!env.CONNECTOR_MASTER_KEY) {
@@ -506,9 +516,9 @@ async function updateConnection(
   const record = await hub.upsertModelConnection({
     id,
     kind,
-    label: existing?.label ?? "ChatGPT (legacy token)",
+    label: normalizeConnectionLabel("chatgpt_legacy", existing?.label),
     configJson: JSON.stringify({
-      modelId: modelId ?? "gpt-5.6-luna",
+      modelId: modelId ?? CHATGPT_DEFAULT_MODEL,
       accountId,
       expiresAt,
     }),
@@ -1070,7 +1080,7 @@ export async function handleApi(
           const record = await hub.upsertModelConnection({
             id,
             kind,
-            label: existing?.label ?? id,
+            label: normalizeConnectionLabel(kind, existing?.label),
             configJson: "{}",
             encryptedSecret: null,
             status: "not_configured",
@@ -1091,7 +1101,7 @@ export async function handleApi(
           const updated = await hub.upsertModelConnection({
             id,
             kind,
-            label: record.label,
+            label: normalizeConnectionLabel("chatgpt_legacy", record.label),
             status: "not_configured",
           });
           return json({ connection: describeConnection(updated) });
@@ -1106,7 +1116,7 @@ export async function handleApi(
           const updated = await hub.upsertModelConnection({
             id,
             kind,
-            label: record.label,
+            label: normalizeConnectionLabel("chatgpt_legacy", record.label),
             configJson: JSON.stringify({
               ...existingConfig,
               expiresAt: refreshed.expiresAt,
@@ -1119,11 +1129,31 @@ export async function handleApi(
           const updated = await hub.upsertModelConnection({
             id,
             kind,
-            label: record.label,
+            label: normalizeConnectionLabel("chatgpt_legacy", record.label),
             status: "expired",
           });
           return json({ connection: describeConnection(updated) }, 409);
         }
+      }
+      if (parts.length === 5 && parts[4] === "models" && kind === "chatgpt_legacy") {
+        if (method !== "GET") {
+          return json(errorBody("method_not_allowed", "method not allowed"), 405);
+        }
+        const catalog = await getCodexModelCatalog(hub, env, { persistRefresh: true });
+        return json(catalog);
+      }
+      if (parts.length === 5 && parts[4] === "model" && kind === "chatgpt_legacy") {
+        if (method !== "PUT" && method !== "PATCH" && method !== "POST") {
+          return json(errorBody("method_not_allowed", "method not allowed"), 405);
+        }
+        const body = await readJson<Record<string, unknown>>(request);
+        const result = await updateChatGptModel(hub, env, body.modelId, {
+          persistRefresh: false,
+        });
+        if (!result.ok || !result.record) {
+          return json(errorBody("invalid_model", result.error ?? "Unknown Codex model"), 400);
+        }
+        return json({ connection: describeConnection(result.record) });
       }
       if (parts.length === 6 && parts[4] === "device" && kind === "chatgpt_legacy") {
         const action = parts[5];
