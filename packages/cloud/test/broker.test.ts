@@ -12,6 +12,7 @@ import {
 import type { ApiEvent, ApiHistory, ApiSendResult } from "@tinybots/protocol";
 import type { Env } from "../src/env";
 import type { BotDO } from "../src/bot-do";
+import { AsyncJobSignal } from "../src/bot/tools";
 import { handleApi } from "../src/api";
 import worker from "../src/index";
 import { handleMachineApi, handleMachinePublic } from "../src/machines";
@@ -2230,6 +2231,13 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
     }
     expect(node.calls()).toHaveLength(1);
     await s.hub.ackMachineCallResult(input.callId);
+    const afterAck = await s.hub.dispatchMachineCall(input);
+    expect(afterAck.ok).toBe(true);
+    if (afterAck.ok) {
+      expect(afterAck.result?.ok).toBe(false);
+      expect(afterAck.result?.ok === false ? afterAck.result.code : "").toBe("unknown");
+    }
+    expect(node.calls()).toHaveLength(1);
   });
 
   it("restores the per-machine reservation for a parked job after a Bot DO restart", async () => {
@@ -2262,6 +2270,15 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
     if (!result.accepted) return;
     await waitUntil(async () => firstFrame !== null);
     await waitUntil(async () => (await s.stub.getDebugState(s.botId)).asyncJobs?.length === 1);
+    // A stale row from an inactive run restores an earlier reservation and must
+    // release it when startup clears the stale job.
+    await runInDurableObject(s.rawStub as never, async (_bot, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO bot_async_jobs (call_id, run_id, task_id, machine_id, tool_name, created_at)
+         VALUES ('stale:call', 'run_stale_inactive', 999998, ?, 'run_exec', 1)`,
+        pair.machine_id,
+      );
+    });
     const freshRaw = await restartBotDo(s.rawStub, s.botId);
     const fresh = freshRaw as unknown as BotRpc;
     await runDurableObjectAlarm(freshRaw as never).catch(() => undefined);
@@ -2314,6 +2331,16 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
          VALUES ('run_prune_old', 'finished', ?)`,
         Date.now() - 40 * 24 * 60 * 60 * 1000,
       );
+      state.storage.sql.exec(
+        `INSERT INTO machine_calls
+           (call_id, machine_id, connection_id, bot_id, origin, tool_name, status, async,
+            result_json, created_at, updated_at)
+         VALUES ('run_prune:unacked', 'm_cleanup', 'c_cleanup', ?, 'chat', 'run_exec', 'ok', 1, ?, ?, ?)`,
+        s.botId,
+        JSON.stringify({ ok: true, machineId: "m_cleanup", callId: "run_prune:unacked", status: "ok", ms: 1 }),
+        Date.now() - 48 * 60 * 60 * 1000,
+        Date.now() - 48 * 60 * 60 * 1000,
+      );
     });
     const outcome = await s.stub.deliverAsyncJob(missingCallId);
     expect(outcome).toBe("not_found");
@@ -2334,12 +2361,177 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
           "SELECT run_id FROM push_run_notifications WHERE run_id = 'run_prune_old'",
         )
         .toArray();
-      return { missing, oldCall, oldPush };
+      const unacked = storage.storage.sql
+        .exec<{ result_json: string | null }>(
+          "SELECT result_json FROM machine_calls WHERE call_id = 'run_prune:unacked'",
+        )
+        .toArray()[0];
+      return { missing, oldCall, oldPush, unacked };
     });
     expect(state.missing?.result_json).toBeNull();
     expect(state.oldCall).toHaveLength(0);
     expect(state.oldPush).toHaveLength(0);
+    expect(state.unacked?.result_json).not.toBeNull();
   });
+
+  it("returns a stored result on an offline crash-before-park replay", async () => {
+    const s = await setupBot("offline-replay");
+    await runInDurableObject(s.rawStub as never, async (bot: BotDO) => {
+      await bot.setAfterAsyncDispatchDelayForTests(800);
+    });
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    let callFrame: CallFrame | null = null;
+    const node = await connectNode(identity, pair.machine_id, { tools: [RUN_EXEC] }, (frame) => {
+      callFrame = frame;
+    });
+    await s.stub.scriptTurns([
+      {
+        kind: "toolCall",
+        name: "run_exec",
+        args: { cmd: "make", args: [], cwd: "a:/repo" },
+        id: "call_offline_replay",
+      },
+      { kind: "echoLastToolResult" },
+    ]);
+    const result = await s.stub.sendMessage({
+      botId: s.botId,
+      sessionId: s.sessionId,
+      sessionTitle: "Chat",
+      text: "Replay offline",
+    });
+    expect(result.accepted).toBe(true);
+    if (!result.accepted) return;
+    await waitUntil(async () => callFrame !== null);
+    await waitUntil(async () => (await s.stub.getDebugState(s.botId)).asyncJobs?.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const freshRaw = await restartBotDo(s.rawStub, s.botId);
+    const fresh = freshRaw as unknown as BotRpc;
+    await runInDurableObject(freshRaw as never, async (bot: BotDO) => {
+      await bot.setAfterAsyncDispatchDelayForTests(null);
+    });
+    // The computer goes offline before the replay resolves the job.
+    node.close();
+    await waitUntil(async () =>
+      (await fresh.listEvents(s.botId, 0)).some(
+        (event) =>
+          event.type === "run.finished" &&
+          event.runId === result.run.id &&
+          event.status === "done",
+      ),
+      10_000,
+    );
+    const history = await fresh.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    const text = history.messages.at(-1)?.text ?? "";
+    expect(text).toContain("outcome unknown");
+    expect(text).not.toContain("offline");
+    expect(node.calls()).toHaveLength(1);
+    await waitUntil(async () => (await fresh.getDebugState(s.botId)).asyncJobs?.length === 0);
+  });
+
+  it("releases the restored reservation when a closed signal clears a row", async () => {
+    const s = await setupBot("closed-reservation");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    let firstFrame: CallFrame | null = null;
+    let secondFrame: CallFrame | null = null;
+    const node = await connectNode(identity, pair.machine_id, { tools: [RUN_EXEC] }, (frame) => {
+      if (frame.id.endsWith("call_closed_a")) firstFrame = frame;
+      else secondFrame = frame;
+    });
+    await s.stub.scriptTurns([
+      {
+        kind: "toolCalls",
+        calls: [
+          { name: "run_exec", args: { cmd: "a", args: [], cwd: "a:/repo" }, id: "call_closed_a" },
+          { name: "run_exec", args: { cmd: "b", args: [], cwd: "a:/repo" }, id: "call_closed_b" },
+        ],
+      },
+      { kind: "text", text: "Done." },
+    ]);
+    const result = await s.stub.sendMessage({
+      botId: s.botId,
+      sessionId: s.sessionId,
+      sessionTitle: "Chat",
+      text: "Run A and B",
+    });
+    expect(result.accepted).toBe(true);
+    if (!result.accepted) return;
+    await waitUntil(async () => firstFrame !== null);
+    await waitUntil(async () => (await s.stub.getDebugState(s.botId)).asyncJobs?.length === 1);
+    const job = ((await s.stub.getDebugState(s.botId)).asyncJobs?.[0] ?? null) as {
+      callId: string;
+    } | null;
+    expect(job).toBeTruthy();
+    // Make the restored job's signal closed, then clear it through delivery.
+    await runInDurableObject(s.rawStub as never, async (_bot, state) => {
+      state.storage.sql.exec(
+        "UPDATE bot_async_jobs SET task_id = 999997 WHERE call_id = ?",
+        job!.callId,
+      );
+    });
+    const outcome = await s.stub.deliverAsyncJob(job!.callId);
+    expect(outcome).not.toBe("delivered");
+    await waitUntil(async () => secondFrame !== null, 5000);
+    await s.stub.stop(s.botId, s.sessionId);
+    node.ok(firstFrame!.id, "late A");
+    await waitUntil(async () =>
+      (await s.stub.listEvents(s.botId, 0)).some(
+        (event) => event.type === "run.finished" && event.status === "stopped",
+      ),
+    );
+  });
+
+  it("keeps the async job row on a duplicate signal", async () => {
+    const s = await setupBot("duplicate-signal");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    let callFrame: CallFrame | null = null;
+    const node = await connectNode(identity, pair.machine_id, { tools: [RUN_EXEC] }, (frame) => {
+      callFrame = frame;
+    });
+    await s.stub.scriptTurns([
+      {
+        kind: "toolCall",
+        name: "run_exec",
+        args: { cmd: "make", args: [], cwd: "a:/repo" },
+        id: "call_duplicate_signal",
+      },
+      { kind: "text", text: "Done after duplicate." },
+    ]);
+    const result = await s.stub.sendMessage({
+      botId: s.botId,
+      sessionId: s.sessionId,
+      sessionTitle: "Chat",
+      text: "Duplicate signal",
+    });
+    expect(result.accepted).toBe(true);
+    if (!result.accepted) return;
+    await waitUntil(async () => callFrame !== null);
+    await waitUntil(async () => (await s.stub.getDebugState(s.botId)).asyncJobs?.length === 1);
+    const job = ((await s.stub.getDebugState(s.botId)).asyncJobs?.[0] ?? null) as {
+      callId: string;
+      taskId: number;
+    } | null;
+    expect(job).toBeTruthy();
+    const snapshot = await runInDurableObject(s.rawStub as never, async (bot: BotDO, state) => {
+      await bot.pi.signal(job!.taskId as never, AsyncJobSignal, job!.callId, {
+        callId: job!.callId,
+      });
+      const outcome = await bot.deliverAsyncJob(job!.callId);
+      const row = state.storage.sql
+        .exec<{ call_id: string }>(
+          "SELECT call_id FROM bot_async_jobs WHERE call_id = ?",
+          job!.callId,
+        )
+        .toArray()[0];
+      return { outcome, row };
+    });
+    expect(snapshot.outcome).toBe("duplicate");
+    expect(snapshot.row?.call_id).toBe(job!.callId);
+    node.ok(callFrame!.id, "late result");
+  });
+
 });
 
 describe("Machine tool union assembly", () => {

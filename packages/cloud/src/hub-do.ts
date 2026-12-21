@@ -313,7 +313,7 @@ export class HubDO extends DurableObject<Env> {
   private nextCleanupDeadline(): number | null {
     const call = this.ctx.storage.sql
       .exec<{ at: number | null }>(
-        "SELECT MIN(updated_at) AS at FROM machine_calls WHERE status <> 'dispatching'",
+        "SELECT MIN(updated_at) AS at FROM machine_calls WHERE status <> 'dispatching' AND result_json IS NULL",
       )
       .toArray()[0];
     const push = this.ctx.storage.sql
@@ -1985,7 +1985,7 @@ export class HubDO extends DurableObject<Env> {
     try {
       const cutoff = Date.now() - MACHINE_CALL_RETENTION_MS;
       this.ctx.storage.sql.exec(
-        "DELETE FROM machine_calls WHERE status <> 'dispatching' AND updated_at <= ?",
+        "DELETE FROM machine_calls WHERE status <> 'dispatching' AND result_json IS NULL AND updated_at <= ?",
         cutoff,
       );
       this.store.pruneRunOutcomeNotifications(Date.now() - RUN_NOTIFICATION_RETENTION_MS);
