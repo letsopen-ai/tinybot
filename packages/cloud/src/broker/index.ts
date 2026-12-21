@@ -25,6 +25,7 @@ import type {
 } from "../hub/store";
 import { AsyncJobSignal, PauseSignal, type ToolDeps } from "../bot/tools";
 import {
+  SCREEN_TOOL_PREFIX,
   assembleMachineTools,
   capabilityLabels,
   formatLastSeen,
@@ -34,7 +35,28 @@ import {
   type BrokerMachine,
   type FrozenBrokerPrefix,
 } from "./model";
-import { compactInputSchema } from "../tools/compact-schema";
+import {
+  compactCoreInputSchema,
+  compactInputSchema,
+} from "../tools/compact-schema";
+import {
+  CUA_ACT_TOOL,
+  CUA_DISPATCH_TOOL_NAMES,
+  CUA_HELP_TOOL,
+  CUA_META_TOOL_NAMES,
+  CUA_OBSERVE_TOOL,
+  buildScreenCatalog,
+  cuaMetaToolDefinitions,
+  checkToolArguments,
+  formatArgumentErrors,
+  formatCatalogLine,
+  formatJsonSchema,
+  isPlainArgsObject,
+  searchCatalog,
+  selectCatalogExposure,
+  suggestCatalogNames,
+  type CatalogTool,
+} from "../tools/catalog";
 import { formatToolTextResult } from "../bot/tool-results";
 import {
   IMAGE_MARKER_RE,
@@ -92,6 +114,8 @@ export const LIST_COMPUTERS_TOOL = "list_computers";
 export const MACHINE_NOTE_ADD_TOOL = "machine_note_add";
 
 const BROKER_OWN_TOOLS = [LIST_COMPUTERS_TOOL, MACHINE_NOTE_ADD_TOOL];
+/** Names the screen meta-tools need; a machine tool never takes them over. */
+const BROKER_RESERVED_TOOLS = [...BROKER_OWN_TOOLS, ...CUA_META_TOOL_NAMES];
 const MAX_IN_FLIGHT = 4;
 const MAX_HISTORY_OUTPUT_CHARS = 2000;
 const MAX_PROMPT_NOTE_CHARS = 1500;
@@ -125,6 +149,8 @@ interface PreparedRun {
   machines: BrokerMachine[];
   allMachines: RpcMachineInfo[];
   specs: AssembledMachineTool[];
+  /** Screen catalog entries (eager and deferred) for discovery and dispatch. */
+  catalog: CatalogTool[];
   toolNames: string[];
   supportsImages: boolean;
   pinnedMachineId: string | null;
@@ -420,6 +446,198 @@ function sentenceEnd(text: string): string {
  * It owns the model-facing union tools, routing, deadlines, shared usage marks,
  * busy retries and screenshot attachment for one bot at a time.
  */
+
+function brokerScreenCatalog(specs: readonly AssembledMachineTool[]): CatalogTool[] {
+  return buildScreenCatalog(specs);
+}
+
+interface BrokerExposure {
+  catalog: CatalogTool[];
+  /** Model-facing eager names, including the screen meta-tools when needed. */
+  eagerNames: string[];
+  /** Deferred cua_* model names. */
+  deferredNames: string[];
+}
+
+/**
+ * Eager core + deferred tail for screen tools. Non-screen machine tools
+ * (files, commands, agent CLIs) stay eager: they are few and have no
+ * meta-tool path.
+ */
+function brokerExposure(specs: readonly AssembledMachineTool[]): BrokerExposure {
+  const catalog = brokerScreenCatalog(specs);
+  const exposure = selectCatalogExposure(catalog);
+  const eager = [
+    ...specs.filter((spec) => spec.kind !== "screen").map((spec) => spec.name),
+    ...exposure.eager.map((tool) => tool.modelName),
+    ...(exposure.screenDeferred ? CUA_META_TOOL_NAMES : []),
+  ];
+  return {
+    catalog,
+    eagerNames: [...new Set(eager)].sort(),
+    deferredNames: exposure.deferred.map((tool) => tool.modelName).sort(),
+  };
+}
+
+/**
+ * Resolves an action name to every screen variant that matches it. A split
+ * action (same wire name, different definitions on different computers) has
+ * one spec per machine, so the dispatcher can pick the right variant.
+ */
+function resolveScreenSpecCandidates(
+  specs: readonly AssembledMachineTool[],
+  action: string,
+): AssembledMachineTool[] {
+  const needle = action.trim().toLowerCase();
+  if (!needle) return [];
+  const bare = needle.startsWith(SCREEN_TOOL_PREFIX)
+    ? needle.slice(SCREEN_TOOL_PREFIX.length)
+    : needle;
+  const screen = specs.filter((spec) => spec.kind === "screen");
+  const byModel = screen.filter((spec) => spec.name.toLowerCase() === needle);
+  const candidates =
+    byModel.length > 0
+      ? byModel
+      : screen.filter((spec) => spec.wireName.toLowerCase() === bare);
+  return candidates
+    .slice()
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Resolves `scroll`, `cua_scroll` or a model/catalog name to one screen spec. */
+function resolveScreenSpec(
+  specs: readonly AssembledMachineTool[],
+  action: string,
+): AssembledMachineTool | null {
+  return resolveScreenSpecCandidates(specs, action)[0] ?? null;
+}
+
+function screenSpecAvailableOn(
+  spec: AssembledMachineTool,
+  prepared: PreparedRun,
+  machineName: string,
+): boolean {
+  const machine = prepared.machines.find((candidate) => candidate.name === machineName);
+  if (!machine) return false;
+  return Array.isArray(spec.availableOnIds) && spec.availableOnIds.length > 0
+    ? spec.availableOnIds.includes(machine.id)
+    : spec.availableOn.includes(machine.name);
+}
+
+function screenTargetNames(
+  spec: AssembledMachineTool,
+  prepared: PreparedRun,
+): string[] {
+  const names =
+    Array.isArray(spec.availableOnIds) && spec.availableOnIds.length > 0
+      ? spec.availableOnIds
+          .map((id) => prepared.machines.find((machine) => machine.id === id)?.name)
+          .filter((name): name is string => typeof name === "string")
+      : [...spec.availableOn];
+  return [...new Set(names)].sort();
+}
+
+function screenTargetLabel(
+  spec: AssembledMachineTool,
+  prepared: PreparedRun,
+): string {
+  const names = screenTargetNames(spec, prepared);
+  return names.length > 0 ? names.join(", ") : "none";
+}
+
+type ScreenDispatchResolution =
+  | { ok: true; spec: AssembledMachineTool }
+  | { ok: false; error: string };
+
+/**
+ * Picks the screen variant the dispatcher may run. Machine targeting is
+ * resolved first (from `machine` or `args.machine`), then the mode is
+ * enforced on the resolved variant: `cua_observe` only ever selects a
+ * read-only variant, even when another computer reports the same action as
+ * mutating.
+ */
+function resolveScreenDispatchTarget(
+  prepared: PreparedRun,
+  mode: "observe" | "act",
+  action: string,
+  machineName: string | null,
+): ScreenDispatchResolution {
+  const screenSpecs = prepared.specs.filter((spec) => spec.kind === "screen");
+  const candidates = resolveScreenSpecCandidates(screenSpecs, action);
+  if (candidates.length === 0) {
+    const suggestions = suggestCatalogNames(prepared.catalog, action);
+    return {
+      ok: false,
+      error: `Unknown screen action '${action}'.${
+        suggestions.length > 0 ? ` Closest: ${suggestions.join(", ")}.` : ""
+      } Call cua_help to search. Nothing ran.`,
+    };
+  }
+
+  let pool = candidates;
+  if (machineName) {
+    const knownMachine = prepared.machines.some(
+      (machine) => machine.name === machineName,
+    );
+    if (knownMachine) {
+      const available = pool.filter((spec) =>
+        screenSpecAvailableOn(spec, prepared, machineName),
+      );
+      if (available.length === 0) {
+        const names = [
+          ...new Set(pool.flatMap((spec) => screenTargetNames(spec, prepared))),
+        ].sort();
+        return {
+          ok: false,
+          error: `Tool '${candidates[0]!.name}' is not available on computer '${machineName}'; it exists on: ${names.join(", ") || "none"}. Nothing ran.`,
+        };
+      }
+      pool = available;
+    }
+  }
+
+  if (mode === "observe") {
+    const readonly = pool.filter((spec) => spec.readonly);
+    if (readonly.length === 0) {
+      const target = pool[0]!;
+      return {
+        ok: false,
+        error: `cua_observe only runs read-only actions; '${target.name}' changes the screen. Use cua_act for it, or cua_help({ action: "${target.wireName}" }) for its args. Nothing ran.`,
+      };
+    }
+    // Never dispatch a mutating alternate through the replay-safe tool.
+    return { ok: true, spec: readonly[0]! };
+  }
+  return { ok: true, spec: pool[0]! };
+}
+
+/** Best-effort target for the cancel path; errors are ignored there. */
+function screenDispatchSpecFromArgs(
+  prepared: PreparedRun,
+  mode: "observe" | "act",
+  rawArgs: unknown,
+): AssembledMachineTool | null {
+  const params = isPlainArgsObject(rawArgs) ? rawArgs : {};
+  const action = typeof params.action === "string" ? params.action.trim() : "";
+  if (!action) return null;
+  const inner = isPlainArgsObject(params.args) ? params.args : {};
+  const paramsMachine =
+    typeof params.machine === "string" && params.machine.trim().length > 0
+      ? params.machine.trim()
+      : null;
+  const argsMachine =
+    typeof inner.machine === "string" && inner.machine.trim().length > 0
+      ? inner.machine.trim()
+      : null;
+  const resolution = resolveScreenDispatchTarget(
+    prepared,
+    mode,
+    action,
+    paramsMachine ?? argsMachine,
+  );
+  return resolution.ok ? resolution.spec : null;
+}
+
 export class MachineBroker {
   readonly #deps: ToolDeps;
   readonly #hub: BrokerHub;
@@ -493,6 +711,8 @@ export class MachineBroker {
     volatilePrompt: string;
     frozen: FrozenBrokerPrefix;
     machineIds: string[];
+    /** Allowed machines missing from a supplied frozen prefix (needs refresh). */
+    staleMachineIds: string[];
     machines: MachineForBot[];
   }> {
     return this.#prepareRun(input);
@@ -513,6 +733,7 @@ export class MachineBroker {
     volatilePrompt: string;
     frozen: FrozenBrokerPrefix;
     machineIds: string[];
+    staleMachineIds: string[];
     machines: MachineForBot[];
   }> {
     const { runId, sessionId, supportsImages, now, frozen } = input;
@@ -525,10 +746,22 @@ export class MachineBroker {
     ]);
     const infoById = new Map(allInfo.map((info) => [info.id, info]));
     const allowedById = new Map(allowed.map((record) => [record.id, record]));
+    const frozenMachineIds = new Set(
+      (frozen?.machines ?? []).map((machine) => machine.id),
+    );
+    const staleMachineIds = frozen
+      ? allowed
+          .map((machine) => machine.id)
+          .filter((id) => !frozenMachineIds.has(id))
+          .sort()
+      : [];
     const machines: BrokerMachine[] = [];
     const machineRecords: MachineForBot[] = [];
     let specs: AssembledMachineTool[];
     let frozenOut: FrozenBrokerPrefix;
+    let catalog: CatalogTool[];
+    let exposed: string[];
+    let deferred: string[];
 
     if (frozen) {
       for (const record of allowed) machineRecords.push(record);
@@ -557,7 +790,15 @@ export class MachineBroker {
                 .map((machine) => machine.id),
             },
       );
-      frozenOut = { ...frozen, specs };
+      const derived = brokerExposure(specs);
+      catalog = derived.catalog;
+      exposed = Array.isArray(frozen.exposed)
+        ? [...frozen.exposed]
+        : derived.eagerNames;
+      deferred = Array.isArray(frozen.deferred)
+        ? [...frozen.deferred]
+        : derived.deferredNames;
+      frozenOut = { ...frozen, specs, exposed, deferred };
     } else {
       for (const record of allowed) {
         machineRecords.push(record);
@@ -589,8 +830,15 @@ export class MachineBroker {
           },
         });
       }
-      const reserved = new Set<string>([...input.reservedToolNames, ...BROKER_OWN_TOOLS]);
+      const reserved = new Set<string>([
+        ...input.reservedToolNames,
+        ...BROKER_RESERVED_TOOLS,
+      ]);
       specs = assembleMachineTools({ machines, reservedNames: reserved });
+      const derived = brokerExposure(specs);
+      catalog = derived.catalog;
+      exposed = derived.eagerNames;
+      deferred = derived.deferredNames;
       frozenOut = {
         machines: machines.map((machine) => ({
           id: machine.id,
@@ -600,6 +848,8 @@ export class MachineBroker {
         })),
         specs,
         pinnedMachineId,
+        exposed,
+        deferred,
       };
     }
     const specByName = new Map(specs.map((spec) => [spec.name, spec]));
@@ -611,7 +861,8 @@ export class MachineBroker {
       machines,
       allMachines: allInfo,
       specs,
-      toolNames: [...specs.map((spec) => spec.name), ...BROKER_OWN_TOOLS],
+      catalog,
+      toolNames: [...exposed, ...BROKER_OWN_TOOLS],
       supportsImages,
       pinnedMachineId,
     };
@@ -620,12 +871,19 @@ export class MachineBroker {
     this.#ensureControl(runId);
 
     const tools: ToolRegistration[] = [];
+    const exposedNames = new Set(exposed);
     for (const spec of specs) {
+      if (!exposedNames.has(spec.name)) continue;
       tools.push(
         defineTool({
           name: spec.name,
           description: spec.description,
-          parameters: spec.inputSchema,
+          // The eager screen core keeps only high-risk field prose; the full
+          // schema stays reachable through cua_help.
+          parameters:
+            spec.kind === "screen"
+              ? compactCoreInputSchema(spec.inputSchema)
+              : spec.inputSchema,
           replay: spec.readonly || isLongJob(spec) ? "safe" : "unsafe",
           executionMode: "parallel",
           execute: (args, api, context) => {
@@ -643,6 +901,73 @@ export class MachineBroker {
             await this.#cancelToolCall(runId, api.callId, api.checkpoint, prepared, spec);
           },
         }),
+      );
+    }
+    const metaDefinitions = new Map(
+      cuaMetaToolDefinitions().map((definition) => [definition.name, definition]),
+    );
+    const registerMetaTool = (
+      name: string,
+      execute: (
+        args: unknown,
+        api: Parameters<ToolRegistration["execute"]>[1],
+        context: Parameters<ToolRegistration["execute"]>[2],
+      ) => Promise<ToolExecutionResult | ToolPark>,
+      cancel?: (
+        args: unknown,
+        api: Parameters<ToolRegistration["execute"]>[1],
+        context: Parameters<ToolRegistration["execute"]>[2],
+      ) => Promise<void>,
+    ): void => {
+      const definition = metaDefinitions.get(name);
+      if (!definition) return;
+      tools.push(
+        defineTool({
+          name: definition.name,
+          description: definition.description,
+          parameters: definition.inputSchema,
+          replay: definition.replay,
+          executionMode: "parallel",
+          ...(cancel ? { cancel } : {}),
+          execute,
+        }),
+      );
+    };
+    const cancelScreenDispatch = (
+      mode: "observe" | "act",
+    ): ((
+      args: unknown,
+      api: Parameters<ToolRegistration["execute"]>[1],
+    ) => Promise<void>) => {
+      return async (args, api) => {
+        const spec = screenDispatchSpecFromArgs(prepared, mode, args);
+        this.#deps.clearParkedTool(api.callId);
+        await this.#cancelToolCall(
+          runId,
+          api.callId,
+          api.checkpoint,
+          prepared,
+          spec ?? undefined,
+        );
+      };
+    };
+    if (exposedNames.has(CUA_HELP_TOOL)) {
+      registerMetaTool(CUA_HELP_TOOL, (args) => this.#executeCuaHelp(prepared, args));
+    }
+    if (exposedNames.has(CUA_OBSERVE_TOOL)) {
+      registerMetaTool(
+        CUA_OBSERVE_TOOL,
+        (args, api, context) =>
+          this.#executeCuaDispatch(prepared, "observe", args, api, context),
+        cancelScreenDispatch("observe"),
+      );
+    }
+    if (exposedNames.has(CUA_ACT_TOOL)) {
+      registerMetaTool(
+        CUA_ACT_TOOL,
+        (args, api, context) =>
+          this.#executeCuaDispatch(prepared, "act", args, api, context),
+        cancelScreenDispatch("act"),
       );
     }
 
@@ -696,8 +1021,6 @@ export class MachineBroker {
             const cleared = clearOldToolResults(messages, {
               ...(this.#deps.historyHygieneOptions?.() ?? {}),
               clearedToolResultIds: this.#deps.clearedToolResultIds?.(prepared.sessionId),
-              artifactAvailable: (id) =>
-                this.#deps.getRunArtifact(prepared.runId, id, prepared.sessionId) !== null,
             });
             if (cleared.newlyClearedToolCallIds.length > 0) {
               this.#deps.markToolResultsCleared?.(
@@ -718,23 +1041,44 @@ export class MachineBroker {
         }),
         hook(ToolTask, {
           afterTool: (call, result) => {
-            if (!prepared.specs.some((spec) => spec.name === call.name)) return undefined;
+            const callArgs =
+              call.arguments && typeof call.arguments === "object"
+                ? (call.arguments as Record<string, unknown>)
+                : {};
+            const screenDispatch = CUA_DISPATCH_TOOL_NAMES.includes(call.name);
+            const targetSpec = prepared.specs.find(
+              (spec) => spec.name === call.name,
+            ) ?? (screenDispatch
+              ? screenDispatchSpecFromArgs(
+                  prepared,
+                  call.name === CUA_OBSERVE_TOOL ? "observe" : "act",
+                  call.arguments,
+                )
+              : null);
+            if (!targetSpec) return undefined;
             const interrupted = result.diagnostics?.some(
               (diagnostic) => diagnostic.code === "interrupted",
             );
             if (!interrupted) return undefined;
-            const text =
-              "Result: outcome unknown. The bot restarted during the call; the action may or may not have run and was not repeated automatically.";
+            const text = screenDispatch
+              ? `Result: outcome unknown. The bot restarted during '${targetSpec.name}'; the action may or may not have run and was not repeated automatically.`
+              : "Result: outcome unknown. The bot restarted during the call; the action may or may not have run and was not repeated automatically.";
+            const dispatchArgs = isPlainArgsObject(callArgs.args)
+              ? callArgs.args
+              : {};
             const machineName =
-              typeof call.arguments.machine === "string" && call.arguments.machine.length > 0
-                ? call.arguments.machine
-                : prepared.machines.length === 1
-                  ? prepared.machines[0]!.name
-                  : undefined;
+              typeof callArgs.machine === "string" && callArgs.machine.length > 0
+                ? callArgs.machine
+                : typeof dispatchArgs.machine === "string" &&
+                    dispatchArgs.machine.length > 0
+                  ? dispatchArgs.machine
+                  : prepared.machines.length === 1
+                    ? prepared.machines[0]!.name
+                    : undefined;
             this.#deps.recordToolCall({
               runId: prepared.runId,
               callId: call.id,
-              toolName: call.name,
+              toolName: targetSpec.name,
               status: "error",
               output: text,
               ...(machineName ? { machineName } : {}),
@@ -770,13 +1114,21 @@ export class MachineBroker {
         })
       : machines;
     const volatilePrompt = await this.#buildVolatilePrompt(statusMachines, machines, now);
+    const promptText =
+      deferred.length > 0
+        ? [
+            STATIC_USING_COMPUTERS_PROMPT,
+            "Some screen actions are not listed in the tool array: call cua_help to find one and read its args, then cua_observe for read-only actions or cua_act for actions that change the screen.",
+          ].join("\n")
+        : STATIC_USING_COMPUTERS_PROMPT;
     return {
       extension,
       modelToolNames: prepared.toolNames,
-      promptText: STATIC_USING_COMPUTERS_PROMPT,
+      promptText,
       volatilePrompt,
       frozen: frozenOut,
       machineIds: allowed.map((machine) => machine.id),
+      staleMachineIds,
       machines: machineRecords,
     };
   }
@@ -913,6 +1265,214 @@ export class MachineBroker {
     return null;
   }
 
+  #boundedMetaText(prepared: PreparedRun, label: string, text: string): string {
+    return formatToolTextResult(text, {
+      registerArtifact: (cappedText) => {
+        const registered = this.#deps.registerRunArtifact({
+          runId: prepared.runId,
+          sessionId: prepared.sessionId,
+          text: cappedText,
+          source: "computer",
+          sourceLabel: label,
+        });
+        return registered.ok ? registered.artifact.id : null;
+      },
+    });
+  }
+
+  /**
+   * `cua_help`: the cache-safe discovery path for the deferred screen tail.
+   * Returned docs are a tool result appended to history; the frozen tool array
+   * never changes.
+   */
+  async #executeCuaHelp(
+    prepared: PreparedRun,
+    rawArgs: unknown,
+  ): Promise<ToolExecutionResult> {
+    const args = isPlainArgsObject(rawArgs) ? rawArgs : {};
+    const action = typeof args.action === "string" ? args.action.trim() : "";
+    const query = typeof args.query === "string" ? args.query.trim() : "";
+    const screenSpecs = prepared.specs.filter((spec) => spec.kind === "screen");
+    const fail = (text: string): ToolExecutionResult => ({
+      isError: true,
+      output: [{ type: "text", text }],
+    });
+
+    if (action) {
+      const spec = resolveScreenSpec(screenSpecs, action);
+      if (!spec) {
+        const suggestions = suggestCatalogNames(prepared.catalog, action);
+        return fail(
+          `Unknown screen action '${action}'.${
+            suggestions.length > 0 ? ` Closest: ${suggestions.join(", ")}.` : ""
+          } Call cua_help with no filter to list every screen action. Nothing ran.`,
+        );
+      }
+      const targets = screenTargetLabel(spec, prepared);
+      const call =
+        spec.readonly
+          ? `cua_observe({ action: "${spec.wireName}", args: { ... } })`
+          : `cua_act({ action: "${spec.wireName}", args: { ... } })`;
+      const text = [
+        `${spec.name} — ${spec.readonly ? "read-only" : "changes the screen"}; machines: ${targets}.`,
+        spec.description || "No description.",
+        `Args schema: ${formatJsonSchema(spec.inputSchema)}`,
+        `Call it with ${call}`,
+      ].join("\n");
+      return {
+        output: [
+          { type: "text", text: this.#boundedMetaText(prepared, "cua_help", text) },
+        ],
+      };
+    }
+
+    if (query) {
+      const matches = searchCatalog(prepared.catalog, query, { limit: 10 });
+      if (matches.length === 0) {
+        return {
+          output: [
+            {
+              type: "text",
+              text: `No screen action matched '${query}'. Call cua_help with no filter to list every action.`,
+            },
+          ],
+        };
+      }
+      const text = [
+        `Screen actions matching '${query}':`,
+        ...matches.map((tool) => formatCatalogLine(tool)),
+        "Use cua_help({ action }) for the exact args, then cua_observe (read-only) or cua_act.",
+      ].join("\n");
+      return {
+        output: [
+          { type: "text", text: this.#boundedMetaText(prepared, "cua_help", text) },
+        ],
+      };
+    }
+
+    const exposed = new Set(prepared.toolNames);
+    const deferred = screenSpecs
+      .filter((spec) => !exposed.has(spec.name))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    if (deferred.length === 0) {
+      return {
+        output: [
+          {
+            type: "text",
+            text: "No deferred screen actions. Every screen action is directly available.",
+          },
+        ],
+      };
+    }
+    const catalogByName = new Map(
+      prepared.catalog.map((tool) => [tool.modelName, tool]),
+    );
+    const lines = deferred.map((spec) => {
+      const tool = catalogByName.get(spec.name);
+      return tool
+        ? formatCatalogLine(tool)
+        : `- ${spec.name}: ${spec.description}`;
+    });
+    const core = screenSpecs
+      .filter((spec) => exposed.has(spec.name))
+      .map((spec) => spec.wireName)
+      .sort();
+    const text = [
+      `Deferred screen actions (${deferred.length}). Read args with cua_help({ action }), then run them with cua_observe (read-only) or cua_act.`,
+      ...lines,
+      `Directly available core actions: ${core.join(", ") || "none"}.`,
+    ].join("\n");
+    return {
+      output: [
+        { type: "text", text: this.#boundedMetaText(prepared, "cua_help", text) },
+      ],
+    };
+  }
+
+  /**
+   * `cua_observe` / `cua_act`: dispatch to a hidden screen tool using the real
+   * schema for validation. The target tool name is what gets audited, parked
+   * and shown if it is ever gated; the run token authorizes the dispatcher
+   * itself. Mutating Hub dispatch keeps the existing idempotency key
+   * `runId:callId`, so a crash/interrupted call is never repeated silently.
+   */
+  async #executeCuaDispatch(
+    prepared: PreparedRun,
+    mode: "observe" | "act",
+    rawArgs: unknown,
+    api: Parameters<ToolRegistration["execute"]>[1],
+    context: Parameters<ToolRegistration["execute"]>[2],
+  ): Promise<ToolExecutionResult | ToolPark> {
+    const dispatcher = mode === "observe" ? CUA_OBSERVE_TOOL : CUA_ACT_TOOL;
+    const params = isPlainArgsObject(rawArgs) ? rawArgs : {};
+    const action = typeof params.action === "string" ? params.action.trim() : "";
+    const fail = (text: string): ToolExecutionResult => ({
+      isError: true,
+      output: [{ type: "text", text }],
+    });
+    if (!action) {
+      return fail(
+        `${dispatcher} needs an action name. Call cua_help with no filter to list screen actions.`,
+      );
+    }
+
+    // Parse and validate the args object before resolving variants, because
+    // `args.machine` is a valid targeting source.
+    let inner: Record<string, unknown> = {};
+    if (params.args !== undefined) {
+      if (!isPlainArgsObject(params.args)) {
+        return fail(
+          `'args' must be a JSON object, not ${
+            Array.isArray(params.args) ? "an array" : typeof params.args
+          }. Nothing ran.`,
+        );
+      }
+      inner = { ...params.args };
+    }
+    const paramsMachine =
+      typeof params.machine === "string" && params.machine.trim().length > 0
+        ? params.machine.trim()
+        : null;
+    const argsMachine =
+      typeof inner.machine === "string" && inner.machine.trim().length > 0
+        ? inner.machine.trim()
+        : null;
+    if (paramsMachine && argsMachine && paramsMachine !== argsMachine) {
+      return fail(
+        `Conflicting machine targets: machine='${paramsMachine}' but args.machine='${argsMachine}'. Use one of them. Nothing ran.`,
+      );
+    }
+    const machineName = paramsMachine ?? argsMachine;
+    if (machineName) inner.machine = machineName;
+
+    // Target resolution happens before the mode check: `cua_observe` must
+    // evaluate read-only on the variant it will actually run, never on an
+    // arbitrary first match.
+    const resolution = resolveScreenDispatchTarget(
+      prepared,
+      mode,
+      action,
+      machineName,
+    );
+    if (!resolution.ok) return fail(resolution.error);
+    const spec = resolution.spec;
+
+    const check = checkToolArguments(spec.inputSchema, inner);
+    if (!check.ok) {
+      return fail(formatArgumentErrors(spec.name, check));
+    }
+    const order = ++this.#orderSeq;
+    return this.#executeMachineTool(
+      prepared,
+      spec,
+      inner,
+      api,
+      context,
+      order,
+      dispatcher,
+    );
+  }
+
   async #executeMachineTool(
     prepared: PreparedRun,
     spec: AssembledMachineTool,
@@ -920,6 +1480,8 @@ export class MachineBroker {
     api: Parameters<ToolRegistration["execute"]>[1],
     context: Parameters<ToolRegistration["execute"]>[2],
     order: number,
+    /** Run-token tool name; meta-tools authorize themselves, not the target. */
+    authToolName: string = spec.name,
   ): Promise<ToolExecutionResult | ToolPark> {
     const toolName = spec.name;
     const run = this.#deps.currentRun();
@@ -1003,7 +1565,7 @@ export class MachineBroker {
       });
       return { isError: true, output: [{ type: "text", text: ceiling }] };
     }
-    if (run && !(await this.#deps.verifyRunToken(run.id, toolName))) {
+    if (run && !(await this.#deps.verifyRunToken(run.id, authToolName))) {
       const text = "Run credential is missing or expired.";
       this.#deps.recordToolCall({
         runId: run.id,

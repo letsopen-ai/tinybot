@@ -9,6 +9,7 @@ import {
   compactDescription,
   compactInputSchema,
 } from "../tools/compact-schema";
+import { connectorCatalogNameBase } from "../tools/catalog";
 
 export const MAX_CONNECTOR_TOOLS = 100;
 export const MAX_CONNECTOR_DESCRIPTION_BYTES = 1024;
@@ -25,6 +26,8 @@ export interface StoredConnectorTool {
 
 export interface ConnectorToolWithPolicy extends StoredConnectorTool {
   policy: ConnectorToolPolicy;
+  /** Pinned by the user; stays eager even when the catalog defers connectors. */
+  alwaysLoad?: boolean;
 }
 
 export interface ConnectorToolsForBot {
@@ -34,18 +37,28 @@ export interface ConnectorToolsForBot {
 }
 
 export interface FrozenConnectorPrefix {
+  /** Every enabled connector tool (eager and deferred). */
   specs: AssembledConnectorTool[];
   connectorNames: string[];
+  /** Eager model-facing names, frozen for the whole conversation. */
+  exposed?: string[];
+  /** Namespaced catalog names reachable through the connector meta-tools. */
+  deferred?: string[];
 }
 
 export interface AssembledConnectorTool {
   connectorId: string;
   connectorName: string;
   wireName: string;
+  /** Legacy model-facing name, used when this tool is eager. */
   name: string;
+  /** Namespaced catalog name (`<server>__<tool>`), used for discovery dispatch. */
+  catalogName: string;
   description: string;
   inputSchema: Record<string, unknown>;
   readonly: boolean;
+  policy: ConnectorToolPolicy;
+  alwaysLoad: boolean;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -116,6 +129,20 @@ function uniqueConnectorToolName(
   return candidate;
 }
 
+function uniqueConnectorCatalogName(
+  base: string,
+  reserved: ReadonlySet<string>,
+  used: ReadonlySet<string>,
+): string {
+  let candidate = fitModelToolName(base, MAX_MODEL_TOOL_NAME);
+  let suffix = 2;
+  while (reserved.has(candidate) || used.has(candidate)) {
+    candidate = fitModelToolName(`${base}_${suffix}`, MAX_MODEL_TOOL_NAME);
+    suffix += 1;
+  }
+  return candidate;
+}
+
 /**
  * Builds model-facing connector tools next to the bot's own and computer
  * tools. Existing names are reserved and never replaced; collisions are
@@ -126,6 +153,7 @@ export function assembleConnectorTools(input: {
   reservedNames: ReadonlySet<string>;
 }): AssembledConnectorTool[] {
   const used = new Set<string>();
+  const usedCatalog = new Set<string>();
   const assembled: AssembledConnectorTool[] = [];
   const connectors = [...input.connectors].sort(
     (a, b) =>
@@ -137,14 +165,23 @@ export function assembleConnectorTools(input: {
       if (tool.policy === "off") continue;
       const name = uniqueConnectorToolName(tool.name, input.reservedNames, used);
       used.add(name);
+      const catalogName = uniqueConnectorCatalogName(
+        connectorCatalogNameBase(connector.connectorName, tool.name),
+        input.reservedNames,
+        usedCatalog,
+      );
+      usedCatalog.add(catalogName);
       assembled.push({
         connectorId: connector.connectorId,
         connectorName: connector.connectorName,
         wireName: tool.name,
         name,
+        catalogName,
         description: compactDescription(tool.description, MAX_MODEL_TOOL_DESCRIPTION_BYTES),
         inputSchema: compactInputSchema(cloneSchema(tool.inputSchema)),
         readonly: tool.readonly,
+        policy: tool.policy,
+        alwaysLoad: tool.alwaysLoad === true,
       });
     }
   }

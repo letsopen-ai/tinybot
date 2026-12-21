@@ -1,0 +1,720 @@
+[
+ {
+  "connectorId": "conn_github",
+  "connectorName": "GitHub",
+  "tools": [
+   {
+    "name": "list_issues",
+    "description": "List issues in a repository with state, labels and assignee filters.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "repo": {
+       "type": "string",
+       "description": "owner/name"
+      },
+      "state": {
+       "type": "string",
+       "enum": [
+        "open",
+        "closed",
+        "all"
+       ],
+       "description": "Issue state."
+      },
+      "limit": {
+       "type": "number",
+       "description": "Maximum issues to return."
+      }
+     },
+     "required": [
+      "repo"
+     ]
+    },
+    "annotations": {
+     "readOnlyHint": true
+    }
+   },
+   {
+    "name": "get_issue",
+    "description": "Read one issue including its body and comments.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "repo": {
+       "type": "string",
+       "description": "owner/name"
+      },
+      "number": {
+       "type": "number",
+       "description": "Issue number."
+      }
+     },
+     "required": [
+      "repo",
+      "number"
+     ]
+    },
+    "annotations": {
+     "readOnlyHint": true
+    }
+   },
+   {
+    "name": "create_issue",
+    "description": "Open a new issue in a repository.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "repo": {
+       "type": "string",
+       "description": "owner/name"
+      },
+      "title": {
+       "type": "string",
+       "description": "Issue title."
+      },
+      "body": {
+       "type": "string",
+       "description": "Issue body."
+      },
+      "labels": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      }
+     },
+     "required": [
+      "repo",
+      "title"
+     ]
+    },
+    "annotations": {
+     "readOnlyHint": false
+    }
+   },
+   {
+    "name": "comment_on_issue",
+    "description": "Add a comment to an existing issue.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "repo": {
+       "type": "string",
+       "description": "owner/name"
+      },
+      "number": {
+       "type": "number"
+      },
+      "body": {
+       "type": "string",
+       "description": "Comment body."
+      }
+     },
+     "required": [
+      "repo",
+      "number",
+      "body"
+     ]
+    },
+    "annotations": {
+     "readOnlyHint": false
+    }
+   },
+   {
+    "name": "list_pull_requests",
+    "description": "List pull requests with review state and checks.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "repo": {
+       "type": "string",
+       "description": "owner/name"
+      },
+      "state": {
+       "type": "string",
+       "enum": [
+        "open",
+        "closed",
+        "all"
+       ]
+      },
+      "limit": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "repo"
+     ]
+    },
+    "annotations": {
+     "readOnlyHint": true
+    }
+   },
+   {
+    "name": "get_pull_request",
+    "description": "Read one pull request with files and review summary.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "repo": {
+       "type": "string",
+       "description": "owner/name"
+      },
+      "number": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "repo",
+      "number"
+     ]
+    },
+    "annotations": {
+     "readOnlyHint": true
+    }
+   },
+   {
+    "name": "create_pull_request",
+    "description": "Open a pull request between two branches.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "repo": {
+       "type": "string",
+       "description": "owner/name"
+      },
+      "head": {
+       "type": "string",
+       "description": "Source branch."
+      },
+      "base": {
+       "type": "string",
+       "description": "Target branch."
+      },
+      "title": {
+       "type": "string",
+       "description": "Pull request title."
+      },
+      "body": {
+       "type": "string",
+       "description": "Description."
+      }
+     },
+     "required": [
+      "repo",
+      "head",
+      "base",
+      "title"
+     ]
+    },
+    "annotations": {
+     "readOnlyHint": false
+    }
+   },
+   {
+    "name": "merge_pull_request",
+    "description": "Merge a pull request with the chosen method.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "repo": {
+       "type": "string",
+       "description": "owner/name"
+      },
+      "number": {
+       "type": "number"
+      },
+      "method": {
+       "type": "string",
+       "enum": [
+        "merge",
+        "squash",
+        "rebase"
+       ]
+      }
+     },
+     "required": [
+      "repo",
+      "number"
+     ]
+    },
+    "annotations": {
+     "readOnlyHint": false
+    }
+   },
+   {
+    "name": "list_commits",
+    "description": "List commits on a branch with author and message.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "repo": {
+       "type": "string",
+       "description": "owner/name"
+      },
+      "branch": {
+       "type": "string",
+       "description": "Branch name."
+      },
+      "limit": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "repo"
+     ]
+    },
+    "annotations": {
+     "readOnlyHint": true
+    }
+   },
+   {
+    "name": "search_code",
+    "description": "Search code across repositories with the GitHub query syntax.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "query": {
+       "type": "string",
+       "description": "Code search query."
+      },
+      "limit": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "query"
+     ]
+    },
+    "annotations": {
+     "readOnlyHint": true
+    }
+   },
+   {
+    "name": "get_file",
+    "description": "Read a file from a repository at a ref.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "repo": {
+       "type": "string",
+       "description": "owner/name"
+      },
+      "path": {
+       "type": "string",
+       "description": "Repository path."
+      },
+      "ref": {
+       "type": "string",
+       "description": "Branch, tag or commit."
+      }
+     },
+     "required": [
+      "repo",
+      "path"
+     ]
+    },
+    "annotations": {
+     "readOnlyHint": true
+    }
+   },
+   {
+    "name": "list_labels",
+    "description": "List labels available in a repository.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "repo": {
+       "type": "string",
+       "description": "owner/name"
+      }
+     },
+     "required": [
+      "repo"
+     ]
+    },
+    "annotations": {
+     "readOnlyHint": true
+    }
+   }
+  ]
+ },
+ {
+  "connectorId": "conn_linear",
+  "connectorName": "Linear",
+  "tools": [
+   {
+    "name": "list_projects",
+    "description": "List Linear projects with status and lead.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "team": {
+       "type": "string",
+       "description": "Team key."
+      },
+      "limit": {
+       "type": "number"
+      }
+     }
+    },
+    "annotations": {
+     "readOnlyHint": true
+    }
+   },
+   {
+    "name": "get_project",
+    "description": "Read one project with its issues and milestones.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "projectId": {
+       "type": "string",
+       "description": "Project id."
+      }
+     },
+     "required": [
+      "projectId"
+     ]
+    },
+    "annotations": {
+     "readOnlyHint": true
+    }
+   },
+   {
+    "name": "create_project",
+    "description": "Create a project in a team.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "team": {
+       "type": "string",
+       "description": "Team key."
+      },
+      "name": {
+       "type": "string",
+       "description": "Project name."
+      },
+      "description": {
+       "type": "string",
+       "description": "Project description."
+      }
+     },
+     "required": [
+      "team",
+      "name"
+     ]
+    },
+    "annotations": {
+     "readOnlyHint": false
+    }
+   },
+   {
+    "name": "list_teams",
+    "description": "List teams the signed-in user can see.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {}
+    },
+    "annotations": {
+     "readOnlyHint": true
+    }
+   },
+   {
+    "name": "list_cycles",
+    "description": "List cycles for a team with start and end dates.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "team": {
+       "type": "string",
+       "description": "Team key."
+      }
+     },
+     "required": [
+      "team"
+     ]
+    },
+    "annotations": {
+     "readOnlyHint": true
+    }
+   },
+   {
+    "name": "create_cycle",
+    "description": "Start a new cycle for a team.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "team": {
+       "type": "string",
+       "description": "Team key."
+      },
+      "name": {
+       "type": "string",
+       "description": "Cycle name."
+      },
+      "startDate": {
+       "type": "string",
+       "description": "ISO start date."
+      },
+      "endDate": {
+       "type": "string",
+       "description": "ISO end date."
+      }
+     },
+     "required": [
+      "team",
+      "name"
+     ]
+    },
+    "annotations": {
+     "readOnlyHint": false
+    }
+   },
+   {
+    "name": "list_labels",
+    "description": "List issue labels for a team.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "team": {
+       "type": "string",
+       "description": "Team key."
+      }
+     },
+     "required": [
+      "team"
+     ]
+    },
+    "annotations": {
+     "readOnlyHint": true
+    }
+   },
+   {
+    "name": "create_label",
+    "description": "Create a label for a team.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "team": {
+       "type": "string",
+       "description": "Team key."
+      },
+      "name": {
+       "type": "string",
+       "description": "Label name."
+      },
+      "color": {
+       "type": "string",
+       "description": "Hex color."
+      }
+     },
+     "required": [
+      "team",
+      "name"
+     ]
+    },
+    "annotations": {
+     "readOnlyHint": false
+    }
+   },
+   {
+    "name": "search_issues",
+    "description": "Search issues by text, assignee or label.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "query": {
+       "type": "string",
+       "description": "Full-text query."
+      },
+      "limit": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "query"
+     ]
+    },
+    "annotations": {
+     "readOnlyHint": true
+    }
+   },
+   {
+    "name": "archive_issue",
+    "description": "Archive an issue so it no longer appears in lists.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "issueId": {
+       "type": "string",
+       "description": "Issue id."
+      }
+     },
+     "required": [
+      "issueId"
+     ]
+    },
+    "annotations": {
+     "readOnlyHint": false
+    }
+   },
+   {
+    "name": "list_users",
+    "description": "List workspace members with roles.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "limit": {
+       "type": "number"
+      }
+     }
+    },
+    "annotations": {
+     "readOnlyHint": true
+    }
+   },
+   {
+    "name": "get_workspace",
+    "description": "Read workspace settings and plan.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {}
+    },
+    "annotations": {
+     "readOnlyHint": true
+    }
+   }
+  ]
+ },
+ {
+  "connectorId": "conn_docs",
+  "connectorName": "Docs",
+  "tools": [
+   {
+    "name": "search_docs",
+    "description": "Full-text search across the team documentation.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "query": {
+       "type": "string",
+       "description": "Search words."
+      },
+      "limit": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "query"
+     ]
+    },
+    "annotations": {
+     "readOnlyHint": true
+    }
+   },
+   {
+    "name": "read_doc",
+    "description": "Read one documentation page by path.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "path": {
+       "type": "string",
+       "description": "Document path."
+      }
+     },
+     "required": [
+      "path"
+     ]
+    },
+    "annotations": {
+     "readOnlyHint": true
+    }
+   },
+   {
+    "name": "create_doc",
+    "description": "Create a documentation page.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "path": {
+       "type": "string",
+       "description": "Document path."
+      },
+      "title": {
+       "type": "string",
+       "description": "Page title."
+      },
+      "body": {
+       "type": "string",
+       "description": "Markdown body."
+      }
+     },
+     "required": [
+      "path",
+      "title"
+     ]
+    },
+    "annotations": {
+     "readOnlyHint": false
+    }
+   },
+   {
+    "name": "update_doc",
+    "description": "Replace a documentation page body.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "path": {
+       "type": "string",
+       "description": "Document path."
+      },
+      "body": {
+       "type": "string",
+       "description": "Markdown body."
+      }
+     },
+     "required": [
+      "path",
+      "body"
+     ]
+    },
+    "annotations": {
+     "readOnlyHint": false
+    }
+   },
+   {
+    "name": "list_spaces",
+    "description": "List documentation spaces.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {}
+    },
+    "annotations": {
+     "readOnlyHint": true
+    }
+   },
+   {
+    "name": "delete_doc",
+    "description": "Delete a documentation page.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "path": {
+       "type": "string",
+       "description": "Document path."
+      }
+     },
+     "required": [
+      "path"
+     ]
+    },
+    "annotations": {
+     "readOnlyHint": false
+    }
+   }
+  ]
+ }
+]

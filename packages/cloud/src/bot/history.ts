@@ -18,8 +18,6 @@ export interface HistoryHygieneOptions {
   bulkyResultMinBytes: number;
   /** Tool call ids already cleared in earlier requests of this conversation. */
   clearedToolResultIds?: readonly string[];
-  /** Whether an artifact is still readable in the current run. */
-  artifactAvailable?: (artifactId: string) => boolean;
 }
 
 export const DEFAULT_HISTORY_HYGIENE_OPTIONS: HistoryHygieneOptions = {
@@ -123,19 +121,20 @@ function imageMarkersFromMessage(
   return markers;
 }
 
+/**
+ * One stable placeholder per tool result. Artifacts are run-scoped, so the
+ * wording must not depend on whether this run can still read one: flipping
+ * "read again with artifact_read" to "no longer available" between runs would
+ * rewrite an earlier history message and bust the cached prefix.
+ */
 function clearedPlaceholder(
   message: Extract<Message, { role: "toolResult" }>,
   bytes: number,
-  artifactAvailable?: (artifactId: string) => boolean,
 ): string {
   const artifactId = artifactIdFromMessage(message);
-  let artifactText = "artifact=none";
-  if (artifactId) {
-    const available = artifactAvailable ? artifactAvailable(artifactId) : true;
-    artifactText = available
-      ? `artifact=${artifactId}; read again with artifact_read({ id: "${artifactId}" })`
-      : `artifact=${artifactId} (no longer available; re-run the tool to recreate it)`;
-  }
+  const artifactText = artifactId
+    ? `artifact=${artifactId}; read it again with artifact_read({ id: "${artifactId}" }) while this run is live, or re-run the tool if it was evicted`
+    : "artifact=none";
   const markers = imageMarkersFromMessage(message);
   const imageText = markers.length > 0 ? ` images=${markers.join(" ")}` : "";
   return (
@@ -172,7 +171,7 @@ export function clearOldToolResults(
       content: [
         {
           type: "text",
-          text: clearedPlaceholder(message, bytes, options.artifactAvailable),
+          text: clearedPlaceholder(message, bytes),
         },
       ],
       details: undefined,
@@ -240,11 +239,7 @@ export function clearOldToolResults(
     if (freedTokens >= requiredFree) break;
     const message = baseMessages[candidate.index]!;
     if (message.role !== "toolResult") continue;
-    const placeholder = clearedPlaceholder(
-      message,
-      candidate.bytes,
-      options.artifactAvailable,
-    );
+    const placeholder = clearedPlaceholder(message, candidate.bytes);
     const placeholderTokens = estimateTextTokens(placeholder) + 8;
     const saving = Math.max(0, candidate.tokens - placeholderTokens);
     if (saving <= 0) continue;
@@ -270,7 +265,7 @@ export function clearOldToolResults(
       content: [
         {
           type: "text",
-          text: clearedPlaceholder(message, entry.bytes, options.artifactAvailable),
+          text: clearedPlaceholder(message, entry.bytes),
         },
       ],
       details: undefined,

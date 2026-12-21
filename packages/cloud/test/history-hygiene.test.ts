@@ -380,30 +380,38 @@ describe("cache-aware batch history clearing", () => {
     }
   });
 
-  it("does not advertise artifact_read for artifacts that are already gone", () => {
+  it("keeps cleared-placeholder text stable when a later run cannot read the artifact", () => {
     const messages = bulkyHistory(16);
-    const result = clearOldToolResults(messages, {
+    const options = {
       highWaterTokens: 10_000,
       minClearTokens: 4_000,
       keepRecentToolPairs: 4,
       bulkyResultMinBytes: 1_000,
-      artifactAvailable: () => false,
+    };
+    const first = clearOldToolResults(messages, options);
+    expect(first.changed).toBe(true);
+    expect(first.newlyClearedToolCallIds.length).toBeGreaterThan(0);
+    // The next run has no live artifacts any more; clearing must still render
+    // byte-identical placeholders (no wording flip that busts the prefix).
+    const second = clearOldToolResults(messages, {
+      ...options,
+      clearedToolResultIds: first.newlyClearedToolCallIds,
     });
-    expect(result.changed).toBe(true);
-    const cleared = result.messages.filter(
-      (message) =>
-        message.role === "toolResult" &&
-        message.content.some(
-          (block) => block.type === "text" && block.text.startsWith("[Earlier tool result cleared"),
-        ),
-    );
-    expect(cleared.length).toBeGreaterThan(0);
-    for (const message of cleared) {
-      if (message.role !== "toolResult") continue;
-      const text = message.content.map((block) => (block.type === "text" ? block.text : "")).join("");
+    for (const id of first.newlyClearedToolCallIds) {
+      const before = first.messages.find(
+        (message) => message.role === "toolResult" && message.toolCallId === id,
+      );
+      const after = second.messages.find(
+        (message) => message.role === "toolResult" && message.toolCallId === id,
+      );
+      expect(JSON.stringify(after)).toBe(JSON.stringify(before));
+      if (after?.role !== "toolResult") continue;
+      const text = after.content
+        .map((block) => (block.type === "text" ? block.text : ""))
+        .join("");
       expect(text).toMatch(/artifact=art_id_/);
-      expect(text).not.toContain("artifact_read");
-      expect(text).toContain("no longer available");
+      expect(text).toContain("artifact_read");
+      expect(text).not.toContain("no longer available");
     }
   });
 
@@ -450,7 +458,6 @@ describe("cache-aware batch history clearing", () => {
       minClearTokens: 2_000,
       keepRecentToolPairs: 2,
       bulkyResultMinBytes: 1_000,
-      artifactAvailable: () => true,
     });
     expect(result.changed).toBe(true);
     // The newest 3 screenshot results are never cleared.

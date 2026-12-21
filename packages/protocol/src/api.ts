@@ -319,7 +319,10 @@ export type ApiEvent =
       runId: string;
       toolName: string;
       status: "started" | "finished" | "error" | "skipped_machine_offline";
-      /** Present when the tool ran on a paired computer. */
+      /**
+       * Present when the tool ran on a paired computer, or the connector/server
+       * name for a remote connector tool.
+       */
       machineName?: string;
     })
   | (ApiEventBase & {
