@@ -64,7 +64,15 @@ const CRITICAL_FIELD_NAMES = new Set([
   "key",
   "keys",
   "locked_input",
+  "limit",
+  "branch",
   "machine",
+  "path",
+  "ref",
+  "expect",
+  "files",
+  "script",
+  "wait_for",
   "max_depth",
   "max_dimension",
   "max_elements",
@@ -127,24 +135,49 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function collectDefsRefs(value: unknown, refs: Set<string>): void {
+interface LocalDefinitionRef {
+  container: "$defs" | "definitions";
+  key: string;
+}
+
+const EMPTY_REQUIRED: ReadonlySet<string> = new Set();
+const ALWAYS_STRIP_DESCRIPTION_NAMES = new Set(["session"]);
+
+/** Parses a local `$ref` into its JSON Schema definitions container and key. */
+function parseLocalDefinitionRef(ref: string): LocalDefinitionRef | null {
+  const match = /^#\/(\$defs|definitions)\/([^/]+)(?:\/.*)?$/.exec(ref);
+  if (!match) return null;
+  const rawToken = match[2]!;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawToken);
+  } catch {
+    decoded = rawToken;
+  }
+  // JSON Pointer escaping: ~1 is "/" and ~0 is "~".
+  const key = decoded.replace(/~1/g, "/").replace(/~0/g, "~");
+  return { container: match[1] as "$defs" | "definitions", key };
+}
+
+function collectLocalDefinitionRefs(
+  value: unknown,
+  refs: LocalDefinitionRef[],
+  skipDefinitionContainers: boolean,
+): void {
   if (Array.isArray(value)) {
-    for (const entry of value) collectDefsRefs(entry, refs);
+    for (const entry of value) {
+      collectLocalDefinitionRefs(entry, refs, skipDefinitionContainers);
+    }
     return;
   }
   if (!isPlainObject(value)) return;
   for (const [key, entry] of Object.entries(value)) {
+    if (skipDefinitionContainers && (key === "$defs" || key === "definitions")) continue;
     if (key === "$ref" && typeof entry === "string") {
-      const match = /^#\/(?:\$defs|definitions)\/([^/]+)/.exec(entry);
-      if (match?.[1]) {
-        try {
-          refs.add(decodeURIComponent(match[1]));
-        } catch {
-          refs.add(match[1]);
-        }
-      }
+      const parsed = parseLocalDefinitionRef(entry);
+      if (parsed) refs.push(parsed);
     } else {
-      collectDefsRefs(entry, refs);
+      collectLocalDefinitionRefs(entry, refs, false);
     }
   }
 }
@@ -157,25 +190,34 @@ function compactNode(
   node: unknown,
   propertyName: string | null,
   includesPropertyDescription: boolean,
+  requiredHere: ReadonlySet<string> = EMPTY_REQUIRED,
 ): unknown {
   if (Array.isArray(node)) {
-    return node.map((entry) => compactNode(entry, propertyName, includesPropertyDescription));
+    return node.map((entry) =>
+      compactNode(entry, propertyName, includesPropertyDescription, EMPTY_REQUIRED),
+    );
   }
   if (!isPlainObject(node)) {
     return node;
   }
+  const requiredNames = new Set(
+    Array.isArray(node.required)
+      ? node.required.filter((entry): entry is string => typeof entry === "string")
+      : [],
+  );
   const out: Record<string, unknown> = {};
   for (const key of canonicalKeys(node)) {
     const value = node[key];
     if (value === undefined) continue;
     if (NOISE_KEYS.has(key)) continue;
     if (key === "description") {
-      if (
+      const keepDescription =
         includesPropertyDescription &&
         propertyName !== null &&
-        CRITICAL_FIELD_NAMES.has(propertyName) &&
-        typeof value === "string"
-      ) {
+        typeof value === "string" &&
+        !ALWAYS_STRIP_DESCRIPTION_NAMES.has(propertyName) &&
+        (CRITICAL_FIELD_NAMES.has(propertyName) || requiredHere.has(propertyName));
+      if (keepDescription) {
         const compact = compactDescription(value, MAX_MODEL_FIELD_DESCRIPTION_BYTES);
         if (compact.length > 0) out[key] = compact;
       }
@@ -188,16 +230,16 @@ function compactNode(
     if (key === "properties" && isPlainObject(value)) {
       const props: Record<string, unknown> = {};
       for (const propKey of canonicalKeys(value)) {
-        props[propKey] = compactNode(value[propKey], propKey, true);
+        props[propKey] = compactNode(value[propKey], propKey, true, requiredNames);
       }
       out[key] = props;
       continue;
     }
     if (key === "items" || key === "additionalProperties" || key === "contains") {
-      out[key] = compactNode(value, null, false);
+      out[key] = compactNode(value, null, false, EMPTY_REQUIRED);
       continue;
     }
-    out[key] = compactNode(value, null, false);
+    out[key] = compactNode(value, null, false, EMPTY_REQUIRED);
   }
   return out;
 }
@@ -219,43 +261,48 @@ export function compactInputSchema(
   }
   if (!isPlainObject(cloned)) return { type: "object", properties: {} };
 
-  const refs = new Set<string>();
-  collectDefsRefs(cloned, refs);
-  const keptDefs: Record<string, unknown> = {};
-  const resolved = new Set<string>();
-  const queue = [...refs];
+  // Collect local definition references reachable from the usable schema
+  // (unused definitions are dropped, and references inside unused definitions
+  // do not keep anything alive).
+  const queue: LocalDefinitionRef[] = [];
+  collectLocalDefinitionRefs(cloned, queue, true);
+  const kept: Record<LocalDefinitionRef["container"], Map<string, unknown>> = {
+    $defs: new Map(),
+    definitions: new Map(),
+  };
   while (queue.length > 0) {
-    const name = queue.shift()!;
-    if (resolved.has(name)) continue;
-    resolved.add(name);
-    for (const containerKey of ["$defs", "definitions"]) {
-      const container = cloned[containerKey];
-      if (!isPlainObject(container)) continue;
-      const def = container[name];
-      if (!isPlainObject(def)) continue;
-      keptDefs[name] = def;
-      const nested = new Set<string>();
-      collectDefsRefs(def, nested);
-      for (const nestedName of nested) {
-        if (!resolved.has(nestedName)) queue.push(nestedName);
-      }
-      break;
+    const next = queue.shift()!;
+    if (kept[next.container].has(next.key)) continue;
+    const container = cloned[next.container];
+    if (!isPlainObject(container)) continue;
+    const def = container[next.key];
+    if (def === undefined) continue;
+    kept[next.container].set(next.key, def);
+    const nested: LocalDefinitionRef[] = [];
+    collectLocalDefinitionRefs(def, nested, false);
+    for (const ref of nested) {
+      if (!kept[ref.container].has(ref.key)) queue.push(ref);
     }
   }
 
-  const compacted = compactNode(cloned, null, false) as Record<string, unknown>;
+  const compacted = compactNode(cloned, null, false, EMPTY_REQUIRED) as Record<string, unknown>;
   delete compacted.$defs;
   delete compacted.definitions;
-  if (resolved.size > 0) {
-    const sortedDefs: Record<string, unknown> = {};
-    for (const name of [...resolved].sort()) {
-      const def = keptDefs[name];
-      if (!isPlainObject(def)) continue;
-      sortedDefs[name] = compactNode(def, null, false);
+  // Keep definitions under their original container keyword so existing
+  // `#/definitions/...` and `#/$defs/...` (including escaped pointers) stay valid.
+  for (const containerKey of ["$defs", "definitions"] as const) {
+    const definitions = kept[containerKey];
+    if (definitions.size === 0) continue;
+    const emitted: Record<string, unknown> = {};
+    for (const key of [...definitions.keys()].sort()) {
+      emitted[key] = compactNode(
+        definitions.get(key),
+        null,
+        false,
+        EMPTY_REQUIRED,
+      );
     }
-    if (Object.keys(sortedDefs).length > 0) {
-      compacted.$defs = sortedDefs;
-    }
+    compacted[containerKey] = emitted;
   }
   return compacted;
 }

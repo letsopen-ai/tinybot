@@ -138,7 +138,7 @@ export interface ToolDeps extends RoutineToolDeps {
   getRunImage(runId: string, id: string): CachedRunImage | null;
   /** Records a capped full tool output in memory for this run. */
   registerRunArtifact(input: RegisterRunArtifactInput): RegisterRunArtifactResult;
-  getRunArtifact(runId: string, id: string): CachedRunArtifact | null;
+  getRunArtifact(runId: string, id: string, sessionId: string): CachedRunArtifact | null;
   historyHygieneOptions?(): Partial<HistoryHygieneOptions> | undefined;
   clearedToolResultIds?(sessionId: string): readonly string[] | undefined;
   markToolResultsCleared?(sessionId: string, toolCallIds: readonly string[]): void;
@@ -722,9 +722,9 @@ const artifactReadTool = (deps: ToolDeps): ToolRegistration =>
         toolName: "artifact_read",
         status: "started",
       });
-      const artifact = deps.getRunArtifact(run.id, args.id);
+      const artifact = deps.getRunArtifact(run.id, args.id, run.sessionId);
       if (!artifact) {
-        const text = `Artifact '${args.id}' is no longer available (artifacts are kept only during the run that created them).`;
+        const text = `Artifact '${args.id}' is unavailable (the bot restarted or the artifact was from an earlier run); re-run the tool to recreate it.`;
         deps.recordToolCall({
           runId: run.id,
           callId: api.callId,
@@ -734,13 +734,39 @@ const artifactReadTool = (deps: ToolDeps): ToolRegistration =>
         });
         return { isError: true, output: [{ type: "text", text }] };
       }
-      const offset = Math.max(0, Math.floor(args.offset ?? 0));
-      const limit = Math.min(
-        MAX_ARTIFACT_READ_BYTES,
-        Math.max(1, Math.floor(args.limit ?? DEFAULT_ARTIFACT_READ_BYTES)),
-      );
+      const rawOffset = args.offset;
+      if (rawOffset !== undefined && (!Number.isSafeInteger(rawOffset) || rawOffset < 0)) {
+        const text = "Artifact offset must be a non-negative integer.";
+        deps.recordToolCall({
+          runId: run.id,
+          callId: api.callId,
+          toolName: "artifact_read",
+          status: "error",
+          output: text,
+        });
+        return { isError: true, output: [{ type: "text", text }] };
+      }
+      const rawLimit = args.limit;
+      if (
+        rawLimit !== undefined &&
+        (!Number.isSafeInteger(rawLimit) ||
+          rawLimit < 1 ||
+          rawLimit > MAX_ARTIFACT_READ_BYTES)
+      ) {
+        const text = `Artifact limit must be an integer from 1 to ${MAX_ARTIFACT_READ_BYTES} bytes.`;
+        deps.recordToolCall({
+          runId: run.id,
+          callId: api.callId,
+          toolName: "artifact_read",
+          status: "error",
+          output: text,
+        });
+        return { isError: true, output: [{ type: "text", text }] };
+      }
+      const offset = rawOffset ?? 0;
+      const limit = rawLimit ?? DEFAULT_ARTIFACT_READ_BYTES;
       const slice = sliceArtifactBytes(artifact.text, offset, limit);
-      if (offset >= slice.totalBytes) {
+      if (slice.start >= slice.totalBytes) {
         const text = `Offset ${offset} is beyond the artifact's ${slice.totalBytes} bytes.`;
         deps.recordToolCall({
           runId: run.id,

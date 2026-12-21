@@ -18,6 +18,8 @@ export interface HistoryHygieneOptions {
   bulkyResultMinBytes: number;
   /** Tool call ids already cleared in earlier requests of this conversation. */
   clearedToolResultIds?: readonly string[];
+  /** Whether an artifact is still readable in the current run. */
+  artifactAvailable?: (artifactId: string) => boolean;
 }
 
 export const DEFAULT_HISTORY_HYGIENE_OPTIONS: HistoryHygieneOptions = {
@@ -108,17 +110,37 @@ function artifactIdFromMessage(
   return null;
 }
 
+function imageMarkersFromMessage(
+  message: Extract<Message, { role: "toolResult" }>,
+): string[] {
+  const markers: string[] = [];
+  for (const block of message.content) {
+    if (block.type !== "text" || !block.text.includes(IMAGE_MARKER_PREFIX)) continue;
+    for (const match of block.text.matchAll(IMAGE_MARKER_RE)) {
+      markers.push(match[0]);
+    }
+  }
+  return markers;
+}
+
 function clearedPlaceholder(
   message: Extract<Message, { role: "toolResult" }>,
   bytes: number,
+  artifactAvailable?: (artifactId: string) => boolean,
 ): string {
   const artifactId = artifactIdFromMessage(message);
-  const artifactText = artifactId
-    ? `artifact=${artifactId}; read again with artifact_read({ id: "${artifactId}" })`
-    : "artifact=none";
+  let artifactText = "artifact=none";
+  if (artifactId) {
+    const available = artifactAvailable ? artifactAvailable(artifactId) : true;
+    artifactText = available
+      ? `artifact=${artifactId}; read again with artifact_read({ id: "${artifactId}" })`
+      : `artifact=${artifactId} (no longer available; re-run the tool to recreate it)`;
+  }
+  const markers = imageMarkersFromMessage(message);
+  const imageText = markers.length > 0 ? ` images=${markers.join(" ")}` : "";
   return (
     `${CLEARED_MARKER} to save context: tool=${message.toolName}, ` +
-    `callId=${message.toolCallId}, ${artifactText}, originalBytes=${bytes}.]`
+    `callId=${message.toolCallId}, ${artifactText}, originalBytes=${bytes}.${imageText}]`
   );
 }
 
@@ -147,7 +169,12 @@ export function clearOldToolResults(
     appliedChanged = true;
     return {
       ...message,
-      content: [{ type: "text", text: clearedPlaceholder(message, bytes) }],
+      content: [
+        {
+          type: "text",
+          text: clearedPlaceholder(message, bytes, options.artifactAvailable),
+        },
+      ],
       details: undefined,
     };
   });
@@ -168,6 +195,15 @@ export function clearOldToolResults(
   for (let index = 0; index < baseMessages.length; index += 1) {
     if (baseMessages[index]!.role === "toolResult") toolResultIndices.push(index);
   }
+  const allImageMarkers: string[] = [];
+  for (const index of toolResultIndices) {
+    const message = baseMessages[index]!;
+    if (message.role !== "toolResult") continue;
+    allImageMarkers.push(...imageMarkersFromMessage(message));
+  }
+  const protectedImageMarkers = new Set(
+    allImageMarkers.slice(-MAX_ATTACHED_SCREENSHOTS),
+  );
   const recentStart = Math.max(0, toolResultIndices.length - resolved.keepRecentToolPairs);
   const eligible: Array<{ index: number; bytes: number; tokens: number }> = [];
   for (let i = 0; i < recentStart; i += 1) {
@@ -177,6 +213,13 @@ export function clearOldToolResults(
     if (message.isError) continue;
     if (isClearedResult(message)) continue;
     if (alreadyCleared.has(message.toolCallId)) continue;
+    if (
+      imageMarkersFromMessage(message).some((marker) =>
+        protectedImageMarkers.has(marker),
+      )
+    ) {
+      continue;
+    }
     const bytes = toolResultContentBytes(message);
     if (bytes < resolved.bulkyResultMinBytes) continue;
     eligible.push({ index, bytes, tokens: estimateMessageTokens(message) });
@@ -197,7 +240,11 @@ export function clearOldToolResults(
     if (freedTokens >= requiredFree) break;
     const message = baseMessages[candidate.index]!;
     if (message.role !== "toolResult") continue;
-    const placeholder = clearedPlaceholder(message, candidate.bytes);
+    const placeholder = clearedPlaceholder(
+      message,
+      candidate.bytes,
+      options.artifactAvailable,
+    );
     const placeholderTokens = estimateTextTokens(placeholder) + 8;
     const saving = Math.max(0, candidate.tokens - placeholderTokens);
     if (saving <= 0) continue;
@@ -223,7 +270,7 @@ export function clearOldToolResults(
       content: [
         {
           type: "text",
-          text: clearedPlaceholder(message, entry.bytes),
+          text: clearedPlaceholder(message, entry.bytes, options.artifactAvailable),
         },
       ],
       details: undefined,

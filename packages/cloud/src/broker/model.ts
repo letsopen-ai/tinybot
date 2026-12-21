@@ -41,6 +41,8 @@ export interface AssembledMachineTool {
   readonly: boolean;
   /** Machine names where this exact definition exists. */
   availableOn: string[];
+  /** Machine ids where this exact definition exists (rename-safe targeting). */
+  availableOnIds: string[];
   /** True when this tool was split out because definitions differed. */
   disambiguated: boolean;
 }
@@ -161,8 +163,11 @@ export function injectMachineParameter(
 
 function definitionKey(descriptor: ToolDescriptor): string {
   return canonicalJson({
-    description: descriptor.def.description ?? "",
-    inputSchema: descriptor.def.inputSchema,
+    description: compactDescription(
+      descriptor.def.description ?? "",
+      MAX_MODEL_TOOL_DESCRIPTION_BYTES,
+    ),
+    inputSchema: compactInputSchema(descriptor.def.inputSchema),
     kind: descriptor.kind,
     readonly: descriptor.readonly,
   });
@@ -238,14 +243,17 @@ export function assembleMachineTools(input: {
   >();
 
   for (const machine of orderedMachines) {
-    const sortedTools = [...machine.tools.slice(0, MAX_TOOLS_PER_MACHINE)].sort(
-      (a, b) =>
-        toModelToolName(a).localeCompare(toModelToolName(b)) ||
-        definitionKey(a).localeCompare(definitionKey(b)),
-    );
-    for (const descriptor of sortedTools) {
-      const modelName = toModelToolName(descriptor);
-      const key = definitionKey(descriptor);
+    const preparedTools = [...machine.tools.slice(0, MAX_TOOLS_PER_MACHINE)]
+      .map((descriptor) => ({
+        descriptor,
+        modelName: toModelToolName(descriptor),
+        key: definitionKey(descriptor),
+      }))
+      .sort(
+        (a, b) =>
+          a.modelName.localeCompare(b.modelName) || a.key.localeCompare(b.key),
+      );
+    for (const { descriptor, modelName, key } of preparedTools) {
       let byDefinition = groups.get(modelName);
       if (!byDefinition) {
         byDefinition = new Map();
@@ -265,6 +273,7 @@ export function assembleMachineTools(input: {
 
     for (const { descriptor, machines: owners } of byDefinition.values()) {
       const availableOn = Array.from(new Set(owners.map((m) => m.name))).sort();
+      const availableOnIds = Array.from(new Set(owners.map((m) => m.id))).sort();
       let desiredName = split ? `${modelName}__${availableOn.join("_")}` : modelName;
       if (
         reservedNames.has(fitModelToolName(desiredName)) ||
@@ -296,6 +305,7 @@ export function assembleMachineTools(input: {
         kind: descriptor.kind,
         readonly: descriptor.readonly,
         availableOn,
+        availableOnIds,
         disambiguated: split,
       });
     }

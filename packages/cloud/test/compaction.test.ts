@@ -8,8 +8,10 @@ import { assembleConnectorTools } from "../src/connectors/model";
 import {
   MAX_MODEL_FIELD_DESCRIPTION_BYTES,
   MAX_MODEL_TOOL_DESCRIPTION_BYTES,
+  compactDescription,
   compactInputSchema,
 } from "../src/tools/compact-schema";
+import { truncateUtf8 } from "../src/hub/capabilities";
 
 function screenTool(
   name: string,
@@ -234,6 +236,129 @@ describe("model tool schema compaction", () => {
       reservedNames: new Set(["current_time"]),
     });
     expect(JSON.stringify(reversed)).toBe(JSON.stringify(assembled));
+  });
+
+  it("keeps draft-07 definitions with escaped and nested local $ref pointers valid", () => {
+    const original = {
+      type: "object",
+      definitions: {
+        "a/b": {
+          type: "object",
+          title: "noise",
+          properties: {
+            nested: { $ref: "#/definitions/Foo/properties/value" },
+          },
+        },
+        Foo: {
+          type: "object",
+          description: "root desc",
+          properties: {
+            value: { type: "string", description: "Value docs." },
+            slash: { $ref: "#/definitions/a~1b" },
+            tilde: { $ref: "#/definitions/a~0b" },
+          },
+        },
+        "a~b": { type: "number" },
+        Unused: { type: "boolean" },
+      },
+      properties: {
+        one: { $ref: "#/definitions/Foo" },
+        two: { $ref: "#/definitions/a~1b/properties/nested" },
+        three: { $ref: "#/definitions/a~0b" },
+      },
+    };
+    const compacted = compactInputSchema(original);
+    expect(compacted.definitions).toBeDefined();
+    expect(compacted.$defs).toBeUndefined();
+    const definitions = compacted.definitions as Record<string, Record<string, unknown>>;
+    expect(Object.keys(definitions).sort()).toEqual(["Foo", "a/b", "a~b"]);
+    expect("Unused" in definitions).toBe(false);
+    expect("title" in definitions["a/b"]!).toBe(false);
+    expect(JSON.stringify(definitions["a/b"])).toContain(
+      '"$ref":"#/definitions/Foo/properties/value"',
+    );
+    expect(JSON.stringify(definitions.Foo)).toContain('"$ref":"#/definitions/a~1b"');
+    expect(JSON.stringify(definitions.Foo)).toContain('"$ref":"#/definitions/a~0b"');
+    expect(compacted.properties).toBeDefined();
+    const props = compacted.properties as Record<string, Record<string, unknown>>;
+    expect(props.one?.$ref).toBe("#/definitions/Foo");
+    expect(props.two?.$ref).toBe("#/definitions/a~1b/properties/nested");
+    expect(props.three?.$ref).toBe("#/definitions/a~0b");
+  });
+
+  it("preserves $defs containers and drops unused definitions", () => {
+    const compacted = compactInputSchema({
+      type: "object",
+      $defs: {
+        Used: { type: "string", description: "dropped root desc" },
+        Unused: { type: "number" },
+      },
+      properties: { name: { $ref: "#/$defs/Used" } },
+    });
+    expect(compacted.$defs).toEqual({ Used: { type: "string" } });
+    expect(compacted.definitions).toBeUndefined();
+  });
+
+  it("keeps short descriptions for required fields and meaningful names", () => {
+    const compacted = compactInputSchema({
+      type: "object",
+      properties: {
+        ref: { type: "string", description: "Element ref from the last snapshot." },
+        path: { type: "string", description: "Absolute path to read." },
+        expect: { type: "string", description: "Expected text to wait for." },
+        files: { type: "array", items: { type: "string" }, description: "Files to send." },
+        script: { type: "string", description: "Shell script to run." },
+        wait_for: { type: "string", description: "Selector to wait for." },
+        limit: { type: "number", description: "Maximum number of rows." },
+        branch: { type: "string", description: "Target branch name." },
+        customRequired: { type: "string", description: "Custom required field docs." },
+        optionalNoise: { type: "string", description: "Optional non-critical docs dropped." },
+        session: { type: "string", description: "Repeated session boilerplate." },
+      },
+      required: ["customRequired", "path", "session"],
+    });
+    const props = compacted.properties as Record<string, Record<string, unknown>>;
+    for (const name of [
+      "ref",
+      "path",
+      "expect",
+      "files",
+      "script",
+      "wait_for",
+      "limit",
+      "branch",
+      "customRequired",
+    ]) {
+      expect(typeof props[name]?.description, name).toBe("string");
+    }
+    expect(props.optionalNoise?.description).toBeUndefined();
+    expect(props.session?.description).toBeUndefined();
+  });
+
+  it("fixes truncateUtf8 and compactDescription at tiny/multibyte budgets", () => {
+    for (const maxBytes of [1, 2, 3]) {
+      const result = truncateUtf8("ééé", maxBytes);
+      expect(result).not.toContain("\uFFFD");
+      expect(new TextEncoder().encode(result).length).toBeLessThanOrEqual(maxBytes);
+    }
+    expect(truncateUtf8("éé", 1)).toBe("");
+    expect(truncateUtf8("éé", 2)).toBe("é");
+    const compact = compactDescription("é".repeat(300), 256);
+    expect(compact).not.toContain("\uFFFD");
+    expect(new TextEncoder().encode(compact).length).toBeLessThanOrEqual(256);
+  });
+
+  it("merges machines whose descriptions only differ past the 256-byte cap", () => {
+    const prefix = `Click. ${"x".repeat(275)}`;
+    const first = screenTool("click", `${prefix}-one`, { type: "object", properties: {} });
+    const second = screenTool("click", `${prefix}-two`, { type: "object", properties: {} });
+    const merged = assembleMachineTools({
+      machines: [machine("mbp", [first]), machine("win", [second])],
+      reservedNames: new Set(["current_time"]),
+    });
+    expect(merged.map((entry) => entry.name)).toEqual(["cua_click"]);
+    expect(merged[0]?.availableOn).toEqual(["mbp", "win"]);
+    expect(merged[0]?.description).not.toContain("(only:");
   });
 
   it("compacts nested schemas while preserving unions, items, and critical docs", () => {

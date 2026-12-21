@@ -695,6 +695,66 @@ describe("connector tool execution and approvals", () => {
 
   });
 
+  it("refreshes connector tools across policy and enablement changes in the same chat", async () => {
+    const firstServer = new FakeMcpServer();
+    const s = await setupBot("connector-refresh");
+    firstServer.tools = [{ name: "echo", description: "Echo" }];
+    setConnectorFetchForTests(firstServer.fetch);
+    const firstConnector = await createConnector(firstServer, { authKind: "none", token: undefined });
+    await testConnector(firstConnector.id);
+    await enableBot(firstConnector.id, s.botId);
+    await setPolicy(firstConnector.id, s.botId, "echo", "allow");
+    await s.stub.scriptTurns([{ kind: "text", text: "First connector ready." }]);
+    expect((await send(s, "Hello first")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+
+    // Enabling a new connector mid-conversation refreshes the frozen tool list.
+    const secondServer = new FakeMcpServer();
+    secondServer.tools = [{ name: "search", description: "Search docs" }];
+    setConnectorFetchForTests(secondServer.fetch);
+    const secondConnector = await createConnector(secondServer, { authKind: "none", token: undefined });
+    await testConnector(secondConnector.id);
+    await enableBot(secondConnector.id, s.botId);
+    await setPolicy(secondConnector.id, s.botId, "search", "allow");
+    secondServer.callOverride = () => ({ text: "search result" });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "search", args: { q: "docs" }, id: "call_conn_refresh_1" },
+      { kind: "text", text: "Searched docs." },
+    ]);
+    const second = await send(s, "Search now");
+    expect(second.accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some(
+        (event) =>
+          event.type === "run.finished" &&
+          event.runId === (second as { run: { id: string } }).run.id &&
+          event.status === "done",
+      ),
+    );
+    expect(secondServer.toolCalls).toHaveLength(1);
+    expect(secondServer.toolCalls[0]?.name).toBe("search");
+
+    // Turning the tool off refreshes again and the model can no longer call it.
+    await setPolicy(secondConnector.id, s.botId, "search", "off");
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "search", args: { q: "again" }, id: "call_conn_refresh_2" },
+      { kind: "text", text: "Could not search." },
+    ]);
+    const third = await send(s, "Search again");
+    expect(third.accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some(
+        (event) =>
+          event.type === "run.finished" &&
+          event.runId === (third as { run: { id: string } }).run.id &&
+          event.status === "done",
+      ),
+    );
+    expect(secondServer.toolCalls).toHaveLength(1);
+  });
+
   it("refuses Ask tools in routine runs without waiting for an owner", async () => {
     const server = new FakeMcpServer();
     const s = await setupBot("routine");

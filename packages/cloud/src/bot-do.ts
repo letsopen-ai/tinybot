@@ -48,8 +48,11 @@ import {
 import {
   CONVERSATION_PREFIX_VERSION,
   composeRuntimeContextNote,
+  computeBoundaryFingerprint,
+  formatMemoryUpdateContext,
   isValidFrozenPrefix,
   memorySnapshotKey,
+  staleInjectedMemoryKeys,
   type FrozenConversationPrefix,
 } from "./bot/prefix";
 import { RunArtifactCache } from "./bot/artifacts";
@@ -87,6 +90,7 @@ import {
   ConnectorRuntime,
   toApiApproval,
   type ConnectorHub,
+  type ConnectorToolsForBot,
 } from "./connectors";
 import {
   blockedResult,
@@ -563,7 +567,8 @@ export class BotDO extends DurableObject<Env> {
       getRunImage: (runId: string, id: string) => this.#runImages.get(runId, id),
       registerRunArtifact: (input: RegisterRunArtifactInput) =>
         this.#runArtifacts.add(input),
-      getRunArtifact: (runId: string, id: string) => this.#runArtifacts.get(runId, id),
+      getRunArtifact: (runId: string, id: string, sessionId: string) =>
+        this.#runArtifacts.get(runId, id, sessionId),
       historyHygieneOptions: () => this.#historyHygieneOptions(),
       clearedToolResultIds: (sessionId: string) =>
         this.#readPrefix(sessionId)?.clearedToolResultIds ?? [],
@@ -1147,8 +1152,7 @@ export class BotDO extends DurableObject<Env> {
         )
         .map((entry) => entry.tool.name);
       const prefix = this.#readPrefix(run.session_id);
-      const supportsImages =
-        prefix?.supportsImages ?? this.#modelSupportsImagesForId(run.model_id);
+      const supportsImages = this.#modelSupportsImagesForId(run.model_id);
       let brokerToolNames = this.#broker.toolNamesForRun(run.id);
       if (brokerToolNames.length === 0) {
         const setup = await this.#broker.prepareRunInput({
@@ -2826,6 +2830,57 @@ export class BotDO extends DurableObject<Env> {
     return model ? model.input.includes("image") : false;
   }
 
+  async #computeLiveBoundaryFingerprint(
+    bot: BotRecord,
+  ): Promise<string | null> {
+    try {
+      const hub = this.#hub();
+      const [machines, connectorTools] = await Promise.all([
+        hub.listMachinesForBot(bot.id),
+        hub.listConnectorToolsForBot(bot.id) as Promise<ConnectorToolsForBot[]>,
+      ]);
+      const connectors = connectorTools;
+      return computeBoundaryFingerprint({
+        bot: {
+          name: bot.name,
+          personality: bot.personality,
+          soul: bot.soul,
+          autoMemory: bot.autoMemory,
+          pinnedMachineId: bot.pinnedMachineId,
+        },
+        machines: machines.map((machine) => ({
+          id: machine.id,
+          name: machine.name,
+          platform: machine.platform,
+          toolsHash: machine.toolsHash,
+          capabilities: machine.capabilities,
+        })),
+        connectors: connectors.map((connector) => ({
+          connectorId: connector.connectorId,
+          connectorName: connector.connectorName,
+          tools: connector.tools.map((tool) => ({
+            name: tool.name,
+            description: tool.description,
+            inputSchema: tool.inputSchema,
+            readonly: tool.readonly,
+            policy: tool.policy,
+          })),
+        })),
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  async #listActiveMemoriesForBot(botId: string): Promise<ApiMemory[]> {
+    const hub = this.#hub();
+    const [global, botMemories] = await Promise.all([
+      hub.listMemories({ scope: "global" }),
+      hub.listMemories({ scope: "bot", botId }),
+    ]);
+    return [...global, ...botMemories].map(toApiMemory);
+  }
+
   async #configureSession(
     piSession: PiSession,
     bot: BotRecord,
@@ -2839,6 +2894,7 @@ export class BotDO extends DurableObject<Env> {
   ): Promise<{ modelToolNames: string[]; contextNote: string | null }> {
     const hub = this.#hub();
     const now = new Date();
+    const supportsImages = this.#modelSupportsImages(modelRef.provider, modelRef.id);
     const reservedToolNames = this.#registry
       .snapshot()
       .tools()
@@ -2850,10 +2906,44 @@ export class BotDO extends DurableObject<Env> {
       .map((entry) => entry.tool.name)
       .sort();
     let prefix = this.#readPrefix(sessionId);
+    const carriedClearedIds = prefix ? [...prefix.clearedToolResultIds] : [];
     let contextNote: string | null = null;
+    let memoryUpdateNote = "";
+
+    // Deliberate config/capability boundaries rebuild this conversation's
+    // prefix. Normal turns (date, online/lastSeen, notes, memory recalls) stay
+    // completely frozen.
+    const boundaryFingerprint = await this.#computeLiveBoundaryFingerprint(bot);
+    if (prefix && prefix.memoryEnabled !== bot.autoMemory) {
+      prefix = null;
+    }
+    if (
+      prefix &&
+      boundaryFingerprint !== null &&
+      prefix.boundaryFingerprint !== boundaryFingerprint
+    ) {
+      prefix = null;
+    }
+
+    // A previously snapshotted/injected memory that was forgotten or updated
+    // must not linger as stale prompt state.
+    if (prefix && prefix.injectedMemoryKeys.length > 0) {
+      try {
+        const activeMemories = await this.#listActiveMemoriesForBot(bot.id);
+        const staleKeys = staleInjectedMemoryKeys(
+          prefix.injectedMemoryKeys,
+          activeMemories,
+        );
+        if (staleKeys.length > 0) {
+          memoryUpdateNote = formatMemoryUpdateContext(staleKeys, activeMemories);
+          prefix = null;
+        }
+      } catch {
+        // Keep the frozen prefix if memory state cannot be checked right now.
+      }
+    }
 
     if (!prefix) {
-      const supportsImages = this.#modelSupportsImages(modelRef.provider, modelRef.id);
       const setup = await this.#broker.prepareRunInput({
         runId,
         sessionId,
@@ -2918,7 +3008,8 @@ export class BotDO extends DurableObject<Env> {
           : []),
       ];
       const baseBody = baseLines.join("\n");
-      contextNote = composeRuntimeContextNote(baseBody, []);
+      const baseNote = composeRuntimeContextNote(baseBody, []);
+      contextNote = [baseNote, memoryUpdateNote].filter(Boolean).join("\n\n") || null;
       prefix = {
         version: CONVERSATION_PREFIX_VERSION,
         instructions,
@@ -2926,12 +3017,24 @@ export class BotDO extends DurableObject<Env> {
         connectors: connectorSetup.frozen,
         toolOrder,
         memoryEnabled: bot.autoMemory,
-        supportsImages,
+        boundaryFingerprint:
+          boundaryFingerprint ??
+          computeBoundaryFingerprint({
+            bot: {
+              name: bot.name,
+              personality: bot.personality,
+              soul: bot.soul,
+              autoMemory: bot.autoMemory,
+              pinnedMachineId: bot.pinnedMachineId,
+            },
+            machines: [],
+            connectors: [],
+          }),
         initialMemoryKeys,
         injectedMemoryKeys: [...initialMemoryKeys],
         lastBaseNote: baseBody,
         lastContextNote: contextNote,
-        clearedToolResultIds: [],
+        clearedToolResultIds: carriedClearedIds,
       };
       this.#writePrefix(sessionId, prefix);
     } else {
@@ -2940,7 +3043,7 @@ export class BotDO extends DurableObject<Env> {
         sessionId,
         pinnedMachineId: prefix.broker.pinnedMachineId,
         reservedToolNames,
-        supportsImages: prefix.supportsImages,
+        supportsImages,
         now,
         frozen: prefix.broker,
       });
@@ -2949,14 +3052,14 @@ export class BotDO extends DurableObject<Env> {
         runId,
         sessionId,
         reservedToolNames: [...reservedToolNames, ...setup.modelToolNames],
-        supportsImages: prefix.supportsImages,
+        supportsImages,
         now,
         frozen: prefix.connectors,
       });
       this.#registry.install(connectorSetup.extension);
 
       const newMemories: ApiMemory[] = [];
-      if (prefix.memoryEnabled) {
+      if (bot.autoMemory && prefix.memoryEnabled) {
         const selected = await hub.selectPromptMemories({ botId: bot.id, query: userText });
         const injected = new Set(prefix.injectedMemoryKeys);
         for (const record of selected) {

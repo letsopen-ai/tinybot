@@ -175,11 +175,12 @@ describe("concise tool results and artifacts", () => {
     });
     expect(a.ok && b.ok && c.ok).toBe(true);
     if (!a.ok || !b.ok || !c.ok) return;
-    expect(cache.get("run_a", a.artifact.id)).toBeNull();
-    expect(cache.get("run_a", c.artifact.id)).not.toBeNull();
+    expect(cache.get("run_a", a.artifact.id, "sess_a")).toBeNull();
+    expect(cache.get("run_a", c.artifact.id, "sess_a")).not.toBeNull();
+    expect(cache.get("run_a", c.artifact.id, "sess_other")).toBeNull();
     expect(cache.stats("run_a")).toMatchObject({ count: 2 });
     cache.clearSession("sess_a");
-    expect(cache.get("run_a", b.artifact.id)).toBeNull();
+    expect(cache.get("run_a", b.artifact.id, "sess_a")).toBeNull();
     const d = cache.add({
       runId: "run_b",
       sessionId: "sess_b",
@@ -376,6 +377,112 @@ describe("cache-aware batch history clearing", () => {
         (message) => message.role === "toolResult" && message.toolCallId === id,
       );
       expect(JSON.stringify(after)).toBe(JSON.stringify(before));
+    }
+  });
+
+  it("does not advertise artifact_read for artifacts that are already gone", () => {
+    const messages = bulkyHistory(16);
+    const result = clearOldToolResults(messages, {
+      highWaterTokens: 10_000,
+      minClearTokens: 4_000,
+      keepRecentToolPairs: 4,
+      bulkyResultMinBytes: 1_000,
+      artifactAvailable: () => false,
+    });
+    expect(result.changed).toBe(true);
+    const cleared = result.messages.filter(
+      (message) =>
+        message.role === "toolResult" &&
+        message.content.some(
+          (block) => block.type === "text" && block.text.startsWith("[Earlier tool result cleared"),
+        ),
+    );
+    expect(cleared.length).toBeGreaterThan(0);
+    for (const message of cleared) {
+      if (message.role !== "toolResult") continue;
+      const text = message.content.map((block) => (block.type === "text" ? block.text : "")).join("");
+      expect(text).toMatch(/artifact=art_id_/);
+      expect(text).not.toContain("artifact_read");
+      expect(text).toContain("no longer available");
+    }
+  });
+
+  it("preserves image markers in cleared placeholders and protects newest screenshots", () => {
+    // Old screenshot result plus several newer bulky non-image results.
+    const screenshotResult: Message = {
+      role: "toolResult",
+      toolCallId: "call_shot_old",
+      toolName: "cua_screenshot",
+      content: [
+        {
+          type: "text",
+          text: `Screenshot: [[tinybot-image:img_old]] artifact art_shot_old ${"o".repeat(4096)}`,
+        },
+      ],
+      isError: false,
+      timestamp: 1,
+    };
+    const newestImages: Message[] = Array.from({ length: 3 }, (_, index) => ({
+      role: "toolResult",
+      toolCallId: `call_shot_new_${index}`,
+      toolName: "cua_screenshot",
+      content: [
+        {
+          type: "text",
+          text: `Screenshot: [[tinybot-image:img_new_${index}]] ${"n".repeat(2000)}`,
+        },
+      ],
+      isError: false,
+      timestamp: 2 + index,
+    }));
+    const bulkyOthers: Message[] = Array.from({ length: 10 }, (_, index) =>
+      toolResult(100 + index, bulkyText(100 + index), { artifactId: `art_other_${index}` }),
+    );
+    const messages: Message[] = [
+      userMessage("shots"),
+      screenshotResult,
+      ...newestImages,
+      assistantMessage("more", 3),
+      ...bulkyOthers,
+    ];
+    const result = clearOldToolResults(messages, {
+      highWaterTokens: 5_000,
+      minClearTokens: 2_000,
+      keepRecentToolPairs: 2,
+      bulkyResultMinBytes: 1_000,
+      artifactAvailable: () => true,
+    });
+    expect(result.changed).toBe(true);
+    // The newest 3 screenshot results are never cleared.
+    for (const image of newestImages) {
+      expect(
+        result.messages.some((message) => JSON.stringify(message) === JSON.stringify(image)),
+      ).toBe(true);
+    }
+    // If an older screenshot was cleared, its marker survives in the placeholder.
+    const clearedShot = result.messages.find(
+      (message): message is Extract<Message, { role: "toolResult" }> =>
+        message.role === "toolResult" && message.toolCallId === "call_shot_old",
+    );
+    if (
+      clearedShot?.role === "toolResult" &&
+      JSON.stringify(clearedShot.content).includes("[Earlier tool result cleared")
+    ) {
+      expect(JSON.stringify(clearedShot.content)).toContain("[[tinybot-image:img_old]]");
+    }
+    // Rendering after clearing still sees every marker and attaches newest 3.
+    const rendered = renderImagesForRequest(result.messages, {
+      supportsImages: true,
+      getImage: (id) => (id.startsWith("img_") ? { data: "AAAA", mimeType: "image/png" } : null),
+      maxAttached: 3,
+    });
+    const trailing = rendered.at(-1);
+    expect(trailing?.role).toBe("user");
+    if (trailing?.role === "user") {
+      const images = (
+        trailing.content as unknown as Array<Record<string, unknown>>
+      ).filter((block) => block.type === "image");
+      expect(images).toHaveLength(3);
     }
   });
 

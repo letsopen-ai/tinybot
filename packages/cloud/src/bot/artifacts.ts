@@ -116,8 +116,10 @@ export class RunArtifactCache {
     return { ok: true, artifact };
   }
 
-  get(runId: string, id: string): CachedRunArtifact | null {
-    return this.#runs.get(runId)?.get(id) ?? null;
+  get(runId: string, id: string, sessionId: string): CachedRunArtifact | null {
+    const artifact = this.#runs.get(runId)?.get(id) ?? null;
+    if (!artifact || artifact.sessionId !== sessionId) return null;
+    return artifact;
   }
 
   stats(runId: string): { count: number; bytes: number } {

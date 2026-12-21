@@ -538,8 +538,8 @@ export class MachineBroker {
         const info = infoById.get(record.id);
         machines.push({
           id: record.id,
-          name: machine.name,
-          platform: machine.platform,
+          name: record.name,
+          platform: record.platform,
           online: info?.online ?? false,
           paused: info?.paused ?? record.paused,
           lastSeen: info?.lastSeen ?? record.lastSeen,
@@ -547,8 +547,17 @@ export class MachineBroker {
           capabilities: machine.capabilities,
         });
       }
-      specs = frozen.specs;
-      frozenOut = frozen;
+      specs = frozen.specs.map((spec) =>
+        Array.isArray(spec.availableOnIds)
+          ? spec
+          : {
+              ...spec,
+              availableOnIds: frozen.machines
+                .filter((machine) => spec.availableOn.includes(machine.name))
+                .map((machine) => machine.id),
+            },
+      );
+      frozenOut = { ...frozen, specs };
     } else {
       for (const record of allowed) {
         machineRecords.push(record);
@@ -649,7 +658,8 @@ export class MachineBroker {
         }),
         replay: "safe",
         executionMode: "parallel",
-        execute: async (_args, api, context) => this.#executeListComputers(api, context),
+        execute: async (_args, api, context) =>
+          this.#executeListComputers(prepared, api, context),
       }),
       defineTool({
         name: MACHINE_NOTE_ADD_TOOL,
@@ -686,6 +696,8 @@ export class MachineBroker {
             const cleared = clearOldToolResults(messages, {
               ...(this.#deps.historyHygieneOptions?.() ?? {}),
               clearedToolResultIds: this.#deps.clearedToolResultIds?.(prepared.sessionId),
+              artifactAvailable: (id) =>
+                this.#deps.getRunArtifact(prepared.runId, id, prepared.sessionId) !== null,
             });
             if (cleared.newlyClearedToolCallIds.length > 0) {
               this.#deps.markToolResultsCleared?.(
@@ -747,8 +759,8 @@ export class MachineBroker {
           const info = infoById.get(machine.id);
           return {
             id: machine.id,
-            name: machine.name,
-            platform: machine.platform,
+            name: record?.name ?? machine.name,
+            platform: record?.platform ?? machine.platform,
             online: record ? (info?.online ?? false) : false,
             paused: record ? (info?.paused ?? record.paused) : false,
             lastSeen: info?.lastSeen ?? record?.lastSeen ?? null,
@@ -1465,6 +1477,27 @@ export class MachineBroker {
     });
   }
 
+  #specAvailableOn(spec: AssembledMachineTool, machine: BrokerMachine): boolean {
+    if (Array.isArray(spec.availableOnIds) && spec.availableOnIds.length > 0) {
+      return spec.availableOnIds.includes(machine.id);
+    }
+    return spec.availableOn.includes(machine.name);
+  }
+
+  #specAvailableNames(
+    spec: AssembledMachineTool,
+    prepared: PreparedRun,
+  ): string[] {
+    if (Array.isArray(spec.availableOnIds) && spec.availableOnIds.length > 0) {
+      const byId = new Map(prepared.machines.map((machine) => [machine.id, machine]));
+      const names = spec.availableOnIds
+        .map((id) => byId.get(id)?.name)
+        .filter((name): name is string => name !== undefined);
+      if (names.length > 0) return names.sort();
+    }
+    return [...spec.availableOn].sort();
+  }
+
   #resolveTarget(
     prepared: PreparedRun,
     spec: AssembledMachineTool,
@@ -1472,6 +1505,7 @@ export class MachineBroker {
   ): ResolvedTarget | { error: string; machineName?: string } {
     const candidates = prepared.machines.map((machine) => machine.name).sort();
     const allowed = new Map(prepared.machines.map((machine) => [machine.name, machine]));
+    const availableNames = this.#specAvailableNames(spec, prepared);
 
     let target: BrokerMachine | undefined;
     if (explicitMachine) {
@@ -1488,17 +1522,25 @@ export class MachineBroker {
           error: `Unknown computer '${explicitMachine}'. Available computers: ${candidates.join(", ") || "none"}.`,
         };
       }
-      if (!spec.availableOn.includes(target.name)) {
+      if (!this.#specAvailableOn(spec, target)) {
         return {
-          error: `Tool '${spec.name}' is not available on computer '${target.name}'; it exists on: ${spec.availableOn.join(", ")}.`,
+          error: `Tool '${spec.name}' is not available on computer '${target.name}'; it exists on: ${availableNames.join(", ")}.`,
           machineName: target.name,
         };
       }
     } else {
-      const specCandidates = spec.availableOn
-        .map((name) => allowed.get(name))
-        .filter((machine): machine is BrokerMachine => machine !== undefined)
-        .sort((a, b) => a.name.localeCompare(b.name));
+      let specCandidates: BrokerMachine[];
+      if (Array.isArray(spec.availableOnIds) && spec.availableOnIds.length > 0) {
+        const byId = new Map(prepared.machines.map((machine) => [machine.id, machine]));
+        specCandidates = spec.availableOnIds
+          .map((id) => byId.get(id))
+          .filter((machine): machine is BrokerMachine => machine !== undefined);
+      } else {
+        specCandidates = spec.availableOn
+          .map((name) => allowed.get(name))
+          .filter((machine): machine is BrokerMachine => machine !== undefined);
+      }
+      specCandidates = specCandidates.sort((a, b) => a.name.localeCompare(b.name));
       if (spec.disambiguated && specCandidates.length === 1) {
         target = specCandidates[0];
       } else if (prepared.machines.length === 1) {
@@ -1517,9 +1559,9 @@ export class MachineBroker {
           error: `Parameter 'machine' is required. Available computers: ${candidates.join(", ") || "none"}.`,
         };
       }
-      if (!spec.availableOn.includes(target.name)) {
+      if (!this.#specAvailableOn(spec, target)) {
         return {
-          error: `Tool '${spec.name}' is not available on computer '${target.name}'; it exists on: ${spec.availableOn.join(", ")}.`,
+          error: `Tool '${spec.name}' is not available on computer '${target.name}'; it exists on: ${availableNames.join(", ")}.`,
           machineName: target.name,
         };
       }
@@ -1871,6 +1913,7 @@ export class MachineBroker {
   }
 
   async #executeListComputers(
+    prepared: PreparedRun,
     api: Parameters<ToolRegistration["execute"]>[1],
     context: Parameters<ToolRegistration["execute"]>[2],
   ): Promise<ToolExecutionResult | ToolPark> {
@@ -1926,7 +1969,18 @@ export class MachineBroker {
           usedBy,
         };
       });
-      const text = JSON.stringify({ computers });
+      const text = formatToolTextResult(JSON.stringify({ computers }), {
+        registerArtifact: (cappedText) => {
+          const registered = this.#deps.registerRunArtifact({
+            runId: prepared.runId,
+            sessionId: prepared.sessionId,
+            text: cappedText,
+            source: "computer",
+            sourceLabel: LIST_COMPUTERS_TOOL,
+          });
+          return registered.ok ? registered.artifact.id : null;
+        },
+      });
       this.#deps.recordToolCall({
         runId,
         callId: api.callId,

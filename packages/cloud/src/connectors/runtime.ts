@@ -42,6 +42,7 @@ import {
   type HistoryHygieneOptions,
 } from "../bot/history";
 import type {
+  CachedRunArtifact,
   RegisterRunArtifactInput,
   RegisterRunArtifactResult,
 } from "../bot/artifacts";
@@ -85,6 +86,7 @@ export interface ConnectorRuntimeDeps {
   registerRunImage(input: RegisterRunImageInput): RegisterRunImageResult;
   getRunImage(runId: string, id: string): CachedRunImage | null;
   registerRunArtifact(input: RegisterRunArtifactInput): RegisterRunArtifactResult;
+  getRunArtifact(runId: string, id: string, sessionId: string): CachedRunArtifact | null;
   historyHygieneOptions?(): Partial<HistoryHygieneOptions> | undefined;
   clearedToolResultIds?(sessionId: string): readonly string[] | undefined;
   markToolResultsCleared?(sessionId: string, toolCallIds: readonly string[]): void;
@@ -328,6 +330,8 @@ export class ConnectorRuntime {
             const cleared = clearOldToolResults(messages, {
               ...(this.deps.historyHygieneOptions?.() ?? {}),
               clearedToolResultIds: this.deps.clearedToolResultIds?.(prepared.sessionId),
+              artifactAvailable: (id) =>
+                this.deps.getRunArtifact(prepared.runId, id, prepared.sessionId) !== null,
             });
             if (cleared.newlyClearedToolCallIds.length > 0) {
               this.deps.markToolResultsCleared?.(

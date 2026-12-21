@@ -1322,13 +1322,6 @@ async function main() {
       return ["fs_list", "fs_read", "fs_write", "run_exec"].every((name) => names.includes(name));
     }, 10000, 100, "machine tools reported");
     await openChatRoot();
-    // Tool lists are frozen per conversation; a newly paired computer's tools
-    // apply to the next conversation (or an explicit refresh epoch).
-    await page.clickByAria(`New chat with ${BOT_NAME}`);
-    await page.waitFor(
-      `document.querySelector('#thread')?.getAttribute('aria-label') === ${JSON.stringify(`New chat with ${BOT_NAME}`)}`,
-      { label: "new chat open for computer tools" },
-    );
 
     modelServer.queue([
       { kind: "toolCall", name: "fs_read", args: { machine: MACHINE_NAME, path: path.join(projectDir, "read-me.txt") }, id: "call_read_1" },
