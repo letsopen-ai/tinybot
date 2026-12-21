@@ -86,7 +86,12 @@ export function truncateUtf8(input: string, maxBytes: number): string {
     return "";
   }
   if (maxBytes <= 3) {
-    return utf8Decoder.decode(encoded.slice(0, maxBytes));
+    // Cut on a UTF-8 code-point boundary; never emit a replacement character.
+    let end = maxBytes;
+    while (end > 0 && end < encoded.length && (encoded[end]! & 0xc0) === 0x80) {
+      end -= 1;
+    }
+    return utf8Decoder.decode(encoded.slice(0, end));
   }
   // Reserve 3 bytes for the UTF-8 ellipsis "…".
   let end = maxBytes - 3;

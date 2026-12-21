@@ -8,7 +8,7 @@ import {
   type ToolPark,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
-import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import type { ApiImage, Origin } from "@tinybots/protocol";
 import type { MemoryKind, MemoryScope } from "../hub/store";
 import type {
@@ -16,6 +16,15 @@ import type {
   RegisterRunImageInput,
   RegisterRunImageResult,
 } from "./images";
+import type { HistoryHygieneOptions } from "./history";
+import {
+  DEFAULT_ARTIFACT_READ_BYTES,
+  MAX_ARTIFACT_READ_BYTES,
+  sliceArtifactBytes,
+  type CachedRunArtifact,
+  type RegisterRunArtifactInput,
+  type RegisterRunArtifactResult,
+} from "./artifacts";
 import {
   createRoutineTools,
   ROUTINE_TOOL_NAMES,
@@ -127,6 +136,12 @@ export interface ToolDeps extends RoutineToolDeps {
   /** Caches a screenshot or connector image for this run without storing it. */
   registerRunImage(input: RegisterRunImageInput): RegisterRunImageResult;
   getRunImage(runId: string, id: string): CachedRunImage | null;
+  /** Records a capped full tool output in memory for this run. */
+  registerRunArtifact(input: RegisterRunArtifactInput): RegisterRunArtifactResult;
+  getRunArtifact(runId: string, id: string, sessionId: string): CachedRunArtifact | null;
+  historyHygieneOptions?(): Partial<HistoryHygieneOptions> | undefined;
+  clearedToolResultIds?(sessionId: string): readonly string[] | undefined;
+  markToolResultsCleared?(sessionId: string, toolCallIds: readonly string[]): void;
   /** Stores one cached image as part of this run's reply. Idempotent by call id. */
   showImage(input: {
     callId: string;
@@ -139,6 +154,7 @@ export interface ToolDeps extends RoutineToolDeps {
 
 export type BotToolName =
   | "current_time"
+  | "artifact_read"
   | "memory_save"
   | "memory_forget"
   | "soul_propose"
@@ -628,9 +644,168 @@ const showImageTool = (deps: ToolDeps): ToolRegistration =>
     },
   });
 
+const artifactReadTool = (deps: ToolDeps): ToolRegistration =>
+  defineTool({
+    name: "artifact_read",
+    description:
+      "Read part of a full tool output saved as a run-scoped artifact. Use the artifact id from an [Output truncated] result. offset and limit are UTF-8 bytes (default offset 0, limit 4096, max 8192).",
+    replay: "safe",
+    parameters: obj({
+      id: str(),
+      offset: opt(int()),
+      limit: opt(int()),
+    }),
+    execute: async (args, api, context): Promise<ToolExecutionResult | ToolPark> => {
+      const run = deps.currentRun();
+      const checkpoint = api.checkpoint as { stage?: string } | undefined;
+      if (run) {
+        const shouldPause =
+          run.paused || deps.isPaused(run.id) || deps.shouldHoldTool(run.id);
+        if (shouldPause && checkpoint?.stage !== "paused") {
+          deps.parkTool({
+            runId: run.id,
+            taskId: api.taskId,
+            callId: api.callId,
+            toolName: "artifact_read",
+          });
+          return {
+            kind: "sleep",
+            checkpoint: { stage: "paused" },
+            signals: [PauseSignal.key(run.id)],
+          };
+        }
+        if (checkpoint?.stage === "paused") {
+          await api.readSignal(PauseSignal, run.id, context);
+          deps.clearParkedTool(api.callId);
+          if (run.paused || deps.isPaused(run.id) || deps.shouldHoldTool(run.id)) {
+            deps.parkTool({
+              runId: run.id,
+              taskId: api.taskId,
+              callId: api.callId,
+              toolName: "artifact_read",
+            });
+            return {
+              kind: "sleep",
+              checkpoint: { stage: "paused" },
+              signals: [PauseSignal.key(run.id)],
+            };
+          }
+        }
+      }
+      if (!run) {
+        const text = "No active run.";
+        deps.recordToolCall({
+          runId: null,
+          callId: api.callId,
+          toolName: "artifact_read",
+          status: "error",
+          output: text,
+        });
+        return { isError: true, output: [{ type: "text", text }] };
+      }
+      if (!(await deps.verifyRunToken(run.id, "artifact_read"))) {
+        const text = "Run credential is missing or expired.";
+        deps.recordToolCall({
+          runId: run.id,
+          callId: api.callId,
+          toolName: "artifact_read",
+          status: "error",
+          output: text,
+        });
+        return { isError: true, output: [{ type: "text", text }] };
+      }
+      const ceiling = await ceilingBlock(deps, run, "artifact_read", api.callId);
+      if (ceiling) return ceiling;
+      deps.recordToolCall({
+        runId: run.id,
+        callId: api.callId,
+        toolName: "artifact_read",
+        status: "started",
+      });
+      const artifact = deps.getRunArtifact(run.id, args.id, run.sessionId);
+      if (!artifact) {
+        const text = `Artifact '${args.id}' is unavailable (the bot restarted or the artifact was from an earlier run); re-run the tool to recreate it.`;
+        deps.recordToolCall({
+          runId: run.id,
+          callId: api.callId,
+          toolName: "artifact_read",
+          status: "error",
+          output: text,
+        });
+        return { isError: true, output: [{ type: "text", text }] };
+      }
+      const rawOffset = args.offset;
+      if (rawOffset !== undefined && (!Number.isSafeInteger(rawOffset) || rawOffset < 0)) {
+        const text = "Artifact offset must be a non-negative integer.";
+        deps.recordToolCall({
+          runId: run.id,
+          callId: api.callId,
+          toolName: "artifact_read",
+          status: "error",
+          output: text,
+        });
+        return { isError: true, output: [{ type: "text", text }] };
+      }
+      const rawLimit = args.limit;
+      if (
+        rawLimit !== undefined &&
+        (!Number.isSafeInteger(rawLimit) ||
+          rawLimit < 1 ||
+          rawLimit > MAX_ARTIFACT_READ_BYTES)
+      ) {
+        const text = `Artifact limit must be an integer from 1 to ${MAX_ARTIFACT_READ_BYTES} bytes.`;
+        deps.recordToolCall({
+          runId: run.id,
+          callId: api.callId,
+          toolName: "artifact_read",
+          status: "error",
+          output: text,
+        });
+        return { isError: true, output: [{ type: "text", text }] };
+      }
+      const offset = rawOffset ?? 0;
+      const limit = rawLimit ?? DEFAULT_ARTIFACT_READ_BYTES;
+      const slice = sliceArtifactBytes(artifact.text, offset, limit);
+      if (slice.start >= slice.totalBytes) {
+        const text = `Offset ${offset} is beyond the artifact's ${slice.totalBytes} bytes.`;
+        deps.recordToolCall({
+          runId: run.id,
+          callId: api.callId,
+          toolName: "artifact_read",
+          status: "error",
+          output: text,
+        });
+        return { isError: true, output: [{ type: "text", text }] };
+      }
+      const footer =
+        slice.nextOffset === null
+          ? ""
+          : `\n[artifact ${artifact.id}: bytes ${slice.start}-${slice.end} of ${slice.totalBytes}; next offset ${slice.nextOffset}]`;
+      const text = `${slice.text}${footer}`;
+      deps.recordToolCall({
+        runId: run.id,
+        callId: api.callId,
+        toolName: "artifact_read",
+        status: "finished",
+        output: text.slice(0, 2000),
+      });
+      return { output: [{ type: "text", text }] };
+    },
+    cancel: async (_args, api) => {
+      deps.recordToolCall({
+        runId: deps.currentRun()?.id ?? null,
+        callId: api.callId,
+        toolName: "artifact_read",
+        status: "error",
+        output: "cancelled",
+      });
+    },
+  });
+
 export function createToolRegistry(deps: ToolDeps): BotToolRegistry {
   const tools = {
     current_time: currentTimeTool(deps),
+    artifact_read: artifactReadTool(deps),
     memory_save: memorySaveTool(deps),
     memory_forget: memoryForgetTool(deps),
     soul_propose: soulProposeTool(deps),
