@@ -290,6 +290,51 @@ describe("optional Cloudflare AI Gateway name discovery", () => {
     expect(offlineText).not.toContain(CLOUDFLARE_TOKEN);
     expect(offlineText).toMatch(/Could not reach Cloudflare/i);
   });
+
+  it("rejects redirect responses instead of following them and never leaks the token", async () => {
+    let redirectMode: RequestInit["redirect"];
+    const calls: string[] = [];
+    const redirectFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      redirectMode = init?.redirect;
+      calls.push(input instanceof Request ? input.url : String(input));
+      return new Response(null, {
+        status: 302,
+        headers: { location: "https://evil.example.test/steal" },
+      });
+    }) as typeof fetch;
+    setGatewayCatalogFetchForTests(redirectFetch);
+    const response = await api(
+      "/api/model/connections/ai_gateway/gateways",
+      {},
+      withCloudflareCredentials(),
+    );
+    expect(response.status).toBe(502);
+    const text = await response.text();
+    expect(text).not.toContain(CLOUDFLARE_TOKEN);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain("api.cloudflare.com/client/v4/accounts/");
+    expect(redirectMode).toBe("manual");
+    const body = JSON.parse(text) as { error: { code: string; message: string } };
+    expect(body.error.code).toBe("gateway_catalog_unavailable");
+    expect(body.error.message).toMatch(/HTTP 302/);
+  });
+
+  it("times out a stalled gateway-name request with a clear 502 error", async () => {
+    const slow = (async () => ({
+      ok: true,
+      status: 200,
+      text: () => new Promise<string>(() => {}),
+    })) as unknown as typeof fetch;
+    const startedAt = Date.now();
+    await expect(
+      getGatewayList(withCloudflareCredentials(), { fetchImpl: slow, timeoutMs: 30 }),
+    ).rejects.toMatchObject({
+      code: "gateway_catalog_unavailable",
+      status: 502,
+      message: expect.stringMatching(/did not respond in time/i),
+    });
+    expect(Date.now() - startedAt).toBeLessThan(2000);
+  });
 });
 
 describe("Cloudflare AI Gateway default gateway", () => {

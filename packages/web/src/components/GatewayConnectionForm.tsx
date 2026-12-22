@@ -28,7 +28,23 @@ export const AI_GATEWAY_BINDING_NOTICE =
 export const AI_GATEWAY_DISCOVERY_HINT =
   "Named gateway discovery is unavailable. It needs the optional Cloudflare API token (AI Gateway Metadata Read) and account ID. The default gateway or a manual Gateway ID still works.";
 
+export const AI_GATEWAY_DISCOVERY_FAILED_HINT =
+  "Could not load live gateway names. Check the optional Cloudflare API token and Retry; the default gateway or a manual Gateway ID still works.";
+
 type GatewayChoice = ApiGatewayInfo & { saved?: boolean; manual?: boolean };
+type DiscoveryError = "not_configured" | "failed";
+
+function discoveryErrorKind(error: unknown): DiscoveryError {
+  const code =
+    error && typeof error === "object" && "code" in error
+      ? (error as { code?: unknown }).code
+      : undefined;
+  if (code === "cloudflare_api_not_configured") return "not_configured";
+  // Any other API/transport error code is a live discovery failure. Generic
+  // non-live errors (demo/static mode) use the not-configured hint.
+  if (typeof code === "string" && code.length > 0) return "failed";
+  return "not_configured";
+}
 
 export interface GatewayCatalogFieldsProps {
   gatewayId: string;
@@ -65,7 +81,7 @@ export function GatewayCatalogFields({
 }: GatewayCatalogFieldsProps) {
   const [gateways, setGateways] = useState<ApiGatewayInfo[]>([]);
   const [gatewaysLoading, setGatewaysLoading] = useState(available);
-  const [gatewaysUnavailable, setGatewaysUnavailable] = useState(false);
+  const [gatewaysError, setGatewaysError] = useState<DiscoveryError | null>(null);
   const [gatewaysReload, setGatewaysReload] = useState(0);
   const [models, setModels] = useState<ApiGatewayModel[]>([]);
   const [modelsLoading, setModelsLoading] = useState(available);
@@ -75,6 +91,7 @@ export function GatewayCatalogFields({
   const gatewayRequest = useRef(0);
   const modelRequest = useRef(0);
   const latestGatewayId = useRef(gatewayId);
+  const gatewayTouched = useRef(false);
   const latestModelId = useRef(modelId);
   const latestSavedGatewayId = useRef(savedGatewayId);
   const latestSavedModelId = useRef(savedModelId);
@@ -90,7 +107,7 @@ export function GatewayCatalogFields({
   useEffect(() => {
     if (!available) {
       setGateways([]);
-      setGatewaysUnavailable(false);
+      setGatewaysError(null);
       setGatewaysLoading(false);
       return;
     }
@@ -98,22 +115,28 @@ export function GatewayCatalogFields({
     const requestId = ++gatewayRequest.current;
     const isCurrent = () => !cancelled && requestId === gatewayRequest.current;
     setGatewaysLoading(true);
-    setGatewaysUnavailable(false);
+    setGatewaysError(null);
     void loadGateways()
       .then((result) => {
         if (!isCurrent()) return;
         const list = Array.isArray(result.gateways) ? result.gateways : [];
         setGateways(list);
         const saved = latestSavedGatewayId.current.trim();
-        // Auto-select only when there is still no saved/manual Gateway ID.
-        if (!saved && !latestGatewayId.current.trim() && list.length > 0) {
+        // Auto-select only for an untouched, completely unset field. Never
+        // overwrite a value the owner edited, cleared, or prefilled.
+        if (
+          !saved &&
+          !gatewayTouched.current &&
+          !latestGatewayId.current.trim() &&
+          list.length > 0
+        ) {
           onGatewayIdChangeRef.current(list[0]!.id);
         }
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (!isCurrent()) return;
         setGateways([]);
-        setGatewaysUnavailable(true);
+        setGatewaysError(discoveryErrorKind(error));
       })
       .finally(() => {
         if (isCurrent()) setGatewaysLoading(false);
@@ -217,16 +240,23 @@ export function GatewayCatalogFields({
             aria-label="Gateway ID"
             value={gatewayId}
             placeholder="default"
-            onChange={(event) => onGatewayIdChange(event.target.value)}
+            onChange={(event) => {
+              gatewayTouched.current = true;
+              onGatewayIdChange(event.target.value);
+            }}
           />
         </label>
         <small>
           Leave empty to use the <b>default</b> gateway (Cloudflare creates it on first use), or
           enter any Gateway ID from your Cloudflare dashboard.
         </small>
-        {gatewaysUnavailable ? (
+        {gatewaysError ? (
           <div className="providerDiscoveryHint" role="status">
-            <small>{AI_GATEWAY_DISCOVERY_HINT}</small>
+            <small>
+              {gatewaysError === "failed"
+                ? AI_GATEWAY_DISCOVERY_FAILED_HINT
+                : AI_GATEWAY_DISCOVERY_HINT}
+            </small>
             <Button
               className="pill"
               onPress={() => setGatewaysReload((value) => value + 1)}
@@ -261,7 +291,10 @@ export function GatewayCatalogFields({
                   aria-selected={selected}
                   className={`pill${selected ? " primary" : ""}`}
                   title={gateway.id}
-                  onClick={() => onGatewayIdChange(gateway.id)}
+                  onClick={() => {
+                    gatewayTouched.current = true;
+                    onGatewayIdChange(gateway.id);
+                  }}
                 >
                   {gateway.name === gateway.id ? gateway.id : `${gateway.name} · ${gateway.id}`}
                   {isSaved ? " (saved)" : isManual ? " (manual)" : ""}

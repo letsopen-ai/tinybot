@@ -9,9 +9,14 @@ import {
   type ApiProviderModelCatalog,
 } from "@tinybots/protocol";
 import App from "../src/App";
+import { createDemoSnapshot } from "../src/lib/api";
 import { createAppStore, type AppStore } from "../src/lib/store";
+import {
+  AI_GATEWAY_DISCOVERY_FAILED_HINT,
+  AI_GATEWAY_DISCOVERY_HINT,
+  GatewayCatalogFields,
+} from "../src/components/GatewayConnectionForm";
 import { FAKE_PROVIDER_CATALOGS, FakeLiveServer } from "./fake-live";
-import { GatewayCatalogFields } from "../src/components/GatewayConnectionForm";
 
 const stores: AppStore[] = [];
 
@@ -37,8 +42,11 @@ function dialog(name: string | RegExp): HTMLElement {
   return screen.getByRole("dialog", { name });
 }
 
-function setupStatic() {
-  const store = createAppStore({ storage: memoryStorage() });
+function setupStatic(snapshot?: ReturnType<typeof createDemoSnapshot>) {
+  const store = createAppStore({
+    storage: memoryStorage(),
+    ...(snapshot ? { snapshot } : {}),
+  });
   stores.push(store);
   const user = userEvent.setup();
   return { store, user, ...render(<App store={store} />) };
@@ -145,6 +153,27 @@ describe("static provider settings screens", () => {
     expect(within(cloud).queryByRole("option")).toBeNull();
     expect(cloud.textContent).not.toContain("GPT-6.2 Sol");
     expect(cloud.textContent).not.toContain("Gemini");
+  });
+
+  it("prefills the static AI Gateway form with default when Gateway ID is absent", async () => {
+    const snapshot = createDemoSnapshot();
+    snapshot.cloud.gateway = {
+      id: "gateway",
+      name: "Cloudflare AI Gateway",
+      short: "AI Gateway",
+      state: "keys",
+      model: "google/sample",
+      gatewayModel: "google/sample",
+    };
+    const { store, user } = setupStatic(snapshot);
+    const cloud = await openStaticCloud(user, "Cloudflare AI Gateway");
+    const gatewayInput = within(cloud).getByLabelText("Gateway ID") as HTMLInputElement;
+    expect(gatewayInput.value).toBe("default");
+    await user.clear(gatewayInput);
+    expect(gatewayInput.value).toBe("");
+    await user.type(gatewayInput, "custom-static");
+    expect(gatewayInput.value).toBe("custom-static");
+    expect(store.getState().cloud.gateway?.gatewayId).toBe("custom-static");
   });
 
   it("keeps AI Gateway manual inputs with errors and Retry instead of hardcoded lists", async () => {
@@ -342,6 +371,8 @@ describe("live provider settings screens", () => {
       expect(within(gatewaySection).getByRole("listbox", { name: "Live AI Gateways" })).toBeTruthy(),
     );
     expect(within(gatewaySection).getByRole("option", { name: /tinybot/ })).toBeTruthy();
+    // Discovery resolving must keep the pre-filled default untouched.
+    expect(gatewayInput.value).toBe("default");
     expect(modelInput.value).toBe("@cf/deepseek-ai/deepseek-v4.1-flash-1214");
     expect(within(cloud).getByText("Recommended")).toBeTruthy();
     expect(within(cloud).getByRole("option", { name: /GPT-6\.2 Sol/ })).toBeTruthy();
@@ -417,8 +448,16 @@ describe("live provider settings screens", () => {
       const cloud = await openLiveCloud(user, "Cloudflare AI Gateway");
       const gatewaySection = within(cloud).getByRole("region", { name: "AI Gateway ID" });
       const hint = await within(gatewaySection).findByRole("status");
-      expect(hint.textContent).toMatch(/Named gateway discovery is unavailable/);
-      expect(hint.textContent).toMatch(/optional Cloudflare API token/i);
+      const hintText = hint.querySelector("small")?.textContent ?? "";
+      if (mode === "unconfigured") {
+        expect(hintText).toBe(AI_GATEWAY_DISCOVERY_HINT);
+        expect(hintText).toMatch(/Named gateway discovery is unavailable/);
+        expect(hintText).toMatch(/optional Cloudflare API token/i);
+      } else {
+        expect(hintText).toBe(AI_GATEWAY_DISCOVERY_FAILED_HINT);
+        expect(hintText).toMatch(/Could not load live gateway names/);
+        expect(hintText).toMatch(/optional Cloudflare API token/i);
+      }
       expect(hint.textContent).toMatch(/default gateway or a manual Gateway ID/i);
       expect(within(gatewaySection).queryByRole("alert")).toBeNull();
 
@@ -427,10 +466,27 @@ describe("live provider settings screens", () => {
       );
       const gatewayInput = within(gatewaySection).getByLabelText("Gateway ID") as HTMLInputElement;
       expect(gatewayInput.value).toBe("default");
+      const save = within(cloud).getByRole("button", { name: "Save gateway" }) as HTMLButtonElement;
+      expect(save.disabled).toBe(false);
+      // Saving the untouched default still works while discovery is unavailable/failing.
+      await user.click(save);
+      await waitFor(() => expect(store.getState().cloud.gateway?.gatewayId).toBe("default"));
+      let put = server.calls.filter((call) => call.method === "putConnection").at(-1)!;
+      expect(put.args).toEqual([
+        "ai_gateway",
+        { gatewayId: "default", modelId: "@cf/deepseek-ai/deepseek-v4.1-flash-1214" },
+      ]);
+
+      // Manual entry still saves while discovery is unavailable/failing.
       await user.clear(gatewayInput);
       await user.type(gatewayInput, "manual-gw");
-      await user.click(within(cloud).getByRole("button", { name: "Save gateway" }));
+      await user.click(save);
       await waitFor(() => expect(store.getState().cloud.gateway?.gatewayId).toBe("manual-gw"));
+      put = server.calls.filter((call) => call.method === "putConnection").at(-1)!;
+      expect(put.args).toEqual([
+        "ai_gateway",
+        { gatewayId: "manual-gw", modelId: "@cf/deepseek-ai/deepseek-v4.1-flash-1214" },
+      ]);
 
       if (mode === "failure") {
         server.config.failGatewayGateways = null;
@@ -594,13 +650,15 @@ function deferred<T>() {
 }
 
 function GatewayRaceHarness({
+  initialGatewayId = "",
   loadGateways,
   loadModels,
 }: {
+  initialGatewayId?: string;
   loadGateways: () => Promise<ApiGatewayList>;
   loadModels: () => Promise<ApiGatewayModelCatalog>;
 }) {
-  const [gatewayId, setGatewayId] = useState("");
+  const [gatewayId, setGatewayId] = useState(initialGatewayId);
   const [modelId, setModelId] = useState("");
   return (
     <GatewayCatalogFields
@@ -660,6 +718,38 @@ describe("AI Gateway picker async races", () => {
     );
     expect(gatewayInput.value).toBe("manual-gw");
     expect(modelInput.value).toBe("manual/model");
+  });
+
+  it("does not overwrite a cleared Gateway ID when discovery resolves", async () => {
+    const gatewaysDeferred = deferred<ApiGatewayList>();
+    const modelsDeferred = deferred<ApiGatewayModelCatalog>();
+    const user = userEvent.setup();
+    render(
+      <GatewayRaceHarness
+        initialGatewayId="default"
+        loadGateways={() => gatewaysDeferred.promise}
+        loadModels={() => modelsDeferred.promise}
+      />,
+    );
+    const gatewayInput = screen.getByLabelText("Gateway ID") as HTMLInputElement;
+    expect(gatewayInput.value).toBe("default");
+    await user.clear(gatewayInput);
+    expect(gatewayInput.value).toBe("");
+
+    gatewaysDeferred.resolve({
+      gateways: [{ id: "gw-first", name: "First" }],
+      source: "live",
+      status: "ok",
+    });
+    modelsDeferred.resolve(gatewayCatalog(["live/model"], "live/model"));
+    await screen.findByRole("option", { name: /live\/model/ });
+    await waitFor(() =>
+      expect(screen.getByRole("option", { name: /First \(gw-first\)/ })).toBeTruthy(),
+    );
+    expect(gatewayInput.value).toBe("");
+    expect(
+      screen.getByRole("option", { name: /First \(gw-first\)/ }).getAttribute("aria-selected"),
+    ).toBe("false");
   });
 
   it("ignores stale live responses after a newer fetch starts", async () => {

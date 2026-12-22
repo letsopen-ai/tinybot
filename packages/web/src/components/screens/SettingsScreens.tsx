@@ -38,6 +38,9 @@ function GatewayBody({ connection }: { connection: ModelConnection }) {
   const store = useAppStore();
   const aiGateway = state.aiGateway ?? { available: true };
   const savedGatewayId = connection.gatewayId ?? "";
+  // Match the live form: an absent Gateway ID starts as "default", while an
+  // explicitly cleared empty string stays empty for manual entry.
+  const gatewayValue = connection.gatewayId === undefined ? "default" : connection.gatewayId;
   const savedModelId = connection.model ?? connection.gatewayModel ?? "";
   const modelValue = savedModelId;
   return (
@@ -48,7 +51,7 @@ function GatewayBody({ connection }: { connection: ModelConnection }) {
         without it.
       </p>
       <GatewayCatalogFields
-        gatewayId={savedGatewayId}
+        gatewayId={gatewayValue}
         modelId={modelValue}
         savedGatewayId={savedGatewayId}
         savedModelId={savedModelId}
