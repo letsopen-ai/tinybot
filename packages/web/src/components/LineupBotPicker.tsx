@@ -1,4 +1,4 @@
-import { useRef, type CSSProperties, type KeyboardEvent } from "react";
+import { useId, useRef, type CSSProperties, type KeyboardEvent } from "react";
 import {
   BOT_THEMES,
   getBotTheme,
@@ -15,6 +15,8 @@ export interface LineupSlice {
   readonly id: BotThemeToken["id"];
   readonly x0: number;
   readonly x1: number;
+  /** Horizontal centre of the character's body inside the source artwork. */
+  readonly center: number;
   readonly cue: string;
 }
 
@@ -24,12 +26,12 @@ export interface LineupSlice {
  * slice never clips a neighbour's ear, bow, arm, prop or boot.
  */
 export const LINEUP_SLICES: readonly LineupSlice[] = [
-  { id: "mint-deep", x0: 0, x1: 307, cue: "Emerald goggles, up for anything" },
-  { id: "obsidian", x0: 307, x1: 573, cue: "Midnight plush, cool and deadpan" },
-  { id: "citron", x0: 573, x1: 820, cue: "Lime headphones, upbeat helper" },
-  { id: "apricot", x0: 820, x1: 1076, cue: "Tangerine planner, cosy and kind" },
-  { id: "honey", x0: 1076, x1: 1328, cue: "Golden shades, easy-going" },
-  { id: "blossom", x0: 1328, x1: 1672, cue: "Pink bows, sparkles and heart" },
+  { id: "mint-deep", x0: 0, x1: 307, center: 175, cue: "Emerald goggles, up for anything" },
+  { id: "obsidian", x0: 307, x1: 573, center: 442, cue: "Midnight plush, cool and deadpan" },
+  { id: "citron", x0: 573, x1: 820, center: 695, cue: "Lime headphones, upbeat helper" },
+  { id: "apricot", x0: 820, x1: 1076, center: 948, cue: "Tangerine planner, cosy and kind" },
+  { id: "honey", x0: 1076, x1: 1328, center: 1201, cue: "Golden shades, easy-going" },
+  { id: "blossom", x0: 1328, x1: 1672, center: 1465, cue: "Pink bows, sparkles and heart" },
 ] as const;
 
 const LINEUP_ORDER = LINEUP_SLICES.map((slice) => slice.id);
@@ -48,8 +50,9 @@ export interface LineupBotPickerProps {
 
 /**
  * Full-cast group lineup spotlight picker. The approved six-bot lineup is
- * always shown together; unselected characters are softly dimmed while the
- * selected slice renders crisp, lifted and labelled in its own theme accent.
+ * always shown together in full colour; the selected character stands under a
+ * crisp overhead stage spotlight beam and tinted floor pool, lifted slightly
+ * with its accent pill label.
  */
 export function LineupBotPicker({
   value,
@@ -58,6 +61,7 @@ export function LineupBotPicker({
   className,
 }: LineupBotPickerProps) {
   const radios = useRef(new Map<BotThemeToken["id"], HTMLButtonElement>());
+  const beamIdPrefix = `lineup-beam-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const selectedSlice = LINEUP_SLICES.find((slice) => slice.id === value) ?? LINEUP_SLICES[0]!;
   const selectedTheme = getBotTheme(selectedSlice.id);
 
@@ -111,6 +115,7 @@ export function LineupBotPicker({
               width: `${(widthPx / LINEUP_WIDTH) * 100}%`,
               "--theme-accent": theme.hex,
               "--theme-on-accent": onAccentForTheme(theme.id),
+              "--lineup-center-x": `${((slice.center - slice.x0) / widthPx) * 100}%`,
             } as CSSProperties;
             const imageStyle = {
               width: `${(LINEUP_WIDTH / widthPx) * 100}%`,
@@ -132,24 +137,73 @@ export function LineupBotPicker({
                 style={buttonStyle}
                 onClick={() => select(slice.id)}
               >
-                <span className="lineupChoiceGlow" aria-hidden="true" />
                 <span className="lineupChoiceArt" aria-hidden="true">
-                  <img
-                    src={LINEUP_IMAGE}
-                    width={LINEUP_WIDTH}
-                    height={LINEUP_HEIGHT}
-                    alt=""
-                    draggable={false}
-                    decoding="async"
-                    style={imageStyle}
-                  />
+                  <span className="lineupChoiceFigure">
+                    <img
+                      src={LINEUP_IMAGE}
+                      width={LINEUP_WIDTH}
+                      height={LINEUP_HEIGHT}
+                      alt=""
+                      draggable={false}
+                      decoding="async"
+                      style={imageStyle}
+                    />
+                  </span>
                 </span>
+                <span className="lineupChoiceLamp" aria-hidden="true" />
                 <span className="lineupChoicePill" aria-hidden="true">
                   {theme.label}
                 </span>
               </button>
             );
           })}
+          <div className="lineupStageLights" aria-hidden="true">
+            {LINEUP_SLICES.map((slice) => {
+              const theme = getBotTheme(slice.id);
+              const selected = slice.id === value;
+              const widthPx = slice.x1 - slice.x0;
+              const beamGradientId = `${beamIdPrefix}-${slice.id}`;
+              const lightStyle = {
+                left: `${(slice.x0 / LINEUP_WIDTH) * 100}%`,
+                width: `${(widthPx / LINEUP_WIDTH) * 100}%`,
+                "--theme-accent": theme.hex,
+                "--lineup-center-x": `${((slice.center - slice.x0) / widthPx) * 100}%`,
+              } as CSSProperties;
+              return (
+                <span
+                  key={slice.id}
+                  className={cn("lineupChoiceLight", selected && "selected")}
+                  style={lightStyle}
+                >
+                  <svg
+                    className="lineupChoiceBeam"
+                    viewBox="0 0 100 100"
+                    preserveAspectRatio="none"
+                    focusable="false"
+                  >
+                    <defs>
+                      <linearGradient id={beamGradientId} x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" className="spotStopHot" />
+                        <stop offset="9%" className="spotStopLamp" />
+                        <stop offset="34%" className="spotStopWarm" />
+                        <stop offset="64%" className="spotStopBody" />
+                        <stop offset="90%" className="spotStopFloor" />
+                        <stop offset="100%" className="spotStopPool" />
+                      </linearGradient>
+                    </defs>
+                    <polygon
+                      className="spotBeamFill"
+                      points="44,0 56,0 100,100 0,100"
+                      fill={`url(#${beamGradientId})`}
+                    />
+                    <line className="spotBeamEdge" x1="44" y1="0" x2="0" y2="100" />
+                    <line className="spotBeamEdge" x1="56" y1="0" x2="100" y2="100" />
+                  </svg>
+                  <span className="lineupChoicePool" />
+                </span>
+              );
+            })}
+          </div>
         </div>
       </div>
 
