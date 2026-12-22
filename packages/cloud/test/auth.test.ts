@@ -540,6 +540,8 @@ describe("Worker static assets, setup page and security headers", () => {
     expect(csp).toContain("script-src 'self'");
     expect(csp).toContain("frame-ancestors 'none'");
     expect(index.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(index.headers.get("permissions-policy")).toContain("publickey-credentials-get=(self)");
+    expect(index.headers.get("permissions-policy")).toContain("publickey-credentials-create=(self)");
 
     const asset = await call(testEnv, makeRequest("/app.js"));
     expect(asset.status).toBe(200);

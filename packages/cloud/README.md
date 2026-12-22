@@ -26,7 +26,7 @@ or return them.
 
 Sign-in has three entries and one owner, never accounts, usernames or emails:
 the one-time setup link, a ten-minute device invite, and WebAuthn passkeys
-(Face ID, Touch ID or a security key). All three end in the same device row and
+(screen lock, passkey manager or a security key). All three end in the same device row and
 signed `__Host-` cookie. Passkey `rpID` and the expected origin come from
 `PUBLIC_HOST`; only local development without it uses a loopback request host.
 

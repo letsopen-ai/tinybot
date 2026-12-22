@@ -55,8 +55,8 @@ export function PasskeyOffer() {
   return (
     <div className="passkeyOffer" role="status">
       <span>
-        <b>Sign in faster next time.</b> Add a passkey to use Face ID or Touch ID on your other
-        devices.
+        <b>Sign in faster next time.</b> Add a passkey to sign in with your screen lock or passkey
+        manager on your other devices.
       </span>
       <button
         type="button"
@@ -89,9 +89,18 @@ export function SignInPage() {
   async function signIn(): Promise<void> {
     setBusy(true);
     setError("");
-    const failure = await store.signInWithPasskey();
-    setBusy(false);
-    if (failure) setError(failure);
+    try {
+      const failure = await store.signInWithPasskey();
+      if (failure) setError(failure);
+    } catch (failure) {
+      setError(
+        failure instanceof Error
+          ? `Passkey sign-in failed. ${failure.name}: ${failure.message}`
+          : "Passkey sign-in failed. Try again.",
+      );
+    } finally {
+      setBusy(false);
+    }
   }
 
   const canUsePasskey = supported === true && state.passkeyAvailable === true;
@@ -115,15 +124,15 @@ export function SignInPage() {
               isDisabled={busy}
             >
               <Icon name="lock" size={17} />
-              {busy ? "Waiting for Face ID or Touch ID…" : "Sign in with passkey"}
+              {busy ? "Waiting for your passkey or screen lock…" : "Sign in with passkey"}
             </Button>
-            <p className="passkeyHint">Use Face ID, Touch ID or your screen lock.</p>
+            <p className="passkeyHint">Use your passkey, screen lock or security key.</p>
           </>
         ) : null}
         {supported === false ? (
           <p className="passkeyHint">
             This browser can’t use passkeys. Use your setup or invite link below, or open tinybots
-            in a browser with Face ID, Touch ID or a security key.
+            in a browser that supports passkeys or a security key.
           </p>
         ) : null}
         {showNoPasskey ? (
@@ -144,9 +153,14 @@ export function SignInPage() {
         ) : null}
         {checking ? <p className="passkeyHint">Checking for passkeys…</p> : null}
         {error ? (
-          <p className="passkeyError" role="alert">
-            {error}
-          </p>
+          <div className="passkeyCheck">
+            <p className="passkeyError" role="alert">
+              {error}
+            </p>
+            <Button className="pill" onPress={() => void signIn()}>
+              Retry passkey sign-in
+            </Button>
+          </div>
         ) : null}
         <p>
           {canUsePasskey
@@ -519,17 +533,26 @@ export function DevicesScreen() {
     setPasskeyBusy(true);
     setPasskeyError("");
     setPasskeyMessage("");
-    const failure = await store.addPasskey(passkeyName.trim() || "Passkey");
-    setPasskeyBusy(false);
-    if (failure) {
-      setPasskeyError(failure);
-      return;
+    try {
+      const failure = await store.addPasskey(passkeyName.trim() || "Passkey");
+      if (failure) {
+        setPasskeyError(failure);
+        return;
+      }
+      setPasskeyName("");
+      setPasskeyLoadStatus("ready");
+      setPasskeyMessage(
+        "Passkey added. It also works on devices that share your passkey manager.",
+      );
+    } catch (failure) {
+      setPasskeyError(
+        failure instanceof Error
+          ? `Could not add that passkey. ${failure.name}: ${failure.message}`
+          : "Could not add that passkey. Try again.",
+      );
+    } finally {
+      setPasskeyBusy(false);
     }
-    setPasskeyName("");
-    setPasskeyLoadStatus("ready");
-    setPasskeyMessage(
-      "Passkey added. It also works on devices that share your iCloud Keychain or passkey manager.",
-    );
   }
 
   async function startDeviceRemoval(
@@ -750,8 +773,8 @@ export function DevicesScreen() {
         ))}
       <h3>Passkeys</h3>
       <p>
-        Sign in on your other devices with Face ID or Touch ID. Removing a passkey does not sign
-        out devices that used it; it only stops passkey sign-in with that passkey. Removing a
+        Sign in on your other devices with your passkey or screen lock. Removing a passkey does not
+        sign out devices that used it; it only stops passkey sign-in with that passkey. Removing a
         device can remove the passkeys it added.
       </p>
       {passkeyLoadStatus === "loading" ? <p>Loading passkeys…</p> : null}
@@ -787,7 +810,7 @@ export function DevicesScreen() {
         : null}
       {supported === false ? (
         <p>
-          This browser can’t add a passkey. Use a browser with Face ID, Touch ID or a security key.
+          This browser can’t add a passkey. Use a browser that supports passkeys or a security key.
         </p>
       ) : null}
       {supported ? (
@@ -807,7 +830,7 @@ export function DevicesScreen() {
             isDisabled={passkeyBusy}
           >
             <Icon name="lock" size={17} />
-            {passkeyBusy ? "Waiting for Face ID or Touch ID…" : "Add passkey"}
+            {passkeyBusy ? "Waiting for your passkey or screen lock…" : "Add passkey"}
           </Button>
         </>
       ) : null}

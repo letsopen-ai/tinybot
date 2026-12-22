@@ -3,6 +3,8 @@ import {
   browserSupportsWebAuthn,
   startAuthentication,
   startRegistration,
+  type PublicKeyCredentialCreationOptionsJSON,
+  type PublicKeyCredentialRequestOptionsJSON,
 } from "@simplewebauthn/browser";
 import type {
   AppActions,
@@ -12,6 +14,11 @@ import type {
   PasskeyRemovalResult,
 } from "./store";
 import { passkeyDeviceLabel } from "./passkey-label";
+import {
+  PasskeyCeremonyTimeoutError,
+  linkAbortSignals,
+  runPasskeyCeremony,
+} from "./passkey-ceremony";
 import {
   CHATGPT_CONNECTION_LABEL,
   CHATGPT_DEFAULT_MODEL,
@@ -362,68 +369,183 @@ function mapLivePasskey(passkey: LivePasskey): PasskeyInfo {
  * Browsers use NotAllowedError for a cancelled or timed-out prompt. The pinned
  * browser library passes that error through as a WebAuthnError with
  * ERROR_PASSTHROUGH_SEE_CAUSE_PROPERTY and keeps NotAllowedError as its name
- * and cause name; programmatic aborts use ERROR_CEREMONY_ABORTED.
+ * and cause name; programmatic aborts use ERROR_CEREMONY_ABORTED. Plain
+ * AbortError is included because Android Chrome can surface it directly.
  */
 function isPasskeyCancellation(error: unknown): boolean {
   if (!(error instanceof WebAuthnError)) {
-    return error instanceof Error && error.name === "NotAllowedError";
+    return (
+      error instanceof Error &&
+      (error.name === "NotAllowedError" || error.name === "AbortError")
+    );
   }
   const cause = (error as { cause?: unknown }).cause;
   return (
     error.code === "ERROR_CEREMONY_ABORTED" ||
     error.name === "NotAllowedError" ||
-    (cause instanceof Error && cause.name === "NotAllowedError")
+    error.name === "AbortError" ||
+    (cause instanceof Error &&
+      (cause.name === "NotAllowedError" || cause.name === "AbortError"))
   );
 }
 
+function passkeyErrorDetail(error: unknown): string {
+  if (error instanceof LiveApiError) {
+    const code = error.code && error.code !== `http_${error.status}` ? ` ${error.code}` : "";
+    const message = error.message && error.message !== error.code ? `: ${error.message}` : "";
+    return `HTTP ${error.status}${code}${message}`;
+  }
+  if (error instanceof WebAuthnError) {
+    const cause = (error as { cause?: unknown }).cause;
+    if (cause && typeof cause === "object") {
+      const name = (cause as { name?: unknown }).name;
+      const message = (cause as { message?: unknown }).message;
+      if (typeof message === "string" && message) {
+        return `${typeof name === "string" && name ? name : error.name}: ${message}`;
+      }
+    }
+    return `${error.name}: ${error.message}`;
+  }
+  if (error instanceof Error) {
+    return `${error.name}: ${error.message}`;
+  }
+  if (typeof error === "string") return error;
+  return "";
+}
+
+function withPasskeyDetail(message: string, error: unknown): string {
+  const detail = passkeyErrorDetail(error);
+  return detail ? `${message} (${detail})` : message;
+}
+
 function passkeySignInMessage(error: unknown): string {
+  if (
+    error instanceof PasskeyCeremonyTimeoutError ||
+    (error instanceof Error && error.name === "TimeoutError")
+  ) {
+    return withPasskeyDetail(
+      "Passkey sign-in timed out before the passkey prompt completed. Try again, or use your setup or invite link below.",
+      error,
+    );
+  }
   if (isPasskeyCancellation(error)) {
-    return "Passkey sign-in was cancelled or timed out. Try again, or use your setup or invite link below.";
+    return withPasskeyDetail(
+      "Passkey sign-in was cancelled or timed out. Try again, or use your setup or invite link below.",
+      error,
+    );
   }
   if (error instanceof WebAuthnError) {
     if (error.code === "ERROR_INVALID_DOMAIN" || error.code === "ERROR_INVALID_RP_ID") {
-      return "This address can’t use passkeys. Open tinybots on its usual domain and try again.";
+      return withPasskeyDetail(
+        "This address can’t use passkeys. Open tinybots on its usual domain and try again.",
+        error,
+      );
     }
   }
   if (error instanceof LiveApiError) {
     if (error.status === 0) {
-      return "Network error. Check your connection and try again.";
+      return withPasskeyDetail("Network error. Check your connection and try again.", error);
     }
     if (error.status === 429) {
-      return "Too many attempts. Try again shortly.";
+      return withPasskeyDetail("Too many attempts. Try again shortly.", error);
     }
     if (error.status === 404 || error.status === 503) {
-      return "No passkey is available on this server yet. Use your setup or invite link below.";
+      return withPasskeyDetail(
+        "No passkey is available on this server yet. Use your setup or invite link below.",
+        error,
+      );
     }
   }
-  return "That passkey didn’t work. Try again, or use your setup or invite link below.";
+  return withPasskeyDetail(
+    "That passkey didn’t work. Try again, or use your setup or invite link below.",
+    error,
+  );
 }
 
 function passkeyRegistrationMessage(error: unknown): string {
+  if (
+    error instanceof PasskeyCeremonyTimeoutError ||
+    (error instanceof Error && error.name === "TimeoutError")
+  ) {
+    return withPasskeyDetail(
+      "Passkey setup timed out before the prompt completed. Try again when you are ready.",
+      error,
+    );
+  }
   if (isPasskeyCancellation(error)) {
-    return "Passkey setup was cancelled or timed out. Try again when you are ready.";
+    return withPasskeyDetail(
+      "Passkey setup was cancelled or timed out. Try again when you are ready.",
+      error,
+    );
   }
   if (error instanceof WebAuthnError) {
     if (error.code === "ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED") {
-      return "This device already has a passkey for tinybots.";
+      return withPasskeyDetail("This device already has a passkey for tinybots.", error);
     }
     if (
       error.code === "ERROR_INVALID_DOMAIN" ||
       error.code === "ERROR_INVALID_RP_ID" ||
       error.code === "ERROR_AUTHENTICATOR_MISSING_DISCOVERABLE_CREDENTIAL_SUPPORT"
     ) {
-      return "This browser can’t add a passkey for this address. Open tinybots on its usual domain and try again.";
+      return withPasskeyDetail(
+        "This browser can’t add a passkey for this address. Open tinybots on its usual domain and try again.",
+        error,
+      );
     }
   }
   if (error instanceof LiveApiError) {
     if (error.status === 0) {
-      return "Network error. Check your connection and try again.";
+      return withPasskeyDetail("Network error. Check your connection and try again.", error);
     }
     if (error.status === 503) {
-      return "Passkeys are not available on this server yet.";
+      return withPasskeyDetail("Passkeys are not available on this server yet.", error);
     }
   }
-  return "Could not add that passkey. Try again.";
+  return withPasskeyDetail("Could not add that passkey. Try again.", error);
+}
+
+async function authenticateWithPasskey(options: PublicKeyCredentialRequestOptionsJSON) {
+  let dispose = () => {};
+  try {
+    return await runPasskeyCeremony((timeoutSignal) =>
+      startAuthentication({
+        optionsJSON: options,
+        overrideGetOptions(getOptions) {
+          const linked = linkAbortSignals(getOptions.signal, timeoutSignal);
+          dispose = linked.dispose;
+          // Leave mediation at the browser/library default ("optional"), matching
+          // the standard SimpleWebAuthn flow used by working passkey sites.
+          return {
+            ...getOptions,
+            signal: linked.signal,
+          };
+        },
+      }),
+    );
+  } finally {
+    dispose();
+  }
+}
+
+async function registerWithPasskey(options: PublicKeyCredentialCreationOptionsJSON) {
+  let dispose = () => {};
+  try {
+    return await runPasskeyCeremony((timeoutSignal) =>
+      startRegistration({
+        optionsJSON: options,
+        overrideCreateOptions(createOptions) {
+          const linked = linkAbortSignals(createOptions.signal, timeoutSignal);
+          dispose = linked.dispose;
+          return {
+            ...createOptions,
+            signal: linked.signal,
+          };
+        },
+      }),
+    );
+  } finally {
+    dispose();
+  }
 }
 
 function mapLiveDevice(device: LiveDevice): DeviceInfo {
@@ -1833,11 +1955,11 @@ export function createLiveStore(
 
   async function addPasskey(name: string): Promise<string | null> {
     if (!browserSupportsWebAuthn()) {
-      return "This browser can’t add a passkey. Use a browser with Face ID, Touch ID or a security key.";
+      return "This browser can’t add a passkey. Use a browser that supports passkeys or a security key.";
     }
     try {
       const { options } = await transport.beginPasskeyRegistration(name);
-      const response = await startRegistration({ optionsJSON: options });
+      const response = await registerWithPasskey(options);
       const result = await transport.finishPasskeyRegistration(response, name);
       const passkey = mapLivePasskey(result.passkey);
       setState((draft) => {
@@ -1945,11 +2067,11 @@ export function createLiveStore(
 
   async function signInWithPasskey(): Promise<string | null> {
     if (!browserSupportsWebAuthn()) {
-      return "This browser can’t use passkeys. Use your setup or invite link below, or open tinybots in a browser with Face ID, Touch ID or a security key.";
+      return "This browser can’t use passkeys. Use your setup or invite link below, or open tinybots in a browser that supports passkeys or a security key.";
     }
     try {
       const { options } = await transport.beginPasskeySignIn();
-      const response = await startAuthentication({ optionsJSON: options });
+      const response = await authenticateWithPasskey(options);
       await transport.finishPasskeySignIn(response, passkeyDeviceLabel());
       setState((draft) => {
         draft.auth = "loading";

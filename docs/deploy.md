@@ -103,7 +103,7 @@ legacy Cloudflare CLI against this account.
 ## Add or remove devices
 
 An already signed-in browser can also add a **passkey** in
-**Settings → Devices**. Passkeys use WebAuthn (Face ID, Touch ID or a security
+**Settings → Devices**. Passkeys use WebAuthn (screen lock, passkey manager or a security
 key) and create a normal device row and cookie. They are bound to this hostname:
 changing the domain makes existing passkeys unusable, and the setup link is the
 way back in. tinybots still has one owner; there are no accounts, usernames or

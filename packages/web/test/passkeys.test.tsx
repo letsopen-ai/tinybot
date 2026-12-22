@@ -111,6 +111,39 @@ async function waitReady(): Promise<void> {
 }
 
 describe("live app: passkeys", () => {
+  it("shows the actual sign-in error and a retry action instead of staying busy", async () => {
+    const server = new FakeLiveServer();
+    server.config.auth401 = true;
+    server.passkeys = [
+      { id: "pk_1", name: "My phone", createdAt: 1, lastUsedAt: null },
+    ];
+    const denied = new DOMException(
+      "The operation either timed out or was not allowed.",
+      "NotAllowedError",
+    );
+    vi.mocked(startAuthentication).mockRejectedValueOnce(
+      new WebAuthnError({
+        message: denied.message,
+        code: "ERROR_PASSTHROUGH_SEE_CAUSE_PROPERTY",
+        cause: denied,
+      }),
+    );
+    const { user } = renderLive(server);
+    const button = await screen.findByRole("button", { name: /Sign in with passkey/ });
+    await user.click(button);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Passkey sign-in was cancelled or timed out.");
+    expect(alert.textContent).toContain("NotAllowedError");
+    expect(screen.queryByRole("button", { name: /Waiting for your passkey/ })).toBeNull();
+    const retry = screen.getByRole("button", { name: "Retry passkey sign-in" });
+
+    server.config.auth401 = false;
+    await user.click(retry);
+    await screen.findByText("Name your first bot");
+    expect(startAuthentication).toHaveBeenCalledTimes(2);
+  });
+
   it("shows the passkey button only when a passkey exists", async () => {
     const withoutPasskey = new FakeLiveServer();
     withoutPasskey.config.auth401 = true;
@@ -155,7 +188,7 @@ describe("live app: passkeys", () => {
 
     await user.type(screen.getByLabelText("Passkey name"), "My laptop");
     await user.click(screen.getByRole("button", { name: "Add passkey" }));
-    await screen.findByText("Passkey added. It also works on devices that share your iCloud Keychain or passkey manager.");
+    await screen.findByText("Passkey added. It also works on devices that share your passkey manager.");
     expect(screen.getByText("My laptop")).toBeTruthy();
     expect(startRegistration).toHaveBeenCalledOnce();
 
@@ -185,7 +218,7 @@ describe("live app: passkeys", () => {
     await screen.findByText(/No passkey yet/);
     await user.type(screen.getByLabelText("Passkey name"), "My phone");
     await user.click(screen.getByRole("button", { name: "Add passkey" }));
-    await screen.findByText("Passkey setup was cancelled or timed out. Try again when you are ready.");
+    await screen.findByText(/Passkey setup was cancelled or timed out\. Try again when you are ready\./);
     expect(screen.getByRole("button", { name: "Add passkey" })).toBeTruthy();
   });
 
@@ -204,7 +237,7 @@ describe("live app: passkeys", () => {
     await user.click(await screen.findByRole("button", { name: /Devices/ }));
     await screen.findByText(/No passkey yet/);
     await user.click(screen.getByRole("button", { name: "Add passkey" }));
-    const busy = await screen.findByRole("button", { name: /Waiting for Face ID or Touch ID/ });
+    const busy = await screen.findByRole("button", { name: /Waiting for your passkey or screen lock/ });
     expect(busy.hasAttribute("disabled") || busy.getAttribute("data-disabled") !== null).toBe(true);
     finish({
       id: "credential-id",
@@ -213,7 +246,7 @@ describe("live app: passkeys", () => {
       clientExtensionResults: {},
       response: { clientDataJSON: "client-data", attestationObject: "attestation" },
     });
-    await screen.findByText("Passkey added. It also works on devices that share your iCloud Keychain or passkey manager.");
+    await screen.findByText("Passkey added. It also works on devices that share your passkey manager.");
   });
 
   it("shows a retry when passkey availability cannot be checked", async () => {
@@ -275,7 +308,7 @@ describe("live app: passkeys", () => {
     await user.click(within(dialog).getByRole("button", { name: "Add passkey" }));
 
     await within(dialog).findByText(
-      "Passkey added. It also works on devices that share your iCloud Keychain or passkey manager.",
+      "Passkey added. It also works on devices that share your passkey manager.",
     );
     expect(startRegistration).toHaveBeenCalledOnce();
     expect(server.passkeys).toHaveLength(1);
@@ -305,7 +338,7 @@ describe("live app: passkeys", () => {
     const dialog = await screen.findByRole("dialog", { name: "Devices" });
     await user.click(within(dialog).getByRole("button", { name: "Add passkey" }));
     await within(dialog).findByText(
-      "Passkey setup was cancelled or timed out. Try again when you are ready.",
+      /Passkey setup was cancelled or timed out\. Try again when you are ready\./,
     );
     expect(screen.getByRole("dialog", { name: "Devices" })).toBeTruthy();
     const retry = within(dialog).getByRole("button", { name: "Add passkey" });
@@ -317,7 +350,7 @@ describe("live app: passkeys", () => {
 
     await user.click(retry);
     await within(dialog).findByText(
-      "Passkey added. It also works on devices that share your iCloud Keychain or passkey manager.",
+      "Passkey added. It also works on devices that share your passkey manager.",
     );
     expect(startRegistration).toHaveBeenCalledTimes(2);
     expect(server.passkeys).toHaveLength(1);

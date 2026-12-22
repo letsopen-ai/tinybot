@@ -242,6 +242,7 @@ describe("passkey registration and sign-in", () => {
 
     const signIn = await signInOptions(testEnv);
     expect(signIn.rpId).toBe(RP_ID);
+    expect(signIn.timeout).toBe(60_000);
     expect(signIn.userVerification).toBe("required");
     expect(signIn).not.toHaveProperty("allowCredentials");
     const assertion = await authenticator.authenticationResponse({
