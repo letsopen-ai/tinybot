@@ -785,4 +785,36 @@ describe("live app: memory, model, devices and computers", () => {
     fireEvent.change(input, { target: { value: "x".repeat(20_000) } });
     expect(store.getState().sessions[0]?.draft).toHaveLength(20_000);
   });
+
+  it("clears the composer and adds the bubble in the same render, before the Hub answers", async () => {
+    const { server } = serverWithBot();
+    server.config.autoReply = false;
+    let releaseSend!: () => void;
+    server.config.sendWait = new Promise<void>((resolve) => {
+      releaseSend = resolve;
+    });
+    const { user, store } = renderLive(server);
+    await waitReady();
+    const input = screen.getByLabelText("Message") as HTMLTextAreaElement;
+    await user.type(input, "Instant bubble");
+
+    // Enter submits without waiting for the Hub; the send promise is pending.
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(server.calls.some((call) => call.method === "sendMessage")).toBe(true);
+    expect(input.value).toBe("");
+    expect(within(screen.getByRole("log")).getByText("Instant bubble")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+
+    await act(async () => {
+      releaseSend();
+    });
+    await waitFor(() => expect(store.getState().sessions[0]?.sending).toBe(false));
+    // The echo and the response reconcile onto the single optimistic bubble.
+    expect(within(screen.getByRole("log")).getAllByText("Instant bubble")).toHaveLength(1);
+    expect(store.getState().sessions[0]?.messages).toHaveLength(1);
+    expect(input.value).toBe("");
+  });
 });
