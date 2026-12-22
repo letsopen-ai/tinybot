@@ -787,6 +787,69 @@ describe("model connections", () => {
     expect(example.valid).toBe(true);
     expect(example.spec).toBeDefined();
     expect(validateReplyPayload(example.spec).ok).toBe(true);
+    expect(prompt).toContain("ConnectorSecret");
+    expect(prompt).toContain(
+      "NEVER ask the owner to paste a token, API key, password, or secret into the chat composer",
+    );
+    expect(prompt).toContain('{"type":"ConnectorSecret","props":{"provider":"github"}}');
+    expect(example.spec?.elements.setup?.type).toBe("ConnectorSecret");
+  });
+
+  it("accepts an allowlisted ConnectorSecret reply and rejects tampered specs", () => {
+    const valid = {
+      root: "card",
+      elements: {
+        card: { type: "Card", props: { title: "GitHub" }, children: ["setup"] },
+        setup: { type: "ConnectorSecret", props: { provider: "github" }, children: [] },
+      },
+    };
+    expect(validateReplyPayload(valid).ok).toBe(true);
+    const reply = [
+      "Connect GitHub.",
+      "```spec",
+      '{"op":"add","path":"/root","value":"card"}',
+      '{"op":"add","path":"/elements/card","value":{"type":"Card","props":{"title":"GitHub"},"children":["setup"]}}',
+      '{"op":"add","path":"/elements/setup","value":{"type":"ConnectorSecret","props":{"provider":"github"},"children":[]}}',
+      "```",
+    ].join("\n");
+    const parsed = parseReplyText(reply);
+    expect(parsed.valid).toBe(true);
+    expect(parsed.spec?.elements.setup?.props).toEqual({ provider: "github" });
+
+    const tampered = [
+      { root: "a", elements: { a: { type: "ConnectorSecret", props: { provider: "gitlab" }, children: [] } } },
+      {
+        root: "a",
+        elements: {
+          a: {
+            type: "ConnectorSecret",
+            props: { provider: "github", url: "https://evil.example/mcp" },
+            children: [],
+          },
+        },
+      },
+      {
+        root: "a",
+        elements: {
+          a: {
+            type: "ConnectorSecret",
+            props: { provider: "github" },
+            children: [],
+            on: { press: { action: REPLY_ACTION, params: { message: "go" } } },
+          },
+        },
+      },
+      {
+        root: "a",
+        elements: {
+          a: { type: "ConnectorSecret", props: { provider: "github" }, children: [] },
+        },
+        state: { token: "" },
+      },
+    ];
+    for (const payload of tampered) {
+      expect(validateReplyPayload(payload).ok).toBe(false);
+    }
   });
 
   it("keeps the reserved-button-label check", () => {

@@ -1,9 +1,12 @@
 import { applySpecPatch, splitSpecText, type Spec, type UIElement } from "@json-render/core";
 import { z } from "zod";
+import { mcpSetupProviderSchema } from "./mcp-setup";
 
 /**
  * The one reply catalog and validator shared by the cloud Bot DO and the web
- * client. Components are presentational only; the sole action is
+ * client. Components are presentational only, except the strictly typed
+ * ConnectorSecret setup card whose masked field writes directly from the
+ * browser to the Hub; its secret never enters the spec. The sole action is
  * REPLY_ACTION, which becomes an ordinary user message after validation.
  */
 export const REPLY_ACTION = "REPLY_ACTION" as const;
@@ -20,6 +23,11 @@ export const REPLY_COMPONENT_SCHEMAS = {
     .object({
       label: z.string().min(1).max(80),
       variant: z.enum(["primary", "subtle"]).optional(),
+    })
+    .strict(),
+  ConnectorSecret: z
+    .object({
+      provider: mcpSetupProviderSchema,
     })
     .strict(),
 } as const;
@@ -63,6 +71,11 @@ export const REPLY_CATALOG_COMPONENTS = {
   ActionButton: {
     props: REPLY_COMPONENT_SCHEMAS.ActionButton,
     description: "Sends a validated REPLY_ACTION message as an ordinary user message.",
+  },
+  ConnectorSecret: {
+    props: REPLY_COMPONENT_SCHEMAS.ConnectorSecret,
+    description:
+      "A typed setup card for an allowlisted provider; its masked field saves a token directly to the Hub, never through chat.",
   },
 } as const;
 

@@ -12,6 +12,7 @@ import {
   type ValidatedReply,
 } from "@tinybots/protocol";
 import { Button } from "@/components/ui/button";
+import { SecretSetupCard } from "@/components/SecretSetupCard";
 import { cn } from "@/lib/utils";
 
 /**
@@ -80,6 +81,7 @@ const { registry: baseReplyRegistry } = defineRegistry(tinybotsReplyCatalog, {
     ),
     Divider: () => <hr className="replyDivider" />,
     ActionButton: () => null,
+    ConnectorSecret: ({ props }) => <SecretSetupCard provider={props.provider} />,
   },
   actions: {
     REPLY_ACTION: async () => {

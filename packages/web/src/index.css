@@ -738,6 +738,373 @@ header {
   color: var(--ink);
   border: 1px solid var(--line);
 }
+
+/* Typed, allowlisted connector setup card inside a bot reply. Uses the app's
+ * paper/ink tokens so it keeps WCAG AA contrast in light and dark schemes. */
+.bubble:has(.secretSetup) {
+  width: min(100%, 620px);
+  max-width: 100%;
+  white-space: normal;
+}
+.secretSetup {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 20px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  text-align: left;
+  white-space: normal;
+}
+.secretSetupHead,
+.secretSetupReceiptHead {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.secretSetupIcon {
+  width: 38px;
+  height: 38px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 13px;
+  background: var(--frost);
+}
+.secretSetupIcon .chromeIcon {
+  width: 32px;
+  height: 32px;
+  border-radius: 11px;
+}
+.secretSetupHeading {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 150px;
+  min-width: 0;
+}
+.secretSetupHeading b {
+  display: block;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: -0.35px;
+  line-height: 1.3;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.secretSetupHeading small {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.4;
+  color: var(--secondary);
+}
+.secretSetupHostPill {
+  max-width: 100%;
+  flex: none;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--frost);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 750;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.secretSetupDestination {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--frost);
+  color: var(--ink);
+}
+.secretSetupDestRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+.secretSetupDestLabel {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--secondary);
+}
+.secretSetupDestValue {
+  font-size: 12px;
+  font-weight: 750;
+  color: var(--ink);
+}
+.secretSetupUrl {
+  display: block;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.secretSetupDestMeta,
+.secretSetupHint,
+.secretSetupOverwriteMeta,
+.secretSetupReceiptLine,
+.secretSetupScope {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.5;
+  color: var(--secondary);
+}
+.secretSetupSteps {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.48;
+  color: var(--ink);
+}
+.secretSetupSteps li::marker {
+  font-weight: 750;
+  color: var(--secondary);
+}
+.secretSetupScope {
+  padding: 9px 11px;
+  border-radius: 12px;
+  border-left: 3px solid var(--accent);
+  background: var(--frost);
+}
+.secretSetupField {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 750;
+  color: var(--ink);
+}
+.secretSetupField input {
+  width: 100%;
+  height: 44px;
+  padding: 0 12px;
+  border-radius: 13px;
+  border: 1px solid var(--line);
+  background: var(--frost);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: normal;
+}
+.secretSetupField input::placeholder {
+  color: var(--secondary);
+  opacity: 0.9;
+}
+.secretSetupField input:focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: 2px;
+  border-color: var(--ink);
+}
+.secretSetupField input:disabled {
+  opacity: 1;
+  background: var(--frost);
+  color: var(--ink);
+  cursor: default;
+}
+.secretSetupHint {
+  display: block;
+  margin-top: -6px;
+  font-size: 11.5px;
+}
+.secretSetupOverwrite {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--accent);
+  background: var(--frost);
+  color: var(--ink);
+}
+.secretSetupOverwriteHead {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.secretSetupOverwriteHead b {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.secretSetupConfirm {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding-top: 2px;
+  font-size: 13px;
+  font-weight: 750;
+  color: var(--ink);
+  cursor: pointer;
+}
+.secretSetupConfirm input {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  border: 1.5px solid var(--ink);
+  background: var(--paper);
+  cursor: pointer;
+}
+.secretSetupConfirm input:checked {
+  background: var(--ink);
+  border-color: var(--ink);
+}
+.secretSetupConfirm input:checked::after {
+  content: "";
+  width: 8px;
+  height: 4px;
+  border-left: 2px solid var(--paper);
+  border-bottom: 2px solid var(--paper);
+  transform: rotate(-45deg) translateY(-1px);
+}
+.secretSetupConfirm input:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.secretSetupError {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  border-left: 3px solid #b3261e;
+  background: var(--frost);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.secretSetupProgress {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 750;
+  color: var(--ink);
+}
+.secretSetupProgress::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--ink);
+}
+.secretSetupActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  align-items: center;
+}
+.secretSetupActions .secretSetupPrimary {
+  flex: 1 1 190px;
+  height: auto;
+  min-height: 42px;
+  padding: 9px 16px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow: none;
+  font-size: 14px;
+}
+.secretSetupActions .secretSetupPrimary:hover:not(:disabled) {
+  filter: brightness(0.95);
+}
+.secretSetupActions .secretSetupSecondary {
+  flex: 1 1 150px;
+  height: auto;
+  min-height: 42px;
+  padding: 9px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: none;
+  font-size: 14px;
+}
+.secretSetupActions .secretSetupSecondary:hover:not(:disabled) {
+  background: var(--frost);
+}
+.secretSetupActions .secretSetupPrimary:disabled,
+.secretSetupActions .secretSetupSecondary:disabled {
+  opacity: 1;
+  background: var(--frost);
+  color: var(--secondary);
+  border-color: var(--line);
+}
+.secretSetupCheck {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 11px;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.secretSetupSaved.partial .secretSetupCheck {
+  background: var(--frost);
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+.secretSetupSaved .secretSetupReceiptLine {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ink);
+}
+.secretSetupDemo {
+  opacity: 0.98;
+}
+@media (max-width: 620px) {
+  .bubble:has(.secretSetup) {
+    padding: 11px;
+  }
+  .secretSetup {
+    padding: 12px;
+    gap: 10px;
+    border-radius: 16px;
+  }
+  .secretSetupSteps {
+    font-size: 12.5px;
+  }
+  .secretSetupActions .secretSetupPrimary,
+  .secretSetupActions .secretSetupSecondary {
+    flex-basis: 100%;
+  }
+}
 .ticket {
   width: min(455px, 100%);
   border-radius: 22px;

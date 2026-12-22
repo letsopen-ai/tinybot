@@ -15,6 +15,7 @@ import type {
   ConnectorToolPolicy,
   ApiUsageNotice,
   ApiUsageSummary,
+  McpSetupProviderId,
 } from "@tinybots/protocol";
 import type { BotThemeToken } from "./theme";
 
@@ -197,6 +198,37 @@ export interface ModelConnection {
   apiKind?: ApiConnectionKind;
   config?: ApiConnection["config"];
   updatedAt?: number;
+}
+
+export type ConnectProviderStage = "saving" | "saved" | "testing" | "enabling";
+
+export interface ProviderConnectorSummary {
+  id: string;
+  name: string;
+  host: string;
+  updatedAt: number | null;
+}
+
+export interface ConnectProviderInput {
+  provider: McpSetupProviderId;
+  botId: string;
+  token?: string;
+  connectorId?: string;
+  confirmOverwrite?: boolean;
+}
+
+export interface ConnectProviderResult {
+  ok: boolean;
+  failure: string | null;
+  saved: boolean;
+  needsConfirmation: boolean;
+  existing: ProviderConnectorSummary | null;
+  connectorId: string | null;
+  name: string | null;
+  host: string | null;
+  toolCount: number | null;
+  testError: string | null;
+  enabledForBot: boolean;
 }
 
 /** Sections of the Bots panel. */
