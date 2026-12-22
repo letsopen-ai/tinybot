@@ -4,10 +4,10 @@
 //! contract, documented in the pull request:
 //!
 //! `POST {hub_url}/api/machines/pair`
-//! request  `PairRequest`  (short code, Ed25519 pubkey, platform, hostname)
+//! request  `PairRequest`  (12-character code, Ed25519 pubkey, platform, hostname)
 //! response `PairResponse` (machine_id, hub_id, optional name and ws_url)
 //!
-//! A pairing short code is valid for 10 minutes (`PAIRING_CODE_TTL_MS`).
+//! A pairing code is valid for 10 minutes (`PAIRING_CODE_TTL_MS`).
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -24,6 +24,30 @@ use crate::identity::{KeyStore, KeyStoreError, NodeIdentity};
 pub const PAIRING_CODE_TTL_MS: u64 = 10 * 60 * 1000;
 pub const PAIRING_CODE_TTL: Duration = Duration::from_millis(PAIRING_CODE_TTL_MS);
 pub const PAIRING_ROUTE: &str = "/api/machines/pair";
+
+/// Crockford base32 pairing codes: 12 characters carry 60 bits, matching the
+/// Node and web clients. I, L, O and U are excluded from generated codes.
+pub const PAIRING_CODE_ALPHABET: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+pub const PAIRING_CODE_LENGTH: usize = 12;
+
+pub fn normalize_pairing_code(input: &str) -> String {
+    input
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_whitespace() && *ch != '-')
+        .map(|ch| match ch.to_ascii_uppercase() {
+            'I' | 'L' => '1',
+            'O' => '0',
+            other => other,
+        })
+        .collect()
+}
+
+pub fn is_valid_pairing_code(input: &str) -> bool {
+    let code = normalize_pairing_code(input);
+    code.chars().count() == PAIRING_CODE_LENGTH
+        && code.chars().all(|ch| PAIRING_CODE_ALPHABET.contains(ch))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairRequest {
@@ -68,7 +92,10 @@ impl fmt::Display for PairingError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Expired => write!(f, "pairing short code expired (10-minute limit)"),
-            Self::InvalidCode => write!(f, "pairing short code must be non-empty"),
+            Self::InvalidCode => write!(
+                f,
+                "pairing code must be 12 characters from the pairing-code alphabet"
+            ),
             Self::Http(err) => write!(f, "pairing HTTP request failed: {err}"),
             Self::Redirect { status } => {
                 write!(f, "pairing endpoint redirected (HTTP {status})")
@@ -181,14 +208,15 @@ impl PairingClient {
         hostname: &str,
         clock: &dyn Clock,
     ) -> Result<PairResponse, PairingError> {
-        if session.code().trim().is_empty() {
+        let normalized_code = normalize_pairing_code(session.code());
+        if !is_valid_pairing_code(&normalized_code) {
             return Err(PairingError::InvalidCode);
         }
         if session.is_expired(clock) {
             return Err(PairingError::Expired);
         }
         let request = PairRequest {
-            code: session.code().to_string(),
+            code: normalized_code,
             pubkey: identity.pubkey_b64url(),
             platform,
             hostname: hostname.to_string(),
@@ -445,6 +473,51 @@ mod tests {
         (format!("http://127.0.0.1:{port}"), rx, task)
     }
 
+    const SHARED_PAIRING_VECTORS_JSON: &str =
+        include_str!("../../../packages/protocol/test-vectors/pairing-codes.json");
+
+    #[derive(Deserialize)]
+    struct PairingVectors {
+        version: u32,
+        alphabet: String,
+        length: usize,
+        valid: Vec<PairingValidVector>,
+        invalid: Vec<PairingInvalidVector>,
+    }
+
+    #[derive(Deserialize)]
+    struct PairingValidVector {
+        input: String,
+        normalized: String,
+    }
+
+    #[derive(Deserialize)]
+    struct PairingInvalidVector {
+        input: String,
+        reason: String,
+    }
+
+    #[test]
+    fn shared_pairing_code_vectors_match_typescript() {
+        let vectors: PairingVectors = serde_json::from_str(SHARED_PAIRING_VECTORS_JSON)
+            .expect("parse shared pairing vectors");
+        assert_eq!(vectors.version, 1);
+        assert_eq!(vectors.alphabet, PAIRING_CODE_ALPHABET);
+        assert_eq!(vectors.length, PAIRING_CODE_LENGTH);
+        for vector in vectors.valid {
+            assert_eq!(normalize_pairing_code(&vector.input), vector.normalized);
+            assert!(is_valid_pairing_code(&vector.input));
+        }
+        for vector in vectors.invalid {
+            assert!(
+                !is_valid_pairing_code(&vector.input),
+                "accepted invalid pairing code {} ({})",
+                vector.input,
+                vector.reason
+            );
+        }
+    }
+
     #[tokio::test]
     async fn pairs_against_local_fake_hub_and_unpairs() {
         let (base_url, req_rx, server) = spawn_fake_hub(
@@ -471,7 +544,7 @@ mod tests {
         );
 
         let creds = manager
-            .pair_with_code("ABC123", Platform::Macos, "mbp.local")
+            .pair_with_code("K7M9Q2X48RTV", Platform::Macos, "mbp.local")
             .await
             .expect("pair");
         assert_eq!(creds.machine_id, "m_01TEST");
@@ -483,7 +556,7 @@ mod tests {
             .await
             .expect("request timeout")
             .expect("request");
-        assert_eq!(request["code"], "ABC123");
+        assert_eq!(request["code"], "K7M9Q2X48RTV");
         assert_eq!(request["platform"], "macos");
         assert_eq!(request["hostname"], "mbp.local");
         let pubkey = request["pubkey"].as_str().expect("pubkey");
@@ -531,7 +604,7 @@ mod tests {
         );
         let identity = NodeIdentity::from_private_bytes(&[1u8; 32]);
         let client = PairingClient::new("http://127.0.0.1:9").expect("client");
-        let session = PairingSession::new("ABC123", clock.as_ref());
+        let session = PairingSession::new("K7M9Q2X48RTV", clock.as_ref());
         clock.advance_ms(PAIRING_CODE_TTL_MS);
         assert!(session.is_expired(clock.as_ref()));
         let err = client
@@ -560,7 +633,7 @@ mod tests {
             clock,
         );
         let err = manager
-            .pair_with_code("BADCODE", Platform::Linux, "linuxbox")
+            .pair_with_code("BAD0C0DE2345", Platform::Linux, "linuxbox")
             .await
             .expect_err("rejected");
         assert!(matches!(err, PairingError::Hub { status: 409, .. }));
@@ -623,7 +696,7 @@ mod tests {
         );
 
         let err = manager
-            .pair_with_code("ABC123", Platform::Macos, "mbp.local")
+            .pair_with_code("K7M9Q2X48RTV", Platform::Macos, "mbp.local")
             .await
             .expect_err("redirect must be refused");
         assert!(matches!(err, PairingError::Redirect { status: 307 }));
@@ -709,7 +782,7 @@ mod tests {
             clock,
         );
         let creds = manager
-            .pair_with_code("PROXY1", Platform::Macos, "mbp.local")
+            .pair_with_code("PR0XY1234567", Platform::Macos, "mbp.local")
             .await
             .expect("pair through proxy");
         assert_eq!(creds.machine_id, "m_proxy");
@@ -717,7 +790,7 @@ mod tests {
             .await
             .expect("proxy request timeout")
             .expect("proxy request");
-        assert_eq!(request["code"], "PROXY1");
+        assert_eq!(request["code"], "PR0XY1234567");
         server.await.expect("proxy server");
     }
 }

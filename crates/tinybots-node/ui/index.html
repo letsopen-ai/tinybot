@@ -211,45 +211,62 @@
 
           <section id="pairView" class="view pairView" aria-labelledby="pairTitle" hidden>
             <div class="sh">
-              <h1 id="pairTitle" tabindex="-1">Enter your pairing code</h1>
+              <h1 id="pairTitle" tabindex="-1">Pair this Mac</h1>
             </div>
             <div class="pairBody" data-window-drag="false">
             <p class="lead">
-              In the tinybots web app, choose <strong>Add computer</strong> to get a pairing code.
-              Enter the Hub address and that code here.
+              In the tinybots web app, choose <strong>Add computer</strong>, copy the pairing link,
+              and paste it here.
             </p>
             <form id="pairForm" class="pairForm" novalidate>
               <div class="field">
-                <label for="hubAddress">Hub address</label>
+                <label for="pairingLink">Pairing link</label>
                 <input
-                  id="hubAddress"
-                  name="hubAddress"
+                  id="pairingLink"
+                  name="pairingLink"
                   type="text"
                   inputmode="url"
                   autocomplete="off"
                   spellcheck="false"
-                  placeholder="https://tinybot.example.com"
+                  placeholder="https://tinybot.example.com/#pair=XXXX-XXXX-XXXX"
                   aria-describedby="pairHint"
                 />
               </div>
-              <div class="field">
-                <label for="pairingCode">Pairing code</label>
-                <input
-                  id="pairingCode"
-                  name="pairingCode"
-                  type="text"
-                  inputmode="numeric"
-                  autocomplete="one-time-code"
-                  spellcheck="false"
-                  maxlength="12"
-                  placeholder="123 456"
-                />
-              </div>
+              <details class="pairFallback">
+                <summary>Enter a Hub address and code instead</summary>
+                <div class="field">
+                  <label for="hubAddress">Hub address</label>
+                  <input
+                    id="hubAddress"
+                    name="hubAddress"
+                    type="text"
+                    inputmode="url"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="https://tinybot.example.com"
+                    aria-describedby="pairHint"
+                  />
+                </div>
+                <div class="field">
+                  <label for="pairingCode">Pairing code</label>
+                  <input
+                    id="pairingCode"
+                    name="pairingCode"
+                    type="text"
+                    inputmode="text"
+                    autocomplete="one-time-code"
+                    spellcheck="false"
+                    maxlength="16"
+                    placeholder="XXXX-XXXX-XXXX"
+                  />
+                </div>
+              </details>
               <button id="pairBtn" class="btn primary" type="submit">Pair this Mac</button>
             </form>
             <p id="pairHint" class="hint">
-              The code is valid for 10 minutes and can be used once. The Hub address is the same
-              site you use in your browser.
+              Paste the full pairing link from the web app. Or open “Enter a Hub address and code
+              instead” and enter the Hub address with the 12-character code. The code is valid for
+              10 minutes and can be used once.
             </p>
             <p id="pairMessage" class="message" role="alert"></p>
             </div>

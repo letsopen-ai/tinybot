@@ -223,6 +223,7 @@ describe("model connections", () => {
           id: "m1",
           name: "mbp",
           state: "active",
+          pairingId: null,
           pubkey: "p",
           platform: "macos",
           bots: null,

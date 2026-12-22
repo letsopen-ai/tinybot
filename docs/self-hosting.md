@@ -238,9 +238,10 @@ built into the app; do not install it separately.
 
 1. In the tinybots web app, click **Computers** in the sidebar and then
    **Add computer**.
-2. The **Add computer** sheet shows the **Hub address** with **Copy address**
-   and a six-digit one-time code. The code is valid for 10 minutes and can be
-   used once. If it says **Code expired**, click **Create a new code**.
+2. The **Add computer** sheet shows one **Pairing link** with **Copy pairing
+   link** in its field. The link carries the Hub address and a 12-character
+   one-time code. It is valid for 10 minutes and can be used once. If it says
+   **Code expired**, click **Create a new code**.
 3. On the Mac, open tinybots. On first launch before pairing it shows the
    **Allow Full Disk Access** first step. Click **Open System Settings**, switch
    on **tinybots** under **Privacy & Security → Full Disk Access** (if tinybots
@@ -249,9 +250,11 @@ built into the app; do not install it separately.
    continues by itself. If macOS still says **Missing**, click **Reopen
    tinybots**. Choose **Not now** to continue to pairing without it; you can
    grant it later from the **Full Disk Access** row.
-4. The **Enter your pairing code** form appears. Enter the **Hub address** (for
-   example `https://hub.example.com`) and the **Pairing code** (the spacer is
-   optional), then click **Pair this Mac**.
+4. The **Pair this Mac** form appears. Paste the **Pairing link** you copied and
+   click **Pair this Mac**. To enter the pieces separately instead, open
+   **Enter a Hub address and code instead** and fill in the **Hub address** (for
+   example `https://hub.example.com`) and the 12-character **Pairing code**
+   (spaces and hyphens are optional).
 
 The pairing form is in the tinybots window on the Mac. The tray menu has
 **Stop**, **Resume**, **Open tinybots**, **Open settings** and **Quit**, not a
@@ -608,8 +611,14 @@ named in the message first.
 
 - **Enter the Hub address, for example https://tinybots.example.com.** or **The
   Hub address must start with http:// or https://.** or **The Hub address must
-  not include a query string or fragment.** Enter only the base address, for
-  example `https://hub.example.com`.
+  not include a query string or fragment.** Paste the full pairing link or
+  enter only the base address, for example `https://hub.example.com`.
+- **Paste the pairing link from the tinybots web app, or enter its 12-character
+  code.** or **Enter the 12-character pairing code from the tinybots web app.**
+  Copy the whole pairing link, or enter the 12-character code with the Hub
+  address.
+- **The pairing link does not contain a valid 12-character pairing code.** Copy
+  a fresh link from **Computers → Add computer**; do not shorten it.
 - **That pairing code is wrong or has already been used. Create a new code in
   the tinybots web app and try again.** Codes are one-time. Create a new code.
 - **That pairing code has expired. Create a new code in the tinybots web app

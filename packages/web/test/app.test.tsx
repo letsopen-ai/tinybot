@@ -598,8 +598,11 @@ describe("settings, memory, computers and pairing views", () => {
     let sheet = dialog("Computers");
     await user.click(within(sheet).getByRole("button", { name: "Add computer" }));
     sheet = dialog("Add computer");
-    const code = within(sheet).getByText(/\d{3} \d{3}/).textContent ?? "";
-    expect(code).toMatch(/\d{3} \d{3}/);
+    const link = within(sheet).getByText(/#pair=/).textContent ?? "";
+    expect(link).toMatch(
+      new RegExp(`^${window.location.origin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/#pair=[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}$`),
+    );
+    expect(within(sheet).getByRole("button", { name: "Copy pairing link" })).toBeTruthy();
     await user.click(within(sheet).getByRole("button", { name: "Simulate code entry" }));
     sheet = dialog("Approve computer");
     expect((within(sheet).getByRole("checkbox", { name: "Sunny" }) as HTMLInputElement).checked).toBe(true);
@@ -659,30 +662,27 @@ describe("settings, memory, computers and pairing views", () => {
 
 
 describe("static ChatGPT polish, model picker and copy controls", () => {
-  it("copies the pairing code without spaces and copies the Hub address from an icon inside the field", async () => {
+  it("copies one pairing link that carries both the Hub address and code", async () => {
     const { user } = setup();
     const writeText = stubClipboard();
     await user.click(screen.getByRole("button", { name: /Computers, 6 paired/ }));
     let sheet = dialog("Computers");
     await user.click(within(sheet).getByRole("button", { name: "Add computer" }));
     sheet = dialog("Add computer");
-    const code = within(sheet).getByText(/\d{3} \d{3}/).textContent ?? "";
-    expect(code).toMatch(/\d{3} \d{3}/);
-    expect(within(sheet).queryByRole("button", { name: "Copy address" })).toBeNull();
-    const field = within(sheet)
-      .getByText(window.location.origin)
-      .closest(".hubAddressField") as HTMLElement;
+    const link = within(sheet).getByText(/#pair=/).textContent ?? "";
+    expect(link).toMatch(
+      new RegExp(`^${window.location.origin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/#pair=[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}$`),
+    );
+    expect(within(sheet).queryByRole("button", { name: "Copy Hub address" })).toBeNull();
+    expect(within(sheet).queryByRole("button", { name: "Copy pairing code" })).toBeNull();
+    const field = within(sheet).getByText(link).closest(".hubAddressField") as HTMLElement;
     expect(field).toBeTruthy();
-    const addressButton = within(field).getByRole("button", { name: "Copy Hub address" });
-    await user.click(addressButton);
-    expect(writeText).toHaveBeenLastCalledWith(window.location.origin);
-    expect(addressButton.textContent).toContain("Copied");
-    expect(addressButton.querySelector("svg path")?.getAttribute("d")).toBe("M4 12l5 5L20 6");
-
-    const copy = within(sheet).getByRole("button", { name: "Copy pairing code" });
+    const copy = within(field).getByRole("button", { name: "Copy pairing link" });
+    expect(copy.textContent?.trim()).toBe("");
     await user.click(copy);
-    expect(writeText).toHaveBeenLastCalledWith(code.replace(/\s+/g, ""));
+    expect(writeText).toHaveBeenLastCalledWith(link);
     expect(copy.textContent).toContain("Copied");
+    expect(copy.querySelector("svg path")?.getAttribute("d")).toBe("M4 12l5 5L20 6");
   });
 
   it("shows the Codex model selector, saves a model, and polishes the device-code screen", async () => {

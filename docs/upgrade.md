@@ -192,6 +192,19 @@ Use these only when you mean to (see [deploy.md](deploy.md)):
   prompt (`read -rs CUSTOM_API_KEY; export CUSTOM_API_KEY`) instead of passing a
   key argument, then `unset CUSTOM_API_KEY` after the deploy.
 
+### Pairing upgrade order (12-character codes)
+
+Upgrade the cloud Worker and web app before installing the new Mac app. The
+Worker and web app now issue 12-character pairing codes and a single
+`https://<hub>/#pair=XXXX-XXXX-XXXX` link. An older Mac app can still pair
+during the rollout by entering the new 12-character code with the Hub address
+(its code field accepts letters); it cannot paste the new link yet. The new
+Mac app validates the 12-character format locally, so it cannot pair against
+an older Worker that only issues six-digit codes. For outstanding codes issued
+just before the deploy, the new Worker keeps a 10-minute compatibility window
+that still redeems legacy six-digit codes until they expire; no new six-digit
+codes are issued.
+
 ## Upgrade the Mac app
 
 1. Quit tinybots from the tray with **Quit** so the node and embedded driver

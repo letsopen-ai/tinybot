@@ -307,7 +307,7 @@ describe("live store", () => {
     expect(store.getState().machines).toEqual([]);
     expect(store.getState().bots[0]?.pin).toBeNull();
     store.startPairing();
-    await waitFor(() => store.getState().pairing?.code === "123456");
+    await waitFor(() => store.getState().pairing?.code === "K7M9Q2X48RTV");
   });
 
   it("does not resurrect a run that finished before the send or click response arrives", async () => {
@@ -572,6 +572,128 @@ describe("live store", () => {
     expect(store.getState().sessions.find((session) => session.id === "sess_r")?.title).toBe(
       "Morning routine",
     );
+  });
+
+  it("ties connected detection to the pairing id and clears a vanished pending machine", async () => {
+    const { server } = serverWithBot();
+    const store = await liveStore(server);
+    const machine = (
+      id: string,
+      name: string,
+      pairingId: string,
+      online: boolean,
+      createdAt = Date.now(),
+    ) => ({
+      id,
+      name,
+      state: "active" as const,
+      pairingId,
+      platform: "macos" as const,
+      bots: null,
+      toolsHash: null,
+      tools: [],
+      paused: false,
+      nodeVersion: "0.1.0",
+      online,
+      lastSeen: online ? Date.now() : null,
+      createdAt,
+      updatedAt: createdAt,
+    });
+
+    server.machines = [machine("other", "Other Mac", "pair_other", true)];
+    await store.loadMachines();
+    store.startPairing();
+    await waitFor(() => store.getState().pairing?.pairingId === "pair_1");
+
+    // An unrelated online machine appearing must not be taken for our computer.
+    server.machines.push(machine("target", "Target Mac", "pair_1", false, Date.now() + 10));
+    await store.loadMachines();
+    expect(store.getState().pairing?.connectedMachine).toBeNull();
+    expect(store.getState().pairing?.pendingMachine).toEqual({
+      id: "target",
+      name: "Target Mac",
+    });
+    server.machines[0] = { ...server.machines[0]!, online: true, lastSeen: Date.now() };
+    await store.loadMachines();
+    expect(store.getState().pairing?.connectedMachine).toBeNull();
+
+    // A pending computer that disappears clears the waiting state.
+    server.machines = server.machines.filter((entry) => entry.id !== "target");
+    await store.loadMachines();
+    expect(store.getState().pairing?.pendingMachine).toBeNull();
+    expect(store.getState().pairing?.connectedMachine).toBeNull();
+
+    // When it returns online, the pairing resolves to it.
+    server.machines.push(machine("target", "Target Mac", "pair_1", true, Date.now() + 20));
+    await store.loadMachines();
+    expect(store.getState().pairing?.pendingMachine).toBeNull();
+    expect(store.getState().pairing?.connectedMachine).toEqual({
+      id: "target",
+      name: "Target Mac",
+    });
+  });
+
+  it("falls back to a baseline candidate when a Hub omits pairingId", async () => {
+    const { server } = serverWithBot();
+    const store = await liveStore(server);
+    server.createPairingCode = async () => ({
+      code: "K7M9Q2X48RTV",
+      expiresAt: Date.now() + 600_000,
+    });
+    const machine = (
+      id: string,
+      name: string,
+      online: boolean,
+      createdAt: number,
+    ) => ({
+      id,
+      name,
+      state: "active" as const,
+      platform: "macos" as const,
+      bots: null,
+      toolsHash: null,
+      tools: [],
+      paused: false,
+      nodeVersion: "0.1.0",
+      online,
+      lastSeen: online ? Date.now() : null,
+      createdAt,
+      updatedAt: createdAt,
+    });
+
+    store.startPairing();
+    await waitFor(() => store.getState().pairing !== null);
+    const createdAt = Date.now() + 1000;
+    // A pre-existing machine cannot be the candidate for this code.
+    server.machines = [machine("older", "Older Mac", true, 1)];
+    await store.loadMachines();
+    expect(store.getState().pairing?.connectedMachine).toBeNull();
+    expect(store.getState().pairing?.pendingMachine).toBeNull();
+
+    server.machines.push(machine("first", "First Mac", false, createdAt));
+    await store.loadMachines();
+    expect(store.getState().pairing?.pendingMachine).toEqual({
+      id: "first",
+      name: "First Mac",
+    });
+
+    // A second machine appearing online must not replace the tracked candidate.
+    server.machines.push(machine("second", "Second Mac", true, createdAt + 1));
+    await store.loadMachines();
+    expect(store.getState().pairing?.pendingMachine).toEqual({
+      id: "first",
+      name: "First Mac",
+    });
+    expect(store.getState().pairing?.connectedMachine).toBeNull();
+
+    server.machines = server.machines.map((entry) =>
+      entry.id === "first" ? { ...entry, online: true, lastSeen: Date.now() } : entry,
+    );
+    await store.loadMachines();
+    expect(store.getState().pairing?.connectedMachine).toEqual({
+      id: "first",
+      name: "First Mac",
+    });
   });
 
   it("loads devices, invites and signs out", async () => {

@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "alphabet": "0123456789ABCDEFGHJKMNPQRSTVWXYZ",
+  "length": 12,
+  "valid": [
+    {
+      "input": "K7M9-Q2X4-8RTV",
+      "normalized": "K7M9Q2X48RTV"
+    },
+    {
+      "input": " k7m9 q2x4-8rtv ",
+      "normalized": "K7M9Q2X48RTV"
+    },
+    {
+      "input": "o1il-2345-6789",
+      "normalized": "011123456789"
+    }
+  ],
+  "invalid": [
+    {
+      "input": "123456",
+      "reason": "legacy six-digit code"
+    },
+    {
+      "input": "K7M9-Q2X4-8RTU",
+      "reason": "U is not in the Crockford alphabet"
+    },
+    {
+      "input": "K7M9-Q2X4-8RT",
+      "reason": "too short"
+    },
+    {
+      "input": "K7M9-Q2X4-8RTVX",
+      "reason": "too long"
+    },
+    {
+      "input": "K7M9_Q2X4_8RTV",
+      "reason": "underscore separator"
+    }
+  ],
+  "links": [
+    {
+      "hubAddress": "https://hub.example.test",
+      "input": "K7M9-Q2X4-8RTV",
+      "normalized": "K7M9Q2X48RTV",
+      "link": "https://hub.example.test/#pair=K7M9-Q2X4-8RTV",
+      "queryLink": "https://hub.example.test/?code=K7M9Q2X48RTV"
+    }
+  ]
+}

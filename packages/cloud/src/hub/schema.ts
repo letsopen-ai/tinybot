@@ -952,6 +952,14 @@ export function initializeSchema(
     });
   }
 
+  if (!applied.has(18)) {
+    transaction(() => {
+      sql.exec("ALTER TABLE pairing_codes ADD COLUMN pairing_id TEXT");
+      sql.exec("ALTER TABLE machines ADD COLUMN pairing_id TEXT");
+      recordMigration(18, "machine_pairing_identity");
+    });
+  }
+
   const version = getSchemaVersion(sql);
   return {
     version,
@@ -977,4 +985,5 @@ export interface MachineColumnSummary {
   updated_at: number;
   paused: number;
   node_version: string | null;
+  pairing_id: string | null;
 }

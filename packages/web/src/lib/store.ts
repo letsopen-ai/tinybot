@@ -1,5 +1,6 @@
 import {
   bundledProviderModelCatalog,
+  generatePairingCode,
   type ApiChatGptDeviceLogin,
   type ApiCodexModelCatalog,
   type ApiCreateRoutineRequest,
@@ -161,7 +162,7 @@ export interface AppActions {
   addPasskey(name: string): Promise<string | null>;
   removePasskey(passkeyId: string, knownUsedBy?: string[]): Promise<PasskeyRemovalResult>;
   signInWithPasskey(): Promise<string | null>;
-  loadMachines(): void;
+  loadMachines(): void | Promise<void>;
   renameMachine(machineId: string, name: string): string | null | Promise<string | null>;
   removeMachine(machineId: string): boolean | Promise<boolean>;
   loadMemories(botId?: string): void;
@@ -570,7 +571,7 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
     const currentTime = now();
     if (!draft.pairing || currentTime >= draft.pairing.expiresAt) {
       draft.pairing = {
-        code: String(Math.floor(100000 + Math.random() * 900000)),
+        code: generatePairingCode(),
         expiresAt: currentTime + 600000,
       };
     }
@@ -1126,7 +1127,7 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
     startPairing() {
       setState((draft) => {
         draft.pairing = {
-          code: String(Math.floor(100000 + Math.random() * 900000)),
+          code: generatePairingCode(),
           expiresAt: now() + 600000,
         };
       });

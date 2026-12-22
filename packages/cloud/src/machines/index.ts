@@ -14,7 +14,13 @@ import {
 import { getHub } from "../auth/session";
 import type { Env } from "../env";
 import { DEFAULT_HUB_ID, type RpcMachineInfo } from "../hub-do";
-import { generatePairingCode, isValidEd25519Pubkey, normalizePairingCode, sha256Hex } from "./crypto";
+import {
+  generatePairingCode,
+  isValidEd25519Pubkey,
+  isValidPairingCode,
+  normalizePairingCode,
+  sha256Hex,
+} from "./crypto";
 import { MAX_HOSTNAME_LENGTH } from "./pairing";
 
 export { MACHINE_ONLINE_WINDOW_MS, PAIRING_CODE_TTL_MS };
@@ -24,6 +30,11 @@ const PAIRING_CODES_PATH = "/api/machines/pairing-codes";
 const MACHINES_PATH = "/api/machines";
 const NODE_WS_PATH = "/ws/node";
 const MACHINE_PATH_PATTERN = /^\/api\/machines\/([^/]+)$/;
+
+// Compatibility window: codes issued by the previous six-digit release can
+// still be redeemed until they expire (10-minute TTL). New codes are always
+// 12-character Crockford base32; remove this after the rollout window.
+const LEGACY_PAIRING_CODE_PATTERN = /^\d{6}$/;
 
 function json(body: unknown, status = 200): Response {
   return Response.json(body, {
@@ -106,8 +117,13 @@ async function handlePair(request: Request, env: Env): Promise<Response> {
   const rawPubkey = body.pubkey;
   const rawPlatform = body.platform;
   const rawHostname = body.hostname;
-  if (typeof rawCode !== "string" || normalizePairingCode(rawCode).length === 0) {
-    return errorResponse(400, "invalid_request", "pairing code is required");
+  const normalizedCode = typeof rawCode === "string" ? normalizePairingCode(rawCode) : "";
+  if (!isValidPairingCode(normalizedCode) && !LEGACY_PAIRING_CODE_PATTERN.test(normalizedCode)) {
+    return errorResponse(
+      400,
+      "invalid_request",
+      "pairing code must be 12 characters from the pairing-code alphabet",
+    );
   }
   if (typeof rawPubkey !== "string" || !isValidEd25519Pubkey(rawPubkey)) {
     return errorResponse(
@@ -127,7 +143,7 @@ async function handlePair(request: Request, env: Env): Promise<Response> {
     return errorResponse(400, "invalid_request", "hostname is required");
   }
   const pairRequest: MachinePairRequest = {
-    code: normalizePairingCode(rawCode),
+    code: normalizedCode,
     pubkey: rawPubkey,
     platform: rawPlatform,
     hostname: rawHostname.trim(),
@@ -202,10 +218,11 @@ async function handleCreatePairingCode(env: Env): Promise<Response> {
   const expiresAt = now + PAIRING_CODE_TTL_MS;
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const code = generatePairingCode();
+    const pairingId = `pair_${crypto.randomUUID()}`;
     const codeHash = await sha256Hex(normalizePairingCode(code));
     try {
-      await hub.createPairingCode({ codeHash, expiresAt, createdAt: now });
-      const body: PairingCodeResponse = { code, expiresAt };
+      await hub.createPairingCode({ codeHash, pairingId, expiresAt, createdAt: now });
+      const body: PairingCodeResponse = { code, expiresAt, pairingId };
       return json(body, 201);
     } catch (error) {
       if (attempt === 4) {

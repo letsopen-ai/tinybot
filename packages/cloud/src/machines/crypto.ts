@@ -83,22 +83,8 @@ export async function verifyEd25519Challenge(
   }
 }
 
-export function generatePairingCode(): string {
-  const range = 1_000_000;
-  const max = 0x1_0000_0000 - (0x1_0000_0000 % range);
-  const bytes = new Uint8Array(4);
-  const view = new DataView(bytes.buffer);
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    crypto.getRandomValues(bytes);
-    const value = view.getUint32(0, false);
-    if (value < max) {
-      return String(value % range).padStart(6, "0");
-    }
-  }
-  crypto.getRandomValues(bytes);
-  return String(view.getUint32(0, false) % range).padStart(6, "0");
-}
-
-export function normalizePairingCode(input: string): string {
-  return input.trim().replace(/[\s-]/g, "").toUpperCase();
-}
+export {
+  generatePairingCode,
+  isValidPairingCode,
+  normalizePairingCode,
+} from "@tinybots/protocol";

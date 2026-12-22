@@ -888,7 +888,7 @@ async fn pairing_errors_are_clear_and_success_connects_at_once_then_unpair_clean
     )
     .await;
     let err = app
-        .pair(&wrong_url, "000000")
+        .pair(&wrong_url, "0000-0000-0000")
         .await
         .expect_err("wrong code must fail");
     assert!(
@@ -903,7 +903,7 @@ async fn pairing_errors_are_clear_and_success_connects_at_once_then_unpair_clean
     let (expired_url, _rx, task) =
         spawn_pair_server(410, json!({ "error": "pairing code expired" }).to_string()).await;
     let err = app
-        .pair(&expired_url, "123456")
+        .pair(&expired_url, "K7M9-Q2X4-8RTV")
         .await
         .expect_err("expired code must fail");
     assert!(err.contains("expired"), "message was {err}");
@@ -914,7 +914,7 @@ async fn pairing_errors_are_clear_and_success_connects_at_once_then_unpair_clean
     let closed_port = closed.local_addr().expect("addr").port();
     drop(closed);
     let err = app
-        .pair(&format!("http://127.0.0.1:{closed_port}"), "123456")
+        .pair(&format!("http://127.0.0.1:{closed_port}"), "K7M9-Q2X4-8RTV")
         .await
         .expect_err("unreachable Hub must fail");
     assert!(err.contains("Could not reach the Hub"), "message was {err}");
@@ -933,14 +933,14 @@ async fn pairing_errors_are_clear_and_success_connects_at_once_then_unpair_clean
         .to_string(),
     )
     .await;
-    app.pair(&base_url, " 123 456 ")
+    app.pair(&format!("{base_url}/#pair=K7M9-Q2X4-8RTV"), "")
         .await
-        .expect("pair succeeds");
+        .expect("pair succeeds from one pasted pairing link");
     let request = tokio::time::timeout(Duration::from_secs(2), request_rx)
         .await
         .expect("request timeout")
         .expect("request");
-    assert_eq!(request["code"], "123456");
+    assert_eq!(request["code"], "K7M9Q2X48RTV");
     assert_eq!(request["hostname"], "testhost");
     assert_eq!(request["platform"], "macos");
     assert_eq!(request["pubkey"].as_str().expect("pubkey").len(), 43);
@@ -2444,7 +2444,7 @@ async fn unpair_after_denial_clears_local_state_and_repair_uses_the_new_key() {
         .to_string(),
     )
     .await;
-    app.pair(&base_url, "123456")
+    app.pair(&base_url, "K7M9-Q2X4-8RTV")
         .await
         .expect("re-pair while keychain denied falls back to file key");
     let request = tokio::time::timeout(Duration::from_secs(2), request_rx)
@@ -2582,12 +2582,12 @@ async fn unpair_with_blocking_delete_clears_credentials_keeps_stop_working_and_o
     )
     .await;
     let pair_app = Arc::clone(&app);
-    let pair_task = tokio::spawn(async move { pair_app.pair(&base_url, "123456").await });
+    let pair_task = tokio::spawn(async move { pair_app.pair(&base_url, "K7M9-Q2X4-8RTV").await });
     let request = tokio::time::timeout(Duration::from_secs(2), request_rx)
         .await
         .expect("request timeout")
         .expect("request");
-    assert_eq!(request["code"], "123456");
+    assert_eq!(request["code"], "K7M9Q2X48RTV");
     pair_server.await.expect("pair server");
     tokio::time::sleep(Duration::from_millis(80)).await;
     assert_eq!(

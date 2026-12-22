@@ -1262,14 +1262,21 @@ async function main() {
       label: "computers root",
     });
     await page.clickByText("Add computer", { exact: true });
+    const pairingLinkPattern = /#pair=[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/;
     await page.waitFor(
-      "(() => { const text = document.querySelector('.code')?.innerText || ''; return /^\\s*\\d{3}\\s+\\d{3}/.test(text); })()",
-      { label: "six-digit pairing code", timeout: 15000 },
+      "(() => { const text = (document.querySelector('.pairLinkItem code')?.innerText || '').trim(); return /#pair=[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}$/.test(text); })()",
+      { label: "pairing link", timeout: 15000 },
     );
-    const pairingCodeText = await page.evaluate("document.querySelector('.code')?.innerText || ''");
-    const pairingCode = pairingCodeText.replace(/\D/g, "").slice(0, 6);
-    assert(/^\d{6}$/.test(pairingCode), `pairing code should be six digits, got ${pairingCodeText}`);
-    await shot("04-pairing-code");
+    const pairingLink = (await page.evaluate("document.querySelector('.pairLinkItem code')?.innerText || ''")).trim();
+    assert(
+      pairingLink.startsWith(`${webUrl}/#pair=`),
+      `pairing link should carry the Hub address, got ${pairingLink}`,
+    );
+    assert(
+      pairingLinkPattern.test(pairingLink),
+      `pairing link should end with a 12-character pairing code, got ${pairingLink}`,
+    );
+    await shot("04-pairing-link");
     const nodeOptions = {
       binary: nodeBinary,
       configDir,
@@ -1280,8 +1287,8 @@ async function main() {
     };
     node = startHeadlessNode(nodeOptions);
     await node.ready;
-    const paired = await node.call("pair", { hub: webUrl, code: pairingCode });
-    assert(paired.snapshot.paired, "node should be paired after code entry");
+    const paired = await node.call("pair", { hub: pairingLink, code: "" });
+    assert(paired.snapshot.paired, "node should be paired after pasting the pairing link");
     const machineId = paired.snapshot.machine_id;
     await waitUntil(async () => {
       const machines = await api("/api/machines");
@@ -1291,8 +1298,13 @@ async function main() {
       const snapshot = await node.call("snapshot");
       return snapshot.snapshot.connected;
     }, 10000, 100, "node connected");
-    // PairScreen polls machines every 2.5 seconds while open; let one poll finish.
-    await sleep(2700);
+    // PairScreen polls machines every 2.5 seconds while open; wait for the
+    // connected confirmation instead of just a silent list change.
+    await page.waitFor(
+      `document.body.innerText.includes(${JSON.stringify(`${MACHINE_NAME} is connected.`)})`,
+      { label: "connected confirmation after pairing", timeout: 15000 },
+    );
+    await shot("05-computer-connected");
     await closeModal();
     await page.clickAriaByPrefix(`Computers for ${BOT_NAME}`);
     await page.waitFor(
@@ -1300,7 +1312,7 @@ async function main() {
       { label: "computer online in UI" },
     );
     await shot("05-computer-online");
-    record("3", "pass", "pairing code created in web app, node paired, computer shown online");
+    record("3", "pass", "pairing link created in web app, node paired from the pasted link, connected confirmation shown and computer listed online");
 
     // ---- Step 4: defaults, deny lists, files and commands; refusals ----
     const settings = {

@@ -153,6 +153,7 @@ export interface RpcMachineInfo {
   id: string;
   name: string;
   state: MachineState;
+  pairingId: string | null;
   platform: Platform;
   bots: string[] | null;
   toolsHash: string | null;
@@ -1699,6 +1700,7 @@ export class HubDO extends DurableObject<Env> {
       id: machine.id,
       name: machine.name,
       state: machine.state,
+      pairingId: machine.pairingId,
       platform: machine.platform,
       bots: machine.bots,
       toolsHash: machine.toolsHash,

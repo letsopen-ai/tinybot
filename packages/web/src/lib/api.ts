@@ -232,9 +232,22 @@ export type Screen =
   | { name: "usage" }
   | { name: "export" };
 
+export interface PairingMachineSummary {
+  id: string;
+  name: string;
+}
+
 export interface PairingState {
   code: string;
   expiresAt: number;
+  /** Opaque id linking this code to the machine created by redeeming it. */
+  pairingId?: string;
+  /** Machines already present when this code was created. */
+  knownMachineIds?: string[];
+  /** A new computer appeared after pairing but is not online yet. */
+  pendingMachine?: PairingMachineSummary | null;
+  /** A new computer finished the node handshake and connected. */
+  connectedMachine?: PairingMachineSummary | null;
 }
 
 export interface DeviceInfo {

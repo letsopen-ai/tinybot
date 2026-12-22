@@ -3,6 +3,102 @@ import type { Origin, Platform, ResultStatus, ToolDescriptor } from "./frames";
 /** Pairing codes are single-use and valid for 10 minutes (v7 §5.1, §6.2). */
 export const PAIRING_CODE_TTL_MS = 10 * 60 * 1000;
 
+/**
+ * Crockford base32 alphabet: uppercase digits and letters without the easily
+ * confused I, L, O and U. Twelve characters carry 60 bits of entropy.
+ */
+export const PAIRING_CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+export const PAIRING_CODE_LENGTH = 12;
+const PAIRING_CODE_GROUP = 4;
+const PAIRING_CODE_CHAR = /^[0-9A-HJKMNP-TV-Z]$/;
+
+/** Trim, ignore visual separators and normalize confusable I/L/O input. */
+export function normalizePairingCode(input: string): string {
+  return input
+    .trim()
+    .replace(/[\s-]+/g, "")
+    .toUpperCase()
+    .replace(/I|L/g, "1")
+    .replace(/O/g, "0");
+}
+
+export function isValidPairingCode(input: string): boolean {
+  const code = normalizePairingCode(input);
+  return (
+    code.length === PAIRING_CODE_LENGTH && [...code].every((char) => PAIRING_CODE_CHAR.test(char))
+  );
+}
+
+/** Format a code for people: XXXX-XXXX-XXXX. */
+export function formatPairingCode(input: string): string {
+  const code = normalizePairingCode(input);
+  const groups: string[] = [];
+  for (let i = 0; i < code.length; i += PAIRING_CODE_GROUP) {
+    groups.push(code.slice(i, i + PAIRING_CODE_GROUP));
+  }
+  return groups.join("-");
+}
+
+export function generatePairingCode(): string {
+  const bytes = new Uint8Array(PAIRING_CODE_LENGTH);
+  crypto.getRandomValues(bytes);
+  let code = "";
+  for (let i = 0; i < PAIRING_CODE_LENGTH; i += 1) {
+    // The alphabet has exactly 32 entries, so 5 random bits pick uniformly.
+    code += PAIRING_CODE_ALPHABET[bytes[i]! & 31]!;
+  }
+  return code;
+}
+
+/** Canonical single-string pairing link: hub origin plus code in the fragment. */
+export function buildPairingLink(hubAddress: string, code: string): string {
+  const base = hubAddress.trim().replace(/\/+$/, "");
+  return `${base}/#pair=${formatPairingCode(code)}`;
+}
+
+export interface ParsedPairingLink {
+  hubAddress: string;
+  code: string;
+}
+
+/** Parse the pairing link copied from the web app. Returns null for non-links. */
+export function parsePairingLink(input: string): ParsedPairingLink | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  if (url.username || url.password) return null;
+  if (url.pathname !== "/" && url.pathname !== "") return null;
+  let rawCode: string | null = null;
+  const fragment = url.hash.replace(/^#/, "");
+  if (fragment) {
+    for (const piece of fragment.split("&")) {
+      const eq = piece.indexOf("=");
+      if (eq < 0) continue;
+      const key = piece.slice(0, eq);
+      if (key !== "pair" && key !== "code") continue;
+      try {
+        rawCode = decodeURIComponent(piece.slice(eq + 1));
+      } catch {
+        return null;
+      }
+      break;
+    }
+  }
+  if (rawCode === null) {
+    rawCode = url.searchParams.get("pair") ?? url.searchParams.get("code");
+  }
+  if (!rawCode) return null;
+  const code = normalizePairingCode(rawCode);
+  if (!isValidPairingCode(code)) return null;
+  return { hubAddress: url.origin, code };
+}
+
 /** A machine is online only while its authenticated socket was heard from within this window. */
 export const MACHINE_ONLINE_WINDOW_MS = 90 * 1000;
 
@@ -32,6 +128,8 @@ export interface MachineErrorBody {
 export interface PairingCodeResponse {
   code: string;
   expiresAt: number;
+  /** Opaque id carried through pairing to identify the computer this code creates. */
+  pairingId?: string;
 }
 
 export type MachineState = "pending" | "active" | "revoked";
@@ -60,6 +158,8 @@ export interface ApiMachine {
   id: string;
   name: string;
   state: MachineState;
+  /** Opaque id of the pairing code that created this machine, when known. */
+  pairingId?: string | null;
   platform: Platform;
   bots: string[] | null;
   toolsHash: string | null;
