@@ -87,12 +87,12 @@ jobs:
   macos:
     name: macOS arm64 (signed and notarized)
     needs: gate
-    # Single place to choose the macOS runner. The owner decision is still
-    # open between three options: the hosted macos-15 runner used today, the
-    # xcode-27 larger runner once it is shared with this repository, or the
-    # self-hosted runner label on the Mac mini. Changing this one line is the
-    # only edit any of them needs. Signing material always comes from the
-    # repository secrets below; no runner may fall back to an ad-hoc signature.
+    # Single place to choose the macOS runner. The owner decided on the
+    # hosted macos-15 runner; changing this one line is the only edit needed to
+    # use another runner (for example the xcode-27 larger runner once it is
+    # shared with this repository, or a self-hosted label on the Mac mini).
+    # Signing material always comes from the repository secrets below; no
+    # runner may fall back to an ad-hoc signature.
     runs-on: macos-15
     timeout-minutes: 120
     env:
