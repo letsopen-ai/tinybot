@@ -157,20 +157,26 @@ connection.
    its **default** alias, or enable Unified Billing so Cloudflare credits pay
    for usage.
 2. In tinybots open **Settings → Model → Cloudflare AI Gateway**.
-3. Enter the **Gateway ID** (for example `default`) and pick a model from the
-   searchable list that loads automatically, or type a **Model ID** (for
-   example `@cf/deepseek-ai/deepseek-v4.1-flash-1017` or `provider/model`)
-   manually.
+3. Leave **Gateway ID** empty to use the `default` gateway (Cloudflare creates
+   it on first use), or enter another Gateway ID / pick a live gateway name
+   when optional discovery is configured. Pick a model from the searchable
+   list that loads automatically, or type a **Model ID** (for example
+   `@cf/deepseek-ai/deepseek-v4.1-flash-1017` or `provider/model`) manually.
 4. Click **Save gateway**. A ready connection shows **Ready**.
 
 The Worker uses its Cloudflare AI binding for model calls and for listing
-models; you do not need a separate Cloudflare API token or account ID. The
-model list combines the Workers AI models available to the account through the
-binding with the live public Cloudflare model catalog, sorted Workers AI first
-and marking `@cf/deepseek-ai/deepseek-v4.1-flash-1214` as Recommended when it
-is present. Failed fetches show an error with **Retry** instead of a built-in
-list. If the deployment has no AI binding, the AI Gateway option is disabled
-with a clear notice; deploy with the default config to get the binding.
+models; you do not need a separate Cloudflare API token or account ID for that.
+The model list combines the Workers AI models available to the account through
+the binding with the live public Cloudflare model catalog, sorted Workers AI
+first and marking `@cf/deepseek-ai/deepseek-v4.1-flash-1214` as Recommended
+when it is present. Failed model fetches show an error with **Retry** instead
+of a built-in list. If the deployment has no AI binding, the AI Gateway option
+is disabled with a clear notice; deploy with the default config to get the
+binding. Optionally, set the Worker variable `CLOUDFLARE_ACCOUNT_ID` and
+secret `CLOUDFLARE_API_TOKEN` with **AI Gateway Metadata Read** to list live
+gateway names in the form (see [Deploy](deploy.md)). Without them, named
+discovery shows a short hint and the `default` gateway or manual Gateway ID
+still works.
 
 `@cf/...` models need no provider key and are billed as Workers AI usage on
 your Cloudflare account. The pinned Pi package

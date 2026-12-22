@@ -393,7 +393,8 @@ export async function checkConnection(
   const config = parseConnectionConfig(record);
 
   if (record.kind === "ai_gateway") {
-    if (!config.gatewayId || !effectiveModelId(config, options)) {
+    // An empty Gateway ID uses Cloudflare's "default" gateway.
+    if (!effectiveModelId(config, options)) {
       return { ok: false, blocked: blockedResult("gateway_missing") };
     }
     if (record.status === "unreachable") {
@@ -572,7 +573,7 @@ export function createModelRuntime(
       throw new Error("AI binding is not configured");
     }
     const modelId = effectiveModelId(config, options)!;
-    const gatewayId = config.gatewayId!;
+    const gatewayId = config.gatewayId?.trim() || "default";
     const ai = createAI({ binding: env.AI, id: gatewayId });
     const models = createModels();
     models.setProvider(ai.provider);

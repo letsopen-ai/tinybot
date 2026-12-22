@@ -43,15 +43,18 @@ function GatewayBody({ connection }: { connection: ModelConnection }) {
   return (
     <>
       <p>
-        Your Worker uses the AI binding in your Cloudflare account. No separate Cloudflare token
-        is needed.
+        Your Worker uses the AI binding in your Cloudflare account for models. A separate
+        Cloudflare token is optional and only lists gateway names; the default gateway works
+        without it.
       </p>
       <GatewayCatalogFields
         gatewayId={savedGatewayId}
         modelId={modelValue}
+        savedGatewayId={savedGatewayId}
         savedModelId={savedModelId}
         onGatewayIdChange={(value) => store.setGatewayId(value)}
         onModelIdChange={(value) => store.setGatewayModel(value)}
+        loadGateways={store.loadGatewayGateways}
         loadModels={store.loadGatewayModels}
         available={aiGateway.available}
         notice={aiGateway.notice}

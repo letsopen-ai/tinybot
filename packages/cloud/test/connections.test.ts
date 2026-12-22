@@ -58,6 +58,39 @@ describe("model connections", () => {
     expect(runtime.models.getProvider("cloudflare")).toBeDefined();
   });
 
+  it("treats an empty or unset AI Gateway ID as the default gateway", async () => {
+    for (const config of [
+      { modelId: "@cf/deepseek-ai/deepseek-v4.1-flash-1214" },
+      { gatewayId: "", modelId: "@cf/deepseek-ai/deepseek-v4.1-flash-1214" },
+      { gatewayId: "   ", modelId: "@cf/deepseek-ai/deepseek-v4.1-flash-1214" },
+    ]) {
+      const checked = await checkConnection(record("ai_gateway", config), { AI: fakeAi }, null, {
+        testMode: false,
+      });
+      expect(checked.ok).toBe(true);
+      if (!checked.ok) continue;
+      const runtime = createModelRuntime(checked.connection, { AI: fakeAi });
+      expect(runtime.kind).toBe("ai_gateway");
+      expect(runtime.model.id).toBe("@cf/deepseek-ai/deepseek-v4.1-flash-1214");
+      expect(runtime.models.getProvider("cloudflare")).toBeDefined();
+    }
+
+    // A missing model is still blocked; the default gateway alone is not enough.
+    const missingModel = await checkConnection(record("ai_gateway", {}), { AI: fakeAi }, null);
+    expect(missingModel.ok ? null : missingModel.blocked.reason).toBe("gateway_missing");
+
+    // A custom saved gateway ID still flows through check and runtime creation.
+    const custom = await checkConnection(
+      record("ai_gateway", { gatewayId: "tinybot", modelId: "openai/gpt-6.2-sol" }),
+      { AI: fakeAi },
+      null,
+    );
+    expect(custom.ok).toBe(true);
+    if (!custom.ok) return;
+    const customRuntime = createModelRuntime(custom.connection, { AI: fakeAi });
+    expect(customRuntime.model.id).toBe("openai/gpt-6.2-sol");
+  });
+
   it("accepts a custom HTTPS endpoint only when CUSTOM_API_KEY is present", async () => {
     const connection = record("custom_openai", {
       baseUrl: "https://llm.example.com/v1",

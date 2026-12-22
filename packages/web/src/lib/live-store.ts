@@ -684,7 +684,7 @@ function statusMessageForConnection(connection: ApiConnection): string {
     case "ai_gateway":
       return connection.status === "ready"
         ? "Saved. Cloudflare AI Gateway is ready."
-        : "Saved. Add a gateway ID and model ID to make the gateway ready.";
+        : "Saved. Add a model ID to make the gateway ready.";
     case "chatgpt_legacy":
       if (connection.status === "connected") {
         return "Connected. The ChatGPT token is saved encrypted and never shown again.";
@@ -3435,6 +3435,13 @@ export function createLiveStore(
 
     loadChatGptModels() {
       return transport.getChatGptModels().catch((error) => {
+        handleAuthError(error);
+        throw error;
+      });
+    },
+
+    loadGatewayGateways() {
+      return transport.getGatewayGateways().catch((error) => {
         handleAuthError(error);
         throw error;
       });

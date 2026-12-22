@@ -47,6 +47,18 @@ export const API_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 
 export const API_RECOMMENDED_GATEWAY_MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1214";
 
+/** One live Cloudflare AI Gateway returned by optional account discovery. */
+export interface ApiGatewayInfo {
+  id: string;
+  name: string;
+}
+
+export interface ApiGatewayList {
+  gateways: ApiGatewayInfo[];
+  source: "live";
+  status: "ok";
+}
+
 export interface ApiGatewayModel {
   /** Wire ID accepted by AI Gateway / Workers AI. */
   id: string;

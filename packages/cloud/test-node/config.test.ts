@@ -27,10 +27,12 @@ async function loadConfig(
     PUBLIC_HOST: process.env.PUBLIC_HOST,
     TINYBOTS_ENTRY: process.env.TINYBOTS_ENTRY,
     TINYBOT_ENTRY: process.env.TINYBOT_ENTRY,
+    CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID,
   };
   delete process.env.PUBLIC_HOST;
   delete process.env.TINYBOTS_ENTRY;
   delete process.env.TINYBOT_ENTRY;
+  delete process.env.CLOUDFLARE_ACCOUNT_ID;
   Object.assign(process.env, env);
   try {
     const module = (await import("../cloudflare.config")) as unknown as ConfigModule;
@@ -92,6 +94,8 @@ describe("cloudflare.config.ts", () => {
       "SESSION_SIGNING_KEY",
       "CONNECTOR_MASTER_KEY",
       "PUBLIC_HOST",
+      "CLOUDFLARE_ACCOUNT_ID",
+      "CLOUDFLARE_API_TOKEN",
     ]);
     for (const key of Object.keys(worker.env)) {
       expect(allowedEnv.has(key)).toBe(true);
@@ -112,6 +116,34 @@ describe("cloudflare.config.ts", () => {
     expect(config.worker.workersDev).toBe(false);
   });
 
+  it("declares optional Cloudflare account and token bindings only for optional gateway discovery", async () => {
+    const productionWithout = await loadConfig();
+    expect(productionWithout.worker.env.CLOUDFLARE_ACCOUNT_ID).toBeUndefined();
+    expect(productionWithout.worker.env.CLOUDFLARE_API_TOKEN).toBeUndefined();
+
+    const production = await loadConfig({ CLOUDFLARE_ACCOUNT_ID: "acct_live" });
+    expect(production.worker.env.CLOUDFLARE_ACCOUNT_ID).toEqual({
+      type: "text",
+      value: "acct_live",
+    });
+    // The token remains an optional externally stored secret, not a deploy gate.
+    expect(production.worker.env.CLOUDFLARE_API_TOKEN).toBeUndefined();
+
+    const developmentWithout = await loadConfig({}, "development");
+    expect(developmentWithout.worker.env.CLOUDFLARE_ACCOUNT_ID).toBeUndefined();
+    expect(developmentWithout.worker.env.CLOUDFLARE_API_TOKEN).toEqual({ type: "secret" });
+
+    const development = await loadConfig(
+      { CLOUDFLARE_ACCOUNT_ID: "acct_dev" },
+      "development",
+    );
+    expect(development.worker.env.CLOUDFLARE_ACCOUNT_ID).toEqual({
+      type: "text",
+      value: "acct_dev",
+    });
+    expect(development.worker.env.CLOUDFLARE_API_TOKEN).toEqual({ type: "secret" });
+  });
+
   it("uses local development bindings, no AI binding, and an optional entry file", async () => {
     const config = await loadConfig({ TINYBOTS_ENTRY: "dev-entry.ts" }, "development");
     expect(config.worker.entrypoint).toBe("dev-entry.ts");
@@ -120,6 +152,7 @@ describe("cloudflare.config.ts", () => {
     expect(config.worker.env.CONNECTOR_MASTER_KEY).toEqual({ type: "secret" });
     expect(config.worker.env.CUSTOM_API_KEY).toEqual({ type: "secret" });
     expect(config.worker.env.BOOTSTRAP_CODE_HASH).toEqual({ type: "secret" });
+    expect(config.worker.env.CLOUDFLARE_API_TOKEN).toEqual({ type: "secret" });
   });
 
   it("allows the local rehearsal mode to use its own entry and optional secrets", async () => {

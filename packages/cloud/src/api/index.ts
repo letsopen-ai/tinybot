@@ -50,6 +50,7 @@ import {
   aiBindingNotConfiguredError,
   aiGatewayCapability,
   GatewayCatalogError,
+  getGatewayList,
   getGatewayModelCatalog,
   isAiBindingConfigured,
 } from "../models/gateway-catalog";
@@ -469,9 +470,19 @@ async function updateConnection(
       const missing = aiBindingNotConfiguredError();
       return json(errorBody(missing.code, missing.message), missing.status);
     }
-    const gatewayId = stringField(body.gatewayId);
-    const modelId = stringField(body.modelId);
-    const nextConfig = { ...config, gatewayId, modelId };
+    // Empty Gateway ID means the Cloudflare "default" gateway. Preserve an
+    // existing stored custom ID when a request omits the field entirely.
+    const gatewayId = Object.hasOwn(body, "gatewayId")
+      ? stringField(body.gatewayId) ?? "default"
+      : config.gatewayId?.trim() || "default";
+    const modelId = Object.hasOwn(body, "modelId")
+      ? stringField(body.modelId)
+      : config.modelId;
+    const nextConfig = { ...config, gatewayId };
+    if (Object.hasOwn(body, "modelId")) {
+      if (modelId) nextConfig.modelId = modelId;
+      else delete nextConfig.modelId;
+    }
     const record = await hub.upsertModelConnection({
       id,
       kind,
@@ -1248,11 +1259,18 @@ export async function handleApi(
           return json({ connection: describeConnection(updated) }, 409);
         }
       }
-      if (parts.length === 5 && kind === "ai_gateway" && parts[4] === "models") {
+      if (
+        parts.length === 5 &&
+        kind === "ai_gateway" &&
+        (parts[4] === "gateways" || parts[4] === "models")
+      ) {
         if (method !== "GET") {
           return json(errorBody("method_not_allowed", "method not allowed"), 405);
         }
         try {
+          if (parts[4] === "gateways") {
+            return json(await getGatewayList(env));
+          }
           return json(await getGatewayModelCatalog(env));
         } catch (error) {
           if (error instanceof GatewayCatalogError) {
