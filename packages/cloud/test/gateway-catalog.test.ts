@@ -318,6 +318,78 @@ describe("Cloudflare AI Gateway live model catalog", () => {
     expect(docsCall.headers.get("authorization")).toBeNull();
   });
 
+  it("accepts the real format=openrouter marketplace { data } shape and paginates without result_info", async () => {
+    const { calls, fetchImpl } = scriptedFetch((call) => {
+      if (call.url.includes("/ai/models/search")) {
+        const page = new URL(call.url).searchParams.get("page");
+        if (page === "1") {
+          return Response.json({
+            data: [
+              {
+                id: "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+                name: "Deepseek: DeepSeek V4.1 Flash 1214",
+                input_modalities: ["text", "image"],
+                output_modalities: ["text"],
+                context_length: 1000000,
+                max_output_length: 384000,
+                supported_features: ["tools", "reasoning"],
+                openrouter: { slug: "cloudflare/deepseek/deepseek-v4.1-flash-1214" },
+              },
+            ],
+          });
+        }
+        if (page === "2") {
+          return Response.json({
+            data: [
+              {
+                id: "@cf/meta/llama-3.3-70b-instruct",
+                name: "Meta: Llama 3.3 70B Instruct",
+                input_modalities: ["text"],
+                output_modalities: ["text"],
+                context_length: 24000,
+                max_output_length: 8000,
+                supported_features: ["tools"],
+              },
+              {
+                id: "@cf/black-forest-labs/flux-1-schnell",
+                name: "Black Forest Labs: Flux 1 Schnell",
+                input_modalities: ["text"],
+                output_modalities: ["image"],
+                context_length: 8000,
+              },
+            ],
+          });
+        }
+        return Response.json({ data: [] });
+      }
+      return docsResponse();
+    });
+    setGatewayCatalogFetchForTests(fetchImpl);
+    const response = await api("/api/model/connections/ai_gateway/models");
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as ApiGatewayModelCatalog;
+    expect(body.defaultModelId).toBe(API_RECOMMENDED_GATEWAY_MODEL);
+    expect(body.recommendedModelId).toBe(API_RECOMMENDED_GATEWAY_MODEL);
+    const deepseek = body.models.find((model) => model.id === API_RECOMMENDED_GATEWAY_MODEL)!;
+    expect(deepseek).toMatchObject({
+      source: "workers_ai",
+      recommended: true,
+      contextWindow: 1000000,
+      maxTokens: 384000,
+      supportsTools: true,
+      input: ["text", "image"],
+    });
+    const llama = body.models.find((model) => model.id === "@cf/meta/llama-3.3-70b-instruct")!;
+    expect(llama).toMatchObject({ source: "workers_ai", supportsTools: true });
+    expect(body.models.some((model) => model.id.includes("flux"))).toBe(false);
+    const workersCalls = calls.filter((call) => call.url.includes("/ai/models/search"));
+    expect(workersCalls.map((call) => new URL(call.url).searchParams.get("page"))).toEqual([
+      "1",
+      "2",
+      "3",
+    ]);
+  });
+
   it("loads public catalog models without a token and does not call the authenticated API", async () => {
     const { calls, fetchImpl } = scriptedFetch((call) => {
       if (call.url.includes("api.cloudflare.com")) throw new Error("should not use token API");
@@ -349,7 +421,7 @@ describe("Cloudflare AI Gateway live model catalog", () => {
     );
     const catalog = await getGatewayModelCatalog(withoutCloudflare());
     expect(catalog.defaultModelId).toBe("openai/gpt-6.2-sol");
-    expect(catalog.recommendedModelId).toBe("openai/gpt-6.2-sol");
+    expect(catalog.recommendedModelId).toBeNull();
     expect(catalog.models.map((model) => model.id)).toEqual(["openai/gpt-6.2-sol"]);
     expect(catalog.models.filter((model) => model.recommended)).toHaveLength(0);
     expect(catalog.models.some((model) => model.id === API_RECOMMENDED_GATEWAY_MODEL)).toBe(false);

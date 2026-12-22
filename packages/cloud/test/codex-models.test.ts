@@ -194,6 +194,39 @@ describe("Codex model catalog endpoint", () => {
     expect(calls[0]!.headers.get("chatgpt-account-id")).toBe(ACCOUNT);
   });
 
+  it("uses the first live model as default when the recommended Codex slug is absent", async () => {
+    await storeConnection();
+    const { fetchImpl } = scriptedFetch([
+      () =>
+        jsonResponse({
+          models: [
+            {
+              slug: "gpt-next-sol",
+              display_name: "GPT-Next-Sol",
+              description: "Newest live model.",
+              visibility: "list",
+              priority: 4,
+            },
+            {
+              slug: "gpt-older-luna",
+              display_name: "GPT-Older-Luna",
+              description: "Older live model.",
+              visibility: "list",
+              priority: 9,
+            },
+          ],
+        }),
+    ]);
+    setCodexModelsFetchForTests(fetchImpl);
+    const catalog = await json<ApiCodexModelCatalog>(
+      await api("/api/model/connections/chatgpt_legacy/models"),
+    );
+    expect(catalog.source).toBe("live");
+    expect(catalog.defaultModelId).toBe("gpt-next-sol");
+    expect(catalog.models.map((model) => model.id)).toEqual(["gpt-next-sol", "gpt-older-luna"]);
+    expect(catalog.models.some((model) => model.id === "gpt-6.2-sol")).toBe(false);
+  });
+
   it("refreshes an expired token through the existing OAuth path before loading models", async () => {
     const expiredAt = Date.now() - 60_000;
     await storeConnection({ expiresAt: expiredAt });

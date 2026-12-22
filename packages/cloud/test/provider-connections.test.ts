@@ -515,23 +515,83 @@ describe("provider model catalogs", () => {
     expect(calls).toBe(3);
   });
 
-  it("derives OpenCode Go free labels from name fallback when cost is absent and text chat filtering", () => {
+  it("derives OpenCode Go free labels only from zero input+output cost or absent-cost free name with null monthly_usage", () => {
     const models = parseOpenCodeGoModels({
       data: [
         {
-          id: "named-free",
+          id: "named-free-with-null-usage",
           type: "chat",
-          name: "Named Free",
+          name: "Named Free With Null Usage",
           modalities: { input: ["text"], output: ["text"] },
+          go: { monthly_usage: null },
           limit: { context: 64000, output: 8000 },
         },
         {
-          id: "named-free-without-usage-free",
+          id: "named-free-without-go-usage",
           type: "chat",
-          name: "Usage Paid",
+          name: "Named Free Without Go Usage",
           modalities: { input: ["text"], output: ["text"] },
-          cost: { text: { input: { price: 0.1 }, output: { price: 0.2 } } },
-          go: { monthly_usage: 1 },
+        },
+        {
+          id: "named-free-metered",
+          type: "chat",
+          name: "Named Free Metered",
+          modalities: { input: ["text"], output: ["text"] },
+          go: { monthly_usage: 5 },
+        },
+        {
+          id: "named-paid-with-null-usage",
+          type: "chat",
+          name: "Named Paid",
+          modalities: { input: ["text"], output: ["text"] },
+          go: { monthly_usage: null },
+        },
+        {
+          id: "output-zero-only",
+          type: "chat",
+          name: "Output Zero Only",
+          modalities: { input: ["text"], output: ["text"] },
+          cost: { text: { input: { price: 0.25 }, output: { price: 0 } } },
+          go: { monthly_usage: null },
+        },
+        {
+          id: "jev-1.14",
+          type: "chat",
+          name: "Jev 1.14",
+          modalities: { input: ["text"], output: ["text"] },
+          cost: { text: { input: { price: 0.1 }, output: { price: 0 } } },
+          go: { monthly_usage: null },
+        },
+        {
+          id: "free-name-paid-cost",
+          type: "chat",
+          name: "Free Name Paid Cost",
+          modalities: { input: ["text"], output: ["text"] },
+          cost: { text: { input: { price: 1 }, output: { price: 2 } } },
+          go: { monthly_usage: null },
+        },
+        {
+          id: "free-name-empty-cost-metadata",
+          type: "chat",
+          name: "Free Name Empty Cost",
+          modalities: { input: ["text"], output: ["text"] },
+          cost: {},
+          go: { monthly_usage: null },
+        },
+        {
+          id: "explicit-zero-both",
+          type: "chat",
+          name: "Hidden Zero Cost",
+          modalities: { input: ["text"], output: ["text"] },
+          cost: { text: { input: { price: 0 }, output: { price: 0 } } },
+          go: { monthly_usage: null },
+        },
+        {
+          id: "explicit-zero-both-no-go",
+          type: "chat",
+          name: "Hidden Zero Cost No Go",
+          modalities: { input: ["text"], output: ["text"] },
+          cost: { text: { input: { price: 0 }, output: { price: 0 } } },
         },
         {
           id: "embed-free",
@@ -541,9 +601,20 @@ describe("provider model catalogs", () => {
         },
       ],
     });
-    expect(models.map((model) => model.id)).toEqual(["named-free", "named-free-without-usage-free"]);
-    expect(models[0]?.free).toBe(true);
-    expect(models[1]?.free).toBe(false);
+    const freeById = Object.fromEntries(models.map((model) => [model.id, model.free]));
+    expect(freeById).toEqual({
+      "named-free-with-null-usage": true,
+      "named-free-without-go-usage": false,
+      "named-free-metered": false,
+      "named-paid-with-null-usage": false,
+      "output-zero-only": false,
+      "jev-1.14": false,
+      "free-name-paid-cost": false,
+      "free-name-empty-cost-metadata": false,
+      "explicit-zero-both": true,
+      "explicit-zero-both-no-go": true,
+    });
+    expect(models.some((model) => model.id === "embed-free")).toBe(false);
   });
 
   it("filters OpenRouter chat/text models, flags tools, and preserves recommended", async () => {
@@ -665,7 +736,7 @@ describe("provider model catalogs", () => {
     const opencode = await getProviderModelCatalog("opencode_go", { fetchImpl, force: true });
     expect(opencode.source).toBe("live");
     expect(opencode.defaultModelId).toBe("other-chat");
-    expect(opencode.recommendedModelId).toBe("other-chat");
+    expect(opencode.recommendedModelId).toBeNull();
     expect(opencode.models.map((model) => model.id)).toEqual(["other-chat"]);
     expect(opencode.models.some((model) => model.id === "deepseek-v4.1-flash")).toBe(false);
     expect(opencode.models.filter((model) => model.recommended)).toHaveLength(0);
@@ -673,7 +744,7 @@ describe("provider model catalogs", () => {
     const openrouter = await getProviderModelCatalog("openrouter", { fetchImpl, force: true });
     expect(openrouter.source).toBe("live");
     expect(openrouter.defaultModelId).toBe("other/model");
-    expect(openrouter.recommendedModelId).toBe("other/model");
+    expect(openrouter.recommendedModelId).toBeNull();
     expect(openrouter.models.map((model) => model.id)).toEqual(["other/model"]);
     expect(
       openrouter.models.some((model) => model.id === "deepseek/deepseek-v4.1-flash-1214"),

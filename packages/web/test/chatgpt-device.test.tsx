@@ -349,6 +349,42 @@ describe("ChatGPT device-code sign-in UI", () => {
     expect(cloud.textContent).not.toContain("is not in the current Codex list");
   }, 10_000);
 
+  it("selects the first live Codex model without a phantom recommended default", async () => {
+    const server = serverWithBot();
+    server.chatGptModels = {
+      models: [
+        {
+          id: "gpt-next-sol",
+          displayName: "GPT-Next-Sol",
+          description: "Newest live Codex model.",
+          priority: 4,
+        },
+        {
+          id: "gpt-older-luna",
+          displayName: "GPT-Older-Luna",
+          description: "Older live Codex model.",
+          priority: 9,
+        },
+      ],
+      defaultModelId: "gpt-next-sol",
+      source: "live",
+      status: "ok",
+    };
+    const { user } = renderLive(server);
+    const cloud = await openChatGptDialog(user);
+    const group = await within(cloud).findByRole("group", { name: "Available Codex models" });
+    const options = within(group).getAllByRole("button");
+    expect(options.map((button) => button.querySelector("b")?.textContent)).toEqual([
+      "GPT-Next-Sol",
+      "GPT-Older-Luna",
+    ]);
+    expect(options[0]?.getAttribute("aria-pressed")).toBe("true");
+    expect(options[1]?.getAttribute("aria-pressed")).toBe("false");
+    expect(cloud.textContent).toContain("gpt-next-sol");
+    expect(cloud.textContent).not.toContain("GPT-6.2-Sol");
+    expect(cloud.textContent).not.toContain("gpt-6.2-sol");
+  }, 10_000);
+
   it("shows a live Codex catalog error with Retry instead of bundled models and reloads on retry", async () => {
     const server = serverWithBot();
     server.config.failChatGptModels =

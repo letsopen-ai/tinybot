@@ -314,11 +314,17 @@ function parseWorkersAiPage(raw: unknown): WorkersAiPage {
       "Cloudflare returned an unreadable Workers AI model list. Try again.",
     );
   }
-  let list: unknown = root.result;
-  if (Array.isArray(list) && list.length === 0 && root.data !== undefined) list = root.data;
-  if (!Array.isArray(list)) {
+  // The standard envelope uses `result` (+ `result_info`), while the
+  // `format=openrouter` marketplace response is just `{ data: [...] }`.
+  let list: unknown;
+  if (Array.isArray(root.data)) {
+    list = root.data;
+  } else if (Array.isArray(root.result)) {
+    list = root.result;
+  } else {
     const nested = asRecord(root.result);
     if (Array.isArray(nested?.data)) list = nested.data;
+    else if (Array.isArray(nested?.result)) list = nested.result;
   }
   if (!Array.isArray(list)) {
     throw new GatewayCatalogError(
@@ -326,7 +332,7 @@ function parseWorkersAiPage(raw: unknown): WorkersAiPage {
       "Cloudflare returned an unreadable Workers AI model list. Try again.",
     );
   }
-  const info = asRecord(root.result_info);
+  const info = asRecord(root.result_info) ?? asRecord(asRecord(root.result)?.result_info);
   const totalPages =
     positiveNumber(info?.total_pages) ?? positiveNumber(info?.totalPages);
   return {
@@ -370,6 +376,7 @@ function normalizeWorkersAiModel(
   const maxTokens =
     positiveNumber(topProvider?.max_completion_tokens) ??
     positiveNumber(item.max_output_tokens) ??
+    positiveNumber(item.max_output_length) ??
     positiveNumber(limit?.output);
   const parameters = stringArray(item.supported_parameters);
   const features = stringArray(item.supported_features);
@@ -401,6 +408,7 @@ async function fetchWorkersAiModels(
   options: GatewayCatalogOptions,
 ): Promise<ApiGatewayModel[]> {
   const models: ApiGatewayModel[] = [];
+  const seenRaw = new Set<string>();
   for (let page = 1; page <= WORKERS_AI_MAX_PAGES; page += 1) {
     const url =
       `${CLOUDFLARE_API_BASE}/accounts/${encodeURIComponent(credentials.accountId)}/ai/models/search` +
@@ -412,16 +420,26 @@ async function fetchWorkersAiModels(
       "the live Workers AI model list",
     );
     const { rawModels, totalPages } = parseWorkersAiPage(parsed);
+    if (rawModels.length === 0) break;
+    let newRawModels = 0;
     for (const rawModel of rawModels) {
+      const key =
+        nonEmptyString(rawModel.id) ??
+        nonEmptyString(rawModel.name) ??
+        JSON.stringify(rawModel);
+      if (seenRaw.has(key)) continue;
+      seenRaw.add(key);
+      newRawModels += 1;
       const model = normalizeWorkersAiModel(rawModel);
       if (model) models.push(model);
     }
     if (totalPages !== undefined) {
       if (page >= totalPages) break;
-    } else if (rawModels.length < WORKERS_AI_PER_PAGE) {
+    } else if (newRawModels === 0) {
+      // Marketplace responses have no result_info. Keep paging until an empty
+      // page or a page with no unseen models to avoid duplicate/looping data.
       break;
     }
-    if (rawModels.length === 0) break;
   }
   return models;
 }
@@ -533,7 +551,7 @@ export async function getGatewayModelCatalog(
   return {
     models,
     defaultModelId,
-    recommendedModelId: defaultModelId,
+    recommendedModelId: recommendedPresent ? API_RECOMMENDED_GATEWAY_MODEL : null,
     source: "live",
     status: "ok",
   };

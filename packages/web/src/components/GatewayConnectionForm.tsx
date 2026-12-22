@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ApiGatewayInfo,
   ApiGatewayList,
@@ -57,30 +57,43 @@ export function GatewayCatalogFields({
   const [modelsError, setModelsError] = useState("");
   const [modelsReload, setModelsReload] = useState(0);
   const [search, setSearch] = useState("");
+  const gatewayRequest = useRef(0);
+  const modelRequest = useRef(0);
+  const latestGatewayId = useRef(gatewayId);
+  const latestModelId = useRef(modelId);
+  const latestSavedGatewayId = useRef(savedGatewayId);
+  const latestSavedModelId = useRef(savedModelId);
+  latestGatewayId.current = gatewayId;
+  latestModelId.current = modelId;
+  latestSavedGatewayId.current = savedGatewayId;
+  latestSavedModelId.current = savedModelId;
 
   useEffect(() => {
     let cancelled = false;
+    const requestId = ++gatewayRequest.current;
+    const isCurrent = () => !cancelled && requestId === gatewayRequest.current;
     setGatewaysLoading(true);
     setGatewaysError("");
     void loadGateways()
       .then((result) => {
-        if (cancelled) return;
+        if (!isCurrent()) return;
         const list = Array.isArray(result.gateways) ? result.gateways : [];
         setGateways(list);
-        const saved = savedGatewayId.trim();
-        if (!saved && !gatewayId.trim() && list.length > 0) {
+        const saved = latestSavedGatewayId.current.trim();
+        // Auto-select only when there is still no saved/manual Gateway ID.
+        if (!saved && !latestGatewayId.current.trim() && list.length > 0) {
           onGatewayIdChange(list[0]!.id);
         }
       })
       .catch((error: unknown) => {
-        if (cancelled) return;
+        if (!isCurrent()) return;
         setGateways([]);
         setGatewaysError(
           errorMessage(error, "Could not load the live Cloudflare AI Gateways. Try again."),
         );
       })
       .finally(() => {
-        if (!cancelled) setGatewaysLoading(false);
+        if (isCurrent()) setGatewaysLoading(false);
       });
     return () => {
       cancelled = true;
@@ -89,29 +102,32 @@ export function GatewayCatalogFields({
 
   useEffect(() => {
     let cancelled = false;
+    const requestId = ++modelRequest.current;
+    const isCurrent = () => !cancelled && requestId === modelRequest.current;
     setModelsLoading(true);
     setModelsError("");
     void loadModels()
       .then((catalog) => {
-        if (cancelled) return;
+        if (!isCurrent()) return;
         const liveModels = Array.isArray(catalog.models) ? catalog.models : [];
         setModels(liveModels);
-        const saved = savedModelId.trim();
+        const saved = latestSavedModelId.current.trim();
         if (saved) return;
-        const current = modelId.trim();
-        if (current && liveModels.some((model) => model.id === current)) return;
+        const current = latestModelId.current.trim();
+        // Preserve manual input typed while the live list was loading.
+        if (current) return;
         const next = catalog.defaultModelId || liveModels[0]?.id || "";
         if (next) onModelIdChange(next);
       })
       .catch((error: unknown) => {
-        if (cancelled) return;
+        if (!isCurrent()) return;
         setModels([]);
         setModelsError(
           errorMessage(error, "Could not load the live AI Gateway model list. Try again."),
         );
       })
       .finally(() => {
-        if (!cancelled) setModelsLoading(false);
+        if (isCurrent()) setModelsLoading(false);
       });
     return () => {
       cancelled = true;

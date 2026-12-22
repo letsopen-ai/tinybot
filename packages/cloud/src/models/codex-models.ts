@@ -341,9 +341,13 @@ export async function getCodexModelCatalog(
       502,
     );
   }
+  const sorted = sortModels(models);
+  const defaultModelId = sorted.some((model) => model.id === CHATGPT_DEFAULT_MODEL)
+    ? CHATGPT_DEFAULT_MODEL
+    : sorted[0]?.id ?? "";
   return {
-    models: sortModels(models),
-    defaultModelId: CHATGPT_DEFAULT_MODEL,
+    models: sorted,
+    defaultModelId,
     source: "live",
     status: "ok",
     ...(refreshed ? { refreshed: true } : {}),

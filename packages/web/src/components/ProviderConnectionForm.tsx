@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
-import {
-  API_RECOMMENDED_MODELS,
-  type ApiProviderCatalogKind,
-  type ApiProviderModel,
-  type ApiProviderModelCatalog,
+import type {
+  ApiProviderCatalogKind,
+  ApiProviderModel,
+  ApiProviderModelCatalog,
 } from "@tinybots/protocol";
 import { Button } from "@/components/ui/button";
 import { useAppStore } from "@/lib/AppContext";
@@ -39,10 +38,9 @@ export function ProviderKeyBody({
 }) {
   const store = useAppStore();
   const connectionId = connection.id === "opencode" ? "opencode" : "openrouter";
-  const recommendedId = API_RECOMMENDED_MODELS[providerKind];
   const savedModelId = (connection.config?.modelId ?? connection.model ?? "").trim();
   const [apiKey, setApiKey] = useState("");
-  const [modelId, setModelId] = useState(savedModelId || recommendedId);
+  const [modelId, setModelId] = useState(savedModelId);
   const [search, setSearch] = useState("");
   const [models, setModels] = useState<ApiProviderModel[]>([]);
   const [loading, setLoading] = useState(true);

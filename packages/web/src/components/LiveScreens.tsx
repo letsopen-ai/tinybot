@@ -8,7 +8,6 @@ import type {
 } from "@tinybots/protocol";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import {
-  CHATGPT_DEFAULT_MODEL,
   CLOUD_CONNECTION_IDS,
   statusOf,
   type CloudConnectionId,
@@ -1711,7 +1710,7 @@ function ChatGptBodyLive({ connection }: { connection: ModelConnection }) {
   }
 
   const currentModelId =
-    connection.config?.modelId ?? connection.model ?? catalog?.defaultModelId ?? CHATGPT_DEFAULT_MODEL;
+    connection.config?.modelId ?? connection.model ?? catalog?.defaultModelId;
 
   return (
     <>
@@ -1739,7 +1738,9 @@ function ChatGptBodyLive({ connection }: { connection: ModelConnection }) {
           <div className="item chatGptStatus">
             <small>Status</small>
             <b>Connected · token hidden</b>
-            <small>Model: {connection.config?.modelId ?? connection.model ?? CHATGPT_DEFAULT_MODEL}</small>
+            <small>
+              Model: {connection.config?.modelId ?? connection.model ?? catalog?.defaultModelId ?? "Not selected"}
+            </small>
           </div>
           {result ? (
             <div className="notice" role="status">

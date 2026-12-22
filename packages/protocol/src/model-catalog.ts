@@ -31,8 +31,8 @@ export interface ApiProviderModelCatalog {
   models: ApiProviderModel[];
   /** Default for new connections: recommended when live, else first live model. */
   defaultModelId: string;
-  /** Recommended model ID when present live, otherwise the same default. */
-  recommendedModelId: string;
+  /** Recommended model ID only when it is present in the live list. */
+  recommendedModelId: string | null;
   source: "live";
   status: "ok";
 }
@@ -77,7 +77,8 @@ export interface ApiGatewayModelCatalog {
   models: ApiGatewayModel[];
   /** Recommended default when present live, else the first live option. */
   defaultModelId: string;
-  recommendedModelId: string;
+  /** Recommended model ID only when it is present in the live list. */
+  recommendedModelId: string | null;
   source: "live";
   status: "ok";
 }

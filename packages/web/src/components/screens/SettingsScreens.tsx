@@ -9,7 +9,6 @@ import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import type { ApiCodexModelCatalog } from "@tinybots/protocol";
 import {
-  CHATGPT_DEFAULT_MODEL,
   CLOUD_CONNECTION_IDS,
   canUseMachine,
   cloudIssue,
@@ -853,7 +852,7 @@ function ChatGptBody({ connection }: { connection: ModelConnection }) {
   }, [store, catalogReload]);
 
   const currentModelId =
-    connection.config?.modelId ?? connection.model ?? catalog?.defaultModelId ?? CHATGPT_DEFAULT_MODEL;
+    connection.config?.modelId ?? connection.model ?? catalog?.defaultModelId;
 
   return (
     <>
@@ -871,7 +870,7 @@ function ChatGptBody({ connection }: { connection: ModelConnection }) {
           <div className="item chatGptStatus">
             <small>Status</small>
             <b>Connected · token hidden</b>
-            <small>Model: {currentModelId}</small>
+            <small>Model: {currentModelId ?? "Not selected"}</small>
           </div>
           <div className="chatGptActions">
             <Button

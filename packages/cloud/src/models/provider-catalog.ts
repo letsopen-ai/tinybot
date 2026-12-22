@@ -149,13 +149,14 @@ function priceFrom(container: Record<string, unknown> | null): number | undefine
  * being null corroborates free status; a non-null monthly usage marks paid.
  */
 export function isOpenCodeGoFreeModel(item: Record<string, unknown>, id: string, name: string): boolean {
-  const cost = asRecord(item.cost);
+  const rawCost = item.cost;
+  const hasCostMetadata = rawCost !== undefined && rawCost !== null;
+  const cost = asRecord(rawCost);
   const textCost = asRecord(cost?.text);
   const inputPrice =
     priceFrom(asRecord(textCost?.input)) ?? priceFrom(asRecord(cost?.input));
   const outputPrice =
     priceFrom(asRecord(textCost?.output)) ?? priceFrom(asRecord(cost?.output));
-  const hasCost = inputPrice !== undefined || outputPrice !== undefined;
 
   const go = asRecord(item.go);
   const hasMonthlyUsageField =
@@ -165,10 +166,11 @@ export function isOpenCodeGoFreeModel(item: Record<string, unknown>, id: string,
     return false;
   }
 
-  if (hasCost) {
+  if (hasCostMetadata) {
+    // Explicit cost metadata always wins: both input and output must be zero.
     return inputPrice === 0 && outputPrice === 0;
   }
-  return looksFreeByName(id, name);
+  return hasMonthlyUsageField && monthlyUsage === null && looksFreeByName(id, name);
 }
 
 function normalizeModel(input: {
@@ -415,12 +417,17 @@ export async function getProviderModelCatalog(
       throw liveError(kind, "The provider returned no available chat models. Try again.");
     }
     const defaultModelId = defaultModelIdFor(models, kind);
+    const recommendedModelId = models.some(
+      (model) => model.id === API_RECOMMENDED_MODELS[kind],
+    )
+      ? API_RECOMMENDED_MODELS[kind]
+      : null;
     liveMetadata.set(kind, models);
     return {
       provider: kind,
       models: models.map((model) => ({ ...model })),
       defaultModelId,
-      recommendedModelId: defaultModelId,
+      recommendedModelId,
       source: "live",
       status: "ok",
     };

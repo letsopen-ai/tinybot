@@ -1,12 +1,17 @@
+import { useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   API_RECOMMENDED_MODELS,
+  type ApiGatewayList,
+  type ApiGatewayModelCatalog,
+  type ApiProviderModelCatalog,
 } from "@tinybots/protocol";
 import App from "../src/App";
 import { createAppStore, type AppStore } from "../src/lib/store";
 import { FAKE_PROVIDER_CATALOGS, FakeLiveServer } from "./fake-live";
+import { GatewayCatalogFields } from "../src/components/GatewayConnectionForm";
 
 const stores: AppStore[] = [];
 
@@ -434,4 +439,150 @@ describe("live provider settings screens", () => {
     expect(server.calls.filter((call) => call.method === "getConnectionModels")).toHaveLength(2);
   });
 
+  it("selects the first live OpenCode Go model without a phantom recommended entry", async () => {
+    const server = serverWithBot();
+    server.connections[3] = {
+      ...server.connections[3]!,
+      status: "not_configured",
+      config: {},
+      hasSecret: false,
+    };
+    const catalog: ApiProviderModelCatalog = {
+      provider: "opencode_go",
+      models: [
+        {
+          id: "other-chat",
+          name: "Other Chat",
+          displayName: "Other Chat",
+          description: "First live option",
+          contextWindow: 128000,
+          maxTokens: 16000,
+          input: ["text"],
+          supportsTools: true,
+          recommended: false,
+          free: false,
+        },
+      ],
+      defaultModelId: "other-chat",
+      recommendedModelId: null,
+      source: "live",
+      status: "ok",
+    };
+    server.config.providerCatalogs.opencode_go = catalog;
+    const { user } = renderLive(server);
+    const cloud = await openLiveCloud(user, "OpenCode Go");
+    const option = await within(cloud).findByRole("option", { name: /Other Chat/ });
+    expect(option.getAttribute("aria-selected")).toBe("true");
+    expect(within(cloud).queryByText("Recommended")).toBeNull();
+    expect(cloud.textContent).not.toContain("DeepSeek V4.1 Flash 1214");
+    expect(within(cloud).queryByRole("option", { name: /DeepSeek V4\.1 Flash/ })).toBeNull();
+  });
+
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function GatewayRaceHarness({
+  loadGateways,
+  loadModels,
+}: {
+  loadGateways: () => Promise<ApiGatewayList>;
+  loadModels: () => Promise<ApiGatewayModelCatalog>;
+}) {
+  const [gatewayId, setGatewayId] = useState("");
+  const [modelId, setModelId] = useState("");
+  return (
+    <GatewayCatalogFields
+      gatewayId={gatewayId}
+      modelId={modelId}
+      savedGatewayId=""
+      savedModelId=""
+      onGatewayIdChange={setGatewayId}
+      onModelIdChange={setModelId}
+      loadGateways={loadGateways}
+      loadModels={loadModels}
+    />
+  );
+}
+
+function gatewayCatalog(ids: string[], defaultModelId = ids[0] ?? ""): ApiGatewayModelCatalog {
+  return {
+    models: ids.map((id) => ({
+      id,
+      name: id,
+      provider: "Test",
+      source: "catalog" as const,
+      recommended: false,
+    })),
+    defaultModelId,
+    recommendedModelId: null,
+    source: "live",
+    status: "ok",
+  };
+}
+
+describe("AI Gateway picker async races", () => {
+  it("does not overwrite manual Gateway ID or Model ID edits when live fetches resolve", async () => {
+    const gatewaysDeferred = deferred<ApiGatewayList>();
+    const modelsDeferred = deferred<ApiGatewayModelCatalog>();
+    const user = userEvent.setup();
+    render(
+      <GatewayRaceHarness
+        loadGateways={() => gatewaysDeferred.promise}
+        loadModels={() => modelsDeferred.promise}
+      />,
+    );
+    const gatewayInput = screen.getByLabelText("Gateway ID") as HTMLInputElement;
+    const modelInput = screen.getByLabelText("Model ID") as HTMLInputElement;
+    await user.type(gatewayInput, "manual-gw");
+    await user.type(modelInput, "manual/model");
+
+    gatewaysDeferred.resolve({
+      gateways: [{ id: "gw-default", name: "Default" }],
+      source: "live",
+      status: "ok",
+    });
+    modelsDeferred.resolve(gatewayCatalog(["live/default", "live/other"]));
+    await screen.findByRole("option", { name: /live\/default/ });
+    await waitFor(() =>
+      expect(screen.getByRole("option", { name: /Default/ })).toBeTruthy(),
+    );
+    expect(gatewayInput.value).toBe("manual-gw");
+    expect(modelInput.value).toBe("manual/model");
+  });
+
+  it("ignores stale live responses after a newer fetch starts", async () => {
+    const stale = deferred<ApiGatewayModelCatalog>();
+    const fresh = deferred<ApiGatewayModelCatalog>();
+    const loadGateways = async (): Promise<ApiGatewayList> => ({
+      gateways: [],
+      source: "live",
+      status: "ok",
+    });
+    const firstModels = () => stale.promise;
+    const secondModels = () => fresh.promise;
+    const { rerender } = render(
+      <GatewayRaceHarness loadGateways={loadGateways} loadModels={firstModels} />,
+    );
+    rerender(<GatewayRaceHarness loadGateways={loadGateways} loadModels={secondModels} />);
+
+    stale.resolve(gatewayCatalog(["stale/model"], "stale/model"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(screen.queryByRole("option", { name: /stale\/model/ })).toBeNull();
+    expect((screen.getByLabelText("Model ID") as HTMLInputElement).value).toBe("");
+
+    fresh.resolve(gatewayCatalog(["fresh/model"], "fresh/model"));
+    await screen.findByRole("option", { name: /fresh\/model/ });
+    expect((screen.getByLabelText("Model ID") as HTMLInputElement).value).toBe("fresh/model");
+    expect(screen.queryByRole("option", { name: /stale\/model/ })).toBeNull();
+  });
 });

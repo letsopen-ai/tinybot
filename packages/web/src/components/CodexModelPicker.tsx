@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ApiCodexModelCatalog } from "@tinybots/protocol";
 import { Button } from "@/components/ui/button";
-import { CHATGPT_DEFAULT_MODEL } from "@/lib/api";
 import { Icon } from "./Icon";
 
 export interface CodexModelPickerProps {
@@ -28,7 +27,7 @@ export function CodexModelPicker({
   onSave,
 }: CodexModelPickerProps) {
   const savedModelId =
-    currentModelId?.trim() || catalog?.defaultModelId || CHATGPT_DEFAULT_MODEL;
+    currentModelId?.trim() || catalog?.defaultModelId?.trim() || "";
   const [selected, setSelected] = useState(savedModelId);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
@@ -41,7 +40,8 @@ export function CodexModelPicker({
     .slice()
     .sort((a, b) => a.priority - b.priority);
   const savedInCatalog = catalogModels.some((model) => model.id === savedModelId);
-  const models = savedInCatalog
+  const hasMissingSavedModel = Boolean(savedModelId) && !savedInCatalog;
+  const models = !hasMissingSavedModel
     ? catalogModels
     : [
         {
@@ -76,12 +76,18 @@ export function CodexModelPicker({
           <b>Model for ChatGPT</b>
         </div>
         <span className="modelCurrent" title={savedModelId}>
-          {savedLabel}
+          {savedLabel || "No model selected"}
         </span>
       </div>
       <p className="modelHelp">
-        Choose which Codex model new and existing chats use on this connection. The current
-        selection is <b>{savedModelId}</b>.
+        {savedModelId ? (
+          <>
+            Choose which Codex model new and existing chats use on this connection. The current
+            selection is <b>{savedModelId}</b>.
+          </>
+        ) : (
+          "Choose which Codex model new and existing chats use on this connection."
+        )}
       </p>
       {error ? (
         <div className="notice modelError" role="alert">
@@ -96,7 +102,7 @@ export function CodexModelPicker({
         </div>
       ) : catalog ? (
         <>
-          {!savedInCatalog ? (
+          {hasMissingSavedModel ? (
             <p className="modelWarning" role="status">
               Saved model <b>{savedModelId}</b> is not in the current Codex list. Choose an
               available model to replace it.
