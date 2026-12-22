@@ -93,11 +93,12 @@ type ReplyActionButtonProps = { label: string; variant?: "primary" | "subtle" };
 function ReplyActionButton({ element, emit }: ComponentRenderProps<ReplyActionButtonProps>) {
   const context = useContext(ReplyActionContext);
   const props = element.props;
+  const subtle = props.variant === "subtle";
   return (
     <Button
       size="sm"
-      variant={props.variant === "subtle" ? "surface" : "solid"}
-      className="replyAction self-start rounded-full"
+      variant={subtle ? "surface" : "solid"}
+      className={`replyAction ${subtle ? "replyActionSubtle" : "replyActionPrimary"} self-start rounded-full`}
       onPress={() => {
         if (context?.pressElement) context.pressElement(element);
         else emit("press");

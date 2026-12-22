@@ -35,4 +35,17 @@
   --tiny-grey: var(--tinybot-tiny-grey);
   --line: var(--tinybot-line);
   --tint: color-mix(in srgb, var(--accent) 14%, var(--paper));
+
+  /* Chat thread surfaces. Bot replies use a dark solid surface in both colour
+   * schemes so light text and Markdown chrome never collide with the inverted
+   * neutral --ink/--paper tokens in dark mode. */
+  --chat-bot-surface: #1D2228;
+  --chat-bot-text: #FFFFFF;
+  --chat-bot-muted: #D0D5DB;
+  --chat-bot-quote: #E1E5E9;
+  --chat-bot-code-surface: #41454A;
+  --chat-bot-code-block-surface: #383D42;
+  --chat-bot-rule: #4F5257;
+  --chat-user-surface: #F3F5F7;
+  --chat-user-text: #1D2228;
 }

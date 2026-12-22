@@ -8,7 +8,7 @@ export interface ButtonProps extends AriaButtonProps {
 
 const variantClasses: Record<NonNullable<ButtonProps["variant"]>, string> = {
   solid:
-    "bg-[var(--accent)] text-[var(--ink)] shadow-xs data-[hovered]:brightness-95 data-[pressed]:scale-[0.98]",
+    "bg-[var(--accent)] text-[var(--on-accent)] shadow-xs data-[hovered]:brightness-95 data-[pressed]:scale-[0.98]",
   surface:
     "bg-[var(--paper)] text-[var(--ink)] border border-[var(--line)] data-[hovered]:bg-[var(--frost)] data-[pressed]:scale-[0.98]",
   ghost:
