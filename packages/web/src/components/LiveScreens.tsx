@@ -12,15 +12,13 @@ import {
   statusOf,
   type CloudConnectionId,
   type DeviceInfo,
-  type MemoryItem,
   type ModelConnection,
   type PasskeyInfo,
 } from "@/lib/api";
 import { getActiveBot, getActiveSession } from "@/lib/store";
-import { getBotTheme, type BotThemeToken } from "@/lib/theme";
+import type { BotThemeToken } from "@/lib/theme";
 import { LineupBotPicker } from "./LineupBotPicker";
-import { MascotMoment, Stamp } from "./BotBits";
-import { ChromeIcon, type ChromeIconName } from "./Art";
+import { ChromeIcon } from "./Art";
 import { Identity } from "./Brand";
 import { Icon } from "./Icon";
 import { CopyButton } from "./CopyButton";
@@ -138,7 +136,7 @@ export function SignInPage() {
         {showNoPasskey ? (
           <p className="passkeyHint">
             No passkey has been added yet. Sign in with your setup or invite link below, then add
-            one in <b>Settings → Devices</b>.
+            one in <b>App settings → Sign-in &amp; security</b>.
           </p>
         ) : null}
         {checkFailed ? (
@@ -265,7 +263,8 @@ function CreateBotForm({ onDone }: { onDone?: () => void }) {
         })}
       </div>
       <p>
-        You can change this later in Settings → Model. The selected service receives task content.
+        You can change this later in <b>Bots → Model</b>. The selected service receives task
+        content.
       </p>
       {error ? (
         <p id="error" role="alert">
@@ -307,7 +306,7 @@ export function CreateBotScreen() {
     <>
       <p>
         Create another bot with its own name, colour, model connection and soul. It starts with
-        a sensible soul you can edit in Settings → Soul.
+        a sensible soul you can edit in <b>Bots → Identity</b>.
       </p>
       <CreateBotForm onDone={() => store.setToast("Creating your bot…")} />
     </>
@@ -1117,333 +1116,6 @@ export function DevicesScreen() {
   );
 }
 
-export function LiveThemeScreen() {
-  const state = useAppState();
-  const store = useAppStore();
-  const bot = getActiveBot(state);
-  const [name, setName] = useState(bot.name);
-  const [message, setMessage] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    setName(bot.name);
-  }, [bot.id, bot.name]);
-
-  async function saveName(): Promise<void> {
-    setBusy(true);
-    const ok = await store.renameBot(bot.id, name);
-    setBusy(false);
-    setMessage(ok ? "Bot name saved." : "Enter a name to save.");
-  }
-
-  return (
-    <>
-      <div className="preview">
-        <Stamp bot={bot} size={29} />
-        <h2>{bot.name}</h2>
-        <small>{bot.personality || "Assistant"}</small>
-      </div>
-      <label>
-        Bot name
-        <input
-          aria-label="Bot name"
-          value={name}
-          maxLength={60}
-          onChange={(event) => setName(event.target.value)}
-        />
-      </label>
-      {message ? <p role="status">{message}</p> : null}
-      <Button className="pill wide" onPress={() => void saveName()} isDisabled={busy}>
-        Save name
-      </Button>
-      <h3>Accent stamp</h3>
-      <p>
-        The accent and plush avatar follow this choice. Switch bots to see each bot’s own
-        character. The choice is saved in the Hub.
-      </p>
-      <LineupBotPicker
-        value={bot.theme}
-        onChange={(theme) => store.setTheme(bot.id, theme)}
-        ariaLabel={`Theme for ${bot.name}`}
-      />
-      <p>
-        Active accent: {getBotTheme(bot.theme).label}. Saved for {bot.name} across all chats.
-      </p>
-    </>
-  );
-}
-
-export function LiveSettingsTabs({ current }: { current: "soul" | "memory" | "model" | "theme" }) {
-  const store = useAppStore();
-  return (
-    <div className="tabs">
-      {(
-        [
-          { key: "soul", label: "Soul" },
-          { key: "memory", label: "Memory" },
-          { key: "model", label: "Model" },
-          { key: "theme", label: "Theme" },
-        ] as const
-      ).map((tab) => (
-        <button
-          type="button"
-          key={tab.key}
-          className={current === tab.key ? "active" : ""}
-          onClick={() => store.openSettingsSection(tab.key)}
-        >
-          {tab.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-export function LiveMemoryScreen() {
-  const state = useAppState();
-  const store = useAppStore();
-  const bot = getActiveBot(state);
-  const [text, setText] = useState("");
-  const [kind, setKind] = useState<"preference" | "fact" | "convention">("fact");
-  const [scope, setScope] = useState<"bot" | "global">("bot");
-  const [message, setMessage] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    store.loadMemories(bot.id);
-  }, [bot.id, store]);
-
-  const memories = state.memories
-    .filter((memory) => !memory.deleted || memory.ownerBotId === null || memory.ownerBotId === bot.id)
-    .slice()
-    .sort((a, b) => a.createdAt - b.createdAt);
-  const ownMemories = memories.filter(
-    (memory) => memory.scope !== "global" && memory.ownerBotId === bot.id,
-  );
-  const sharedMemories = memories.filter(
-    (memory) =>
-      memory.scope === "global" || (memory.scope !== "bot" && memory.ownerBotId === null),
-  );
-
-  async function add(): Promise<void> {
-    if (!text.trim()) return;
-    setBusy(true);
-    const error = await store.addMemory({ text, kind, scope });
-    setBusy(false);
-    if (error) setMessage(error);
-    else {
-      setText("");
-      setMessage("Memory saved.");
-    }
-  }
-
-  return (
-    <>
-      <LiveSettingsTabs current="memory" />
-      <button
-        type="button"
-        className="row"
-        role="switch"
-        aria-checked={bot.autoMemory}
-        onClick={() => store.setAutoMemory(bot.id, !bot.autoMemory)}
-      >
-        <span className="grow">
-          <b>Automatic memory</b>
-          <small>Save useful details for {bot.name}. Saved in the Hub.</small>
-        </span>
-        <span className="switch" />
-      </button>
-
-      <h3>Add a memory</h3>
-      <label>
-        Memory text
-        <textarea
-          maxLength={300}
-          aria-label="New memory text"
-          value={text}
-          placeholder="One short sentence"
-          onChange={(event) => setText(event.target.value)}
-        />
-      </label>
-      <div className="choices">
-        {(["preference", "fact", "convention"] as const).map((option) => (
-          <button
-            type="button"
-            key={option}
-            className={`pill${kind === option ? " primary" : ""}`}
-            aria-pressed={kind === option}
-            onClick={() => setKind(option)}
-          >
-            {option}
-          </button>
-        ))}
-      </div>
-      <div className="choices scopeChoices">
-        {(["bot", "global"] as const).map((option) => (
-          <button
-            type="button"
-            key={option}
-            className={`pill${scope === option ? " primary" : ""}`}
-            aria-pressed={scope === option}
-            onClick={() => setScope(option)}
-          >
-            {option === "bot" ? `Only ${bot.name}` : "Shared with all bots"}
-          </button>
-        ))}
-      </div>
-      {message ? <p role="status">{message}</p> : null}
-      <Button className="pill primary wide" onPress={() => void add()} isDisabled={busy}>
-        Save memory
-      </Button>
-
-      <h3>Memories for {bot.name}</h3>
-      <p className="sectionHint">Only {bot.name} sees these. Other bots cannot read them.</p>
-      {ownMemories.length === 0 ? (
-        <MascotMoment
-          bot={bot}
-          title="No saved memories yet."
-          body={`Save a preference or fact and ${bot.name} keeps it for later chats.`}
-        />
-      ) : null}
-      {ownMemories.map((memory) => (
-        <LiveMemoryRow key={memory.id} memory={memory} botName={bot.name} shared={false} />
-      ))}
-      <h3>Shared with all bots</h3>
-      <p className="sectionHint">Owner-wide memories every bot can read.</p>
-      {sharedMemories.length === 0 ? (
-        <p className="emptyHint">No shared memories yet.</p>
-      ) : null}
-      {sharedMemories.map((memory) => (
-        <LiveMemoryRow key={memory.id} memory={memory} botName={bot.name} shared />
-      ))}
-      <p>Deleted memories can be restored from their chat receipt or this list.</p>
-    </>
-  );
-}
-
-function LiveMemoryRow({
-  memory,
-  botName,
-  shared,
-}: {
-  memory: MemoryItem;
-  botName: string;
-  shared: boolean;
-}) {
-  const state = useAppState();
-  const store = useAppStore();
-  const owner = shared
-    ? "Shared with all bots"
-    : memory.ownerBotId === null
-      ? "Shared with all bots"
-      : (state.bots.find((bot) => bot.id === memory.ownerBotId)?.name ?? botName);
-  return (
-    <div className={`item${memory.deleted ? " deleted" : ""}`} key={memory.id}>
-      <small>
-        {shared ? (
-          <span className="sharedTag">Shared with all bots</span>
-        ) : (
-          `${owner} · `
-        )}
-        {memory.kind ?? "fact"}
-        {memory.deleted ? " · Removed" : ""}
-      </small>
-      <b>{memory.text}</b>
-      <div className="links">
-        {!memory.deleted ? (
-          <>
-            <button
-              type="button"
-              onClick={() => store.openScreen({ name: "memorySource", memoryId: memory.id })}
-            >
-              Source
-            </button>
-            <button
-              type="button"
-              onClick={() => store.openScreen({ name: "memoryEdit", memoryId: memory.id })}
-            >
-              Edit
-            </button>
-          </>
-        ) : null}
-        <button
-          type="button"
-          onClick={() =>
-            memory.deleted ? store.restoreMemory(memory.id) : store.deleteMemory(memory.id)
-          }
-        >
-          {memory.deleted ? "Restore" : "Delete"}
-        </button>
-      </div>
-    </div>
-  );
-}
-
-export function LiveMemorySourceScreen({ memoryId }: { memoryId: string }) {
-  const state = useAppState();
-  const memory = state.memories.find((candidate) => candidate.id === memoryId);
-  if (!memory) return null;
-  const session = memory.sourceSessionId
-    ? state.sessions.find((candidate) => candidate.id === memory.sourceSessionId)
-    : undefined;
-  return (
-    <>
-      <p>
-        {memory.ownerBotId === null
-          ? "Shared with all bots"
-          : `Saved for ${state.bots.find((bot) => bot.id === memory.ownerBotId)?.name ?? "this bot"}`}
-      </p>
-      <div className="item">
-        {session
-          ? `From the chat “${session.title}”.`
-          : memory.sourceSessionId
-            ? `From chat session ${memory.sourceSessionId}.`
-            : "No source chat was recorded."}
-      </div>
-    </>
-  );
-}
-
-export function LiveMemoryEditScreen({ memoryId }: { memoryId: string }) {
-  const state = useAppState();
-  const store = useAppStore();
-  const memory = state.memories.find((candidate) => candidate.id === memoryId);
-  const [text, setText] = useState(memory?.text ?? "");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  if (!memory) return null;
-  const memoryIdSafe = memory.id;
-  async function save(): Promise<void> {
-    setBusy(true);
-    const ok = await store.editMemory(memoryIdSafe, text);
-    setBusy(false);
-    if (ok) {
-      setError("");
-      store.backScreen();
-    } else {
-      setError("Enter a short memory without sensitive information.");
-    }
-  }
-  return (
-    <>
-      <p>{memory.ownerBotId === null ? "Shared with all bots" : "For this bot"}</p>
-      <textarea
-        maxLength={300}
-        aria-label="Memory text"
-        value={text}
-        onChange={(event) => setText(event.target.value)}
-      />
-      {error ? (
-        <p id="error" role="alert">
-          {error}
-        </p>
-      ) : null}
-      <Button className="pill primary wide" onPress={() => void save()} isDisabled={busy}>
-        Save changes
-      </Button>
-    </>
-  );
-}
-
 function tick(active: boolean) {
   return (
     <span className={active ? "tick" : "empty"}>
@@ -1458,70 +1130,6 @@ function isUsable(connection: ModelConnection): boolean {
     connection.apiStatus === "connected" ||
     connection.apiStatus === "key_stored" ||
     (!connection.apiStatus && connection.state !== "off" && connection.state !== "settings")
-  );
-}
-
-export function LiveModelScreen() {
-  const state = useAppState();
-  const store = useAppStore();
-  const bot = getActiveBot(state);
-  const noCloud = CLOUD_CONNECTION_IDS.every((id) => !isUsable(state.cloud[id]));
-
-  return (
-    <>
-      <LiveSettingsTabs current="model" />
-      <div className="modelHead">
-        <h3>Cloud connection</h3>
-        <span className="badge on">{bot.name}</span>
-      </div>
-      {noCloud ? (
-        <div className="notice">
-          No cloud connection is ready. Open one below to configure it, then choose it for{" "}
-          {bot.name}.
-        </div>
-      ) : null}
-      {CLOUD_CONNECTION_IDS.map((id) => {
-        const connection = state.cloud[id];
-        const selected = bot.modelSet !== false && bot.model === id;
-        const usable = isUsable(connection);
-        const sub = connection.model ?? connection.config?.modelId ?? "";
-        return (
-          <div className="row cloudRow" key={id}>
-            <button
-              type="button"
-              className="pick"
-              aria-pressed={selected}
-              aria-label={`Use ${connection.name} for ${bot.name}`}
-              onClick={() => {
-                if (usable) store.selectModel(bot.id, id);
-                else store.openScreen({ name: "cloud", connectionId: id });
-              }}
-            >
-              {tick(selected)}
-            </button>
-            <button
-              type="button"
-              className="inspect"
-              aria-label={`${connection.name}, ${statusOf(connection)}${sub ? ` · ${sub}` : ""}`}
-              onClick={() => store.openScreen({ name: "cloud", connectionId: id })}
-            >
-              <span className="grow">
-                <b>{connection.name}</b>
-                <small>
-                  {statusOf(connection)}
-                  {sub ? ` · ${sub}` : ""}
-                </small>
-              </span>
-              <Icon name="right" size={17} />
-            </button>
-          </div>
-        );
-      })}
-      <p>
-        The selected service receives task content. tinybots never falls back to another connection
-        automatically.
-      </p>
-    </>
   );
 }
 
@@ -1984,146 +1592,6 @@ export function LiveCloudScreen({ connectionId }: { connectionId: CloudConnectio
           Disconnect
         </Button>
       ) : null}
-    </>
-  );
-}
-
-function SettingsRowLive({
-  chrome,
-  title,
-  sub,
-  onPress,
-}: {
-  chrome: ChromeIconName;
-  title: string;
-  sub?: string;
-  onPress: () => void;
-}) {
-  return (
-    <button type="button" className="row" onClick={onPress}>
-      <ChromeIcon name={chrome} size={40} />
-      <span className="grow">
-        <b>{title}</b>
-        {sub ? <small>{sub}</small> : null}
-      </span>
-      <Icon name="right" size={17} />
-    </button>
-  );
-}
-
-export function LiveSettingsScreen() {
-  const state = useAppState();
-  const store = useAppStore();
-  const bot = getActiveBot(state);
-  const session = getActiveSession(state);
-  const theme = getBotTheme(bot.theme);
-  const model = state.cloud[bot.model];
-  return (
-    <>
-      <p>Manage {bot.name} and your computers.</p>
-      <SettingsRowLive
-        chrome="chat"
-        title="Soul"
-        sub={bot.personality.trim() || "Personality and instructions for this bot"}
-        onPress={() => store.openScreen({ name: "soul" })}
-      />
-      {state.memoriesAvailable !== false ? (
-        <SettingsRowLive
-          chrome="memory"
-          title="Memory"
-          sub={bot.autoMemory ? "Automatic memory on" : "Automatic memory off"}
-          onPress={() => store.openScreen({ name: "memory" })}
-        />
-      ) : null}
-      <SettingsRowLive
-        chrome="model"
-        title="Model"
-        sub={
-          bot.modelSet === false || !model
-            ? "No connection selected"
-            : `${statusOf(model)}${model.model ? ` · ${model.model}` : ""}`
-        }
-        onPress={() => store.openScreen({ name: "model" })}
-      />
-      <SettingsRowLive
-        chrome="usage"
-        title="Limits"
-        sub="Turns, per-run caps and routine guards"
-        onPress={() => store.openScreen({ name: "limits" })}
-      />
-      <SettingsRowLive
-        chrome="computers"
-        title="Computers"
-        sub={
-          state.machinesAvailable === false
-            ? "Unavailable on this server"
-            : `${state.machines.length} paired computers`
-        }
-        onPress={() => store.openScreen({ name: "computers" })}
-      />
-      <SettingsRowLive
-        chrome="connectors"
-        title="Connectors"
-        sub={`${state.connectors?.length ?? 0} configured`}
-        onPress={() => store.openScreen({ name: "connectors" })}
-      />
-      <SettingsRowLive
-        chrome="theme"
-        title="Theme"
-        sub={theme.label}
-        onPress={() => store.openScreen({ name: "theme" })}
-      />
-      <SettingsRowLive
-        chrome="settings"
-        title="Notifications"
-        sub="Approval alerts on this device"
-        onPress={() => store.openScreen({ name: "notifications" })}
-      />
-      <SettingsRowLive
-        chrome="routines"
-        title="Routines"
-        sub={`Scheduled tasks for ${bot.name}`}
-        onPress={() => store.openScreen({ name: "routines", botId: bot.id })}
-      />
-      <SettingsRowLive
-        chrome="usage"
-        title="Usage"
-        sub="Today, 7 days and 30 days of tokens"
-        onPress={() => store.openScreen({ name: "usage" })}
-      />
-      <SettingsRowLive
-        chrome="files"
-        title="Export data"
-        sub="Download chats, memories, routines, notes and bot settings"
-        onPress={() => store.openScreen({ name: "export" })}
-      />
-      <SettingsRowLive
-        chrome="chat"
-        title="Chat"
-        sub={`Rename or delete “${session.title}”`}
-        onPress={() => store.openScreen({ name: "session" })}
-      />
-      <SettingsRowLive
-        chrome="permissions"
-        title="Devices"
-        sub="Invite a device, remove one, or sign out"
-        onPress={() => store.openScreen({ name: "devices" })}
-      />
-      <SettingsRowLive
-        chrome="plus"
-        title="New bot"
-        sub="Create another bot with its own soul, colour and model"
-        onPress={() => store.openScreen({ name: "createBot" })}
-      />
-      <p>
-        Open source · No tinybots subscription. Your Cloudflare account stores your data. The
-        selected model service receives task content, including any screenshots used.
-      </p>
-      <p>
-        <a href="/THIRD_PARTY_NOTICES.md" target="_blank" rel="noreferrer">
-          Third-party notices and license texts
-        </a>
-      </p>
     </>
   );
 }

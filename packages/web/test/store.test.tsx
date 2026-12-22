@@ -555,14 +555,14 @@ describe("Milestone 1 Bots and App settings actions", () => {
     });
   });
 
-  it("keeps the legacy Bots root and settings sections working", () => {
+  it("keeps the header chat sheet and closes it back to chat", () => {
     const store = makeStore();
     store.openRoot({ name: "bots" });
     expect(store.getState().modalStack).toEqual([{ name: "bots" }]);
-    store.openSettingsSection("model", true);
-    expect(store.getState().modalStack).toEqual([
-      { name: "settings" },
-      { name: "model" },
+    store.openScreen({ name: "session" });
+    expect(store.getState().modalStack.map((screen) => screen.name)).toEqual([
+      "bots",
+      "session",
     ]);
     store.closeModal();
     expect(store.getState().modalStack).toEqual([]);

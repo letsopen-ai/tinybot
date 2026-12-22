@@ -321,8 +321,7 @@ export function Thread() {
       return;
     }
     const connection = recoveryConnection(blocked.reason);
-    store.openRoot({ name: "settings" });
-    store.openSettingsSection("model");
+    store.openBots("bot", bot.id, "model");
     if (connection) store.openScreen({ name: "cloud", connectionId: connection });
   }
 
@@ -440,14 +439,11 @@ export function Thread() {
       ) : session.blocked && issue ? (
         <div className="notice blocked" role="alert">
           <b>Nothing ran</b>{" "}
-          {noCloud ? "No cloud connection is configured. Set one up" : issue} in Settings → Model,
+          {noCloud ? "No cloud connection is configured. Set one up" : issue} in Bots → Model,
           then send again.
           <Button
             className="pill primary"
-            onPress={() => {
-              store.openRoot({ name: "settings" });
-              store.openSettingsSection("model");
-            }}
+            onPress={() => store.openBots("bot", bot.id, "model")}
           >
             Open Model
             <Icon name="right" size={15} />

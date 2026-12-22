@@ -9,7 +9,9 @@ import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import {
   CLOUD_CONNECTION_IDS,
+  canUseMachine,
   computersForBot,
+  hasCliAccess,
   machineToolSummary,
   modelLabelForBot,
   statusOf,
@@ -213,6 +215,9 @@ function IdentityPage({ bot }: { bot: Bot }) {
 function ModelPage({ bot }: { bot: Bot }) {
   const state = useAppState();
   const store = useAppStore();
+  const cliComputers = state.machines.filter(
+    (machine) => canUseMachine(machine, bot.id) && machine.online && hasCliAccess(machine),
+  );
 
   function pick(id: CloudConnectionId, usable: boolean): void {
     if (usable) {
@@ -265,6 +270,23 @@ function ModelPage({ bot }: { bot: Bot }) {
           );
         })}
       </div>
+
+      {cliComputers.length > 0 ? (
+        <button
+          type="button"
+          className="botPageSwitchRow"
+          role="switch"
+          aria-checked={bot.delegateToCodex}
+          aria-label="Delegate to Codex"
+          onClick={() => store.setDelegateToCodex(bot.id, !bot.delegateToCodex)}
+        >
+          <span className="grow">
+            <b>Delegate to Codex</b>
+            <small>On {cliComputers.map((machine) => machine.name).join(", ")}</small>
+          </span>
+          <span className="switch" aria-hidden="true" />
+        </button>
+      ) : null}
 
       <div className="botPageActions">
         <Button className="pill" onPress={() => store.openAppSettings("providers")}>

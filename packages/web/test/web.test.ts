@@ -175,6 +175,69 @@ describe("@tinybots/web Milestone 1 screen contracts", () => {
     ]);
   });
 
+  it("drops the legacy Settings hub routes from the modal host", () => {
+    const modalHost = readFileSync(
+      resolve(import.meta.dirname, "../src/components/ModalHost.tsx"),
+      "utf8",
+    );
+    for (const route of [
+      "settings",
+      "soul",
+      "memory",
+      "model",
+      "theme",
+      "limits",
+      "connectors",
+      "computers",
+      "memorySource",
+      "memoryEdit",
+      "notifications",
+      "export",
+      "routines",
+    ]) {
+      expect(modalHost).not.toContain(`name: "${route}"`);
+    }
+  });
+
+  it("keeps the Milestone 1 UI copy free of prototype and placeholder labels", () => {
+    for (const file of [
+      "components/BotsPanel.tsx",
+      "components/bots/BotPages.tsx",
+      "components/bots/SharedMemoryScreen.tsx",
+      "components/AppSettingsPanel.tsx",
+      "components/MachinePicker.tsx",
+      "components/Header.tsx",
+      "components/Sidebar.tsx",
+      "components/MobileTabs.tsx",
+    ]) {
+      const source = readFileSync(resolve(import.meta.dirname, "../src", file), "utf8");
+      for (const text of [
+        "No pinned computer",
+        "prototype",
+        "Prototype",
+        "mock",
+        "Mock",
+        "lorem",
+        "Demo only",
+        "TODO",
+        "FIXME",
+      ]) {
+        expect(source, `${file} contains ${text}`).not.toContain(text);
+      }
+    }
+  });
+
+  it("keeps the Milestone 1 CSS solid: no gradients, color-mix, backdrop-filter or translucent fills", () => {
+    const css = readFileSync(resolve(import.meta.dirname, "../src/index.css"), "utf8");
+    const milestoneStart = css.indexOf("/* Milestone 1 — Bots and App settings foundation.");
+    expect(milestoneStart).toBeGreaterThan(0);
+    const rules = css.slice(milestoneStart).replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(rules).not.toContain("gradient");
+    expect(rules).not.toContain("color-mix");
+    expect(rules).not.toContain("backdrop-filter");
+    expect(rules).not.toMatch(/rgba\(/);
+  });
+
   it("ships the dedicated Bots chrome icon in both tones", () => {
     for (const tone of ["chrome-light", "chrome-dark"]) {
       const file = readFileSync(

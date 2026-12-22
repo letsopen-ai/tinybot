@@ -2124,8 +2124,11 @@ export function createLiveStore(
     window.history.replaceState({}, "", window.location.pathname);
     setState((draft) => {
       draft.modalStack = connectorId
-        ? [{ name: "connectors" }, { name: "connector", connectorId }]
-        : [{ name: "connectors" }];
+        ? [
+            { name: "appSettings", page: "connectors" },
+            { name: "connector", connectorId },
+          ]
+        : [{ name: "appSettings", page: "connectors" }];
     });
     updateToast(message);
   }
@@ -2711,10 +2714,14 @@ export function createLiveStore(
         draft.modalNotice = "";
       });
       if (screen.name === "devices") void loadDevices();
-      if (screen.name === "connectors" || screen.name === "connector") void loadConnectors();
-      if (screen.name === "computers" || screen.name === "botComputers") void loadMachines();
-      if (screen.name === "memory") void loadMemories();
-      if (screen.name === "routines") void loadRoutines(screen.botId);
+      if (screen.name === "connector") void loadConnectors();
+      if (screen.name === "appSettings") {
+        if (screen.page === "connectors") void loadConnectors();
+        if (screen.page === "computers") void loadMachines();
+        if (screen.page === "security") void loadDevices();
+        if (screen.page === "usage") void loadUsage();
+      }
+      if (screen.name === "botComputers") void loadMachines();
       if (screen.name === "usage") void loadUsage();
     },
 
@@ -2726,9 +2733,13 @@ export function createLiveStore(
         draft.modalNotice = "";
       });
       if (screen.name === "devices") void loadDevices();
-      if (screen.name === "connectors" || screen.name === "connector") void loadConnectors();
-      if (screen.name === "computers") void loadMachines();
-      if (screen.name === "routines") void loadRoutines(screen.botId);
+      if (screen.name === "connector") void loadConnectors();
+      if (screen.name === "appSettings") {
+        if (screen.page === "connectors") void loadConnectors();
+        if (screen.page === "computers") void loadMachines();
+        if (screen.page === "security") void loadDevices();
+        if (screen.page === "usage") void loadUsage();
+      }
       if (screen.name === "usage") void loadUsage();
     },
 
@@ -2798,8 +2809,7 @@ export function createLiveStore(
         draft.modalNotice = "";
       });
       if (screen.name === "devices") void loadDevices();
-      if (screen.name === "connectors" || screen.name === "connector") void loadConnectors();
-      if (screen.name === "routines") void loadRoutines(screen.botId);
+      if (screen.name === "connector") void loadConnectors();
       if (screen.name === "usage") void loadUsage();
     },
 
@@ -2819,29 +2829,6 @@ export function createLiveStore(
       });
     },
 
-    openSettingsSection(section, root = false) {
-      setState((draft) => {
-        if (root) {
-          draft.modalStack = [{ name: "settings" }, { name: section }];
-        } else {
-          const top = draft.modalStack.at(-1);
-          if (
-            top &&
-            (top.name === "soul" ||
-              top.name === "memory" ||
-              top.name === "model" ||
-              top.name === "theme")
-          ) {
-            draft.modalStack = [...draft.modalStack.slice(0, -1), { name: section }];
-          } else {
-            draft.modalStack = [...draft.modalStack, { name: section }];
-          }
-        }
-        draft.modalNotice = "";
-      });
-      if (section === "memory") void loadMemories();
-    },
-
     openBotComputers(botId) {
       const targetId = botId ?? state.activeBotId;
       if (!state.bots.some((bot) => bot.id === targetId)) return;
@@ -2857,12 +2844,9 @@ export function createLiveStore(
     openMachineFromComputers(machineId) {
       setState((draft) => {
         clearConnectedPairing(draft);
-        const top = draft.modalStack.at(-1);
-        if (top?.name === "computers") {
-          draft.modalStack = [...draft.modalStack, { name: "machine", machineId }];
-        } else {
-          draft.modalStack = [{ name: "computers" }, { name: "machine", machineId }];
-        }
+        // The machine detail sits on top of App settings → Computers, so Back
+        // returns to the computer list it was opened from.
+        draft.modalStack = [...draft.modalStack, { name: "machine", machineId }];
         draft.modalNotice = "";
       });
     },

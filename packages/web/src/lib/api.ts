@@ -222,38 +222,25 @@ export type AppSettingsPage =
   | "export";
 
 export type Screen =
-  /** Legacy Bots sheet, kept until the M1 shell entry points land. */
+  /** Header bot/session sheet: chat switching, not settings. */
   | { name: "bots" }
   | { name: "bots"; view: BotsView; botId?: string; page?: BotSettingsPage }
   | { name: "appSettings"; page: AppSettingsPage }
-  | { name: "computers" }
   | { name: "botComputers"; botId: string }
   | { name: "machine"; machineId: string }
   | { name: "machineNotes"; machineId: string }
   | { name: "manageAccess"; machineId: string }
-  | { name: "settings" }
-  | { name: "soul" }
-  | { name: "memory" }
-  | { name: "model" }
-  | { name: "theme" }
-  | { name: "connectors" }
   | { name: "connector"; connectorId: string }
   | { name: "cloud"; connectionId: CloudConnectionId }
   | { name: "chatgptSignIn" }
   | { name: "customReplace" }
-  | { name: "memorySource"; memoryId: string }
-  | { name: "memoryEdit"; memoryId: string }
   | { name: "pair" }
   | { name: "approval" }
   | { name: "createBot" }
   | { name: "session" }
   | { name: "devices" }
-  | { name: "notifications" }
-  | { name: "limits" }
-  | { name: "routines"; botId?: string }
   | { name: "routineEdit"; botId: string; routineId?: string }
-  | { name: "usage" }
-  | { name: "export" };
+  | { name: "usage" };
 
 export interface PairingMachineSummary {
   id: string;

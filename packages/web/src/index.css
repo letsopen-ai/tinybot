@@ -129,7 +129,6 @@ main,
   min-height: 0;
 }
 .identity,
-.allComputers,
 .botInfo,
 .session,
 .accessLine,
@@ -152,10 +151,7 @@ nav button,
 .choices,
 .computerIcons,
 .computerIcon,
-.pinStatus,
-.cloudRow,
-.inspect,
-.pick {
+.pinStatus {
   display: flex;
   align-items: center;
 }
@@ -463,19 +459,6 @@ nav button,
 }
 .pinStatus b {
   color: var(--ink);
-}
-.allComputers {
-  background: var(--paper);
-  border-radius: 22px;
-  padding: 16px;
-  gap: 10px;
-  text-align: left;
-  margin-top: auto;
-  flex: none;
-  width: 100%;
-}
-.allComputers small {
-  font-size: 12px;
 }
 .badge {
   font-size: 12px;
@@ -1577,51 +1560,14 @@ button.active:hover {
   display: flex;
   align-items: center;
 }
-.modelHead,
-.demoNote,
-.inspect,
-.pick {
+.demoNote {
   display: flex;
   align-items: center;
   gap: 10px;
 }
-.modelHead {
-  justify-content: space-between;
-}
-.content .modelHead h3 {
-  margin: 0;
-}
 .demoNote {
   gap: 6px;
   margin: 5px 0 14px;
-}
-.cloudRow {
-  gap: 0;
-  padding: 0;
-  overflow: hidden;
-}
-.pick {
-  justify-content: center;
-  align-self: stretch;
-  width: 55px;
-  flex: none;
-  border-radius: 19px;
-}
-.inspect {
-  flex: 1;
-  min-width: 0;
-  text-align: left;
-  padding: 12px 16px 12px 0;
-  border-radius: 14px;
-}
-.inspect:hover {
-  background: var(--frost);
-}
-.cloudRow .pick:hover {
-  background: var(--frost);
-}
-.cloudRow:has([aria-pressed="true"]) {
-  border-color: var(--accent);
 }
 .cloudDetail .modalHead h2 {
   font-size: 22px;
@@ -1690,14 +1636,6 @@ button.active:hover {
   background: var(--accent);
   color: var(--on-accent, var(--ink));
 }
-.swatch {
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  border: 1px solid rgb(29 34 40 / 25%);
-  display: inline-block;
-  flex: none;
-}
 .code {
   font-size: 38px;
   letter-spacing: 3px;
@@ -1754,14 +1692,6 @@ input[type="checkbox"] {
   .gear {
     padding: 0;
     width: 43px;
-  }
-  .allComputers {
-    padding: 13px;
-    gap: 8px;
-  }
-  .allComputers .tile {
-    width: 36px;
-    height: 36px;
   }
 }
 
@@ -1937,21 +1867,6 @@ input[type="checkbox"] {
   .content {
     padding: 0 18px calc(24px + env(safe-area-inset-bottom, 0px));
   }
-  .soulPreview {
-    padding: 12px;
-  }
-  .soulPreview .stamp {
-    width: 56px;
-    height: 56px;
-    margin-bottom: 6px;
-    border-radius: 18px;
-  }
-  .soulPreview h2 {
-    font-size: 1.3em;
-  }
-  .content label textarea.soulEditor {
-    min-height: 96px;
-  }
   .tabs button {
     padding: 0 10px;
     font-size: 12px;
@@ -1963,17 +1878,6 @@ input[type="checkbox"] {
   .row {
     gap: 10px;
     font-size: 14px;
-  }
-  .cloudRow {
-    padding: 0;
-    gap: 0;
-  }
-  .pick {
-    width: 48px;
-  }
-  .inspect {
-    padding: 11px 13px 11px 0;
-    gap: 6px;
   }
   .cloudDetail .modalHead h2 {
     font-size: 19px;
@@ -2118,32 +2022,6 @@ body {
 /* Blossom uses her bright pink companion on the dark activity card. */
 .appRoot[data-theme="blossom"] .activity {
   --accent: var(--accent-bright);
-}
-.newBot {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  background: color-mix(in srgb, var(--accent) 12%, white);
-  border-radius: 18px;
-  padding: 10px 12px;
-  margin-bottom: 10px;
-  text-align: left;
-  font-size: 14px;
-  font-weight: 750;
-}
-.newBot.routinesEntry {
-  background: var(--paper);
-}
-.newBot .chromeIcon,
-.allComputers .chromeIcon {
-  width: 38px;
-  height: 38px;
-}
-.newBot .tile {
-  width: 34px;
-  height: 34px;
-  background: white;
 }
 .newSession {
   color: var(--secondary);
@@ -2301,9 +2179,6 @@ body {
   height: auto;
   min-height: 40px;
   padding: 8px 14px;
-}
-.scopeChoices {
-  margin-top: 8px;
 }
 .offlineNotice {
   margin: 0 auto 14px;
@@ -2764,12 +2639,6 @@ ol.mdList {
 .session[aria-current="true"] .routineMark {
   background: var(--frost);
 }
-.routinesEntry {
-  margin-bottom: 10px;
-}
-.routinesEntry .grow {
-  font-weight: 750;
-}
 .usageNotices {
   display: flex;
   flex-direction: column;
@@ -2968,16 +2837,6 @@ ol.mdList {
 }
 .exportContents p {
   margin: 8px 0 0;
-}
-@media (max-width: 1020px) {
-  .routinesHeader .icon-label,
-  .routinesHeader span {
-    display: none;
-  }
-  .routinesHeader {
-    padding: 0;
-    width: 43px;
-  }
 }
 @media (max-width: 800px) {
   .usageTokenGrid dd {
@@ -3245,51 +3104,6 @@ ol.mdList {
 .content .row:disabled {
   opacity: 0.62;
 }
-
-/* Per-bot soul editor and separated bot / shared memory sections. */
-.charCount {
-  display: block;
-  margin: 4px 2px 0;
-  font-size: 12px;
-  color: var(--secondary);
-  font-weight: 600;
-}
-.soulPreview {
-  margin-bottom: 6px;
-}
-.content label textarea.soulEditor {
-  min-height: 112px;
-  line-height: 1.55;
-  resize: vertical;
-}
-.sectionHint {
-  margin: -6px 0 10px;
-  font-size: 13px;
-  line-height: 1.45;
-  color: var(--secondary);
-  font-weight: 550;
-}
-.emptyHint {
-  margin: 0 0 10px;
-  padding: 13px 15px;
-  border-radius: 16px;
-  background: var(--frost);
-  color: var(--secondary);
-  font-size: 13px;
-  font-weight: 600;
-}
-.sharedTag {
-  display: inline-block;
-  margin-right: 6px;
-  padding: 1px 7px;
-  border-radius: 100px;
-  background: var(--tint);
-  color: var(--ink);
-  font-size: 11px;
-  font-weight: 750;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
-}
 .approvalArgs.soulProposal {
   background: var(--tint);
   font-family: inherit;
@@ -3399,28 +3213,6 @@ ol.mdList {
   font-size: 12px;
   line-height: 1.45;
   overflow-wrap: anywhere;
-}
-
-.pairCodeCard {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  margin-top: 12px;
-}
-.pairCodeRow {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 12px;
-}
-.pairCodeValue {
-  font-size: 38px;
-  font-weight: 800;
-  letter-spacing: 3px;
-  line-height: 1.1;
-  font-variant-numeric: tabular-nums;
 }
 
 .pairLinkItem .pairLinkExpiry {
@@ -3675,16 +3467,8 @@ ol.mdList {
   .deviceCodeCard {
     padding: 15px;
   }
-  .deviceCodeCode,
   .deviceCode {
     font-size: 30px;
-  }
-  .pairCodeValue {
-    font-size: 32px;
-    letter-spacing: 2px;
-  }
-  .pairCodeRow {
-    gap: 9px;
   }
   .modelPicker {
     padding: 13px;
@@ -4303,13 +4087,6 @@ ol.mdList {
     border-color: var(--line);
     color: var(--secondary);
   }
-  .newBot {
-    background: color-mix(in srgb, var(--accent) 18%, var(--paper));
-    color: var(--ink);
-  }
-  .newBot .tile {
-    background: var(--paper);
-  }
   .saved button,
   .links button {
     background: var(--paper);
@@ -4394,9 +4171,6 @@ ol.mdList {
   #shortname {
     background: var(--frost);
     color: var(--ink);
-  }
-  .soulPreview {
-    background: var(--frost);
   }
   .lineupPicker {
     --lineup-paper: #151b20;
@@ -4717,47 +4491,9 @@ ol.mdList {
   text-transform: uppercase;
   color: var(--tiny-grey);
 }
-.botsPageRows {
-  display: grid;
-  gap: 6px;
-  margin: 0;
-}
-.botsPageRows > div {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  background: var(--frost);
-  border-radius: 13px;
-  padding: 10px 13px;
-}
-.botsPageRows dt {
-  font-size: 12.5px;
-  font-weight: 750;
-  color: var(--secondary);
-}
-.botsPageRows dd {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 750;
-}
 .botsEmpty {
   font-size: 13px;
   color: var(--secondary);
-}
-.botsMemoryList {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 6px;
-}
-.botsMemoryList li {
-  background: var(--frost);
-  border-radius: 13px;
-  padding: 10px 13px;
-  font-size: 13px;
-  line-height: 1.4;
 }
 .appSettingsGroupLabel {
   font-size: 10px;
@@ -4800,22 +4536,6 @@ ol.mdList {
   overflow: auto;
   padding: 20px 22px 26px;
   background: var(--paper);
-}
-.appSettingsPlaceholder {
-  display: grid;
-  place-items: center;
-  align-content: center;
-  gap: 10px;
-  height: 100%;
-  min-height: 220px;
-  background: var(--frost);
-  border: 1px dashed var(--line);
-  border-radius: 22px;
-  text-align: center;
-}
-.appSettingsPlaceholder b {
-  font-size: 15px;
-  font-weight: 800;
 }
 @media (max-width: 760px) {
   .settingsPanelModal {

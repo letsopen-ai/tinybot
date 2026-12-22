@@ -8,7 +8,7 @@ import {
   GROUPS,
   machineToolSummary,
 } from "@/lib/api";
-import { getActiveBot, getBot, getBotComputers } from "@/lib/store";
+import { getActiveBot, getActiveSession, getBot, getBotComputers } from "@/lib/store";
 import { BotCard } from "../BotCard";
 import { ChromeIcon, type ChromeIconName } from "../Art";
 import { MascotMoment, Stamp, UsageMarks } from "../BotBits";
@@ -19,6 +19,7 @@ import { CopyButton } from "../CopyButton";
 export function BotsSheetBody() {
   const state = useAppState();
   const store = useAppStore();
+  const session = getActiveSession(state);
   return (
     <>
       <div className="sheetCards">
@@ -26,6 +27,18 @@ export function BotsSheetBody() {
           <BotCard key={bot.id} bot={bot} />
         ))}
       </div>
+      <button
+        type="button"
+        className="row"
+        onClick={() => store.openScreen({ name: "session" })}
+      >
+        <ChromeIcon name="chat" size={40} />
+        <span className="grow">
+          <b>Chat settings</b>
+          <small>{session.title}</small>
+        </span>
+        <Icon name="right" size={17} />
+      </button>
       {state.mode === "live" ? (
         <Button className="pill primary wide" onPress={() => store.openScreen({ name: "createBot" })}>
           <ChromeIcon name="plus" size={24} />
@@ -148,7 +161,7 @@ export function ConnectionsScreen({ forBotId }: { forBotId?: string }) {
       ) : null}
 
       {bot ? (
-        <Button className="pill wide" onPress={() => store.openRoot({ name: "computers" })}>
+        <Button className="pill wide" onPress={() => store.openAppSettings("computers")}>
           All computers
           <Icon name="right" size={16} />
         </Button>
