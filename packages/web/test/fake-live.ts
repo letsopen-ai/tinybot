@@ -399,6 +399,8 @@ export class FakeLiveServer implements LiveTransport {
     replyChunks: ["Hello", " from the Hub."],
     nextBlocked: null as ApiBlocked | null,
     failSend: false,
+    /** Delays the response (and the echo) so tests can inspect the pending state. */
+    sendWait: null as Promise<void> | null,
     tokenExpired: false,
     finishBeforeResponse: null as { status: "done" | "failed" | "stopped"; text: string } | null,
     connectorTestError: null as string | null,
@@ -686,6 +688,7 @@ export class FakeLiveServer implements LiveTransport {
   ): Promise<ApiSendResult> {
     this.record("sendMessage", botId, sessionId, body);
     this.requireAuth();
+    if (this.config.sendWait) await this.config.sendWait;
     if (this.config.failSend) {
       throw new LiveApiError(0, "network_error", "Network error. Check your connection.");
     }

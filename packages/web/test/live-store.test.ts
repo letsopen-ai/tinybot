@@ -814,3 +814,164 @@ describe("live store Milestone 1 Bots and App settings actions", () => {
     });
   });
 });
+
+describe("live store: atomic send", () => {
+  it("shows the sent message and clears the draft before the Hub responds", async () => {
+    const { server } = serverWithBot();
+    server.config.autoReply = false;
+    let releaseSend!: () => void;
+    server.config.sendWait = new Promise<void>((resolve) => {
+      releaseSend = resolve;
+    });
+    const store = await liveStore(server);
+    store.setDraft("sess_1", "Ship it today");
+
+    store.sendMessage("Ship it today", "sess_1");
+
+    // No await happened yet: the composer is empty and the bubble is there.
+    const pending = store.getState().sessions[0]!;
+    expect(pending.draft).toBe("");
+    expect(pending.sending).toBe(true);
+    expect(pending.messages).toHaveLength(1);
+    expect(pending.messages[0]).toMatchObject({ role: "user", text: "Ship it today" });
+    const sendCall = server.calls.find((call) => call.method === "sendMessage")!;
+    const clientId = (sendCall.args[2] as { clientId?: string }).clientId;
+    expect(clientId).toBeTruthy();
+    expect(pending.messages[0]!.id).toBe(clientId);
+
+    releaseSend();
+    await waitFor(() => store.getState().sessions[0]?.sending === false);
+
+    // The echo and the acceptance response reconcile onto the same bubble.
+    const settled = store.getState().sessions[0]!;
+    expect(settled.messages).toHaveLength(1);
+    expect(settled.messages[0]).toMatchObject({ id: clientId, role: "user", text: "Ship it today" });
+    expect(settled.messages[0]!.runId).toBeTruthy();
+    expect(settled.draft).toBe("");
+  });
+
+  it("sends once when Enter is pressed twice before the Hub responds", async () => {
+    const { server } = serverWithBot();
+    server.config.autoReply = false;
+    let releaseSend!: () => void;
+    server.config.sendWait = new Promise<void>((resolve) => {
+      releaseSend = resolve;
+    });
+    const store = await liveStore(server);
+    store.setDraft("sess_1", "Only once");
+
+    store.sendMessage("Only once", "sess_1");
+    store.sendMessage("Only once", "sess_1");
+    store.sendMessage("Only once", "sess_1");
+
+    expect(store.getState().sessions[0]?.messages).toHaveLength(1);
+    releaseSend();
+    await waitFor(() => store.getState().sessions[0]?.sending === false);
+    expect(server.calls.filter((call) => call.method === "sendMessage")).toHaveLength(1);
+    expect(store.getState().sessions[0]?.messages).toHaveLength(1);
+  });
+
+  it("restores a failed send and drops the optimistic bubble", async () => {
+    const { server } = serverWithBot();
+    server.config.failSend = true;
+    const store = await liveStore(server);
+    store.setDraft("sess_1", "Please keep me");
+
+    store.sendMessage("Please keep me", "sess_1");
+    expect(store.getState().sessions[0]?.messages).toHaveLength(1);
+
+    await waitFor(() => store.getState().sessions[0]?.sending === false);
+    const session = store.getState().sessions[0]!;
+    expect(session.messages).toHaveLength(0);
+    expect(session.draft).toBe("Please keep me");
+    expect(store.getState().toast).toContain("Network error");
+  });
+
+  it("does not overwrite a draft typed while a failing send is in flight", async () => {
+    const { server } = serverWithBot();
+    server.config.failSend = true;
+    let releaseSend!: () => void;
+    server.config.sendWait = new Promise<void>((resolve) => {
+      releaseSend = resolve;
+    });
+    const store = await liveStore(server);
+
+    store.sendMessage("First message", "sess_1");
+    store.setDraft("sess_1", "Second message");
+    releaseSend();
+
+    await waitFor(() => store.getState().sessions[0]?.sending === false);
+    const session = store.getState().sessions[0]!;
+    expect(session.draft).toBe("Second message");
+    expect(session.messages).toHaveLength(0);
+  });
+
+  it("keeps the optimistic message when history loads during an in-flight send", async () => {
+    const { server, session } = serverWithBot();
+    server.config.autoReply = false;
+    // A newer chat owns the initial history load for bot_1, so sess_1 stays unloaded.
+    server.sessions.set("bot_1", [
+      session,
+      { id: "sess_0", botId: "bot_1", title: "Newest", lastOpenedAt: 2, createdAt: 2, updatedAt: 2 },
+    ]);
+    server.messages.set("sess_0", []);
+    let releaseSend!: () => void;
+    server.config.sendWait = new Promise<void>((resolve) => {
+      releaseSend = resolve;
+    });
+    const store = await liveStore(server);
+    expect(store.getState().sessions.find((item) => item.id === session.id)?.loaded).toBe(false);
+
+    store.sendMessage("Race message", session.id);
+    // Selecting the session starts its history load while the send is pending.
+    store.selectSession(session.id);
+    await waitFor(
+      () => store.getState().sessions.find((item) => item.id === session.id)?.loaded === true,
+    );
+    const loading = store.getState().sessions.find((item) => item.id === session.id)!;
+    expect(loading.sending).toBe(true);
+    expect(loading.messages.filter((message) => message.text === "Race message")).toHaveLength(1);
+
+    releaseSend();
+    await waitFor(
+      () => store.getState().sessions.find((item) => item.id === session.id)?.sending === false,
+    );
+    const settled = store.getState().sessions.find((item) => item.id === session.id)!;
+    expect(settled.messages.filter((message) => message.text === "Race message")).toHaveLength(1);
+  });
+
+  it("keeps another session's draft when a send settles after switching", async () => {
+    const { server, session } = serverWithBot();
+    server.config.autoReply = false;
+    const other = {
+      id: "sess_2",
+      botId: "bot_1",
+      title: "Second chat",
+      lastOpenedAt: 2,
+      createdAt: 2,
+      updatedAt: 2,
+    };
+    server.sessions.set("bot_1", [session, other]);
+    server.messages.set("sess_2", []);
+    let releaseSend!: () => void;
+    server.config.sendWait = new Promise<void>((resolve) => {
+      releaseSend = resolve;
+    });
+    const store = await liveStore(server);
+
+    store.sendMessage("Hello from the first chat", session.id);
+    store.setDraft("sess_2", "typed in the second chat");
+    store.selectSession("sess_2");
+    releaseSend();
+    await waitFor(
+      () => store.getState().sessions.find((item) => item.id === session.id)?.sending === false,
+    );
+
+    const state = store.getState();
+    const sending = state.sessions.find((item) => item.id === session.id)!;
+    const second = state.sessions.find((item) => item.id === "sess_2")!;
+    expect(sending.draft).toBe("");
+    expect(sending.messages.filter((message) => message.role === "user")).toHaveLength(1);
+    expect(second.draft).toBe("typed in the second chat");
+  });
+});

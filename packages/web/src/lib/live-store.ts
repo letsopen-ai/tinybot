@@ -85,6 +85,12 @@ export interface LiveStoreOptions {
   storage?: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null;
 }
 
+interface PendingSend {
+  clientId: string;
+  text: string;
+  createdAt: number;
+}
+
 // Kept from the pre-rebrand build so unsent drafts survive the upgrade. This is
 // a local browser key, not a brand surface.
 const DRAFTS_KEY = "tinybot.drafts.v1";
@@ -627,6 +633,20 @@ function upsertMessage(session: Session, message: Message): void {
   }
 }
 
+/**
+ * Removes the optimistic bubble for a client id unless the Hub already echoed
+ * it. A run id or outcome means the message is server truth now, so it stays
+ * even when the HTTP response was lost.
+ */
+function discardOptimisticMessage(session: Session, clientId: string): boolean {
+  const index = session.messages.findIndex((message) => message.id === clientId);
+  if (index === -1) return false;
+  const message = session.messages[index];
+  if (message?.runId || message?.outcome) return false;
+  session.messages.splice(index, 1);
+  return true;
+}
+
 function upsertApproval(session: Session, approval: ApiApproval): void {
   const list = session.approvals ?? (session.approvals = []);
   const index = list.findIndex((candidate) => candidate.id === approval.id);
@@ -810,6 +830,10 @@ export function createLiveStore(
   const cursorByBot = new Map<string, number>();
   const includedSeqBySession = new Map<string, number>();
   const finishedRunIds = new Set<string>();
+  // One in-flight send per session, keyed by session id. The entry keeps the
+  // optimistic message visible across a history refresh and rejects a second
+  // submit while the first round trip is still open.
+  const pendingSends = new Map<string, PendingSend>();
   const streamClosers = new Map<string, () => void>();
   const streamStatusByBot = new Map<string, "connecting" | "open" | "closed">();
   let hadOpenStream = false;
@@ -914,6 +938,18 @@ export function createLiveStore(
     delete session.blockedResult;
     session.loaded = true;
     session.sending = false;
+    const pending = pendingSends.get(session.id);
+    if (pending && !session.messages.some((message) => message.id === pending.clientId)) {
+      // A history refresh can land while a send is still in flight; keep the
+      // optimistic bubble and the sending state until the round trip settles.
+      session.messages.push({
+        id: pending.clientId,
+        role: "user",
+        text: pending.text,
+        createdAt: pending.createdAt,
+      });
+    }
+    session.sending = pending !== undefined;
     const receipts = (history.memoryReceipts ?? []).map((receipt, index) =>
       memoryReceiptFromHistory(receipt, index, session),
     );
@@ -2149,6 +2185,7 @@ export function createLiveStore(
     sentText: string,
     clientId: string,
   ): void {
+    let restoreDraft: string | null = null;
     setState((draft) => {
       const session = ensureSession(draft, botId, sessionId);
       const bot = draft.bots.find((candidate) => candidate.id === botId);
@@ -2157,14 +2194,17 @@ export function createLiveStore(
         session.blocked = false;
         delete session.blockedResult;
         const message = mapApiMessage(result.message);
-        if (!result.message.id) message.id = clientId;
+        if (!message.id) message.id = clientId;
+        // The optimistic bubble already holds the client id. A Hub that
+        // echoes a different id must not leave both behind.
+        if (message.id !== clientId) discardOptimisticMessage(session, clientId);
         upsertMessage(session, message);
         if (session.title === "New chat") {
           const title = sentText.replace(/\s+/g, " ").trim().slice(0, 60);
           if (title) session.title = title;
         }
-        session.draft = "";
-        setDraftValue(sessionId, "");
+        // The composer was cleared when the send started; do not clear it
+        // again here or a draft typed during the round trip would be lost.
         if (!finishedRunIds.has(result.run.id)) {
           session.streamRunId = result.run.id;
           if (bot) bot.run = mapApiRun(result.run, bot.run);
@@ -2172,26 +2212,55 @@ export function createLiveStore(
       } else {
         session.blocked = true;
         session.blockedResult = result.blocked;
-        if (result.draft !== undefined) {
-          session.draft = result.draft;
-          setDraftValue(sessionId, result.draft);
+        discardOptimisticMessage(session, clientId);
+        // Restore the refused text only when the composer is still empty.
+        const restored = result.draft ?? sentText;
+        if (!session.draft && restored) {
+          session.draft = restored;
+          restoreDraft = restored;
         }
         if (result.blocked.reason === "bot_busy" && result.blocked.activeRun && bot) {
           bot.run = mapApiRun(result.blocked.activeRun, bot.run);
         }
       }
     });
+    if (restoreDraft !== null) setDraftValue(sessionId, restoreDraft);
   }
 
   async function sendToSession(botId: string, sessionId: string, rawText: string): Promise<void> {
     const text = rawText.trim();
     if (!text) return;
     if (state.auth === "signin") return;
+    if (pendingSends.has(sessionId)) return;
     const clientId = randomId();
+    const createdAt = now();
+    pendingSends.set(sessionId, { clientId, text, createdAt });
+    // Atomic send: the thread entry and the cleared composer are one state
+    // update, so nothing on screen waits for the Hub round trip. The Hub uses
+    // the client id as the message id, so its echo and the acceptance response
+    // reconcile onto this bubble instead of adding a duplicate.
     setState((draft) => {
       const session = ensureSession(draft, botId, sessionId);
       session.sending = true;
+      if (!session.messages.some((message) => message.id === clientId)) {
+        session.messages.push({ id: clientId, role: "user", text, createdAt });
+      }
+      session.draft = "";
+      if (session.title === "New chat") {
+        const title = text.replace(/\s+/g, " ").trim().slice(0, 60);
+        if (title) session.title = title;
+      }
     });
+    setDraftValue(sessionId, "");
+    await deliverSend(botId, sessionId, text, clientId);
+  }
+
+  async function deliverSend(
+    botId: string,
+    sessionId: string,
+    text: string,
+    clientId: string,
+  ): Promise<void> {
     try {
       const result = await transport.sendMessage(botId, sessionId, {
         text,
@@ -2201,12 +2270,23 @@ export function createLiveStore(
       handleSendResult(botId, sessionId, result, text, clientId);
     } catch (error) {
       if (handleAuthError(error)) return;
+      let restoreDraft: string | null = null;
       setState((draft) => {
-        const session = ensureSession(draft, botId, sessionId);
+        const session = draft.sessions.find((candidate) => candidate.id === sessionId);
+        if (!session) return;
         session.sending = false;
-        session.draft = draftFor(sessionId) || session.draft;
+        // Drop the local bubble only when the Hub never echoed it, and give
+        // the text back to the composer only if the user has not typed since.
+        const discarded = discardOptimisticMessage(session, clientId);
+        if (discarded && !session.draft) {
+          session.draft = text;
+          restoreDraft = text;
+        }
       });
+      if (restoreDraft !== null) setDraftValue(sessionId, restoreDraft);
       updateToast(error instanceof Error ? error.message : "Could not send. Your draft is kept.");
+    } finally {
+      pendingSends.delete(sessionId);
     }
   }
 
@@ -2320,7 +2400,7 @@ export function createLiveStore(
         ? state.sessions.find((candidate) => candidate.id === explicitSessionId)
         : state.sessions.find((candidate) => candidate.id === state.openSessionByBot[bot.id]);
       if (!session) return;
-      if (session.sending) return;
+      if (session.sending || pendingSends.has(session.id)) return;
       void sendToSession(session.botId, session.id, text);
     },
 
