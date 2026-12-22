@@ -6,6 +6,7 @@ import {
   effectiveGatewayId,
   encryptChatGptSecret,
   refreshChatGptSecret,
+  type ChatGptConnectionStore,
   type ChatGptSecret,
 } from "../src/models/connections";
 import { decryptSecret, encryptSecret } from "../src/models/crypto";
@@ -16,6 +17,100 @@ const NOW = 1_800_000_000_000;
 const TEST_ACCESS = ["test", "access"].join("-");
 const TEST_REFRESH = ["test", "refresh"].join("-");
 const MASTER = "test-master-key";
+const USER_AGENT = "codex_cli_rs/0.178.0 (tinybots; Cloudflare Workers) unknown";
+
+function b64url(value: unknown): string {
+  return btoa(JSON.stringify(value))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+function jwtFor(accountId: string, expSeconds = Math.floor(NOW / 1000) + 3600): string {
+  return `${b64url({ alg: "RS256", typ: "JWT" })}.${b64url({
+    exp: expSeconds,
+    "https://api.openai.com/auth": { chatgpt_account_id: accountId },
+  })}.signature`;
+}
+
+function sseSuccessResponse(text: string): Response {
+  const events = [
+    { type: "response.created", response: { id: "resp_test" } },
+    {
+      type: "response.output_item.added",
+      output_index: 0,
+      item: { id: "msg_test", type: "message", role: "assistant", status: "in_progress", content: [] },
+    },
+    { type: "response.output_text.delta", output_index: 0, content_index: 0, delta: text },
+    {
+      type: "response.output_item.done",
+      output_index: 0,
+      item: {
+        id: "msg_test",
+        type: "message",
+        role: "assistant",
+        status: "completed",
+        content: [{ type: "output_text", text, annotations: [] }],
+      },
+    },
+    {
+      type: "response.completed",
+      response: {
+        id: "resp_test",
+        status: "completed",
+        output: [],
+        usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 },
+      },
+    },
+  ];
+  const body = events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
+  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+}
+
+function memoryConnectionStore(
+  initialRecord: ModelConnectionRecord,
+  initialCiphertext: string,
+): {
+  store: ChatGptConnectionStore;
+  getRecord: () => ModelConnectionRecord;
+  getCiphertext: () => string;
+  expiredCalls: unknown[];
+} {
+  let currentRecord = initialRecord;
+  let currentCiphertext = initialCiphertext;
+  const expiredCalls: unknown[] = [];
+  const store: ChatGptConnectionStore = {
+    getModelConnection: async () => currentRecord,
+    getModelConnectionSecret: async () => currentCiphertext,
+    refreshModelConnectionSecretIfCurrent: async (input) => {
+      if (currentCiphertext !== input.expectedSecret) return null;
+      currentCiphertext = input.encryptedSecret;
+      const config = JSON.parse(currentRecord.configJson) as Record<string, unknown>;
+      if (input.accountId !== undefined) config.accountId = input.accountId;
+      if (input.expiresAt !== undefined) config.expiresAt = input.expiresAt;
+      currentRecord = {
+        ...currentRecord,
+        configJson: JSON.stringify(config),
+        hasSecret: true,
+        status: currentRecord.status === "expired" ? "connected" : currentRecord.status,
+        updatedAt: NOW,
+      };
+      return currentRecord;
+    },
+    markModelConnectionExpiredIfSecretCurrent: async (input) => {
+      if (currentCiphertext !== input.expectedSecret) return null;
+      expiredCalls.push(input);
+      currentRecord = { ...currentRecord, status: "expired", updatedAt: NOW };
+      return currentRecord;
+    },
+  };
+  return {
+    store,
+    getRecord: () => currentRecord,
+    getCiphertext: () => currentCiphertext,
+    expiredCalls,
+  };
+}
 
 function record(
   kind: ModelConnectionRecord["kind"],
@@ -178,7 +273,7 @@ describe("model connections", () => {
     expect(model?.headers).toMatchObject({
       version: "0.178.0",
       originator: "codex_cli_rs",
-      "user-agent": "codex_cli_rs/0.178.0",
+      "user-agent": "codex_cli_rs/0.178.0 (tinybots; Cloudflare Workers) unknown",
     });
 
     let captured: { url: string; headers: Headers; body: Record<string, unknown> } | null = null;
@@ -208,7 +303,7 @@ describe("model connections", () => {
     expect(captured!.headers.get("content-type")).toBe("application/json");
     expect(captured!.headers.get("accept")).toBe("*/*");
     expect(captured!.headers.get("originator")).toBe("codex_cli_rs");
-    expect(captured!.headers.get("user-agent")).toBe("codex_cli_rs/0.178.0");
+    expect(captured!.headers.get("user-agent")).toBe("codex_cli_rs/0.178.0 (tinybots; Cloudflare Workers) unknown");
     expect(captured!.body).toMatchObject({
       client_id: "app_EMoamEEZ73f0CkXaXp7hrann",
       grant_type: "refresh_token",
@@ -265,7 +360,7 @@ describe("model connections", () => {
     expect(captured!.headers.get("chatgpt-account-id")).toBe("acct_1");
     expect(captured!.headers.get("version")).toBe("0.178.0");
     expect(captured!.headers.get("originator")).toBe("codex_cli_rs");
-    expect(captured!.headers.get("user-agent")).toBe("codex_cli_rs/0.178.0");
+    expect(captured!.headers.get("user-agent")).toBe("codex_cli_rs/0.178.0 (tinybots; Cloudflare Workers) unknown");
     expect(captured!.headers.get("openai-beta")).toBe("responses=experimental");
     expect(captured!.headers.get("accept")).toBe("text/event-stream");
     expect(captured!.headers.get("content-type")).toBe("application/json");
@@ -287,6 +382,273 @@ describe("model connections", () => {
       }) as typeof fetch),
     ).rejects.toThrow(/307/);
     expect(sawManualRedirect).toBe(true);
+  });
+
+  it("persists expired on a rejected pre-turn refresh but not on transient failures", async () => {
+    const expiredAt = NOW - 60_000;
+    const secret: ChatGptSecret = {
+      accessToken: TEST_ACCESS,
+      refreshToken: TEST_REFRESH,
+      expiresAt: expiredAt,
+      accountId: "acct_1",
+    };
+    const ciphertext = await encryptChatGptSecret(secret, MASTER);
+    const connection = record(
+      "chatgpt_legacy",
+      { modelId: "gpt-6.2-sol", accountId: "acct_1", expiresAt: expiredAt },
+      { hasSecret: true, status: "connected" },
+    );
+    const memory = memoryConnectionStore(connection, ciphertext);
+    const rejected = await checkConnection(
+      connection,
+      { CONNECTOR_MASTER_KEY: MASTER },
+      ciphertext,
+      {
+        now: NOW,
+        store: memory.store,
+        fetchImpl: (async () =>
+          new Response(JSON.stringify({ error: { code: "invalid_grant" } }), {
+            status: 401,
+            headers: { "content-type": "application/json" },
+          })) as typeof fetch,
+      },
+    );
+    expect(rejected.ok).toBe(false);
+    if (!rejected.ok) expect(rejected.blocked.reason).toBe("chatgpt_expired");
+    expect(memory.expiredCalls).toHaveLength(1);
+    expect(memory.expiredCalls[0]).toMatchObject({
+      id: "chatgpt_legacy",
+      kind: "chatgpt_legacy",
+      expectedSecret: ciphertext,
+    });
+    expect(memory.getRecord().status).toBe("expired");
+
+    const transientMemory = memoryConnectionStore(connection, ciphertext);
+    const transient = await checkConnection(
+      connection,
+      { CONNECTOR_MASTER_KEY: MASTER },
+      ciphertext,
+      {
+        now: NOW,
+        store: transientMemory.store,
+        fetchImpl: (async () => new Response("upstream down", { status: 503 })) as typeof fetch,
+      },
+    );
+    expect(transient.ok).toBe(false);
+    expect(transientMemory.expiredCalls).toHaveLength(0);
+    expect(transientMemory.getRecord().status).toBe("connected");
+  });
+
+  for (const authStatus of [401, 403]) {
+    it(`refreshes and retries a streaming request after HTTP ${authStatus} before output`, async () => {
+      const oldAccessToken = jwtFor("acct_1");
+      const newAccessToken = ["new", "stream", "access"].join("-");
+      const newRefreshToken = ["new", "stream", "refresh"].join("-");
+      const secret: ChatGptSecret = {
+        accessToken: oldAccessToken,
+        refreshToken: TEST_REFRESH,
+        expiresAt: NOW + 3_600_000,
+        accountId: "acct_1",
+      };
+      const ciphertext = await encryptChatGptSecret(secret, MASTER);
+      const connection = record(
+        "chatgpt_legacy",
+        { modelId: "gpt-6.2-sol", accountId: "acct_1", expiresAt: secret.expiresAt },
+        { hasSecret: true, status: "connected" },
+      );
+      const checked = await checkConnection(
+        connection,
+        { CONNECTOR_MASTER_KEY: MASTER },
+        ciphertext,
+        { now: NOW },
+      );
+      expect(checked.ok).toBe(true);
+      if (!checked.ok) return;
+      expect(checked.connection.secretCiphertext).toBe(ciphertext);
+      const memory = memoryConnectionStore(connection, ciphertext);
+      let refreshCalls = 0;
+      const refreshFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        refreshCalls += 1;
+        const request = new Request(input, init);
+        expect(request.url).toBe("https://auth.openai.com/oauth/token");
+        expect(request.headers.get("user-agent")).toBe(USER_AGENT);
+        expect(request.headers.get("originator")).toBe("codex_cli_rs");
+        const body = (await request.json()) as Record<string, unknown>;
+        expect(body).toMatchObject({
+          grant_type: "refresh_token",
+          refresh_token: TEST_REFRESH,
+          refresh_reason: "unauthorized_recovery",
+        });
+        return new Response(
+          JSON.stringify({
+            access_token: newAccessToken,
+            refresh_token: newRefreshToken,
+            id_token: jwtFor("acct_2"),
+            expires_in: 3600,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }) as typeof fetch;
+      const runtime = createModelRuntime(
+        checked.connection,
+        { CONNECTOR_MASTER_KEY: MASTER },
+        { store: memory.store, fetchImpl: refreshFetch },
+      );
+      const model = runtime.models.getModel("chatgpt-legacy", "gpt-6.2-sol")!;
+      const requests: Headers[] = [];
+      const streamFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        requests.push(request.headers);
+        if (requests.length === 1) {
+          return new Response(JSON.stringify({ error: { message: "unauthorized" } }), {
+            status: authStatus,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return sseSuccessResponse("OK");
+      }) as typeof fetch;
+      const stream = runtime.models.streamSimple(
+        model,
+        { messages: [{ role: "user", content: "Hello", timestamp: Date.now() }] },
+        { fetch: streamFetch, transport: "sse" },
+      );
+      const result = await stream.result();
+      expect(result.stopReason).toBe("stop");
+      const text = result.content
+        .filter((block): block is { type: "text"; text: string } => block.type === "text")
+        .map((block) => block.text)
+        .join("");
+      expect(text).toBe("OK");
+      expect(refreshCalls).toBe(1);
+      expect(requests).toHaveLength(2);
+      expect(requests[0]!.get("authorization")).toBe(`Bearer ${oldAccessToken}`);
+      expect(requests[0]!.get("chatgpt-account-id")).toBe("acct_1");
+      expect(requests[0]!.get("version")).toBe("0.178.0");
+      expect(requests[0]!.get("originator")).toBe("codex_cli_rs");
+      expect(requests[0]!.get("user-agent")).toBe(USER_AGENT);
+      expect(requests[0]!.get("openai-beta")).toBe("responses=experimental");
+      expect(requests[1]!.get("authorization")).toBe(`Bearer ${newAccessToken}`);
+      expect(requests[1]!.get("chatgpt-account-id")).toBe("acct_2");
+      expect(requests[1]!.get("version")).toBe("0.178.0");
+      expect(requests[1]!.get("originator")).toBe("codex_cli_rs");
+      expect(requests[1]!.get("user-agent")).toBe(USER_AGENT);
+      expect(requests[1]!.get("openai-beta")).toBe("responses=experimental");
+
+      const stored = JSON.parse(
+        await decryptSecret(memory.getCiphertext(), MASTER),
+      ) as ChatGptSecret;
+      expect(stored.accessToken).toBe(newAccessToken);
+      expect(stored.refreshToken).toBe(newRefreshToken);
+      expect(stored.accountId).toBe("acct_2");
+    });
+  }
+
+  it("sends Codex headers on WebSocket attempts and refreshes on SSE fallback after 401", async () => {
+    const oldAccessToken = jwtFor("acct_1");
+    const newAccessToken = ["ws", "retry", "access"].join("-");
+    const secret: ChatGptSecret = {
+      accessToken: oldAccessToken,
+      refreshToken: TEST_REFRESH,
+      expiresAt: NOW + 3_600_000,
+      accountId: "acct_1",
+    };
+    const ciphertext = await encryptChatGptSecret(secret, MASTER);
+    const connection = record(
+      "chatgpt_legacy",
+      { modelId: "gpt-6.2-sol", accountId: "acct_1", expiresAt: secret.expiresAt },
+      { hasSecret: true, status: "connected" },
+    );
+    const checked = await checkConnection(
+      connection,
+      { CONNECTOR_MASTER_KEY: MASTER },
+      ciphertext,
+      { now: NOW },
+    );
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+    const memory = memoryConnectionStore(connection, ciphertext);
+    const originalWebSocket = (globalThis as { WebSocket?: unknown }).WebSocket;
+    const wsCalls: Array<{ url: string; headers: Record<string, string> }> = [];
+    class FakeWebSocket {
+      readyState = 0;
+      #listeners = new Map<string, Set<(event: unknown) => void>>();
+      constructor(url: string, options?: { headers?: Record<string, string> }) {
+        wsCalls.push({ url, headers: options?.headers ?? {} });
+        queueMicrotask(() => {
+          this.readyState = 3;
+          for (const listener of this.#listeners.get("error") ?? []) {
+            listener({ message: "WebSocket 401" });
+          }
+        });
+      }
+      addEventListener(type: string, listener: (event: unknown) => void): void {
+        const set = this.#listeners.get(type) ?? new Set();
+        set.add(listener);
+        this.#listeners.set(type, set);
+      }
+      removeEventListener(type: string, listener: (event: unknown) => void): void {
+        this.#listeners.get(type)?.delete(listener);
+      }
+      close(): void {
+        this.readyState = 3;
+      }
+    }
+    (globalThis as { WebSocket?: unknown }).WebSocket = FakeWebSocket as unknown;
+    try {
+      const runtime = createModelRuntime(
+        checked.connection,
+        { CONNECTOR_MASTER_KEY: MASTER },
+        {
+          store: memory.store,
+          fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+            const request = new Request(input, init);
+            expect(request.url).toBe("https://auth.openai.com/oauth/token");
+            const body = (await request.json()) as Record<string, unknown>;
+            expect(body.refresh_reason).toBe("unauthorized_recovery");
+            return new Response(
+              JSON.stringify({
+                access_token: newAccessToken,
+                refresh_token: ["ws", "retry", "refresh"].join("-"),
+                expires_in: 3600,
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }) as typeof fetch,
+        },
+      );
+      const model = runtime.models.getModel("chatgpt-legacy", "gpt-6.2-sol")!;
+      const sseAuth: string[] = [];
+      const streamFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        sseAuth.push(request.headers.get("authorization") ?? "");
+        if (sseAuth.length === 1) {
+          return new Response("unauthorized", { status: 401 });
+        }
+        return sseSuccessResponse("OK");
+      }) as typeof fetch;
+      const stream = runtime.models.streamSimple(
+        model,
+        { messages: [{ role: "user", content: "Hello", timestamp: Date.now() }] },
+        { fetch: streamFetch, transport: "websocket" },
+      );
+      const result = await stream.result();
+      expect(result.stopReason).toBe("stop");
+      expect(wsCalls).toHaveLength(1);
+      expect(wsCalls[0]!.url).toBe("wss://chatgpt.com/backend-api/codex/responses");
+      const wsHeaders = new Headers(wsCalls[0]!.headers);
+      expect(wsHeaders.get("authorization")).toBe(`Bearer ${oldAccessToken}`);
+      expect(wsHeaders.get("chatgpt-account-id")).toBe("acct_1");
+      expect(wsHeaders.get("version")).toBe("0.178.0");
+      expect(wsHeaders.get("originator")).toBe("codex_cli_rs");
+      expect(wsHeaders.get("user-agent")).toBe(USER_AGENT);
+      expect(sseAuth).toEqual([`Bearer ${oldAccessToken}`, `Bearer ${newAccessToken}`]);
+      const stored = JSON.parse(
+        await decryptSecret(memory.getCiphertext(), MASTER),
+      ) as ChatGptSecret;
+      expect(stored.accessToken).toBe(newAccessToken);
+    } finally {
+      (globalThis as { WebSocket?: unknown }).WebSocket = originalWebSocket;
+    }
   });
 
   it("returns a structured blocked reason for every missing or failed state", async () => {

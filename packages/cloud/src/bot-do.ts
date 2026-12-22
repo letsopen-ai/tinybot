@@ -98,7 +98,7 @@ import {
   blockedResult,
   checkConnection,
   createModelRuntime,
-  encryptChatGptSecret,
+  persistCheckedChatGptRefresh,
   type CheckedConnection,
   type ModelEnv,
   type ModelRef,
@@ -1078,38 +1078,16 @@ export class BotDO extends DurableObject<Env> {
       const checked = await checkConnection(record, this.#modelEnv(), secret, {
         modelId: run.model_id,
         skipProbe: true,
+        store: hub,
       });
       if (!checked.ok) {
         this.#recoveryBlockedReason = checked.blocked.message;
         return;
       }
-      if (
-        checked.connection.refreshed &&
-        checked.connection.chatGptSecret &&
-        this.env.CONNECTOR_MASTER_KEY
-      ) {
-        try {
-          const ciphertext = await encryptChatGptSecret(
-            checked.connection.chatGptSecret,
-            this.env.CONNECTOR_MASTER_KEY,
-          );
-          await hub.upsertModelConnection({
-            id: checked.connection.record.id,
-            kind: checked.connection.record.kind,
-            label: checked.connection.record.label,
-            configJson: JSON.stringify({
-              ...checked.connection.config,
-              expiresAt: checked.connection.chatGptSecret.expiresAt,
-            }),
-            encryptedSecret: ciphertext,
-            status: "connected",
-          });
-        } catch {
-          // A failed save keeps the refreshed token in memory for this run.
-        }
-      }
+      await persistCheckedChatGptRefresh(hub, this.#modelEnv(), checked.connection);
       const runtime = createModelRuntime(checked.connection, this.#modelEnv(), {
         modelId: run.model_id,
+        store: hub,
       });
       this.#models.clearProviders();
       const provider = runtime.models.getProviders()[0];
@@ -2769,40 +2747,18 @@ export class BotDO extends DurableObject<Env> {
       testMode,
       testModels: this.#models,
       testModel: { provider: "tinybot-fake", id: "tinybot-fake" },
+      store: hub,
     });
     if (!checked.ok) {
       return checked;
     }
-    if (
-      checked.connection.refreshed &&
-      checked.connection.chatGptSecret &&
-      this.env.CONNECTOR_MASTER_KEY
-    ) {
-      try {
-        const ciphertext = await encryptChatGptSecret(
-          checked.connection.chatGptSecret,
-          this.env.CONNECTOR_MASTER_KEY,
-        );
-        await hub.upsertModelConnection({
-          id: checked.connection.record.id,
-          kind: checked.connection.record.kind,
-          label: checked.connection.record.label,
-          configJson: JSON.stringify({
-            ...checked.connection.config,
-            expiresAt: checked.connection.chatGptSecret.expiresAt,
-          }),
-          encryptedSecret: ciphertext,
-          status: "connected",
-        });
-      } catch {
-        // A failed save keeps the in-memory refreshed token for this turn.
-      }
-    }
+    await persistCheckedChatGptRefresh(hub, this.#modelEnv(), checked.connection);
     const runtime = createModelRuntime(checked.connection, this.#modelEnv(), {
       modelId: options.modelId ?? bot.modelId,
       testMode,
       testModels: this.#models,
       testModel: { provider: "tinybot-fake", id: "tinybot-fake" },
+      store: hub,
     });
     this.#models.clearProviders();
     const provider = testMode ? this.#faux.provider : runtime.models.getProviders()[0];

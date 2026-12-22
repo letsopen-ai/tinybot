@@ -154,7 +154,7 @@ describe("ChatGPT device-code sign-in", () => {
         expect(call.url).toBe("https://auth.openai.com/oauth/token");
         expect(call.headers.get("content-type")).toContain("application/x-www-form-urlencoded");
         expect(call.headers.get("accept")).toBe("*/*");
-        expect(call.headers.get("user-agent")).toBe("codex_cli_rs/0.178.0");
+        expect(call.headers.get("user-agent")).toBe("codex_cli_rs/0.178.0 (tinybots; Cloudflare Workers) unknown");
         expect(call.headers.get("originator")).toBe("codex_cli_rs");
         const form = new URLSearchParams(call.body);
         expect(form.get("grant_type")).toBe("authorization_code");
@@ -198,7 +198,7 @@ describe("ChatGPT device-code sign-in", () => {
     expect(calls[0]!.url).toBe("https://auth.openai.com/api/accounts/deviceauth/usercode");
     expect(calls[0]!.headers.get("content-type")).toContain("application/json");
     expect(calls[0]!.headers.get("accept")).toBe("*/*");
-    expect(calls[0]!.headers.get("user-agent")).toBe("codex_cli_rs/0.178.0");
+    expect(calls[0]!.headers.get("user-agent")).toBe("codex_cli_rs/0.178.0 (tinybots; Cloudflare Workers) unknown");
     expect(calls[0]!.headers.get("originator")).toBe("codex_cli_rs");
     expect(JSON.parse(calls[0]!.body)).toEqual({
       client_id: "app_EMoamEEZ73f0CkXaXp7hrann",
@@ -218,7 +218,7 @@ describe("ChatGPT device-code sign-in", () => {
     expect(calls).toHaveLength(2);
     expect(calls[1]!.headers.get("content-type")).toContain("application/json");
     expect(calls[1]!.headers.get("accept")).toBe("*/*");
-    expect(calls[1]!.headers.get("user-agent")).toBe("codex_cli_rs/0.178.0");
+    expect(calls[1]!.headers.get("user-agent")).toBe("codex_cli_rs/0.178.0 (tinybots; Cloudflare Workers) unknown");
     expect(calls[1]!.headers.get("originator")).toBe("codex_cli_rs");
     expect(JSON.parse(calls[1]!.body)).toEqual({
       device_auth_id: DEVICE_ID,

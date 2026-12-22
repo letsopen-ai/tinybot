@@ -17,7 +17,7 @@ export const CHATGPT_CODEX_MODELS_URL = `${CHATGPT_CHAT_BASE_URL}/codex/models`;
 /** Matches the Codex CLI release verified against the live endpoints. */
 export const CHATGPT_CODEX_CLIENT_VERSION = "0.178.0";
 export const CHATGPT_CODEX_ORIGINATOR = "codex_cli_rs";
-export const CHATGPT_CODEX_USER_AGENT = `codex_cli_rs/${CHATGPT_CODEX_CLIENT_VERSION}`;
+export const CHATGPT_CODEX_USER_AGENT = `codex_cli_rs/${CHATGPT_CODEX_CLIENT_VERSION} (tinybots; Cloudflare Workers) unknown`;
 
 /** Identity/originator headers Codex attaches to auth and backend requests. */
 export function chatGptClientHeaders(
