@@ -65,7 +65,14 @@ function outcomeLabel(outcome: string): string {
   return outcome;
 }
 
-export function RoutinesScreen({ botId }: { botId?: string }) {
+export function RoutinesScreen({
+  botId,
+  hideBotTabs = false,
+}: {
+  botId?: string;
+  /** Inside one bot page the bot picker and intro stay out of the way. */
+  hideBotTabs?: boolean;
+}) {
   const state = useAppState();
   const store = useAppStore();
   const activeBot = state.bots.length > 0 ? getActiveBot(state) : null;
@@ -116,11 +123,13 @@ export function RoutinesScreen({ botId }: { botId?: string }) {
 
   return (
     <>
-      <p>
-        Routines run a prompt on your bot’s schedule without you present. Each routine keeps its own
-        chat.
-      </p>
-      {state.bots.length > 1 ? (
+      {hideBotTabs ? null : (
+        <p>
+          Routines run a prompt on your bot’s schedule without you present. Each routine keeps its
+          own chat.
+        </p>
+      )}
+      {!hideBotTabs && state.bots.length > 1 ? (
         <div className="tabs routineBotTabs" role="tablist" aria-label="Routines by bot">
           {state.bots.map((candidate) => (
             <button

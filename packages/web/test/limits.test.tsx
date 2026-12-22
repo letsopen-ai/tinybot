@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ApiRun } from "@tinybots/protocol";
 import App from "../src/App";
@@ -66,15 +66,22 @@ function dialog(name: string | RegExp): HTMLElement {
 describe("per-bot limits and retry state", () => {
   it("saves turn and per-run caps from Run limits", async () => {
     const server = serverWithBot();
-    const { user, store } = renderLive(server);
+    const { user } = renderLive(server);
     await screen.findByRole("button", { name: /App settings/ });
-    // The Run limits page is owned by the Bots panel; this route keeps the
-    // screen contract until that content lands.
-    act(() => store.openRoot({ name: "limits" }));
-    const sheet = dialog("Limits");
-    expect(
-      within(sheet).getByText(/Default: 50 tool rounds for chats and 20 for routines/),
-    ).toBeTruthy();
+    await user.click(
+      within(screen.getByRole("complementary", { name: "Bots and sessions" })).getByRole("button", {
+        name: "Bots",
+      }),
+    );
+    const panel = await screen.findByRole("dialog", { name: "Bots" });
+    await user.click(within(panel).getByRole("button", { name: "Sunny settings" }));
+    await user.click(
+      within(within(panel).getByRole("group", { name: "Sunny settings pages" })).getByRole("button", {
+        name: "Run limits",
+      }),
+    );
+    const sheet = dialog("Sunny");
+    expect(within(sheet).getByText(/250,000 tokens and \$2 per routine run/)).toBeTruthy();
 
     const turns = within(sheet).getByLabelText("Turn limit") as HTMLInputElement;
     const tokens = within(sheet).getByLabelText("Per-run token cap") as HTMLInputElement;

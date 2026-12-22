@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type {
   ApiRoutine,
@@ -105,11 +105,22 @@ async function openAppSettingsPage(
   return dialog(label);
 }
 
-/** Account-wide Routines keeps its route until the Bots panel owns it. */
-async function openLegacyRoutines(store: ReturnType<typeof createAppStore>): Promise<void> {
-  await act(async () => {
-    store.openRoot({ name: "routines" });
-  });
+async function openRoutines(
+  user: ReturnType<typeof userEvent.setup>,
+): Promise<HTMLElement> {
+  await user.click(
+    within(screen.getByRole("complementary", { name: "Bots and sessions" })).getByRole("button", {
+      name: "Bots",
+    }),
+  );
+  const panel = await screen.findByRole("dialog", { name: "Bots" });
+  await user.click(within(panel).getByRole("button", { name: "Sunny settings" }));
+  await user.click(
+    within(within(panel).getByRole("group", { name: "Sunny settings pages" })).getByRole("button", {
+      name: "Routines",
+    }),
+  );
+  return screen.getByRole("dialog", { name: "Sunny" });
 }
 
 const T = Date.parse("2026-12-18T15:00:00Z");
@@ -289,8 +300,7 @@ describe("live routines screen", () => {
     });
     expect(within(routineSessionButton).getByLabelText("Routine chat")).toBeTruthy();
 
-    await openLegacyRoutines(store);
-    const sheet = dialog("Routines");
+    const sheet = await openRoutines(user);
     await screen.findByText("every day at 08:00 (UTC)");
     expect(within(sheet).getByText(/19 Dec 2026, 08:00 \(UTC\)/)).toBeTruthy();
     expect(within(sheet).getAllByText(/Last result: Finished/).length).toBeGreaterThan(0);
@@ -421,10 +431,10 @@ describe("live routines screen", () => {
     await user.click(screen.getByRole("button", { name: "Open chat for Morning news" }));
     await screen.findByText("Routine result from the Hub.");
     expect(screen.getByRole("log", { name: "Morning brief with Sunny" })).toBeTruthy();
-    expect(screen.queryByRole("dialog", { name: "Routines" })).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
 
     // routine.changed and routine.fired events update the open list.
-    await openLegacyRoutines(store);
+    await openRoutines(user);
     const updated = { ...server.routines[0]!, name: "Event routine", lastOutcome: "failed" as const, lastReason: "bot was busy" };
     server.routines[0] = updated;
     server.emit("bot_1", {
@@ -450,8 +460,7 @@ describe("live routines screen", () => {
     server.routines = sampleRoutines();
     const { user, store } = renderLive(server);
     await waitReady();
-    await openLegacyRoutines(store);
-    const sheet = dialog("Routines");
+    const sheet = await openRoutines(user);
     await within(sheet).findByText("Morning brief");
 
     server.activeRuns.set("bot_1", {
