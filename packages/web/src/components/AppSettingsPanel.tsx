@@ -1,7 +1,19 @@
-import { useAppStore } from "@/lib/AppContext";
-import type { AppSettingsPage } from "@/lib/api";
+import { useAppState, useAppStore } from "@/lib/AppContext";
+import {
+  CLOUD_CONNECTION_IDS,
+  statusOf,
+  type AppSettingsPage,
+  type CloudConnectionId,
+} from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { ChromeIcon, type ChromeIconName } from "./Art";
+import { Icon } from "./Icon";
+import { ConnectorListScreen } from "./ConnectorScreens";
+import { ConnectionsScreen } from "./screens/ComputersScreens";
+import { DevicesScreen } from "./LiveScreens";
+import { NotificationsScreen } from "./screens/NotificationsScreen";
+import { UsageScreen } from "./screens/UsageScreens";
+import { ExportScreen } from "./screens/ExportScreens";
 
 interface AppSettingsItem {
   page: AppSettingsPage;
@@ -45,6 +57,70 @@ export function appSettingsItem(page: AppSettingsPage): AppSettingsItem {
   return { page, label: "App settings", icon: "settings" };
 }
 
+function providerIcon(connectionId: CloudConnectionId): ChromeIconName {
+  return connectionId === "gateway" ? "model" : "connectors";
+}
+
+/** Every connection at a glance, with the bots that use it. Read-only: the
+ * detail screen owns keys, models and disconnect. */
+function ProvidersPage() {
+  const state = useAppState();
+  const store = useAppStore();
+
+  return (
+    <>
+      {CLOUD_CONNECTION_IDS.map((connectionId) => {
+        const connection = state.cloud[connectionId];
+        const usedBy = state.bots
+          .filter((bot) => bot.modelSet !== false && bot.model === connectionId)
+          .map((bot) => bot.name);
+        return (
+          <button
+            key={connectionId}
+            type="button"
+            className="row appSettingsProvider"
+            onClick={() => store.openScreen({ name: "cloud", connectionId })}
+          >
+            <ChromeIcon name={providerIcon(connectionId)} size={38} />
+            <span className="grow">
+              <b>{connection.name}</b>
+              <small>
+                {statusOf(connection)}
+                {connection.model ? ` · ${connection.model}` : ""}
+              </small>
+              <small className="appSettingsUsedBy">
+                {usedBy.length ? `Used by ${usedBy.join(", ")}` : "Unused"}
+              </small>
+            </span>
+            <Icon name="right" size={17} />
+          </button>
+        );
+      })}
+    </>
+  );
+}
+
+function AppSettingsPageBody({ page }: { page: AppSettingsPage }) {
+  switch (page) {
+    case "providers":
+      return <ProvidersPage />;
+    case "connectors":
+      return <ConnectorListScreen />;
+    case "computers":
+      return <ConnectionsScreen />;
+    case "security":
+      return <DevicesScreen />;
+    case "notifications":
+      return <NotificationsScreen />;
+    case "usage":
+      return <UsageScreen />;
+    case "export":
+      return <ExportScreen />;
+    default:
+      return null;
+  }
+}
+
 export function AppSettingsPanel({ page }: { page: AppSettingsPage }) {
   const store = useAppStore();
   const active = appSettingsItem(page);
@@ -84,10 +160,7 @@ export function AppSettingsPanel({ page }: { page: AppSettingsPage }) {
         aria-label={active.label}
         data-testid="app-settings-page"
       >
-        <div className="appSettingsPlaceholder">
-          <ChromeIcon name={active.icon} size={56} />
-          <b>{active.label}</b>
-        </div>
+        <AppSettingsPageBody page={page} />
       </section>
     </div>
   );

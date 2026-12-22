@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "../src/App";
 import { REPLY_ACTION } from "../src/lib/json-render";
@@ -69,6 +69,21 @@ function renderLive(server: FakeLiveServer, storage = memoryStorage()) {
 
 function dialog(name: string | RegExp): HTMLElement {
   return screen.getByRole("dialog", { name });
+}
+
+/** Legacy bot settings route, still mounted until the Bots panel content lands. */
+function openLegacySettings(store: AppStore): void {
+  act(() => store.openRoot({ name: "settings" }));
+}
+
+/** Open an App settings page from the sidebar entry. */
+async function openAppPage(
+  user: ReturnType<typeof userEvent.setup>,
+  label: string,
+): Promise<HTMLElement> {
+  await user.click(screen.getByRole("button", { name: "App settings" }));
+  await user.click(within(dialog("AI providers")).getByRole("button", { name: label }));
+  return dialog(label);
 }
 
 async function waitReady(): Promise<void> {
@@ -225,7 +240,7 @@ describe("live app: memory, model, devices and computers", () => {
     const hidden = renderLive(hiddenServer);
     await waitReady();
     await waitFor(() => expect(hidden.store.getState().memoriesAvailable).toBe(false));
-    await hidden.user.click(screen.getByRole("button", { name: "Settings" }));
+    act(() => hidden.store.openRoot({ name: "settings" }));
     let sheet = dialog("Settings");
     expect(within(sheet).queryByRole("button", { name: /Memory/ })).toBeNull();
     hidden.unmount();
@@ -241,9 +256,9 @@ describe("live app: memory, model, devices and computers", () => {
       createdAt: 1,
       updatedAt: 1,
     });
-    const { user } = renderLive(server);
+    const { user, store } = renderLive(server);
     await waitReady();
-    await user.click(screen.getByRole("button", { name: "Settings" }));
+    openLegacySettings(store);
     sheet = dialog("Settings");
     await user.click(within(sheet).getByRole("button", { name: /Memory/ }));
     sheet = dialog("Settings");
@@ -332,7 +347,7 @@ describe("live app: memory, model, devices and computers", () => {
     );
     const { user, store } = renderLive(server);
     await waitReady();
-    await user.click(screen.getByRole("button", { name: "Settings" }));
+    openLegacySettings(store);
     let sheet = dialog("Settings");
     await user.click(within(sheet).getByRole("button", { name: /Soul/ }));
     sheet = dialog("Settings");
@@ -363,9 +378,9 @@ describe("live app: memory, model, devices and computers", () => {
 
   it("clamps soul and personality by Unicode code points", async () => {
     const { server } = serverWithBot();
-    const { user } = renderLive(server);
+    const { user, store } = renderLive(server);
     await waitReady();
-    await user.click(screen.getByRole("button", { name: "Settings" }));
+    openLegacySettings(store);
     const sheet = dialog("Settings");
     await user.click(within(sheet).getByRole("button", { name: /Soul/ }));
     const soulEditor = within(sheet).getByLabelText("Soul instructions") as HTMLTextAreaElement;
@@ -380,9 +395,9 @@ describe("live app: memory, model, devices and computers", () => {
 
   it("saves real model settings with readable results and never shows saved tokens or asks for CUSTOM_API_KEY", async () => {
     const { server } = serverWithBot();
-    const { user } = renderLive(server);
+    const { user, store } = renderLive(server);
     await waitReady();
-    await user.click(screen.getByRole("button", { name: "Settings" }));
+    openLegacySettings(store);
     let sheet = dialog("Settings");
     await user.click(within(sheet).getByRole("button", { name: /Model/ }));
     sheet = dialog("Settings");
@@ -438,9 +453,7 @@ describe("live app: memory, model, devices and computers", () => {
     ];
     const { user } = renderLive(server);
     await waitReady();
-    await user.click(screen.getByRole("button", { name: "Settings" }));
-    await user.click(within(dialog("Settings")).getByRole("button", { name: /Devices/ }));
-    const sheet = dialog("Devices");
+    const sheet = await openAppPage(user, "Sign-in & security");
     await within(sheet).findByText("Phone");
     expect(within(sheet).getByText("Laptop")).toBeTruthy();
     await user.click(within(sheet).getByRole("button", { name: "Create invite link" }));
@@ -461,8 +474,7 @@ describe("live app: memory, model, devices and computers", () => {
     missing.config.machines404 = true;
     const unavailable = renderLive(missing);
     await waitReady();
-    await unavailable.user.click(screen.getByRole("button", { name: /Computers, 0 paired/ }));
-    let sheet = dialog("Computers");
+    let sheet = await openAppPage(unavailable.user, "Computers");
     expect(within(sheet).getByText(/Computers are not available on this server yet/)).toBeTruthy();
     expect(within(sheet).queryByRole("button", { name: "Add computer" })).toBeNull();
     unavailable.unmount();
@@ -490,8 +502,7 @@ describe("live app: memory, model, devices and computers", () => {
     ];
     const { user } = renderLive(server);
     await waitReady();
-    await user.click(screen.getByRole("button", { name: /Computers, 1 paired/ }));
-    sheet = dialog("Computers");
+    sheet = await openAppPage(user, "Computers");
     expect(within(sheet).getByText("MacBook Pro")).toBeTruthy();
     expect(within(sheet).getByText(/Screen/)).toBeTruthy();
     await user.click(within(sheet).getByRole("button", { name: "Add computer" }));
@@ -505,13 +516,17 @@ describe("live app: memory, model, devices and computers", () => {
     expect(within(sheet).queryByRole("button", { name: "Simulate code entry" })).toBeNull();
     await user.click(within(sheet).getByRole("button", { name: "Close" }));
 
-    await user.click(screen.getByRole("button", { name: /Computers for Sunny/ }));
-    sheet = dialog("Computers for Sunny");
-    await user.click(within(sheet).getByRole("button", { name: "Pin MacBook Pro for Sunny" }));
+    await user.click(screen.getByRole("button", { name: "Computer, Sunny’s pick" }));
+    await user.click(
+      within(screen.getByRole("menu", { name: "Computer" })).getByRole("menuitemradio", {
+        name: /^MacBook Pro/,
+      }),
+    );
     await waitFor(() =>
       expect(server.calls.some((call) => call.method === "updateBot")).toBe(true),
     );
-    expect(within(sheet).getByRole("button", { name: "Unpin MacBook Pro for Sunny" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Computer, MacBook Pro" })).toBeTruthy();
+    sheet = await openAppPage(user, "Computers");
     await user.click(within(sheet).getByRole("button", { name: /MacBook Pro, Online/ }));
     sheet = dialog("MacBook Pro");
     expect(within(sheet).getByRole("button", { name: "Save name" })).toBeTruthy();
@@ -524,8 +539,7 @@ describe("live app: memory, model, devices and computers", () => {
     const { server } = serverWithBot();
     const { user } = renderLive(server);
     await waitReady();
-    await user.click(screen.getByRole("button", { name: /Computers, 0 paired/ }));
-    let sheet = dialog("Computers");
+    let sheet = await openAppPage(user, "Computers");
     await user.click(within(sheet).getByRole("button", { name: "Add computer" }));
     sheet = dialog("Add computer");
     const link = await within(sheet).findByText(/#pair=/);
@@ -553,8 +567,7 @@ describe("live app: memory, model, devices and computers", () => {
     const { server } = serverWithBot();
     const { user, store } = renderLive(server);
     await waitReady();
-    await user.click(screen.getByRole("button", { name: /Computers, 0 paired/ }));
-    let sheet = dialog("Computers");
+    let sheet = await openAppPage(user, "Computers");
     await user.click(within(sheet).getByRole("button", { name: "Add computer" }));
     sheet = dialog("Add computer");
     await within(sheet).findByText(/#pair=/);
@@ -596,8 +609,7 @@ describe("live app: memory, model, devices and computers", () => {
     const { server } = serverWithBot();
     const { user, store } = renderLive(server);
     await waitReady();
-    await user.click(screen.getByRole("button", { name: /Computers, 0 paired/ }));
-    let sheet = dialog("Computers");
+    let sheet = await openAppPage(user, "Computers");
     await user.click(within(sheet).getByRole("button", { name: "Add computer" }));
     sheet = dialog("Add computer");
     await within(sheet).findByText(/#pair=/);
@@ -626,8 +638,7 @@ describe("live app: memory, model, devices and computers", () => {
     await user.click(within(sheet).getByRole("button", { name: "Done" }));
     expect(store.getState().pairing).toBeNull();
 
-    await user.click(screen.getByRole("button", { name: /Computers, 1 paired/ }));
-    sheet = dialog("Computers");
+    sheet = await openAppPage(user, "Computers");
     await user.click(within(sheet).getByRole("button", { name: "Add computer" }));
     sheet = dialog("Add computer");
     await within(sheet).findByText(/#pair=/);

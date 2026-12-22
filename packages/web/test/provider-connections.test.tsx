@@ -48,11 +48,9 @@ async function openStaticCloud(
   user: ReturnType<typeof userEvent.setup>,
   connectionName: string,
 ) {
-  await user.click(screen.getByRole("button", { name: "Settings" }));
-  const settings = screen.getByRole("dialog", { name: "Settings" });
-  await user.click(within(settings).getByRole("button", { name: /Model/ }));
-  const model = screen.getByRole("dialog", { name: "Settings" });
-  const row = within(model).getByRole("button", { name: new RegExp(`^${connectionName},`) });
+  await user.click(screen.getByRole("button", { name: "App settings" }));
+  const providers = screen.getByRole("dialog", { name: "AI providers" });
+  const row = within(providers).getByRole("button", { name: new RegExp(`^${connectionName}`) });
   await user.click(row);
   return dialog(connectionName);
 }
@@ -102,12 +100,10 @@ async function openLiveCloud(
   user: ReturnType<typeof userEvent.setup>,
   connectionName: string,
 ) {
-  await screen.findByRole("button", { name: /Settings/ });
-  await user.click(screen.getByRole("button", { name: /Settings/ }));
-  const settings = screen.getByRole("dialog", { name: "Settings" });
-  await user.click(within(settings).getByRole("button", { name: /Model/ }));
-  const model = screen.getByRole("dialog", { name: "Settings" });
-  const row = within(model).getByRole("button", { name: new RegExp(`^${connectionName},`) });
+  await screen.findByRole("button", { name: /App settings/ });
+  await user.click(screen.getByRole("button", { name: "App settings" }));
+  const providers = screen.getByRole("dialog", { name: "AI providers" });
+  const row = within(providers).getByRole("button", { name: new RegExp(`^${connectionName}`) });
   await user.click(row);
   return dialog(connectionName);
 }
@@ -308,7 +304,7 @@ describe("live provider settings screens", () => {
         nothingRan: true,
       };
       const { user, unmount } = renderLive(server);
-      await screen.findByRole("button", { name: /Settings/ });
+      await screen.findByRole("button", { name: /App settings/ });
       await user.type(screen.getByLabelText("Message"), "Hello?");
       await user.click(screen.getByRole("button", { name: "Send message" }));
       const alert = await screen.findByRole("alert");

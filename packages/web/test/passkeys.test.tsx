@@ -107,7 +107,13 @@ function renderLive(server: FakeLiveServer) {
 }
 
 async function waitReady(): Promise<void> {
-  await screen.findByRole("button", { name: /Settings/ });
+  await screen.findByRole("button", { name: /App settings/ });
+}
+
+/** Sign-in & security in App settings owns the devices and passkey lists. */
+async function openSecurity(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+  await user.click(screen.getByRole("button", { name: "App settings" }));
+  await user.click(await screen.findByRole("button", { name: /Sign-in & security/ }));
 }
 
 describe("live app: passkeys", () => {
@@ -179,8 +185,7 @@ describe("live app: passkeys", () => {
     ];
     const { user } = renderLive(server);
     await waitReady();
-    await user.click(screen.getByRole("button", { name: /Settings/ }));
-    await user.click(await screen.findByRole("button", { name: /Devices/ }));
+    await openSecurity(user);
     await screen.findByText("Old phone");
     expect(screen.getByText("Backup key")).toBeTruthy();
     expect(screen.getByText(/Last used/)).toBeTruthy();
@@ -213,8 +218,7 @@ describe("live app: passkeys", () => {
     );
     const { user } = renderLive(server);
     await waitReady();
-    await user.click(screen.getByRole("button", { name: /Settings/ }));
-    await user.click(await screen.findByRole("button", { name: /Devices/ }));
+    await openSecurity(user);
     await screen.findByText(/No passkey yet/);
     await user.type(screen.getByLabelText("Passkey name"), "My phone");
     await user.click(screen.getByRole("button", { name: "Add passkey" }));
@@ -233,8 +237,7 @@ describe("live app: passkeys", () => {
     );
     const { user } = renderLive(server);
     await waitReady();
-    await user.click(screen.getByRole("button", { name: /Settings/ }));
-    await user.click(await screen.findByRole("button", { name: /Devices/ }));
+    await openSecurity(user);
     await screen.findByText(/No passkey yet/);
     await user.click(screen.getByRole("button", { name: "Add passkey" }));
     const busy = await screen.findByRole("button", { name: /Waiting for your passkey or screen lock/ });
@@ -378,8 +381,7 @@ describe("live app: removing devices and passkeys", () => {
     "Laptop used for the long weekend planning sessions and the family photo archive";
 
   async function openDevices(user: ReturnType<typeof userEvent.setup>) {
-    await user.click(screen.getByRole("button", { name: /Settings/ }));
-    await user.click(await screen.findByRole("button", { name: /Devices/ }));
+    await openSecurity(user);
     await screen.findByText(/Passkeys/);
   }
 
@@ -407,7 +409,7 @@ describe("live app: removing devices and passkeys", () => {
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Remove Laptop?" })).toBeNull(),
     );
-    expect(await screen.findByRole("dialog", { name: "Devices" })).toBeTruthy();
+    expect(await screen.findByRole("dialog", { name: "Sign-in & security" })).toBeTruthy();
     expect(server.calls.some((call) => call.method === "revokeDevice")).toBe(false);
     expect(server.devices.find((device) => device.id === "dev_laptop")?.revokedAt).toBeNull();
   });
@@ -514,7 +516,7 @@ describe("live app: removing devices and passkeys", () => {
     expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeTruthy();
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(server.calls.some((call) => call.method === "logout")).toBe(false);
-    expect(screen.getByRole("dialog", { name: "Devices" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Sign-in & security" })).toBeTruthy();
   });
 
   it("focuses Cancel so Enter never deletes", async () => {

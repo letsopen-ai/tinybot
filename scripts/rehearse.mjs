@@ -685,10 +685,36 @@ async function main() {
   }
 
   async function openSettings() {
-    await page.clickByAria("Settings");
-    await page.waitFor("document.body.innerText.includes('Export data')", {
-      label: "settings screen",
+    await page.clickByAria("App settings");
+    await page.waitFor(
+      "document.body.innerText.includes('AI providers') && document.body.innerText.includes('Data & export')",
+      { label: "app settings screen" },
+    );
+  }
+
+  async function openComputersApp() {
+    await openSettings();
+    await page.clickByText("Computers", { exact: true });
+    await page.waitFor("document.body.innerText.includes('Add computer')", {
+      label: "computers screen",
+      timeout: 15000,
     });
+  }
+
+  // Bot settings moved from the old mixed Settings sheet into the Bots panel.
+  async function openBotPage(pageLabel) {
+    await page.clickByAria("Bots");
+    await page.waitFor(
+      `!!document.querySelector('[aria-label="${BOT_NAME} settings"]')`,
+      { label: "bots panel" },
+    );
+    await page.clickByAria(`${BOT_NAME} settings`);
+    await page.waitFor(
+      `!!document.querySelector('[aria-label="${BOT_NAME} settings pages"]')`,
+      { label: "bot sub-pages" },
+    );
+    await page.clickByText(pageLabel, { exact: true });
+    await sleep(150);
   }
 
   async function closeModal() {
@@ -805,10 +831,11 @@ async function main() {
     await noPushPage.waitFor("!!document.getElementById('composer')", {
       label: "signed-in app without Web Push",
     });
-    await noPushPage.clickByAria("Settings");
-    await noPushPage.waitFor("document.body.innerText.includes('Export data')", {
-      label: "settings without Web Push",
-    });
+    await noPushPage.clickByAria("App settings");
+    await noPushPage.waitFor(
+      "document.body.innerText.includes('AI providers') && document.body.innerText.includes('Data & export')",
+      { label: "settings without Web Push" },
+    );
     await noPushPage.clickByText("Notifications", { exact: false });
     await noPushPage.waitFor("document.body.innerText.includes('Not supported in this browser')", {
       label: "unsupported notification state",
@@ -1076,11 +1103,10 @@ async function main() {
     await page.setViewport(1280, 900, false);
     await sleep(150);
     await openSettings();
-    await page.clickByText("Model", { exact: false });
-    await page.waitFor("document.body.innerText.includes('Cloud connection')", {
-      label: "model settings",
+    await page.waitFor("document.body.innerText.includes('Used by')", {
+      label: "provider list",
     });
-    await page.clickAriaByPrefix("Custom OpenAI-compatible API");
+    await page.clickByText("Custom OpenAI-compatible API", { exact: false });
     await page.waitFor("!!document.querySelector('[aria-label=\"Base endpoint URL\"]')", {
       label: "custom connection form",
     });
@@ -1099,20 +1125,18 @@ async function main() {
     await page.waitFor("!!document.getElementById('composer')", { label: "chat after model settings" });
 
     // Give this bot its own soul and verify the settings editor shows limits.
-    await openSettings();
-    await page.clickByText("Soul", { exact: false });
+    await openBotPage("Identity");
     await page.waitFor("!!document.querySelector('[aria-label=\"Soul instructions\"]')", {
-      label: "soul settings",
+      label: "identity settings",
     });
     await page.fillByAria("Bot personality", PERSONALITY_TEXT);
     await page.fillByAria("Soul instructions", SOUL_TEXT);
-    await page.waitFor(
-      "document.body.innerText.includes('characters') && document.body.innerText.includes('/ 4000')",
-      { label: "soul character limit" },
-    );
-    await page.clickByText("Save soul", { exact: true });
-    await page.waitFor("document.body.innerText.includes('Soul saved.')", {
-      label: "soul saved",
+    await page.waitFor("document.body.innerText.includes('/ 4000')", {
+      label: "soul character limit",
+    });
+    await page.clickByText("Save changes", { exact: true });
+    await page.waitFor("document.body.innerText.includes('Identity saved.')", {
+      label: "identity saved",
     });
     await shot("02a-soul-settings", { dark: true });
     await shot("02a-soul-save", { bottom: true });
@@ -1154,18 +1178,17 @@ async function main() {
     );
     await shot("02-chat-streamed");
 
-    // Save a bot memory and a shared memory from Settings, then start a new
-    // chat and verify the bot memory is used and the groups are labelled.
-    await openSettings();
-    await page.clickByText("Memory", { exact: false });
-    await page.waitFor("!!document.querySelector('[aria-label=\"New memory text\"]')", {
-      label: "memory settings",
+    // Save a bot memory and a shared memory from Bots, then start a new chat
+    // and verify the bot memory is used and the groups are labelled.
+    await openBotPage("Memory");
+    await page.waitFor("!!document.querySelector('[aria-label=\"New memory\"]')", {
+      label: "memory page",
     });
     await page.waitFor(
       `document.body.innerText.includes(${JSON.stringify(`Memories for ${BOT_NAME}`)}) && document.body.innerText.includes('Shared with all bots')`,
       { label: "memory sections" },
     );
-    await page.fillByAria("New memory text", MEMORY_TEXT);
+    await page.fillByAria("New memory", MEMORY_TEXT);
     await page.clickByText("Save memory", { exact: true });
     await page.waitFor("document.body.innerText.includes('Memory saved.')", {
       label: "memory saved",
@@ -1173,18 +1196,11 @@ async function main() {
     await page.waitFor(`document.body.innerText.includes(${JSON.stringify(MEMORY_TEXT)})`, {
       label: "memory listed",
     });
-    const choseShared = await page.evaluate(
-      `(() => {
-        const button = Array.from(document.querySelectorAll('button')).find(
-          (item) => item.innerText.trim() === 'Shared with all bots',
-        );
-        if (!button) return false;
-        button.click();
-        return true;
-      })()`,
-    );
-    assert(choseShared, "the shared memory scope choice should be available");
-    await page.fillByAria("New memory text", SHARED_MEMORY_TEXT);
+    await page.clickByText("Shared memory", { exact: true });
+    await page.waitFor("!!document.querySelector('[aria-label=\"New shared memory\"]')", {
+      label: "shared memory page",
+    });
+    await page.fillByAria("New shared memory", SHARED_MEMORY_TEXT);
     await page.clickByText("Save memory", { exact: true });
     await page.waitFor(`document.body.innerText.includes(${JSON.stringify(SHARED_MEMORY_TEXT)})`, {
       label: "shared memory listed",
@@ -1253,14 +1269,7 @@ async function main() {
 
     // ---- Step 3: pairing code in web app, pair node, see computer online ----
     await openChatRoot();
-    await page.clickAriaByPrefix(`Computers for ${BOT_NAME}`);
-    await page.waitFor("document.body.innerText.includes('All computers')", {
-      label: "bot computers",
-    });
-    await page.clickByText("All computers", { exact: true });
-    await page.waitFor("document.body.innerText.includes('Add computer')", {
-      label: "computers root",
-    });
+    await openComputersApp();
     await page.clickByText("Add computer", { exact: true });
     const pairingLinkPattern = /#pair=[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/;
     await page.waitFor(
@@ -1306,7 +1315,7 @@ async function main() {
     );
     await shot("05-computer-connected");
     await closeModal();
-    await page.clickAriaByPrefix(`Computers for ${BOT_NAME}`);
+    await openComputersApp();
     await page.waitFor(
       `document.body.innerText.includes(${JSON.stringify(MACHINE_NAME)}) && document.body.innerText.includes('Online')`,
       { label: "computer online in UI" },
@@ -1516,7 +1525,7 @@ async function main() {
 
     // ---- Step 7: routine create, run, chat result and usage tokens ----
     await closeModal();
-    await page.clickByAria(`Routines for ${BOT_NAME}`);
+    await openBotPage("Routines");
     await page.waitFor(`document.body.innerText.includes('New routine for ${BOT_NAME}')`, {
       label: "routines screen",
     });
@@ -1561,7 +1570,7 @@ async function main() {
       { label: "routine result in chat" },
     );
     await openSettings();
-    await page.clickByText("Usage", { exact: false });
+    await page.clickByText("Usage & budget", { exact: true });
     await page.waitFor("document.body.innerText.includes('From routines:')", {
       label: "usage screen with routine tokens",
     });
@@ -1605,8 +1614,7 @@ async function main() {
       "the daily hard stop switch should save",
     );
     await closeModal();
-    await openSettings();
-    await page.clickByText("Limits", { exact: false });
+    await openBotPage("Run limits");
     await page.waitFor("document.body.innerText.includes('Save limits')", {
       label: "limits screen",
     });
@@ -1899,7 +1907,7 @@ async function main() {
 
     // ---- Step 9: export and open the zip ----
     await openSettings();
-    await page.clickByText("Export data", { exact: false });
+    await page.clickByText("Data & export", { exact: true });
     await page.waitFor("!!document.querySelector('a.exportDownload')", { label: "export screen" });
     await shot("11-export");
     await page.send(
@@ -1938,7 +1946,7 @@ async function main() {
 
     // ---- Step 10: unpair the computer ----
     await closeModal();
-    await page.clickAriaByPrefix(`Computers for ${BOT_NAME}`);
+    await openComputersApp();
     await page.waitFor(`document.body.innerText.includes(${JSON.stringify(MACHINE_NAME)})`, {
       label: "computer listed for unpair",
     });
@@ -1968,7 +1976,7 @@ async function main() {
       "local unpair should leave the node unpaired",
     );
     await closeModal();
-    await page.clickAriaByPrefix("Computers,");
+    await openComputersApp();
     await page.waitFor("document.body.innerText.includes('Add computer')", {
       label: "computers screen with no paired computer",
     });
@@ -1979,7 +1987,7 @@ async function main() {
 
     // ---- Step 11: add a passkey, sign out, and sign back in with it ----
     await openSettings();
-    await page.clickByText("Devices", { exact: false });
+    await page.clickByText("Sign-in & security", { exact: true });
     await page.waitFor("document.body.innerText.includes('Passkeys')", {
       label: "devices passkeys section",
     });

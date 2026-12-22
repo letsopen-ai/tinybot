@@ -93,7 +93,34 @@ function dialog(name: string | RegExp): HTMLElement {
 }
 
 async function waitReady(): Promise<void> {
-  await screen.findByRole("button", { name: /Settings/ });
+  await screen.findByRole("button", { name: /App settings/ });
+}
+
+async function openAppSettingsPage(
+  user: ReturnType<typeof userEvent.setup>,
+  label: string,
+): Promise<HTMLElement> {
+  await user.click(screen.getByRole("button", { name: "App settings" }));
+  await user.click(within(dialog("AI providers")).getByRole("button", { name: label }));
+  return dialog(label);
+}
+
+async function openRoutines(
+  user: ReturnType<typeof userEvent.setup>,
+): Promise<HTMLElement> {
+  await user.click(
+    within(screen.getByRole("complementary", { name: "Bots and sessions" })).getByRole("button", {
+      name: "Bots",
+    }),
+  );
+  const panel = await screen.findByRole("dialog", { name: "Bots" });
+  await user.click(within(panel).getByRole("button", { name: "Sunny settings" }));
+  await user.click(
+    within(within(panel).getByRole("group", { name: "Sunny settings pages" })).getByRole("button", {
+      name: "Routines",
+    }),
+  );
+  return screen.getByRole("dialog", { name: "Sunny" });
 }
 
 const T = Date.parse("2026-12-18T15:00:00Z");
@@ -264,7 +291,7 @@ describe("live routines screen", () => {
   it("lists per bot, marks routine chats, creates, edits, pauses, runs and deletes with inline confirmation", async () => {
     const { server } = serverWithBot();
     server.routines = sampleRoutines();
-    const { user } = renderLive(server);
+    const { user, store } = renderLive(server);
     await waitReady();
 
     await user.click(screen.getByRole("button", { name: "Show all sessions for Sunny" }));
@@ -273,8 +300,7 @@ describe("live routines screen", () => {
     });
     expect(within(routineSessionButton).getByLabelText("Routine chat")).toBeTruthy();
 
-    await user.click(screen.getByRole("button", { name: "Routines" }));
-    const sheet = dialog("Routines");
+    const sheet = await openRoutines(user);
     await screen.findByText("every day at 08:00 (UTC)");
     expect(within(sheet).getByText(/19 Dec 2026, 08:00 \(UTC\)/)).toBeTruthy();
     expect(within(sheet).getAllByText(/Last result: Finished/).length).toBeGreaterThan(0);
@@ -405,10 +431,10 @@ describe("live routines screen", () => {
     await user.click(screen.getByRole("button", { name: "Open chat for Morning news" }));
     await screen.findByText("Routine result from the Hub.");
     expect(screen.getByRole("log", { name: "Morning brief with Sunny" })).toBeTruthy();
-    expect(screen.queryByRole("dialog", { name: "Routines" })).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
 
     // routine.changed and routine.fired events update the open list.
-    await user.click(screen.getByRole("button", { name: "Routines" }));
+    await openRoutines(user);
     const updated = { ...server.routines[0]!, name: "Event routine", lastOutcome: "failed" as const, lastReason: "bot was busy" };
     server.routines[0] = updated;
     server.emit("bot_1", {
@@ -432,10 +458,9 @@ describe("live routines screen", () => {
   it("shows an error when Run now is busy or the request fails", async () => {
     const { server } = serverWithBot();
     server.routines = sampleRoutines();
-    const { user } = renderLive(server);
+    const { user, store } = renderLive(server);
     await waitReady();
-    await user.click(screen.getByRole("button", { name: "Routines" }));
-    const sheet = dialog("Routines");
+    const sheet = await openRoutines(user);
     await within(sheet).findByText("Morning brief");
 
     server.activeRuns.set("bot_1", {
@@ -526,9 +551,7 @@ describe("live usage and export screens", () => {
     expect(screen.queryByText(/Usage notice/)).toBeNull();
     const user = reloaded.user;
 
-    await user.click(screen.getByRole("button", { name: "Settings" }));
-    await user.click(within(dialog("Settings")).getByRole("button", { name: /Usage/ }));
-    const sheet = dialog("Usage");
+    const sheet = await openAppSettingsPage(user, "Usage & budget");
     await within(sheet).findByText("Today · 2026-12-18");
     expect(within(sheet).getAllByText("1,000").length).toBeGreaterThan(0);
     expect(within(sheet).getAllByText("200").length).toBeGreaterThan(0);
@@ -578,9 +601,7 @@ describe("live usage and export screens", () => {
     });
     const { user } = renderLive(server);
     await waitReady();
-    await user.click(screen.getByRole("button", { name: "Settings" }));
-    await user.click(within(dialog("Settings")).getByRole("button", { name: /Usage/ }));
-    const sheet = dialog("Usage");
+    const sheet = await openAppSettingsPage(user, "Usage & budget");
     expect((await within(sheet).findAllByText(/Cost: no reported or set price/)).length).toBeGreaterThan(0);
     expect((within(sheet).getByRole("button", { name: "Money" }) as HTMLButtonElement).disabled).toBe(true);
     expect(within(sheet).getByText(/Set a price per million input and output tokens/)).toBeTruthy();
@@ -606,9 +627,7 @@ describe("live usage and export screens", () => {
     });
     const { user } = renderLive(server);
     await waitReady();
-    await user.click(screen.getByRole("button", { name: "Settings" }));
-    await user.click(within(dialog("Settings")).getByRole("button", { name: /Usage/ }));
-    const sheet = dialog("Usage");
+    const sheet = await openAppSettingsPage(user, "Usage & budget");
     const toggle = await within(sheet).findByRole("switch", {
       name: "Hard stop at the daily limit",
     });
@@ -630,9 +649,7 @@ describe("live usage and export screens", () => {
     const { server } = serverWithBot();
     const { user } = renderLive(server);
     await waitReady();
-    await user.click(screen.getByRole("button", { name: "Settings" }));
-    await user.click(within(dialog("Settings")).getByRole("button", { name: /Export data/ }));
-    const sheet = dialog("Export data");
+    const sheet = await openAppSettingsPage(user, "Data & export");
     expect(within(sheet).getByText(/Chats/)).toBeTruthy();
     expect(within(sheet).getByText(/Markdown and JSON/)).toBeTruthy();
     expect(within(sheet).getByText(/Memories/)).toBeTruthy();

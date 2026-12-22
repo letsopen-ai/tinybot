@@ -46,6 +46,17 @@ function dialog(name: string | RegExp): HTMLElement {
   return screen.getByRole("dialog", { name });
 }
 
+/** Legacy bot settings route, still mounted until the Bots panel content lands. */
+function openLegacySettings(store: AppStore): void {
+  act(() => store.openRoot({ name: "settings" }));
+}
+
+/** App settings is the only computers entry once the shell rows are gone. */
+function openAllComputers(store: AppStore): HTMLElement {
+  act(() => store.openAppSettings("computers"));
+  return dialog("Computers");
+}
+
 describe("Card Studio navigation, sessions and themed bot cards", () => {
   it("fills the selected card with its own theme colour and keeps others white with coloured stamps", async () => {
     const { container, user } = setup();
@@ -147,21 +158,20 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
   it("shares theme, pin and model across a bot's sessions without changing other bots", async () => {
     const { container, user, store } = setup();
 
-    // Pin MacBook Pro for Sunny in Computers for Sunny.
-    await user.click(screen.getByRole("button", { name: /Computers for Sunny, Sunny chooses per task/ }));
-    let sheet = dialog("Computers for Sunny");
-    await user.click(within(sheet).getByRole("button", { name: "Pin MacBook Pro for Sunny" }));
-    expect(within(sheet).getByRole("button", { name: "Unpin MacBook Pro for Sunny" })).toBeTruthy();
-    expect(within(sheet).getByText(/Pinned for Sunny:/)).toBeTruthy();
-    await user.click(within(sheet).getByRole("button", { name: "Close" }));
-    expect(screen.getByRole("button", { name: /Computers for Sunny, pinned for Sunny, MacBook Pro/ })).toBeTruthy();
+    // Pin MacBook Pro for Sunny from the header picker.
+    await user.click(screen.getByRole("button", { name: "Computer, Sunny’s pick" }));
+    const picker = screen.getByRole("menu", { name: "Computer" });
+    expect(within(picker).getByRole("menuitemradio", { name: /Let Sunny choose/ }).getAttribute("aria-checked")).toBe("true");
+    await user.click(within(picker).getByRole("menuitemradio", { name: /^MacBook Pro/ }));
+    expect(screen.getByRole("button", { name: "Computer, MacBook Pro" })).toBeTruthy();
+    let sheet: HTMLElement;
 
     await user.click(within(card(container, "Sunny")).getByRole("button", { name: "Show all sessions for Sunny" }));
     await user.click(within(card(container, "Sunny")).getByRole("button", { name: "Open Hotel in Kyoto with Sunny" }));
-    expect(screen.getByRole("button", { name: /Computers for Sunny, pinned for Sunny, MacBook Pro/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Computer, MacBook Pro" })).toBeTruthy();
 
     // Theme updates live and is bot-scoped.
-    await user.click(screen.getByRole("button", { name: "Settings" }));
+    openLegacySettings(store);
     await user.click(within(dialog("Settings")).getByRole("button", { name: /Theme/ }));
     sheet = dialog("Settings");
     const honey = within(sheet).getByRole("radio", { name: "Honey" });
@@ -172,7 +182,7 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
     await user.click(within(sheet).getByRole("button", { name: "Close" }));
 
     // Change Sunny's model.
-    await user.click(screen.getByRole("button", { name: "Settings" }));
+    openLegacySettings(store);
     await user.click(within(dialog("Settings")).getByRole("button", { name: /Model/ }));
     sheet = dialog("Settings");
     expect(within(sheet).getByText("Demo only · no real credentials")).toBeTruthy();
@@ -182,8 +192,8 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
 
     // Back on Sunny's other session, the same pin/theme/model persist.
     await user.click(within(card(container, "Sunny")).getByRole("button", { name: "Open Tokyo flight with Sunny" }));
-    expect(screen.getByRole("button", { name: /pinned for Sunny, MacBook Pro/ })).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Settings" }));
+    expect(screen.getByRole("button", { name: "Computer, MacBook Pro" })).toBeTruthy();
+    openLegacySettings(store);
     await user.click(within(dialog("Settings")).getByRole("button", { name: /Model/ }));
     sheet = dialog("Settings");
     expect(
@@ -193,9 +203,9 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
 
     // Switch to Pip: independent theme, model and pin.
     await user.click(within(card(container, "Pip")).getByRole("button", { name: "Open Project notes with Pip" }));
-    expect(screen.getByRole("button", { name: /Computers for Pip, Pip chooses per task/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Computer, Pip’s pick" })).toBeTruthy();
     expect(card(container, "Pip").style.getPropertyValue("--bot-accent")).toBe("#05CA47");
-    await user.click(screen.getByRole("button", { name: "Settings" }));
+    openLegacySettings(store);
     await user.click(within(dialog("Settings")).getByRole("button", { name: /Model/ }));
     sheet = dialog("Settings");
     expect(
@@ -245,9 +255,8 @@ describe("computer icons, access and pin placement", () => {
   });
 
   it("never offers pin controls in account-wide Computers or machine details", async () => {
-    const { container, user } = setup();
-    await user.click(screen.getByRole("button", { name: /Computers, 6 paired/ }));
-    let sheet = dialog("Computers");
+    const { user, store } = setup();
+    let sheet = openAllComputers(store);
     expect(within(sheet).getByText("MacBook Pro")).toBeTruthy();
     const accountButtons = within(sheet).getAllByRole("button");
     expect(accountButtons.some((button) => /pin/i.test(button.getAttribute("aria-label") ?? button.textContent ?? ""))).toBe(false);
@@ -286,8 +295,7 @@ describe("computer icons, access and pin placement", () => {
     expect(within(sheet).queryByText("Studio PC")).toBeNull();
     await user.click(within(sheet).getByRole("button", { name: "Close" }));
 
-    await user.click(screen.getByRole("button", { name: /Computers, 6 paired/ }));
-    sheet = dialog("Computers");
+    sheet = openAllComputers(store);
     expect(within(sheet).getByText(/Restricted to Pip/)).toBeTruthy();
     const studioCard = Array.from(sheet.querySelectorAll(".connection")).find((element) =>
       element.textContent?.includes("Studio PC"),
@@ -304,9 +312,8 @@ describe("computer icons, access and pin placement", () => {
     store.togglePin("pip", "mbp");
     const { user } = setupWithStore(store);
 
-    expect(screen.getByRole("button", { name: /pinned for Sunny, MacBook Pro/ })).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: /Computers, 6 paired/ }));
-    let sheet = dialog("Computers");
+    expect(screen.getByRole("button", { name: "Computer, MacBook Pro" })).toBeTruthy();
+    let sheet = openAllComputers(store);
     await user.click(within(sheet).getByRole("button", { name: /MacBook Pro, Online/ }));
     sheet = dialog("MacBook Pro");
     await user.click(within(sheet).getByRole("button", { name: /Manage agent access/ }));
@@ -329,7 +336,7 @@ describe("computer icons, access and pin placement", () => {
     expect(tokyo.taskReceipts.some((receipt) => receipt.text.includes("MacBook Pro was unpinned because Sunny lost access."))).toBe(true);
 
     await user.click(within(sheet).getByRole("button", { name: "Close" }));
-    expect(screen.getByRole("button", { name: /Computers for Sunny, Sunny chooses per task/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Computer, Sunny’s pick" })).toBeTruthy();
     expect(screen.getByText("MacBook Pro was unpinned because Sunny lost access.")).toBeTruthy();
 
     // Restoring access does not recreate the removed pin and leaves Pip's pin intact.
@@ -418,7 +425,7 @@ describe("chat, activity, receipts and blocked sends", () => {
     const { user, store } = setup();
 
     // Make Sunny use ChatGPT, then expire it via Settings → Model detail.
-    await user.click(screen.getByRole("button", { name: "Settings" }));
+    openLegacySettings(store);
     await user.click(within(dialog("Settings")).getByRole("button", { name: /Model/ }));
     let sheet = dialog("Settings");
     expect(within(sheet).getByText("Cloudflare AI Gateway")).toBeTruthy();
@@ -500,7 +507,7 @@ describe("settings, memory, computers and pairing views", () => {
     await user.click(screen.getByRole("button", { name: "Restore" }));
     expect(screen.getByText(/Remembered:/)).toBeTruthy();
 
-    await user.click(screen.getByRole("button", { name: "Settings" }));
+    openLegacySettings(store);
     await user.click(within(dialog("Settings")).getByRole("button", { name: /Memory/ }));
     let sheet = dialog("Settings");
     expect(within(sheet).getByText("Prefer nonstop flights.")).toBeTruthy();
@@ -538,7 +545,7 @@ describe("settings, memory, computers and pairing views", () => {
 
   it("covers theme swatches, model labels and cloud details without credential fields", async () => {
     const { container, user, store } = setup();
-    await user.click(screen.getByRole("button", { name: "Settings" }));
+    openLegacySettings(store);
     await user.click(within(dialog("Settings")).getByRole("button", { name: /Theme/ }));
     let sheet = dialog("Settings");
     for (const label of ["Mint Deep", "Apricot", "Citron", "Honey", "Obsidian", "Blossom"]) {
@@ -604,8 +611,7 @@ describe("settings, memory, computers and pairing views", () => {
 
   it("pairs and approves a new computer with all tools off and rejects duplicate names", async () => {
     const { user, store } = setup();
-    await user.click(screen.getByRole("button", { name: /Computers, 6 paired/ }));
-    let sheet = dialog("Computers");
+    let sheet = openAllComputers(store);
     await user.click(within(sheet).getByRole("button", { name: "Add computer" }));
     sheet = dialog("Add computer");
     const link = within(sheet).getByText(/#pair=/).textContent ?? "";
@@ -673,10 +679,9 @@ describe("settings, memory, computers and pairing views", () => {
 
 describe("static ChatGPT polish, model picker and copy controls", () => {
   it("copies one pairing link that carries both the Hub address and code", async () => {
-    const { user } = setup();
+    const { user, store } = setup();
     const writeText = stubClipboard();
-    await user.click(screen.getByRole("button", { name: /Computers, 6 paired/ }));
-    let sheet = dialog("Computers");
+    let sheet = openAllComputers(store);
     await user.click(within(sheet).getByRole("button", { name: "Add computer" }));
     sheet = dialog("Add computer");
     const link = within(sheet).getByText(/#pair=/).textContent ?? "";
@@ -696,9 +701,9 @@ describe("static ChatGPT polish, model picker and copy controls", () => {
   });
 
   it("shows the live Codex catalog error with Retry and polishes the device-code screen", async () => {
-    const { user } = setup();
+    const { user, store } = setup();
     const writeText = stubClipboard();
-    await user.click(screen.getByRole("button", { name: "Settings" }));
+    openLegacySettings(store);
     await user.click(within(dialog("Settings")).getByRole("button", { name: /Model/ }));
     await user.click(
       within(dialog("Settings")).getByRole("button", { name: /ChatGPT \(Codex\), Connected/ }),

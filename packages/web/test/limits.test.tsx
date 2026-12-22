@@ -64,16 +64,24 @@ function dialog(name: string | RegExp): HTMLElement {
 }
 
 describe("per-bot limits and retry state", () => {
-  it("saves turn and per-run caps from Settings", async () => {
+  it("saves turn and per-run caps from Run limits", async () => {
     const server = serverWithBot();
     const { user } = renderLive(server);
-    await screen.findByRole("button", { name: /Settings/ });
-    await user.click(screen.getByRole("button", { name: "Settings" }));
-    await user.click(within(dialog("Settings")).getByRole("button", { name: /Limits/ }));
-    const sheet = dialog("Limits");
-    expect(
-      within(sheet).getByText(/Default: 50 tool rounds for chats and 20 for routines/),
-    ).toBeTruthy();
+    await screen.findByRole("button", { name: /App settings/ });
+    await user.click(
+      within(screen.getByRole("complementary", { name: "Bots and sessions" })).getByRole("button", {
+        name: "Bots",
+      }),
+    );
+    const panel = await screen.findByRole("dialog", { name: "Bots" });
+    await user.click(within(panel).getByRole("button", { name: "Sunny settings" }));
+    await user.click(
+      within(within(panel).getByRole("group", { name: "Sunny settings pages" })).getByRole("button", {
+        name: "Run limits",
+      }),
+    );
+    const sheet = dialog("Sunny");
+    expect(within(sheet).getByText(/250,000 tokens and \$2 per routine run/)).toBeTruthy();
 
     const turns = within(sheet).getByLabelText("Turn limit") as HTMLInputElement;
     const tokens = within(sheet).getByLabelText("Per-run token cap") as HTMLInputElement;
