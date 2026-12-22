@@ -1159,7 +1159,7 @@ export class FakeLiveServer implements LiveTransport {
       options: {
         challenge: "fake-challenge",
         rpId: "hub.example.test",
-        timeout: 300_000,
+        timeout: 60_000,
         userVerification: "required",
       },
     };
@@ -1206,7 +1206,7 @@ export class FakeLiveServer implements LiveTransport {
         rp: { id: "hub.example.test", name: "tinybots" },
         user: { id: "dGlueWJvdC1vd25lcg", name: "tinybots owner", displayName: "tinybots owner" },
         pubKeyCredParams: [{ type: "public-key", alg: -7 }],
-        timeout: 300_000,
+        timeout: 60_000,
         attestation: "none",
         authenticatorSelection: {
           residentKey: "required",

@@ -95,18 +95,17 @@ The browser now shows **Create your first bot**.
 
 ### Add a passkey (optional)
 
-A passkey lets a phone or computer sign in with Face ID, Touch ID or the
-screen lock, so you do not need a new setup or invite link every time. tinybots
+A passkey lets a phone or computer sign in with the screen lock or passkey
+manager, so you do not need a new setup or invite link every time. tinybots
 has one owner; a passkey is not an account, username or email.
 
 1. Open **Settings → Devices**.
 2. Under **Passkeys**, click **Add passkey**, give it a name such as `My phone`,
-   and approve the Face ID or Touch ID prompt.
+   and approve the screen lock or passkey prompt.
 3. The passkey appears in the list with when it was added and last used. Click
    **Remove** to delete it. The confirmation names the other devices known to
    use the passkey and says that they stay signed in but cannot use it to sign
-   in again. A passkey can also work on devices that share your iCloud Keychain
-   or passkey manager.
+   in again. A passkey can also work on devices that share your passkey manager.
 
 On the signed-out screen, **Sign in with passkey** is the main button. The setup
 and invite links stay below it as the way in for a new browser and as recovery.
@@ -597,7 +596,7 @@ named in the message first.
   sign-in screen could not reach the Hub. Check your connection, then click
   **Retry**.
 - **This browser can’t use passkeys.** Use your setup or invite link, or open
-  tinybots in a browser with Face ID, Touch ID or a security key.
+  tinybots in a browser that supports passkeys or a security key.
 - **That passkey didn’t work.** Try again. If it still fails, the passkey may
   have been removed or the domain may have changed. Use the setup or invite
   link and add a new passkey.

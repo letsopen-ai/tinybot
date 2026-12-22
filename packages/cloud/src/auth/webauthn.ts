@@ -4,7 +4,12 @@ import { base64UrlDecode } from "./crypto";
 
 /** A WebAuthn challenge is valid for at most five minutes. */
 export const WEBAUTHN_CHALLENGE_TTL_MS = 5 * 60 * 1000;
-export const WEBAUTHN_TIMEOUT_MS = WEBAUTHN_CHALLENGE_TTL_MS;
+/**
+ * Ask the authenticator to finish within a minute. A shorter prompt timeout
+ * matters on Android Chrome, where an unavailable passkey prompt can otherwise
+ * leave the browser waiting far longer than the user expects.
+ */
+export const WEBAUTHN_TIMEOUT_MS = 60 * 1000;
 export const MAX_WEBAUTHN_RESPONSE_BYTES = 64 * 1024;
 export const MAX_PASSKEY_NAME_LENGTH = 64;
 

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { _browserSupportsWebAuthnInternals } from "@simplewebauthn/browser";
 import { createAppStore, type AppStore } from "../src/lib/store";
 import { FakeLiveServer } from "./fake-live";
@@ -71,9 +71,10 @@ describe("passkey cancellation from the real browser library", () => {
     await waitFor(() => store.getState().auth === "signin");
 
     const message = await store.signInWithPasskey();
-    expect(message).toBe(
+    expect(message).toContain(
       "Passkey sign-in was cancelled or timed out. Try again, or use your setup or invite link below.",
     );
+    expect(message).toContain("NotAllowedError: The operation either timed out or was not allowed.");
     expect(server.calls.some((call) => call.method === "beginPasskeySignIn")).toBe(true);
     expect(server.calls.some((call) => call.method === "finishPasskeySignIn")).toBe(false);
   });
@@ -86,10 +87,90 @@ describe("passkey cancellation from the real browser library", () => {
     await waitFor(() => store.getState().auth === "ready");
 
     const message = await store.addPasskey("Test passkey");
-    expect(message).toBe(
+    expect(message).toContain(
       "Passkey setup was cancelled or timed out. Try again when you are ready.",
     );
+    expect(message).toContain("NotAllowedError: The operation either timed out or was not allowed.");
     expect(server.calls.some((call) => call.method === "beginPasskeyRegistration")).toBe(true);
     expect(server.calls.some((call) => call.method === "finishPasskeyRegistration")).toBe(false);
+  });
+});
+
+describe("passkey timeout and abort handling", () => {
+  it("shows a timeout message when navigator.credentials.get never settles", async () => {
+    vi.useFakeTimers();
+    try {
+      _browserSupportsWebAuthnInternals.stubThis = () => true;
+      Object.defineProperty(navigator, "credentials", {
+        configurable: true,
+        value: {
+          get: () => new Promise(() => undefined),
+          create: () => new Promise(() => undefined),
+        },
+      });
+      const server = new FakeLiveServer();
+      server.config.auth401 = true;
+      const store = createAppStore({ transport: server, storage: memoryStorage() });
+      stores.push(store);
+      await vi.waitFor(() => expect(store.getState().auth).toBe("signin"));
+
+      const pending = store.signInWithPasskey();
+      await vi.advanceTimersByTimeAsync(5);
+      await vi.advanceTimersByTimeAsync(75_000);
+      const message = await pending;
+      expect(message).toContain("Passkey sign-in timed out before the passkey prompt completed.");
+      expect(message).toContain("TimeoutError");
+      expect(server.calls.some((call) => call.method === "finishPasskeySignIn")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("passes explicit mediation and discoverable sign-in options to navigator.credentials.get", async () => {
+    _browserSupportsWebAuthnInternals.stubThis = () => true;
+    let received: CredentialRequestOptions | undefined;
+    Object.defineProperty(navigator, "credentials", {
+      configurable: true,
+      value: {
+        async get(options: CredentialRequestOptions) {
+          received = options;
+          throw new DOMException("cancelled", "NotAllowedError");
+        },
+      },
+    });
+    const server = new FakeLiveServer();
+    server.config.auth401 = true;
+    const store = createAppStore({ transport: server, storage: memoryStorage() });
+    stores.push(store);
+    await waitFor(() => store.getState().auth === "signin");
+
+    await store.signInWithPasskey();
+    expect(received?.mediation).toBe("required");
+    expect(received?.signal).toBeInstanceOf(AbortSignal);
+    expect(received?.publicKey?.rpId).toBe("hub.example.test");
+    expect(received?.publicKey?.userVerification).toBe("required");
+    expect(received?.publicKey?.allowCredentials).toBeUndefined();
+    expect(received?.publicKey?.challenge).toBeInstanceOf(ArrayBuffer);
+  });
+
+  it("treats a plain AbortError as a cancelled prompt", async () => {
+    _browserSupportsWebAuthnInternals.stubThis = () => true;
+    Object.defineProperty(navigator, "credentials", {
+      configurable: true,
+      value: {
+        async get() {
+          throw new DOMException("The request was aborted.", "AbortError");
+        },
+      },
+    });
+    const server = new FakeLiveServer();
+    server.config.auth401 = true;
+    const store = createAppStore({ transport: server, storage: memoryStorage() });
+    stores.push(store);
+    await waitFor(() => store.getState().auth === "signin");
+
+    const message = await store.signInWithPasskey();
+    expect(message).toContain("Passkey sign-in was cancelled or timed out.");
+    expect(message).toContain("AbortError: The request was aborted.");
   });
 });
