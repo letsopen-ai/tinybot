@@ -206,7 +206,10 @@ function CreateBotForm({ onDone }: { onDone?: () => void }) {
   const store = useAppStore();
   const [name, setName] = useState("");
   const [theme, setTheme] = useState<BotThemeToken["id"]>("mint-deep");
-  const [connectionId, setConnectionId] = useState<CloudConnectionId>("gateway");
+  const gatewayAvailable = state.aiGateway?.available !== false;
+  const [connectionId, setConnectionId] = useState<CloudConnectionId>(
+    gatewayAvailable ? "gateway" : "chatgpt",
+  );
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -246,7 +249,7 @@ function CreateBotForm({ onDone }: { onDone?: () => void }) {
       <LineupBotPicker value={theme} onChange={setTheme} />
       <h3>Model connection</h3>
       <div className="choices modelChoices">
-        {CLOUD_CONNECTION_IDS.map((id) => {
+        {CLOUD_CONNECTION_IDS.filter((id) => id !== "gateway" || gatewayAvailable).map((id) => {
           const connection = state.cloud[id];
           const selected = connectionId === id;
           return (
@@ -262,6 +265,12 @@ function CreateBotForm({ onDone }: { onDone?: () => void }) {
           );
         })}
       </div>
+      {gatewayAvailable ? null : (
+        <div className="notice" role="status">
+          {state.aiGateway?.notice ??
+            "Cloudflare AI Gateway needs the Worker AI binding. Configure an AI binding in Cloudflare."}
+        </div>
+      )}
       <p>
         You can change this later in <b>Bots → Model</b>. The selected service receives task
         content.
@@ -1134,7 +1143,9 @@ function isUsable(connection: ModelConnection): boolean {
 }
 
 function GatewayBodyLive({ connection }: { connection: ModelConnection }) {
+  const state = useAppState();
   const store = useAppStore();
+  const aiGateway = state.aiGateway ?? { available: true };
   const savedGatewayId = (connection.config?.gatewayId ?? connection.gatewayId ?? "").trim();
   const savedModelId = (connection.config?.modelId ?? connection.model ?? "").trim();
   const [gatewayId, setGatewayId] = useState(savedGatewayId);
@@ -1163,21 +1174,25 @@ function GatewayBodyLive({ connection }: { connection: ModelConnection }) {
       <GatewayCatalogFields
         gatewayId={gatewayId}
         modelId={modelId}
-        savedGatewayId={savedGatewayId}
         savedModelId={savedModelId}
         onGatewayIdChange={setGatewayId}
         onModelIdChange={setModelId}
-        loadGateways={store.loadGatewayGateways}
         loadModels={store.loadGatewayModels}
+        available={aiGateway.available}
+        notice={aiGateway.notice}
       />
-      {result ? (
-        <div className="notice" role="status">
-          {result}
-        </div>
+      {aiGateway.available ? (
+        <>
+          {result ? (
+            <div className="notice" role="status">
+              {result}
+            </div>
+          ) : null}
+          <Button className="pill primary wide" onPress={() => void save()} isDisabled={busy}>
+            Save gateway
+          </Button>
+        </>
       ) : null}
-      <Button className="pill primary wide" onPress={() => void save()} isDisabled={busy}>
-        Save gateway
-      </Button>
     </>
   );
 }
@@ -1549,7 +1564,9 @@ export function LiveCloudScreen({ connectionId }: { connectionId: CloudConnectio
     .filter((candidate) => candidate.modelSet !== false && candidate.model === connectionId)
     .map((candidate) => candidate.name);
   const selected = bot.modelSet !== false && bot.model === connectionId;
-  const usable = isUsable(connection);
+  const gatewayUnavailable =
+    connectionId === "gateway" && state.aiGateway?.available === false;
+  const usable = isUsable(connection) && !gatewayUnavailable;
 
   return (
     <>

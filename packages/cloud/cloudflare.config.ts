@@ -2,7 +2,6 @@ import { bindings, defineConfig, exports } from "cf/config";
 
 export default defineConfig(({ mode }) => {
 	const publicHost = process.env.PUBLIC_HOST?.trim();
-	const cloudflareAccountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
 	const localDev = mode === "development" || mode === "rehearsal";
 	// Keep the pre-rebrand variable working for existing local scripts; new
 	// setup uses TINYBOTS_ENTRY.
@@ -50,14 +49,9 @@ export default defineConfig(({ mode }) => {
 					? {
 							CUSTOM_API_KEY: bindings.secret(),
 							BOOTSTRAP_CODE_HASH: bindings.secret(),
-							CLOUDFLARE_API_TOKEN: bindings.secret(),
-							CLOUDFLARE_ACCOUNT_ID: bindings.text(cloudflareAccountId ?? ""),
 						}
 					: {}),
 				...(publicHost ? { PUBLIC_HOST: bindings.text(publicHost) } : {}),
-				...(cloudflareAccountId
-					? { CLOUDFLARE_ACCOUNT_ID: bindings.text(cloudflareAccountId) }
-					: {}),
 			},
 			exports: {
 				HubDO: exports.durableObject({

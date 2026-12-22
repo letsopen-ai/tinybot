@@ -34,7 +34,9 @@ function tick(active: boolean) {
 }
 
 function GatewayBody({ connection }: { connection: ModelConnection }) {
+  const state = useAppState();
   const store = useAppStore();
+  const aiGateway = state.aiGateway ?? { available: true };
   const savedGatewayId = connection.gatewayId ?? "";
   const savedModelId = connection.model ?? connection.gatewayModel ?? "";
   const modelValue = savedModelId;
@@ -47,12 +49,12 @@ function GatewayBody({ connection }: { connection: ModelConnection }) {
       <GatewayCatalogFields
         gatewayId={savedGatewayId}
         modelId={modelValue}
-        savedGatewayId={savedGatewayId}
         savedModelId={savedModelId}
         onGatewayIdChange={(value) => store.setGatewayId(value)}
         onModelIdChange={(value) => store.setGatewayModel(value)}
-        loadGateways={store.loadGatewayGateways}
         loadModels={store.loadGatewayModels}
+        available={aiGateway.available}
+        notice={aiGateway.notice}
       />
       <h3>{connection.state === "off" ? "Choose billing to connect" : "Gateway billing"}</h3>
       <button

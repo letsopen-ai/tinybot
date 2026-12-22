@@ -1,40 +1,51 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createExecutionContext, env } from "cloudflare:test";
-import { API_RECOMMENDED_GATEWAY_MODEL, type ApiGatewayList, type ApiGatewayModelCatalog } from "@tinybots/protocol";
+import {
+  API_RECOMMENDED_GATEWAY_MODEL,
+  type ApiGatewayModelCatalog,
+  type ApiModelConnectionsResponse,
+} from "@tinybots/protocol";
 import { handleApi } from "../src/api/index";
 import type { Env } from "../src/env";
 import {
-  getGatewayList,
+  aiGatewayCapability,
   getGatewayModelCatalog,
+  isAiBindingConfigured,
   parseCloudflareModelCatalogMarkdown,
   setGatewayCatalogFetchForTests,
 } from "../src/models/gateway-catalog";
 
-const ACCOUNT = "acct_gateway_test";
-const TOKEN = ["cf", "api", "token", "secret"].join("-");
+interface ModelCall {
+  task?: string;
+  page?: number;
+  per_page?: number;
+}
 
-function withCloudflare(overrides: Partial<Env> = {}): Env {
+function aiBinding(
+  handler: (call: ModelCall) => readonly unknown[] | Promise<readonly unknown[]>,
+): Ai {
+  const models = async (params?: ModelCall) => handler(params ?? {});
+  return { models } as unknown as Ai;
+}
+
+function withAi(binding: Ai, overrides: Partial<Env> = {}): Env {
   return {
     ...(env as unknown as Env),
-    CLOUDFLARE_ACCOUNT_ID: ACCOUNT,
-    CLOUDFLARE_API_TOKEN: TOKEN,
+    AI: binding,
     ...overrides,
   } as Env;
 }
 
-function withoutCloudflare(): Env {
-  const custom = {
-    ...(env as unknown as Env),
-    CLOUDFLARE_ACCOUNT_ID: undefined,
-    CLOUDFLARE_API_TOKEN: undefined,
-  } as Env;
+function withoutAi(): Env {
+  const custom = { ...(env as unknown as Env) } as Env;
+  delete custom.AI;
   return custom;
 }
 
 async function api(
   path: string,
   init: RequestInit = {},
-  customEnv: Env = withCloudflare(),
+  customEnv: Env = withAi(aiBinding(() => [])),
 ): Promise<Response> {
   const request = new Request(`https://tinybot.test${path}`, {
     ...init,
@@ -65,14 +76,6 @@ function docsResponse(): Response {
   });
 }
 
-function workersAiPage(models: unknown[], totalPages: number): Response {
-  return Response.json({
-    success: true,
-    result: models,
-    result_info: { page: 1, per_page: 100, total_pages: totalPages },
-  });
-}
-
 interface Call {
   url: string;
   headers: Headers;
@@ -91,95 +94,84 @@ function scriptedFetch(handler: (call: Call) => Response | Promise<Response>) {
   return { calls, fetchImpl };
 }
 
+const RECOMMENDED_BINDING_MODEL = {
+  id: API_RECOMMENDED_GATEWAY_MODEL,
+  name: "DeepSeek V4.1 Flash 1214",
+  description: "DeepSeek chat model.",
+  task: { id: "text-generation", name: "Text Generation", description: "Chat" },
+  tags: ["text-generation", "tools", "vision"],
+  properties: [
+    { property_id: "context_window", value: "1000000" },
+    { property_id: "max_output_tokens", value: "384000" },
+    { property_id: "input_modalities", value: "text,image" },
+    { property_id: "supports_tools", value: "true" },
+  ],
+};
+
+const LLAMA_BINDING_MODEL = {
+  id: "@cf/meta/llama-3.3-70b-instruct",
+  name: "Llama 3.3 70B Instruct",
+  description: "Text generation model.",
+  task: { id: "text-generation", name: "Text Generation", description: "Chat" },
+  tags: ["text-generation"],
+  properties: [{ property_id: "context_window", value: "24000" }],
+};
+
 afterEach(() => {
   setGatewayCatalogFetchForTests(undefined);
 });
 
-describe("Cloudflare AI Gateway live gateways", () => {
-  it("lists live gateways with bearer auth and never returns the API token", async () => {
-    const { calls, fetchImpl } = scriptedFetch(() =>
-      Response.json({
-        success: true,
-        result: [
-          { id: "gw_default", name: "Default Gateway" },
-          { id: "gw_lab" },
-          { id: "gw_default", name: "Duplicate" },
-        ],
-      }),
-    );
-    setGatewayCatalogFetchForTests(fetchImpl);
-    const response = await api("/api/model/connections/ai_gateway/gateways");
-    expect(response.status).toBe(200);
-    const text = await response.text();
-    expect(text).not.toContain(TOKEN);
-    const body = JSON.parse(text) as ApiGatewayList;
-    expect(body.source).toBe("live");
-    expect(body.status).toBe("ok");
-    expect(body.gateways).toEqual([
-      { id: "gw_default", name: "Default Gateway" },
-      { id: "gw_lab", name: "gw_lab" },
-    ]);
-    expect(calls).toHaveLength(1);
-    expect(calls[0]!.url).toBe(
-      `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/ai-gateway/gateways?per_page=50`,
-    );
-    expect(calls[0]!.headers.get("authorization")).toBe(`Bearer ${TOKEN}`);
+describe("AI binding capability", () => {
+  it("reports the AI Gateway capability and notice from the model-connections response", async () => {
+    const available = await api("/api/model/connections");
+    expect(available.status).toBe(200);
+    const availableBody = (await available.json()) as ApiModelConnectionsResponse;
+    expect(availableBody.connections).toHaveLength(5);
+    expect(availableBody.capabilities.ai_gateway).toEqual({ available: true });
+    expect(isAiBindingConfigured(withAi(aiBinding(() => [])))).toBe(true);
+
+    const missing = await api("/api/model/connections", {}, withoutAi());
+    expect(missing.status).toBe(200);
+    const missingBody = (await missing.json()) as ApiModelConnectionsResponse;
+    expect(missingBody.capabilities.ai_gateway.available).toBe(false);
+    expect(missingBody.capabilities.ai_gateway.notice).toMatch(/Worker AI binding/);
+    expect(isAiBindingConfigured(withoutAi())).toBe(false);
+    expect(aiGatewayCapability(withoutAi()).available).toBe(false);
   });
 
-  it("returns a clear error when Cloudflare credentials are absent", async () => {
+  it("refuses to load or save AI Gateway data with a clear ai_binding_not_configured error", async () => {
     const { calls, fetchImpl } = scriptedFetch(() => {
-      throw new Error("should not fetch");
+      throw new Error("should not fetch without an AI binding");
     });
     setGatewayCatalogFetchForTests(fetchImpl);
     const response = await api(
-      "/api/model/connections/ai_gateway/gateways",
+      "/api/model/connections/ai_gateway/models",
       {},
-      withoutCloudflare(),
+      withoutAi(),
     );
     expect(response.status).toBe(400);
     const body = (await response.json()) as { error: { code: string; message: string } };
-    expect(body.error.code).toBe("cloudflare_api_not_configured");
-    expect(body.error.message).toMatch(/CLOUDFLARE_ACCOUNT_ID/);
-    expect(body.error.message).toMatch(/CLOUDFLARE_API_TOKEN/);
+    expect(body.error.code).toBe("ai_binding_not_configured");
+    expect(body.error.message).toMatch(/Worker AI binding/);
+    expect(body.error.message).toMatch(/Configure an AI binding in Cloudflare/);
     expect(calls).toHaveLength(0);
 
-    await expect(getGatewayList(withoutCloudflare())).rejects.toMatchObject({
-      code: "cloudflare_api_not_configured",
+    const save = await api(
+      "/api/model/connections/ai_gateway",
+      {
+        method: "PUT",
+        body: JSON.stringify({ gatewayId: "default", modelId: "openai/gpt-6.2-sol" }),
+      },
+      withoutAi(),
+    );
+    expect(save.status).toBe(400);
+    expect(((await save.json()) as { error: { code: string } }).error.code).toBe(
+      "ai_binding_not_configured",
+    );
+    await expect(getGatewayModelCatalog(withoutAi())).rejects.toMatchObject({
+      code: "ai_binding_not_configured",
       status: 400,
     });
-  });
-
-  it("maps Cloudflare HTTP and network failures to clear 502 errors without leaking tokens", async () => {
-    const rejected = scriptedFetch(() =>
-      Response.json({ success: false, errors: [{ message: "forbidden" }] }, { status: 403 }),
-    );
-    setGatewayCatalogFetchForTests(rejected.fetchImpl);
-    const response = await api("/api/model/connections/ai_gateway/gateways");
-    expect(response.status).toBe(502);
-    const text = await response.text();
-    expect(text).not.toContain(TOKEN);
-    const body = JSON.parse(text) as { error: { code: string; message: string } };
-    expect(body.error.code).toBe("gateway_catalog_unavailable");
-    expect(body.error.message).toMatch(/HTTP 403/);
-    expect(body.error.message).toMatch(/CLOUDFLARE_API_TOKEN/);
-
-    setGatewayCatalogFetchForTests((async () => {
-      throw new Error(`network down ${TOKEN}`);
-    }) as typeof fetch);
-    const offline = await api("/api/model/connections/ai_gateway/gateways");
-    expect(offline.status).toBe(502);
-    const offlineText = await offline.text();
-    expect(offlineText).not.toContain(TOKEN);
-    expect(offlineText).toMatch(/Could not reach Cloudflare/i);
-  });
-
-  it("returns no hardcoded gateway choices on failure", async () => {
-    const failing = (async () => new Response("down", { status: 503 })) as typeof fetch;
-    setGatewayCatalogFetchForTests(failing);
-    const text = await (await api("/api/model/connections/ai_gateway/gateways")).text();
-    expect(text).not.toContain("sample-main");
-    expect(text).not.toContain("sample-lab");
-    expect(text).not.toContain("default");
   });
 });
 
@@ -205,68 +197,58 @@ describe("Cloudflare AI Gateway live model catalog", () => {
     });
   });
 
-  it("combines paginated live Workers AI models and public catalog models, dedupe and filters text chat", async () => {
+  it("loads Workers AI models from the AI binding, paginates, merges the public catalog, filters and recommends", async () => {
+    const modelCalls: ModelCall[] = [];
+    const binding = aiBinding((call) => {
+      modelCalls.push(call);
+      if (call.page === 1) {
+        return [
+          RECOMMENDED_BINDING_MODEL,
+          LLAMA_BINDING_MODEL,
+          {
+            id: "@cf/black-forest-labs/flux-1-schnell",
+            name: "Flux 1 Schnell",
+            task: { id: "text-to-image", name: "Text-to-Image", description: "Image" },
+            tags: ["text-to-image"],
+            properties: [],
+          },
+          {
+            id: "@cf/baai/bge-base-en-v1.5",
+            name: "BGE Base",
+            task: { id: "text-embeddings", name: "Text Embeddings", description: "Embed" },
+            tags: ["text-embeddings"],
+            properties: [],
+          },
+        ];
+      }
+      if (call.page === 2) {
+        return [
+          {
+            id: "@cf/openai/gpt-oss-120b",
+            name: "GPT OSS 120B",
+            task: { id: "text-generation", name: "Text Generation", description: "Chat" },
+            tags: ["text-generation", "tools"],
+            properties: [{ property_id: "context_window", value: "131072" }],
+          },
+        ];
+      }
+      return [];
+    });
     const { calls, fetchImpl } = scriptedFetch((call) => {
-      if (call.url.includes("/ai/models/search")) {
-        const page = new URL(call.url).searchParams.get("page");
-        if (page === "1") {
-          return workersAiPage(
-            [
-              {
-                id: "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
-                name: "DeepSeek V4.1 Flash 1214",
-                architecture: {
-                  input_modalities: ["text", "image"],
-                  output_modalities: ["text"],
-                },
-                context_length: 1000000,
-                top_provider: { max_completion_tokens: 384000 },
-                supported_parameters: ["tools"],
-                supported_features: ["tools"],
-              },
-              {
-                id: "@cf/meta/llama-3.3-70b-instruct",
-                name: "Llama 3.3 70B Instruct",
-                architecture: { input_modalities: ["text"], output_modalities: ["text"] },
-                context_length: 24000,
-                supported_parameters: ["temperature"],
-              },
-              {
-                id: "@cf/black-forest-labs/flux-1-schnell",
-                name: "Flux 1 Schnell",
-                architecture: { input_modalities: ["text"], output_modalities: ["image"] },
-              },
-              {
-                id: "@cf/baai/bge-base-en-v1.5",
-                name: "BGE Base",
-                task: { name: "Text Embeddings" },
-                architecture: { input_modalities: ["text"], output_modalities: ["embedding"] },
-              },
-            ],
-            2,
-          );
-        }
-        return workersAiPage(
-          [
-            {
-              id: "@cf/openai/gpt-oss-120b",
-              name: "GPT OSS 120B",
-              architecture: { input_modalities: ["text"], output_modalities: ["text"] },
-              context_length: 131072,
-              supported_parameters: ["tools"],
-            },
-          ],
-          2,
-        );
+      if (call.url.includes("api.cloudflare.com")) {
+        throw new Error("must not call the account API without a token");
       }
       return docsResponse();
     });
     setGatewayCatalogFetchForTests(fetchImpl);
 
-    const response = await api("/api/model/connections/ai_gateway/models");
+    const response = await api(
+      "/api/model/connections/ai_gateway/models",
+      {},
+      withAi(binding),
+    );
     expect(response.status).toBe(200);
     const text = await response.text();
-    expect(text).not.toContain(TOKEN);
     const body = JSON.parse(text) as ApiGatewayModelCatalog;
     expect(body.source).toBe("live");
     expect(body.defaultModelId).toBe(API_RECOMMENDED_GATEWAY_MODEL);
@@ -301,117 +283,23 @@ describe("Cloudflare AI Gateway live model catalog", () => {
       source: "workers_ai",
       supportsTools: false,
     });
-    expect(body.models.filter((model) => model.recommended)).toHaveLength(1);
-
-    const workersCalls = calls.filter((call) => call.url.includes("/ai/models/search"));
-    expect(workersCalls).toHaveLength(2);
-    expect(workersCalls[0]!.url).toBe(
-      `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/ai/models/search?format=openrouter&page=1&per_page=100`,
+    // Workers AI entries sort before third-party catalog entries.
+    const lastWorkersIndex = Math.max(
+      ...body.models.map((model, index) => (model.source === "workers_ai" ? index : -1)),
     );
-    expect(workersCalls[1]!.url).toContain("page=2");
-    for (const call of workersCalls) {
-      expect(call.headers.get("authorization")).toBe(`Bearer ${TOKEN}`);
-    }
-    const docsCall = calls.find((call) => call.url.includes("developers.cloudflare.com"))!;
-    expect(docsCall.url).toBe("https://developers.cloudflare.com/ai/models/");
-    expect(docsCall.headers.get("accept")).toBe("text/markdown");
-    expect(docsCall.headers.get("authorization")).toBeNull();
-  });
+    const firstCatalogIndex = body.models.findIndex((model) => model.source === "catalog");
+    expect(lastWorkersIndex).toBeLessThan(firstCatalogIndex);
 
-  it("accepts the real format=openrouter marketplace { data } shape and paginates without result_info", async () => {
-    const { calls, fetchImpl } = scriptedFetch((call) => {
-      if (call.url.includes("/ai/models/search")) {
-        const page = new URL(call.url).searchParams.get("page");
-        if (page === "1") {
-          return Response.json({
-            data: [
-              {
-                id: "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
-                name: "Deepseek: DeepSeek V4.1 Flash 1214",
-                input_modalities: ["text", "image"],
-                output_modalities: ["text"],
-                context_length: 1000000,
-                max_output_length: 384000,
-                supported_features: ["tools", "reasoning"],
-                openrouter: { slug: "cloudflare/deepseek/deepseek-v4.1-flash-1214" },
-              },
-            ],
-          });
-        }
-        if (page === "2") {
-          return Response.json({
-            data: [
-              {
-                id: "@cf/meta/llama-3.3-70b-instruct",
-                name: "Meta: Llama 3.3 70B Instruct",
-                input_modalities: ["text"],
-                output_modalities: ["text"],
-                context_length: 24000,
-                max_output_length: 8000,
-                supported_features: ["tools"],
-              },
-              {
-                id: "@cf/black-forest-labs/flux-1-schnell",
-                name: "Black Forest Labs: Flux 1 Schnell",
-                input_modalities: ["text"],
-                output_modalities: ["image"],
-                context_length: 8000,
-              },
-            ],
-          });
-        }
-        return Response.json({ data: [] });
-      }
-      return docsResponse();
-    });
-    setGatewayCatalogFetchForTests(fetchImpl);
-    const response = await api("/api/model/connections/ai_gateway/models");
-    expect(response.status).toBe(200);
-    const body = (await response.json()) as ApiGatewayModelCatalog;
-    expect(body.defaultModelId).toBe(API_RECOMMENDED_GATEWAY_MODEL);
-    expect(body.recommendedModelId).toBe(API_RECOMMENDED_GATEWAY_MODEL);
-    const deepseek = body.models.find((model) => model.id === API_RECOMMENDED_GATEWAY_MODEL)!;
-    expect(deepseek).toMatchObject({
-      source: "workers_ai",
-      recommended: true,
-      contextWindow: 1000000,
-      maxTokens: 384000,
-      supportsTools: true,
-      input: ["text", "image"],
-    });
-    const llama = body.models.find((model) => model.id === "@cf/meta/llama-3.3-70b-instruct")!;
-    expect(llama).toMatchObject({ source: "workers_ai", supportsTools: true });
-    expect(body.models.some((model) => model.id.includes("flux"))).toBe(false);
-    const workersCalls = calls.filter((call) => call.url.includes("/ai/models/search"));
-    expect(workersCalls.map((call) => new URL(call.url).searchParams.get("page"))).toEqual([
-      "1",
-      "2",
-      "3",
+    expect(modelCalls).toEqual([
+      { task: "Text Generation", page: 1, per_page: 100 },
+      { task: "Text Generation", page: 2, per_page: 100 },
+      { task: "Text Generation", page: 3, per_page: 100 },
     ]);
-  });
-
-  it("loads public catalog models without a token and does not call the authenticated API", async () => {
-    const { calls, fetchImpl } = scriptedFetch((call) => {
-      if (call.url.includes("api.cloudflare.com")) throw new Error("should not use token API");
-      return docsResponse();
-    });
-    setGatewayCatalogFetchForTests(fetchImpl);
-    const response = await api(
-      "/api/model/connections/ai_gateway/models",
-      {},
-      withoutCloudflare(),
-    );
-    expect(response.status).toBe(200);
-    const body = (await response.json()) as ApiGatewayModelCatalog;
+    // Only the public docs page was fetched; no account API and no token.
     expect(calls).toHaveLength(1);
     expect(calls[0]!.url).toBe("https://developers.cloudflare.com/ai/models/");
     expect(calls[0]!.headers.get("authorization")).toBeNull();
-    expect(body.defaultModelId).toBe(API_RECOMMENDED_GATEWAY_MODEL);
-    expect(body.models.find((model) => model.id === API_RECOMMENDED_GATEWAY_MODEL)).toMatchObject({
-      source: "workers_ai",
-      recommended: true,
-    });
-    expect(body.models.some((model) => model.id === "openai/gpt-6.2-sol")).toBe(true);
+    expect(text).not.toContain("@cf/deepseek-ai/deepseek-v4.1-flash-1214?");
   });
 
   it("picks the first live option without synthesizing the recommended model when absent", async () => {
@@ -419,46 +307,56 @@ describe("Cloudflare AI Gateway live model catalog", () => {
     setGatewayCatalogFetchForTests(
       (async () => new Response(onlyExternal, { status: 200 })) as typeof fetch,
     );
-    const catalog = await getGatewayModelCatalog(withoutCloudflare());
-    expect(catalog.defaultModelId).toBe("openai/gpt-6.2-sol");
+    const catalog = await getGatewayModelCatalog(
+      withAi(
+        aiBinding(() => [
+          {
+            id: "@cf/meta/llama-3.3-70b-instruct",
+            name: "Llama 3.3 70B Instruct",
+            task: { id: "text-generation", name: "Text Generation", description: "Chat" },
+            tags: ["text-generation"],
+            properties: [],
+          },
+        ]),
+      ),
+    );
+    expect(catalog.defaultModelId).toBe("@cf/meta/llama-3.3-70b-instruct");
     expect(catalog.recommendedModelId).toBeNull();
-    expect(catalog.models.map((model) => model.id)).toEqual(["openai/gpt-6.2-sol"]);
     expect(catalog.models.filter((model) => model.recommended)).toHaveLength(0);
     expect(catalog.models.some((model) => model.id === API_RECOMMENDED_GATEWAY_MODEL)).toBe(false);
   });
 
-  it("returns clear 502 errors on catalog or Workers AI failure and timeout", async () => {
-    setGatewayCatalogFetchForTests(
-      (async (input: RequestInfo | URL) => {
-        const url = input instanceof Request ? input.url : String(input);
-        if (url.includes("api.cloudflare.com")) {
-          return Response.json({ success: false }, { status: 500 });
-        }
-        return docsResponse();
-      }) as typeof fetch,
-    );
-    const failedModels = await api("/api/model/connections/ai_gateway/models");
-    expect(failedModels.status).toBe(502);
-    const failedBody = (await failedModels.json()) as {
-      error: { code: string; message: string };
-      models?: unknown;
-    };
-    expect(failedBody.error.code).toBe("gateway_catalog_unavailable");
-    expect(failedBody.error.message).toMatch(/Workers AI model list/i);
-    expect(failedBody.models).toBeUndefined();
-
+  it("returns clear 502 errors with Retry on binding or catalog failure and no fallback", async () => {
     setGatewayCatalogFetchForTests(
       (async () => new Response("down", { status: 500 })) as typeof fetch,
     );
-    const failedDocs = await api(
+    const bindingFailure = await api(
       "/api/model/connections/ai_gateway/models",
       {},
-      withoutCloudflare(),
+      withAi(
+        aiBinding(() => {
+          throw new Error("binding unavailable");
+        }),
+      ),
     );
-    expect(failedDocs.status).toBe(502);
-    const failedDocsText = await failedDocs.text();
-    expect(failedDocsText).not.toContain("gpt-6.2-sol");
-    expect(failedDocsText).not.toContain("sample-main");
+    expect(bindingFailure.status).toBe(502);
+    const bindingBody = (await bindingFailure.json()) as {
+      error: { code: string; message: string };
+      models?: unknown;
+    };
+    expect(bindingBody.error.code).toBe("gateway_catalog_unavailable");
+    expect(bindingBody.error.message).toMatch(/Workers AI model list/i);
+    expect(bindingBody.models).toBeUndefined();
+
+    const docsFailure = await api(
+      "/api/model/connections/ai_gateway/models",
+      {},
+      withAi(aiBinding(() => [RECOMMENDED_BINDING_MODEL])),
+    );
+    expect(docsFailure.status).toBe(502);
+    const docsText = await docsFailure.text();
+    expect(docsText).not.toContain("gpt-6.2-sol");
+    expect(docsText).not.toContain("gpt-oss");
 
     const slow = (async () => ({
       ok: true,
@@ -467,7 +365,10 @@ describe("Cloudflare AI Gateway live model catalog", () => {
     })) as unknown as typeof fetch;
     const startedAt = Date.now();
     await expect(
-      getGatewayModelCatalog(withoutCloudflare(), { fetchImpl: slow, timeoutMs: 30 }),
+      getGatewayModelCatalog(withAi(aiBinding(() => [])), {
+        fetchImpl: slow,
+        timeoutMs: 30,
+      }),
     ).rejects.toMatchObject({
       code: "gateway_catalog_unavailable",
       status: 502,
@@ -476,4 +377,37 @@ describe("Cloudflare AI Gateway live model catalog", () => {
     expect(Date.now() - startedAt).toBeLessThan(2000);
   });
 
+  it("keeps manual Gateway and Model IDs saved without any account credential", async () => {
+    const customEnv = withAi(aiBinding(() => []));
+    const saved = await api(
+      "/api/model/connections/ai_gateway",
+      {
+        method: "PUT",
+        body: JSON.stringify({
+          gatewayId: "gw-manual",
+          modelId: "my-org/custom-model",
+        }),
+      },
+      customEnv,
+    );
+    expect(saved.status).toBe(200);
+    const savedBody = (await saved.json()) as {
+      connection: { status: string; config: { gatewayId: string; modelId: string } };
+    };
+    expect(savedBody.connection.status).toBe("ready");
+    expect(savedBody.connection.config).toMatchObject({
+      gatewayId: "gw-manual",
+      modelId: "my-org/custom-model",
+    });
+
+    const read = await api("/api/model/connections/ai_gateway", {}, customEnv);
+    expect(read.status).toBe(200);
+    const readBody = (await read.json()) as {
+      connection: { config: { gatewayId: string; modelId: string } };
+    };
+    expect(readBody.connection.config).toMatchObject({
+      gatewayId: "gw-manual",
+      modelId: "my-org/custom-model",
+    });
+  });
 });

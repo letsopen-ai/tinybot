@@ -15,10 +15,10 @@ import type {
   ApiConnector,
   ApiCreateRoutineRequest,
   ApiEvent,
-  ApiGatewayList,
   ApiGatewayModelCatalog,
   ApiHistory,
   ApiMemory,
+  ApiModelConnectionsResponse,
   ApiPushConfig,
   ApiPushSubscription,
   ApiProviderModelCatalog,
@@ -161,14 +161,13 @@ export interface LiveTransport {
   stop(botId: string, sessionId: string): Promise<{ stopped: boolean; runId?: string }>;
   pause(botId: string, sessionId: string): Promise<{ paused: boolean; runId?: string }>;
   resume(botId: string, sessionId: string): Promise<{ resumed: boolean; runId?: string }>;
-  getConnections(): Promise<{ connections: ApiConnection[] }>;
+  getConnections(): Promise<ApiModelConnectionsResponse>;
   getChatGptModels(): Promise<ApiCodexModelCatalog>;
   updateChatGptModel(modelId: string): Promise<{ connection: ApiConnection }>;
   putConnection(id: string, body: Record<string, unknown>): Promise<{ connection: ApiConnection }>;
   refreshConnection(id: string): Promise<{ connection: ApiConnection }>;
   deleteConnection(id: string): Promise<{ connection: ApiConnection }>;
   getConnectionModels(id: string): Promise<ApiProviderModelCatalog>;
-  getGatewayGateways(): Promise<ApiGatewayList>;
   getGatewayModels(): Promise<ApiGatewayModelCatalog>;
   startChatGptDeviceLogin(): Promise<ApiChatGptDeviceLogin>;
   getChatGptDeviceLoginStatus(): Promise<ApiChatGptDeviceLogin>;
@@ -467,7 +466,7 @@ export class LiveClient implements LiveTransport {
     );
   }
 
-  getConnections(): Promise<{ connections: ApiConnection[] }> {
+  getConnections(): Promise<ApiModelConnectionsResponse> {
     return this.request("/api/model/connections");
   }
 
@@ -505,10 +504,6 @@ export class LiveClient implements LiveTransport {
 
   getConnectionModels(id: string): Promise<ApiProviderModelCatalog> {
     return this.request(`/api/model/connections/${encodeURIComponent(id)}/models`);
-  }
-
-  getGatewayGateways(): Promise<ApiGatewayList> {
-    return this.request("/api/model/connections/ai_gateway/gateways");
   }
 
   getGatewayModels(): Promise<ApiGatewayModelCatalog> {

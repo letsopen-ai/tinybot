@@ -20,9 +20,10 @@ through untouched. Every Hub access uses `getHub(env)` from
 `env.BOT.idFromName(botId)`.
 
 Optional secrets and variables in `Env`: `SESSION_SIGNING_KEY`,
-`CONNECTOR_MASTER_KEY`, `CUSTOM_API_KEY`, `BOOTSTRAP_CODE_HASH`,
-`PUBLIC_HOST`, `CLOUDFLARE_ACCOUNT_ID`, and `CLOUDFLARE_API_TOKEN`. Never log
-or return them.
+`CONNECTOR_MASTER_KEY`, `CUSTOM_API_KEY`, `BOOTSTRAP_CODE_HASH`, and
+`PUBLIC_HOST`. The Worker AI binding (`AI`) is the only Cloudflare capability
+used by the AI Gateway connection; there is no Cloudflare API token or account
+ID. Never log or return secrets.
 
 Sign-in has three entries and one owner, never accounts, usernames or emails:
 the one-time setup link, a ten-minute device invite, and WebAuthn passkeys
@@ -72,12 +73,11 @@ All bodies are JSON. Errors are `{ "error": { "code", "message" } }`.
 | `POST /api/routines/:routineId/resume` | Resume a routine and compute its next run |
 | `POST /api/routines/:routineId/run` | Run a routine now (`202`, or `409` when the bot is busy) |
 | `GET /api/bots/:botId/model` | The bot's selected connection and status (no secrets) |
-| `GET /api/model/connections` | The five model connections and their status (never secrets) |
+| `GET /api/model/connections` | The five model connections, their status (never secrets), and `capabilities.ai_gateway` (`available` plus a notice when the Worker AI binding is missing) |
 | `PUT /api/model/connections/:id` | Configure `ai_gateway`, `chatgpt_legacy`, `custom_openai`, `opencode_go`, or `openrouter` |
 | `GET /api/model/connections/opencode_go/models` | Live OpenCode Go chat model catalog (includes `free` labels; `502` on failure, no bundled list) |
 | `GET /api/model/connections/openrouter/models` | Live OpenRouter chat model catalog (`502` on failure, no bundled list) |
-| `GET /api/model/connections/ai_gateway/gateways` | Live Cloudflare AI Gateway list using `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`; clear error when absent |
-| `GET /api/model/connections/ai_gateway/models` | Live Cloudflare public model catalog + Workers AI search model list (`502` on failure, no bundled list) |
+| `GET /api/model/connections/ai_gateway/models` | Live Workers AI model list from the `AI` binding (`env.AI.models()`, paginated) + public Cloudflare model catalog; `400 ai_binding_not_configured` without the binding, `502` with Retry on failure, no bundled list |
 | `POST /api/model/connections/chatgpt_legacy/refresh` | Refresh an encrypted ChatGPT token |
 | `POST /api/model/connections/chatgpt_legacy/device/start` | Start ChatGPT device-code sign-in; returns `{ status: "pending", userCode, verificationUri, expiresAt, intervalSeconds }` (never the device code or tokens) |
 | `GET /api/model/connections/chatgpt_legacy/device/status` | Poll device sign-in state: `pending`, `connected` (with the normal connection descriptor), `expired`, `failed`, or `not_started` |
@@ -98,12 +98,12 @@ The five connections are built and checked independently. There is no
 automatic fallback.
 
 1. **Cloudflare AI Gateway** — `gatewayId` and `modelId`, including `@cf/...`
-   IDs, through the `AI` binding and `env.AI.run`. The web picker loads live
-   gateways and models when optional `CLOUDFLARE_ACCOUNT_ID` and
-   `CLOUDFLARE_API_TOKEN` are configured (the token needs AI Gateway Read and
-   Workers AI Read); manual Gateway ID and Model ID entry always remains
-   available, and the public Cloudflare model catalog is used live even
-   without a token.
+   IDs, through the `AI` binding and `env.AI.run`. The Gateway ID is manual and
+   keeps its saved value. When the binding exists, the model picker auto-loads
+   the Workers AI models available to the account through `env.AI.models()`
+   plus the live public Cloudflare model catalog. There is no Cloudflare API
+   token or account ID; without the binding the connection reports
+   `ai_binding_not_configured` and the web app disables it with a notice.
 2. **Custom OpenAI-compatible API** — HTTPS `baseUrl`, `modelId`, and the
    Worker secret `CUSTOM_API_KEY`. Keys are never stored in Hub SQLite.
 3. **OpenCode Go** — OpenAI-compatible `POST https://opencode.ai/inference/go/openai/v1/chat/completions` with the stored encrypted API key, `x-opencode-session`, and the tinybots User-Agent. New connections default to the recommended DeepSeek V4.1 Flash 1214 model when it is present live; the live catalog marks free chat models with a `free` flag.

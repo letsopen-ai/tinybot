@@ -157,19 +157,20 @@ connection.
    its **default** alias, or enable Unified Billing so Cloudflare credits pay
    for usage.
 2. In tinybots open **Settings → Model → Cloudflare AI Gateway**.
-3. Pick a live gateway and a model from the searchable list, or still type a
-   **Gateway ID** (for example `default`) and **Model ID** (for example
-   `@cf/deepseek-ai/deepseek-v4.1-flash-1017` or `provider/model`) manually.
+3. Enter the **Gateway ID** (for example `default`) and pick a model from the
+   searchable list that loads automatically, or type a **Model ID** (for
+   example `@cf/deepseek-ai/deepseek-v4.1-flash-1017` or `provider/model`)
+   manually.
 4. Click **Save gateway**. A ready connection shows **Ready**.
 
-The Worker uses its Cloudflare AI binding for model calls; you do not need a
-separate Cloudflare API token for tinybots to run a bot. To populate the live
-gateway picker and Workers AI model search, optionally set the Worker variable
-`CLOUDFLARE_ACCOUNT_ID` and secret `CLOUDFLARE_API_TOKEN` with **AI Gateway
-Read** and **Workers AI Read** permissions (see [Deploy](deploy.md)). Without
-them, the public Cloudflare model catalog still loads live and the manual
-inputs remain available; failed fetches show an error with **Retry** instead of
-a built-in list.
+The Worker uses its Cloudflare AI binding for model calls and for listing
+models; you do not need a separate Cloudflare API token or account ID. The
+model list combines the Workers AI models available to the account through the
+binding with the live public Cloudflare model catalog, sorted Workers AI first
+and marking `@cf/deepseek-ai/deepseek-v4.1-flash-1214` as Recommended when it
+is present. Failed fetches show an error with **Retry** instead of a built-in
+list. If the deployment has no AI binding, the AI Gateway option is disabled
+with a clear notice; deploy with the default config to get the binding.
 
 `@cf/...` models need no provider key and are billed as Workers AI usage on
 your Cloudflare account. The pinned Pi package

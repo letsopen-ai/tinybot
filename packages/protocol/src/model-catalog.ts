@@ -47,17 +47,6 @@ export const API_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 
 export const API_RECOMMENDED_GATEWAY_MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1214";
 
-export interface ApiGatewayInfo {
-  id: string;
-  name: string;
-}
-
-export interface ApiGatewayList {
-  gateways: ApiGatewayInfo[];
-  source: "live";
-  status: "ok";
-}
-
 export interface ApiGatewayModel {
   /** Wire ID accepted by AI Gateway / Workers AI. */
   id: string;
@@ -81,6 +70,19 @@ export interface ApiGatewayModelCatalog {
   recommendedModelId: string | null;
   source: "live";
   status: "ok";
+}
+
+/**
+ * Cloudflare AI Gateway is usable only when the Worker has an AI binding.
+ * `notice` explains what the operator must configure when it is unavailable.
+ */
+export interface ApiModelConnectionCapability {
+  available: boolean;
+  notice?: string;
+}
+
+export interface ApiModelConnectionsCapabilities {
+  ai_gateway: ApiModelConnectionCapability;
 }
 
 export function isProviderCatalogKind(value: string): value is ApiProviderCatalogKind {

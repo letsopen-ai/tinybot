@@ -1,23 +1,25 @@
 import {
   API_RECOMMENDED_GATEWAY_MODEL,
-  type ApiGatewayInfo,
-  type ApiGatewayList,
   type ApiGatewayModel,
   type ApiGatewayModelCatalog,
+  type ApiModelConnectionCapability,
   type ApiProviderModelInput,
 } from "@tinybots/protocol";
 import type { Env } from "../env";
 
-const CLOUDFLARE_API_BASE = "https://api.cloudflare.com/client/v4";
 const CLOUDFLARE_MODELS_DOCS_URL = "https://developers.cloudflare.com/ai/models/";
 const CATALOG_TIMEOUT_MS = 8_000;
 const USER_AGENT = "tinybots/0.1.0";
+const WORKERS_AI_TASK = "Text Generation";
 const WORKERS_AI_PER_PAGE = 100;
 const WORKERS_AI_MAX_PAGES = 20;
 
+export const AI_GATEWAY_BINDING_NOTICE =
+  "Cloudflare AI Gateway needs the Worker AI binding. Configure an AI binding in Cloudflare.";
+
 let testFetch: typeof fetch | undefined;
 
-/** Test-only hook so live Cloudflare gateway/model catalog calls can be mocked. */
+/** Test-only hook so the live public Cloudflare model catalog can be mocked. */
 export function setGatewayCatalogFetchForTests(fetchImpl?: typeof fetch): void {
   testFetch = fetchImpl;
 }
@@ -36,6 +38,49 @@ export class GatewayCatalogError extends Error {
     this.code = code;
     this.status = status;
   }
+}
+
+/**
+ * The subset of the AI binding used to list Workers AI models. The binding's
+ * `models()` method needs no API token or account ID.
+ */
+export interface AiModelsBinding {
+  models(params?: {
+    author?: string;
+    hide_experimental?: boolean;
+    page?: number;
+    per_page?: number;
+    search?: string;
+    source?: number;
+    task?: string;
+  }): Promise<readonly unknown[]>;
+}
+
+/** Returns the Worker AI binding when it is configured. */
+export function aiBinding(env: Env): AiModelsBinding | null {
+  const candidate = env.AI as unknown as Partial<AiModelsBinding> | undefined;
+  if (!candidate || typeof candidate.models !== "function") return null;
+  return candidate as AiModelsBinding;
+}
+
+/** True when this Worker deployment has an AI binding. */
+export function isAiBindingConfigured(env: Env): boolean {
+  return aiBinding(env) !== null;
+}
+
+/** Capability flag for the model-connections response. */
+export function aiGatewayCapability(env: Env): ApiModelConnectionCapability {
+  return isAiBindingConfigured(env)
+    ? { available: true }
+    : { available: false, notice: AI_GATEWAY_BINDING_NOTICE };
+}
+
+export function aiBindingNotConfiguredError(): GatewayCatalogError {
+  return new GatewayCatalogError(
+    "ai_binding_not_configured",
+    AI_GATEWAY_BINDING_NOTICE,
+    400,
+  );
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -58,12 +103,19 @@ function positiveNumber(value: unknown): number | undefined {
 }
 
 function stringArray(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
+  const entries = Array.isArray(value)
+    ? value
+    : typeof value === "string"
+      ? [value]
+      : [];
   const values: string[] = [];
-  for (const entry of value) {
+  for (const entry of entries) {
     const direct = nonEmptyString(entry);
     if (direct) {
-      values.push(direct.toLowerCase());
+      for (const part of direct.split(",")) {
+        const cleaned = part.trim().toLowerCase();
+        if (cleaned) values.push(cleaned);
+      }
       continue;
     }
     const record = asRecord(entry);
@@ -73,9 +125,29 @@ function stringArray(value: unknown): string[] {
   return values;
 }
 
+/**
+ * Workers AI model search returns metadata as `{ property_id, value }[]`.
+ * Flatten it into a record so both binding and search-API shapes normalize.
+ */
+function propertiesRecord(value: unknown): Record<string, unknown> {
+  const record = asRecord(value);
+  if (record) return record;
+  if (!Array.isArray(value)) return {};
+  const flattened: Record<string, unknown> = {};
+  for (const entry of value) {
+    const item = asRecord(entry);
+    const id = nonEmptyString(item?.property_id) ?? nonEmptyString(item?.id);
+    if (!id) continue;
+    flattened[id] = item?.value;
+  }
+  return flattened;
+}
+
 function inputModalities(values: readonly string[]): ApiProviderModelInput[] {
   const input: ApiProviderModelInput[] = ["text"];
-  if (values.some((value) => value.startsWith("image"))) input.push("image");
+  if (values.some((value) => value.startsWith("image") || value.includes("vision"))) {
+    input.push("image");
+  }
   return input;
 }
 
@@ -134,106 +206,9 @@ async function fetchTextWithTimeout(
   }
 }
 
-interface GatewayCredentials {
-  accountId: string;
-  token: string;
-}
-
-function gatewayCredentials(env: Env): GatewayCredentials {
-  const accountId = env.CLOUDFLARE_ACCOUNT_ID?.trim() ?? "";
-  const token = env.CLOUDFLARE_API_TOKEN?.trim() ?? "";
-  if (!accountId || !token) {
-    throw new GatewayCatalogError(
-      "cloudflare_api_not_configured",
-      "Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN to load live Cloudflare AI Gateway data. You can still enter a Gateway ID and Model ID manually.",
-      400,
-    );
-  }
-  return { accountId, token };
-}
-
-async function cloudflareJson(
-  url: string,
-  token: string,
-  options: { fetchImpl?: typeof fetch; timeoutMs?: number },
-  label: string,
-): Promise<unknown> {
-  const { response, text } = await fetchTextWithTimeout(
-    url,
-    {
-      method: "GET",
-      headers: {
-        authorization: `Bearer ${token}`,
-        accept: "application/json",
-        "user-agent": USER_AGENT,
-      },
-      redirect: "manual",
-    },
-    options,
-    `Cloudflare did not respond in time while loading ${label}. Try again.`,
-    `Could not reach Cloudflare for ${label}. Try again.`,
-  );
-  if (!response.ok) {
-    const permissionHint =
-      response.status === 401 || response.status === 403
-        ? " Check CLOUDFLARE_API_TOKEN permissions and try again."
-        : " Try again.";
-    throw new GatewayCatalogError(
-      "gateway_catalog_unavailable",
-      `Cloudflare rejected the ${label} request (HTTP ${response.status}).${permissionHint}`,
-    );
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    throw new GatewayCatalogError(
-      "gateway_catalog_unavailable",
-      `Cloudflare returned an unreadable ${label} response. Try again.`,
-    );
-  }
-  const root = asRecord(parsed);
-  if (root && root.success === false) {
-    throw new GatewayCatalogError(
-      "gateway_catalog_unavailable",
-      `Cloudflare could not load ${label}. Check CLOUDFLARE_API_TOKEN permissions and try again.`,
-    );
-  }
-  return parsed;
-}
-
 export interface GatewayCatalogOptions {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
-}
-
-/** Lists live AI Gateways for the configured Cloudflare account. */
-export async function getGatewayList(
-  env: Env,
-  options: GatewayCatalogOptions = {},
-): Promise<ApiGatewayList> {
-  const { accountId, token } = gatewayCredentials(env);
-  const url = `${CLOUDFLARE_API_BASE}/accounts/${encodeURIComponent(accountId)}/ai-gateway/gateways?per_page=50`;
-  const parsed = await cloudflareJson(url, token, options, "the live AI Gateway list");
-  const root = asRecord(parsed);
-  const list = root?.result;
-  if (!Array.isArray(list)) {
-    throw new GatewayCatalogError(
-      "gateway_catalog_unavailable",
-      "Cloudflare returned an unreadable AI Gateway list. Try again.",
-    );
-  }
-  const seen = new Set<string>();
-  const gateways: ApiGatewayInfo[] = [];
-  for (const entry of list) {
-    const item = asRecord(entry);
-    if (!item) continue;
-    const id = nonEmptyString(item.id);
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    gateways.push({ id, name: nonEmptyString(item.name) ?? id });
-  }
-  return { gateways, source: "live", status: "ok" };
 }
 
 /** Parses the Cloudflare public model catalog markdown page. */
@@ -301,48 +276,6 @@ export function parseCloudflareModelCatalogMarkdown(markdown: string): ApiGatewa
   return models;
 }
 
-interface WorkersAiPage {
-  rawModels: Record<string, unknown>[];
-  totalPages?: number;
-}
-
-function parseWorkersAiPage(raw: unknown): WorkersAiPage {
-  const root = asRecord(raw);
-  if (!root) {
-    throw new GatewayCatalogError(
-      "gateway_catalog_unavailable",
-      "Cloudflare returned an unreadable Workers AI model list. Try again.",
-    );
-  }
-  // The standard envelope uses `result` (+ `result_info`), while the
-  // `format=openrouter` marketplace response is just `{ data: [...] }`.
-  let list: unknown;
-  if (Array.isArray(root.data)) {
-    list = root.data;
-  } else if (Array.isArray(root.result)) {
-    list = root.result;
-  } else {
-    const nested = asRecord(root.result);
-    if (Array.isArray(nested?.data)) list = nested.data;
-    else if (Array.isArray(nested?.result)) list = nested.result;
-  }
-  if (!Array.isArray(list)) {
-    throw new GatewayCatalogError(
-      "gateway_catalog_unavailable",
-      "Cloudflare returned an unreadable Workers AI model list. Try again.",
-    );
-  }
-  const info = asRecord(root.result_info) ?? asRecord(asRecord(root.result)?.result_info);
-  const totalPages =
-    positiveNumber(info?.total_pages) ?? positiveNumber(info?.totalPages);
-  return {
-    rawModels: list
-      .map((entry) => asRecord(entry))
-      .filter((entry): entry is Record<string, unknown> => entry !== null),
-    ...(totalPages !== undefined ? { totalPages } : {}),
-  };
-}
-
 function normalizeWorkersAiModel(
   item: Record<string, unknown>,
 ): ApiGatewayModel | null {
@@ -354,17 +287,30 @@ function normalizeWorkersAiModel(
   const task = nonEmptyString(taskRecord?.name) ?? nonEmptyString(item.task);
   if (task && !/text\s*generation|chat/i.test(task)) return null;
 
+  const tags = stringArray(item.tags);
+  const tagHaystack = tags.join(" ");
+  if (/text\s*embeddings|text-to-image|text-to-video|text-to-speech|automatic speech/i.test(tagHaystack)) {
+    return null;
+  }
+
+  const properties = propertiesRecord(item.properties);
   const architecture = asRecord(item.architecture);
   const modalities = asRecord(item.modalities);
   const outputs = stringArray(
-    architecture?.output_modalities ?? item.output_modalities ?? modalities?.output,
+    architecture?.output_modalities ??
+      item.output_modalities ??
+      modalities?.output ??
+      properties.output_modalities,
   );
   if (outputs.length > 0 && !outputs.every((value) => value === "text")) return null;
   const inputs = stringArray(
-    architecture?.input_modalities ?? item.input_modalities ?? modalities?.input,
+    architecture?.input_modalities ??
+      item.input_modalities ??
+      modalities?.input ??
+      properties.input_modalities,
   );
   if (inputs.length > 0 && !inputs.includes("text")) return null;
-  if (looksLikeNonChatModel(id, name)) return null;
+  if (looksLikeNonChatModel(id, `${name} ${tagHaystack}`)) return null;
 
   const topProvider = asRecord(item.top_provider);
   const limit = asRecord(item.limit);
@@ -372,20 +318,30 @@ function normalizeWorkersAiModel(
     positiveNumber(item.context_length) ??
     positiveNumber(architecture?.context_length) ??
     positiveNumber(topProvider?.context_length) ??
-    positiveNumber(limit?.context);
+    positiveNumber(limit?.context) ??
+    positiveNumber(properties.context_window);
   const maxTokens =
     positiveNumber(topProvider?.max_completion_tokens) ??
     positiveNumber(item.max_output_tokens) ??
     positiveNumber(item.max_output_length) ??
-    positiveNumber(limit?.output);
+    positiveNumber(limit?.output) ??
+    positiveNumber(properties.max_output_tokens);
   const parameters = stringArray(item.supported_parameters);
-  const features = stringArray(item.supported_features);
+  const features = stringArray(item.supported_features ?? item.tags);
   const tools = asRecord(asRecord(item.capabilities)?.tools);
+  const propertyTools = nonEmptyString(properties.supports_tools);
   const supportsTools =
     parameters.includes("tools") ||
-    features.some((feature) => feature === "tools" || feature === "function_calling" || feature === "tool_calling") ||
+    features.some(
+      (feature) =>
+        feature === "tools" ||
+        feature === "function_calling" ||
+        feature === "tool_calling" ||
+        feature === "tool-use",
+    ) ||
     tools?.supported === true ||
-    item.supports_tools === true;
+    item.supports_tools === true ||
+    propertyTools === "true";
   const provider =
     nonEmptyString(item.provider) ??
     (id.startsWith("@cf/") ? id.split("/")[1] ?? "Workers AI" : id.split("/")[0] ?? "Cloudflare");
@@ -403,43 +359,55 @@ function normalizeWorkersAiModel(
   };
 }
 
+/**
+ * Lists the Workers AI text-generation models through the AI binding. There is
+ * no API token: `env.AI.models()` returns the models available to this
+ * account. Pagination stops on an empty/short page or when a page adds
+ * nothing new.
+ */
 async function fetchWorkersAiModels(
-  credentials: GatewayCredentials,
-  options: GatewayCatalogOptions,
+  binding: AiModelsBinding,
 ): Promise<ApiGatewayModel[]> {
   const models: ApiGatewayModel[] = [];
   const seenRaw = new Set<string>();
   for (let page = 1; page <= WORKERS_AI_MAX_PAGES; page += 1) {
-    const url =
-      `${CLOUDFLARE_API_BASE}/accounts/${encodeURIComponent(credentials.accountId)}/ai/models/search` +
-      `?format=openrouter&page=${page}&per_page=${WORKERS_AI_PER_PAGE}`;
-    const parsed = await cloudflareJson(
-      url,
-      credentials.token,
-      options,
-      "the live Workers AI model list",
-    );
-    const { rawModels, totalPages } = parseWorkersAiPage(parsed);
-    if (rawModels.length === 0) break;
-    let newRawModels = 0;
-    for (const rawModel of rawModels) {
+    let rawPage: unknown;
+    try {
+      rawPage = await binding.models({
+        task: WORKERS_AI_TASK,
+        page,
+        per_page: WORKERS_AI_PER_PAGE,
+      });
+    } catch {
+      throw new GatewayCatalogError(
+        "gateway_catalog_unavailable",
+        "Cloudflare could not load the Workers AI model list from the AI binding. Try again.",
+      );
+    }
+    if (!Array.isArray(rawPage)) {
+      throw new GatewayCatalogError(
+        "gateway_catalog_unavailable",
+        "Cloudflare returned an unreadable Workers AI model list. Try again.",
+      );
+    }
+    if (rawPage.length === 0) break;
+    let added = 0;
+    for (const entry of rawPage) {
+      const rawModel = asRecord(entry);
+      if (!rawModel) continue;
       const key =
         nonEmptyString(rawModel.id) ??
         nonEmptyString(rawModel.name) ??
         JSON.stringify(rawModel);
       if (seenRaw.has(key)) continue;
       seenRaw.add(key);
-      newRawModels += 1;
+      added += 1;
       const model = normalizeWorkersAiModel(rawModel);
       if (model) models.push(model);
     }
-    if (totalPages !== undefined) {
-      if (page >= totalPages) break;
-    } else if (newRawModels === 0) {
-      // Marketplace responses have no result_info. Keep paging until an empty
-      // page or a page with no unseen models to avoid duplicate/looping data.
-      break;
-    }
+    // The binding reports no total count, so page until an empty page or a
+    // page that adds nothing new (which means `page` was ignored).
+    if (added === 0) break;
   }
   return models;
 }
@@ -520,22 +488,20 @@ function mergeModels(
 }
 
 /**
- * Loads live AI Gateway-callable models from the public Cloudflare model
- * catalog and, when account credentials are configured, the live Workers AI
- * model search API. There is no bundled fallback list.
+ * Loads live AI Gateway-callable models from the Worker AI binding's Workers
+ * AI model list and the public Cloudflare model catalog. There is no bundled
+ * fallback list, and no Cloudflare API token is used. Without an AI binding
+ * the capability is unavailable and this throws `ai_binding_not_configured`.
  */
 export async function getGatewayModelCatalog(
   env: Env,
   options: GatewayCatalogOptions = {},
 ): Promise<ApiGatewayModelCatalog> {
-  const accountId = env.CLOUDFLARE_ACCOUNT_ID?.trim() ?? "";
-  const token = env.CLOUDFLARE_API_TOKEN?.trim() ?? "";
-  const hasCredentials = Boolean(accountId && token);
+  const binding = aiBinding(env);
+  if (!binding) throw aiBindingNotConfiguredError();
   const [catalogModels, workersAiModels] = await Promise.all([
     fetchCatalogModels(options),
-    hasCredentials
-      ? fetchWorkersAiModels({ accountId, token }, options)
-      : Promise.resolve<ApiGatewayModel[]>([]),
+    fetchWorkersAiModels(binding),
   ]);
   const models = mergeModels(catalogModels, workersAiModels);
   if (models.length === 0) {

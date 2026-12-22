@@ -10,13 +10,13 @@ import type {
   ApiConnectorTool,
   ApiCreateRoutineRequest,
   ApiEvent,
-  ApiGatewayList,
   ApiGatewayModel,
   ApiGatewayModelCatalog,
   ApiHistory,
   ApiMachine,
   ApiMemory,
   ApiMessage,
+  ApiModelConnectionsResponse,
   ApiPushConfig,
   ApiPushSubscription,
   ApiProviderCatalogKind,
@@ -243,15 +243,6 @@ export const FAKE_PROVIDER_CATALOGS: Record<ApiProviderCatalogKind, ApiProviderM
 
 
 
-const FAKE_GATEWAY_GATEWAYS: ApiGatewayList = {
-  gateways: [
-    { id: "gw", name: "Default Gateway" },
-    { id: "gw-lab", name: "Lab Gateway" },
-  ],
-  source: "live",
-  status: "ok",
-};
-
 const FAKE_GATEWAY_MODELS: ApiGatewayModel[] = [
   {
     id: "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
@@ -421,10 +412,11 @@ export class FakeLiveServer implements LiveTransport {
     providerCatalogs: {} as Partial<Record<ApiProviderCatalogKind, ApiProviderModelCatalog>>,
     failProviderCatalogs: {} as Partial<Record<ApiProviderCatalogKind, string>>,
     failChatGptModels: null as string | null,
-    failGatewayGateways: null as string | null,
     failGatewayModels: null as string | null,
-    gatewayGateways: null as ApiGatewayList | null,
     gatewayModels: null as ApiGatewayModelCatalog | null,
+    /** Simulate a Worker without an AI binding. */
+    gatewayAvailable: true,
+    gatewayNotice: null as string | null,
   };
 
   /** Runs before getHistory takes its snapshot, for ordering tests. */
@@ -832,10 +824,22 @@ export class FakeLiveServer implements LiveTransport {
     return { resumed: true, runId: run.id };
   }
 
-  async getConnections(): Promise<{ connections: ApiConnection[] }> {
+  async getConnections(): Promise<ApiModelConnectionsResponse> {
     this.record("getConnections");
     this.requireAuth();
-    return { connections: this.connections.map((connection) => ({ ...connection })) };
+    return {
+      connections: this.connections.map((connection) => ({ ...connection })),
+      capabilities: {
+        ai_gateway: this.config.gatewayAvailable
+          ? { available: true }
+          : {
+              available: false,
+              notice:
+                this.config.gatewayNotice ??
+                "Cloudflare AI Gateway needs the Worker AI binding. Configure an AI binding in Cloudflare.",
+            },
+      },
+    };
   }
 
   async getChatGptModels(): Promise<ApiCodexModelCatalog> {
@@ -882,6 +886,13 @@ export class FakeLiveServer implements LiveTransport {
     let status: ApiConnection["status"] = "not_configured";
     let hasSecret = existing.hasSecret;
     if (meta.kind === "ai_gateway") {
+      if (!this.config.gatewayAvailable) {
+        throw new LiveApiError(
+          400,
+          "ai_binding_not_configured",
+          "Cloudflare AI Gateway needs the Worker AI binding. Configure an AI binding in Cloudflare.",
+        );
+      }
       if (typeof body.gatewayId === "string") config.gatewayId = body.gatewayId;
       if (typeof body.modelId === "string") config.modelId = body.modelId;
       status = config.gatewayId && config.modelId ? "ready" : "not_configured";
@@ -1039,19 +1050,16 @@ export class FakeLiveServer implements LiveTransport {
     return { connection };
   }
 
-  async getGatewayGateways(): Promise<ApiGatewayList> {
-    this.record("getGatewayGateways");
-    this.requireAuth();
-    if (this.config.failGatewayGateways) {
-      throw new LiveApiError(502, "gateway_catalog_unavailable", this.config.failGatewayGateways);
-    }
-    const list = this.config.gatewayGateways ?? FAKE_GATEWAY_GATEWAYS;
-    return { ...list, gateways: list.gateways.map((gateway) => ({ ...gateway })) };
-  }
-
   async getGatewayModels(): Promise<ApiGatewayModelCatalog> {
     this.record("getGatewayModels");
     this.requireAuth();
+    if (!this.config.gatewayAvailable) {
+      throw new LiveApiError(
+        400,
+        "ai_binding_not_configured",
+        "Cloudflare AI Gateway needs the Worker AI binding. Configure an AI binding in Cloudflare.",
+      );
+    }
     if (this.config.failGatewayModels) {
       throw new LiveApiError(502, "gateway_catalog_unavailable", this.config.failGatewayModels);
     }
