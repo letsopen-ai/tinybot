@@ -477,3 +477,94 @@ describe("memory behavior", () => {
     expect(state.sessions.find((session) => session.id === "tokyo")!.memoryReceipts.filter((r) => r.memoryId === memoryId)).toHaveLength(1);
   });
 });
+
+describe("Milestone 1 Bots and App settings actions", () => {
+  it("keeps one Bots screen and expands a bot in place", () => {
+    const store = makeStore();
+    store.openBots();
+    expect(store.getState().modalStack).toHaveLength(1);
+    expect(store.getState().modalStack.at(-1)).toMatchObject({
+      name: "bots",
+      view: "overview",
+    });
+
+    store.expandBotsBot("sunny", "model");
+    expect(store.getState().modalStack).toHaveLength(1);
+    expect(store.getState().modalStack.at(-1)).toMatchObject({
+      name: "bots",
+      view: "bot",
+      botId: "sunny",
+      page: "model",
+    });
+
+    // Expanding another bot replaces the same Bots screen.
+    store.expandBotsBot("pip");
+    expect(store.getState().modalStack).toHaveLength(1);
+    expect(store.getState().modalStack.at(-1)).toMatchObject({
+      name: "bots",
+      view: "bot",
+      botId: "pip",
+      page: "identity",
+    });
+  });
+
+  it("defaults the single-bot view to the active bot and ignores unknown bots", () => {
+    const store = makeStore();
+    store.openBots("bot");
+    expect(store.getState().modalStack.at(-1)).toMatchObject({
+      name: "bots",
+      view: "bot",
+      botId: "sunny",
+      page: "identity",
+    });
+
+    store.openBots("overview");
+    store.expandBotsBot("missing-bot");
+    expect(store.getState().modalStack.at(-1)).toMatchObject({
+      name: "bots",
+      view: "overview",
+    });
+  });
+
+  it("opens App settings as a root screen and replaces its page in place", () => {
+    const store = makeStore();
+    store.openAppSettings();
+    expect(store.getState().modalStack).toEqual([
+      { name: "appSettings", page: "providers" },
+    ]);
+
+    store.openAppSettings("computers");
+    expect(store.getState().modalStack).toEqual([
+      { name: "appSettings", page: "computers" },
+    ]);
+  });
+
+  it("stacks App settings over Bots so Back returns to the Bots rail", () => {
+    const store = makeStore();
+    store.openBots("shared");
+    store.openAppSettings("providers");
+    expect(store.getState().modalStack.map((screen) => screen.name)).toEqual([
+      "bots",
+      "appSettings",
+    ]);
+    store.backScreen();
+    expect(store.getState().modalStack).toHaveLength(1);
+    expect(store.getState().modalStack.at(-1)).toMatchObject({
+      name: "bots",
+      view: "shared",
+    });
+  });
+
+  it("keeps the legacy Bots root and settings sections working", () => {
+    const store = makeStore();
+    store.openRoot({ name: "bots" });
+    expect(store.getState().modalStack).toEqual([{ name: "bots" }]);
+    store.openSettingsSection("model", true);
+    expect(store.getState().modalStack).toEqual([
+      { name: "settings" },
+      { name: "model" },
+    ]);
+    store.closeModal();
+    expect(store.getState().modalStack).toEqual([]);
+  });
+});
