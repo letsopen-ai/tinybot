@@ -3756,28 +3756,30 @@ ol.mdList {
 }
 
 /* Full-cast lineup picker (Option A): all six plush bots stand together in
- * the approved lineup-6.webp art. Unselected slices soften while the chosen
- * character pops crisp, lifted and labelled in its own theme accent. */
+ * the approved lineup-6.webp art, always full-colour and sharp. The selected
+ * character stands under a crisp overhead stage spotlight (lamp cap, tapered
+ * light cone and tinted floor pool), lifted slightly with its accent pill. */
 .lineupPicker {
   --lineup-paper: var(--paper, #ffffff);
   --lineup-ink: var(--ink, #1d2228);
   --lineup-muted: var(--secondary, #545e68);
   --lineup-line: var(--line, #e5e9ed);
   --lineup-frost: var(--frost, #f3f5f7);
+  --lineup-studio: #e2e2e5;
   display: block;
   width: 100%;
   margin: 4px 0 2px;
 }
 .lineupStageShell {
   position: relative;
-  padding: 9px 3px 30px;
+  padding: 16px 3px 30px;
   margin: 0 -3px;
 }
 .lineupStage {
   position: relative;
   width: 100%;
   aspect-ratio: 1672 / 560;
-  background: #e9e9eb;
+  background: var(--lineup-studio);
   border-radius: 22px;
   isolation: isolate;
 }
@@ -3790,37 +3792,36 @@ ol.mdList {
   background: transparent;
   overflow: visible;
   transform-origin: 50% 100%;
-  transition:
-    transform 0.22s ease,
-    filter 0.22s ease;
+  transition: transform 0.22s ease;
 }
-.lineupChoice:hover:not(.selected) {
-  filter: brightness(1.08);
+.lineupChoice:hover:not(.selected) .lineupChoiceFigure {
+  transform: translateY(-2px);
 }
 .lineupChoice:focus-visible {
   outline: 3px solid var(--lineup-ink);
   outline-offset: 3px;
   border-radius: 16px;
-  z-index: 5;
-}
-.lineupChoice:active {
-  transform: none;
+  z-index: 8;
 }
 .lineupChoiceArt {
   position: absolute;
   inset: 0;
   display: block;
   overflow: hidden;
-  background: #e9e9eb;
-  transition:
-    opacity 0.22s ease,
-    filter 0.22s ease;
+  background: var(--lineup-studio);
 }
 .lineupChoice:first-child .lineupChoiceArt {
   border-radius: 22px 0 0 22px;
 }
 .lineupChoice:last-child .lineupChoiceArt {
   border-radius: 0 22px 22px 0;
+}
+.lineupChoiceFigure {
+  position: absolute;
+  inset: 0;
+  display: block;
+  transform-origin: var(--lineup-center-x, 50%) 100%;
+  transition: transform 0.22s ease;
 }
 .lineupChoiceArt img {
   position: absolute;
@@ -3831,45 +3832,172 @@ ol.mdList {
   pointer-events: none;
   user-select: none;
 }
+/* Every candidate stays full-colour and sharp; only the chosen bot is lit. */
 .lineupChoice:not(.selected) .lineupChoiceArt {
-  opacity: 0.42;
-  filter: saturate(0.45) contrast(0.96);
+  opacity: 1;
+  filter: none;
 }
 .lineupChoice.selected {
-  z-index: 3;
-  transform: translateY(-5px) scale(1.022);
+  z-index: 4;
+}
+.lineupChoice.selected .lineupChoiceFigure {
+  transform: translateY(-3px) scale(1.015);
 }
 .lineupChoice.selected .lineupChoiceArt {
   opacity: 1;
   filter: none;
-  border-radius: 20px;
-  box-shadow:
-    0 0 0 2px color-mix(in srgb, var(--theme-accent) 62%, white),
-    0 14px 24px -8px rgb(16 21 18 / 0.42),
-    0 4px 8px rgb(16 21 18 / 0.18);
 }
-.lineupChoiceGlow {
+.lineupChoiceSpotlight {
   position: absolute;
-  inset: -12px -8px -4px;
-  z-index: 0;
-  border-radius: 28px;
-  background: radial-gradient(
-    ellipse at 50% 58%,
-    color-mix(in srgb, var(--theme-accent) 46%, transparent),
-    transparent 72%
-  );
+  inset: 0;
+  display: block;
+  pointer-events: none;
+}
+.lineupChoiceBeam {
+  position: absolute;
+  left: var(--lineup-center-x, 50%);
+  top: -2px;
+  z-index: 3;
+  width: 132%;
+  height: calc(100% + 2px);
+  overflow: visible;
+  transform: translateX(-50%);
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.22s ease;
 }
-.lineupChoice.selected .lineupChoiceGlow {
-  opacity: 0.8;
+.lineupChoice.selected .lineupChoiceBeam {
+  opacity: 1;
+}
+.spotStopHot {
+  stop-color: #ffffff;
+  stop-opacity: 0.9;
+}
+.spotStopLamp {
+  stop-color: #ffffff;
+  stop-opacity: 0.38;
+}
+.spotStopWarm {
+  stop-color: color-mix(in srgb, var(--theme-accent) 62%, white);
+  stop-opacity: 0.28;
+}
+.spotStopBody {
+  stop-color: color-mix(in srgb, var(--theme-accent) 52%, white);
+  stop-opacity: 0.12;
+}
+.spotStopFloor {
+  stop-color: color-mix(in srgb, var(--theme-accent) 58%, white);
+  stop-opacity: 0.24;
+}
+.spotStopPool {
+  stop-color: color-mix(in srgb, var(--theme-accent) 50%, white);
+  stop-opacity: 0.34;
+}
+.spotBeamFill {
+  stroke: none;
+}
+.spotBeamEdgeShadow,
+.spotBeamEdge {
+  fill: none;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+.spotBeamEdgeShadow {
+  stroke: rgb(22 28 34 / 0.18);
+  stroke-width: 3.2px;
+}
+.spotBeamEdge {
+  stroke: color-mix(in srgb, var(--theme-accent) 64%, white);
+  stroke-width: 1.35px;
+}
+.lineupChoicePool {
+  position: absolute;
+  left: var(--lineup-center-x, 50%);
+  bottom: 1.5%;
+  z-index: 4;
+  width: 86%;
+  height: 10.5%;
+  border-radius: 50%;
+  opacity: 0;
+  transform: translateX(-50%) scale(0.72);
+  transform-origin: 50% 50%;
+  background: radial-gradient(
+    ellipse at 50% 50%,
+    color-mix(in srgb, var(--theme-accent) 20%, white) 0%,
+    color-mix(in srgb, var(--theme-accent) 50%, white) 38%,
+    color-mix(in srgb, var(--theme-accent) 42%, transparent) 70%,
+    transparent 88%
+  );
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--theme-accent) 38%, transparent);
+  transition:
+    opacity 0.22s ease,
+    transform 0.22s ease;
+  pointer-events: none;
+}
+.lineupChoice.selected .lineupChoicePool {
+  opacity: 0.92;
+  transform: translateX(-50%) scale(1);
+}
+.lineupChoiceLamp {
+  position: absolute;
+  left: var(--lineup-center-x, 50%);
+  top: -10px;
+  z-index: 6;
+  width: 40px;
+  height: 14px;
+  border-radius: 9px 9px 5px 5px;
+  background: linear-gradient(180deg, #56606b 0%, #2e363e 46%, #171c22 100%);
+  box-shadow:
+    0 0 0 1.5px color-mix(in srgb, var(--theme-accent) 52%, white),
+    0 2px 0 0 #101419,
+    0 4px 8px rgb(15 22 26 / 0.32),
+    inset 0 1px 0 rgb(255 255 255 / 0.32);
+  opacity: 0;
+  transform: translateX(-50%) translateY(3px) scale(0.92);
+  transform-origin: 50% 100%;
+  transition:
+    opacity 0.18s ease,
+    transform 0.18s ease;
+  pointer-events: none;
+}
+.lineupChoiceLamp::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -5px;
+  width: 15px;
+  height: 5px;
+  transform: translateX(-50%);
+  border-radius: 4px 4px 0 0;
+  background: #2a3138;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--theme-accent) 32%, white);
+}
+.lineupChoiceLamp::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -4px;
+  width: 22px;
+  height: 6px;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: radial-gradient(
+    ellipse at 50% 35%,
+    #ffffff 0%,
+    color-mix(in srgb, var(--theme-accent) 30%, white) 58%,
+    color-mix(in srgb, var(--theme-accent) 38%, transparent) 100%
+  );
+  box-shadow: 0 0 8px 2px color-mix(in srgb, var(--theme-accent) 34%, transparent);
+}
+.lineupChoice.selected .lineupChoiceLamp {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0) scale(1);
 }
 .lineupChoicePill {
   position: absolute;
   left: 50%;
   bottom: -17px;
-  z-index: 2;
+  z-index: 7;
   transform: translateX(-50%) translateY(4px);
   padding: 4px 11px;
   border-radius: 999px;
@@ -3983,7 +4111,8 @@ ol.mdList {
   width: min(860px, 94vw);
 }
 
-/* Dark surfaces can opt into a deeper stage while keeping the lineup crisp. */
+/* Dark surfaces keep the lineup full-colour on its studio backdrop and make
+ * the stage beam edges/glow a touch stronger against the deeper modal. */
 [data-scheme="dark"] .lineupPicker,
 .lineupPicker[data-scheme="dark"] {
   --lineup-paper: #1d2228;
@@ -3992,15 +4121,26 @@ ol.mdList {
   --lineup-line: #3a434c;
   --lineup-frost: #252c33;
 }
-[data-scheme="dark"] .lineupStage,
-.lineupPicker[data-scheme="dark"] .lineupStage,
-[data-scheme="dark"] .lineupChoiceArt,
-.lineupPicker[data-scheme="dark"] .lineupChoiceArt {
-  background: #1f262d;
-}
 [data-scheme="dark"] .lineupDot.selected,
 .lineupPicker[data-scheme="dark"] .lineupDot.selected {
   background: #2f3842;
+}
+[data-scheme="dark"] .spotBeamEdgeShadow,
+.lineupPicker[data-scheme="dark"] .spotBeamEdgeShadow {
+  stroke: rgb(18 23 28 / 0.26);
+  stroke-width: 3.4px;
+}
+[data-scheme="dark"] .spotBeamEdge,
+.lineupPicker[data-scheme="dark"] .spotBeamEdge {
+  stroke-width: 1.5px;
+}
+[data-scheme="dark"] .lineupChoiceLamp,
+.lineupPicker[data-scheme="dark"] .lineupChoiceLamp {
+  box-shadow:
+    0 0 0 1.5px color-mix(in srgb, var(--theme-accent) 62%, white),
+    0 2px 0 0 #101419,
+    0 5px 10px rgb(0 0 0 / 0.42),
+    inset 0 1px 0 rgb(255 255 255 / 0.36);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -4011,21 +4151,42 @@ ol.mdList {
     --lineup-line: #3a434c;
     --lineup-frost: #252c33;
   }
-  .lineupStage,
-  .lineupChoiceArt {
-    background: #1f262d;
-  }
   .lineupDot.selected {
     background: #2f3842;
+  }
+  .spotBeamEdgeShadow {
+    stroke: rgb(18 23 28 / 0.26);
+    stroke-width: 3.4px;
+  }
+  .spotBeamEdge {
+    stroke-width: 1.5px;
+  }
+  .lineupChoiceLamp {
+    box-shadow:
+      0 0 0 1.5px color-mix(in srgb, var(--theme-accent) 62%, white),
+      0 2px 0 0 #101419,
+      0 5px 10px rgb(0 0 0 / 0.42),
+      inset 0 1px 0 rgb(255 255 255 / 0.36);
   }
 }
 
 @media (max-width: 680px) {
   .lineupStageShell {
-    padding: 7px 2px 27px;
+    padding: 15px 2px 27px;
   }
-  .lineupChoice.selected {
-    transform: translateY(-3px) scale(1.018);
+  .lineupChoiceLamp {
+    top: -9px;
+    width: 32px;
+    height: 12px;
+  }
+  .lineupChoiceLamp::before {
+    top: -4px;
+    width: 13px;
+    height: 4px;
+  }
+  .lineupChoiceLamp::after {
+    width: 18px;
+    height: 5px;
   }
   .lineupChoicePill {
     bottom: -14px;
@@ -4255,16 +4416,12 @@ ol.mdList {
     --lineup-line: #3a4753;
     --lineup-frost: #202830;
   }
-  .lineupStage,
-  .lineupChoiceArt {
-    background: #252d35;
-  }
   .lineupDot.selected {
     background: #2f3a45;
   }
   .lineupChoice:not(.selected) .lineupChoiceArt {
-    opacity: 0.44;
-    filter: saturate(0.5) brightness(0.95);
+    opacity: 1;
+    filter: none;
   }
 }
 
@@ -4285,6 +4442,6 @@ ol.mdList {
   margin: 10px 0;
 }
 .lineupModal .lineupStageShell {
-  padding-top: 7px;
+  padding-top: 15px;
   padding-bottom: 27px;
 }
