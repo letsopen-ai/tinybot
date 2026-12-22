@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ApiRun } from "@tinybots/protocol";
 import App from "../src/App";
@@ -64,12 +64,13 @@ function dialog(name: string | RegExp): HTMLElement {
 }
 
 describe("per-bot limits and retry state", () => {
-  it("saves turn and per-run caps from Settings", async () => {
+  it("saves turn and per-run caps from Run limits", async () => {
     const server = serverWithBot();
-    const { user } = renderLive(server);
-    await screen.findByRole("button", { name: /Settings/ });
-    await user.click(screen.getByRole("button", { name: "Settings" }));
-    await user.click(within(dialog("Settings")).getByRole("button", { name: /Limits/ }));
+    const { user, store } = renderLive(server);
+    await screen.findByRole("button", { name: /App settings/ });
+    // The Run limits page is owned by the Bots panel; this route keeps the
+    // screen contract until that content lands.
+    act(() => store.openRoot({ name: "limits" }));
     const sheet = dialog("Limits");
     expect(
       within(sheet).getByText(/Default: 50 tool rounds for chats and 20 for routines/),

@@ -4842,3 +4842,149 @@ ol.mdList {
     padding: 14px 14px 18px;
   }
 }
+
+/* ---------- Milestone 1 PR 3: App settings pages, header picker, shell entries ----------
+   Scoped to PR 3 selectors only so PR 2 can append its own Bots content styles.
+   Solid opaque colours only: no gradients, color-mix, backdrop-filter or
+   translucent light fills. */
+.appSettingsProvider {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  text-align: left;
+}
+.appSettingsProvider:hover {
+  background: var(--frost);
+}
+.appSettingsProvider .grow {
+  display: grid;
+  gap: 2px;
+}
+.appSettingsProvider b {
+  font-size: 14px;
+}
+.appSettingsUsedBy {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--tiny-grey);
+}
+.appSettingsBody > p:first-child {
+  margin-top: 0;
+}
+.machinePicker {
+  position: relative;
+  flex: none;
+  display: flex;
+}
+.machinePickerTrigger {
+  min-width: 0;
+  max-width: 240px;
+  padding: 0 14px;
+}
+.machinePickerTrigger span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.machinePickerTrigger.pinned {
+  background: var(--tint);
+}
+.machinePickerMenu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 40;
+  width: 282px;
+  display: grid;
+  gap: 2px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  box-shadow: 0 18px 40px #10151226;
+  padding: 8px;
+}
+.machinePickerLabel {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--tiny-grey);
+  padding: 4px 8px 6px;
+}
+.machinePickerOption {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  border-radius: 12px;
+  padding: 8px 9px;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 750;
+  color: var(--ink);
+}
+.machinePickerOption:hover {
+  background: #eef2f5;
+}
+.machinePickerOption.selected {
+  background: var(--frost);
+}
+.machinePickerOption small {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--tiny-grey);
+}
+.machinePickerOption .chromeIcon {
+  width: 22px;
+  height: 22px;
+}
+.machinePickerSep {
+  height: 1px;
+  background: var(--line);
+  margin: 5px 4px;
+}
+.machinePickerManage {
+  width: 100%;
+  border-radius: 12px;
+  padding: 8px 9px;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 750;
+  color: var(--secondary);
+}
+.machinePickerManage:hover {
+  background: #eef2f5;
+  color: var(--ink);
+}
+.sideBottom {
+  margin-top: auto;
+  flex: none;
+  display: grid;
+  gap: 6px;
+  padding-top: 10px;
+}
+.sideBottomLink {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 8px 12px;
+  text-align: left;
+  font-size: 14px;
+  font-weight: 750;
+}
+.sideBottomLink:hover {
+  background: #eef2f5;
+}
+.sideBottomLink .chromeIcon {
+  width: 30px;
+  height: 30px;
+}
+nav.mobileTabs button .chromeIcon {
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+}

@@ -1,0 +1,128 @@
+import { useEffect, useId, useRef, useState } from "react";
+import { useAppState, useAppStore } from "@/lib/AppContext";
+import { getActiveBot, getBotComputers, getPinnedMachine } from "@/lib/store";
+import { cn } from "@/lib/utils";
+import { ChromeIcon } from "./Art";
+import { Icon } from "./Icon";
+
+/**
+ * Compact header picker for the active bot's computer preference.
+ *
+ * Unpinned means the bot chooses per task, so the pill names the bot's pick;
+ * a pin shows the pinned computer. Pinning is a preference, not an exclusive
+ * default: the bot may still use another allowed computer for a task.
+ */
+export function MachinePicker() {
+  const state = useAppState();
+  const store = useAppStore();
+  const bot = getActiveBot(state);
+  const pin = getPinnedMachine(state, bot);
+  const allowed = getBotComputers(state, bot.id);
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const menuId = useId();
+
+  // A bot switch closes the menu so the list never describes the old bot.
+  useEffect(() => {
+    setOpen(false);
+  }, [bot.id]);
+
+  useEffect(() => {
+    if (!open) return;
+    function onPointerDown(event: PointerEvent): void {
+      if (rootRef.current?.contains(event.target as Node)) return;
+      setOpen(false);
+    }
+    function onKeyDown(event: KeyboardEvent): void {
+      if (event.key === "Escape") setOpen(false);
+    }
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  function clearPin(): void {
+    // togglePin on the pinned machine clears the pin; with no pin it is a no-op.
+    if (pin) store.togglePin(bot.id, pin.id);
+  }
+
+  function chooseLetBotPick(): void {
+    clearPin();
+    setOpen(false);
+  }
+
+  function chooseMachine(machineId: string): void {
+    if (pin?.id !== machineId) store.togglePin(bot.id, machineId);
+    setOpen(false);
+  }
+
+  function openManageComputers(): void {
+    setOpen(false);
+    store.openAppSettings("computers");
+  }
+
+  const label = pin ? pin.name : `${bot.name}’s pick`;
+
+  return (
+    <div className="machinePicker" ref={rootRef}>
+      <button
+        type="button"
+        className={cn("pill machinePickerTrigger", pin && "pinned")}
+        aria-label={`Computer, ${label}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        onClick={() => setOpen((current) => !current)}
+      >
+        {pin ? <Icon name="pin" size={17} /> : <ChromeIcon name="computers" size={24} />}
+        <span>{label}</span>
+        <Icon name="down" size={15} />
+      </button>
+      {open ? (
+        <div className="machinePickerMenu" id={menuId} role="menu" aria-label="Computer">
+          <div className="machinePickerLabel">Computer</div>
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={!pin}
+            className={cn("machinePickerOption", !pin && "selected")}
+            onClick={chooseLetBotPick}
+          >
+            <span className="grow">Let {bot.name} choose</span>
+            {!pin ? <Icon name="check" size={17} /> : null}
+          </button>
+          {allowed.map((machine) => {
+            const selected = pin?.id === machine.id;
+            return (
+              <button
+                key={machine.id}
+                type="button"
+                role="menuitemradio"
+                aria-checked={selected}
+                className={cn("machinePickerOption", selected && "selected")}
+                onClick={() => chooseMachine(machine.id)}
+              >
+                <ChromeIcon name="computers" size={22} />
+                <span className="grow">{machine.name}</span>
+                <small>{machine.online ? "Online" : "Offline"}</small>
+                {selected ? <Icon name="check" size={17} /> : null}
+              </button>
+            );
+          })}
+          <div className="machinePickerSep" />
+          <button
+            type="button"
+            role="menuitem"
+            className="machinePickerManage"
+            onClick={openManageComputers}
+          >
+            Manage computers
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}

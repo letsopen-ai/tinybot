@@ -145,8 +145,8 @@ describe("live web connectors screen", () => {
     ];
     const { store, user } = renderLive(server);
     await waitReady(store);
-    await user.click(screen.getByRole("button", { name: /Settings/ }));
-    let sheet = dialog("Settings");
+    await user.click(screen.getByRole("button", { name: "App settings" }));
+    let sheet = dialog("AI providers");
     expect(within(sheet).getByRole("button", { name: /Connectors/ })).toBeTruthy();
     await user.click(within(sheet).getByRole("button", { name: /Connectors/ }));
     sheet = dialog("Connectors");
@@ -249,8 +249,8 @@ describe("live web connectors screen", () => {
     server.config.connectorTestError = "The connector server could not be reached.";
     const { store, user } = renderLive(server);
     await waitReady(store);
-    await user.click(screen.getByRole("button", { name: /Settings/ }));
-    await user.click(within(dialog("Settings")).getByRole("button", { name: /Connectors/ }));
+    await user.click(screen.getByRole("button", { name: "App settings" }));
+    await user.click(within(dialog("AI providers")).getByRole("button", { name: /Connectors/ }));
     const sheet = dialog("Connectors");
     await user.type(within(sheet).getByLabelText("Connector name"), "Broken");
     await user.type(within(sheet).getByLabelText("Connector address"), "https://mcp.example.test/mcp");
@@ -269,8 +269,8 @@ describe("live web connector sign-in states", () => {
     await waitReady(store);
 
     async function openConnectors(): Promise<void> {
-      await user.click(screen.getByRole("button", { name: /Settings/ }));
-      await user.click(within(dialog("Settings")).getByRole("button", { name: /Connectors/ }));
+      await user.click(screen.getByRole("button", { name: "App settings" }));
+      await user.click(within(dialog("AI providers")).getByRole("button", { name: /Connectors/ }));
     }
 
     async function add(name: string, state: "sign_in" | "reauth" | "unsupported") {
