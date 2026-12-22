@@ -473,6 +473,51 @@ mod tests {
         (format!("http://127.0.0.1:{port}"), rx, task)
     }
 
+    const SHARED_PAIRING_VECTORS_JSON: &str =
+        include_str!("../../../packages/protocol/test-vectors/pairing-codes.json");
+
+    #[derive(Deserialize)]
+    struct PairingVectors {
+        version: u32,
+        alphabet: String,
+        length: usize,
+        valid: Vec<PairingValidVector>,
+        invalid: Vec<PairingInvalidVector>,
+    }
+
+    #[derive(Deserialize)]
+    struct PairingValidVector {
+        input: String,
+        normalized: String,
+    }
+
+    #[derive(Deserialize)]
+    struct PairingInvalidVector {
+        input: String,
+        reason: String,
+    }
+
+    #[test]
+    fn shared_pairing_code_vectors_match_typescript() {
+        let vectors: PairingVectors = serde_json::from_str(SHARED_PAIRING_VECTORS_JSON)
+            .expect("parse shared pairing vectors");
+        assert_eq!(vectors.version, 1);
+        assert_eq!(vectors.alphabet, PAIRING_CODE_ALPHABET);
+        assert_eq!(vectors.length, PAIRING_CODE_LENGTH);
+        for vector in vectors.valid {
+            assert_eq!(normalize_pairing_code(&vector.input), vector.normalized);
+            assert!(is_valid_pairing_code(&vector.input));
+        }
+        for vector in vectors.invalid {
+            assert!(
+                !is_valid_pairing_code(&vector.input),
+                "accepted invalid pairing code {} ({})",
+                vector.input,
+                vector.reason
+            );
+        }
+    }
+
     #[tokio::test]
     async fn pairs_against_local_fake_hub_and_unpairs() {
         let (base_url, req_rx, server) = spawn_fake_hub(

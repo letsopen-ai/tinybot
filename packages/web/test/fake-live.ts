@@ -63,6 +63,7 @@ const API_IDS: Record<string, { kind: ApiConnection["kind"]; label: string }> = 
 
 export class FakeLiveServer implements LiveTransport {
   private counter = 0;
+  pairingCodeCalls = 0;
   bots: ApiBot[] = [];
   sessions = new Map<string, ApiSession[]>();
   messages = new Map<string, ApiMessage[]>();
@@ -965,11 +966,16 @@ export class FakeLiveServer implements LiveTransport {
     return { machines: this.machines.map((machine) => ({ ...machine })) };
   }
 
-  async createPairingCode(): Promise<{ code: string; expiresAt: number }> {
+  async createPairingCode(): Promise<{ code: string; expiresAt: number; pairingId?: string }> {
     this.record("createPairingCode");
     this.requireAuth();
     if (this.config.machines404) throw new LiveApiError(404, "not_found", "not found");
-    return { code: "K7M9Q2X48RTV", expiresAt: Date.now() + 600_000 };
+    this.pairingCodeCalls += 1;
+    return {
+      code: "K7M9Q2X48RTV",
+      expiresAt: Date.now() + 600_000,
+      pairingId: `pair_${this.pairingCodeCalls}`,
+    };
   }
 
   async renameMachine(machineId: string, name: string): Promise<{ machine: ApiMachine }> {

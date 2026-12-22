@@ -1390,6 +1390,27 @@ mod tests {
         );
     }
 
+    const SHARED_PAIRING_LINK_VECTORS_JSON: &str =
+        include_str!("../../../packages/protocol/test-vectors/pairing-codes.json");
+
+    #[test]
+    fn shared_pairing_link_vectors_match_typescript() {
+        let vectors: serde_json::Value =
+            serde_json::from_str(SHARED_PAIRING_LINK_VECTORS_JSON).expect("parse shared vectors");
+        for vector in vectors["links"].as_array().expect("links array") {
+            let hub = vector["hubAddress"].as_str().expect("hubAddress");
+            let normalized = vector["normalized"].as_str().expect("normalized");
+            for field in ["link", "queryLink"] {
+                let input = vector[field].as_str().expect(field);
+                let (parsed_hub, parsed_code) = parse_pairing_link(input)
+                    .expect("parse requested link")
+                    .expect("recognized link");
+                assert_eq!(parsed_hub, hub);
+                assert_eq!(parsed_code, normalized);
+            }
+        }
+    }
+
     #[test]
     fn instance_path_lives_in_the_config_folder() {
         let paths = AppPaths::in_dir("/tmp/tinybots-config-test");

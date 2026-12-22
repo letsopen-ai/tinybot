@@ -551,7 +551,7 @@ describe("live app: memory, model, devices and computers", () => {
 
   it("polls computers and confirms clearly once the new computer connects", async () => {
     const { server } = serverWithBot();
-    const { user } = renderLive(server);
+    const { user, store } = renderLive(server);
     await waitReady();
     await user.click(screen.getByRole("button", { name: /Computers, 0 paired/ }));
     let sheet = dialog("Computers");
@@ -566,6 +566,7 @@ describe("live app: memory, model, devices and computers", () => {
         id: "mac_new",
         name: "MacBook Pro",
         state: "active",
+        pairingId: "pair_1",
         platform: "macos",
         bots: null,
         toolsHash: null,
@@ -586,9 +587,74 @@ describe("live app: memory, model, devices and computers", () => {
     await within(sheet).findByText("MacBook Pro is connected.", undefined, { timeout: 5_000 });
     expect(within(sheet).getByText(/paired and online/)).toBeTruthy();
     await user.click(within(sheet).getByRole("button", { name: "Open MacBook Pro" }));
+    expect(store.getState().pairing).toBeNull();
     sheet = dialog("MacBook Pro");
     expect(within(sheet).getByRole("button", { name: "Save name" })).toBeTruthy();
   }, 15_000);
+
+  it("clears a connected pairing on Done and reopens with a fresh pairing link", async () => {
+    const { server } = serverWithBot();
+    const { user, store } = renderLive(server);
+    await waitReady();
+    await user.click(screen.getByRole("button", { name: /Computers, 0 paired/ }));
+    let sheet = dialog("Computers");
+    await user.click(within(sheet).getByRole("button", { name: "Add computer" }));
+    sheet = dialog("Add computer");
+    await within(sheet).findByText(/#pair=/);
+    expect(server.pairingCodeCalls).toBe(1);
+
+    server.machines = [
+      {
+        id: "mac_first",
+        name: "MacBook Pro",
+        state: "active",
+        pairingId: "pair_1",
+        platform: "macos",
+        bots: null,
+        toolsHash: null,
+        tools: [],
+        paused: false,
+        nodeVersion: "0.1.0",
+        online: true,
+        lastSeen: Date.now(),
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ];
+    await store.loadMachines();
+    await within(sheet).findByText("MacBook Pro is connected.");
+    await user.click(within(sheet).getByRole("button", { name: "Done" }));
+    expect(store.getState().pairing).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: /Computers, 1 paired/ }));
+    sheet = dialog("Computers");
+    await user.click(within(sheet).getByRole("button", { name: "Add computer" }));
+    sheet = dialog("Add computer");
+    await within(sheet).findByText(/#pair=/);
+    expect(within(sheet).queryByText(/is connected/)).toBeNull();
+    expect(store.getState().pairing?.pairingId).toBe("pair_2");
+    expect(server.pairingCodeCalls).toBe(2);
+
+    // A second computer can be added with the fresh pairing.
+    server.machines.push({
+      id: "mac_second",
+      name: "Studio Mac",
+      state: "active",
+      pairingId: "pair_2",
+      platform: "macos",
+      bots: null,
+      toolsHash: null,
+      tools: [],
+      paused: false,
+      nodeVersion: "0.1.0",
+      online: true,
+      lastSeen: Date.now(),
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    await store.loadMachines();
+    await within(sheet).findByText("Studio Mac is connected.");
+  });
 
   it("scrolls to the newest message, goes to the bottom after sending, and follows streamed text unless scrolled up", async () => {
     const { server } = serverWithBot();

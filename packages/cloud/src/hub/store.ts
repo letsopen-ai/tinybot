@@ -217,6 +217,8 @@ export interface MachineRecord {
   id: string;
   name: string;
   state: MachineState;
+  /** Opaque id of the pairing code that created this machine, when known. */
+  pairingId: string | null;
   pubkey: string | null;
   platform: Platform;
   /** `null` means all current and future bots; array is an explicit allowlist. */
@@ -236,6 +238,7 @@ export interface MachineForBot extends MachineRecord {
 
 export interface PairingCodeRecord {
   codeHash: string;
+  pairingId: string | null;
   expiresAt: number;
   usedAt: number | null;
   createdAt: number;
@@ -565,6 +568,7 @@ type MachineRow = {
   id: string;
   name: string;
   state: string;
+  pairing_id: string | null;
   pubkey: string | null;
   platform: string;
   bots: string | null;
@@ -580,6 +584,7 @@ type MachineForBotRow = MachineRow & { last_used_at: number | null };
 
 type PairingCodeRow = {
   code_hash: string;
+  pairing_id: string | null;
   expires_at: number;
   used_at: number | null;
   created_at: number;
@@ -917,6 +922,7 @@ function rowToMachine(row: MachineRow): MachineRecord {
     id: row.id,
     name: row.name,
     state: row.state as MachineState,
+    pairingId: row.pairing_id ?? null,
     pubkey: row.pubkey,
     platform: row.platform as Platform,
     bots: parseBotsColumn(row.bots),
@@ -932,6 +938,7 @@ function rowToMachine(row: MachineRow): MachineRecord {
 function rowToPairingCode(row: PairingCodeRow): PairingCodeRecord {
   return {
     codeHash: row.code_hash,
+    pairingId: row.pairing_id ?? null,
     expiresAt: row.expires_at,
     usedAt: row.used_at,
     createdAt: row.created_at,
@@ -1665,6 +1672,7 @@ export class HubStore {
 
   createPairingCode(input: {
     codeHash: string;
+    pairingId?: string;
     expiresAt: number;
     createdAt?: number;
   }): PairingCodeRecord {
@@ -1673,9 +1681,10 @@ export class HubStore {
     }
     const createdAt = input.createdAt ?? this.now();
     this.sql.exec(
-      `INSERT INTO pairing_codes (code_hash, expires_at, used_at, created_at)
-       VALUES (?, ?, NULL, ?)`,
+      `INSERT INTO pairing_codes (code_hash, pairing_id, expires_at, used_at, created_at)
+       VALUES (?, ?, ?, NULL, ?)`,
       input.codeHash,
+      input.pairingId?.trim() || null,
       input.expiresAt,
       createdAt,
     );
@@ -1735,17 +1744,18 @@ export class HubStore {
     }
     const timestamp = input.now ?? this.now();
     return this.tx(() => {
-      this.consumePairingCode(input.pairingCodeHash, timestamp);
+      const pairingCode = this.consumePairingCode(input.pairingCodeHash, timestamp);
       const bots = this.normalizeMachineBots(input.bots ?? null);
       const id = input.id ?? `m_${crypto.randomUUID().replace(/-/g, "")}`;
       try {
         this.sql.exec(
           `INSERT INTO machines
-             (id, name, state, pubkey, platform, bots, tools_hash, last_seen,
+             (id, name, state, pairing_id, pubkey, platform, bots, tools_hash, last_seen,
               created_at, updated_at)
-           VALUES (?, ?, 'pending', ?, ?, ?, NULL, NULL, ?, ?)`,
+           VALUES (?, ?, 'pending', ?, ?, ?, ?, NULL, NULL, ?, ?)`,
           id,
           input.name,
+          pairingCode.pairingId,
           input.pubkey,
           input.platform,
           bots === null ? null : JSON.stringify(bots),

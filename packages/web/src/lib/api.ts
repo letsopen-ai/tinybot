@@ -240,6 +240,8 @@ export interface PairingMachineSummary {
 export interface PairingState {
   code: string;
   expiresAt: number;
+  /** Opaque id linking this code to the machine created by redeeming it. */
+  pairingId?: string;
   /** Machines already present when this code was created. */
   knownMachineIds?: string[];
   /** A new computer appeared after pairing but is not online yet. */

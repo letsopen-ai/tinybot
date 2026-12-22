@@ -192,7 +192,11 @@ async function openNodeSocket(): Promise<TestWsClient> {
   return client;
 }
 
-async function createPairingCode(): Promise<{ code: string; expiresAt: number }> {
+async function createPairingCode(): Promise<{
+  code: string;
+  expiresAt: number;
+  pairingId: string;
+}> {
   const response = await handleMachineApi(
     new Request("https://hub.example.test/api/machines/pairing-codes", { method: "POST" }),
     testEnv,
@@ -200,16 +204,27 @@ async function createPairingCode(): Promise<{ code: string; expiresAt: number }>
     { deviceId: "dev_test" },
   );
   expect(response?.status).toBe(201);
-  const body = (await response!.json()) as { code: string; expiresAt: number };
+  const body = (await response!.json()) as {
+    code: string;
+    expiresAt: number;
+    pairingId: string;
+  };
   expect(body.code).toMatch(/^[0-9A-HJKMNP-TV-Z]{12}$/);
+  expect(body.pairingId).toMatch(/^pair_/);
   return body;
 }
 
 async function pairMachine(
   identity: { pubkey: string },
   hostname = "MacBook-Pro.local",
-): Promise<{ machine_id: string; hub_id: string; name: string; ws_url: string }> {
-  const { code } = await createPairingCode();
+): Promise<{
+  machine_id: string;
+  hub_id: string;
+  name: string;
+  ws_url: string;
+  pairingId: string;
+}> {
+  const { code, pairingId } = await createPairingCode();
   const response = await handleMachinePublic(
     new Request("https://hub.example.test/api/machines/pair", {
       method: "POST",
@@ -224,11 +239,14 @@ async function pairMachine(
     testEnv,
   );
   expect(response?.status).toBe(200);
-  return (await response!.json()) as {
-    machine_id: string;
-    hub_id: string;
-    name: string;
-    ws_url: string;
+  return {
+    ...(await response!.json() as {
+      machine_id: string;
+      hub_id: string;
+      name: string;
+      ws_url: string;
+    }),
+    pairingId,
   };
 }
 
@@ -428,7 +446,7 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          code: "123456",
+          code: "12345",
           pubkey: identity.pubkey,
           platform: "linux",
           hostname: "box",
@@ -518,6 +536,39 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
       error: "pairing code was already used",
       code: "pairing_code_used",
     });
+  });
+
+  it("redeems a legacy six-digit code during the rollout window", async () => {
+    const identity = await generateIdentity();
+    const legacyCode = "123456";
+    await hubStub().createPairingCode({
+      codeHash: await sha256Hex(legacyCode),
+      expiresAt: Date.now() + 60_000,
+      createdAt: Date.now(),
+    });
+    const response = await handleMachinePublic(
+      new Request("https://hub.example.test/api/machines/pair", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          code: legacyCode,
+          pubkey: identity.pubkey,
+          platform: "linux",
+          hostname: "legacy-box",
+        }),
+      }),
+      testEnv,
+    );
+    expect(response?.status).toBe(200);
+    const body = (await response!.json()) as { machine_id: string };
+    const listed = await handleMachineApi(
+      new Request("https://hub.example.test/api/machines", { method: "GET" }),
+      testEnv,
+      ctx,
+      { deviceId: "dev_test" },
+    );
+    const listBody = (await listed!.json()) as { machines: Array<Record<string, unknown>> };
+    expect(listBody.machines.find((machine) => machine.id === body.machine_id)?.pairingId).toBeNull();
   });
 
   it("limits wrong pairing attempts inside HubDO", async () => {
@@ -815,6 +866,7 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
     expect(listBody.machines[0]).toMatchObject({
       id: pair.machine_id,
       name: "mbp",
+      pairingId: pair.pairingId,
       online: true,
       paused: false,
       nodeVersion: "1.2.3",

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   PAIRING_CODE_ALPHABET,
@@ -50,5 +52,45 @@ describe("@tinybots/protocol pairing codes and links", () => {
     expect(parsePairingLink("https://user:pass@hub.example.test/#pair=K7M9Q2X48RTV")).toBeNull();
     expect(parsePairingLink("https://hub.example.test/path#pair=K7M9Q2X48RTV")).toBeNull();
     expect(parsePairingLink("K7M9-Q2X4-8RTV")).toBeNull();
+  });
+
+  it("matches the shared TS/Rust pairing code test vectors", () => {
+    const vectors = JSON.parse(
+      readFileSync(resolve(import.meta.dirname, "../test-vectors/pairing-codes.json"), "utf8"),
+    ) as {
+      version: number;
+      alphabet: string;
+      length: number;
+      valid: Array<{ input: string; normalized: string }>;
+      invalid: Array<{ input: string; reason: string }>;
+      links: Array<{
+        hubAddress: string;
+        input: string;
+        normalized: string;
+        link: string;
+        queryLink: string;
+      }>;
+    };
+    expect(vectors.version).toBe(1);
+    expect(vectors.alphabet).toBe(PAIRING_CODE_ALPHABET);
+    expect(vectors.length).toBe(PAIRING_CODE_LENGTH);
+    for (const vector of vectors.valid) {
+      expect(normalizePairingCode(vector.input)).toBe(vector.normalized);
+      expect(isValidPairingCode(vector.input)).toBe(true);
+    }
+    for (const vector of vectors.invalid) {
+      expect(isValidPairingCode(vector.input), vector.reason).toBe(false);
+    }
+    for (const vector of vectors.links) {
+      expect(buildPairingLink(vector.hubAddress, vector.input)).toBe(vector.link);
+      expect(parsePairingLink(vector.link)).toEqual({
+        hubAddress: vector.hubAddress,
+        code: vector.normalized,
+      });
+      expect(parsePairingLink(vector.queryLink)).toEqual({
+        hubAddress: vector.hubAddress,
+        code: vector.normalized,
+      });
+    }
   });
 });

@@ -32,7 +32,7 @@ import {
   type ThemeId,
 } from "./api";
 import { API_THEME_COLORS } from "@tinybots/protocol";
-import { bundledProviderModelCatalog } from "@tinybots/protocol";
+import { PAIRING_CODE_TTL_MS, bundledProviderModelCatalog } from "@tinybots/protocol";
 import {
   LiveApiError,
   type LiveDevice,
@@ -1707,31 +1707,70 @@ export function createLiveStore(
     try {
       const result = await transport.getMachines();
       const stamp = now();
-      const mapped = result.machines
-        .filter((machine) => machine.state !== "revoked")
-        .map((machine) => mapApiMachine(machine, stamp));
+      const active = result.machines.filter((machine) => machine.state !== "revoked");
+      const mapped = active.map((machine) => mapApiMachine(machine, stamp));
       setState((draft) => {
         draft.machinesAvailable = true;
         draft.machines = mapped;
         const pairing = draft.pairing;
-        if (pairing && !pairing.connectedMachine) {
-          const known = new Set(pairing.knownMachineIds ?? []);
-          const fresh = mapped.filter((machine) => !known.has(machine.id));
-          const connected = fresh.find((machine) => machine.online);
-          if (connected) {
+        if (!pairing || pairing.connectedMachine) return;
+        if (pairing.pairingId) {
+          const matched = active.find((machine) => machine.pairingId === pairing.pairingId);
+          if (matched) {
+            draft.pairing = matched.online
+              ? {
+                  ...pairing,
+                  connectedMachine: { id: matched.id, name: matched.name },
+                  pendingMachine: null,
+                }
+              : {
+                  ...pairing,
+                  pendingMachine: { id: matched.id, name: matched.name },
+                };
+          } else if (pairing.pendingMachine) {
+            draft.pairing = { ...pairing, pendingMachine: null };
+          }
+          return;
+        }
+        // Fallback for a Hub that did not return a pairingId. Track one
+        // candidate after the baseline so another machine cannot hijack it.
+        if (pairing.pendingMachine) {
+          const tracked = active.find(
+            (machine) => machine.id === pairing.pendingMachine!.id,
+          );
+          if (!tracked) {
+            draft.pairing = { ...pairing, pendingMachine: null };
+          } else if (tracked.online) {
             draft.pairing = {
               ...pairing,
-              connectedMachine: { id: connected.id, name: connected.name },
+              connectedMachine: { id: tracked.id, name: tracked.name },
               pendingMachine: null,
             };
-          } else if (fresh.length > 0) {
-            const pending = fresh[0]!;
+          } else if (tracked.name !== pairing.pendingMachine.name) {
             draft.pairing = {
               ...pairing,
-              pendingMachine: { id: pending.id, name: pending.name },
+              pendingMachine: { id: tracked.id, name: tracked.name },
             };
           }
+          return;
         }
+        const known = new Set(pairing.knownMachineIds ?? []);
+        const pairingCreatedAt = pairing.expiresAt - PAIRING_CODE_TTL_MS;
+        const fresh = active.filter(
+          (machine) => !known.has(machine.id) && machine.createdAt >= pairingCreatedAt,
+        );
+        if (fresh.length === 0) return;
+        const candidate = fresh.find((machine) => machine.online) ?? fresh[0]!;
+        draft.pairing = candidate.online
+          ? {
+              ...pairing,
+              connectedMachine: { id: candidate.id, name: candidate.name },
+              pendingMachine: null,
+            }
+          : {
+              ...pairing,
+              pendingMachine: { id: candidate.id, name: candidate.name },
+            };
       });
     } catch (error) {
       if (error instanceof LiveApiError && error.status === 404) {
@@ -2539,6 +2578,7 @@ export function createLiveStore(
     openScreen(screen, openOptions) {
       setState((draft) => {
         if (screen.name === "pair") ensurePairingState(draft);
+        else clearConnectedPairing(draft);
         if (openOptions?.replace && draft.modalStack.length > 0) {
           draft.modalStack = [...draft.modalStack.slice(0, -1), screen];
         } else {
@@ -2557,6 +2597,7 @@ export function createLiveStore(
     openRoot(screen) {
       setState((draft) => {
         if (screen.name === "pair") ensurePairingState(draft);
+        else clearConnectedPairing(draft);
         draft.modalStack = [screen];
         draft.modalNotice = "";
       });
@@ -2570,6 +2611,7 @@ export function createLiveStore(
     replaceScreen(screen) {
       setState((draft) => {
         if (screen.name === "pair") ensurePairingState(draft);
+        else clearConnectedPairing(draft);
         if (draft.modalStack.length > 0) {
           draft.modalStack = [...draft.modalStack.slice(0, -1), screen];
         } else {
@@ -2585,6 +2627,7 @@ export function createLiveStore(
 
     backScreen() {
       setState((draft) => {
+        clearConnectedPairing(draft);
         draft.modalStack = draft.modalStack.slice(0, -1);
         draft.modalNotice = "";
       });
@@ -2592,6 +2635,7 @@ export function createLiveStore(
 
     closeModal() {
       setState((draft) => {
+        clearConnectedPairing(draft);
         draft.modalStack = [];
         draft.modalNotice = "";
       });
@@ -2625,6 +2669,7 @@ export function createLiveStore(
       if (!state.bots.some((bot) => bot.id === targetId)) return;
       actions.selectBotTopSession(targetId);
       setState((draft) => {
+        clearConnectedPairing(draft);
         draft.modalStack = [{ name: "botComputers", botId: targetId }];
         draft.modalNotice = "";
       });
@@ -2633,6 +2678,7 @@ export function createLiveStore(
 
     openMachineFromComputers(machineId) {
       setState((draft) => {
+        clearConnectedPairing(draft);
         const top = draft.modalStack.at(-1);
         if (top?.name === "computers") {
           draft.modalStack = [...draft.modalStack, { name: "machine", machineId }];
@@ -2676,6 +2722,7 @@ export function createLiveStore(
             draft.pairing = {
               code: result.code,
               expiresAt: result.expiresAt,
+              pairingId: result.pairingId,
               knownMachineIds: draft.machines.map((machine) => machine.id),
               pendingMachine: null,
               connectedMachine: null,
@@ -3406,10 +3453,14 @@ export function createLiveStore(
     },
   };
 
+  function clearConnectedPairing(draft: AppState): void {
+    if (draft.pairing?.connectedMachine) draft.pairing = null;
+  }
+
   function ensurePairingState(draft: AppState): void {
     if (!draft.machinesAvailable) return;
     const current = draft.pairing;
-    if (current && now() < current.expiresAt) return;
+    if (current && !current.connectedMachine && now() < current.expiresAt) return;
     draft.pairing = null;
     // Pairing codes come from POST /api/machines/pairing-codes.
     void transport
@@ -3419,6 +3470,7 @@ export function createLiveStore(
           inner.pairing = {
             code: result.code,
             expiresAt: result.expiresAt,
+            pairingId: result.pairingId,
             knownMachineIds: inner.machines.map((machine) => machine.id),
             pendingMachine: null,
             connectedMachine: null,

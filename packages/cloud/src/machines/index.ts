@@ -31,6 +31,11 @@ const MACHINES_PATH = "/api/machines";
 const NODE_WS_PATH = "/ws/node";
 const MACHINE_PATH_PATTERN = /^\/api\/machines\/([^/]+)$/;
 
+// Compatibility window: codes issued by the previous six-digit release can
+// still be redeemed until they expire (10-minute TTL). New codes are always
+// 12-character Crockford base32; remove this after the rollout window.
+const LEGACY_PAIRING_CODE_PATTERN = /^\d{6}$/;
+
 function json(body: unknown, status = 200): Response {
   return Response.json(body, {
     status,
@@ -113,7 +118,7 @@ async function handlePair(request: Request, env: Env): Promise<Response> {
   const rawPlatform = body.platform;
   const rawHostname = body.hostname;
   const normalizedCode = typeof rawCode === "string" ? normalizePairingCode(rawCode) : "";
-  if (!isValidPairingCode(normalizedCode)) {
+  if (!isValidPairingCode(normalizedCode) && !LEGACY_PAIRING_CODE_PATTERN.test(normalizedCode)) {
     return errorResponse(
       400,
       "invalid_request",
@@ -213,10 +218,11 @@ async function handleCreatePairingCode(env: Env): Promise<Response> {
   const expiresAt = now + PAIRING_CODE_TTL_MS;
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const code = generatePairingCode();
+    const pairingId = `pair_${crypto.randomUUID()}`;
     const codeHash = await sha256Hex(normalizePairingCode(code));
     try {
-      await hub.createPairingCode({ codeHash, expiresAt, createdAt: now });
-      const body: PairingCodeResponse = { code, expiresAt };
+      await hub.createPairingCode({ codeHash, pairingId, expiresAt, createdAt: now });
+      const body: PairingCodeResponse = { code, expiresAt, pairingId };
       return json(body, 201);
     } catch (error) {
       if (attempt === 4) {

@@ -128,6 +128,8 @@ export interface MachineErrorBody {
 export interface PairingCodeResponse {
   code: string;
   expiresAt: number;
+  /** Opaque id carried through pairing to identify the computer this code creates. */
+  pairingId?: string;
 }
 
 export type MachineState = "pending" | "active" | "revoked";
@@ -156,6 +158,8 @@ export interface ApiMachine {
   id: string;
   name: string;
   state: MachineState;
+  /** Opaque id of the pairing code that created this machine, when known. */
+  pairingId?: string | null;
   platform: Platform;
   bots: string[] | null;
   toolsHash: string | null;
