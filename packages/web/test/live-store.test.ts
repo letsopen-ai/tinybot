@@ -746,3 +746,71 @@ describe("live store", () => {
     expect(store.getState().bots).toEqual([]);
   });
 });
+
+describe("live store Milestone 1 Bots and App settings actions", () => {
+  it("opens one Bots screen and expands a bot in place", async () => {
+    const { server } = serverWithBot();
+    const store = await liveStore(server);
+    store.openBots("overview");
+    expect(store.getState().modalStack.at(-1)).toMatchObject({
+      name: "bots",
+      view: "overview",
+    });
+
+    store.expandBotsBot("bot_1", "model");
+    expect(store.getState().modalStack).toHaveLength(1);
+    expect(store.getState().modalStack.at(-1)).toMatchObject({
+      name: "bots",
+      view: "bot",
+      botId: "bot_1",
+      page: "model",
+    });
+
+    store.openBots("shared");
+    expect(store.getState().modalStack).toHaveLength(1);
+    expect(store.getState().modalStack.at(-1)).toMatchObject({
+      name: "bots",
+      view: "shared",
+    });
+  });
+
+  it("ignores unknown bots and defaults the bot view to the active bot", async () => {
+    const { server } = serverWithBot();
+    const store = await liveStore(server);
+    store.openBots("bot", "missing");
+    expect(store.getState().modalStack).toEqual([]);
+
+    store.openBots("bot");
+    expect(store.getState().modalStack.at(-1)).toMatchObject({
+      name: "bots",
+      view: "bot",
+      botId: "bot_1",
+    });
+  });
+
+  it("opens App settings in place and over Bots with a working Back", async () => {
+    const { server } = serverWithBot();
+    const store = await liveStore(server);
+    store.openAppSettings();
+    expect(store.getState().modalStack).toEqual([
+      { name: "appSettings", page: "providers" },
+    ]);
+    store.openAppSettings("usage");
+    expect(store.getState().modalStack).toEqual([
+      { name: "appSettings", page: "usage" },
+    ]);
+
+    store.openBots("overview");
+    store.openAppSettings("computers");
+    expect(store.getState().modalStack.map((screen) => screen.name)).toEqual([
+      "bots",
+      "appSettings",
+    ]);
+    store.backScreen();
+    expect(store.getState().modalStack).toHaveLength(1);
+    expect(store.getState().modalStack.at(-1)).toMatchObject({
+      name: "bots",
+      view: "overview",
+    });
+  });
+});

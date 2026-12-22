@@ -31,12 +31,22 @@ import { UsageScreen } from "./screens/UsageScreens";
 import { ExportScreen } from "./screens/ExportScreens";
 import { NotificationsScreen } from "./screens/NotificationsScreen";
 import { Icon } from "./Icon";
+import { BotsPanel } from "./BotsPanel";
+import { AppSettingsPanel, appSettingsItem } from "./AppSettingsPanel";
 import { cn } from "@/lib/utils";
 
 function titleForScreen(screen: Screen, state: AppState): string {
   switch (screen.name) {
-    case "bots":
-      return "Bots and sessions";
+    case "bots": {
+      if (!("view" in screen)) return "Bots and sessions";
+      if (screen.view === "shared") return "Shared memory";
+      if (screen.view === "bot") {
+        return state.bots.find((bot) => bot.id === screen.botId)?.name ?? "Bots";
+      }
+      return "Bots";
+    }
+    case "appSettings":
+      return appSettingsItem(screen.page).label;
     case "computers":
       return "Computers";
     case "botComputers":
@@ -100,7 +110,13 @@ function titleForScreen(screen: Screen, state: AppState): string {
 function bodyForScreen(screen: Screen) {
   switch (screen.name) {
     case "bots":
-      return <BotsSheetBody />;
+      return "view" in screen ? (
+        <BotsPanel view={screen.view} botId={screen.botId} page={screen.page} />
+      ) : (
+        <BotsSheetBody />
+      );
+    case "appSettings":
+      return <AppSettingsPanel page={screen.page} />;
     case "computers":
       return <ConnectionsScreen />;
     case "botComputers":
@@ -171,6 +187,8 @@ export function ModalHost() {
   const isCloudDetail =
     screen.name === "cloud" || screen.name === "chatgptSignIn" || screen.name === "customReplace";
   const isLineup = screen.name === "createBot" || screen.name === "theme";
+  const isSettingsPanel =
+    screen.name === "appSettings" || (screen.name === "bots" && "view" in screen);
 
   return (
     <Sheet
@@ -178,7 +196,11 @@ export function ModalHost() {
       onOpenChange={(open) => {
         if (!open) store.closeModal();
       }}
-      className={cn(isCloudDetail && "cloudDetail", isLineup && "lineupModal")}
+      className={cn(
+        isCloudDetail && "cloudDetail",
+        isLineup && "lineupModal",
+        isSettingsPanel && "settingsPanelModal",
+      )}
     >
       <div className="modalHead">
         {showBack ? (

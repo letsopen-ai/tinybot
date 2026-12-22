@@ -18,9 +18,12 @@ import {
 import {
   type ApiApprovalDecision,
   type ApiConnector,
+  type AppSettingsPage,
   type AppSnapshot,
   type AppState,
   type Bot,
+  type BotsView,
+  type BotSettingsPage,
   type CloudConnectionId,
   type Machine,
   type MemoryItem,
@@ -116,6 +119,9 @@ export interface AppActions {
   editMemory(memoryId: string, text: string): boolean | Promise<boolean>;
   openScreen(screen: Screen, options?: { replace?: boolean }): void;
   openRoot(screen: Screen): void;
+  openBots(view?: BotsView, botId?: string, page?: BotSettingsPage): void;
+  expandBotsBot(botId: string, page?: BotSettingsPage): void;
+  openAppSettings(page?: AppSettingsPage): void;
   replaceScreen(screen: Screen): void;
   backScreen(): void;
   closeModal(): void;
@@ -954,6 +960,47 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
       setState((draft) => {
         if (screen.name === "pair") ensurePairing(draft);
         draft.modalStack = [screen];
+        draft.modalNotice = "";
+      });
+    },
+
+    openBots(view = "overview", botId, page) {
+      const targetId = view === "bot" ? (botId ?? state.activeBotId) : botId;
+      if (view === "bot" && !state.bots.some((bot) => bot.id === targetId)) return;
+      setState((draft) => {
+        draft.modalStack =
+          view === "bot"
+            ? [{ name: "bots", view, botId: targetId, page: page ?? "identity" }]
+            : [{ name: "bots", view, page }];
+        draft.modalNotice = "";
+      });
+    },
+
+    expandBotsBot(botId, page) {
+      if (!state.bots.some((bot) => bot.id === botId)) return;
+      setState((draft) => {
+        const screen: Screen = { name: "bots", view: "bot", botId, page: page ?? "identity" };
+        const top = draft.modalStack.at(-1);
+        // A single Bots screen: expanding a bot updates it in place instead of
+        // stacking a second disconnected layout.
+        draft.modalStack =
+          top?.name === "bots" ? [...draft.modalStack.slice(0, -1), screen] : [screen];
+        draft.modalNotice = "";
+      });
+    },
+
+    openAppSettings(page = "providers") {
+      setState((draft) => {
+        const screen: Screen = { name: "appSettings", page };
+        const top = draft.modalStack.at(-1);
+        if (top?.name === "appSettings") {
+          draft.modalStack = [...draft.modalStack.slice(0, -1), screen];
+        } else if (top?.name === "bots") {
+          // Keep Bots underneath so back returns to the Bots rail.
+          draft.modalStack = [...draft.modalStack, screen];
+        } else {
+          draft.modalStack = [screen];
+        }
         draft.modalNotice = "";
       });
     },

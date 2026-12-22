@@ -26,7 +26,8 @@ export type ChromeIconName =
   | "theme"
   | "model"
   | "chat"
-  | "plus";
+  | "plus"
+  | "bots";
 
 export function ChromeIcon({
   name,

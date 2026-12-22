@@ -199,8 +199,33 @@ export interface ModelConnection {
   updatedAt?: number;
 }
 
+/** Sections of the Bots panel. */
+export type BotsView = "overview" | "shared" | "bot";
+
+/** Sub-pages of a single bot in the Bots panel. */
+export type BotSettingsPage =
+  | "identity"
+  | "model"
+  | "memory"
+  | "access"
+  | "routines"
+  | "limits";
+
+/** Sections of the App settings panel. */
+export type AppSettingsPage =
+  | "providers"
+  | "connectors"
+  | "computers"
+  | "security"
+  | "notifications"
+  | "usage"
+  | "export";
+
 export type Screen =
+  /** Legacy Bots sheet, kept until the M1 shell entry points land. */
   | { name: "bots" }
+  | { name: "bots"; view: BotsView; botId?: string; page?: BotSettingsPage }
+  | { name: "appSettings"; page: AppSettingsPage }
   | { name: "computers" }
   | { name: "botComputers"; botId: string }
   | { name: "machine"; machineId: string }

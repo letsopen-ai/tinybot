@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import type { AppSettingsPage, BotSettingsPage, Screen } from "../src/lib/api";
 import { SAMPLE_REPLY_SPEC, tinybotsReplyCatalog } from "../src/lib/json-render";
 import {
   BLOSSOM_TOKENS,
@@ -123,5 +124,64 @@ describe("@tinybots/web Card Studio & json-render configuration", () => {
     expect(notices).toContain("## License texts");
     expect(notices).toContain("## License obligations");
     expect(notices).not.toContain("## Packages without a bundled license text");
+  });
+});
+
+const BOT_SETTINGS_PAGES: BotSettingsPage[] = [
+  "identity",
+  "model",
+  "memory",
+  "access",
+  "routines",
+  "limits",
+];
+
+const APP_SETTINGS_PAGES: AppSettingsPage[] = [
+  "providers",
+  "connectors",
+  "computers",
+  "security",
+  "notifications",
+  "usage",
+  "export",
+];
+
+describe("@tinybots/web Milestone 1 screen contracts", () => {
+  it("accepts the Bots and App settings screen union variants", () => {
+    const screens = [
+      { name: "bots" },
+      { name: "bots", view: "overview" },
+      { name: "bots", view: "shared" },
+      { name: "bots", view: "bot", botId: "sunny", page: "memory" },
+      { name: "appSettings", page: "providers" },
+    ] satisfies Screen[];
+    expect(screens).toHaveLength(5);
+    expect(BOT_SETTINGS_PAGES).toEqual([
+      "identity",
+      "model",
+      "memory",
+      "access",
+      "routines",
+      "limits",
+    ]);
+    expect(APP_SETTINGS_PAGES).toEqual([
+      "providers",
+      "connectors",
+      "computers",
+      "security",
+      "notifications",
+      "usage",
+      "export",
+    ]);
+  });
+
+  it("ships the dedicated Bots chrome icon in both tones", () => {
+    for (const tone of ["chrome-light", "chrome-dark"]) {
+      const file = readFileSync(
+        resolve(import.meta.dirname, `../public/assets/icons/${tone}/bots.webp`),
+      );
+      expect(file.subarray(0, 4).toString()).toBe("RIFF");
+      expect(file.includes(Buffer.from("WEBP"))).toBe(true);
+    }
   });
 });

@@ -23,8 +23,11 @@ import {
   CHATGPT_CONNECTION_LABEL,
   CHATGPT_DEFAULT_MODEL,
   connectionDisplayLabel,
+  type AppSettingsPage,
   type AppState,
   type Bot,
+  type BotsView,
+  type BotSettingsPage,
   type CloudConnectionId,
   type DeviceInfo,
   type Machine,
@@ -33,6 +36,7 @@ import {
   type Message,
   type PasskeyInfo,
   type ModelConnection,
+  type Screen,
   type Session,
   type TaskRun,
   type ThemeId,
@@ -2726,6 +2730,60 @@ export function createLiveStore(
       if (screen.name === "computers") void loadMachines();
       if (screen.name === "routines") void loadRoutines(screen.botId);
       if (screen.name === "usage") void loadUsage();
+    },
+
+    openBots(view: BotsView = "overview", botId?: string, page?: BotSettingsPage) {
+      const targetId = view === "bot" ? (botId ?? state.activeBotId) : botId;
+      if (view === "bot" && !state.bots.some((bot) => bot.id === targetId)) return;
+      setState((draft) => {
+        clearConnectedPairing(draft);
+        draft.modalStack =
+          view === "bot"
+            ? [{ name: "bots", view, botId: targetId, page: page ?? "identity" }]
+            : [{ name: "bots", view, page }];
+        draft.modalNotice = "";
+      });
+      if (view === "shared" || page === "memory") void loadMemories();
+      if (page === "access") void loadMachines();
+      if (page === "routines") void loadRoutines(targetId);
+    },
+
+    expandBotsBot(botId: string, page?: BotSettingsPage) {
+      if (!state.bots.some((bot) => bot.id === botId)) return;
+      setState((draft) => {
+        clearConnectedPairing(draft);
+        const screen: Screen = { name: "bots", view: "bot", botId, page: page ?? "identity" };
+        const top = draft.modalStack.at(-1);
+        // A single Bots screen: expanding a bot updates it in place instead of
+        // stacking a second disconnected layout.
+        draft.modalStack =
+          top?.name === "bots" ? [...draft.modalStack.slice(0, -1), screen] : [screen];
+        draft.modalNotice = "";
+      });
+      if (page === "memory") void loadMemories();
+      if (page === "access") void loadMachines();
+      if (page === "routines") void loadRoutines(botId);
+    },
+
+    openAppSettings(page: AppSettingsPage = "providers") {
+      setState((draft) => {
+        clearConnectedPairing(draft);
+        const screen: Screen = { name: "appSettings", page };
+        const top = draft.modalStack.at(-1);
+        if (top?.name === "appSettings") {
+          draft.modalStack = [...draft.modalStack.slice(0, -1), screen];
+        } else if (top?.name === "bots") {
+          // Keep Bots underneath so back returns to the Bots rail.
+          draft.modalStack = [...draft.modalStack, screen];
+        } else {
+          draft.modalStack = [screen];
+        }
+        draft.modalNotice = "";
+      });
+      if (page === "connectors") void loadConnectors();
+      if (page === "computers") void loadMachines();
+      if (page === "security") void loadDevices();
+      if (page === "usage") void loadUsage();
     },
 
     replaceScreen(screen) {
