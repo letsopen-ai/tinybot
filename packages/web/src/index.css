@@ -646,14 +646,14 @@ header {
   font-size: 15px;
   line-height: 1.6;
   padding: 15px 20px;
-  background: var(--ink);
-  color: white;
+  background: var(--chat-bot-surface);
+  color: var(--chat-bot-text);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 .mine .bubble {
-  background: var(--frost);
-  color: var(--ink);
+  background: var(--chat-user-surface);
+  color: var(--chat-user-text);
   border-radius: 21px 21px 6px 21px;
 }
 .receiptEntry {
@@ -717,11 +717,11 @@ header {
   justify-content: space-between;
   gap: 12px;
   font-size: 13px;
-  border-top: 1px dashed rgb(255 255 255 / 25%);
+  border-top: 1px dashed var(--chat-bot-rule);
   padding-top: 8px;
 }
 .replyKeyValue span {
-  color: #d0d5db;
+  color: var(--chat-bot-muted);
 }
 .replyList {
   margin: 0;
@@ -730,7 +730,7 @@ header {
 }
 .replyDivider {
   border: none;
-  border-top: 1px solid rgb(255 255 255 / 20%);
+  border-top: 1px solid var(--chat-bot-rule);
   width: 100%;
   margin: 2px 0;
 }
@@ -742,6 +742,18 @@ header {
 .replyAction {
   height: 38px;
   padding: 0 15px;
+  border-radius: 100px;
+  font-size: 14px;
+  font-weight: 700;
+}
+.replyAction.replyActionPrimary {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.replyAction.replyActionSubtle {
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--line);
 }
 .ticket {
   width: min(455px, 100%);
@@ -1017,7 +1029,8 @@ header {
 .saved button,
 .links button {
   margin-left: 6px;
-  background: white;
+  background: var(--paper);
+  color: var(--ink);
   border-radius: 50px;
   font-size: 12px;
   padding: 6px 13px;
@@ -2313,7 +2326,8 @@ body {
   color: var(--secondary);
 }
 .outcome button {
-  background: white;
+  background: var(--paper);
+  color: var(--ink);
   border-radius: 100px;
   padding: 6px 13px;
   font-size: 12px;
@@ -2366,12 +2380,12 @@ h6.mdHeading {
   font-size: 14px;
 }
 .markdown a {
-  color: var(--accent-ink, var(--accent));
+  color: var(--accent-bright, var(--accent));
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 .markdown code {
-  background: rgb(255 255 255 / 16%);
+  background: var(--chat-bot-code-surface);
   border-radius: 6px;
   padding: 1px 5px;
   font-size: 0.92em;
@@ -2381,7 +2395,7 @@ h6.mdHeading {
   margin: 0;
   padding: 12px 14px;
   border-radius: 14px;
-  background: rgb(255 255 255 / 12%);
+  background: var(--chat-bot-code-block-surface);
   overflow-x: auto;
   font-size: 13px;
   line-height: 1.55;
@@ -2400,13 +2414,13 @@ h6.mdHeading {
 .mdRule {
   width: 100%;
   border: none;
-  border-top: 1px solid rgb(255 255 255 / 22%);
+  border-top: 1px solid var(--chat-bot-rule);
   margin: 2px 0;
 }
 .mdQuote {
-  border-left: 3px solid rgb(255 255 255 / 35%);
+  border-left: 3px solid var(--chat-bot-rule);
   padding-left: 10px;
-  color: #e1e5e9;
+  color: var(--chat-bot-quote);
 }
 .mdTableWrap {
   width: 100%;
@@ -2419,17 +2433,17 @@ h6.mdHeading {
 }
 .markdown th,
 .markdown td {
-  border: 1px solid rgb(255 255 255 / 22%);
+  border: 1px solid var(--chat-bot-rule);
   padding: 6px 8px;
   text-align: left;
   vertical-align: top;
 }
 .markdown th {
   font-weight: 750;
-  background: rgb(255 255 255 / 10%);
+  background: var(--chat-bot-code-block-surface);
 }
 .mine .markdown a {
-  color: var(--ink);
+  color: var(--chat-user-text);
 }
 
 @media (max-width: 800px) {
@@ -2681,7 +2695,7 @@ ol.mdList {
   margin: 0;
   padding: 8px;
   border-radius: 10px;
-  background: color-mix(in srgb, var(--ink) 6%, white);
+  background: color-mix(in srgb, var(--ink) 6%, var(--paper));
   color: var(--ink);
   font-size: 12px;
   line-height: 1.45;
@@ -3006,8 +3020,8 @@ ol.mdList {
   max-width: 100%;
   border-radius: 16px;
   overflow: hidden;
-  background: color-mix(in srgb, white 7%, var(--ink));
-  border: 1px solid color-mix(in srgb, white 13%, transparent);
+  background: var(--chat-bot-code-block-surface);
+  border: 1px solid var(--chat-bot-rule);
   display: block;
   line-height: 0;
 }
@@ -4087,6 +4101,17 @@ ol.mdList {
     --line: var(--tinybot-line);
     --tiny-grey: var(--tinybot-tiny-grey);
     --tint: color-mix(in srgb, var(--accent) 20%, var(--paper));
+    /* Dark chat bubbles keep a solid elevated slate instead of inverting to
+     * the light --ink text colour. */
+    --chat-bot-surface: #26323C;
+    --chat-bot-text: #F2F5F7;
+    --chat-bot-muted: #D0D5DB;
+    --chat-bot-quote: #E1E5E9;
+    --chat-bot-code-surface: #49535B;
+    --chat-bot-code-block-surface: #3F4C56;
+    --chat-bot-rule: #55626C;
+    --chat-user-surface: #202830;
+    --chat-user-text: #F2F5F7;
     color: var(--ink);
     background: #0f1418;
   }
@@ -4137,6 +4162,19 @@ ol.mdList {
   }
   .saved button,
   .links button {
+    background: var(--paper);
+    color: var(--ink);
+  }
+  .approvalState.approved,
+  .approvalExpand {
+    color: var(--accent-bright, var(--accent));
+  }
+  .offlineNotice,
+  .usageNotice {
+    background: #3a2f16;
+    color: #ffe6a6;
+  }
+  .usageNotice button {
     background: var(--paper);
     color: var(--ink);
   }
