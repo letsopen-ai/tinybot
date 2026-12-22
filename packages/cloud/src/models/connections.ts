@@ -21,6 +21,15 @@ import {
   lookupProviderModel,
   setProviderCatalogFetchForTests,
 } from "./provider-catalog";
+import {
+  CHATGPT_CHAT_BASE_URL,
+  CHATGPT_CODEX_CLIENT_VERSION,
+  CHATGPT_CODEX_ORIGINATOR,
+  CHATGPT_CODEX_USER_AGENT,
+  CHATGPT_OAUTH_CLIENT_ID,
+  CHATGPT_OAUTH_TOKEN_URL,
+  chatGptAuthHeaders,
+} from "./chatgpt-client";
 
 export interface GatewayConfig {
   gatewayId?: string;
@@ -128,13 +137,11 @@ function effectiveModelId(config: ConnectionConfig, options: ConnectionCheckOpti
 
 export const CHATGPT_DEFAULT_MODEL = "gpt-6.2-sol";
 export const CHATGPT_CONNECTION_LABEL = "ChatGPT (Codex)";
-const CHATGPT_BASE_URL = "https://chatgpt.com/backend-api";
+const CHATGPT_BASE_URL = CHATGPT_CHAT_BASE_URL;
 const OPENCODE_GO_LABEL = "OpenCode Go";
 const OPENROUTER_LABEL = "OpenRouter";
 const TINYBOTS_USER_AGENT = "tinybots/0.1.0";
 const OPENROUTER_REFERER = "https://tinybots.letsopen.ai";
-const OPENAI_TOKEN_URL = "https://auth.openai.com/oauth/token";
-const OPENAI_OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
 
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
@@ -324,49 +331,131 @@ async function loadChatGptSecret(
   }
 }
 
+export class ChatGptRefreshError extends Error {
+  readonly status: number | null;
+  /** True when OpenAI rejected the stored credentials and reconnection is required. */
+  readonly rejected: boolean;
+
+  constructor(
+    message: string,
+    options: { status?: number; rejected?: boolean } = {},
+  ) {
+    super(message);
+    this.name = "ChatGptRefreshError";
+    this.status = options.status ?? null;
+    this.rejected = options.rejected === true;
+  }
+}
+
+export interface RefreshChatGptOptions {
+  /** Matches the Codex CLI refresh telemetry field; defaults to proactive_expiry. */
+  refreshReason?: string;
+  now?: () => number;
+}
+
+function isRejectedRefreshStatus(status: number): boolean {
+  return status === 400 || status === 401 || status === 403;
+}
+
+function accountIdFromJwtToken(token: unknown): string | undefined {
+  if (typeof token !== "string") return undefined;
+  const parts = token.split(".");
+  if (parts.length !== 3 || !parts[1]) return undefined;
+  try {
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+    const binary = atob(padded);
+    const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    const payload = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+    const auth = payload["https://api.openai.com/auth"];
+    if (auth && typeof auth === "object" && !Array.isArray(auth)) {
+      const accountId = (auth as Record<string, unknown>).chatgpt_account_id;
+      if (typeof accountId === "string" && accountId.trim().length > 0) return accountId.trim();
+    }
+    const accountId = payload.chatgpt_account_id;
+    return typeof accountId === "string" && accountId.trim().length > 0
+      ? accountId.trim()
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function refreshChatGptSecret(
   secret: ChatGptSecret,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl?: typeof fetch,
+  options: RefreshChatGptOptions = {},
 ): Promise<ChatGptSecret> {
   if (!secret.refreshToken) {
-    throw new Error("no refresh token");
+    throw new ChatGptRefreshError("no refresh token", { rejected: true });
   }
+  const fetcher = fetchImpl ?? activeFetch();
+  const now = options.now ?? Date.now;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8_000);
   let response: Response;
   let body: Record<string, unknown>;
   try {
-    response = await fetchImpl(OPENAI_TOKEN_URL, {
+    response = await fetcher(CHATGPT_OAUTH_TOKEN_URL, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: chatGptAuthHeaders("application/json"),
       body: JSON.stringify({
-        client_id: OPENAI_OAUTH_CLIENT_ID,
+        client_id: CHATGPT_OAUTH_CLIENT_ID,
         grant_type: "refresh_token",
         refresh_token: secret.refreshToken,
+        refresh_reason: options.refreshReason ?? "proactive_expiry",
       }),
       redirect: "manual",
       signal: controller.signal,
     });
     if (!response.ok) {
-      throw new Error(`chatgpt refresh failed with ${response.status}`);
+      throw new ChatGptRefreshError(`chatgpt refresh failed with ${response.status}`, {
+        status: response.status,
+        rejected: isRejectedRefreshStatus(response.status),
+      });
     }
-    body = (await response.json()) as Record<string, unknown>;
+    try {
+      body = (await response.json()) as Record<string, unknown>;
+    } catch {
+      throw new ChatGptRefreshError("chatgpt refresh returned an invalid response", {
+        status: response.status,
+      });
+    }
+  } catch (error) {
+    if (error instanceof ChatGptRefreshError) throw error;
+    throw new ChatGptRefreshError("chatgpt refresh request failed");
   } finally {
     clearTimeout(timer);
   }
   const accessToken = body.access_token;
   if (typeof accessToken !== "string" || accessToken.length === 0) {
-    throw new Error("chatgpt refresh returned no access token");
+    throw new ChatGptRefreshError("chatgpt refresh returned no access token", {
+      status: response.status,
+    });
   }
-  const expiresIn = typeof body.expires_in === "number" ? body.expires_in : 3600;
+  const rawExpiresIn = body.expires_in;
+  const parsedExpiresIn =
+    typeof rawExpiresIn === "number"
+      ? rawExpiresIn
+      : typeof rawExpiresIn === "string" && rawExpiresIn.trim().length > 0
+        ? Number(rawExpiresIn.trim())
+        : NaN;
+  const expiresIn =
+    Number.isFinite(parsedExpiresIn) && parsedExpiresIn > 0 ? parsedExpiresIn : 3600;
+  const refreshToken =
+    typeof body.refresh_token === "string" && body.refresh_token.length > 0
+      ? body.refresh_token
+      : secret.refreshToken;
+  const accountId =
+    accountIdFromJwtToken(body.id_token) ??
+    accountIdFromJwtToken(body.access_token) ??
+    secret.accountId;
   return {
     ...secret,
     accessToken,
-    refreshToken:
-      typeof body.refresh_token === "string" && body.refresh_token.length > 0
-        ? body.refresh_token
-        : secret.refreshToken,
-    expiresAt: Date.now() + expiresIn * 1000,
+    refreshToken,
+    ...(accountId ? { accountId } : {}),
+    expiresAt: now() + Math.round(expiresIn * 1000),
   };
 }
 
@@ -487,11 +576,14 @@ export async function checkConnection(
   const expiresAt = secret.expiresAt ?? config.expiresAt;
   const needsRefresh = record.status === "expired" || (expiresAt !== undefined && expiresAt <= now + 60_000);
   if (needsRefresh) {
-    if (record.status === "expired" || testMode) {
+    if (testMode) {
       return { ok: false, blocked: blockedResult("chatgpt_expired") };
     }
     try {
-      const refreshed = await refreshChatGptSecret(secret, activeFetch(options.fetchImpl));
+      const refreshed = await refreshChatGptSecret(secret, activeFetch(options.fetchImpl), {
+        refreshReason: "proactive_expiry",
+        now: () => now,
+      });
       return { ok: true, connection: { record, config, chatGptSecret: refreshed, refreshed: true } };
     } catch {
       return { ok: false, blocked: blockedResult("chatgpt_expired") };
@@ -788,6 +880,11 @@ export function createModelRuntime(
         modelId,
         baseUrl,
         api: "openai-codex-responses",
+        headers: {
+          "user-agent": CHATGPT_CODEX_USER_AGENT,
+          originator: CHATGPT_CODEX_ORIGINATOR,
+          version: CHATGPT_CODEX_CLIENT_VERSION,
+        },
       }),
     ],
     api: {

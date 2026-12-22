@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createExecutionContext, env } from "cloudflare:test";
 import { handleApi } from "../src/api/index";
 import type { ApiCodexModelCatalog } from "@tinybots/protocol";
-import { encryptChatGptSecret } from "../src/models/connections";
+import { encryptChatGptSecret, setModelFetchForTests } from "../src/models/connections";
 import { setCodexModelsFetchForTests } from "../src/models/codex-models";
 import { decryptSecret } from "../src/models/crypto";
 import { hubStub } from "./helpers";
@@ -11,6 +11,7 @@ const MASTER = ["test", "connector", "master", "key"].join("-");
 const ACCESS = ["codex", "access", "token"].join("-");
 const REFRESH = ["codex", "refresh", "token"].join("-");
 const NEW_ACCESS = ["codex", "new", "access"].join("-");
+const NEW_REFRESH = ["codex", "new", "refresh"].join("-");
 const ACCOUNT = "acct_models_test";
 
 interface FetchCall {
@@ -150,6 +151,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   setCodexModelsFetchForTests(undefined);
+  setModelFetchForTests(undefined);
   vi.restoreAllMocks();
   await storeConnection({ status: "not_configured", secret: null, modelId: "gpt-6.2-sol" });
 });
@@ -192,6 +194,10 @@ describe("Codex model catalog endpoint", () => {
     expect(calls[0]!.method).toBe("GET");
     expect(calls[0]!.headers.get("authorization")).toBe(`Bearer ${ACCESS}`);
     expect(calls[0]!.headers.get("chatgpt-account-id")).toBe(ACCOUNT);
+    expect(calls[0]!.headers.get("accept")).toBe("*/*");
+    expect(calls[0]!.headers.get("version")).toBe("0.178.0");
+    expect(calls[0]!.headers.get("originator")).toBe("codex_cli_rs");
+    expect(calls[0]!.headers.get("user-agent")).toBe("codex_cli_rs/0.178.0");
   });
 
   it("uses the first live model as default when the recommended Codex slug is absent", async () => {
@@ -236,13 +242,19 @@ describe("Codex model catalog endpoint", () => {
     const { calls, fetchImpl } = scriptedFetch([
       (call) => {
         expect(call.url).toBe("https://auth.openai.com/oauth/token");
+        expect(call.headers.get("content-type")).toContain("application/json");
+        expect(call.headers.get("accept")).toBe("*/*");
+        expect(call.headers.get("originator")).toBe("codex_cli_rs");
+        expect(call.headers.get("user-agent")).toBe("codex_cli_rs/0.178.0");
         expect(JSON.parse(call.body)).toMatchObject({
+          client_id: "app_EMoamEEZ73f0CkXaXp7hrann",
           grant_type: "refresh_token",
           refresh_token: REFRESH,
+          refresh_reason: "proactive_expiry",
         });
         return jsonResponse({
           access_token: NEW_ACCESS,
-          refresh_token: REFRESH,
+          refresh_token: NEW_REFRESH,
           expires_in: 3600,
         });
       },
@@ -271,6 +283,7 @@ describe("Codex model catalog endpoint", () => {
     expect(ciphertext).not.toContain(NEW_ACCESS);
     const stored = JSON.parse(await decryptSecret(ciphertext!, MASTER)) as Record<string, unknown>;
     expect(stored.accessToken).toBe(NEW_ACCESS);
+    expect(stored.refreshToken).toBe(NEW_REFRESH);
     expect(stored.accountId).toBe(ACCOUNT);
   });
 
@@ -280,10 +293,51 @@ describe("Codex model catalog endpoint", () => {
       () => jsonResponse({ error: "unauthorized" }, 401),
       (call) => {
         expect(call.url).toBe("https://auth.openai.com/oauth/token");
+        expect(call.headers.get("originator")).toBe("codex_cli_rs");
+        expect(call.headers.get("user-agent")).toBe("codex_cli_rs/0.178.0");
+        expect(JSON.parse(call.body)).toMatchObject({
+          grant_type: "refresh_token",
+          refresh_token: REFRESH,
+          refresh_reason: "reactive_auth_error",
+        });
         return jsonResponse({
           access_token: NEW_ACCESS,
-          refresh_token: REFRESH,
+          refresh_token: NEW_REFRESH,
           expires_in: 3600,
+        });
+      },
+      (call) => {
+        expect(call.headers.get("authorization")).toBe(`Bearer ${NEW_ACCESS}`);
+        expect(call.headers.get("version")).toBe("0.178.0");
+        expect(call.headers.get("originator")).toBe("codex_cli_rs");
+        return jsonResponse(liveCatalog());
+      },
+    ]);
+    setCodexModelsFetchForTests(fetchImpl);
+
+    const catalog = await json<ApiCodexModelCatalog>(
+      await api("/api/model/connections/chatgpt_legacy/models"),
+    );
+    expect(catalog.source).toBe("live");
+    expect(catalog.refreshed).toBe(true);
+    expect(calls).toHaveLength(3);
+  });
+
+  it("refreshes and retries when the models endpoint rejects the token with HTTP 403", async () => {
+    await storeConnection();
+    const { calls, fetchImpl } = scriptedFetch([
+      () => jsonResponse({ detail: "forbidden" }, 403),
+      (call) => {
+        expect(call.url).toBe("https://auth.openai.com/oauth/token");
+        expect(JSON.parse(call.body)).toMatchObject({
+          grant_type: "refresh_token",
+          refresh_token: REFRESH,
+          refresh_reason: "reactive_auth_error",
+        });
+        return jsonResponse({
+          access_token: NEW_ACCESS,
+          refresh_token: NEW_REFRESH,
+          expires_in: 864000,
         });
       },
       (call) => {
@@ -299,6 +353,95 @@ describe("Codex model catalog endpoint", () => {
     expect(catalog.source).toBe("live");
     expect(catalog.refreshed).toBe(true);
     expect(calls).toHaveLength(3);
+    const stored = JSON.parse(
+      (await decryptSecret(
+        (await hubStub("hub").getModelConnectionSecret("chatgpt_legacy"))!,
+        MASTER,
+      )),
+    ) as { accessToken: string; refreshToken: string };
+    expect(stored.accessToken).toBe(NEW_ACCESS);
+    expect(stored.refreshToken).toBe(NEW_REFRESH);
+    const record = await hubStub("hub").getModelConnection("chatgpt_legacy");
+    expect(record?.status).toBe("connected");
+  });
+
+  it("marks the connection expired when a 403 cannot be recovered by refresh, without leaking tokens", async () => {
+    await storeConnection();
+    const { calls, fetchImpl } = scriptedFetch([
+      () => jsonResponse({ detail: "forbidden" }, 403),
+      () =>
+        jsonResponse(
+          { error: { code: "invalid_grant", message: `bad ${REFRESH}` } },
+          401,
+        ),
+    ]);
+    setCodexModelsFetchForTests(fetchImpl);
+
+    const response = await api("/api/model/connections/chatgpt_legacy/models");
+    expect(response.status).toBe(409);
+    const text = await response.text();
+    expect(text).toContain("expired");
+    expect(text).toContain("Reconnect ChatGPT");
+    expect(text).not.toContain(ACCESS);
+    expect(text).not.toContain(REFRESH);
+    expect(text).not.toContain(NEW_ACCESS);
+    expect(calls).toHaveLength(2);
+    const record = await hubStub("hub").getModelConnection("chatgpt_legacy");
+    expect(record?.status).toBe("expired");
+    expect(record?.hasSecret).toBe(true);
+  });
+
+  it("persists a rotated refresh token when updating a model refreshes an expired token", async () => {
+    const expiredAt = Date.now() - 60_000;
+    await storeConnection({ modelId: "gpt-5.6-luna", expiresAt: expiredAt });
+    const { calls, fetchImpl } = scriptedFetch([
+      (call) => {
+        expect(call.url).toBe("https://auth.openai.com/oauth/token");
+        expect(JSON.parse(call.body)).toMatchObject({
+          grant_type: "refresh_token",
+          refresh_token: REFRESH,
+          refresh_reason: "proactive_expiry",
+        });
+        return jsonResponse({
+          access_token: NEW_ACCESS,
+          refresh_token: NEW_REFRESH,
+          expires_in: 7200,
+        });
+      },
+      (call) => {
+        expect(call.url).toBe(
+          "https://chatgpt.com/backend-api/codex/models?client_version=0.178.0",
+        );
+        expect(call.headers.get("authorization")).toBe(`Bearer ${NEW_ACCESS}`);
+        expect(call.headers.get("version")).toBe("0.178.0");
+        expect(call.headers.get("originator")).toBe("codex_cli_rs");
+        expect(call.headers.get("user-agent")).toBe("codex_cli_rs/0.178.0");
+        return jsonResponse(liveCatalog());
+      },
+    ]);
+    setCodexModelsFetchForTests(fetchImpl);
+
+    const response = await api("/api/model/connections/chatgpt_legacy/model", {
+      method: "PUT",
+      body: JSON.stringify({ modelId: "gpt-6.2-sol" }),
+    });
+    expect(response.status).toBe(200);
+    expect(calls).toHaveLength(2);
+    const record = await hubStub("hub").getModelConnection("chatgpt_legacy");
+    expect(record?.status).toBe("connected");
+    expect(JSON.parse(record!.configJson)).toMatchObject({
+      modelId: "gpt-6.2-sol",
+      accountId: ACCOUNT,
+    });
+    expect(JSON.parse(record!.configJson).expiresAt).toBeGreaterThan(expiredAt);
+    const stored = JSON.parse(
+      (await decryptSecret(
+        (await hubStub("hub").getModelConnectionSecret("chatgpt_legacy"))!,
+        MASTER,
+      )),
+    ) as { accessToken: string; refreshToken: string };
+    expect(stored.accessToken).toBe(NEW_ACCESS);
+    expect(stored.refreshToken).toBe(NEW_REFRESH);
   });
 
   it("returns clear errors without a bundled catalog when the live call fails or no secret exists", async () => {
@@ -509,6 +652,83 @@ describe("ChatGPT model selection endpoint", () => {
     );
     expect(body.connection.status).toBe("connected");
     expect(body.connection.config.modelId).toBe("gpt-6.2-sol");
+  });
+});
+
+describe("ChatGPT refresh endpoint", () => {
+  it("refreshes with Codex headers and persists the rotated token", async () => {
+    await storeConnection();
+    let captured: { url: string; headers: Headers; body: Record<string, unknown> } | null = null;
+    setModelFetchForTests((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      captured = {
+        url: request.url,
+        headers: request.headers,
+        body: (await request.json()) as Record<string, unknown>,
+      };
+      return jsonResponse({
+        access_token: NEW_ACCESS,
+        refresh_token: ["rotated", "refresh", "token"].join("-"),
+        expires_in: 864000,
+      });
+    }) as typeof fetch);
+
+    const response = await api("/api/model/connections/chatgpt_legacy/refresh", {
+      method: "POST",
+    });
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(text).not.toContain(ACCESS);
+    expect(text).not.toContain(REFRESH);
+    expect(text).not.toContain(NEW_ACCESS);
+    expect(captured).not.toBeNull();
+    expect(captured!.url).toBe("https://auth.openai.com/oauth/token");
+    expect(captured!.headers.get("content-type")).toBe("application/json");
+    expect(captured!.headers.get("accept")).toBe("*/*");
+    expect(captured!.headers.get("originator")).toBe("codex_cli_rs");
+    expect(captured!.headers.get("user-agent")).toBe("codex_cli_rs/0.178.0");
+    expect(captured!.body).toMatchObject({
+      client_id: "app_EMoamEEZ73f0CkXaXp7hrann",
+      grant_type: "refresh_token",
+      refresh_token: REFRESH,
+      refresh_reason: "proactive_expiry",
+    });
+
+    const stored = JSON.parse(
+      (await decryptSecret(
+        (await hubStub("hub").getModelConnectionSecret("chatgpt_legacy"))!,
+        MASTER,
+      )),
+    ) as { accessToken: string; refreshToken: string };
+    expect(stored.accessToken).toBe(NEW_ACCESS);
+    expect(stored.refreshToken).toBe(["rotated", "refresh", "token"].join("-"));
+    const record = await hubStub("hub").getModelConnection("chatgpt_legacy");
+    expect(record?.status).toBe("connected");
+  });
+
+  it("marks the connection expired on rejected refresh without leaking tokens", async () => {
+    await storeConnection();
+    setModelFetchForTests((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      expect(request.url).toBe("https://auth.openai.com/oauth/token");
+      expect(request.headers.get("originator")).toBe("codex_cli_rs");
+      return jsonResponse(
+        { error: { code: "invalid_grant", message: `rejected ${REFRESH} ${ACCESS}` } },
+        401,
+      );
+    }) as typeof fetch);
+
+    const response = await api("/api/model/connections/chatgpt_legacy/refresh", {
+      method: "POST",
+    });
+    expect(response.status).toBe(409);
+    const text = await response.text();
+    expect(text).toContain("expired");
+    expect(text).not.toContain(ACCESS);
+    expect(text).not.toContain(REFRESH);
+    const record = await hubStub("hub").getModelConnection("chatgpt_legacy");
+    expect(record?.status).toBe("expired");
+    expect(record?.hasSecret).toBe(true);
   });
 });
 

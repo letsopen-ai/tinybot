@@ -1238,7 +1238,9 @@ export async function handleApi(
           const secret = JSON.parse(
             await decryptSecret(ciphertext, env.CONNECTOR_MASTER_KEY),
           ) as ChatGptSecret;
-          const refreshed = await refreshChatGptSecret(secret);
+          const refreshed = await refreshChatGptSecret(secret, undefined, {
+            refreshReason: "proactive_expiry",
+          });
           const encrypted = await encryptChatGptSecret(refreshed, env.CONNECTOR_MASTER_KEY);
           const existingConfig = parseConnectionConfig(record);
           const updated = await hub.upsertModelConnection({
@@ -1247,6 +1249,11 @@ export async function handleApi(
             label: normalizeConnectionLabel("chatgpt_legacy", record.label),
             configJson: JSON.stringify({
               ...existingConfig,
+              ...(refreshed.accountId
+                ? { accountId: refreshed.accountId }
+                : existingConfig.accountId
+                  ? { accountId: existingConfig.accountId }
+                  : {}),
               expiresAt: refreshed.expiresAt,
             }),
             encryptedSecret: encrypted,
@@ -1294,7 +1301,7 @@ export async function handleApi(
           return json(errorBody("method_not_allowed", "method not allowed"), 405);
         }
         try {
-          const catalog = await getCodexModelCatalog(hub, env, { persistRefresh: true });
+          const catalog = await getCodexModelCatalog(hub, env);
           return json(catalog);
         } catch (error) {
           if (error instanceof CodexCatalogError) {
@@ -1311,9 +1318,7 @@ export async function handleApi(
           return json(errorBody("method_not_allowed", "method not allowed"), 405);
         }
         const body = await readJson<Record<string, unknown>>(request);
-        const result = await updateChatGptModel(hub, env, body.modelId, {
-          persistRefresh: false,
-        });
+        const result = await updateChatGptModel(hub, env, body.modelId);
         if (!result.ok || !result.record) {
           return json(
             errorBody(result.errorCode ?? "invalid_model", result.error ?? "Unknown Codex model"),

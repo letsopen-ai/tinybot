@@ -5,12 +5,18 @@ import { decryptSecret } from "./crypto";
 import {
   CHATGPT_CONNECTION_LABEL,
   CHATGPT_DEFAULT_MODEL,
+  ChatGptRefreshError,
   encryptChatGptSecret,
   normalizeConnectionLabel,
   parseConnectionConfig,
   refreshChatGptSecret,
   type ChatGptSecret,
 } from "./connections";
+import {
+  CHATGPT_CODEX_CLIENT_VERSION,
+  CHATGPT_CODEX_MODELS_URL,
+  chatGptBackendHeaders,
+} from "./chatgpt-client";
 
 const CHATGPT_CONNECTION_ID = "chatgpt_legacy";
 
@@ -22,9 +28,9 @@ export interface CodexModelStore {
     input: Parameters<HubStore["upsertModelConnection"]>[0],
   ): Promise<ModelConnectionRecord>;
 }
-const CODEX_MODELS_URL = "https://chatgpt.com/backend-api/codex/models";
+const CODEX_MODELS_URL = CHATGPT_CODEX_MODELS_URL;
 /** Matches the Codex CLI release verified against the live catalog endpoint. */
-export const CODEX_CLIENT_VERSION = "0.178.0";
+export const CODEX_CLIENT_VERSION = CHATGPT_CODEX_CLIENT_VERSION;
 
 const REFRESH_WINDOW_MS = 60_000;
 
@@ -177,9 +183,33 @@ async function persistRefreshedSecret(
 }
 
 export interface CodexModelCatalogOptions {
-  /** Persist a proactively refreshed token (the list endpoint does; model updates do not). */
+  /**
+   * @deprecated Successful refreshes always persist rotated refresh tokens so
+   * the connection is not locked out after rotation. Kept for callers that
+   * still pass the old option.
+   */
   persistRefresh?: boolean;
   now?: () => number;
+}
+
+function isRejectedRefresh(failure: unknown): boolean {
+  return failure instanceof ChatGptRefreshError && failure.rejected;
+}
+
+async function markConnectionExpired(
+  store: CodexModelStore,
+  record: ModelConnectionRecord,
+): Promise<void> {
+  try {
+    await store.upsertModelConnection({
+      id: CHATGPT_CONNECTION_ID,
+      kind: "chatgpt_legacy",
+      label: normalizeConnectionLabel("chatgpt_legacy", record.label),
+      status: "expired",
+    });
+  } catch {
+    // Never hide the provider failure behind a status-save failure.
+  }
 }
 
 async function readResponseTextWithTimeout(
@@ -211,7 +241,6 @@ export async function getCodexModelCatalog(
   options: CodexModelCatalogOptions = {},
 ): Promise<ApiCodexModelCatalog> {
   const now = options.now ?? (() => Date.now());
-  const persistRefresh = options.persistRefresh === true;
   const record = await store.getModelConnection(CHATGPT_CONNECTION_ID);
   if (!record) {
     throw new CodexCatalogError(
@@ -240,27 +269,53 @@ export async function getCodexModelCatalog(
 
   let refreshed = false;
   let refreshAttempted = false;
-  const refresh = async (): Promise<boolean> => {
+  let refreshFailure: ChatGptRefreshError | Error | null = null;
+  const refresh = async (refreshReason: string): Promise<boolean> => {
     if (refreshAttempted) return false;
     refreshAttempted = true;
-    if (!secret?.refreshToken) return false;
+    if (!secret?.refreshToken) {
+      refreshFailure = new ChatGptRefreshError("no refresh token", { rejected: true });
+      return false;
+    }
     try {
-      const next = await refreshChatGptSecret(secret, activeFetch());
+      const next = await refreshChatGptSecret(secret, activeFetch(), {
+        refreshReason,
+        now,
+      });
+      // Persist before using the rotated token: OpenAI may invalidate the old
+      // refresh token as soon as the new one is issued.
+      try {
+        await persistRefreshedSecret(store, env, record, config, next);
+      } catch {
+        throw new CodexCatalogError(
+          "chatgpt_refresh_save_failed",
+          "Could not save the refreshed ChatGPT sign-in. Try again.",
+          502,
+        );
+      }
       secret = next;
       refreshed = true;
-      if (persistRefresh) {
-        await persistRefreshedSecret(store, env, record, config, next);
-      }
+      refreshFailure = null;
       return true;
-    } catch {
+    } catch (error) {
+      if (error instanceof CodexCatalogError) throw error;
+      refreshFailure = error instanceof Error ? error : new Error("chatgpt refresh failed");
       return false;
     }
   };
 
   const expiresAt = secret.expiresAt ?? config.expiresAt;
   if (expiresAt !== undefined && expiresAt <= now() + REFRESH_WINDOW_MS) {
-    const ok = await refresh();
+    let ok = false;
+    try {
+      ok = await refresh("proactive_expiry");
+    } catch (error) {
+      if (error instanceof CodexCatalogError) throw error;
+    }
     if (!ok && expiresAt <= now()) {
+      if (isRejectedRefresh(refreshFailure)) {
+        await markConnectionExpired(store, record);
+      }
       throw new CodexCatalogError(
         "chatgpt_expired",
         "The ChatGPT sign-in expired. Reconnect ChatGPT and try again.",
@@ -271,11 +326,10 @@ export async function getCodexModelCatalog(
 
   const accountId = secret.accountId ?? config.accountId;
   const requestModels = async (): Promise<{ response: Response; raw: string }> => {
-    const headers: Record<string, string> = {
+    const headers = chatGptBackendHeaders({
       authorization: `Bearer ${secret!.accessToken}`,
-      accept: "application/json",
-    };
-    if (accountId) headers["chatgpt-account-id"] = accountId;
+      ...(accountId ? { "chatgpt-account-id": accountId } : {}),
+    });
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), CODEX_CATALOG_TIMEOUT_MS);
     try {
@@ -318,18 +372,36 @@ export async function getCodexModelCatalog(
 
   let result = await requestModels();
 
-  if (result.response.status === 401 && secret.refreshToken && !refreshAttempted) {
-    const ok = await refresh();
+  if (
+    (result.response.status === 401 || result.response.status === 403) &&
+    secret.refreshToken &&
+    !refreshAttempted
+  ) {
+    let ok = false;
+    try {
+      ok = await refresh("reactive_auth_error");
+    } catch (error) {
+      if (error instanceof CodexCatalogError) throw error;
+    }
     if (ok) {
       result = await requestModels();
     }
   }
 
   if (!result.response.ok) {
+    const status = result.response.status;
+    if ((status === 401 || status === 403) && isRejectedRefresh(refreshFailure)) {
+      await markConnectionExpired(store, record);
+      throw new CodexCatalogError(
+        "chatgpt_expired",
+        "The ChatGPT sign-in expired. Reconnect ChatGPT and try again.",
+        409,
+      );
+    }
     const message =
-      result.response.status === 401
+      status === 401
         ? "ChatGPT rejected the model list request. Reconnect ChatGPT and try again."
-        : `ChatGPT could not load the live model list (HTTP ${result.response.status}). Try again.`;
+        : `ChatGPT could not load the live model list (HTTP ${status}). Try again.`;
     throw new CodexCatalogError("codex_catalog_unavailable", message, 502);
   }
 
@@ -411,7 +483,6 @@ export async function updateChatGptModel(
   let catalog: ApiCodexModelCatalog;
   try {
     catalog = await getCodexModelCatalog(store, env, {
-      persistRefresh: false,
       now: options.now,
     });
   } catch (error) {
@@ -439,13 +510,16 @@ export async function updateChatGptModel(
       status: 400,
     };
   }
-  const config = parseConnectionConfig(record);
+  // Reload after the catalog call: it may have refreshed and persisted a
+  // rotated secret plus a newer config.expiresAt.
+  const current = (await store.getModelConnection(CHATGPT_CONNECTION_ID)) ?? record;
+  const config = parseConnectionConfig(current);
   const updated = await store.upsertModelConnection({
     id: CHATGPT_CONNECTION_ID,
     kind: "chatgpt_legacy",
-    label: normalizeConnectionLabel("chatgpt_legacy", record.label) || CHATGPT_CONNECTION_LABEL,
+    label: normalizeConnectionLabel("chatgpt_legacy", current.label) || CHATGPT_CONNECTION_LABEL,
     configJson: JSON.stringify({ ...config, modelId }),
-    status: record.status,
+    status: current.status,
   });
   return { ok: true, catalog, record: updated };
 }

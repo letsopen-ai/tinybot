@@ -174,13 +174,101 @@ describe("model connections", () => {
     expect(runtime.model).toEqual({ provider: "chatgpt-legacy", id: "gpt-5.6-luna" });
     expect(runtime.models.getProvider("chatgpt-legacy")?.name).toBe("ChatGPT (Codex)");
 
-    const refreshed = await refreshChatGptSecret(secret, (async () =>
-      new Response(
-        JSON.stringify({ access_token: TEST_ACCESS, refresh_token: TEST_REFRESH, expires_in: 3600 }),
-        { status: 200 },
-      )) as unknown as typeof fetch);
+    const model = runtime.models.getModel("chatgpt-legacy", "gpt-5.6-luna");
+    expect(model?.headers).toMatchObject({
+      version: "0.178.0",
+      originator: "codex_cli_rs",
+      "user-agent": "codex_cli_rs/0.178.0",
+    });
+
+    let captured: { url: string; headers: Headers; body: Record<string, unknown> } | null = null;
+    const refreshed = await refreshChatGptSecret(secret, (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      const request = new Request(input, init);
+      captured = {
+        url: request.url,
+        headers: request.headers,
+        body: (await request.json()) as Record<string, unknown>,
+      };
+      return new Response(
+        JSON.stringify({
+          access_token: TEST_ACCESS,
+          refresh_token: TEST_REFRESH,
+          expires_in: 3600,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as unknown as typeof fetch);
     expect(refreshed.accessToken).toBe(TEST_ACCESS);
     expect(refreshed.refreshToken).toBe(TEST_REFRESH);
+    expect(captured).not.toBeNull();
+    expect(captured!.url).toBe("https://auth.openai.com/oauth/token");
+    expect(captured!.headers.get("content-type")).toBe("application/json");
+    expect(captured!.headers.get("accept")).toBe("*/*");
+    expect(captured!.headers.get("originator")).toBe("codex_cli_rs");
+    expect(captured!.headers.get("user-agent")).toBe("codex_cli_rs/0.178.0");
+    expect(captured!.body).toMatchObject({
+      client_id: "app_EMoamEEZ73f0CkXaXp7hrann",
+      grant_type: "refresh_token",
+      refresh_token: TEST_REFRESH,
+      refresh_reason: "proactive_expiry",
+    });
+  });
+
+  it("sends Codex client and version headers on streaming model requests", async () => {
+    const b64url = (value: unknown) =>
+      btoa(JSON.stringify(value)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const accessToken = `${b64url({ alg: "RS256", typ: "JWT" })}.${b64url({
+      exp: Math.floor((NOW + 3_600_000) / 1000),
+      "https://api.openai.com/auth": { chatgpt_account_id: "acct_1" },
+    })}.signature`;
+    const secret: ChatGptSecret = {
+      accessToken,
+      refreshToken: TEST_REFRESH,
+      expiresAt: NOW + 3_600_000,
+      accountId: "acct_1",
+    };
+    const ciphertext = await encryptChatGptSecret(secret, MASTER);
+    const connection = record(
+      "chatgpt_legacy",
+      { modelId: "gpt-6.2-sol", accountId: "acct_1", expiresAt: secret.expiresAt },
+      { hasSecret: true, status: "connected" },
+    );
+    const checked = await checkConnection(
+      connection,
+      { CONNECTOR_MASTER_KEY: MASTER },
+      ciphertext,
+      { testMode: false, now: NOW },
+    );
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+    const runtime = createModelRuntime(checked.connection, { CONNECTOR_MASTER_KEY: MASTER });
+    const model = runtime.models.getModel("chatgpt-legacy", "gpt-6.2-sol")!;
+    let captured: { url: string; headers: Headers } | null = null;
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      captured = { url: request.url, headers: request.headers };
+      return new Response("upstream unavailable", { status: 503 });
+    }) as typeof fetch;
+    const stream = runtime.models.streamSimple(
+      model,
+      { messages: [{ role: "user", content: "Hello", timestamp: Date.now() }] },
+      { fetch: fetchImpl, transport: "sse" },
+    );
+    const result = await stream.result();
+    expect(result.stopReason).toBe("error");
+    expect(captured).not.toBeNull();
+    expect(captured!.url).toBe("https://chatgpt.com/backend-api/codex/responses");
+    expect(captured!.headers.get("authorization")).toBe(`Bearer ${accessToken}`);
+    expect(captured!.headers.get("chatgpt-account-id")).toBe("acct_1");
+    expect(captured!.headers.get("version")).toBe("0.178.0");
+    expect(captured!.headers.get("originator")).toBe("codex_cli_rs");
+    expect(captured!.headers.get("user-agent")).toBe("codex_cli_rs/0.178.0");
+    expect(captured!.headers.get("openai-beta")).toBe("responses=experimental");
+    expect(captured!.headers.get("accept")).toBe("text/event-stream");
+    expect(captured!.headers.get("content-type")).toBe("application/json");
   });
 
   it("refuses redirects when refreshing the ChatGPT token", async () => {
