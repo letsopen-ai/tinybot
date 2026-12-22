@@ -18,6 +18,9 @@ import {
   type ApiApprovalDecision,
   type ApiConnector,
   type AppSettingsPage,
+  type ConnectProviderInput,
+  type ConnectProviderResult,
+  type ConnectProviderStage,
   type AppSnapshot,
   type AppState,
   type Bot,
@@ -233,6 +236,10 @@ export interface AppActions {
     toolName: string,
     policy: string,
   ): Promise<void>;
+  connectProvider(
+    input: ConnectProviderInput,
+    options?: { onProgress?: (stage: ConnectProviderStage) => void },
+  ): Promise<ConnectProviderResult>;
   decideApproval(
     botId: string,
     approvalId: string,
@@ -1583,6 +1590,22 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
 
     setConnectorToolPolicy() {
       return Promise.resolve();
+    },
+
+    connectProvider() {
+      return Promise.resolve({
+        ok: false,
+        failure: "Connector setup is available in the live app.",
+        saved: false,
+        needsConfirmation: false,
+        existing: null,
+        connectorId: null,
+        name: null,
+        host: null,
+        toolCount: null,
+        testError: null,
+        enabledForBot: false,
+      });
     },
 
     decideApproval() {

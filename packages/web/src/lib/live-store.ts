@@ -26,6 +26,10 @@ import {
   type AppSettingsPage,
   type AppState,
   type Bot,
+  type ConnectProviderInput,
+  type ConnectProviderResult,
+  type ConnectProviderStage,
+  type ProviderConnectorSummary,
   type BotsView,
   type BotSettingsPage,
   type CloudConnectionId,
@@ -41,7 +45,13 @@ import {
   type TaskRun,
   type ThemeId,
 } from "./api";
-import { API_THEME_COLORS, PAIRING_CODE_TTL_MS } from "@tinybots/protocol";
+import {
+  API_THEME_COLORS,
+  MCP_SETUP_PROVIDERS,
+  PAIRING_CODE_TTL_MS,
+  connectorMatchesMcpProvider,
+  isMcpSetupProviderId,
+} from "@tinybots/protocol";
 import {
   LiveApiError,
   type LiveDevice,
@@ -2195,6 +2205,218 @@ export function createLiveStore(
     });
   }
 
+  function summarizeProviderConnector(
+    connector: ApiConnector,
+    providerId: keyof typeof MCP_SETUP_PROVIDERS,
+  ): ProviderConnectorSummary {
+    return {
+      id: connector.id,
+      name: connector.name,
+      host: MCP_SETUP_PROVIDERS[providerId].host,
+      updatedAt: typeof connector.updatedAt === "number" ? connector.updatedAt : null,
+    };
+  }
+
+  function connectProviderResult(
+    partial: Partial<ConnectProviderResult> = {},
+  ): ConnectProviderResult {
+    return {
+      ok: false,
+      failure: null,
+      saved: false,
+      needsConfirmation: false,
+      existing: null,
+      connectorId: null,
+      name: null,
+      host: null,
+      toolCount: null,
+      testError: null,
+      enabledForBot: false,
+      ...partial,
+    };
+  }
+
+  /**
+   * Orchestrates the typed provider secret flow entirely in the live client:
+   * resolve the trusted catalog target, create or explicitly overwrite the
+   * connector, test it and enable it for the active bot. The token is only
+   * passed through to the connector write request; it is never written to
+   * store state, toasts, events or error strings.
+   */
+  async function connectProvider(
+    input: ConnectProviderInput,
+    options?: { onProgress?: (stage: ConnectProviderStage) => void },
+  ): Promise<ConnectProviderResult> {
+    if (!isMcpSetupProviderId(input.provider)) {
+      return connectProviderResult({ failure: "This connector provider is not supported." });
+    }
+    const providerId = input.provider;
+    const provider = MCP_SETUP_PROVIDERS[providerId];
+    const rawInput = typeof input.token === "string" ? input.token : "";
+    const secret = rawInput.trim();
+    const redact = (message: string): string => {
+      let safe = message;
+      for (const value of [rawInput, secret]) {
+        if (value) safe = safe.split(value).join("[redacted]");
+      }
+      return safe;
+    };
+    const notify = (stage: ConnectProviderStage): void => {
+      try {
+        options?.onProgress?.(stage);
+      } catch {
+        // A progress callback must never interrupt saving.
+      }
+    };
+    const failure = (
+      message: string,
+      extra: Partial<ConnectProviderResult> = {},
+    ): ConnectProviderResult => connectProviderResult({ failure: redact(message), ...extra });
+    const missingToken = (extra: Partial<ConnectProviderResult> = {}) =>
+      failure(`Enter your ${provider.name} access token.`, extra);
+
+    try {
+      const listed = await transport.getConnectors();
+      setState((draft) => {
+        draft.connectors = listed.connectors;
+      });
+
+      const matches = listed.connectors.filter((candidate) =>
+        connectorMatchesMcpProvider(candidate.url, providerId),
+      );
+      let target: ApiConnector | null = null;
+      if (input.connectorId) {
+        target =
+          listed.connectors.find((candidate) => candidate.id === input.connectorId) ?? null;
+        if (!target || !connectorMatchesMcpProvider(target.url, providerId)) {
+          return failure("The saved connector could not be found for this provider.");
+        }
+        if (secret && !input.confirmOverwrite) {
+          return connectProviderResult({
+            failure: "Confirm replacing the saved token first.",
+            needsConfirmation: true,
+            existing: summarizeProviderConnector(target, providerId),
+          });
+        }
+      } else if (matches.length > 0) {
+        const existing = matches[0]!;
+        if (!secret) return missingToken({ existing: summarizeProviderConnector(existing, providerId) });
+        if (!input.confirmOverwrite) {
+          return connectProviderResult({
+            failure: "Confirm replacing the saved token first.",
+            needsConfirmation: true,
+            existing: summarizeProviderConnector(existing, providerId),
+          });
+        }
+        target = existing;
+      } else if (!secret) {
+        return missingToken();
+      }
+
+      if (secret) {
+        notify("saving");
+        if (target) {
+          const result = await transport.updateConnector(target.id, {
+            url: provider.url,
+            authKind: provider.authKind,
+            token: secret,
+          });
+          replaceConnector(result.connector);
+          target = result.connector;
+        } else {
+          const result = await transport.createConnector({
+            name: provider.name,
+            url: provider.url,
+            authKind: provider.authKind,
+            token: secret,
+          });
+          replaceConnector(result.connector);
+          target = result.connector;
+        }
+        notify("saved");
+      }
+
+      if (!target) return missingToken();
+      const connectorId = target.id;
+      const connectorName = target.name || provider.name;
+      const base = {
+        saved: true,
+        connectorId,
+        name: connectorName,
+        host: provider.host,
+      };
+
+      notify("testing");
+      let tested = target;
+      let testError: string | null = null;
+      try {
+        const result = await transport.testConnector(connectorId);
+        replaceConnector(result.connector);
+        tested = result.connector;
+        if (tested.status !== "ready") {
+          testError = tested.lastError ?? "GitHub MCP did not become ready.";
+        }
+      } catch (error) {
+        if (handleAuthError(error)) {
+          return connectProviderResult({ ...base, failure: "Signed out." });
+        }
+        testError = redact(
+          error instanceof Error && error.message
+            ? error.message
+            : "Could not test the GitHub connection.",
+        );
+      }
+
+      notify("enabling");
+      let enabledConnector = tested;
+      try {
+        const result = await transport.setConnectorBotEnabled(connectorId, input.botId, true);
+        replaceConnector(result.connector);
+        enabledConnector = result.connector;
+      } catch (error) {
+        if (handleAuthError(error)) {
+          return connectProviderResult({ ...base, failure: "Signed out.", testError, toolCount: tested.tools.length });
+        }
+        const message = redact(
+          error instanceof Error && error.message
+            ? error.message
+            : "Could not enable GitHub for this bot.",
+        );
+        return connectProviderResult({
+          ...base,
+          failure: message,
+          toolCount: tested.tools.length,
+          testError,
+          enabledForBot: false,
+        });
+      }
+      const toolCount =
+        enabledConnector.tools.length > 0 ? enabledConnector.tools.length : tested.tools.length;
+      if (testError) {
+        return connectProviderResult({
+          ...base,
+          failure: testError,
+          toolCount,
+          testError,
+          enabledForBot: true,
+        });
+      }
+      return connectProviderResult({
+        ...base,
+        ok: true,
+        toolCount,
+        enabledForBot: true,
+      });
+    } catch (error) {
+      if (handleAuthError(error)) return failure("Signed out.");
+      const message =
+        error instanceof Error && error.message
+          ? error.message
+          : "Could not save the GitHub connector.";
+      return failure(message);
+    }
+  }
+
   function handleSendResult(
     botId: string,
     sessionId: string,
@@ -3623,6 +3845,8 @@ export function createLiveStore(
         updateToast(error instanceof Error ? error.message : "Could not save the tool policy.");
       }
     },
+
+    connectProvider,
 
     async decideApproval(botId, approvalId, decision: ApiApprovalDecision) {
       try {

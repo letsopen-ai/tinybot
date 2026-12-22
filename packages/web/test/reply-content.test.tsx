@@ -7,6 +7,7 @@ import { ReplyContent } from "../src/components/ReplyContent";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createAppStore } from "../src/lib/store";
+import { AppStoreContext } from "../src/lib/AppContext";
 import { vi } from "vitest";
 
 void CURRENT_TIMING_LARGE;
@@ -234,6 +235,82 @@ describe("ReplyContent", () => {
     expect(screen.getByText("Plain fallback prose")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
     expect(container.textContent).not.toContain("Stop");
+  });
+
+  it("renders the allowlisted GitHub ConnectorSecret setup card", () => {
+    const store = createAppStore();
+    try {
+      const payload = {
+        root: "card",
+        elements: {
+          card: { type: "Card", props: { title: "GitHub" }, children: ["setup"] },
+          setup: {
+            type: "ConnectorSecret",
+            props: { provider: "github" },
+            children: [],
+          },
+        },
+      };
+      render(
+        <AppStoreContext.Provider value={store}>
+          <ReplyContent payload={payload} prose="Fallback prose" />
+        </AppStoreContext.Provider>,
+      );
+      expect(screen.getByText("Connect GitHub MCP")).toBeTruthy();
+      expect(screen.getByText("api.githubcopilot.com")).toBeTruthy();
+      expect(screen.getByText("https://api.githubcopilot.com/mcp/")).toBeTruthy();
+      expect(screen.getByText("Access token · Bearer")).toBeTruthy();
+      expect(screen.getByLabelText("GitHub access token")).toBeTruthy();
+      expect(screen.queryByText("Fallback prose")).toBeNull();
+    } finally {
+      store.destroy();
+    }
+  });
+
+  it.each([
+    [
+      "unknown provider",
+      {
+        root: "card",
+        elements: {
+          card: { type: "Card", props: {}, children: ["setup"] },
+          setup: { type: "ConnectorSecret", props: { provider: "gitlab" }, children: [] },
+        },
+      },
+    ],
+    [
+      "model-supplied URL",
+      {
+        root: "card",
+        elements: {
+          card: { type: "Card", props: {}, children: ["setup"] },
+          setup: {
+            type: "ConnectorSecret",
+            props: { provider: "github", url: "https://evil.example/mcp" },
+            children: [],
+          },
+        },
+      },
+    ],
+    [
+      "action binding on setup card",
+      {
+        root: "card",
+        elements: {
+          card: { type: "Card", props: {}, children: ["setup"] },
+          setup: {
+            type: "ConnectorSecret",
+            props: { provider: "github" },
+            children: [],
+            on: { press: { action: REPLY_ACTION, params: { message: "Send token" } } },
+          },
+        },
+      },
+    ],
+  ])("falls back to prose for an invalid ConnectorSecret (%s)", (_label, payload) => {
+    render(<ReplyContent payload={payload} prose="Plain safety fallback" />);
+    expect(screen.getByText("Plain safety fallback")).toBeTruthy();
+    expect(screen.queryByLabelText("GitHub access token")).toBeNull();
   });
 
   it("keeps presentational text non-interactive even when it says Stop or Undo", () => {

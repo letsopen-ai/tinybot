@@ -4,6 +4,7 @@ export * from "./connectors";
 export * from "./memory";
 export * from "./reply";
 export * from "./machines";
+export * from "./mcp-setup";
 export * from "./model-catalog";
 export * from "./routines";
 export * from "./usage";
