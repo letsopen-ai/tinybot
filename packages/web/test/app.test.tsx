@@ -164,7 +164,7 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
     await user.click(screen.getByRole("button", { name: "Settings" }));
     await user.click(within(dialog("Settings")).getByRole("button", { name: /Theme/ }));
     sheet = dialog("Settings");
-    const honey = within(sheet).getByRole("button", { name: "Honey" });
+    const honey = within(sheet).getByRole("radio", { name: "Honey" });
     await user.click(honey);
     expect(store.getState().bots.find((bot) => bot.id === "sunny")?.theme).toBe("honey");
     expect(card(container, "Sunny").style.getPropertyValue("--bot-accent")).toBe("#E8BE47");
@@ -541,13 +541,18 @@ describe("settings, memory, computers and pairing views", () => {
     await user.click(screen.getByRole("button", { name: "Settings" }));
     await user.click(within(dialog("Settings")).getByRole("button", { name: /Theme/ }));
     let sheet = dialog("Settings");
-    for (const label of ["Mint Deep", "Apricot", "Citron", "Honey"]) {
-      expect(within(sheet).getByRole("button", { name: label })).toBeTruthy();
+    for (const label of ["Mint Deep", "Apricot", "Citron", "Honey", "Obsidian", "Blossom"]) {
+      expect(within(sheet).getByRole("radio", { name: label })).toBeTruthy();
     }
-    expect(within(sheet).getByRole("button", { name: "Apricot" }).getAttribute("aria-pressed")).toBe("true");
-    await user.click(within(sheet).getByRole("button", { name: "Citron" }));
+    expect(within(sheet).getByRole("radio", { name: "Apricot" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    await user.click(within(sheet).getByRole("radio", { name: "Citron" }));
     expect(card(container, "Sunny").style.getPropertyValue("--bot-accent")).toBe("#C0D956");
     expect(store.getState().bots.find((bot) => bot.id === "sunny")?.theme).toBe("citron");
+    await user.click(within(sheet).getByRole("radio", { name: "Blossom" }));
+    expect(card(container, "Sunny").style.getPropertyValue("--bot-accent")).toBe("#FF5FA2");
+    expect(store.getState().bots.find((bot) => bot.id === "sunny")?.theme).toBe("blossom");
 
     // Open Gateway detail, check choices, no credential inputs.
     await user.click(within(sheet).getByRole("button", { name: "Model" }));

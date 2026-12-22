@@ -15,6 +15,7 @@
   --color-apricot: var(--tinybot-apricot);
   --color-citron: var(--tinybot-citron);
   --color-honey: var(--tinybot-honey);
+  --color-blossom: var(--tinybot-blossom);
   --color-ink: var(--tinybot-ink);
   --color-paper: var(--tinybot-paper);
   --color-frost: var(--tinybot-frost);
@@ -834,7 +835,14 @@ header {
   border-radius: 26px;
   box-shadow: none;
 }
-.emptyThread .heroPortraitPose img {
+.emptyThread .heroPortraitSolo {
+  background: transparent;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: visible;
+}
+.emptyThread .heroPortraitPose img,
+.emptyThread .heroPortraitSolo img {
   filter: drop-shadow(0 16px 24px #10151233);
 }
 .emptyThread h2 {
@@ -868,8 +876,15 @@ header {
 .heroPortraitPose {
   background: transparent;
 }
-.heroPortraitPose img {
+.heroPortraitSolo {
+  background: transparent;
+  border-radius: 0;
+  overflow: visible;
+}
+.heroPortraitPose img,
+.heroPortraitSolo img {
   object-fit: contain;
+  object-position: 50% 50%;
 }
 
 /* Friendly empty states: a big plush moment instead of a bare line of text. */
@@ -909,7 +924,13 @@ header {
   border-radius: 20px;
   box-shadow: none;
 }
-.mascotMoment .heroPortraitPose img {
+.mascotMoment .heroPortraitSolo {
+  border-radius: 0;
+  box-shadow: none;
+  overflow: visible;
+}
+.mascotMoment .heroPortraitPose img,
+.mascotMoment .heroPortraitSolo img {
   filter: drop-shadow(0 10px 16px #1015122e);
 }
 .stateMascot {
@@ -2068,6 +2089,10 @@ body {
   --accent-ink: var(--ink);
   --accent-bright: #a7b2bc;
 }
+.appRoot[data-theme="blossom"] {
+  --accent-ink: var(--tinybot-blossom-deep, #B8185F);
+  --accent-bright: var(--tinybot-blossom-bright, #FF85BA);
+}
 
 /* Dark activity cards use the bright companion so text and bars pop. */
 .appRoot[data-theme="mint-deep"] .activity {
@@ -2076,6 +2101,10 @@ body {
 /* The Obsidian accent is ink, so the dark activity card uses a readable slate. */
 .appRoot[data-theme="obsidian"] .activity {
   --accent: #a7b2bc;
+}
+/* Blossom uses her bright pink companion on the dark activity card. */
+.appRoot[data-theme="blossom"] .activity {
+  --accent: var(--accent-bright);
 }
 .newBot {
   display: flex;
@@ -2227,6 +2256,9 @@ body {
   border: 1px solid var(--line);
   border-radius: 28px;
   padding: 28px;
+}
+.signInCard.onboardingCard {
+  width: min(760px, 100%);
 }
 .signInCard .identity {
   margin: 0 0 22px;
@@ -3682,4 +3714,514 @@ ol.mdList {
 }
 .providerModelList > small {
   padding: 10px;
+}
+
+/* Full-cast lineup picker (Option A): all six plush bots stand together in
+ * the approved lineup-6.webp art. Unselected slices soften while the chosen
+ * character pops crisp, lifted and labelled in its own theme accent. */
+.lineupPicker {
+  --lineup-paper: var(--paper, #ffffff);
+  --lineup-ink: var(--ink, #1d2228);
+  --lineup-muted: var(--secondary, #545e68);
+  --lineup-line: var(--line, #e5e9ed);
+  --lineup-frost: var(--frost, #f3f5f7);
+  display: block;
+  width: 100%;
+  margin: 4px 0 2px;
+}
+.lineupStageShell {
+  position: relative;
+  padding: 9px 3px 30px;
+  margin: 0 -3px;
+}
+.lineupStage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1672 / 560;
+  background: #e9e9eb;
+  border-radius: 22px;
+  isolation: isolate;
+}
+.lineupChoice {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+  transform-origin: 50% 100%;
+  transition:
+    transform 0.22s ease,
+    filter 0.22s ease;
+}
+.lineupChoice:hover:not(.selected) {
+  filter: brightness(1.08);
+}
+.lineupChoice:focus-visible {
+  outline: 3px solid var(--lineup-ink);
+  outline-offset: 3px;
+  border-radius: 16px;
+  z-index: 5;
+}
+.lineupChoice:active {
+  transform: none;
+}
+.lineupChoiceArt {
+  position: absolute;
+  inset: 0;
+  display: block;
+  overflow: hidden;
+  background: #e9e9eb;
+  transition:
+    opacity 0.22s ease,
+    filter 0.22s ease;
+}
+.lineupChoice:first-child .lineupChoiceArt {
+  border-radius: 22px 0 0 22px;
+}
+.lineupChoice:last-child .lineupChoiceArt {
+  border-radius: 0 22px 22px 0;
+}
+.lineupChoiceArt img {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  max-width: none;
+  display: block;
+  pointer-events: none;
+  user-select: none;
+}
+.lineupChoice:not(.selected) .lineupChoiceArt {
+  opacity: 0.42;
+  filter: saturate(0.45) contrast(0.96);
+}
+.lineupChoice.selected {
+  z-index: 3;
+  transform: translateY(-5px) scale(1.022);
+}
+.lineupChoice.selected .lineupChoiceArt {
+  opacity: 1;
+  filter: none;
+  border-radius: 20px;
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--theme-accent) 62%, white),
+    0 14px 24px -8px rgb(16 21 18 / 0.42),
+    0 4px 8px rgb(16 21 18 / 0.18);
+}
+.lineupChoiceGlow {
+  position: absolute;
+  inset: -12px -8px -4px;
+  z-index: 0;
+  border-radius: 28px;
+  background: radial-gradient(
+    ellipse at 50% 58%,
+    color-mix(in srgb, var(--theme-accent) 46%, transparent),
+    transparent 72%
+  );
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.22s ease;
+}
+.lineupChoice.selected .lineupChoiceGlow {
+  opacity: 0.8;
+}
+.lineupChoicePill {
+  position: absolute;
+  left: 50%;
+  bottom: -17px;
+  z-index: 2;
+  transform: translateX(-50%) translateY(4px);
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: var(--theme-accent);
+  color: var(--theme-on-accent);
+  box-shadow:
+    0 0 0 1.5px color-mix(in srgb, var(--theme-accent) 60%, white),
+    0 4px 10px rgb(16 21 18 / 0.24);
+  font-size: 12px;
+  font-weight: 750;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 0.18s ease,
+    transform 0.18s ease;
+}
+.lineupChoice.selected .lineupChoicePill {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+.lineupSummary {
+  color: var(--lineup-ink);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px 11px;
+  padding: 10px 12px;
+  border-radius: 17px;
+  background: var(--lineup-frost);
+  border: 1px solid color-mix(in srgb, var(--lineup-line) 70%, transparent);
+}
+.lineupSwatch {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 1.5px rgb(29 34 40 / 18%),
+    inset 0 0 0 2px rgb(255 255 255 / 32%);
+}
+.lineupSummaryText {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 150px;
+  gap: 1px;
+  line-height: 1.25;
+}
+.lineupSummaryText b {
+  font-size: 14px;
+  font-weight: 750;
+  letter-spacing: -0.2px;
+}
+.lineupSummaryText small {
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--lineup-muted);
+}
+.lineupDots {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+.lineupDot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  background: transparent;
+  border: 1.5px solid transparent;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease;
+}
+.lineupDot:hover {
+  background: color-mix(in srgb, var(--lineup-ink) 8%, transparent);
+}
+.lineupDot.selected {
+  background: var(--lineup-paper);
+  border-color: var(--theme-accent);
+  box-shadow: 0 1px 3px rgb(16 21 18 / 0.12);
+}
+.lineupDot:focus-visible {
+  outline: 3px solid var(--lineup-ink);
+  outline-offset: 2px;
+}
+.lineupDotSwatch {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 1px rgb(29 34 40 / 18%),
+    inset 0 0 0 1.5px rgb(255 255 255 / 28%);
+}
+.lineupDotLabel {
+  display: none;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.appModal.lineupModal {
+  width: min(860px, 94vw);
+}
+
+/* Dark surfaces can opt into a deeper stage while keeping the lineup crisp. */
+[data-scheme="dark"] .lineupPicker,
+.lineupPicker[data-scheme="dark"] {
+  --lineup-paper: #1d2228;
+  --lineup-ink: #f4f6f8;
+  --lineup-muted: #a7b2bc;
+  --lineup-line: #3a434c;
+  --lineup-frost: #252c33;
+}
+[data-scheme="dark"] .lineupStage,
+.lineupPicker[data-scheme="dark"] .lineupStage,
+[data-scheme="dark"] .lineupChoiceArt,
+.lineupPicker[data-scheme="dark"] .lineupChoiceArt {
+  background: #1f262d;
+}
+[data-scheme="dark"] .lineupDot.selected,
+.lineupPicker[data-scheme="dark"] .lineupDot.selected {
+  background: #2f3842;
+}
+
+@media (prefers-color-scheme: dark) {
+  .lineupPicker {
+    --lineup-paper: #1d2228;
+    --lineup-ink: #f4f6f8;
+    --lineup-muted: #a7b2bc;
+    --lineup-line: #3a434c;
+    --lineup-frost: #252c33;
+  }
+  .lineupStage,
+  .lineupChoiceArt {
+    background: #1f262d;
+  }
+  .lineupDot.selected {
+    background: #2f3842;
+  }
+}
+
+@media (max-width: 680px) {
+  .lineupStageShell {
+    padding: 7px 2px 27px;
+  }
+  .lineupChoice.selected {
+    transform: translateY(-3px) scale(1.018);
+  }
+  .lineupChoicePill {
+    bottom: -14px;
+    padding: 3px 9px;
+    font-size: 11px;
+  }
+  .lineupSummary {
+    align-items: flex-start;
+    gap: 8px 9px;
+    padding: 10px 11px;
+  }
+  .lineupSwatch {
+    margin-top: 3px;
+  }
+  .lineupDots {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    width: 100%;
+    margin: 2px 0 0;
+    flex-basis: 100%;
+  }
+  .lineupDot {
+    width: 100%;
+    height: 36px;
+    justify-content: flex-start;
+    padding: 0 8px;
+    border-radius: 11px;
+    background: var(--lineup-paper);
+    border: 1px solid var(--lineup-line);
+  }
+  .lineupDot.selected {
+    border-color: var(--theme-accent);
+    box-shadow:
+      0 0 0 1px var(--theme-accent),
+      0 2px 5px rgb(16 21 18 / 0.1);
+  }
+  .lineupDotLabel {
+    display: inline;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .lineupDotSwatch {
+    width: 14px;
+    height: 14px;
+  }
+}
+
+@media (max-width: 370px) {
+  .lineupDot {
+    padding: 0 6px;
+    gap: 4px;
+  }
+  .lineupDotLabel {
+    font-size: 10.5px;
+  }
+}
+
+/* System dark appearance: warm slate surfaces keep the vivid bot accents and
+ * the approved plush art readable without changing any light-mode tokens. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --tinybot-paper: #151b20;
+    --tinybot-frost: #202830;
+    --tinybot-ink: #f2f5f7;
+    --tinybot-tiny-grey: #94a1ad;
+    --tinybot-line: #33404a;
+    --secondary: #a7b2bc;
+    --ink: var(--tinybot-ink);
+    --paper: var(--tinybot-paper);
+    --frost: var(--tinybot-frost);
+    --line: var(--tinybot-line);
+    --tiny-grey: var(--tinybot-tiny-grey);
+    --tint: color-mix(in srgb, var(--accent) 20%, var(--paper));
+    color: var(--ink);
+    background: #0f1418;
+  }
+  html,
+  body {
+    background-color: #0f1418;
+    color: var(--ink);
+  }
+  .signInPage {
+    background: #0f1418;
+  }
+  .signInCard,
+  .appModal,
+  main {
+    background: var(--paper);
+    color: var(--ink);
+  }
+  .signInCard,
+  .appModal {
+    border-color: var(--line);
+  }
+  .modalOverlay {
+    background: rgb(3 6 8 / 0.68);
+  }
+  .row {
+    background: var(--paper);
+    border-color: var(--line);
+  }
+  .item,
+  .notice,
+  .badge,
+  .pill,
+  #composer {
+    background: var(--frost);
+    color: var(--ink);
+  }
+  .moreComputers {
+    background: var(--paper);
+    border-color: var(--line);
+    color: var(--secondary);
+  }
+  .newBot {
+    background: color-mix(in srgb, var(--accent) 18%, var(--paper));
+    color: var(--ink);
+  }
+  .newBot .tile {
+    background: var(--paper);
+  }
+  .saved button,
+  .links button {
+    background: var(--paper);
+    color: var(--ink);
+  }
+  nav button {
+    background: var(--paper);
+    color: var(--secondary);
+  }
+  .active,
+  button.active:hover {
+    background: var(--ink);
+    color: #151b20;
+  }
+  .botRunStatus {
+    background: color-mix(in srgb, var(--bot-accent, var(--accent)) 24%, var(--paper));
+    color: var(--ink);
+  }
+  .botRunStatus.waiting {
+    background: var(--ink);
+    color: #151b20;
+  }
+  .botCard.selected .botRunStatus.waiting {
+    background: #151b20;
+    color: #ffffff;
+  }
+  .selected .session {
+    background: color-mix(in srgb, var(--bot-accent) 52%, #ffffff);
+    color: #1d2228;
+  }
+  .selected .session[aria-current="true"] {
+    background: #ffffff;
+    color: #1d2228;
+  }
+  .selected .computerIcon {
+    background: color-mix(in srgb, var(--bot-accent) 24%, #ffffff);
+    color: #1d2228;
+  }
+  .selected .computerIcon:hover {
+    background: #ffffff;
+  }
+  .sessionWaiting {
+    background: var(--paper);
+    color: var(--ink);
+  }
+  .selected .session .sessionWaiting {
+    background: var(--paper);
+    color: var(--ink);
+  }
+  .activity {
+    background: #0b1014;
+    color: #f2f5f7;
+  }
+  .activity .usage {
+    color: #f2f5f7;
+  }
+  .actions .pill {
+    color: #f2f5f7;
+  }
+  .actions .pill:last-child {
+    background: #f2f5f7;
+    color: #151b20;
+  }
+  .signInCard input:not([type="checkbox"]),
+  .content label input:not([type="checkbox"]),
+  .content label textarea,
+  .content > input:not([type="checkbox"]),
+  textarea,
+  #shortname {
+    background: var(--frost);
+    color: var(--ink);
+  }
+  .soulPreview {
+    background: var(--frost);
+  }
+  .lineupPicker {
+    --lineup-paper: #151b20;
+    --lineup-ink: #f2f5f7;
+    --lineup-muted: #a7b2bc;
+    --lineup-line: #3a4753;
+    --lineup-frost: #202830;
+  }
+  .lineupStage,
+  .lineupChoiceArt {
+    background: #252d35;
+  }
+  .lineupDot.selected {
+    background: #2f3a45;
+  }
+  .lineupChoice:not(.selected) .lineupChoiceArt {
+    opacity: 0.44;
+    filter: saturate(0.5) brightness(0.95);
+  }
+}
+
+/* Keep the lineup modal compact enough to show the full cast and submit row. */
+.appModal.lineupModal {
+  max-height: 92dvh;
+}
+.lineupModal .modalHead {
+  padding-bottom: 12px;
+}
+.lineupModal .content h3 {
+  margin: 16px 0 9px;
+}
+.lineupModal .createBotForm h3 {
+  margin: 14px 0 8px;
+}
+.lineupModal .content p {
+  margin: 10px 0;
+}
+.lineupModal .lineupStageShell {
+  padding-top: 7px;
+  padding-bottom: 27px;
 }

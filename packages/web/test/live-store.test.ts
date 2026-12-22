@@ -261,6 +261,37 @@ describe("live store", () => {
     expect(server.calls.filter((call) => call.method === "putConnection").length).toBe(3);
   });
 
+  it("persists Blossom as a bot theme, creates with it and updates to it", async () => {
+    const { server } = serverWithBot();
+    const store = await liveStore(server);
+    await waitFor(() => store.getState().bots.length === 1);
+    const sunnyId = store.getState().bots[0]!.id;
+
+    store.setTheme(sunnyId, "blossom");
+    await waitFor(() =>
+      server.calls.some(
+        (call) =>
+          call.method === "updateBot" &&
+          (call.args[1] as { themeColor?: string }).themeColor === "blossom",
+      ),
+    );
+    expect(store.getState().bots[0]?.theme).toBe("blossom");
+    const patch = server.calls.filter((call) => call.method === "updateBot").at(-1)!
+      .args[1] as { themeColor?: string; avatar?: string };
+    expect(patch).toMatchObject({ themeColor: "blossom", avatar: "auto" });
+
+    store.createBot({ name: "Petal", theme: "blossom", connectionId: "gateway" });
+    await waitFor(() => store.getState().bots.length === 2);
+    const created = store.getState().bots.find((bot) => bot.name === "Petal")!;
+    expect(created.theme).toBe("blossom");
+    const createCall = server.calls.find((call) => call.method === "createBot")!;
+    expect(createCall.args[0]).toMatchObject({ name: "Petal", themeColor: "blossom", avatar: "auto" });
+    expect(server.bots.find((bot) => bot.name === "Petal")).toMatchObject({
+      themeColor: "blossom",
+      avatar: "auto",
+    });
+  });
+
   it("lists, renames and removes machines, pins for a bot, and reports 404 as unavailable", async () => {
     const { server } = serverWithBot();
     server.config.machines404 = true;

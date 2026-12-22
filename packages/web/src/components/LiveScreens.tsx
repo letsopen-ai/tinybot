@@ -19,7 +19,8 @@ import {
   type PasskeyInfo,
 } from "@/lib/api";
 import { getActiveBot, getActiveSession } from "@/lib/store";
-import { BOT_THEMES, getBotTheme, type BotThemeToken } from "@/lib/theme";
+import { getBotTheme, type BotThemeToken } from "@/lib/theme";
+import { LineupBotPicker } from "./LineupBotPicker";
 import { MascotMoment, Stamp } from "./BotBits";
 import { ChromeIcon, type ChromeIconName } from "./Art";
 import { Identity } from "./Brand";
@@ -231,33 +232,7 @@ function CreateBotForm({ onDone }: { onDone?: () => void }) {
         />
       </label>
       <h3>Colour</h3>
-      <div className="choices">
-        {BOT_THEMES.map((candidate) => {
-          const selected = theme === candidate.id;
-          return (
-            <button
-              type="button"
-              key={candidate.id}
-              className={`pill${selected ? " primary" : ""}`}
-              aria-pressed={selected}
-              onClick={() => setTheme(candidate.id)}
-            >
-              {selected ? <Icon name="check" size={17} /> : null}
-              <img
-                className="choiceAvatar"
-                src={candidate.avatar}
-                width={30}
-                height={30}
-                alt=""
-                aria-hidden="true"
-                loading="lazy"
-                decoding="async"
-              />
-              {candidate.label}
-            </button>
-          );
-        })}
-      </div>
+      <LineupBotPicker value={theme} onChange={setTheme} />
       <h3>Model connection</h3>
       <div className="choices modelChoices">
         {CLOUD_CONNECTION_IDS.map((id) => {
@@ -294,15 +269,15 @@ function CreateBotForm({ onDone }: { onDone?: () => void }) {
 export function OnboardingScreen() {
   return (
     <div className="signInPage onboarding">
-      <main className="signInCard">
+      <main className="signInCard onboardingCard">
         <Identity />
         <PasskeyOffer />
         <img
           className="onboardingHero"
-          src="/assets/brand/family-5-lineup.webp"
-          width={1200}
-          height={675}
-          alt="Five tinybots plush characters in obsidian black, emerald green, apricot orange, citron lime and honey gold"
+          src="/assets/lineup-6.webp"
+          width={1672}
+          height={560}
+          alt="Six tinybots plush characters in emerald green, obsidian black, citron lime, apricot orange, honey gold and blossom pink"
           loading="lazy"
           decoding="async"
         />
@@ -1164,24 +1139,11 @@ export function LiveThemeScreen() {
         The accent and plush avatar follow this choice. Switch bots to see each bot’s own
         character. The choice is saved in the Hub.
       </p>
-      <div className="choices">
-        {BOT_THEMES.map((theme) => {
-          const selected = bot.theme === theme.id;
-          return (
-            <button
-              type="button"
-              key={theme.id}
-              className={`pill${selected ? " primary" : ""}`}
-              aria-pressed={selected}
-              onClick={() => store.setTheme(bot.id, theme.id)}
-            >
-              {selected ? <Icon name="check" size={17} /> : null}
-              <span className="swatch" style={{ background: theme.hex }} aria-hidden="true" />
-              {theme.label}
-            </button>
-          );
-        })}
-      </div>
+      <LineupBotPicker
+        value={bot.theme}
+        onChange={(theme) => store.setTheme(bot.id, theme)}
+        ariaLabel={`Theme for ${bot.name}`}
+      />
       <p>
         Active accent: {getBotTheme(bot.theme).label}. Saved for {bot.name} across all chats.
       </p>

@@ -1,5 +1,5 @@
 export interface BotThemeToken {
-  readonly id: "obsidian" | "mint-deep" | "apricot" | "citron" | "honey";
+  readonly id: "obsidian" | "mint-deep" | "apricot" | "citron" | "honey" | "blossom";
   readonly label: string;
   readonly hex: string;
   readonly avatar: string;
@@ -13,12 +13,26 @@ export const BRAND_GREEN = {
   ink: "#0A110C",
 } as const;
 
+/**
+ * Blossom's pink plush palette. The vivid fill pairs with deep plum ink
+ * (6.65:1), the deep pink clears WCAG AA on white (6.30:1) and frost (5.76:1)
+ * for light-surface text/links, and the bright pink clears AA on the dark
+ * activity surface #1D2228 (7.10:1).
+ */
+export const BLOSSOM_TOKENS = {
+  fill: "#FF5FA2",
+  onAccent: "#1B0D14",
+  lightInk: "#B8185F",
+  darkAccent: "#FF85BA",
+} as const;
+
 export const CARD_STUDIO_TOKENS = {
   obsidian: "#1D2228",
   mintDeep: BRAND_GREEN.vivid,
   apricot: "#F6A35D",
   citron: "#C0D956",
   honey: "#E8BE47",
+  blossom: BLOSSOM_TOKENS.fill,
   ink: "#1D2228",
   paper: "#FFFFFF",
   frost: "#F3F5F7",
@@ -61,6 +75,12 @@ export const BOT_THEMES: readonly BotThemeToken[] = [
     hex: CARD_STUDIO_TOKENS.obsidian,
     avatar: DEFAULT_BOT_AVATAR,
   },
+  {
+    id: "blossom",
+    label: "Blossom",
+    hex: CARD_STUDIO_TOKENS.blossom,
+    avatar: "/assets/avatars/blossom-pink.webp",
+  },
 ] as const;
 
 export function getBotTheme(id: BotThemeToken["id"]): BotThemeToken {
@@ -76,16 +96,31 @@ export function usesEmeraldPoses(id: BotThemeToken["id"]): boolean {
   return id === "mint-deep";
 }
 
+/** Blossom uses her full-body alpha cutout for large, vivid hero moments. */
+export function usesBlossomSolo(id: BotThemeToken["id"]): boolean {
+  return id === "blossom";
+}
+
 /** Text and icon colour that reads crisply on a filled bot accent. */
 export function onAccentForTheme(id: BotThemeToken["id"]): string {
   if (id === "obsidian") return "#FFFFFF";
   if (id === "mint-deep") return BRAND_GREEN.ink;
-  return "var(--ink)";
+  if (id === "blossom") return BLOSSOM_TOKENS.onAccent;
+  return CARD_STUDIO_TOKENS.ink;
+}
+
+/** Accent for text, links and ink on light surfaces. */
+export function lightSurfaceAccent(id: BotThemeToken["id"]): string {
+  if (id === "mint-deep") return BRAND_GREEN.deep;
+  if (id === "obsidian") return CARD_STUDIO_TOKENS.ink;
+  if (id === "blossom") return BLOSSOM_TOKENS.lightInk;
+  return getBotTheme(id).hex;
 }
 
 /** Accent for text and chrome on the dark activity card. */
 export function darkSurfaceAccent(id: BotThemeToken["id"]): string {
   if (id === "obsidian") return "#A7B2BC";
   if (id === "mint-deep") return BRAND_GREEN.bright;
+  if (id === "blossom") return BLOSSOM_TOKENS.darkAccent;
   return getBotTheme(id).hex;
 }

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  API_THEME_COLORS,
   FRAME_TYPES,
   ORIGINS,
   RESULT_STATUSES,
@@ -132,5 +133,17 @@ describe("@tinybots/protocol thin-envelope v7 §6.4", () => {
         expect(result.success).toBe(false);
       });
     }
+  });
+});
+
+describe("API theme colour catalog", () => {
+  it("includes Blossom alongside the existing bot colours", () => {
+    expect(API_THEME_COLORS).toEqual([
+      "mint-deep",
+      "apricot",
+      "citron",
+      "honey",
+      "blossom",
+    ]);
   });
 });

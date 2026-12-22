@@ -9,7 +9,7 @@ import type { ApiApproval } from "./connectors";
 import type { ApiMemoryReceipt } from "./memory";
 import type { ApiRoutine, ApiRoutineAction } from "./routines";
 
-export const API_THEME_COLORS = ["mint-deep", "apricot", "citron", "honey"] as const;
+export const API_THEME_COLORS = ["mint-deep", "apricot", "citron", "honey", "blossom"] as const;
 export type ApiThemeColor = (typeof API_THEME_COLORS)[number];
 
 /**

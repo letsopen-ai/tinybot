@@ -111,7 +111,7 @@ CREATE TABLE IF NOT EXISTS bots (
   id                  TEXT PRIMARY KEY,
   name                TEXT NOT NULL,
   theme_color         TEXT NOT NULL DEFAULT 'mint-deep'
-                      CHECK (theme_color IN ('mint-deep', 'apricot', 'citron', 'honey')),
+                      CHECK (theme_color IN ('mint-deep', 'apricot', 'citron', 'honey', 'blossom')),
   model_connection_id TEXT,
   model_id            TEXT,
   auto_memory         INTEGER NOT NULL DEFAULT 1 CHECK (auto_memory IN (0, 1)),
@@ -957,6 +957,106 @@ export function initializeSchema(
       sql.exec("ALTER TABLE pairing_codes ADD COLUMN pairing_id TEXT");
       sql.exec("ALTER TABLE machines ADD COLUMN pairing_id TEXT");
       recordMigration(18, "machine_pairing_identity");
+    });
+  }
+
+  // v19: add the Blossom pink plush theme colour. SQLite cannot alter a CHECK
+  // constraint in place, so rebuild bots with the expanded theme list while
+  // copying every existing row (including avatar override, soul, limits and
+  // linked sessions, memories, routines and machine notes) exactly.
+  if (!applied.has(19)) {
+    transaction(() => {
+      // DROP TABLE cascades to child rows when SQLite foreign keys are on.
+      // Back up every table that directly or transitively references bots
+      // (sessions, memories via app logic, routines, occurrences, machine
+      // notes/marks, connector switches), rebuild the bots CHECK constraint,
+      // then restore those rows in parent-to-child order before dropping the
+      // backup tables. No child data is lost.
+      const quote = (name: string): string => `"${name.replace(/"/g, '""')}"`;
+      const allTables = sql
+        .exec<{ name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        )
+        .toArray()
+        .map((row) => row.name);
+      const childrenByParent = new Map<string, string[]>();
+      for (const table of allTables) {
+        const foreignKeys = sql
+          .exec<{ table: string }>(`PRAGMA foreign_key_list(${quote(table)})`)
+          .toArray();
+        for (const foreignKey of foreignKeys) {
+          const siblings = childrenByParent.get(foreignKey.table) ?? [];
+          siblings.push(table);
+          childrenByParent.set(foreignKey.table, siblings);
+        }
+      }
+      const affected: string[] = [];
+      const queue = ["bots"];
+      while (queue.length > 0) {
+        const parent = queue.shift()!;
+        for (const child of childrenByParent.get(parent) ?? []) {
+          if (child === "bots" || affected.includes(child)) continue;
+          affected.push(child);
+          queue.push(child);
+        }
+      }
+      const backupName = (table: string): string => `__bots_v19_backup_${table}`;
+      for (const table of affected) {
+        const backup = backupName(table);
+        sql.exec(`DROP TABLE IF EXISTS ${quote(backup)}`);
+        const hasRows = sql
+          .exec<{ present: number }>(`SELECT 1 AS present FROM ${quote(table)} LIMIT 1`)
+          .toArray();
+        if (hasRows.length > 0) {
+          sql.exec(`CREATE TABLE ${quote(backup)} AS SELECT * FROM ${quote(table)}`);
+        }
+      }
+
+      sql.exec(`
+        CREATE TABLE bots_v19 (
+          id                  TEXT PRIMARY KEY,
+          name                TEXT NOT NULL,
+          theme_color         TEXT NOT NULL DEFAULT 'mint-deep'
+                              CHECK (theme_color IN ('mint-deep', 'apricot', 'citron', 'honey', 'blossom')),
+          model_connection_id TEXT,
+          model_id            TEXT,
+          auto_memory         INTEGER NOT NULL DEFAULT 1 CHECK (auto_memory IN (0, 1)),
+          pinned_machine_id   TEXT,
+          created_at          INTEGER NOT NULL,
+          updated_at          INTEGER NOT NULL,
+          avatar              TEXT NOT NULL DEFAULT 'auto' CHECK (avatar IN ('auto', 'obsidian')),
+          personality         TEXT NOT NULL DEFAULT 'Warm, curious and concise.',
+          soul                TEXT NOT NULL DEFAULT '',
+          max_turns           INTEGER,
+          run_token_limit     INTEGER,
+          run_money_limit_usd REAL,
+          routine_caps        INTEGER NOT NULL DEFAULT 1 CHECK (routine_caps IN (0, 1))
+        );
+        INSERT INTO bots_v19
+          (id, name, theme_color, model_connection_id, model_id, auto_memory,
+           pinned_machine_id, created_at, updated_at, avatar, personality, soul,
+           max_turns, run_token_limit, run_money_limit_usd, routine_caps)
+        SELECT id, name, theme_color, model_connection_id, model_id, auto_memory,
+               pinned_machine_id, created_at, updated_at, avatar, personality, soul,
+               max_turns, run_token_limit, run_money_limit_usd, routine_caps
+          FROM bots;
+        DROP TABLE bots;
+        ALTER TABLE bots_v19 RENAME TO bots;
+      `);
+
+      for (const table of affected) {
+        const backup = backupName(table);
+        const exists = sql
+          .exec<{ name: string }>(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+            backup,
+          )
+          .toArray();
+        if (exists.length === 0) continue;
+        sql.exec(`INSERT INTO ${quote(table)} SELECT * FROM ${quote(backup)}`);
+        sql.exec(`DROP TABLE ${quote(backup)}`);
+      }
+      recordMigration(19, "bot_blossom_theme");
     });
   }
 

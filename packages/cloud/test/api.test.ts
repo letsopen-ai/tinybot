@@ -272,6 +272,26 @@ describe("authenticated /api surface", () => {
     expect(ink.status).toBe(200);
     expect((await json<{ bot: { avatar: string } }>(ink)).bot.avatar).toBe("obsidian");
 
+    const blossom = await api(`/api/bots/${botId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ themeColor: "blossom", avatar: "auto" }),
+    });
+    expect(blossom.status).toBe(200);
+    const blossomBot = (await json<{ bot: { themeColor: string; avatar: string } }>(blossom)).bot;
+    expect(blossomBot.themeColor).toBe("blossom");
+    expect(blossomBot.avatar).toBe("auto");
+    const blossomRead = await api(`/api/bots/${botId}`);
+    expect((await json<{ bot: { themeColor: string } }>(blossomRead)).bot.themeColor).toBe("blossom");
+
+    const createdBlossom = await api("/api/bots", {
+      method: "POST",
+      body: JSON.stringify({ name: "Petal", themeColor: "blossom", avatar: "auto" }),
+    });
+    expect(createdBlossom.status).toBe(201);
+    expect(
+      (await json<{ bot: { themeColor: string } }>(createdBlossom)).bot.themeColor,
+    ).toBe("blossom");
+
     const unknown = await api("/api/bots/bot_missing", {
       method: "PATCH",
       body: JSON.stringify({ name: "Missing" }),

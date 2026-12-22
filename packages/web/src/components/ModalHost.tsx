@@ -31,6 +31,7 @@ import { UsageScreen } from "./screens/UsageScreens";
 import { ExportScreen } from "./screens/ExportScreens";
 import { NotificationsScreen } from "./screens/NotificationsScreen";
 import { Icon } from "./Icon";
+import { cn } from "@/lib/utils";
 
 function titleForScreen(screen: Screen, state: AppState): string {
   switch (screen.name) {
@@ -169,6 +170,7 @@ export function ModalHost() {
   const showBack = state.modalStack.length > 1;
   const isCloudDetail =
     screen.name === "cloud" || screen.name === "chatgptSignIn" || screen.name === "customReplace";
+  const isLineup = screen.name === "createBot" || screen.name === "theme";
 
   return (
     <Sheet
@@ -176,7 +178,7 @@ export function ModalHost() {
       onOpenChange={(open) => {
         if (!open) store.closeModal();
       }}
-      className={isCloudDetail ? "cloudDetail" : undefined}
+      className={cn(isCloudDetail && "cloudDetail", isLineup && "lineupModal")}
     >
       <div className="modalHead">
         {showBack ? (

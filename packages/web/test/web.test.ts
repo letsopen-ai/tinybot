@@ -2,7 +2,31 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { SAMPLE_REPLY_SPEC, tinybotsReplyCatalog } from "../src/lib/json-render";
-import { BOT_THEMES, CARD_STUDIO_TOKENS } from "../src/lib/theme";
+import {
+  BLOSSOM_TOKENS,
+  BOT_THEMES,
+  CARD_STUDIO_TOKENS,
+  avatarForTheme,
+  darkSurfaceAccent,
+  getBotTheme,
+  lightSurfaceAccent,
+  onAccentForTheme,
+  usesBlossomSolo,
+} from "../src/lib/theme";
+
+function relativeLuminance(hex: string): number {
+  const channels = [1, 3, 5].map((offset) => {
+    const value = Number.parseInt(hex.slice(offset, offset + 2), 16) / 255;
+    return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * channels[0]! + 0.7152 * channels[1]! + 0.0722 * channels[2]!;
+}
+
+function contrastRatio(foreground: string, background: string): number {
+  const a = relativeLuminance(foreground);
+  const b = relativeLuminance(background);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
 
 describe("@tinybots/web Card Studio & json-render configuration", () => {
   it("defines the exact Card Studio design tokens", () => {
@@ -12,6 +36,7 @@ describe("@tinybots/web Card Studio & json-render configuration", () => {
       apricot: "#F6A35D",
       citron: "#C0D956",
       honey: "#E8BE47",
+      blossom: "#FF5FA2",
       ink: "#1D2228",
       paper: "#FFFFFF",
       frost: "#F3F5F7",
@@ -19,15 +44,66 @@ describe("@tinybots/web Card Studio & json-render configuration", () => {
     });
     expect(BOT_THEMES[0]?.hex).toBe("#05CA47");
     expect(BOT_THEMES.at(-1)).toMatchObject({
-      id: "obsidian",
-      hex: "#1D2228",
-      avatar: "/assets/avatars/obsidian-black.webp",
+      id: "blossom",
+      label: "Blossom",
+      hex: "#FF5FA2",
+      avatar: "/assets/avatars/blossom-pink.webp",
     });
+    expect(BOT_THEMES.map((theme) => theme.id)).toEqual([
+      "mint-deep",
+      "apricot",
+      "citron",
+      "honey",
+      "obsidian",
+      "blossom",
+    ]);
+  });
+
+  it("adds Blossom's helpers, solo pose and accessible accent tokens", () => {
+    expect(avatarForTheme("blossom")).toBe("/assets/avatars/blossom-pink.webp");
+    expect(getBotTheme("blossom")).toMatchObject({ id: "blossom", hex: "#FF5FA2" });
+    expect(onAccentForTheme("blossom")).toBe(BLOSSOM_TOKENS.onAccent);
+    expect(lightSurfaceAccent("blossom")).toBe(BLOSSOM_TOKENS.lightInk);
+    expect(darkSurfaceAccent("blossom")).toBe(BLOSSOM_TOKENS.darkAccent);
+    expect(usesBlossomSolo("blossom")).toBe(true);
+    expect(usesBlossomSolo("mint-deep")).toBe(false);
+    // Existing themes keep their tokens unchanged.
+    expect(onAccentForTheme("obsidian")).toBe("#FFFFFF");
+    expect(onAccentForTheme("mint-deep")).toBe("#0A110C");
+    expect(lightSurfaceAccent("mint-deep")).toBe("#00822B");
+    expect(darkSurfaceAccent("mint-deep")).toBe("#00E04B");
+    expect(darkSurfaceAccent("obsidian")).toBe("#A7B2BC");
+  });
+
+  it("keeps every Blossom accent pairing above WCAG AA contrast", () => {
+    expect(BLOSSOM_TOKENS).toEqual({
+      fill: "#FF5FA2",
+      onAccent: "#1B0D14",
+      lightInk: "#B8185F",
+      darkAccent: "#FF85BA",
+    });
+    // On-accent ink on the vivid fill (6.65:1).
+    expect(contrastRatio(BLOSSOM_TOKENS.onAccent, BLOSSOM_TOKENS.fill)).toBeGreaterThanOrEqual(4.5);
+    // Light-surface text and links on white paper and frost (6.30:1 / 5.76:1).
+    expect(contrastRatio(BLOSSOM_TOKENS.lightInk, CARD_STUDIO_TOKENS.paper)).toBeGreaterThanOrEqual(
+      4.5,
+    );
+    expect(contrastRatio(BLOSSOM_TOKENS.lightInk, CARD_STUDIO_TOKENS.frost)).toBeGreaterThanOrEqual(
+      4.5,
+    );
+    // Dark-surface activity text and chrome on ink (7.10:1).
+    expect(contrastRatio(BLOSSOM_TOKENS.darkAccent, CARD_STUDIO_TOKENS.ink)).toBeGreaterThanOrEqual(
+      4.5,
+    );
+    expect(contrastRatio(BLOSSOM_TOKENS.fill, CARD_STUDIO_TOKENS.ink)).toBeGreaterThanOrEqual(4.5);
   });
 
   it("includes all Card Studio CSS variables in tokens.css", () => {
     const css = readFileSync(resolve(import.meta.dirname, "../src/styles/tokens.css"), "utf8");
     for (const hex of Object.values(CARD_STUDIO_TOKENS)) {
+      expect(css).toContain(hex);
+    }
+    for (const hex of Object.values(BLOSSOM_TOKENS)) {
       expect(css).toContain(hex);
     }
   });

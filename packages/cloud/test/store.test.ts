@@ -80,6 +80,14 @@ describe("HubStore: bots, sessions and pins", () => {
     const pip = await stub.createBot({ id: "bot_pip", name: "Pip" });
     expect(pip.themeColor).toBe("mint-deep");
 
+    const blossom = await stub.createBot({
+      id: "bot_blossom",
+      name: "Blossom",
+      themeColor: "blossom",
+    });
+    expect(blossom.themeColor).toBe("blossom");
+    expect(blossom.avatar).toBe("auto");
+
     const updated = await stub.updateBot("bot_sunny", {
       name: "Sunny Day",
       themeColor: "honey",
@@ -88,10 +96,13 @@ describe("HubStore: bots, sessions and pins", () => {
     expect(updated.name).toBe("Sunny Day");
     expect(updated.themeColor).toBe("honey");
     expect(updated.autoMemory).toBe(false);
+    const updatedBlossom = await stub.updateBot("bot_pip", { themeColor: "blossom" });
+    expect(updatedBlossom.themeColor).toBe("blossom");
     expect((await stub.listBots()).map((b) => b.id)).toEqual([
       "bot_sunny",
       "bot_ink",
       "bot_pip",
+      "bot_blossom",
     ]);
 
     await stub.createSession({
