@@ -513,9 +513,10 @@ async function authenticateWithPasskey(options: PublicKeyCredentialRequestOption
         overrideGetOptions(getOptions) {
           const linked = linkAbortSignals(getOptions.signal, timeoutSignal);
           dispose = linked.dispose;
+          // Leave mediation at the browser/library default ("optional"), matching
+          // the standard SimpleWebAuthn flow used by working passkey sites.
           return {
             ...getOptions,
-            mediation: "required",
             signal: linked.signal,
           };
         },

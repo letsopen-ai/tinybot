@@ -604,6 +604,15 @@ named in the message first.
   or use your setup or invite link.
 - **Passkey setup was cancelled or timed out.** Nothing changed. Click **Add
   passkey** and approve the prompt when you are ready.
+- **No Android passkey prompt appears.** Third-party Android passkey providers
+  require Android 14 or later and must be enabled under Android
+  **Settings → Passwords & accounts → Passwords, passkeys and data services**.
+  On Chrome 141 or later, also choose **Settings → Autofill services → Autofill
+  using another service**, select your provider, and restart Chrome. A passkey
+  is also bound to the exact hostname it was created for: if tinybots moved
+  from an old domain (for example `tinybot.example.com` to
+  `tinybots.example.com`), add a new passkey for the current address in
+  **Settings → Devices**.
 - **Too many attempts. Try again shortly.** Wait a minute, then try the sign-in
   again.
 - **Open this page on the tinybots address.** Open the page on your custom

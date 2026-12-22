@@ -126,7 +126,7 @@ describe("passkey timeout and abort handling", () => {
     }
   });
 
-  it("passes explicit mediation and discoverable sign-in options to navigator.credentials.get", async () => {
+  it("keeps discoverable sign-in options and default mediation on navigator.credentials.get", async () => {
     _browserSupportsWebAuthnInternals.stubThis = () => true;
     let received: CredentialRequestOptions | undefined;
     Object.defineProperty(navigator, "credentials", {
@@ -145,7 +145,7 @@ describe("passkey timeout and abort handling", () => {
     await waitFor(() => store.getState().auth === "signin");
 
     await store.signInWithPasskey();
-    expect(received?.mediation).toBe("required");
+    expect(received?.mediation).toBeUndefined();
     expect(received?.signal).toBeInstanceOf(AbortSignal);
     expect(received?.publicKey?.rpId).toBe("hub.example.test");
     expect(received?.publicKey?.userVerification).toBe("required");

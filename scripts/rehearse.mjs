@@ -1985,7 +1985,7 @@ async function main() {
     });
     assert(
       await page.evaluate(
-        "document.body.innerText.includes('Sign in on your other devices with Face ID or Touch ID.')",
+        "document.body.innerText.includes('Sign in on your other devices with your passkey or screen lock.')",
       ),
       "the passkeys section explains what passkeys are for",
     );
@@ -1996,7 +1996,7 @@ async function main() {
     });
     assert(
       await page.evaluate(
-        "document.body.innerText.includes('It also works on devices that share your iCloud Keychain or passkey manager.')",
+        "document.body.innerText.includes('It also works on devices that share your passkey manager.')",
       ),
       "the added message should mention keychain/passkey-manager sync",
     );

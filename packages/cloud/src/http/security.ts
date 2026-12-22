@@ -91,7 +91,10 @@ export function withSecurityHeaders(
   headers.set("x-content-type-options", "nosniff");
   headers.set("referrer-policy", "no-referrer");
   headers.set("x-frame-options", "DENY");
-  headers.set("permissions-policy", "camera=(), microphone=(), geolocation=()");
+  headers.set(
+    "permissions-policy",
+    "camera=(), microphone=(), geolocation=(), publickey-credentials-get=(self), publickey-credentials-create=(self)",
+  );
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
