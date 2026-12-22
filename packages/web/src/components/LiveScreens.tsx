@@ -2,10 +2,9 @@ import { useEffect, useId, useState } from "react";
 import { Dialog, Modal, ModalOverlay } from "react-aria-components";
 import { browserSupportsWebAuthn } from "@simplewebauthn/browser";
 import { Button } from "@/components/ui/button";
-import {
-  API_AI_GATEWAY_RECOMMENDED_MODELS,
-  type ApiChatGptDeviceLogin,
-  type ApiCodexModelCatalog,
+import type {
+  ApiChatGptDeviceLogin,
+  ApiCodexModelCatalog,
 } from "@tinybots/protocol";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import {
@@ -29,6 +28,7 @@ import { CopyButton } from "./CopyButton";
 import { CodexModelPicker } from "./CodexModelPicker";
 import { codeForClipboard, formatCountdown } from "@/lib/clipboard";
 import { ProviderKeyBody } from "./ProviderConnectionForm";
+import { GatewayCatalogFields } from "./GatewayConnectionForm";
 
 export function PasskeyOffer() {
   const state = useAppState();
@@ -1503,21 +1503,19 @@ export function LiveModelScreen() {
   );
 }
 
-const DEFAULT_GATEWAY_MODEL = API_AI_GATEWAY_RECOMMENDED_MODELS[0]!.id;
-
 function GatewayBodyLive({ connection }: { connection: ModelConnection }) {
   const store = useAppStore();
-  const [gatewayId, setGatewayId] = useState(connection.config?.gatewayId ?? connection.gatewayId ?? "");
-  const [modelId, setModelId] = useState(
-    connection.config?.modelId ?? connection.model ?? DEFAULT_GATEWAY_MODEL,
-  );
+  const savedGatewayId = (connection.config?.gatewayId ?? connection.gatewayId ?? "").trim();
+  const savedModelId = (connection.config?.modelId ?? connection.model ?? "").trim();
+  const [gatewayId, setGatewayId] = useState(savedGatewayId);
+  const [modelId, setModelId] = useState(savedModelId);
   const [result, setResult] = useState("");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    setGatewayId(connection.config?.gatewayId ?? connection.gatewayId ?? "");
-    setModelId(connection.config?.modelId ?? connection.model ?? DEFAULT_GATEWAY_MODEL);
-  }, [connection.config?.gatewayId, connection.config?.modelId, connection.gatewayId, connection.model]);
+    setGatewayId((current) => savedGatewayId || current);
+    setModelId((current) => savedModelId || current);
+  }, [savedGatewayId, savedModelId]);
 
   async function save(): Promise<void> {
     setBusy(true);
@@ -1532,43 +1530,16 @@ function GatewayBodyLive({ connection }: { connection: ModelConnection }) {
         Your Worker calls the AI Gateway through its Cloudflare AI binding. Provider keys live in
         AI Gateway under the <b>default</b> alias, or Unified Billing uses Cloudflare credits.
       </p>
-      <label>
-        Gateway ID
-        <input
-          aria-label="Gateway ID"
-          value={gatewayId}
-          placeholder="e.g. default"
-          onChange={(event) => setGatewayId(event.target.value)}
-        />
-      </label>
-      <h3>Recommended models</h3>
-      <div className="choices" role="group" aria-label="Recommended gateway models">
-        {API_AI_GATEWAY_RECOMMENDED_MODELS.map((model) => (
-          <button
-            type="button"
-            key={model.id}
-            className={`pill${modelId === model.id ? " primary" : ""}`}
-            aria-pressed={modelId === model.id}
-            title={model.id}
-            onClick={() => setModelId(model.id)}
-          >
-            {model.recommended ? <span className="badge on">Recommended</span> : null}
-            {model.label}
-          </button>
-        ))}
-      </div>
-      <small>
-        Pick a verified Workers AI model above or enter any provider/model or @cf/... ID below.
-      </small>
-      <label>
-        Model ID
-        <input
-          aria-label="Model ID"
-          value={modelId}
-          placeholder="provider/model or @cf/..."
-          onChange={(event) => setModelId(event.target.value)}
-        />
-      </label>
+      <GatewayCatalogFields
+        gatewayId={gatewayId}
+        modelId={modelId}
+        savedGatewayId={savedGatewayId}
+        savedModelId={savedModelId}
+        onGatewayIdChange={setGatewayId}
+        onModelIdChange={setModelId}
+        loadGateways={store.loadGatewayGateways}
+        loadModels={store.loadGatewayModels}
+      />
       {result ? (
         <div className="notice" role="status">
           {result}
@@ -1590,6 +1561,9 @@ function ChatGptBodyLive({ connection }: { connection: ModelConnection }) {
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [catalog, setCatalog] = useState<ApiCodexModelCatalog | null>(null);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogReload, setCatalogReload] = useState(0);
 
   const expiresAt = login?.expiresAt;
   const remainingMs = expiresAt ? Math.max(0, expiresAt - now) : 0;
@@ -1633,13 +1607,30 @@ function ChatGptBodyLive({ connection }: { connection: ModelConnection }) {
 
   useEffect(() => {
     let cancelled = false;
-    void store.loadChatGptModels().then((next) => {
-      if (!cancelled) setCatalog(next);
-    });
+    setCatalogLoading(true);
+    setCatalogError(null);
+    void store
+      .loadChatGptModels()
+      .then((next) => {
+        if (cancelled) return;
+        setCatalog(next);
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        setCatalog(null);
+        setCatalogError(
+          error instanceof Error && error.message.trim()
+            ? error.message
+            : "Could not load the live ChatGPT model list. Try again.",
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setCatalogLoading(false);
+      });
     return () => {
       cancelled = true;
     };
-  }, [store, connected]);
+  }, [store, connected, catalogReload]);
 
   useEffect(() => {
     if (!pending || !login || login.status !== "pending") return;
@@ -1832,6 +1823,9 @@ function ChatGptBodyLive({ connection }: { connection: ModelConnection }) {
       <CodexModelPicker
         catalog={catalog}
         currentModelId={currentModelId}
+        error={catalogError}
+        loading={catalogLoading}
+        onRetry={() => setCatalogReload((value) => value + 1)}
         onSave={(modelId) => store.saveChatGptModel(modelId)}
       />
     </>

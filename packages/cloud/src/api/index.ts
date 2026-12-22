@@ -44,8 +44,13 @@ import {
   refreshChatGptSecret,
   type ChatGptSecret,
 } from "../models/connections";
-import { getCodexModelCatalog, updateChatGptModel } from "../models/codex-models";
-import { getProviderModelCatalog } from "../models/provider-catalog";
+import { CodexCatalogError, getCodexModelCatalog, updateChatGptModel } from "../models/codex-models";
+import { ProviderCatalogError, getProviderModelCatalog } from "../models/provider-catalog";
+import {
+  GatewayCatalogError,
+  getGatewayList,
+  getGatewayModelCatalog,
+} from "../models/gateway-catalog";
 import { decryptSecret } from "../models/crypto";
 import { validateRemoteUrl } from "../connectors/address";
 import { handleConnectorApi } from "../connectors/api";
@@ -586,7 +591,10 @@ async function updateConnection(
   if (!hasAccessTokenField && !hasTokenPayloadFields && modelIdField) {
     const result = await updateChatGptModel(hub, env, modelIdField);
     if (!result.ok || !result.record) {
-      return json(errorBody("invalid_model", result.error ?? "Unknown Codex model"), 400);
+      return json(
+        errorBody(result.errorCode ?? "invalid_model", result.error ?? "Unknown Codex model"),
+        result.status ?? 400,
+      );
     }
     return json({ connection: describeConnection(result.record) });
   }
@@ -1231,12 +1239,48 @@ export async function handleApi(
           return json({ connection: describeConnection(updated) }, 409);
         }
       }
+      if (
+        parts.length === 5 &&
+        kind === "ai_gateway" &&
+        (parts[4] === "gateways" || parts[4] === "models")
+      ) {
+        if (method !== "GET") {
+          return json(errorBody("method_not_allowed", "method not allowed"), 405);
+        }
+        try {
+          if (parts[4] === "gateways") {
+            return json(await getGatewayList(env));
+          }
+          return json(await getGatewayModelCatalog(env));
+        } catch (error) {
+          if (error instanceof GatewayCatalogError) {
+            return json(errorBody(error.code, error.message), error.status);
+          }
+          return json(
+            errorBody(
+              "gateway_catalog_unavailable",
+              "Could not load live Cloudflare AI Gateway data. Try again.",
+            ),
+            502,
+          );
+        }
+      }
       if (parts.length === 5 && parts[4] === "models" && kind === "chatgpt_legacy") {
         if (method !== "GET") {
           return json(errorBody("method_not_allowed", "method not allowed"), 405);
         }
-        const catalog = await getCodexModelCatalog(hub, env, { persistRefresh: true });
-        return json(catalog);
+        try {
+          const catalog = await getCodexModelCatalog(hub, env, { persistRefresh: true });
+          return json(catalog);
+        } catch (error) {
+          if (error instanceof CodexCatalogError) {
+            return json(errorBody(error.code, error.message), error.status);
+          }
+          return json(
+            errorBody("codex_catalog_unavailable", "Could not load the live Codex model list. Try again."),
+            502,
+          );
+        }
       }
       if (parts.length === 5 && parts[4] === "model" && kind === "chatgpt_legacy") {
         if (method !== "PUT" && method !== "PATCH" && method !== "POST") {
@@ -1247,7 +1291,10 @@ export async function handleApi(
           persistRefresh: false,
         });
         if (!result.ok || !result.record) {
-          return json(errorBody("invalid_model", result.error ?? "Unknown Codex model"), 400);
+          return json(
+            errorBody(result.errorCode ?? "invalid_model", result.error ?? "Unknown Codex model"),
+            result.status ?? 400,
+          );
         }
         return json({ connection: describeConnection(result.record) });
       }
@@ -1260,8 +1307,21 @@ export async function handleApi(
           return json(errorBody("method_not_allowed", "method not allowed"), 405);
         }
         const force = url.searchParams.get("refresh") === "1";
-        const catalog = await getProviderModelCatalog(kind, { force });
-        return json(catalog);
+        try {
+          const catalog = await getProviderModelCatalog(kind, { force });
+          return json(catalog);
+        } catch (error) {
+          if (error instanceof ProviderCatalogError) {
+            return json(errorBody(error.code, error.message), error.status);
+          }
+          return json(
+            errorBody(
+              "provider_catalog_unavailable",
+              "Could not load the live model list. Try again.",
+            ),
+            502,
+          );
+        }
       }
       if (parts.length === 6 && parts[4] === "device" && kind === "chatgpt_legacy") {
         const action = parts[5];

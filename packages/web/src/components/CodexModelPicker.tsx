@@ -8,6 +8,12 @@ export interface CodexModelPickerProps {
   catalog: ApiCodexModelCatalog | null;
   /** Currently saved model on the ChatGPT connection. */
   currentModelId?: string;
+  /** Live catalog error, shown instead of any built-in model list. */
+  error?: string | null;
+  /** True while the live catalog request is in flight. */
+  loading?: boolean;
+  /** Re-fetches the live catalog after an error. */
+  onRetry?: () => void;
   /** Resolves to null on success, or a readable error message. */
   onSave: (modelId: string) => Promise<string | null>;
 }
@@ -16,9 +22,13 @@ export interface CodexModelPickerProps {
 export function CodexModelPicker({
   catalog,
   currentModelId,
+  error = null,
+  loading = false,
+  onRetry,
   onSave,
 }: CodexModelPickerProps) {
-  const savedModelId = currentModelId?.trim() || catalog?.defaultModelId || CHATGPT_DEFAULT_MODEL;
+  const savedModelId =
+    currentModelId?.trim() || catalog?.defaultModelId || CHATGPT_DEFAULT_MODEL;
   const [selected, setSelected] = useState(savedModelId);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
@@ -73,7 +83,18 @@ export function CodexModelPicker({
         Choose which Codex model new and existing chats use on this connection. The current
         selection is <b>{savedModelId}</b>.
       </p>
-      {catalog ? (
+      {error ? (
+        <div className="notice modelError" role="alert">
+          <span>{error}</span>
+          <Button
+            className="pill primary wide"
+            onPress={() => onRetry?.()}
+            isDisabled={loading || !onRetry}
+          >
+            {loading ? "Retrying…" : "Retry"}
+          </Button>
+        </div>
+      ) : catalog ? (
         <>
           {!savedInCatalog ? (
             <p className="modelWarning" role="status">
@@ -104,11 +125,7 @@ export function CodexModelPicker({
               );
             })}
           </div>
-          <small className="modelSource">
-            {catalog.source === "live"
-              ? "Live list from ChatGPT."
-              : catalog.message ?? "Showing built-in models."}
-          </small>
+          <small className="modelSource">Live list from ChatGPT.</small>
           {message ? (
             <p className="modelMessage" role="status">
               {message}
@@ -123,7 +140,7 @@ export function CodexModelPicker({
           </Button>
         </>
       ) : (
-        <p className="modelHelp">Loading ChatGPT models…</p>
+        <p className="modelHelp">{loading ? "Loading ChatGPT models…" : "ChatGPT models have not loaded."}</p>
       )}
     </section>
   );

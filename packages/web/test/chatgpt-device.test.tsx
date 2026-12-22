@@ -349,6 +349,26 @@ describe("ChatGPT device-code sign-in UI", () => {
     expect(cloud.textContent).not.toContain("is not in the current Codex list");
   }, 10_000);
 
+  it("shows a live Codex catalog error with Retry instead of bundled models and reloads on retry", async () => {
+    const server = serverWithBot();
+    server.config.failChatGptModels =
+      "Could not reach ChatGPT for the live model list. Try again.";
+    const { user } = renderLive(server);
+    const cloud = await openChatGptDialog(user);
+    const alert = await within(cloud).findByRole("alert");
+    expect(alert.textContent).toMatch(/Could not reach ChatGPT for the live model list/);
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(within(cloud).queryByRole("group", { name: "Available Codex models" })).toBeNull();
+    expect(cloud.textContent).not.toContain("GPT-6.2-Sol");
+    expect(cloud.textContent).not.toContain("GPT-6.3-Astra");
+
+    server.config.failChatGptModels = null;
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    const group = await within(cloud).findByRole("group", { name: "Available Codex models" });
+    expect(within(group).getByRole("button", { name: /GPT-6\.2-Sol/ })).toBeTruthy();
+    expect(server.calls.filter((call) => call.method === "getChatGptModels")).toHaveLength(2);
+  }, 10_000);
+
   it("switches to the expired state and stops polling when the pending code expires client-side", async () => {
     const server = serverWithBot();
     const { user } = renderLive(server);

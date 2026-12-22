@@ -72,81 +72,19 @@ function sortModels(models: ApiCodexModel[]): ApiCodexModel[] {
     .map(({ model }) => model);
 }
 
-export const BUNDLED_CODEX_MODELS: readonly ApiCodexModel[] = Object.freeze([
-  {
-    id: "gpt-6.3-astra",
-    displayName: "GPT-6.3-Astra",
-    description: "Our most capable and intuitive model.",
-    priority: 1,
-    defaultReasoningLevel: "low",
-  },
-  {
-    id: "gpt-6.2-astra",
-    displayName: "GPT-6.2-Astra",
-    description: "Previous generation model for complex coding and professional work.",
-    priority: 2,
-    defaultReasoningLevel: "low",
-  },
-  {
-    id: "gpt-6.2-sol",
-    displayName: "GPT-6.2-Sol",
-    description: "Fast, go-to model for coding and everyday work.",
-    priority: 3,
-    defaultReasoningLevel: "low",
-  },
-  {
-    id: "gpt-6.1-terra",
-    displayName: "GPT-6.1 Terra",
-    description: "Efficient model that excels at visual understanding and computer use.",
-    priority: 5,
-    defaultReasoningLevel: "low",
-  },
-  {
-    id: "gpt-6.1-sol",
-    displayName: "GPT-6.1-Sol",
-    description: "Previous generation model for coding and everyday work.",
-    priority: 6,
-    defaultReasoningLevel: "low",
-  },
-  {
-    id: "gpt-6-astra",
-    displayName: "GPT-6-Astra",
-    description: "Previous generation model for complex coding and professional work.",
-    priority: 7,
-    defaultReasoningLevel: "low",
-  },
-  {
-    id: "gpt-6-sol",
-    displayName: "GPT-6-Sol",
-    description: "Earlier model for coding and everyday work.",
-    priority: 8,
-    defaultReasoningLevel: "medium",
-  },
-  {
-    id: "gpt-6-luna",
-    displayName: "GPT-6-Luna",
-    description: "Fast and affordable model for easier tasks.",
-    priority: 9,
-    defaultReasoningLevel: "medium",
-  },
-  {
-    id: "gpt-5.6-luna",
-    displayName: "GPT-5.6-Luna",
-    description: "Earlier fast model for simpler tasks.",
-    priority: 12,
-    defaultReasoningLevel: "medium",
-  },
-]);
+export class CodexCatalogError extends Error {
+  readonly code: string;
+  readonly status: number;
 
-export function bundledCodexCatalog(message?: string): ApiCodexModelCatalog {
-  return {
-    models: sortModels([...BUNDLED_CODEX_MODELS]),
-    defaultModelId: CHATGPT_DEFAULT_MODEL,
-    source: "bundled",
-    status: "fallback",
-    ...(message ? { message } : {}),
-  };
+  constructor(code: string, message: string, status = 502) {
+    super(message);
+    this.name = "CodexCatalogError";
+    this.code = code;
+    this.status = status;
+  }
 }
+
+const CODEX_CATALOG_TIMEOUT_MS = 8_000;
 
 function parseLiveModels(raw: string): ApiCodexModel[] {
   let parsed: unknown;
@@ -244,11 +182,28 @@ export interface CodexModelCatalogOptions {
   now?: () => number;
 }
 
+async function readResponseTextWithTimeout(
+  response: Response,
+  signal: AbortSignal,
+): Promise<string> {
+  let abortBody: (() => void) | undefined;
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    abortBody = () => reject(new Error("catalog_timeout"));
+    if (signal.aborted) abortBody();
+    else signal.addEventListener("abort", abortBody, { once: true });
+  });
+  try {
+    return await Promise.race([response.text(), abortPromise]);
+  } finally {
+    if (abortBody) signal.removeEventListener("abort", abortBody);
+  }
+}
+
 /**
- * Lists the visible Codex models for the stored ChatGPT connection. Expired
- * tokens are refreshed through the existing OAuth refresh path. Any live
- * failure falls back to the bundled catalog and reports the source so the UI
- * stays usable. Tokens never leave the Worker.
+ * Lists the visible Codex models live from ChatGPT for the stored connection.
+ * Expired tokens are refreshed through the existing OAuth refresh path. Any
+ * live failure throws a CodexCatalogError; there is no bundled model fallback.
+ * Tokens never leave the Worker and never appear in errors.
  */
 export async function getCodexModelCatalog(
   store: CodexModelStore,
@@ -259,16 +214,28 @@ export async function getCodexModelCatalog(
   const persistRefresh = options.persistRefresh === true;
   const record = await store.getModelConnection(CHATGPT_CONNECTION_ID);
   if (!record) {
-    return bundledCodexCatalog("Connect ChatGPT to load the live model list.");
+    throw new CodexCatalogError(
+      "chatgpt_not_connected",
+      "Connect ChatGPT to load the live model list.",
+      409,
+    );
   }
   const ciphertext = await store.getModelConnectionSecret(CHATGPT_CONNECTION_ID);
   if (!ciphertext || !env.CONNECTOR_MASTER_KEY) {
-    return bundledCodexCatalog("Connect ChatGPT to load the live model list.");
+    throw new CodexCatalogError(
+      "chatgpt_not_connected",
+      "Connect ChatGPT to load the live model list.",
+      409,
+    );
   }
   const config = parseConnectionConfig(record);
   let secret = await decryptChatGptSecret(ciphertext, env);
   if (!secret) {
-    return bundledCodexCatalog("ChatGPT needs to be reconnected. Showing built-in models.");
+    throw new CodexCatalogError(
+      "chatgpt_reconnect_required",
+      "ChatGPT needs to be reconnected to load the live model list.",
+      409,
+    );
   }
 
   let refreshed = false;
@@ -294,74 +261,85 @@ export async function getCodexModelCatalog(
   if (expiresAt !== undefined && expiresAt <= now() + REFRESH_WINDOW_MS) {
     const ok = await refresh();
     if (!ok && expiresAt <= now()) {
-      return {
-        ...bundledCodexCatalog("The ChatGPT sign-in expired. Showing built-in models."),
-        ...(refreshed ? { refreshed: true } : {}),
-      };
+      throw new CodexCatalogError(
+        "chatgpt_expired",
+        "The ChatGPT sign-in expired. Reconnect ChatGPT and try again.",
+        409,
+      );
     }
   }
 
   const accountId = secret.accountId ?? config.accountId;
-  const requestModels = async (): Promise<Response> => {
+  const requestModels = async (): Promise<{ response: Response; raw: string }> => {
     const headers: Record<string, string> = {
       authorization: `Bearer ${secret!.accessToken}`,
       accept: "application/json",
     };
     if (accountId) headers["chatgpt-account-id"] = accountId;
-    return activeFetch()(`${CODEX_MODELS_URL}?client_version=${encodeURIComponent(CODEX_CLIENT_VERSION)}`, {
-      method: "GET",
-      headers,
-      redirect: "manual",
-    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), CODEX_CATALOG_TIMEOUT_MS);
+    try {
+      let response: Response;
+      try {
+        response = await activeFetch()(
+          `${CODEX_MODELS_URL}?client_version=${encodeURIComponent(CODEX_CLIENT_VERSION)}`,
+          {
+            method: "GET",
+            headers,
+            redirect: "manual",
+            signal: controller.signal,
+          },
+        );
+      } catch {
+        throw new CodexCatalogError(
+          "codex_catalog_unavailable",
+          controller.signal.aborted
+            ? "ChatGPT did not respond in time for the live model list. Try again."
+            : "Could not reach ChatGPT for the live model list. Try again.",
+        );
+      }
+      let raw = "";
+      try {
+        raw = await readResponseTextWithTimeout(response, controller.signal);
+      } catch {
+        if (controller.signal.aborted) {
+          throw new CodexCatalogError(
+            "codex_catalog_unavailable",
+            "ChatGPT did not respond in time for the live model list. Try again.",
+          );
+        }
+        raw = "";
+      }
+      return { response, raw };
+    } finally {
+      clearTimeout(timer);
+    }
   };
 
-  let response: Response;
-  try {
-    response = await requestModels();
-  } catch {
-    return {
-      ...bundledCodexCatalog("Could not reach ChatGPT for the live model list. Showing built-in models."),
-      ...(refreshed ? { refreshed: true } : {}),
-    };
-  }
+  let result = await requestModels();
 
-  if (response.status === 401 && secret.refreshToken && !refreshAttempted) {
+  if (result.response.status === 401 && secret.refreshToken && !refreshAttempted) {
     const ok = await refresh();
     if (ok) {
-      try {
-        response = await requestModels();
-      } catch {
-        return {
-          ...bundledCodexCatalog("Could not reach ChatGPT for the live model list. Showing built-in models."),
-          refreshed: true,
-        };
-      }
+      result = await requestModels();
     }
   }
 
-  if (!response.ok) {
+  if (!result.response.ok) {
     const message =
-      response.status === 401
-        ? "ChatGPT rejected the model list request. Showing built-in models."
-        : "ChatGPT could not load the live model list. Showing built-in models.";
-    return {
-      ...bundledCodexCatalog(message),
-      ...(refreshed ? { refreshed: true } : {}),
-    };
+      result.response.status === 401
+        ? "ChatGPT rejected the model list request. Reconnect ChatGPT and try again."
+        : `ChatGPT could not load the live model list (HTTP ${result.response.status}). Try again.`;
+    throw new CodexCatalogError("codex_catalog_unavailable", message, 502);
   }
 
-  let raw = "";
-  try {
-    raw = await response.text();
-  } catch {
-    raw = "";
-  }
-  const models = parseLiveModels(raw);
+  const models = parseLiveModels(result.raw);
   if (models.length === 0) {
-    return {
-      ...bundledCodexCatalog("ChatGPT returned no available models. Showing built-in models."),
-      ...(refreshed ? { refreshed: true } : {}),
-    };
+    throw new CodexCatalogError(
+      "codex_catalog_unavailable",
+      "ChatGPT returned no available models. Try again.",
+      502,
+    );
   }
   return {
     models: sortModels(models),
@@ -380,9 +358,11 @@ export function isKnownCodexModel(catalog: ApiCodexModelCatalog, modelId: string
 
 export interface UpdateChatGptModelResult {
   ok: boolean;
-  catalog: ApiCodexModelCatalog;
+  catalog?: ApiCodexModelCatalog;
   record?: ModelConnectionRecord;
   error?: string;
+  errorCode?: string;
+  status?: number;
 }
 
 const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -390,7 +370,7 @@ const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 /**
  * Updates only config.modelId on the ChatGPT connection. The stored secret and
  * status are preserved byte-for-byte, and the model is checked against the
- * current catalog (live when reachable, bundled otherwise).
+ * live catalog (there is no bundled fallback).
  */
 export async function updateChatGptModel(
   store: CodexModelStore,
@@ -402,30 +382,57 @@ export async function updateChatGptModel(
   if (!modelId) {
     return {
       ok: false,
-      catalog: bundledCodexCatalog(),
       error: "modelId is required",
+      errorCode: "invalid_model",
+      status: 400,
     };
   }
   if (!MODEL_ID_PATTERN.test(modelId)) {
     return {
       ok: false,
-      catalog: bundledCodexCatalog(),
       error: "modelId is not a valid model id",
+      errorCode: "invalid_model",
+      status: 400,
     };
   }
   const record = await store.getModelConnection(CHATGPT_CONNECTION_ID);
-  const catalog = await getCodexModelCatalog(store, env, {
-    persistRefresh: false,
-    now: options.now,
-  });
   if (!record) {
-    return { ok: false, catalog, error: "ChatGPT connection not found" };
+    return {
+      ok: false,
+      error: "ChatGPT connection not found",
+      errorCode: "chatgpt_not_connected",
+      status: 409,
+    };
+  }
+  let catalog: ApiCodexModelCatalog;
+  try {
+    catalog = await getCodexModelCatalog(store, env, {
+      persistRefresh: false,
+      now: options.now,
+    });
+  } catch (error) {
+    if (error instanceof CodexCatalogError) {
+      return {
+        ok: false,
+        error: error.message,
+        errorCode: error.code,
+        status: error.status,
+      };
+    }
+    return {
+      ok: false,
+      error: "Could not load the live Codex model list. Try again.",
+      errorCode: "codex_catalog_unavailable",
+      status: 502,
+    };
   }
   if (!isKnownCodexModel(catalog, modelId)) {
     return {
       ok: false,
       catalog,
       error: `Unknown Codex model ${modelId}`,
+      errorCode: "invalid_model",
+      status: 400,
     };
   }
   const config = parseConnectionConfig(record);
