@@ -790,7 +790,7 @@ export function createLiveStore(
     machines: [],
     memories: [],
     cloud: defaultCloud(),
-    aiGateway: { available: true },
+    aiGateway: { available: true, defaultGatewayId: "default" },
     activeBotId: "",
     openSessionByBot: {},
     modalStack: [],
@@ -1359,7 +1359,7 @@ export function createLiveStore(
 
   async function loadConnectionsIntoState(): Promise<{
     cloud: Record<CloudConnectionId, ModelConnection>;
-    aiGateway: { available: boolean; notice?: string };
+    aiGateway: { available: boolean; notice?: string; defaultGatewayId?: string };
   }> {
     const result = await transport.getConnections();
     const cloud = defaultCloud();
@@ -1374,8 +1374,11 @@ export function createLiveStore(
         ? {
             available: capability.available,
             ...(capability.notice ? { notice: capability.notice } : {}),
+            ...(capability.defaultGatewayId
+              ? { defaultGatewayId: capability.defaultGatewayId }
+              : {}),
           }
-        : { available: true };
+        : { available: true, defaultGatewayId: "default" };
     return { cloud, aiGateway };
   }
 
@@ -1682,7 +1685,10 @@ export function createLiveStore(
         transport.getMachines(),
       ]);
       let cloud = defaultCloud();
-      let aiGateway: { available: boolean; notice?: string } = { available: true };
+      let aiGateway: { available: boolean; notice?: string; defaultGatewayId?: string } = {
+        available: true,
+        defaultGatewayId: "default",
+      };
       if (connectionsResult.status === "fulfilled") {
         cloud = connectionsResult.value.cloud;
         aiGateway = connectionsResult.value.aiGateway;

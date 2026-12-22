@@ -3,6 +3,7 @@ import { bindings, defineConfig, exports } from "cf/config";
 export default defineConfig(({ mode }) => {
 	const publicHost = process.env.PUBLIC_HOST?.trim();
 	const cloudflareAccountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
+	const aiGatewayId = process.env.AI_GATEWAY_ID?.trim();
 	const localDev = mode === "development" || mode === "rehearsal";
 	// Keep the pre-rebrand variable working for existing local scripts; new
 	// setup uses TINYBOTS_ENTRY.
@@ -59,6 +60,8 @@ export default defineConfig(({ mode }) => {
 				...(cloudflareAccountId
 					? { CLOUDFLARE_ACCOUNT_ID: bindings.text(cloudflareAccountId) }
 					: {}),
+				// Optional default Gateway ID: declared only when set in the deploy/dev env.
+				...(aiGatewayId ? { AI_GATEWAY_ID: bindings.text(aiGatewayId) } : {}),
 			},
 			exports: {
 				HubDO: exports.durableObject({

@@ -20,6 +20,8 @@ export interface Env {
   CLOUDFLARE_ACCOUNT_ID?: string;
   /** Optional secret: only sent to api.cloudflare.com for gateway listing. */
   CLOUDFLARE_API_TOKEN?: string;
+  /** Optional default AI Gateway ID when a connection has none saved. */
+  AI_GATEWAY_ID?: string;
 }
 
 declare global {
@@ -37,6 +39,7 @@ declare global {
       HUB_ID?: string;
       CLOUDFLARE_ACCOUNT_ID?: string;
       CLOUDFLARE_API_TOKEN?: string;
+      AI_GATEWAY_ID?: string;
     }
   }
 }

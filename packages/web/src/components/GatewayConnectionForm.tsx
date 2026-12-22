@@ -59,6 +59,8 @@ export interface GatewayCatalogFieldsProps {
   available?: boolean;
   /** Operator-facing explanation shown when the AI binding is missing. */
   notice?: string;
+  /** Effective Worker default shown/prefilled when no Gateway ID is saved. */
+  defaultGatewayId?: string;
 }
 
 /**
@@ -78,6 +80,7 @@ export function GatewayCatalogFields({
   loadModels,
   available = true,
   notice,
+  defaultGatewayId = "default",
 }: GatewayCatalogFieldsProps) {
   const [gateways, setGateways] = useState<ApiGatewayInfo[]>([]);
   const [gatewaysLoading, setGatewaysLoading] = useState(available);
@@ -239,7 +242,7 @@ export function GatewayCatalogFields({
           <input
             aria-label="Gateway ID"
             value={gatewayId}
-            placeholder="default"
+            placeholder={defaultGatewayId}
             onChange={(event) => {
               gatewayTouched.current = true;
               onGatewayIdChange(event.target.value);
@@ -247,8 +250,8 @@ export function GatewayCatalogFields({
           />
         </label>
         <small>
-          Leave empty to use the <b>default</b> gateway (Cloudflare creates it on first use), or
-          enter any Gateway ID from your Cloudflare dashboard.
+          Leave empty to use the <b>{defaultGatewayId}</b> gateway (Cloudflare creates it on
+          first use), or enter any Gateway ID from your Cloudflare dashboard.
         </small>
         {gatewaysError ? (
           <div className="providerDiscoveryHint" role="status">

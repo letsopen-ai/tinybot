@@ -157,11 +157,13 @@ connection.
    its **default** alias, or enable Unified Billing so Cloudflare credits pay
    for usage.
 2. In tinybots open **Settings → Model → Cloudflare AI Gateway**.
-3. Leave **Gateway ID** empty to use the `default` gateway (Cloudflare creates
-   it on first use), or enter another Gateway ID / pick a live gateway name
-   when optional discovery is configured. Pick a model from the searchable
-   list that loads automatically, or type a **Model ID** (for example
-   `@cf/deepseek-ai/deepseek-v4.1-flash-1017` or `provider/model`) manually.
+3. Leave **Gateway ID** empty to use the effective default gateway (the saved
+   connection ID, else the optional Worker `AI_GATEWAY_ID`, else `default`,
+   which Cloudflare creates on first use), or enter another Gateway ID / pick a
+   live gateway name when optional discovery is configured. Pick a model from
+   the searchable list that loads automatically, or type a **Model ID** (for
+   example `@cf/deepseek-ai/deepseek-v4.1-flash-1017` or `provider/model`)
+   manually.
 4. Click **Save gateway**. A ready connection shows **Ready**.
 
 The Worker uses its Cloudflare AI binding for model calls and for listing
@@ -176,7 +178,9 @@ binding. Optionally, set the Worker variable `CLOUDFLARE_ACCOUNT_ID` and
 secret `CLOUDFLARE_API_TOKEN` with **AI Gateway Metadata Read** to list live
 gateway names in the form (see [Deploy](deploy.md)). Without them, named
 discovery shows a short hint and the `default` gateway or manual Gateway ID
-still works.
+still works. The optional plain text Worker variable `AI_GATEWAY_ID` can set
+the default Gateway ID used when a connection has none saved (for example
+`AI_GATEWAY_ID=tinybot`); no API token is needed for that.
 
 `@cf/...` models need no provider key and are billed as Workers AI usage on
 your Cloudflare account. The pinned Pi package

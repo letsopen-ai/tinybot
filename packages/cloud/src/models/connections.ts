@@ -51,6 +51,21 @@ export interface ModelEnv {
   AI?: Ai;
   CUSTOM_API_KEY?: string;
   CONNECTOR_MASTER_KEY?: string;
+  AI_GATEWAY_ID?: string;
+}
+
+/**
+ * Resolves the effective AI Gateway ID: explicit connection config wins, then
+ * the optional Worker-level AI_GATEWAY_ID, then Cloudflare's "default".
+ */
+export function effectiveGatewayId(
+  config: GatewayConfig,
+  env: Pick<ModelEnv, "AI_GATEWAY_ID"> = {},
+): string {
+  const explicit = config.gatewayId?.trim();
+  if (explicit) return explicit;
+  const configuredDefault = env.AI_GATEWAY_ID?.trim();
+  return configuredDefault || "default";
 }
 
 export interface ModelRef {
@@ -406,7 +421,13 @@ export async function checkConnection(
     if (!testMode && !env.AI) {
       return { ok: false, blocked: blockedResult("gateway_unreachable") };
     }
-    return { ok: true, connection: { record, config } };
+    return {
+      ok: true,
+      connection: {
+        record,
+        config: { ...config, gatewayId: effectiveGatewayId(config, env) },
+      },
+    };
   }
 
   if (record.kind === "custom_openai") {
@@ -573,7 +594,7 @@ export function createModelRuntime(
       throw new Error("AI binding is not configured");
     }
     const modelId = effectiveModelId(config, options)!;
-    const gatewayId = config.gatewayId?.trim() || "default";
+    const gatewayId = effectiveGatewayId(config, env);
     const ai = createAI({ binding: env.AI, id: gatewayId });
     const models = createModels();
     models.setProvider(ai.provider);

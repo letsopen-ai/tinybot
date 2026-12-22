@@ -512,7 +512,7 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
     reconnecting: false,
     memoriesAvailable: true,
     machinesAvailable: true,
-    aiGateway: { available: true },
+    aiGateway: { available: true, defaultGatewayId: "default" },
     devices: [],
     invite: null,
   };

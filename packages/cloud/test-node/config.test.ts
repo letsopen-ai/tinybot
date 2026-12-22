@@ -28,11 +28,13 @@ async function loadConfig(
     TINYBOTS_ENTRY: process.env.TINYBOTS_ENTRY,
     TINYBOT_ENTRY: process.env.TINYBOT_ENTRY,
     CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID,
+    AI_GATEWAY_ID: process.env.AI_GATEWAY_ID,
   };
   delete process.env.PUBLIC_HOST;
   delete process.env.TINYBOTS_ENTRY;
   delete process.env.TINYBOT_ENTRY;
   delete process.env.CLOUDFLARE_ACCOUNT_ID;
+  delete process.env.AI_GATEWAY_ID;
   Object.assign(process.env, env);
   try {
     const module = (await import("../cloudflare.config")) as unknown as ConfigModule;
@@ -96,6 +98,7 @@ describe("cloudflare.config.ts", () => {
       "PUBLIC_HOST",
       "CLOUDFLARE_ACCOUNT_ID",
       "CLOUDFLARE_API_TOKEN",
+      "AI_GATEWAY_ID",
     ]);
     for (const key of Object.keys(worker.env)) {
       expect(allowedEnv.has(key)).toBe(true);
@@ -142,6 +145,23 @@ describe("cloudflare.config.ts", () => {
       value: "acct_dev",
     });
     expect(development.worker.env.CLOUDFLARE_API_TOKEN).toEqual({ type: "secret" });
+  });
+
+  it("declares the optional AI_GATEWAY_ID text binding only when set, including development", async () => {
+    const productionWithout = await loadConfig();
+    expect(productionWithout.worker.env.AI_GATEWAY_ID).toBeUndefined();
+
+    const production = await loadConfig({ AI_GATEWAY_ID: "tinybot" });
+    expect(production.worker.env.AI_GATEWAY_ID).toEqual({ type: "text", value: "tinybot" });
+
+    const developmentWithout = await loadConfig({}, "development");
+    expect(developmentWithout.worker.env.AI_GATEWAY_ID).toBeUndefined();
+
+    const development = await loadConfig({ AI_GATEWAY_ID: "tinybot-dev" }, "development");
+    expect(development.worker.env.AI_GATEWAY_ID).toEqual({
+      type: "text",
+      value: "tinybot-dev",
+    });
   });
 
   it("uses local development bindings, no AI binding, and an optional entry file", async () => {

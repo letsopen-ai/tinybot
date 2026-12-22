@@ -21,13 +21,16 @@ through untouched. Every Hub access uses `getHub(env)` from
 
 Optional secrets and variables in `Env`: `SESSION_SIGNING_KEY`,
 `CONNECTOR_MASTER_KEY`, `CUSTOM_API_KEY`, `BOOTSTRAP_CODE_HASH`, `PUBLIC_HOST`,
-and optionally `CLOUDFLARE_ACCOUNT_ID` (text variable) plus
-`CLOUDFLARE_API_TOKEN` (secret). The Cloudflare credentials are optional and
-used only by the gateway-name listing call to `api.cloudflare.com`; AI Gateway
-models use the Worker AI binding (`AI`) plus the public catalog and never
-require the API token. Never log or return secrets, including the API token.
-The deploy config adds `CLOUDFLARE_ACCOUNT_ID` only when it is set in the
-deploy environment; `CLOUDFLARE_API_TOKEN` is never required for deploy.
+and optionally `AI_GATEWAY_ID` (plain text default Gateway ID), plus
+`CLOUDFLARE_ACCOUNT_ID` (text variable) and `CLOUDFLARE_API_TOKEN` (secret). The
+Cloudflare credentials are optional and used only by the gateway-name listing
+call to `api.cloudflare.com`; AI Gateway models use the Worker AI binding (`AI`)
+plus the public catalog and never require the API token. Never log or return
+secrets, including the API token. The deploy config adds `CLOUDFLARE_ACCOUNT_ID`
+and `AI_GATEWAY_ID` only when set in the deploy environment;
+`CLOUDFLARE_API_TOKEN` is never required for deploy. Effective Gateway ID
+precedence is explicit connection `gatewayId`, then `AI_GATEWAY_ID`, then
+`default`.
 
 Sign-in has three entries and one owner, never accounts, usernames or emails:
 the one-time setup link, a ten-minute device invite, and WebAuthn passkeys
@@ -77,8 +80,8 @@ All bodies are JSON. Errors are `{ "error": { "code", "message" } }`.
 | `POST /api/routines/:routineId/resume` | Resume a routine and compute its next run |
 | `POST /api/routines/:routineId/run` | Run a routine now (`202`, or `409` when the bot is busy) |
 | `GET /api/bots/:botId/model` | The bot's selected connection and status (no secrets) |
-| `GET /api/model/connections` | The five model connections, their status (never secrets), and `capabilities.ai_gateway` (`available` plus a notice when the Worker AI binding is missing) |
-| `PUT /api/model/connections/:id` | Configure `ai_gateway`, `chatgpt_legacy`, `custom_openai`, `opencode_go`, or `openrouter`; an empty `gatewayId` saves as `default` |
+| `GET /api/model/connections` | The five model connections, their status (never secrets), and `capabilities.ai_gateway` (`available`, optional notice when the Worker AI binding is missing, and `defaultGatewayId`) |
+| `PUT /api/model/connections/:id` | Configure `ai_gateway`, `chatgpt_legacy`, `custom_openai`, `opencode_go`, or `openrouter`; an empty `gatewayId` saves as `AI_GATEWAY_ID` or `default` |
 | `GET /api/model/connections/opencode_go/models` | Live OpenCode Go chat model catalog (includes `free` labels; `502` on failure, no bundled list) |
 | `GET /api/model/connections/openrouter/models` | Live OpenRouter chat model catalog (`502` on failure, no bundled list) |
 | `GET /api/model/connections/ai_gateway/gateways` | Optional live Cloudflare AI Gateway name list using `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`; `400 cloudflare_api_not_configured` without them (non-blocking), token never returned |
@@ -104,8 +107,9 @@ automatic fallback.
 
 1. **Cloudflare AI Gateway** — `gatewayId` and `modelId`, including `@cf/...`
    IDs, through the `AI` binding and `env.AI.run`. An empty/unset Gateway ID
-   behaves as `default` in checks, saves, and runtime creation; stored custom
-   Gateway IDs are preserved. When the binding exists, the model picker
+   resolves with precedence explicit connection `gatewayId` > `AI_GATEWAY_ID` >
+   `default` in checks, saves, and runtime creation; stored custom Gateway IDs
+   are preserved. When the binding exists, the model picker
    auto-loads the Workers AI models available to the account through
    `env.AI.models()` plus the live public Cloudflare model catalog without any
    Cloudflare API token. Optionally, `CLOUDFLARE_ACCOUNT_ID` and

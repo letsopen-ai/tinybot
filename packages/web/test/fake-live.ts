@@ -432,6 +432,8 @@ export class FakeLiveServer implements LiveTransport {
     /** Simulate a Worker without an AI binding. */
     gatewayAvailable: true,
     gatewayNotice: null as string | null,
+    /** Simulate a Worker AI_GATEWAY_ID default. */
+    gatewayDefaultId: "default",
   };
 
   /** Runs before getHistory takes its snapshot, for ordering tests. */
@@ -845,14 +847,17 @@ export class FakeLiveServer implements LiveTransport {
     return {
       connections: this.connections.map((connection) => ({ ...connection })),
       capabilities: {
-        ai_gateway: this.config.gatewayAvailable
-          ? { available: true }
-          : {
-              available: false,
-              notice:
-                this.config.gatewayNotice ??
-                "Cloudflare AI Gateway needs the Worker AI binding. Configure an AI binding in Cloudflare.",
-            },
+        ai_gateway: {
+          ...(this.config.gatewayAvailable
+            ? { available: true }
+            : {
+                available: false,
+                notice:
+                  this.config.gatewayNotice ??
+                  "Cloudflare AI Gateway needs the Worker AI binding. Configure an AI binding in Cloudflare.",
+              }),
+          defaultGatewayId: this.config.gatewayDefaultId?.trim() || "default",
+        },
       },
     };
   }
@@ -908,10 +913,11 @@ export class FakeLiveServer implements LiveTransport {
           "Cloudflare AI Gateway needs the Worker AI binding. Configure an AI binding in Cloudflare.",
         );
       }
+      const defaultGatewayId = this.config.gatewayDefaultId?.trim() || "default";
       if (typeof body.gatewayId === "string") {
-        config.gatewayId = body.gatewayId.trim() || "default";
+        config.gatewayId = body.gatewayId.trim() || defaultGatewayId;
       } else if (!config.gatewayId?.trim()) {
-        config.gatewayId = "default";
+        config.gatewayId = defaultGatewayId;
       }
       if (typeof body.modelId === "string") config.modelId = body.modelId;
       status = config.gatewayId && config.modelId ? "ready" : "not_configured";

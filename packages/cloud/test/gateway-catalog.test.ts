@@ -152,16 +152,31 @@ describe("AI binding capability", () => {
     expect(available.status).toBe(200);
     const availableBody = (await available.json()) as ApiModelConnectionsResponse;
     expect(availableBody.connections).toHaveLength(5);
-    expect(availableBody.capabilities.ai_gateway).toEqual({ available: true });
+    expect(availableBody.capabilities.ai_gateway).toEqual({
+      available: true,
+      defaultGatewayId: "default",
+    });
     expect(isAiBindingConfigured(withAi(aiBinding(() => [])))).toBe(true);
+
+    const configuredDefault = await api(
+      "/api/model/connections",
+      {},
+      withAi(aiBinding(() => []), { AI_GATEWAY_ID: "tinybot" }),
+    );
+    expect(configuredDefault.status).toBe(200);
+    expect(
+      ((await configuredDefault.json()) as ApiModelConnectionsResponse).capabilities.ai_gateway,
+    ).toEqual({ available: true, defaultGatewayId: "tinybot" });
 
     const missing = await api("/api/model/connections", {}, withoutAi());
     expect(missing.status).toBe(200);
     const missingBody = (await missing.json()) as ApiModelConnectionsResponse;
     expect(missingBody.capabilities.ai_gateway.available).toBe(false);
     expect(missingBody.capabilities.ai_gateway.notice).toMatch(/Worker AI binding/);
+    expect(missingBody.capabilities.ai_gateway.defaultGatewayId).toBe("default");
     expect(isAiBindingConfigured(withoutAi())).toBe(false);
     expect(aiGatewayCapability(withoutAi()).available).toBe(false);
+    expect(aiGatewayCapability(withoutAi()).defaultGatewayId).toBe("default");
   });
 
   it("refuses to load or save AI Gateway data with a clear ai_binding_not_configured error", async () => {
@@ -384,6 +399,63 @@ describe("Cloudflare AI Gateway default gateway", () => {
         status: "ready",
         config: { gatewayId: "tinybot", modelId: "provider/other" },
       },
+    });
+  });
+
+  it("routes empty/omitted Gateway ID saves through AI_GATEWAY_ID with explicit config precedence", async () => {
+    const envDefault = withAi(aiBinding(() => []), { AI_GATEWAY_ID: "tinybot" });
+
+    const savedEmpty = await api(
+      "/api/model/connections/ai_gateway",
+      {
+        method: "PUT",
+        body: JSON.stringify({ gatewayId: "", modelId: "provider/model" }),
+      },
+      envDefault,
+    );
+    expect(savedEmpty.status).toBe(200);
+    expect((await savedEmpty.json()) as unknown).toMatchObject({
+      connection: { status: "ready", config: { gatewayId: "tinybot", modelId: "provider/model" } },
+    });
+
+    // Omitted gatewayId keeps a stored custom ID even when AI_GATEWAY_ID is set.
+    const savedCustom = await api(
+      "/api/model/connections/ai_gateway",
+      {
+        method: "PUT",
+        body: JSON.stringify({ gatewayId: "custom-gw", modelId: "provider/model" }),
+      },
+      envDefault,
+    );
+    expect(savedCustom.status).toBe(200);
+    const updatedCustom = await api(
+      "/api/model/connections/ai_gateway",
+      {
+        method: "PUT",
+        body: JSON.stringify({ modelId: "provider/other" }),
+      },
+      envDefault,
+    );
+    expect(updatedCustom.status).toBe(200);
+    expect((await updatedCustom.json()) as unknown).toMatchObject({
+      connection: {
+        status: "ready",
+        config: { gatewayId: "custom-gw", modelId: "provider/other" },
+      },
+    });
+
+    // Explicit config beats the env default, including after an empty save.
+    const savedExplicit = await api(
+      "/api/model/connections/ai_gateway",
+      {
+        method: "PUT",
+        body: JSON.stringify({ gatewayId: "explicit-gw", modelId: "provider/other" }),
+      },
+      envDefault,
+    );
+    expect(savedExplicit.status).toBe(200);
+    expect((await savedExplicit.json()) as unknown).toMatchObject({
+      connection: { config: { gatewayId: "explicit-gw" } },
     });
   });
 });

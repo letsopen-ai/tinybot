@@ -37,6 +37,7 @@ import {
   CHATGPT_DEFAULT_MODEL,
   defaultConnectionLabel,
   describeConnection,
+  effectiveGatewayId,
   encryptChatGptSecret,
   encryptProviderApiKey,
   normalizeConnectionLabel,
@@ -470,11 +471,14 @@ async function updateConnection(
       const missing = aiBindingNotConfiguredError();
       return json(errorBody(missing.code, missing.message), missing.status);
     }
-    // Empty Gateway ID means the Cloudflare "default" gateway. Preserve an
-    // existing stored custom ID when a request omits the field entirely.
-    const gatewayId = Object.hasOwn(body, "gatewayId")
-      ? stringField(body.gatewayId) ?? "default"
-      : config.gatewayId?.trim() || "default";
+    // Precedence: an explicit saved Gateway ID, then optional Worker
+    // AI_GATEWAY_ID, then Cloudflare's "default". An empty submitted field
+    // falls through to the env/default, while omitting the field keeps an
+    // existing stored custom ID.
+    const requestedGatewayId = Object.hasOwn(body, "gatewayId")
+      ? stringField(body.gatewayId)
+      : config.gatewayId;
+    const gatewayId = effectiveGatewayId({ gatewayId: requestedGatewayId }, env);
     const modelId = Object.hasOwn(body, "modelId")
       ? stringField(body.modelId)
       : config.modelId;

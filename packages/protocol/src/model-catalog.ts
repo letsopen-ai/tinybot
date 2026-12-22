@@ -93,6 +93,8 @@ export interface ApiGatewayModelCatalog {
 export interface ApiModelConnectionCapability {
   available: boolean;
   notice?: string;
+  /** Effective Worker default Gateway ID used when a connection has none saved. */
+  defaultGatewayId?: string;
 }
 
 export interface ApiModelConnectionsCapabilities {

@@ -1156,17 +1156,18 @@ function GatewayBodyLive({ connection }: { connection: ModelConnection }) {
   const state = useAppState();
   const store = useAppStore();
   const aiGateway = state.aiGateway ?? { available: true };
+  const defaultGatewayId = aiGateway.defaultGatewayId?.trim() || "default";
   const savedGatewayId = (connection.config?.gatewayId ?? connection.gatewayId ?? "").trim();
   const savedModelId = (connection.config?.modelId ?? connection.model ?? "").trim();
-  const [gatewayId, setGatewayId] = useState(savedGatewayId || "default");
+  const [gatewayId, setGatewayId] = useState(savedGatewayId || defaultGatewayId);
   const [modelId, setModelId] = useState(savedModelId);
   const [result, setResult] = useState("");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    setGatewayId((current) => savedGatewayId || current || "default");
+    setGatewayId((current) => savedGatewayId || current || defaultGatewayId);
     setModelId((current) => savedModelId || current);
-  }, [savedGatewayId, savedModelId]);
+  }, [savedGatewayId, savedModelId, defaultGatewayId]);
 
   async function save(): Promise<void> {
     setBusy(true);
@@ -1194,6 +1195,7 @@ function GatewayBodyLive({ connection }: { connection: ModelConnection }) {
         loadModels={store.loadGatewayModels}
         available={aiGateway.available}
         notice={aiGateway.notice}
+        defaultGatewayId={defaultGatewayId}
       />
       {aiGateway.available ? (
         <>

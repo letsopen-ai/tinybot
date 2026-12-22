@@ -397,6 +397,37 @@ describe("live provider settings screens", () => {
     ]);
   });
 
+  it("prefills and routes an empty Gateway ID through the Worker AI_GATEWAY_ID default", async () => {
+    const server = serverWithBot();
+    server.config.gatewayDefaultId = "tinybot";
+    server.connections[0] = {
+      ...server.connections[0]!,
+      status: "not_configured",
+      config: {},
+    };
+    const { user, store } = renderLive(server);
+    const cloud = await openLiveCloud(user, "Cloudflare AI Gateway");
+    const gatewayInput = within(cloud).getByLabelText("Gateway ID") as HTMLInputElement;
+    expect(gatewayInput.value).toBe("tinybot");
+    expect(gatewayInput.placeholder).toBe("tinybot");
+    expect(cloud.textContent).toContain("Leave empty to use the tinybot gateway");
+
+    await waitFor(() =>
+      expect(within(cloud).getByRole("option", { name: /DeepSeek V4.1 Flash 1214, Recommended/ })).toBeTruthy(),
+    );
+    const save = within(cloud).getByRole("button", { name: "Save gateway" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(false);
+    await user.clear(gatewayInput);
+    expect(gatewayInput.value).toBe("");
+    await user.click(save);
+    await waitFor(() => expect(store.getState().cloud.gateway?.gatewayId).toBe("tinybot"));
+    const put = server.calls.filter((call) => call.method === "putConnection").at(-1)!;
+    expect(put.args).toEqual([
+      "ai_gateway",
+      { gatewayId: "", modelId: "@cf/deepseek-ai/deepseek-v4.1-flash-1214" },
+    ]);
+  });
+
   it("saves AI Gateway with the default gateway when Gateway ID is untouched or empty", async () => {
     const server = serverWithBot();
     server.connections[0] = {
@@ -523,6 +554,7 @@ describe("live provider settings screens", () => {
 
   it("preserves an existing saved custom AI Gateway model and gateway", async () => {
     const server = serverWithBot();
+    server.config.gatewayDefaultId = "tinybot";
     server.connections[0] = {
       ...server.connections[0]!,
       status: "ready",

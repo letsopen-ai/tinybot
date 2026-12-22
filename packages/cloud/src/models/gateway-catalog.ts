@@ -73,9 +73,10 @@ export function isAiBindingConfigured(env: Env): boolean {
 
 /** Capability flag for the model-connections response. */
 export function aiGatewayCapability(env: Env): ApiModelConnectionCapability {
+  const defaultGatewayId = env.AI_GATEWAY_ID?.trim() || "default";
   return isAiBindingConfigured(env)
-    ? { available: true }
-    : { available: false, notice: AI_GATEWAY_BINDING_NOTICE };
+    ? { available: true, defaultGatewayId }
+    : { available: false, notice: AI_GATEWAY_BINDING_NOTICE, defaultGatewayId };
 }
 
 export function aiBindingNotConfiguredError(): GatewayCatalogError {

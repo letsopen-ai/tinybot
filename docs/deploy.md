@@ -158,11 +158,24 @@ Gateway screen loads models through the binding as soon as it opens.
   <https://developers.cloudflare.com/ai/models/> catalog.
 - Workers AI models appear first. `@cf/deepseek-ai/deepseek-v4.1-flash-1214`
   is marked Recommended when it is present.
-- An empty Gateway ID uses Cloudflare's `default` gateway, which Cloudflare
-  creates or reuses on first request. A saved custom Gateway ID is kept.
+- An empty Gateway ID uses the effective default gateway: a saved connection
+  Gateway ID wins, then the optional Worker variable `AI_GATEWAY_ID`, then
+  Cloudflare's `default` (created or reused on first request). A saved custom
+  Gateway ID is kept.
 - If the deployment has no AI binding, the AI Gateway option is disabled with a
   clear notice instead of showing a broken form. Local development runs without
   the binding, so use a deployed Worker to try the live model list.
+
+### Optional: default Gateway ID (`AI_GATEWAY_ID`)
+
+Set the plain text Worker variable `AI_GATEWAY_ID` (for example
+`AI_GATEWAY_ID=tinybot`) to choose the Gateway ID used when a connection has no
+saved Gateway ID or saves an empty one. The deploy config adds `AI_GATEWAY_ID`
+as a text binding only when it is set in the environment, in production and
+local development. No Cloudflare API token is needed for this. Self-hosters can
+omit it and use `default`. Precedence is: explicit connection Gateway ID, then
+`AI_GATEWAY_ID`, then `default`. The web form shows and prefills the effective
+default while still allowing an empty save that routes through it.
 
 ### Optional: list live gateway names
 
@@ -201,6 +214,7 @@ locally without signing in to Cloudflare. For local sign-in testing, put
 development-only values in `packages/cloud/.dev.vars` (never commit it),
 including `SESSION_SIGNING_KEY`, `CONNECTOR_MASTER_KEY`, the SHA-256 hex digest
 of a test bootstrap code as `BOOTSTRAP_CODE_HASH`, and optionally
-`CUSTOM_API_KEY`, plus `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` if you
-want to try live gateway-name discovery locally. Local development has no AI
-binding, so use a deployed Worker for the live model list.
+`CUSTOM_API_KEY`, optionally `AI_GATEWAY_ID` for a local default gateway, plus
+`CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` if you want to try live
+gateway-name discovery locally. Local development has no AI binding, so use a
+deployed Worker for the live model list.
