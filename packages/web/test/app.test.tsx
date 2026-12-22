@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "../src/App";
-import { accessSummary } from "../src/lib/api";
+import { accessSummary, type BotSettingsPage } from "../src/lib/api";
 import { createAppStore, type AppStore } from "../src/lib/store";
 import { CURRENT_TIMING_LARGE } from "./test-helpers";
 
@@ -46,9 +46,15 @@ function dialog(name: string | RegExp): HTMLElement {
   return screen.getByRole("dialog", { name });
 }
 
-/** Legacy bot settings route, still mounted until the Bots panel content lands. */
-function openLegacySettings(store: AppStore): void {
-  act(() => store.openRoot({ name: "settings" }));
+/** One page inside the Bots panel; the sheet is titled with the bot name. */
+function openBotPage(
+  store: AppStore,
+  botId: string,
+  botName: string,
+  page: BotSettingsPage,
+): HTMLElement {
+  act(() => store.openBots("bot", botId, page));
+  return dialog(botName);
 }
 
 /** App settings is the only computers entry once the shell rows are gone. */
@@ -153,6 +159,19 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
     await user.click(within(sheet).getByRole("button", { name: "Open Project notes with Pip" }));
     expect(screen.queryByRole("dialog", { name: "Bots and sessions" })).toBeNull();
     expect(screen.getByRole("log", { name: "Project notes with Pip" })).toBeTruthy();
+
+    // Chat settings stay reachable from the chat sheet, not from App settings.
+    await user.click(screen.getByRole("button", { name: "Bots and sessions, Pip" }));
+    await user.click(
+      within(dialog("Bots and sessions")).getByRole("button", { name: /Chat settings/ }),
+    );
+    const chatSettings = dialog("Chat settings");
+    expect(within(chatSettings).getByLabelText("Chat name")).toHaveProperty(
+      "value",
+      "Project notes",
+    );
+    await user.click(within(chatSettings).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("shares theme, pin and model across a bot's sessions without changing other bots", async () => {
@@ -171,9 +190,7 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
     expect(screen.getByRole("button", { name: "Computer, MacBook Pro" })).toBeTruthy();
 
     // Theme updates live and is bot-scoped.
-    openLegacySettings(store);
-    await user.click(within(dialog("Settings")).getByRole("button", { name: /Theme/ }));
-    sheet = dialog("Settings");
+    sheet = openBotPage(store, "sunny", "Sunny", "identity");
     const honey = within(sheet).getByRole("radio", { name: "Honey" });
     await user.click(honey);
     expect(store.getState().bots.find((bot) => bot.id === "sunny")?.theme).toBe("honey");
@@ -182,10 +199,8 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
     await user.click(within(sheet).getByRole("button", { name: "Close" }));
 
     // Change Sunny's model.
-    openLegacySettings(store);
-    await user.click(within(dialog("Settings")).getByRole("button", { name: /Model/ }));
-    sheet = dialog("Settings");
-    expect(within(sheet).getByText("Demo only · no real credentials")).toBeTruthy();
+    sheet = openBotPage(store, "sunny", "Sunny", "model");
+    expect(within(sheet).getByLabelText("Connections for Sunny")).toBeTruthy();
     await user.click(within(sheet).getByRole("button", { name: "Use Custom OpenAI-compatible API for Sunny" }));
     expect(store.getState().bots.find((bot) => bot.id === "sunny")?.model).toBe("custom");
     await user.click(within(sheet).getByRole("button", { name: "Close" }));
@@ -193,9 +208,7 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
     // Back on Sunny's other session, the same pin/theme/model persist.
     await user.click(within(card(container, "Sunny")).getByRole("button", { name: "Open Tokyo flight with Sunny" }));
     expect(screen.getByRole("button", { name: "Computer, MacBook Pro" })).toBeTruthy();
-    openLegacySettings(store);
-    await user.click(within(dialog("Settings")).getByRole("button", { name: /Model/ }));
-    sheet = dialog("Settings");
+    sheet = openBotPage(store, "sunny", "Sunny", "model");
     expect(
       within(sheet).getByRole("button", { name: "Use Custom OpenAI-compatible API for Sunny" }).getAttribute("aria-pressed"),
     ).toBe("true");
@@ -205,9 +218,7 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
     await user.click(within(card(container, "Pip")).getByRole("button", { name: "Open Project notes with Pip" }));
     expect(screen.getByRole("button", { name: "Computer, Pip’s pick" })).toBeTruthy();
     expect(card(container, "Pip").style.getPropertyValue("--bot-accent")).toBe("#05CA47");
-    openLegacySettings(store);
-    await user.click(within(dialog("Settings")).getByRole("button", { name: /Model/ }));
-    sheet = dialog("Settings");
+    sheet = openBotPage(store, "pip", "Pip", "model");
     expect(
       within(sheet).getByRole("button", { name: "Use ChatGPT (Codex) for Pip" }).getAttribute("aria-pressed"),
     ).toBe("true");
@@ -424,16 +435,12 @@ describe("chat, activity, receipts and blocked sends", () => {
   it("blocked send preserves the draft, creates no memory or activity, and recovers after reconnect", async () => {
     const { user, store } = setup();
 
-    // Make Sunny use ChatGPT, then expire it via Settings → Model detail.
-    openLegacySettings(store);
-    await user.click(within(dialog("Settings")).getByRole("button", { name: /Model/ }));
-    let sheet = dialog("Settings");
-    expect(within(sheet).getByText("Cloudflare AI Gateway")).toBeTruthy();
-    expect(within(sheet).getByText("ChatGPT (Codex)")).toBeTruthy();
-    expect(within(sheet).getByText("Custom OpenAI-compatible API")).toBeTruthy();
-    expect(sheet.querySelectorAll("input, textarea")).toHaveLength(0);
+    // Make Sunny use ChatGPT, then expire it from the provider detail.
+    let sheet = openBotPage(store, "sunny", "Sunny", "model");
+    expect(within(sheet).getByLabelText("Connections for Sunny")).toBeTruthy();
     await user.click(within(sheet).getByRole("button", { name: "Use ChatGPT (Codex) for Sunny" }));
-    await user.click(within(sheet).getByRole("button", { name: /ChatGPT \(Codex\), Connected/ }));
+    act(() => store.openAppSettings("providers"));
+    await user.click(within(dialog("AI providers")).getByRole("button", { name: /ChatGPT \(Codex\)/ }));
     sheet = dialog("ChatGPT (Codex)");
     expect(sheet.querySelectorAll("input, textarea")).toHaveLength(0);
     await user.click(within(sheet).getByRole("button", { name: "Mark as expired" }));
@@ -460,8 +467,14 @@ describe("chat, activity, receipts and blocked sends", () => {
 
     // Open Model from the blocked notice, reconnect ChatGPT and resend explicitly.
     await user.click(within(alert).getByRole("button", { name: /Open Model/ }));
-    sheet = dialog("Settings");
-    await user.click(within(sheet).getByRole("button", { name: /ChatGPT \(Codex\), Expired/ }));
+    sheet = dialog("Sunny");
+    expect(
+      within(sheet).getByRole("button", { name: "Use ChatGPT (Codex) for Sunny" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    act(() => store.openAppSettings("providers"));
+    await user.click(
+      within(dialog("AI providers")).getByRole("button", { name: /^ChatGPT \(Codex\)/ }),
+    );
     sheet = dialog("ChatGPT (Codex)");
     await user.click(within(sheet).getByRole("button", { name: "Reconnect ChatGPT" }));
     sheet = dialog("ChatGPT (Codex)");
@@ -507,33 +520,23 @@ describe("settings, memory, computers and pairing views", () => {
     await user.click(screen.getByRole("button", { name: "Restore" }));
     expect(screen.getByText(/Remembered:/)).toBeTruthy();
 
-    openLegacySettings(store);
-    await user.click(within(dialog("Settings")).getByRole("button", { name: /Memory/ }));
-    let sheet = dialog("Settings");
+    const sheet = openBotPage(store, "sunny", "Sunny", "memory");
     expect(within(sheet).getByText("Prefer nonstop flights.")).toBeTruthy();
     expect(within(sheet).getByText("Home airport is San Francisco (SFO).")).toBeTruthy();
     expect(within(sheet).queryByText("Use Markdown for project notes.")).toBeNull();
-    expect(within(sheet).getByRole("switch", { name: /Automatic memory/ }).getAttribute("aria-checked")).toBe("true");
+    expect(within(sheet).getByRole("switch", { name: "Automatic memory" }).getAttribute("aria-checked")).toBe("true");
 
-    let memoryRow = within(sheet)
-      .getByText("Prefers window seats on evening flights")
-      .closest(".item") as HTMLElement;
-    await user.click(within(memoryRow).getByRole("button", { name: "Source" }));
-    expect(within(dialog("Source message")).getByText("I prefer window seats on evening flights.")).toBeTruthy();
-    await user.click(within(dialog("Source message")).getByRole("button", { name: "Back" }));
-    sheet = dialog("Settings");
-    memoryRow = within(sheet)
-      .getByText("Prefers window seats on evening flights")
-      .closest(".item") as HTMLElement;
+    const memoryRow = within(sheet)
+      .getByText("Prefer nonstop flights.")
+      .closest(".sharedMemoryRow") as HTMLElement;
     await user.click(within(memoryRow).getByRole("button", { name: "Edit" }));
-    const textarea = within(dialog("Edit memory")).getByLabelText("Memory text") as HTMLTextAreaElement;
+    const textarea = within(memoryRow).getByLabelText("Memory text") as HTMLTextAreaElement;
     await user.clear(textarea);
     await user.type(textarea, "Prefers aisle seats.");
-    await user.click(within(dialog("Edit memory")).getByRole("button", { name: "Save changes" }));
-    sheet = dialog("Settings");
+    await user.click(within(memoryRow).getByRole("button", { name: "Save" }));
     expect(within(sheet).getByText("Prefers aisle seats.")).toBeTruthy();
 
-    await user.click(within(sheet).getByRole("switch", { name: /Automatic memory/ }));
+    await user.click(within(sheet).getByRole("switch", { name: "Automatic memory" }));
     expect(store.getState().bots.find((bot) => bot.id === "sunny")?.autoMemory).toBe(false);
     await user.click(within(sheet).getByRole("button", { name: "Close" }));
     await user.type(screen.getByLabelText("Message"), "Remember that I like tea.");
@@ -545,9 +548,7 @@ describe("settings, memory, computers and pairing views", () => {
 
   it("covers theme swatches, model labels and cloud details without credential fields", async () => {
     const { container, user, store } = setup();
-    openLegacySettings(store);
-    await user.click(within(dialog("Settings")).getByRole("button", { name: /Theme/ }));
-    let sheet = dialog("Settings");
+    let sheet = openBotPage(store, "sunny", "Sunny", "identity");
     for (const label of ["Mint Deep", "Apricot", "Citron", "Honey", "Obsidian", "Blossom"]) {
       expect(within(sheet).getByRole("radio", { name: label })).toBeTruthy();
     }
@@ -561,10 +562,10 @@ describe("settings, memory, computers and pairing views", () => {
     expect(card(container, "Sunny").style.getPropertyValue("--bot-accent")).toBe("#FF5FA2");
     expect(store.getState().bots.find((bot) => bot.id === "sunny")?.theme).toBe("blossom");
 
-    // Open Gateway detail, check choices, no credential inputs.
-    await user.click(within(sheet).getByRole("button", { name: "Model" }));
-    sheet = dialog("Settings");
-    await user.click(within(sheet).getByRole("button", { name: /Cloudflare AI Gateway, Stored provider keys/ }));
+    // Open Gateway detail from App settings → AI providers, no credential inputs.
+    act(() => store.openAppSettings("providers"));
+    sheet = dialog("AI providers");
+    await user.click(within(sheet).getByRole("button", { name: /^Cloudflare AI Gateway/ }));
     let cloud = dialog("Cloudflare AI Gateway");
     expect(within(cloud).getByLabelText("Model ID")).toHaveProperty("value", "google/sample");
     expect(within(cloud).getByLabelText("Gateway ID")).toHaveProperty("value", "sample-main");
@@ -579,9 +580,12 @@ describe("settings, memory, computers and pairing views", () => {
     await user.click(within(cloud).getByRole("button", { name: "Back" }));
 
     // Custom API detail keeps its stored key hidden.
-    sheet = dialog("Settings");
+    sheet = openBotPage(store, "sunny", "Sunny", "model");
     await user.click(within(sheet).getByRole("button", { name: "Use Custom OpenAI-compatible API for Sunny" }));
-    await user.click(within(sheet).getByRole("button", { name: /Custom OpenAI-compatible API, Key stored/ }));
+    act(() => store.openAppSettings("providers"));
+    await user.click(
+      within(dialog("AI providers")).getByRole("button", { name: /^Custom OpenAI-compatible API/ }),
+    );
     cloud = dialog("Custom OpenAI-compatible API");
     expect(cloud.querySelectorAll("input, textarea")).toHaveLength(0);
     expect(within(cloud).getByText(/API key stored in Workers Secrets · hidden/)).toBeTruthy();
@@ -601,9 +605,10 @@ describe("settings, memory, computers and pairing views", () => {
     await user.click(within(cloud).getByRole("button", { name: "Back" }));
 
     // Local CLI delegation is separate from cloud connection choice.
-    sheet = dialog("Settings");
-    expect(within(sheet).getByText("Use a subscription")).toBeTruthy();
-    const delegate = within(sheet).getByRole("switch", { name: /Delegate to Codex/ });
+    sheet = dialog("AI providers");
+    act(() => store.openBots("bot", "sunny", "model"));
+    sheet = dialog("Sunny");
+    const delegate = within(sheet).getByRole("switch", { name: "Delegate to Codex" });
     await user.click(delegate);
     expect(store.getState().bots.find((bot) => bot.id === "sunny")?.delegateToCodex).toBe(true);
     expect(store.getState().bots.find((bot) => bot.id === "sunny")?.model).toBe("custom");
@@ -703,10 +708,9 @@ describe("static ChatGPT polish, model picker and copy controls", () => {
   it("shows the live Codex catalog error with Retry and polishes the device-code screen", async () => {
     const { user, store } = setup();
     const writeText = stubClipboard();
-    openLegacySettings(store);
-    await user.click(within(dialog("Settings")).getByRole("button", { name: /Model/ }));
+    act(() => store.openAppSettings("providers"));
     await user.click(
-      within(dialog("Settings")).getByRole("button", { name: /ChatGPT \(Codex\), Connected/ }),
+      within(dialog("AI providers")).getByRole("button", { name: /^ChatGPT \(Codex\)/ }),
     );
     let cloud = dialog("ChatGPT (Codex)");
     expect(cloud.textContent).not.toMatch(/legacy/i);

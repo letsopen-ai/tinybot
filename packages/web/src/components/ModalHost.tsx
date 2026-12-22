@@ -15,21 +15,11 @@ import {
   ChatGptSignInScreen,
   CloudScreen,
   CustomReplaceScreen,
-  MemoryEditScreen,
-  MemoryScreen,
-  MemorySourceScreen,
-  LimitsScreen,
-  ModelScreen,
-  SettingsScreen,
-  SoulScreen,
-  ThemeScreen,
 } from "./screens/SettingsScreens";
 import { CreateBotScreen, DevicesScreen, SessionScreen } from "./LiveScreens";
-import { ConnectorDetailScreen, ConnectorListScreen } from "./ConnectorScreens";
-import { RoutineEditScreen, RoutinesScreen } from "./screens/RoutinesScreens";
+import { ConnectorDetailScreen } from "./ConnectorScreens";
+import { RoutineEditScreen } from "./screens/RoutinesScreens";
 import { UsageScreen } from "./screens/UsageScreens";
-import { ExportScreen } from "./screens/ExportScreens";
-import { NotificationsScreen } from "./screens/NotificationsScreen";
 import { Icon } from "./Icon";
 import { BotsPanel } from "./BotsPanel";
 import { AppSettingsPanel, appSettingsItem } from "./AppSettingsPanel";
@@ -47,8 +37,6 @@ function titleForScreen(screen: Screen, state: AppState): string {
     }
     case "appSettings":
       return appSettingsItem(screen.page).label;
-    case "computers":
-      return "Computers";
     case "botComputers":
       return `Computers for ${getBot(state, screen.botId).name}`;
     case "machine":
@@ -57,16 +45,6 @@ function titleForScreen(screen: Screen, state: AppState): string {
       return "Machine notes";
     case "manageAccess":
       return "Manage agent access";
-    case "settings":
-    case "soul":
-    case "memory":
-    case "model":
-    case "theme":
-      return "Settings";
-    case "limits":
-      return "Limits";
-    case "connectors":
-      return "Connectors";
     case "connector":
       return (
         state.connectors?.find((connector) => connector.id === screen.connectorId)?.name ??
@@ -78,10 +56,6 @@ function titleForScreen(screen: Screen, state: AppState): string {
       return state.cloud.chatgpt.name;
     case "customReplace":
       return state.cloud.custom.name;
-    case "memorySource":
-      return "Source message";
-    case "memoryEdit":
-      return "Edit memory";
     case "pair":
       return "Add computer";
     case "approval":
@@ -92,16 +66,10 @@ function titleForScreen(screen: Screen, state: AppState): string {
       return "Chat settings";
     case "devices":
       return "Devices";
-    case "notifications":
-      return "Notifications";
-    case "routines":
-      return "Routines";
     case "routineEdit":
       return screen.routineId ? "Edit routine" : "New routine";
     case "usage":
       return "Usage";
-    case "export":
-      return "Export data";
     default:
       return "tinybots";
   }
@@ -117,8 +85,6 @@ function bodyForScreen(screen: Screen) {
       );
     case "appSettings":
       return <AppSettingsPanel page={screen.page} />;
-    case "computers":
-      return <ConnectionsScreen />;
     case "botComputers":
       return <ConnectionsScreen forBotId={screen.botId} />;
     case "machine":
@@ -127,20 +93,6 @@ function bodyForScreen(screen: Screen) {
       return <MachineNotesScreen machineId={screen.machineId} />;
     case "manageAccess":
       return <ManageAccessScreen machineId={screen.machineId} />;
-    case "settings":
-      return <SettingsScreen />;
-    case "soul":
-      return <SoulScreen />;
-    case "memory":
-      return <MemoryScreen />;
-    case "model":
-      return <ModelScreen />;
-    case "theme":
-      return <ThemeScreen />;
-    case "limits":
-      return <LimitsScreen />;
-    case "connectors":
-      return <ConnectorListScreen />;
     case "connector":
       return <ConnectorDetailScreen connectorId={screen.connectorId} />;
     case "cloud":
@@ -149,10 +101,6 @@ function bodyForScreen(screen: Screen) {
       return <ChatGptSignInScreen />;
     case "customReplace":
       return <CustomReplaceScreen />;
-    case "memorySource":
-      return <MemorySourceScreen memoryId={screen.memoryId} />;
-    case "memoryEdit":
-      return <MemoryEditScreen memoryId={screen.memoryId} />;
     case "pair":
       return <PairScreen />;
     case "approval":
@@ -163,16 +111,10 @@ function bodyForScreen(screen: Screen) {
       return <SessionScreen />;
     case "devices":
       return <DevicesScreen />;
-    case "notifications":
-      return <NotificationsScreen />;
-    case "routines":
-      return <RoutinesScreen botId={screen.botId} />;
     case "routineEdit":
       return <RoutineEditScreen botId={screen.botId} routineId={screen.routineId} />;
     case "usage":
       return <UsageScreen />;
-    case "export":
-      return <ExportScreen />;
     default:
       return null;
   }
@@ -186,7 +128,7 @@ export function ModalHost() {
   const showBack = state.modalStack.length > 1;
   const isCloudDetail =
     screen.name === "cloud" || screen.name === "chatgptSignIn" || screen.name === "customReplace";
-  const isLineup = screen.name === "createBot" || screen.name === "theme";
+  const isLineup = screen.name === "createBot";
   const isSettingsPanel =
     screen.name === "appSettings" || (screen.name === "bots" && "view" in screen);
 

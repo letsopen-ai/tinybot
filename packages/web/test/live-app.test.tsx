@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import App from "../src/App";
 import { REPLY_ACTION } from "../src/lib/json-render";
+import type { BotSettingsPage } from "../src/lib/api";
 import { createAppStore, type AppStore } from "../src/lib/store";
 import { FakeLiveServer } from "./fake-live";
 
@@ -71,9 +72,15 @@ function dialog(name: string | RegExp): HTMLElement {
   return screen.getByRole("dialog", { name });
 }
 
-/** Legacy bot settings route, still mounted until the Bots panel content lands. */
-function openLegacySettings(store: AppStore): void {
-  act(() => store.openRoot({ name: "settings" }));
+/** One page inside the Bots panel; the sheet is titled with the bot name. */
+function openBotPage(
+  store: AppStore,
+  botId: string,
+  botName: string,
+  page: BotSettingsPage,
+): HTMLElement {
+  act(() => store.openBots("bot", botId, page));
+  return dialog(botName);
 }
 
 /** Open an App settings page from the sidebar entry. */
@@ -240,9 +247,8 @@ describe("live app: memory, model, devices and computers", () => {
     const hidden = renderLive(hiddenServer);
     await waitReady();
     await waitFor(() => expect(hidden.store.getState().memoriesAvailable).toBe(false));
-    act(() => hidden.store.openRoot({ name: "settings" }));
-    let sheet = dialog("Settings");
-    expect(within(sheet).queryByRole("button", { name: /Memory/ })).toBeNull();
+    let sheet = openBotPage(hidden.store, "bot_1", "Sunny", "memory");
+    expect(within(sheet).getByText("Memory is not available on this server yet.")).toBeTruthy();
     hidden.unmount();
 
     const { server } = serverWithBot();
@@ -258,14 +264,11 @@ describe("live app: memory, model, devices and computers", () => {
     });
     const { user, store } = renderLive(server);
     await waitReady();
-    openLegacySettings(store);
-    sheet = dialog("Settings");
-    await user.click(within(sheet).getByRole("button", { name: /Memory/ }));
-    sheet = dialog("Settings");
-    await screen.findByText("Prefers nonstop flights.");
-    await user.type(screen.getByLabelText("New memory text"), "Prefers aisle seats.");
-    await user.click(screen.getByRole("button", { name: "Save memory" }));
-    await screen.findByText("Memory saved.");
+    sheet = openBotPage(store, "bot_1", "Sunny", "memory");
+    await within(sheet).findByText("Prefers nonstop flights.");
+    await user.type(within(sheet).getByLabelText("New memory"), "Prefers aisle seats.");
+    await user.click(within(sheet).getByRole("button", { name: "Save memory" }));
+    await within(sheet).findByText("Memory saved.");
     expect(server.calls.some((call) => call.method === "createMemory")).toBe(true);
     await user.click(within(sheet).getByRole("button", { name: "Close" }));
 
@@ -347,10 +350,7 @@ describe("live app: memory, model, devices and computers", () => {
     );
     const { user, store } = renderLive(server);
     await waitReady();
-    openLegacySettings(store);
-    let sheet = dialog("Settings");
-    await user.click(within(sheet).getByRole("button", { name: /Soul/ }));
-    sheet = dialog("Settings");
+    let sheet = openBotPage(store, "bot_1", "Sunny", "identity");
     const soulEditor = within(sheet).getByLabelText("Soul instructions") as HTMLTextAreaElement;
     expect(soulEditor.value).toBe("You are Sunny, a helpful personal assistant.");
     await user.clear(soulEditor);
@@ -358,8 +358,8 @@ describe("live app: memory, model, devices and computers", () => {
     const personality = within(sheet).getByLabelText("Bot personality");
     await user.clear(personality);
     await user.type(personality, "Calm and organised");
-    await user.click(within(sheet).getByRole("button", { name: "Save soul" }));
-    await within(sheet).findByText("Soul saved.");
+    await user.click(within(sheet).getByRole("button", { name: "Save changes" }));
+    await within(sheet).findByText("Identity saved.");
     const patch = server.calls.filter((call) => call.method === "updateBot").at(-1)!;
     expect(patch.args[1]).toMatchObject({
       personality: "Calm and organised",
@@ -367,8 +367,8 @@ describe("live app: memory, model, devices and computers", () => {
     });
     expect(store.getState().bots[0]?.soul).toBe("You are Sunny, a calm travel planner.");
 
-    await user.click(within(sheet).getByRole("button", { name: /Memory/ }));
-    sheet = dialog("Settings");
+    act(() => store.expandBotsBot("bot_1", "memory"));
+    sheet = dialog("Sunny");
     await within(sheet).findByText("Memories for Sunny");
     expect(within(sheet).getByText("Shared with all bots", { selector: "h3" })).toBeTruthy();
     expect(within(sheet).getByText("Sunny remembers window seats.")).toBeTruthy();
@@ -380,9 +380,7 @@ describe("live app: memory, model, devices and computers", () => {
     const { server } = serverWithBot();
     const { user, store } = renderLive(server);
     await waitReady();
-    openLegacySettings(store);
-    const sheet = dialog("Settings");
-    await user.click(within(sheet).getByRole("button", { name: /Soul/ }));
+    const sheet = openBotPage(store, "bot_1", "Sunny", "identity");
     const soulEditor = within(sheet).getByLabelText("Soul instructions") as HTMLTextAreaElement;
     fireEvent.change(soulEditor, { target: { value: "😀".repeat(4001) } });
     expect([...soulEditor.value].length).toBe(4000);
@@ -397,13 +395,11 @@ describe("live app: memory, model, devices and computers", () => {
     const { server } = serverWithBot();
     const { user, store } = renderLive(server);
     await waitReady();
-    openLegacySettings(store);
-    let sheet = dialog("Settings");
-    await user.click(within(sheet).getByRole("button", { name: /Model/ }));
-    sheet = dialog("Settings");
-    expect(within(sheet).queryByText("Demo only · no real credentials")).toBeNull();
-    expect(within(sheet).queryByText("Use a subscription")).toBeNull();
-    await user.click(within(sheet).getByRole("button", { name: /Custom OpenAI-compatible API, Not configured/ }));
+    let sheet = openBotPage(store, "bot_1", "Sunny", "model");
+    expect(within(sheet).getByLabelText("Connections for Sunny")).toBeTruthy();
+    act(() => store.openAppSettings("providers"));
+    sheet = dialog("AI providers");
+    await user.click(within(sheet).getByRole("button", { name: /^Custom OpenAI-compatible API/ }));
     let cloud = dialog("Custom OpenAI-compatible API");
     expect(cloud.textContent).toContain("CUSTOM_API_KEY");
     expect(cloud.textContent).toContain("Worker secret");
@@ -415,8 +411,8 @@ describe("live app: memory, model, devices and computers", () => {
     expect(server.connections[2]?.status).toBe("key_stored");
     await user.click(within(cloud).getByRole("button", { name: "Back" }));
 
-    sheet = dialog("Settings");
-    await user.click(within(sheet).getByRole("button", { name: "ChatGPT (Codex), Not configured" }));
+    sheet = dialog("AI providers");
+    await user.click(within(sheet).getByRole("button", { name: /^ChatGPT \(Codex\)/ }));
     cloud = dialog("ChatGPT (Codex)");
     expect(within(cloud).queryByLabelText("ChatGPT access token")).toBeNull();
     expect(within(cloud).queryByLabelText("ChatGPT refresh token")).toBeNull();

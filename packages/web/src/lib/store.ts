@@ -125,7 +125,6 @@ export interface AppActions {
   replaceScreen(screen: Screen): void;
   backScreen(): void;
   closeModal(): void;
-  openSettingsSection(section: "soul" | "memory" | "model" | "theme", root?: boolean): void;
   openBotComputers(botId?: string): void;
   openMachineFromComputers(machineId: string): void;
   openMachineFromBot(botId: string, machineId: string): void;
@@ -1027,26 +1026,6 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
       });
     },
 
-    openSettingsSection(section, root = false) {
-      setState((draft) => {
-        if (root) {
-          draft.modalStack = [{ name: "settings" }, { name: section }];
-          draft.modalNotice = "";
-          return;
-        }
-        const top = draft.modalStack.at(-1);
-        if (
-          top &&
-          (top.name === "soul" || top.name === "memory" || top.name === "model" || top.name === "theme")
-        ) {
-          draft.modalStack = [...draft.modalStack.slice(0, -1), { name: section }];
-        } else {
-          draft.modalStack = [...draft.modalStack, { name: section }];
-        }
-        draft.modalNotice = "";
-      });
-    },
-
     openBotComputers(botId) {
       setState((draft) => {
         const targetId = botId ?? draft.activeBotId;
@@ -1059,12 +1038,9 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
 
     openMachineFromComputers(machineId) {
       setState((draft) => {
-        const top = draft.modalStack.at(-1);
-        if (top?.name === "computers") {
-          draft.modalStack = [...draft.modalStack, { name: "machine", machineId }];
-        } else {
-          draft.modalStack = [{ name: "computers" }, { name: "machine", machineId }];
-        }
+        // The machine detail sits on top of App settings → Computers, so Back
+        // returns to the computer list it was opened from.
+        draft.modalStack = [...draft.modalStack, { name: "machine", machineId }];
         draft.modalNotice = "";
       });
     },
