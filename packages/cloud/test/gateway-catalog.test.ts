@@ -94,23 +94,28 @@ function scriptedFetch(handler: (call: Call) => Response | Promise<Response>) {
   return { calls, fetchImpl };
 }
 
+// The binding/search row uses a database UUID for `id` and the wire model ID
+// (`@cf/...`) for `name`, and native property IDs such as context_window,
+// function_calling and vision.
 const RECOMMENDED_BINDING_MODEL = {
-  id: API_RECOMMENDED_GATEWAY_MODEL,
-  name: "DeepSeek V4.1 Flash 1214",
+  id: "c1f2a3b4-5d6e-4f70-8192-a3b4c5d6e7f8",
+  name: API_RECOMMENDED_GATEWAY_MODEL,
   description: "DeepSeek chat model.",
   task: { id: "text-generation", name: "Text Generation", description: "Chat" },
-  tags: ["text-generation", "tools", "vision"],
+  tags: ["text-generation"],
   properties: [
     { property_id: "context_window", value: "1000000" },
-    { property_id: "max_output_tokens", value: "384000" },
-    { property_id: "input_modalities", value: "text,image" },
-    { property_id: "supports_tools", value: "true" },
+    { property_id: "function_calling", value: "true" },
+    { property_id: "vision", value: "true" },
+    { property_id: "reasoning", value: "true" },
+    { property_id: "price", value: "0.10" },
+    { property_id: "async_queue", value: "true" },
   ],
 };
 
 const LLAMA_BINDING_MODEL = {
-  id: "@cf/meta/llama-3.3-70b-instruct",
-  name: "Llama 3.3 70B Instruct",
+  id: "d2e3f4a5-6b7c-4d8e-9f01-b2c3d4e5f6a7",
+  name: "@cf/meta/llama-3.3-70b-instruct",
   description: "Text generation model.",
   task: { id: "text-generation", name: "Text Generation", description: "Chat" },
   tags: ["text-generation"],
@@ -206,15 +211,15 @@ describe("Cloudflare AI Gateway live model catalog", () => {
           RECOMMENDED_BINDING_MODEL,
           LLAMA_BINDING_MODEL,
           {
-            id: "@cf/black-forest-labs/flux-1-schnell",
-            name: "Flux 1 Schnell",
+            id: "e3f4a5b6-7c8d-4e9f-a012-c3d4e5f6a7b8",
+            name: "@cf/black-forest-labs/flux-1-schnell",
             task: { id: "text-to-image", name: "Text-to-Image", description: "Image" },
             tags: ["text-to-image"],
             properties: [],
           },
           {
-            id: "@cf/baai/bge-base-en-v1.5",
-            name: "BGE Base",
+            id: "f4a5b6c7-8d9e-4fa0-b123-d4e5f6a7b8c9",
+            name: "@cf/baai/bge-base-en-v1.5",
             task: { id: "text-embeddings", name: "Text Embeddings", description: "Embed" },
             tags: ["text-embeddings"],
             properties: [],
@@ -224,11 +229,14 @@ describe("Cloudflare AI Gateway live model catalog", () => {
       if (call.page === 2) {
         return [
           {
-            id: "@cf/openai/gpt-oss-120b",
-            name: "GPT OSS 120B",
+            id: "a5b6c7d8-9e0f-4a1b-c234-e5f6a7b8c9d0",
+            name: "@cf/openai/gpt-oss-120b",
             task: { id: "text-generation", name: "Text Generation", description: "Chat" },
-            tags: ["text-generation", "tools"],
-            properties: [{ property_id: "context_window", value: "131072" }],
+            tags: ["text-generation"],
+            properties: [
+              { property_id: "context_window", value: "131072" },
+              { property_id: "function_calling", value: "true" },
+            ],
           },
         ];
       }
@@ -268,11 +276,20 @@ describe("Cloudflare AI Gateway live model catalog", () => {
     const recommended = body.models.find((model) => model.id === API_RECOMMENDED_GATEWAY_MODEL)!;
     expect(recommended).toMatchObject({
       source: "workers_ai",
+      provider: "DeepSeek",
       recommended: true,
       contextWindow: 1000000,
-      maxTokens: 384000,
       supportsTools: true,
+      reasoning: true,
       input: ["text", "image"],
+    });
+    // The UUID `id` must never leak into the picker; only the wire name does.
+    expect(ids.some((id) => id === RECOMMENDED_BINDING_MODEL.id)).toBe(false);
+    expect(recommended.maxTokens).toBeUndefined();
+    expect(body.models.find((model) => model.id === "@cf/openai/gpt-oss-120b")).toMatchObject({
+      source: "workers_ai",
+      provider: "openai",
+      supportsTools: true,
     });
     expect(body.models.find((model) => model.id === "openai/gpt-6.2-sol")).toMatchObject({
       provider: "OpenAI",
@@ -282,6 +299,7 @@ describe("Cloudflare AI Gateway live model catalog", () => {
     expect(body.models.find((model) => model.id === "@cf/meta/llama-3.3-70b-instruct")).toMatchObject({
       source: "workers_ai",
       supportsTools: false,
+      reasoning: false,
     });
     // Workers AI entries sort before third-party catalog entries.
     const lastWorkersIndex = Math.max(
@@ -311,11 +329,11 @@ describe("Cloudflare AI Gateway live model catalog", () => {
       withAi(
         aiBinding(() => [
           {
-            id: "@cf/meta/llama-3.3-70b-instruct",
-            name: "Llama 3.3 70B Instruct",
+            id: "b6c7d8e9-0f1a-4b2c-d345-f6a7b8c9d0e1",
+            name: "@cf/meta/llama-3.3-70b-instruct",
             task: { id: "text-generation", name: "Text Generation", description: "Chat" },
             tags: ["text-generation"],
-            properties: [],
+            properties: [{ property_id: "vision", value: "true" }],
           },
         ]),
       ),
@@ -373,6 +391,24 @@ describe("Cloudflare AI Gateway live model catalog", () => {
       code: "gateway_catalog_unavailable",
       status: 502,
       message: expect.stringMatching(/did not respond in time/i),
+    });
+    expect(Date.now() - startedAt).toBeLessThan(2000);
+  });
+
+  it("times out a stalled AI binding call with the same budget as the public catalog", async () => {
+    setGatewayCatalogFetchForTests(
+      (async () => docsResponse()) as typeof fetch,
+    );
+    const stalled = aiBinding(
+      () => new Promise<readonly unknown[]>(() => undefined),
+    );
+    const startedAt = Date.now();
+    await expect(
+      getGatewayModelCatalog(withAi(stalled), { timeoutMs: 30 }),
+    ).rejects.toMatchObject({
+      code: "gateway_catalog_unavailable",
+      status: 502,
+      message: expect.stringMatching(/did not respond in time.*Workers AI model list/i),
     });
     expect(Date.now() - startedAt).toBeLessThan(2000);
   });

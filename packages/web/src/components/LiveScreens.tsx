@@ -213,15 +213,25 @@ function CreateBotForm({ onDone }: { onDone?: () => void }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
+  // The capability can arrive after the form mounts (connections load during
+  // boot) or change on refresh, so never submit the unavailable gateway.
+  useEffect(() => {
+    if (!gatewayAvailable && connectionId === "gateway") {
+      setConnectionId("chatgpt");
+    }
+  }, [gatewayAvailable, connectionId]);
+
   function submit(): void {
     const cleaned = name.trim();
     if (!cleaned) {
       setError("Give your bot a name.");
       return;
     }
+    const chosen = connectionId === "gateway" && !gatewayAvailable ? "chatgpt" : connectionId;
     setError("");
     setBusy(true);
-    store.createBot({ name: cleaned, theme, connectionId });
+    if (chosen !== connectionId) setConnectionId(chosen);
+    store.createBot({ name: cleaned, theme, connectionId: chosen });
     // The store closes the modal and opens the new chat; onboarding leaves this form.
     window.setTimeout(() => setBusy(false), 400);
     onDone?.();
@@ -1567,6 +1577,9 @@ export function LiveCloudScreen({ connectionId }: { connectionId: CloudConnectio
   const gatewayUnavailable =
     connectionId === "gateway" && state.aiGateway?.available === false;
   const usable = isUsable(connection) && !gatewayUnavailable;
+  const headerStatus = gatewayUnavailable
+    ? "Unavailable · AI binding not configured"
+    : statusOf(connection);
 
   return (
     <>
@@ -1576,14 +1589,14 @@ export function LiveCloudScreen({ connectionId }: { connectionId: CloudConnectio
           size={40}
         />
         <span className="grow">
-          <b>{statusOf(connection)}</b>
+          <b>{headerStatus}</b>
           <small>
             {users.length
               ? `Selected for ${users.join(" and ")}`
               : "No bot uses this connection"}
           </small>
         </span>
-        {selected ? tick(true) : null}
+        {selected && !gatewayUnavailable ? tick(true) : null}
       </div>
 
       {connectionId === "gateway" ? <GatewayBodyLive connection={connection} /> : null}

@@ -416,6 +416,8 @@ describe("live provider settings screens", () => {
     expect(within(cloud).getByRole("status").textContent).toMatch(
       /needs the Worker AI binding/,
     );
+    expect(within(cloud).getByText("Unavailable · AI binding not configured")).toBeTruthy();
+    expect(within(cloud).queryByText("Ready")).toBeNull();
     expect(within(cloud).queryByLabelText("Gateway ID")).toBeNull();
     expect(within(cloud).queryByLabelText("Model ID")).toBeNull();
     expect(within(cloud).queryByRole("button", { name: "Save gateway" })).toBeNull();

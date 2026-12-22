@@ -213,6 +213,7 @@ export function GatewayCatalogFields({
                   !isSavedPlaceholder && model.source === "catalog" ? "AI Gateway catalog" : null,
                   !isSavedPlaceholder ? formatContext(model.contextWindow) : null,
                   !isSavedPlaceholder && model.supportsTools ? "tools" : null,
+                  !isSavedPlaceholder && model.reasoning ? "reasoning" : null,
                   !isSavedPlaceholder && model.input?.includes("image") ? "vision" : null,
                 ].filter(Boolean);
                 return (

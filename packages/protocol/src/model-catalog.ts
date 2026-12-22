@@ -60,6 +60,8 @@ export interface ApiGatewayModel {
   maxTokens?: number;
   input?: ApiProviderModelInput[];
   supportsTools?: boolean;
+  /** True when the live model metadata advertises reasoning support. */
+  reasoning?: boolean;
 }
 
 export interface ApiGatewayModelCatalog {

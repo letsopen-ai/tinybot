@@ -143,12 +143,40 @@ function propertiesRecord(value: unknown): Record<string, unknown> {
   return flattened;
 }
 
-function inputModalities(values: readonly string[]): ApiProviderModelInput[] {
+function isTruthy(value: unknown): boolean {
+  if (value === true) return true;
+  if (typeof value === "string") return value.trim().toLowerCase() === "true";
+  return false;
+}
+
+function inputModalities(
+  values: readonly string[],
+  hasVision = false,
+): ApiProviderModelInput[] {
   const input: ApiProviderModelInput[] = ["text"];
-  if (values.some((value) => value.startsWith("image") || value.includes("vision"))) {
+  if (hasVision || values.some((value) => value.startsWith("image") || value.includes("vision"))) {
     input.push("image");
   }
   return input;
+}
+
+async function withCatalogTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  message: string,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(new GatewayCatalogError("gateway_catalog_unavailable", message)),
+      timeoutMs,
+    );
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 function looksLikeNonChatModel(id: string, name: string): boolean {
@@ -279,7 +307,9 @@ export function parseCloudflareModelCatalogMarkdown(markdown: string): ApiGatewa
 function normalizeWorkersAiModel(
   item: Record<string, unknown>,
 ): ApiGatewayModel | null {
-  const rawId = nonEmptyString(item.id) ?? nonEmptyString(item.name);
+  // The binding/search row uses a database UUID for `id` and the wire model
+  // ID (`@cf/...`) for `name`. Saved model IDs and dedupe must use the name.
+  const rawId = nonEmptyString(item.name) ?? nonEmptyString(item.id);
   if (!rawId) return null;
   const id = rawId;
   const name = nonEmptyString(item.name) ?? id;
@@ -297,17 +327,11 @@ function normalizeWorkersAiModel(
   const architecture = asRecord(item.architecture);
   const modalities = asRecord(item.modalities);
   const outputs = stringArray(
-    architecture?.output_modalities ??
-      item.output_modalities ??
-      modalities?.output ??
-      properties.output_modalities,
+    architecture?.output_modalities ?? item.output_modalities ?? modalities?.output,
   );
   if (outputs.length > 0 && !outputs.every((value) => value === "text")) return null;
   const inputs = stringArray(
-    architecture?.input_modalities ??
-      item.input_modalities ??
-      modalities?.input ??
-      properties.input_modalities,
+    architecture?.input_modalities ?? item.input_modalities ?? modalities?.input,
   );
   if (inputs.length > 0 && !inputs.includes("text")) return null;
   if (looksLikeNonChatModel(id, `${name} ${tagHaystack}`)) return null;
@@ -324,14 +348,13 @@ function normalizeWorkersAiModel(
     positiveNumber(topProvider?.max_completion_tokens) ??
     positiveNumber(item.max_output_tokens) ??
     positiveNumber(item.max_output_length) ??
-    positiveNumber(limit?.output) ??
-    positiveNumber(properties.max_output_tokens);
+    positiveNumber(limit?.output);
   const parameters = stringArray(item.supported_parameters);
   const features = stringArray(item.supported_features ?? item.tags);
   const tools = asRecord(asRecord(item.capabilities)?.tools);
-  const propertyTools = nonEmptyString(properties.supports_tools);
   const supportsTools =
     parameters.includes("tools") ||
+    isTruthy(properties.function_calling) ||
     features.some(
       (feature) =>
         feature === "tools" ||
@@ -340,8 +363,9 @@ function normalizeWorkersAiModel(
         feature === "tool-use",
     ) ||
     tools?.supported === true ||
-    item.supports_tools === true ||
-    propertyTools === "true";
+    item.supports_tools === true;
+  const hasVision = isTruthy(properties.vision);
+  const reasoning = isTruthy(properties.reasoning);
   const provider =
     nonEmptyString(item.provider) ??
     (id.startsWith("@cf/") ? id.split("/")[1] ?? "Workers AI" : id.split("/")[0] ?? "Cloudflare");
@@ -354,31 +378,39 @@ function normalizeWorkersAiModel(
     recommended: id === API_RECOMMENDED_GATEWAY_MODEL,
     ...(contextWindow !== undefined ? { contextWindow } : {}),
     ...(maxTokens !== undefined ? { maxTokens } : {}),
-    input: inputModalities(inputs),
+    input: inputModalities(inputs, hasVision),
     supportsTools,
+    reasoning,
   };
 }
 
 /**
  * Lists the Workers AI text-generation models through the AI binding. There is
  * no API token: `env.AI.models()` returns the models available to this
- * account. Pagination stops on an empty/short page or when a page adds
- * nothing new.
+ * account. Pagination stops on an empty page or when a page adds nothing new.
  */
 async function fetchWorkersAiModels(
   binding: AiModelsBinding,
+  options: GatewayCatalogOptions,
 ): Promise<ApiGatewayModel[]> {
   const models: ApiGatewayModel[] = [];
   const seenRaw = new Set<string>();
   for (let page = 1; page <= WORKERS_AI_MAX_PAGES; page += 1) {
     let rawPage: unknown;
     try {
-      rawPage = await binding.models({
-        task: WORKERS_AI_TASK,
-        page,
-        per_page: WORKERS_AI_PER_PAGE,
-      });
-    } catch {
+      rawPage = await withCatalogTimeout(
+        Promise.resolve(
+          binding.models({
+            task: WORKERS_AI_TASK,
+            page,
+            per_page: WORKERS_AI_PER_PAGE,
+          }),
+        ),
+        options.timeoutMs ?? CATALOG_TIMEOUT_MS,
+        "Cloudflare did not respond in time while loading the Workers AI model list. Try again.",
+      );
+    } catch (error) {
+      if (error instanceof GatewayCatalogError) throw error;
       throw new GatewayCatalogError(
         "gateway_catalog_unavailable",
         "Cloudflare could not load the Workers AI model list from the AI binding. Try again.",
@@ -396,8 +428,8 @@ async function fetchWorkersAiModels(
       const rawModel = asRecord(entry);
       if (!rawModel) continue;
       const key =
-        nonEmptyString(rawModel.id) ??
         nonEmptyString(rawModel.name) ??
+        nonEmptyString(rawModel.id) ??
         JSON.stringify(rawModel);
       if (seenRaw.has(key)) continue;
       seenRaw.add(key);
@@ -472,6 +504,7 @@ function mergeModels(
         : {}),
       input: model.input ?? existing.input,
       supportsTools: model.supportsTools ?? existing.supportsTools,
+      reasoning: model.reasoning ?? existing.reasoning,
     });
   }
   const list = [...byId.values()];
@@ -501,7 +534,7 @@ export async function getGatewayModelCatalog(
   if (!binding) throw aiBindingNotConfiguredError();
   const [catalogModels, workersAiModels] = await Promise.all([
     fetchCatalogModels(options),
-    fetchWorkersAiModels(binding),
+    fetchWorkersAiModels(binding, options),
   ]);
   const models = mergeModels(catalogModels, workersAiModels);
   if (models.length === 0) {
