@@ -1,41 +1,13 @@
 import { type CSSProperties, type RefObject, useEffect, useRef } from "react";
 import { useAppState, useAppStore } from "@/lib/AppContext";
-import type { Bot, BotSettingsPage, BotsView, MemoryItem } from "@/lib/api";
-import { modelLabelForBot } from "@/lib/api";
+import type { Bot, BotSettingsPage, BotsView } from "@/lib/api";
 import { avatarForTheme, getBotTheme, onAccentForTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { botStatus } from "./BotBits";
-import { ChromeIcon, type ChromeIconName } from "./Art";
+import { ChromeIcon } from "./Art";
 import { Icon } from "./Icon";
-
-export const BOT_SETTINGS_PAGES: ReadonlyArray<{
-  page: BotSettingsPage;
-  label: string;
-  icon: ChromeIconName;
-}> = [
-  { page: "identity", label: "Identity", icon: "chat" },
-  { page: "model", label: "Model", icon: "model" },
-  { page: "memory", label: "Memory", icon: "memory" },
-  { page: "access", label: "Access", icon: "permissions" },
-  { page: "routines", label: "Routines", icon: "routines" },
-  { page: "limits", label: "Run limits", icon: "usage" },
-];
-
-export function botSettingsPageLabel(page: BotSettingsPage): string {
-  return BOT_SETTINGS_PAGES.find((item) => item.page === page)?.label ?? "Identity";
-}
-
-/** Shared memory keeps the legacy `ownerBotId: null` global scope. */
-export function isSharedMemory(memory: MemoryItem): boolean {
-  return (
-    !memory.deleted &&
-    (memory.scope === "global" || (memory.scope !== "bot" && memory.ownerBotId === null))
-  );
-}
-
-function sharedMemoryCount(memories: MemoryItem[]): number {
-  return memories.filter(isSharedMemory).length;
-}
+import { BOT_SETTINGS_PAGES, BotPage } from "./bots/BotPages";
+import { SharedMemoryScreen, sharedMemoryCount } from "./bots/SharedMemoryScreen";
 
 function themeStyle(bot: Bot): CSSProperties {
   const theme = getBotTheme(bot.theme);
@@ -141,72 +113,6 @@ function BotsOverview() {
   );
 }
 
-function SharedMemory() {
-  const state = useAppState();
-  const shared = state.memories.filter(isSharedMemory);
-  return (
-    <section className="botsPage" aria-label="Shared memory">
-      <h3>Shared memory</h3>
-      {shared.length === 0 ? (
-        <p className="botsEmpty">Nothing shared yet.</p>
-      ) : (
-        <ul className="botsMemoryList" aria-label="Shared memories">
-          {shared.map((memory) => (
-            <li key={memory.id}>{memory.text}</li>
-          ))}
-        </ul>
-      )}
-    </section>
-  );
-}
-
-function BotPage({ bot, page }: { bot: Bot; page: BotSettingsPage }) {
-  const state = useAppState();
-  const label = botSettingsPageLabel(page);
-  const memories = state.memories.filter(
-    (memory) => !isSharedMemory(memory) && memory.ownerBotId === bot.id,
-  );
-  const routines = (state.routines ?? []).filter((routine) => routine.botId === bot.id);
-  const computers = state.machines.filter(
-    (machine) => machine.botAccess === null || machine.botAccess.includes(bot.id),
-  );
-  const rows: Array<[string, string]> = [];
-  if (page === "identity") rows.push(["Role", bot.role], ["Theme", getBotTheme(bot.theme).label]);
-  if (page === "model") rows.push(["Model", modelLabelForBot(bot, state.cloud)]);
-  if (page === "memory") rows.push(["Saved", String(memories.length)]);
-  if (page === "access") rows.push(["Computers", String(computers.length)]);
-  if (page === "routines") {
-    const active = routines.filter((routine) => routine.enabled).length;
-    rows.push(["Routines", String(routines.length)], ["Active", String(active)]);
-  }
-  if (page === "limits") {
-    rows.push(
-      ["Turns", bot.maxTurns ? String(bot.maxTurns) : "Default"],
-      ["Tokens", bot.runTokenLimit ? String(bot.runTokenLimit) : "Default"],
-      ["Cost", bot.runMoneyLimitUsd ? `$${bot.runMoneyLimitUsd}` : "Default"],
-    );
-  }
-  return (
-    <section className="botsPage" aria-label={`${bot.name} ${label}`} data-testid="bot-page">
-      <div className="botsPageHead">
-        <img src={avatarForTheme(bot.theme)} alt="" />
-        <div>
-          <b>{bot.name}</b>
-          <h3>{label}</h3>
-        </div>
-      </div>
-      <dl className="botsPageRows">
-        {rows.map(([name, value]) => (
-          <div key={name}>
-            <dt>{name}</dt>
-            <dd>{value}</dd>
-          </div>
-        ))}
-      </dl>
-    </section>
-  );
-}
-
 export function BotsPanel({
   view,
   botId,
@@ -261,11 +167,11 @@ export function BotsPanel({
           ))}
         </div>
       </div>
-      <div className="botsContent">
+      <div className="botsContent" style={expanded ? themeStyle(expanded) : undefined}>
         {expanded ? (
           <BotPage bot={expanded} page={activePage} />
         ) : view === "shared" ? (
-          <SharedMemory />
+          <SharedMemoryScreen />
         ) : (
           <BotsOverview />
         )}

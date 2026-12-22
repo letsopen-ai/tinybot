@@ -176,6 +176,8 @@ export interface AppActions {
     text: string;
     kind: "preference" | "fact" | "convention";
     scope: "bot" | "global";
+    /** Owner bot for a private memory; defaults to the active chat bot. */
+    botId?: string;
   }): string | null | Promise<string | null>;
   saveGatewayConnection(gatewayId: string, modelId: string): Promise<string> | string;
   saveChatGptConnection(input: {
