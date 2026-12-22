@@ -1287,11 +1287,13 @@ export function createApp(options = {}) {
       setMessage($("pairMessage"), "", "");
       void withBusy(
         async () => {
+          const link = $("pairingLink").value.trim();
           const updated = await call("pair", {
-            hubAddress: $("hubAddress").value,
-            code: $("pairingCode").value,
+            hubAddress: link || $("hubAddress").value,
+            code: link ? "" : $("pairingCode").value,
           });
           applyState(updated);
+          $("pairingLink").value = "";
           $("pairingCode").value = "";
           showStatusMessage("Paired. tinybots is connecting now.");
         },

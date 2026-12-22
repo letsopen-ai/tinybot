@@ -1017,6 +1017,24 @@ h3 {
   margin-top: 12px;
 }
 
+.pairFallback {
+  border-radius: 12px;
+  background: var(--frost);
+  padding: 9px 11px;
+}
+.pairFallback summary {
+  cursor: pointer;
+  color: var(--sub);
+  font-size: 12px;
+  font-weight: 750;
+}
+.pairFallback[open] summary {
+  margin-bottom: 8px;
+}
+.pairFallback .field + .field {
+  margin-top: 8px;
+}
+
 .field {
   display: flex;
   flex-direction: column;

@@ -26,7 +26,10 @@ use crate::executors::{AppExecutor, LocalExecutor};
 use crate::hub_open::{UrlOpener, safe_hub_url, system_url_opener};
 use crate::identity::{KeyStore, NodeIdentity, system_key_store};
 use crate::notify::{ActivityNotifier, Notifier, system_notifier};
-use crate::pairing::{PairingError, PairingManager, read_credentials_file};
+use crate::pairing::{
+    PairingError, PairingManager, is_valid_pairing_code, normalize_pairing_code,
+    read_credentials_file,
+};
 use crate::permissions::engine::default_home_dir;
 use crate::permissions::settings::{
     Settings, SettingsWriteError, ensure_settings_at_startup, load_settings, write_settings_atomic,
@@ -558,11 +561,7 @@ impl DesktopApp {
                 "This computer is already paired. Unpair it first to pair again.".to_string(),
             );
         }
-        let base_url = normalize_hub_address(hub_address)?;
-        let code = normalize_pairing_code(code);
-        if code.is_empty() {
-            return Err("Enter the pairing code shown in the tinybots web app.".to_string());
-        }
+        let (base_url, code) = parse_pairing_input(hub_address, code)?;
         let hostname = self.hostname.clone().unwrap_or_else(system_hostname);
         let manager = PairingManager::new(
             &base_url,
@@ -1097,19 +1096,89 @@ pub fn normalize_hub_address(input: &str) -> Result<String, String> {
     Ok(with_scheme.trim_end_matches('/').to_string())
 }
 
-pub fn normalize_pairing_code(input: &str) -> String {
-    input
-        .trim()
-        .chars()
-        .filter(|ch| !ch.is_whitespace() && *ch != '-')
-        .collect::<String>()
-        .to_ascii_uppercase()
+/// Parse the single-string pairing link copied from the web app:
+/// `https://hub.example.com/#pair=XXXX-XXXX-XXXX`. Returns `Ok(None)` when the
+/// input is not a pairing link so callers can fall back to the Hub address and
+/// code fields.
+pub fn parse_pairing_link(input: &str) -> Result<Option<(String, String)>, String> {
+    let trimmed = input.trim();
+    if !trimmed.contains("://") {
+        return Ok(None);
+    }
+    let url = url::Url::parse(trimmed)
+        .map_err(|_| "Enter a valid pairing link or Hub address.".to_string())?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Ok(None);
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("The pairing link must not include sign-in details.".to_string());
+    }
+    let has_query_code = url
+        .query_pairs()
+        .any(|(key, _)| key == "pair" || key == "code");
+    let has_fragment_code = url
+        .fragment()
+        .map(|fragment| {
+            url::form_urlencoded::parse(fragment.as_bytes())
+                .any(|(key, _)| key == "pair" || key == "code")
+        })
+        .unwrap_or(false);
+    if !has_query_code && !has_fragment_code {
+        return Ok(None);
+    }
+    if url.path() != "/" && !url.path().is_empty() {
+        return Err("The pairing link must point to the Hub address.".to_string());
+    }
+    let raw_code = if let Some(fragment) = url.fragment() {
+        url::form_urlencoded::parse(fragment.as_bytes())
+            .chain(url.query_pairs())
+            .find(|(key, _)| key == "pair" || key == "code")
+            .map(|(_, value)| value.into_owned())
+    } else {
+        url.query_pairs()
+            .find(|(key, _)| key == "pair" || key == "code")
+            .map(|(_, value)| value.into_owned())
+    };
+    let Some(raw_code) = raw_code else {
+        return Ok(None);
+    };
+    let code = normalize_pairing_code(&raw_code);
+    if !is_valid_pairing_code(&code) {
+        return Err(
+            "The pairing link does not contain a valid 12-character pairing code.".to_string(),
+        );
+    }
+    let origin = url.origin().ascii_serialization();
+    let hub = normalize_hub_address(&origin)?;
+    Ok(Some((hub, code)))
+}
+
+fn parse_pairing_input(hub_address: &str, code: &str) -> Result<(String, String), String> {
+    if let Some((hub, link_code)) = parse_pairing_link(hub_address)? {
+        let supplied = normalize_pairing_code(code);
+        if !supplied.is_empty() && supplied != link_code {
+            return Err("The pairing link already includes a pairing code.".to_string());
+        }
+        return Ok((hub, link_code));
+    }
+    let base_url = normalize_hub_address(hub_address)?;
+    let normalized = normalize_pairing_code(code);
+    if normalized.is_empty() {
+        return Err(
+            "Paste the pairing link from the tinybots web app, or enter its 12-character code."
+                .to_string(),
+        );
+    }
+    if !is_valid_pairing_code(&normalized) {
+        return Err("Enter the 12-character pairing code from the tinybots web app.".to_string());
+    }
+    Ok((base_url, normalized))
 }
 
 fn friendly_pairing_error(err: PairingError, hub_address: &str) -> String {
     match err {
         PairingError::InvalidCode => {
-            "Enter the pairing code shown in the tinybots web app.".to_string()
+            "Enter the 12-character pairing code from the tinybots web app.".to_string()
         }
         PairingError::Expired => {
             "That pairing code has expired. Create a new code in the tinybots web app and try again."
@@ -1277,10 +1346,48 @@ mod tests {
     }
 
     #[test]
-    fn pairing_codes_are_trimmed_grouped_and_uppercased() {
-        assert_eq!(normalize_pairing_code(" 123 456 "), "123456");
-        assert_eq!(normalize_pairing_code("abc-123"), "ABC123");
+    fn pairing_codes_are_trimmed_grouped_and_normalized() {
+        assert_eq!(normalize_pairing_code(" k7m9 q2x4-8rtv "), "K7M9Q2X48RTV");
+        assert_eq!(normalize_pairing_code("o1il-2345-6789"), "011123456789");
         assert_eq!(normalize_pairing_code("   "), "");
+        assert!(is_valid_pairing_code("K7M9-Q2X4-8RTV"));
+        assert!(!is_valid_pairing_code("123456"));
+        assert!(!is_valid_pairing_code("K7M9Q2X48RTU"));
+    }
+
+    #[test]
+    fn pairing_links_carry_the_hub_and_code_and_reject_malformed_input() {
+        let (hub, code) = parse_pairing_link(" https://hub.example.com/#pair=K7M9-Q2X4-8RTV ")
+            .expect("parse")
+            .expect("link");
+        assert_eq!(hub, "https://hub.example.com");
+        assert_eq!(code, "K7M9Q2X48RTV");
+
+        let (query_hub, query_code) =
+            parse_pairing_link("https://hub.example.com/?code=K7M9-Q2X4-8RTV")
+                .expect("parse")
+                .expect("link");
+        assert_eq!(query_hub, "https://hub.example.com");
+        assert_eq!(query_code, "K7M9Q2X48RTV");
+
+        assert_eq!(
+            parse_pairing_link("https://hub.example.com").expect("not a link"),
+            None
+        );
+        assert!(parse_pairing_link("https://hub.example.com/#pair=short").is_err());
+        assert!(
+            parse_pairing_link("https://user:pass@hub.example.com/#pair=K7M9-Q2X4-8RTV").is_err()
+        );
+        assert!(parse_pairing_link("https://hub.example.com/path#pair=K7M9-Q2X4-8RTV").is_err());
+        assert!(parse_pairing_input("https://hub.example.com", "123456").is_err());
+        assert_eq!(
+            parse_pairing_input("https://hub.example.com", " k7m9-q2x4-8rtv ")
+                .expect("legacy fields"),
+            (
+                "https://hub.example.com".to_string(),
+                "K7M9Q2X48RTV".to_string()
+            )
+        );
     }
 
     #[test]

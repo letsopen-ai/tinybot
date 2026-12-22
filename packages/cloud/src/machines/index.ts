@@ -14,7 +14,13 @@ import {
 import { getHub } from "../auth/session";
 import type { Env } from "../env";
 import { DEFAULT_HUB_ID, type RpcMachineInfo } from "../hub-do";
-import { generatePairingCode, isValidEd25519Pubkey, normalizePairingCode, sha256Hex } from "./crypto";
+import {
+  generatePairingCode,
+  isValidEd25519Pubkey,
+  isValidPairingCode,
+  normalizePairingCode,
+  sha256Hex,
+} from "./crypto";
 import { MAX_HOSTNAME_LENGTH } from "./pairing";
 
 export { MACHINE_ONLINE_WINDOW_MS, PAIRING_CODE_TTL_MS };
@@ -106,8 +112,13 @@ async function handlePair(request: Request, env: Env): Promise<Response> {
   const rawPubkey = body.pubkey;
   const rawPlatform = body.platform;
   const rawHostname = body.hostname;
-  if (typeof rawCode !== "string" || normalizePairingCode(rawCode).length === 0) {
-    return errorResponse(400, "invalid_request", "pairing code is required");
+  const normalizedCode = typeof rawCode === "string" ? normalizePairingCode(rawCode) : "";
+  if (!isValidPairingCode(normalizedCode)) {
+    return errorResponse(
+      400,
+      "invalid_request",
+      "pairing code must be 12 characters from the pairing-code alphabet",
+    );
   }
   if (typeof rawPubkey !== "string" || !isValidEd25519Pubkey(rawPubkey)) {
     return errorResponse(
@@ -127,7 +138,7 @@ async function handlePair(request: Request, env: Env): Promise<Response> {
     return errorResponse(400, "invalid_request", "hostname is required");
   }
   const pairRequest: MachinePairRequest = {
-    code: normalizePairingCode(rawCode),
+    code: normalizedCode,
     pubkey: rawPubkey,
     platform: rawPlatform,
     hostname: rawHostname.trim(),

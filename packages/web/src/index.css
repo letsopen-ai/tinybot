@@ -3377,6 +3377,46 @@ ol.mdList {
   font-variant-numeric: tabular-nums;
 }
 
+.pairLinkItem .pairLinkExpiry {
+  display: block;
+  margin-top: 7px;
+  color: var(--sub);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.pairWaiting {
+  margin-top: 12px;
+  padding: 11px 13px;
+  border-radius: 14px;
+  background: var(--frost);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 650;
+}
+.pairConnected {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  background: var(--tint);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+}
+.pairConnected b {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+}
+.pairConnected svg {
+  color: var(--accent);
+  flex: none;
+}
+.pairConnected p {
+  margin: 0;
+  color: var(--secondary);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
 .chatGptPrivacy {
   margin: 12px 0;
 }

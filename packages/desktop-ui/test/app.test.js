@@ -510,6 +510,26 @@ describe("desktop window", () => {
     expect(document.getElementById("activity").textContent).toContain("Atlas");
   });
 
+  it("accepts one pasted pairing link and keeps the two-field fallback", async () => {
+    const { calls } = setup(snapshot({ paired: false }));
+    await tick();
+    expect(document.getElementById("pairTitle").textContent).toBe("Pair this Mac");
+    expect(
+      document.querySelector('label[for="pairingLink"]').textContent
+    ).toBe("Pairing link");
+    expect(document.getElementById("hubAddress")).toBeTruthy();
+    expect(document.getElementById("pairingCode")).toBeTruthy();
+
+    const link = "https://hub.example.com/#pair=K7M9-Q2X4-8RTV";
+    document.getElementById("pairingLink").value = link;
+    document.getElementById("pairForm").dispatchEvent(
+      new Event("submit", { bubbles: true, cancelable: true })
+    );
+    await tick();
+    const pairCall = calls.find((call) => call.command === "pair");
+    expect(pairCall.args).toEqual({ hubAddress: link, code: "" });
+  });
+
   it("keeps Stop reachable while pairing waits on the keychain", async () => {
     const { invoke } = setup(snapshot({ paired: false }));
     await tick();
@@ -521,7 +541,7 @@ describe("desktop window", () => {
         })
     );
     document.getElementById("hubAddress").value = "https://hub.example.com";
-    document.getElementById("pairingCode").value = "123456";
+    document.getElementById("pairingCode").value = "K7M9-Q2X4-8RTV";
     document.getElementById("pairForm").dispatchEvent(
       new Event("submit", { bubbles: true, cancelable: true })
     );
@@ -678,7 +698,7 @@ describe("desktop window", () => {
     );
     await tick();
     expect(document.getElementById("pairTitle").textContent).toBe(
-      "Enter your pairing code"
+      "Pair this Mac"
     );
     expect(document.getElementById("pairBtn").textContent).toBe("Pair this Mac");
 

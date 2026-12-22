@@ -496,10 +496,12 @@ describe("live app: memory, model, devices and computers", () => {
     expect(within(sheet).getByText(/Screen/)).toBeTruthy();
     await user.click(within(sheet).getByRole("button", { name: "Add computer" }));
     sheet = dialog("Add computer");
-    await within(sheet).findByText("123 456");
-    expect(within(sheet).getByText("Valid for 10:00")).toBeTruthy();
-    expect(within(sheet).getByText(window.location.origin)).toBeTruthy();
-    expect(within(sheet).getByRole("button", { name: "Copy Hub address" })).toBeTruthy();
+    const link = await within(sheet).findByText(/#pair=/);
+    expect(link.textContent).toBe(`${window.location.origin}/#pair=K7M9-Q2X4-8RTV`);
+    expect(within(sheet).getByText(/Valid for 10:00 · Code/)).toBeTruthy();
+    expect(within(sheet).getByRole("button", { name: "Copy pairing link" })).toBeTruthy();
+    expect(within(sheet).queryByRole("button", { name: "Copy Hub address" })).toBeNull();
+    expect(within(sheet).queryByRole("button", { name: "Copy pairing code" })).toBeNull();
     expect(within(sheet).queryByRole("button", { name: "Simulate code entry" })).toBeNull();
     await user.click(within(sheet).getByRole("button", { name: "Close" }));
 
@@ -518,7 +520,7 @@ describe("live app: memory, model, devices and computers", () => {
     expect(within(sheet).queryByText("Machine notes")).toBeNull();
   });
 
-  it("copies the pairing code without the display space and copies the Hub address from an icon inside the field", async () => {
+  it("copies one pairing link from inside the field and shows the card after it is created", async () => {
     const { server } = serverWithBot();
     const { user } = renderLive(server);
     await waitReady();
@@ -526,31 +528,67 @@ describe("live app: memory, model, devices and computers", () => {
     let sheet = dialog("Computers");
     await user.click(within(sheet).getByRole("button", { name: "Add computer" }));
     sheet = dialog("Add computer");
-    await within(sheet).findByText("123 456");
+    const link = await within(sheet).findByText(/#pair=/);
     const writeText = stubClipboard();
 
-    expect(within(sheet).queryByRole("button", { name: "Copy address" })).toBeNull();
-    const addressField = within(sheet)
-      .getByText(window.location.origin)
-      .closest(".hubAddressField") as HTMLElement;
+    expect(within(sheet).queryByRole("button", { name: "Copy Hub address" })).toBeNull();
+    expect(within(sheet).queryByRole("button", { name: "Copy pairing code" })).toBeNull();
+    const addressField = link.closest(".hubAddressField") as HTMLElement;
     expect(addressField).toBeTruthy();
-    const addressButton = within(addressField).getByRole("button", {
-      name: "Copy Hub address",
+    const copyButton = within(addressField).getByRole("button", {
+      name: "Copy pairing link",
     });
-    expect(addressButton.textContent?.trim()).toBe("");
-    await user.click(addressButton);
-    expect(writeText).toHaveBeenLastCalledWith(window.location.origin);
-    expect(addressButton.textContent).toContain("Copied");
-    expect(addressButton.querySelector("svg path")?.getAttribute("d")).toBe(
+    expect(copyButton.textContent?.trim()).toBe("");
+    await user.click(copyButton);
+    expect(writeText).toHaveBeenLastCalledWith(
+      `${window.location.origin}/#pair=K7M9-Q2X4-8RTV`,
+    );
+    expect(copyButton.textContent).toContain("Copied");
+    expect(copyButton.querySelector("svg path")?.getAttribute("d")).toBe(
       "M4 12l5 5L20 6",
     );
-
-    const codeButton = within(sheet).getByRole("button", { name: "Copy pairing code" });
-    await user.click(codeButton);
-    expect(writeText).toHaveBeenLastCalledWith("123456");
-    expect(codeButton.textContent).toContain("Copied");
-    expect(codeButton.querySelector("svg path")?.getAttribute("d")).toBe("M4 12l5 5L20 6");
   }, 10_000);
+
+  it("polls computers and confirms clearly once the new computer connects", async () => {
+    const { server } = serverWithBot();
+    const { user } = renderLive(server);
+    await waitReady();
+    await user.click(screen.getByRole("button", { name: /Computers, 0 paired/ }));
+    let sheet = dialog("Computers");
+    await user.click(within(sheet).getByRole("button", { name: "Add computer" }));
+    sheet = dialog("Add computer");
+    await within(sheet).findByText(/#pair=/);
+
+    // The node POST /pair creates the machine first, then the Hub reports it
+    // online only after the Ed25519 WebSocket handshake and status frame.
+    server.machines = [
+      {
+        id: "mac_new",
+        name: "MacBook Pro",
+        state: "active",
+        platform: "macos",
+        bots: null,
+        toolsHash: null,
+        tools: [],
+        paused: false,
+        nodeVersion: "0.1.0",
+        online: false,
+        lastSeen: null,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ];
+    // Wait for the real status polling timer in PairScreen to pick it up.
+    await within(sheet).findByText("Paired with MacBook Pro. Waiting for it to connect…", undefined, {
+      timeout: 5_000,
+    });
+    server.machines[0] = { ...server.machines[0]!, online: true, lastSeen: Date.now() };
+    await within(sheet).findByText("MacBook Pro is connected.", undefined, { timeout: 5_000 });
+    expect(within(sheet).getByText(/paired and online/)).toBeTruthy();
+    await user.click(within(sheet).getByRole("button", { name: "Open MacBook Pro" }));
+    sheet = dialog("MacBook Pro");
+    expect(within(sheet).getByRole("button", { name: "Save name" })).toBeTruthy();
+  }, 15_000);
 
   it("scrolls to the newest message, goes to the bottom after sending, and follows streamed text unless scrolled up", async () => {
     const { server } = serverWithBot();

@@ -969,7 +969,7 @@ export class FakeLiveServer implements LiveTransport {
     this.record("createPairingCode");
     this.requireAuth();
     if (this.config.machines404) throw new LiveApiError(404, "not_found", "not found");
-    return { code: "123456", expiresAt: Date.now() + 600_000 };
+    return { code: "K7M9Q2X48RTV", expiresAt: Date.now() + 600_000 };
   }
 
   async renameMachine(machineId: string, name: string): Promise<{ machine: ApiMachine }> {

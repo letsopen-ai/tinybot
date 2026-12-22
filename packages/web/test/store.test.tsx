@@ -411,7 +411,7 @@ describe("computers, access, pins, notes and pairing", () => {
     vi.useFakeTimers();
     const store = makeStore();
     store.openScreen({ name: "pair" });
-    expect(store.getState().pairing?.code).toMatch(/^\d{6}$/);
+    expect(store.getState().pairing?.code).toMatch(/^[0-9A-HJKMNP-TV-Z]{12}$/);
     expect(store.simulateCodeEntry()).toBe(true);
     expect(store.getState().modalStack.at(-1)?.name).toBe("approval");
     expect(store.approveComputer("Bad Name", null)).toBe("Choose a unique, valid short name.");

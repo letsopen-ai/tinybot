@@ -1707,11 +1707,31 @@ export function createLiveStore(
     try {
       const result = await transport.getMachines();
       const stamp = now();
+      const mapped = result.machines
+        .filter((machine) => machine.state !== "revoked")
+        .map((machine) => mapApiMachine(machine, stamp));
       setState((draft) => {
         draft.machinesAvailable = true;
-        draft.machines = result.machines
-          .filter((machine) => machine.state !== "revoked")
-          .map((machine) => mapApiMachine(machine, stamp));
+        draft.machines = mapped;
+        const pairing = draft.pairing;
+        if (pairing && !pairing.connectedMachine) {
+          const known = new Set(pairing.knownMachineIds ?? []);
+          const fresh = mapped.filter((machine) => !known.has(machine.id));
+          const connected = fresh.find((machine) => machine.online);
+          if (connected) {
+            draft.pairing = {
+              ...pairing,
+              connectedMachine: { id: connected.id, name: connected.name },
+              pendingMachine: null,
+            };
+          } else if (fresh.length > 0) {
+            const pending = fresh[0]!;
+            draft.pairing = {
+              ...pairing,
+              pendingMachine: { id: pending.id, name: pending.name },
+            };
+          }
+        }
       });
     } catch (error) {
       if (error instanceof LiveApiError && error.status === 404) {
@@ -2653,7 +2673,13 @@ export function createLiveStore(
         .createPairingCode()
         .then((result) => {
           setState((draft) => {
-            draft.pairing = { code: result.code, expiresAt: result.expiresAt };
+            draft.pairing = {
+              code: result.code,
+              expiresAt: result.expiresAt,
+              knownMachineIds: draft.machines.map((machine) => machine.id),
+              pendingMachine: null,
+              connectedMachine: null,
+            };
             draft.modalNotice = "";
           });
         })
@@ -2987,7 +3013,7 @@ export function createLiveStore(
     },
 
     loadMachines() {
-      void loadMachines();
+      return loadMachines();
     },
 
     renameMachine(machineId, name) {
@@ -3390,7 +3416,13 @@ export function createLiveStore(
       .createPairingCode()
       .then((result) => {
         setState((inner) => {
-          inner.pairing = { code: result.code, expiresAt: result.expiresAt };
+          inner.pairing = {
+            code: result.code,
+            expiresAt: result.expiresAt,
+            knownMachineIds: inner.machines.map((machine) => machine.id),
+            pendingMachine: null,
+            connectedMachine: null,
+          };
           inner.modalNotice = "";
         });
       })

@@ -13,8 +13,8 @@ import { BotCard } from "../BotCard";
 import { ChromeIcon, type ChromeIconName } from "../Art";
 import { MascotMoment, Stamp, UsageMarks } from "../BotBits";
 import { Icon } from "../Icon";
+import { buildPairingLink, formatPairingCode } from "@tinybots/protocol";
 import { CopyButton } from "../CopyButton";
-import { codeForClipboard } from "@/lib/clipboard";
 
 export function BotsSheetBody() {
   const state = useAppState();
@@ -493,11 +493,33 @@ export function PairScreen() {
     );
   }
 
-  const displayCode = pairing
-    ? `${pairing.code.slice(0, 3)} ${pairing.code.slice(3)}`
-    : "------";
+  const pairingLink = pairing ? buildPairingLink(hubAddress, pairing.code) : "";
 
   if (live) {
+    if (pairing?.connectedMachine) {
+      const connected = pairing.connectedMachine;
+      return (
+        <>
+          <div className="notice pairConnected" role="status" aria-live="polite">
+            <b>
+              <Icon name="check" size={17} />
+              {connected.name} is connected.
+            </b>
+            <p>tinybots is paired and online. Your bots can now use this computer.</p>
+          </div>
+          <Button
+            className="pill primary wide"
+            onPress={() => store.openMachineFromComputers(connected.id)}
+          >
+            Open {connected.name}
+          </Button>
+          <Button className="pill wide" onPress={() => store.closeModal()}>
+            Done
+          </Button>
+        </>
+      );
+    }
+
     const remainingMs = pairing ? pairing.expiresAt - currentTime : 0;
     const remaining = Math.min(600, Math.max(0, Math.ceil(remainingMs / 1000)));
     const minutes = Math.floor(remaining / 60);
@@ -507,46 +529,39 @@ export function PairScreen() {
     return (
       <>
         <p>
-          Install tinybots on the new computer. In its tray menu, choose Pair, enter the Hub
-          address and this one-time code. The code is valid for 10 minutes and can be used once.
+          Install tinybots on the new computer. Open its tray menu, choose Pair, and paste this
+          pairing link. It carries the Hub address and a one-time code valid for 10 minutes.
         </p>
-        <div className="item inviteItem">
-          <small>Hub address</small>
+        <div className="item inviteItem pairLinkItem">
+          <small>Pairing link</small>
           <div className="hubAddressField">
-            <code>{hubAddress}</code>
-            {hubAddress ? (
+            <code>{pairingLink || "Creating a pairing link…"}</code>
+            {pairing && pairingLink ? (
               <CopyButton
-                text={hubAddress}
-                label="Copy Hub address"
+                text={pairingLink}
+                label="Copy pairing link"
                 iconOnly
                 className="copyIconButton"
               />
             ) : null}
           </div>
-        </div>
-        <div className="code pairCodeCard">
-          <div className="pairCodeRow">
-            <span className="pairCodeValue">{displayCode}</span>
-            {pairing ? (
-              <CopyButton
-                text={codeForClipboard(displayCode)}
-                label="Copy pairing code"
-                className="pill copyCodeButton"
-              />
-            ) : null}
-          </div>
-          <small>
+          <small className="pairLinkExpiry">
             {expired
               ? "Code expired"
-              : `Valid for ${minutes}:${seconds}`}
+              : `Valid for ${minutes}:${seconds} · Code ${pairing ? formatPairingCode(pairing.code) : ""}`}
           </small>
         </div>
+        {pairing?.pendingMachine ? (
+          <p className="pairWaiting" role="status">
+            Paired with {pairing.pendingMachine.name}. Waiting for it to connect…
+          </p>
+        ) : null}
         {expired ? (
           <Button className="pill primary wide" onPress={() => store.startPairing()}>
             Create a new code
           </Button>
         ) : null}
-        <p>The new computer appears in Computers after it pairs.</p>
+        <p>The new computer appears in Computers after it connects.</p>
       </>
     );
   }
@@ -554,37 +569,25 @@ export function PairScreen() {
   return (
     <>
       <p>
-        Install tinybots on the new computer. In its tray menu, choose Pair and enter the Hub
-        address and this one-time code.
+        Install tinybots on the new computer. In its tray menu, choose Pair and paste this pairing
+        link. It carries the Hub address and a one-time code.
       </p>
-      <div className="item inviteItem">
-        <small>Hub address</small>
+      <div className="item inviteItem pairLinkItem">
+        <small>Pairing link</small>
         <div className="hubAddressField">
-          <code>{hubAddress}</code>
-          {hubAddress ? (
+          <code>{pairingLink || "Creating a pairing link…"}</code>
+          {pairing && pairingLink ? (
             <CopyButton
-              text={hubAddress}
-              label="Copy Hub address"
+              text={pairingLink}
+              label="Copy pairing link"
               iconOnly
               className="copyIconButton"
             />
           ) : null}
         </div>
+        <small className="pairLinkExpiry">Valid for 10 minutes</small>
       </div>
-      <div className="code pairCodeCard">
-        <div className="pairCodeRow">
-          <span className="pairCodeValue">{displayCode}</span>
-          {pairing ? (
-            <CopyButton
-              text={codeForClipboard(displayCode)}
-              label="Copy pairing code"
-              className="pill copyCodeButton"
-            />
-          ) : null}
-        </div>
-        <small>Valid for 10 minutes</small>
-      </div>
-      <p>This demo simulates entering the code in the desktop app on a new Mac.</p>
+      <p>This demo simulates pasting the pairing link in the desktop app on a new Mac.</p>
       <Button
         className="pill primary wide"
         onPress={() => {

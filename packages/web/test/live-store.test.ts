@@ -307,7 +307,7 @@ describe("live store", () => {
     expect(store.getState().machines).toEqual([]);
     expect(store.getState().bots[0]?.pin).toBeNull();
     store.startPairing();
-    await waitFor(() => store.getState().pairing?.code === "123456");
+    await waitFor(() => store.getState().pairing?.code === "K7M9Q2X48RTV");
   });
 
   it("does not resurrect a run that finished before the send or click response arrives", async () => {

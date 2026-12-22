@@ -200,7 +200,9 @@ async function createPairingCode(): Promise<{ code: string; expiresAt: number }>
     { deviceId: "dev_test" },
   );
   expect(response?.status).toBe(201);
-  return (await response!.json()) as { code: string; expiresAt: number };
+  const body = (await response!.json()) as { code: string; expiresAt: number };
+  expect(body.code).toMatch(/^[0-9A-HJKMNP-TV-Z]{12}$/);
+  return body;
 }
 
 async function pairMachine(
@@ -421,7 +423,26 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
 
   it("returns clear {error, code} for wrong, expired and reused pairing codes", async () => {
     const identity = await generateIdentity();
-    const wrongCode = "000000";
+    const malformed = await handleMachinePublic(
+      new Request("https://hub.example.test/api/machines/pair", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          code: "123456",
+          pubkey: identity.pubkey,
+          platform: "linux",
+          hostname: "box",
+        }),
+      }),
+      testEnv,
+    );
+    expect(malformed?.status).toBe(400);
+    expect(await malformed!.json()).toEqual({
+      error: "pairing code must be 12 characters from the pairing-code alphabet",
+      code: "invalid_request",
+    });
+
+    const wrongCode = "0000-0000-0000";
     const wrong = await handleMachinePublic(
       new Request("https://hub.example.test/api/machines/pair", {
         method: "POST",
@@ -443,9 +464,9 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
     });
     expect(Object.keys(wrongBody).sort()).toEqual(["code", "error"]);
 
-    const expiredCode = "123456";
+    const expiredCode = "1234-5678-9ABC";
     await hubStub().createPairingCode({
-      codeHash: await sha256Hex(expiredCode),
+      codeHash: await sha256Hex(expiredCode.replace(/-/g, "")),
       expiresAt: Date.now() - 1,
       createdAt: Date.now() - 1000,
     });
@@ -508,7 +529,7 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
-            code: String(100000 + i),
+            code: String(100000 + i).padStart(12, "0"),
             pubkey: identity.pubkey,
             platform: "linux",
             hostname: "box",
@@ -523,7 +544,7 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          code: "999999",
+          code: String(999999).padStart(12, "0"),
           pubkey: identity.pubkey,
           platform: "linux",
           hostname: "box",
@@ -848,7 +869,7 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          code: "000000",
+          code: "0000-0000-0000",
           pubkey: identity.pubkey,
           platform: "macos",
           hostname: "mbp.local",
