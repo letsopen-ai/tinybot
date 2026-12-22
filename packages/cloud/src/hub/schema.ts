@@ -963,43 +963,27 @@ export function initializeSchema(
   // v19: add the Blossom pink plush theme colour. SQLite cannot alter a CHECK
   // constraint in place, so rebuild bots with the expanded theme list while
   // copying every existing row (including avatar override, soul, limits and
-  // linked sessions, memories, routines and machine notes) exactly.
+  // linked sessions, routines and machine notes) exactly.
   if (!applied.has(19)) {
     transaction(() => {
       // DROP TABLE cascades to child rows when SQLite foreign keys are on.
-      // Back up every table that directly or transitively references bots
-      // (sessions, memories via app logic, routines, occurrences, machine
-      // notes/marks, connector switches), rebuild the bots CHECK constraint,
-      // then restore those rows in parent-to-child order before dropping the
-      // backup tables. No child data is lost.
+      // Back up every table that directly or transitively references bots,
+      // rebuild the bots CHECK constraint, then restore those rows in
+      // parent-to-child order before dropping the backup tables.
+      //
+      // This list is explicit rather than discovered through
+      // PRAGMA foreign_key_list: production Durable Object SQLite contains
+      // Cloudflare-internal tables (such as `_cf_METADATA`) and inspecting
+      // them is rejected with SQLITE_AUTH "not authorized".
+      const affected = [
+        "sessions",
+        "machine_notes",
+        "machine_usage_marks",
+        "routines",
+        "bot_connectors",
+        "routine_occurrences",
+      ];
       const quote = (name: string): string => `"${name.replace(/"/g, '""')}"`;
-      const allTables = sql
-        .exec<{ name: string }>(
-          "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-        )
-        .toArray()
-        .map((row) => row.name);
-      const childrenByParent = new Map<string, string[]>();
-      for (const table of allTables) {
-        const foreignKeys = sql
-          .exec<{ table: string }>(`PRAGMA foreign_key_list(${quote(table)})`)
-          .toArray();
-        for (const foreignKey of foreignKeys) {
-          const siblings = childrenByParent.get(foreignKey.table) ?? [];
-          siblings.push(table);
-          childrenByParent.set(foreignKey.table, siblings);
-        }
-      }
-      const affected: string[] = [];
-      const queue = ["bots"];
-      while (queue.length > 0) {
-        const parent = queue.shift()!;
-        for (const child of childrenByParent.get(parent) ?? []) {
-          if (child === "bots" || affected.includes(child)) continue;
-          affected.push(child);
-          queue.push(child);
-        }
-      }
       const backupName = (table: string): string => `__bots_v19_backup_${table}`;
       for (const table of affected) {
         const backup = backupName(table);

@@ -519,10 +519,48 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         INSERT INTO memories
           (id, scope, bot_id, kind, text, canonical_text, created_at, updated_at)
         VALUES ('mem_keep', 'bot', 'bot_keep', 'fact', 'Likes tea', 'likes tea', 1, 1);
+        INSERT INTO machines (id, name, state, platform, bots, created_at, updated_at)
+        VALUES ('mach_keep', 'laptop', 'active', 'macos', NULL, 1, 1);
+        INSERT INTO routines
+          (id, bot_id, session_id, name, schedule_cron, prompt, schedule_json, timezone, enabled, next_run_at, created_at)
+        VALUES ('rout_keep', 'bot_keep', 'sess_keep', 'Daily', '* * * * *', 'Do it',
+                '{"kind":"daily","hour":9,"minute":0}', 'UTC', 1, 9999999999999, 1);
+        INSERT INTO routine_occurrences
+          (occurrence_key, routine_id, bot_id, scheduled_for, status, attempts, first_attempt_at, updated_at)
+        VALUES ('occ_keep', 'rout_keep', 'bot_keep', 1, 'started', 0, 1, 1);
+        INSERT INTO machine_notes (id, machine_id, author_bot_id, text, created_at, updated_at)
+        VALUES ('note_keep', 'mach_keep', 'bot_keep', 'note', 1, 1);
+        INSERT INTO machine_usage_marks (machine_id, bot_id, session_id, run_id, state, updated_at)
+        VALUES ('mach_keep', 'bot_keep', 'sess_keep', 'run_keep', 'working', 1);
+        INSERT INTO connectors (id, name, url, auth_kind, status, created_at, updated_at)
+        VALUES ('conn_keep', 'MCP', 'https://example.com/mcp', 'none', 'ready', 1, 1);
+        INSERT INTO bot_connectors (connector_id, bot_id, enabled)
+        VALUES ('conn_keep', 'bot_keep', 1);
         DELETE FROM schema_migrations WHERE version = 19;
       `);
 
-      const result = initializeSchema(sql, {
+      // Production Durable Object SQLite rejects schema introspection with
+      // SQLITE_AUTH when it encounters Cloudflare's internal `_cf_*` tables.
+      // Fail any PRAGMA here so the migration must use its explicit child-table
+      // list instead of discovering foreign keys by scanning every table.
+      const guardedSql = new Proxy(sql, {
+        get(target, prop, receiver) {
+          if (prop === "exec") {
+            return (query: string, ...bindings: unknown[]) => {
+              if (/^\s*PRAGMA\b/i.test(query)) {
+                throw new Error("not authorized: SQLITE_AUTH");
+              }
+              return (target.exec as (...args: unknown[]) => unknown)(
+                query,
+                ...bindings,
+              );
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      const result = initializeSchema(guardedSql, {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
       expect(result.appliedVersions).toEqual([19]);
@@ -541,6 +579,11 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         routineCaps: true,
       });
       expect(store.listSessions("bot_keep").map((session) => session.id)).toEqual(["sess_keep"]);
+      expect(store.listRoutines("bot_keep").map((routine) => routine.id)).toEqual(["rout_keep"]);
+      expect(sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM routine_occurrences").one().c).toBe(1);
+      expect(sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM machine_notes").one().c).toBe(1);
+      expect(sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM machine_usage_marks").one().c).toBe(1);
+      expect(sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM bot_connectors").one().c).toBe(1);
       expect(
         store.listMemories({ scope: "bot", botId: "bot_keep" }).map((memory) => memory.text),
       ).toEqual(["Likes tea"]);
