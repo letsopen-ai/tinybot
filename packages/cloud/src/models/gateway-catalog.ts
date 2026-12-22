@@ -1,5 +1,7 @@
 import {
   API_RECOMMENDED_GATEWAY_MODEL,
+  type ApiGatewayInfo,
+  type ApiGatewayList,
   type ApiGatewayModel,
   type ApiGatewayModelCatalog,
   type ApiModelConnectionCapability,
@@ -7,6 +9,7 @@ import {
 } from "@tinybots/protocol";
 import type { Env } from "../env";
 
+const CLOUDFLARE_API_BASE = "https://api.cloudflare.com/client/v4";
 const CLOUDFLARE_MODELS_DOCS_URL = "https://developers.cloudflare.com/ai/models/";
 const CATALOG_TIMEOUT_MS = 8_000;
 const USER_AGENT = "tinybots/0.1.0";
@@ -70,9 +73,10 @@ export function isAiBindingConfigured(env: Env): boolean {
 
 /** Capability flag for the model-connections response. */
 export function aiGatewayCapability(env: Env): ApiModelConnectionCapability {
+  const defaultGatewayId = env.AI_GATEWAY_ID?.trim() || "default";
   return isAiBindingConfigured(env)
-    ? { available: true }
-    : { available: false, notice: AI_GATEWAY_BINDING_NOTICE };
+    ? { available: true, defaultGatewayId }
+    : { available: false, notice: AI_GATEWAY_BINDING_NOTICE, defaultGatewayId };
 }
 
 export function aiBindingNotConfiguredError(): GatewayCatalogError {
@@ -237,6 +241,106 @@ async function fetchTextWithTimeout(
 export interface GatewayCatalogOptions {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+}
+
+interface GatewayCredentials {
+  accountId: string;
+  token: string;
+}
+
+function gatewayCredentials(env: Env): GatewayCredentials {
+  const accountId = env.CLOUDFLARE_ACCOUNT_ID?.trim() ?? "";
+  const token = env.CLOUDFLARE_API_TOKEN?.trim() ?? "";
+  if (!accountId || !token) {
+    throw new GatewayCatalogError(
+      "cloudflare_api_not_configured",
+      "Live AI Gateway name discovery needs the optional CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN. The default gateway or a manual Gateway ID still works.",
+      400,
+    );
+  }
+  return { accountId, token };
+}
+
+async function cloudflareJson(
+  url: string,
+  token: string,
+  options: { fetchImpl?: typeof fetch; timeoutMs?: number },
+  label: string,
+): Promise<unknown> {
+  const { response, text } = await fetchTextWithTimeout(
+    url,
+    {
+      method: "GET",
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: "application/json",
+        "user-agent": USER_AGENT,
+      },
+      redirect: "manual",
+    },
+    options,
+    `Cloudflare did not respond in time while loading ${label}. Try again.`,
+    `Could not reach Cloudflare for ${label}. Try again.`,
+  );
+  if (!response.ok) {
+    const permissionHint =
+      response.status === 401 || response.status === 403
+        ? " Check CLOUDFLARE_API_TOKEN permissions and try again."
+        : " Try again.";
+    throw new GatewayCatalogError(
+      "gateway_catalog_unavailable",
+      `Cloudflare rejected the ${label} request (HTTP ${response.status}).${permissionHint}`,
+    );
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new GatewayCatalogError(
+      "gateway_catalog_unavailable",
+      `Cloudflare returned an unreadable ${label} response. Try again.`,
+    );
+  }
+  const root = asRecord(parsed);
+  if (root && root.success === false) {
+    throw new GatewayCatalogError(
+      "gateway_catalog_unavailable",
+      `Cloudflare could not load ${label}. Check CLOUDFLARE_API_TOKEN permissions and try again.`,
+    );
+  }
+  return parsed;
+}
+
+/**
+ * Lists live AI Gateway names for the configured Cloudflare account. The
+ * optional API token is only sent to api.cloudflare.com here and never returned.
+ */
+export async function getGatewayList(
+  env: Env,
+  options: GatewayCatalogOptions = {},
+): Promise<ApiGatewayList> {
+  const { accountId, token } = gatewayCredentials(env);
+  const url = `${CLOUDFLARE_API_BASE}/accounts/${encodeURIComponent(accountId)}/ai-gateway/gateways?per_page=50`;
+  const parsed = await cloudflareJson(url, token, options, "the live AI Gateway list");
+  const root = asRecord(parsed);
+  const list = root?.result;
+  if (!Array.isArray(list)) {
+    throw new GatewayCatalogError(
+      "gateway_catalog_unavailable",
+      "Cloudflare returned an unreadable AI Gateway list. Try again.",
+    );
+  }
+  const seen = new Set<string>();
+  const gateways: ApiGatewayInfo[] = [];
+  for (const entry of list) {
+    const item = asRecord(entry);
+    if (!item) continue;
+    const id = nonEmptyString(item.id);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    gateways.push({ id, name: nonEmptyString(item.name) ?? id });
+  }
+  return { gateways, source: "live", status: "ok" };
 }
 
 /** Parses the Cloudflare public model catalog markdown page. */

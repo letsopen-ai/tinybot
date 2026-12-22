@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createExecutionContext, env } from "cloudflare:test";
 import {
   API_RECOMMENDED_GATEWAY_MODEL,
+  type ApiGatewayList,
   type ApiGatewayModelCatalog,
   type ApiModelConnectionsResponse,
 } from "@tinybots/protocol";
@@ -9,11 +10,30 @@ import { handleApi } from "../src/api/index";
 import type { Env } from "../src/env";
 import {
   aiGatewayCapability,
+  getGatewayList,
   getGatewayModelCatalog,
   isAiBindingConfigured,
   parseCloudflareModelCatalogMarkdown,
   setGatewayCatalogFetchForTests,
 } from "../src/models/gateway-catalog";
+
+const CLOUDFLARE_ACCOUNT = "acct_gateway_test";
+const CLOUDFLARE_TOKEN = ["cf", "api", "token", "secret"].join("-");
+
+function withCloudflareCredentials(base: Env = withAi(aiBinding(() => []))): Env {
+  return {
+    ...base,
+    CLOUDFLARE_ACCOUNT_ID: CLOUDFLARE_ACCOUNT,
+    CLOUDFLARE_API_TOKEN: CLOUDFLARE_TOKEN,
+  } as Env;
+}
+
+function withoutCloudflareCredentials(base: Env = withAi(aiBinding(() => []))): Env {
+  const custom = { ...base } as Env;
+  delete custom.CLOUDFLARE_ACCOUNT_ID;
+  delete custom.CLOUDFLARE_API_TOKEN;
+  return custom;
+}
 
 interface ModelCall {
   task?: string;
@@ -132,16 +152,31 @@ describe("AI binding capability", () => {
     expect(available.status).toBe(200);
     const availableBody = (await available.json()) as ApiModelConnectionsResponse;
     expect(availableBody.connections).toHaveLength(5);
-    expect(availableBody.capabilities.ai_gateway).toEqual({ available: true });
+    expect(availableBody.capabilities.ai_gateway).toEqual({
+      available: true,
+      defaultGatewayId: "default",
+    });
     expect(isAiBindingConfigured(withAi(aiBinding(() => [])))).toBe(true);
+
+    const configuredDefault = await api(
+      "/api/model/connections",
+      {},
+      withAi(aiBinding(() => []), { AI_GATEWAY_ID: "tinybot" }),
+    );
+    expect(configuredDefault.status).toBe(200);
+    expect(
+      ((await configuredDefault.json()) as ApiModelConnectionsResponse).capabilities.ai_gateway,
+    ).toEqual({ available: true, defaultGatewayId: "tinybot" });
 
     const missing = await api("/api/model/connections", {}, withoutAi());
     expect(missing.status).toBe(200);
     const missingBody = (await missing.json()) as ApiModelConnectionsResponse;
     expect(missingBody.capabilities.ai_gateway.available).toBe(false);
     expect(missingBody.capabilities.ai_gateway.notice).toMatch(/Worker AI binding/);
+    expect(missingBody.capabilities.ai_gateway.defaultGatewayId).toBe("default");
     expect(isAiBindingConfigured(withoutAi())).toBe(false);
     expect(aiGatewayCapability(withoutAi()).available).toBe(false);
+    expect(aiGatewayCapability(withoutAi()).defaultGatewayId).toBe("default");
   });
 
   it("refuses to load or save AI Gateway data with a clear ai_binding_not_configured error", async () => {
@@ -176,6 +211,251 @@ describe("AI binding capability", () => {
     await expect(getGatewayModelCatalog(withoutAi())).rejects.toMatchObject({
       code: "ai_binding_not_configured",
       status: 400,
+    });
+  });
+});
+
+describe("optional Cloudflare AI Gateway name discovery", () => {
+  it("lists live gateways with bearer auth when account credentials are set and never returns the token", async () => {
+    const { calls, fetchImpl } = scriptedFetch(() =>
+      Response.json({
+        success: true,
+        result: [
+          { id: "gw_default", name: "Default Gateway" },
+          { id: "gw_tinybot", name: "tinybot" },
+          { id: "gw_default", name: "Duplicate" },
+          { id: "gw_no_name" },
+        ],
+      }),
+    );
+    setGatewayCatalogFetchForTests(fetchImpl);
+    const response = await api(
+      "/api/model/connections/ai_gateway/gateways",
+      {},
+      withCloudflareCredentials(),
+    );
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(text).not.toContain(CLOUDFLARE_TOKEN);
+    const body = JSON.parse(text) as ApiGatewayList;
+    expect(body.source).toBe("live");
+    expect(body.status).toBe("ok");
+    expect(body.gateways).toEqual([
+      { id: "gw_default", name: "Default Gateway" },
+      { id: "gw_tinybot", name: "tinybot" },
+      { id: "gw_no_name", name: "gw_no_name" },
+    ]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe(
+      `https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT}/ai-gateway/gateways?per_page=50`,
+    );
+    expect(calls[0]!.headers.get("authorization")).toBe(`Bearer ${CLOUDFLARE_TOKEN}`);
+  });
+
+  it("returns a distinct non-blocking error without credentials and makes no request", async () => {
+    const { calls, fetchImpl } = scriptedFetch(() => {
+      throw new Error("should not fetch without optional credentials");
+    });
+    setGatewayCatalogFetchForTests(fetchImpl);
+    const response = await api(
+      "/api/model/connections/ai_gateway/gateways",
+      {},
+      withoutCloudflareCredentials(),
+    );
+    expect(response.status).toBe(400);
+    const body = (await response.json()) as { error: { code: string; message: string } };
+    expect(body.error.code).toBe("cloudflare_api_not_configured");
+    expect(body.error.message).toMatch(/optional/i);
+    expect(body.error.message).toMatch(/default gateway or a manual Gateway ID/i);
+    expect(calls).toHaveLength(0);
+    await expect(getGatewayList(withoutCloudflareCredentials())).rejects.toMatchObject({
+      code: "cloudflare_api_not_configured",
+      status: 400,
+    });
+  });
+
+  it("maps Cloudflare HTTP and network failures to clear 502 errors without leaking the token", async () => {
+    const rejected = scriptedFetch(() =>
+      Response.json({ success: false, errors: [{ message: "forbidden" }] }, { status: 403 }),
+    );
+    setGatewayCatalogFetchForTests(rejected.fetchImpl);
+    const response = await api(
+      "/api/model/connections/ai_gateway/gateways",
+      {},
+      withCloudflareCredentials(),
+    );
+    expect(response.status).toBe(502);
+    const text = await response.text();
+    expect(text).not.toContain(CLOUDFLARE_TOKEN);
+    const body = JSON.parse(text) as { error: { code: string; message: string } };
+    expect(body.error.code).toBe("gateway_catalog_unavailable");
+    expect(body.error.message).toMatch(/HTTP 403/);
+    expect(body.error.message).toMatch(/CLOUDFLARE_API_TOKEN/);
+
+    setGatewayCatalogFetchForTests((async () => {
+      throw new Error(`network down ${CLOUDFLARE_TOKEN}`);
+    }) as typeof fetch);
+    const offline = await api(
+      "/api/model/connections/ai_gateway/gateways",
+      {},
+      withCloudflareCredentials(),
+    );
+    expect(offline.status).toBe(502);
+    const offlineText = await offline.text();
+    expect(offlineText).not.toContain(CLOUDFLARE_TOKEN);
+    expect(offlineText).toMatch(/Could not reach Cloudflare/i);
+  });
+
+  it("rejects redirect responses instead of following them and never leaks the token", async () => {
+    let redirectMode: RequestInit["redirect"];
+    const calls: string[] = [];
+    const redirectFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      redirectMode = init?.redirect;
+      calls.push(input instanceof Request ? input.url : String(input));
+      return new Response(null, {
+        status: 302,
+        headers: { location: "https://evil.example.test/steal" },
+      });
+    }) as typeof fetch;
+    setGatewayCatalogFetchForTests(redirectFetch);
+    const response = await api(
+      "/api/model/connections/ai_gateway/gateways",
+      {},
+      withCloudflareCredentials(),
+    );
+    expect(response.status).toBe(502);
+    const text = await response.text();
+    expect(text).not.toContain(CLOUDFLARE_TOKEN);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain("api.cloudflare.com/client/v4/accounts/");
+    expect(redirectMode).toBe("manual");
+    const body = JSON.parse(text) as { error: { code: string; message: string } };
+    expect(body.error.code).toBe("gateway_catalog_unavailable");
+    expect(body.error.message).toMatch(/HTTP 302/);
+  });
+
+  it("times out a stalled gateway-name request with a clear 502 error", async () => {
+    const slow = (async () => ({
+      ok: true,
+      status: 200,
+      text: () => new Promise<string>(() => {}),
+    })) as unknown as typeof fetch;
+    const startedAt = Date.now();
+    await expect(
+      getGatewayList(withCloudflareCredentials(), { fetchImpl: slow, timeoutMs: 30 }),
+    ).rejects.toMatchObject({
+      code: "gateway_catalog_unavailable",
+      status: 502,
+      message: expect.stringMatching(/did not respond in time/i),
+    });
+    expect(Date.now() - startedAt).toBeLessThan(2000);
+  });
+});
+
+describe("Cloudflare AI Gateway default gateway", () => {
+  it("saves an empty Gateway ID as default and preserves a stored custom ID when omitted", async () => {
+    const customEnv = withAi(aiBinding(() => []));
+    const savedDefault = await api(
+      "/api/model/connections/ai_gateway",
+      {
+        method: "PUT",
+        body: JSON.stringify({ gatewayId: "", modelId: "provider/model" }),
+      },
+      customEnv,
+    );
+    expect(savedDefault.status).toBe(200);
+    expect((await savedDefault.json()) as unknown).toMatchObject({
+      connection: {
+        status: "ready",
+        config: { gatewayId: "default", modelId: "provider/model" },
+      },
+    });
+
+    const savedCustom = await api(
+      "/api/model/connections/ai_gateway",
+      {
+        method: "PUT",
+        body: JSON.stringify({ gatewayId: "tinybot", modelId: "provider/model" }),
+      },
+      customEnv,
+    );
+    expect(savedCustom.status).toBe(200);
+    expect((await savedCustom.json()) as unknown).toMatchObject({
+      connection: { status: "ready", config: { gatewayId: "tinybot" } },
+    });
+
+    // Omitting gatewayId (model-only update) keeps the stored custom gateway.
+    const updated = await api(
+      "/api/model/connections/ai_gateway",
+      {
+        method: "PUT",
+        body: JSON.stringify({ modelId: "provider/other" }),
+      },
+      customEnv,
+    );
+    expect(updated.status).toBe(200);
+    expect((await updated.json()) as unknown).toMatchObject({
+      connection: {
+        status: "ready",
+        config: { gatewayId: "tinybot", modelId: "provider/other" },
+      },
+    });
+  });
+
+  it("routes empty/omitted Gateway ID saves through AI_GATEWAY_ID with explicit config precedence", async () => {
+    const envDefault = withAi(aiBinding(() => []), { AI_GATEWAY_ID: "tinybot" });
+
+    const savedEmpty = await api(
+      "/api/model/connections/ai_gateway",
+      {
+        method: "PUT",
+        body: JSON.stringify({ gatewayId: "", modelId: "provider/model" }),
+      },
+      envDefault,
+    );
+    expect(savedEmpty.status).toBe(200);
+    expect((await savedEmpty.json()) as unknown).toMatchObject({
+      connection: { status: "ready", config: { gatewayId: "tinybot", modelId: "provider/model" } },
+    });
+
+    // Omitted gatewayId keeps a stored custom ID even when AI_GATEWAY_ID is set.
+    const savedCustom = await api(
+      "/api/model/connections/ai_gateway",
+      {
+        method: "PUT",
+        body: JSON.stringify({ gatewayId: "custom-gw", modelId: "provider/model" }),
+      },
+      envDefault,
+    );
+    expect(savedCustom.status).toBe(200);
+    const updatedCustom = await api(
+      "/api/model/connections/ai_gateway",
+      {
+        method: "PUT",
+        body: JSON.stringify({ modelId: "provider/other" }),
+      },
+      envDefault,
+    );
+    expect(updatedCustom.status).toBe(200);
+    expect((await updatedCustom.json()) as unknown).toMatchObject({
+      connection: {
+        status: "ready",
+        config: { gatewayId: "custom-gw", modelId: "provider/other" },
+      },
+    });
+
+    // Explicit config beats the env default, including after an empty save.
+    const savedExplicit = await api(
+      "/api/model/connections/ai_gateway",
+      {
+        method: "PUT",
+        body: JSON.stringify({ gatewayId: "explicit-gw", modelId: "provider/other" }),
+      },
+      envDefault,
+    );
+    expect(savedExplicit.status).toBe(200);
+    expect((await savedExplicit.json()) as unknown).toMatchObject({
+      connection: { config: { gatewayId: "explicit-gw" } },
     });
   });
 });

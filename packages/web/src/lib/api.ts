@@ -301,7 +301,7 @@ export interface AppState {
    * The live store fills this from `GET /api/model/connections`; mock mode
    * treats it as available.
    */
-  aiGateway?: { available: boolean; notice?: string };
+  aiGateway?: { available: boolean; notice?: string; defaultGatewayId?: string };
   activeBotId: string;
   openSessionByBot: Record<string, string>;
   modalStack: Screen[];

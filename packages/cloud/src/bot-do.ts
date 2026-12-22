@@ -2738,6 +2738,7 @@ export class BotDO extends DurableObject<Env> {
       AI: this.env.AI,
       CUSTOM_API_KEY: this.env.CUSTOM_API_KEY,
       CONNECTOR_MASTER_KEY: this.env.CONNECTOR_MASTER_KEY,
+      AI_GATEWAY_ID: this.env.AI_GATEWAY_ID,
     };
   }
 

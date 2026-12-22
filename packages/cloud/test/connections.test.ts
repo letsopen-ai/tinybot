@@ -3,6 +3,7 @@ import type { ModelConnectionRecord } from "../src/hub/store";
 import {
   checkConnection,
   createModelRuntime,
+  effectiveGatewayId,
   encryptChatGptSecret,
   refreshChatGptSecret,
   type ChatGptSecret,
@@ -56,6 +57,82 @@ describe("model connections", () => {
     expect(runtime.kind).toBe("ai_gateway");
     expect(runtime.model.id).toBe("@cf/deepseek-ai/deepseek-v4.1-flash-1214");
     expect(runtime.models.getProvider("cloudflare")).toBeDefined();
+  });
+
+  it("treats an empty or unset AI Gateway ID as the default gateway", async () => {
+    for (const config of [
+      { modelId: "@cf/deepseek-ai/deepseek-v4.1-flash-1214" },
+      { gatewayId: "", modelId: "@cf/deepseek-ai/deepseek-v4.1-flash-1214" },
+      { gatewayId: "   ", modelId: "@cf/deepseek-ai/deepseek-v4.1-flash-1214" },
+    ]) {
+      const checked = await checkConnection(record("ai_gateway", config), { AI: fakeAi }, null, {
+        testMode: false,
+      });
+      expect(checked.ok).toBe(true);
+      if (!checked.ok) continue;
+      const runtime = createModelRuntime(checked.connection, { AI: fakeAi });
+      expect(runtime.kind).toBe("ai_gateway");
+      expect(runtime.model.id).toBe("@cf/deepseek-ai/deepseek-v4.1-flash-1214");
+      expect(runtime.models.getProvider("cloudflare")).toBeDefined();
+    }
+
+    // A missing model is still blocked; the default gateway alone is not enough.
+    const missingModel = await checkConnection(record("ai_gateway", {}), { AI: fakeAi }, null);
+    expect(missingModel.ok ? null : missingModel.blocked.reason).toBe("gateway_missing");
+
+    // A custom saved gateway ID still flows through check and runtime creation.
+    const custom = await checkConnection(
+      record("ai_gateway", { gatewayId: "tinybot", modelId: "openai/gpt-6.2-sol" }),
+      { AI: fakeAi },
+      null,
+    );
+    expect(custom.ok).toBe(true);
+    if (!custom.ok) return;
+    const customRuntime = createModelRuntime(custom.connection, { AI: fakeAi });
+    expect(customRuntime.model.id).toBe("openai/gpt-6.2-sol");
+  });
+
+  it("uses AI_GATEWAY_ID as the default Gateway ID with explicit config precedence", async () => {
+    expect(effectiveGatewayId({}, {})).toBe("default");
+    expect(effectiveGatewayId({}, { AI_GATEWAY_ID: "tinybot" })).toBe("tinybot");
+    expect(effectiveGatewayId({ gatewayId: "  " }, { AI_GATEWAY_ID: " tinybot " })).toBe(
+      "tinybot",
+    );
+    expect(effectiveGatewayId({ gatewayId: "custom-gw" }, { AI_GATEWAY_ID: "tinybot" })).toBe(
+      "custom-gw",
+    );
+    expect(effectiveGatewayId({ gatewayId: "" }, { AI_GATEWAY_ID: "tinybot" })).toBe("tinybot");
+    expect(effectiveGatewayId({}, { AI_GATEWAY_ID: "   " })).toBe("default");
+
+    const envDefault = { AI: fakeAi, AI_GATEWAY_ID: "tinybot" };
+    const defaulted = await checkConnection(
+      record("ai_gateway", {
+        modelId: "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+      }),
+      envDefault,
+      null,
+    );
+    expect(defaulted.ok).toBe(true);
+    if (!defaulted.ok) return;
+    expect(defaulted.connection.config.gatewayId).toBe("tinybot");
+    const runtime = createModelRuntime(defaulted.connection, envDefault);
+    expect(runtime.kind).toBe("ai_gateway");
+    expect(runtime.model.id).toBe("@cf/deepseek-ai/deepseek-v4.1-flash-1214");
+
+    const explicit = await checkConnection(
+      record("ai_gateway", {
+        gatewayId: "custom-gw",
+        modelId: "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      }),
+      envDefault,
+      null,
+    );
+    expect(explicit.ok).toBe(true);
+    if (!explicit.ok) return;
+    expect(explicit.connection.config.gatewayId).toBe("custom-gw");
+    expect(createModelRuntime(explicit.connection, envDefault).model.id).toBe(
+      "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+    );
   });
 
   it("accepts a custom HTTPS endpoint only when CUSTOM_API_KEY is present", async () => {

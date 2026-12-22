@@ -10,6 +10,7 @@ import type {
   ApiConnectorTool,
   ApiCreateRoutineRequest,
   ApiEvent,
+  ApiGatewayList,
   ApiGatewayModel,
   ApiGatewayModelCatalog,
   ApiHistory,
@@ -243,6 +244,16 @@ export const FAKE_PROVIDER_CATALOGS: Record<ApiProviderCatalogKind, ApiProviderM
 
 
 
+const FAKE_GATEWAY_GATEWAYS: ApiGatewayList = {
+  gateways: [
+    { id: "gw", name: "Default Gateway" },
+    { id: "gw-lab", name: "Lab Gateway" },
+    { id: "tinybot", name: "tinybot" },
+  ],
+  source: "live",
+  status: "ok",
+};
+
 const FAKE_GATEWAY_MODELS: ApiGatewayModel[] = [
   {
     id: "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
@@ -412,11 +423,17 @@ export class FakeLiveServer implements LiveTransport {
     providerCatalogs: {} as Partial<Record<ApiProviderCatalogKind, ApiProviderModelCatalog>>,
     failProviderCatalogs: {} as Partial<Record<ApiProviderCatalogKind, string>>,
     failChatGptModels: null as string | null,
+    failGatewayGateways: null as string | null,
+    /** Simulate missing optional Cloudflare API discovery credentials. */
+    gatewayDiscoveryUnavailable: false,
+    gatewayGateways: null as ApiGatewayList | null,
     failGatewayModels: null as string | null,
     gatewayModels: null as ApiGatewayModelCatalog | null,
     /** Simulate a Worker without an AI binding. */
     gatewayAvailable: true,
     gatewayNotice: null as string | null,
+    /** Simulate a Worker AI_GATEWAY_ID default. */
+    gatewayDefaultId: "default",
   };
 
   /** Runs before getHistory takes its snapshot, for ordering tests. */
@@ -830,14 +847,17 @@ export class FakeLiveServer implements LiveTransport {
     return {
       connections: this.connections.map((connection) => ({ ...connection })),
       capabilities: {
-        ai_gateway: this.config.gatewayAvailable
-          ? { available: true }
-          : {
-              available: false,
-              notice:
-                this.config.gatewayNotice ??
-                "Cloudflare AI Gateway needs the Worker AI binding. Configure an AI binding in Cloudflare.",
-            },
+        ai_gateway: {
+          ...(this.config.gatewayAvailable
+            ? { available: true }
+            : {
+                available: false,
+                notice:
+                  this.config.gatewayNotice ??
+                  "Cloudflare AI Gateway needs the Worker AI binding. Configure an AI binding in Cloudflare.",
+              }),
+          defaultGatewayId: this.config.gatewayDefaultId?.trim() || "default",
+        },
       },
     };
   }
@@ -893,7 +913,12 @@ export class FakeLiveServer implements LiveTransport {
           "Cloudflare AI Gateway needs the Worker AI binding. Configure an AI binding in Cloudflare.",
         );
       }
-      if (typeof body.gatewayId === "string") config.gatewayId = body.gatewayId;
+      const defaultGatewayId = this.config.gatewayDefaultId?.trim() || "default";
+      if (typeof body.gatewayId === "string") {
+        config.gatewayId = body.gatewayId.trim() || defaultGatewayId;
+      } else if (!config.gatewayId?.trim()) {
+        config.gatewayId = defaultGatewayId;
+      }
       if (typeof body.modelId === "string") config.modelId = body.modelId;
       status = config.gatewayId && config.modelId ? "ready" : "not_configured";
     } else if (meta.kind === "custom_openai") {
@@ -1048,6 +1073,23 @@ export class FakeLiveServer implements LiveTransport {
     };
     this.connections = this.connections.map((item) => (item.id === id ? connection : item));
     return { connection };
+  }
+
+  async getGatewayGateways(): Promise<ApiGatewayList> {
+    this.record("getGatewayGateways");
+    this.requireAuth();
+    if (this.config.gatewayDiscoveryUnavailable) {
+      throw new LiveApiError(
+        400,
+        "cloudflare_api_not_configured",
+        "Live AI Gateway name discovery needs the optional Cloudflare API credentials. The default gateway or a manual Gateway ID still works.",
+      );
+    }
+    if (this.config.failGatewayGateways) {
+      throw new LiveApiError(502, "gateway_catalog_unavailable", this.config.failGatewayGateways);
+    }
+    const list = this.config.gatewayGateways ?? FAKE_GATEWAY_GATEWAYS;
+    return { ...list, gateways: list.gateways.map((gateway) => ({ ...gateway })) };
   }
 
   async getGatewayModels(): Promise<ApiGatewayModelCatalog> {

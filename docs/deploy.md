@@ -144,12 +144,13 @@ dashboard; tinybots' own device cookie and sign-in checks still apply behind
 it. Access is optional because it can be unreachable in some regions (see
 design v7 §9.3), so it should not be required for the owner to reach tinybots.
 
-## Cloudflare AI Gateway models
+## Cloudflare AI Gateway models and optional gateway-name discovery
 
-The Cloudflare AI Gateway connection uses the Worker **AI binding** and nothing
-else. No Cloudflare API token or account ID is required or read by the Worker.
-The deploy config declares `AI` automatically for the production Worker, so
-the AI Gateway screen loads models through the binding as soon as it opens.
+The Cloudflare AI Gateway connection always loads models through the Worker
+**AI binding** plus the live public Cloudflare catalog. A Cloudflare API token
+or account ID is not required for Worker AI models or for running a bot. The
+deploy config declares `AI` automatically for the production Worker, so the AI
+Gateway screen loads models through the binding as soon as it opens.
 
 - Workers AI models come from the binding (`env.AI.models({ task: "Text
   Generation" })`, paginated to exhaustion).
@@ -157,10 +158,45 @@ the AI Gateway screen loads models through the binding as soon as it opens.
   <https://developers.cloudflare.com/ai/models/> catalog.
 - Workers AI models appear first. `@cf/deepseek-ai/deepseek-v4.1-flash-1214`
   is marked Recommended when it is present.
-- The Gateway ID is entered manually and the existing saved value is kept.
+- An empty Gateway ID uses the effective default gateway: a saved connection
+  Gateway ID wins, then the optional Worker variable `AI_GATEWAY_ID`, then
+  Cloudflare's `default` (created or reused on first request). A saved custom
+  Gateway ID is kept.
 - If the deployment has no AI binding, the AI Gateway option is disabled with a
   clear notice instead of showing a broken form. Local development runs without
   the binding, so use a deployed Worker to try the live model list.
+
+### Optional: default Gateway ID (`AI_GATEWAY_ID`)
+
+Set the plain text Worker variable `AI_GATEWAY_ID` (for example
+`AI_GATEWAY_ID=tinybot`) to choose the Gateway ID used when a connection has no
+saved Gateway ID or saves an empty one. The deploy config adds `AI_GATEWAY_ID`
+as a text binding only when it is set in the environment, in production and
+local development. No Cloudflare API token is needed for this. Self-hosters can
+omit it and use `default`. Precedence is: explicit connection Gateway ID, then
+`AI_GATEWAY_ID`, then `default`. The web form shows and prefills the effective
+default while still allowing an empty save that routes through it.
+
+### Optional: list live gateway names
+
+Named gateway discovery is optional. The AI binding cannot list gateways, so
+listing them uses the Cloudflare API:
+
+- Set the Worker variable `CLOUDFLARE_ACCOUNT_ID` to your Cloudflare account ID
+  (for example export it before `pnpm run deploy`, which adds it as a text
+  binding only when set).
+- Store a secret `CLOUDFLARE_API_TOKEN` with the minimal **AI Gateway Metadata
+  Read** permission. The Worker only sends it to `api.cloudflare.com` for
+  `GET /api/model/connections/ai_gateway/gateways`, and never logs or returns
+  it. It is optional and never required for deploy; add it as a Worker secret
+  in the Cloudflare dashboard or with the Cloudflare CLI. It is not used to
+  load models.
+- Without both values, the Gateway ID picker shows a short non-blocking hint
+  instead of an error, and the `default` gateway or a manually entered Gateway
+  ID still saves and runs. Model loading is unaffected and keeps using the AI
+  binding plus the public catalog.
+- If the token is revoked or the API is temporarily unavailable, named
+  discovery also degrades to the hint with Retry; manual/default entry remains.
 
 ## Local development only
 
@@ -178,6 +214,7 @@ locally without signing in to Cloudflare. For local sign-in testing, put
 development-only values in `packages/cloud/.dev.vars` (never commit it),
 including `SESSION_SIGNING_KEY`, `CONNECTOR_MASTER_KEY`, the SHA-256 hex digest
 of a test bootstrap code as `BOOTSTRAP_CODE_HASH`, and optionally
-`CUSTOM_API_KEY`. There is no Cloudflare API token or account ID secret for AI
-Gateway; local development has no AI binding, so use a deployed Worker for the
-live model list.
+`CUSTOM_API_KEY`, optionally `AI_GATEWAY_ID` for a local default gateway, plus
+`CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` if you want to try live
+gateway-name discovery locally. Local development has no AI binding, so use a
+deployed Worker for the live model list.

@@ -1156,17 +1156,18 @@ function GatewayBodyLive({ connection }: { connection: ModelConnection }) {
   const state = useAppState();
   const store = useAppStore();
   const aiGateway = state.aiGateway ?? { available: true };
+  const defaultGatewayId = aiGateway.defaultGatewayId?.trim() || "default";
   const savedGatewayId = (connection.config?.gatewayId ?? connection.gatewayId ?? "").trim();
   const savedModelId = (connection.config?.modelId ?? connection.model ?? "").trim();
-  const [gatewayId, setGatewayId] = useState(savedGatewayId);
+  const [gatewayId, setGatewayId] = useState(savedGatewayId || defaultGatewayId);
   const [modelId, setModelId] = useState(savedModelId);
   const [result, setResult] = useState("");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    setGatewayId((current) => savedGatewayId || current);
+    setGatewayId((current) => savedGatewayId || current || defaultGatewayId);
     setModelId((current) => savedModelId || current);
-  }, [savedGatewayId, savedModelId]);
+  }, [savedGatewayId, savedModelId, defaultGatewayId]);
 
   async function save(): Promise<void> {
     setBusy(true);
@@ -1174,6 +1175,8 @@ function GatewayBodyLive({ connection }: { connection: ModelConnection }) {
     setBusy(false);
     setResult(message);
   }
+
+  const canSave = modelId.trim().length > 0;
 
   return (
     <>
@@ -1184,12 +1187,15 @@ function GatewayBodyLive({ connection }: { connection: ModelConnection }) {
       <GatewayCatalogFields
         gatewayId={gatewayId}
         modelId={modelId}
+        savedGatewayId={savedGatewayId}
         savedModelId={savedModelId}
         onGatewayIdChange={setGatewayId}
         onModelIdChange={setModelId}
+        loadGateways={store.loadGatewayGateways}
         loadModels={store.loadGatewayModels}
         available={aiGateway.available}
         notice={aiGateway.notice}
+        defaultGatewayId={defaultGatewayId}
       />
       {aiGateway.available ? (
         <>
@@ -1198,7 +1204,11 @@ function GatewayBodyLive({ connection }: { connection: ModelConnection }) {
               {result}
             </div>
           ) : null}
-          <Button className="pill primary wide" onPress={() => void save()} isDisabled={busy}>
+          <Button
+            className="pill primary wide"
+            onPress={() => void save()}
+            isDisabled={busy || !canSave}
+          >
             Save gateway
           </Button>
         </>

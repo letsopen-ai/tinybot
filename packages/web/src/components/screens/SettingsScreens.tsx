@@ -37,24 +37,33 @@ function GatewayBody({ connection }: { connection: ModelConnection }) {
   const state = useAppState();
   const store = useAppStore();
   const aiGateway = state.aiGateway ?? { available: true };
+  const defaultGatewayId = aiGateway.defaultGatewayId?.trim() || "default";
   const savedGatewayId = connection.gatewayId ?? "";
+  // Match the live form: an absent Gateway ID starts as the effective default,
+  // while an explicitly cleared empty string stays empty for manual entry.
+  const gatewayValue =
+    connection.gatewayId === undefined ? defaultGatewayId : connection.gatewayId;
   const savedModelId = connection.model ?? connection.gatewayModel ?? "";
   const modelValue = savedModelId;
   return (
     <>
       <p>
-        Your Worker uses the AI binding in your Cloudflare account. No separate Cloudflare token
-        is needed.
+        Your Worker uses the AI binding in your Cloudflare account for models. A separate
+        Cloudflare token is optional and only lists gateway names; the default gateway works
+        without it.
       </p>
       <GatewayCatalogFields
-        gatewayId={savedGatewayId}
+        gatewayId={gatewayValue}
         modelId={modelValue}
+        savedGatewayId={savedGatewayId}
         savedModelId={savedModelId}
         onGatewayIdChange={(value) => store.setGatewayId(value)}
         onModelIdChange={(value) => store.setGatewayModel(value)}
+        loadGateways={store.loadGatewayGateways}
         loadModels={store.loadGatewayModels}
         available={aiGateway.available}
         notice={aiGateway.notice}
+        defaultGatewayId={defaultGatewayId}
       />
       <h3>{connection.state === "off" ? "Choose billing to connect" : "Gateway billing"}</h3>
       <button

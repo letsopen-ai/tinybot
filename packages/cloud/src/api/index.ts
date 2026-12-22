@@ -37,6 +37,7 @@ import {
   CHATGPT_DEFAULT_MODEL,
   defaultConnectionLabel,
   describeConnection,
+  effectiveGatewayId,
   encryptChatGptSecret,
   encryptProviderApiKey,
   normalizeConnectionLabel,
@@ -50,6 +51,7 @@ import {
   aiBindingNotConfiguredError,
   aiGatewayCapability,
   GatewayCatalogError,
+  getGatewayList,
   getGatewayModelCatalog,
   isAiBindingConfigured,
 } from "../models/gateway-catalog";
@@ -469,9 +471,22 @@ async function updateConnection(
       const missing = aiBindingNotConfiguredError();
       return json(errorBody(missing.code, missing.message), missing.status);
     }
-    const gatewayId = stringField(body.gatewayId);
-    const modelId = stringField(body.modelId);
-    const nextConfig = { ...config, gatewayId, modelId };
+    // Precedence: an explicit saved Gateway ID, then optional Worker
+    // AI_GATEWAY_ID, then Cloudflare's "default". An empty submitted field
+    // falls through to the env/default, while omitting the field keeps an
+    // existing stored custom ID.
+    const requestedGatewayId = Object.hasOwn(body, "gatewayId")
+      ? stringField(body.gatewayId)
+      : config.gatewayId;
+    const gatewayId = effectiveGatewayId({ gatewayId: requestedGatewayId }, env);
+    const modelId = Object.hasOwn(body, "modelId")
+      ? stringField(body.modelId)
+      : config.modelId;
+    const nextConfig = { ...config, gatewayId };
+    if (Object.hasOwn(body, "modelId")) {
+      if (modelId) nextConfig.modelId = modelId;
+      else delete nextConfig.modelId;
+    }
     const record = await hub.upsertModelConnection({
       id,
       kind,
@@ -1248,11 +1263,18 @@ export async function handleApi(
           return json({ connection: describeConnection(updated) }, 409);
         }
       }
-      if (parts.length === 5 && kind === "ai_gateway" && parts[4] === "models") {
+      if (
+        parts.length === 5 &&
+        kind === "ai_gateway" &&
+        (parts[4] === "gateways" || parts[4] === "models")
+      ) {
         if (method !== "GET") {
           return json(errorBody("method_not_allowed", "method not allowed"), 405);
         }
         try {
+          if (parts[4] === "gateways") {
+            return json(await getGatewayList(env));
+          }
           return json(await getGatewayModelCatalog(env));
         } catch (error) {
           if (error instanceof GatewayCatalogError) {
