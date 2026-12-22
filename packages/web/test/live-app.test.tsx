@@ -105,7 +105,7 @@ describe("live app: sign-in, onboarding and chat", () => {
     const first = renderLive(server, storage);
     await screen.findByText("Name your first bot");
     await first.user.type(screen.getByLabelText("Bot name"), "Sunny");
-    await first.user.click(screen.getByRole("button", { name: /Apricot/ }));
+    await first.user.click(screen.getByRole("radio", { name: "Apricot" }));
     await first.user.click(screen.getByRole("button", { name: "Create bot" }));
 
     await screen.findByRole("log", { name: "New chat with Sunny" });

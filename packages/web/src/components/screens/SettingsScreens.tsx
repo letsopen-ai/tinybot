@@ -24,7 +24,8 @@ import {
   type ModelConnection,
 } from "@/lib/api";
 import { getActiveBot, getActiveSession, memoryById } from "@/lib/store";
-import { BOT_THEMES, getBotTheme } from "@/lib/theme";
+import { getBotTheme } from "@/lib/theme";
+import { LineupBotPicker } from "../LineupBotPicker";
 import { ChromeIcon, type ChromeIconName } from "../Art";
 import { MascotMoment, Stamp } from "../BotBits";
 import { Icon } from "../Icon";
@@ -1200,23 +1201,11 @@ export function ThemeScreen() {
       <p>
         The accent and plush avatar follow this choice. Switch bots to see each bot’s own character.
       </p>
-      <div className="choices">
-        {BOT_THEMES.map((theme) => {
-          const selected = bot.theme === theme.id;
-          return (
-            <button
-              type="button"
-              key={theme.id}
-              className={`pill${selected ? " primary" : ""}`}
-              aria-pressed={selected}
-              onClick={() => store.setTheme(bot.id, theme.id)}
-            >
-              {selected ? <Icon name="check" size={17} /> : null}
-              {theme.label}
-            </button>
-          );
-        })}
-      </div>
+      <LineupBotPicker
+        value={bot.theme}
+        onChange={(theme) => store.setTheme(bot.id, theme)}
+        ariaLabel={`Accent colour for ${bot.name}`}
+      />
     </>
   );
 }

@@ -227,6 +227,7 @@ export class FakeLiveServer implements LiveTransport {
       id: this.id("bot"),
       name: input.name,
       themeColor: (input.themeColor ?? "mint-deep") as ApiBot["themeColor"],
+      avatar: (input.avatar ?? "auto") as ApiBot["avatar"],
       personality: input.personality ?? "Warm, curious and concise.",
       soul: input.soul ?? `You are ${input.name}, a helpful personal assistant.`,
       modelConnectionId: input.modelConnectionId ?? null,
@@ -269,6 +270,7 @@ export class FakeLiveServer implements LiveTransport {
     if (!bot) throw new LiveApiError(404, "bot_not_found", "bot not found");
     if (patch.name !== undefined) bot.name = patch.name;
     if (patch.themeColor !== undefined) bot.themeColor = patch.themeColor as ApiBot["themeColor"];
+    if (patch.avatar !== undefined) bot.avatar = patch.avatar as ApiBot["avatar"];
     if (patch.personality !== undefined) bot.personality = patch.personality;
     if (patch.soul !== undefined) bot.soul = patch.soul;
     if (patch.modelConnectionId !== undefined) bot.modelConnectionId = patch.modelConnectionId;

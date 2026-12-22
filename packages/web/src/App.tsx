@@ -1,7 +1,7 @@
 import { type CSSProperties, useEffect } from "react";
 import { AppStoreContext, useAppState, useAppStore } from "@/lib/AppContext";
 import { createAppStore, getActiveBot, getActiveSession, type AppStore } from "@/lib/store";
-import { getBotTheme, onAccentForTheme } from "@/lib/theme";
+import { darkSurfaceAccent, getBotTheme, lightSurfaceAccent, onAccentForTheme } from "@/lib/theme";
 import { Header } from "@/components/Header";
 import { Sidebar } from "@/components/Sidebar";
 import { Thread } from "@/components/Thread";
@@ -66,6 +66,8 @@ function AppView() {
   const theme = getBotTheme(bot.theme);
   const style = {
     "--accent": theme.hex,
+    "--accent-ink": lightSurfaceAccent(theme.id),
+    "--accent-bright": darkSurfaceAccent(theme.id),
     "--tint": `color-mix(in srgb, ${theme.hex} 14%, var(--paper))`,
     "--on-accent": onAccentForTheme(theme.id),
   } as CSSProperties;

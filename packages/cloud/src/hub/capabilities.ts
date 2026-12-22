@@ -18,7 +18,7 @@ export const MAX_TOOL_SET_JSON_BYTES = 1024 * 1024;
 const TOOL_NAME_PATTERN = /^[A-Za-z0-9._-]+$/;
 const VALID_TOOL_KINDS: ReadonlySet<string> = new Set(TOOL_KINDS);
 
-export const THEME_COLORS = ["mint-deep", "apricot", "citron", "honey"] as const;
+export const THEME_COLORS = ["mint-deep", "apricot", "citron", "honey", "blossom"] as const;
 export type ThemeColor = (typeof THEME_COLORS)[number];
 
 export interface MachineCapabilities {

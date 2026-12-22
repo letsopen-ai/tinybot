@@ -1,7 +1,7 @@
 import type { CSSProperties } from "react";
 import { useAppState } from "@/lib/AppContext";
 import { usageMarksForMachine, type Bot, type Machine } from "@/lib/api";
-import { avatarForTheme, getBotTheme, usesEmeraldPoses } from "@/lib/theme";
+import { avatarForTheme, getBotTheme, usesBlossomSolo, usesEmeraldPoses } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { Icon } from "./Icon";
 import type { PoseName } from "./Art";
@@ -53,19 +53,35 @@ export function HeroPortrait({
 }) {
   const theme = getBotTheme(bot.theme);
   const emerald = usesEmeraldPoses(theme.id);
+  const blossom = usesBlossomSolo(theme.id);
   return (
     <span
-      className={cn("heroPortrait", emerald && "heroPortraitPose", className)}
+      className={cn(
+        "heroPortrait",
+        emerald && "heroPortraitPose",
+        blossom && "heroPortraitSolo",
+        className,
+      )}
       style={
         {
           "--bot-accent": theme.hex,
           width,
-          height: emerald ? Math.round(width * 1.25) : width,
+          height: emerald
+            ? Math.round(width * 1.25)
+            : blossom
+              ? Math.round((width * 1448) / 1086)
+              : width,
         } as CSSProperties
       }
     >
       <img
-        src={emerald ? `/assets/poses/${pose}-card.webp` : theme.avatar}
+        src={
+          emerald
+            ? `/assets/poses/${pose}-card.webp`
+            : blossom
+              ? "/assets/poses/blossom-solo.webp"
+              : theme.avatar
+        }
         alt=""
         aria-hidden="true"
         decoding="async"
@@ -94,10 +110,10 @@ export function MascotMoment({
       {family ? (
         <img
           className="mascotMomentFamily"
-          src="/assets/brand/family-5-lineup.webp"
-          width={1200}
-          height={675}
-          alt="Five tinybots plush characters in obsidian black, emerald green, apricot orange, citron lime and honey gold"
+          src="/assets/lineup-6.webp"
+          width={1672}
+          height={560}
+          alt="Six tinybots plush characters in emerald green, obsidian black, citron lime, apricot orange, honey gold and blossom pink"
           loading="lazy"
           decoding="async"
         />
