@@ -184,24 +184,41 @@ describe("LineupBotPicker", () => {
       expect(selected).toHaveLength(1);
       expect(selected[0]!.classList.contains("selected")).toBe(true);
 
+      const lights = group.querySelector(".lineupStageLights");
+      expect(lights?.getAttribute("aria-hidden")).toBe("true");
+      expect(lights?.querySelector(".lineupChoiceLamp")).toBeNull();
+      expect(lights?.querySelector(".lineupChoicePill")).toBeNull();
+      const lightEls = [...(lights?.querySelectorAll(".lineupChoiceLight") ?? [])];
+      expect(lightEls).toHaveLength(6);
+      const selectedLights = lightEls.filter((light) => light.classList.contains("selected"));
+      expect(selectedLights).toHaveLength(1);
+      const selectedIndex = LINEUP_SLICES.findIndex((candidate) => candidate.id === slice.id);
+      expect(lightEls[selectedIndex]?.classList.contains("selected")).toBe(true);
+
       const beamGradientRefs = new Set<string>();
-      for (const radio of radios) {
-        const choice = radio as HTMLElement;
+      for (let index = 0; index < radios.length; index += 1) {
+        const choice = radios[index] as HTMLElement;
         expect(choice.classList.contains("selected")).toBe(choice === selected[0]);
         expect(choice.querySelector(".lineupChoiceArt img")?.getAttribute("src")).toBe(
           LINEUP_IMAGE,
         );
-        const spotlight = choice.querySelector(".lineupChoiceSpotlight");
-        expect(spotlight?.getAttribute("aria-hidden")).toBe("true");
-        expect(spotlight?.querySelector(".lineupChoiceLamp")).toBeTruthy();
-        expect(spotlight?.querySelector(".lineupChoicePool")).toBeTruthy();
-        const beam = spotlight?.querySelector("svg.lineupChoiceBeam");
+        // The lamp cap and accent pill stay outside the clipped stage lights overlay.
+        expect(choice.querySelector(".lineupChoiceLamp")).toBeTruthy();
+        expect(choice.querySelector(".lineupChoicePill")).toBeTruthy();
+        expect(choice.querySelector(".lineupChoiceBeam")).toBeNull();
+        expect(choice.querySelector(".lineupChoicePool")).toBeNull();
+
+        const light = lightEls[index]!;
+        expect(light.querySelector(".lineupChoiceLamp")).toBeNull();
+        expect(light.querySelector(".lineupChoicePool")).toBeTruthy();
+        const beam = light.querySelector("svg.lineupChoiceBeam");
         expect(beam).toBeTruthy();
         const polygon = beam?.querySelector("polygon.spotBeamFill");
         expect(polygon).toBeTruthy();
         expect(polygon?.getAttribute("points")).toBe("44,0 56,0 100,100 0,100");
         expect(beam?.querySelectorAll("line.spotBeamEdge")).toHaveLength(2);
-        const fill = beam?.querySelector("polygon.spotBeamFill")?.getAttribute("fill") ?? "";
+        expect(beam?.querySelector(".spotBeamEdgeShadow")).toBeNull();
+        const fill = polygon?.getAttribute("fill") ?? "";
         const gradientId = /^url\(#(.+)\)$/.exec(fill)?.[1];
         expect(gradientId).toBeTruthy();
         expect(container.querySelector(`[id="${gradientId}"]`)).toBeTruthy();
@@ -210,11 +227,15 @@ describe("LineupBotPicker", () => {
       expect(beamGradientRefs.size).toBe(6);
 
       const selectedRadio = selected[0] as HTMLElement;
+      const selectedLight = selectedLights[0] as HTMLElement;
       const expectedCenter = ((slice.center - slice.x0) / (slice.x1 - slice.x0)) * 100;
       expect(Number.parseFloat(selectedRadio.style.getPropertyValue("--lineup-center-x"))).toBeCloseTo(
         expectedCenter,
         5,
       );
+      expect(
+        Number.parseFloat(selectedLight.style.getPropertyValue("--lineup-center-x")),
+      ).toBeCloseTo(expectedCenter, 5);
       unmount();
     }
   });
@@ -264,7 +285,9 @@ describe("LineupBotPicker", () => {
   it("styles a hidden lamp, tapered beam and floor pool that appear only for the selected bot", () => {
     const baseBeam = ruleBodiesFor(".lineupChoiceBeam")[0] ?? "";
     expect(baseBeam).toMatch(/opacity:\s*0\s*;/);
-    expect(indexCss).toMatch(/\.lineupChoice\.selected \.lineupChoiceBeam\s*\{[^}]*opacity:\s*1\s*;/);
+    expect(indexCss).toMatch(
+      /\.lineupChoiceLight\.selected \.lineupChoiceBeam\s*\{[^}]*opacity:\s*1\s*;/,
+    );
     const baseLamp = ruleBodiesFor(".lineupChoiceLamp")[0] ?? "";
     expect(baseLamp).toMatch(/opacity:\s*0\s*;/);
     expect(indexCss).toMatch(/\.lineupChoice\.selected \.lineupChoiceLamp\s*\{[^}]*opacity:\s*1\s*;/);
@@ -272,7 +295,20 @@ describe("LineupBotPicker", () => {
     expect(basePool).toMatch(/opacity:\s*0\s*;/);
     expect(basePool).toMatch(/border-radius:\s*50%\s*;/);
     expect(basePool).toMatch(/radial-gradient\(/);
-    expect(indexCss).toMatch(/\.lineupChoice\.selected \.lineupChoicePool\s*\{[^}]*opacity:/);
+    expect(indexCss).toMatch(/\.lineupChoiceLight\.selected \.lineupChoicePool\s*\{[^}]*opacity:/);
+    // The beam and pool are clipped to the rounded stage card, while the lamp
+    // cap and pill live outside that clipping layer.
+    const lightsRule = ruleBodiesFor(".lineupStageLights")[0] ?? "";
+    expect(lightsRule).toMatch(/position:\s*absolute\s*;/);
+    expect(lightsRule).toMatch(/inset:\s*0\s*;/);
+    expect(lightsRule).toMatch(/border-radius:\s*22px\s*;/);
+    expect(lightsRule).toMatch(/overflow:\s*hidden\s*;/);
+    // A delicate 1px accent rim replaces the dark wireframe outline.
+    const edgeRule = ruleBodiesFor(".spotBeamEdge")[0] ?? "";
+    expect(edgeRule).toMatch(/stroke-width:\s*1px\s*;/);
+    expect(edgeRule).toMatch(/stroke-opacity:\s*0\.\d+\s*;/);
+    expect(edgeRule).not.toMatch(/rgb\(|stroke-width:\s*[2-9]/);
+    expect(indexCss).not.toMatch(/spotBeamEdgeShadow/);
     // Both light and dark schemes keep the beam edges and full-colour lineup.
     expect(indexCss).toMatch(/prefers-color-scheme: dark/);
     expect(indexCss).not.toMatch(/lineupChoiceGlow/);
