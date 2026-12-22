@@ -3291,7 +3291,7 @@ export function createLiveStore(
     addMemory(input) {
       const text = input.text.trim();
       if (!text) return Promise.resolve("Enter a memory.");
-      const botId = state.activeBotId;
+      const botId = input.botId ?? state.activeBotId;
       if (!botId) return Promise.resolve("Choose a bot first.");
       return transport
         .createMemory(botId, { text, kind: input.kind, scope: input.scope })
