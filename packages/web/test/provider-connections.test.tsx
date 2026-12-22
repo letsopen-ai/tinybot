@@ -1,14 +1,17 @@
+import { useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
-  API_AI_GATEWAY_RECOMMENDED_MODELS,
   API_RECOMMENDED_MODELS,
-  bundledProviderModelCatalog,
+  type ApiGatewayList,
+  type ApiGatewayModelCatalog,
+  type ApiProviderModelCatalog,
 } from "@tinybots/protocol";
 import App from "../src/App";
 import { createAppStore, type AppStore } from "../src/lib/store";
-import { FakeLiveServer } from "./fake-live";
+import { FAKE_PROVIDER_CATALOGS, FakeLiveServer } from "./fake-live";
+import { GatewayCatalogFields } from "../src/components/GatewayConnectionForm";
 
 const stores: AppStore[] = [];
 
@@ -110,7 +113,7 @@ async function openLiveCloud(
 }
 
 describe("static provider settings screens", () => {
-  it("shows a masked API key field, preselects the recommended OpenCode Go model, and hides saved keys", async () => {
+  it("shows a masked API key field and an error with Retry instead of built-in models", async () => {
     const { store, user } = setupStatic();
     const cloud = await openStaticCloud(user, "OpenCode Go");
     const input = within(cloud).getByLabelText("OpenCode Go API key") as HTMLInputElement;
@@ -118,11 +121,12 @@ describe("static provider settings screens", () => {
     expect(input.value).toBe("");
     expect(cloud.textContent).toContain("API key not configured");
 
-    const recommended = within(cloud).getByRole("option", {
-      name: /DeepSeek V4.1 Flash 1214, Recommended/,
-    });
-    expect(recommended.getAttribute("aria-selected")).toBe("true");
-    expect(within(recommended).getByText("Recommended")).toBeTruthy();
+    const alert = await within(cloud).findByRole("alert");
+    expect(alert.textContent).toMatch(/OpenCode Go models load live/i);
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(within(cloud).queryByRole("option")).toBeNull();
+    expect(cloud.textContent).not.toContain("DeepSeek V4.1 Flash 1214");
+    expect(cloud.textContent).not.toContain("DeepSeek V4 Pro");
 
     const key = "sk-opencode-demo-secret-123";
     await user.type(input, key);
@@ -133,74 +137,49 @@ describe("static provider settings screens", () => {
     expect(store.getState().cloud.opencode?.hasSecret).toBe(true);
     expect(store.getState().cloud.opencode?.apiStatus).toBe("connected");
     expect(JSON.stringify(store.getState().cloud.opencode)).not.toContain(key);
-
-    // Save a different model without the key; the stored key remains.
-    await user.click(
-      within(cloud).getByRole("option", { name: /DeepSeek V4 Pro/ }),
-    );
-    await user.click(within(cloud).getByRole("button", { name: "Save model" }));
-    expect(store.getState().cloud.opencode?.model).toBe("deepseek-v4-pro");
-    expect(store.getState().cloud.opencode?.hasSecret).toBe(true);
-    expect(cloud.textContent).toContain("DeepSeek V4 Pro");
   });
 
-  it("filters OpenRouter models with search and saves model and key independently", async () => {
-    const { store, user } = setupStatic();
+  it("shows no built-in OpenRouter list on failure and keeps search available", async () => {
+    const { user } = setupStatic();
     const cloud = await openStaticCloud(user, "OpenRouter");
-    expect(
-      within(cloud)
-        .getByRole("option", { name: /DeepSeek V4.1 Flash 1214, Recommended/ })
-        .getAttribute("aria-selected"),
-    ).toBe("true");
-    const search = within(cloud).getByLabelText("Search models");
-    await user.type(search, "gpt-6.2");
-    expect(within(cloud).getByRole("option", { name: /OpenAI: GPT-6\.2 Sol/ })).toBeTruthy();
-    expect(within(cloud).queryByRole("option", { name: /Gemini 3\.8 Flash/ })).toBeNull();
-    await user.click(within(cloud).getByRole("option", { name: /OpenAI: GPT-6\.2 Sol/ }));
-
-    // Model-only save before any key is rejected with a clear error.
-    await user.click(within(cloud).getByRole("button", { name: "Save model" }));
-    expect((await within(cloud).findByRole("alert")).textContent).toMatch(/API key before choosing a model/);
-    expect(store.getState().cloud.openrouter?.model).toBe(
-      API_RECOMMENDED_MODELS.openrouter,
-    );
-    expect(store.getState().cloud.openrouter?.hasSecret).toBe(false);
-
-    const key = "sk-openrouter-demo-secret-456";
-    await user.type(within(cloud).getByLabelText("OpenRouter API key"), key);
-    await user.click(within(cloud).getByRole("button", { name: "Save key" }));
-    expect(store.getState().cloud.openrouter?.hasSecret).toBe(true);
-    expect(store.getState().cloud.openrouter?.model).toBe("openai/gpt-6.2-sol");
-    expect(JSON.stringify(store.getState().cloud.openrouter)).not.toContain(key);
-    expect(cloud.textContent).not.toContain(key);
-
-    // After a key is configured, model changes save independently and preserve it.
-    await user.clear(search);
-    await user.type(search, "astra");
-    await user.click(within(cloud).getByRole("option", { name: /OpenAI: GPT-6\.3 Astra/ }));
-    await user.click(within(cloud).getByRole("button", { name: "Save model" }));
-    expect(store.getState().cloud.openrouter?.model).toBe("openai/gpt-6.3-astra");
-    expect(store.getState().cloud.openrouter?.hasSecret).toBe(true);
+    const alert = await within(cloud).findByRole("alert");
+    expect(alert.textContent).toMatch(/OpenRouter models load live/i);
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(within(cloud).getByLabelText("Search models")).toBeTruthy();
+    expect(within(cloud).queryByRole("option")).toBeNull();
+    expect(cloud.textContent).not.toContain("GPT-6.2 Sol");
+    expect(cloud.textContent).not.toContain("Gemini");
   });
 
-  it("offers AI Gateway recommended models while keeping a free-text editable Model ID", async () => {
+  it("keeps AI Gateway manual inputs with errors and Retry instead of hardcoded lists", async () => {
     const { store, user } = setupStatic();
     const cloud = await openStaticCloud(user, "Cloudflare AI Gateway");
     const modelInput = within(cloud).getByLabelText("Model ID") as HTMLInputElement;
     // Existing saved custom value is preserved, not overwritten by the recommendation.
     expect(modelInput.value).toBe("google/sample");
-    const recommendedButton = within(cloud).getByRole("button", {
-      name: /Recommended.*DeepSeek V4\.1 Flash 1214/,
-    });
-    await user.click(recommendedButton);
-    expect(store.getState().cloud.gateway?.model).toBe(
-      API_AI_GATEWAY_RECOMMENDED_MODELS[0]!.id,
+    expect((within(cloud).getByLabelText("Gateway ID") as HTMLInputElement).value).toBe(
+      "sample-main",
     );
-    expect(modelInput.value).toBe("@cf/deepseek-ai/deepseek-v4.1-flash-1214");
+
+    const gatewaySection = within(cloud).getByRole("region", { name: "AI Gateway ID" });
+    const modelSection = within(cloud).getByRole("region", { name: "AI Gateway model" });
+    const gatewayAlert = await within(gatewaySection).findByRole("alert");
+    expect(gatewayAlert.textContent).toMatch(/AI Gateways load live/i);
+    expect(within(gatewayAlert).getByRole("button", { name: "Retry" })).toBeTruthy();
+    const modelAlert = await within(modelSection).findByRole("alert");
+    expect(modelAlert.textContent).toMatch(/AI Gateway models load live/i);
+    expect(within(modelAlert).getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(within(cloud).queryByRole("option")).toBeNull();
+    expect(cloud.textContent).not.toContain("sample-lab");
+    expect(cloud.textContent).not.toContain("DeepSeek V4.1 Flash 1214");
 
     await user.clear(modelInput);
     await user.type(modelInput, "custom/provider-model");
     expect(store.getState().cloud.gateway?.model).toBe("custom/provider-model");
+    const gatewayInput = within(cloud).getByLabelText("Gateway ID") as HTMLInputElement;
+    await user.clear(gatewayInput);
+    await user.type(gatewayInput, "gw-manual");
+    expect(store.getState().cloud.gateway?.gatewayId).toBe("gw-manual");
   });
 });
 
@@ -217,6 +196,13 @@ describe("live provider settings screens", () => {
     });
     expect(keyOption.getAttribute("aria-selected")).toBe("true");
     expect(within(cloud).getByText("Recommended")).toBeTruthy();
+    const freeOption = within(cloud).getByRole("option", {
+      name: /Iceman Contributor Free, Free/,
+    });
+    expect(within(freeOption).getByText("Free")).toBeTruthy();
+    expect(within(freeOption).queryByText("Recommended")).toBeNull();
+    const paidOption = within(cloud).getByRole("option", { name: /DeepSeek V4 Pro/ });
+    expect(within(paidOption).queryByText("Free")).toBeNull();
 
     const key = "sk-live-opencode-secret-789";
     await user.type(within(cloud).getByLabelText("OpenCode Go API key"), key);
@@ -248,11 +234,9 @@ describe("live provider settings screens", () => {
   it("searches the live OpenRouter catalog, shows errors, and saves a model independently", async () => {
     const server = serverWithBot();
     const catalog = {
-      ...bundledProviderModelCatalog("openrouter"),
-      source: "live" as const,
-      status: "ok" as const,
+      ...FAKE_PROVIDER_CATALOGS.openrouter,
       models: [
-        ...bundledProviderModelCatalog("openrouter").models,
+        ...FAKE_PROVIDER_CATALOGS.openrouter.models,
         {
           id: "search-only/needle-model",
           name: "Needle Model",
@@ -263,6 +247,7 @@ describe("live provider settings screens", () => {
           input: ["text" as const],
           supportsTools: true,
           recommended: false,
+          free: false,
         },
       ],
     };
@@ -335,7 +320,7 @@ describe("live provider settings screens", () => {
     }
   });
 
-  it("preselects the recommended AI Gateway model only when the field is empty", async () => {
+  it("loads live AI Gateways and models, preselects the live default, and preserves custom input", async () => {
     const server = serverWithBot();
     server.connections[0] = {
       ...server.connections[0]!,
@@ -344,17 +329,25 @@ describe("live provider settings screens", () => {
     };
     const { user, store } = renderLive(server);
     const cloud = await openLiveCloud(user, "Cloudflare AI Gateway");
-    const input = within(cloud).getByLabelText("Model ID") as HTMLInputElement;
-    expect(input.value).toBe("@cf/deepseek-ai/deepseek-v4.1-flash-1214");
-    expect(within(cloud).getByText("Recommended")).toBeTruthy();
-
-    await user.click(
-      within(cloud).getByRole("button", { name: /DeepSeek V4\.1 Flash 1017/ }),
+    const modelInput = within(cloud).getByLabelText("Model ID") as HTMLInputElement;
+    await waitFor(() =>
+      expect(within(cloud).getByRole("option", { name: /DeepSeek V4.1 Flash 1214, Recommended/ })).toBeTruthy(),
     );
-    expect(input.value).toBe("@cf/deepseek-ai/deepseek-v4.1-flash-1017");
-    await user.clear(input);
-    await user.type(input, "custom/gateway-model");
-    await user.type(within(cloud).getByLabelText("Gateway ID"), "gw-custom");
+    expect(modelInput.value).toBe("@cf/deepseek-ai/deepseek-v4.1-flash-1214");
+    expect(within(cloud).getByText("Recommended")).toBeTruthy();
+    expect(within(cloud).getByRole("option", { name: /GPT-6\.2 Sol/ })).toBeTruthy();
+    expect(within(cloud).getByRole("option", { name: /Lab Gateway/ })).toBeTruthy();
+
+    await user.click(within(cloud).getByRole("option", { name: /DeepSeek V4\.1 Flash 1017/ }));
+    expect(modelInput.value).toBe("@cf/deepseek-ai/deepseek-v4.1-flash-1017");
+    await user.click(within(cloud).getByRole("option", { name: /Lab Gateway/ }));
+    expect((within(cloud).getByLabelText("Gateway ID") as HTMLInputElement).value).toBe("gw-lab");
+
+    await user.clear(modelInput);
+    await user.type(modelInput, "custom/gateway-model");
+    const gatewayInput = within(cloud).getByLabelText("Gateway ID") as HTMLInputElement;
+    await user.clear(gatewayInput);
+    await user.type(gatewayInput, "gw-custom");
     await user.click(within(cloud).getByRole("button", { name: "Save gateway" }));
     await waitFor(() =>
       expect(store.getState().cloud.gateway?.model).toBe("custom/gateway-model"),
@@ -366,23 +359,230 @@ describe("live provider settings screens", () => {
     ]);
   });
 
-  it("preserves an existing saved custom AI Gateway model", async () => {
+  it("shows AI Gateway error + Retry states and reloads live lists", async () => {
+    const server = serverWithBot();
+    server.config.failGatewayGateways = "Could not load the live Cloudflare AI Gateways. Try again.";
+    server.config.failGatewayModels = "Could not load the live AI Gateway model list. Try again.";
+    const { user } = renderLive(server);
+    const cloud = await openLiveCloud(user, "Cloudflare AI Gateway");
+    const gatewaySection = within(cloud).getByRole("region", { name: "AI Gateway ID" });
+    const modelSection = within(cloud).getByRole("region", { name: "AI Gateway model" });
+    const gatewayAlert = await within(gatewaySection).findByRole("alert");
+    expect(gatewayAlert.textContent).toMatch(/Could not load the live Cloudflare AI Gateways/);
+    const modelAlert = await within(modelSection).findByRole("alert");
+    expect(modelAlert.textContent).toMatch(/Could not load the live AI Gateway model list/);
+    expect(within(cloud).queryByRole("option")).toBeNull();
+    expect(cloud.textContent).not.toContain("DeepSeek V4.1 Flash");
+    // Manual inputs remain available on failure.
+    expect(within(cloud).getByLabelText("Gateway ID")).toBeTruthy();
+    expect(within(cloud).getByLabelText("Model ID")).toBeTruthy();
+
+    server.config.failGatewayGateways = null;
+    server.config.failGatewayModels = null;
+    await user.click(within(gatewayAlert).getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(within(gatewaySection).getByRole("option", { name: /Default Gateway/ })).toBeTruthy(),
+    );
+    await user.click(within(modelAlert).getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(within(modelSection).getByRole("option", { name: /DeepSeek V4.1 Flash 1214, Recommended/ })).toBeTruthy(),
+    );
+    expect(server.calls.filter((call) => call.method === "getGatewayGateways")).toHaveLength(2);
+    expect(server.calls.filter((call) => call.method === "getGatewayModels")).toHaveLength(2);
+  });
+
+  it("preserves an existing saved custom AI Gateway model and gateway", async () => {
     const server = serverWithBot();
     server.connections[0] = {
       ...server.connections[0]!,
       status: "ready",
-      config: { gatewayId: "gw", modelId: "my-org/custom-existing-model" },
+      config: { gatewayId: "gw-saved", modelId: "my-org/custom-existing-model" },
     };
     const { user } = renderLive(server);
     const cloud = await openLiveCloud(user, "Cloudflare AI Gateway");
-    expect((within(cloud).getByLabelText("Model ID") as HTMLInputElement).value).toBe(
-      "my-org/custom-existing-model",
+    const modelInput = within(cloud).getByLabelText("Model ID") as HTMLInputElement;
+    expect(modelInput.value).toBe("my-org/custom-existing-model");
+    expect((within(cloud).getByLabelText("Gateway ID") as HTMLInputElement).value).toBe(
+      "gw-saved",
     );
-    expect(within(cloud).getByText("Recommended")).toBeTruthy();
+    await waitFor(() =>
+      expect(within(cloud).getByRole("option", { name: /DeepSeek V4.1 Flash 1214, Recommended/ })).toBeTruthy(),
+    );
+    expect(within(cloud).getByRole("option", { name: /my-org\/custom-existing-model/ })).toBeTruthy();
+    expect(within(cloud).getByRole("option", { name: /gw-saved/ })).toBeTruthy();
     expect(
       within(cloud)
-        .getByRole("button", { name: /Recommended.*DeepSeek V4\.1 Flash 1214/ })
-        .getAttribute("aria-pressed"),
+        .getByRole("option", { name: /DeepSeek V4\.1 Flash 1214, Recommended/ })
+        .getAttribute("aria-selected"),
     ).toBe("false");
+    expect(modelInput.value).toBe("my-org/custom-existing-model");
+  });
+
+  it("shows OpenCode Go live error + Retry and loads free labels after retry", async () => {
+    const server = serverWithBot();
+    server.config.failProviderCatalogs.opencode_go =
+      "Could not load the live OpenCode Go model list. Try again.";
+    const { user } = renderLive(server);
+    const cloud = await openLiveCloud(user, "OpenCode Go");
+    const alert = await within(cloud).findByRole("alert");
+    expect(alert.textContent).toMatch(/Could not load the live OpenCode Go model list/);
+    expect(within(cloud).queryByRole("option")).toBeNull();
+    expect(cloud.textContent).not.toContain("DeepSeek V4.1 Flash");
+    expect(cloud.textContent).not.toContain("DeepSeek V4 Pro");
+
+    server.config.failProviderCatalogs.opencode_go = undefined;
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(within(cloud).getByRole("option", { name: /Iceman Contributor Free, Free/ })).toBeTruthy(),
+    );
+    expect(within(cloud).getByRole("option", { name: /DeepSeek V4.1 Flash 1214, Recommended/ })).toBeTruthy();
+    expect(server.calls.filter((call) => call.method === "getConnectionModels")).toHaveLength(2);
+  });
+
+  it("selects the first live OpenCode Go model without a phantom recommended entry", async () => {
+    const server = serverWithBot();
+    server.connections[3] = {
+      ...server.connections[3]!,
+      status: "not_configured",
+      config: {},
+      hasSecret: false,
+    };
+    const catalog: ApiProviderModelCatalog = {
+      provider: "opencode_go",
+      models: [
+        {
+          id: "other-chat",
+          name: "Other Chat",
+          displayName: "Other Chat",
+          description: "First live option",
+          contextWindow: 128000,
+          maxTokens: 16000,
+          input: ["text"],
+          supportsTools: true,
+          recommended: false,
+          free: false,
+        },
+      ],
+      defaultModelId: "other-chat",
+      recommendedModelId: null,
+      source: "live",
+      status: "ok",
+    };
+    server.config.providerCatalogs.opencode_go = catalog;
+    const { user } = renderLive(server);
+    const cloud = await openLiveCloud(user, "OpenCode Go");
+    const option = await within(cloud).findByRole("option", { name: /Other Chat/ });
+    expect(option.getAttribute("aria-selected")).toBe("true");
+    expect(within(cloud).queryByText("Recommended")).toBeNull();
+    expect(cloud.textContent).not.toContain("DeepSeek V4.1 Flash 1214");
+    expect(within(cloud).queryByRole("option", { name: /DeepSeek V4\.1 Flash/ })).toBeNull();
+  });
+
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function GatewayRaceHarness({
+  loadGateways,
+  loadModels,
+}: {
+  loadGateways: () => Promise<ApiGatewayList>;
+  loadModels: () => Promise<ApiGatewayModelCatalog>;
+}) {
+  const [gatewayId, setGatewayId] = useState("");
+  const [modelId, setModelId] = useState("");
+  return (
+    <GatewayCatalogFields
+      gatewayId={gatewayId}
+      modelId={modelId}
+      savedGatewayId=""
+      savedModelId=""
+      onGatewayIdChange={setGatewayId}
+      onModelIdChange={setModelId}
+      loadGateways={loadGateways}
+      loadModels={loadModels}
+    />
+  );
+}
+
+function gatewayCatalog(ids: string[], defaultModelId = ids[0] ?? ""): ApiGatewayModelCatalog {
+  return {
+    models: ids.map((id) => ({
+      id,
+      name: id,
+      provider: "Test",
+      source: "catalog" as const,
+      recommended: false,
+    })),
+    defaultModelId,
+    recommendedModelId: null,
+    source: "live",
+    status: "ok",
+  };
+}
+
+describe("AI Gateway picker async races", () => {
+  it("does not overwrite manual Gateway ID or Model ID edits when live fetches resolve", async () => {
+    const gatewaysDeferred = deferred<ApiGatewayList>();
+    const modelsDeferred = deferred<ApiGatewayModelCatalog>();
+    const user = userEvent.setup();
+    render(
+      <GatewayRaceHarness
+        loadGateways={() => gatewaysDeferred.promise}
+        loadModels={() => modelsDeferred.promise}
+      />,
+    );
+    const gatewayInput = screen.getByLabelText("Gateway ID") as HTMLInputElement;
+    const modelInput = screen.getByLabelText("Model ID") as HTMLInputElement;
+    await user.type(gatewayInput, "manual-gw");
+    await user.type(modelInput, "manual/model");
+
+    gatewaysDeferred.resolve({
+      gateways: [{ id: "gw-default", name: "Default" }],
+      source: "live",
+      status: "ok",
+    });
+    modelsDeferred.resolve(gatewayCatalog(["live/default", "live/other"]));
+    await screen.findByRole("option", { name: /live\/default/ });
+    await waitFor(() =>
+      expect(screen.getByRole("option", { name: /Default/ })).toBeTruthy(),
+    );
+    expect(gatewayInput.value).toBe("manual-gw");
+    expect(modelInput.value).toBe("manual/model");
+  });
+
+  it("ignores stale live responses after a newer fetch starts", async () => {
+    const stale = deferred<ApiGatewayModelCatalog>();
+    const fresh = deferred<ApiGatewayModelCatalog>();
+    const loadGateways = async (): Promise<ApiGatewayList> => ({
+      gateways: [],
+      source: "live",
+      status: "ok",
+    });
+    const firstModels = () => stale.promise;
+    const secondModels = () => fresh.promise;
+    const { rerender } = render(
+      <GatewayRaceHarness loadGateways={loadGateways} loadModels={firstModels} />,
+    );
+    rerender(<GatewayRaceHarness loadGateways={loadGateways} loadModels={secondModels} />);
+
+    stale.resolve(gatewayCatalog(["stale/model"], "stale/model"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(screen.queryByRole("option", { name: /stale\/model/ })).toBeNull();
+    expect((screen.getByLabelText("Model ID") as HTMLInputElement).value).toBe("");
+
+    fresh.resolve(gatewayCatalog(["fresh/model"], "fresh/model"));
+    await screen.findByRole("option", { name: /fresh\/model/ });
+    expect((screen.getByLabelText("Model ID") as HTMLInputElement).value).toBe("fresh/model");
+    expect(screen.queryByRole("option", { name: /stale\/model/ })).toBeNull();
   });
 });

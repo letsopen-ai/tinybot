@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import {
-  API_AI_GATEWAY_RECOMMENDED_MODELS,
   DEFAULT_BOT_PERSONALITY,
   MAX_BOT_PERSONALITY_CHARS,
   MAX_BOT_SOUL_CHARS,
@@ -10,9 +9,7 @@ import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import type { ApiCodexModelCatalog } from "@tinybots/protocol";
 import {
-  CHATGPT_DEFAULT_MODEL,
   CLOUD_CONNECTION_IDS,
-  DEFAULT_CODEX_CATALOG,
   canUseMachine,
   cloudIssue,
   hasCliAccess,
@@ -33,6 +30,7 @@ import { CopyButton } from "../CopyButton";
 import { CodexModelPicker } from "../CodexModelPicker";
 import { codeForClipboard, formatCountdown } from "@/lib/clipboard";
 import { ProviderKeyBody } from "../ProviderConnectionForm";
+import { GatewayCatalogFields } from "../GatewayConnectionForm";
 import {
   LiveCloudScreen,
   LiveMemoryEditScreen,
@@ -765,73 +763,27 @@ export function ModelScreen() {
   );
 }
 
-function CloudChoices({
-  values,
-  selected,
-  onSelect,
-}: {
-  values: readonly string[];
-  selected: string | undefined;
-  onSelect: (value: string) => void;
-}) {
-  return (
-    <div className="choices">
-      {values.map((value) => (
-        <button
-          type="button"
-          key={value}
-          className={`pill${selected === value ? " primary" : ""}`}
-          aria-pressed={selected === value}
-          onClick={() => onSelect(value)}
-        >
-          {value}
-        </button>
-      ))}
-    </div>
-  );
-}
-
 function GatewayBody({ connection }: { connection: ModelConnection }) {
   const store = useAppStore();
-  const recommended = API_AI_GATEWAY_RECOMMENDED_MODELS[0]!;
-  const modelValue = connection.model ?? connection.gatewayModel ?? recommended.id;
+  const savedGatewayId = connection.gatewayId ?? "";
+  const savedModelId = connection.model ?? connection.gatewayModel ?? "";
+  const modelValue = savedModelId;
   return (
     <>
       <p>
         Your Worker uses the AI binding in your Cloudflare account. No separate Cloudflare token
         is needed.
       </p>
-      <h3>Gateway ID</h3>
-      <CloudChoices
-        values={["sample-main", "sample-lab"]}
-        selected={connection.gatewayId}
-        onSelect={(value) => store.setGatewayId(value)}
+      <GatewayCatalogFields
+        gatewayId={savedGatewayId}
+        modelId={modelValue}
+        savedGatewayId={savedGatewayId}
+        savedModelId={savedModelId}
+        onGatewayIdChange={(value) => store.setGatewayId(value)}
+        onModelIdChange={(value) => store.setGatewayModel(value)}
+        loadGateways={store.loadGatewayGateways}
+        loadModels={store.loadGatewayModels}
       />
-      <h3>Recommended models</h3>
-      <div className="choices" role="group" aria-label="Recommended gateway models">
-        {API_AI_GATEWAY_RECOMMENDED_MODELS.map((model) => (
-          <button
-            type="button"
-            key={model.id}
-            className={`pill${modelValue === model.id ? " primary" : ""}`}
-            aria-pressed={modelValue === model.id}
-            title={model.id}
-            onClick={() => store.setGatewayModel(model.id)}
-          >
-            {model.recommended ? <span className="badge on">Recommended</span> : null}
-            {model.label}
-          </button>
-        ))}
-      </div>
-      <label>
-        Model ID
-        <input
-          aria-label="Model ID"
-          value={modelValue}
-          placeholder="provider/model or @cf/..."
-          onChange={(event) => store.setGatewayModel(event.target.value)}
-        />
-      </label>
       <h3>{connection.state === "off" ? "Choose billing to connect" : "Gateway billing"}</h3>
       <button
         type="button"
@@ -868,20 +820,39 @@ function GatewayBody({ connection }: { connection: ModelConnection }) {
 
 function ChatGptBody({ connection }: { connection: ModelConnection }) {
   const store = useAppStore();
-  const [catalog, setCatalog] = useState<ApiCodexModelCatalog>(DEFAULT_CODEX_CATALOG);
+  const [catalog, setCatalog] = useState<ApiCodexModelCatalog | null>(null);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogReload, setCatalogReload] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
-    void store.loadChatGptModels().then((next) => {
-      if (!cancelled) setCatalog(next);
-    });
+    setCatalogLoading(true);
+    setCatalogError(null);
+    void store
+      .loadChatGptModels()
+      .then((next) => {
+        if (!cancelled) setCatalog(next);
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        setCatalog(null);
+        setCatalogError(
+          error instanceof Error && error.message.trim()
+            ? error.message
+            : "Could not load the live ChatGPT model list. Try again.",
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setCatalogLoading(false);
+      });
     return () => {
       cancelled = true;
     };
-  }, [store]);
+  }, [store, catalogReload]);
 
   const currentModelId =
-    connection.config?.modelId ?? connection.model ?? catalog.defaultModelId ?? CHATGPT_DEFAULT_MODEL;
+    connection.config?.modelId ?? connection.model ?? catalog?.defaultModelId;
 
   return (
     <>
@@ -899,7 +870,7 @@ function ChatGptBody({ connection }: { connection: ModelConnection }) {
           <div className="item chatGptStatus">
             <small>Status</small>
             <b>Connected · token hidden</b>
-            <small>Model: {currentModelId}</small>
+            <small>Model: {currentModelId ?? "Not selected"}</small>
           </div>
           <div className="chatGptActions">
             <Button
@@ -936,6 +907,9 @@ function ChatGptBody({ connection }: { connection: ModelConnection }) {
       <CodexModelPicker
         catalog={catalog}
         currentModelId={currentModelId}
+        error={catalogError}
+        loading={catalogLoading}
+        onRetry={() => setCatalogReload((value) => value + 1)}
         onSave={(modelId) => store.saveChatGptModel(modelId)}
       />
     </>

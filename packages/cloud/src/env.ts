@@ -16,6 +16,8 @@ export interface Env {
   BOOTSTRAP_CODE_HASH?: string;
   PUBLIC_HOST?: string;
   HUB_ID?: string;
+  CLOUDFLARE_ACCOUNT_ID?: string;
+  CLOUDFLARE_API_TOKEN?: string;
 }
 
 declare global {
@@ -31,6 +33,8 @@ declare global {
       BOOTSTRAP_CODE_HASH?: string;
       PUBLIC_HOST?: string;
       HUB_ID?: string;
+      CLOUDFLARE_ACCOUNT_ID?: string;
+      CLOUDFLARE_API_TOKEN?: string;
     }
   }
 }

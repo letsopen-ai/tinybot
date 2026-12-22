@@ -316,20 +316,29 @@ export async function refreshChatGptSecret(
   if (!secret.refreshToken) {
     throw new Error("no refresh token");
   }
-  const response = await fetchImpl(OPENAI_TOKEN_URL, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      client_id: OPENAI_OAUTH_CLIENT_ID,
-      grant_type: "refresh_token",
-      refresh_token: secret.refreshToken,
-    }),
-    redirect: "manual",
-  });
-  if (!response.ok) {
-    throw new Error(`chatgpt refresh failed with ${response.status}`);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8_000);
+  let response: Response;
+  let body: Record<string, unknown>;
+  try {
+    response = await fetchImpl(OPENAI_TOKEN_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        client_id: OPENAI_OAUTH_CLIENT_ID,
+        grant_type: "refresh_token",
+        refresh_token: secret.refreshToken,
+      }),
+      redirect: "manual",
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      throw new Error(`chatgpt refresh failed with ${response.status}`);
+    }
+    body = (await response.json()) as Record<string, unknown>;
+  } finally {
+    clearTimeout(timer);
   }
-  const body = (await response.json()) as Record<string, unknown>;
   const accessToken = body.access_token;
   if (typeof accessToken !== "string" || accessToken.length === 0) {
     throw new Error("chatgpt refresh returned no access token");

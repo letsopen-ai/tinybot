@@ -1,9 +1,10 @@
 import {
-  bundledProviderModelCatalog,
   generatePairingCode,
   type ApiChatGptDeviceLogin,
   type ApiCodexModelCatalog,
   type ApiCreateRoutineRequest,
+  type ApiGatewayList,
+  type ApiGatewayModelCatalog,
   type ApiProviderModelCatalog,
   type ApiUpdateRoutineRequest,
   type ApiUsageSettingsPatch,
@@ -37,7 +38,6 @@ import {
   cloudIssue,
   createApiAdapter,
   createDemoSnapshot,
-  DEFAULT_CODEX_CATALOG,
   hasCliAccess,
   sortedSessionsForBot,
   updateCloudConnection,
@@ -185,6 +185,8 @@ export interface AppActions {
   cancelChatGptDeviceLogin(): Promise<void>;
   loadChatGptModels(): Promise<ApiCodexModelCatalog>;
   saveChatGptModel(modelId: string): Promise<string | null>;
+  loadGatewayGateways(): Promise<ApiGatewayList>;
+  loadGatewayModels(): Promise<ApiGatewayModelCatalog>;
   saveCustomConnection(baseUrl: string, modelId: string): Promise<string> | string;
   saveProviderConnection(
     id: "opencode" | "openrouter",
@@ -1444,7 +1446,21 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
     },
 
     loadChatGptModels() {
-      return Promise.resolve(DEFAULT_CODEX_CATALOG);
+      return Promise.reject(
+        new Error("ChatGPT models load live when connected to a Tinybots Hub."),
+      );
+    },
+
+    loadGatewayGateways() {
+      return Promise.reject(
+        new Error("AI Gateways load live when connected to a Tinybots Hub."),
+      );
+    },
+
+    loadGatewayModels() {
+      return Promise.reject(
+        new Error("AI Gateway models load live when connected to a Tinybots Hub."),
+      );
     },
 
     saveChatGptModel(modelId) {
@@ -1506,7 +1522,10 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
     },
 
     loadProviderModels(id) {
-      return bundledProviderModelCatalog(id === "opencode" ? "opencode_go" : "openrouter");
+      const label = id === "opencode" ? "OpenCode Go" : "OpenRouter";
+      return Promise.reject(
+        new Error(`${label} models load live when connected to a Tinybots Hub.`),
+      );
     },
 
     loadConnectors() {

@@ -10,12 +10,17 @@ import type {
   ApiConnectorTool,
   ApiCreateRoutineRequest,
   ApiEvent,
+  ApiGatewayList,
+  ApiGatewayModel,
+  ApiGatewayModelCatalog,
   ApiHistory,
   ApiMachine,
   ApiMemory,
   ApiMessage,
   ApiPushConfig,
   ApiPushSubscription,
+  ApiProviderCatalogKind,
+  ApiProviderModel,
   ApiProviderModelCatalog,
   ApiPushTestResult,
   ApiRoutine,
@@ -29,17 +34,13 @@ import type {
   ApiUsageSummary,
   ApiUsageTotals,
 } from "@tinybots/protocol";
-import { bundledProviderModelCatalog, type ApiProviderCatalogKind } from "@tinybots/protocol";
 import type {
   AuthenticationResponseJSON,
   PublicKeyCredentialCreationOptionsJSON,
   PublicKeyCredentialRequestOptionsJSON,
   RegistrationResponseJSON,
 } from "@simplewebauthn/browser";
-import {
-  CHATGPT_DEFAULT_MODEL,
-  DEFAULT_CODEX_CATALOG,
-} from "../src/lib/api";
+import { CHATGPT_DEFAULT_MODEL } from "../src/lib/api";
 import {
   LiveApiError,
   type LiveDevice,
@@ -59,6 +60,253 @@ const API_IDS: Record<string, { kind: ApiConnection["kind"]; label: string }> = 
   custom_openai: { kind: "custom_openai", label: "Custom OpenAI-compatible API" },
   opencode_go: { kind: "opencode_go", label: "OpenCode Go" },
   openrouter: { kind: "openrouter", label: "OpenRouter" },
+};
+
+const FAKE_CODEX_MODELS: ApiCodexModelCatalog["models"] = [
+  {
+    id: "gpt-6.3-astra",
+    displayName: "GPT-6.3-Astra",
+    description: "Our most capable and intuitive model.",
+    priority: 1,
+    defaultReasoningLevel: "low",
+  },
+  {
+    id: "gpt-6.2-astra",
+    displayName: "GPT-6.2-Astra",
+    description: "Previous generation model for complex coding and professional work.",
+    priority: 2,
+    defaultReasoningLevel: "low",
+  },
+  {
+    id: "gpt-6.2-sol",
+    displayName: "GPT-6.2-Sol",
+    description: "Fast, go-to model for coding and everyday work.",
+    priority: 3,
+    defaultReasoningLevel: "low",
+  },
+  {
+    id: "gpt-6.1-terra",
+    displayName: "GPT-6.1 Terra",
+    description: "Efficient model that excels at visual understanding and computer use.",
+    priority: 5,
+    defaultReasoningLevel: "low",
+  },
+  {
+    id: "gpt-6.1-sol",
+    displayName: "GPT-6.1-Sol",
+    description: "Previous generation model for coding and everyday work.",
+    priority: 6,
+    defaultReasoningLevel: "low",
+  },
+  {
+    id: "gpt-6-astra",
+    displayName: "GPT-6-Astra",
+    description: "Previous generation model for complex coding and professional work.",
+    priority: 7,
+    defaultReasoningLevel: "low",
+  },
+  {
+    id: "gpt-6-sol",
+    displayName: "GPT-6-Sol",
+    description: "Earlier model for coding and everyday work.",
+    priority: 8,
+    defaultReasoningLevel: "medium",
+  },
+  {
+    id: "gpt-6-luna",
+    displayName: "GPT-6-Luna",
+    description: "Fast and affordable model for easier tasks.",
+    priority: 9,
+    defaultReasoningLevel: "medium",
+  },
+  {
+    id: "gpt-5.6-luna",
+    displayName: "GPT-5.6-Luna",
+    description: "Earlier fast model for simpler tasks.",
+    priority: 12,
+    defaultReasoningLevel: "medium",
+  },
+];
+
+function fakeModel(
+  id: string,
+  name: string,
+  description: string,
+  contextWindow: number,
+  maxTokens: number,
+  input: ApiProviderModel["input"],
+  options: { recommended?: boolean; free?: boolean; supportsTools?: boolean } = {},
+): ApiProviderModel {
+  return {
+    id,
+    name,
+    displayName: name,
+    description,
+    contextWindow,
+    maxTokens,
+    input,
+    supportsTools: options.supportsTools ?? true,
+    recommended: options.recommended ?? false,
+    free: options.free ?? false,
+  };
+}
+
+export const FAKE_PROVIDER_CATALOGS: Record<ApiProviderCatalogKind, ApiProviderModelCatalog> = {
+  opencode_go: {
+    provider: "opencode_go",
+    models: [
+      fakeModel(
+        "deepseek-v4.1-flash",
+        "DeepSeek V4.1 Flash 1214",
+        "December 14 update of DeepSeek V4.1 Flash for long-horizon agentic work, coding and computer use.",
+        1_000_000,
+        384_000,
+        ["text", "image"],
+        { recommended: true },
+      ),
+      fakeModel(
+        "deepseek-v4-pro",
+        "DeepSeek V4 Pro",
+        "Flagship DeepSeek model for coding, reasoning and agentic work.",
+        1_000_000,
+        384_000,
+        ["text"],
+      ),
+      fakeModel(
+        "iceman-contributor-free",
+        "Iceman Contributor Free",
+        "Free community chat model.",
+        128_000,
+        32_000,
+        ["text"],
+        { free: true },
+      ),
+      fakeModel(
+        "beam-contributor",
+        "Beam Contributor",
+        "Free contributor chat model.",
+        128_000,
+        32_000,
+        ["text"],
+        { free: true },
+      ),
+      fakeModel(
+        "subq-savant-1.4-free",
+        "SubQ Savant 1.4 Free",
+        "Free Savant chat model.",
+        128_000,
+        32_000,
+        ["text"],
+        { free: true },
+      ),
+    ],
+    defaultModelId: "deepseek-v4.1-flash",
+    recommendedModelId: "deepseek-v4.1-flash",
+    source: "live",
+    status: "ok",
+  },
+  openrouter: {
+    provider: "openrouter",
+    models: [
+      fakeModel(
+        "deepseek/deepseek-v4.1-flash-1214",
+        "DeepSeek: DeepSeek V4.1 Flash 1214",
+        "Inexpensive, tool-capable DeepSeek V4.1 Flash with a 1M context window.",
+        1_048_576,
+        943_718,
+        ["text", "image"],
+        { recommended: true },
+      ),
+      fakeModel(
+        "openai/gpt-6.2-sol",
+        "OpenAI: GPT-6.2 Sol",
+        "Fast OpenAI model for coding and everyday agentic work, with tool calling.",
+        1_050_000,
+        128_000,
+        ["text", "image"],
+      ),
+      fakeModel(
+        "openai/gpt-6.3-astra",
+        "OpenAI: GPT-6.3 Astra",
+        "OpenAI flagship model for complex coding and professional work, with tools.",
+        1_050_000,
+        128_000,
+        ["text", "image"],
+      ),
+    ],
+    defaultModelId: "deepseek/deepseek-v4.1-flash-1214",
+    recommendedModelId: "deepseek/deepseek-v4.1-flash-1214",
+    source: "live",
+    status: "ok",
+  },
+};
+
+
+
+const FAKE_GATEWAY_GATEWAYS: ApiGatewayList = {
+  gateways: [
+    { id: "gw", name: "Default Gateway" },
+    { id: "gw-lab", name: "Lab Gateway" },
+  ],
+  source: "live",
+  status: "ok",
+};
+
+const FAKE_GATEWAY_MODELS: ApiGatewayModel[] = [
+  {
+    id: "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+    name: "DeepSeek V4.1 Flash 1214",
+    provider: "DeepSeek",
+    source: "workers_ai",
+    recommended: true,
+    contextWindow: 1_000_000,
+    maxTokens: 384_000,
+    input: ["text", "image"],
+    supportsTools: true,
+  },
+  {
+    id: "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+    name: "DeepSeek V4.1 Flash 1017",
+    provider: "DeepSeek",
+    source: "workers_ai",
+    recommended: false,
+    contextWindow: 1_000_000,
+    maxTokens: 384_000,
+    input: ["text", "image"],
+    supportsTools: true,
+  },
+  {
+    id: "openai/gpt-6.2-sol",
+    name: "GPT-6.2 Sol",
+    provider: "OpenAI",
+    source: "catalog",
+    recommended: false,
+    supportsTools: true,
+  },
+  {
+    id: "anthropic/claude-sonnet-5-5",
+    name: "Claude Sonnet 5.5",
+    provider: "Anthropic",
+    source: "catalog",
+    recommended: false,
+    supportsTools: true,
+  },
+  {
+    id: "openai/gpt-6.3-astra",
+    name: "GPT-6.3 Astra",
+    provider: "OpenAI",
+    source: "catalog",
+    recommended: false,
+    supportsTools: true,
+  },
+];
+
+const FAKE_GATEWAY_MODEL_CATALOG: ApiGatewayModelCatalog = {
+  models: FAKE_GATEWAY_MODELS,
+  defaultModelId: "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+  recommendedModelId: "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+  source: "live",
+  status: "ok",
 };
 
 export class FakeLiveServer implements LiveTransport {
@@ -137,8 +385,10 @@ export class FakeLiveServer implements LiveTransport {
   chatGptDeviceStart: ApiChatGptDeviceLogin | null = null;
   chatGptDevicePolls: ApiChatGptDeviceLogin[] = [];
   chatGptModels: ApiCodexModelCatalog = {
-    ...DEFAULT_CODEX_CATALOG,
-    models: DEFAULT_CODEX_CATALOG.models.map((model) => ({ ...model })),
+    models: FAKE_CODEX_MODELS.map((model) => ({ ...model })),
+    defaultModelId: CHATGPT_DEFAULT_MODEL,
+    source: "live",
+    status: "ok",
   };
 
   config = {
@@ -167,6 +417,12 @@ export class FakeLiveServer implements LiveTransport {
     failChatGptDeviceStart: null as string | null,
     failPutConnection: null as string | null,
     providerCatalogs: {} as Partial<Record<ApiProviderCatalogKind, ApiProviderModelCatalog>>,
+    failProviderCatalogs: {} as Partial<Record<ApiProviderCatalogKind, string>>,
+    failChatGptModels: null as string | null,
+    failGatewayGateways: null as string | null,
+    failGatewayModels: null as string | null,
+    gatewayGateways: null as ApiGatewayList | null,
+    gatewayModels: null as ApiGatewayModelCatalog | null,
   };
 
   /** Runs before getHistory takes its snapshot, for ordering tests. */
@@ -582,6 +838,9 @@ export class FakeLiveServer implements LiveTransport {
   async getChatGptModels(): Promise<ApiCodexModelCatalog> {
     this.record("getChatGptModels");
     this.requireAuth();
+    if (this.config.failChatGptModels) {
+      throw new LiveApiError(502, "codex_catalog_unavailable", this.config.failChatGptModels);
+    }
     return {
       ...this.chatGptModels,
       models: this.chatGptModels.models.map((model) => ({ ...model })),
@@ -777,6 +1036,32 @@ export class FakeLiveServer implements LiveTransport {
     return { connection };
   }
 
+  async getGatewayGateways(): Promise<ApiGatewayList> {
+    this.record("getGatewayGateways");
+    this.requireAuth();
+    if (this.config.failGatewayGateways) {
+      throw new LiveApiError(502, "gateway_catalog_unavailable", this.config.failGatewayGateways);
+    }
+    const list = this.config.gatewayGateways ?? FAKE_GATEWAY_GATEWAYS;
+    return { ...list, gateways: list.gateways.map((gateway) => ({ ...gateway })) };
+  }
+
+  async getGatewayModels(): Promise<ApiGatewayModelCatalog> {
+    this.record("getGatewayModels");
+    this.requireAuth();
+    if (this.config.failGatewayModels) {
+      throw new LiveApiError(502, "gateway_catalog_unavailable", this.config.failGatewayModels);
+    }
+    const catalog = this.config.gatewayModels ?? FAKE_GATEWAY_MODEL_CATALOG;
+    return {
+      ...catalog,
+      models: catalog.models.map((model) => ({
+        ...model,
+        ...(model.input ? { input: [...model.input] } : {}),
+      })),
+    };
+  }
+
   async getConnectionModels(id: string): Promise<ApiProviderModelCatalog> {
     this.record("getConnectionModels", id);
     this.requireAuth();
@@ -784,10 +1069,15 @@ export class FakeLiveServer implements LiveTransport {
     if (!meta || (meta.kind !== "opencode_go" && meta.kind !== "openrouter")) {
       throw new LiveApiError(404, "model_connection_not_found", "unknown connection");
     }
-    return (
-      this.config.providerCatalogs[meta.kind] ??
-      bundledProviderModelCatalog(meta.kind)
-    );
+    const failure = this.config.failProviderCatalogs[meta.kind];
+    if (failure) {
+      throw new LiveApiError(502, "provider_catalog_unavailable", failure);
+    }
+    const catalog = this.config.providerCatalogs[meta.kind] ?? FAKE_PROVIDER_CATALOGS[meta.kind];
+    return {
+      ...catalog,
+      models: catalog.models.map((model) => ({ ...model, input: [...model.input] })),
+    };
   }
 
   async getDevices(): Promise<{ devices: LiveDevice[] }> {

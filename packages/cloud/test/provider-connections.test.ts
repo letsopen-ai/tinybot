@@ -4,7 +4,6 @@ import {
   API_OPENCODE_GO_BASE_URL,
   API_OPENROUTER_BASE_URL,
   API_RECOMMENDED_MODELS,
-  bundledProviderModelCatalog,
 } from "@tinybots/protocol";
 import { handleApi } from "../src/api/index";
 import type { Env } from "../src/env";
@@ -89,6 +88,8 @@ const OPENCODE_LIVE_RESPONSE = {
       modalities: { input: ["text", "image/png"], output: ["text"] },
       capabilities: { tools: { supported: true }, reasoning: { supported: true } },
       limit: { context: 1000000, output: 384000 },
+      cost: { text: { input: { price: 0.14 }, output: { price: 0.28 } } },
+      go: { monthly_usage: 100 },
     },
     {
       id: "deepseek-v4-pro",
@@ -99,6 +100,70 @@ const OPENCODE_LIVE_RESPONSE = {
       modalities: { input: ["text"], output: ["text"] },
       capabilities: { tools: { supported: true } },
       limit: { context: 1000000, output: 384000 },
+      cost: { text: { input: { price: 0.55 }, output: { price: 2.19 } } },
+      go: { monthly_usage: 250 },
+    },
+    {
+      id: "iceman-contributor-free",
+      object: "model",
+      type: "chat",
+      name: "Iceman Contributor Free",
+      description: "Free community model",
+      modalities: { input: ["text"], output: ["text"] },
+      capabilities: { tools: { supported: true } },
+      limit: { context: 128000, output: 32000 },
+      cost: { text: { input: { price: 0 }, output: { price: 0 } } },
+      go: { monthly_usage: null },
+    },
+    {
+      id: "beam-contributor",
+      object: "model",
+      type: "chat",
+      name: "Beam Contributor",
+      description: "Free contributor model without Free in the name",
+      modalities: { input: ["text"], output: ["text"] },
+      capabilities: { tools: { supported: true } },
+      limit: { context: 128000, output: 32000 },
+      cost: { text: { input: { price: 0 }, output: { price: 0 } } },
+      go: { monthly_usage: null },
+    },
+    {
+      id: "subq-savant-1.4-free",
+      object: "model",
+      type: "chat",
+      name: "SubQ Savant 1.4",
+      description: "Free Savant model identified by cost",
+      modalities: { input: ["text"], output: ["text"] },
+      limit: { context: 128000, output: 32000 },
+      cost: { text: { input: { price: 0 }, output: { price: 0 } } },
+      go: { monthly_usage: null },
+    },
+    {
+      id: "partial-zero-paid",
+      object: "model",
+      type: "chat",
+      name: "Partial Zero Paid",
+      modalities: { input: ["text"], output: ["text"] },
+      cost: { text: { input: { price: 0 }, output: { price: 0.5 } } },
+      go: { monthly_usage: null },
+    },
+    {
+      id: "zero-cost-metered",
+      object: "model",
+      type: "chat",
+      name: "Zero Cost Metered",
+      modalities: { input: ["text"], output: ["text"] },
+      cost: { text: { input: { price: 0 }, output: { price: 0 } } },
+      go: { monthly_usage: 25 },
+    },
+    {
+      id: "free-trial-paid",
+      object: "model",
+      type: "chat",
+      name: "Free Trial Paid",
+      modalities: { input: ["text"], output: ["text"] },
+      cost: { text: { input: { price: 1 }, output: { price: 2 } } },
+      go: { monthly_usage: null },
     },
     {
       id: "jev-1.14",
@@ -397,7 +462,7 @@ describe("OpenCode Go and OpenRouter connections API", () => {
 });
 
 describe("provider model catalogs", () => {
-  it("filters OpenCode Go to text chat models, caches live results, and exposes limits", async () => {
+  it("filters OpenCode Go to text chat models, fetches fresh live results, and exposes limits plus free labels", async () => {
     let calls = 0;
     const fetchImpl = (async () => {
       calls += 1;
@@ -411,6 +476,12 @@ describe("provider model catalogs", () => {
     expect(live.models.map((model) => model.id)).toEqual([
       "deepseek-v4.1-flash",
       "deepseek-v4-pro",
+      "iceman-contributor-free",
+      "beam-contributor",
+      "subq-savant-1.4-free",
+      "partial-zero-paid",
+      "zero-cost-metered",
+      "free-trial-paid",
     ]);
     expect(live.models[0]).toMatchObject({
       name: "DeepSeek V4.1 Flash 1214",
@@ -418,16 +489,132 @@ describe("provider model catalogs", () => {
       contextWindow: 1000000,
       maxTokens: 384000,
       supportsTools: true,
+      free: false,
     });
     expect(live.models[0]?.input).toEqual(["text", "image"]);
     expect(live.models[1]?.recommended).toBe(false);
 
-    const cached = await getProviderModelCatalog("opencode_go");
-    expect(cached.source).toBe("live");
-    expect(calls).toBe(1);
-    const forced = await getProviderModelCatalog("opencode_go", { fetchImpl, force: true });
-    expect(forced.models).toHaveLength(2);
+    const freeById = Object.fromEntries(live.models.map((model) => [model.id, model.free]));
+    expect(freeById).toEqual({
+      "deepseek-v4.1-flash": false,
+      "deepseek-v4-pro": false,
+      "iceman-contributor-free": true,
+      "beam-contributor": true,
+      "subq-savant-1.4-free": true,
+      "partial-zero-paid": false,
+      "zero-cost-metered": false,
+      "free-trial-paid": false,
+    });
+
+    // Every request hits the live provider; there is no stale cache response.
+    const fresh = await getProviderModelCatalog("opencode_go", { fetchImpl });
+    expect(fresh.source).toBe("live");
     expect(calls).toBe(2);
+    const forced = await getProviderModelCatalog("opencode_go", { fetchImpl, force: true });
+    expect(forced.models).toHaveLength(8);
+    expect(calls).toBe(3);
+  });
+
+  it("derives OpenCode Go free labels only from zero input+output cost or absent-cost free name with null monthly_usage", () => {
+    const models = parseOpenCodeGoModels({
+      data: [
+        {
+          id: "named-free-with-null-usage",
+          type: "chat",
+          name: "Named Free With Null Usage",
+          modalities: { input: ["text"], output: ["text"] },
+          go: { monthly_usage: null },
+          limit: { context: 64000, output: 8000 },
+        },
+        {
+          id: "named-free-without-go-usage",
+          type: "chat",
+          name: "Named Free Without Go Usage",
+          modalities: { input: ["text"], output: ["text"] },
+        },
+        {
+          id: "named-free-metered",
+          type: "chat",
+          name: "Named Free Metered",
+          modalities: { input: ["text"], output: ["text"] },
+          go: { monthly_usage: 5 },
+        },
+        {
+          id: "named-paid-with-null-usage",
+          type: "chat",
+          name: "Named Paid",
+          modalities: { input: ["text"], output: ["text"] },
+          go: { monthly_usage: null },
+        },
+        {
+          id: "output-zero-only",
+          type: "chat",
+          name: "Output Zero Only",
+          modalities: { input: ["text"], output: ["text"] },
+          cost: { text: { input: { price: 0.25 }, output: { price: 0 } } },
+          go: { monthly_usage: null },
+        },
+        {
+          id: "jev-1.14",
+          type: "chat",
+          name: "Jev 1.14",
+          modalities: { input: ["text"], output: ["text"] },
+          cost: { text: { input: { price: 0.1 }, output: { price: 0 } } },
+          go: { monthly_usage: null },
+        },
+        {
+          id: "free-name-paid-cost",
+          type: "chat",
+          name: "Free Name Paid Cost",
+          modalities: { input: ["text"], output: ["text"] },
+          cost: { text: { input: { price: 1 }, output: { price: 2 } } },
+          go: { monthly_usage: null },
+        },
+        {
+          id: "free-name-empty-cost-metadata",
+          type: "chat",
+          name: "Free Name Empty Cost",
+          modalities: { input: ["text"], output: ["text"] },
+          cost: {},
+          go: { monthly_usage: null },
+        },
+        {
+          id: "explicit-zero-both",
+          type: "chat",
+          name: "Hidden Zero Cost",
+          modalities: { input: ["text"], output: ["text"] },
+          cost: { text: { input: { price: 0 }, output: { price: 0 } } },
+          go: { monthly_usage: null },
+        },
+        {
+          id: "explicit-zero-both-no-go",
+          type: "chat",
+          name: "Hidden Zero Cost No Go",
+          modalities: { input: ["text"], output: ["text"] },
+          cost: { text: { input: { price: 0 }, output: { price: 0 } } },
+        },
+        {
+          id: "embed-free",
+          type: "embedding",
+          name: "Embed Free",
+          modalities: { input: ["text"], output: ["embedding"] },
+        },
+      ],
+    });
+    const freeById = Object.fromEntries(models.map((model) => [model.id, model.free]));
+    expect(freeById).toEqual({
+      "named-free-with-null-usage": true,
+      "named-free-without-go-usage": false,
+      "named-free-metered": false,
+      "named-paid-with-null-usage": false,
+      "output-zero-only": false,
+      "jev-1.14": false,
+      "free-name-paid-cost": false,
+      "free-name-empty-cost-metadata": false,
+      "explicit-zero-both": true,
+      "explicit-zero-both-no-go": true,
+    });
+    expect(models.some((model) => model.id === "embed-free")).toBe(false);
   });
 
   it("filters OpenRouter chat/text models, flags tools, and preserves recommended", async () => {
@@ -439,6 +626,7 @@ describe("provider model catalogs", () => {
     ]);
     const recommended = models[0]!;
     expect(recommended.recommended).toBe(true);
+    expect(recommended.free).toBe(false);
     expect(recommended.supportsTools).toBe(true);
     expect(recommended.contextWindow).toBe(1048576);
     expect(recommended.maxTokens).toBe(943718);
@@ -451,63 +639,73 @@ describe("provider model catalogs", () => {
     expect(models.some((model) => model.id.includes("audio"))).toBe(false);
   });
 
-  it("falls back to bundled catalogs with the recommended defaults on failure", async () => {
+  it("returns clear 502 errors without bundled models on network, HTTP, parse, and empty failures", async () => {
     const failing = (async () => {
       throw new Error("offline");
     }) as unknown as typeof fetch;
-    const opencode = await getProviderModelCatalog("opencode_go", {
-      fetchImpl: failing,
-      force: true,
+    await expect(
+      getProviderModelCatalog("opencode_go", { fetchImpl: failing, force: true }),
+    ).rejects.toMatchObject({
+      name: "ProviderCatalogError",
+      code: "provider_catalog_unavailable",
+      status: 502,
+      message: expect.stringMatching(/live OpenCode Go model list/i),
     });
-    expect(opencode.source).toBe("bundled");
-    expect(opencode.status).toBe("fallback");
-    expect(opencode.message).toMatch(/built-in|live/i);
-    expect(opencode.defaultModelId).toBe("deepseek-v4.1-flash");
-    expect(opencode.models.find((model) => model.id === "deepseek-v4.1-flash")?.recommended).toBe(
-      true,
-    );
-    expect(opencode.models.map((model) => model.id)).toEqual(
-      expect.arrayContaining([
-        "deepseek-v4-pro",
-        "glm-5.3-flash",
-        "glm-5.3",
-        "kimi-k3",
-        "kimi-k3.1-pro",
-        "qwen3.8-max",
-        "qwen3.8-flash",
-        "minimax-m3.1-flash",
-        "gpt-6.2-sol",
-        "claude-sonnet-5-5",
-        "grok-4.7",
-      ]),
-    );
 
-    const openrouter = await getProviderModelCatalog("openrouter", {
-      fetchImpl: failing,
-      force: true,
+    const httpError = (async () =>
+      new Response("upstream unavailable", { status: 503 })) as unknown as typeof fetch;
+    await expect(
+      getProviderModelCatalog("openrouter", { fetchImpl: httpError, force: true }),
+    ).rejects.toMatchObject({
+      code: "provider_catalog_unavailable",
+      status: 502,
+      message: expect.stringMatching(/HTTP 503/),
     });
-    expect(openrouter.source).toBe("bundled");
-    expect(openrouter.defaultModelId).toBe("deepseek/deepseek-v4.1-flash-1214");
-    expect(
-      openrouter.models.find((model) => model.id === "deepseek/deepseek-v4.1-flash-1214")
-        ?.recommended,
-    ).toBe(true);
-    expect(openrouter.models.map((model) => model.id)).toEqual(
-      expect.arrayContaining([
-        "openai/gpt-6.2-sol",
-        "openai/gpt-6.3-astra",
-        "anthropic/claude-sonnet-5-5",
-        "google/gemini-3.8-flash",
-      ]),
-    );
 
-    const fallback = parseOpenCodeGoModels({ data: "bad" });
-    expect(fallback).toEqual([]);
-    const bundled = bundledProviderModelCatalog("opencode_go");
-    expect(bundled.models[0]?.recommended).toBe(true);
+    const unreadable = (async () =>
+      new Response("{not json", { status: 200 })) as unknown as typeof fetch;
+    await expect(
+      getProviderModelCatalog("opencode_go", { fetchImpl: unreadable, force: true }),
+    ).rejects.toMatchObject({
+      code: "provider_catalog_unavailable",
+      status: 502,
+      message: expect.stringMatching(/unreadable/i),
+    });
+
+    const empty = (async () => Response.json({ data: [] })) as unknown as typeof fetch;
+    await expect(
+      getProviderModelCatalog("openrouter", { fetchImpl: empty, force: true }),
+    ).rejects.toMatchObject({
+      code: "provider_catalog_unavailable",
+      status: 502,
+      message: expect.stringMatching(/no available chat models/i),
+    });
+
+    expect(parseOpenCodeGoModels({ data: "bad" })).toEqual([]);
   });
 
-  it("includes the recommended default even when a live catalog omits it", async () => {
+  it("returns an error response instead of a bundled catalog over the API", async () => {
+    setProviderCatalogFetchForTests((async () => {
+      throw new Error("offline SECRET-should-not-leak");
+    }) as typeof fetch);
+    for (const kind of ["opencode_go", "openrouter"] as const) {
+      const response = await api(`/api/model/connections/${kind}/models`);
+      expect(response.status).toBe(502);
+      const text = await response.text();
+      expect(text).not.toContain("SECRET-should-not-leak");
+      expect(text).not.toContain("deepseek-v4-pro");
+      expect(text).not.toContain("openai/gpt-6.2-sol");
+      const body = JSON.parse(text) as {
+        error: { code: string; message: string };
+        models?: unknown;
+      };
+      expect(body.error.code).toBe("provider_catalog_unavailable");
+      expect(body.error.message).toMatch(/live (OpenCode Go|OpenRouter) model list/i);
+      expect(body.models).toBeUndefined();
+    }
+  });
+
+  it("does not synthesize or append a recommended model absent from the live catalog", async () => {
     const opencodeMissing = {
       data: [
         {
@@ -537,29 +735,28 @@ describe("provider model catalogs", () => {
     }) as typeof fetch;
     const opencode = await getProviderModelCatalog("opencode_go", { fetchImpl, force: true });
     expect(opencode.source).toBe("live");
-    expect(opencode.defaultModelId).toBe("deepseek-v4.1-flash");
-    expect(opencode.models.some((model) => model.id === "deepseek-v4.1-flash")).toBe(true);
-    expect(opencode.models.find((model) => model.id === "deepseek-v4.1-flash")?.recommended).toBe(
-      true,
-    );
-    expect(opencode.models.filter((model) => model.recommended)).toHaveLength(1);
-    expect(opencode.models.find((model) => model.id === "other-chat")?.recommended).toBe(false);
+    expect(opencode.defaultModelId).toBe("other-chat");
+    expect(opencode.recommendedModelId).toBeNull();
+    expect(opencode.models.map((model) => model.id)).toEqual(["other-chat"]);
+    expect(opencode.models.some((model) => model.id === "deepseek-v4.1-flash")).toBe(false);
+    expect(opencode.models.filter((model) => model.recommended)).toHaveLength(0);
 
     const openrouter = await getProviderModelCatalog("openrouter", { fetchImpl, force: true });
     expect(openrouter.source).toBe("live");
-    expect(openrouter.defaultModelId).toBe("deepseek/deepseek-v4.1-flash-1214");
+    expect(openrouter.defaultModelId).toBe("other/model");
+    expect(openrouter.recommendedModelId).toBeNull();
+    expect(openrouter.models.map((model) => model.id)).toEqual(["other/model"]);
     expect(
-      openrouter.models.find((model) => model.id === "deepseek/deepseek-v4.1-flash-1214")
-        ?.recommended,
-    ).toBe(true);
-    expect(openrouter.models.filter((model) => model.recommended)).toHaveLength(1);
+      openrouter.models.some((model) => model.id === "deepseek/deepseek-v4.1-flash-1214"),
+    ).toBe(false);
+    expect(openrouter.models.filter((model) => model.recommended)).toHaveLength(0);
 
     const parsed = parseOpenRouterModels(openrouterMissing);
-    expect(parsed[0]?.id).toBe("deepseek/deepseek-v4.1-flash-1214");
-    expect(parsed[0]?.recommended).toBe(true);
+    expect(parsed.map((model) => model.id)).toEqual(["other/model"]);
+    expect(parsed[0]?.recommended).toBe(false);
     const parsedOpenCode = parseOpenCodeGoModels(opencodeMissing);
-    expect(parsedOpenCode[0]?.id).toBe("deepseek-v4.1-flash");
-    expect(parsedOpenCode[0]?.recommended).toBe(true);
+    expect(parsedOpenCode.map((model) => model.id)).toEqual(["other-chat"]);
+    expect(parsedOpenCode[0]?.recommended).toBe(false);
   });
 
   it("keeps the timeout active while reading a slow catalog body", async () => {
@@ -573,20 +770,22 @@ describe("provider model catalogs", () => {
       } as unknown as Response;
     }) as unknown as typeof fetch;
     const startedAt = Date.now();
-    const catalog = await getProviderModelCatalog("opencode_go", {
-      fetchImpl: slowBodyFetch,
-      force: true,
-      timeoutMs: 30,
+    await expect(
+      getProviderModelCatalog("opencode_go", {
+        fetchImpl: slowBodyFetch,
+        force: true,
+        timeoutMs: 30,
+      }),
+    ).rejects.toMatchObject({
+      code: "provider_catalog_unavailable",
+      status: 502,
+      message: expect.stringMatching(/did not respond in time/i),
     });
     expect(fetchCompleted).toBe(true);
-    expect(catalog.source).toBe("bundled");
-    expect(catalog.status).toBe("fallback");
-    expect(catalog.defaultModelId).toBe("deepseek-v4.1-flash");
-    expect(catalog.message).toMatch(/Could not load|unreadable|built-in/i);
     expect(Date.now() - startedAt).toBeLessThan(2000);
   });
 
-  it("serves catalogs over the authenticated API without secrets", async () => {
+  it("serves live catalogs with free labels over the authenticated API without secrets", async () => {
     setProviderCatalogFetchForTests((async (input: RequestInfo | URL) => {
       const url = input instanceof Request ? input.url : String(input);
       if (url.includes("opencode.ai")) return Response.json(OPENCODE_LIVE_RESPONSE);
@@ -596,7 +795,7 @@ describe("provider model catalogs", () => {
     expect(opencode.status).toBe(200);
     const opencodeBody = await json<{
       provider: string;
-      models: Array<{ id: string; recommended: boolean }>;
+      models: Array<{ id: string; recommended: boolean; free: boolean }>;
       defaultModelId: string;
       source: string;
     }>(opencode);
@@ -604,16 +803,24 @@ describe("provider model catalogs", () => {
     expect(opencodeBody.source).toBe("live");
     expect(opencodeBody.defaultModelId).toBe("deepseek-v4.1-flash");
     expect(opencodeBody.models[0]?.recommended).toBe(true);
+    expect(opencodeBody.models.find((model) => model.id === "iceman-contributor-free")?.free).toBe(
+      true,
+    );
+    expect(opencodeBody.models.find((model) => model.id === "beam-contributor")?.free).toBe(true);
+    expect(opencodeBody.models.find((model) => model.id === "deepseek-v4.1-flash")?.free).toBe(
+      false,
+    );
 
     const openrouter = await api("/api/model/connections/openrouter/models");
     expect(openrouter.status).toBe(200);
     const openrouterBody = await json<{
       provider: string;
-      models: Array<{ id: string; supportsTools: boolean; recommended: boolean }>;
+      models: Array<{ id: string; supportsTools: boolean; recommended: boolean; free: boolean }>;
     }>(openrouter);
     expect(openrouterBody.provider).toBe("openrouter");
     expect(openrouterBody.models[0]?.recommended).toBe(true);
     expect(openrouterBody.models[0]?.id).toBe("deepseek/deepseek-v4.1-flash-1214");
+    expect(openrouterBody.models.every((model) => model.free === false)).toBe(true);
   });
 });
 

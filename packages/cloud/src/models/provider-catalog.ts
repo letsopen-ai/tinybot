@@ -1,16 +1,13 @@
 import {
   API_OPENCODE_GO_BASE_URL,
   API_OPENROUTER_BASE_URL,
-  API_PROVIDER_FALLBACK_MODELS,
   API_RECOMMENDED_MODELS,
-  bundledProviderModelCatalog,
   type ApiProviderCatalogKind,
   type ApiProviderModel,
   type ApiProviderModelCatalog,
   type ApiProviderModelInput,
 } from "@tinybots/protocol";
 
-const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000;
 const CATALOG_TIMEOUT_MS = 8_000;
 const USER_AGENT = "tinybots/0.1.0";
 
@@ -19,12 +16,54 @@ export const PROVIDER_CATALOG_URLS: Record<ApiProviderCatalogKind, string> = {
   openrouter: `${API_OPENROUTER_BASE_URL}/models`,
 };
 
-interface CacheEntry {
-  at: number;
-  models: ApiProviderModel[];
+const PROVIDER_LABELS: Record<ApiProviderCatalogKind, string> = {
+  opencode_go: "OpenCode Go",
+  openrouter: "OpenRouter",
+};
+
+/** Metadata for runtime limits of the recommended model. Not a catalog list. */
+const RECOMMENDED_MODEL_METADATA: Record<ApiProviderCatalogKind, ApiProviderModel> = {
+  opencode_go: {
+    id: API_RECOMMENDED_MODELS.opencode_go,
+    name: "DeepSeek V4.1 Flash 1214",
+    displayName: "DeepSeek V4.1 Flash 1214",
+    description:
+      "December 14 update of DeepSeek V4.1 Flash for long-horizon agentic work, coding and computer use.",
+    contextWindow: 1_000_000,
+    maxTokens: 384_000,
+    input: ["text", "image"],
+    supportsTools: true,
+    recommended: true,
+    free: false,
+  },
+  openrouter: {
+    id: API_RECOMMENDED_MODELS.openrouter,
+    name: "DeepSeek: DeepSeek V4.1 Flash 1214",
+    displayName: "DeepSeek: DeepSeek V4.1 Flash 1214",
+    description: "Inexpensive, tool-capable DeepSeek V4.1 Flash with a 1M context window.",
+    contextWindow: 1_048_576,
+    maxTokens: 943_718,
+    input: ["text", "image"],
+    supportsTools: true,
+    recommended: true,
+    free: false,
+  },
+};
+
+export class ProviderCatalogError extends Error {
+  readonly code: string;
+  readonly status: number;
+
+  constructor(code: string, message: string, status = 502) {
+    super(message);
+    this.name = "ProviderCatalogError";
+    this.code = code;
+    this.status = status;
+  }
 }
 
-const liveCache = new Map<ApiProviderCatalogKind, CacheEntry>();
+/** Last successful live metadata per provider, used only for runtime lookups. */
+const liveMetadata = new Map<ApiProviderCatalogKind, ApiProviderModel[]>();
 let testFetch: typeof fetch | undefined;
 
 /** Test-only hook so provider catalog calls can be mocked inside workerd. */
@@ -33,7 +72,7 @@ export function setProviderCatalogFetchForTests(fetchImpl?: typeof fetch): void 
 }
 
 export function clearProviderCatalogCacheForTests(): void {
-  liveCache.clear();
+  liveMetadata.clear();
 }
 
 function activeFetch(explicit?: typeof fetch): typeof fetch {
@@ -55,6 +94,15 @@ function positiveNumber(value: unknown): number | undefined {
   if (typeof value === "string" && value.trim().length > 0) {
     const parsed = Number(value.trim());
     if (Number.isFinite(parsed) && parsed > 0) return Math.floor(parsed);
+  }
+  return undefined;
+}
+
+function nonNegativePrice(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
+  if (typeof value === "string" && value.trim().length > 0) {
+    const parsed = Number(value.trim());
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
   }
   return undefined;
 }
@@ -84,6 +132,47 @@ function looksLikeNonChatModel(id: string, name: string): boolean {
   );
 }
 
+function looksFreeByName(id: string, name: string): boolean {
+  const pattern = /(?:^|[^a-z0-9])free(?:$|[^a-z0-9])/i;
+  return pattern.test(id) || pattern.test(name);
+}
+
+function priceFrom(container: Record<string, unknown> | null): number | undefined {
+  if (!container) return undefined;
+  return nonNegativePrice(container.price);
+}
+
+/**
+ * Derives whether an OpenCode Go live model is free.
+ * Primary signal: zero USD input AND output cost. When cost metadata is
+ * absent, fall back to a Free token in the ID or name. `go.monthly_usage`
+ * being null corroborates free status; a non-null monthly usage marks paid.
+ */
+export function isOpenCodeGoFreeModel(item: Record<string, unknown>, id: string, name: string): boolean {
+  const rawCost = item.cost;
+  const hasCostMetadata = rawCost !== undefined && rawCost !== null;
+  const cost = asRecord(rawCost);
+  const textCost = asRecord(cost?.text);
+  const inputPrice =
+    priceFrom(asRecord(textCost?.input)) ?? priceFrom(asRecord(cost?.input));
+  const outputPrice =
+    priceFrom(asRecord(textCost?.output)) ?? priceFrom(asRecord(cost?.output));
+
+  const go = asRecord(item.go);
+  const hasMonthlyUsageField =
+    go !== null && Object.prototype.hasOwnProperty.call(go, "monthly_usage");
+  const monthlyUsage = go?.monthly_usage;
+  if (hasMonthlyUsageField && monthlyUsage !== null && monthlyUsage !== undefined) {
+    return false;
+  }
+
+  if (hasCostMetadata) {
+    // Explicit cost metadata always wins: both input and output must be zero.
+    return inputPrice === 0 && outputPrice === 0;
+  }
+  return hasMonthlyUsageField && monthlyUsage === null && looksFreeByName(id, name);
+}
+
 function normalizeModel(input: {
   id: string;
   name: string;
@@ -92,6 +181,7 @@ function normalizeModel(input: {
   maxTokens: number;
   input: ApiProviderModelInput[];
   supportsTools: boolean;
+  free?: boolean;
 }, recommendedId: string): ApiProviderModel {
   return {
     id: input.id,
@@ -103,6 +193,7 @@ function normalizeModel(input: {
     input: input.input,
     supportsTools: input.supportsTools,
     recommended: input.id === recommendedId,
+    free: input.free === true,
   };
 }
 
@@ -118,34 +209,21 @@ function sortCatalog(models: ApiProviderModel[], recommendedId: string): ApiProv
     .map(({ model }) => model);
 }
 
-function ensureRecommendedModel(
+function markRecommended(
   kind: ApiProviderCatalogKind,
   models: ApiProviderModel[],
 ): ApiProviderModel[] {
-  if (models.length === 0) return models;
   const recommendedId = API_RECOMMENDED_MODELS[kind];
-  const normalized = models.map((model) => ({
+  return models.map((model) => ({
     ...model,
     recommended: model.id === recommendedId,
   }));
-  if (normalized.some((model) => model.id === recommendedId)) return normalized;
-  const bundled = API_PROVIDER_FALLBACK_MODELS[kind].find(
-    (model) => model.id === recommendedId,
-  );
-  const fallbackModel: ApiProviderModel = bundled
-    ? { ...bundled, recommended: true }
-    : {
-        id: recommendedId,
-        name: recommendedId,
-        displayName: recommendedId,
-        description: "Recommended default model",
-        contextWindow: 128_000,
-        maxTokens: 32_000,
-        input: ["text"],
-        supportsTools: true,
-        recommended: true,
-      };
-  return [{ ...fallbackModel, recommended: true }, ...normalized];
+}
+
+function defaultModelIdFor(models: ApiProviderModel[], kind: ApiProviderCatalogKind): string {
+  const recommendedId = API_RECOMMENDED_MODELS[kind];
+  if (models.some((model) => model.id === recommendedId)) return recommendedId;
+  return models[0]?.id ?? "";
 }
 
 export function parseOpenCodeGoModels(raw: unknown): ApiProviderModel[] {
@@ -187,12 +265,13 @@ export function parseOpenCodeGoModels(raw: unknown): ApiProviderModel[] {
           maxTokens,
           input: inputModalities(inputs),
           supportsTools,
+          free: isOpenCodeGoFreeModel(item, id, name),
         },
         recommendedId,
       ),
     );
   }
-  return ensureRecommendedModel("opencode_go", sortCatalog(models, recommendedId));
+  return markRecommended("opencode_go", sortCatalog(models, recommendedId));
 }
 
 export function parseOpenRouterModels(raw: unknown): ApiProviderModel[] {
@@ -236,22 +315,19 @@ export function parseOpenRouterModels(raw: unknown): ApiProviderModel[] {
           maxTokens,
           input: inputModalities(inputs),
           supportsTools,
+          free: false,
         },
         recommendedId,
       ),
     );
   }
-  const sorted = sortCatalog(models, recommendedId);
+  const sorted = markRecommended("openrouter", sortCatalog(models, recommendedId));
   // Prefer tool-capable models after the recommended pick without losing the
   // upstream popularity order inside each group.
-  const ranked = sorted.map((model) => ({
-    ...model,
-    recommended: model.id === recommendedId,
-  }));
-  const recommended = ranked.filter((model) => model.recommended);
-  const toolCapable = ranked.filter((model) => !model.recommended && model.supportsTools);
-  const rest = ranked.filter((model) => !model.recommended && !model.supportsTools);
-  return ensureRecommendedModel("openrouter", [...recommended, ...toolCapable, ...rest]);
+  const recommended = sorted.filter((model) => model.recommended);
+  const toolCapable = sorted.filter((model) => !model.recommended && model.supportsTools);
+  const rest = sorted.filter((model) => !model.recommended && !model.supportsTools);
+  return [...recommended, ...toolCapable, ...rest];
 }
 
 function parseLiveModels(kind: ApiProviderCatalogKind, raw: unknown): ApiProviderModel[] {
@@ -259,39 +335,34 @@ function parseLiveModels(kind: ApiProviderCatalogKind, raw: unknown): ApiProvide
 }
 
 export interface GetProviderModelCatalogOptions {
+  /** Retained for API compatibility; every call fetches live. */
   now?: () => number;
-  /** Bypass the in-memory cache (used for explicit refresh requests). */
+  /** Retained for explicit refresh requests; every call fetches live. */
   force?: boolean;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
 }
 
+function liveError(
+  kind: ApiProviderCatalogKind,
+  message: string,
+  code = "provider_catalog_unavailable",
+): ProviderCatalogError {
+  return new ProviderCatalogError(
+    code,
+    `Could not load the live ${PROVIDER_LABELS[kind]} model list. ${message}`,
+  );
+}
+
 /**
- * Fetches and filters a provider catalog server-side. Successful live results
- * are cached briefly per Worker isolate. Any network/parse failure falls back
- * to the bundled catalog so the picker always stays usable. No secrets are
- * sent or returned.
+ * Fetches and filters a provider catalog live from the provider. There is no
+ * bundled fallback: network, HTTP, parse, timeout and empty-list failures throw
+ * a ProviderCatalogError so the API can return a clear 502 response.
  */
 export async function getProviderModelCatalog(
   kind: ApiProviderCatalogKind,
   options: GetProviderModelCatalogOptions = {},
 ): Promise<ApiProviderModelCatalog> {
-  const now = options.now ?? (() => Date.now());
-  const cached = liveCache.get(kind);
-  if (!options.force && cached && now() - cached.at < CATALOG_CACHE_TTL_MS) {
-    return {
-      provider: kind,
-      models: cached.models.map((model) => ({ ...model })),
-      defaultModelId: API_RECOMMENDED_MODELS[kind],
-      recommendedModelId: API_RECOMMENDED_MODELS[kind],
-      source: "live",
-      status: "ok",
-    };
-  }
-  const recommendedId = API_RECOMMENDED_MODELS[kind];
-  const fallback = (message: string): ApiProviderModelCatalog =>
-    bundledProviderModelCatalog(kind, message);
-
   const controller = new AbortController();
   const timeoutMs = options.timeoutMs ?? CATALOG_TIMEOUT_MS;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -308,11 +379,17 @@ export async function getProviderModelCatalog(
         signal: controller.signal,
       });
     } catch {
-      return fallback("Could not load the live model list. Showing built-in models.");
+      throw liveError(
+        kind,
+        controller.signal.aborted
+          ? "The provider did not respond in time. Try again."
+          : "Check your connection and try again.",
+      );
     }
     if (!response.ok) {
-      return fallback(
-        "The provider could not load the live model list. Showing built-in models.",
+      throw liveError(
+        kind,
+        `The provider returned HTTP ${response.status}. Try again.`,
       );
     }
 
@@ -326,24 +403,31 @@ export async function getProviderModelCatalog(
     try {
       raw = await Promise.race([response.json(), abortPromise]);
     } catch {
-      return fallback(
+      throw liveError(
+        kind,
         controller.signal.aborted
-          ? "Could not load the live model list. Showing built-in models."
-          : "The provider returned an unreadable model list. Showing built-in models.",
+          ? "The provider did not respond in time. Try again."
+          : "The provider returned an unreadable model list. Try again.",
       );
     } finally {
       if (abortBody) controller.signal.removeEventListener("abort", abortBody);
     }
-    const models = ensureRecommendedModel(kind, parseLiveModels(kind, raw));
+    const models = parseLiveModels(kind, raw);
     if (models.length === 0) {
-      return fallback("The provider returned no available chat models. Showing built-in models.");
+      throw liveError(kind, "The provider returned no available chat models. Try again.");
     }
-    liveCache.set(kind, { at: now(), models });
+    const defaultModelId = defaultModelIdFor(models, kind);
+    const recommendedModelId = models.some(
+      (model) => model.id === API_RECOMMENDED_MODELS[kind],
+    )
+      ? API_RECOMMENDED_MODELS[kind]
+      : null;
+    liveMetadata.set(kind, models);
     return {
       provider: kind,
       models: models.map((model) => ({ ...model })),
-      defaultModelId: recommendedId,
-      recommendedModelId: recommendedId,
+      defaultModelId,
+      recommendedModelId,
       source: "live",
       status: "ok",
     };
@@ -357,21 +441,20 @@ export function defaultModelIdForProvider(kind: ApiProviderCatalogKind): string 
 }
 
 /**
- * Best known metadata for a model ID: the latest live catalog if this isolate
- * fetched one, then the bundled catalog, then conservative defaults for custom
- * model IDs.
+ * Best known metadata for a model ID: the latest live catalog fetched by this
+ * isolate, then metadata for the recommended default, then conservative
+ * defaults for custom saved model IDs. This is runtime metadata, not a catalog
+ * response; catalog endpoints never invent entries.
  */
 export function lookupProviderModel(
   kind: ApiProviderCatalogKind,
   modelId: string,
 ): ApiProviderModel {
   const id = modelId.trim();
-  const cached = liveCache.get(kind)?.models.find((model) => model.id === id);
-  if (cached) return cached;
-  const bundled = API_PROVIDER_FALLBACK_MODELS[kind].find((model) => model.id === id);
-  if (bundled) {
-    return { ...bundled, recommended: id === API_RECOMMENDED_MODELS[kind] };
-  }
+  const cached = liveMetadata.get(kind)?.find((model) => model.id === id);
+  if (cached) return { ...cached, recommended: id === API_RECOMMENDED_MODELS[kind] };
+  const recommended = RECOMMENDED_MODEL_METADATA[kind];
+  if (recommended.id === id) return { ...recommended };
   return {
     id,
     name: id,
@@ -382,5 +465,6 @@ export function lookupProviderModel(
     input: ["text"],
     supportsTools: true,
     recommended: id === API_RECOMMENDED_MODELS[kind],
+    free: false,
   };
 }

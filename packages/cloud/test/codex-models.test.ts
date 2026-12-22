@@ -194,6 +194,39 @@ describe("Codex model catalog endpoint", () => {
     expect(calls[0]!.headers.get("chatgpt-account-id")).toBe(ACCOUNT);
   });
 
+  it("uses the first live model as default when the recommended Codex slug is absent", async () => {
+    await storeConnection();
+    const { fetchImpl } = scriptedFetch([
+      () =>
+        jsonResponse({
+          models: [
+            {
+              slug: "gpt-next-sol",
+              display_name: "GPT-Next-Sol",
+              description: "Newest live model.",
+              visibility: "list",
+              priority: 4,
+            },
+            {
+              slug: "gpt-older-luna",
+              display_name: "GPT-Older-Luna",
+              description: "Older live model.",
+              visibility: "list",
+              priority: 9,
+            },
+          ],
+        }),
+    ]);
+    setCodexModelsFetchForTests(fetchImpl);
+    const catalog = await json<ApiCodexModelCatalog>(
+      await api("/api/model/connections/chatgpt_legacy/models"),
+    );
+    expect(catalog.source).toBe("live");
+    expect(catalog.defaultModelId).toBe("gpt-next-sol");
+    expect(catalog.models.map((model) => model.id)).toEqual(["gpt-next-sol", "gpt-older-luna"]);
+    expect(catalog.models.some((model) => model.id === "gpt-6.2-sol")).toBe(false);
+  });
+
   it("refreshes an expired token through the existing OAuth path before loading models", async () => {
     const expiredAt = Date.now() - 60_000;
     await storeConnection({ expiresAt: expiredAt });
@@ -268,33 +301,49 @@ describe("Codex model catalog endpoint", () => {
     expect(calls).toHaveLength(3);
   });
 
-  it("falls back to the bundled catalog when the live call fails or no secret exists", async () => {
+  it("returns clear errors without a bundled catalog when the live call fails or no secret exists", async () => {
     await storeConnection();
     setCodexModelsFetchForTests(
       (async () => {
         throw new Error(`network failed with ${ACCESS}`);
       }) as typeof fetch,
     );
-    const failed = await json<ApiCodexModelCatalog>(
-      await api("/api/model/connections/chatgpt_legacy/models"),
-    );
-    expect(failed.source).toBe("bundled");
-    expect(failed.status).toBe("fallback");
-    expect(failed.defaultModelId).toBe("gpt-6.2-sol");
-    expect(failed.models.some((model) => model.id === "gpt-6.2-sol")).toBe(true);
-    expect(failed.models.some((model) => model.id === "gpt-reserve")).toBe(false);
-    expect(failed.message).toMatch(/live model list/i);
-    expect(JSON.stringify(failed)).not.toContain(ACCESS);
+    const failed = await api("/api/model/connections/chatgpt_legacy/models");
+    expect(failed.status).toBe(502);
+    const failedText = await failed.text();
+    expect(failedText).not.toContain(ACCESS);
+    expect(failedText).not.toContain("gpt-6.3-astra");
+    const failedBody = JSON.parse(failedText) as {
+      error: { code: string; message: string };
+      models?: unknown;
+    };
+    expect(failedBody.error.code).toBe("codex_catalog_unavailable");
+    expect(failedBody.error.message).toMatch(/live model list/i);
+    expect(failedBody.models).toBeUndefined();
+
+    const httpError = await (async () => {
+      setCodexModelsFetchForTests(
+        (async () => jsonResponse({ error: "down" }, 503)) as typeof fetch,
+      );
+      return api("/api/model/connections/chatgpt_legacy/models");
+    })();
+    expect(httpError.status).toBe(502);
+    const httpBody = await json<{ error: { code: string; message: string } }>(httpError);
+    expect(httpBody.error.code).toBe("codex_catalog_unavailable");
+    expect(httpBody.error.message).toMatch(/HTTP 503/);
 
     await storeConnection({ status: "not_configured", secret: null });
     setCodexModelsFetchForTests(undefined);
-    const noSecret = await json<ApiCodexModelCatalog>(
-      await api("/api/model/connections/chatgpt_legacy/models"),
-    );
-    expect(noSecret.source).toBe("bundled");
-    expect(noSecret.status).toBe("fallback");
-    expect(noSecret.defaultModelId).toBe("gpt-6.2-sol");
-    expect(noSecret.models.some((model) => model.id === "gpt-6.2-sol")).toBe(true);
+    const noSecret = await api("/api/model/connections/chatgpt_legacy/models");
+    expect(noSecret.status).toBe(409);
+    const noSecretText = await noSecret.text();
+    const noSecretBody = JSON.parse(noSecretText) as {
+      error: { code: string; message: string };
+      models?: unknown;
+    };
+    expect(noSecretBody.error.code).toBe("chatgpt_not_connected");
+    expect(noSecretBody.error.message).toMatch(/Connect ChatGPT/i);
+    expect(noSecretBody.models).toBeUndefined();
   });
 });
 
@@ -370,24 +419,33 @@ describe("ChatGPT model selection endpoint", () => {
     expect(JSON.parse(record!.configJson).modelId).toBe("gpt-5.6-luna");
   });
 
-  it("uses the bundled catalog to validate when the live list is unavailable", async () => {
+  it("fails model validation clearly when the live list is unavailable and preserves the stored model", async () => {
     await storeConnection({ modelId: "gpt-5.6-luna" });
     setCodexModelsFetchForTests(
       (async () => jsonResponse({ error: "down" }, 503)) as typeof fetch,
     );
-    const known = await api("/api/model/connections/chatgpt_legacy/model", {
+    const unavailable = await api("/api/model/connections/chatgpt_legacy/model", {
       method: "PUT",
-      body: JSON.stringify({ modelId: "gpt-6.1-terra" }),
+      body: JSON.stringify({ modelId: "gpt-6.2-sol" }),
     });
-    expect(known.status).toBe(200);
+    expect(unavailable.status).toBe(502);
+    const unavailableBody = await json<{ error: { code: string; message: string } }>(
+      unavailable,
+    );
+    expect(unavailableBody.error.code).toBe("codex_catalog_unavailable");
     const record = await hubStub("hub").getModelConnection("chatgpt_legacy");
-    expect(JSON.parse(record!.configJson).modelId).toBe("gpt-6.1-terra");
+    expect(JSON.parse(record!.configJson).modelId).toBe("gpt-5.6-luna");
 
+    const { fetchImpl } = scriptedFetch([() => jsonResponse(liveCatalog())]);
+    setCodexModelsFetchForTests(fetchImpl);
     const unknown = await api("/api/model/connections/chatgpt_legacy/model", {
       method: "PUT",
       body: JSON.stringify({ modelId: "future-unlisted-model" }),
     });
     expect(unknown.status).toBe(400);
+    expect((await json<{ error: { code: string } }>(unknown)).error.code).toBe("invalid_model");
+    const after = await hubStub("hub").getModelConnection("chatgpt_legacy");
+    expect(JSON.parse(after!.configJson).modelId).toBe("gpt-5.6-luna");
   });
 
   it("keeps token-based PUT requiring accessToken and rejects blank or non-string modelId", async () => {

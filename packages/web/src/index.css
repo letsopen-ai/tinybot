@@ -3712,6 +3712,31 @@ ol.mdList {
   padding: 2px 8px;
   font-size: 11px;
 }
+.providerModelOption .badge.free {
+  background: var(--tinybots-green-deep, #00822b);
+  color: #ffffff;
+  border-radius: 999px;
+  font-weight: 750;
+}
+.providerModelError {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 8px 0 12px;
+}
+.providerModelError .pill {
+  margin-top: 0;
+}
+.providerModelLoading {
+  display: block;
+  padding: 10px 2px;
+}
+.modelError {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 8px 0 10px;
+}
 .providerModelList > small {
   padding: 10px;
 }

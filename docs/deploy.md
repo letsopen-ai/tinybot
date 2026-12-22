@@ -144,6 +144,23 @@ dashboard; tinybots' own device cookie and sign-in checks still apply behind
 it. Access is optional because it can be unreachable in some regions (see
 design v7 §9.3), so it should not be required for the owner to reach tinybots.
 
+## Optional live Cloudflare AI Gateway lists
+
+The AI Gateway connection form can list your live gateways and models. This is
+optional: without it, manual Gateway ID and Model ID entry still works, and the
+public Cloudflare model catalog still loads live.
+
+- Set the Worker variable `CLOUDFLARE_ACCOUNT_ID` to your Cloudflare account ID
+  (for example export it before `pnpm run deploy`, which adds it as a text
+  binding).
+- Store a secret `CLOUDFLARE_API_TOKEN` with **AI Gateway Read** and
+  **Workers AI Read** permissions. The Worker only sends it to
+  `api.cloudflare.com` for the live list endpoints, and never logs or returns
+  it. For a deployed Worker, add it as a secret in the Cloudflare dashboard or
+  with the Cloudflare CLI; it is never required for deploy.
+- Without both values, the pickers show a clear error with Retry and keep the
+  manual inputs available.
+
 ## Local development only
 
 `pnpm exec cf dev` runs on localhost without a custom domain or `PUBLIC_HOST`.
@@ -160,4 +177,4 @@ locally without signing in to Cloudflare. For local sign-in testing, put
 development-only values in `packages/cloud/.dev.vars` (never commit it),
 including `SESSION_SIGNING_KEY`, `CONNECTOR_MASTER_KEY`, the SHA-256 hex digest
 of a test bootstrap code as `BOOTSTRAP_CODE_HASH`, and optionally
-`CUSTOM_API_KEY`.
+`CUSTOM_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, and `CLOUDFLARE_API_TOKEN`.

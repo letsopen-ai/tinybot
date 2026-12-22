@@ -559,9 +559,14 @@ describe("settings, memory, computers and pairing views", () => {
     sheet = dialog("Settings");
     await user.click(within(sheet).getByRole("button", { name: /Cloudflare AI Gateway, Stored provider keys/ }));
     let cloud = dialog("Cloudflare AI Gateway");
-    expect(cloud.querySelectorAll("input, textarea")).toHaveLength(1);
     expect(within(cloud).getByLabelText("Model ID")).toHaveProperty("value", "google/sample");
-    await user.click(within(cloud).getByRole("button", { name: "sample-lab" }));
+    expect(within(cloud).getByLabelText("Gateway ID")).toHaveProperty("value", "sample-main");
+    const gatewayInput = within(cloud).getByLabelText("Gateway ID") as HTMLInputElement;
+    const modelInput = within(cloud).getByLabelText("Model ID") as HTMLInputElement;
+    expect(modelInput.disabled).toBe(false);
+    await user.clear(gatewayInput);
+    await user.type(gatewayInput, "sample-lab");
+    expect(within(cloud).getByLabelText("Model ID")).toHaveProperty("value", "google/sample");
     await user.click(within(cloud).getByRole("button", { name: /Cloudflare credits/ }));
     expect(store.getState().cloud.gateway).toMatchObject({ gatewayId: "sample-lab", state: "credits" });
     await user.click(within(cloud).getByRole("button", { name: "Back" }));
@@ -690,8 +695,8 @@ describe("static ChatGPT polish, model picker and copy controls", () => {
     expect(copy.querySelector("svg path")?.getAttribute("d")).toBe("M4 12l5 5L20 6");
   });
 
-  it("shows the Codex model selector, saves a model, and polishes the device-code screen", async () => {
-    const { user, store } = setup();
+  it("shows the live Codex catalog error with Retry and polishes the device-code screen", async () => {
+    const { user } = setup();
     const writeText = stubClipboard();
     await user.click(screen.getByRole("button", { name: "Settings" }));
     await user.click(within(dialog("Settings")).getByRole("button", { name: /Model/ }));
@@ -701,24 +706,11 @@ describe("static ChatGPT polish, model picker and copy controls", () => {
     let cloud = dialog("ChatGPT (Codex)");
     expect(cloud.textContent).not.toMatch(/legacy/i);
     expect(cloud.querySelectorAll("input, textarea")).toHaveLength(0);
-    const group = within(cloud).getByRole("group", { name: "Available Codex models" });
-    const names = within(group)
-      .getAllByRole("button")
-      .map((button) => button.querySelector("b")?.textContent);
-    expect(names.slice(0, 3)).toEqual(["GPT-6.3-Astra", "GPT-6.2-Astra", "GPT-6.2-Sol"]);
-    expect(within(group).getByRole("button", { name: /GPT-6\.2-Sol/ }).getAttribute("aria-pressed")).toBe(
-      "true",
-    );
-    expect(within(group).getByText("Fast, go-to model for coding and everyday work.")).toBeTruthy();
-
-    await user.click(within(group).getByRole("button", { name: /GPT-6\.1 Terra/ }));
-    await user.click(within(cloud).getByRole("button", { name: "Save model" }));
-    await within(cloud).findByText("Saved GPT-6.1 Terra.");
-    expect(store.getState().cloud.chatgpt?.config?.modelId).toBe("gpt-6.1-terra");
-    expect(store.getState().cloud.chatgpt?.model).toBe("gpt-6.1-terra");
-    expect(
-      within(group).getByRole("button", { name: /GPT-6\.1 Terra/ }).getAttribute("aria-pressed"),
-    ).toBe("true");
+    const alert = await within(cloud).findByRole("alert");
+    expect(alert.textContent).toMatch(/ChatGPT models load live/i);
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(within(cloud).queryByRole("group", { name: "Available Codex models" })).toBeNull();
+    expect(cloud.textContent).not.toContain("GPT-6.2-Sol");
 
     await user.click(within(cloud).getByRole("button", { name: "Reconnect ChatGPT" }));
     const signIn = dialog("ChatGPT (Codex)");
@@ -733,7 +725,7 @@ describe("static ChatGPT polish, model picker and copy controls", () => {
     expect(within(signIn).getByText(/Code expires in \d{2}:\d{2}/)).toBeTruthy();
     await user.click(within(signIn).getByRole("button", { name: "Cancel sign-in" }));
     cloud = dialog("ChatGPT (Codex)");
-    expect(within(cloud).getByRole("group", { name: "Available Codex models" })).toBeTruthy();
+    expect(within(cloud).getByRole("alert")).toBeTruthy();
 
     await user.click(within(cloud).getByRole("button", { name: "Reconnect ChatGPT" }));
     const again = dialog("ChatGPT (Codex)");

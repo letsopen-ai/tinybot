@@ -254,16 +254,14 @@ export interface ApiCodexModel {
 }
 
 /**
- * Model picker catalog for the ChatGPT connection. `source` reports whether
- * the list came from the live provider or the bundled fallback; nothing here
- * contains a token or account credential.
+ * Model picker catalog for the ChatGPT connection. It always comes from the
+ * live provider; nothing here contains a token or account credential.
  */
 export interface ApiCodexModelCatalog {
   models: ApiCodexModel[];
   defaultModelId: string;
-  source: "live" | "bundled";
-  status: "ok" | "fallback";
-  message?: string;
+  source: "live";
+  status: "ok";
   refreshed?: boolean;
 }
 

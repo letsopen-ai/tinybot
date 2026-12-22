@@ -1,10 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
-import {
-  API_PROVIDER_FALLBACK_MODELS,
-  API_RECOMMENDED_MODELS,
-  type ApiProviderCatalogKind,
-  type ApiProviderModel,
-  type ApiProviderModelCatalog,
+import type {
+  ApiProviderCatalogKind,
+  ApiProviderModel,
+  ApiProviderModelCatalog,
 } from "@tinybots/protocol";
 import { Button } from "@/components/ui/button";
 import { useAppStore } from "@/lib/AppContext";
@@ -20,18 +18,16 @@ function formatContext(tokens: number): string {
   return `${tokens} context`;
 }
 
-function fallbackModels(kind: ApiProviderCatalogKind): ApiProviderModel[] {
-  const recommendedId = API_RECOMMENDED_MODELS[kind];
-  return API_PROVIDER_FALLBACK_MODELS[kind].map((model) => ({
-    ...model,
-    recommended: model.id === recommendedId,
-  }));
+function catalogErrorMessage(error: unknown, label: string): string {
+  if (error instanceof Error && error.message.trim()) return error.message;
+  return `Could not load the live ${label} model list. Try again.`;
 }
 
 /**
  * Shared API-key + model picker body for first-party key providers. Used by
  * both the live app and the static demo screens. The stored key is never read
- * back into the input or rendered anywhere.
+ * back into the input or rendered anywhere. Model lists are fetched live; on
+ * failure the picker shows an error with Retry instead of built-in models.
  */
 export function ProviderKeyBody({
   connection,
@@ -42,44 +38,51 @@ export function ProviderKeyBody({
 }) {
   const store = useAppStore();
   const connectionId = connection.id === "opencode" ? "opencode" : "openrouter";
-  const recommendedId = API_RECOMMENDED_MODELS[providerKind];
+  const savedModelId = (connection.config?.modelId ?? connection.model ?? "").trim();
   const [apiKey, setApiKey] = useState("");
-  const [modelId, setModelId] = useState(
-    connection.config?.modelId ?? connection.model ?? recommendedId,
-  );
+  const [modelId, setModelId] = useState(savedModelId);
   const [search, setSearch] = useState("");
-  const [models, setModels] = useState<ApiProviderModel[]>(() => fallbackModels(providerKind));
-  const [catalogNote, setCatalogNote] = useState("");
+  const [models, setModels] = useState<ApiProviderModel[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState("");
+  const [reloadToken, setReloadToken] = useState(0);
   const [result, setResult] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const searchable = providerKind === "openrouter";
+  const label = providerKind === "opencode_go" ? "OpenCode Go" : "OpenRouter";
 
   useEffect(() => {
     let cancelled = false;
+    setLoading(true);
+    setCatalogError("");
+    setModels([]);
     Promise.resolve(store.loadProviderModels(connectionId))
       .then((catalog: ApiProviderModelCatalog) => {
         if (cancelled) return;
-        if (Array.isArray(catalog.models) && catalog.models.length > 0) {
-          setModels(catalog.models);
-        }
-        if (catalog.status === "fallback" && catalog.message) {
-          setCatalogNote(catalog.message);
-        } else {
-          setCatalogNote("");
-        }
+        const liveModels = Array.isArray(catalog.models) ? catalog.models : [];
+        setModels(liveModels);
+        setCatalogError("");
         setModelId((current) => {
-          if (current && current.trim()) return current;
-          return catalog.defaultModelId || recommendedId;
+          const trimmed = current.trim();
+          const saved = (connection.config?.modelId ?? connection.model ?? "").trim();
+          if (saved) return current;
+          if (trimmed && liveModels.some((model) => model.id === trimmed)) return current;
+          return catalog.defaultModelId || liveModels[0]?.id || "";
         });
       })
-      .catch(() => {
-        if (!cancelled) setModels(fallbackModels(providerKind));
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setModels([]);
+        setCatalogError(catalogErrorMessage(err, label));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [connectionId, providerKind, recommendedId, store]);
+  }, [connectionId, providerKind, reloadToken, store, label, connection.config?.modelId, connection.model]);
 
   useEffect(() => {
     const saved = connection.config?.modelId ?? connection.model;
@@ -88,17 +91,33 @@ export function ProviderKeyBody({
 
   const filteredModels = useMemo(() => {
     const query = search.trim().toLowerCase();
-    if (!query) return models;
-    return models.filter(
-      (model) =>
-        model.id.toLowerCase().includes(query) ||
-        model.name.toLowerCase().includes(query) ||
-        model.description.toLowerCase().includes(query),
-    );
-  }, [models, search]);
+    const matches = (model: ApiProviderModel) =>
+      !query ||
+      model.id.toLowerCase().includes(query) ||
+      model.name.toLowerCase().includes(query) ||
+      model.description.toLowerCase().includes(query);
+    const live = models.filter(matches);
+    if (savedModelId && !models.some((model) => model.id === savedModelId)) {
+      const savedPlaceholder: ApiProviderModel = {
+        id: savedModelId,
+        name: savedModelId,
+        displayName: savedModelId,
+        description: "Saved on this connection. Not in the current live catalog.",
+        contextWindow: 0,
+        maxTokens: 0,
+        input: ["text"],
+        supportsTools: true,
+        recommended: false,
+        free: false,
+      };
+      if (matches(savedPlaceholder)) return [savedPlaceholder, ...live];
+    }
+    return live;
+  }, [models, savedModelId, search]);
 
-  const label = providerKind === "opencode_go" ? "OpenCode Go" : "OpenRouter";
   const hasSecret = connection.hasSecret === true || connection.keyStored === true;
+  const savedPlaceholderId =
+    savedModelId && !models.some((model) => model.id === savedModelId) ? savedModelId : null;
 
   async function saveKey(): Promise<void> {
     setError("");
@@ -192,48 +211,64 @@ export function ProviderKeyBody({
           />
         </label>
       ) : null}
-      {catalogNote ? (
-        <div className="notice" role="status">
-          {catalogNote}
+      {catalogError ? (
+        <div className="notice providerModelError" role="alert">
+          <span>{catalogError}</span>
+          <Button
+            className="pill primary wide"
+            onPress={() => setReloadToken((token) => token + 1)}
+            isDisabled={loading}
+          >
+            {loading ? "Retrying…" : "Retry"}
+          </Button>
         </div>
-      ) : null}
-      <div
-        className="providerModelList"
-        role="listbox"
-        aria-label={`${label} models`}
-      >
-        {filteredModels.length === 0 ? (
-          <small>No models match “{search.trim()}”.</small>
-        ) : (
-          filteredModels.map((model) => {
-            const selected = modelId === model.id;
-            return (
-              <button
-                type="button"
-                key={model.id}
-                role="option"
-                aria-selected={selected}
-                aria-label={`${model.name}${model.recommended ? ", Recommended" : ""} (${model.id})`}
-                className={`row providerModelOption${selected ? " selected" : ""}`}
-                onClick={() => setModelId(model.id)}
-              >
-                <span className="grow">
-                  <b>
-                    {model.name}
-                    {model.recommended ? <span className="badge on">Recommended</span> : null}
-                  </b>
-                  <small>
-                    {model.id} · {formatContext(model.contextWindow)}
-                    {model.supportsTools ? " · tools" : ""}
-                    {model.input.includes("image") ? " · vision" : ""}
-                  </small>
-                </span>
-                {selected ? <Icon name="check" size={17} /> : null}
-              </button>
-            );
-          })
-        )}
-      </div>
+      ) : loading && models.length === 0 ? (
+        <small className="providerModelLoading" role="status">
+          Loading live {label} models…
+        </small>
+      ) : (
+        <div
+          className="providerModelList"
+          role="listbox"
+          aria-label={`${label} models`}
+        >
+          {filteredModels.length === 0 ? (
+            <small>
+              {search.trim() ? `No models match “${search.trim()}”.` : "No chat models available."}
+            </small>
+          ) : (
+            filteredModels.map((model) => {
+              const selected = modelId === model.id;
+              const isSavedPlaceholder = model.id === savedPlaceholderId;
+              return (
+                <button
+                  type="button"
+                  key={model.id}
+                  role="option"
+                  aria-selected={selected}
+                  aria-label={`${model.name}${model.recommended ? ", Recommended" : ""}${model.free ? ", Free" : ""}${isSavedPlaceholder ? ", saved" : ""} (${model.id})`}
+                  className={`row providerModelOption${selected ? " selected" : ""}`}
+                  onClick={() => setModelId(model.id)}
+                >
+                  <span className="grow">
+                    <b>
+                      {model.name}
+                      {model.recommended ? <span className="badge on">Recommended</span> : null}
+                      {model.free ? <span className="badge free">Free</span> : null}
+                    </b>
+                    <small>
+                      {isSavedPlaceholder
+                        ? model.description
+                        : `${model.id} · ${formatContext(model.contextWindow)}${model.supportsTools ? " · tools" : ""}${model.input.includes("image") ? " · vision" : ""}`}
+                    </small>
+                  </span>
+                  {selected ? <Icon name="check" size={17} /> : null}
+                </button>
+              );
+            })
+          )}
+        </div>
+      )}
 
       {error ? (
         <p id="error" role="alert">
@@ -248,7 +283,7 @@ export function ProviderKeyBody({
       <Button className="pill primary wide" onPress={() => void saveKey()} isDisabled={busy}>
         Save key
       </Button>
-      <Button className="pill wide" onPress={() => void saveModel()} isDisabled={busy}>
+      <Button className="pill primary wide" onPress={() => void saveModel()} isDisabled={busy}>
         Save model
       </Button>
     </>

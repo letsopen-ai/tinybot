@@ -2,8 +2,6 @@ import type {
   ApiApproval,
   ApiApprovalDecision,
   ApiBlocked,
-  ApiCodexModel,
-  ApiCodexModelCatalog,
   ApiConnection,
   ApiConnectionKind,
   ApiConnectionStatus,
@@ -383,79 +381,6 @@ export const CLOUD_CONNECTION_IDS: readonly CloudConnectionId[] = [
 ];
 export const CHATGPT_CONNECTION_LABEL = "ChatGPT (Codex)";
 export const CHATGPT_DEFAULT_MODEL = "gpt-6.2-sol";
-
-export const DEFAULT_CODEX_MODELS: readonly ApiCodexModel[] = [
-  {
-    id: "gpt-6.3-astra",
-    displayName: "GPT-6.3-Astra",
-    description: "Our most capable and intuitive model.",
-    priority: 1,
-    defaultReasoningLevel: "low",
-  },
-  {
-    id: "gpt-6.2-astra",
-    displayName: "GPT-6.2-Astra",
-    description: "Previous generation model for complex coding and professional work.",
-    priority: 2,
-    defaultReasoningLevel: "low",
-  },
-  {
-    id: "gpt-6.2-sol",
-    displayName: "GPT-6.2-Sol",
-    description: "Fast, go-to model for coding and everyday work.",
-    priority: 3,
-    defaultReasoningLevel: "low",
-  },
-  {
-    id: "gpt-6.1-terra",
-    displayName: "GPT-6.1 Terra",
-    description: "Efficient model that excels at visual understanding and computer use.",
-    priority: 5,
-    defaultReasoningLevel: "low",
-  },
-  {
-    id: "gpt-6.1-sol",
-    displayName: "GPT-6.1-Sol",
-    description: "Previous generation model for coding and everyday work.",
-    priority: 6,
-    defaultReasoningLevel: "low",
-  },
-  {
-    id: "gpt-6-astra",
-    displayName: "GPT-6-Astra",
-    description: "Previous generation model for complex coding and professional work.",
-    priority: 7,
-    defaultReasoningLevel: "low",
-  },
-  {
-    id: "gpt-6-sol",
-    displayName: "GPT-6-Sol",
-    description: "Earlier model for coding and everyday work.",
-    priority: 8,
-    defaultReasoningLevel: "medium",
-  },
-  {
-    id: "gpt-6-luna",
-    displayName: "GPT-6-Luna",
-    description: "Fast and affordable model for easier tasks.",
-    priority: 9,
-    defaultReasoningLevel: "medium",
-  },
-  {
-    id: "gpt-5.6-luna",
-    displayName: "GPT-5.6-Luna",
-    description: "Earlier fast model for simpler tasks.",
-    priority: 12,
-    defaultReasoningLevel: "medium",
-  },
-];
-
-export const DEFAULT_CODEX_CATALOG: ApiCodexModelCatalog = {
-  models: [...DEFAULT_CODEX_MODELS],
-  defaultModelId: CHATGPT_DEFAULT_MODEL,
-  source: "bundled",
-  status: "fallback",
-};
 
 export function connectionDisplayLabel(
   kind: ApiConnectionKind,

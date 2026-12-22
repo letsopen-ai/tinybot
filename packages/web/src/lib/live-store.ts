@@ -15,7 +15,6 @@ import { passkeyDeviceLabel } from "./passkey-label";
 import {
   CHATGPT_CONNECTION_LABEL,
   CHATGPT_DEFAULT_MODEL,
-  DEFAULT_CODEX_CATALOG,
   connectionDisplayLabel,
   type AppState,
   type Bot,
@@ -31,8 +30,7 @@ import {
   type TaskRun,
   type ThemeId,
 } from "./api";
-import { API_THEME_COLORS } from "@tinybots/protocol";
-import { PAIRING_CODE_TTL_MS, bundledProviderModelCatalog } from "@tinybots/protocol";
+import { API_THEME_COLORS, PAIRING_CODE_TTL_MS } from "@tinybots/protocol";
 import {
   LiveApiError,
   type LiveDevice,
@@ -3175,15 +3173,24 @@ export function createLiveStore(
     },
 
     loadChatGptModels() {
-      return transport
-        .getChatGptModels()
-        .catch((error) => {
-          if (handleAuthError(error)) return DEFAULT_CODEX_CATALOG;
-          return {
-            ...DEFAULT_CODEX_CATALOG,
-            message: "Could not load the live model list. Showing built-in models.",
-          };
-        });
+      return transport.getChatGptModels().catch((error) => {
+        handleAuthError(error);
+        throw error;
+      });
+    },
+
+    loadGatewayGateways() {
+      return transport.getGatewayGateways().catch((error) => {
+        handleAuthError(error);
+        throw error;
+      });
+    },
+
+    loadGatewayModels() {
+      return transport.getGatewayModels().catch((error) => {
+        handleAuthError(error);
+        throw error;
+      });
     },
 
     saveChatGptModel(modelId) {
@@ -3422,18 +3429,10 @@ export function createLiveStore(
     },
 
     loadProviderModels(id) {
-      const kind = id === "opencode" ? "opencode_go" : "openrouter";
-      return transport
-        .getConnectionModels(UI_TO_API[id])
-        .catch((error) => {
-          if (handleAuthError(error)) return bundledProviderModelCatalog(kind, "Signed out.");
-          return bundledProviderModelCatalog(
-            kind,
-            error instanceof Error
-              ? error.message
-              : "Could not load the live model list. Showing built-in models.",
-          );
-        });
+      return transport.getConnectionModels(UI_TO_API[id]).catch((error) => {
+        handleAuthError(error);
+        throw error;
+      });
     },
 
     saveCustomConnection(baseUrl, modelId) {

@@ -158,13 +158,22 @@ connection.
    its **default** alias, or enable Unified Billing so Cloudflare credits pay
    for usage.
 2. In tinybots open **Settings → Model → Cloudflare AI Gateway**.
-3. Enter **Gateway ID** (for example `default`) and **Model ID** (for example
-   `@cf/deepseek-ai/deepseek-v4.1-flash-1017` or `provider/model`).
+3. Pick a live gateway and a model from the searchable list, or still type a
+   **Gateway ID** (for example `default`) and **Model ID** (for example
+   `@cf/deepseek-ai/deepseek-v4.1-flash-1017` or `provider/model`) manually.
 4. Click **Save gateway**. A ready connection shows **Ready**.
 
-The Worker uses its Cloudflare AI binding; you do not need a separate
-Cloudflare API token in tinybots. `@cf/...` models need no provider key and are
-billed as Workers AI usage on your Cloudflare account. The pinned Pi package
+The Worker uses its Cloudflare AI binding for model calls; you do not need a
+separate Cloudflare API token for tinybots to run a bot. To populate the live
+gateway picker and Workers AI model search, optionally set the Worker variable
+`CLOUDFLARE_ACCOUNT_ID` and secret `CLOUDFLARE_API_TOKEN` with **AI Gateway
+Read** and **Workers AI Read** permissions (see [Deploy](deploy.md)). Without
+them, the public Cloudflare model catalog still loads live and the manual
+inputs remain available; failed fetches show an error with **Retry** instead of
+a built-in list.
+
+`@cf/...` models need no provider key and are billed as Workers AI usage on
+your Cloudflare account. The pinned Pi package
 knows `@cf/deepseek-ai/deepseek-v4.1-flash-1017` as a model that accepts both
 text and images; a model ID it does not recognise is treated as text only, and
 **Screen** needs a model that accepts images so the bot can see screenshots.
