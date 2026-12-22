@@ -308,22 +308,29 @@ mod tests {
     }
 
     #[test]
-    fn template_icons_keep_clear_eye_and_pupil_negative_space() {
+    fn template_icons_keep_clear_half_lidded_eye_and_pupil_negative_space() {
         let image = decode(template_icon_png(TrayState::Online));
-        // The big round eye whites are transparent windows cut out of the
-        // template, while the pupils stay opaque islands so the face reads in
+        // The half-lidded eye whites are transparent D-shaped windows cut out
+        // of the template. The pupils stay opaque islands and both sit on the
+        // same slightly-left side (no cross-eye), so the deadpan face reads in
         // both light and dark menu bars.
-        for (x, y) in [(14, 24), (29, 24)] {
-            assert_eq!(
-                image.get_pixel(x, y)[3],
-                0,
+        for (x, y) in [(19, 22), (31, 22)] {
+            assert!(
+                image.get_pixel(x, y)[3] < 32,
                 "eye white at ({x}, {y}) should be transparent"
             );
         }
-        for (x, y) in [(18, 25), (25, 25)] {
+        for (x, y) in [(16, 24), (28, 24)] {
             assert!(
                 image.get_pixel(x, y)[3] > 200,
                 "pupil at ({x}, {y}) should be opaque"
+            );
+        }
+        // The top ~40% of each eye is covered by the opaque upper eyelid.
+        for (x, y) in [(16, 20), (28, 20)] {
+            assert!(
+                image.get_pixel(x, y)[3] > 200,
+                "eyelid at ({x}, {y}) should be opaque"
             );
         }
     }

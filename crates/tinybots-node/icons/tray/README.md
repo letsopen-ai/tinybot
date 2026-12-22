@@ -1,8 +1,11 @@
 # tinybots menu-bar / tray icons
 
-These are the Obsidian crooked-ear shaggy-plush icons used by the desktop node's
-menu-bar extra (macOS) and system tray (Windows/Linux). They replace the old
-procedural coloured-dot icons that used to live in `src/tray.rs`.
+These are the Obsidian plush icons used by the desktop node's menu-bar extra
+(macOS) and system tray (Windows/Linux). The silhouette keeps the mascot's
+short, stubby, rounded ears folded slightly outward, soft cheek tufts, and
+half-lidded deadpan D-shaped eyes with both pupils slightly left (never
+cross-eyed). They replace the old procedural coloured-dot icons that used to
+live in `src/tray.rs`.
 
 The source of truth is [`scripts/generate-tray-icons.mjs`](../../../../scripts/generate-tray-icons.mjs).
 It contains the hand-tuned vector silhouette and writes both the SVG masters in
@@ -27,16 +30,16 @@ compile the checked-in PNGs into `tinybots-node` with `include_bytes!`.
 
 macOS gets a **template image**: AppKit uses only the alpha channel, so the
 plush is recoloured automatically for light menu bars, dark menu bars,
-wallpaper tint and pressed/active states. The eyes and state badge are crisp
-negative space; the pupils stay opaque islands so the face reads in either
-appearance. Tauri 2.13 sets this with `TrayIconBuilder::icon_templated` /
+wallpaper tint and pressed/active states. The half-lidded eyes and state badge
+are crisp negative space; the pupils stay opaque islands so the deadpan face
+reads in either appearance. Tauri 2.13 sets this with `TrayIconBuilder::icon_templated` /
 `TrayIcon::set_icon_templated` (the replacement for the deprecated
 `icon_as_template(true)`); `set_icon` must not be used for state swaps because
 it clears the template flag.
 
 Windows/Linux cannot use template images, so the solid variants keep the
-obsidian plush with a warm light rim, white eyes and a coloured state badge.
-They stay readable on both dark taskbars and light panels.
+obsidian plush with a soft warm light rim, white half-lidded eyes and a coloured
+state badge. They stay readable on both dark taskbars and light panels.
 
 ## State badges
 
