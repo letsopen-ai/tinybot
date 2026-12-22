@@ -598,7 +598,11 @@ pub fn run() {
             let menu_quitting = Arc::clone(&setup_quitting);
             let menu_notice = Arc::clone(&setup_notice);
             let tray_result = TrayIconBuilder::with_id("tinybots")
-                .icon(tray_image(&model))
+                // `icon_templated` is Tauri 2.13's non-deprecated spelling of
+                // `icon_as_template(true)`: macOS draws only the alpha channel,
+                // so the mascot follows light/dark menu bars and pressed states.
+                // Windows/Linux fall back to the solid obsidian artwork.
+                .icon_templated(tray_image(&model))
                 .tooltip(model.tooltip.clone())
                 .menu(&menu)
                 .show_menu_on_left_click(true)
@@ -663,7 +667,9 @@ pub fn run() {
                     if last.as_ref() != Some(&next) {
                         if let Some(tray) = &tray {
                             if last.as_ref().map(|old| old.state) != Some(next.state) {
-                                let _ = tray.set_icon(Some(tray_image(&next)));
+                                // Keep the macOS template flag on every state swap;
+                                // `set_icon` would clear it and make the mask opaque.
+                                let _ = tray.set_icon_templated(Some(tray_image(&next)));
                             }
                             let _ = tray.set_tooltip(Some(next.tooltip.clone()));
                         }

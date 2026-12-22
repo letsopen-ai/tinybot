@@ -20,6 +20,7 @@
     "package:windows": "node scripts/package-windows.mjs",
     "package:linux": "node scripts/package-linux.mjs",
     "deploy": "node scripts/deploy.mjs",
+    "icons:tray": "node scripts/generate-tray-icons.mjs",
     "notices": "node scripts/notices.mjs",
     "notices:check": "node scripts/notices.mjs --check",
     "test:scripts": "node --test scripts/test/*.test.mjs",
