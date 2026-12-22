@@ -379,14 +379,29 @@ jobs:
             echo "::error title=Missing AppImage::Expected exactly one AppImage, found ${#appimages[@]}."
             exit 1
           fi
+          echo "LINUX_DEB=${debs[0]}" >> "$GITHUB_ENV"
+          echo "LINUX_APPIMAGE=${appimages[0]}" >> "$GITHUB_ENV"
+
+      # upload-artifact uses the least common ancestor of its path globs as the
+      # root of the artifact. The .deb and AppImage live under different parent
+      # directories, so uploading the two globs directly would nest the files as
+      # deb/... and appimage/... in the artifact. Stage them flat into one
+      # directory first so the assembled dist directory stays flat.
+      - name: Stage the Linux packages flat for upload
+        run: |
+          set -euo pipefail
+          stage="target/release/linux-packages"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          cp "$LINUX_DEB" "$LINUX_APPIMAGE" "$stage/"
 
       - name: Upload the Linux packages
         uses: actions/upload-artifact@v4
         with:
           name: linux-packages
           path: |
-            target/release/bundle/deb/*.deb
-            target/release/bundle/appimage/*.AppImage
+            target/release/linux-packages/*.deb
+            target/release/linux-packages/*.AppImage
           retention-days: 14
           if-no-files-found: error
 
@@ -437,6 +452,16 @@ jobs:
           name: linux-packages
           path: dist
           merge-multiple: true
+
+      - name: Check downloaded artifacts are flat in dist
+        run: |
+          set -euo pipefail
+          ls -la dist
+          nested="$(find dist -mindepth 1 -maxdepth 1 ! -type f -printf '%f\n')"
+          if [ -n "$nested" ]; then
+            echo "::error title=Nested artifact::Every downloaded artifact must unpack its files directly into dist, but found unexpected entries: $(printf '%s' "$nested" | tr '\n' ' ')"
+            exit 1
+          fi
 
       - name: Work out the tag and version
         run: |
