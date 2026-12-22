@@ -7,6 +7,7 @@
 
 import type { ApiApproval } from "./connectors";
 import type { ApiMemoryReceipt } from "./memory";
+import type { ApiModelConnectionsCapabilities } from "./model-catalog";
 import type { ApiRoutine, ApiRoutineAction } from "./routines";
 
 export const API_THEME_COLORS = ["mint-deep", "apricot", "citron", "honey", "blossom"] as const;
@@ -214,6 +215,15 @@ export interface ApiConnection {
   };
   hasSecret: boolean;
   updatedAt: number;
+}
+
+/**
+ * `GET /api/model/connections` response. Capabilities tell the web app which
+ * connection kinds the Worker can actually use; no credential is included.
+ */
+export interface ApiModelConnectionsResponse {
+  connections: ApiConnection[];
+  capabilities: ApiModelConnectionsCapabilities;
 }
 
 export interface ApiBotModel {

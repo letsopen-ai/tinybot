@@ -240,7 +240,8 @@ function ModelPage({ bot }: { bot: Bot }) {
       <div className="botPageList" aria-label={`Connections for ${bot.name}`}>
         {CLOUD_CONNECTION_IDS.map((id) => {
           const connection = state.cloud[id];
-          const usable = connectionUsable(connection);
+          const unavailable = id === "gateway" && state.aiGateway?.available === false;
+          const usable = connectionUsable(connection) && !unavailable;
           const selected = bot.modelSet !== false && bot.model === id;
           return (
             <div
@@ -253,6 +254,8 @@ function ModelPage({ bot }: { bot: Bot }) {
                 className="botPagePick"
                 aria-pressed={selected}
                 aria-label={`Use ${connection.name} for ${bot.name}`}
+                disabled={unavailable}
+                aria-disabled={unavailable}
                 onClick={() => pick(id, usable)}
               >
                 <span className={cn("botPageTick", selected && "on")}>
@@ -261,7 +264,12 @@ function ModelPage({ bot }: { bot: Bot }) {
                 <span className="grow">
                   <b>{connection.name}</b>
                   <small>
-                    {usable ? `${statusOf(connection)} · ${currentModel(connection)}` : statusOf(connection)}
+                    {unavailable
+                      ? state.aiGateway?.notice ??
+                        "Cloudflare AI Gateway needs the Worker AI binding. Configure an AI binding in Cloudflare."
+                      : usable
+                        ? `${statusOf(connection)} · ${currentModel(connection)}`
+                        : statusOf(connection)}
                   </small>
                 </span>
                 {usable ? null : <Icon name="right" size={16} />}

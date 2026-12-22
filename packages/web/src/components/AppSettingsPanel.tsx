@@ -71,6 +71,7 @@ function ProvidersPage() {
     <>
       {CLOUD_CONNECTION_IDS.map((connectionId) => {
         const connection = state.cloud[connectionId];
+        const unavailable = connectionId === "gateway" && state.aiGateway?.available === false;
         const usedBy = state.bots
           .filter((bot) => bot.modelSet !== false && bot.model === connectionId)
           .map((bot) => bot.name);
@@ -79,14 +80,20 @@ function ProvidersPage() {
             key={connectionId}
             type="button"
             className="row appSettingsProvider"
-            onClick={() => store.openScreen({ name: "cloud", connectionId })}
+            disabled={unavailable}
+            aria-disabled={unavailable}
+            onClick={() => {
+              if (!unavailable) store.openScreen({ name: "cloud", connectionId });
+            }}
           >
             <ChromeIcon name={providerIcon(connectionId)} size={38} />
             <span className="grow">
               <b>{connection.name}</b>
               <small>
-                {statusOf(connection)}
-                {connection.model ? ` · ${connection.model}` : ""}
+                {unavailable
+                  ? state.aiGateway?.notice ??
+                    "Cloudflare AI Gateway needs the Worker AI binding. Configure an AI binding in Cloudflare."
+                  : `${statusOf(connection)}${connection.model ? ` · ${connection.model}` : ""}`}
               </small>
               <small className="appSettingsUsedBy">
                 {usedBy.length ? `Used by ${usedBy.join(", ")}` : "Unused"}

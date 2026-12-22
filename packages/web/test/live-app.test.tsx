@@ -157,6 +157,28 @@ describe("live app: sign-in, onboarding and chat", () => {
     expect(body.timeZone).toBeTruthy();
   }
 
+  it("does not create a bot on AI Gateway when the AI binding disappears while the create form is open", async () => {
+    const server = new FakeLiveServer();
+    server.config.gatewayAvailable = true;
+    const { store, user } = renderLive(server);
+    await screen.findByText("Name your first bot");
+    expect(screen.getByRole("button", { name: "Cloudflare AI Gateway" })).toBeTruthy();
+
+    server.config.gatewayAvailable = false;
+    act(() => store.refresh());
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Cloudflare AI Gateway" })).toBeNull(),
+    );
+
+    await user.type(screen.getByLabelText("Bot name"), "Sunny");
+    await user.click(screen.getByRole("button", { name: "Create bot" }));
+    const create = server.calls.find((call) => call.method === "createBot");
+    expect(create).toBeTruthy();
+    expect(
+      (create!.args[0] as { modelConnectionId?: string }).modelConnectionId,
+    ).toBe("chatgpt_legacy");
+  });
+
   it("renders interactive replies with clicks, failed and stopped outcomes with Try again", async () => {
     const { server, session } = serverWithBot();
     const spec = {

@@ -144,22 +144,23 @@ dashboard; tinybots' own device cookie and sign-in checks still apply behind
 it. Access is optional because it can be unreachable in some regions (see
 design v7 §9.3), so it should not be required for the owner to reach tinybots.
 
-## Optional live Cloudflare AI Gateway lists
+## Cloudflare AI Gateway models
 
-The AI Gateway connection form can list your live gateways and models. This is
-optional: without it, manual Gateway ID and Model ID entry still works, and the
-public Cloudflare model catalog still loads live.
+The Cloudflare AI Gateway connection uses the Worker **AI binding** and nothing
+else. No Cloudflare API token or account ID is required or read by the Worker.
+The deploy config declares `AI` automatically for the production Worker, so
+the AI Gateway screen loads models through the binding as soon as it opens.
 
-- Set the Worker variable `CLOUDFLARE_ACCOUNT_ID` to your Cloudflare account ID
-  (for example export it before `pnpm run deploy`, which adds it as a text
-  binding).
-- Store a secret `CLOUDFLARE_API_TOKEN` with **AI Gateway Read** and
-  **Workers AI Read** permissions. The Worker only sends it to
-  `api.cloudflare.com` for the live list endpoints, and never logs or returns
-  it. For a deployed Worker, add it as a secret in the Cloudflare dashboard or
-  with the Cloudflare CLI; it is never required for deploy.
-- Without both values, the pickers show a clear error with Retry and keep the
-  manual inputs available.
+- Workers AI models come from the binding (`env.AI.models({ task: "Text
+  Generation" })`, paginated to exhaustion).
+- Third-party `<author>/<model>` IDs come live from the public
+  <https://developers.cloudflare.com/ai/models/> catalog.
+- Workers AI models appear first. `@cf/deepseek-ai/deepseek-v4.1-flash-1214`
+  is marked Recommended when it is present.
+- The Gateway ID is entered manually and the existing saved value is kept.
+- If the deployment has no AI binding, the AI Gateway option is disabled with a
+  clear notice instead of showing a broken form. Local development runs without
+  the binding, so use a deployed Worker to try the live model list.
 
 ## Local development only
 
@@ -177,4 +178,6 @@ locally without signing in to Cloudflare. For local sign-in testing, put
 development-only values in `packages/cloud/.dev.vars` (never commit it),
 including `SESSION_SIGNING_KEY`, `CONNECTOR_MASTER_KEY`, the SHA-256 hex digest
 of a test bootstrap code as `BOOTSTRAP_CODE_HASH`, and optionally
-`CUSTOM_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, and `CLOUDFLARE_API_TOKEN`.
+`CUSTOM_API_KEY`. There is no Cloudflare API token or account ID secret for AI
+Gateway; local development has no AI binding, so use a deployed Worker for the
+live model list.

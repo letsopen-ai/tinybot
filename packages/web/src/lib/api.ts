@@ -296,6 +296,12 @@ export interface AppState {
   machines: Machine[];
   memories: MemoryItem[];
   cloud: Record<CloudConnectionId, ModelConnection>;
+  /**
+   * Cloudflare AI Gateway is usable only when the Worker has an AI binding.
+   * The live store fills this from `GET /api/model/connections`; mock mode
+   * treats it as available.
+   */
+  aiGateway?: { available: boolean; notice?: string };
   activeBotId: string;
   openSessionByBot: Record<string, string>;
   modalStack: Screen[];

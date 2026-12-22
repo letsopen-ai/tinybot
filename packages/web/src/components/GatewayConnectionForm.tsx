@@ -1,10 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type {
-  ApiGatewayInfo,
-  ApiGatewayList,
-  ApiGatewayModel,
-  ApiGatewayModelCatalog,
-} from "@tinybots/protocol";
+import type { ApiGatewayModel, ApiGatewayModelCatalog } from "@tinybots/protocol";
 import { Button } from "@/components/ui/button";
 import { Icon } from "./Icon";
 
@@ -22,85 +17,56 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message.trim() ? error.message : fallback;
 }
 
+export const AI_GATEWAY_BINDING_NOTICE =
+  "Cloudflare AI Gateway needs the Worker AI binding. Configure an AI binding in Cloudflare.";
+
 export interface GatewayCatalogFieldsProps {
   gatewayId: string;
   modelId: string;
-  savedGatewayId: string;
   savedModelId: string;
   onGatewayIdChange: (gatewayId: string) => void;
   onModelIdChange: (modelId: string) => void;
-  loadGateways: () => Promise<ApiGatewayList>;
   loadModels: () => Promise<ApiGatewayModelCatalog>;
+  /** False when the Worker has no AI binding; then only the notice is shown. */
+  available?: boolean;
+  /** Operator-facing explanation shown when the AI binding is missing. */
+  notice?: string;
 }
 
 /**
- * Live Cloudflare AI Gateway ID and model pickers shared by the live and
- * static connection screens. Both keep manual inputs available and show a
- * clear error plus Retry instead of any hardcoded model list on failure.
+ * Manual Gateway ID entry plus the live Workers AI / public catalog model
+ * picker for Cloudflare AI Gateway. Models load through the Worker AI binding
+ * with no Cloudflare API token; failures show an error with Retry instead of a
+ * hardcoded list. Without an AI binding the form is replaced by a clear notice.
  */
 export function GatewayCatalogFields({
   gatewayId,
   modelId,
-  savedGatewayId,
   savedModelId,
   onGatewayIdChange,
   onModelIdChange,
-  loadGateways,
   loadModels,
+  available = true,
+  notice,
 }: GatewayCatalogFieldsProps) {
-  const [gateways, setGateways] = useState<ApiGatewayInfo[]>([]);
-  const [gatewaysLoading, setGatewaysLoading] = useState(true);
-  const [gatewaysError, setGatewaysError] = useState("");
-  const [gatewaysReload, setGatewaysReload] = useState(0);
   const [models, setModels] = useState<ApiGatewayModel[]>([]);
-  const [modelsLoading, setModelsLoading] = useState(true);
+  const [modelsLoading, setModelsLoading] = useState(available);
   const [modelsError, setModelsError] = useState("");
   const [modelsReload, setModelsReload] = useState(0);
   const [search, setSearch] = useState("");
-  const gatewayRequest = useRef(0);
   const modelRequest = useRef(0);
-  const latestGatewayId = useRef(gatewayId);
   const latestModelId = useRef(modelId);
-  const latestSavedGatewayId = useRef(savedGatewayId);
   const latestSavedModelId = useRef(savedModelId);
-  latestGatewayId.current = gatewayId;
   latestModelId.current = modelId;
-  latestSavedGatewayId.current = savedGatewayId;
   latestSavedModelId.current = savedModelId;
 
   useEffect(() => {
-    let cancelled = false;
-    const requestId = ++gatewayRequest.current;
-    const isCurrent = () => !cancelled && requestId === gatewayRequest.current;
-    setGatewaysLoading(true);
-    setGatewaysError("");
-    void loadGateways()
-      .then((result) => {
-        if (!isCurrent()) return;
-        const list = Array.isArray(result.gateways) ? result.gateways : [];
-        setGateways(list);
-        const saved = latestSavedGatewayId.current.trim();
-        // Auto-select only when there is still no saved/manual Gateway ID.
-        if (!saved && !latestGatewayId.current.trim() && list.length > 0) {
-          onGatewayIdChange(list[0]!.id);
-        }
-      })
-      .catch((error: unknown) => {
-        if (!isCurrent()) return;
-        setGateways([]);
-        setGatewaysError(
-          errorMessage(error, "Could not load the live Cloudflare AI Gateways. Try again."),
-        );
-      })
-      .finally(() => {
-        if (isCurrent()) setGatewaysLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [loadGateways, gatewaysReload]);
-
-  useEffect(() => {
+    if (!available) {
+      setModels([]);
+      setModelsError("");
+      setModelsLoading(false);
+      return;
+    }
     let cancelled = false;
     const requestId = ++modelRequest.current;
     const isCurrent = () => !cancelled && requestId === modelRequest.current;
@@ -132,17 +98,7 @@ export function GatewayCatalogFields({
     return () => {
       cancelled = true;
     };
-  }, [loadModels, modelsReload]);
-
-  const savedGatewayMissing =
-    Boolean(savedGatewayId.trim()) && !gateways.some((gateway) => gateway.id === savedGatewayId.trim());
-  const gatewayChoices = useMemo(() => {
-    const list = [...gateways];
-    if (savedGatewayMissing) {
-      list.unshift({ id: savedGatewayId.trim(), name: savedGatewayId.trim() });
-    }
-    return list;
-  }, [gateways, savedGatewayId, savedGatewayMissing]);
+  }, [available, loadModels, modelsReload]);
 
   const savedModelMissing =
     Boolean(savedModelId.trim()) && !models.some((model) => model.id === savedModelId.trim());
@@ -168,6 +124,14 @@ export function GatewayCatalogFields({
     return live;
   }, [models, savedPlaceholderId, search]);
 
+  if (!available) {
+    return (
+      <div className="notice" role="status">
+        {notice?.trim() || AI_GATEWAY_BINDING_NOTICE}
+      </div>
+    );
+  }
+
   return (
     <>
       <section aria-label="AI Gateway ID">
@@ -180,48 +144,10 @@ export function GatewayCatalogFields({
             onChange={(event) => onGatewayIdChange(event.target.value)}
           />
         </label>
-        {gatewaysError ? (
-          <div className="notice providerModelError" role="alert">
-            <span>{gatewaysError}</span>
-            <Button
-              className="pill primary wide"
-              onPress={() => setGatewaysReload((value) => value + 1)}
-              isDisabled={gatewaysLoading}
-            >
-              {gatewaysLoading ? "Retrying…" : "Retry"}
-            </Button>
-          </div>
-        ) : gatewaysLoading && gateways.length === 0 ? (
-          <small className="providerModelLoading" role="status">
-            Loading live Cloudflare AI Gateways…
-          </small>
-        ) : gatewayChoices.length > 0 ? (
-          <div className="choices gatewayChoices" role="listbox" aria-label="Live AI Gateways">
-            {gatewayChoices.map((gateway) => {
-              const selected = gatewayId === gateway.id;
-              const isSaved = savedGatewayMissing && gateway.id === savedGatewayId.trim();
-              return (
-                <button
-                  type="button"
-                  key={gateway.id}
-                  role="option"
-                  aria-selected={selected}
-                  className={`pill${selected ? " primary" : ""}`}
-                  title={gateway.id}
-                  onClick={() => onGatewayIdChange(gateway.id)}
-                >
-                  {gateway.name === gateway.id ? gateway.id : `${gateway.name} · ${gateway.id}`}
-                  {isSaved ? " (saved)" : ""}
-                </button>
-              );
-            })}
-          </div>
-        ) : (
-          <small>
-            No live gateways found. Enter the Gateway ID manually, or Retry after configuring
-            CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN.
-          </small>
-        )}
+        <small>
+          Enter the AI Gateway ID from your Cloudflare dashboard (for example default). It is
+          saved on this connection.
+        </small>
       </section>
 
       <section aria-label="AI Gateway model">
@@ -236,8 +162,8 @@ export function GatewayCatalogFields({
           />
         </label>
         <small>
-          Pick a model from the live Cloudflare catalog or enter any provider/model or @cf/... ID
-          manually.
+          Pick a model loaded through the Worker AI binding, or enter any provider/model or
+          @cf/... ID manually.
         </small>
         <label>
           Search models
@@ -287,6 +213,7 @@ export function GatewayCatalogFields({
                   !isSavedPlaceholder && model.source === "catalog" ? "AI Gateway catalog" : null,
                   !isSavedPlaceholder ? formatContext(model.contextWindow) : null,
                   !isSavedPlaceholder && model.supportsTools ? "tools" : null,
+                  !isSavedPlaceholder && model.reasoning ? "reasoning" : null,
                   !isSavedPlaceholder && model.input?.includes("image") ? "vision" : null,
                 ].filter(Boolean);
                 return (

@@ -1,10 +1,9 @@
 import { useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   API_RECOMMENDED_MODELS,
-  type ApiGatewayList,
   type ApiGatewayModelCatalog,
   type ApiProviderModelCatalog,
 } from "@tinybots/protocol";
@@ -157,11 +156,7 @@ describe("static provider settings screens", () => {
       "sample-main",
     );
 
-    const gatewaySection = within(cloud).getByRole("region", { name: "AI Gateway ID" });
     const modelSection = within(cloud).getByRole("region", { name: "AI Gateway model" });
-    const gatewayAlert = await within(gatewaySection).findByRole("alert");
-    expect(gatewayAlert.textContent).toMatch(/AI Gateways load live/i);
-    expect(within(gatewayAlert).getByRole("button", { name: "Retry" })).toBeTruthy();
     const modelAlert = await within(modelSection).findByRole("alert");
     expect(modelAlert.textContent).toMatch(/AI Gateway models load live/i);
     expect(within(modelAlert).getByRole("button", { name: "Retry" })).toBeTruthy();
@@ -316,7 +311,7 @@ describe("live provider settings screens", () => {
     }
   });
 
-  it("loads live AI Gateways and models, preselects the live default, and preserves custom input", async () => {
+  it("loads live models through the AI binding, preselects the live default, and preserves custom input", async () => {
     const server = serverWithBot();
     server.connections[0] = {
       ...server.connections[0]!,
@@ -332,12 +327,12 @@ describe("live provider settings screens", () => {
     expect(modelInput.value).toBe("@cf/deepseek-ai/deepseek-v4.1-flash-1214");
     expect(within(cloud).getByText("Recommended")).toBeTruthy();
     expect(within(cloud).getByRole("option", { name: /GPT-6\.2 Sol/ })).toBeTruthy();
-    expect(within(cloud).getByRole("option", { name: /Lab Gateway/ })).toBeTruthy();
+    // Gateway IDs are manual: no live gateway list is fetched or offered.
+    expect(within(cloud).queryByRole("listbox", { name: "Live AI Gateways" })).toBeNull();
+    expect(server.calls.some((call) => call.method === "getGatewayGateways")).toBe(false);
 
     await user.click(within(cloud).getByRole("option", { name: /DeepSeek V4\.1 Flash 1017/ }));
     expect(modelInput.value).toBe("@cf/deepseek-ai/deepseek-v4.1-flash-1017");
-    await user.click(within(cloud).getByRole("option", { name: /Lab Gateway/ }));
-    expect((within(cloud).getByLabelText("Gateway ID") as HTMLInputElement).value).toBe("gw-lab");
 
     await user.clear(modelInput);
     await user.type(modelInput, "custom/gateway-model");
@@ -355,16 +350,12 @@ describe("live provider settings screens", () => {
     ]);
   });
 
-  it("shows AI Gateway error + Retry states and reloads live lists", async () => {
+  it("shows an AI Gateway model error with Retry and reloads without a fallback list", async () => {
     const server = serverWithBot();
-    server.config.failGatewayGateways = "Could not load the live Cloudflare AI Gateways. Try again.";
     server.config.failGatewayModels = "Could not load the live AI Gateway model list. Try again.";
     const { user } = renderLive(server);
     const cloud = await openLiveCloud(user, "Cloudflare AI Gateway");
-    const gatewaySection = within(cloud).getByRole("region", { name: "AI Gateway ID" });
     const modelSection = within(cloud).getByRole("region", { name: "AI Gateway model" });
-    const gatewayAlert = await within(gatewaySection).findByRole("alert");
-    expect(gatewayAlert.textContent).toMatch(/Could not load the live Cloudflare AI Gateways/);
     const modelAlert = await within(modelSection).findByRole("alert");
     expect(modelAlert.textContent).toMatch(/Could not load the live AI Gateway model list/);
     expect(within(cloud).queryByRole("option")).toBeNull();
@@ -373,17 +364,11 @@ describe("live provider settings screens", () => {
     expect(within(cloud).getByLabelText("Gateway ID")).toBeTruthy();
     expect(within(cloud).getByLabelText("Model ID")).toBeTruthy();
 
-    server.config.failGatewayGateways = null;
     server.config.failGatewayModels = null;
-    await user.click(within(gatewayAlert).getByRole("button", { name: "Retry" }));
-    await waitFor(() =>
-      expect(within(gatewaySection).getByRole("option", { name: /Default Gateway/ })).toBeTruthy(),
-    );
     await user.click(within(modelAlert).getByRole("button", { name: "Retry" }));
     await waitFor(() =>
       expect(within(modelSection).getByRole("option", { name: /DeepSeek V4.1 Flash 1214, Recommended/ })).toBeTruthy(),
     );
-    expect(server.calls.filter((call) => call.method === "getGatewayGateways")).toHaveLength(2);
     expect(server.calls.filter((call) => call.method === "getGatewayModels")).toHaveLength(2);
   });
 
@@ -405,13 +390,39 @@ describe("live provider settings screens", () => {
       expect(within(cloud).getByRole("option", { name: /DeepSeek V4.1 Flash 1214, Recommended/ })).toBeTruthy(),
     );
     expect(within(cloud).getByRole("option", { name: /my-org\/custom-existing-model/ })).toBeTruthy();
-    expect(within(cloud).getByRole("option", { name: /gw-saved/ })).toBeTruthy();
     expect(
       within(cloud)
         .getByRole("option", { name: /DeepSeek V4\.1 Flash 1214, Recommended/ })
         .getAttribute("aria-selected"),
     ).toBe("false");
     expect(modelInput.value).toBe("my-org/custom-existing-model");
+  });
+
+  it("shows the AI binding notice instead of an AI Gateway form when the Worker has no AI binding", async () => {
+    const server = serverWithBot();
+    server.config.gatewayAvailable = false;
+    const { user, store } = renderLive(server);
+    await screen.findByRole("button", { name: /App settings/ });
+    await user.click(screen.getByRole("button", { name: "App settings" }));
+    const providers = screen.getByRole("dialog", { name: "AI providers" });
+    const gatewayRow = within(providers).getByRole("button", {
+      name: /^Cloudflare AI Gateway/,
+    }) as HTMLButtonElement;
+    expect(gatewayRow.disabled).toBe(true);
+    expect(gatewayRow.textContent).toMatch(/needs the Worker AI binding/);
+
+    act(() => store.openScreen({ name: "cloud", connectionId: "gateway" }));
+    const cloud = dialog("Cloudflare AI Gateway");
+    expect(within(cloud).getByRole("status").textContent).toMatch(
+      /needs the Worker AI binding/,
+    );
+    expect(within(cloud).getByText("Unavailable · AI binding not configured")).toBeTruthy();
+    expect(within(cloud).queryByText("Ready")).toBeNull();
+    expect(within(cloud).queryByLabelText("Gateway ID")).toBeNull();
+    expect(within(cloud).queryByLabelText("Model ID")).toBeNull();
+    expect(within(cloud).queryByRole("button", { name: "Save gateway" })).toBeNull();
+    expect(server.calls.some((call) => call.method === "getGatewayModels")).toBe(false);
+    expect(server.calls.some((call) => call.method === "getGatewayGateways")).toBe(false);
   });
 
   it("shows OpenCode Go live error + Retry and loads free labels after retry", async () => {
@@ -487,10 +498,8 @@ function deferred<T>() {
 }
 
 function GatewayRaceHarness({
-  loadGateways,
   loadModels,
 }: {
-  loadGateways: () => Promise<ApiGatewayList>;
   loadModels: () => Promise<ApiGatewayModelCatalog>;
 }) {
   const [gatewayId, setGatewayId] = useState("");
@@ -499,11 +508,9 @@ function GatewayRaceHarness({
     <GatewayCatalogFields
       gatewayId={gatewayId}
       modelId={modelId}
-      savedGatewayId=""
       savedModelId=""
       onGatewayIdChange={setGatewayId}
       onModelIdChange={setModelId}
-      loadGateways={loadGateways}
       loadModels={loadModels}
     />
   );
@@ -526,31 +533,17 @@ function gatewayCatalog(ids: string[], defaultModelId = ids[0] ?? ""): ApiGatewa
 }
 
 describe("AI Gateway picker async races", () => {
-  it("does not overwrite manual Gateway ID or Model ID edits when live fetches resolve", async () => {
-    const gatewaysDeferred = deferred<ApiGatewayList>();
+  it("does not overwrite manual Gateway ID or Model ID edits when the live model fetch resolves", async () => {
     const modelsDeferred = deferred<ApiGatewayModelCatalog>();
     const user = userEvent.setup();
-    render(
-      <GatewayRaceHarness
-        loadGateways={() => gatewaysDeferred.promise}
-        loadModels={() => modelsDeferred.promise}
-      />,
-    );
+    render(<GatewayRaceHarness loadModels={() => modelsDeferred.promise} />);
     const gatewayInput = screen.getByLabelText("Gateway ID") as HTMLInputElement;
     const modelInput = screen.getByLabelText("Model ID") as HTMLInputElement;
     await user.type(gatewayInput, "manual-gw");
     await user.type(modelInput, "manual/model");
 
-    gatewaysDeferred.resolve({
-      gateways: [{ id: "gw-default", name: "Default" }],
-      source: "live",
-      status: "ok",
-    });
     modelsDeferred.resolve(gatewayCatalog(["live/default", "live/other"]));
     await screen.findByRole("option", { name: /live\/default/ });
-    await waitFor(() =>
-      expect(screen.getByRole("option", { name: /Default/ })).toBeTruthy(),
-    );
     expect(gatewayInput.value).toBe("manual-gw");
     expect(modelInput.value).toBe("manual/model");
   });
@@ -558,17 +551,10 @@ describe("AI Gateway picker async races", () => {
   it("ignores stale live responses after a newer fetch starts", async () => {
     const stale = deferred<ApiGatewayModelCatalog>();
     const fresh = deferred<ApiGatewayModelCatalog>();
-    const loadGateways = async (): Promise<ApiGatewayList> => ({
-      gateways: [],
-      source: "live",
-      status: "ok",
-    });
     const firstModels = () => stale.promise;
     const secondModels = () => fresh.promise;
-    const { rerender } = render(
-      <GatewayRaceHarness loadGateways={loadGateways} loadModels={firstModels} />,
-    );
-    rerender(<GatewayRaceHarness loadGateways={loadGateways} loadModels={secondModels} />);
+    const { rerender } = render(<GatewayRaceHarness loadModels={firstModels} />);
+    rerender(<GatewayRaceHarness loadModels={secondModels} />);
 
     stale.resolve(gatewayCatalog(["stale/model"], "stale/model"));
     await Promise.resolve();

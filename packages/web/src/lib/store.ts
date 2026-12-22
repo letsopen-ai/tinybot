@@ -3,7 +3,6 @@ import {
   type ApiChatGptDeviceLogin,
   type ApiCodexModelCatalog,
   type ApiCreateRoutineRequest,
-  type ApiGatewayList,
   type ApiGatewayModelCatalog,
   type ApiProviderModelCatalog,
   type ApiUpdateRoutineRequest,
@@ -192,7 +191,6 @@ export interface AppActions {
   cancelChatGptDeviceLogin(): Promise<void>;
   loadChatGptModels(): Promise<ApiCodexModelCatalog>;
   saveChatGptModel(modelId: string): Promise<string | null>;
-  loadGatewayGateways(): Promise<ApiGatewayList>;
   loadGatewayModels(): Promise<ApiGatewayModelCatalog>;
   saveCustomConnection(baseUrl: string, modelId: string): Promise<string> | string;
   saveProviderConnection(
@@ -512,6 +510,7 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
     reconnecting: false,
     memoriesAvailable: true,
     machinesAvailable: true,
+    aiGateway: { available: true },
     devices: [],
     invite: null,
   };
@@ -1473,12 +1472,6 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
     loadChatGptModels() {
       return Promise.reject(
         new Error("ChatGPT models load live when connected to a Tinybots Hub."),
-      );
-    },
-
-    loadGatewayGateways() {
-      return Promise.reject(
-        new Error("AI Gateways load live when connected to a Tinybots Hub."),
       );
     },
 

@@ -790,6 +790,7 @@ export function createLiveStore(
     machines: [],
     memories: [],
     cloud: defaultCloud(),
+    aiGateway: { available: true },
     activeBotId: "",
     openSessionByBot: {},
     modalStack: [],
@@ -1356,14 +1357,26 @@ export function createLiveStore(
     }
   }
 
-  async function loadConnectionsIntoState(): Promise<Record<CloudConnectionId, ModelConnection>> {
+  async function loadConnectionsIntoState(): Promise<{
+    cloud: Record<CloudConnectionId, ModelConnection>;
+    aiGateway: { available: boolean; notice?: string };
+  }> {
     const result = await transport.getConnections();
     const cloud = defaultCloud();
     for (const connection of result.connections) {
       const mapped = mapConnection(connection);
       cloud[mapped.id] = mapped;
     }
-    return cloud;
+    const capability = result.capabilities?.ai_gateway;
+    // Older Workers omit capabilities; do not disable a working connection.
+    const aiGateway =
+      capability && typeof capability.available === "boolean"
+        ? {
+            available: capability.available,
+            ...(capability.notice ? { notice: capability.notice } : {}),
+          }
+        : { available: true };
+    return { cloud, aiGateway };
   }
 
   /**
@@ -1669,8 +1682,10 @@ export function createLiveStore(
         transport.getMachines(),
       ]);
       let cloud = defaultCloud();
+      let aiGateway: { available: boolean; notice?: string } = { available: true };
       if (connectionsResult.status === "fulfilled") {
-        cloud = connectionsResult.value;
+        cloud = connectionsResult.value.cloud;
+        aiGateway = connectionsResult.value.aiGateway;
       } else if (handleAuthError(connectionsResult.reason)) {
         return;
       }
@@ -1694,6 +1709,7 @@ export function createLiveStore(
         includedSeqBySession.clear();
         setState((draft) => {
           draft.cloud = cloud;
+          draft.aiGateway = aiGateway;
           draft.machines = machines;
           draft.machinesAvailable = machinesAvailable;
           draft.memoriesAvailable = false;
@@ -1769,6 +1785,7 @@ export function createLiveStore(
         bots: nextBots,
         sessions: nextSessions,
         cloud,
+        aiGateway,
         machines,
         machinesAvailable,
         activeBotId,
@@ -3418,13 +3435,6 @@ export function createLiveStore(
 
     loadChatGptModels() {
       return transport.getChatGptModels().catch((error) => {
-        handleAuthError(error);
-        throw error;
-      });
-    },
-
-    loadGatewayGateways() {
-      return transport.getGatewayGateways().catch((error) => {
         handleAuthError(error);
         throw error;
       });
