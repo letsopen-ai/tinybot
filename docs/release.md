@@ -2,7 +2,7 @@
 
 This is the one place to read for cutting a tinybots desktop release: what is
 tagged, what runs, where the files land, how to retry, how to yank a bad
-release, and which signing material the owner still has to provide.
+release, and which signing material the repository secrets provide.
 
 The repository is `letsopen-ai/tinybots`. The desktop client is `tinybots`; the
 Rust crate is `crates/tinybots-node` and the packages are scoped `@tinybots/*`.
@@ -13,19 +13,17 @@ the two disagree, the workflow wins and this page is a bug.
 
 ## Decisions this process implements
 
-Recorded by the owner on 21 December 2026. They are final for this pipeline,
-except the macOS runner choice, which is still open.
+Recorded by the owner on 21 December 2026, including the macOS runner choice
+confirmed after the first dry run. They are final for this pipeline.
 
 - **macOS is Apple silicon only (arm64).** No Intel build and no universal
   build.
-- **The macOS runner is one `runs-on:` line and the choice is still open.**
-  It is the hosted `macos-15` runner today, so nothing has to be maintained.
-  Two alternatives are on the table: the GitHub-hosted `xcode-27` larger
-  runner once the owner shares it with this repository (it is not available
-  here yet), or the self-hosted runner on the Mac mini. Whichever is chosen,
-  the Developer ID certificate and notarization material come from repository
-  secrets and are imported into a temporary keychain; there is no
-  `MACOS_RELEASE_RUNNER` variable and no ad-hoc fallback.
+- **The macOS runner is the hosted `macos-15` runner**, as decided by the
+  owner. It is one `runs-on:` line, and changing that single line is how
+  another runner would be used. The Developer ID certificate and notarization
+  material come from repository secrets and are imported into a temporary
+  keychain; there is no `MACOS_RELEASE_RUNNER` variable and no ad-hoc
+  fallback.
 - **Windows is an unsigned NSIS installer for now.** The release notes must
   tell users about the SmartScreen prompt.
 - **Linux is not code-signed.** That is normal on Linux. Ship the AppImage and
@@ -148,8 +146,8 @@ gate
   version:check, --check-tag, notices:check, test:scripts,
   pnpm test, cargo test --workspace
     |
-    +--> macos    Apple silicon, package:macos on the runner chosen by the
-    |             single runs-on line (macos-15 today); Developer ID +
+    +--> macos    Apple silicon, package:macos on the hosted macos-15
+    |             runner (the single runs-on line); Developer ID +
     |             notarization from repository secrets
     +--> windows  unsigned NSIS installer, package:windows
     +--> linux    .deb from package:linux, AppImage from the same verified tree
@@ -175,8 +173,8 @@ Any failure stops the release before a build starts.
 
 ### macOS
 
-- `runs-on` is one literal line, currently `macos-15`. That line is the only
-  place to change when the owner picks a runner from
+- `runs-on` is one literal line, `macos-15`, the runner the owner chose.
+  That line is the only place to change to use another runner from
   [macOS runner options](#macos-runner-options). There is no
   `MACOS_RELEASE_RUNNER` variable and no conditional label expression. The
   signing material always comes from repository secrets.
@@ -343,12 +341,13 @@ back to an ad-hoc signature.
 
 #### macOS runner options
 
-The workflow has a single `runs-on:` value. The owner decision is still open;
-these are the three honest options and their caveats.
+The workflow has a single `runs-on:` value. The owner has decided on the
+hosted `macos-15` runner (option 1); changing that one line is how another
+runner would be used. These are the three honest options and their caveats.
 
-1. **Hosted `macos-15` (current).** Zero maintenance, arm64, and the
+1. **Hosted `macos-15` (chosen).** Zero maintenance, arm64, and the
    secrets-based certificate import works as written. This is what the
-   workflow uses today.
+   workflow uses.
 2. **GitHub-hosted `xcode-27` larger runner.** The TinyStats release setup
    already uses this: its run metadata shows
    `runner_group_name: "GitHub Actions"` and a `runner_name` of
@@ -408,11 +407,11 @@ names. The values can be reused here; only the names differ:
 
 This workflow additionally needs `APPLE_SIGNING_IDENTITY` and
 `MACOS_KEYCHAIN_PASSWORD`, which are not part of the five TinyStats names.
-The TinyStats larger runner is not shared with this repository yet, so adding
-the material here is a separate decision from moving the runner.
+The secrets are configured in this repository already, and adding them here is
+independent of which runner the workflow uses.
 
-Add the secrets in the repository: **Settings → Secrets and variables →
-Actions → Secrets → New repository secret**. The macOS job does not declare an
+The secrets are stored in the repository under **Settings → Secrets and
+variables → Actions → Secrets**. The macOS job does not declare an
 environment, so repository secrets are the ones it reads, not environment
 secrets.
 
@@ -422,13 +421,15 @@ list, and passes it to `package:macos` through `APPLE_SIGNING_KEYCHAIN`. The
 certificate, its private key and the notarization credentials are never
 printed.
 
-#### What is still missing
+#### Secrets are configured
 
-The repository does not contain the certificate, the private key, an Apple ID
-app-specific password, an App Store Connect API key, or any of the secret
-values above, and it should never contain them. Someone with access to the
-Apple Developer Program account must add them as repository secrets. Until
-then a real tag run stops at the macOS preflight.
+The repository secrets are configured: `APPLE_SIGNING_IDENTITY`,
+`MACOS_CERTIFICATE_P12`, `MACOS_CERTIFICATE_PASSWORD`,
+`MACOS_KEYCHAIN_PASSWORD`, `APPLE_API_KEY`, `APPLE_API_ISSUER` and
+`APPLE_API_KEY_P8`. The certificate, its private key and the notarization
+credentials are stored only as repository secrets and never in the repository;
+no secret values are written in this document. The configured notarization
+method is the App Store Connect API key.
 
 ### Windows: unsigned on purpose
 
@@ -481,20 +482,16 @@ release notes say to open the self-hosted Hub in a phone browser and use
 Change the template in `scripts/release-assets.mjs`, not a published release
 body, so the next release carries the change.
 
-## What the owner must provide before the first real tag
+## What is configured before the first real tag
 
-1. Decide the macOS runner (still open): keep hosted `macos-15`, have the
-   owner share the `xcode-27` larger runner with this repository, or register
-   the Mac mini runner and change the one `runs-on:` line. The secrets below
-   are needed on any of them.
-2. An Apple Developer Program team with a **Developer ID Application**
-   certificate and its private key. Export them as a password-protected
-   `.p12`, base64-encode it, and add it as `MACOS_CERTIFICATE_P12` with
+1. The macOS runner is decided: hosted `macos-15`. Changing the single
+   `runs-on:` line is how another runner would be used.
+2. A **Developer ID Application** certificate and its private key are stored
+   in the repository secrets `MACOS_CERTIFICATE_P12`,
    `MACOS_CERTIFICATE_PASSWORD` and `MACOS_KEYCHAIN_PASSWORD`.
-3. The exact identity string as `APPLE_SIGNING_IDENTITY`.
-4. One notarization credential set: `APPLE_ID` + `APPLE_PASSWORD` +
-   `APPLE_TEAM_ID`, or `APPLE_API_KEY` + `APPLE_API_ISSUER` +
-   `APPLE_API_KEY_P8`.
+3. The exact identity string is stored in `APPLE_SIGNING_IDENTITY`.
+4. The App Store Connect API key notarization set is stored in
+   `APPLE_API_KEY`, `APPLE_API_ISSUER` and `APPLE_API_KEY_P8`.
 5. Optionally, the `release` environment with required reviewers, so the
    assembly job waits for a human before publishing. Create the
    `release-dry-run` environment only if dry runs should be gated too.
@@ -504,7 +501,7 @@ body, so the next release carries the change.
 No Windows or Linux signing material is needed, because those packages are
 unsigned by decision.
 
-## Repository settings the owner must provide
+## Repository settings and configured secrets
 
 | Setting | Kind | Used by |
 | --- | --- | --- |
@@ -513,7 +510,7 @@ unsigned by decision.
 | `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | repository secrets | macOS notarization through Apple ID. |
 | `APPLE_API_KEY`, `APPLE_API_ISSUER`, `APPLE_API_KEY_P8` | repository secrets | macOS notarization through an App Store Connect API key. |
 | `APPLE_KEYCHAIN_PROFILE` | repository secret | macOS notarization through a stored `notarytool` profile (runner caveat above). |
-| macOS runner label | one `runs-on:` line in `.github/workflows/release.yml` | Currently `macos-15`; change to `xcode-27` or a self-hosted label when the owner decides. It is not a repository variable. |
+| macOS runner label | one `runs-on:` line in `.github/workflows/release.yml` | Hosted `macos-15`, decided by the owner. Changing that line is how another runner would be used. It is not a repository variable. |
 | `release` environment | environment | Optional required reviewers for publishing. |
 | `release-dry-run` environment | environment | Optional approval for dry runs; create it only if you want dry runs gated too. |
 
@@ -533,9 +530,9 @@ tag. Protect the tag, not the ability to create drafts.
   [deploy.md](deploy.md).
 - It does not sign Windows or Linux artifacts, build Intel or universal macOS,
   or build a native mobile app.
-- It does not pin the macOS runner yet. That is one `runs-on:` line, currently
-  hosted `macos-15`; `xcode-27` and the Mac mini self-hosted runner are
-  options once the owner decides.
+- The macOS runner is the hosted `macos-15` runner, set by one `runs-on:`
+  line; changing that line is how `xcode-27` or a self-hosted runner would be
+  used.
 - It does not update an installed client. There is no auto-updater.
 - It does not publish on `workflow_dispatch`; that path is a dry run only.
 - It does not keep a copy of the release outside GitHub Releases.

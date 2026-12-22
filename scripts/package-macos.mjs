@@ -482,12 +482,15 @@ function notarizationCredentials() {
   );
 }
 
-function notarize(targetPath, label, creds) {
+function notarizeAndStaple(submitPath, staplePath, label, creds, runCapture = capture) {
   if (!creds.provided) return;
+  if (/\.zip$/i.test(staplePath)) {
+    fail(`Cannot staple ${label}: stapler cannot staple a zip archive`);
+  }
   log(`Submitting ${label} for notarization and waiting (this can take a while)`);
-  const result = capture(
+  const result = runCapture(
     "xcrun",
-    ["notarytool", "submit", targetPath, ...creds.args, "--wait"],
+    ["notarytool", "submit", submitPath, ...creds.args, "--wait"],
     { timeout: 60 * 60 * 1000 },
   );
   if (!result.ok) {
@@ -497,14 +500,18 @@ function notarize(targetPath, label, creds) {
     );
   }
   log(`Stapling the notarization ticket to ${label}`);
-  const staple = capture("xcrun", ["stapler", "staple", targetPath]);
+  const staple = runCapture("xcrun", ["stapler", "staple", staplePath]);
   if (!staple.ok) {
     fail(`Could not staple ${label}: ${redact(staple.output)}`);
   }
-  const validate = capture("xcrun", ["stapler", "validate", targetPath]);
+  const validate = runCapture("xcrun", ["stapler", "validate", staplePath]);
   if (!validate.ok) {
     fail(`Stapled ticket did not validate for ${label}: ${redact(validate.output)}`);
   }
+}
+
+function notarize(targetPath, label, creds, runCapture = capture) {
+  notarizeAndStaple(targetPath, targetPath, label, creds, runCapture);
 }
 
 function notarizeAppIfPossible(appPath, signing) {
@@ -530,7 +537,9 @@ function notarizeAppIfPossible(appPath, signing) {
   log("Packing tinybots.app for notarization");
   run("ditto", ["-c", "-k", "--keepParent", appPath, zipPath]);
   try {
-    notarize(zipPath, "tinybots.app", creds);
+    // A zip can be submitted to notarytool but cannot hold a stapled ticket;
+    // the ticket must be stapled to the app bundle itself.
+    notarizeAndStaple(zipPath, appPath, "tinybots.app", creds);
   } finally {
     fs.rmSync(zipPath, { force: true });
   }
@@ -849,6 +858,8 @@ async function main() {
 export {
   dmgSigningArguments,
   formatCodesignFailure,
+  notarize,
+  notarizeAndStaple,
   redact,
   signTargetArguments,
   signingIdentity,

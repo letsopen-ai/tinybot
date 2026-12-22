@@ -7,6 +7,8 @@ import test from "node:test";
 import {
   dmgSigningArguments,
   formatCodesignFailure,
+  notarize,
+  notarizeAndStaple,
   signTargetArguments,
   signingIdentity,
 } from "../package-macos.mjs";
@@ -154,4 +156,99 @@ test("other codesign failures do not add the locked-keychain hint", () => {
   const message = formatCodesignFailure(1, "tinybots.app: code object is not signed at all");
   assert.match(message, /code object is not signed at all/);
   assert.equal(/keychain is locked/.test(message), false);
+});
+
+function recordingCapture(failure) {
+  const calls = [];
+  const capture = (command, args, options) => {
+    calls.push({ command, args, options });
+    if (failure && failure(command, args)) {
+      return { ok: false, status: 1, output: "simulated failure" };
+    }
+    return { ok: true, status: 0, output: "" };
+  };
+  return { calls, capture };
+}
+
+test("app notarization submits the zip and staples and validates the app", () => {
+  const zip = path.join(os.tmpdir(), "tinybots-notarize.zip");
+  const app = path.join(os.tmpdir(), "tinybots.app");
+  const creds = { provided: true, args: ["--keychain-profile", "tinybots"] };
+  const { calls, capture } = recordingCapture();
+  notarizeAndStaple(zip, app, "tinybots.app", creds, capture);
+
+  assert.deepEqual(
+    calls.map((call) => [call.command, ...call.args]),
+    [
+      ["xcrun", "notarytool", "submit", zip, "--keychain-profile", "tinybots", "--wait"],
+      ["xcrun", "stapler", "staple", app],
+      ["xcrun", "stapler", "validate", app],
+    ],
+  );
+  for (const call of calls) {
+    if (call.args[0] === "stapler") {
+      assert.equal(call.args.some((arg) => /\.zip$/i.test(arg)), false);
+    }
+  }
+});
+
+test("dmg notarization still submits, staples and validates the dmg", () => {
+  const dmg = path.join(os.tmpdir(), "tinybots_0.1.0_aarch64.dmg");
+  const creds = { provided: true, args: ["--keychain-profile", "tinybots"] };
+  const { calls, capture } = recordingCapture();
+  notarize(dmg, "the tinybots dmg", creds, capture);
+
+  assert.deepEqual(
+    calls.map((call) => [call.command, ...call.args]),
+    [
+      ["xcrun", "notarytool", "submit", dmg, "--keychain-profile", "tinybots", "--wait"],
+      ["xcrun", "stapler", "staple", dmg],
+      ["xcrun", "stapler", "validate", dmg],
+    ],
+  );
+});
+
+test("a zip is never handed to stapler", () => {
+  const zip = path.join(os.tmpdir(), "tinybots-notarize.zip");
+  const creds = { provided: true, args: ["--keychain-profile", "tinybots"] };
+  const { calls, capture } = recordingCapture();
+  assert.throws(
+    () => notarize(zip, "tinybots.app", creds, capture),
+    /Cannot staple tinybots\.app: stapler cannot staple a zip archive/,
+  );
+  assert.equal(calls.length, 0);
+});
+
+test("app notarization stops on submit failure without stapling", () => {
+  const zip = path.join(os.tmpdir(), "tinybots-notarize.zip");
+  const app = path.join(os.tmpdir(), "tinybots.app");
+  const creds = { provided: true, args: ["--keychain-profile", "tinybots"] };
+  const { calls, capture } = recordingCapture(
+    (command, args) => command === "xcrun" && args[0] === "notarytool",
+  );
+  assert.throws(
+    () => notarizeAndStaple(zip, app, "tinybots.app", creds, capture),
+    /Notarization failed for tinybots\.app \(exit code 1\):\nsimulated failure/,
+  );
+  assert.equal(calls.some((call) => call.args[0] === "stapler"), false);
+});
+
+test("staple and validate failures stay hard failures", () => {
+  const zip = path.join(os.tmpdir(), "tinybots-notarize.zip");
+  const app = path.join(os.tmpdir(), "tinybots.app");
+  const creds = { provided: true, args: ["--keychain-profile", "tinybots"] };
+  const stapleFailure = recordingCapture(
+    (command, args) => command === "xcrun" && args[0] === "stapler" && args[1] === "staple",
+  );
+  assert.throws(
+    () => notarizeAndStaple(zip, app, "tinybots.app", creds, stapleFailure.capture),
+    /Could not staple tinybots\.app: simulated failure/,
+  );
+  const validateFailure = recordingCapture(
+    (command, args) => command === "xcrun" && args[0] === "stapler" && args[1] === "validate",
+  );
+  assert.throws(
+    () => notarizeAndStaple(zip, app, "tinybots.app", creds, validateFailure.capture),
+    /Stapled ticket did not validate for tinybots\.app: simulated failure/,
+  );
 });
