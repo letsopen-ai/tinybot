@@ -35,13 +35,16 @@ import { THEME_COLORS } from "../hub/capabilities";
 import type { HubDO } from "../hub-do";
 import {
   CHATGPT_DEFAULT_MODEL,
+  ChatGptRefreshError,
   defaultConnectionLabel,
   describeConnection,
   effectiveGatewayId,
   encryptChatGptSecret,
   encryptProviderApiKey,
+  markChatGptConnectionExpiredIfCurrent,
   normalizeConnectionLabel,
   parseConnectionConfig,
+  persistRefreshedChatGptSecret,
   refreshChatGptSecret,
   type ChatGptSecret,
 } from "../models/connections";
@@ -1234,33 +1237,69 @@ export async function handleApi(
           });
           return json({ connection: describeConnection(updated) });
         }
+        let secret: ChatGptSecret;
         try {
-          const secret = JSON.parse(
+          const parsed: unknown = JSON.parse(
             await decryptSecret(ciphertext, env.CONNECTOR_MASTER_KEY),
-          ) as ChatGptSecret;
-          const refreshed = await refreshChatGptSecret(secret);
-          const encrypted = await encryptChatGptSecret(refreshed, env.CONNECTOR_MASTER_KEY);
-          const existingConfig = parseConnectionConfig(record);
-          const updated = await hub.upsertModelConnection({
-            id,
-            kind,
-            label: normalizeConnectionLabel("chatgpt_legacy", record.label),
-            configJson: JSON.stringify({
-              ...existingConfig,
-              expiresAt: refreshed.expiresAt,
-            }),
-            encryptedSecret: encrypted,
-            status: "connected",
-          });
-          return json({ connection: describeConnection(updated) });
+          );
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            throw new Error("invalid stored ChatGPT secret");
+          }
+          secret = parsed as ChatGptSecret;
         } catch {
-          const updated = await hub.upsertModelConnection({
-            id,
-            kind,
-            label: normalizeConnectionLabel("chatgpt_legacy", record.label),
-            status: "expired",
+          return json(
+            errorBody("chatgpt_refresh_unavailable", "Could not refresh ChatGPT sign-in. Try again."),
+            502,
+          );
+        }
+        try {
+          const refreshed = await refreshChatGptSecret(secret, undefined, {
+            refreshReason: "proactive_expiry",
           });
-          return json({ connection: describeConnection(updated) }, 409);
+          let persisted: Awaited<ReturnType<typeof persistRefreshedChatGptSecret>>;
+          try {
+            persisted = await persistRefreshedChatGptSecret(
+              hub,
+              env,
+              record,
+              ciphertext,
+              refreshed,
+            );
+          } catch {
+            return json(
+              errorBody(
+                "chatgpt_refresh_unavailable",
+                "Could not refresh ChatGPT sign-in. Try again.",
+              ),
+              502,
+            );
+          }
+          if (!persisted) {
+            const current = await hub.getModelConnection(id);
+            if (!current) {
+              return json(errorBody("model_connection_not_found", `unknown connection ${id}`), 404);
+            }
+            return json({ connection: describeConnection(current) });
+          }
+          return json({ connection: describeConnection(persisted.record) });
+        } catch (error) {
+          if (error instanceof ChatGptRefreshError && error.rejected) {
+            const expired = await markChatGptConnectionExpiredIfCurrent(
+              hub,
+              record,
+              ciphertext,
+            );
+            if (!expired) {
+              const current = await hub.getModelConnection(id);
+              if (current) return json({ connection: describeConnection(current) });
+              return json(errorBody("model_connection_not_found", `unknown connection ${id}`), 404);
+            }
+            return json({ connection: describeConnection(expired) }, 409);
+          }
+          return json(
+            errorBody("chatgpt_refresh_unavailable", "Could not refresh ChatGPT sign-in. Try again."),
+            502,
+          );
         }
       }
       if (
@@ -1294,7 +1333,7 @@ export async function handleApi(
           return json(errorBody("method_not_allowed", "method not allowed"), 405);
         }
         try {
-          const catalog = await getCodexModelCatalog(hub, env, { persistRefresh: true });
+          const catalog = await getCodexModelCatalog(hub, env);
           return json(catalog);
         } catch (error) {
           if (error instanceof CodexCatalogError) {
@@ -1311,9 +1350,7 @@ export async function handleApi(
           return json(errorBody("method_not_allowed", "method not allowed"), 405);
         }
         const body = await readJson<Record<string, unknown>>(request);
-        const result = await updateChatGptModel(hub, env, body.modelId, {
-          persistRefresh: false,
-        });
+        const result = await updateChatGptModel(hub, env, body.modelId);
         if (!result.ok || !result.record) {
           return json(
             errorBody(result.errorCode ?? "invalid_model", result.error ?? "Unknown Codex model"),
@@ -1363,7 +1400,17 @@ export async function handleApi(
             );
           }
           try {
-            return json(await hub.startChatGptDeviceLogin());
+            const started = await hub.startChatGptDeviceLogin();
+            if (started.status === "failed") {
+              const raw = started.message ?? "";
+              const message =
+                raw.length <= 240 &&
+                /^(Could not |OpenAI |ChatGPT |Device-code |CONNECTOR_MASTER_KEY)/.test(raw)
+                  ? raw
+                  : "Could not start ChatGPT sign-in. Try again.";
+              return json(errorBody("chatgpt_device_unavailable", message), 502);
+            }
+            return json(started);
           } catch (error) {
             const raw = error instanceof Error ? error.message : "";
             const message =

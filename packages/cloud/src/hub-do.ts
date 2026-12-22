@@ -968,10 +968,39 @@ export class HubDO extends DurableObject<Env> {
     return this.store.listModelConnections();
   }
 
+  async updateModelConnectionConfig(
+    input: Parameters<HubStore["updateModelConnectionConfig"]>[0],
+  ): Promise<ModelConnectionRecord | null> {
+    return this.store.updateModelConnectionConfig(input);
+  }
+
+  async refreshModelConnectionSecretIfCurrent(
+    input: Parameters<HubStore["refreshModelConnectionSecretIfCurrent"]>[0],
+  ): Promise<ModelConnectionRecord | null> {
+    return this.store.refreshModelConnectionSecretIfCurrent(input);
+  }
+
+  async markModelConnectionExpiredIfSecretCurrent(
+    input: Parameters<HubStore["markModelConnectionExpiredIfSecretCurrent"]>[0],
+  ): Promise<ModelConnectionRecord | null> {
+    return this.store.markModelConnectionExpiredIfSecretCurrent(input);
+  }
+
   async startChatGptDeviceLogin(): Promise<ApiChatGptDeviceLogin> {
-    const started = await this.chatGptDevice.start();
-    await this.refreshAlarm();
-    return started;
+    try {
+      const started = await this.chatGptDevice.start();
+      await this.refreshAlarm();
+      return started;
+    } catch (error) {
+      await this.refreshAlarm();
+      return {
+        status: "failed",
+        message:
+          error instanceof Error && error.message.length > 0
+            ? error.message
+            : "Could not start ChatGPT sign-in. Try again.",
+      };
+    }
   }
 
   async getChatGptDeviceLoginStatus(): Promise<ChatGptDeviceStatusResult> {

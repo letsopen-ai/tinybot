@@ -3795,6 +3795,151 @@ export class HubStore {
     });
   }
 
+  /**
+   * Atomically merges a config patch into the current row without touching the
+   * stored secret or status. Used by model-only updates so a concurrent token
+   * refresh/rotation is never overwritten by a stale config snapshot.
+   */
+  updateModelConnectionConfig(input: {
+    id: string;
+    kind: ModelConnectionKind;
+    label?: string;
+    configPatch: Record<string, unknown>;
+    updatedAt?: number;
+  }): ModelConnectionRecord | null {
+    if (!(MODEL_CONNECTION_KINDS as readonly string[]).includes(input.kind)) {
+      throw new HubError(
+        "invalid_model_connection_kind",
+        `unsupported model connection kind ${input.kind}`,
+      );
+    }
+    return this.tx(() => {
+      const existing = this.sql
+        .exec<ModelConnectionRow>("SELECT * FROM model_connections WHERE id = ?", input.id)
+        .toArray()[0];
+      if (!existing) return null;
+      let currentConfig: Record<string, unknown> = {};
+      try {
+        const parsed: unknown = JSON.parse(existing.config_json);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          currentConfig = parsed as Record<string, unknown>;
+        }
+      } catch {
+        currentConfig = {};
+      }
+      const configJson = JSON.stringify({ ...currentConfig, ...input.configPatch });
+      this.sql.exec(
+        `UPDATE model_connections
+           SET kind = ?, label = ?, config_json = ?, updated_at = ?
+         WHERE id = ?`,
+        input.kind,
+        input.label ?? existing.label,
+        configJson,
+        input.updatedAt ?? this.now(),
+        input.id,
+      );
+      return this.getModelConnection(input.id);
+    });
+  }
+
+  /**
+   * Compare-and-swap refresh write: only persists the rotated secret and expiry
+   * metadata when the row still holds the exact ciphertext the refresh was
+   * derived from. Preserves newer config fields such as modelId.
+   */
+  refreshModelConnectionSecretIfCurrent(input: {
+    id: string;
+    kind: ModelConnectionKind;
+    label?: string;
+    expectedSecret: string;
+    encryptedSecret: string;
+    accountId?: string;
+    expiresAt?: number;
+    updatedAt?: number;
+  }): ModelConnectionRecord | null {
+    if (!(MODEL_CONNECTION_KINDS as readonly string[]).includes(input.kind)) {
+      throw new HubError(
+        "invalid_model_connection_kind",
+        `unsupported model connection kind ${input.kind}`,
+      );
+    }
+    return this.tx(() => {
+      const existing = this.sql
+        .exec<ModelConnectionRow>(
+          "SELECT * FROM model_connections WHERE id = ?",
+          input.id,
+        )
+        .toArray()[0];
+      if (!existing || existing.encrypted_secret !== input.expectedSecret) return null;
+      let currentConfig: Record<string, unknown> = {};
+      try {
+        const parsed: unknown = JSON.parse(existing.config_json);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          currentConfig = parsed as Record<string, unknown>;
+        }
+      } catch {
+        currentConfig = {};
+      }
+      if (input.accountId !== undefined) currentConfig.accountId = input.accountId;
+      if (input.expiresAt !== undefined) currentConfig.expiresAt = input.expiresAt;
+      const status = existing.status === "expired" ? "connected" : existing.status;
+      this.sql.exec(
+        `UPDATE model_connections
+           SET kind = ?, label = ?, config_json = ?, encrypted_secret = ?,
+               status = ?, updated_at = ?
+         WHERE id = ? AND encrypted_secret = ?`,
+        input.kind,
+        input.label ?? existing.label,
+        JSON.stringify(currentConfig),
+        input.encryptedSecret,
+        status,
+        input.updatedAt ?? this.now(),
+        input.id,
+        input.expectedSecret,
+      );
+      return this.getModelConnection(input.id);
+    });
+  }
+
+  /** Marks expired only if the stored secret is still the one that failed. */
+  markModelConnectionExpiredIfSecretCurrent(input: {
+    id: string;
+    kind: ModelConnectionKind;
+    label?: string;
+    expectedSecret: string;
+    updatedAt?: number;
+  }): ModelConnectionRecord | null {
+    if (!(MODEL_CONNECTION_KINDS as readonly string[]).includes(input.kind)) {
+      throw new HubError(
+        "invalid_model_connection_kind",
+        `unsupported model connection kind ${input.kind}`,
+      );
+    }
+    return this.tx(() => {
+      const existing = this.sql
+        .exec<ModelConnectionRow>("SELECT * FROM model_connections WHERE id = ?", input.id)
+        .toArray()[0];
+      if (!existing) return null;
+      const secretRow = this.sql
+        .exec<{ encrypted_secret: string | null }>(
+          "SELECT encrypted_secret FROM model_connections WHERE id = ?",
+          input.id,
+        )
+        .toArray()[0];
+      if (!secretRow || secretRow.encrypted_secret !== input.expectedSecret) return null;
+      this.sql.exec(
+        `UPDATE model_connections
+           SET kind = ?, label = ?, status = 'expired', updated_at = ?
+         WHERE id = ?`,
+        input.kind,
+        input.label ?? existing.label,
+        input.updatedAt ?? this.now(),
+        input.id,
+      );
+      return this.getModelConnection(input.id);
+    });
+  }
+
   getModelConnection(id: string): ModelConnectionRecord | null {
     const row = this.sql
       .exec<ModelConnectionRow>("SELECT * FROM model_connections WHERE id = ?", id)

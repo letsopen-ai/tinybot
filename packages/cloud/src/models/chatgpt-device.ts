@@ -9,15 +9,26 @@ import {
   parseConnectionConfig,
   type ChatGptSecret,
 } from "./connections";
+import {
+  CHATGPT_DEVICE_CALLBACK_URL,
+  CHATGPT_DEVICE_TOKEN_URL,
+  CHATGPT_DEVICE_USERCODE_URL,
+  CHATGPT_DEVICE_VERIFICATION_URI,
+  CHATGPT_OAUTH_CLIENT_ID,
+  CHATGPT_OAUTH_TOKEN_URL,
+  chatGptAuthHeaders,
+} from "./chatgpt-client";
 
-export const CHATGPT_AUTH_BASE_URL = "https://auth.openai.com";
-export const CHATGPT_DEVICE_USERCODE_URL = `${CHATGPT_AUTH_BASE_URL}/api/accounts/deviceauth/usercode`;
-export const CHATGPT_DEVICE_TOKEN_URL = `${CHATGPT_AUTH_BASE_URL}/api/accounts/deviceauth/token`;
-export const CHATGPT_DEVICE_CALLBACK_URL = `${CHATGPT_AUTH_BASE_URL}/deviceauth/callback`;
-export const CHATGPT_OAUTH_TOKEN_URL = `${CHATGPT_AUTH_BASE_URL}/oauth/token`;
-export const CHATGPT_DEVICE_VERIFICATION_URI = `${CHATGPT_AUTH_BASE_URL}/codex/device`;
-export const CHATGPT_OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
-export const CHATGPT_CLIENT_METADATA_URL = "https://chatgpt.com/oauth/codex/client.json";
+export {
+  CHATGPT_AUTH_BASE_URL,
+  CHATGPT_CLIENT_METADATA_URL,
+  CHATGPT_DEVICE_CALLBACK_URL,
+  CHATGPT_DEVICE_TOKEN_URL,
+  CHATGPT_DEVICE_USERCODE_URL,
+  CHATGPT_DEVICE_VERIFICATION_URI,
+  CHATGPT_OAUTH_CLIENT_ID,
+  CHATGPT_OAUTH_TOKEN_URL,
+} from "./chatgpt-client";
 
 const DEFAULT_INTERVAL_MS = 5_000;
 const MIN_INTERVAL_MS = 1_000;
@@ -25,6 +36,7 @@ const MAX_INTERVAL_MS = 60_000;
 const SLOW_DOWN_STEP_MS = 5_000;
 const DEFAULT_EXPIRY_MS = 15 * 60 * 1000;
 const DEFAULT_TOKEN_LIFETIME_MS = 60 * 60 * 1000;
+const AUTH_REQUEST_TIMEOUT_MS = 10_000;
 const CHATGPT_CONNECTION_ID = "chatgpt_legacy";
 
 let testFetch: typeof fetch | undefined;
@@ -36,6 +48,15 @@ export function setChatGptDeviceFetchForTests(fetchImpl?: typeof fetch): void {
 
 function activeFetch(): typeof fetch {
   return testFetch ?? fetch;
+}
+
+function beginAuthTimeout(timeoutMs = AUTH_REQUEST_TIMEOUT_MS): {
+  signal: AbortSignal;
+  clear: () => void;
+} {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return { signal: controller.signal, clear: () => clearTimeout(timer) };
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -281,15 +302,18 @@ export class ChatGptDeviceLoginService {
       updatedAt: now,
     });
 
+    const timeout = beginAuthTimeout();
     let response: Response;
     try {
       response = await activeFetch()(CHATGPT_DEVICE_USERCODE_URL, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: chatGptAuthHeaders("application/json"),
         body: JSON.stringify({ client_id: CHATGPT_OAUTH_CLIENT_ID }),
         redirect: "manual",
+        signal: timeout.signal,
       });
     } catch {
+      timeout.clear();
       if (this.#isCurrentPending(generation)) {
         this.#fail(generation, "Could not reach OpenAI to start ChatGPT sign-in. Try again.");
       }
@@ -297,12 +321,18 @@ export class ChatGptDeviceLoginService {
     }
 
     if (!response.ok) {
+      timeout.clear();
       const message = safeMessageForStartFailure(response.status);
       if (this.#isCurrentPending(generation)) this.#fail(generation, message);
       throw new Error(message);
     }
 
-    const body = await readJsonRecord(response);
+    let body: Record<string, unknown> | null;
+    try {
+      body = await readJsonRecord(response);
+    } finally {
+      timeout.clear();
+    }
     if (!this.#isCurrentPending(generation)) {
       throw new Error("ChatGPT sign-in was replaced. Try again.");
     }
@@ -415,18 +445,21 @@ export class ChatGptDeviceLoginService {
 
   async #poll(row: ChatGptDeviceLoginRecord): Promise<void> {
     const generation = row.generation;
+    const timeout = beginAuthTimeout();
     let response: Response;
     try {
       response = await activeFetch()(CHATGPT_DEVICE_TOKEN_URL, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: chatGptAuthHeaders("application/json"),
         body: JSON.stringify({
           device_auth_id: row.deviceAuthId,
           user_code: row.userCode,
         }),
         redirect: "manual",
+        signal: timeout.signal,
       });
     } catch {
+      timeout.clear();
       if (this.#isCurrentPending(generation)) {
         this.#fail(
           generation,
@@ -435,7 +468,10 @@ export class ChatGptDeviceLoginService {
       }
       return;
     }
-    if (!this.#isCurrentPending(generation)) return;
+    if (!this.#isCurrentPending(generation)) {
+      timeout.clear();
+      return;
+    }
     const now = this.#now();
 
     if (!response.ok) {
@@ -444,6 +480,8 @@ export class ChatGptDeviceLoginService {
         text = await response.text();
       } catch {
         text = "";
+      } finally {
+        timeout.clear();
       }
       if (!this.#isCurrentPending(generation)) return;
       const code = safeProviderErrorCode(text);
@@ -481,7 +519,12 @@ export class ChatGptDeviceLoginService {
       return;
     }
 
-    const codeBody = await readJsonRecord(response);
+    let codeBody: Record<string, unknown> | null;
+    try {
+      codeBody = await readJsonRecord(response);
+    } finally {
+      timeout.clear();
+    }
     if (!this.#isCurrentPending(generation)) return;
     const authorizationCode =
       nonEmptyString(codeBody?.authorization_code) ?? nonEmptyString(codeBody?.code);
@@ -559,26 +602,38 @@ export class ChatGptDeviceLoginService {
       redirect_uri: CHATGPT_DEVICE_CALLBACK_URL,
       code_verifier: codeVerifier,
     });
+    const timeout = beginAuthTimeout();
     let response: Response;
     try {
       response = await activeFetch()(CHATGPT_OAUTH_TOKEN_URL, {
         method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded" },
+        headers: chatGptAuthHeaders("application/x-www-form-urlencoded"),
         body: params.toString(),
         redirect: "manual",
+        signal: timeout.signal,
       });
     } catch {
+      timeout.clear();
       if (this.#isCurrentPending(generation)) {
         this.#fail(generation, "Could not finish ChatGPT sign-in. Try again.");
       }
       return null;
     }
-    if (!this.#isCurrentPending(generation)) return null;
+    if (!this.#isCurrentPending(generation)) {
+      timeout.clear();
+      return null;
+    }
     if (!response.ok) {
+      timeout.clear();
       this.#fail(generation, `OpenAI rejected the ChatGPT sign-in (HTTP ${response.status}). Try again.`);
       return null;
     }
-    const body = await readJsonRecord(response);
+    let body: Record<string, unknown> | null;
+    try {
+      body = await readJsonRecord(response);
+    } finally {
+      timeout.clear();
+    }
     if (!this.#isCurrentPending(generation)) return null;
     const accessToken = nonEmptyString(body?.access_token);
     const refreshToken = nonEmptyString(body?.refresh_token);

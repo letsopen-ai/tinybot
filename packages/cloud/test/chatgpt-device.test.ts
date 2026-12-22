@@ -153,6 +153,9 @@ describe("ChatGPT device-code sign-in", () => {
       (call) => {
         expect(call.url).toBe("https://auth.openai.com/oauth/token");
         expect(call.headers.get("content-type")).toContain("application/x-www-form-urlencoded");
+        expect(call.headers.get("accept")).toBe("*/*");
+        expect(call.headers.get("user-agent")).toBe("codex_cli_rs/0.178.0 (tinybots; Cloudflare Workers) unknown");
+        expect(call.headers.get("originator")).toBe("codex_cli_rs");
         const form = new URLSearchParams(call.body);
         expect(form.get("grant_type")).toBe("authorization_code");
         expect(form.get("client_id")).toBe("app_EMoamEEZ73f0CkXaXp7hrann");
@@ -193,6 +196,10 @@ describe("ChatGPT device-code sign-in", () => {
     expect(startText).not.toContain(ACCESS);
     expect(startText).not.toContain(REFRESH);
     expect(calls[0]!.url).toBe("https://auth.openai.com/api/accounts/deviceauth/usercode");
+    expect(calls[0]!.headers.get("content-type")).toContain("application/json");
+    expect(calls[0]!.headers.get("accept")).toBe("*/*");
+    expect(calls[0]!.headers.get("user-agent")).toBe("codex_cli_rs/0.178.0 (tinybots; Cloudflare Workers) unknown");
+    expect(calls[0]!.headers.get("originator")).toBe("codex_cli_rs");
     expect(JSON.parse(calls[0]!.body)).toEqual({
       client_id: "app_EMoamEEZ73f0CkXaXp7hrann",
     });
@@ -209,6 +216,10 @@ describe("ChatGPT device-code sign-in", () => {
     await hub.setTestNow(NOW + 5_000);
     await fireAlarm(hub);
     expect(calls).toHaveLength(2);
+    expect(calls[1]!.headers.get("content-type")).toContain("application/json");
+    expect(calls[1]!.headers.get("accept")).toBe("*/*");
+    expect(calls[1]!.headers.get("user-agent")).toBe("codex_cli_rs/0.178.0 (tinybots; Cloudflare Workers) unknown");
+    expect(calls[1]!.headers.get("originator")).toBe("codex_cli_rs");
     expect(JSON.parse(calls[1]!.body)).toEqual({
       device_auth_id: DEVICE_ID,
       user_code: USER_CODE,
@@ -276,6 +287,28 @@ describe("ChatGPT device-code sign-in", () => {
         expect(text).not.toContain(DEVICE_ID);
       }
     }
+  });
+
+  it("surfaces a sanitized start 403 without storing or leaking provider data", async () => {
+    const { fetchImpl } = scriptedFetch([
+      () =>
+        jsonResponse(
+          { error: { code: "access_denied", message: `denied ${ACCESS} ${REFRESH}` } },
+          403,
+        ),
+    ]);
+    setChatGptDeviceFetchForTests(fetchImpl);
+    const response = await api("/api/model/connections/chatgpt_legacy/device/start", {
+      method: "POST",
+    });
+    expect(response.status).toBe(502);
+    const text = await response.text();
+    expect(text).toContain("Could not start ChatGPT sign-in (HTTP 403)");
+    expect(text).not.toContain(ACCESS);
+    expect(text).not.toContain(REFRESH);
+    const record = await hubStub("hub").getModelConnection("chatgpt_legacy");
+    expect(record?.hasSecret).toBe(false);
+    expect(record?.status).toBe("not_configured");
   });
 
   it("expires a pending code on the alarm and stops polling", async () => {

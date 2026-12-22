@@ -13,7 +13,7 @@ import {
   type ApiBlocked,
   type ApiConnection,
 } from "@tinybots/protocol";
-import type { ModelConnectionKind, ModelConnectionRecord } from "../hub/store";
+import type { HubStore, ModelConnectionKind, ModelConnectionRecord } from "../hub/store";
 import { validateRemoteUrl } from "../connectors/address";
 import { decryptSecret, encryptSecret } from "./crypto";
 import {
@@ -21,6 +21,15 @@ import {
   lookupProviderModel,
   setProviderCatalogFetchForTests,
 } from "./provider-catalog";
+import {
+  CHATGPT_CHAT_BASE_URL,
+  CHATGPT_CODEX_CLIENT_VERSION,
+  CHATGPT_CODEX_ORIGINATOR,
+  CHATGPT_CODEX_USER_AGENT,
+  CHATGPT_OAUTH_CLIENT_ID,
+  CHATGPT_OAUTH_TOKEN_URL,
+  chatGptAuthHeaders,
+} from "./chatgpt-client";
 
 export interface GatewayConfig {
   gatewayId?: string;
@@ -46,6 +55,23 @@ export interface ChatGptSecret {
 }
 
 export type ConnectionConfig = GatewayConfig & CustomConfig & ChatGptConfig;
+
+const CHATGPT_CONNECTION_ID = "chatgpt_legacy";
+
+/**
+ * Async persistence surface used by refresh/streaming paths. HubDO implements
+ * these methods; tests can provide an in-memory fake.
+ */
+export interface ChatGptConnectionStore {
+  getModelConnection(id: string): Promise<ModelConnectionRecord | null>;
+  getModelConnectionSecret(id: string): Promise<string | null>;
+  refreshModelConnectionSecretIfCurrent(
+    input: Parameters<HubStore["refreshModelConnectionSecretIfCurrent"]>[0],
+  ): Promise<ModelConnectionRecord | null>;
+  markModelConnectionExpiredIfSecretCurrent(
+    input: Parameters<HubStore["markModelConnectionExpiredIfSecretCurrent"]>[0],
+  ): Promise<ModelConnectionRecord | null>;
+}
 
 export interface ModelEnv {
   AI?: Ai;
@@ -93,6 +119,8 @@ export interface ConnectionCheckOptions {
   modelId?: string | null;
   /** Recovery rebuilds the provider without a fresh reachability probe. */
   skipProbe?: boolean;
+  /** Optional persisted connection store for expiry/rotation safety. */
+  store?: ChatGptConnectionStore;
   /** Tests use a fake provider and do not touch the network or AI binding. */
   testMode?: boolean;
   testModels?: Models;
@@ -128,13 +156,11 @@ function effectiveModelId(config: ConnectionConfig, options: ConnectionCheckOpti
 
 export const CHATGPT_DEFAULT_MODEL = "gpt-6.2-sol";
 export const CHATGPT_CONNECTION_LABEL = "ChatGPT (Codex)";
-const CHATGPT_BASE_URL = "https://chatgpt.com/backend-api";
+const CHATGPT_BASE_URL = CHATGPT_CHAT_BASE_URL;
 const OPENCODE_GO_LABEL = "OpenCode Go";
 const OPENROUTER_LABEL = "OpenRouter";
 const TINYBOTS_USER_AGENT = "tinybots/0.1.0";
 const OPENROUTER_REFERER = "https://tinybots.letsopen.ai";
-const OPENAI_TOKEN_URL = "https://auth.openai.com/oauth/token";
-const OPENAI_OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
 
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
@@ -324,50 +350,221 @@ async function loadChatGptSecret(
   }
 }
 
+export class ChatGptRefreshError extends Error {
+  readonly status: number | null;
+  /** True when OpenAI rejected the stored credentials and reconnection is required. */
+  readonly rejected: boolean;
+
+  constructor(
+    message: string,
+    options: { status?: number; rejected?: boolean } = {},
+  ) {
+    super(message);
+    this.name = "ChatGptRefreshError";
+    this.status = options.status ?? null;
+    this.rejected = options.rejected === true;
+  }
+}
+
+export interface RefreshChatGptOptions {
+  /** Matches the Codex CLI refresh telemetry field; defaults to proactive_expiry. */
+  refreshReason?: string;
+  now?: () => number;
+}
+
+function isRejectedRefreshStatus(status: number): boolean {
+  return status === 400 || status === 401 || status === 403;
+}
+
+function accountIdFromJwtToken(token: unknown): string | undefined {
+  if (typeof token !== "string") return undefined;
+  const parts = token.split(".");
+  if (parts.length !== 3 || !parts[1]) return undefined;
+  try {
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+    const binary = atob(padded);
+    const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    const payload = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+    const auth = payload["https://api.openai.com/auth"];
+    if (auth && typeof auth === "object" && !Array.isArray(auth)) {
+      const accountId = (auth as Record<string, unknown>).chatgpt_account_id;
+      if (typeof accountId === "string" && accountId.trim().length > 0) return accountId.trim();
+    }
+    const accountId = payload.chatgpt_account_id;
+    return typeof accountId === "string" && accountId.trim().length > 0
+      ? accountId.trim()
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function refreshChatGptSecret(
   secret: ChatGptSecret,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl?: typeof fetch,
+  options: RefreshChatGptOptions = {},
 ): Promise<ChatGptSecret> {
   if (!secret.refreshToken) {
-    throw new Error("no refresh token");
+    throw new ChatGptRefreshError("no refresh token", { rejected: true });
   }
+  const fetcher = fetchImpl ?? activeFetch();
+  const now = options.now ?? Date.now;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8_000);
   let response: Response;
   let body: Record<string, unknown>;
   try {
-    response = await fetchImpl(OPENAI_TOKEN_URL, {
+    response = await fetcher(CHATGPT_OAUTH_TOKEN_URL, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: chatGptAuthHeaders("application/json"),
       body: JSON.stringify({
-        client_id: OPENAI_OAUTH_CLIENT_ID,
+        client_id: CHATGPT_OAUTH_CLIENT_ID,
         grant_type: "refresh_token",
         refresh_token: secret.refreshToken,
+        refresh_reason: options.refreshReason ?? "proactive_expiry",
       }),
       redirect: "manual",
       signal: controller.signal,
     });
     if (!response.ok) {
-      throw new Error(`chatgpt refresh failed with ${response.status}`);
+      throw new ChatGptRefreshError(`chatgpt refresh failed with ${response.status}`, {
+        status: response.status,
+        rejected: isRejectedRefreshStatus(response.status),
+      });
     }
-    body = (await response.json()) as Record<string, unknown>;
+    try {
+      body = (await response.json()) as Record<string, unknown>;
+    } catch {
+      throw new ChatGptRefreshError("chatgpt refresh returned an invalid response", {
+        status: response.status,
+      });
+    }
+  } catch (error) {
+    if (error instanceof ChatGptRefreshError) throw error;
+    throw new ChatGptRefreshError("chatgpt refresh request failed");
   } finally {
     clearTimeout(timer);
   }
   const accessToken = body.access_token;
   if (typeof accessToken !== "string" || accessToken.length === 0) {
-    throw new Error("chatgpt refresh returned no access token");
+    throw new ChatGptRefreshError("chatgpt refresh returned no access token", {
+      status: response.status,
+    });
   }
-  const expiresIn = typeof body.expires_in === "number" ? body.expires_in : 3600;
+  const rawExpiresIn = body.expires_in;
+  const parsedExpiresIn =
+    typeof rawExpiresIn === "number"
+      ? rawExpiresIn
+      : typeof rawExpiresIn === "string" && rawExpiresIn.trim().length > 0
+        ? Number(rawExpiresIn.trim())
+        : NaN;
+  const expiresIn =
+    Number.isFinite(parsedExpiresIn) && parsedExpiresIn > 0 ? parsedExpiresIn : 3600;
+  const refreshToken =
+    typeof body.refresh_token === "string" && body.refresh_token.length > 0
+      ? body.refresh_token
+      : secret.refreshToken;
+  const accountId =
+    accountIdFromJwtToken(body.id_token) ??
+    accountIdFromJwtToken(body.access_token) ??
+    secret.accountId;
   return {
     ...secret,
     accessToken,
-    refreshToken:
-      typeof body.refresh_token === "string" && body.refresh_token.length > 0
-        ? body.refresh_token
-        : secret.refreshToken,
-    expiresAt: Date.now() + expiresIn * 1000,
+    refreshToken,
+    ...(accountId ? { accountId } : {}),
+    expiresAt: now() + Math.round(expiresIn * 1000),
   };
+}
+
+/**
+ * Persists a refreshed ChatGPT secret only if the stored ciphertext still
+ * matches the one the refresh was derived from. Returns null when a concurrent
+ * login/refresh already rotated the secret (so this result must not overwrite
+ * the newer one). The config merge preserves newer fields such as modelId.
+ */
+export async function persistRefreshedChatGptSecret(
+  store: ChatGptConnectionStore,
+  env: Pick<ModelEnv, "CONNECTOR_MASTER_KEY">,
+  record: ModelConnectionRecord,
+  expectedCiphertext: string,
+  secret: ChatGptSecret,
+): Promise<{ record: ModelConnectionRecord; ciphertext: string } | null> {
+  if (!env.CONNECTOR_MASTER_KEY) {
+    throw new Error("CONNECTOR_MASTER_KEY is missing");
+  }
+  const ciphertext = await encryptChatGptSecret(secret, env.CONNECTOR_MASTER_KEY);
+  const updated = await store.refreshModelConnectionSecretIfCurrent({
+    id: record.id,
+    kind: "chatgpt_legacy",
+    label: normalizeConnectionLabel("chatgpt_legacy", record.label),
+    expectedSecret: expectedCiphertext,
+    encryptedSecret: ciphertext,
+    ...(secret.accountId ? { accountId: secret.accountId } : {}),
+    ...(secret.expiresAt !== undefined ? { expiresAt: secret.expiresAt } : {}),
+  });
+  return updated ? { record: updated, ciphertext } : null;
+}
+
+/** Marks expired only if the failing secret is still the current one. */
+export async function markChatGptConnectionExpiredIfCurrent(
+  store: Pick<ChatGptConnectionStore, "markModelConnectionExpiredIfSecretCurrent">,
+  record: ModelConnectionRecord,
+  expectedCiphertext: string,
+): Promise<ModelConnectionRecord | null> {
+  try {
+    return await store.markModelConnectionExpiredIfSecretCurrent({
+      id: record.id,
+      kind: "chatgpt_legacy",
+      label: normalizeConnectionLabel("chatgpt_legacy", record.label),
+      expectedSecret: expectedCiphertext,
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Persists a proactive pre-turn refresh safely (compare-and-swap against the
+ * ciphertext it was derived from), then updates the in-memory checked
+ * connection to the winning stored secret if another writer won the race.
+ */
+export async function persistCheckedChatGptRefresh(
+  store: ChatGptConnectionStore,
+  env: ModelEnv,
+  checked: CheckedConnection,
+): Promise<void> {
+  if (!checked.refreshed || !checked.chatGptSecret || !checked.secretCiphertext) return;
+  try {
+    const persisted = await persistRefreshedChatGptSecret(
+      store,
+      env,
+      checked.record,
+      checked.secretCiphertext,
+      checked.chatGptSecret,
+    );
+    if (persisted) {
+      checked.record = persisted.record;
+      checked.config = parseConnectionConfig(persisted.record);
+      checked.secretCiphertext = persisted.ciphertext;
+      return;
+    }
+    const latestCiphertext = await store.getModelConnectionSecret(checked.record.id);
+    const latestRecord = await store.getModelConnection(checked.record.id);
+    const latestSecret =
+      latestRecord && latestCiphertext
+        ? await loadChatGptSecret(latestRecord, latestCiphertext, env)
+        : null;
+    if (latestRecord && latestCiphertext && latestSecret) {
+      checked.record = latestRecord;
+      checked.config = parseConnectionConfig(latestRecord);
+      checked.chatGptSecret = latestSecret;
+      checked.secretCiphertext = latestCiphertext;
+    }
+  } catch {
+    // A failed save keeps the refreshed token in memory for this turn.
+  }
 }
 
 export interface CheckedConnection {
@@ -376,6 +573,8 @@ export interface CheckedConnection {
   /** Decrypted provider API key for the duration of this check only. */
   apiKey?: string;
   chatGptSecret?: ChatGptSecret;
+  /** Ciphertext the ChatGPT secret was derived from, for CAS writes. */
+  secretCiphertext?: string;
   /** True when the pre-turn check refreshed and rotated the ChatGPT token. */
   refreshed?: boolean;
 }
@@ -487,17 +686,46 @@ export async function checkConnection(
   const expiresAt = secret.expiresAt ?? config.expiresAt;
   const needsRefresh = record.status === "expired" || (expiresAt !== undefined && expiresAt <= now + 60_000);
   if (needsRefresh) {
-    if (record.status === "expired" || testMode) {
+    if (testMode) {
       return { ok: false, blocked: blockedResult("chatgpt_expired") };
     }
     try {
-      const refreshed = await refreshChatGptSecret(secret, activeFetch(options.fetchImpl));
-      return { ok: true, connection: { record, config, chatGptSecret: refreshed, refreshed: true } };
-    } catch {
+      const refreshed = await refreshChatGptSecret(secret, activeFetch(options.fetchImpl), {
+        refreshReason: "proactive_expiry",
+        now: () => now,
+      });
+      return {
+        ok: true,
+        connection: {
+          record,
+          config,
+          chatGptSecret: refreshed,
+          ...(secretCiphertext ? { secretCiphertext } : {}),
+          refreshed: true,
+        },
+      };
+    } catch (error) {
+      if (
+        record.kind === "chatgpt_legacy" &&
+        secretCiphertext &&
+        error instanceof ChatGptRefreshError &&
+        error.rejected &&
+        options.store
+      ) {
+        await markChatGptConnectionExpiredIfCurrent(options.store, record, secretCiphertext);
+      }
       return { ok: false, blocked: blockedResult("chatgpt_expired") };
     }
   }
-  return { ok: true, connection: { record, config, chatGptSecret: secret } };
+  return {
+    ok: true,
+    connection: {
+      record,
+      config,
+      chatGptSecret: secret,
+      ...(secretCiphertext ? { secretCiphertext } : {}),
+    },
+  };
 }
 
 /** Persisted status for a refreshed ChatGPT token. */
@@ -760,13 +988,141 @@ export function createModelRuntime(
     };
   }
 
-  const secret = checked.chatGptSecret;
-  if (!secret) {
+  const initialSecret = checked.chatGptSecret;
+  if (!initialSecret) {
     throw new Error("ChatGPT token is missing");
   }
   const modelId = effectiveModelId(config, options) ?? CHATGPT_DEFAULT_MODEL;
   const baseUrl = CHATGPT_BASE_URL;
-  const accountId = secret.accountId ?? config.accountId;
+  const connectionStore = options.store;
+  let currentSecret = initialSecret;
+  let currentCiphertext = checked.secretCiphertext;
+  let streamRefreshInFlight: Promise<ChatGptSecret> | null = null;
+
+  const adoptLatestSecret = async (failedToken?: string): Promise<ChatGptSecret | null> => {
+    if (!connectionStore) return null;
+    const latestCipher = await connectionStore.getModelConnectionSecret(CHATGPT_CONNECTION_ID);
+    const latestRecord = await connectionStore.getModelConnection(CHATGPT_CONNECTION_ID);
+    if (!latestCipher || !latestRecord) return null;
+    const latest = await loadChatGptSecret(latestRecord, latestCipher, env);
+    if (!latest) return null;
+    currentSecret = latest;
+    currentCiphertext = latestCipher;
+    if (failedToken && latest.accessToken === failedToken) return null;
+    return latest;
+  };
+
+  const refreshStreamSecret = async (
+    failedToken: string,
+    streamFetch?: typeof fetch,
+  ): Promise<ChatGptSecret> => {
+    if (currentSecret.accessToken !== failedToken) return currentSecret;
+    if (streamRefreshInFlight) return streamRefreshInFlight;
+    streamRefreshInFlight = (async () => {
+      const adopted = await adoptLatestSecret(failedToken);
+      if (adopted) return adopted;
+      if (!currentSecret.refreshToken) {
+        throw new ChatGptRefreshError("no refresh token", { rejected: true });
+      }
+      let next: ChatGptSecret;
+      try {
+        next = await refreshChatGptSecret(
+          currentSecret,
+          activeFetch(options.fetchImpl ?? streamFetch),
+          { refreshReason: "unauthorized_recovery" },
+        );
+      } catch (error) {
+        if (
+          error instanceof ChatGptRefreshError &&
+          error.rejected &&
+          connectionStore &&
+          currentCiphertext
+        ) {
+          await markChatGptConnectionExpiredIfCurrent(
+            connectionStore,
+            checked.record,
+            currentCiphertext,
+          );
+        }
+        throw error;
+      }
+      if (connectionStore && currentCiphertext && env.CONNECTOR_MASTER_KEY) {
+        try {
+          const persisted = await persistRefreshedChatGptSecret(
+            connectionStore,
+            env,
+            checked.record,
+            currentCiphertext,
+            next,
+          );
+          if (persisted) {
+            currentSecret = next;
+            currentCiphertext = persisted.ciphertext;
+            return next;
+          }
+          const latest = await adoptLatestSecret(failedToken);
+          if (latest) return latest;
+        } catch {
+          // A failed save keeps the refreshed token in memory for this request.
+        }
+      }
+      currentSecret = next;
+      return next;
+    })();
+    try {
+      return await streamRefreshInFlight;
+    } finally {
+      streamRefreshInFlight = null;
+    }
+  };
+
+  const createCodexFetch = (
+    streamOptions: { fetch?: typeof fetch } | undefined,
+  ): typeof fetch => {
+    const baseFetch = noRedirectFetch(activeFetch(streamOptions?.fetch));
+    return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const requestUrl = input instanceof Request ? input.url : input;
+      const baseHeaders = new Headers(
+        init?.headers ?? (input instanceof Request ? input.headers : undefined),
+      );
+      const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+      const send = (secretForRequest: ChatGptSecret): Promise<Response> => {
+        const headers = new Headers(baseHeaders);
+        headers.set("authorization", `Bearer ${secretForRequest.accessToken}`);
+        const accountId = secretForRequest.accountId ?? config.accountId;
+        if (accountId) headers.set("chatgpt-account-id", accountId);
+        else headers.delete("chatgpt-account-id");
+        return baseFetch(requestUrl, { ...init, method, headers });
+      };
+      const usedSecret = currentSecret;
+      let response = await send(usedSecret);
+      if (response.status === 401 || response.status === 403) {
+        try {
+          const refreshed = await refreshStreamSecret(
+            usedSecret.accessToken,
+            streamOptions?.fetch,
+          );
+          if (refreshed.accessToken !== usedSecret.accessToken) {
+            try {
+              await response.body?.cancel();
+            } catch {
+              // The failed response body is discarded; releasing it is best effort.
+            }
+            response = await send(refreshed);
+          }
+        } catch (error) {
+          if (error instanceof ChatGptRefreshError && error.rejected) {
+            throw new Error(
+              "Your ChatGPT connection expired. Reconnect ChatGPT in Settings → Model, then send again.",
+            );
+          }
+          throw new Error("Could not refresh ChatGPT sign-in. Try again.");
+        }
+      }
+      return response;
+    }) as typeof fetch;
+  };
+
   const provider = createProvider({
     id: "chatgpt-legacy",
     name: CHATGPT_CONNECTION_LABEL,
@@ -774,12 +1130,15 @@ export function createModelRuntime(
     auth: {
       apiKey: {
         name: "ChatGPT token",
-        resolve: async () => ({
-          auth: {
-            apiKey: secret.accessToken,
-            ...(accountId ? { headers: { "chatgpt-account-id": accountId } } : {}),
-          },
-        }),
+        resolve: async () => {
+          const accountId = currentSecret.accountId ?? config.accountId;
+          return {
+            auth: {
+              apiKey: currentSecret.accessToken,
+              ...(accountId ? { headers: { "chatgpt-account-id": accountId } } : {}),
+            },
+          };
+        },
       },
     },
     models: [
@@ -788,6 +1147,11 @@ export function createModelRuntime(
         modelId,
         baseUrl,
         api: "openai-codex-responses",
+        headers: {
+          "user-agent": CHATGPT_CODEX_USER_AGENT,
+          originator: CHATGPT_CODEX_ORIGINATOR,
+          version: CHATGPT_CODEX_CLIENT_VERSION,
+        },
       }),
     ],
     api: {
@@ -795,12 +1159,12 @@ export function createModelRuntime(
         stream: (model, context, streamOptions) =>
           codexStream(model as Model<"openai-codex-responses">, context, {
             ...streamOptions,
-            fetch: noRedirectFetch(activeFetch(streamOptions?.fetch)),
+            fetch: createCodexFetch(streamOptions),
           }),
         streamSimple: (model, context, streamOptions) =>
           codexStreamSimple(model as Model<"openai-codex-responses">, context, {
             ...streamOptions,
-            fetch: noRedirectFetch(activeFetch(streamOptions?.fetch)),
+            fetch: createCodexFetch(streamOptions),
           }),
       },
     },
