@@ -107,7 +107,7 @@ function ProvidersPage() {
   );
 }
 
-function AppSettingsPageBody({ page }: { page: AppSettingsPage }) {
+export function AppSettingsPageBody({ page }: { page: AppSettingsPage }) {
   switch (page) {
     case "providers":
       return <ProvidersPage />;

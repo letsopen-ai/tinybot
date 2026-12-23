@@ -310,7 +310,8 @@ describe("mobile chat header", () => {
         name: /^Computers/,
       }),
     );
-    expect(store.getState().modalStack[0]).toMatchObject({ page: "computers" });
+    expect(store.getState().modalStack.at(-1)).toMatchObject({ page: "computers" });
+    expect(store.getState().modalStack).toHaveLength(2);
   });
 
   it("Routines opens the active bot's routines page", async () => {
@@ -321,7 +322,8 @@ describe("mobile chat header", () => {
         name: /^Routines/,
       }),
     );
-    expect(store.getState().modalStack[0]).toMatchObject({ view: "bot", page: "routines" });
+    expect(store.getState().modalStack.at(-1)).toMatchObject({ view: "bot", page: "routines" });
+    expect(store.getState().modalStack).toHaveLength(2);
   });
 
   it("closes with Escape, the close button and a drag down, returning focus to Jump to", async () => {
