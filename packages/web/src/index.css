@@ -4691,7 +4691,7 @@ ol.mdList {
   color: var(--ink);
 }
 .botsSharedRow:hover {
-  background: #eef2f5;
+  background: var(--frost);
 }
 .botsSharedRow small {
   margin-left: auto;
@@ -4731,7 +4731,7 @@ ol.mdList {
   color: var(--ink);
 }
 .botAccordionHead:hover {
-  background: #eef2f5;
+  background: var(--frost);
 }
 .botAccordionHead.active {
   border-color: var(--bot-accent);
@@ -4832,7 +4832,7 @@ ol.mdList {
   color: var(--ink);
 }
 .botsPickCard:hover {
-  background: #eef2f5;
+  background: var(--line);
 }
 .botsPickAvatar {
   width: 48px;
@@ -4918,7 +4918,7 @@ ol.mdList {
 }
 @media (hover: hover) {
   .appSettingsNav:hover {
-    background: #eef2f5;
+    background: var(--line);
     color: var(--ink);
   }
 }
@@ -5481,7 +5481,7 @@ ol.mdList {
   color: var(--ink);
 }
 .machinePickerOption:hover {
-  background: #eef2f5;
+  background: var(--frost);
 }
 .machinePickerOption.selected {
   background: var(--frost);
@@ -5510,7 +5510,7 @@ ol.mdList {
   color: var(--secondary);
 }
 .machinePickerManage:hover {
-  background: #eef2f5;
+  background: var(--frost);
   color: var(--ink);
 }
 .sideBottom {
@@ -5534,7 +5534,7 @@ ol.mdList {
   font-weight: 750;
 }
 .sideBottomLink:hover {
-  background: #eef2f5;
+  background: var(--frost);
 }
 .sideBottomLink .chromeIcon {
   width: 30px;
