@@ -1319,11 +1319,11 @@ async function main() {
     await closeModal();
     await openComputersApp();
     await page.waitFor(
-      `document.body.innerText.includes(${JSON.stringify(MACHINE_NAME)}) && document.body.innerText.includes('Online')`,
-      { label: "computer online in UI" },
+      `document.body.innerText.includes(${JSON.stringify(MACHINE_NAME)}) && document.body.innerText.includes('Connected')`,
+      { label: "computer connected in UI" },
     );
     await shot("05-computer-online");
-    record("3", "pass", "pairing link created in web app, node paired from the pasted link, connected confirmation shown and computer listed online");
+    record("3", "pass", "pairing link created in web app, node paired from the pasted link, connected confirmation shown and computer listed as connected");
 
     // ---- Step 4: defaults, deny lists, files and commands; refusals ----
     const settings = {
