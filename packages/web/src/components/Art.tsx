@@ -33,17 +33,18 @@ export function ChromeIcon({
   name,
   size = 44,
   className,
-  tone = "light",
+  tone,
 }: {
   name: ChromeIconName;
   size?: number;
   className?: string;
+  /** Pin a tone; omitted, the icon follows the system colour scheme. */
   tone?: "light" | "dark";
 }) {
-  return (
+  const image = (
     <img
       className={cn("chromeIcon", className)}
-      src={`/assets/icons/chrome-${tone}/${name}.webp`}
+      src={`/assets/icons/chrome-${tone ?? "light"}/${name}.webp`}
       width={size}
       height={size}
       alt=""
@@ -51,6 +52,16 @@ export function ChromeIcon({
       loading="lazy"
       decoding="async"
     />
+  );
+  if (tone) return image;
+  return (
+    <picture>
+      <source
+        media="(prefers-color-scheme: dark)"
+        srcSet={`/assets/icons/chrome-dark/${name}.webp`}
+      />
+      {image}
+    </picture>
   );
 }
 
