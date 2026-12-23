@@ -387,10 +387,18 @@ fn extract_http_status(text: &str) -> Option<u16> {
 }
 
 fn extract_request_id(text: &str) -> Option<&str> {
-    for marker in ["x-request-id:", "request-id:", "openai-request-id:", "cf-aig-log-id:"] {
+    for marker in [
+        "x-request-id:",
+        "request-id:",
+        "openai-request-id:",
+        "cf-aig-log-id:",
+    ] {
         if let Some(index) = text.to_ascii_lowercase().find(marker) {
             let rest = text[index + marker.len()..].trim_start();
-            let token = rest.split_whitespace().next()?.trim_matches(|ch: char| matches!(ch, '"' | '\'' | ',' | ';'));
+            let token = rest
+                .split_whitespace()
+                .next()?
+                .trim_matches(|ch: char| matches!(ch, '"' | '\'' | ',' | ';'));
             if !token.is_empty() {
                 return Some(token);
             }

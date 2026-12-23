@@ -28,6 +28,10 @@ import {
   parseProviderErrorMessage,
   parseUpstreamErrorBody,
   providerRequestIdFromHeaders,
+  removePromptEcho,
+  safeProviderErrorCode,
+  safeProviderIdentifier,
+  safeProviderRequestId,
   sanitizeProviderErrorMessage,
   type ProviderErrorEvent,
 } from "./provider-errors";
@@ -179,7 +183,7 @@ function loadNodeZlib(): { zstdDecompressSync?: (input: Uint8Array) => Uint8Arra
  * its 128 KiB request threshold with HTTP 400 {"detail":"Bad Request"} while
  * the same JSON passes uncompressed. Send the decompressed JSON instead.
  */
-function decodeCodexRequestBody(
+export function decodeCodexRequestBody(
   init: Parameters<typeof fetch>[1],
   headers: Headers,
 ): { init: Parameters<typeof fetch>[1]; headers: Headers } {
@@ -206,37 +210,49 @@ function decodeCodexRequestBody(
   }
 }
 
-function promptFragments(context: unknown): string[] {
-  const fragments = new Set<string>();
-  const add = (value: unknown) => {
-    if (typeof value !== "string") return;
-    const trimmed = value.trim();
-    if (trimmed.length >= 16 && !trimmed.includes("[prompt omitted]")) {
-      fragments.add(trimmed.length > 160 ? trimmed.slice(0, 160) : trimmed);
+function promptFragments(context: unknown): Array<{ text: string; partial?: boolean }> {
+  const fragments = new Map<string, boolean>();
+  let budget = 5000;
+  const add = (value: unknown, depth: number, partial: boolean) => {
+    if (depth > 8 || budget <= 0) return;
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      if (!trimmed || trimmed.includes("[prompt omitted]")) return;
+      const existing = fragments.get(trimmed);
+      if (existing === undefined || (partial && !existing)) {
+        fragments.set(trimmed, partial);
+        budget -= 1;
+      }
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) add(item, depth + 1, partial);
+      return;
+    }
+    if (value && typeof value === "object") {
+      for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+        if (key === "data" && typeof nested === "string" && nested.length > 4096) continue;
+        add(nested, depth + 1, partial);
+      }
+      if (depth > 0) {
+        try {
+          const serialized = JSON.stringify(value);
+          if (serialized.length <= 4096) add(serialized, depth + 1, partial);
+        } catch {
+          // Ignore circular/unsafe values.
+        }
+      }
     }
   };
   const messages = (context as { messages?: unknown } | null)?.messages;
   if (!Array.isArray(messages)) return [];
   for (const message of messages) {
     if (!message || typeof message !== "object") continue;
-    const content = (message as { content?: unknown }).content;
-    if (typeof content === "string") add(content);
-    else if (Array.isArray(content)) {
-      for (const part of content) {
-        if (part && typeof part === "object") add((part as { text?: unknown }).text);
-      }
-    }
-    if (fragments.size >= 60) break;
+    const role = (message as { role?: unknown }).role;
+    const partial = role !== "system" && role !== "developer";
+    add(message, 0, partial);
   }
-  return [...fragments];
-}
-
-function withoutPromptEcho(raw: string, fragments: readonly string[]): string {
-  let text = raw;
-  for (const fragment of fragments) {
-    if (fragment && text.includes(fragment)) text = text.replaceAll(fragment, "[prompt omitted]");
-  }
-  return text;
+  return [...fragments.entries()].map(([text, partial]) => ({ text, partial }));
 }
 
 interface ProviderErrorMeta {
@@ -259,27 +275,77 @@ function wrapProviderErrors(
   const wrapStream = (original: StreamLike): StreamLike => {
     return (model, context, options) => {
       const fragments = promptFragments(context);
-      const safe = (raw: string) => sanitizeProviderErrorMessage(withoutPromptEcho(raw, fragments));
-      const state: { logged: boolean; status: number | null; requestId: string | null } = {
-        logged: false,
+      const safe = (raw: string) => {
+        const limited = raw.length > 8000 ? raw.slice(0, 8000) : raw;
+        return sanitizeProviderErrorMessage(removePromptEcho(limited, fragments));
+      };
+      const state: {
+        lastResponseFailed: boolean;
+        status: number | null;
+        requestId: string | null;
+      } = {
+        lastResponseFailed: false,
         status: null,
         requestId: null,
       };
       const report = (event: ProviderErrorEvent) => {
-        if (state.logged) return;
-        state.logged = true;
-        onError(event);
+        onError({
+          ...event,
+          provider: safeProviderIdentifier(event.provider),
+          model: safeProviderIdentifier(event.model),
+          code: safeProviderErrorCode(event.code),
+          requestId: safeProviderRequestId(event.requestId),
+          message: safe(event.message),
+          ...(event.connectionKind !== undefined
+            ? { connectionKind: safeProviderIdentifier(event.connectionKind) }
+            : {}),
+          ...(event.connectionId !== undefined
+            ? { connectionId: safeProviderIdentifier(event.connectionId) }
+            : {}),
+        });
+      };
+      const isAbortLike = (error: unknown): boolean => {
+        if (!error || typeof error !== "object") return false;
+        const name = "name" in error ? String((error as { name?: unknown }).name) : "";
+        return name === "AbortError" || name === "ResponseAborted";
+      };
+      const modelHost = (() => {
+        try {
+          return new URL(model.baseUrl).host.toLowerCase();
+        } catch {
+          return null;
+        }
+      })();
+      const requestHost = (input: Parameters<typeof fetch>[0]): string | null => {
+        try {
+          const url =
+            input instanceof Request
+              ? input.url
+              : input instanceof URL
+                ? input.href
+                : String(input);
+          return new URL(url).host.toLowerCase();
+        } catch {
+          return null;
+        }
       };
       const baseFetch = activeFetch(options?.fetch);
       const loggingFetch: typeof fetch = async (input, init) => {
+        // Auth refresh endpoints (for example auth.openai.com) are not model
+        // provider calls and must not be logged as model failures.
+        if (modelHost && requestHost(input) !== modelHost) {
+          return baseFetch(input, init);
+        }
         if (init?.signal?.aborted) return baseFetch(input, init);
         let response: Response;
         try {
           response = await baseFetch(input, init);
         } catch (error) {
-          if (!(error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError"))) {
+          if (!init?.signal?.aborted && !isAbortLike(error)) {
             const raw = error instanceof Error ? error.message : String(error);
             const parsed = parseProviderErrorMessage(raw);
+            state.lastResponseFailed = true;
+            state.status = parsed.status;
             report({
               provider: model.provider,
               model: model.id,
@@ -296,7 +362,9 @@ function wrapProviderErrors(
         state.status = response.status;
         const requestId = providerRequestIdFromHeaders(response.headers);
         if (requestId) state.requestId = requestId;
-        if (!response.ok) {
+        if (response.ok) {
+          state.lastResponseFailed = false;
+        } else if (!init?.signal?.aborted) {
           let raw = "";
           try {
             raw = await response.clone().text();
@@ -304,6 +372,7 @@ function wrapProviderErrors(
             // Ignore an unreadable error body; status still gets logged.
           }
           const parsed = parseUpstreamErrorBody(raw);
+          state.lastResponseFailed = true;
           report({
             provider: model.provider,
             model: model.id,
@@ -327,7 +396,12 @@ function wrapProviderErrors(
       void (async () => {
         try {
           for await (const event of inner) {
-            if (event.type === "error") {
+            if (
+              event.type === "error" &&
+              !options?.signal?.aborted &&
+              event.reason !== "aborted" &&
+              !state.lastResponseFailed
+            ) {
               const raw = event.error.errorMessage ?? "";
               const parsed = parseProviderErrorMessage(raw, state.status);
               report({
@@ -344,19 +418,21 @@ function wrapProviderErrors(
             outer.push(event);
           }
         } catch (error) {
+          const aborted = Boolean(options?.signal?.aborted) || isAbortLike(error);
           const raw = error instanceof Error ? error.message : String(error);
           const parsed = parseProviderErrorMessage(raw, state.status);
-          report({
-            provider: model.provider,
-            model: model.id,
-            status: parsed.status,
-            code: parsed.code,
-            message: safe(parsed.message || raw || "provider error"),
-            requestId: state.requestId,
-            connectionKind: meta.connectionKind,
-            connectionId: meta.connectionId,
-          });
-          const aborted = Boolean(options?.signal?.aborted);
+          if (!aborted && !state.lastResponseFailed) {
+            report({
+              provider: model.provider,
+              model: model.id,
+              status: parsed.status,
+              code: parsed.code,
+              message: safe(parsed.message || raw || "provider error"),
+              requestId: state.requestId,
+              connectionKind: meta.connectionKind,
+              connectionId: meta.connectionId,
+            });
+          }
           outer.push({
             type: "error",
             reason: aborted ? "aborted" : "error",

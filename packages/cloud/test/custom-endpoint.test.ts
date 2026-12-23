@@ -506,8 +506,8 @@ describe("custom OpenAI-compatible connection", () => {
       );
       const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
       const outcome = history.messages[0]?.outcome?.text ?? "";
-      expect(outcome).toContain("The custom endpoint rejected the request (400):");
-      expect(outcome).toContain("Bad Request");
+      expect(outcome).toBe("The custom endpoint rejected the request (400).");
+      expect(outcome).not.toContain("Bad Request");
       expect(outcome).not.toContain("sk-secret123");
       expect(outcome).not.toContain("医疗预约");
       const parsed = logged.find(
@@ -532,6 +532,40 @@ describe("custom OpenAI-compatible connection", () => {
     }
   });
 
+  it("filters unsafe upstream codes and request ids from provider logs", async () => {
+    setModelFetchForTests(mockFetch);
+    scenario = {
+      kind: "error",
+      status: 400,
+      body: "Bad request",
+      code: "Bad Code / with spaces",
+      requestId: "bad request id",
+    };
+    const logged: unknown[] = [];
+    const errorSpy = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      logged.push(...args);
+    });
+    try {
+      const s = await setupCustom("unsafe-log-fields");
+      expect((await send(s, "Hello")).accepted).toBe(true);
+      await waitUntil(async () =>
+        (await events(s)).some((event) => event.type === "run.finished" && event.status === "failed"),
+      );
+      const parsed = logged.find(
+        (entry): entry is Record<string, unknown> =>
+          typeof entry === "object" &&
+          entry !== null &&
+          (entry as Record<string, unknown>).event === "provider_error",
+      );
+      expect(parsed).toBeDefined();
+      if (!parsed) return;
+      expect(parsed.code).toBeNull();
+      expect(parsed.requestId).toBeNull();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   it("shows a fallback when a spec-only reply fails to render", async () => {
     setModelFetchForTests(mockFetch);
     scenario = {
@@ -539,6 +573,23 @@ describe("custom OpenAI-compatible connection", () => {
       chunks: ["```spec\nnot-json\n```"],
     };
     const s = await setupCustom("invalid-spec-only");
+    expect((await send(s, "Show it with json render")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    const reply = history.messages.at(-1);
+    expect(reply?.text).toContain("Interactive view unavailable");
+    expect(reply?.rich).toBeUndefined();
+  });
+
+  it("shows a fallback for an unclosed spec-only reply", async () => {
+    setModelFetchForTests(mockFetch);
+    scenario = {
+      kind: "text",
+      chunks: ["```spec\n{\"op\":\"add\",\"path\":\"/root\",\"value\":\"card\"}"],
+    };
+    const s = await setupCustom("unclosed-spec-only");
     expect((await send(s, "Show it with json render")).accepted).toBe(true);
     await waitUntil(async () =>
       (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),

@@ -105,6 +105,10 @@ import {
 } from "./models/connections";
 import {
   providerFailureText,
+  safeProviderErrorCode,
+  safeProviderIdentifier,
+  safeProviderRequestId,
+  sanitizeProviderErrorMessage,
   type ProviderErrorDetails,
   type ProviderErrorEvent,
 } from "./models/provider-errors";
@@ -1399,29 +1403,37 @@ export class BotDO extends DurableObject<Env> {
 
   #recordProviderError(botId: string, event: ProviderErrorEvent): void {
     const run = this.#activeRunRow();
+    const status =
+      typeof event.status === "number" && Number.isInteger(event.status) && event.status >= 100 && event.status <= 599
+        ? event.status
+        : null;
     const details: ProviderErrorDetails = {
-      provider: event.provider,
-      model: event.model,
-      status: event.status,
-      code: event.code,
-      message: event.message,
-      requestId: event.requestId,
+      provider: safeProviderIdentifier(event.provider),
+      model: safeProviderIdentifier(event.model),
+      status,
+      code: safeProviderErrorCode(event.code),
+      message: sanitizeProviderErrorMessage(event.message),
+      requestId: safeProviderRequestId(event.requestId),
     };
     if (run) this.#providerErrors.set(run.id, details);
     console.error({
       event: "provider_error",
       timestamp: this.#now(),
-      botId,
-      runId: run?.id ?? null,
-      sessionId: run?.session_id ?? null,
-      provider: event.provider,
-      model: event.model,
-      status: event.status,
-      code: event.code,
-      message: event.message,
-      requestId: event.requestId,
-      connectionKind: event.connectionKind ?? null,
-      connectionId: event.connectionId ?? null,
+      botId: safeProviderIdentifier(botId),
+      runId: run?.id ? safeProviderIdentifier(run.id) : null,
+      sessionId: run?.session_id ? safeProviderIdentifier(run.session_id) : null,
+      provider: details.provider,
+      model: details.model,
+      status: details.status,
+      code: details.code,
+      message: details.message,
+      requestId: details.requestId,
+      connectionKind: event.connectionKind
+        ? safeProviderIdentifier(event.connectionKind)
+        : null,
+      connectionId: event.connectionId
+        ? safeProviderIdentifier(event.connectionId)
+        : null,
     });
   }
 
