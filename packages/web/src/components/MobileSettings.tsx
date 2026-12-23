@@ -1,6 +1,13 @@
 import { type CSSProperties, Fragment, useState } from "react";
 import { useAppState, useAppStore } from "@/lib/AppContext";
-import { CLOUD_CONNECTION_IDS, type AppSettingsPage, type Bot, type BotSettingsPage } from "@/lib/api";
+import {
+  CLOUD_CONNECTION_IDS,
+  machineConnectionStatus,
+  type AppSettingsPage,
+  type AppState,
+  type Bot,
+  type BotSettingsPage,
+} from "@/lib/api";
 import { getActiveBot } from "@/lib/store";
 import { avatarForTheme, getBotTheme, onAccentForTheme } from "@/lib/theme";
 import { notificationPermission } from "@/lib/push";
@@ -116,6 +123,25 @@ export function MobileBotsPanel({
   );
 }
 
+function computersHint(state: Pick<AppState, "machines" | "machinesAvailable">): string | undefined {
+  if (!state.machinesAvailable) return undefined;
+  if (state.machines.length === 0) return "No computers yet";
+  let connected = 0;
+  let disconnected = 0;
+  let checking = 0;
+  for (const machine of state.machines) {
+    const status = machineConnectionStatus(machine);
+    if (status === "connected") connected += 1;
+    else if (status === "disconnected") disconnected += 1;
+    else checking += 1;
+  }
+  const parts: string[] = [];
+  if (connected) parts.push(`${connected} connected`);
+  if (disconnected) parts.push(`${disconnected} not connected`);
+  if (checking) parts.push(`${checking} checking`);
+  return parts.join(" · ");
+}
+
 /** Mobile Settings hub: This bot / All bots scope switch over the same groups as desktop. */
 export function MobileSettingsHub({ scope = "app" }: { scope?: "bot" | "app" }) {
   const state = useAppState();
@@ -145,7 +171,7 @@ export function MobileSettingsHub({ scope = "app" }: { scope?: "bot" | "app" }) 
         ? `${state.connectors.filter((connector) => connector.status === "ready").length} ready`
         : "None yet"
       : undefined,
-    computers: `${state.machines.filter((machine) => machine.online).length} online`,
+    computers: computersHint(state),
     notifications:
       push?.available && push.deviceSubscribed && notificationPermission() === "granted"
         ? "On"

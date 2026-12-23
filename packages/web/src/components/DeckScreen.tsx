@@ -5,7 +5,7 @@ import { sortedSessionsForBot } from "@/lib/api";
 import { getActiveBot, getBotComputers, getPinnedMachine } from "@/lib/store";
 import { getBotTheme, onAccentForTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
-import { botStatus } from "./BotBits";
+import { botStatus, MachineStatus } from "./BotBits";
 import { ChromeIcon, DeckIcon } from "./Art";
 import { Icon } from "./Icon";
 import { BOT_TILE, botArt } from "./MobileBotStrip";
@@ -116,7 +116,7 @@ export function DeckScreen() {
               >
                 <span className="deckRadio" aria-hidden="true" />
                 <span className="grow">{machine.name}</span>
-                <small>{machine.online ? "Online" : "Offline"}</small>
+                <MachineStatus machine={machine} className="deckMachineStatus" />
               </button>
             );
           })}

@@ -275,7 +275,7 @@ describe("computer icons, access and pin placement", () => {
     expect(within(sheet).getAllByText(/All bots \(default\) · Sunny, Pip/).length).toBeGreaterThan(0);
     expect(within(sheet).getByRole("button", { name: "Add computer" })).toBeTruthy();
 
-    await user.click(within(sheet).getByRole("button", { name: /MacBook Pro, Online/ }));
+    await user.click(within(sheet).getByRole("button", { name: /MacBook Pro, Connected/ }));
     sheet = dialog("MacBook Pro");
     expect(within(sheet).getByText("Manage agent access")).toBeTruthy();
     expect(within(sheet).getByText("Local permissions")).toBeTruthy();
@@ -311,7 +311,7 @@ describe("computer icons, access and pin placement", () => {
     const studioCard = Array.from(sheet.querySelectorAll(".connection")).find((element) =>
       element.textContent?.includes("Studio PC"),
     ) as HTMLElement;
-    await user.click(within(studioCard).getByRole("button", { name: /Studio PC, Offline/ }));
+    await user.click(within(studioCard).getByRole("button", { name: /Studio PC, Not connected/ }));
     sheet = dialog("Studio PC");
     expect(within(sheet).getByText("Unavailable to Sunny")).toBeTruthy();
     expect(within(sheet).queryByRole("button", { name: /Machine notes/ })).toBeNull();
@@ -325,7 +325,7 @@ describe("computer icons, access and pin placement", () => {
 
     expect(screen.getByRole("button", { name: "Computer, MacBook Pro" })).toBeTruthy();
     let sheet = openAllComputers(store);
-    await user.click(within(sheet).getByRole("button", { name: /MacBook Pro, Online/ }));
+    await user.click(within(sheet).getByRole("button", { name: /MacBook Pro, Connected/ }));
     sheet = dialog("MacBook Pro");
     await user.click(within(sheet).getByRole("button", { name: /Manage agent access/ }));
     sheet = dialog("Manage agent access");

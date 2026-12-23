@@ -299,6 +299,7 @@ export const API_EVENT_TYPES = [
   "run.finished",
   "run.blocked",
   "connection.status",
+  "machine.status",
   "memory.changed",
   "routine.changed",
   "routine.fired",
@@ -383,6 +384,12 @@ export type ApiEvent =
   | (ApiEventBase & {
       type: "connection.status";
       connection: ApiConnection;
+    })
+  | (ApiEventBase & {
+      type: "machine.status";
+      machineId: string;
+      online: boolean;
+      lastSeen: number | null;
     })
   | (ApiEventBase &
       ApiMemoryReceipt & {

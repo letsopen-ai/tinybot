@@ -3,6 +3,8 @@ import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import {
   cloudIssue,
+  machineConnectionStatus,
+  machineStatusText,
   noneConnected,
   type Bot,
   type CloudConnectionId,
@@ -474,9 +476,9 @@ export function Thread() {
         </div>
       ) : null}
 
-      {pin && !pin.online && !run && !issue ? (
+      {pin && machineConnectionStatus(pin) === "disconnected" && !run && !issue ? (
         <div className="notice">
-          {pin.name} is offline. It stays pinned for {bot.name}.
+          {pin.name}: {machineStatusText(pin)}. It stays pinned for {bot.name}.
         </div>
       ) : null}
     </div>

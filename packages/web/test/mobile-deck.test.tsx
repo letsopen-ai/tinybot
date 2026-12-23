@@ -60,7 +60,11 @@ describe("mobile Deck", () => {
     expect(deck.closest(".mobileFullModal")).toBeTruthy();
     expect(within(deck).getByRole("region", { name: `${bot.name}’s Deck` })).toBeTruthy();
     expect(within(deck).getByRole("region", { name: "Inbox" })).toBeTruthy();
-    expect(within(deck).getByRole("region", { name: "Computers" })).toBeTruthy();
+    const computers = within(deck).getByRole("region", { name: "Computers" });
+    expect(computers).toBeTruthy();
+    expect(within(computers).getByText("Not connected")).toBeTruthy();
+    expect(within(computers).getByText("Last seen 4h ago")).toBeTruthy();
+    expect(within(computers).getAllByText("Connected").length).toBeGreaterThan(0);
     expect(within(deck).getByRole("region", { name: "Chats" })).toBeTruthy();
   });
 

@@ -42,6 +42,7 @@ import {
   type TinybotsEvent,
   canUseMachine,
   cloudIssue,
+  formatMachineLastSeen,
   createApiAdapter,
   createDemoSnapshot,
   withExtraDemoBots,
@@ -405,8 +406,9 @@ function chooseForTask(
       return { error: `${bot.name} can’t access ${machine.name}. Nothing ran.` };
     }
     if (!machine.online) {
+      const seen = formatMachineLastSeen(machine);
       return {
-        error: `${machine.name} is offline. Last seen ${machine.lastSeenHoursAgo ?? 4} hours ago. Nothing ran or queued. Send the request again when it reconnects.`,
+        error: `${machine.name} is not connected.${seen ? ` ${seen}.` : ""} Nothing ran or queued. Send the request again when it reconnects.`,
       };
     }
     const tools = cli ? "AI Agents" : folder ? "Files" : "Screen";
@@ -1343,7 +1345,9 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
       } else if (event.type === "machine.status") {
         setState((draft) => {
           const machine = draft.machines.find((candidate) => candidate.id === event.machineId);
-          if (machine) machine.online = event.online;
+          if (!machine) return;
+          machine.online = event.online;
+          if (event.lastSeen !== undefined) machine.lastSeen = event.lastSeen;
         });
       } else if (event.type === "machine.note.added") {
         setState((draft) => {

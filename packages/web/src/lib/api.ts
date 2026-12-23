@@ -55,7 +55,8 @@ export interface Machine {
   id: string;
   name: string;
   os: MachineOs;
-  online: boolean;
+  /** null/undefined means the live status has not been learned yet. */
+  online?: boolean | null;
   lastSeenHoursAgo?: number;
   lastSeen?: number | null;
   tools: LocalTools;
@@ -381,7 +382,12 @@ export type {
 
 /** Trusted Hub DO events. Controls, receipts and notices derive from these. */
 export type HubEvent =
-  | { type: "machine.status"; machineId: string; online: boolean }
+  | {
+      type: "machine.status";
+      machineId: string;
+      online: boolean;
+      lastSeen?: number | null;
+    }
   | { type: "machine.access"; machineId: string; botAccess: string[] | null }
   | { type: "machine.note.added"; machineId: string; note: MachineNote }
   | { type: "machine.paired"; machine: Machine }
@@ -592,6 +598,7 @@ export function createDemoSnapshot(now: number = Date.now()): AppSnapshot {
       os: "Windows",
       online: false,
       lastSeenHoursAgo: 4,
+      lastSeen: hoursAgo(now, 4),
       tools: { screen: false, folders: true, commands: false, agentCli: false },
       botAccess: null,
       notes: [],
@@ -1106,6 +1113,56 @@ export function modelLabelForBot(
   const issue = cloudIssue(connection);
   if (issue) return statusOf(connection);
   return `${connection.short} · ${connection.model ?? "default model"}`;
+}
+
+export type MachineConnectionStatus = "connected" | "disconnected" | "unknown";
+
+/** Live connection state from the Hub; absent/null means it is not known yet. */
+export function machineConnectionStatus(
+  machine: Pick<Machine, "online"> | null | undefined,
+): MachineConnectionStatus {
+  if (typeof machine?.online !== "boolean") return "unknown";
+  return machine.online ? "connected" : "disconnected";
+}
+
+export function machineStatusLabel(machine: Pick<Machine, "online"> | null | undefined): string {
+  const status = machineConnectionStatus(machine);
+  if (status === "connected") return "Connected";
+  if (status === "disconnected") return "Not connected";
+  return "Checking status";
+}
+
+/** Format the existing lastSeen timestamp; returns null when none is available. */
+export function formatMachineLastSeen(
+  machine: Pick<Machine, "lastSeen" | "lastSeenHoursAgo">,
+  now: number = Date.now(),
+): string | null {
+  const { lastSeen } = machine;
+  if (typeof lastSeen === "number" && Number.isFinite(lastSeen)) {
+    const elapsed = Math.max(0, now - lastSeen);
+    const minutes = Math.floor(elapsed / 60_000);
+    if (minutes < 1) return "Last seen just now";
+    if (minutes < 60) return `Last seen ${minutes}m ago`;
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return `Last seen ${hours}h ago`;
+    const days = Math.floor(hours / 24);
+    return `Last seen ${days}d ago`;
+  }
+  if (typeof machine.lastSeenHoursAgo === "number") {
+    return `Last seen ${machine.lastSeenHoursAgo}h ago`;
+  }
+  return null;
+}
+
+export function machineStatusText(
+  machine: Pick<Machine, "online" | "lastSeen" | "lastSeenHoursAgo">,
+  now: number = Date.now(),
+): string {
+  const status = machineConnectionStatus(machine);
+  if (status === "connected") return "Connected";
+  if (status === "unknown") return "Checking status";
+  const seen = formatMachineLastSeen(machine, now);
+  return seen ? `Not connected · ${seen}` : "Not connected";
 }
 
 export function machineToolSummary(machine: Machine): string {

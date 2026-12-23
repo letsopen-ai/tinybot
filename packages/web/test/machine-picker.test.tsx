@@ -106,7 +106,7 @@ describe("header MachinePicker", () => {
     const items = within(menu).getAllByRole("menuitemradio");
     expect(items[0]?.textContent).toBe("Let Sunny choose");
     expect(items[0]?.getAttribute("aria-checked")).toBe("true");
-    expect(within(menu).getAllByText(/^(Online|Offline)$/).length).toBeGreaterThan(0);
+    expect(within(menu).getAllByText(/^(Connected|Not connected)$/).length).toBeGreaterThan(0);
     expect(within(menu).getByRole("menuitem", { name: "Manage computers" })).toBeTruthy();
 
     await user.click(within(menu).getByRole("menuitemradio", { name: /^MacBook Pro/ }));
@@ -144,7 +144,7 @@ describe("header MachinePicker", () => {
     expect(trigger("Sunny’s pick")).toBeTruthy();
   });
 
-  it("lists allowed computers with online state and opens Manage computers", async () => {
+  it("lists allowed computers with live connection state and opens Manage computers", async () => {
     const { user, store } = setup();
     act(() => store.saveMachineAccess("win", ["pip"]));
 
@@ -156,7 +156,7 @@ describe("header MachinePicker", () => {
     expect(names.some((name) => name?.includes("Studio PC"))).toBe(false);
     expect(
       within(menu).getByRole("menuitemradio", { name: /^MacBook Pro/ }).textContent,
-    ).toContain("Online");
+    ).toContain("Connected");
 
     await user.click(within(menu).getByRole("menuitem", { name: "Manage computers" }));
     expect(screen.getByRole("dialog", { name: "Computers" })).toBeTruthy();
