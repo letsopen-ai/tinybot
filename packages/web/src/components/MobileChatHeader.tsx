@@ -5,9 +5,8 @@ import { sortedSessionsForBot } from "@/lib/api";
 import { avatarForTheme, getBotTheme, onAccentForTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { attachDrag } from "@/lib/gestures";
-import { ChromeIcon } from "./Art";
 import { Icon } from "./Icon";
-import { Sheet } from "./ui/sheet";
+import { JumpToSheet } from "./JumpToSheet";
 import { BOT_TILE, MobileBotStrip } from "./MobileBotStrip";
 import { MobileChatChips } from "./MobileChatChips";
 
@@ -284,51 +283,7 @@ export function MobileChatHeader() {
         ) : null}
       </div>
 
-      <Sheet isOpen={jumpOpen} onOpenChange={setJumpOpen} className="mobileJumpModal">
-        <div className="modalHead">
-          <h2 id="modal-title">Jump to</h2>
-          <button
-            type="button"
-            className="round"
-            aria-label="Close"
-            onClick={() => setJumpOpen(false)}
-          >
-            <Icon name="x" size={19} />
-          </button>
-        </div>
-        <div className="content mh-sheet-content">
-          <button
-            type="button"
-            className="mh-sheet-row"
-            onClick={() => {
-              setJumpOpen(false);
-              store.openBots("overview");
-            }}
-          >
-            <ChromeIcon name="bots" size={36} />
-            <span className="grow">
-              <b>Bots</b>
-              <small>Shared memory &amp; settings</small>
-            </span>
-            <Icon name="right" size={17} />
-          </button>
-          <button
-            type="button"
-            className="mh-sheet-row"
-            onClick={() => {
-              setJumpOpen(false);
-              store.openAppSettings("providers");
-            }}
-          >
-            <ChromeIcon name="settings" size={36} />
-            <span className="grow">
-              <b>Settings</b>
-              <small>Providers &amp; devices</small>
-            </span>
-            <Icon name="right" size={17} />
-          </button>
-        </div>
-      </Sheet>
+      <JumpToSheet isOpen={jumpOpen} onOpenChange={setJumpOpen} />
     </>
   );
 }
