@@ -1,0 +1,215 @@
+#!/usr/bin/env node
+// Headless Chrome DOM/color snapshot checks and optional screenshots for the
+// golden reply cards in both light and dark themes.
+//
+// Usage:
+//   node scripts/check-reply-cards.mjs [--screenshots <dir>] [--update-snapshots]
+// In CI it runs without --screenshots and compares against the committed
+// snapshot baseline at packages/web/test/reply-card-snapshots.json.
+
+import crypto from "node:crypto";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { launchChrome, sleep } from "./rehearsal/cdp.mjs";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const WEB_DIR = path.join(ROOT, "packages", "web");
+const ARGS = process.argv.slice(2);
+const UPDATE = ARGS.includes("--update-snapshots");
+const SCREENSHOTS_DIR = (() => {
+  const index = ARGS.indexOf("--screenshots");
+  if (index === -1) return null;
+  const value = ARGS[index + 1];
+  if (!value) throw new Error("--screenshots needs a directory");
+  return path.resolve(process.cwd(), value);
+})();
+const BASELINE_PATH = path.join(WEB_DIR, "test", "reply-card-snapshots.json");
+
+const FIXTURES = [
+  "card_basic",
+  "stack_layout",
+  "list_card",
+  "metrics_rows",
+  "actions_card",
+  "connector_secret",
+  "plan_report",
+  "chinese_report",
+  "long_content",
+];
+const SCHEMES = ["light", "dark"];
+
+async function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+function pngInfo(buffer) {
+  const signature = "89504e470d0a1a0a";
+  if (buffer.subarray(0, 8).toString("hex") !== signature) {
+    throw new Error("screenshot is not a PNG");
+  }
+  return {
+    width: buffer.readUInt32BE(16),
+    height: buffer.readUInt32BE(20),
+    bytes: buffer.length,
+    sha256: crypto.createHash("sha256").update(buffer).digest("hex"),
+  };
+}
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+async function loadVite() {
+  const requireFromWeb = createRequire(path.join(WEB_DIR, "package.json"));
+  const viteEntry = requireFromWeb.resolve("vite");
+  return import(pathToFileURL(viteEntry).href);
+}
+
+async function main() {
+  const { createServer } = await loadVite();
+  const port = await freePort();
+  const server = await createServer({
+    root: WEB_DIR,
+    configFile: path.join(WEB_DIR, "vite.config.ts"),
+    logLevel: "error",
+    server: { host: "127.0.0.1", port, strictPort: true },
+  });
+  await server.listen();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "tinybots-cards-chrome-"));
+  let chrome;
+  try {
+    chrome = await launchChrome({
+      port: await freePort(),
+      userDataDir,
+      width: 700,
+      height: 1000,
+      disableProxy: true,
+    });
+    const page = await chrome.newPage({ width: 700, height: 1000 });
+    const snapshots = {};
+
+    for (const fixture of FIXTURES) {
+      for (const scheme of SCHEMES) {
+        await page.send(
+          "Emulation.setEmulatedMedia",
+          { features: [{ name: "prefers-color-scheme", value: scheme }] },
+          page.sessionId,
+        );
+        await page.goto(`${baseUrl}/cards-harness.html?card=${fixture}&scheme=${scheme}&demo=1`);
+        await page.waitFor("window.__cardsReady === true", {
+          label: `harness ${fixture} ${scheme}`,
+        });
+        await page.waitFor("document.fonts.status === 'loaded'", {
+          label: `fonts ${fixture} ${scheme}`,
+        });
+        await sleep(150);
+        const snapshot = await page.evaluate(`(() => {
+          const root = document.getElementById('root');
+          const content = document.querySelector('.replyContent');
+          const fallback = document.querySelector('.replyFallback');
+          const card = document.querySelector('.replyCard, .replyStack');
+          const bubble = document.querySelector('.bubble');
+          const structure = Array.from(root.querySelectorAll('*')).map((element) => {
+            const classes = Array.from(element.classList).sort().join('.');
+            return element.tagName.toLowerCase() + (classes ? '.' + classes : '');
+          });
+          const text = root.innerText.replace(/\\s+/g, ' ').trim();
+          const style = card ? getComputedStyle(card) : null;
+          const bubbleStyle = bubble ? getComputedStyle(bubble) : null;
+          const bodyStyle = getComputedStyle(document.body);
+          const rect = card ? card.getBoundingClientRect() : { width: 0 };
+          const bubbleRect = bubble ? bubble.getBoundingClientRect() : { right: 0, left: 0 };
+          return {
+            id: window.__cardInfo?.id ?? null,
+            scheme: window.__cardInfo?.scheme ?? null,
+            hasContent: Boolean(content),
+            hasFallback: Boolean(fallback),
+            text,
+            structure,
+            bodyBackground: bodyStyle.backgroundColor,
+            bubbleBackground: bubbleStyle?.backgroundColor ?? null,
+            cardColor: style?.color ?? null,
+            cardWidth: Math.round(rect.width),
+            viewportWidth: window.innerWidth,
+            horizontalOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+            bubbleWithinViewport: bubbleRect.left >= 0 && bubbleRect.right <= window.innerWidth + 1,
+          };
+        })()`);
+        assert(snapshot.hasContent, `${fixture} ${scheme}: card content did not render`);
+        assert(!snapshot.hasFallback, `${fixture} ${scheme}: unexpected fallback`);
+        assert(snapshot.text.length > 0, `${fixture} ${scheme}: empty text`);
+        assert(!snapshot.horizontalOverflow, `${fixture} ${scheme}: horizontal overflow`);
+        assert(snapshot.bubbleWithinViewport, `${fixture} ${scheme}: bubble exceeds viewport`);
+        const key = `${fixture}-${scheme}`;
+        snapshots[key] = snapshot;
+
+        if (SCREENSHOTS_DIR) {
+          const file = path.join(SCREENSHOTS_DIR, `${key}.png`);
+          await page.screenshot(file);
+          const info = pngInfo(fs.readFileSync(file));
+          assert(info.width === 700 && info.height === 1000, `${key}: unexpected PNG size`);
+          assert(info.bytes > 4000, `${key}: screenshot looks blank`);
+        }
+      }
+    }
+
+    // Verify light and dark actually produce different theme colors.
+    for (const fixture of FIXTURES) {
+      const light = snapshots[`${fixture}-light`];
+      const dark = snapshots[`${fixture}-dark`];
+      assert(
+        light.bodyBackground !== dark.bodyBackground,
+        `${fixture}: light and dark body backgrounds are identical`,
+      );
+      assert(
+        light.bubbleBackground !== dark.bubbleBackground,
+        `${fixture}: light and dark bubble backgrounds are identical`,
+      );
+    }
+
+    if (UPDATE) {
+      fs.writeFileSync(BASELINE_PATH, `${JSON.stringify(snapshots, null, 2)}\n`);
+      console.log(`[cards] updated ${path.relative(ROOT, BASELINE_PATH)}`);
+    } else {
+      assert(fs.existsSync(BASELINE_PATH), "missing snapshot baseline; run with --update-snapshots");
+      const expected = JSON.parse(fs.readFileSync(BASELINE_PATH, "utf8"));
+      const actualKeys = Object.keys(snapshots).sort();
+      const expectedKeys = Object.keys(expected).sort();
+      assert(
+        JSON.stringify(actualKeys) === JSON.stringify(expectedKeys),
+        `snapshot keys changed: expected ${expectedKeys.join(", ")}, got ${actualKeys.join(", ")}`,
+      );
+      for (const key of actualKeys) {
+        assert(
+          JSON.stringify(snapshots[key]) === JSON.stringify(expected[key]),
+          `${key} snapshot differs from baseline; run with --update-snapshots if intentional`,
+        );
+      }
+      console.log(`[cards] ${actualKeys.length} headless Chrome snapshots match the baseline`);
+    }
+    if (SCREENSHOTS_DIR) {
+      console.log(`[cards] screenshots written to ${SCREENSHOTS_DIR}`);
+    }
+  } finally {
+    await chrome?.close();
+    await server.close();
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+  }
+}
+
+main().catch((error) => {
+  console.error(`[cards] FAILED: ${error.message}`);
+  process.exitCode = 1;
+});

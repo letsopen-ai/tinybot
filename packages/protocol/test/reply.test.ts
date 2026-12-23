@@ -313,8 +313,28 @@ describe("lenient reply tree repair", () => {
     expect(validateReplyPayload(payload).ok).toBe(false);
     const repaired = validateReplyPayload(payload, { repair: true });
     expect(repaired.ok).toBe(false);
-    if (!repaired.ok) expect(repaired.reason).toContain("not reachable");
-    // The unsupported leaf root must fail rather than silently dropping the orphan.
+    if (!repaired.ok) expect(repaired.reason).toContain("root must be a Card or Stack");
+    // Leaf roots are not valid containers; the orphan must never be attached.
+  });
+
+  it("rejects children on leaf components even under a valid Card root", () => {
+    for (const leaf of [
+      { type: "Text", props: { text: "Leaf" }, children: ["child"] },
+      { type: "Badge", props: { label: "Leaf" }, children: ["child"] },
+      { type: "List", props: { items: ["One"] }, children: ["child"] },
+    ]) {
+      const payload = {
+        root: "card",
+        elements: {
+          card: { type: "Card", props: {}, children: ["leaf"] },
+          leaf,
+          child: { type: "Text", props: { text: "Child" }, children: [] },
+        },
+      };
+      const result = validateReplyPayload(payload, { repair: true });
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.reason).toContain("leaf component");
+    }
   });
 
   it("still attaches orphans to a Stack root that renders children", () => {

@@ -45,6 +45,9 @@ jobs:
       - name: Run unit tests (including protocol test vectors)
         run: pnpm run test
 
+      - name: Check reply cards in headless Chrome (light and dark snapshots)
+        run: pnpm run test:cards
+
       - name: Build workspaces (including @tinybots/web and @tinybots/cloud with cf build)
         run: pnpm run build
 

@@ -29,7 +29,9 @@
     "notices:check": "node scripts/notices.mjs --check",
     "test:scripts": "node --test scripts/test/*.test.mjs",
     "cua-followup": "node scripts/cua-driver-followup.mjs",
-    "rehearse": "node scripts/rehearse.mjs"
+    "rehearse": "node scripts/rehearse.mjs",
+    "test:cards": "node scripts/check-reply-cards.mjs",
+    "eval:cards": "node scripts/eval-reply-cards.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.13.1",

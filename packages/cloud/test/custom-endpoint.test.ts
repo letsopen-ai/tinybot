@@ -353,7 +353,7 @@ describe("custom OpenAI-compatible connection", () => {
   it("holds back a spec block while streaming and keeps text before and after a tool call", async () => {
     setModelFetchForTests(mockFetch);
     const spec = [
-      "Here is the card.",
+      "Here is the card (a real ```spec block, not a bare ``` one).",
       "```spec",
       '{"op":"add","path":"/root","value":"card"}',
       '{"op":"add","path":"/elements/card","value":{"type":"Card","props":{"title":"Flight"},"children":["text"]}}',
@@ -378,12 +378,15 @@ describe("custom OpenAI-compatible connection", () => {
       .filter((event): event is Extract<ApiEvent, { type: "run.delta" }> => event.type === "run.delta")
       .map((event) => event.text)
       .join("");
-    expect(deltaText).toContain("Here is the card.");
+    expect(deltaText).toContain("Here is the card (a real ```spec block, not a bare ``` one).");
     expect(deltaText).toContain("Done.");
-    expect(deltaText).not.toContain("```spec");
+    expect(deltaText).not.toContain('{"op":"add","path":"/root"');
+    expect(deltaText).not.toMatch(/```spec\n/);
     socket.close();
     const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
-    expect(history.messages.at(-1)?.text).toBe("Here is the card.\n\nDone.");
+    expect(history.messages.at(-1)?.text).toBe(
+      "Here is the card (a real ```spec block, not a bare ``` one).\n\nDone.",
+    );
     expect(history.messages.at(-1)?.rich).toBeDefined();
     expect(history.lastSeq).toBeGreaterThan(0);
     const stored = await events(s);
