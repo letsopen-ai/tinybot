@@ -23,10 +23,6 @@ function sidebar(): HTMLElement {
   return screen.getByRole("complementary", { name: "Bots and sessions" });
 }
 
-function workspaceTabs(): HTMLElement {
-  return screen.getByRole("navigation", { name: "Workspace" });
-}
-
 function dialog(name: string | RegExp): HTMLElement {
   return screen.getByRole("dialog", { name });
 }
@@ -119,28 +115,16 @@ describe("App settings panel", () => {
     expect(within(aside).getByRole("button", { name: "Bots" })).toBeTruthy();
     expect(within(aside).getByRole("button", { name: "App settings" })).toBeTruthy();
 
-    const tabs = workspaceTabs();
-    expect(within(tabs).getAllByRole("button").map((tab) => tab.textContent)).toEqual([
-      "Chat",
-      "Bots",
-      "Settings",
-    ]);
-    expect(within(tabs).queryByRole("button", { name: /Model|Memory|Computers/ })).toBeNull();
-    expect(within(tabs).getByRole("button", { name: "Bots" }).querySelector("img")?.getAttribute("src")).toContain(
-      "/assets/icons/chrome-",
-    );
-
-    // Bots opens the accordion panel; Settings opens App settings; Chat returns.
+    // Bots opens the accordion panel; App settings opens the settings panel.
     await user.click(within(aside).getByRole("button", { name: "Bots" }));
     let panel = await screen.findByRole("dialog", { name: "Bots" });
     expect(within(panel).getByRole("button", { name: /Shared memory/ })).toBeTruthy();
     await user.click(within(panel).getByRole("button", { name: "Close" }));
 
-    await user.click(within(workspaceTabs()).getByRole("button", { name: "Settings" }));
+    await user.click(within(aside).getByRole("button", { name: "App settings" }));
     panel = await screen.findByRole("dialog", { name: "AI providers" });
     expect(within(panel).getByRole("navigation", { name: "App settings" })).toBeTruthy();
     await user.click(within(panel).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(within(workspaceTabs()).getByRole("button", { name: "Chat" })).toBeTruthy();
   });
 });

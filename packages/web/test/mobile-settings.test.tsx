@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "../src/App";
 import { createAppStore, type AppStore } from "../src/lib/store";
@@ -118,6 +118,33 @@ describe("mobile Settings screen", () => {
     expect(await screen.findByRole("dialog", { name: "Computers" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Back" }));
     expect(await screen.findByRole("dialog", { name: "Settings" })).toBeTruthy();
+  });
+});
+
+describe("mobile nested screens", () => {
+  it("keep the full-screen chrome for screens opened from a hub", async () => {
+    const { user, store } = setup();
+    await jumpTo(user, /^Settings/);
+    await screen.findByRole("dialog", { name: "Settings" });
+    act(() => {
+      store.openScreen({ name: "appSettings", page: "computers" });
+      store.openScreen({ name: "machine", machineId: "mbp" });
+    });
+    const detail = await screen.findByRole("dialog", { name: "MacBook Pro" });
+    expect(detail.closest(".mobileFullModal")).toBeTruthy();
+    expect(within(detail).getByRole("button", { name: "Back" })).toBeTruthy();
+    expect(within(detail).queryByRole("button", { name: "Close" })).toBeNull();
+    await user.click(within(detail).getByRole("button", { name: "Back" }));
+    const computers = await screen.findByRole("dialog", { name: "Computers" });
+    expect(computers.closest(".mobileFullModal")).toBeTruthy();
+  });
+
+  it("leaves unrelated sheets as bottom sheets", async () => {
+    const { store } = setup();
+    act(() => store.openScreen({ name: "machine", machineId: "mbp" }));
+    const detail = await screen.findByRole("dialog", { name: "MacBook Pro" });
+    expect(detail.closest(".mobileFullModal")).toBeNull();
+    expect(within(detail).getByRole("button", { name: "Close" })).toBeTruthy();
   });
 });
 

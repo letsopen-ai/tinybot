@@ -8,7 +8,6 @@ import { MOBILE_QUERY, useMediaQuery } from "@/lib/useMediaQuery";
 import { Sidebar } from "@/components/Sidebar";
 import { Thread } from "@/components/Thread";
 import { Composer } from "@/components/Composer";
-import { MobileTabs } from "@/components/MobileTabs";
 import { ModalHost } from "@/components/ModalHost";
 import { BootScreen, OnboardingScreen, PasskeyOffer, SignInPage } from "@/components/LiveScreens";
 
@@ -137,7 +136,6 @@ function AppView() {
           <Thread />
           <footer>
             <Composer />
-            {isMobile ? null : <MobileTabs />}
           </footer>
         </main>
       </div>

@@ -353,7 +353,7 @@ describe("desktop shell", () => {
     mockViewport(false);
     setup();
     expect(screen.queryByRole("button", { name: /chat header/i })).toBeNull();
-    expect(screen.getByRole("navigation", { name: "Workspace" })).toBeTruthy();
+    expect(screen.getByRole("complementary", { name: "Bots and sessions" })).toBeTruthy();
     vi.restoreAllMocks();
   });
 });

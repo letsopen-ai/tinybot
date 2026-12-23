@@ -94,7 +94,7 @@ async function openAppPage(
 }
 
 async function waitReady(): Promise<void> {
-  await screen.findByRole("button", { name: /Settings/ });
+  await screen.findByRole("button", { name: "App settings" });
 }
 
 function stubClipboard() {

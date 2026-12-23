@@ -2197,24 +2197,6 @@ input[type="checkbox"] {
     width: 40px;
     height: 40px;
   }
-  nav.mobileTabs {
-    display: flex;
-    align-items: center;
-    margin-top: 10px;
-    justify-content: space-around;
-    gap: 4px;
-  }
-  nav.mobileTabs button {
-    height: 45px;
-    flex-direction: column;
-    gap: 3px;
-    font-size: 10.5px;
-    padding: 0 14px;
-    border-radius: 16px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
   .modalOverlay {
     align-items: flex-end;
     padding: 0;
@@ -2293,9 +2275,6 @@ input[type="checkbox"] {
   .tabs button {
     padding: 0 6px;
     font-size: 11px;
-  }
-  nav.mobileTabs button {
-    padding: 0 9px;
   }
   .flight {
     padding: 13px 10px;
@@ -5506,11 +5485,6 @@ ol.mdList {
 .sideBottomLink .chromeIcon {
   width: 30px;
   height: 30px;
-}
-nav.mobileTabs button .chromeIcon {
-  width: 18px;
-  height: 18px;
-  border-radius: 6px;
 }
 
 /* ------------------------------------------------------------------

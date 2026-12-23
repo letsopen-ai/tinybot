@@ -92,7 +92,7 @@ function approval(overrides: Partial<ApiApproval> = {}): ApiApproval {
 }
 
 async function waitReady(store: AppStore): Promise<void> {
-  await screen.findByRole("button", { name: /Settings/ });
+  await screen.findByRole("button", { name: "App settings" });
   await waitFor(() => expect(store.getState().sessions[0]?.loaded).toBe(true));
 }
 

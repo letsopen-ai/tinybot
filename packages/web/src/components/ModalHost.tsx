@@ -11,7 +11,11 @@ import {
   ManageAccessScreen,
   PairScreen,
 } from "./screens/ComputersScreens";
-import { ChatGptSignInScreen, CloudScreen, CustomReplaceScreen } from "./screens/SettingsScreens";
+import {
+  ChatGptSignInScreen,
+  CloudScreen,
+  CustomReplaceScreen,
+} from "./screens/SettingsScreens";
 import { CreateBotScreen, DevicesScreen, SessionScreen } from "./LiveScreens";
 import { ConnectorDetailScreen } from "./ConnectorScreens";
 import { RoutineEditScreen } from "./screens/RoutinesScreens";
@@ -140,6 +144,11 @@ function bodyForScreen(screen: Screen) {
   }
 }
 
+/** Screens that own the full-screen mobile chrome (hubs and pages, not sheets). */
+function isFullScreenRoot(screen: Screen): boolean {
+  return screen.name === "appSettings" || (screen.name === "bots" && "view" in screen);
+}
+
 export function ModalHost() {
   const state = useAppState();
   const store = useAppStore();
@@ -150,10 +159,13 @@ export function ModalHost() {
   const isCloudDetail =
     screen.name === "cloud" || screen.name === "chatgptSignIn" || screen.name === "customReplace";
   const isLineup = screen.name === "createBot";
-  const isSettingsPanel =
-    screen.name === "appSettings" || (screen.name === "bots" && "view" in screen);
+  const isSettingsPanel = isFullScreenRoot(screen);
 
-  const isMobileFull = isMobile && isSettingsPanel;
+  // Once a full-screen hub/page is in the stack on mobile, everything above it
+  // (machine detail, connector detail, provider forms...) keeps the same
+  // full-screen chrome so it does not flip back to a sheet mid-flow.
+  const isMobileFull = isMobile && state.modalStack.some(isFullScreenRoot);
+  const useMobileBody = isMobile && isSettingsPanel;
   const isHub =
     screen.name === "appSettings"
       ? Boolean(screen.hub)
@@ -168,7 +180,7 @@ export function ModalHost() {
       className={cn(
         isCloudDetail && "cloudDetail",
         isLineup && "lineupModal",
-        isSettingsPanel && !isMobileFull && "settingsPanelModal",
+        isSettingsPanel && !isMobile && "settingsPanelModal",
         isMobileFull && "mobileFullModal",
       )}
     >
@@ -211,7 +223,7 @@ export function ModalHost() {
         </div>
       )}
       <div className={cn("content", isMobileFull && "mobileFullContent")}>
-        {isMobileFull ? mobileBodyForScreen(screen) : bodyForScreen(screen)}
+        {useMobileBody ? mobileBodyForScreen(screen) : bodyForScreen(screen)}
       </div>
     </Sheet>
   );
