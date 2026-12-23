@@ -1330,21 +1330,38 @@ export class ConnectorRuntime {
     }
   }
 
-  /** On Bot startup, wake parked tools whose approval the Hub already answered. */
-  async reconcileParkedApprovals(): Promise<void> {
+  /**
+   * On Bot startup, wake parked tools whose approval the Hub already answered.
+   * Returns true when a transient Hub error left rows to retry later. Rows are
+   * deleted only when the run is locally terminal or the Hub positively says
+   * the approval is gone/settled; a read error must never strand the run.
+   */
+  async reconcileParkedApprovals(): Promise<boolean> {
     const rows = this.deps.sql
       .exec<ParkedApprovalRow>(
         "SELECT * FROM connector_parked_approvals ORDER BY created_at ASC",
       )
       .toArray();
+    let retry = false;
     for (const row of rows) {
       const run = this.deps.sql
         .exec<{ status: string }>("SELECT status FROM bot_runs WHERE id = ?", row.run_id)
         .toArray()[0];
       const runActive =
         run?.status === "running" || run?.status === "paused" || run?.status === "stopping";
-      const approval = await this.hub.getApproval(row.approval_id).catch(() => null);
-      if (!runActive || !approval) {
+      if (!runActive) {
+        this.#forgetParkedApproval(row.approval_id);
+        this.deps.clearParkedTool(row.run_id, row.call_id);
+        continue;
+      }
+      let approval: ApprovalRecord | null;
+      try {
+        approval = await this.hub.getApproval(row.approval_id);
+      } catch {
+        retry = true;
+        continue;
+      }
+      if (!approval) {
         this.#forgetParkedApproval(row.approval_id);
         this.deps.clearParkedTool(row.run_id, row.call_id);
         continue;
@@ -1354,7 +1371,9 @@ export class ConnectorRuntime {
         approval.decision
       ) {
         const outcome = await this.wakeApproval(row.approval_id, approval.decision);
-        if (outcome !== "failed") {
+        if (outcome === "failed" || outcome === "missing") {
+          retry = true;
+        } else {
           this.deps.appendApprovalEvent("resolved", toApiApproval(approval));
         }
         continue;
@@ -1364,6 +1383,7 @@ export class ConnectorRuntime {
         this.deps.clearParkedTool(row.run_id, row.call_id);
       }
     }
+    return retry;
   }
 
   async #cancelTool(

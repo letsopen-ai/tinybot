@@ -267,8 +267,12 @@ Bot settings and memories remain shared: memory writes go through the Hub's
 transactional save/replace path, and memory receipts are written back to the
 chat whose run made the change. The Hub checks the daily hard stop against
 committed usage plus atomic in-flight run reservations, so parallel chats
-cannot both pass the same remaining budget. Terminal or crashed runs prune
-their parked tool and connector-approval rows at finish and on startup.
+cannot both pass the same remaining budget: admission reserves an estimate of
+the remaining budget and each run's ceiling check replaces it with actual usage
+until finish/stop/error/crash settles or releases it. Terminal or crashed runs
+prune their parked tool and connector-approval rows and usage reservations at
+finish and on startup, and a transient Hub approval read keeps parked rows for
+retry instead of dropping them.
 Scheduled routine starts still wait until no chat is running. The registry is
 typed and
 ships `current_time`, `memory_save` and `memory_forget` (the memory tools are

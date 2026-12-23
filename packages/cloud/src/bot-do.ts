@@ -210,6 +210,7 @@ interface RunRow extends Record<string, SqlStorageValue> {
   routine_scheduled_for: number | null;
   usage_recorded: number;
   usage_record_json: string | null;
+  usage_per_conversation: number;
   retrying: number;
   limit_reason: string | null;
 }
@@ -499,6 +500,7 @@ export class BotDO extends DurableObject<Env> {
   readonly #recoveryBlockedReasons = new Map<string, string>();
   #sendLock: Promise<void> = Promise.resolve();
   readonly #sessionPromises = new Map<string, Promise<PiSession>>();
+  #approvalReconcileTimer: ReturnType<typeof setTimeout> | null = null;
 
   readonly pi: PiHarness;
   readonly lifecycle: Lifecycle<Env>;
@@ -717,8 +719,17 @@ export class BotDO extends DurableObject<Env> {
       this.#started = true;
       await this.#recoverActiveRun();
       await this.#resumeAsyncJobs().catch(() => undefined);
-      await this.#connectors.reconcileParkedApprovals().catch(() => undefined);
+      const reconcileRetry = await this.#connectors
+        .reconcileParkedApprovals()
+        .catch(() => true);
+      if (reconcileRetry) this.#scheduleApprovalReconcile();
       await this.#sweepUnrecordedUsage();
+      await this.#hub()
+        .pruneUsageReservations({
+          botId: this.botId,
+          activeRunIds: this.#activeRunRows().map((run) => run.id),
+        })
+        .catch(() => undefined);
       await this.#broker
         .clearStaleUsage(activeRuns.map((run) => run.id))
         .catch(() => undefined);
@@ -765,6 +776,7 @@ export class BotDO extends DurableObject<Env> {
         started_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
         usage_before_json TEXT NOT NULL DEFAULT '{}',
+        usage_per_conversation INTEGER NOT NULL DEFAULT 0,
         connection_id TEXT NOT NULL,
         connection_kind TEXT NOT NULL,
         model_id TEXT NOT NULL,
@@ -889,6 +901,7 @@ export class BotDO extends DurableObject<Env> {
       "ALTER TABLE bot_runs ADD COLUMN usage_record_json TEXT",
       "ALTER TABLE bot_runs ADD COLUMN retrying INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE bot_runs ADD COLUMN limit_reason TEXT",
+      "ALTER TABLE bot_runs ADD COLUMN usage_per_conversation INTEGER NOT NULL DEFAULT 0",
     ]) {
       try {
         this.ctx.storage.sql.exec(statement);
@@ -1177,16 +1190,106 @@ export class BotDO extends DurableObject<Env> {
     }
   }
 
+  #scheduleApprovalReconcile(attempt = 0): void {
+    if (this.#approvalReconcileTimer !== null) return;
+    const delays = [100, 500, 2_000, 5_000, 15_000, 30_000];
+    const delay = delays[Math.min(attempt, delays.length - 1)]!;
+    this.#approvalReconcileTimer = setTimeout(() => {
+      this.#approvalReconcileTimer = null;
+      void (async () => {
+        const retry = await this.#connectors
+          .reconcileParkedApprovals()
+          .catch(() => true);
+        if (retry) this.#scheduleApprovalReconcile(attempt + 1);
+      })();
+    }, delay);
+  }
+
+  /**
+   * Pre-existing active runs from before per-chat runs may lack an
+   * operation_id, carry a bot-wide usage_before snapshot, or have an unset
+   * conversation extension selection. Normalize those rows in place.
+   */
+  async #migrateActiveRunRow(run: RunRow): Promise<void> {
+    if (!run.operation_id) {
+      const session = this.ctx.storage.sql
+        .exec<SessionRow>("SELECT * FROM bot_sessions WHERE hub_id = ?", run.session_id)
+        .toArray()[0];
+      if (session) {
+        this.ctx.storage.sql.exec(
+          "UPDATE bot_runs SET operation_id = ? WHERE id = ?",
+          session.pi_id,
+          run.id,
+        );
+        run.operation_id = session.pi_id;
+      }
+    }
+    if (run.usage_per_conversation === 1) return;
+    try {
+      // Old single-run rows stored a bot-wide usage snapshot. At most one run
+      // was active then, so other conversations' usage is global minus this
+      // conversation; subtract it to get this conversation's starting point.
+      const global = await this.#sumUsage();
+      const conversation = run.operation_id
+        ? await this.#sumUsage(run.operation_id)
+        : { input: 0, output: 0, cacheRead: 0, costTotal: 0, providerCostTotal: 0 };
+      const old = parseUsageTotals(run.usage_before_json);
+      const other = {
+        input: Math.max(0, global.input - conversation.input),
+        output: Math.max(0, global.output - conversation.output),
+        cacheRead: Math.max(0, global.cacheRead - conversation.cacheRead),
+        costTotal: Math.max(0, global.costTotal - conversation.costTotal),
+        providerCostTotal: Math.max(0, global.providerCostTotal - conversation.providerCostTotal),
+      };
+      const migrated: UsageTotals = {
+        input: Math.max(0, old.input - other.input),
+        output: Math.max(0, old.output - other.output),
+        cacheRead: Math.max(0, old.cacheRead - other.cacheRead),
+        costTotal: Math.max(0, old.costTotal - other.costTotal),
+        providerCostTotal: Math.max(0, old.providerCostTotal - other.providerCostTotal),
+      };
+      const json = JSON.stringify(migrated);
+      this.ctx.storage.sql.exec(
+        "UPDATE bot_runs SET usage_before_json = ?, usage_per_conversation = 1 WHERE id = ?",
+        json,
+        run.id,
+      );
+      run.usage_before_json = json;
+      run.usage_per_conversation = 1;
+    } catch {
+      // Keep the legacy row for the next recovery attempt.
+    }
+  }
+
+  async #migrateRecoveredConversation(run: RunRow, piSession: PiSession): Promise<void> {
+    try {
+      const selected = [
+        this.#tools.extension,
+        this.#registry.snapshot().extension(brokerExtensionName(run.id)),
+        this.#registry.snapshot().extension(connectorExtensionName(run.id)),
+      ].filter((extension): extension is Extension => extension !== undefined);
+      if (selected.length === 0) return;
+      const conversation = await this.pi.conversation(piSession.id);
+      if (!conversation) return;
+      await conversation.configure({ extensions: selected }, BACKGROUND_CONTEXT);
+    } catch {
+      // The default extension selection still covers legacy conversations;
+      // the next run's configure retries this migration.
+    }
+  }
+
   async #recoverActiveRun(): Promise<void> {
     if (this.#recovered) return;
     this.#recovered = true;
     for (const run of this.#activeRunRows()) {
       if (this.#loops.has(run.id)) continue;
+      await this.#migrateActiveRunRow(run);
       const blockedReason = this.#recoveryBlockedReasons.get(run.id);
       if (blockedReason) {
         await this.#finalizeRun(run.id, { status: "unanswered", reason: blockedReason });
         await this.#broker.endRun(run.id).catch(() => undefined);
-        await this.#settleRunAsyncJobs(run.id).catch(() => undefined);
+        await this.#cancelRemainingAsyncJobs(run.id).catch(() => undefined);
+        await this.#hub().releaseUsageReservation(run.id).catch(() => undefined);
         this.#connectors.endRun(run.id);
         this.#uninstallRunExtensions(run.id);
         this.#forgetRunCaches(run.id);
@@ -1199,13 +1302,15 @@ export class BotDO extends DurableObject<Env> {
           reason: "The run was interrupted and could not be resumed.",
         });
         await this.#broker.endRun(run.id).catch(() => undefined);
-        await this.#settleRunAsyncJobs(run.id).catch(() => undefined);
+        await this.#cancelRemainingAsyncJobs(run.id).catch(() => undefined);
+        await this.#hub().releaseUsageReservation(run.id).catch(() => undefined);
         this.#connectors.endRun(run.id);
         this.#uninstallRunExtensions(run.id);
         this.#forgetRunCaches(run.id);
         continue;
       }
       await this.#prepareBrokerForRun(run);
+      await this.#migrateRecoveredConversation(run, piSession);
       this.#trackRun(run, piSession);
     }
   }
@@ -1342,6 +1447,7 @@ export class BotDO extends DurableObject<Env> {
       this.ctx.storage.sql.exec("DELETE FROM bot_parked_tools WHERE run_id = ?", run.id);
       this.ctx.storage.sql.exec("DELETE FROM connector_parked_approvals WHERE run_id = ?", run.id);
       this.ctx.storage.sql.exec("DELETE FROM bot_async_jobs WHERE run_id = ?", run.id);
+      await this.#hub().releaseUsageReservation(run.id).catch(() => undefined);
     }
     this.#runArtifacts.clearSession(sessionId);
   }
@@ -3836,8 +3942,11 @@ export class BotDO extends DurableObject<Env> {
       return { accepted: false, blocked: blockedResult("invalid_request"), draft: input.text };
     }
 
-    const dailyStatus = await hub.checkDailyLimitCapacity().catch(() => null);
-    if (dailyStatus?.hardStop && !dailyStatus.allowed) {
+    const runId = `run_${crypto.randomUUID()}`;
+    const admission = await hub
+      .admitDailyUsage({ runId, botId: input.botId, now: this.#now() })
+      .catch(() => null);
+    if (admission?.hardStop && !admission.allowed) {
       const blocked = blockedResult("daily_limit");
       this.#appendEvent("run.blocked", { sessionId: input.sessionId, blocked });
       return { accepted: false, blocked, draft: input.text };
@@ -3845,88 +3954,109 @@ export class BotDO extends DurableObject<Env> {
 
     const checked = await this.#checkAndConfigure(bot);
     if (!checked.ok) {
+      await hub.releaseUsageReservation(runId).catch(() => undefined);
       this.#appendEvent("run.blocked", { sessionId: input.sessionId, blocked: checked.blocked });
       return { accepted: false, blocked: checked.blocked, draft: input.text };
     }
 
-    let sessionTitle = session.title;
-    if (sessionTitle === "New chat") {
-      const title = text.replace(/\s+/g, " ").trim().slice(0, 60);
-      if (title) {
-        await hub.updateSessionTitle(input.sessionId, title);
-        this.ctx.storage.sql.exec(
-          "UPDATE bot_sessions SET title = ? WHERE hub_id = ?",
-          title,
-          input.sessionId,
-        );
-        sessionTitle = title;
+    let piSession: PiSession;
+    let configured: { modelToolNames: string[]; contextNote: string | null };
+    let machines: Array<{ id: string }> = [];
+    let userMessage: ApiMessage;
+    let run: RunRow;
+    try {
+      let sessionTitle = session.title;
+      if (sessionTitle === "New chat") {
+        const title = text.replace(/\s+/g, " ").trim().slice(0, 60);
+        if (title) {
+          await hub.updateSessionTitle(input.sessionId, title);
+          this.ctx.storage.sql.exec(
+            "UPDATE bot_sessions SET title = ? WHERE hub_id = ?",
+            title,
+            input.sessionId,
+          );
+          sessionTitle = title;
+        }
       }
-    }
 
-    const timeZone = normalizedTimeZone(input.timeZone);
-    const piSession = await this.#ensureSession(input.sessionId, sessionTitle);
-    const runId = `run_${crypto.randomUUID()}`;
-    if (meta.routine) {
-      this.ctx.storage.sql.exec(
-        `INSERT INTO bot_routine_occurrences
-           (occurrence_key, routine_id, scheduled_for, run_id, created_at)
-         VALUES (?, ?, ?, ?, ?)`,
-        meta.routine.occurrenceKey,
-        meta.routine.id,
-        meta.routine.scheduledFor,
+      const timeZone = normalizedTimeZone(input.timeZone);
+      piSession = await this.#ensureSession(input.sessionId, sessionTitle);
+      machines = await hub.listMachinesForBot(input.botId);
+      configured = await this.#configureSession(
+        piSession,
+        bot,
+        checked.modelRef,
+        timeZone,
+        text,
         runId,
-        this.#now(),
+        input.sessionId,
+        meta.origin,
+        meta.routine?.name,
       );
+      if (meta.routine) {
+        this.ctx.storage.sql.exec(
+          `INSERT INTO bot_routine_occurrences
+             (occurrence_key, routine_id, scheduled_for, run_id, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
+          meta.routine.occurrenceKey,
+          meta.routine.id,
+          meta.routine.scheduledFor,
+          runId,
+          this.#now(),
+        );
+      }
+      userMessage = this.#insertMessage({
+        id: input.clientId,
+        sessionId: input.sessionId,
+        role: "user",
+        text,
+        runId,
+      });
+      this.#appendEvent("session.message", { sessionId: input.sessionId, message: userMessage });
+
+      const usageBefore = await this.#sumUsage(piSession.id);
+      const startedAt = this.#now();
+      this.ctx.storage.sql.exec(
+        `INSERT INTO bot_runs
+           (id, bot_id, session_id, session_title, operation_id, status, paused,
+            started_at, updated_at, usage_before_json, usage_per_conversation,
+            connection_id, connection_kind, model_id, timezone, origin, routine_id,
+            routine_occurrence_key, routine_scheduled_for)
+         VALUES (?, ?, ?, ?, ?, 'running', 0, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        runId,
+        input.botId,
+        input.sessionId,
+        sessionTitle,
+        piSession.id,
+        startedAt,
+        startedAt,
+        JSON.stringify(usageBefore),
+        checked.connectionId,
+        checked.connectionKind,
+        checked.modelId,
+        timeZone,
+        meta.origin,
+        meta.routine?.id ?? null,
+        meta.routine?.occurrenceKey ?? null,
+        meta.routine?.scheduledFor ?? null,
+      );
+      run = this.#runRow(runId)!;
+    } catch (error) {
+      // A failure while configuring the run must not leak this run's Pi
+      // extensions, prepared broker/connector state or daily reservation.
+      await hub.releaseUsageReservation(runId).catch(() => undefined);
+      this.#uninstallRunExtensions(runId);
+      await this.#broker.endRun(runId).catch(() => undefined);
+      this.#connectors.endRun(runId);
+      if (meta.routine) {
+        this.ctx.storage.sql.exec(
+          "DELETE FROM bot_routine_occurrences WHERE occurrence_key = ?",
+          meta.routine.occurrenceKey,
+        );
+      }
+      throw error;
     }
-    const userMessage = this.#insertMessage({
-      id: input.clientId,
-      sessionId: input.sessionId,
-      role: "user",
-      text,
-      runId,
-    });
-    this.#appendEvent("session.message", { sessionId: input.sessionId, message: userMessage });
-
-    const machines = await hub.listMachinesForBot(input.botId);
-    const configured = await this.#configureSession(
-      piSession,
-      bot,
-      checked.modelRef,
-      timeZone,
-      text,
-      runId,
-      input.sessionId,
-      meta.origin,
-      meta.routine?.name,
-    );
     const modelToolNames = configured.modelToolNames;
-
-    const usageBefore = await this.#sumUsage(piSession.id);
-    const startedAt = this.#now();
-    this.ctx.storage.sql.exec(
-      `INSERT INTO bot_runs
-         (id, bot_id, session_id, session_title, operation_id, status, paused,
-          started_at, updated_at, usage_before_json, connection_id, connection_kind,
-          model_id, timezone, origin, routine_id, routine_occurrence_key,
-          routine_scheduled_for)
-       VALUES (?, ?, ?, ?, ?, 'running', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      runId,
-      input.botId,
-      input.sessionId,
-      sessionTitle,
-      piSession.id,
-      startedAt,
-      startedAt,
-      JSON.stringify(usageBefore),
-      checked.connectionId,
-      checked.connectionKind,
-      checked.modelId,
-      timeZone,
-      meta.origin,
-      meta.routine?.id ?? null,
-      meta.routine?.occurrenceKey ?? null,
-      meta.routine?.scheduledFor ?? null,
-    );
     try {
       const token = await hub.issueRunToken({
         runId,
@@ -3940,7 +4070,6 @@ export class BotDO extends DurableObject<Env> {
       // A run may still chat; tools will fail closed without a token.
     }
 
-    const run = this.#runRow(runId)!;
     const usageSettings = await hub.getUsageSettings().catch(() => null);
     if (usageSettings) {
       this.#runCaps.set(
@@ -3986,6 +4115,7 @@ export class BotDO extends DurableObject<Env> {
           finishedAt,
         );
       }
+      await hub.releaseUsageReservation(runId).catch(() => undefined);
       if (meta.routine) {
         this.ctx.storage.sql.exec(
           "DELETE FROM bot_routine_occurrences WHERE occurrence_key = ?",
@@ -4134,6 +4264,7 @@ export class BotDO extends DurableObject<Env> {
         }
         await this.#broker.endRun(run.id).catch(() => undefined);
         await this.#settleRunAsyncJobs(run.id).catch(() => undefined);
+        await this.#hub().releaseUsageReservation(run.id).catch(() => undefined);
         this.#runImages.clearRun(run.id);
         this.#runArtifacts.clearRun(run.id);
         this.#connectors.endRun(run.id);
@@ -4767,6 +4898,10 @@ export class BotDO extends DurableObject<Env> {
   }
 
   async simulateEviction(): Promise<void> {
+    if (this.#approvalReconcileTimer !== null) {
+      clearTimeout(this.#approvalReconcileTimer);
+      this.#approvalReconcileTimer = null;
+    }
     await this.pi.dispose();
   }
 

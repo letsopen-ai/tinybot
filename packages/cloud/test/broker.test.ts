@@ -2191,6 +2191,59 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
     expect((await fresh.getDebugState(s.botId)).asyncJobs).toHaveLength(0);
   });
 
+  it("cancels remote async jobs for an orphan active run during recovery", async () => {
+    const s = await setupBot("orphan-async-cancel");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "orphan-mac");
+    const node = await connectNode(identity, pair.machine_id, { tools: [RUN_EXEC] });
+    const callId = "run_orphan_async_cancel:call_async_cancel";
+    const dispatched = await s.hub.dispatchMachineCall({
+      machineId: pair.machine_id,
+      botId: s.botId,
+      origin: "chat",
+      callId,
+      tool: "run_exec",
+      arguments: { cmd: "make", args: [], cwd: "a:/repo" },
+      deadlineMs: 60_000,
+    });
+    expect(dispatched.ok).toBe(true);
+    await waitUntil(async () => node.calls().some((call) => call.id === callId));
+
+    await runInDurableObject(s.rawStub as never, async (_bot, state) => {
+      const now = Date.now() - 1000;
+      state.storage.sql.exec(
+        `INSERT INTO bot_runs
+           (id, bot_id, session_id, session_title, operation_id, status, paused,
+            started_at, updated_at, usage_before_json, usage_per_conversation,
+            connection_id, connection_kind, model_id, timezone, origin, usage_recorded)
+         VALUES ('run_orphan_async_cancel', ?, 'sess_orphan_async_cancel', 'Orphan',
+                 '999999', 'running', 0, ?, ?, '{}', 1, 'ai_gateway', 'ai_gateway',
+                 'fake-model', 'UTC', 'chat', 0)`,
+        s.botId,
+        now,
+        now,
+      );
+      state.storage.sql.exec(
+        `INSERT INTO bot_async_jobs
+           (call_id, run_id, task_id, machine_id, tool_name, created_at)
+         VALUES (?, 'run_orphan_async_cancel', 999997, ?, 'run_exec', ?)`,
+        callId,
+        pair.machine_id,
+        now,
+      );
+    });
+
+    const freshRaw = await restartBotDo(s.rawStub, s.botId);
+    const fresh = freshRaw as unknown as BotRpc;
+    await fresh.getDebugState(s.botId);
+    await waitUntil(async () =>
+      node.cancels().some((cancel) => cancel.id === callId),
+    );
+    await waitUntil(
+      async () => (await fresh.getDebugState(s.botId)).asyncJobs?.length === 0,
+    );
+  });
+
   it("makes dispatchMachineCall idempotent while pending and when a result is stored", async () => {
     const s = await setupBot("dispatch-idempotent");
     const identity = await generateIdentity();

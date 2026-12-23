@@ -498,6 +498,8 @@ export interface UsageReservationRecord {
   tokens: number;
   costUsd: number | null;
   hasCost: boolean;
+  /** True for an admission estimate; cleared once actual usage is observed. */
+  estimated: boolean;
   updatedAt: number;
 }
 
@@ -5019,6 +5021,7 @@ export class HubStore {
           tokens,
           costUsd,
           hasCost: raw.hasCost === true && costUsd !== null,
+          estimated: raw.estimated === true,
           updatedAt,
         });
       }

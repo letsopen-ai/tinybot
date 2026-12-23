@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { env } from "cloudflare:workers";
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import type { ApiEvent, ApiHistory, ApiRun, ApiSendResult } from "@tinybots/protocol";
@@ -517,6 +518,75 @@ describe("Bot DO Pi loop", () => {
       expect(parked).toEqual([]);
     });
     expect(await s.stub.getActiveRuns(s.botId)).toEqual([]);
+  });
+
+  it("migrates legacy active runs' usage_before and extension selection on recovery", async () => {
+    const s = await setup("legacy-active-migration");
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.setHoldTool(null, true);
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "current_time", args: {}, id: "call_legacy_migration" },
+      { kind: "text", text: "Resumed legacy run." },
+    ]);
+    const sent = await send(s, "Resume legacy run");
+    expect(sent.accepted).toBe(true);
+    if (!sent.accepted) return;
+    await waitUntil(async () => (await s.stub.getDebugState(s.botId)).parkedTools.length === 1);
+
+    const legacyBefore = JSON.stringify({
+      input: 100,
+      output: 0,
+      cacheRead: 0,
+      costTotal: 0,
+      providerCostTotal: 0,
+    });
+    const piId = await runInDurableObject(s.stub as never, async (bot: BotDO, state) => {
+      const row = state.storage.sql
+        .exec<{ pi_id: string }>(
+          "SELECT pi_id FROM bot_sessions WHERE hub_id = ?",
+          s.sessionId,
+        )
+        .toArray()[0]!;
+      state.storage.sql.exec(
+        "UPDATE bot_runs SET usage_per_conversation = 0, usage_before_json = ? WHERE id = ?",
+        legacyBefore,
+        sent.run.id,
+      );
+      const conversation = await bot.pi.conversation(row.pi_id);
+      await conversation.configure({ extensions: null }, BACKGROUND_CONTEXT);
+      return row.pi_id;
+    });
+
+    await evictDurableObject(s.stub as never);
+    await runInDurableObject(s.stub as never, async (bot: BotDO, state) => {
+      const row = state.storage.sql
+        .exec<{ usage_before_json: string; usage_per_conversation: number }>(
+          "SELECT usage_before_json, usage_per_conversation FROM bot_runs WHERE id = ?",
+          sent.run.id,
+        )
+        .toArray()[0]!;
+      expect(row.usage_per_conversation).toBe(1);
+      const conversation = await bot.pi.conversation(piId);
+      const agent = await conversation.agent(BACKGROUND_CONTEXT);
+      expect(agent.extensions.map((extension) => extension.name)).toEqual(
+        expect.arrayContaining([
+          "tinybot-tools",
+          `tinybot-machines:${sent.run.id}`,
+          `tinybot-connectors:${sent.run.id}`,
+        ]),
+      );
+    });
+
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.releaseHeldTool(sent.run.id);
+    });
+    await waitForFinished(s, sent.run.id, "done");
+    const history = (await s.stub.getHistory(
+      s.botId,
+      (await s.hub.getSession(s.sessionId))!,
+    )) as ApiHistory;
+    expect(history.messages.at(-1)?.text).toBe("Resumed legacy run.");
   });
 
   it("binds each chat's per-run broker tools to its own run", async () => {
