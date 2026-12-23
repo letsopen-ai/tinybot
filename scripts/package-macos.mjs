@@ -270,6 +270,10 @@ function buildTauriApp() {
     "app",
     "--no-sign",
     "--ci",
+    // The updater archive is created below from the signed, notarized and
+    // stapled app, never from this unsigned intermediate build.
+    "--config",
+    JSON.stringify({ bundle: { createUpdaterArtifacts: false } }),
   ];
   log("Building tinybots.app with the Tauri bundler (unsigned; signing happens below)");
   run(command, args, { cwd: CRATE_DIR, env: { ...process.env, CI: "1" } });
@@ -812,6 +816,10 @@ export function updaterArchiveName(version) {
 function createUpdaterArchive(appPath, version) {
   const outDir = path.join(BUNDLE_DIR, "macos");
   fs.mkdirSync(outDir, { recursive: true });
+  // Remove any unversioned archive a Tauri build might have written from the
+  // intermediate unsigned app; only the final signed archive is released.
+  fs.rmSync(path.join(outDir, `${PRODUCT_NAME}.app.tar.gz`), { force: true });
+  fs.rmSync(path.join(outDir, `${PRODUCT_NAME}.app.tar.gz.sig`), { force: true });
   const outFile = path.join(outDir, updaterArchiveName(version));
   fs.rmSync(outFile, { force: true });
   fs.rmSync(`${outFile}.sig`, { force: true });
