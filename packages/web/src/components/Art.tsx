@@ -93,3 +93,33 @@ export function Pose({
     />
   );
 }
+
+/** The Deck liquid-chrome icon; follows the colour scheme unless a tone is pinned. */
+export function DeckIcon({
+  size = 34,
+  className,
+  tone,
+}: {
+  size?: number;
+  className?: string;
+  tone?: "light" | "dark";
+}) {
+  const image = (
+    <img
+      className={cn("chromeIcon", className)}
+      src={`/assets/icons/deck${tone === "dark" ? "-dark" : ""}.webp`}
+      width={size}
+      height={size}
+      alt=""
+      aria-hidden="true"
+      decoding="async"
+    />
+  );
+  if (tone) return image;
+  return (
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcSet="/assets/icons/deck-dark.webp" />
+      {image}
+    </picture>
+  );
+}

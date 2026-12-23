@@ -277,7 +277,9 @@ export type Screen =
   | { name: "session" }
   | { name: "devices" }
   | { name: "routineEdit"; botId: string; routineId?: string }
-  | { name: "usage" };
+  | { name: "usage" }
+  /** Mobile bot home: status, inbox, computer choice and chats. */
+  | { name: "deck" };
 
 export interface PairingMachineSummary {
   id: string;
