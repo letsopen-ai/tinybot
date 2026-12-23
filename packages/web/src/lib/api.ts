@@ -447,6 +447,74 @@ export function connectionDisplayLabel(
   return label ?? "Custom OpenAI-compatible API";
 }
 
+/**
+ * Dev-only extra demo bots (Blossom and Nox) for screenshotting the full
+ * four-bot strip. Reached only via `?demo=1&bots=4` in a dev build; the
+ * default demo snapshot and live data are untouched.
+ */
+export function withExtraDemoBots(snapshot: AppSnapshot, now: number = Date.now()): AppSnapshot {
+  const extra: Array<{
+    id: string;
+    name: string;
+    role: string;
+    theme: Bot["theme"];
+    title: string;
+    text: string;
+  }> = [
+    {
+      id: "blossom",
+      name: "Blossom",
+      role: "Design buddy",
+      theme: "blossom",
+      title: "Poster ideas",
+      text: "Here are three poster directions to start from.",
+    },
+    {
+      id: "nox",
+      name: "Nox",
+      role: "Night helper",
+      theme: "obsidian",
+      title: "Night routine",
+      text: "I can keep watch on your overnight jobs.",
+    },
+  ];
+  const next = structuredClone(snapshot);
+  for (const item of extra) {
+    if (next.bots.some((bot) => bot.id === item.id)) continue;
+    next.bots.push({
+      id: item.id,
+      name: item.name,
+      role: item.role,
+      personality: `${item.role}.`,
+      soul: `You are ${item.name}, a ${item.role.toLowerCase()}.`,
+      glyph: "cube",
+      theme: item.theme,
+      model: "gateway",
+      autoMemory: true,
+      delegateToCodex: false,
+      pin: null,
+      lastUsed: {},
+      expanded: false,
+      run: null,
+    });
+    next.sessions.push({
+      id: `${item.id}-1`,
+      botId: item.id,
+      title: item.title,
+      lastOpenedAt: now - 3 * 60_000,
+      draft: "",
+      blocked: false,
+      sample: true,
+      messages: [
+        { id: `${item.id}-a1`, role: "assistant", text: item.text, createdAt: now - 3 * 60_000 },
+      ],
+      memoryReceipts: [],
+      taskReceipts: [],
+    });
+  }
+  return next;
+}
+
 export function createDemoSnapshot(now: number = Date.now()): AppSnapshot {
   const sunnyId = "sunny";
   const pipId = "pip";

@@ -1,31 +1,19 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import { getActiveBot, getActiveSession } from "@/lib/store";
-import { sortedSessionsForBot, type Bot } from "@/lib/api";
+import { sortedSessionsForBot } from "@/lib/api";
 import { avatarForTheme, getBotTheme, onAccentForTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { attachDrag } from "@/lib/gestures";
 import { ChromeIcon } from "./Art";
 import { Icon } from "./Icon";
 import { Sheet } from "./ui/sheet";
+import { BOT_TILE, MobileBotStrip } from "./MobileBotStrip";
+import { MobileChatChips } from "./MobileChatChips";
 
 const PULL_PX = 44;
-
-/** Tile colours for the expandable mobile bot strip. Solid blocks only. */
-const BOT_TILE: Record<Bot["theme"], string> = {
-  "mint-deep": "#05CA47",
-  apricot: "#F6A35D",
-  citron: "#C0D956",
-  honey: "#E8BE47",
-  obsidian: "#E8BE47",
-  blossom: "#FFD1E4",
-};
-
-function botArt(bot: Bot): { src: string; cutout: boolean } {
-  if (bot.theme === "blossom") return { src: "/assets/poses/blossom-solo.webp", cutout: true };
-  if (bot.theme === "obsidian") return { src: "/assets/poses/obsidian-solo.webp", cutout: true };
-  return { src: avatarForTheme(bot.theme), cutout: false };
-}
+const SWIPE_HEADER_PX = 36;
+const SWIPE_THREAD_PX = 44;
 
 /**
  * Direction A v2 mobile chat header.
@@ -42,6 +30,9 @@ export function MobileChatHeader() {
   const bot = getActiveBot(state);
   const session = getActiveSession(state);
   const sessions = sortedSessionsForBot(state.sessions, bot.id);
+  // Chip order follows recency; dots and swipe cycling need a stable order so
+  // repeated swipes walk every chat instead of bouncing between two.
+  const stableSessions = state.sessions.filter((candidate) => candidate.botId === bot.id);
   const theme = getBotTheme(bot.theme);
   const [expanded, setExpanded] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
@@ -96,6 +87,7 @@ export function MobileChatHeader() {
     const thread: HTMLElement = found;
     let pullTop = 0;
     let pulled = false;
+    let swipeOk = true;
 
     function onScroll(): void {
       if (thread.scrollTop > 28) setExpanded(false);
@@ -109,15 +101,27 @@ export function MobileChatHeader() {
     }
     thread.addEventListener("scroll", onScroll, { passive: true });
     const detach = attachDrag(thread, {
-      accept: (target) => !(target as HTMLElement | null)?.closest?.("button, a, input, textarea"),
+      accept: (target) => {
+        const el = target as HTMLElement | null;
+        if (el?.closest?.("button, a, input, textarea")) return false;
+        // Code blocks and tables scroll sideways; leave their gestures alone.
+        swipeOk = !el?.closest?.("pre, table, code");
+        return true;
+      },
       onStart: () => {
         pullTop = thread.scrollTop;
         pulled = false;
       },
-      // Evaluated while moving: on touch the browser may take over the pan and
-      // cancel the gesture before it ever ends.
+      // Pull-down is evaluated while moving: on touch the browser may take over
+      // the pan and cancel the gesture before it ever ends.
       onMove: maybePull,
-      onEnd: maybePull,
+      onEnd: (dx, dy) => {
+        maybePull(dx, dy);
+        if (pulled || !swipeOk) return;
+        if (Math.abs(dx) >= SWIPE_THREAD_PX && Math.abs(dx) > Math.abs(dy) * 1.5) {
+          cycleRef.current(dx < 0 ? 1 : -1);
+        }
+      },
     });
     return () => {
       thread.removeEventListener("scroll", onScroll);
@@ -136,8 +140,18 @@ export function MobileChatHeader() {
     const height = region.scrollHeight;
     region.animate(
       [
-        { height: "0px", opacity: 0, transform: "translateY(-8px)", overflow: "hidden" },
-        { height: `${height}px`, opacity: 1, transform: "translateY(0)", overflow: "hidden" },
+        {
+          height: "0px",
+          opacity: 0,
+          transform: "translateY(-8px)",
+          overflow: "hidden",
+        },
+        {
+          height: `${height}px`,
+          opacity: 1,
+          transform: "translateY(0)",
+          overflow: "hidden",
+        },
       ],
       { duration: 230, easing: "cubic-bezier(.2,.85,.25,1)" },
     );
@@ -146,6 +160,32 @@ export function MobileChatHeader() {
   function collapse(): void {
     setExpanded(false);
   }
+
+  // Latest session list/active id for gesture handlers registered once.
+  const cycleRef = useRef<(direction: 1 | -1) => void>(() => undefined);
+  cycleRef.current = (direction) => {
+    if (stableSessions.length < 2) return;
+    const index = stableSessions.findIndex((candidate) => candidate.id === session.id);
+    const next =
+      stableSessions[(index + direction + stableSessions.length) % stableSessions.length];
+    if (next) store.selectSession(next.id);
+  };
+
+  // Horizontal swipe on the slim header cycles chats without expanding.
+  const mainRef = useRef<HTMLButtonElement | null>(null);
+  const suppressClickUntil = useRef(0);
+  useEffect(() => {
+    const el = mainRef.current;
+    if (!el) return;
+    return attachDrag(el, {
+      onEnd: (dx, dy) => {
+        if (Math.abs(dx) >= SWIPE_HEADER_PX && Math.abs(dx) > Math.abs(dy) * 1.5) {
+          suppressClickUntil.current = Date.now() + 350;
+          cycleRef.current(dx < 0 ? 1 : -1);
+        }
+      },
+    });
+  }, []);
 
   function selectChat(sessionId: string): void {
     store.selectSession(sessionId);
@@ -190,15 +230,19 @@ export function MobileChatHeader() {
             aria-expanded={expanded}
             aria-controls="mobile-header-switcher"
             aria-label={`${expanded ? "Collapse" : "Expand"} chat header, ${bot.name}, ${session.title}`}
-            onClick={() => setExpanded((value) => !value)}
+            ref={mainRef}
+            onClick={() => {
+              if (Date.now() < suppressClickUntil.current) return;
+              setExpanded((value) => !value);
+            }}
           >
             <span className="mh-names">
               <span className="mh-bot">{bot.name}</span>
               <span className="mh-chat">
                 {session.title}
-                {sessions.length > 1 && sessions.length <= 4 ? (
+                {stableSessions.length > 1 && stableSessions.length <= 4 ? (
                   <span className="mh-dots" aria-hidden="true">
-                    {sessions.map((candidate) => (
+                    {stableSessions.map((candidate) => (
                       <i
                         key={candidate.id}
                         className={cn("mh-dot", candidate.id === session.id && "is-active")}
@@ -228,53 +272,14 @@ export function MobileChatHeader() {
 
         {expanded ? (
           <div id="mobile-header-switcher" className="mh-expand" ref={expandRef}>
-            <div className="mh-strip" role="group" aria-label="Switch bot">
-              {state.bots.map((candidate) => {
-                const art = botArt(candidate);
-                const active = candidate.id === bot.id;
-                return (
-                  <button
-                    key={candidate.id}
-                    type="button"
-                    className={cn("mh-bot-wrap", active && "is-active")}
-                    aria-label={`Switch to ${candidate.name}`}
-                    aria-pressed={active}
-                    onClick={() => selectBot(candidate.id)}
-                  >
-                    <span className="mh-bot-tile" style={{ background: BOT_TILE[candidate.theme] }}>
-                      <img
-                        className={art.cutout ? "mh-bot-art mh-cutout" : "mh-bot-art"}
-                        src={art.src}
-                        alt=""
-                      />
-                    </span>
-                    <span className="mh-bot-name">{candidate.name}</span>
-                  </button>
-                );
-              })}
-            </div>
-            <div className="mh-sessions" role="group" aria-label={`Chats with ${bot.name}`}>
-              {sessions.map((candidate) => {
-                const active = candidate.id === session.id;
-                return (
-                  <button
-                    key={candidate.id}
-                    type="button"
-                    className={cn("mh-session-chip", active && "is-active")}
-                    aria-label={`Open ${candidate.title} with ${bot.name}`}
-                    aria-current={active ? "true" : undefined}
-                    onClick={() => selectChat(candidate.id)}
-                  >
-                    {candidate.title}
-                    {active ? <Icon name="check" size={14} /> : null}
-                  </button>
-                );
-              })}
-              <button type="button" className="mh-session-chip mh-new-chat" onClick={newChat}>
-                <Icon name="plus" size={14} />
-                New chat
-              </button>
-            </div>
+            <MobileBotStrip bots={state.bots} activeBotId={bot.id} onSelect={selectBot} />
+            <MobileChatChips
+              botName={bot.name}
+              sessions={sessions}
+              activeSessionId={session.id}
+              onSelect={selectChat}
+              onNew={newChat}
+            />
           </div>
         ) : null}
       </div>

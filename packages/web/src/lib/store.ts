@@ -44,6 +44,7 @@ import {
   cloudIssue,
   createApiAdapter,
   createDemoSnapshot,
+  withExtraDemoBots,
   hasCliAccess,
   sortedSessionsForBot,
   updateCloudConnection,
@@ -506,7 +507,15 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
   const scheduler = options.scheduler ?? DEFAULT_SCHEDULER;
   const nextId = nextIdFactory();
 
-  const snapshot = options.snapshot ?? api.loadSnapshot() ?? createDemoSnapshot(now());
+  let snapshot = options.snapshot ?? api.loadSnapshot() ?? createDemoSnapshot(now());
+  if (
+    import.meta.env.DEV &&
+    !options.snapshot &&
+    typeof location !== "undefined" &&
+    new URLSearchParams(location.search).get("bots") === "4"
+  ) {
+    snapshot = withExtraDemoBots(snapshot, now());
+  }
   let state: AppState = {
     ...structuredClone(snapshot),
     modalStack: [],

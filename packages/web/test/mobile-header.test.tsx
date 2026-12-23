@@ -2,10 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "../src/App";
-import { createAppStore, type AppStore } from "../src/lib/store";
+import { createAppStore, getActiveSession, type AppStore } from "../src/lib/store";
 import { CURRENT_TIMING_LARGE } from "./test-helpers";
 
 const stores: AppStore[] = [];
+const activeId = (store: AppStore): string => getActiveSession(store.getState()).id;
 const realMatchMedia = window.matchMedia;
 
 function mockViewport(mobile: boolean): void {
@@ -195,6 +196,80 @@ describe("mobile chat header", () => {
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
     await user.click(screen.getByRole("button", { name: /send/i }));
     expect(toggle().getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("swiping the slim header cycles chats, wraps, and does not toggle", () => {
+    const { store } = setup();
+    const botId = store.getState().activeBotId;
+    const ids = store
+      .getState()
+      .sessions.filter((item) => item.botId === botId)
+      .map((item) => item.id);
+    expect(ids.length).toBeGreaterThan(1);
+    const start = activeId(store);
+    const header = toggle();
+    fireEvent.pointerDown(header, { clientX: 200, clientY: 20 });
+    fireEvent.pointerUp(header, { clientX: 140, clientY: 22 });
+    expect(activeId(store)).not.toBe(start);
+    fireEvent.click(header);
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    fireEvent.pointerDown(toggle(), { clientX: 100, clientY: 20 });
+    fireEvent.pointerUp(toggle(), { clientX: 160, clientY: 20 });
+    expect(activeId(store)).toBe(start);
+  });
+
+  it("swipes with touch events on the header and the thread switch chats", () => {
+    const { store } = setup();
+    const start = activeId(store);
+    const header = toggle();
+    fireEvent.touchStart(header, { touches: [{ clientX: 250, clientY: 20 }] });
+    fireEvent.touchMove(header, { touches: [{ clientX: 200, clientY: 22 }] });
+    fireEvent.touchEnd(header, { changedTouches: [{ clientX: 150, clientY: 22 }] });
+    const afterHeader = activeId(store);
+    expect(afterHeader).not.toBe(start);
+    fireEvent.click(header);
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+
+    const thread = document.getElementById("thread") as HTMLElement;
+    fireEvent.touchStart(thread, { touches: [{ clientX: 300, clientY: 300 }] });
+    fireEvent.touchEnd(thread, { changedTouches: [{ clientX: 200, clientY: 304 }] });
+    expect(activeId(store)).not.toBe(afterHeader);
+  });
+
+  it("a cancelled touch gesture and a vertical touch drag do not switch chats", () => {
+    const { store } = setup();
+    const start = activeId(store);
+    const thread = document.getElementById("thread") as HTMLElement;
+    fireEvent.touchStart(thread, { touches: [{ clientX: 300, clientY: 300 }] });
+    fireEvent.touchCancel(thread);
+    fireEvent.touchEnd(thread, { changedTouches: [{ clientX: 100, clientY: 300 }] });
+    fireEvent.touchStart(thread, { touches: [{ clientX: 300, clientY: 300 }] });
+    fireEvent.touchEnd(thread, { changedTouches: [{ clientX: 200, clientY: 420 }] });
+    expect(activeId(store)).toBe(start);
+  });
+
+  it("short or vertical header drags do not switch chats", () => {
+    const { store } = setup();
+    const start = activeId(store);
+    fireEvent.pointerDown(toggle(), { clientX: 200, clientY: 20 });
+    fireEvent.pointerUp(toggle(), { clientX: 180, clientY: 20 });
+    fireEvent.pointerDown(toggle(), { clientX: 200, clientY: 20 });
+    fireEvent.pointerUp(toggle(), { clientX: 140, clientY: 120 });
+    expect(activeId(store)).toBe(start);
+  });
+
+  it("swiping the thread switches chats unless it starts in a code block", () => {
+    const { store } = setup();
+    const thread = document.getElementById("thread") as HTMLElement;
+    const start = activeId(store);
+    const pre = document.createElement("pre");
+    thread.appendChild(pre);
+    fireEvent.pointerDown(pre, { clientX: 300, clientY: 300 });
+    fireEvent.pointerUp(pre, { clientX: 200, clientY: 302 });
+    expect(activeId(store)).toBe(start);
+    fireEvent.pointerDown(thread, { clientX: 300, clientY: 300 });
+    fireEvent.pointerUp(thread, { clientX: 200, clientY: 302 });
+    expect(activeId(store)).not.toBe(start);
   });
 
   it("Jump to opens a sheet with Bots and Settings", async () => {
