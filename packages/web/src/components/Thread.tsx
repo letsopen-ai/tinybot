@@ -109,7 +109,8 @@ function MessageEntry({
     !mine &&
     (message.images?.length ?? 0) > 0 &&
     message.text.length === 0 &&
-    message.rich === undefined;
+    message.rich === undefined &&
+    message.richFallback === undefined;
   return (
     <div className={`entry${mine ? " mine" : ""}`}>
       <div className={`bubble${imageOnly ? " imageOnlyBubble" : ""}`}>
@@ -118,10 +119,11 @@ function MessageEntry({
             {message.images?.length ? (
               <ImageGallery botId={botId} images={message.images} />
             ) : null}
-            {message.rich !== undefined ? (
+            {message.rich !== undefined || message.richFallback !== undefined ? (
               <ReplyContent
                 payload={message.rich}
                 prose={message.text}
+                fallback={message.richFallback}
                 onReplyAction={onReplyAction}
                 onReplyClick={onReplyClick}
               />

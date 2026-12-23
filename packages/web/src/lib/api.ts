@@ -9,6 +9,7 @@ import type {
   ApiImage,
   ApiMessageOutcome,
   ApiPushConfig,
+  ApiReplyFallback,
   ApiRoutine,
   ApiRunStatus,
   ConnectorAuthKind,
@@ -126,6 +127,7 @@ export interface Message {
   role: "user" | "assistant";
   text: string;
   rich?: unknown;
+  richFallback?: ApiReplyFallback;
   images?: ApiImage[];
   ticket?: boolean;
   createdAt: number;

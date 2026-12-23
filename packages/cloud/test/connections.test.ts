@@ -1036,6 +1036,8 @@ describe("model connections", () => {
       "NEVER ask the owner to paste a token, API key, password, or secret into the chat composer",
     );
     expect(prompt).toContain('{"type":"ConnectorSecret","props":{"provider":"github"}}');
+    expect(prompt).toContain("children array must list every top-level element id");
+    expect(prompt).toContain("must be listed exactly once in a parent's children array");
     expect(example.spec?.elements.setup?.type).toBe("ConnectorSecret");
   });
 

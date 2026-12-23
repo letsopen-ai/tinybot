@@ -1,5 +1,6 @@
-import { Component, type ReactNode, useMemo } from "react";
+import { Component, type ReactNode, useMemo, useState } from "react";
 import { JSONUIProvider, Renderer } from "@json-render/react";
+import { INTERACTIVE_FALLBACK_TEXT } from "@tinybots/protocol";
 import {
   REPLY_ACTION,
   ReplyActionContext,
@@ -12,6 +13,8 @@ export interface ReplyContentProps {
   payload?: unknown;
   /** Plain prose shown when there is no rich payload or it fails validation. */
   prose: string;
+  /** Raw spec text kept when a ```spec block could not be rendered. */
+  fallback?: { raw?: string; reason?: string };
   /** Receives a validated REPLY_ACTION message to send as the user. */
   onReplyAction?: (message: string) => void;
   /** Live path: receives the stored element id and its validated message. */
@@ -33,23 +36,82 @@ class ReplyErrorBoundary extends Component<
   }
 }
 
+function stringifyRaw(value: unknown): string | undefined {
+  if (typeof value === "string") return value;
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return undefined;
+  }
+}
+
+function ReplyFallback({
+  prose,
+  raw,
+  reason,
+}: {
+  prose: string;
+  raw?: string;
+  reason?: string;
+}) {
+  const [showRaw, setShowRaw] = useState(false);
+  const trimmed = prose.trim();
+  const defaultProse = trimmed === INTERACTIVE_FALLBACK_TEXT;
+  const customProse = trimmed.length > 0 && !defaultProse;
+  const hasRaw = raw !== undefined && raw.trim().length > 0;
+  return (
+    <div className="replyFallback">
+      {customProse ? <p className="replyProse">{trimmed}</p> : null}
+      <p className="replyFallbackTitle" role="status">
+        {trimmed.length === 0 || defaultProse
+          ? "Interactive view unavailable — couldn't draw this card."
+          : "Couldn't draw this card."}
+      </p>
+      {reason ? <p className="replyFallbackReason">{reason}</p> : null}
+      {hasRaw ? (
+        <div className="replyFallbackRaw">
+          <button
+            type="button"
+            className="replyFallbackToggle"
+            aria-expanded={showRaw}
+            onClick={() => setShowRaw((value) => !value)}
+          >
+            {showRaw ? "Hide raw JSON" : "Show raw JSON"}
+          </button>
+          {showRaw ? <pre className="replyFallbackJson">{raw}</pre> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /**
  * Renders a bot reply using the restricted json-render catalog when the
- * payload is valid; malformed or disallowed payloads fall back to plain prose.
+ * payload is valid after safe structural repair; malformed or disallowed
+ * payloads show a visible fallback with the raw JSON instead of a silent gap.
  */
-export function ReplyContent({ payload, prose, onReplyAction, onReplyClick }: ReplyContentProps) {
+export function ReplyContent({
+  payload,
+  prose,
+  fallback,
+  onReplyAction,
+  onReplyClick,
+}: ReplyContentProps) {
   const validation = useMemo(
-    () => (payload === undefined ? null : validateReplyPayload(payload)),
+    () => (payload === undefined ? null : validateReplyPayload(payload, { repair: true })),
     [payload],
   );
 
-  const fallbackText =
-    prose.trim().length > 0
-      ? prose
-      : "Interactive view unavailable — the card did not render. Ask me again and I will show it in plain text.";
-  const fallback = <p className="replyProse">{fallbackText}</p>;
+  const rawFromPayload = payload === undefined ? undefined : stringifyRaw(payload);
+  const fallbackNode = (
+    <ReplyFallback
+      prose={prose}
+      raw={fallback?.raw ?? rawFromPayload}
+      reason={fallback?.reason ?? (validation && !validation.ok ? validation.reason : undefined)}
+    />
+  );
 
-  if (!validation || !validation.ok) return fallback;
+  if (!validation || !validation.ok) return fallbackNode;
 
   const handlers = {
     [REPLY_ACTION]: (params: Record<string, unknown>) => {
@@ -90,8 +152,16 @@ export function ReplyContent({ payload, prose, onReplyAction, onReplyClick }: Re
     else onReplyAction?.(message);
   };
 
+  const errorFallback = (
+    <ReplyFallback
+      prose={prose}
+      raw={fallback?.raw ?? stringifyRaw(validation.spec)}
+      reason="The card renderer stopped unexpectedly."
+    />
+  );
+
   return (
-    <ReplyErrorBoundary fallback={fallback}>
+    <ReplyErrorBoundary fallback={errorFallback}>
       <ReplyActionContext.Provider value={{ pressElement }}>
         <div className="replyContent">
           <JSONUIProvider registry={tinybotsReplyRegistry} handlers={handlers}>

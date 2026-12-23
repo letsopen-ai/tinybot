@@ -311,6 +311,7 @@ function mapApiMessage(message: ApiMessage): Message {
     role: message.role,
     text: message.text,
     ...(message.rich !== undefined ? { rich: message.rich } : {}),
+    ...(message.richFallback !== undefined ? { richFallback: message.richFallback } : {}),
     ...(message.images !== undefined ? { images: message.images } : {}),
     ...(message.outcome ? { outcome: message.outcome } : {}),
     ...(message.runId ? { runId: message.runId } : {}),

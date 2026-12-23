@@ -35,6 +35,7 @@ import type {
   ApiUsagePrices,
   Origin,
 } from "@tinybots/protocol";
+import { INTERACTIVE_FALLBACK_TEXT } from "@tinybots/protocol";
 import type { Env } from "./env";
 import { getHub } from "./auth/session";
 import {
@@ -127,8 +128,6 @@ import {
 } from "./models/provider-errors";
 
 const ACTIVE_STATUSES = "('running', 'paused', 'stopping')";
-const INTERACTIVE_FALLBACK_TEXT =
-  "Interactive view unavailable — the card did not render. Ask me again and I will show it in plain text.";
 
 function isActiveRunStatus(status: string): boolean {
   return status === "running" || status === "paused" || status === "stopping";
@@ -233,6 +232,7 @@ interface MessageRow extends Record<string, SqlStorageValue> {
   role: string;
   text: string;
   rich_json: string | null;
+  rich_fallback_json: string | null;
   outcome_json: string | null;
   run_id: string | null;
   created_at: number;
@@ -768,6 +768,7 @@ export class BotDO extends DurableObject<Env> {
         role TEXT NOT NULL,
         text TEXT NOT NULL,
         rich_json TEXT,
+        rich_fallback_json TEXT,
         outcome_json TEXT,
         run_id TEXT,
         created_at INTEGER NOT NULL
@@ -898,6 +899,7 @@ export class BotDO extends DurableObject<Env> {
     // Additive migration for objects created by the first Bot DO version.
     for (const statement of [
       "ALTER TABLE bot_messages ADD COLUMN outcome_json TEXT",
+      "ALTER TABLE bot_messages ADD COLUMN rich_fallback_json TEXT",
       "ALTER TABLE bot_runs ADD COLUMN connection_id TEXT NOT NULL DEFAULT ''",
       "ALTER TABLE bot_runs ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'",
       "ALTER TABLE bot_events ADD COLUMN call_id TEXT",
@@ -1503,17 +1505,19 @@ export class BotDO extends DurableObject<Env> {
     role: "user" | "assistant";
     text: string;
     rich?: unknown;
+    richFallback?: { raw: string; reason?: string };
     runId?: string;
   }): ApiMessage {
     const id = input.id ?? `msg_${crypto.randomUUID()}`;
     const createdAt = this.#now();
     this.ctx.storage.sql.exec(
-      "INSERT INTO bot_messages (id, session_id, role, text, rich_json, outcome_json, run_id, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)",
+      "INSERT INTO bot_messages (id, session_id, role, text, rich_json, rich_fallback_json, outcome_json, run_id, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)",
       id,
       input.sessionId,
       input.role,
       input.text,
       input.rich === undefined ? null : JSON.stringify(input.rich),
+      input.richFallback === undefined ? null : JSON.stringify(input.richFallback),
       input.runId ?? null,
       createdAt,
     );
@@ -1523,6 +1527,7 @@ export class BotDO extends DurableObject<Env> {
       role: input.role,
       text: input.text,
       ...(input.rich === undefined ? {} : { rich: input.rich }),
+      ...(input.richFallback === undefined ? {} : { richFallback: input.richFallback }),
       ...(input.runId ? { runId: input.runId } : {}),
       createdAt,
     };
@@ -1537,6 +1542,9 @@ export class BotDO extends DurableObject<Env> {
       text: row.text,
       ...(images.length > 0 ? { images } : {}),
       ...(row.rich_json ? { rich: JSON.parse(row.rich_json) as unknown } : {}),
+      ...(row.rich_fallback_json
+        ? { richFallback: JSON.parse(row.rich_fallback_json) as { raw: string; reason?: string } }
+        : {}),
       ...(row.outcome_json ? { outcome: JSON.parse(row.outcome_json) as ApiMessageOutcome } : {}),
       ...(row.run_id ? { runId: row.run_id } : {}),
       createdAt: row.created_at,
@@ -4587,6 +4595,7 @@ export class BotDO extends DurableObject<Env> {
           role: "assistant",
           text: validated.text,
           rich: validated.rich,
+          richFallback: validated.fallback,
           runId,
         });
         const images = this.#claimRunImages(runId, message.id);

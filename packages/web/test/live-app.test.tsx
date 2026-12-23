@@ -233,6 +233,29 @@ describe("live app: sign-in, onboarding and chat", () => {
     );
   });
 
+  it("renders the visible raw-JSON fallback from stored history", async () => {
+    const { server, session } = serverWithBot();
+    const raw = '{"op":"add","path":"/elements/card","value":{"type":"Missing"}}';
+    server.messages.set(session.id, [
+      {
+        id: "assistant_fallback",
+        sessionId: session.id,
+        role: "assistant",
+        text: "Intro prose.\n\nNote after the card.",
+        richFallback: { raw, reason: "unknown component type: Missing" },
+        createdAt: 2,
+      },
+    ]);
+    const { user } = renderLive(server);
+    await waitReady();
+    await screen.findByText(/Intro prose\./);
+    await screen.findByText(/Note after the card\./);
+    expect(screen.getByText("Couldn't draw this card.")).toBeTruthy();
+    expect(screen.queryByText(raw)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Show raw JSON" }));
+    expect(screen.getByText(raw)).toBeTruthy();
+  });
+
   it("keeps a draft on a failed send and opens the right model settings from blocked results", async () => {
     const { server } = serverWithBot();
     server.config.failSend = true;

@@ -126,6 +126,10 @@ export interface ValidatedReply {
   ok: true;
   spec: Spec;
   allowedMessages: ReadonlySet<string>;
+  /** True when safe structural repairs were applied before validation. */
+  repaired?: boolean;
+  /** Human-readable description of each structural repair for tests/debugging. */
+  repairNotes?: readonly string[];
 }
 
 export interface InvalidReply {
@@ -139,7 +143,142 @@ function invalid(reason: string): InvalidReply {
   return { ok: false, reason };
 }
 
-function validateReplyPayloadUnsafe(payload: unknown): ReplyValidation {
+interface SpecRepairResult {
+  payload: Record<string, unknown>;
+  notes: string[];
+}
+
+/**
+ * Leniently repairs only safe tree-shape mistakes a model commonly makes:
+ * child ids that point at elements it never added, duplicate child ids, and
+ * elements it added without listing them in a parent's children array (those
+ * are attached to the root near their declared neighbours). Everything else —
+ * unknown components, disallowed props/actions, cycles, multiple parents, bad
+ * keys — is left for the strict validator to reject.
+ */
+function repairSpecStructure(raw: Record<string, unknown>): SpecRepairResult | null {
+  if (typeof raw.root !== "string" || !raw.root) return null;
+  if (!isPlainObject(raw.elements)) return null;
+  const root = raw.root;
+  if (DANGEROUS_KEYS.has(root)) return null;
+  const elementEntries = Object.entries(raw.elements);
+  if (elementEntries.length === 0 || elementEntries.length > MAX_ELEMENTS) return null;
+  if (!own(raw.elements, root)) return null;
+
+  const elementIds = new Set<string>();
+  const candidates: Array<[string, Record<string, unknown>]> = [];
+  for (const [key, candidate] of elementEntries) {
+    if (DANGEROUS_KEYS.has(key) || !isPlainObject(candidate)) return null;
+    for (const field of Object.keys(candidate)) {
+      if (!ALLOWED_ELEMENT_KEYS.has(field) || DANGEROUS_KEYS.has(field)) return null;
+    }
+    if (candidate.children !== undefined) {
+      if (!Array.isArray(candidate.children)) return null;
+      for (const child of candidate.children) {
+        if (typeof child !== "string") return null;
+      }
+    }
+    elementIds.add(key);
+    candidates.push([key, candidate]);
+  }
+
+  const notes: string[] = [];
+  const repairedElements = Object.create(null) as Record<string, Record<string, unknown>>;
+  for (const [key, candidate] of candidates) {
+    const copy = Object.create(null) as Record<string, unknown>;
+    for (const [field, value] of Object.entries(candidate)) copy[field] = value;
+    if (Array.isArray(candidate.children)) {
+      const seen = new Set<string>();
+      const children: string[] = [];
+      for (const child of candidate.children as string[]) {
+        if (!elementIds.has(child)) {
+          notes.push(`removed missing child "${child}" from "${key}"`);
+          continue;
+        }
+        if (seen.has(child)) {
+          notes.push(`removed duplicate child "${child}" from "${key}"`);
+          continue;
+        }
+        seen.add(child);
+        children.push(child);
+      }
+      copy.children = children;
+    }
+    repairedElements[key] = copy;
+  }
+
+  const reachable = new Set<string>();
+  const stack = [root];
+  while (stack.length > 0) {
+    const id = stack.pop()!;
+    if (reachable.has(id)) continue;
+    reachable.add(id);
+    const children = repairedElements[id]?.children;
+    if (Array.isArray(children)) {
+      for (const child of children) {
+        if (typeof child === "string") stack.push(child);
+      }
+    }
+  }
+
+  const parentCounts = new Map<string, number>();
+  for (const element of Object.values(repairedElements)) {
+    const children = element.children;
+    if (!Array.isArray(children)) continue;
+    for (const child of children) {
+      if (typeof child === "string") {
+        parentCounts.set(child, (parentCounts.get(child) ?? 0) + 1);
+      }
+    }
+  }
+
+  const elementOrder = elementEntries.map(([key]) => key);
+  const orderIndex = new Map(elementOrder.map((key, index) => [key, index]));
+  const orphanRoots = elementOrder.filter(
+    (key) => !reachable.has(key) && !parentCounts.has(key),
+  );
+  if (orphanRoots.length > 0) {
+    const rootElement = repairedElements[root]!;
+    const rootChildren = Array.isArray(rootElement.children)
+      ? ([...rootElement.children] as string[])
+      : [];
+    for (const id of orphanRoots) {
+      const index = orderIndex.get(id) ?? elementOrder.length;
+      let insertAt = rootChildren.length;
+      for (let previous = index - 1; previous >= 0; previous -= 1) {
+        const candidate = elementOrder[previous]!;
+        const at = rootChildren.lastIndexOf(candidate);
+        if (at !== -1) {
+          insertAt = at + 1;
+          break;
+        }
+      }
+      if (insertAt === rootChildren.length) {
+        for (let next = index + 1; next < elementOrder.length; next += 1) {
+          const candidate = elementOrder[next]!;
+          const at = rootChildren.indexOf(candidate);
+          if (at !== -1) {
+            insertAt = at;
+            break;
+          }
+        }
+      }
+      rootChildren.splice(Math.min(insertAt, rootChildren.length), 0, id);
+      notes.push(`attached unreachable element "${id}" to root "${root}"`);
+    }
+    rootElement.children = rootChildren;
+  }
+
+  return {
+    payload: { root, elements: repairedElements },
+    notes,
+  };
+}
+
+function validateReplyPayloadUnsafe(
+  payload: unknown,
+  options: { repair?: boolean } = {},
+): ReplyValidation {
   let raw: unknown = payload;
   if (typeof raw === "string") {
     try {
@@ -156,11 +295,24 @@ function validateReplyPayloadUnsafe(payload: unknown): ReplyValidation {
   if (typeof raw.root !== "string" || !raw.root) return invalid("missing root");
   if (DANGEROUS_KEYS.has(raw.root)) return invalid("disallowed root key");
   if (!isPlainObject(raw.elements)) return invalid("missing elements");
-  const elementEntries = Object.entries(raw.elements);
-  if (elementEntries.length === 0 || elementEntries.length > MAX_ELEMENTS) {
+  const initialElementEntries = Object.entries(raw.elements);
+  if (initialElementEntries.length === 0 || initialElementEntries.length > MAX_ELEMENTS) {
     return invalid("invalid element count");
   }
   if (!own(raw.elements, raw.root)) return invalid("root element is missing");
+
+  let specRaw: Record<string, unknown> = raw;
+  let repairNotes: string[] = [];
+  if (options.repair) {
+    const repaired = repairSpecStructure(specRaw);
+    if (repaired) {
+      if (repaired.notes.length > 0) repairNotes = repaired.notes;
+      specRaw = repaired.payload;
+    }
+  }
+  const rootId = specRaw.root as string;
+  const rawElements = specRaw.elements as Record<string, unknown>;
+  const elementEntries = Object.entries(rawElements);
 
   const allowedMessages = new Set<string>();
   const validatedElements = Object.create(null) as Record<string, UIElement>;
@@ -203,12 +355,12 @@ function validateReplyPayloadUnsafe(payload: unknown): ReplyValidation {
       if (candidate.children.length > MAX_ELEMENTS) return invalid(`element ${key} has too many children`);
       const seenChildren = new Set<string>();
       for (const child of candidate.children) {
-        if (typeof child !== "string" || DANGEROUS_KEYS.has(child) || !own(raw.elements, child)) {
+        if (typeof child !== "string" || DANGEROUS_KEYS.has(child) || !own(rawElements, child)) {
           return invalid(`element ${key} references a missing child`);
         }
         if (seenChildren.has(child)) return invalid(`element ${key} lists a duplicate child`);
         seenChildren.add(child);
-        if (child === raw.root) return invalid("root cannot be a child");
+        if (child === rootId) return invalid("root cannot be a child");
         if (parentByChild.has(child)) return invalid("element has more than one parent");
         parentByChild.set(child, key);
       }
@@ -255,11 +407,11 @@ function validateReplyPayloadUnsafe(payload: unknown): ReplyValidation {
   // Require a real rooted tree: every non-root element has exactly one parent,
   // every element is reachable from the root, and nesting is depth-capped.
   for (const [key] of elementEntries) {
-    if (key === raw.root) continue;
+    if (key === rootId) continue;
     if (!parentByChild.has(key)) return invalid("element is not reachable from the root");
   }
   const visited = new Set<string>();
-  const stack: Array<{ key: string; depth: number }> = [{ key: raw.root, depth: 1 }];
+  const stack: Array<{ key: string; depth: number }> = [{ key: rootId, depth: 1 }];
   while (stack.length > 0) {
     const current = stack.pop();
     if (!current) break;
@@ -278,21 +430,34 @@ function validateReplyPayloadUnsafe(payload: unknown): ReplyValidation {
     return invalid("element tree contains unreachable elements");
   }
 
-  return { ok: true, spec: { root: raw.root, elements: validatedElements }, allowedMessages };
+  return {
+    ok: true,
+    spec: { root: rootId, elements: validatedElements },
+    allowedMessages,
+    ...(repairNotes.length > 0 ? { repaired: true, repairNotes } : {}),
+  };
 }
 
 /**
  * Validates an untrusted json-render payload. Any structural issue, unknown
  * component, disallowed action, control-plane key or non-tree rejects the
- * whole payload so the caller can fall back to prose.
+ * whole payload so the caller can fall back to prose. With `repair: true`,
+ * safe tree-shape mistakes (missing child ids, duplicate child ids, unreachable
+ * elements) are repaired first and the final tree is still strictly validated.
  */
-export function validateReplyPayload(payload: unknown): ReplyValidation {
+export function validateReplyPayload(
+  payload: unknown,
+  options: { repair?: boolean } = {},
+): ReplyValidation {
   try {
-    return validateReplyPayloadUnsafe(payload);
+    return validateReplyPayloadUnsafe(payload, options);
   } catch {
     return invalid("reply payload validation failed");
   }
 }
+
+export const INTERACTIVE_FALLBACK_TEXT =
+  "Interactive view unavailable — the card did not render. Ask me again and I will show it in plain text.";
 
 export interface ParsedReply {
   valid: boolean;
@@ -301,6 +466,28 @@ export interface ParsedReply {
   text: string;
   spec?: Spec;
   allowedMessages?: ReadonlySet<string>;
+  /** Raw inner text of the ```spec fence(s), kept for a visible fallback. */
+  rawSpec?: string;
+  repaired?: boolean;
+  repairNotes?: readonly string[];
+}
+
+/** Raw inner text of every ```spec fence, including an unclosed final one. */
+function extractSpecText(replyText: string): string | undefined {
+  const blocks: string[] = [];
+  const fence = /```spec\b/g;
+  let match: RegExpExecArray | null;
+  while ((match = fence.exec(replyText)) !== null) {
+    const afterTag = match.index + match[0].length;
+    const newline = replyText.indexOf("\n", afterTag);
+    const start = newline === -1 ? afterTag : newline + 1;
+    const close = replyText.indexOf("```", start);
+    const end = close === -1 ? replyText.length : close;
+    blocks.push(replyText.slice(start, end).trim());
+    if (close === -1) break;
+    fence.lastIndex = close + 3;
+  }
+  return blocks.length > 0 ? blocks.join("\n\n") : undefined;
 }
 
 function stripSpecFences(text: string): string {
@@ -321,6 +508,7 @@ export function parseReplyText(replyText: string): ParsedReply {
   if (fenceCount === 0) {
     return { valid: true, fenceCount, errors: [], text: replyText.trim() };
   }
+  const rawSpec = extractSpecText(replyText);
 
   const errors: string[] = [];
   if (fenceCount > 1) errors.push(`multiple spec fences (${fenceCount})`);
@@ -340,7 +528,7 @@ export function parseReplyText(replyText: string): ParsedReply {
   }
 
   if (errors.length === 0) {
-    const validation = validateReplyPayload(spec);
+    const validation = validateReplyPayload(spec, { repair: true });
     if (validation.ok) {
       return {
         valid: true,
@@ -349,12 +537,22 @@ export function parseReplyText(replyText: string): ParsedReply {
         text: prose,
         spec: validation.spec,
         allowedMessages: validation.allowedMessages,
+        ...(rawSpec !== undefined ? { rawSpec } : {}),
+        ...(validation.repaired
+          ? { repaired: true, repairNotes: validation.repairNotes ?? [] }
+          : {}),
       };
     }
     errors.push(validation.reason);
   }
 
-  return { valid: false, fenceCount, errors, text: prose };
+  return {
+    valid: false,
+    fenceCount,
+    errors,
+    text: prose,
+    ...(rawSpec !== undefined ? { rawSpec } : {}),
+  };
 }
 
 /** A small valid block used by tests and examples. */

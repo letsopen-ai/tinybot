@@ -777,6 +777,7 @@ describe("custom OpenAI-compatible connection", () => {
     const reply = history.messages.at(-1);
     expect(reply?.text).toContain("Interactive view unavailable");
     expect(reply?.rich).toBeUndefined();
+    expect(reply?.richFallback?.raw).toBe("not-json");
   });
 
   it("shows a fallback for an unclosed spec-only reply", async () => {
@@ -794,6 +795,7 @@ describe("custom OpenAI-compatible connection", () => {
     const reply = history.messages.at(-1);
     expect(reply?.text).toContain("Interactive view unavailable");
     expect(reply?.rich).toBeUndefined();
+    expect(reply?.richFallback?.raw).toContain('"path":"/root"');
   });
 
 });

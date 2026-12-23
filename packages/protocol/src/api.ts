@@ -140,6 +140,13 @@ export interface ApiImage {
   createdAt: number;
 }
 
+export interface ApiReplyFallback {
+  /** Raw inner text of the model's ```spec block so the user can inspect it. */
+  raw: string;
+  /** Fixed validation reason, safe to show or log. */
+  reason?: string;
+}
+
 export interface ApiMessage {
   id: string;
   sessionId: string;
@@ -147,6 +154,8 @@ export interface ApiMessage {
   text: string;
   /** Validated, presentational-only json-render spec. Never an authority control. */
   rich?: unknown;
+  /** Present when the reply contained a ```spec block that could not be rendered. */
+  richFallback?: ApiReplyFallback;
   /** Images this reply showed with show_image. Metadata only, never bytes. */
   images?: ApiImage[];
   /** Set on the user message when its run failed or was stopped. */
