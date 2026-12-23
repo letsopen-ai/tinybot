@@ -893,6 +893,12 @@ export function createLiveStore(
   let destroyed = false;
   let pendingPushTarget: PushTarget | null = null;
   let pushTargetResolving = false;
+  const MACHINE_RELOAD_COALESCE_MS = 25;
+  let machineRequestCounter = 0;
+  let latestAppliedMachineRequest = 0;
+  let machineReloadTimer: ReturnType<typeof setTimeout> | null = null;
+  let machineReloadQueued = false;
+  let machineReloadInFlight = false;
 
   function emitChange(): void {
     for (const listener of listeners) listener();
@@ -919,6 +925,34 @@ export function createLiveStore(
     streamClosers.clear();
     streamStatusByBot.clear();
     hadOpenStream = false;
+  }
+
+  /** Coalesce machine change signals (and stream opens) into one reload. */
+  function scheduleMachinesReload(): void {
+    if (destroyed) return;
+    machineReloadQueued = true;
+    if (machineReloadTimer !== null || machineReloadInFlight) return;
+    machineReloadTimer = setTimeout(() => {
+      machineReloadTimer = null;
+      void runQueuedMachinesReload();
+    }, MACHINE_RELOAD_COALESCE_MS);
+  }
+
+  async function runQueuedMachinesReload(): Promise<void> {
+    if (destroyed || !machineReloadQueued || machineReloadInFlight) return;
+    machineReloadQueued = false;
+    machineReloadInFlight = true;
+    try {
+      await loadMachines();
+    } finally {
+      machineReloadInFlight = false;
+      if (!destroyed && machineReloadQueued && machineReloadTimer === null) {
+        machineReloadTimer = setTimeout(() => {
+          machineReloadTimer = null;
+          void runQueuedMachinesReload();
+        }, MACHINE_RELOAD_COALESCE_MS);
+      }
+    }
   }
 
   function updateToast(text: string | null): void {
@@ -1148,6 +1182,12 @@ export function createLiveStore(
 
   function handleEvent(botId: string, event: ApiEvent): void {
     if (destroyed) return;
+    if (event.type === "machine.status") {
+      // The Hub's event is only a signal; /api/machines is the authority.
+      // Do not trust payload order or touch this bot's seq cursor.
+      scheduleMachinesReload();
+      return;
+    }
     if (event.type === "run.finished") finishedRunIds.add(event.runId);
     const cursor = cursorByBot.get(botId) ?? 0;
     const eventSessionId = "sessionId" in event ? event.sessionId : undefined;
@@ -1166,33 +1206,6 @@ export function createLiveStore(
         const mapped = mapConnection(event.connection);
         draft.cloud = { ...draft.cloud, [mapped.id]: mapped };
       });
-      return;
-    }
-
-    if (event.type === "machine.status") {
-      let missingMachine = false;
-      setState((draft) => {
-        const machine = draft.machines.find((candidate) => candidate.id === event.machineId);
-        if (!machine) {
-          missingMachine = true;
-          return;
-        }
-        machine.online = event.online;
-        machine.lastSeen = event.lastSeen;
-        if (typeof event.lastSeen === "number") {
-          machine.lastSeenHoursAgo = Math.max(
-            1,
-            Math.round((now() - event.lastSeen) / 3_600_000),
-          );
-        } else {
-          delete machine.lastSeenHoursAgo;
-        }
-      });
-      // A newly paired computer has no row yet; fetch it. An open pairing
-      // screen also reconciles its pending/connected card from the fresh list.
-      if (missingMachine || (state.pairing && !state.pairing.connectedMachine)) {
-        void loadMachines();
-      }
       return;
     }
 
@@ -1468,6 +1481,7 @@ export function createLiveStore(
             streamStatusByBot.set(botId, status);
             if (status === "open") {
               hadOpenStream = true;
+              scheduleMachinesReload();
               if (pendingPushTarget) void resolvePushTarget(pendingPushTarget);
             }
             updateReconnecting();
@@ -1801,6 +1815,7 @@ export function createLiveStore(
     });
     try {
       const { bots: apiBots } = await transport.getBots();
+      const machinesRequestId = ++machineRequestCounter;
       const [connectionsResult, machinesResult] = await Promise.allSettled([
         loadConnectionsIntoState(),
         transport.getMachines(),
@@ -1816,16 +1831,23 @@ export function createLiveStore(
       } else if (handleAuthError(connectionsResult.reason)) {
         return;
       }
-      let machines: Machine[] = [];
-      let machinesAvailable = false;
+      let machines: Machine[] = structuredClone(state.machines);
+      let machinesAvailable = state.machinesAvailable ?? false;
       if (machinesResult.status === "fulfilled") {
-        machinesAvailable = true;
-        const stamp = now();
-        machines = machinesResult.value.machines
-          .filter((machine) => machine.state !== "revoked")
-          .map((machine) => mapApiMachine(machine, stamp));
+        if (machinesRequestId >= latestAppliedMachineRequest) {
+          latestAppliedMachineRequest = machinesRequestId;
+          machinesAvailable = true;
+          const stamp = now();
+          machines = machinesResult.value.machines
+            .filter((machine) => machine.state !== "revoked")
+            .map((machine) => mapApiMachine(machine, stamp));
+        }
       } else if (machinesResult.reason instanceof LiveApiError && machinesResult.reason.status === 404) {
-        machinesAvailable = false;
+        if (machinesRequestId >= latestAppliedMachineRequest) {
+          latestAppliedMachineRequest = machinesRequestId;
+          machines = [];
+          machinesAvailable = false;
+        }
       } else if (handleAuthError(machinesResult.reason)) {
         return;
       }
@@ -2018,8 +2040,12 @@ export function createLiveStore(
   }
 
   async function loadMachines(): Promise<void> {
+    if (destroyed) return;
+    const requestId = ++machineRequestCounter;
     try {
       const result = await transport.getMachines();
+      if (destroyed || requestId < latestAppliedMachineRequest) return;
+      latestAppliedMachineRequest = requestId;
       const stamp = now();
       const active = result.machines.filter((machine) => machine.state !== "revoked");
       const mapped = active.map((machine) => mapApiMachine(machine, stamp));
@@ -2087,7 +2113,11 @@ export function createLiveStore(
             };
       });
     } catch (error) {
+      if (destroyed) return;
+      if (handleAuthError(error)) return;
+      if (requestId < latestAppliedMachineRequest) return;
       if (error instanceof LiveApiError && error.status === 404) {
+        latestAppliedMachineRequest = requestId;
         setState((draft) => {
           draft.machinesAvailable = false;
           draft.machines = [];
@@ -2095,7 +2125,6 @@ export function createLiveStore(
         });
         return;
       }
-      if (handleAuthError(error)) return;
       updateToast(error instanceof Error ? error.message : "Could not load computers.");
     }
   }
@@ -3446,6 +3475,12 @@ export function createLiveStore(
     destroy() {
       destroyed = true;
       closeStreams();
+      if (machineReloadTimer !== null) {
+        clearTimeout(machineReloadTimer);
+        machineReloadTimer = null;
+      }
+      machineReloadQueued = false;
+      machineReloadInFlight = false;
       if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
         navigator.serviceWorker.removeEventListener("message", onServiceWorkerMessage);
       }

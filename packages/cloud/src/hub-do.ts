@@ -304,8 +304,11 @@ export class HubDO extends DurableObject<Env> {
     let earliest: number | null = null;
     for (const ws of this.ctx.getWebSockets("node")) {
       const att = this.getAttachment(ws);
-      if (att.stage !== "authenticated" || ws.readyState !== 1) continue;
-      const deadline = this.lastHeardAt(ws, att) + MACHINE_ONLINE_WINDOW_MS + 1;
+      if (att.stage !== "authenticated") continue;
+      const deadline =
+        ws.readyState === 1
+          ? this.lastHeardAt(ws, att) + MACHINE_ONLINE_WINDOW_MS + 1
+          : Date.now();
       if (earliest === null || deadline < earliest) earliest = deadline;
     }
     return earliest;
@@ -341,14 +344,17 @@ export class HubDO extends DurableObject<Env> {
     const now = Date.now();
     const expired = new Map<string, number>();
     for (const ws of this.ctx.getWebSockets("node")) {
-      if (ws.readyState !== 1) continue;
       const att = this.getAttachment(ws);
       if (att.stage !== "authenticated" || !att.machineId) continue;
-      const heardAt = this.lastHeardAt(ws, att);
-      if (now - heardAt <= MACHINE_ONLINE_WINDOW_MS) continue;
+      const notOpen = ws.readyState !== 1;
+      const heardAt = notOpen
+        ? Math.max(att.lastHeartbeatAt, att.connectedAt)
+        : this.lastHeardAt(ws, att);
+      if (!notOpen && now - heardAt <= MACHINE_ONLINE_WINDOW_MS) continue;
       this.setAttachment(ws, { ...att, stage: "expired" });
       expired.set(att.machineId, Math.max(expired.get(att.machineId) ?? heardAt, heardAt));
       this.failPendingCallsForConnection(att.connectionId, "machine heartbeat lost");
+      if (notOpen) continue;
       try {
         ws.close(1001, "heartbeat_timeout");
       } catch {
@@ -2051,13 +2057,13 @@ export class HubDO extends DurableObject<Env> {
         bots.map(async (bot) => {
           try {
             const stub = this.env.BOT.get(this.env.BOT.idFromName(bot.id)) as unknown as {
-              recordMachineStatus(input: {
+              notifyMachineStatus(input: {
                 machineId: string;
                 online: boolean;
                 lastSeen: number | null;
               }): Promise<void>;
             };
-            await stub.recordMachineStatus({
+            await stub.notifyMachineStatus({
               machineId,
               online: presence.online,
               lastSeen: presence.lastSeen,
@@ -2924,6 +2930,36 @@ export class HubDO extends DurableObject<Env> {
     }
   }
 
+  /**
+   * One idempotent endpoint for close and error. Marking the socket closed
+   * first makes a following close callback a no-op, and computing presence
+   * afterwards keeps another live socket for the same machine Connected.
+   */
+  private disconnectAuthenticatedSocket(
+    ws: WebSocket,
+    att: NodeWsAttachment,
+    callFailure: string,
+  ): void {
+    if (att.stage !== "authenticated" || !att.machineId) return;
+    const machineId = att.machineId;
+    const now = Date.now();
+    this.setAttachment(ws, { ...att, stage: "closed" });
+    try {
+      this.store.updateMachineRuntime(machineId, { lastSeen: now });
+    } catch {
+      // Machine may have been removed.
+    }
+    this.failPendingCallsForConnection(att.connectionId, callFailure);
+    try {
+      const record = this.store.getMachine(machineId);
+      if (record) {
+        this.queueMachineStatus(machineId, this.getMachinePresence(record, now));
+      }
+    } catch {
+      // Machine may have been removed.
+    }
+  }
+
   async webSocketClose(
     ws: WebSocket,
     _code: number,
@@ -2932,22 +2968,7 @@ export class HubDO extends DurableObject<Env> {
   ): Promise<void> {
     const att = this.getAttachment(ws);
     if (att.stage === "authenticated" && att.machineId) {
-      const now = Date.now();
-      this.setAttachment(ws, { ...att, stage: "closed" });
-      try {
-        this.store.updateMachineRuntime(att.machineId, { lastSeen: now });
-      } catch {
-        // Machine may have been removed.
-      }
-      this.failPendingCallsForConnection(att.connectionId, "machine disconnected during call");
-      try {
-        const record = this.store.getMachine(att.machineId);
-        if (record) {
-          this.queueMachineStatus(att.machineId, this.getMachinePresence(record, now));
-        }
-      } catch {
-        // Machine may have been removed.
-      }
+      this.disconnectAuthenticatedSocket(ws, att, "machine disconnected during call");
     }
     await this.refreshAlarm();
   }
@@ -2955,7 +2976,7 @@ export class HubDO extends DurableObject<Env> {
   async webSocketError(ws: WebSocket, _error: unknown): Promise<void> {
     const att = this.getAttachment(ws);
     if (att.stage === "authenticated" && att.machineId) {
-      this.failPendingCallsForConnection(att.connectionId, "machine connection error during call");
+      this.disconnectAuthenticatedSocket(ws, att, "machine connection error during call");
       try {
         ws.close(1011, "connection_error");
       } catch {

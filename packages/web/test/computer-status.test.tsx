@@ -74,6 +74,28 @@ function serverWithBot() {
   return server;
 }
 
+function addSecondBot(server: FakeLiveServer): void {
+  server.bots.push({
+    id: "bot_2",
+    name: "Pip",
+    themeColor: "mint-deep",
+    modelConnectionId: "ai_gateway",
+    modelId: "fake-model",
+    autoMemory: true,
+    pinnedMachineId: null,
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  server.sessions.set("bot_2", [
+    { id: "sess_2", botId: "bot_2", title: "Second chat", lastOpenedAt: 1, createdAt: 1, updatedAt: 1 },
+  ]);
+  server.messages.set("sess_2", []);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function openLive(server: FakeLiveServer) {
   const store = createAppStore({
     transport: server,
@@ -192,7 +214,7 @@ describe("computer connection status", () => {
     expect(within(sheet).queryByText("Not connected")).toBeNull();
   });
 
-  it("updates the open Computers list and detail live without refetching", async () => {
+  it("reloads the open Computers list when a machine status signal arrives", async () => {
     const server = serverWithBot();
     server.machines = [
       apiMachine({
@@ -207,6 +229,14 @@ describe("computer connection status", () => {
     await within(sheet).findByRole("button", { name: /MacBook Pro, Not connected/ });
     const callsBefore = server.calls.filter((call) => call.method === "getMachines").length;
 
+    server.machines = [
+      apiMachine({
+        id: "mac_1",
+        name: "MacBook Pro",
+        online: true,
+        lastSeen: Date.now(),
+      }),
+    ];
     act(() => {
       server.emit("bot_1", {
         type: "machine.status",
@@ -216,8 +246,20 @@ describe("computer connection status", () => {
       });
     });
     await within(sheet).findByRole("button", { name: /MacBook Pro, Connected, macOS/ });
-    expect(server.calls.filter((call) => call.method === "getMachines")).toHaveLength(callsBefore);
+    await waitFor(() =>
+      expect(server.calls.filter((call) => call.method === "getMachines").length).toBeGreaterThan(
+        callsBefore,
+      ),
+    );
 
+    server.machines = [
+      apiMachine({
+        id: "mac_1",
+        name: "MacBook Pro",
+        online: false,
+        lastSeen: Date.now() - 5 * 60_000 - 100,
+      }),
+    ];
     act(() => {
       server.emit("bot_1", {
         type: "machine.status",
@@ -233,7 +275,7 @@ describe("computer connection status", () => {
     expect(dropped.textContent).toContain("Last seen 5m ago");
   });
 
-  it("updates the computer picker live when a computer connects and drops", async () => {
+  it("updates the computer picker live from the authoritative machines response", async () => {
     const server = serverWithBot();
     server.machines = [
       apiMachine({ id: "mac_1", name: "MacBook Pro", online: false, lastSeen: Date.now() }),
@@ -245,6 +287,9 @@ describe("computer connection status", () => {
       "Not connected",
     );
 
+    server.machines = [
+      apiMachine({ id: "mac_1", name: "MacBook Pro", online: true, lastSeen: Date.now() }),
+    ];
     act(() => {
       server.emit("bot_1", {
         type: "machine.status",
@@ -259,6 +304,14 @@ describe("computer connection status", () => {
       ).toContain("Connected"),
     );
 
+    server.machines = [
+      apiMachine({
+        id: "mac_1",
+        name: "MacBook Pro",
+        online: false,
+        lastSeen: Date.now() - 2 * 60_000 - 100,
+      }),
+    ];
     act(() => {
       server.emit("bot_1", {
         type: "machine.status",
@@ -272,6 +325,138 @@ describe("computer connection status", () => {
       expect(text).toContain("Not connected");
       expect(text).toContain("Last seen 2m ago");
     });
+  });
+
+  it("does not let an old replayed online event override the machines authority", async () => {
+    const server = serverWithBot();
+    server.machines = [
+      apiMachine({ id: "mac_1", name: "MacBook Pro", online: false, lastSeen: Date.now() }),
+    ];
+    const { store } = await openLive(server);
+    const sheet = await openComputers(store);
+    await within(sheet).findByRole("button", { name: /MacBook Pro, Not connected/ });
+    await sleep(80);
+    const callsBefore = server.calls.filter((call) => call.method === "getMachines").length;
+
+    // Deliver an old event whose payload says online even though /api/machines
+    // says disconnected, and whose seq is behind the cursor.
+    const old = server.emit(
+      "bot_1",
+      {
+        type: "machine.status",
+        machineId: "mac_1",
+        online: true,
+        lastSeen: Date.now(),
+      },
+      false,
+    );
+    for (const event of server.events.get("bot_1") ?? []) {
+      for (const listener of server.listeners.get("bot_1") ?? []) {
+        listener.handlers.onEvent(event);
+      }
+    }
+    await waitFor(() =>
+      expect(server.calls.filter((call) => call.method === "getMachines").length).toBeGreaterThan(
+        callsBefore,
+      ),
+    );
+    await sleep(80);
+    expect(within(sheet).getByRole("button", { name: /MacBook Pro, Not connected/ })).toBeTruthy();
+    expect(within(sheet).queryByRole("button", { name: /MacBook Pro, Connected/ })).toBeNull();
+    expect(old.seq).toBeGreaterThanOrEqual(0);
+  });
+
+  it("refreshes machines when a stream opens or reopens", async () => {
+    const server = serverWithBot();
+    server.machines = [
+      apiMachine({ id: "mac_1", name: "MacBook Pro", online: false, lastSeen: Date.now() }),
+    ];
+    const { store } = await openLive(server);
+    // Let the initial stream-open reload finish first.
+    await sleep(80);
+    expect(store.getState().machines[0]?.online).toBe(false);
+    const callsBefore = server.calls.filter((call) => call.method === "getMachines").length;
+
+    server.machines = [
+      apiMachine({ id: "mac_1", name: "MacBook Pro", online: true, lastSeen: Date.now() }),
+    ];
+    server.simulateDisconnect("bot_1");
+    server.simulateReconnect("bot_1");
+    await waitFor(() => expect(store.getState().machines[0]?.online).toBe(true));
+    expect(server.calls.filter((call) => call.method === "getMachines").length).toBeGreaterThan(
+      callsBefore,
+    );
+  });
+
+  it("coalesces duplicate machine status events from several bots into one reload", async () => {
+    const server = serverWithBot();
+    addSecondBot(server);
+    server.machines = [
+      apiMachine({ id: "mac_1", name: "MacBook Pro", online: false, lastSeen: Date.now() }),
+    ];
+    await openLive(server);
+    await sleep(80);
+    const callsBefore = server.calls.filter((call) => call.method === "getMachines").length;
+
+    server.machines = [
+      apiMachine({ id: "mac_1", name: "MacBook Pro", online: true, lastSeen: Date.now() }),
+    ];
+    act(() => {
+      const signal = {
+        type: "machine.status" as const,
+        machineId: "mac_1",
+        online: true,
+        lastSeen: Date.now(),
+      };
+      server.emit("bot_1", signal);
+      server.emit("bot_2", signal);
+      server.emit("bot_1", signal);
+    });
+    await waitFor(() =>
+      expect(server.calls.filter((call) => call.method === "getMachines").length).toBe(
+        callsBefore + 1,
+      ),
+    );
+    await sleep(80);
+    expect(server.calls.filter((call) => call.method === "getMachines").length).toBe(
+      callsBefore + 1,
+    );
+  });
+
+  it("ignores a slow older machines response after a newer one applied", async () => {
+    const server = serverWithBot();
+    server.machines = [
+      apiMachine({ id: "mac_1", name: "MacBook Pro", online: false, lastSeen: Date.now() }),
+    ];
+    const { store } = await openLive(server);
+    await sleep(80);
+
+    const pending: Array<(value: { machines: ApiMachine[] }) => void> = [];
+    server.getMachines = () =>
+      new Promise((resolve) => {
+        pending.push(resolve);
+      });
+    const older = store.loadMachines() as Promise<void>;
+    const newer = store.loadMachines() as Promise<void>;
+    expect(pending).toHaveLength(2);
+
+    pending[1]!({
+      machines: [
+        apiMachine({
+          id: "mac_1",
+          name: "MacBook Pro",
+          online: false,
+          lastSeen: Date.now() - 60_000,
+        }),
+      ],
+    });
+    await waitFor(() => expect(store.getState().machines[0]?.online).toBe(false));
+
+    pending[0]!({
+      machines: [apiMachine({ id: "mac_1", name: "MacBook Pro", online: true, lastSeen: Date.now() })],
+    });
+    await Promise.all([older, newer]);
+    expect(store.getState().machines[0]?.online).toBe(false);
   });
 
   it("summarizes live computer status honestly on mobile Settings without claiming unknown", () => {

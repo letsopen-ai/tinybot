@@ -498,7 +498,7 @@ function AccessPage({ bot }: { bot: Bot }) {
                   <b>{machine.name}</b>
                   <small className="botPageStatusLine">
                     <MachineStatus machine={machine} />
-                    <span> · {machineToolSummary(machine)}</span>
+                    <span>{machineToolSummary(machine)}</span>
                   </small>
                 </div>
                 <button

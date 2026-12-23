@@ -240,8 +240,9 @@ Event types: `session.message`, `run.started`, `run.delta`, `run.tool`,
 `run.paused`, `run.resumed`, `run.finished`, `run.blocked`,
 `connection.status`, `machine.status`, `memory.changed`, `routine.changed`,
 and `routine.fired`. `machine.status` fans out the Hub's live computer
-presence (authenticated socket, close, or heartbeat expiry) so open Computers
-views update without reloading. History returns the same memory
+presence (authenticated socket, close, or heartbeat expiry) as an ephemeral
+signal without storing a row or advancing the seq cursor; open Computers views
+reload `/api/machines` as the authority. History returns the same memory
 receipts in `memoryReceipts`. Frequent deltas are combined, a run's delta rows are
 removed once its final message is stored, and opening the stream flushes what
 is buffered so a reconnect still sees the text so far. The shared types live in

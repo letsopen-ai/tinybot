@@ -289,6 +289,43 @@ async function authenticateNode(
   client.send(status);
 }
 
+async function openBotEventStream(botId: string): Promise<{
+  socket: WebSocket;
+  statuses: () => Array<Extract<ApiEvent, { type: "machine.status" }>>;
+  close: () => void;
+}> {
+  const raw = env.BOT.get(env.BOT.idFromName(botId)) as unknown as {
+    fetch(request: Request): Promise<Response>;
+  };
+  const response = await raw.fetch(
+    new Request("https://bot.test/api/bots/x/events?after=0", {
+      headers: { upgrade: "websocket" },
+    }),
+  );
+  expect(response.status).toBe(101);
+  const socket = response.webSocket!;
+  socket.accept();
+  const events: ApiEvent[] = [];
+  socket.addEventListener("message", (event) => {
+    events.push(JSON.parse(String(event.data)) as ApiEvent);
+  });
+  return {
+    socket,
+    statuses: () =>
+      events.filter(
+        (event): event is Extract<ApiEvent, { type: "machine.status" }> =>
+          event.type === "machine.status",
+      ),
+    close: () => {
+      try {
+        socket.close();
+      } catch {
+        // Already closed.
+      }
+    },
+  };
+}
+
 const SAMPLE_TOOL: ToolDescriptor = {
   def: {
     name: "click",
@@ -440,19 +477,13 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
     expect(await client.nextFrame()).toEqual({ t: "pong", ts: 123 });
   });
 
-  it("publishes live machine status on connect, clean close and heartbeat expiry", async () => {
+  it("broadcasts live machine status on connect, clean close and heartbeat expiry without storing history", async () => {
     const stub = hubStub();
     const botId = `bot_status_${crypto.randomUUID()}`;
     await stub.createBot({ id: botId, name: "Status Bot" });
+    const stream = await openBotEventStream(botId);
     const botStub = env.BOT.get(env.BOT.idFromName(botId)) as unknown as {
       listEvents(botId: string, after?: number): Promise<ApiEvent[]>;
-    };
-    const statusEvents = async () => {
-      const events = await botStub.listEvents(botId, 0);
-      return events.filter(
-        (event): event is Extract<ApiEvent, { type: "machine.status" }> =>
-          event.type === "machine.status",
-      );
     };
 
     const identity = await generateIdentity();
@@ -461,7 +492,7 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
     await authenticateNode(first, identity, pair.machine_id, { tools: [SAMPLE_TOOL] });
 
     const connected = await waitForValue(async () => {
-      const events = await statusEvents();
+      const events = stream.statuses();
       return events.find((event) => event.online) ?? null;
     });
     expect(connected.machineId).toBe(pair.machine_id);
@@ -469,7 +500,7 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
 
     first.close();
     const disconnected = await waitForValue(async () => {
-      const events = await statusEvents();
+      const events = stream.statuses();
       return events.at(-1)?.online === false ? events.at(-1)! : null;
     });
     expect(disconnected.machineId).toBe(pair.machine_id);
@@ -480,7 +511,7 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
     const second = await openNodeSocket();
     await authenticateNode(second, identity, pair.machine_id, { tools: [SAMPLE_TOOL] });
     await waitForValue(async () => {
-      const events = await statusEvents();
+      const events = stream.statuses();
       return events.at(-1)?.online === true ? events.at(-1)! : null;
     });
     const beforeExpiry = Date.now();
@@ -502,12 +533,148 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
       reason: "heartbeat_timeout",
     });
     const expired = await waitForValue(async () => {
-      const events = await statusEvents();
+      const events = stream.statuses();
       return events.at(-1)?.online === false ? events.at(-1)! : null;
     });
     expect(expired.machineId).toBe(pair.machine_id);
     expect(expired.lastSeen).toBeLessThanOrEqual(beforeExpiry);
     expect((await stub.getMachineInfo(pair.machine_id))?.online).toBe(false);
+
+    // The ephemeral signal must not create stored rows or advance the seq cursor.
+    expect(await botStub.listEvents(botId, 0)).toEqual([]);
+    expect(stream.statuses().every((event) => event.seq === 0)).toBe(true);
+    stream.close();
+  });
+
+  it("publishes Not connected once on socket error without a close callback", async () => {
+    const stub = hubStub();
+    const botId = `bot_error_${crypto.randomUUID()}`;
+    await stub.createBot({ id: botId, name: "Error Bot" });
+    const stream = await openBotEventStream(botId);
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity);
+    const client = await openNodeSocket();
+    await authenticateNode(client, identity, pair.machine_id, { tools: [SAMPLE_TOOL] });
+    await waitForValue(async () =>
+      stream.statuses().some((event) => event.online) ? true : null,
+    );
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const actual = state.getWebSockets("node")[0]!;
+      const errorSocket = new Proxy(actual, {
+        get(target, prop) {
+          if (prop === "close") return () => {};
+          const value = Reflect.get(target, prop, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      await (instance as HubDO).webSocketError(
+        errorSocket as unknown as WebSocket,
+        new Error("socket failed"),
+      );
+    });
+
+    const offline = await waitForValue(async () => {
+      const events = stream.statuses();
+      return events.filter((event) => !event.online).length === 1
+        ? events.find((event) => !event.online)!
+        : null;
+    });
+    expect(offline.machineId).toBe(pair.machine_id);
+    expect(offline.lastSeen).not.toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(stream.statuses().filter((event) => !event.online)).toHaveLength(1);
+    expect((await stub.getMachineInfo(pair.machine_id))?.online).toBe(false);
+    stream.close();
+  });
+
+  it("does not publish twice when an errored socket is followed by its close callback", async () => {
+    const stub = hubStub();
+    const botId = `bot_error_close_${crypto.randomUUID()}`;
+    await stub.createBot({ id: botId, name: "Error Close Bot" });
+    const stream = await openBotEventStream(botId);
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity);
+    const client = await openNodeSocket();
+    await authenticateNode(client, identity, pair.machine_id, { tools: [SAMPLE_TOOL] });
+    await waitForValue(async () =>
+      stream.statuses().some((event) => event.online) ? true : null,
+    );
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const actual = state.getWebSockets("node")[0]!;
+      const errorSocket = new Proxy(actual, {
+        get(target, prop) {
+          if (prop === "close") return () => {};
+          const value = Reflect.get(target, prop, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      await (instance as HubDO).webSocketError(
+        errorSocket as unknown as WebSocket,
+        new Error("socket failed"),
+      );
+      await (instance as HubDO).webSocketClose(actual, 1011, "connection_error", false);
+    });
+
+    await waitForValue(async () =>
+      stream.statuses().some((event) => !event.online) ? true : null,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(stream.statuses().filter((event) => !event.online)).toHaveLength(1);
+    stream.close();
+  });
+
+  it("keeps a computer Connected when another live socket remains after a socket error", async () => {
+    const stub = hubStub();
+    const botId = `bot_two_sockets_${crypto.randomUUID()}`;
+    await stub.createBot({ id: botId, name: "Two Socket Bot" });
+    const stream = await openBotEventStream(botId);
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity);
+    const live = await openNodeSocket();
+    await authenticateNode(live, identity, pair.machine_id, { tools: [SAMPLE_TOOL] });
+    await waitForValue(async () =>
+      stream.statuses().some((event) => event.online) ? true : null,
+    );
+
+    const second = await openNodeSocket();
+    await runInDurableObject(stub, (_instance, state) => {
+      const sockets = state.getWebSockets("node");
+      const target = sockets.at(-1)!;
+      const att = target.deserializeAttachment() as Record<string, unknown>;
+      const now = Date.now();
+      target.serializeAttachment({
+        ...att,
+        stage: "authenticated",
+        machineId: pair.machine_id,
+        hubId: "hub_main",
+        connectionId: "second_connection",
+        connectedAt: now,
+        lastHeartbeatAt: now,
+      });
+    });
+    await runInDurableObject(stub, async (instance, state) => {
+      const target = state.getWebSockets("node").at(-1)!;
+      const errorSocket = new Proxy(target, {
+        get(inner, prop) {
+          if (prop === "close") return () => {};
+          const value = Reflect.get(inner, prop, inner);
+          return typeof value === "function" ? value.bind(inner) : value;
+        },
+      });
+      await (instance as HubDO).webSocketError(
+        errorSocket as unknown as WebSocket,
+        new Error("second socket failed"),
+      );
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(stream.statuses().at(-1)?.online).toBe(true);
+    expect((await stub.getMachineInfo(pair.machine_id))?.online).toBe(true);
+    expect(live.closed).toBe(false);
+    second.close();
+    live.close();
+    stream.close();
   });
 
   it("returns clear {error, code} for wrong, expired and reused pairing codes", async () => {

@@ -2429,18 +2429,38 @@ export class BotDO extends DurableObject<Env> {
     return this.#emitMemoryChanged(input);
   }
 
-  /** Live computer presence pushed by the Hub; persisted so reconnects catch up. */
-  async recordMachineStatus(input: {
+  /**
+   * Live computer presence pushed by the Hub. This is an ephemeral signal:
+   * keep the stored seq cursor untouched (the event reuses the current max
+   * seq) and do not add a row to bot history. Open screens reload
+   * /api/machines as the authority.
+   */
+  async notifyMachineStatus(input: {
     machineId: string;
     online: boolean;
     lastSeen: number | null;
   }): Promise<void> {
     await this.#ensureReady();
-    this.#appendEvent("machine.status", {
+    const row = this.ctx.storage.sql
+      .exec<{ seq: number | null }>("SELECT MAX(seq) AS seq FROM bot_events")
+      .toArray()[0];
+    const seq = typeof row?.seq === "number" ? row.seq : 0;
+    const event = {
+      seq,
+      botId: this.botId,
+      at: this.#now(),
+      type: "machine.status",
       machineId: input.machineId,
       online: input.online,
       lastSeen: input.lastSeen,
-    });
+    } as unknown as ApiEvent;
+    for (const socket of this.ctx.getWebSockets()) {
+      try {
+        socket.send(JSON.stringify(event));
+      } catch {
+        // A closed socket is dropped by the runtime.
+      }
+    }
   }
 
   async #findDuplicateMemory(
