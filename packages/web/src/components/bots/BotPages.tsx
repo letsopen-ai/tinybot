@@ -760,7 +760,16 @@ function LimitsPage({ bot }: { bot: Bot }) {
 }
 
 /** One real page inside an expanded bot in the Bots accordion. */
-export function BotPage({ bot, page }: { bot: Bot; page: BotSettingsPage }) {
+export function BotPage({
+  bot,
+  page,
+  hideHead,
+}: {
+  bot: Bot;
+  page: BotSettingsPage;
+  /** Mobile: the screen header already names the page. */
+  hideHead?: boolean;
+}) {
   const label = botSettingsPageLabel(page);
   return (
     <section
@@ -768,13 +777,15 @@ export function BotPage({ bot, page }: { bot: Bot; page: BotSettingsPage }) {
       aria-label={`${bot.name} ${label}`}
       data-testid="bot-page"
     >
-      <div className="botsPageHead">
-        <img src={avatarForTheme(bot.theme)} alt="" />
-        <div>
-          <b>{bot.name}</b>
-          <h3>{label}</h3>
+      {hideHead ? null : (
+        <div className="botsPageHead">
+          <img src={avatarForTheme(bot.theme)} alt="" />
+          <div>
+            <b>{bot.name}</b>
+            <h3>{label}</h3>
+          </div>
         </div>
-      </div>
+      )}
       {page === "identity" ? <IdentityPage bot={bot} /> : null}
       {page === "model" ? <ModelPage bot={bot} /> : null}
       {page === "memory" ? <BotMemoryPage bot={bot} /> : null}

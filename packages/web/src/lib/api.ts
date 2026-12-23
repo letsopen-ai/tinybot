@@ -261,8 +261,9 @@ export type Screen =
   /** Header bot/session sheet: chat switching, not settings. */
   | { name: "bots" }
   | { name: "bots"; view: BotsView; botId?: string; page?: BotSettingsPage }
-  /** `hub` marks the mobile Settings landing screen (scope switch + page list). */
-  | { name: "appSettings"; page: AppSettingsPage; hub?: boolean }
+  /** `hub` marks the mobile Settings landing screen (scope switch + page list);
+   * `scope` keeps the chosen tab while a page is open above it. */
+  | { name: "appSettings"; page: AppSettingsPage; hub?: boolean; scope?: "bot" | "app" }
   | { name: "botComputers"; botId: string }
   | { name: "machine"; machineId: string }
   | { name: "machineNotes"; machineId: string }
