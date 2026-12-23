@@ -268,11 +268,13 @@ transactional save/replace path, and memory receipts are written back to the
 chat whose run made the change. The Hub checks the daily hard stop against
 committed usage plus atomic in-flight run reservations, so parallel chats
 cannot both pass the same remaining budget: admission reserves an estimate of
-the remaining budget and each run's ceiling check replaces it with actual usage
-until finish/stop/error/crash settles or releases it. Terminal or crashed runs
-prune their parked tool and connector-approval rows and usage reservations at
-finish and on startup, and a transient Hub approval read keeps parked rows for
-retry instead of dropping them.
+the remaining budget, ceiling checks only raise the hold to the observed usage
+(max of estimate and actual), and recordUsage settles it on finish/stop/error
+(if the usage save fails the hold stays until the startup sweep retries).
+Terminal or crashed runs prune their parked tool and connector-approval rows
+and release reservations only once usage is settled (or no run row exists).
+A transient Hub approval read keeps parked rows for up to six backoff retries
+and leaves them for the next startup if the Hub stays unavailable.
 Scheduled routine starts still wait until no chat is running. The registry is
 typed and
 ships `current_time`, `memory_save` and `memory_forget` (the memory tools are

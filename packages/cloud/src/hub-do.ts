@@ -1593,7 +1593,11 @@ export class HubDO extends DurableObject<Env> {
     return { ...base, allowed: true, used: usedCost + estimate, hasCost: true };
   }
 
-  /** Drop reservations for this bot's terminal/crashed runs after recovery. */
+  /**
+   * Drop reservations for this bot that have no active or unsettled run.
+   * `activeRunIds` is the set of run ids to keep (active runs plus terminal
+   * runs whose usage snapshot has not been recorded yet).
+   */
   async pruneUsageReservations(input: {
     botId: string;
     activeRunIds: readonly string[];
@@ -1659,14 +1663,23 @@ export class HubDO extends DurableObject<Env> {
     if (!settings.hardStop || !settings.dailyLimit) {
       next = others;
     } else if (allowed) {
+      // A ceiling check only raises the hold: never drop below the admission
+      // estimate until the run settles actual usage through recordUsage.
+      const heldTokens = Math.max(requestedTokens, previous?.tokens ?? 0);
+      const previousCost =
+        previous?.hasCost && previous.costUsd !== null ? previous.costUsd : 0;
+      const heldCostUsd =
+        costUsd !== null || previous?.hasCost === true
+          ? Math.max(costUsd ?? 0, previousCost)
+          : null;
       next = [
         ...others,
         {
           runId: input.runId,
           botId: input.botId,
-          tokens: requestedTokens,
-          costUsd,
-          hasCost: costUsd !== null,
+          tokens: heldTokens,
+          costUsd: heldCostUsd,
+          hasCost: heldCostUsd !== null,
           estimated: false,
           updatedAt: now,
         },

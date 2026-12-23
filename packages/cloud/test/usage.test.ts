@@ -411,6 +411,9 @@ describe("usage recording per run", () => {
           (event) => event.type === "approval.requested",
         ) || (await setup.stub.getDebugState("bot_usage_release")).parkedTools.length > 0,
       );
+      // Let the mid-stream ceiling check run: it must keep the admission
+      // estimate as the hold instead of lowering it to the tiny observed usage.
+      await new Promise((resolve) => setTimeout(resolve, 250));
       const beforeStop = await runInDurableObject(setup.hub as never, async (_bot, state) =>
         state.storage.sql
           .exec<{ value_json: string }>(
@@ -419,6 +422,8 @@ describe("usage recording per run", () => {
           .toArray()[0]?.value_json ?? "[]",
       );
       expect(beforeStop).toContain(runId);
+      const held = JSON.parse(beforeStop) as Array<{ runId: string; tokens: number }>;
+      expect(held.find((item) => item.runId === runId)?.tokens).toBe(500);
       await setup.stub.stop("bot_usage_release", "sess_usage_release");
       await waitUntil(async () =>
         (await setup.stub.listEvents("bot_usage_release", 0)).some(
@@ -474,6 +479,80 @@ describe("usage recording per run", () => {
             .toArray()[0]?.value_json ?? "[]",
         );
         return !raw.includes(crashedRunId);
+      });
+    } finally {
+      await hub.saveUsageSettings({
+        timeZone: "UTC",
+        dailyLimit: null,
+        hardStop: false,
+        prices: {},
+      });
+    }
+  });
+
+  it("keeps the daily hold when usage saving fails and settles it on restart", async () => {
+    const hub = hubStub("hub");
+    const today = await hub.getUsageSummary({ timeZone: "UTC" });
+    await hub.saveUsageSettings({
+      timeZone: "UTC",
+      dailyLimit: { kind: "tokens", amount: today.today.totalTokens + 500 },
+      hardStop: true,
+      prices: {},
+    });
+    try {
+      scenario = {
+        kind: "text",
+        chunks: ["Reply with failed save."],
+        promptTokens: 30,
+        completionTokens: 0,
+        cachedTokens: 0,
+      };
+      setModelFetchForTests(mockFetch);
+      const setup = await setupCustomBot("bot_usage_failed_hold", "sess_usage_failed_hold");
+      await runInDurableObject(setup.raw as never, async (bot: BotDO) => {
+        await bot.failNextUsageSaves(1);
+      });
+      const sent = await setup.stub.sendMessage({
+        botId: "bot_usage_failed_hold",
+        sessionId: "sess_usage_failed_hold",
+        sessionTitle: "Chat",
+        text: "Finish but fail the save",
+      });
+      expect(sent.accepted).toBe(true);
+      if (!sent.accepted) return;
+      const runId = sent.run.id as string;
+      await waitUntil(async () =>
+        (await setup.stub.listEvents("bot_usage_failed_hold", 0)).some(
+          (event) => event.type === "run.finished" && event.runId === runId,
+        ),
+      );
+      // The run ended, but its usage record failed: the hold must remain.
+      const heldRaw = await runInDurableObject(setup.hub as never, async (_bot, state) =>
+        state.storage.sql
+          .exec<{ value_json: string }>(
+            "SELECT value_json FROM hub_settings WHERE key = '__usage_reservations'",
+          )
+          .toArray()[0]?.value_json ?? "[]",
+      );
+      const held = JSON.parse(heldRaw) as Array<{ runId: string; tokens: number }>;
+      expect(held.find((item) => item.runId === runId)?.tokens).toBe(500);
+      expect(await setup.hub.listUsage({ botId: "bot_usage_failed_hold" })).toHaveLength(0);
+
+      // Startup sweep retries the saved snapshot and only then settles the hold.
+      await evictDurableObject(setup.raw as never);
+      await runInDurableObject(setup.raw as never, async () => undefined);
+      await waitUntil(async () =>
+        (await setup.hub.listUsage({ botId: "bot_usage_failed_hold" })).length === 1,
+      );
+      await waitUntil(async () => {
+        const raw = await runInDurableObject(setup.hub as never, async (_bot, state) =>
+          state.storage.sql
+            .exec<{ value_json: string }>(
+              "SELECT value_json FROM hub_settings WHERE key = '__usage_reservations'",
+            )
+            .toArray()[0]?.value_json ?? "[]",
+        );
+        return !raw.includes(runId);
       });
     } finally {
       await hub.saveUsageSettings({
