@@ -164,7 +164,8 @@ impl ToolExecutor for LocalExecutor {
                         .await
                 }
                 AGENT_CODEX | AGENT_CLAUDE => {
-                    agents::execute(&request, &settings, home, &resolver).await
+                    agents::execute(&request, &settings, home, config_dir.as_deref(), &resolver)
+                        .await
                 }
                 other => tool_error(
                     &request,

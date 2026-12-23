@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import type { ApiEvent, ApiHistory } from "@tinybots/protocol";
@@ -39,7 +39,13 @@ interface Setup {
 type Scenario =
   | { kind: "text"; chunks: string[] }
   | { kind: "tool"; prefix?: string; toolArgs?: string; afterTool: string }
-  | { kind: "error"; status: number; body?: string };
+  | {
+      kind: "error";
+      status: number;
+      body?: string;
+      code?: string;
+      requestId?: string;
+    };
 
 let scenario: Scenario = { kind: "text", chunks: ["Hello."] };
 let requests: Array<{ url: string; model?: string; body?: Record<string, unknown> }> = [];
@@ -117,8 +123,17 @@ const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise
   requests.push({ url: request.url, model, body });
   if (scenario.kind === "error") {
     return Response.json(
-      { error: { message: scenario.body ?? "unauthorized", type: "invalid_request_error" } },
-      { status: scenario.status },
+      {
+        error: {
+          message: scenario.body ?? "unauthorized",
+          type: "invalid_request_error",
+          ...(scenario.code ? { code: scenario.code } : {}),
+        },
+      },
+      {
+        status: scenario.status,
+        headers: scenario.requestId ? { "x-request-id": scenario.requestId } : undefined,
+      },
     );
   }
   if (scenario.kind === "tool") {
@@ -469,4 +484,316 @@ describe("custom OpenAI-compatible connection", () => {
     expect(redirectResponses).toBe(1);
     expect(leakedToOtherHost).toBe(false);
   });
+  it("shows specific provider copy and logs a sanitized structured error", async () => {
+    setModelFetchForTests(mockFetch);
+    const prompt = "请帮我看看医疗预约合规流程".repeat(3);
+    scenario = {
+      kind: "error",
+      status: 400,
+      body: `Bad Request: rejected sk-secret123 for prompt "${prompt}"`,
+      code: "invalid_request_error",
+      requestId: "req_400_test",
+    };
+    const logged: unknown[] = [];
+    const errorSpy = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      logged.push(...args);
+    });
+    try {
+      const s = await setupCustom("provider-400");
+      expect((await send(s, "Show the workflow")).accepted).toBe(true);
+      await waitUntil(async () =>
+        (await events(s)).some((event) => event.type === "run.finished" && event.status === "failed"),
+      );
+      const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+      const outcome = history.messages[0]?.outcome?.text ?? "";
+      expect(outcome).toBe("The custom endpoint rejected the request (400).");
+      expect(outcome).not.toContain("Bad Request");
+      expect(outcome).not.toContain("sk-secret123");
+      expect(outcome).not.toContain("医疗预约");
+      const parsed = logged.find(
+        (entry): entry is Record<string, unknown> =>
+          typeof entry === "object" &&
+          entry !== null &&
+          (entry as Record<string, unknown>).event === "provider_error",
+      );
+      expect(parsed).toBeDefined();
+      if (!parsed) return;
+      expect(parsed.provider).toBe("custom");
+      expect(parsed.model).toBe("bot-model");
+      expect(parsed.status).toBe(400);
+      expect(parsed.code).toBe("invalid_request_error");
+      expect(parsed.requestId).toBe("req_400_test");
+      expect(parsed.reason).toBe("request_rejected");
+      expect(parsed.message).toBeUndefined();
+      expect(JSON.stringify(parsed)).not.toContain("Bad Request");
+      expect(JSON.stringify(parsed)).not.toContain("sk-secret123");
+      expect(JSON.stringify(parsed)).not.toContain("医疗预约");
+      expect(JSON.stringify(parsed)).not.toContain("Show the workflow");
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("retries a transient mid-stream error after HTTP 200 on a custom endpoint", async () => {
+    let attempts = 0;
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      if (request.method === "GET" && url.pathname.endsWith("/models")) {
+        return Response.json({ data: [{ id: "conn-model" }] });
+      }
+      attempts++;
+      if (attempts === 1) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(sseChunk({ role: "assistant" })));
+            controller.enqueue(encoder.encode(sseChunk({}, "overloaded_error")));
+            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+            controller.close();
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      }
+      return textResponse(["Recovered after a retry."], "bot-model");
+    }) as typeof fetch;
+    setModelFetchForTests(fetchImpl);
+    const s = await setupCustom("midstream-retry");
+    const result = await send(s, "Answer after a transient stream failure");
+    expect(result.accepted).toBe(true);
+    if (!result.accepted) return;
+    await waitUntil(async () =>
+      (await events(s)).some(
+        (event) =>
+          event.type === "run.finished" &&
+          event.runId === result.run.id &&
+          event.status === "done",
+      ),
+    );
+    expect(attempts).toBe(2);
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.at(-1)?.text).toBe("Recovered after a retry.");
+    expect((await events(s)).some((event) => event.type === "run.retrying")).toBe(true);
+  });
+
+  it("compacts and retries after a custom endpoint context-overflow 400", async () => {
+    const longAnswer = `Long seed answer. ${"context ".repeat(13_000)}`;
+    let triggerAttempts = 0;
+    let summaryRequests = 0;
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      if (request.method === "GET" && url.pathname.endsWith("/models")) {
+        return Response.json({ data: [{ id: "conn-model" }] });
+      }
+      const body = (await request.json()) as {
+        messages?: Array<{ role?: string; content?: unknown }>;
+      };
+      const messages = body.messages ?? [];
+      const system = messages
+        .filter((message) => message.role === "system")
+        .map((message) => (typeof message.content === "string" ? message.content : ""))
+        .join("\n");
+      const lastUser = [...messages].reverse().find((message) => message.role === "user");
+      const lastUserText = typeof lastUser?.content === "string" ? lastUser.content : "";
+      if (system.includes("context summarization assistant")) {
+        summaryRequests++;
+        return textResponse(["Compacted earlier conversation summary."], "bot-model");
+      }
+      if (lastUserText.includes("trigger compaction")) {
+        triggerAttempts++;
+        if (triggerAttempts === 1) {
+          return Response.json(
+            {
+              error: {
+                message: "prompt is too long: 250000 tokens > 200000 maximum",
+                type: "invalid_request_error",
+              },
+            },
+            { status: 400 },
+          );
+        }
+        return textResponse(["Recovered after compaction."], "bot-model");
+      }
+      if (lastUserText.includes("seed the history")) {
+        return textResponse([longAnswer], "bot-model");
+      }
+      return textResponse(["unexpected request"], "bot-model");
+    }) as typeof fetch;
+    setModelFetchForTests(fetchImpl);
+    const s = await setupCustom("overflow-compaction");
+    const first = await send(s, "seed the history");
+    expect(first.accepted).toBe(true);
+    if (!first.accepted) return;
+    await waitUntil(async () =>
+      (await events(s)).some(
+        (event) =>
+          event.type === "run.finished" &&
+          event.runId === first.run.id &&
+          event.status === "done",
+      ),
+    );
+    const second = await send(s, "trigger compaction");
+    expect(second.accepted).toBe(true);
+    if (!second.accepted) return;
+    await waitUntil(
+      async () =>
+        (await events(s)).some(
+          (event) =>
+            event.type === "run.finished" &&
+            event.runId === second.run.id &&
+            event.status === "done",
+        ),
+      20_000,
+    );
+    expect(triggerAttempts).toBe(2);
+    expect(summaryRequests).toBe(1);
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.messages.at(-1)?.text).toBe("Recovered after compaction.");
+  });
+
+  it("attributes concurrent chats' provider errors to the run that made each request", async () => {
+    const seen = new Set<string>();
+    let releaseBoth!: () => void;
+    const bothStarted = new Promise<void>((resolve) => {
+      releaseBoth = resolve;
+    });
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      if (request.method === "GET" && url.pathname.endsWith("/models")) {
+        return Response.json({ data: [{ id: "conn-model" }] });
+      }
+      const body = (await request.json()) as { messages?: Array<{ content?: string }> };
+      const last = body.messages?.at(-1)?.content ?? "";
+      if (last.includes("chat A")) {
+        seen.add("A");
+        if (seen.size === 2) releaseBoth();
+        await bothStarted;
+        return Response.json(
+          { error: { message: "chat A rejected", type: "invalid_request_error" } },
+          { status: 400, headers: { "x-request-id": "req_a" } },
+        );
+      }
+      if (last.includes("chat B")) {
+        seen.add("B");
+        if (seen.size === 2) releaseBoth();
+        await bothStarted;
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        return Response.json(
+          { error: { message: "chat B missing", code: "model_not_found" } },
+          { status: 404, headers: { "x-request-id": "req_b" } },
+        );
+      }
+      return textResponse(["unexpected"], "bot-model");
+    }) as typeof fetch;
+    setModelFetchForTests(fetchImpl);
+    const s = await setupCustom("parallel-attribution");
+    const second = await s.hub.createSession({
+      id: "sess_custom_parallel_2",
+      botId: s.botId,
+      title: "Second chat",
+    });
+    await s.stub.ensureSession(s.botId, second.id, second.title);
+    const firstSend = await send(s, "chat A");
+    expect(firstSend.accepted).toBe(true);
+    await waitUntil(async () => seen.has("A"));
+    const secondSend = (await s.stub.sendMessage({
+      botId: s.botId,
+      sessionId: second.id,
+      sessionTitle: second.title,
+      text: "chat B",
+    })) as { accepted: boolean; run?: { id: string } };
+    expect(secondSend.accepted).toBe(true);
+    await waitUntil(async () => seen.has("B"));
+    await waitUntil(async () =>
+      (await events(s)).some(
+        (event) => event.type === "run.finished" && event.runId === firstSend.run.id,
+      ),
+    );
+    const historyA = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(historyA.messages[0]?.outcome?.text).toBe(
+      "The custom endpoint rejected the request (400).",
+    );
+    await waitUntil(async () =>
+      (await events(s)).some(
+        (event) => event.type === "run.finished" && event.runId === secondSend.run?.id,
+      ),
+    );
+    const historyB = await s.stub.getHistory(s.botId, await s.hub.getSession(second.id));
+    expect(historyB.messages[0]?.outcome?.text).toBe(
+      "The model was not found on this connection.",
+    );
+  });
+
+  it("filters unsafe upstream codes and request ids from provider logs", async () => {
+    setModelFetchForTests(mockFetch);
+    scenario = {
+      kind: "error",
+      status: 400,
+      body: "Bad request",
+      code: "Bad Code / with spaces",
+      requestId: "bad request id",
+    };
+    const logged: unknown[] = [];
+    const errorSpy = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      logged.push(...args);
+    });
+    try {
+      const s = await setupCustom("unsafe-log-fields");
+      expect((await send(s, "Hello")).accepted).toBe(true);
+      await waitUntil(async () =>
+        (await events(s)).some((event) => event.type === "run.finished" && event.status === "failed"),
+      );
+      const parsed = logged.find(
+        (entry): entry is Record<string, unknown> =>
+          typeof entry === "object" &&
+          entry !== null &&
+          (entry as Record<string, unknown>).event === "provider_error",
+      );
+      expect(parsed).toBeDefined();
+      if (!parsed) return;
+      expect(parsed.code).toBeNull();
+      expect(parsed.requestId).toBeNull();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("shows a fallback when a spec-only reply fails to render", async () => {
+    setModelFetchForTests(mockFetch);
+    scenario = {
+      kind: "text",
+      chunks: ["```spec\nnot-json\n```"],
+    };
+    const s = await setupCustom("invalid-spec-only");
+    expect((await send(s, "Show it with json render")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    const reply = history.messages.at(-1);
+    expect(reply?.text).toContain("Interactive view unavailable");
+    expect(reply?.rich).toBeUndefined();
+  });
+
+  it("shows a fallback for an unclosed spec-only reply", async () => {
+    setModelFetchForTests(mockFetch);
+    scenario = {
+      kind: "text",
+      chunks: ["```spec\n{\"op\":\"add\",\"path\":\"/root\",\"value\":\"card\"}"],
+    };
+    const s = await setupCustom("unclosed-spec-only");
+    expect((await send(s, "Show it with json render")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    const reply = history.messages.at(-1);
+    expect(reply?.text).toContain("Interactive view unavailable");
+    expect(reply?.rich).toBeUndefined();
+  });
+
 });

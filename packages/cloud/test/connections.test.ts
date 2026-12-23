@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { zstdDecompressSync } from "node:zlib";
+import { streamSimple as codexStreamSimple } from "@earendil-works/pi-ai/api/openai-codex-responses";
 import type { ModelConnectionRecord } from "../src/hub/store";
 import {
   checkConnection,
@@ -10,6 +12,7 @@ import {
   type ChatGptSecret,
 } from "../src/models/connections";
 import { decryptSecret, encryptSecret } from "../src/models/crypto";
+import { providerFailureText } from "../src/models/provider-errors";
 import { buildSystemPrompt } from "../src/bot/system-prompt";
 import { parseReplyText, REPLY_ACTION, validateReplyPayload } from "@tinybots/protocol";
 
@@ -33,7 +36,7 @@ function jwtFor(accountId: string, expSeconds = Math.floor(NOW / 1000) + 3600): 
   })}.signature`;
 }
 
-function sseSuccessResponse(text: string): Response {
+function sseSuccessResponse(text: string, phase?: string): Response {
   const events = [
     { type: "response.created", response: { id: "resp_test" } },
     {
@@ -50,6 +53,7 @@ function sseSuccessResponse(text: string): Response {
         type: "message",
         role: "assistant",
         status: "completed",
+        ...(phase ? { phase } : {}),
         content: [{ type: "output_text", text, annotations: [] }],
       },
     },
@@ -364,6 +368,246 @@ describe("model connections", () => {
     expect(captured!.headers.get("openai-beta")).toBe("responses=experimental");
     expect(captured!.headers.get("accept")).toBe("text/event-stream");
     expect(captured!.headers.get("content-type")).toBe("application/json");
+  });
+
+
+  it("confirms raw Codex SSE still compresses requests so the decode fix is exercised", async () => {
+    let captured: { encoding: string | null; bytes: Uint8Array } | null = null;
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      captured = {
+        encoding: request.headers.get("content-encoding"),
+        bytes: new Uint8Array(await request.arrayBuffer()),
+      };
+      return sseSuccessResponse("OK");
+    }) as typeof fetch;
+    const rawModel = {
+      id: "gpt-6.2-sol",
+      name: "GPT-6.2 Sol",
+      api: "openai-codex-responses",
+      provider: "chatgpt-legacy",
+      baseUrl: "https://chatgpt.com/backend-api",
+      reasoning: false,
+      input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 272_000,
+      maxTokens: 32_000,
+    } as never;
+    const result = await codexStreamSimple(
+      rawModel,
+      { messages: [{ role: "user", content: "hello", timestamp: Date.now() }] } as never,
+      { apiKey: jwtFor("acct_1"), fetch: fetchImpl, transport: "sse" },
+    ).result();
+    expect(result.stopReason).toBe("stop");
+    expect(captured).not.toBeNull();
+    expect(captured!.encoding).toBe("zstd");
+    const decoded = zstdDecompressSync(captured!.bytes);
+    const body = JSON.parse(new TextDecoder().decode(decoded)) as Record<string, unknown>;
+    expect(body.model).toBe("gpt-6.2-sol");
+  });
+
+  it("sends a long follow-up over ChatGPT Codex uncompressed and past the 128 KiB bug", async () => {
+    const accessToken = jwtFor("acct_1");
+    const secret: ChatGptSecret = {
+      accessToken,
+      refreshToken: TEST_REFRESH,
+      expiresAt: NOW + 3_600_000,
+      accountId: "acct_1",
+    };
+    const ciphertext = await encryptChatGptSecret(secret, MASTER);
+    const connection = record(
+      "chatgpt_legacy",
+      { modelId: "gpt-6.2-sol", accountId: "acct_1", expiresAt: secret.expiresAt },
+      { hasSecret: true, status: "connected" },
+    );
+    const checked = await checkConnection(
+      connection,
+      { CONNECTOR_MASTER_KEY: MASTER },
+      ciphertext,
+      { now: NOW },
+    );
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+    const longReply = "医疗预约合规流程说明。".repeat(4000);
+    const seen: Array<{ encoding: string | null; bytes: number; body: Record<string, unknown> }> = [];
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const encoding = request.headers.get("content-encoding");
+      const wire = new Uint8Array(await request.arrayBuffer());
+      let bytes = wire;
+      if (encoding?.toLowerCase() === "zstd") {
+        bytes = new Uint8Array(zstdDecompressSync(wire));
+      }
+      if (encoding?.toLowerCase() === "zstd" && bytes.byteLength > 131_072) {
+        return new Response(JSON.stringify({ detail: "Bad Request" }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      const body = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+      seen.push({ encoding, bytes: bytes.byteLength, body });
+      if (seen.length === 1) return sseSuccessResponse(longReply, "final_answer");
+      return sseSuccessResponse("Here is the card.", "final_answer");
+    }) as typeof fetch;
+    const runtime = createModelRuntime(checked.connection, { CONNECTOR_MASTER_KEY: MASTER }, { fetchImpl });
+    const model = runtime.models.getModel("chatgpt-legacy", "gpt-6.2-sol")!;
+    const first = await runtime.models
+      .streamSimple(
+        model,
+        { messages: [{ role: "user", content: "说明医疗预约合规流程", timestamp: Date.now() }] },
+        { fetch: fetchImpl, transport: "sse" },
+      )
+      .result();
+    expect(first.stopReason).toBe("stop");
+    const second = await runtime.models
+      .streamSimple(
+        model,
+        {
+          messages: [
+            { role: "user", content: "说明医疗预约合规流程", timestamp: Date.now() },
+            first,
+            { role: "user", content: "能用 Json render 来给我展示吗?", timestamp: Date.now() },
+          ],
+        },
+        { fetch: fetchImpl, transport: "sse" },
+      )
+      .result();
+    expect(second.stopReason).toBe("stop");
+    expect(seen).toHaveLength(2);
+    expect(seen[1]?.encoding).toBeNull();
+    expect(seen[1]?.bytes).toBeGreaterThan(131_072);
+    expect(seen[1]?.body.input).toBeInstanceOf(Array);
+    expect(JSON.stringify(seen[1]?.body.input)).toContain(longReply);
+  });
+
+  it("logs only model failures and never auth refresh traffic during token rotation", async () => {
+    const oldAccessToken = jwtFor("acct_1");
+    const newAccessToken = jwtFor("acct_2");
+    const secret: ChatGptSecret = {
+      accessToken: oldAccessToken,
+      refreshToken: TEST_REFRESH,
+      expiresAt: NOW + 3_600_000,
+      accountId: "acct_1",
+    };
+    const ciphertext = await encryptChatGptSecret(secret, MASTER);
+    const connection = record(
+      "chatgpt_legacy",
+      { modelId: "gpt-6.2-sol", accountId: "acct_1", expiresAt: secret.expiresAt },
+      { hasSecret: true, status: "connected" },
+    );
+    const checked = await checkConnection(
+      connection,
+      { CONNECTOR_MASTER_KEY: MASTER },
+      ciphertext,
+      { now: NOW },
+    );
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+    const events: Array<Record<string, unknown>> = [];
+    let refreshCalls = 0;
+    let modelCalls = 0;
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.url === "https://auth.openai.com/oauth/token") {
+        refreshCalls += 1;
+        const body = (await request.json()) as Record<string, unknown>;
+        expect(body.refresh_token).toBe(TEST_REFRESH);
+        return new Response(
+          JSON.stringify({
+            access_token: newAccessToken,
+            refresh_token: "next_refresh",
+            expires_in: 3600,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      modelCalls += 1;
+      if (modelCalls === 1) {
+        return new Response(
+          JSON.stringify({ error: { message: "model auth retry", code: "unauthorized" } }),
+          { status: 401, headers: { "content-type": "application/json" } },
+        );
+      }
+      return sseSuccessResponse("OK");
+    }) as typeof fetch;
+    const runtime = createModelRuntime(
+      checked.connection,
+      { CONNECTOR_MASTER_KEY: MASTER },
+      { onProviderError: (event) => events.push(event as unknown as Record<string, unknown>) },
+    );
+    const model = runtime.models.getModel("chatgpt-legacy", "gpt-6.2-sol")!;
+    const result = await runtime.models
+      .streamSimple(
+        model,
+        { messages: [{ role: "user", content: "Hello", timestamp: Date.now() }] },
+        { fetch: fetchImpl, transport: "sse" },
+      )
+      .result();
+    expect(result.stopReason).toBe("stop");
+    expect(refreshCalls).toBe(1);
+    expect(modelCalls).toBe(2);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.provider).toBe("chatgpt-legacy");
+    expect(events[0]?.status).toBe(401);
+    expect(JSON.stringify(events)).not.toContain(TEST_REFRESH);
+    expect(JSON.stringify(events)).not.toContain("next_refresh");
+  });
+
+  it("maps a failed ChatGPT refresh to expiry copy rather than stale model auth", async () => {
+    const oldAccessToken = jwtFor("acct_1");
+    const secret: ChatGptSecret = {
+      accessToken: oldAccessToken,
+      refreshToken: TEST_REFRESH,
+      expiresAt: NOW + 3_600_000,
+      accountId: "acct_1",
+    };
+    const ciphertext = await encryptChatGptSecret(secret, MASTER);
+    const connection = record(
+      "chatgpt_legacy",
+      { modelId: "gpt-6.2-sol", accountId: "acct_1", expiresAt: secret.expiresAt },
+      { hasSecret: true, status: "connected" },
+    );
+    const checked = await checkConnection(
+      connection,
+      { CONNECTOR_MASTER_KEY: MASTER },
+      ciphertext,
+      { now: NOW },
+    );
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+    const events: Array<Record<string, unknown>> = [];
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.url === "https://auth.openai.com/oauth/token") {
+        return Response.json(
+          { error: { message: "refresh_secret_marker", code: "invalid_grant" } },
+          { status: 403 },
+        );
+      }
+      return Response.json(
+        { error: { message: "model_auth_marker", code: "unauthorized" } },
+        { status: 401 },
+      );
+    }) as typeof fetch;
+    const runtime = createModelRuntime(
+      checked.connection,
+      { CONNECTOR_MASTER_KEY: MASTER },
+      { onProviderError: (event) => events.push(event as unknown as Record<string, unknown>) },
+    );
+    const model = runtime.models.getModel("chatgpt-legacy", "gpt-6.2-sol")!;
+    const result = await runtime.models
+      .streamSimple(
+        model,
+        { messages: [{ role: "user", content: "Hello", timestamp: Date.now() }] },
+        { fetch: fetchImpl, transport: "sse" },
+      )
+      .result();
+    expect(result.stopReason).toBe("error");
+    const last = events.at(-1);
+    expect(last?.reason).toBe("refresh_expired");
+    expect(JSON.stringify(events)).not.toContain("refresh_secret_marker");
+    expect(JSON.stringify(events)).not.toContain("model_auth_marker");
+    expect(providerFailureText("", last as never)).toContain("ChatGPT connection expired");
   });
 
   it("refuses redirects when refreshing the ChatGPT token", async () => {

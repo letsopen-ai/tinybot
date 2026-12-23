@@ -304,10 +304,10 @@ export interface ParsedReply {
 }
 
 function stripSpecFences(text: string): string {
-  return text
-    .replace(/```spec\b[\s\S]*?```/g, "")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  let prose = text.replace(/```spec\b[\s\S]*?```/g, "");
+  const unclosed = prose.indexOf("```spec");
+  if (unclosed !== -1) prose = prose.slice(0, unclosed);
+  return prose.replace(/\n{3,}/g, "\n\n").trim();
 }
 
 /**

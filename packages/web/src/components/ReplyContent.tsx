@@ -43,7 +43,11 @@ export function ReplyContent({ payload, prose, onReplyAction, onReplyClick }: Re
     [payload],
   );
 
-  const fallback = <p className="replyProse">{prose}</p>;
+  const fallbackText =
+    prose.trim().length > 0
+      ? prose
+      : "Interactive view unavailable — the card did not render. Ask me again and I will show it in plain text.";
+  const fallback = <p className="replyProse">{fallbackText}</p>;
 
   if (!validation || !validation.ok) return fallback;
 

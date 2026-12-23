@@ -237,6 +237,17 @@ describe("ReplyContent", () => {
     expect(container.textContent).not.toContain("Stop");
   });
 
+  it("shows a visible fallback instead of a blank reply when a spec-only payload fails", () => {
+    const { container } = render(
+      <ReplyContent
+        payload={{ root: "x", elements: { x: { type: "Missing", props: {} } } }}
+        prose=""
+      />,
+    );
+    expect(container.textContent).toContain("Interactive view unavailable");
+    expect(container.textContent).not.toBe("");
+  });
+
   it("renders the allowlisted GitHub ConnectorSecret setup card", () => {
     const store = createAppStore();
     try {

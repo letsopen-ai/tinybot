@@ -4,6 +4,7 @@ import { PiHarness, type PiSession } from "agents/harness/pi";
 import {
   createRegistry,
   Harness,
+  ProviderDoc,
   UsageDoc,
   type EntryRecord,
   type Extension,
@@ -115,8 +116,19 @@ import {
   type ModelEnv,
   type ModelRef,
 } from "./models/connections";
+import {
+  providerFailureText,
+  safeProviderErrorCode,
+  safeProviderErrorReason,
+  safeProviderIdentifier,
+  safeProviderRequestId,
+  type ProviderErrorDetails,
+  type ProviderErrorEvent,
+} from "./models/provider-errors";
 
 const ACTIVE_STATUSES = "('running', 'paused', 'stopping')";
+const INTERACTIVE_FALLBACK_TEXT =
+  "Interactive view unavailable — the card did not render. Ask me again and I will show it in plain text.";
 
 function isActiveRunStatus(status: string): boolean {
   return status === "running" || status === "paused" || status === "stopping";
@@ -435,22 +447,11 @@ function defaultMaxTurns(origin: string, bot: Pick<BotRecord, "routineCaps">): n
   return DEFAULT_CHAT_MAX_TURNS;
 }
 
-function failureText(raw: string | undefined): string {
-  const detail = (raw ?? "").toLowerCase();
-  if (!detail) return "The model could not complete the reply.";
-  if (/401|403|unauthor|invalid.{0,20}key|key.{0,20}reject|api key/.test(detail)) {
-    return "The model connection rejected the key.";
-  }
-  if (/404|model.{0,20}not found|unknown model|no such model/.test(detail)) {
-    return "The model was not found on this connection.";
-  }
-  if (/429|rate.?limit|quota|too many requests/.test(detail)) {
-    return "The model provider rate-limited the request.";
-  }
-  if (/timeout|timed out|network|fetch failed|unreachable|connection/.test(detail)) {
-    return "The model connection could not be reached.";
-  }
-  return "The model could not complete the reply.";
+function failureText(
+  raw: string | undefined,
+  providerError?: ProviderErrorDetails | null,
+): string {
+  return providerFailureText(raw, providerError);
 }
 
 function normalizedTimeZone(value: string | undefined): string {
@@ -490,6 +491,9 @@ export class BotDO extends DurableObject<Env> {
   readonly #runTokens = new Map<string, string>();
   readonly #loops = new Map<string, Promise<void>>();
   readonly #runFailures = new Map<string, string>();
+  readonly #providerErrors = new Map<string, ProviderErrorDetails>();
+  readonly #providerSessionByRun = new Map<string, string>();
+  readonly #runByProviderSession = new Map<string, string>();
   readonly #runCaps = new Map<string, RunCaps>();
   readonly #ceilingReasons = new Map<string, string>();
   readonly #ceilingTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -1155,6 +1159,8 @@ export class BotDO extends DurableObject<Env> {
       return;
     }
     for (const run of runs) {
+      const recoverySession = this.#piSession(run.session_id);
+      if (recoverySession) await this.#bindProviderSessionForRun(run.id, recoverySession);
       if (!run.connection_id) {
         this.#recoveryBlockedReasons.set(run.id, "The model connection is missing.");
         continue;
@@ -1176,6 +1182,7 @@ export class BotDO extends DurableObject<Env> {
         const runtime = createModelRuntime(checked.connection, this.#modelEnv(), {
           modelId: run.model_id,
           store: hub,
+          onProviderError: (event) => this.#recordProviderError(run.bot_id, event),
         });
         const provider = runtime.models.getProviders()[0];
         if (!provider) {
@@ -1684,6 +1691,80 @@ export class BotDO extends DurableObject<Env> {
       updatedAt: row.updated_at,
       ...(row.retrying === 1 ? { retrying: true } : {}),
     };
+  }
+
+  #bindProviderSessionId(runId: string, providerSessionId: string): void {
+    if (!providerSessionId) return;
+    const previous = this.#providerSessionByRun.get(runId);
+    if (previous && previous !== providerSessionId) {
+      this.#runByProviderSession.delete(previous);
+    }
+    this.#providerSessionByRun.set(runId, providerSessionId);
+    this.#runByProviderSession.set(providerSessionId, runId);
+  }
+
+  async #bindProviderSessionForRun(runId: string, piSession: PiSession): Promise<void> {
+    try {
+      const conversation = await this.pi.conversation(piSession.id);
+      if (!conversation) return;
+      const providerSessionId = await conversation.commit(
+        async (tx) => (await tx.doc(ProviderDoc, conversation.id)).sessionId,
+        BACKGROUND_CONTEXT,
+      );
+      if (typeof providerSessionId === "string") {
+        this.#bindProviderSessionId(runId, providerSessionId);
+      }
+    } catch {
+      // Provider errors without a session binding stay unattributed rather
+      // than being charged to another concurrent chat.
+    }
+  }
+
+  #recordProviderError(botId: string, event: ProviderErrorEvent): void {
+    const providerSessionId = event.providerSessionId
+      ? safeProviderIdentifier(event.providerSessionId, "")
+      : "";
+    const mappedRunId = providerSessionId
+      ? this.#runByProviderSession.get(providerSessionId)
+      : undefined;
+    const activeRuns = this.#activeRunRows();
+    const run = mappedRunId
+      ? this.#runRow(mappedRunId)
+      : activeRuns.length === 1
+        ? activeRuns[0]!
+        : null;
+    const status =
+      typeof event.status === "number" && Number.isInteger(event.status) && event.status >= 100 && event.status <= 599
+        ? event.status
+        : null;
+    const details: ProviderErrorDetails = {
+      provider: safeProviderIdentifier(event.provider),
+      model: safeProviderIdentifier(event.model),
+      status,
+      code: safeProviderErrorCode(event.code),
+      reason: safeProviderErrorReason(event.reason),
+      requestId: safeProviderRequestId(event.requestId),
+    };
+    if (run) this.#providerErrors.set(run.id, details);
+    console.error({
+      event: "provider_error",
+      timestamp: this.#now(),
+      botId: safeProviderIdentifier(run?.bot_id ?? botId),
+      runId: run?.id ? safeProviderIdentifier(run.id) : null,
+      sessionId: run?.session_id ? safeProviderIdentifier(run.session_id) : null,
+      provider: details.provider,
+      model: details.model,
+      status: details.status,
+      code: details.code,
+      reason: details.reason,
+      requestId: details.requestId,
+      connectionKind: event.connectionKind
+        ? safeProviderIdentifier(event.connectionKind)
+        : null,
+      connectionId: event.connectionId
+        ? safeProviderIdentifier(event.connectionId)
+        : null,
+    });
   }
 
   #currentToolRun(conversationId?: string | number): ToolRun | null {
@@ -3064,6 +3145,7 @@ export class BotDO extends DurableObject<Env> {
       testModels: this.#models,
       testModel: { provider: "tinybot-fake", id: "tinybot-fake" },
       store: hub,
+      onProviderError: (event) => this.#recordProviderError(bot.id, event),
     });
     // Set the provider by id without clearing others: a concurrent chat run
     // may still be resolving its own provider from the shared catalog.
@@ -3499,6 +3581,7 @@ export class BotDO extends DurableObject<Env> {
       },
       BACKGROUND_CONTEXT,
     );
+    await this.#bindProviderSessionForRun(runId, piSession);
     return { modelToolNames: [...prefix.toolOrder], contextNote };
   }
 
@@ -4171,6 +4254,10 @@ export class BotDO extends DurableObject<Env> {
     this.#deltaBuffers.delete(runId);
     this.#runTokens.delete(runId);
     this.#runFailures.delete(runId);
+    this.#providerErrors.delete(runId);
+    const providerSessionId = this.#providerSessionByRun.get(runId);
+    if (providerSessionId) this.#runByProviderSession.delete(providerSessionId);
+    this.#providerSessionByRun.delete(runId);
     this.#runCaps.delete(runId);
     this.#ceilingReasons.delete(runId);
     this.#ceilingRerun.delete(runId);
@@ -4255,7 +4342,10 @@ export class BotDO extends DurableObject<Env> {
         } catch {
           const current = this.#runRow(run.id);
           if (current && !["done", "stopped", "failed"].includes(current.status)) {
-            const reason = failureText(this.#runFailures.get(run.id) ?? message);
+            const reason = failureText(
+              this.#runFailures.get(run.id) ?? message,
+              this.#providerErrors.get(run.id),
+            );
             const finishedAt = this.#now();
             this.ctx.storage.sql.exec(
               "UPDATE bot_runs SET status = 'failed', updated_at = ? WHERE id = ?",
@@ -4478,6 +4568,13 @@ export class BotDO extends DurableObject<Env> {
         const accumulated = assistantTextFromEntries(entries, run.started_at);
         const rawText = accumulated || result.text || "";
         const validated = validateReply(rawText);
+        if (
+          validated.text.trim().length === 0 &&
+          validated.rich === undefined &&
+          /```spec\b/i.test(rawText)
+        ) {
+          validated.text = INTERACTIVE_FALLBACK_TEXT;
+        }
         if (validated.text.length > 0 && !this.#hasRunDelta(runId)) {
           this.#appendEvent("run.delta", {
             sessionId: run.session_id,
@@ -4566,7 +4663,10 @@ export class BotDO extends DurableObject<Env> {
       ceilingReason ??
       (turnLimited
         ? turnLimitMessage
-        : failureText(this.#runFailures.get(runId) ?? result.reason));
+        : failureText(
+            this.#runFailures.get(runId) ?? result.reason,
+            this.#providerErrors.get(runId),
+          ));
     this.#deleteRunImages(runId);
     this.#deleteRunDeltas(runId);
     this.#setRunOutcome(runId, { status: "failed", text: reason });

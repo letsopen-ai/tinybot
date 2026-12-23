@@ -1,8 +1,11 @@
 import {
+  createAssistantMessageEventStream,
   createModels,
   createProvider,
+  type AssistantMessageEventStream,
   type Model,
   type Models,
+  type Provider,
 } from "@earendil-works/pi-ai";
 import { stream as completionsStream, streamSimple as completionsStreamSimple } from "@earendil-works/pi-ai/api/openai-completions";
 import { stream as codexStream, streamSimple as codexStreamSimple } from "@earendil-works/pi-ai/api/openai-codex-responses";
@@ -21,6 +24,18 @@ import {
   lookupProviderModel,
   setProviderCatalogFetchForTests,
 } from "./provider-catalog";
+import {
+  classifyProviderError,
+  parseProviderErrorMessage,
+  parseUpstreamErrorBody,
+  providerRequestIdFromHeaders,
+  safeProviderErrorCode,
+  safeProviderErrorReason,
+  safeProviderIdentifier,
+  safeProviderRequestId,
+  type ProviderErrorEvent,
+  type ProviderErrorReason,
+} from "./provider-errors";
 import {
   CHATGPT_CHAT_BASE_URL,
   CHATGPT_CODEX_CLIENT_VERSION,
@@ -125,6 +140,8 @@ export interface ConnectionCheckOptions {
   testMode?: boolean;
   testModels?: Models;
   testModel?: ModelRef;
+  /** Receives structured, sanitised provider failures for logging and copy. */
+  onProviderError?: (error: ProviderErrorEvent) => void;
 }
 
 let testFetch: typeof fetch | undefined;
@@ -147,6 +164,272 @@ function activeFetch(explicit?: typeof fetch): typeof fetch {
 function noRedirectFetch(baseFetch: typeof fetch): typeof fetch {
   return ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
     baseFetch(input, { ...(init ?? {}), redirect: "manual" })) as typeof fetch;
+}
+
+function loadNodeZlib(): { zstdDecompressSync?: (input: Uint8Array) => Uint8Array } | null {
+  if (typeof process === "undefined" || typeof process.getBuiltinModule !== "function") {
+    return null;
+  }
+  try {
+    return process.getBuiltinModule("node:zlib") as {
+      zstdDecompressSync?: (input: Uint8Array) => Uint8Array;
+    } | null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The ChatGPT Codex backend rejects zstd-compressed SSE request bodies above
+ * its 128 KiB request threshold with HTTP 400 {"detail":"Bad Request"} while
+ * the same JSON passes uncompressed. Send the decompressed JSON instead.
+ */
+export function decodeCodexRequestBody(
+  init: Parameters<typeof fetch>[1],
+  headers: Headers,
+): { init: Parameters<typeof fetch>[1]; headers: Headers } {
+  if (!init?.body || headers.get("content-encoding")?.toLowerCase() !== "zstd") {
+    return { init, headers };
+  }
+  const zlib = loadNodeZlib();
+  if (!zlib?.zstdDecompressSync) return { init, headers };
+  const body = init.body;
+  let bytes: Uint8Array | null = null;
+  if (body instanceof Uint8Array) bytes = body;
+  else if (body instanceof ArrayBuffer) bytes = new Uint8Array(body);
+  else if (ArrayBuffer.isView(body)) {
+    bytes = new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+  }
+  if (!bytes) return { init, headers };
+  try {
+    const decoded = new Uint8Array(zlib.zstdDecompressSync(bytes));
+    const nextHeaders = new Headers(headers);
+    nextHeaders.delete("content-encoding");
+    return { init: { ...init, body: decoded }, headers: nextHeaders };
+  } catch {
+    return { init, headers };
+  }
+}
+
+interface ProviderErrorMeta {
+  connectionKind: string;
+  connectionId: string;
+}
+
+type StreamLike = (
+  model: Model<any>,
+  context: any,
+  options?: any,
+) => AssistantMessageEventStream;
+
+function wrapProviderErrors(
+  provider: Provider,
+  meta: ProviderErrorMeta,
+  onError: ((error: ProviderErrorEvent) => void) | undefined,
+): Provider {
+  if (!onError) return provider;
+  const wrapStream = (original: StreamLike): StreamLike => {
+    return (model, context, options) => {
+      const providerSessionId =
+        typeof options?.sessionId === "string"
+          ? safeProviderIdentifier(options.sessionId, "") || null
+          : null;
+      const state: {
+        lastResponseFailed: boolean;
+        lastReason: ProviderErrorReason | null;
+        status: number | null;
+        requestId: string | null;
+      } = {
+        lastResponseFailed: false,
+        lastReason: null,
+        status: null,
+        requestId: null,
+      };
+      const makeEvent = (
+        reason: ProviderErrorReason,
+        status: number | null,
+        code: string | null,
+      ): ProviderErrorEvent => ({
+        provider: safeProviderIdentifier(model.provider),
+        model: safeProviderIdentifier(model.id),
+        status:
+          typeof status === "number" && status >= 100 && status <= 599 ? status : null,
+        code: safeProviderErrorCode(code),
+        reason: safeProviderErrorReason(reason),
+        requestId: safeProviderRequestId(state.requestId),
+        connectionKind: safeProviderIdentifier(meta.connectionKind),
+        connectionId: safeProviderIdentifier(meta.connectionId),
+        ...(providerSessionId ? { providerSessionId } : {}),
+      });
+      const report = (event: ProviderErrorEvent) => {
+        try {
+          onError(event);
+        } catch {
+          // Diagnostics must never turn a provider error into a transport retry.
+        }
+      };
+      const isAbortLike = (error: unknown): boolean => {
+        if (!error || typeof error !== "object") return false;
+        const name = "name" in error ? String((error as { name?: unknown }).name) : "";
+        return name === "AbortError" || name === "ResponseAborted";
+      };
+      const modelHost = (() => {
+        try {
+          return new URL(model.baseUrl).host.toLowerCase();
+        } catch {
+          return null;
+        }
+      })();
+      const requestHost = (input: Parameters<typeof fetch>[0]): string | null => {
+        try {
+          const url =
+            input instanceof Request
+              ? input.url
+              : input instanceof URL
+                ? input.href
+                : String(input);
+          return new URL(url).host.toLowerCase();
+        } catch {
+          return null;
+        }
+      };
+      const baseFetch = activeFetch(options?.fetch);
+      const loggingFetch: typeof fetch = async (input, init) => {
+        // Auth refresh endpoints (for example auth.openai.com) are not model
+        // provider calls and must not be logged as model failures.
+        if (modelHost && requestHost(input) !== modelHost) {
+          return baseFetch(input, init);
+        }
+        if (init?.signal?.aborted) return baseFetch(input, init);
+        let response: Response;
+        try {
+          response = await baseFetch(input, init);
+        } catch (error) {
+          if (!init?.signal?.aborted && !isAbortLike(error)) {
+            const raw = error instanceof Error ? error.message : String(error);
+            const parsed = parseProviderErrorMessage(raw);
+            const reason = classifyProviderError(
+              parsed.message || raw,
+              parsed.status,
+              parsed.code,
+            );
+            state.lastResponseFailed = true;
+            state.lastReason = reason;
+            state.status = parsed.status;
+            report(makeEvent(reason, parsed.status, parsed.code));
+          }
+          throw error;
+        }
+        state.status = response.status;
+        const requestId = providerRequestIdFromHeaders(response.headers);
+        if (requestId) state.requestId = requestId;
+        if (response.ok) {
+          state.lastResponseFailed = false;
+          state.lastReason = null;
+        } else if (!init?.signal?.aborted) {
+          let raw = "";
+          try {
+            raw = await response.clone().text();
+          } catch {
+            // Ignore an unreadable error body; status still gets logged.
+          }
+          const parsed = parseUpstreamErrorBody(raw);
+          const reason = classifyProviderError(
+            raw || response.statusText,
+            response.status,
+            parsed.code,
+          );
+          state.lastResponseFailed = true;
+          state.lastReason = reason;
+          report(makeEvent(reason, response.status, parsed.code));
+        }
+        return response;
+      };
+      const inner = original.call(provider, model, context, {
+        ...(options ?? {}),
+        fetch: loggingFetch,
+      });
+      const outer = createAssistantMessageEventStream();
+      void (async () => {
+        try {
+          for await (const event of inner) {
+            if (event.type === "error") {
+              const raw = event.error.errorMessage ?? "";
+              const parsed = parseProviderErrorMessage(raw, state.status);
+              const reason = classifyProviderError(
+                parsed.message || raw,
+                parsed.status ?? state.status,
+                parsed.code,
+              );
+              const aborted =
+                Boolean(options?.signal?.aborted) || event.reason === "aborted";
+              if (
+                !aborted &&
+                (!state.lastResponseFailed ||
+                  reason === "refresh_expired" ||
+                  reason === "refresh_failed")
+              ) {
+                state.lastReason = reason;
+                report(makeEvent(reason, parsed.status, parsed.code));
+              }
+              outer.push(event);
+              continue;
+            }
+            outer.push(event);
+          }
+        } catch (error) {
+          const aborted = Boolean(options?.signal?.aborted) || isAbortLike(error);
+          const raw = error instanceof Error ? error.message : String(error);
+          const parsed = parseProviderErrorMessage(raw, state.status);
+          const reason = classifyProviderError(
+            parsed.message || raw,
+            parsed.status ?? state.status,
+            parsed.code,
+          );
+          if (
+            !aborted &&
+            (!state.lastResponseFailed ||
+              reason === "refresh_expired" ||
+              reason === "refresh_failed")
+          ) {
+            state.lastReason = reason;
+            report(makeEvent(reason, parsed.status, parsed.code));
+          }
+          outer.push({
+            type: "error",
+            reason: aborted ? "aborted" : "error",
+            error: {
+              role: "assistant",
+              content: [],
+              api: model.api,
+              provider: model.provider,
+              model: model.id,
+              usage: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 0,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              },
+              stopReason: aborted ? "aborted" : "error",
+              errorMessage: raw || (aborted ? "Request was aborted" : "provider error"),
+              timestamp: Date.now(),
+            } as any,
+          });
+        }
+      })();
+      return outer;
+    };
+  };
+  return new Proxy(provider, {
+    get(target, prop, receiver) {
+      if (prop === "stream") return wrapStream(target.stream as unknown as StreamLike);
+      if (prop === "streamSimple") return wrapStream(target.streamSimple as unknown as StreamLike);
+      const value = Reflect.get(target, prop, receiver) as unknown;
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
 }
 
 function effectiveModelId(config: ConnectionConfig, options: ConnectionCheckOptions): string | undefined {
@@ -830,7 +1113,13 @@ export function createModelRuntime(
     const gatewayId = effectiveGatewayId(config, env);
     const ai = createAI({ binding: env.AI, id: gatewayId });
     const models = createModels();
-    models.setProvider(ai.provider);
+    models.setProvider(
+      wrapProviderErrors(
+        ai.provider,
+        { connectionKind: record.kind, connectionId: record.id },
+        options.onProviderError,
+      ),
+    );
     const model = ai(modelId);
     return {
       models,
@@ -937,7 +1226,13 @@ export function createModelRuntime(
       },
     });
     const models = createModels();
-    models.setProvider(provider);
+    models.setProvider(
+      wrapProviderErrors(
+        provider,
+        { connectionKind: record.kind, connectionId: record.id },
+        options.onProviderError,
+      ),
+    );
     return {
       models,
       model: { provider: providerId, id: modelId },
@@ -984,7 +1279,13 @@ export function createModelRuntime(
       },
     });
     const models = createModels();
-    models.setProvider(provider);
+    models.setProvider(
+      wrapProviderErrors(
+        provider,
+        { connectionKind: record.kind, connectionId: record.id },
+        options.onProviderError,
+      ),
+    );
     return {
       models,
       model: { provider: "custom", id: modelId },
@@ -1091,13 +1392,14 @@ export function createModelRuntime(
         init?.headers ?? (input instanceof Request ? input.headers : undefined),
       );
       const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+      const decoded = decodeCodexRequestBody(init, baseHeaders);
       const send = (secretForRequest: ChatGptSecret): Promise<Response> => {
-        const headers = new Headers(baseHeaders);
+        const headers = new Headers(decoded.headers);
         headers.set("authorization", `Bearer ${secretForRequest.accessToken}`);
         const accountId = secretForRequest.accountId ?? config.accountId;
         if (accountId) headers.set("chatgpt-account-id", accountId);
         else headers.delete("chatgpt-account-id");
-        return baseFetch(requestUrl, { ...init, method, headers });
+        return baseFetch(requestUrl, { ...decoded.init, method, headers });
       };
       const usedSecret = currentSecret;
       let response = await send(usedSecret);
@@ -1175,7 +1477,13 @@ export function createModelRuntime(
     },
   });
   const models = createModels();
-  models.setProvider(provider);
+  models.setProvider(
+    wrapProviderErrors(
+      provider,
+      { connectionKind: record.kind, connectionId: record.id },
+      options.onProviderError,
+    ),
+  );
   return {
     models,
     model: { provider: "chatgpt-legacy", id: modelId },

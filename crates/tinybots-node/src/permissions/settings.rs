@@ -320,9 +320,15 @@ fn data_dir_has_files(settings_path: &Path) -> bool {
     let Some(dir) = settings_path.parent() else {
         return false;
     };
-    ["credentials.json", "node.key", "audit.jsonl", "paused"]
-        .iter()
-        .any(|name| dir.join(name).exists())
+    [
+        "credentials.json",
+        "node.key",
+        "audit.jsonl",
+        "provider-errors.jsonl",
+        "paused",
+    ]
+    .iter()
+    .any(|name| dir.join(name).exists())
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
