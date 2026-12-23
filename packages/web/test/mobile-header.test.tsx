@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "../src/App";
 import { createAppStore, getActiveSession, type AppStore } from "../src/lib/store";
@@ -272,12 +272,77 @@ describe("mobile chat header", () => {
     expect(activeId(store)).not.toBe(start);
   });
 
-  it("Jump to opens a sheet with Bots and Settings", async () => {
+  it("Jump to lists the destinations in a bottom sheet", async () => {
     const { user } = setup();
     await user.click(screen.getByRole("button", { name: "Jump to" }));
     const sheet = await screen.findByRole("dialog", { name: "Jump to" });
-    expect(within(sheet).getByRole("button", { name: /Bots/ })).toBeTruthy();
-    expect(within(sheet).getByRole("button", { name: /Settings/ })).toBeTruthy();
+    const labels = within(sheet)
+      .getAllByRole("button")
+      .map((button) => button.textContent);
+    expect(labels).toEqual([
+      "",
+      "BotsShared memory & settings",
+      "SettingsProviders & devices",
+      "RoutinesSunny’s routines",
+      "Computers",
+    ]);
+  });
+
+  it.each([
+    ["Bots", /Bots/, "bots"],
+    ["Settings", /^Settings/, "appSettings"],
+    ["Computers", /^Computers/, "appSettings"],
+    ["Routines", /^Routines/, "bots"],
+  ])("%s row routes and closes the sheet", async (_name, label, screenName) => {
+    const { user, store } = setup();
+    await user.click(screen.getByRole("button", { name: "Jump to" }));
+    const sheet = await screen.findByRole("dialog", { name: "Jump to" });
+    await user.click(within(sheet).getByRole("button", { name: label }));
+    expect(store.getState().modalStack[0]?.name).toBe(screenName);
+    expect(screen.queryByRole("dialog", { name: "Jump to" })).toBeNull();
+  });
+
+  it("Computers opens the computers settings page", async () => {
+    const { user, store } = setup();
+    await user.click(screen.getByRole("button", { name: "Jump to" }));
+    await user.click(
+      within(await screen.findByRole("dialog", { name: "Jump to" })).getByRole("button", {
+        name: /^Computers/,
+      }),
+    );
+    expect(store.getState().modalStack[0]).toMatchObject({ page: "computers" });
+  });
+
+  it("Routines opens the active bot's routines page", async () => {
+    const { user, store } = setup();
+    await user.click(screen.getByRole("button", { name: "Jump to" }));
+    await user.click(
+      within(await screen.findByRole("dialog", { name: "Jump to" })).getByRole("button", {
+        name: /^Routines/,
+      }),
+    );
+    expect(store.getState().modalStack[0]).toMatchObject({ view: "bot", page: "routines" });
+  });
+
+  it("closes with Escape, the close button and a drag down, returning focus to Jump to", async () => {
+    const { user } = setup();
+    const jump = screen.getByRole("button", { name: "Jump to" });
+    await user.click(jump);
+    await screen.findByRole("dialog", { name: "Jump to" });
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Jump to" })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(jump));
+
+    await user.click(jump);
+    await user.click(await screen.findByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog", { name: "Jump to" })).toBeNull();
+
+    await user.click(jump);
+    const title = await screen.findByRole("heading", { name: "Jump to" });
+    const top = title.closest(".mh-sheet-top") as HTMLElement;
+    fireEvent.pointerDown(top, { clientY: 10 });
+    fireEvent.pointerUp(top, { clientY: 90 });
+    expect(screen.queryByRole("dialog", { name: "Jump to" })).toBeNull();
   });
 });
 
