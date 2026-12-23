@@ -1784,19 +1784,25 @@ async function main() {
     assert(waiting.sessionMark === "Approval needed", `reload session mark was ${waiting.sessionMark}`);
     await shot("10b-connector-approval-reload");
 
-    // The same waiting state must stay visible while another session is open.
+    // Another chat stays idle and usable while the approval waits in its own chat.
     await page.clickByAria(`New chat with ${BOT_NAME}`);
     await page.waitFor(
       `document.querySelector('#thread')?.getAttribute('aria-label') === ${JSON.stringify(`New chat with ${BOT_NAME}`)}`,
       { label: "another chat while waiting", timeout: 10000 },
     );
-    await page.waitFor(
-      `document.querySelector('[aria-label="Task progress"]')?.getAttribute('data-waiting-approval') === 'true'`,
-      { label: "waiting task shown from another chat", timeout: 10000 },
+    assert(
+      await page.evaluate(`!document.querySelector('[aria-label="Task progress"]')`),
+      "another chat should stay idle while a different chat waits for approval",
     );
     assert(
-      (await threadText()).includes(`Task from`),
-      "the waiting task should name the chat it came from",
+      !(await threadText()).includes("Task from"),
+      "another chat should not show the waiting task from a different chat",
+    );
+    assert(
+      await page.evaluate(
+        `document.querySelector('button[aria-label="Send message"]')?.disabled === false`,
+      ),
+      "another chat should keep its composer usable while a different chat waits",
     );
     assert(
       await page.evaluate("!!document.querySelector('.sessionWaiting')"),

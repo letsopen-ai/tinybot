@@ -16,7 +16,7 @@ export interface RoutineToolRun {
 }
 
 export interface RoutineToolDeps {
-  currentRun(): RoutineToolRun | null;
+  currentRun(conversationId?: string | number): RoutineToolRun | null;
   verifyRunToken(runId: string, toolName?: string): Promise<boolean>;
   checkCeiling?(runId: string): Promise<string | null>;
   recordToolCall(input: {
@@ -102,11 +102,11 @@ type ToolOutcome = ToolExecutionResult | ToolPark;
 async function runTool(
   deps: RoutineToolDeps,
   toolName: RoutineToolName,
-  api: { callId: string },
+  api: { callId: string; conversationId: string | number },
   mutating: boolean,
   execute: (run: RoutineToolRun) => Promise<MemoryToolOutcome>,
 ): Promise<ToolOutcome> {
-  const run = deps.currentRun();
+  const run = deps.currentRun(api.conversationId);
   const runId = run?.id ?? null;
   if (!run) {
     const text = "No active run.";
@@ -142,10 +142,14 @@ async function runTool(
     : { isError: true, output: [{ type: "text", text: outcome.text }] };
 }
 
-function cancelled(deps: RoutineToolDeps, toolName: RoutineToolName, callId: string): void {
+function cancelled(
+  deps: RoutineToolDeps,
+  toolName: RoutineToolName,
+  api: { callId: string; conversationId: string | number },
+): void {
   deps.recordToolCall({
-    runId: deps.currentRun()?.id ?? null,
-    callId,
+    runId: deps.currentRun(api.conversationId)?.id ?? null,
+    callId: api.callId,
     toolName,
     status: "error",
     output: "cancelled",
@@ -179,7 +183,7 @@ export function createRoutineTools(
           ownerTimeZone: run.timeZone,
         }),
       ),
-    cancel: async (_args, api) => cancelled(deps, "routine_create", api.callId),
+    cancel: async (_args, api) => cancelled(deps, "routine_create", api),
   });
 
   const routineList = defineTool({
@@ -197,7 +201,7 @@ export function createRoutineTools(
           ownerTimeZone: run.timeZone,
         }),
       ),
-    cancel: async (_args, api) => cancelled(deps, "routine_list", api.callId),
+    cancel: async (_args, api) => cancelled(deps, "routine_list", api),
   });
 
   const routineUpdate = defineTool({
@@ -228,7 +232,7 @@ export function createRoutineTools(
           ownerTimeZone: run.timeZone,
         }),
       ),
-    cancel: async (_args, api) => cancelled(deps, "routine_update", api.callId),
+    cancel: async (_args, api) => cancelled(deps, "routine_update", api),
   });
 
   const routineDelete = defineTool({
@@ -247,7 +251,7 @@ export function createRoutineTools(
           id: args.id,
         }),
       ),
-    cancel: async (_args, api) => cancelled(deps, "routine_delete", api.callId),
+    cancel: async (_args, api) => cancelled(deps, "routine_delete", api),
   });
 
   return {

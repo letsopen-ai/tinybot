@@ -70,6 +70,15 @@ import type { ConnectorCallResult } from "./service";
 
 export const CONNECTOR_EXTENSION_NAME = "tinybot-connectors";
 
+/** Per-run extension name so concurrent chats keep their own tool closures. */
+export function connectorExtensionName(runId: string): string {
+  return `${CONNECTOR_EXTENSION_NAME}:${runId}`;
+}
+
+export function isConnectorExtensionName(name: string): boolean {
+  return name === CONNECTOR_EXTENSION_NAME || name.startsWith(`${CONNECTOR_EXTENSION_NAME}:`);
+}
+
 const MAX_HISTORY_OUTPUT_CHARS = 2000;
 const DEFAULT_DEADLINE_MS = 60_000;
 
@@ -88,13 +97,13 @@ export type ApprovalWakeResult = "signaled" | "missing" | "failed";
 
 export interface ConnectorRuntimeDeps {
   now(): Date;
-  currentRun(): ConnectorRunLike | null;
+  currentRun(conversationId?: string | number): ConnectorRunLike | null;
   isPaused(runId: string): boolean;
   shouldHoldTool(runId: string): boolean;
   verifyRunToken(runId: string, toolName?: string): Promise<boolean>;
   checkCeiling?(runId: string): Promise<string | null>;
   parkTool(input: { runId: string; taskId: number; callId: string; toolName: string }): void;
-  clearParkedTool(callId: string): void;
+  clearParkedTool(runId: string, callId: string): void;
   recordToolCall(input: {
     runId: string | null;
     callId: string;
@@ -472,7 +481,7 @@ export class ConnectorRuntime {
     }
 
     const extension = defineExtension({
-      name: CONNECTOR_EXTENSION_NAME,
+      name: connectorExtensionName(runId),
       tools,
       hooks: [
         hook(GenerationTask, {
@@ -585,7 +594,7 @@ export class ConnectorRuntime {
     api: Parameters<ToolRegistration["execute"]>[1],
     context: Parameters<ToolRegistration["execute"]>[2],
   ): Promise<ToolPark | null> {
-    const run = this.deps.currentRun();
+    const run = this.deps.currentRun(api.conversationId);
     if (!run) return null;
     const checkpoint = api.checkpoint as ApprovalCheckpoint | undefined;
     if (checkpoint?.stage === "approval") return null;
@@ -606,7 +615,7 @@ export class ConnectorRuntime {
     }
     if (checkpoint?.stage === "paused") {
       await api.readSignal(PauseSignal, run.id, context);
-      this.deps.clearParkedTool(api.callId);
+      this.deps.clearParkedTool(run.id, api.callId);
       if (run.paused || this.deps.isPaused(run.id) || this.deps.shouldHoldTool(run.id)) {
         this.deps.parkTool({
           runId: run.id,
@@ -653,7 +662,7 @@ export class ConnectorRuntime {
     const park = await this.#maybePark(audit.toolName, api, context);
     if (park) return park;
 
-    const run = this.deps.currentRun();
+    const run = this.deps.currentRun(api.conversationId);
     if (!run) {
       const text = "No active run.";
       this.deps.recordToolCall({
@@ -931,7 +940,7 @@ export class ConnectorRuntime {
       if (existingApprovalId) {
         await this.#cancelApprovalIfPending(existingApprovalId);
         this.#forgetParkedApproval(existingApprovalId);
-        this.deps.clearParkedTool(api.callId);
+        this.deps.clearParkedTool(run.id, api.callId);
       }
       return fail(accessResult.message);
     }
@@ -1024,7 +1033,7 @@ export class ConnectorRuntime {
       // while the call was parked. Clear the stale approval.
       await this.#cancelApprovalIfPending(existingApprovalId);
       this.#forgetParkedApproval(existingApprovalId);
-      this.deps.clearParkedTool(api.callId);
+      this.deps.clearParkedTool(run.id, api.callId);
     }
 
     const control = this.#controlFor(run.id);
@@ -1111,6 +1120,7 @@ export class ConnectorRuntime {
     api: Parameters<ToolRegistration["execute"]>[1],
     context: Parameters<ToolRegistration["execute"]>[2],
   ): Promise<{ approvalId: string } | { park: ToolPark } | { error: string }> {
+    const runId = this.deps.currentRun(api.conversationId)?.id ?? "";
     const state = await api.readSignal(ApprovalSignal, approvalId, context);
     let approval = await this.hub.getApproval(approvalId).catch(() => null);
     if (state?.kind === "value" && (!approval || approval.status === "pending")) {
@@ -1146,7 +1156,7 @@ export class ConnectorRuntime {
         }
       } else {
         this.deps.parkTool({
-          runId: this.deps.currentRun()?.id ?? "",
+          runId,
           taskId: api.taskId as unknown as number,
           callId: api.callId,
           toolName: spec.catalogName,
@@ -1162,7 +1172,7 @@ export class ConnectorRuntime {
       }
     }
     this.#forgetParkedApproval(approvalId);
-    this.deps.clearParkedTool(api.callId);
+    this.deps.clearParkedTool(runId, api.callId);
     void expiresAt;
     void connectorName;
     if (
@@ -1320,31 +1330,60 @@ export class ConnectorRuntime {
     }
   }
 
-  /** On Bot startup, wake parked tools whose approval the Hub already answered. */
-  async reconcileParkedApprovals(): Promise<void> {
+  /**
+   * On Bot startup, wake parked tools whose approval the Hub already answered.
+   * Returns true when a transient Hub error left rows to retry later. Rows are
+   * deleted only when the run is locally terminal or the Hub positively says
+   * the approval is gone/settled; a read error must never strand the run.
+   */
+  async reconcileParkedApprovals(): Promise<boolean> {
     const rows = this.deps.sql
       .exec<ParkedApprovalRow>(
         "SELECT * FROM connector_parked_approvals ORDER BY created_at ASC",
       )
       .toArray();
+    let retry = false;
     for (const row of rows) {
-      const approval = await this.hub.getApproval(row.approval_id).catch(() => null);
-      if (!approval) continue;
+      const run = this.deps.sql
+        .exec<{ status: string }>("SELECT status FROM bot_runs WHERE id = ?", row.run_id)
+        .toArray()[0];
+      const runActive =
+        run?.status === "running" || run?.status === "paused" || run?.status === "stopping";
+      if (!runActive) {
+        this.#forgetParkedApproval(row.approval_id);
+        this.deps.clearParkedTool(row.run_id, row.call_id);
+        continue;
+      }
+      let approval: ApprovalRecord | null;
+      try {
+        approval = await this.hub.getApproval(row.approval_id);
+      } catch {
+        retry = true;
+        continue;
+      }
+      if (!approval) {
+        this.#forgetParkedApproval(row.approval_id);
+        this.deps.clearParkedTool(row.run_id, row.call_id);
+        continue;
+      }
       if (
         (approval.status === "approved" || approval.status === "denied") &&
         approval.decision
       ) {
         const outcome = await this.wakeApproval(row.approval_id, approval.decision);
-        if (outcome !== "failed") {
+        if (outcome === "failed" || outcome === "missing") {
+          retry = true;
+        } else {
           this.deps.appendApprovalEvent("resolved", toApiApproval(approval));
         }
         continue;
       }
       if (approval.status === "cancelled" || approval.status === "expired") {
         this.#forgetParkedApproval(row.approval_id);
-        this.deps.clearParkedTool(row.call_id);
+        this.deps.clearParkedTool(row.run_id, row.call_id);
       }
     }
+    return retry;
   }
 
   async #cancelTool(
@@ -1353,14 +1392,14 @@ export class ConnectorRuntime {
     api: Parameters<ToolRegistration["execute"]>[1],
     fallbackName: string,
   ): Promise<void> {
+    const run = this.deps.currentRun(api.conversationId);
+    const runId = run?.id ?? prepared.runId;
     const checkpoint = api.checkpoint as ApprovalCheckpoint | undefined;
     if (checkpoint?.stage === "approval" && typeof checkpoint.approvalId === "string") {
       await this.#cancelApprovalIfPending(checkpoint.approvalId);
       this.#forgetParkedApproval(checkpoint.approvalId);
-      this.deps.clearParkedTool(api.callId);
+      this.deps.clearParkedTool(runId, api.callId);
     }
-    const run = this.deps.currentRun();
-    const runId = run?.id ?? prepared.runId;
     const callKey = `${runId}:${api.callId}`;
     const active = this.#activeCalls.get(callKey);
     if (active) {
@@ -1408,11 +1447,21 @@ export class ConnectorRuntime {
       .toArray();
     for (const row of parked) {
       this.#forgetParkedApproval(row.approval_id);
-      this.deps.clearParkedTool(row.call_id);
+      this.deps.clearParkedTool(row.run_id, row.call_id);
     }
   }
 
   endRun(runId: string): void {
+    const parked = this.deps.sql
+      .exec<ParkedApprovalRow>(
+        "SELECT * FROM connector_parked_approvals WHERE run_id = ?",
+        runId,
+      )
+      .toArray();
+    for (const row of parked) {
+      this.#forgetParkedApproval(row.approval_id);
+      this.deps.clearParkedTool(row.run_id, row.call_id);
+    }
     this.#prepared.delete(runId);
     const control = this.#controls.get(runId);
     if (control && !control.signal.aborted) control.abort();

@@ -385,23 +385,29 @@ describe("chat, activity, receipts and blocked sends", () => {
       within(sunnyCard).getByRole("button", { name: "MacBook Pro for Sunny · In use · Paused" }),
     ).toBeTruthy();
 
-    // Switch to another Sunny session; task stays visible and names its source.
+    // Switch to another Sunny session: it is idle and usable because runs are per chat.
     await user.click(within(sunnyCard).getByRole("button", { name: "Show all sessions for Sunny" }));
-    await user.click(within(sunnyCard).getByRole("button", { name: "Open Passport renewal with Sunny" }));
+    await user.click(within(sunnyCard).getByRole("button", { name: /Open Passport renewal with Sunny/ }));
     expect(screen.getByRole("log", { name: "Passport renewal with Sunny" })).toBeTruthy();
-    expect(screen.getByLabelText("Task progress")).toBeTruthy();
-    expect(screen.getByText("Task from Tokyo flight")).toBeTruthy();
+    expect(screen.queryByLabelText("Task progress")).toBeNull();
+    expect(screen.queryByText("Task from Tokyo flight")).toBeNull();
     expect((screen.getByLabelText("Message") as HTMLInputElement).disabled).toBe(false);
-    expect((screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement).disabled).toBe(false);
 
+    // The paused run stays on its own session row and can be stopped from that chat.
+    expect(
+      within(sunnyCard).getByRole("button", { name: "Open Tokyo flight with Sunny" }).textContent,
+    ).toContain("Paused");
+    await user.click(within(sunnyCard).getByRole("button", { name: /Open Tokyo flight with Sunny/ }));
+    expect(screen.getByLabelText("Task progress")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Stop" }));
     expect(screen.queryByLabelText("Task progress")).toBeNull();
     expect((screen.getByLabelText("Message") as HTMLInputElement).disabled).toBe(false);
-    expect(screen.queryByText(/Stopped on MacBook Pro/)).toBeNull();
-
-    await user.click(within(sunnyCard).getByRole("button", { name: "Open Tokyo flight with Sunny" }));
     expect(screen.getByText("Stopped on MacBook Pro. Any completed steps may still apply.")).toBeTruthy();
+
+    await user.click(within(sunnyCard).getByRole("button", { name: /Open Passport renewal with Sunny/ }));
     expect(screen.queryByLabelText("Task progress")).toBeNull();
+    expect(screen.queryByText(/Stopped on MacBook Pro/)).toBeNull();
   });
 
   it("shows active icons and shared usage marks for multiple machines", async () => {

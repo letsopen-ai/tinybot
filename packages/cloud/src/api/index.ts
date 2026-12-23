@@ -94,6 +94,7 @@ interface ShownImageBytes {
 
 interface BotRpc {
   getActiveRun(botId: string): Promise<ApiRun | null>;
+  getActiveRuns(botId: string): Promise<ApiRun[]>;
   setSessionPresence(
     botId: string,
     sessionId: string,
@@ -280,7 +281,7 @@ function botSafetyFields(body: Record<string, unknown>): {
   return out;
 }
 
-function toApiBot(bot: BotRecord, activeRun?: ApiBot["activeRun"]): ApiBot {
+function toApiBot(bot: BotRecord, activeRuns?: ApiBot["activeRuns"]): ApiBot {
   return {
     id: bot.id,
     name: bot.name,
@@ -298,7 +299,9 @@ function toApiBot(bot: BotRecord, activeRun?: ApiBot["activeRun"]): ApiBot {
     routineCaps: bot.routineCaps,
     createdAt: bot.createdAt,
     updatedAt: bot.updatedAt,
-    ...(activeRun === undefined ? {} : { activeRun }),
+    ...(activeRuns === undefined
+      ? {}
+      : { activeRuns, activeRun: activeRuns[0] ?? null }),
   };
 }
 
@@ -737,8 +740,8 @@ export async function handleApi(
       const botId = parts[2]!;
       if (method === "GET") {
         const bot = await getBotOrThrow(hub, botId);
-        const activeRun = await botStub(env, botId).getActiveRun(botId);
-        return json({ bot: toApiBot(bot, activeRun) });
+        const activeRuns = await botStub(env, botId).getActiveRuns(botId);
+        return json({ bot: toApiBot(bot, activeRuns) });
       }
       if (method === "PATCH" || method === "PUT") {
         await getBotOrThrow(hub, botId);
@@ -1029,8 +1032,8 @@ export async function handleApi(
         return json({ session: toApiSession(updated) });
       }
       if (method === "DELETE") {
-        const activeRun = await stub.getActiveRun(botId);
-        if (activeRun && activeRun.sessionId === sessionId) {
+        const activeRuns = await stub.getActiveRuns(botId);
+        if (activeRuns.some((activeRun) => activeRun.sessionId === sessionId)) {
           return json(errorBody("session_busy", "cannot delete a session with an active run"), 409);
         }
         await hub.deleteSession(sessionId);

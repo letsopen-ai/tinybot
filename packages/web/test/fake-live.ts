@@ -454,15 +454,18 @@ export class FakeLiveServer implements LiveTransport {
     }
   }
 
-  private withActiveRun(bot: ApiBot): ApiBot {
-    const run = this.activeRuns.get(bot.id) ?? null;
-    return { ...bot, activeRun: run };
+  activeRunsForBot(botId: string): ApiRun[] {
+    return [...this.activeRuns.values()].filter((run) => run.botId === botId);
+  }
+
+  private withActiveRuns(bot: ApiBot): ApiBot {
+    return { ...bot, activeRuns: this.activeRunsForBot(bot.id) };
   }
 
   async getBots(): Promise<{ bots: ApiBot[] }> {
     this.record("getBots");
     this.requireAuth();
-    return { bots: this.bots.map((bot) => this.withActiveRun(bot)) };
+    return { bots: this.bots.map((bot) => this.withActiveRuns(bot)) };
   }
 
   async getBot(botId: string): Promise<{ bot: ApiBot }> {
@@ -470,7 +473,7 @@ export class FakeLiveServer implements LiveTransport {
     this.requireAuth();
     const bot = this.bots.find((candidate) => candidate.id === botId);
     if (!bot) throw new LiveApiError(404, "bot_not_found", "bot not found");
-    return { bot: this.withActiveRun(bot) };
+    return { bot: this.withActiveRuns(bot) };
   }
 
   async createBot(input: {
@@ -549,7 +552,7 @@ export class FakeLiveServer implements LiveTransport {
     if (patch.runMoneyLimitUsd !== undefined) bot.runMoneyLimitUsd = patch.runMoneyLimitUsd;
     if (patch.routineCaps !== undefined) bot.routineCaps = patch.routineCaps;
     bot.updatedAt = Date.now();
-    return { bot: this.withActiveRun(bot) };
+    return { bot: this.withActiveRuns(bot) };
   }
 
   async getSessions(botId: string): Promise<{ sessions: ApiSession[] }> {
@@ -591,8 +594,8 @@ export class FakeLiveServer implements LiveTransport {
   async deleteSession(botId: string, sessionId: string): Promise<{ deleted: boolean }> {
     this.record("deleteSession", botId, sessionId);
     this.requireAuth();
-    const active = this.activeRuns.get(botId);
-    if (active && active.sessionId === sessionId) {
+    const active = this.activeRuns.get(sessionId);
+    if (active && active.botId === botId) {
       throw new LiveApiError(409, "session_busy", "cannot delete a session with an active run");
     }
     this.sessions.set(
@@ -609,7 +612,7 @@ export class FakeLiveServer implements LiveTransport {
     this.beforeHistory?.(botId, sessionId);
     const session = (this.sessions.get(botId) ?? []).find((item) => item.id === sessionId);
     if (!session) throw new LiveApiError(404, "session_not_found", "session not found");
-    const activeRun = this.activeRuns.get(botId) ?? null;
+    const activeRun = this.activeRuns.get(sessionId) ?? null;
     const receipts = (this.events.get(botId) ?? [])
       .filter(
         (event): event is Extract<ApiEvent, { type: "memory.changed" }> =>
@@ -663,11 +666,11 @@ export class FakeLiveServer implements LiveTransport {
   }
 
   setActiveRun(run: ApiRun): void {
-    this.activeRuns.set(run.botId, run);
+    this.activeRuns.set(run.sessionId, run);
   }
 
   completeReply(botId: string, sessionId: string, runId: string, text: string): void {
-    const run = this.activeRuns.get(botId);
+    const run = this.activeRuns.get(sessionId);
     if (!run) return;
     const assistant: ApiMessage = {
       id: this.id("msg"),
@@ -678,7 +681,7 @@ export class FakeLiveServer implements LiveTransport {
       createdAt: Date.now(),
     };
     this.messages.set(sessionId, [...(this.messages.get(sessionId) ?? []), assistant]);
-    this.activeRuns.delete(botId);
+    this.activeRuns.delete(sessionId);
     this.emit(botId, { type: "session.message", sessionId, message: assistant });
     this.emit(botId, {
       type: "run.finished",
@@ -707,14 +710,24 @@ export class FakeLiveServer implements LiveTransport {
       this.emit(botId, { type: "run.blocked", sessionId, blocked });
       return { accepted: false, blocked, draft: body.text };
     }
-    const existing = this.activeRuns.get(botId);
+    const existing = this.activeRuns.get(sessionId);
     if (existing) {
       const blocked: ApiBlocked = {
         reason: "bot_busy",
-        message: "This bot is already running a task. Stop it or wait for it to finish.",
-        recovery: "Open the running session",
+        message: "This chat is already running a task. Stop it or wait for it to finish.",
+        recovery: "Open the running chat",
         nothingRan: true,
         activeRun: existing,
+      };
+      return { accepted: false, blocked, draft: body.text };
+    }
+    if (this.activeRunsForBot(botId).length >= 3) {
+      const blocked: ApiBlocked = {
+        reason: "too_many_runs",
+        message:
+          "Too many chats running at once for this bot (limit 3). Stop one or wait for a chat to finish, then send again.",
+        recovery: "Try again",
+        nothingRan: true,
       };
       return { accepted: false, blocked, draft: body.text };
     }
@@ -744,7 +757,7 @@ export class FakeLiveServer implements LiveTransport {
       updatedAt: now,
       streamText: "",
     };
-    this.activeRuns.set(botId, run);
+    this.activeRuns.set(sessionId, run);
     this.emit(botId, { type: "session.message", sessionId, message: userMessage });
     this.emit(botId, { type: "run.started", sessionId, run });
     const finishEarly = this.config.finishBeforeResponse;
@@ -753,7 +766,7 @@ export class FakeLiveServer implements LiveTransport {
         this.completeReply(botId, sessionId, runId, finishEarly.text);
       } else {
         userMessage.outcome = { status: finishEarly.status, text: finishEarly.text };
-        this.activeRuns.delete(botId);
+        this.activeRuns.delete(sessionId);
         this.emit(botId, {
           type: "run.finished",
           sessionId,
@@ -767,7 +780,7 @@ export class FakeLiveServer implements LiveTransport {
     if (this.config.autoReply) {
       for (const chunk of replyChunks) {
         setTimeout(() => {
-          const current = this.activeRuns.get(botId);
+          const current = this.activeRuns.get(sessionId);
           if (!current || current.id !== runId) return;
           current.streamText = `${current.streamText ?? ""}${chunk}`;
           this.emit(botId, { type: "run.delta", sessionId, runId, text: chunk });
@@ -797,10 +810,10 @@ export class FakeLiveServer implements LiveTransport {
   async stop(botId: string, sessionId: string): Promise<{ stopped: boolean; runId?: string }> {
     this.record("stop", botId, sessionId);
     this.requireAuth();
-    const run = this.activeRuns.get(botId);
-    if (!run) return { stopped: false };
+    const run = this.activeRuns.get(sessionId);
+    if (!run || run.botId !== botId) return { stopped: false };
     run.status = "stopping";
-    this.activeRuns.delete(botId);
+    this.activeRuns.delete(sessionId);
     const user = [...(this.messages.get(sessionId) ?? [])].reverse().find((item) => item.role === "user" && item.runId === run.id);
     if (user) user.outcome = { status: "stopped", text: "Stopped before an answer." };
     this.emit(botId, { type: "run.finished", sessionId, runId: run.id, status: "stopped", text: "Stopped before an answer." });
@@ -824,8 +837,8 @@ export class FakeLiveServer implements LiveTransport {
   async pause(botId: string, sessionId: string): Promise<{ paused: boolean; runId?: string }> {
     this.record("pause", botId, sessionId);
     this.requireAuth();
-    const run = this.activeRuns.get(botId);
-    if (!run) return { paused: false };
+    const run = this.activeRuns.get(sessionId);
+    if (!run || run.botId !== botId) return { paused: false };
     run.status = "paused";
     this.emit(botId, { type: "run.paused", sessionId, runId: run.id });
     return { paused: true, runId: run.id };
@@ -834,8 +847,8 @@ export class FakeLiveServer implements LiveTransport {
   async resume(botId: string, sessionId: string): Promise<{ resumed: boolean; runId?: string }> {
     this.record("resume", botId, sessionId);
     this.requireAuth();
-    const run = this.activeRuns.get(botId);
-    if (!run) return { resumed: false };
+    const run = this.activeRuns.get(sessionId);
+    if (!run || run.botId !== botId) return { resumed: false };
     run.status = "running";
     this.emit(botId, { type: "run.resumed", sessionId, runId: run.id });
     return { resumed: true, runId: run.id };
@@ -1796,7 +1809,7 @@ export class FakeLiveServer implements LiveTransport {
     }
     const routine = this.routines.find((item) => item.id === id);
     if (!routine) throw new LiveApiError(404, "routine_not_found", "routine not found");
-    if (this.activeRuns.has(routine.botId)) {
+    if (this.activeRunsForBot(routine.botId).length > 0) {
       return { started: false, routine: { ...routine }, reason: "bot_busy" };
     }
     if (!routine.sessionId) {

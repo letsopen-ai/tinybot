@@ -149,6 +149,8 @@ export interface Session {
   liveImages?: Array<ApiImage & { runId: string }>;
   streamText?: string;
   streamRunId?: string;
+  /** The run owned by this chat. Other chats of the same bot keep their own. */
+  run?: TaskRun | null;
   loaded?: boolean;
   sending?: boolean;
 }
@@ -880,17 +882,26 @@ export function usageMarksForMachine(
   machines: readonly Machine[],
   bots: readonly Bot[],
   machineId: string,
+  sessions?: readonly Session[],
 ): UsageMark[] {
   if (!machines.some((machine) => machine.id === machineId)) return [];
   const marks: UsageMark[] = [];
   for (const bot of bots) {
-    if (bot.run?.machines.includes(machineId)) {
+    const runs = sessions
+      ? sessions
+          .filter((session) => session.botId === bot.id && session.run)
+          .map((session) => session.run!)
+      : bot.run
+        ? [bot.run]
+        : [];
+    const using = runs.filter((run) => run.machines.includes(machineId));
+    if (using.length > 0) {
       marks.push({
         botId: bot.id,
         botName: bot.name,
         botGlyph: bot.glyph,
         machineId,
-        state: bot.run.paused ? "paused" : "working",
+        state: using.some((run) => !run.paused) ? "working" : "paused",
       });
     }
   }

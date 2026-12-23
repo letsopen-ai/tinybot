@@ -537,6 +537,38 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
     emitChange();
   }
 
+  function syncDemoBotRun(draft: AppState, botId: string): void {
+    const bot = draft.bots.find((candidate) => candidate.id === botId);
+    if (!bot) return;
+    const runs = draft.sessions
+      .filter((session) => session.botId === botId && session.run)
+      .map((session) => session.run!);
+    runs.sort((a, b) => b.startedAt - a.startedAt);
+    bot.run = runs[0] ?? null;
+  }
+
+  function demoRunSession(draft: AppState, target?: string) {
+    if (target) {
+      const direct = draft.sessions.find((session) => session.id === target);
+      if (direct) return direct;
+    }
+    const botId = target ?? draft.activeBotId;
+    const bot = draft.bots.find((candidate) => candidate.id === botId);
+    if (!bot) return undefined;
+    const open = draft.sessions.find(
+      (session) => session.id === draft.openSessionByBot[bot.id] && session.botId === bot.id,
+    );
+    if (open?.run) return open;
+    const running = draft.sessions.filter(
+      (session) => session.botId === bot.id && session.run,
+    );
+    if (running.length > 0) {
+      running.sort((a, b) => (b.run?.startedAt ?? 0) - (a.run?.startedAt ?? 0));
+      return running[0];
+    }
+    return open;
+  }
+
   function clearRunTimer(runId: string): void {
     const timer = timers.get(runId);
     if (timer !== undefined) {
@@ -561,9 +593,9 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
   function onRunTimer(botId: string, runId: string): void {
     let nextSchedule: { botId: string; runId: string; delay: number } | null = null;
     setState((draft) => {
-      const bot = draft.bots.find((candidate) => candidate.id === botId);
-      const run = bot?.run;
-      if (!bot || !run || run.id !== runId || run.paused) return;
+      const session = draft.sessions.find((candidate) => candidate.run?.id === runId);
+      const run = session?.run;
+      if (!session || !run || run.paused) return;
       const currentTime = now();
       if (run.step < 3) {
         run.step += 1;
@@ -574,9 +606,9 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
         return;
       }
       const copy = TASK_COPY[run.mode];
-      const session = draft.sessions.find((candidate) => candidate.id === run.sessionId);
-      if (session) addTaskReceipt(session, "completed", copy.completion, currentTime);
-      bot.run = null;
+      addTaskReceipt(session, "completed", copy.completion, currentTime);
+      session.run = null;
+      syncDemoBotRun(draft, session.botId);
     });
     if (nextSchedule) {
       const { botId: nextBotId, runId: nextRunId, delay } = nextSchedule;
@@ -671,7 +703,7 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
           : selectorGetTopSessionForBot(draft, activeBot.id);
         if (!session) return;
         const bot = draft.bots.find((candidate) => candidate.id === session.botId);
-        if (!bot || bot.run) return;
+        if (!bot || session.run) return;
 
         if (looksSensitive(text)) {
           session.draft = "";
@@ -788,7 +820,8 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
           for (const machineId of targets) {
             bot.lastUsed = { ...bot.lastUsed, [machineId]: currentTime };
           }
-          bot.run = run;
+          session.run = run;
+          syncDemoBotRun(draft, bot.id);
           started = { botId: bot.id, runId, delay };
         }
       });
@@ -798,31 +831,33 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
       }
     },
 
-    pauseRun(botId) {
+    pauseRun(target) {
       let clearId: string | null = null;
       setState((draft) => {
-        const bot = draft.bots.find((candidate) => candidate.id === (botId ?? draft.activeBotId));
-        const run = bot?.run;
-        if (!bot || !run || run.paused) return;
+        const session = demoRunSession(draft, target);
+        const run = session?.run;
+        if (!session || !run || run.paused) return;
         const remaining = Math.max(0, run.dueAt - now());
         run.paused = true;
         run.remainingMs = remaining;
         run.dueAt = now();
+        syncDemoBotRun(draft, session.botId);
         clearId = run.id;
       });
       if (clearId) clearRunTimer(clearId);
     },
 
-    resumeRun(botId) {
+    resumeRun(target) {
       let resume: { botId: string; runId: string; delay: number } | null = null;
       setState((draft) => {
-        const bot = draft.bots.find((candidate) => candidate.id === (botId ?? draft.activeBotId));
-        const run = bot?.run;
-        if (!bot || !run || !run.paused) return;
+        const session = demoRunSession(draft, target);
+        const run = session?.run;
+        if (!session || !run || !run.paused) return;
         const currentTime = now();
         run.paused = false;
         run.dueAt = currentTime + run.remainingMs;
-        resume = { botId: bot.id, runId: run.id, delay: run.remainingMs };
+        syncDemoBotRun(draft, session.botId);
+        resume = { botId: session.botId, runId: run.id, delay: run.remainingMs };
       });
       if (resume) {
         const { botId: resumeBotId, runId, delay } = resume;
@@ -830,24 +865,22 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
       }
     },
 
-    stopRun(botId) {
+    stopRun(target) {
       let clearId: string | null = null;
       setState((draft) => {
-        const bot = draft.bots.find((candidate) => candidate.id === (botId ?? draft.activeBotId));
-        const run = bot?.run;
-        if (!bot || !run) return;
+        const session = demoRunSession(draft, target);
+        const run = session?.run;
+        if (!session || !run) return;
         clearId = run.id;
-        const session = draft.sessions.find((candidate) => candidate.id === run.sessionId);
-        if (session) {
-          const names = formatMachineNames(draft.machines, run.machines);
-          addTaskReceipt(
-            session,
-            "stopped",
-            `Stopped on ${names}. Any completed steps may still apply.`,
-            now(),
-          );
-        }
-        bot.run = null;
+        const names = formatMachineNames(draft.machines, run.machines);
+        addTaskReceipt(
+          session,
+          "stopped",
+          `Stopped on ${names}. Any completed steps may still apply.`,
+          now(),
+        );
+        session.run = null;
+        syncDemoBotRun(draft, session.botId);
       });
       if (clearId) clearRunTimer(clearId);
     },
@@ -1092,33 +1125,31 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
               );
             }
           }
-          if (bot.run?.machines.includes(machineId)) {
-            const run = bot.run;
+          for (const session of draft.sessions) {
+            if (session.botId !== bot.id) continue;
+            const run = session.run;
+            if (!run?.machines.includes(machineId)) continue;
             const remaining = run.machines.filter((id) => id !== machineId);
-            const origin = draft.sessions.find((session) => session.id === run.sessionId);
             if (remaining.length > 0) {
               run.machines = remaining;
-              if (origin) {
-                addTaskReceipt(
-                  origin,
-                  "info",
-                  `${bot.name} stopped using ${machine.name}. The task ${run.paused ? "remains paused" : "continues"} on ${formatMachineNames(draft.machines, remaining)}.`,
-                  currentTime,
-                );
-              }
+              addTaskReceipt(
+                session,
+                "info",
+                `${bot.name} stopped using ${machine.name}. The task ${run.paused ? "remains paused" : "continues"} on ${formatMachineNames(draft.machines, remaining)}.`,
+                currentTime,
+              );
             } else {
               clearRunTimer(run.id);
-              if (origin) {
-                addTaskReceipt(
-                  origin,
-                  "stopped",
-                  `${bot.name}’s task stopped because it has no remaining computers.`,
-                  currentTime,
-                );
-              }
-              bot.run = null;
+              addTaskReceipt(
+                session,
+                "stopped",
+                `${bot.name}’s task stopped because it has no remaining computers.`,
+                currentTime,
+              );
+              session.run = null;
             }
           }
+          syncDemoBotRun(draft, bot.id);
           const available = draft.machines.some(
             (candidate) =>
               canUseMachine(candidate, bot.id) && candidate.online && hasCliAccess(candidate),

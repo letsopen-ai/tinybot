@@ -100,13 +100,13 @@ export function ActivityPanel({
           ) : run.status !== "stopping" ? (
             <Button
               className="pill"
-              onPress={() => (paused ? store.resumeRun(bot.id) : store.pauseRun(bot.id))}
+              onPress={() => (paused ? store.resumeRun(run.sessionId) : store.pauseRun(run.sessionId))}
             >
               <Icon name={paused ? "play" : "pause"} size={18} />
               {paused ? "Resume" : "Pause"}
             </Button>
           ) : null}
-          <Button className="pill" onPress={() => store.stopRun(bot.id)}>
+          <Button className="pill" onPress={() => store.stopRun(run.sessionId)}>
             <Icon name="stop" size={18} />
             Stop
           </Button>
@@ -157,12 +157,12 @@ export function ActivityPanel({
       <div className="actions">
         <Button
           className="pill"
-          onPress={() => (paused ? store.resumeRun(bot.id) : store.pauseRun(bot.id))}
+          onPress={() => (paused ? store.resumeRun(run.sessionId) : store.pauseRun(run.sessionId))}
         >
           <Icon name={paused ? "play" : "pause"} size={18} />
           {paused ? "Resume" : "Pause"}
         </Button>
-        <Button className="pill" onPress={() => store.stopRun(bot.id)}>
+        <Button className="pill" onPress={() => store.stopRun(run.sessionId)}>
           <Icon name="stop" size={18} />
           Stop
         </Button>
