@@ -1,0 +1,52 @@
+import { createRoot } from "react-dom/client";
+import { parseReplyText } from "@tinybots/protocol";
+import { CARD_FIXTURES, cardFixture, renderCardReply } from "../../protocol/test/fixtures/cards";
+import { ReplyContent } from "@/components/ReplyContent";
+import { AppStoreContext } from "@/lib/AppContext";
+import { createAppStore } from "@/lib/store";
+import "@/index.css";
+
+const params = new URLSearchParams(window.location.search);
+const cardId = params.get("card") ?? CARD_FIXTURES[0]!.id;
+const store = createAppStore();
+const fixture = cardFixture(cardId);
+const parsed = parseReplyText(
+  renderCardReply(fixture.spec, {
+    prose: "Here is your card.",
+  }),
+);
+
+declare global {
+  interface Window {
+    __cardsReady?: boolean;
+    __cardInfo?: { id: string; scheme: string };
+  }
+}
+
+function App() {
+  return (
+    <AppStoreContext.Provider value={store}>
+      <div className="appRoot" data-theme="mint-deep">
+        <main
+          style={{
+            minHeight: "100vh",
+            padding: "24px",
+            display: "block",
+            background: "var(--frost)",
+          }}
+        >
+          <div
+            className="bubble"
+            style={{ maxWidth: "520px", margin: "0 auto", whiteSpace: "normal" }}
+          >
+            <ReplyContent payload={parsed.spec} prose={parsed.text} />
+          </div>
+        </main>
+      </div>
+    </AppStoreContext.Provider>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(<App />);
+window.__cardsReady = true;
+window.__cardInfo = { id: fixture.id, scheme: params.get("scheme") ?? "light" };

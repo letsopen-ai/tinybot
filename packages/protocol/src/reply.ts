@@ -1,4 +1,10 @@
-import { applySpecPatch, splitSpecText, type Spec, type UIElement } from "@json-render/core";
+import {
+  applySpecPatch,
+  parseSpecStreamLine,
+  type Spec,
+  type SpecStreamLine,
+  type UIElement,
+} from "@json-render/core";
 import { z } from "zod";
 import { mcpSetupProviderSchema } from "./mcp-setup";
 
@@ -103,6 +109,11 @@ const ALLOWED_SPEC_KEYS = new Set(["root", "elements"]);
 const MAX_ELEMENTS = 80;
 const MAX_DEPTH = 12;
 const MAX_REPAIR_NOTES = 32;
+const MAX_PATCH_LINES = 160;
+const MAX_PATCH_LINE_CHARS = 32_768;
+const MAX_PATCH_PATH_CHARS = 256;
+const MAX_PATCH_TOTAL_CHARS = MAX_PATCH_LINES * (MAX_PATCH_LINE_CHARS + 2);
+const CONTAINER_COMPONENTS = new Set<string>(["Card", "Stack"]);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -152,13 +163,17 @@ interface SpecRepairResult {
 /**
  * Leniently repairs only safe tree-shape mistakes a model commonly makes:
  * child ids that point at elements it never added, duplicate child ids, and
- * elements it added without listing them in a parent's children array (those
- * are attached to the root near their declared neighbours when the root is a
- * Card or Stack that renders children). Everything else — unknown components,
- * disallowed props/actions, cycles, multiple parents, bad keys — is left for
- * the strict validator to reject.
+ * elements that were clearly forgotten (never referenced by any children list,
+ * including earlier patch edits) when their intended Card/Stack container can
+ * be inferred from their declared neighbours. Elements that were removed from
+ * a parent on purpose or whose container is ambiguous are left for the strict
+ * validator to reject. Unknown components, leaf children, disallowed
+ * props/actions, cycles, multiple parents and bad keys are never repaired.
  */
-function repairSpecStructure(raw: Record<string, unknown>): SpecRepairResult | null {
+function repairSpecStructure(
+  raw: Record<string, unknown>,
+  options: { previouslyListed?: ReadonlySet<string> } = {},
+): SpecRepairResult | null {
   if (typeof raw.root !== "string" || !raw.root) return null;
   if (!isPlainObject(raw.elements)) return null;
   const root = raw.root;
@@ -168,17 +183,23 @@ function repairSpecStructure(raw: Record<string, unknown>): SpecRepairResult | n
   if (!own(raw.elements, root)) return null;
 
   const elementIds = new Set<string>();
+  const listedIds = new Set<string>(options.previouslyListed ?? []);
   const candidates: Array<[string, Record<string, unknown>]> = [];
   for (const [key, candidate] of elementEntries) {
     if (DANGEROUS_KEYS.has(key) || !isPlainObject(candidate)) return null;
     for (const field of Object.keys(candidate)) {
       if (!ALLOWED_ELEMENT_KEYS.has(field) || DANGEROUS_KEYS.has(field)) return null;
     }
+    const candidateType = candidate.type;
+    const isContainer =
+      typeof candidateType === "string" && CONTAINER_COMPONENTS.has(candidateType);
     if (candidate.children !== undefined) {
       if (!Array.isArray(candidate.children)) return null;
       if (candidate.children.length > MAX_ELEMENTS) return null;
+      if (!isContainer && candidate.children.length > 0) return null;
       for (const child of candidate.children) {
         if (typeof child !== "string") return null;
+        listedIds.add(child);
       }
     }
     elementIds.add(key);
@@ -213,68 +234,118 @@ function repairSpecStructure(raw: Record<string, unknown>): SpecRepairResult | n
     repairedElements[key] = copy;
   }
 
-  const reachable = new Set<string>();
-  const stack = [root];
-  while (stack.length > 0) {
-    const id = stack.pop()!;
-    if (reachable.has(id)) continue;
-    reachable.add(id);
-    const children = repairedElements[id]?.children;
-    if (Array.isArray(children)) {
-      for (const child of children) {
-        if (typeof child === "string") stack.push(child);
-      }
-    }
-  }
-
+  const parentOf = new Map<string, string>();
   const parentCounts = new Map<string, number>();
-  for (const element of Object.values(repairedElements)) {
+  for (const [key, element] of Object.entries(repairedElements)) {
     const children = element.children;
     if (!Array.isArray(children)) continue;
     for (const child of children) {
-      if (typeof child === "string") {
-        parentCounts.set(child, (parentCounts.get(child) ?? 0) + 1);
-      }
+      if (typeof child !== "string" || child === root) continue;
+      parentCounts.set(child, (parentCounts.get(child) ?? 0) + 1);
+      if (!parentOf.has(child)) parentOf.set(child, key);
     }
   }
 
+  const reachable = new Set<string>();
+  const markReachable = (startId: string): void => {
+    const stack = [startId];
+    while (stack.length > 0) {
+      const id = stack.pop()!;
+      if (reachable.has(id)) continue;
+      reachable.add(id);
+      const children = repairedElements[id]?.children;
+      if (Array.isArray(children)) {
+        for (const child of children) {
+          if (typeof child === "string") stack.push(child);
+        }
+      }
+    }
+  };
+  markReachable(root);
+
   const elementOrder = elementEntries.map(([key]) => key);
-  const orderIndex = new Map(elementOrder.map((key, index) => [key, index]));
   const orphanRoots = elementOrder.filter(
     (key) => !reachable.has(key) && !parentCounts.has(key),
   );
-  const rootType = repairedElements[root]?.type;
-  const rootRendersChildren = rootType === "Card" || rootType === "Stack";
-  if (orphanRoots.length > 0 && rootRendersChildren) {
-    const rootElement = repairedElements[root]!;
-    const rootChildren = Array.isArray(rootElement.children)
-      ? ([...rootElement.children] as string[])
-      : [];
-    for (const id of orphanRoots) {
-      const index = orderIndex.get(id) ?? elementOrder.length;
-      let insertAt = rootChildren.length;
-      for (let previous = index - 1; previous >= 0; previous -= 1) {
-        const candidate = elementOrder[previous]!;
-        const at = rootChildren.lastIndexOf(candidate);
-        if (at !== -1) {
-          insertAt = at + 1;
-          break;
-        }
+  if (orphanRoots.length === 0) {
+    return { payload: { root, elements: repairedElements }, notes };
+  }
+
+  for (const id of orphanRoots) {
+    // An element that was listed in any earlier patch was deliberately
+    // unlinked or moved out of its parent; never resurrect it.
+    if (listedIds.has(id)) return null;
+    const index = elementOrder.indexOf(id);
+    let previousId: string | undefined;
+    for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+      const candidate = elementOrder[cursor]!;
+      if (reachable.has(candidate)) {
+        previousId = candidate;
+        break;
       }
-      if (insertAt === rootChildren.length) {
-        for (let next = index + 1; next < elementOrder.length; next += 1) {
-          const candidate = elementOrder[next]!;
-          const at = rootChildren.indexOf(candidate);
-          if (at !== -1) {
-            insertAt = at;
-            break;
-          }
-        }
-      }
-      rootChildren.splice(Math.min(insertAt, rootChildren.length), 0, id);
-      addNote(`attached unreachable element "${id}" to root "${root}"`);
     }
-    rootElement.children = rootChildren;
+    let nextId: string | undefined;
+    for (let cursor = index + 1; cursor < elementOrder.length; cursor += 1) {
+      const candidate = elementOrder[cursor]!;
+      if (reachable.has(candidate)) {
+        nextId = candidate;
+        break;
+      }
+    }
+    const previousParent =
+      previousId && previousId !== root ? parentOf.get(previousId) : undefined;
+    const nextParent = nextId && nextId !== root ? parentOf.get(nextId) : undefined;
+    let intendedParent: string | undefined;
+    const previousType = previousId ? repairedElements[previousId]?.type : undefined;
+    const previousIsContainer =
+      typeof previousType === "string" && CONTAINER_COMPONENTS.has(previousType);
+    if (previousId && nextParent && previousId === nextParent && previousIsContainer) {
+      // The previous element is the container that owns the next element, so
+      // the orphan declared between them belongs at the start of that container.
+      intendedParent = nextParent;
+    } else if (previousParent && nextParent) {
+      if (previousParent !== nextParent) return null;
+      intendedParent = previousParent;
+    } else if (previousParent) {
+      // After a container itself the placement (inside vs after it) is
+      // ambiguous; only rescue after a leaf sibling whose parent is known.
+      if (previousIsContainer) return null;
+      intendedParent = previousParent;
+    } else if (nextParent) {
+      intendedParent = nextParent;
+    }
+    if (!intendedParent) return null;
+    const parentElement = repairedElements[intendedParent];
+    const parentType = parentElement?.type;
+    if (
+      typeof parentType !== "string" ||
+      !CONTAINER_COMPONENTS.has(parentType) ||
+      !parentElement
+    ) {
+      return null;
+    }
+    const parentChildren = Array.isArray(parentElement.children)
+      ? ([...parentElement.children] as string[])
+      : [];
+    let insertAt: number | null = null;
+    if (previousId && parentOf.get(previousId) === intendedParent) {
+      const at = parentChildren.lastIndexOf(previousId);
+      if (at !== -1) insertAt = at + 1;
+    }
+    if (insertAt === null && nextId && parentOf.get(nextId) === intendedParent) {
+      const at = parentChildren.indexOf(nextId);
+      if (at !== -1) insertAt = at;
+    }
+    if (insertAt === null) return null;
+    parentChildren.splice(insertAt, 0, id);
+    parentElement.children = parentChildren;
+    parentOf.set(id, intendedParent);
+    markReachable(id);
+    addNote(
+      intendedParent === root
+        ? `attached unreachable element "${id}" to root "${root}"`
+        : `attached unreachable element "${id}" to container "${intendedParent}"`,
+    );
   }
 
   return {
@@ -283,9 +354,15 @@ function repairSpecStructure(raw: Record<string, unknown>): SpecRepairResult | n
   };
 }
 
+export interface ReplyValidationOptions {
+  repair?: boolean;
+  /** Element ids that appeared in a children list in earlier patch operations. */
+  previouslyListed?: ReadonlySet<string>;
+}
+
 function validateReplyPayloadUnsafe(
   payload: unknown,
-  options: { repair?: boolean } = {},
+  options: ReplyValidationOptions = {},
 ): ReplyValidation {
   let raw: unknown = payload;
   if (typeof raw === "string") {
@@ -312,7 +389,11 @@ function validateReplyPayloadUnsafe(
   let specRaw: Record<string, unknown> = raw;
   let repairNotes: string[] = [];
   if (options.repair) {
-    const repaired = repairSpecStructure(specRaw);
+    const repaired = repairSpecStructure(specRaw, {
+      ...(options.previouslyListed
+        ? { previouslyListed: options.previouslyListed }
+        : {}),
+    });
     if (repaired) {
       if (repaired.notes.length > 0) repairNotes = repaired.notes;
       specRaw = repaired.payload;
@@ -346,6 +427,10 @@ function validateReplyPayloadUnsafe(
     if (!schemaForType || typeof schemaForType.safeParse !== "function") {
       return invalid(`unknown component type: ${String(type)}`);
     }
+    const isContainer = CONTAINER_COMPONENTS.has(type);
+    if (key === rootId && !isContainer) {
+      return invalid("root must be a Card or Stack");
+    }
     if (!isPlainObject(candidate.props)) return invalid(`element ${key} props must be an object`);
     const propsResult = schemaForType.safeParse(candidate.props);
     if (!propsResult.success) return invalid(`invalid props for ${type}`);
@@ -361,6 +446,9 @@ function validateReplyPayloadUnsafe(
     if (candidate.children !== undefined) {
       if (!Array.isArray(candidate.children)) return invalid(`element ${key} children must be an array`);
       if (candidate.children.length > MAX_ELEMENTS) return invalid(`element ${key} has too many children`);
+      if (!isContainer && candidate.children.length > 0) {
+        return invalid(`${type} is a leaf component and cannot have children`);
+      }
       const seenChildren = new Set<string>();
       for (const child of candidate.children) {
         if (typeof child !== "string" || DANGEROUS_KEYS.has(child) || !own(rawElements, child)) {
@@ -455,7 +543,7 @@ function validateReplyPayloadUnsafe(
  */
 export function validateReplyPayload(
   payload: unknown,
-  options: { repair?: boolean } = {},
+  options: ReplyValidationOptions = {},
 ): ReplyValidation {
   try {
     return validateReplyPayloadUnsafe(payload, options);
@@ -480,78 +568,449 @@ export interface ParsedReply {
   repairNotes?: readonly string[];
 }
 
-/** Raw inner text of every ```spec fence, including an unclosed final one. */
-function extractSpecText(replyText: string): string | undefined {
-  const blocks: string[] = [];
-  const fence = /```spec\b/g;
-  let match: RegExpExecArray | null;
-  while ((match = fence.exec(replyText)) !== null) {
-    const afterTag = match.index + match[0].length;
-    const newline = replyText.indexOf("\n", afterTag);
-    const start = newline === -1 ? afterTag : newline + 1;
-    const close = replyText.indexOf("```", start);
-    const end = close === -1 ? replyText.length : close;
-    blocks.push(replyText.slice(start, end).trim());
-    if (close === -1) break;
-    fence.lastIndex = close + 3;
-  }
-  return blocks.length > 0 ? blocks.join("\n\n") : undefined;
+/** One real fenced ```spec block found in model reply text. */
+export interface SpecFenceBlock {
+  /** Inner text between the opening and closing fence lines (trimmed). */
+  text: string;
+  /** False for an opening fence that never closes before the end of the text. */
+  closed: boolean;
+  /** Offset of the opening fence line. */
+  start: number;
+  /** Offset just after the closing fence line, or the end of the text. */
+  end: number;
 }
 
-function stripSpecFences(text: string): string {
-  let prose = text.replace(/```spec\b[\s\S]*?```/g, "");
-  const unclosed = prose.indexOf("```spec");
-  if (unclosed !== -1) prose = prose.slice(0, unclosed);
-  return prose.replace(/\n{3,}/g, "\n\n").trim();
+interface LineSlice {
+  start: number;
+  end: number;
+  raw: string;
+  /** Text after stripping blockquote markers and trailing CR. */
+  content: string;
+  quoteDepth: number;
+}
+
+interface ActiveFence {
+  char: "`" | "~";
+  length: number;
+  spec: boolean;
+  openStart: number;
+  innerLines: string[];
+}
+
+function stripBlockquotePrefix(line: string): { content: string; quoteDepth: number } {
+  let content = line;
+  let quoteDepth = 0;
+  while (true) {
+    const match = /^ {0,3}> ?/.exec(content);
+    if (!match) break;
+    content = content.slice(match[0].length);
+    quoteDepth += 1;
+  }
+  return { content, quoteDepth };
+}
+
+function lineSlices(text: string): LineSlice[] {
+  const lines: LineSlice[] = [];
+  let start = 0;
+  while (start < text.length) {
+    const newline = text.indexOf("\n", start);
+    const end = newline === -1 ? text.length : newline + 1;
+    const contentEnd = newline === -1 ? text.length : newline;
+    const raw = text.slice(start, contentEnd).replace(/\r$/, "");
+    const { content, quoteDepth } = stripBlockquotePrefix(raw);
+    lines.push({ start, end, raw, content, quoteDepth });
+    start = end;
+  }
+  return lines;
+}
+
+const FENCE_OPEN = /^( {0,3})(`{3,}|~{3,})(.*)$/;
+const INDENTED_FENCE_OPEN = /^( +)(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE = /^[ \t]*(`{3,}|~{3,})[ \t]*$/;
+const LIST_MARKER = /^(\s*)(?:[-+*]|\d{1,9}[.)])([ \t]+)/;
+
+/**
+ * Find every real Markdown fenced code block whose info string is exactly
+ * `spec`. Inline backticks, prose mentions such as "```spec", fences with any
+ * other language tag (` ``` `, ` ```json `) and fences nested inside another
+ * code block are not spec fences. Fences inside blockquotes or list items are
+ * supported when their container prefix is clear.
+ */
+export function findSpecFences(text: string): SpecFenceBlock[] {
+  const blocks: SpecFenceBlock[] = [];
+  let active: ActiveFence | null = null;
+  let listContentIndent: number | null = null;
+
+  for (const line of lineSlices(text)) {
+    const content = line.content;
+    if (active) {
+      const close = FENCE_CLOSE.exec(content);
+      if (close) {
+        const marker = close[1] ?? "";
+        if (marker[0] === active.char && marker.length >= active.length) {
+          if (active.spec) {
+            blocks.push({
+              text: active.innerLines.join("\n").trim(),
+              closed: true,
+              start: active.openStart,
+              end: line.end,
+            });
+          }
+          active = null;
+          listContentIndent = null;
+          continue;
+        }
+      }
+      if (active.spec) active.innerLines.push(content);
+      continue;
+    }
+
+    if (!content.trim()) continue;
+    const listMarker = LIST_MARKER.exec(content);
+    if (listMarker) {
+      listContentIndent = listMarker[0].length;
+      continue;
+    }
+    const indent = /^ */.exec(content)?.[0].length ?? 0;
+    if (listContentIndent !== null && indent < listContentIndent) {
+      listContentIndent = null;
+    }
+
+    let open = FENCE_OPEN.exec(content);
+    if (!open && listContentIndent !== null && indent >= listContentIndent) {
+      const indented = INDENTED_FENCE_OPEN.exec(content);
+      if (indented && indent <= listContentIndent + 4) open = indented;
+    }
+    if (!open) continue;
+    const marker = open[2] ?? "";
+    const rest = open[3] ?? "";
+    const char = marker[0] as "`" | "~";
+    // CommonMark forbids backticks in the info string of a backtick fence.
+    if (char === "`" && rest.includes("`")) continue;
+    const info = rest.trim();
+    active = {
+      char,
+      length: marker.length,
+      spec: char === "`" && info.toLowerCase() === "spec",
+      openStart: line.start,
+      innerLines: [],
+    };
+    listContentIndent = null;
+  }
+  if (active?.spec) {
+    blocks.push({
+      text: active.innerLines.join("\n").trim(),
+      closed: false,
+      start: active.openStart,
+      end: text.length,
+    });
+  }
+  return blocks;
+}
+
+function partialSpecFenceStart(text: string): number | null {
+  let end = text.length;
+  if (end > 0 && text[end - 1] === "\n") end -= 1;
+  if (end > 0 && text[end - 1] === "\r") end -= 1;
+  const lineStart = text.lastIndexOf("\n", Math.max(0, end - 1)) + 1;
+  const line = text.slice(lineStart, end);
+  // A fence being streamed: optional blockquote prefix, indentation, one or
+  // more backticks, optionally followed by a prefix of "spec". Any other
+  // fence tag or inline backtick with text before it is ordinary prose.
+  if (
+    !/^(?: {0,3}> ?)*[ \t]*`{1,}(?:s(?:p(?:e(?:c)?)?)?)?[ \t]*$/i.test(line)
+  ) {
+    return null;
+  }
+  return lineStart;
 }
 
 /**
- * Parse a model reply with at most one ```spec fence. A valid block is parsed,
- * validated against the catalog, and removed from the prose. Any failure
- * falls back to the prose around the block.
+ * Remove real ```spec fences from model reply text, leaving ordinary prose
+ * (including other code fences and inline backticks) untouched. With
+ * `holdPartialFence`, also hold back a trailing partial ```spec opening line
+ * (including one followed by a newline) while a reply is still streaming.
+ */
+export function stripSpecFences(
+  text: string,
+  options: { holdPartialFence?: boolean } = {},
+): string {
+  const blocks = findSpecFences(text);
+  let prose = text;
+  for (let index = blocks.length - 1; index >= 0; index -= 1) {
+    const block = blocks[index]!;
+    // Keep a paragraph break where the block used to be so prose before and
+    // after the card stays visually separated.
+    prose = `${prose.slice(0, block.start)}\n${prose.slice(block.end)}`;
+  }
+  if (options.holdPartialFence) {
+    const partialStart = partialSpecFenceStart(prose);
+    if (partialStart !== null) prose = prose.slice(0, partialStart);
+  }
+  return prose.replace(/\r\n?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+function normalizeElementPatch(entry: SpecStreamLine): SpecStreamLine | null {
+  if (!isPlainObject(entry)) return null;
+  const record = entry as unknown as Record<string, unknown>;
+  if (
+    typeof record.path !== "string" ||
+    !record.path.startsWith("/elements/") ||
+    !isPlainObject(record.value)
+  ) {
+    return entry;
+  }
+  const misplaced = ["children", "on"].filter((key) => own(record, key));
+  if (misplaced.length === 0) return entry;
+  const value = { ...(record.value as Record<string, unknown>) };
+  for (const key of misplaced) {
+    if (own(value, key)) return null;
+    value[key] = record[key];
+  }
+  const normalized: Record<string, unknown> = {};
+  for (const [key, entryValue] of Object.entries(record)) {
+    if (key === "children" || key === "on") continue;
+    normalized[key] = key === "value" ? value : entryValue;
+  }
+  return normalized as unknown as SpecStreamLine;
+}
+
+type ParsedSpecPatchLine =
+  | { patch: SpecStreamLine; repaired: boolean }
+  | { error: string };
+
+function parseSpecPatchLine(line: string): ParsedSpecPatchLine {
+  let parsed = parseSpecStreamLine(line);
+  let repaired = false;
+  if (!parsed) {
+    if (!line.startsWith("{") || !line.endsWith("}")) {
+      return { error: "malformed JSON Patch line" };
+    }
+    // A common small-model mistake is one extra closing brace after a value
+    // that already closed itself, often with `children` placed next to value.
+    parsed = parseSpecStreamLine(line.slice(0, -1).trimEnd());
+    if (!parsed) return { error: "malformed JSON Patch line" };
+    repaired = true;
+  }
+  if (!isPlainObject(parsed)) return { error: "malformed JSON Patch line" };
+  const raw = parsed as unknown as Record<string, unknown>;
+  if (raw.op !== "add") {
+    return { error: `unsupported spec patch op: ${String(raw.op)}` };
+  }
+  const normalized = normalizeElementPatch(parsed);
+  if (!normalized || !isPlainObject(normalized)) {
+    return { error: "disallowed element patch fields" };
+  }
+  const record = normalized as unknown as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (key !== "op" && key !== "path" && key !== "value") {
+      return { error: `unsupported spec patch field: ${key}` };
+    }
+  }
+  if (typeof record.path !== "string" || !record.path) {
+    return { error: "spec patch path must be a string" };
+  }
+  if (record.path.length > MAX_PATCH_PATH_CHARS) {
+    return { error: `spec patch path too long (max ${MAX_PATCH_PATH_CHARS})` };
+  }
+  if (record.path === "/root") {
+    if (typeof record.value !== "string" || !record.value) {
+      return { error: "root patch value must be a non-empty element id" };
+    }
+    if (DANGEROUS_KEYS.has(record.value)) {
+      return { error: `disallowed root key: ${record.value}` };
+    }
+  } else {
+    const match = /^\/elements\/([^/]+)$/.exec(record.path);
+    if (!match) {
+      return { error: `unsupported spec patch path: ${record.path}` };
+    }
+    const id = match[1]!;
+    if (DANGEROUS_KEYS.has(id)) {
+      return { error: `disallowed element key: ${id}` };
+    }
+    if (!isPlainObject(record.value)) {
+      return { error: "element patch value must be an object" };
+    }
+    if (hasForbiddenKey(record.value)) {
+      return { error: "control-plane keys are not allowed" };
+    }
+  }
+  return { patch: normalized, repaired };
+}
+
+interface ParsedSpecPatchLines {
+  patches: SpecStreamLine[];
+  invalidLines: string[];
+  errors: string[];
+  repairs: string[];
+}
+
+function parseSpecPatchLines(text: string): ParsedSpecPatchLines {
+  if (text.length > MAX_PATCH_TOTAL_CHARS) {
+    return {
+      patches: [],
+      invalidLines: [],
+      errors: [`spec patch text too large (max ${MAX_PATCH_TOTAL_CHARS} characters)`],
+      repairs: [],
+    };
+  }
+  // Check line count and line sizes before parsing or applying any patch.
+  let nonBlank = 0;
+  let cursor = 0;
+  while (cursor <= text.length) {
+    const newline = text.indexOf("\n", cursor);
+    const lineEnd = newline === -1 ? text.length : newline;
+    let contentEnd = lineEnd;
+    if (contentEnd > cursor && text.charCodeAt(contentEnd - 1) === 13) contentEnd -= 1;
+    const length = contentEnd - cursor;
+    if (length > MAX_PATCH_LINE_CHARS) {
+      return {
+        patches: [],
+        invalidLines: [],
+        errors: [`spec patch line too long (max ${MAX_PATCH_LINE_CHARS} characters)`],
+        repairs: [],
+      };
+    }
+    if (length > 0 && text.slice(cursor, contentEnd).trim()) {
+      nonBlank += 1;
+      if (nonBlank > MAX_PATCH_LINES) {
+        return {
+          patches: [],
+          invalidLines: [],
+          errors: [`too many spec patch lines (max ${MAX_PATCH_LINES})`],
+          repairs: [],
+        };
+      }
+    }
+    if (newline === -1) break;
+    cursor = newline + 1;
+  }
+
+  const patches: SpecStreamLine[] = [];
+  const invalidLines: string[] = [];
+  const errors: string[] = [];
+  const repairs: string[] = [];
+  let lineNumber = 0;
+  let elementPatchCount = 0;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    lineNumber += 1;
+    const parsed = parseSpecPatchLine(line);
+    if ("error" in parsed) {
+      if (parsed.error === "malformed JSON Patch line") {
+        invalidLines.push(rawLine);
+      } else {
+        errors.push(`line ${lineNumber}: ${parsed.error}`);
+      }
+      continue;
+    }
+    if (
+      typeof (parsed.patch as { path?: unknown }).path === "string" &&
+      (parsed.patch as { path: string }).path.startsWith("/elements/")
+    ) {
+      elementPatchCount += 1;
+      if (elementPatchCount > MAX_ELEMENTS) {
+        return {
+          patches: [],
+          invalidLines: [],
+          errors: [`too many element patches (max ${MAX_ELEMENTS})`],
+          repairs: [],
+        };
+      }
+    }
+    patches.push(parsed.patch);
+    if (parsed.repaired) {
+      repairs.push(
+        `repaired malformed JSON Patch line for ${String(
+          (parsed.patch as { path?: unknown }).path ?? "element",
+        )}`,
+      );
+    }
+  }
+  return { patches, invalidLines, errors, repairs };
+}
+
+function collectPreviouslyListed(patches: readonly SpecStreamLine[]): Set<string> {
+  const listed = new Set<string>();
+  for (const patch of patches) {
+    const value = (patch as unknown as { value?: unknown }).value;
+    if (!isPlainObject(value) || !Array.isArray(value.children)) continue;
+    for (const child of value.children) {
+      if (typeof child === "string") listed.add(child);
+    }
+  }
+  return listed;
+}
+
+/**
+ * Parse a model reply with at most one real ```spec fence. Inside the fence
+ * every non-blank line must be one JSON Patch `add` operation (json-render's
+ * JSONL streaming format), bounded by line count, line size and path length.
+ * A valid block is applied, validated against the catalog (with safe
+ * structural repair), and removed from the prose. Any failure falls back to
+ * the prose around the block while preserving the actual spec text for the
+ * visible fallback panel.
  */
 export function parseReplyText(replyText: string): ParsedReply {
-  const prose = stripSpecFences(replyText);
-  const fenceCount = (replyText.match(/```spec\b/g) ?? []).length;
+  const fences = findSpecFences(replyText);
+  const fenceCount = fences.length;
   if (fenceCount === 0) {
     return { valid: true, fenceCount, errors: [], text: replyText.trim() };
   }
-  const rawSpec = extractSpecText(replyText);
+  const rawSpec = fences.map((fence) => fence.text).join("\n\n");
+  const prose = stripSpecFences(replyText);
 
   const errors: string[] = [];
   if (fenceCount > 1) errors.push(`multiple spec fences (${fenceCount})`);
 
-  const { segments, invalid: invalidLines } = splitSpecText(replyText);
-  if (invalidLines.length > 0) errors.push(`${invalidLines.length} invalid spec patch lines`);
-  const patches = segments.filter((segment) => segment.type === "patch");
-  if (patches.length === 0) errors.push("no JSON Patch lines inside the spec fence");
-
-  const spec: Spec = { root: "", elements: {} };
-  try {
-    for (const segment of patches) {
-      applySpecPatch(spec, segment.patch);
+  if (fenceCount === 1) {
+    const {
+      patches,
+      invalidLines,
+      errors: patchErrors,
+      repairs,
+    } = parseSpecPatchLines(fences[0]!.text);
+    if (invalidLines.length > 0) {
+      errors.push(`${invalidLines.length} invalid spec patch lines`);
     }
-  } catch (error) {
-    errors.push(`spec patch failed: ${error instanceof Error ? error.message : String(error)}`);
-  }
-
-  if (errors.length === 0) {
-    const validation = validateReplyPayload(spec, { repair: true });
-    if (validation.ok) {
-      return {
-        valid: true,
-        fenceCount,
-        errors: [],
-        text: prose,
-        spec: validation.spec,
-        allowedMessages: validation.allowedMessages,
-        ...(rawSpec !== undefined ? { rawSpec } : {}),
-        ...(validation.repaired
-          ? { repaired: true, repairNotes: validation.repairNotes ?? [] }
-          : {}),
-      };
+    errors.push(...patchErrors);
+    if (patches.length === 0 && invalidLines.length === 0 && patchErrors.length === 0) {
+      errors.push("no JSON Patch lines inside the spec fence");
     }
-    errors.push(validation.reason);
+
+    const spec: Spec = { root: "", elements: {} };
+    if (errors.length === 0) {
+      try {
+        for (const patch of patches) {
+          applySpecPatch(spec, patch);
+        }
+      } catch (error) {
+        errors.push(`spec patch failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+
+    if (errors.length === 0) {
+      const previouslyListed = collectPreviouslyListed(patches);
+      const validation = validateReplyPayload(spec, { repair: true, previouslyListed });
+      if (validation.ok) {
+        const repairNotes = [...repairs, ...(validation.repairNotes ?? [])];
+        return {
+          valid: true,
+          fenceCount,
+          errors: [],
+          text: prose,
+          spec: validation.spec,
+          allowedMessages: validation.allowedMessages,
+          rawSpec,
+          ...(validation.repaired || repairs.length > 0
+            ? { repaired: true, repairNotes }
+            : {}),
+        };
+      }
+      errors.push(validation.reason);
+    }
   }
 
   return {
@@ -559,7 +1018,7 @@ export function parseReplyText(replyText: string): ParsedReply {
     fenceCount,
     errors,
     text: prose,
-    ...(rawSpec !== undefined ? { rawSpec } : {}),
+    rawSpec,
   };
 }
 

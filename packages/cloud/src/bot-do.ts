@@ -35,7 +35,7 @@ import type {
   ApiUsagePrices,
   Origin,
 } from "@tinybots/protocol";
-import { INTERACTIVE_FALLBACK_TEXT } from "@tinybots/protocol";
+import { INTERACTIVE_FALLBACK_TEXT, stripSpecFences } from "@tinybots/protocol";
 import type { Env } from "./env";
 import { getHub } from "./auth/session";
 import {
@@ -429,17 +429,9 @@ function joinAssistantText(completed: string, live: string): string {
   return `${completed}\n\n${live}`;
 }
 
-/** Hide an unclosed or complete ```spec block from the streamed prose. */
+/** Hide real ```spec blocks and a partial ```spec fence from streamed prose. */
 function visibleStreamText(text: string): string {
-  let visible = text.replace(/```spec\b[\s\S]*?```/g, "");
-  const start = visible.indexOf("```spec");
-  if (start !== -1) visible = visible.slice(0, start);
-  else {
-    // Hold a partial fence so the raw block never flickers into the stream.
-    const partial = visible.match(/`{1,3}(?:s(?:p(?:e)?)?)?$/);
-    if (partial?.index !== undefined) visible = visible.slice(0, partial.index);
-  }
-  return visible.replace(/\s+$/, "");
+  return stripSpecFences(text, { holdPartialFence: true });
 }
 
 function defaultMaxTurns(origin: string, bot: Pick<BotRecord, "routineCaps">): number {
@@ -4579,7 +4571,7 @@ export class BotDO extends DurableObject<Env> {
         if (
           validated.text.trim().length === 0 &&
           validated.rich === undefined &&
-          /```spec\b/i.test(rawText)
+          validated.fallback !== undefined
         ) {
           validated.text = INTERACTIVE_FALLBACK_TEXT;
         }

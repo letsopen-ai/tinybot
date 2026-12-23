@@ -1038,6 +1038,22 @@ describe("model connections", () => {
     expect(prompt).toContain('{"type":"ConnectorSecret","props":{"provider":"github"}}');
     expect(prompt).toContain("children array must list every top-level element id");
     expect(prompt).toContain("must be listed exactly once in a parent's children array");
+    expect(prompt).toContain("Interactive cards are ON in this chat");
+    expect(prompt).toContain("Never say the renderer might be off");
+    expect(prompt).toContain("whose opening line is exactly ```spec");
+    expect(prompt).toContain('Card: {"title"?: string}');
+    expect(prompt).toContain('Stack: {"gap"?: "sm" | "md" | "lg"}');
+    expect(prompt).toContain('Text: {"text": string}');
+    expect(prompt).toContain('Badge: {"label": string}');
+    expect(prompt).toContain('KeyValue: {"label": string, "value": string}');
+    expect(prompt).toContain('List: {"items": string[]}');
+    expect(prompt).toContain('Divider: {}');
+    expect(prompt).toContain('ActionButton: {"label": string');
+    expect(prompt).toContain('ConnectorSecret: {"provider": "github"}');
+    expect(prompt).toContain("never use ``` or ```json");
+    expect(prompt).toContain("The root must be a Card or Stack");
+    expect(prompt).toContain("Only Card and Stack may have child ids");
+    expect(prompt).toContain("never use replace, remove, move, copy, test or unknown ops");
     expect(example.spec?.elements.setup?.type).toBe("ConnectorSecret");
   });
 
