@@ -294,7 +294,8 @@ nav button,
   line-height: 1.3;
   width: 100%;
 }
-.sessionWaiting {
+.sessionWaiting,
+.sessionRunStatus {
   flex: none;
   align-self: flex-start;
   max-width: 100%;
@@ -306,10 +307,12 @@ nav button,
   background: var(--paper);
   color: var(--ink);
 }
-.selected .sessionWaiting {
+.selected .sessionWaiting,
+.selected .sessionRunStatus {
   background: color-mix(in srgb, var(--bot-accent) 35%, white);
 }
-.session[aria-current="true"] .sessionWaiting {
+.session[aria-current="true"] .sessionWaiting,
+.session[aria-current="true"] .sessionRunStatus {
   background: var(--frost);
 }
 .session {
@@ -4508,11 +4511,13 @@ ol.mdList {
   .selected .computerIcon:hover {
     background: #ffffff;
   }
-  .sessionWaiting {
+  .sessionWaiting,
+  .sessionRunStatus {
     background: var(--paper);
     color: var(--ink);
   }
-  .selected .session .sessionWaiting {
+  .selected .session .sessionWaiting,
+  .selected .session .sessionRunStatus {
     background: var(--paper);
     color: var(--ink);
   }

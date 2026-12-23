@@ -116,7 +116,7 @@ export function BotCard({ bot }: { bot: Bot }) {
               <span className="grow sessionText">
                 <span className="sessionTitle">{session.title}</span>
                 {runLabel ? (
-                  <small className="sessionWaiting sessionRunStatus">{runLabel}</small>
+                  <small className="sessionRunStatus">{runLabel}</small>
                 ) : null}
                 {waiting ? <small className="sessionWaiting">Approval needed</small> : null}
               </span>
