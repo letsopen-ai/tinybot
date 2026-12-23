@@ -134,6 +134,19 @@ describe("mobile chat header", () => {
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
   });
 
+  it("keeps a touch pull alive when Chromium fires pointercancel after the first touchmove", () => {
+    setup();
+    const thread = document.getElementById("thread") as HTMLElement;
+    thread.scrollTop = 0;
+    fireEvent.pointerDown(thread, { pointerType: "touch", clientX: 100, clientY: 100 });
+    fireEvent.touchStart(thread, { touches: [{ clientX: 100, clientY: 100 }] });
+    fireEvent.touchMove(thread, { touches: [{ clientX: 101, clientY: 110 }] });
+    fireEvent.pointerCancel(thread, { pointerType: "touch" });
+    fireEvent.touchMove(thread, { touches: [{ clientX: 102, clientY: 190 }] });
+    fireEvent.touchEnd(thread, { changedTouches: [{ clientX: 102, clientY: 190 }] });
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+  });
+
   it("ignores touch pulls when the thread is scrolled or the drag is sideways", () => {
     setup();
     const thread = document.getElementById("thread") as HTMLElement;

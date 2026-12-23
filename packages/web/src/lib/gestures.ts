@@ -2,7 +2,8 @@
  * Drag tracking that works for mouse/pen (pointer events) and real touch
  * (touch events). On touch devices the browser claims a pan and fires
  * `pointercancel`, so pointer events alone never complete there; touch events
- * keep reporting until the browser commits to a native scroll.
+ * keep reporting until the browser commits to a native scroll. A touch drag
+ * is therefore never reset by pointer events, only by touchend/touchcancel.
  */
 export interface DragHandlers {
   /** Return false to ignore a gesture that starts on this target. */
@@ -61,11 +62,17 @@ export function attachDrag(el: HTMLElement, handlers: DragHandlers): () => void 
   function cancel(): void {
     start = null;
   }
+  // Chromium fires pointercancel right after the first touchmove of a vertical
+  // pan, while touchmove/touchend keep coming. Only mouse/pen drags may be
+  // cancelled by pointer events; touch drags end on touchend/touchcancel.
+  function onPointerCancel(): void {
+    if (start?.input === "mouse") start = null;
+  }
 
   el.addEventListener("pointerdown", onPointerDown);
   el.addEventListener("pointermove", onPointerMove);
   el.addEventListener("pointerup", onPointerUp);
-  el.addEventListener("pointercancel", cancel);
+  el.addEventListener("pointercancel", onPointerCancel);
   el.addEventListener("touchstart", onTouchStart, { passive: true });
   el.addEventListener("touchmove", onTouchMove, { passive: true });
   el.addEventListener("touchend", onTouchEnd, { passive: true });
@@ -74,7 +81,7 @@ export function attachDrag(el: HTMLElement, handlers: DragHandlers): () => void 
     el.removeEventListener("pointerdown", onPointerDown);
     el.removeEventListener("pointermove", onPointerMove);
     el.removeEventListener("pointerup", onPointerUp);
-    el.removeEventListener("pointercancel", cancel);
+    el.removeEventListener("pointercancel", onPointerCancel);
     el.removeEventListener("touchstart", onTouchStart);
     el.removeEventListener("touchmove", onTouchMove);
     el.removeEventListener("touchend", onTouchEnd);

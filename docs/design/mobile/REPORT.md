@@ -319,3 +319,14 @@ docs/design/mobile/
 - Deck 在 `packages/web` 的落地时间与数据接口；Jump to 的 Deck 行依赖它。
 - 暗色是否仅跟随系统，还是之后新增手动切换（本方向默认跟随系统，不新增 app-wide 设置）。
 - 选中 bot 后是否要短暂显示一个 toast（当前直接折叠 + 主题/标题变化，无 toast）。
+
+### 9.7 实现备注（PR #128：桌面暗色图标对比度）
+
+PR 5（#128）除移动端暗色外，**有意**改动了桌面端 `prefers-color-scheme: dark` 下的两处，作为对比度修复，不是移动端范围外的顺带改动：
+
+- 侧栏 chrome 图标在暗色下使用 chrome-dark 版本（之前是浅色调图标，落在浅色 hover 底上几乎看不清）。
+- `.botSubitem:hover` 使用 `var(--frost)`（之前 hover 的子项文字在浅色 hover 底上不可读）。
+
+浅色模式与桌面布局不受影响。PR #128 描述里有桌面暗色的前后对比截图（Bots、Settings 各一组）。
+
+触摸手势实现备注（PR #124）：Chromium 在竖向 pan 的第一个 `touchmove` 之后就会触发 `pointercancel`，所以触摸拖拽只由 `touchend` / `touchcancel` 结束；`pointercancel` 只重置鼠标/笔拖拽（`src/lib/gestures.ts`）。已用 CDP 真实触摸事件验证下拉展开。
