@@ -5512,3 +5512,292 @@ nav.mobileTabs button .chromeIcon {
   height: 18px;
   border-radius: 6px;
 }
+
+/* ------------------------------------------------------------------
+   Mobile chat header (direction A v2). Only rendered at <=800px.
+   Collapsed 56px slim row (48px while composing), expandable bot strip
+   and chat chips. Solid colour blocks only.
+   ------------------------------------------------------------------ */
+@media (max-width: 800px) {
+  .frame {
+    height: var(--mobile-vh, calc(100dvh - env(safe-area-inset-top)));
+  }
+  /* Vertical pan only (native scroll), and no pull-to-refresh chaining out of
+     * the thread, so pulling down at the top can expand the header instead. */
+  #thread {
+    touch-action: pan-y;
+    overscroll-behavior-y: contain;
+  }
+  .mobileChatHeader {
+    flex: none;
+    background: white;
+    border-bottom: 1px solid var(--line);
+    position: relative;
+    z-index: 6;
+  }
+  .mh-slim {
+    height: 56px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 10px;
+  }
+  .isKeyboard .mh-slim {
+    height: 48px;
+    padding: 0 8px;
+    gap: 4px;
+  }
+  .mh-avatar {
+    width: 44px;
+    height: 44px;
+    padding: 4px;
+    border-radius: 14px;
+    display: grid;
+    place-items: center;
+    flex: none;
+  }
+  .mh-avatar img {
+    width: 36px;
+    height: 36px;
+    border-radius: 11px;
+    object-fit: cover;
+  }
+  .isKeyboard .mh-avatar {
+    width: 36px;
+    height: 36px;
+    padding: 2px;
+    border-radius: 11px;
+  }
+  .isKeyboard .mh-avatar img {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+  }
+  .mh-main {
+    flex: 1;
+    min-width: 0;
+    height: 48px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 0 2px;
+    text-align: left;
+    touch-action: pan-y;
+  }
+  .mh-names {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .mh-bot {
+    font-size: 13.5px;
+    font-weight: 800;
+    line-height: 1.15;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mh-chat {
+    font-size: 11.5px;
+    font-weight: 650;
+    color: var(--tiny-grey, #6e7781);
+    line-height: 1.25;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .isKeyboard .mh-bot {
+    font-size: 12.5px;
+  }
+  .isKeyboard .mh-chat {
+    font-size: 10.5px;
+  }
+  .mh-dots {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex: none;
+  }
+  .mh-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: #c9d0d7;
+    display: block;
+  }
+  .mh-dot.is-active {
+    background: var(--bot-accent);
+    box-shadow: 0 0 0 1.5px #1d222824;
+  }
+  .mh-chev {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: var(--frost);
+    display: grid;
+    place-items: center;
+    flex: none;
+    transition: transform 0.2s ease;
+  }
+  .expanded .mh-chev {
+    transform: rotate(180deg);
+  }
+  .mh-jump {
+    height: 44px;
+    padding: 0 8px;
+    border-radius: 14px;
+    background: var(--ink);
+    color: white;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 10.5px;
+    font-weight: 800;
+    flex: none;
+  }
+  .isKeyboard .mh-jump {
+    height: 38px;
+    width: 38px;
+    padding: 0;
+    justify-content: center;
+    border-radius: 12px;
+  }
+  .isKeyboard .mh-jump span {
+    display: none;
+  }
+  .mh-expand {
+    overflow: hidden;
+    background: white;
+  }
+  .mh-strip {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 10px 14px 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .mh-strip::-webkit-scrollbar,
+  .mh-sessions::-webkit-scrollbar {
+    display: none;
+  }
+  .mh-bot-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .mh-bot-tile {
+    display: block;
+    width: 100%;
+    height: 82px;
+    border-radius: 22px;
+    position: relative;
+    overflow: hidden;
+    flex: none;
+  }
+  .mh-bot-wrap.is-active .mh-bot-tile::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 3px var(--ink);
+  }
+  .mh-bot-art {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .mh-bot-art.mh-cutout {
+    position: absolute;
+    left: 50%;
+    bottom: -2px;
+    transform: translateX(-50%);
+    height: 80px;
+    width: auto;
+    max-width: none;
+    object-fit: contain;
+  }
+  .mh-bot-name {
+    display: block;
+    font-size: 11.5px;
+    font-weight: 800;
+    color: var(--tiny-grey, #6e7781);
+    height: 15px;
+    line-height: 15px;
+    white-space: nowrap;
+  }
+  .mh-bot-wrap.is-active .mh-bot-name {
+    color: var(--ink);
+  }
+  .mh-sessions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 14px 10px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .mh-session-chip {
+    height: 40px;
+    padding: 0 12px;
+    border-radius: 999px;
+    background: var(--frost);
+    color: #4c5660;
+    font-size: 12.5px;
+    font-weight: 750;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+    flex: none;
+  }
+  .mh-session-chip.is-active {
+    background: var(--ink);
+    color: white;
+  }
+  .mh-session-chip.mh-new-chat {
+    background: white;
+    box-shadow: inset 0 0 0 1.5px var(--line);
+    color: var(--ink);
+  }
+  .mh-sheet-content {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .mh-sheet-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 60px;
+    padding: 10px 14px;
+    border-radius: 18px;
+    background: var(--frost);
+    text-align: left;
+    width: 100%;
+  }
+  .mh-sheet-row b {
+    display: block;
+    font-size: 15px;
+  }
+  .mh-sheet-row small {
+    display: block;
+    font-size: 12px;
+    color: var(--tiny-grey, #6e7781);
+    font-weight: 700;
+  }
+}
+@media (max-width: 800px) and (prefers-reduced-motion: reduce) {
+  .mh-chev {
+    transition: none;
+  }
+}

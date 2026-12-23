@@ -3,6 +3,8 @@ import { AppStoreContext, useAppState, useAppStore } from "@/lib/AppContext";
 import { createAppStore, getActiveBot, getActiveSession, type AppStore } from "@/lib/store";
 import { darkSurfaceAccent, getBotTheme, lightSurfaceAccent, onAccentForTheme } from "@/lib/theme";
 import { Header } from "@/components/Header";
+import { MobileChatHeader } from "@/components/MobileChatHeader";
+import { MOBILE_QUERY, useMediaQuery } from "@/lib/useMediaQuery";
 import { Sidebar } from "@/components/Sidebar";
 import { Thread } from "@/components/Thread";
 import { Composer } from "@/components/Composer";
@@ -62,6 +64,7 @@ function UsageNotices() {
 function AppView() {
   const state = useAppState();
   const store = useAppStore();
+  const isMobile = useMediaQuery(MOBILE_QUERY);
   const bot = getActiveBot(state);
   const theme = getBotTheme(bot.theme);
   const style = {
@@ -79,6 +82,27 @@ function AppView() {
       `color-mix(in srgb, ${theme.hex} 14%, var(--paper))`,
     );
   }, [theme.hex]);
+
+  // Track the visual viewport so the mobile shell shrinks with the software
+  // keyboard instead of letting the composer hide behind it.
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const update = () => {
+      document.documentElement.style.setProperty(
+        "--mobile-vh",
+        `${Math.round(viewport.height)}px`,
+      );
+    };
+    update();
+    viewport.addEventListener("resize", update);
+    viewport.addEventListener("scroll", update);
+    return () => {
+      viewport.removeEventListener("resize", update);
+      viewport.removeEventListener("scroll", update);
+      document.documentElement.style.removeProperty("--mobile-vh");
+    };
+  }, []);
 
   const session = getActiveSession(state);
   const sessionId = session?.id ?? "";
@@ -107,13 +131,13 @@ function AppView() {
       <div className="frame">
         <Sidebar />
         <main>
-          <Header />
+          {isMobile ? <MobileChatHeader /> : <Header />}
           <UsageNotices />
           <PasskeyOffer />
           <Thread />
           <footer>
             <Composer />
-            <MobileTabs />
+            {isMobile ? null : <MobileTabs />}
           </footer>
         </main>
       </div>

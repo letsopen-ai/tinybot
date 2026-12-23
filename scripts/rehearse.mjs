@@ -529,16 +529,18 @@ async function main() {
     await page.setViewport(width, 844, true);
     await sleep(150);
     const info = await page.evaluate(`(() => {
-      const label = document.querySelector('header .bot small');
+      const mobile = window.matchMedia('(max-width: 800px)').matches;
+      const label = document.querySelector(mobile ? '.mobileChatHeader .mh-chat' : 'header .bot small');
       if (!label) return null;
       const range = document.createRange();
       range.selectNodeContents(label);
       return {
-        lines: range.getClientRects().length,
+        // The mobile chat line is a nowrap flex row (title + dots), so judge by height.
+        lines: mobile ? (label.getBoundingClientRect().height < 18 ? 1 : 2) : range.getClientRects().length,
         label: label.getBoundingClientRect().width,
         text: label.parentElement.getBoundingClientRect().width,
-        bot: label.closest('.bot').getBoundingClientRect().width,
-        header: document.querySelector('header').getBoundingClientRect().width,
+        bot: label.closest(mobile ? '.mh-slim' : '.bot').getBoundingClientRect().width,
+        header: document.querySelector(mobile ? '.mobileChatHeader' : 'header').getBoundingClientRect().width,
         height: label.getBoundingClientRect().height,
         lineHeight: getComputedStyle(label).lineHeight,
       };

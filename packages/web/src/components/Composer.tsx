@@ -33,6 +33,7 @@ export function Composer() {
     const text = session.draft.trim();
     if (!text) return;
     store.sendMessage(text, session.id);
+    window.dispatchEvent(new Event("tinybots:composer-send"));
   }
 
   return (
