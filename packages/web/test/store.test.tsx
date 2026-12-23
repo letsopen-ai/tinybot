@@ -165,9 +165,9 @@ describe("task runs, receipts and usage marks", () => {
     expect(getActiveBot(store.getState()).run?.step).toBe(2);
     expect(getActiveBot(store.getState()).run?.paused).toBe(true);
 
-    store.selectSession("passport");
+    store.selectSession("tokyo");
     expect(getActiveBot(store.getState()).run?.sessionId).toBe("tokyo");
-    // Repeat submission is ignored while a task is active for the bot.
+    // Repeat submission in the running chat is ignored while its task is active.
     const messagesBefore = getActiveSession(store.getState()).messages.length;
     store.sendMessage("Another request");
     expect(getActiveSession(store.getState()).messages.length).toBe(messagesBefore);

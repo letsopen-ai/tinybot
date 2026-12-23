@@ -172,7 +172,7 @@ export function StateMascot({
 
 export function UsageMarks({ machineId }: { machineId: string }) {
   const state = useAppState();
-  const marks = usageMarksForMachine(state.machines, state.bots, machineId);
+  const marks = usageMarksForMachine(state.machines, state.bots, machineId, state.sessions);
   if (marks.length === 0) return null;
   return (
     <span className="usage" data-usage={machineId}>

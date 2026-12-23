@@ -267,8 +267,8 @@ const BLOCKED_COPY: Record<ApiBlocked["reason"], { message: string; recovery: st
     recovery: "Open Model",
   },
   bot_busy: {
-    message: "This bot is already running a task. Stop it or wait for it to finish.",
-    recovery: "Open the running session",
+    message: "This chat is already running a task. Stop it or wait for it to finish.",
+    recovery: "Open the running chat",
   },
   daily_limit: {
     message:

@@ -70,6 +70,15 @@ import type { ConnectorCallResult } from "./service";
 
 export const CONNECTOR_EXTENSION_NAME = "tinybot-connectors";
 
+/** Per-run extension name so concurrent chats keep their own tool closures. */
+export function connectorExtensionName(runId: string): string {
+  return `${CONNECTOR_EXTENSION_NAME}:${runId}`;
+}
+
+export function isConnectorExtensionName(name: string): boolean {
+  return name === CONNECTOR_EXTENSION_NAME || name.startsWith(`${CONNECTOR_EXTENSION_NAME}:`);
+}
+
 const MAX_HISTORY_OUTPUT_CHARS = 2000;
 const DEFAULT_DEADLINE_MS = 60_000;
 
@@ -88,7 +97,7 @@ export type ApprovalWakeResult = "signaled" | "missing" | "failed";
 
 export interface ConnectorRuntimeDeps {
   now(): Date;
-  currentRun(): ConnectorRunLike | null;
+  currentRun(conversationId?: string | number): ConnectorRunLike | null;
   isPaused(runId: string): boolean;
   shouldHoldTool(runId: string): boolean;
   verifyRunToken(runId: string, toolName?: string): Promise<boolean>;
@@ -472,7 +481,7 @@ export class ConnectorRuntime {
     }
 
     const extension = defineExtension({
-      name: CONNECTOR_EXTENSION_NAME,
+      name: connectorExtensionName(runId),
       tools,
       hooks: [
         hook(GenerationTask, {
@@ -585,7 +594,7 @@ export class ConnectorRuntime {
     api: Parameters<ToolRegistration["execute"]>[1],
     context: Parameters<ToolRegistration["execute"]>[2],
   ): Promise<ToolPark | null> {
-    const run = this.deps.currentRun();
+    const run = this.deps.currentRun(api.conversationId);
     if (!run) return null;
     const checkpoint = api.checkpoint as ApprovalCheckpoint | undefined;
     if (checkpoint?.stage === "approval") return null;
@@ -653,7 +662,7 @@ export class ConnectorRuntime {
     const park = await this.#maybePark(audit.toolName, api, context);
     if (park) return park;
 
-    const run = this.deps.currentRun();
+    const run = this.deps.currentRun(api.conversationId);
     if (!run) {
       const text = "No active run.";
       this.deps.recordToolCall({
@@ -1146,7 +1155,7 @@ export class ConnectorRuntime {
         }
       } else {
         this.deps.parkTool({
-          runId: this.deps.currentRun()?.id ?? "",
+          runId: this.deps.currentRun(api.conversationId)?.id ?? "",
           taskId: api.taskId as unknown as number,
           callId: api.callId,
           toolName: spec.catalogName,
@@ -1359,7 +1368,7 @@ export class ConnectorRuntime {
       this.#forgetParkedApproval(checkpoint.approvalId);
       this.deps.clearParkedTool(api.callId);
     }
-    const run = this.deps.currentRun();
+    const run = this.deps.currentRun(api.conversationId);
     const runId = run?.id ?? prepared.runId;
     const callKey = `${runId}:${api.callId}`;
     const active = this.#activeCalls.get(callKey);

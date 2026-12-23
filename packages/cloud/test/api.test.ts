@@ -104,9 +104,9 @@ describe("authenticated /api surface", () => {
     expect(history.activeRun).toBeNull();
 
     const single = await api(`/api/bots/${botId}`);
-    const singleBody = await json<{ bot: { activeRun: unknown; name: string } }>(single);
+    const singleBody = await json<{ bot: { activeRuns: unknown[]; name: string } }>(single);
     expect(singleBody.bot.name).toBe("api-stream");
-    expect(singleBody.bot.activeRun).toBeNull();
+    expect(singleBody.bot.activeRuns).toEqual([]);
 
     const model = await api(`/api/bots/${botId}/model`);
     const modelBody = await json<{
@@ -415,8 +415,8 @@ describe("authenticated /api surface", () => {
       })).status,
     ).toBe(202);
     await waitUntil(async () => {
-      const bot = await json<{ bot: { activeRun: unknown } }>(await api(`/api/bots/${botId}`));
-      return bot.bot.activeRun !== null;
+      const bot = await json<{ bot: { activeRuns: unknown[] } }>(await api(`/api/bots/${botId}`));
+      return bot.bot.activeRuns.length > 0;
     });
     const refused = await api(`/api/bots/${botId}/sessions/${created.session.id}`, {
       method: "DELETE",
@@ -426,7 +426,7 @@ describe("authenticated /api surface", () => {
     await api(`/api/bots/${botId}/sessions/${created.session.id}/stop`, { method: "POST" });
   });
 
-  it("refuses a second submit while another session owns the active task", async () => {
+  it("runs two chats of one bot concurrently and stops only the requested chat", async () => {
     const botId = await createBot("api-busy");
     const first = await json<{ session: { id: string } }>(
       await api(`/api/bots/${botId}/sessions`, {
@@ -444,7 +444,8 @@ describe("authenticated /api surface", () => {
       await (bot as { configureTestModel: (input: unknown) => Promise<void> }).configureTestModel({
         holdTool: true,
         turns: [
-          { kind: "toolCall", name: "current_time", args: {}, id: "call_api_busy" },
+          { kind: "toolCall", name: "current_time", args: {}, id: "call_api_busy_a" },
+          { kind: "toolCall", name: "current_time", args: {}, id: "call_api_busy_b" },
           { kind: "text", text: "Done." },
         ],
       });
@@ -458,22 +459,33 @@ describe("authenticated /api surface", () => {
       const events = await json<{ events: ApiEvent[] }>(
         await api(`/api/bots/${botId}/events?after=0`),
       );
-      return events.events.some(
-        (event) => event.type === "run.started",
-      );
+      return events.events.some((event) => event.type === "run.started");
     });
-    // Give the tool a moment to park.
+    // A second submit in the same chat is refused with the active run.
     await new Promise((resolve) => setTimeout(resolve, 100));
-    const refused = await api(`/api/bots/${botId}/sessions/${second.session.id}/messages`, {
+    const sameChat = await api(`/api/bots/${botId}/sessions/${first.session.id}/messages`, {
       method: "POST",
       body: JSON.stringify({ text: "Me too" }),
     });
-    expect(refused.status).toBe(409);
-    const refusedBody = await json<{
+    expect(sameChat.status).toBe(409);
+    const sameChatBody = await json<{
       blocked: { reason: string; activeRun?: { sourceSessionId: string } };
-    }>(refused);
-    expect(refusedBody.blocked.reason).toBe("bot_busy");
-    expect(refusedBody.blocked.activeRun?.sourceSessionId).toBe(first.session.id);
+    }>(sameChat);
+    expect(sameChatBody.blocked.reason).toBe("bot_busy");
+    expect(sameChatBody.blocked.activeRun?.sourceSessionId).toBe(first.session.id);
+
+    // Another chat of the same bot starts its own run.
+    const secondSend = await api(`/api/bots/${botId}/sessions/${second.session.id}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ text: "Work in parallel" }),
+    });
+    expect(secondSend.status).toBe(202);
+    await waitUntil(async () => {
+      const bot = await json<{ bot: { activeRuns: Array<{ sessionId: string }> } }>(
+        await api(`/api/bots/${botId}`),
+      );
+      return bot.bot.activeRuns.length === 2;
+    });
 
     const stop = await api(`/api/bots/${botId}/sessions/${second.session.id}/stop`, {
       method: "POST",
@@ -481,5 +493,15 @@ describe("authenticated /api surface", () => {
     expect(await json<{ stopped: boolean }>(stop)).toEqual(
       expect.objectContaining({ stopped: true }),
     );
+    await waitUntil(async () => {
+      const bot = await json<{ bot: { activeRuns: Array<{ sessionId: string }> } }>(
+        await api(`/api/bots/${botId}`),
+      );
+      return (
+        bot.bot.activeRuns.length === 1 &&
+        bot.bot.activeRuns[0]?.sessionId === first.session.id
+      );
+    });
+    await api(`/api/bots/${botId}/sessions/${first.session.id}/stop`, { method: "POST" });
   });
 });

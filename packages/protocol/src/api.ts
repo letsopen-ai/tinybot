@@ -71,7 +71,7 @@ export interface ApiBlocked {
   message: string;
   recovery: string;
   nothingRan: true;
-  /** Present for `bot_busy`: the run currently occupying the bot. */
+  /** Present for `bot_busy`: the run currently occupying this chat. */
   activeRun?: ApiRun;
 }
 
@@ -98,7 +98,9 @@ export interface ApiBot {
   routineCaps?: boolean;
   createdAt: number;
   updatedAt: number;
-  /** Only on a single-bot response. */
+  /** Only on a single-bot response: every active run, one per running chat. */
+  activeRuns?: ApiRun[];
+  /** Legacy single-run summary of `activeRuns` (the newest active run). */
   activeRun?: ApiRun | null;
 }
 

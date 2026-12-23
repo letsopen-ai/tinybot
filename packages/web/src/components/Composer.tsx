@@ -8,7 +8,7 @@ export function Composer() {
   const store = useAppStore();
   const bot = getActiveBot(state);
   const session = getActiveSession(state);
-  const running = bot.run !== null || session.sending === true;
+  const running = (session.run ?? null) !== null || session.sending === true;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composingRef = useRef(false);
   const placeholder = running

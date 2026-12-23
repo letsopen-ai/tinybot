@@ -216,7 +216,7 @@ describe("live app: sign-in, onboarding and chat", () => {
     expect(click.args[3]).toBe("action");
 
     await screen.findByText("Open my project folder");
-    const run = server.activeRuns.get("bot_1")!;
+    const run = server.activeRuns.get(session.id)!;
     server.emit("bot_1", {
       type: "run.finished",
       sessionId: session.id,
@@ -224,7 +224,7 @@ describe("live app: sign-in, onboarding and chat", () => {
       status: "failed",
       text: "The model connection rejected the key.",
     });
-    server.activeRuns.delete("bot_1");
+    server.activeRuns.delete(session.id);
     await screen.findByText("The model connection rejected the key.");
     const retry = screen.getByRole("button", { name: "Try again" });
     await user.click(retry);
@@ -764,6 +764,101 @@ describe("live app: memory, model, devices and computers", () => {
         Object.defineProperty(HTMLElement.prototype, "clientHeight", clientHeightDescriptor);
       }
     }
+  });
+
+  it("runs two chats in parallel, keeps the idle chat usable, and stops one without stopping the other", async () => {
+    const { server, session } = serverWithBot();
+    server.sessions.get("bot_1")!.push({
+      id: "sess_2",
+      botId: "bot_1",
+      title: "Second chat",
+      lastOpenedAt: 0,
+      createdAt: 2,
+      updatedAt: 2,
+    });
+    server.messages.set("sess_2", []);
+    server.config.autoReply = false;
+    const { store, user } = renderLive(server);
+    await waitReady();
+
+    const input = screen.getByLabelText("Message") as HTMLTextAreaElement;
+    await user.type(input, "Work in A");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() =>
+      expect(store.getState().sessions.find((item) => item.id === "sess_1")?.run).toBeTruthy(),
+    );
+    const runA = store.getState().sessions.find((item) => item.id === "sess_1")!.run!;
+    expect(screen.getByLabelText("Task progress")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+
+    const botCard = screen.getByRole("region", { name: "Sunny" });
+    await user.click(within(botCard).getByRole("button", { name: "Show all sessions for Sunny" }));
+    await user.click(within(botCard).getByRole("button", { name: /Open Second chat with Sunny/ }));
+
+    // Chat B is idle and usable while chat A is running.
+    expect(screen.getByRole("log", { name: "Second chat with Sunny" })).toBeTruthy();
+    expect(screen.queryByLabelText("Task progress")).toBeNull();
+    expect(screen.queryByText("Work in A")).toBeNull();
+    expect((screen.getByLabelText("Message") as HTMLTextAreaElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+    expect(
+      within(botCard).getByRole("button", { name: "Open Tokyo flight with Sunny" }).textContent,
+    ).toContain("Working");
+
+    await user.type(screen.getByLabelText("Message"), "Work in B");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() =>
+      expect(store.getState().sessions.find((item) => item.id === "sess_2")?.run).toBeTruthy(),
+    );
+    const runB = store.getState().sessions.find((item) => item.id === "sess_2")!.run!;
+    expect(runB.id).not.toBe(runA.id);
+    await screen.findByLabelText("Task progress");
+
+    server.emit("bot_1", {
+      type: "run.delta",
+      sessionId: session.id,
+      runId: runA.id,
+      text: "A chunk",
+    });
+    server.emit("bot_1", {
+      type: "run.delta",
+      sessionId: "sess_2",
+      runId: runB.id,
+      text: "B chunk",
+    });
+    await waitFor(() => {
+      expect(store.getState().sessions.find((item) => item.id === "sess_1")?.streamText).toBe(
+        "A chunk",
+      );
+      expect(store.getState().sessions.find((item) => item.id === "sess_2")?.streamText).toBe(
+        "B chunk",
+      );
+    });
+    expect(screen.getByText("B chunk")).toBeTruthy();
+    expect(screen.queryByText("A chunk")).toBeNull();
+
+    // Switch back to chat A: it shows A's stream and A's activity only.
+    await user.click(within(botCard).getByRole("button", { name: /Open Tokyo flight with Sunny/ }));
+    await screen.findByText("A chunk");
+    expect(screen.queryByText("B chunk")).toBeNull();
+    expect(screen.getByLabelText("Task progress")).toBeTruthy();
+
+    // Stopping chat A leaves chat B running with its stream intact.
+    await user.click(screen.getByRole("button", { name: "Stop" }));
+    await waitFor(() =>
+      expect(store.getState().sessions.find((item) => item.id === "sess_1")?.run ?? null).toBeNull(),
+    );
+    expect(screen.queryByLabelText("Task progress")).toBeNull();
+    expect(store.getState().sessions.find((item) => item.id === "sess_2")?.run?.id).toBe(runB.id);
+    expect(store.getState().bots[0]?.run?.id).toBe(runB.id);
+
+    await user.click(within(botCard).getByRole("button", { name: /Open Second chat with Sunny/ }));
+    await screen.findByLabelText("Task progress");
+    expect(screen.getByText("B chunk")).toBeTruthy();
   });
 
   it("uses a growing textarea with lines, IME-safe Enter, 20k limit and typing allowed during a run", async () => {

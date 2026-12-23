@@ -186,6 +186,7 @@ export function Thread() {
   const store = useAppStore();
   const bot = getActiveBot(state);
   const session = getActiveSession(state);
+  const run = session.run ?? null;
   const pin = getPinnedMachine(state, bot);
   const issue = cloudIssue(state.cloud[bot.model]);
   const noCloud = noneConnected(state.cloud);
@@ -336,7 +337,7 @@ export function Thread() {
     !session.streamText &&
     !session.sending &&
     session.loaded !== false &&
-    !bot.run &&
+    !run &&
     !blocked;
 
   return (
@@ -424,8 +425,8 @@ export function Thread() {
         </div>
       ))}
 
-      {bot.run ? (
-        <ActivityPanel run={bot.run} bot={bot} activeSession={session} />
+      {run ? (
+        <ActivityPanel run={run} bot={bot} activeSession={session} />
       ) : null}
 
       {blocked ? (
@@ -453,7 +454,7 @@ export function Thread() {
 
       {session.sample &&
       session.messages.length === 2 &&
-      !bot.run &&
+      !run &&
       !session.blocked ? (
         <div className="suggest">
           <Button
@@ -467,7 +468,7 @@ export function Thread() {
         </div>
       ) : null}
 
-      {pin && !pin.online && !bot.run && !issue ? (
+      {pin && !pin.online && !run && !issue ? (
         <div className="notice">
           {pin.name} is offline. It stays pinned for {bot.name}.
         </div>

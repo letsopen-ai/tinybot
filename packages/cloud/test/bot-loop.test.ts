@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
-import type { ApiEvent, ApiHistory, ApiSendResult } from "@tinybots/protocol";
+import type { ApiEvent, ApiHistory, ApiRun, ApiSendResult } from "@tinybots/protocol";
 import type { BotDO } from "../src/bot-do";
 import { hubStub } from "./helpers";
 
@@ -21,7 +21,13 @@ interface BotRpc {
   listEvents(botId: string, after?: number): Promise<ApiEvent[]>;
   getHistory(botId: string, session: unknown): Promise<ApiHistory>;
   getToolCalls(botId: string, runId?: string): Promise<Array<{ tool_name: string; status: string }>>;
-  getDebugState(botId: string): Promise<{ parkedTools: unknown[]; activeRun: unknown }>;
+  getDebugState(botId: string): Promise<{
+    parkedTools: unknown[];
+    activeRun: unknown;
+    activeRuns: unknown[];
+  }>;
+  getActiveRun(botId: string): Promise<ApiRun | null>;
+  getActiveRuns(botId: string): Promise<ApiRun[]>;
   stop(botId: string, sessionId: string): Promise<unknown>;
   pause(botId: string, sessionId: string): Promise<unknown>;
   resume(botId: string, sessionId: string): Promise<unknown>;
@@ -137,11 +143,9 @@ describe("Bot DO Pi loop", () => {
     expect(b.messages.map((message) => message.text)).toEqual(["Secret B", "Reply for B"]);
   });
 
-  it("refuses a second submit while the bot is busy and names the source session", async () => {
+  it("refuses a second submit in the same chat while that chat is busy", async () => {
     const s = await setup("busy");
-    const second = await s.hub.createSession({ id: "sess_busy_2", botId: s.botId, title: "Other" });
     await runInDurableObject(s.stub as never, async (bot: BotDO) => {
-      await bot.ensureSession(s.botId, second.id, second.title);
       await bot.setHoldTool(null, true);
     });
     await s.stub.scriptTurns([
@@ -151,7 +155,7 @@ describe("Bot DO Pi loop", () => {
     const first = await send(s, "First");
     expect(first.accepted).toBe(true);
     await waitUntil(async () => (await s.stub.getDebugState(s.botId)).parkedTools.length > 0);
-    const refused = await send(s, "Second", second.id);
+    const refused = await send(s, "Second");
     expect(refused.accepted).toBe(false);
     if (!refused.accepted) {
       expect(refused.blocked.reason).toBe("bot_busy");
@@ -161,6 +165,290 @@ describe("Bot DO Pi loop", () => {
     await waitUntil(async () =>
       (await events(s)).some((event) => event.type === "run.finished" && event.status === "stopped"),
     );
+  });
+
+  async function waitForFinished(
+    s: Setup,
+    runId: string,
+    status: "done" | "failed" | "stopped",
+  ): Promise<void> {
+    await waitUntil(async () =>
+      (await events(s)).some(
+        (event) =>
+          event.type === "run.finished" && event.runId === runId && event.status === status,
+      ),
+    );
+  }
+
+  async function addSecondSession(s: Setup, id: string, title: string) {
+    const second = await s.hub.createSession({ id, botId: s.botId, title });
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.ensureSession(s.botId, second.id, second.title);
+    });
+    return second;
+  }
+
+  it("runs two chats of one bot concurrently and keeps each chat's status independent", async () => {
+    const s = await setup("parallel");
+    const second = await addSecondSession(s, "sess_parallel_2", "Second chat");
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.setHoldTool(null, true);
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "current_time", args: {}, id: "call_parallel_a" },
+      { kind: "toolCall", name: "current_time", args: {}, id: "call_parallel_b" },
+      { kind: "text", text: "Answer for A." },
+      { kind: "text", text: "Answer for B." },
+    ]);
+    const first = await send(s, "Work in A");
+    expect(first.accepted).toBe(true);
+    if (!first.accepted) return;
+    await waitUntil(async () => (await s.stub.getDebugState(s.botId)).parkedTools.length === 1);
+
+    // Chat B is idle while chat A runs: its history reports no active run.
+    const idleB = (await s.stub.getHistory(
+      s.botId,
+      (await s.hub.getSession(second.id))!,
+    )) as ApiHistory;
+    expect(idleB.activeRun).toBeNull();
+    expect((await s.stub.getActiveRuns(s.botId)).map((run) => run.id)).toEqual([first.run.id]);
+
+    // A second chat of the same bot can start its own run concurrently.
+    const secondSend = await send(s, "Work in B", second.id);
+    expect(secondSend.accepted).toBe(true);
+    if (!secondSend.accepted) return;
+    await waitUntil(async () => (await s.stub.getDebugState(s.botId)).parkedTools.length === 2);
+    const activeIds = (await s.stub.getActiveRuns(s.botId)).map((run) => run.id).sort();
+    expect(activeIds).toEqual([first.run.id, secondSend.run.id].sort());
+    const busyA = (await s.stub.getHistory(
+      s.botId,
+      (await s.hub.getSession(s.sessionId))!,
+    )) as ApiHistory;
+    const busyB = (await s.stub.getHistory(
+      s.botId,
+      (await s.hub.getSession(second.id))!,
+    )) as ApiHistory;
+    expect(busyA.activeRun?.id).toBe(first.run.id);
+    expect(busyB.activeRun?.id).toBe(secondSend.run.id);
+
+    // Releasing chat A finishes only A; chat B stays parked and active.
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.releaseHeldTool(first.run.id);
+    });
+    await waitForFinished(s, first.run.id, "done");
+    expect((await s.stub.getActiveRuns(s.botId)).map((run) => run.id)).toEqual([
+      secondSend.run.id,
+    ]);
+    expect((await s.stub.getDebugState(s.botId)).parkedTools).toHaveLength(1);
+    const afterA = (await s.stub.getHistory(
+      s.botId,
+      (await s.hub.getSession(s.sessionId))!,
+    )) as ApiHistory;
+    expect(afterA.activeRun).toBeNull();
+    expect(afterA.messages.map((message) => message.text)).toEqual([
+      "Work in A",
+      "Answer for A.",
+    ]);
+    const stillB = (await s.stub.getHistory(
+      s.botId,
+      (await s.hub.getSession(second.id))!,
+    )) as ApiHistory;
+    expect(stillB.activeRun?.id).toBe(secondSend.run.id);
+    expect(stillB.messages.map((message) => message.text)).toEqual(["Work in B"]);
+
+    // Each run's tool calls were recorded against its own run, not the newest.
+    const callsA = await s.stub.getToolCalls(s.botId, first.run.id);
+    expect(callsA.map((call) => call.tool_name)).toEqual(["current_time", "current_time"]);
+    expect(await s.stub.getToolCalls(s.botId, secondSend.run.id)).toEqual([]);
+
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.releaseHeldTool(secondSend.run.id);
+    });
+    await waitForFinished(s, secondSend.run.id, "done");
+    expect(await s.stub.getActiveRuns(s.botId)).toEqual([]);
+    const callsB = await s.stub.getToolCalls(s.botId, secondSend.run.id);
+    expect(callsB.map((call) => call.tool_name)).toEqual(["current_time", "current_time"]);
+    const finalB = (await s.stub.getHistory(
+      s.botId,
+      (await s.hub.getSession(second.id))!,
+    )) as ApiHistory;
+    expect(finalB.activeRun).toBeNull();
+    expect(finalB.messages.map((message) => message.text)).toEqual([
+      "Work in B",
+      "Answer for B.",
+    ]);
+  });
+
+  it("binds each chat's per-run broker tools to its own run", async () => {
+    const s = await setup("broker-parallel");
+    const second = await addSecondSession(s, "sess_broker_parallel_2", "Second chat");
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.setHoldTool(null, true);
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "current_time", args: {}, id: "call_broker_hold_a" },
+      { kind: "toolCall", name: "current_time", args: {}, id: "call_broker_hold_b" },
+      { kind: "toolCall", name: "list_computers", args: {}, id: "call_broker_list_a" },
+      { kind: "text", text: "A listed computers." },
+      { kind: "toolCall", name: "list_computers", args: {}, id: "call_broker_list_b" },
+      { kind: "text", text: "B listed computers." },
+    ]);
+    const first = await send(s, "List for A");
+    expect(first.accepted).toBe(true);
+    if (!first.accepted) return;
+    await waitUntil(async () => (await s.stub.getDebugState(s.botId)).parkedTools.length === 1);
+    const secondSend = await send(s, "List for B", second.id);
+    expect(secondSend.accepted).toBe(true);
+    if (!secondSend.accepted) return;
+    await waitUntil(async () => (await s.stub.getDebugState(s.botId)).parkedTools.length === 2);
+
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.releaseHeldTool(first.run.id);
+    });
+    await waitForFinished(s, first.run.id, "done");
+    expect((await s.stub.getActiveRuns(s.botId)).map((run) => run.id)).toEqual([
+      secondSend.run.id,
+    ]);
+    expect(
+      (await s.stub.getToolCalls(s.botId, first.run.id)).map((call) => call.tool_name),
+    ).toEqual(["current_time", "current_time", "list_computers", "list_computers"]);
+    expect(await s.stub.getToolCalls(s.botId, secondSend.run.id)).toEqual([]);
+
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.releaseHeldTool(secondSend.run.id);
+    });
+    await waitForFinished(s, secondSend.run.id, "done");
+    expect(
+      (await s.stub.getToolCalls(s.botId, secondSend.run.id)).map((call) => call.tool_name),
+    ).toEqual(["current_time", "current_time", "list_computers", "list_computers"]);
+    const historyA = (await s.stub.getHistory(
+      s.botId,
+      (await s.hub.getSession(s.sessionId))!,
+    )) as ApiHistory;
+    const historyB = (await s.stub.getHistory(
+      s.botId,
+      (await s.hub.getSession(second.id))!,
+    )) as ApiHistory;
+    expect(historyA.messages.at(-1)?.text).toBe("A listed computers.");
+    expect(historyB.messages.at(-1)?.text).toBe("B listed computers.");
+  });
+
+  it("stopping one chat does not stop another chat's run", async () => {
+    const s = await setup("stop-isolation");
+    const second = await addSecondSession(s, "sess_stop_isolation_2", "Second chat");
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.setHoldTool(null, true);
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "current_time", args: {}, id: "call_stop_a" },
+      { kind: "toolCall", name: "current_time", args: {}, id: "call_stop_b" },
+      { kind: "text", text: "B survived and finished." },
+    ]);
+    const first = await send(s, "Stop A");
+    expect(first.accepted).toBe(true);
+    if (!first.accepted) return;
+    await waitUntil(async () => (await s.stub.getDebugState(s.botId)).parkedTools.length === 1);
+    const secondSend = await send(s, "Keep B", second.id);
+    expect(secondSend.accepted).toBe(true);
+    if (!secondSend.accepted) return;
+    await waitUntil(async () => (await s.stub.getDebugState(s.botId)).parkedTools.length === 2);
+
+    await s.stub.stop(s.botId, s.sessionId);
+    await waitForFinished(s, first.run.id, "stopped");
+    expect((await s.stub.getActiveRuns(s.botId)).map((run) => run.id)).toEqual([
+      secondSend.run.id,
+    ]);
+    await waitUntil(async () => (await s.stub.getDebugState(s.botId)).parkedTools.length === 1);
+
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.releaseHeldTool(secondSend.run.id);
+    });
+    await waitForFinished(s, secondSend.run.id, "done");
+    const finalB = (await s.stub.getHistory(
+      s.botId,
+      (await s.hub.getSession(second.id))!,
+    )) as ApiHistory;
+    expect(finalB.messages.map((message) => message.text)).toEqual([
+      "Keep B",
+      "B survived and finished.",
+    ]);
+    const finalA = (await s.stub.getHistory(
+      s.botId,
+      (await s.hub.getSession(s.sessionId))!,
+    )) as ApiHistory;
+    expect(finalA.messages.at(-1)?.outcome?.status).toBe("stopped");
+  });
+
+  it("keeps memory shared while each chat's tool writes belong to its own run", async () => {
+    const s = await setup("memory-parallel");
+    const second = await addSecondSession(s, "sess_memory_parallel_2", "Second chat");
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.setHoldTool(null, true);
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "current_time", args: {}, id: "call_mem_hold_a" },
+      { kind: "toolCall", name: "current_time", args: {}, id: "call_mem_hold_b" },
+      {
+        kind: "toolCall",
+        name: "memory_save",
+        args: { text: "Prefers a window seat in chat A.", kind: "preference", scope: "bot" },
+        id: "call_mem_a",
+      },
+      { kind: "text", text: "Saved A." },
+      {
+        kind: "toolCall",
+        name: "memory_save",
+        args: { text: "Prefers an aisle seat in chat B.", kind: "preference", scope: "bot" },
+        id: "call_mem_b",
+      },
+      { kind: "text", text: "Saved B." },
+    ]);
+    const first = await send(s, "Remember A");
+    expect(first.accepted).toBe(true);
+    if (!first.accepted) return;
+    await waitUntil(async () => (await s.stub.getDebugState(s.botId)).parkedTools.length === 1);
+    const secondSend = await send(s, "Remember B", second.id);
+    expect(secondSend.accepted).toBe(true);
+    if (!secondSend.accepted) return;
+    await waitUntil(async () => (await s.stub.getDebugState(s.botId)).parkedTools.length === 2);
+
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.releaseHeldTool(first.run.id);
+    });
+    await waitForFinished(s, first.run.id, "done");
+    expect((await s.stub.getActiveRuns(s.botId)).map((run) => run.id)).toEqual([
+      secondSend.run.id,
+    ]);
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.releaseHeldTool(secondSend.run.id);
+    });
+    await waitForFinished(s, secondSend.run.id, "done");
+
+    const memories = await s.hub.listMemories({ scope: "bot", botId: s.botId });
+    expect(memories.map((memory) => memory.text).sort()).toEqual([
+      "Prefers a window seat in chat A.",
+      "Prefers an aisle seat in chat B.",
+    ]);
+    const historyA = (await s.stub.getHistory(
+      s.botId,
+      (await s.hub.getSession(s.sessionId))!,
+    )) as ApiHistory;
+    const historyB = (await s.stub.getHistory(
+      s.botId,
+      (await s.hub.getSession(second.id))!,
+    )) as ApiHistory;
+    expect(historyA.memoryReceipts.map((receipt) => receipt.memory.text)).toEqual([
+      "Prefers a window seat in chat A.",
+    ]);
+    expect(historyB.memoryReceipts.map((receipt) => receipt.memory.text)).toEqual([
+      "Prefers an aisle seat in chat B.",
+    ]);
+    expect((await s.stub.getToolCalls(s.botId, first.run.id)).some(
+      (call) => call.tool_name === "memory_save",
+    )).toBe(true);
+    expect((await s.stub.getToolCalls(s.botId, secondSend.run.id)).some(
+      (call) => call.tool_name === "memory_save",
+    )).toBe(true);
   });
 
   it("pauses between steps and resumes a parked tool", async () => {

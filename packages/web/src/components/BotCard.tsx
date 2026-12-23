@@ -33,6 +33,11 @@ export function BotCard({ bot }: { bot: Bot }) {
   const waitingSessionIds = sessionsAwaitingApproval(state.sessions, bot.id);
   const waitingCount = waitingSessionIds.size;
   const botWaiting = waitingCount > 0;
+  const runningSessions = sessions.filter((session) => session.run);
+  const runCount = runningSessions.length;
+  const anyRun = runningSessions[0]?.run ?? null;
+  const allPaused = runCount > 0 && runningSessions.every((session) => session.run?.paused);
+  const anyRetrying = runningSessions.some((session) => session.run?.retrying);
   // A waiting session stays visible even while another session is open, so the
   // owner can open the approval in one step.
   const visibleSessions = bot.expanded
@@ -68,9 +73,17 @@ export function BotCard({ bot }: { bot: Bot }) {
           <small className="botRunStatus waiting" data-status={bot.id} aria-live="polite">
             {waitingCount === 1 ? "Approval needed" : `${waitingCount} approvals`}
           </small>
-        ) : bot.run ? (
+        ) : anyRun ? (
           <small className="botRunStatus" data-status={bot.id}>
-            {bot.run.retrying ? "Retrying…" : bot.run.paused ? "Paused" : "Working"}
+            {anyRetrying
+              ? "Retrying…"
+              : allPaused
+                ? runCount > 1
+                  ? `${runCount} paused`
+                  : "Paused"
+                : runCount > 1
+                  ? `${runCount} working`
+                  : "Working"}
           </small>
         ) : null}
       </div>
@@ -79,6 +92,16 @@ export function BotCard({ bot }: { bot: Bot }) {
         {visibleSessions.map((session) => {
           const open = selected && session.id === activeSessionId;
           const waiting = sessionAwaitingApproval(session);
+          const sessionRun = session.run ?? null;
+          const runLabel = sessionRun
+            ? sessionRun.retrying
+              ? "Retrying…"
+              : sessionRun.paused
+                ? "Paused"
+                : sessionRun.status === "stopping"
+                  ? "Stopping…"
+                  : "Working"
+            : "";
           return (
             <Button
               key={session.id}
@@ -92,6 +115,9 @@ export function BotCard({ bot }: { bot: Bot }) {
               <Icon name="chat" size={18} />
               <span className="grow sessionText">
                 <span className="sessionTitle">{session.title}</span>
+                {runLabel ? (
+                  <small className="sessionWaiting sessionRunStatus">{runLabel}</small>
+                ) : null}
                 {waiting ? <small className="sessionWaiting">Approval needed</small> : null}
               </span>
               {routineSessions.has(session.id) ? (
@@ -143,7 +169,7 @@ export function BotCard({ bot }: { bot: Bot }) {
           style={{ "--use-accent": accent } as CSSProperties}
         >
           {shown.map((machine) => {
-            const usage = usageStateForBot(bot, machine.id);
+            const usage = usageStateForBot(bot, machine.id, state.sessions);
             const usageLabel = usage === "paused" ? "Paused" : usage === "working" ? "Working" : "";
             return (
               <Button

@@ -463,7 +463,7 @@ describe("live routines screen", () => {
     const sheet = await openRoutines(user);
     await within(sheet).findByText("Morning brief");
 
-    server.activeRuns.set("bot_1", {
+    server.setActiveRun({
       id: "run_active",
       botId: "bot_1",
       sessionId: "sess_1",
@@ -485,7 +485,7 @@ describe("live routines screen", () => {
       ).toBe(false),
     );
 
-    server.activeRuns.delete("bot_1");
+    server.activeRuns.delete("sess_1");
     server.config.failRunRoutine = "Routine service is unavailable.";
     await user.click(within(sheet).getByRole("button", { name: "Run Morning brief now" }));
     await waitFor(() =>

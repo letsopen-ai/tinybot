@@ -53,17 +53,17 @@ All bodies are JSON. Errors are `{ "error": { "code", "message" } }`.
 | `DELETE /api/auth/passkeys/:id` | Remove one passkey without signing out devices (signed in) |
 | `GET /api/bots` | List bots |
 | `POST /api/bots` | Create a bot (`name`, optional `themeColor`, `modelConnectionId`, `modelId`, `autoMemory`) |
-| `GET /api/bots/:botId` | One bot, including `activeRun` |
+| `GET /api/bots/:botId` | One bot, including `activeRuns` (one per running chat) |
 | `PATCH /api/bots/:botId` | Update name, theme, model connection/model, auto-memory, `pinnedMachineId` |
 | `GET /api/bots/:botId/sessions` | Sessions in last-opened order |
 | `POST /api/bots/:botId/sessions` | Create a session (`title`); `"New chat"` takes a short title from its first message |
-| `GET /api/bots/:botId/sessions/:sessionId/messages` | History, the bot's active run, and `lastSeq` for reconnect |
+| `GET /api/bots/:botId/sessions/:sessionId/messages` | History, this chat's active run, and `lastSeq` for reconnect |
 | `POST /api/bots/:botId/sessions/:sessionId/messages` | Send `{ "text", "clientId"?, "timeZone"? }`; `202` accepted, `409` refused with a structured `blocked` result. A repeated `clientId` returns the original result |
-| `POST /api/bots/:botId/sessions/:sessionId/stop` | Stop the active run |
-| `POST /api/bots/:botId/sessions/:sessionId/pause` | Pause between steps |
-| `POST /api/bots/:botId/sessions/:sessionId/resume` | Resume a paused run |
+| `POST /api/bots/:botId/sessions/:sessionId/stop` | Stop this chat's active run |
+| `POST /api/bots/:botId/sessions/:sessionId/pause` | Pause this chat's run between steps |
+| `POST /api/bots/:botId/sessions/:sessionId/resume` | Resume this chat's paused run |
 | `PATCH /api/bots/:botId/sessions/:sessionId` | Rename a session |
-| `DELETE /api/bots/:botId/sessions/:sessionId` | Delete a session; `409 session_busy` while it owns the active run |
+| `DELETE /api/bots/:botId/sessions/:sessionId` | Delete a session; `409 session_busy` while it has an active run |
 | `POST /api/bots/:botId/sessions/:sessionId/messages/:messageId/click` | Click `{ "elementId" }` in a stored, validated reply; it becomes a user message |
 | `GET /api/bots/:botId/memories` | Bot and global active memories (`{ memories }`) |
 | `POST /api/bots/:botId/memories` | Create a memory (`text`, `kind`, `scope`); filtered and deduplicated |
@@ -97,8 +97,8 @@ A refused send keeps the draft and starts no run, memory write, or tool call.
 `gateway_unreachable`, `gateway_rejected`, `chatgpt_missing`,
 `chatgpt_expired`, `custom_missing_settings`, `custom_missing_key`,
 `opencode_go_missing_key`, `openrouter_missing_key`, `endpoint_unreachable`,
-`key_rejected`, or `bot_busy`. A busy bot includes the
-active run and its source session.
+`key_rejected`, or `bot_busy`. A busy chat (`bot_busy`) includes the
+active run and its source session; other chats of the same bot can still send.
 
 ### Model connections
 
@@ -253,8 +253,15 @@ Each Hub session maps to one Pi conversation, so transcripts are isolated.
 Pi owns run recovery: a resumed run does not repeat a completed tool call, and
 a parked tool resumes after eviction through the DO alarm.
 
-There is one active task per bot. Every session sees it, and its result or stop
-receipt is written to the session that started it. The registry is typed and
+Each chat has at most one active run. Chats of the same bot run in parallel
+against separate Pi conversations, so chat B stays idle and can start its own
+run while chat A is working; run status, streaming, stop, pause and resume are
+scoped to one chat. Each run installs its own broker/connector Pi extension and
+uses its own usage document, run token, abort control and delta buffer. Bot
+settings and memories remain shared: memory writes go through the Hub's
+transactional save/replace path, and memory receipts are written back to the
+chat whose run made the change. Scheduled routine starts still wait until no
+chat is running. The registry is typed and
 ships `current_time`, `memory_save` and `memory_forget` (the memory tools are
 hidden when a bot's automatic memory is off), with remote MCP and computer
 tools added later. At run start, global and bot memories are selected into

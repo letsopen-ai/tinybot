@@ -110,6 +110,15 @@ export interface BrokerHub {
 }
 
 export const BROKER_EXTENSION_NAME = "tinybot-machines";
+
+/** Per-run extension name so concurrent chats keep their own tool closures. */
+export function brokerExtensionName(runId: string): string {
+  return `${BROKER_EXTENSION_NAME}:${runId}`;
+}
+
+export function isBrokerExtensionName(name: string): boolean {
+  return name === BROKER_EXTENSION_NAME || name.startsWith(`${BROKER_EXTENSION_NAME}:`);
+}
 export const LIST_COMPUTERS_TOOL = "list_computers";
 export const MACHINE_NOTE_ADD_TOOL = "machine_note_add";
 
@@ -1013,7 +1022,7 @@ export class MachineBroker {
     );
 
     const extension = defineExtension({
-      name: BROKER_EXTENSION_NAME,
+      name: brokerExtensionName(runId),
       tools,
       hooks: [
         hook(GenerationTask, {
@@ -1227,7 +1236,7 @@ export class MachineBroker {
     api: Parameters<ToolRegistration["execute"]>[1],
     context: Parameters<ToolRegistration["execute"]>[2],
   ): Promise<ToolPark | null> {
-    const run = this.#deps.currentRun();
+    const run = this.#deps.currentRun(api.conversationId);
     if (!run) return null;
     const checkpoint = api.checkpoint as { stage?: string } | undefined;
     const shouldPause =
@@ -1484,7 +1493,7 @@ export class MachineBroker {
     authToolName: string = spec.name,
   ): Promise<ToolExecutionResult | ToolPark> {
     const toolName = spec.name;
-    const run = this.#deps.currentRun();
+    const run = this.#deps.currentRun(api.conversationId);
     const runId = run?.id ?? prepared.runId;
     const toolKey = `${runId}:${api.callId}`;
     const args =
@@ -1782,7 +1791,7 @@ export class MachineBroker {
     runId: string,
   ): Promise<ToolExecutionResult | ToolPark> {
     const toolName = spec.name;
-    const run = this.#deps.currentRun();
+    const run = this.#deps.currentRun(api.conversationId);
     const toolKey = `${runId}:${api.callId}`;
     const overrideDeadline = this.#deps.longJobDeadlineMs?.();
     const deadlineMs =
@@ -2205,7 +2214,7 @@ export class MachineBroker {
       const callPromise = this.#hub.callMachine({
         machineId: machine.id,
         botId: input.prepared.botId,
-        origin: this.#deps.currentRun()?.origin ?? "chat",
+        origin: this.#deps.currentRunById(input.prepared.runId)?.origin ?? "chat",
         callId,
         tool: input.spec.wireName,
         arguments: input.arguments,
@@ -2481,8 +2490,8 @@ export class MachineBroker {
   ): Promise<ToolExecutionResult | ToolPark> {
     const park = await this.#maybePark(LIST_COMPUTERS_TOOL, api, context);
     if (park) return park;
-    const run = this.#deps.currentRun();
-    const runId = run?.id ?? this.#latestPreparedRunId;
+    const run = this.#deps.currentRun(api.conversationId);
+    const runId = run?.id ?? prepared.runId;
     this.#deps.recordToolCall({
       runId,
       callId: api.callId,
@@ -2572,7 +2581,7 @@ export class MachineBroker {
   ): Promise<ToolExecutionResult | ToolPark> {
     const park = await this.#maybePark(MACHINE_NOTE_ADD_TOOL, api, context);
     if (park) return park;
-    const run = this.#deps.currentRun();
+    const run = this.#deps.currentRun(api.conversationId);
     const runId = run?.id ?? prepared.runId;
     const args =
       rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)
@@ -2649,7 +2658,7 @@ export class MachineBroker {
     deadlineMs: number,
   ): Promise<ToolExecutionResult> {
     const toolName = spec.name;
-    const run = this.#deps.currentRun();
+    const run = this.#deps.currentRunById(runId);
     const formatted = await this.#formatResult(prepared, target, result, deadlineMs, false);
     const skippedOffline =
       !result.ok && result.code === "machine_offline" && run?.origin === "routine";
@@ -2797,15 +2806,16 @@ export class MachineBroker {
   }
 
   /** Clears usage marks left by earlier runs after a Bot DO restart. */
-  async clearStaleUsage(activeRunId: string | null): Promise<void> {
+  async clearStaleUsage(activeRunIds: readonly string[]): Promise<void> {
     let marks: UsageMarkRecord[] = [];
     try {
       marks = await this.#hub.listUsageMarks(undefined, { botId: this.#botId });
     } catch {
       return;
     }
+    const active = new Set(activeRunIds);
     for (const mark of marks) {
-      if (activeRunId !== null && mark.runId === activeRunId) continue;
+      if (active.has(mark.runId)) continue;
       try {
         await this.#hub.clearUsageMark(mark.machineId, mark.botId, mark.runId);
       } catch {

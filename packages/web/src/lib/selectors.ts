@@ -48,9 +48,21 @@ export function getBotComputers(state: AppState, botId: string): Machine[] {
   return computersForBot(state.machines, state.bots, botId);
 }
 
-export function usageStateForBot(bot: Bot, machineId: string): "working" | "paused" | null {
-  if (!bot.run || !bot.run.machines.includes(machineId)) return null;
-  return bot.run.paused ? "paused" : "working";
+export function usageStateForBot(
+  bot: Bot,
+  machineId: string,
+  sessions?: readonly Session[],
+): "working" | "paused" | null {
+  const runs = sessions
+    ? sessions
+        .filter((session) => session.botId === bot.id && session.run)
+        .map((session) => session.run!)
+        .filter((run) => run.machines.includes(machineId))
+    : bot.run && bot.run.machines.includes(machineId)
+      ? [bot.run]
+      : [];
+  if (runs.length === 0) return null;
+  return runs.some((run) => !run.paused) ? "working" : "paused";
 }
 
 export function modelStatusForConnection(connection: ModelConnection): string {

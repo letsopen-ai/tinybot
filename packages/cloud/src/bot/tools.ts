@@ -70,7 +70,10 @@ export interface MemoryToolOutcome {
 
 export interface ToolDeps extends RoutineToolDeps {
   now(): Date;
-  currentRun(): ToolRun | null;
+  /** The active run for one Pi conversation, or a single active run when no conversation is given. */
+  currentRun(conversationId?: string | number): ToolRun | null;
+  /** The run row by id, for asynchronous work that outlives one tool call. */
+  currentRunById(runId: string): ToolRun | null;
   isPaused(runId: string): boolean;
   shouldHoldTool(runId: string): boolean;
   verifyRunToken(runId: string, toolName?: string): Promise<boolean>;
@@ -199,7 +202,7 @@ const currentTimeTool = (deps: ToolDeps): ToolRegistration =>
       timezone: opt(str()),
     }),
     execute: async (args, api, context): Promise<ToolExecutionResult | ToolPark> => {
-      const run = deps.currentRun();
+      const run = deps.currentRun(api.conversationId);
       const runId = run?.id ?? null;
       const shouldPause =
         run !== null && (run.paused || deps.isPaused(run.id) || deps.shouldHoldTool(run.id));
@@ -310,7 +313,7 @@ const currentTimeTool = (deps: ToolDeps): ToolRegistration =>
     },
     cancel: async (_args, api) => {
       deps.recordToolCall({
-        runId: deps.currentRun()?.id ?? null,
+        runId: deps.currentRun(api.conversationId)?.id ?? null,
         callId: api.callId,
         toolName: "current_time",
         status: "error",
@@ -333,7 +336,7 @@ const memorySaveTool = (deps: ToolDeps): ToolRegistration =>
     }),
     execute: async (args, api, context): Promise<ToolExecutionResult> => {
       void context;
-      const run = deps.currentRun();
+      const run = deps.currentRun(api.conversationId);
       const runId = run?.id ?? null;
       if (!run) {
         const text = "No active run.";
@@ -387,7 +390,7 @@ const memorySaveTool = (deps: ToolDeps): ToolRegistration =>
     },
     cancel: async (_args, api) => {
       deps.recordToolCall({
-        runId: deps.currentRun()?.id ?? null,
+        runId: deps.currentRun(api.conversationId)?.id ?? null,
         callId: api.callId,
         toolName: "memory_save",
         status: "error",
@@ -407,7 +410,7 @@ const memoryForgetTool = (deps: ToolDeps): ToolRegistration =>
     }),
     execute: async (args, api, context): Promise<ToolExecutionResult> => {
       void context;
-      const run = deps.currentRun();
+      const run = deps.currentRun(api.conversationId);
       const runId = run?.id ?? null;
       if (!run) {
         const text = "No active run.";
@@ -458,7 +461,7 @@ const memoryForgetTool = (deps: ToolDeps): ToolRegistration =>
     },
     cancel: async (_args, api) => {
       deps.recordToolCall({
-        runId: deps.currentRun()?.id ?? null,
+        runId: deps.currentRun(api.conversationId)?.id ?? null,
         callId: api.callId,
         toolName: "memory_forget",
         status: "error",
@@ -478,7 +481,7 @@ const soulProposeTool = (deps: ToolDeps): ToolRegistration =>
     }),
     execute: async (args, api, context): Promise<ToolExecutionResult> => {
       void context;
-      const run = deps.currentRun();
+      const run = deps.currentRun(api.conversationId);
       const runId = run?.id ?? null;
       if (!run) {
         const text = "No active run.";
@@ -529,7 +532,7 @@ const soulProposeTool = (deps: ToolDeps): ToolRegistration =>
     },
     cancel: async (_args, api) => {
       deps.recordToolCall({
-        runId: deps.currentRun()?.id ?? null,
+        runId: deps.currentRun(api.conversationId)?.id ?? null,
         callId: api.callId,
         toolName: "soul_propose",
         status: "error",
@@ -549,7 +552,7 @@ const showImageTool = (deps: ToolDeps): ToolRegistration =>
       caption: opt(str()),
     }),
     execute: async (args, api, context): Promise<ToolExecutionResult | ToolPark> => {
-      const run = deps.currentRun();
+      const run = deps.currentRun(api.conversationId);
       const checkpoint = api.checkpoint as { stage?: string } | undefined;
       if (run) {
         const shouldPause =
@@ -635,7 +638,7 @@ const showImageTool = (deps: ToolDeps): ToolRegistration =>
     },
     cancel: async (_args, api) => {
       deps.recordToolCall({
-        runId: deps.currentRun()?.id ?? null,
+        runId: deps.currentRun(api.conversationId)?.id ?? null,
         callId: api.callId,
         toolName: "show_image",
         status: "error",
@@ -656,7 +659,7 @@ const artifactReadTool = (deps: ToolDeps): ToolRegistration =>
       limit: opt(int()),
     }),
     execute: async (args, api, context): Promise<ToolExecutionResult | ToolPark> => {
-      const run = deps.currentRun();
+      const run = deps.currentRun(api.conversationId);
       const checkpoint = api.checkpoint as { stage?: string } | undefined;
       if (run) {
         const shouldPause =
@@ -793,7 +796,7 @@ const artifactReadTool = (deps: ToolDeps): ToolRegistration =>
     },
     cancel: async (_args, api) => {
       deps.recordToolCall({
-        runId: deps.currentRun()?.id ?? null,
+        runId: deps.currentRun(api.conversationId)?.id ?? null,
         callId: api.callId,
         toolName: "artifact_read",
         status: "error",
