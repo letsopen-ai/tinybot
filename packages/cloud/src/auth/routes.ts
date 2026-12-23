@@ -145,24 +145,30 @@ interface EventStreamBotRpc {
 }
 
 /**
- * A signed-in browser's event WebSocket is authenticated only at upgrade.
+ * A signed-in browser's event WebSockets are authenticated only at upgrade.
  * Revocation must also close any already-open streams for that device so it
- * stops receiving new messages, approvals and tool output immediately.
+ * stops receiving new messages, approvals and tool output immediately. The
+ * Hub owns the single app stream; the per-bot loop below is kept only for the
+ * deprecated legacy event endpoint until it is removed.
  */
 async function closeDeviceEventStreams(env: Env, deviceId: string): Promise<void> {
   try {
     const hub = getHub(env);
-    const bots = await hub.listBots();
-    await Promise.all(
-      bots.map(async (bot) => {
-        try {
-          const stub = env.BOT.get(env.BOT.idFromName(bot.id)) as unknown as EventStreamBotRpc;
-          await stub.closeEventStreamsForDevice(deviceId);
-        } catch {
-          // Best effort: failing to reach one bot must not undo the revocation.
-        }
-      }),
-    );
+    const closeHub = hub.closeAppEventStreamsForDevice(deviceId).catch(() => 0);
+    const closeLegacy = (async () => {
+      const bots = await hub.listBots();
+      await Promise.all(
+        bots.map(async (bot) => {
+          try {
+            const stub = env.BOT.get(env.BOT.idFromName(bot.id)) as unknown as EventStreamBotRpc;
+            await stub.closeEventStreamsForDevice(deviceId);
+          } catch {
+            // Best effort: failing to reach one bot must not undo the revocation.
+          }
+        }),
+      );
+    })();
+    await Promise.all([closeHub, closeLegacy]);
   } catch {
     // The device row is already revoked, so every new request fails closed.
   }

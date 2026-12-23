@@ -4,6 +4,13 @@ import type {
   PublicKeyCredentialRequestOptionsJSON,
   RegistrationResponseJSON,
 } from "@simplewebauthn/browser";
+import {
+  API_APP_EVENT_TYPES,
+  API_EVENT_STREAM_PING,
+  API_EVENT_STREAM_PONG,
+  type ApiAppEvent,
+  type ApiAppStreamSync,
+} from "@tinybots/protocol";
 import type {
   ApiApproval,
   ApiApprovalDecision,
@@ -97,8 +104,9 @@ export interface LiveInvite {
   expiresAt: number;
 }
 
-export interface LiveEventHandlers {
-  onEvent(event: ApiEvent): void;
+export interface LiveStreamHandlers {
+  onEvent(botId: string, event: ApiEvent): void;
+  onAppEvent(event: ApiAppEvent): void;
   onStatus(status: "connecting" | "open" | "closed"): void;
 }
 
@@ -273,7 +281,10 @@ export interface LiveTransport {
   ): Promise<ApiPushConfig & { subscribed: boolean }>;
   sendTestPush(): Promise<ApiPushTestResult>;
   setRunNotifications(enabled: boolean, endpoint?: string | null): Promise<ApiPushConfig>;
-  connectEvents(botId: string, getAfter: () => number, handlers: LiveEventHandlers): () => void;
+  connectStream(
+    getCursors: () => Readonly<Record<string, number>>,
+    handlers: LiveStreamHandlers,
+  ): () => void;
 }
 
 export class LiveClient implements LiveTransport {
@@ -857,16 +868,23 @@ export class LiveClient implements LiveTransport {
     });
   }
 
-  connectEvents(
-    botId: string,
-    getAfter: () => number,
-    handlers: LiveEventHandlers,
+  connectStream(
+    getCursors: () => Readonly<Record<string, number>>,
+    handlers: LiveStreamHandlers,
   ): () => void {
     let closed = false;
     let socket: WebSocket | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let pingTimer: ReturnType<typeof setInterval> | null = null;
+    let pongTimer: ReturnType<typeof setTimeout> | null = null;
     let attempt = 0;
+    let lastInboundAt = 0;
+    let ready = false;
+    let hiddenAt: number | null = null;
+
+    const PING_INTERVAL_MS = 20_000;
+    const PONG_TIMEOUT_MS = 10_000;
+    const MAX_RECONNECT_MS = 15_000;
 
     const resolveUrl = (): string => {
       const base = this.baseUrl
@@ -875,7 +893,7 @@ export class LiveClient implements LiveTransport {
           ? new URL(location.href)
           : new URL("http://localhost");
       const protocol = base.protocol === "https:" ? "wss:" : "ws:";
-      return `${protocol}//${base.host}/api/bots/${encodeURIComponent(botId)}/events?after=${Math.max(0, Math.floor(getAfter()))}`;
+      return `${protocol}//${base.host}/api/events`;
     };
 
     const clearTimers = () => {
@@ -887,21 +905,75 @@ export class LiveClient implements LiveTransport {
         clearInterval(pingTimer);
         pingTimer = null;
       }
+      if (pongTimer !== null) {
+        clearTimeout(pongTimer);
+        pongTimer = null;
+      }
     };
 
     const scheduleReconnect = () => {
       if (closed || retryTimer !== null) return;
-      const delay = Math.min(5000, 500 * 2 ** attempt);
+      const base = Math.min(MAX_RECONNECT_MS, 500 * 2 ** attempt);
       attempt += 1;
+      // Full-range jitter in [base/2, base] avoids synchronized retries.
+      const delay = Math.round(base * (0.5 + Math.random() * 0.5));
       retryTimer = setTimeout(() => {
         retryTimer = null;
         connect();
       }, delay);
     };
 
-    const connect = () => {
+    const markAlive = () => {
+      lastInboundAt = Date.now();
+      if (pongTimer !== null) {
+        clearTimeout(pongTimer);
+        pongTimer = null;
+      }
+    };
+
+    const sendPing = (next: WebSocket) => {
+      const sentAt = Date.now();
+      try {
+        next.send(API_EVENT_STREAM_PING);
+      } catch {
+        forceReconnect();
+        return;
+      }
+      if (pongTimer !== null) clearTimeout(pongTimer);
+      pongTimer = setTimeout(() => {
+        pongTimer = null;
+        if (closed || socket !== next || next.readyState !== 1) return;
+        if (lastInboundAt < sentAt) forceReconnect();
+      }, PONG_TIMEOUT_MS);
+    };
+
+    const forceReconnect = () => {
       if (closed) return;
       clearTimers();
+      const old = socket;
+      socket = null;
+      ready = false;
+      if (old) {
+        try {
+          old.close();
+        } catch {
+          // Ignore.
+        }
+      }
+      attempt = 0;
+      connect();
+    };
+
+    const connect = () => {
+      if (closed) return;
+      if (pingTimer !== null) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
+      if (pongTimer !== null) {
+        clearTimeout(pongTimer);
+        pongTimer = null;
+      }
       handlers.onStatus("connecting");
       let next: WebSocket;
       try {
@@ -912,31 +984,58 @@ export class LiveClient implements LiveTransport {
         return;
       }
       socket = next;
+      ready = false;
+      lastInboundAt = Date.now();
       next.onopen = () => {
         if (closed || socket !== next) return;
-        attempt = 0;
-        handlers.onStatus("open");
+        markAlive();
+        const sync: ApiAppStreamSync = { type: "sync", cursors: { ...getCursors() } };
+        try {
+          next.send(JSON.stringify(sync));
+        } catch {
+          forceReconnect();
+          return;
+        }
         pingTimer = setInterval(() => {
-          if (socket === next && next.readyState === 1) {
-            try {
-              next.send("ping");
-            } catch {
-              // Ignore; close will trigger reconnect.
-            }
-          }
-        }, 25_000);
+          if (closed || socket !== next || next.readyState !== 1) return;
+          sendPing(next);
+        }, PING_INTERVAL_MS);
       };
       next.onmessage = (message) => {
         if (closed || socket !== next) return;
+        markAlive();
         const raw = typeof message.data === "string" ? message.data : String(message.data);
-        if (raw === "pong") return;
-        let event: ApiEvent;
+        if (raw === API_EVENT_STREAM_PONG || raw === "pong") return;
+        let frame: unknown;
         try {
-          event = JSON.parse(raw) as ApiEvent;
+          frame = JSON.parse(raw);
         } catch {
           return;
         }
-        handlers.onEvent(event);
+        if (!frame || typeof frame !== "object") return;
+        const record = frame as Record<string, unknown>;
+        if (record.type === "ready") {
+          if (!ready) {
+            ready = true;
+            attempt = 0;
+            handlers.onStatus("open");
+          }
+          return;
+        }
+        if (
+          typeof record.type === "string" &&
+          typeof record.seq === "number" &&
+          typeof record.botId === "string"
+        ) {
+          handlers.onEvent(record.botId, frame as ApiEvent);
+          return;
+        }
+        if (
+          typeof record.type === "string" &&
+          (API_APP_EVENT_TYPES as readonly string[]).includes(record.type)
+        ) {
+          handlers.onAppEvent(frame as ApiAppEvent);
+        }
       };
       next.onerror = () => {
         if (socket === next) {
@@ -950,38 +1049,54 @@ export class LiveClient implements LiveTransport {
       next.onclose = () => {
         if (socket !== next) return;
         socket = null;
-        if (closed) return;
+        ready = false;
+        if (pingTimer !== null) {
+          clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        if (pongTimer !== null) {
+          clearTimeout(pongTimer);
+          pongTimer = null;
+        }
         handlers.onStatus("closed");
+        if (closed) return;
         scheduleReconnect();
       };
     };
 
-    const reconnectNow = () => {
+    const maybeReconnectNow = () => {
       if (closed) return;
-      clearTimers();
-      const old = socket;
-      socket = null;
-      if (old) {
-        try {
-          old.close();
-        } catch {
-          // Ignore.
-        }
+      const current = socket;
+      if (!current || current.readyState !== 1) {
+        forceReconnect();
+        return;
       }
-      attempt = 0;
-      connect();
+      if (Date.now() - lastInboundAt >= PING_INTERVAL_MS + PONG_TIMEOUT_MS) {
+        forceReconnect();
+        return;
+      }
+      sendPing(current);
     };
 
-    const onVisible = () => {
-      if (typeof document !== "undefined" && document.visibilityState === "visible") {
-        reconnectNow();
+    const onVisibility = () => {
+      if (typeof document === "undefined") return;
+      if (document.visibilityState === "hidden") {
+        hiddenAt = Date.now();
+        return;
       }
+      if (hiddenAt !== null && Date.now() - hiddenAt >= 5_000) {
+        hiddenAt = null;
+        forceReconnect();
+        return;
+      }
+      hiddenAt = null;
+      maybeReconnectNow();
     };
-    const onPageShow = () => reconnectNow();
-    const onOnline = () => reconnectNow();
+    const onPageShow = () => forceReconnect();
+    const onOnline = () => forceReconnect();
 
     if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", onVisible);
+      document.addEventListener("visibilitychange", onVisibility);
     }
     if (typeof window !== "undefined") {
       window.addEventListener("pageshow", onPageShow);
@@ -994,7 +1109,7 @@ export class LiveClient implements LiveTransport {
       closed = true;
       clearTimers();
       if (typeof document !== "undefined") {
-        document.removeEventListener("visibilitychange", onVisible);
+        document.removeEventListener("visibilitychange", onVisibility);
       }
       if (typeof window !== "undefined") {
         window.removeEventListener("pageshow", onPageShow);

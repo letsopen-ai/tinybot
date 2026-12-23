@@ -2,18 +2,16 @@ import {
   MACHINE_ONLINE_WINDOW_MS,
   PAIRING_CODE_TTL_MS,
   PLATFORMS,
-  type ApiMachine,
   type MachineErrorBody,
   type MachinePairRequest,
   type MachinePairResponse,
   type MachineRenameRequest,
   type PairingCodeResponse,
   type Platform,
-  type ToolDescriptor,
 } from "@tinybots/protocol";
 import { getHub } from "../auth/session";
 import type { Env } from "../env";
-import { DEFAULT_HUB_ID, type RpcMachineInfo } from "../hub-do";
+import { DEFAULT_HUB_ID } from "../hub-do";
 import {
   generatePairingCode,
   isValidEd25519Pubkey,
@@ -22,6 +20,7 @@ import {
   sha256Hex,
 } from "./crypto";
 import { MAX_HOSTNAME_LENGTH } from "./pairing";
+import { toApiMachine } from "../api-shapes";
 
 export { MACHINE_ONLINE_WINDOW_MS, PAIRING_CODE_TTL_MS };
 
@@ -196,20 +195,6 @@ export async function handleMachinePublic(request: Request, env: Env): Promise<R
     return hub.fetch(request);
   }
   return null;
-}
-
-function toApiMachine(record: RpcMachineInfo): ApiMachine {
-  let tools: ToolDescriptor[] = [];
-  try {
-    const parsed: unknown = JSON.parse(record.toolsJson);
-    if (Array.isArray(parsed)) {
-      tools = parsed as ToolDescriptor[];
-    }
-  } catch {
-    tools = [];
-  }
-  const { toolsJson: _toolsJson, ...rest } = record;
-  return { ...rest, tools };
 }
 
 async function handleCreatePairingCode(env: Env): Promise<Response> {

@@ -2,7 +2,6 @@ import {
   API_BOT_AVATARS,
   API_RECOMMENDED_MODELS,
   type ApiBlocked,
-  type ApiBot,
   type ApiBotAvatar,
   type ApiConnectionKind,
   type ApiImage,
@@ -30,6 +29,7 @@ import type {
 } from "../hub/store";
 import { HubError, type HubStore } from "../hub/store";
 import { toApiMemory } from "../memory";
+import { toApiBot } from "../api-shapes";
 import { toApiRoutine } from "../routines/api";
 import { THEME_COLORS } from "../hub/capabilities";
 import type { HubDO } from "../hub-do";
@@ -279,30 +279,6 @@ function botSafetyFields(body: Record<string, unknown>): {
     else throw new HubError("invalid_setting", "routineCaps must be a boolean");
   }
   return out;
-}
-
-function toApiBot(bot: BotRecord, activeRuns?: ApiBot["activeRuns"]): ApiBot {
-  return {
-    id: bot.id,
-    name: bot.name,
-    themeColor: bot.themeColor,
-    avatar: bot.avatar,
-    modelConnectionId: bot.modelConnectionId,
-    modelId: bot.modelId,
-    personality: bot.personality,
-    soul: bot.soul,
-    autoMemory: bot.autoMemory,
-    pinnedMachineId: bot.pinnedMachineId,
-    maxTurns: bot.maxTurns,
-    runTokenLimit: bot.runTokenLimit,
-    runMoneyLimitUsd: bot.runMoneyLimitUsd,
-    routineCaps: bot.routineCaps,
-    createdAt: bot.createdAt,
-    updatedAt: bot.updatedAt,
-    ...(activeRuns === undefined
-      ? {}
-      : { activeRuns, activeRun: activeRuns[0] ?? null }),
-  };
 }
 
 function toApiSession(session: SessionRecord): ApiSession {
@@ -675,6 +651,18 @@ export async function handleApi(
   const hub = getHub(env);
 
   try {
+    // /api/events is the single app-wide event WebSocket. The older
+    // /api/bots/:botId/events endpoint below is kept temporarily for already
+    // open tabs and older clients; remove it once clients have upgraded.
+    if (parts[1] === "events" && parts.length === 2) {
+      if (method !== "GET") {
+        return json(errorBody("method_not_allowed", "method not allowed"), 405);
+      }
+      const headers = new Headers(request.headers);
+      headers.set("x-tinybot-device-id", auth.deviceId);
+      return hub.fetch(new Request(request, { headers }));
+    }
+
     const pushResponse = await handlePushApi(request, env, parts, method, auth, url);
     if (pushResponse) return pushResponse;
 

@@ -9,6 +9,7 @@ import type { ApiApproval } from "./connectors";
 import type { ApiMemoryReceipt } from "./memory";
 import type { ApiModelConnectionsCapabilities } from "./model-catalog";
 import type { ApiRoutine, ApiRoutineAction } from "./routines";
+import type { ApiMachine } from "./machines";
 
 export const API_THEME_COLORS = ["mint-deep", "apricot", "citron", "honey", "blossom"] as const;
 export type ApiThemeColor = (typeof API_THEME_COLORS)[number];
@@ -287,6 +288,61 @@ export interface ApiCodexModelCatalog {
   refreshed?: boolean;
 }
 
+/**
+ * App-level events on the single `/api/events` stream. They carry no bot id
+ * or per-bot sequence: the Hub is authoritative for these and sends the
+ * current state once on every connect.
+ */
+export const API_APP_EVENT_TYPES = [
+  "app.state",
+  "machine.status",
+  "machines.changed",
+  "bot.created",
+  "bot.deleted",
+] as const;
+export type ApiAppEventType = (typeof API_APP_EVENT_TYPES)[number];
+
+export type ApiAppEvent =
+  | {
+      type: "app.state";
+      at: number;
+      /** Authoritative bot list for this connection. */
+      bots: ApiBot[];
+      /** Authoritative computer list, including live presence. */
+      machines: ApiMachine[];
+    }
+  | {
+      type: "machine.status";
+      at: number;
+      machineId: string;
+      online: boolean;
+      lastSeen: number | null;
+    }
+  | { type: "machines.changed"; at: number }
+  | { type: "bot.created"; at: number; bot: ApiBot }
+  | { type: "bot.deleted"; at: number; botId: string };
+
+/**
+ * Static heartbeat frames for the event stream. The literal request matches
+ * the Hub's WebSocket Hibernation auto-response so an idle ping never wakes
+ * the Durable Object.
+ */
+export const API_EVENT_STREAM_PING = '{"t":"ping"}';
+export const API_EVENT_STREAM_PONG = '{"t":"pong"}';
+
+/** Client to server handshake on `/api/events`. */
+export interface ApiAppStreamSync {
+  type: "sync";
+  /** Last applied sequence per bot; omitted bots resume from 0. */
+  cursors: Record<string, number>;
+}
+
+/** Server marker that every bot's catch-up for this connection was attempted. */
+export interface ApiAppStreamReady {
+  type: "ready";
+  at: number;
+}
+
 export const API_EVENT_TYPES = [
   "session.message",
   "run.started",
@@ -299,7 +355,6 @@ export const API_EVENT_TYPES = [
   "run.finished",
   "run.blocked",
   "connection.status",
-  "machine.status",
   "memory.changed",
   "routine.changed",
   "routine.fired",
@@ -384,12 +439,6 @@ export type ApiEvent =
   | (ApiEventBase & {
       type: "connection.status";
       connection: ApiConnection;
-    })
-  | (ApiEventBase & {
-      type: "machine.status";
-      machineId: string;
-      online: boolean;
-      lastSeen: number | null;
     })
   | (ApiEventBase &
       ApiMemoryReceipt & {

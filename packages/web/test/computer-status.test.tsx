@@ -238,8 +238,9 @@ describe("computer connection status", () => {
       }),
     ];
     act(() => {
-      server.emit("bot_1", {
+      server.emitApp({
         type: "machine.status",
+        at: Date.now(),
         machineId: "mac_1",
         online: true,
         lastSeen: Date.now(),
@@ -261,8 +262,9 @@ describe("computer connection status", () => {
       }),
     ];
     act(() => {
-      server.emit("bot_1", {
+      server.emitApp({
         type: "machine.status",
+        at: Date.now(),
         machineId: "mac_1",
         online: false,
         lastSeen: Date.now() - 5 * 60_000 - 100,
@@ -291,8 +293,9 @@ describe("computer connection status", () => {
       apiMachine({ id: "mac_1", name: "MacBook Pro", online: true, lastSeen: Date.now() }),
     ];
     act(() => {
-      server.emit("bot_1", {
+      server.emitApp({
         type: "machine.status",
+        at: Date.now(),
         machineId: "mac_1",
         online: true,
         lastSeen: Date.now(),
@@ -313,8 +316,9 @@ describe("computer connection status", () => {
       }),
     ];
     act(() => {
-      server.emit("bot_1", {
+      server.emitApp({
         type: "machine.status",
+        at: Date.now(),
         machineId: "mac_1",
         online: false,
         lastSeen: Date.now() - 2 * 60_000 - 100,
@@ -327,7 +331,7 @@ describe("computer connection status", () => {
     });
   });
 
-  it("does not let an old replayed online event override the machines authority", async () => {
+  it("does not let a machine status signal payload override the machines authority", async () => {
     const server = serverWithBot();
     server.machines = [
       apiMachine({ id: "mac_1", name: "MacBook Pro", online: false, lastSeen: Date.now() }),
@@ -338,23 +342,17 @@ describe("computer connection status", () => {
     await sleep(80);
     const callsBefore = server.calls.filter((call) => call.method === "getMachines").length;
 
-    // Deliver an old event whose payload says online even though /api/machines
-    // says disconnected, and whose seq is behind the cursor.
-    const old = server.emit(
-      "bot_1",
-      {
+    // The app event is only a reload signal; /api/machines stays authoritative
+    // even when the signal payload says online.
+    act(() => {
+      server.emitApp({
         type: "machine.status",
+        at: Date.now(),
         machineId: "mac_1",
         online: true,
         lastSeen: Date.now(),
-      },
-      false,
-    );
-    for (const event of server.events.get("bot_1") ?? []) {
-      for (const listener of server.listeners.get("bot_1") ?? []) {
-        listener.handlers.onEvent(event);
-      }
-    }
+      });
+    });
     await waitFor(() =>
       expect(server.calls.filter((call) => call.method === "getMachines").length).toBeGreaterThan(
         callsBefore,
@@ -363,16 +361,14 @@ describe("computer connection status", () => {
     await sleep(80);
     expect(within(sheet).getByRole("button", { name: /MacBook Pro, Not connected/ })).toBeTruthy();
     expect(within(sheet).queryByRole("button", { name: /MacBook Pro, Connected/ })).toBeNull();
-    expect(old.seq).toBeGreaterThanOrEqual(0);
   });
 
-  it("refreshes machines when a stream opens or reopens", async () => {
+  it("applies the authoritative machines snapshot on every reconnect", async () => {
     const server = serverWithBot();
     server.machines = [
       apiMachine({ id: "mac_1", name: "MacBook Pro", online: false, lastSeen: Date.now() }),
     ];
     const { store } = await openLive(server);
-    // Let the initial stream-open reload finish first.
     await sleep(80);
     expect(store.getState().machines[0]?.online).toBe(false);
     const callsBefore = server.calls.filter((call) => call.method === "getMachines").length;
@@ -383,12 +379,10 @@ describe("computer connection status", () => {
     server.simulateDisconnect("bot_1");
     server.simulateReconnect("bot_1");
     await waitFor(() => expect(store.getState().machines[0]?.online).toBe(true));
-    expect(server.calls.filter((call) => call.method === "getMachines").length).toBeGreaterThan(
-      callsBefore,
-    );
+    expect(server.calls.filter((call) => call.method === "getMachines").length).toBe(callsBefore);
   });
 
-  it("coalesces duplicate machine status events from several bots into one reload", async () => {
+  it("coalesces machine status signals into one reload", async () => {
     const server = serverWithBot();
     addSecondBot(server);
     server.machines = [
@@ -404,13 +398,14 @@ describe("computer connection status", () => {
     act(() => {
       const signal = {
         type: "machine.status" as const,
+        at: Date.now(),
         machineId: "mac_1",
         online: true,
         lastSeen: Date.now(),
       };
-      server.emit("bot_1", signal);
-      server.emit("bot_2", signal);
-      server.emit("bot_1", signal);
+      server.emitApp(signal);
+      server.emitApp(signal);
+      server.emitApp(signal);
     });
     await waitFor(() =>
       expect(server.calls.filter((call) => call.method === "getMachines").length).toBe(

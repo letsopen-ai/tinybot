@@ -230,24 +230,44 @@ computer tools keep their existing default Allow.
 
 ## Event stream
 
-`GET /api/bots/:botId/events?after=<lastSeq>` upgrades to a WebSocket on the
-Bot DO. Each event is one JSON text frame with a monotonic `seq`. On connect the
-DO replays every event after `after`, then streams new ones. Reconnecting with
-the last received `seq` neither loses nor repeats events. Without an upgrade
-header the same path returns `{ "events": [...] }` for catch-up and tests.
+The web app keeps one persistent `GET /api/events` WebSocket for the whole app,
+terminated at `HubDO`. After opening, the client sends
+`{ "type": "sync", "cursors": { [botId]: lastSeq } }`. The Hub replies with an
+`app.state` frame containing the authoritative bot list and computer list once,
+then replays every bot from its own cursor, then sends `{ "type": "ready" }` and
+streams live events. Events carry no extra envelope: Bot events use the same
+shape as before (`botId` + per-bot monotonic `seq`); app events (`app.state`,
+`machine.status`, `machines.changed`, `bot.created`, `bot.deleted`) carry no bot
+id or sequence. The heartbeat `{"t":"ping"}` matches the Durable Object
+hibernation auto-response (`{"t":"pong"}`) so idle connections do not wake the
+Hub.
 
-Event types: `session.message`, `run.started`, `run.delta`, `run.tool`,
+Bot DOs push persisted events to the Hub with RPC batches from a durable
+outbox (`hub_forward_seq`) while watched; no outgoing WebSocket is held. The Hub
+buffers live pushes per bot while that bot's catch-up is in flight, then
+delivers in sequence order, so there is no replay/live gap. A slow or failing
+bot's catch-up is bounded and isolated; its pusher retries independently. The
+Hub's `app.state` is resent after every reconnect, and `machine.status` is sent
+once per connection (not fanned out through every Bot DO). Bots created while a
+connection is open start forwarding immediately; deleted bots stop and emit
+`bot.deleted`. Device revocation closes both the Hub stream and legacy streams
+by attachment device id.
+
+The legacy `GET /api/bots/:botId/events?after=<lastSeq>` endpoint on each Bot DO
+is **deprecated** and kept temporarily for already-open tabs and older clients
+during rollout; remove it once clients have upgraded. It still replays events
+after `after`, streams new ones and returns `{ "events": [...] }` without an
+upgrade header, but it no longer receives `machine.status` (there is no per-bot
+fan-out). Shared types live in `packages/protocol/src/api.ts` so the web app can
+import them without Worker code.
+
+Bot event types: `session.message`, `run.started`, `run.delta`, `run.tool`,
 `run.paused`, `run.resumed`, `run.finished`, `run.blocked`,
-`connection.status`, `machine.status`, `memory.changed`, `routine.changed`,
-and `routine.fired`. `machine.status` fans out the Hub's live computer
-presence (authenticated socket, close, or heartbeat expiry) as an ephemeral
-signal without storing a row or advancing the seq cursor; open Computers views
-reload `/api/machines` as the authority. History returns the same memory
-receipts in `memoryReceipts`. Frequent deltas are combined, a run's delta rows are
-removed once its final message is stored, and opening the stream flushes what
-is buffered so a reconnect still sees the text so far. The shared types live in
-`packages/protocol/src/api.ts` so the web app can import them without Worker
-code. A failed or stopped run stores a short `outcome` on the user message
+`connection.status`, `memory.changed`, `routine.changed`, and `routine.fired`.
+History returns the same memory receipts in `memoryReceipts`. Frequent deltas
+are combined, a run's delta rows are removed once its final message is stored,
+and opening a stream flushes what is buffered so a reconnect still sees the text
+so far. A failed or stopped run stores a short `outcome` on the user message
 instead of inventing assistant prose.
 
 ## Bot DO loop

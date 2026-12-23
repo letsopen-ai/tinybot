@@ -497,6 +497,8 @@ export class BotDO extends DurableObject<Env> {
   #sendLock: Promise<void> = Promise.resolve();
   readonly #sessionPromises = new Map<string, Promise<PiSession>>();
   #approvalReconcileTimer: ReturnType<typeof setTimeout> | null = null;
+  #hubFlush: Promise<void> | null = null;
+  #hubPendingEvents: ApiEvent[] = [];
 
   readonly pi: PiHarness;
   readonly lifecycle: Lifecycle<Env>;
@@ -1568,16 +1570,23 @@ export class BotDO extends DurableObject<Env> {
       .toArray()[0]!.id;
     const event = { seq, botId: this.botId, at, type, ...data } as unknown as ApiEvent;
     this.#broadcast(event);
+    if (this.#getKv("app_watch") === "1") {
+      this.#hubPendingEvents.push(event);
+      this.#scheduleHubFlush();
+    }
     return event;
   }
 
   #listEventRows(after: number): ApiEvent[] {
     return this.ctx.storage.sql
-      .exec<EventRow>("SELECT seq, data_json FROM bot_events WHERE seq > ? ORDER BY seq ASC", after)
+      .exec<EventRow & { created_at: number }>(
+        "SELECT seq, data_json, created_at FROM bot_events WHERE seq > ? ORDER BY seq ASC",
+        after,
+      )
       .toArray()
       .map((row) => {
         const data = JSON.parse(row.data_json) as Record<string, unknown>;
-        return { seq: row.seq, botId: this.botId, ...data } as unknown as ApiEvent;
+        return { seq: row.seq, botId: this.botId, at: row.created_at, ...data } as unknown as ApiEvent;
       });
   }
 
@@ -1589,14 +1598,141 @@ export class BotDO extends DurableObject<Env> {
 
   #broadcast(event: ApiEvent): void {
     for (const socket of this.ctx.getWebSockets()) {
-      const attachment = socket.deserializeAttachment() as { lastSeq?: number } | null;
+      const attachment = socket.deserializeAttachment() as {
+        lastSeq?: number;
+        deviceId?: string | null;
+      } | null;
       const lastSeq = attachment?.lastSeq ?? 0;
       if (event.seq <= lastSeq) continue;
       try {
         socket.send(JSON.stringify(event));
-        socket.serializeAttachment({ lastSeq: event.seq });
+        socket.serializeAttachment({ ...attachment, lastSeq: event.seq });
       } catch {
         // A closed socket is dropped by the runtime.
+      }
+    }
+  }
+
+  /**
+   * Enable or disable live forwarding to the Hub for app-wide streams.
+   * Durable so a Bot DO restart keeps forwarding while a Hub stream exists.
+   */
+  async setAppWatch(enabled: boolean): Promise<void> {
+    await this.#ensureReady();
+    this.#setKv("app_watch", enabled ? "1" : "0");
+    if (enabled) this.#scheduleHubFlush();
+  }
+
+  /**
+   * Hub catch-up for one app connection. Enabling the watch and reading the
+   * rows happens synchronously, so an event appended after this snapshot is
+   * forwarded to the Hub live without a replay/live gap.
+   */
+  async watchEventsAfter(after: number): Promise<ApiEvent[]> {
+    await this.#ensureReady();
+    if (this.#getKv("test_app_watch_fail") === "1") {
+      throw new Error("forced app watch failure");
+    }
+    const wasWatching = this.#getKv("app_watch") === "1";
+    this.#setKv("app_watch", "1");
+    if (!wasWatching) {
+      this.#hubPendingEvents = [];
+      const row = this.ctx.storage.sql
+        .exec<{ seq: number | null }>("SELECT MAX(seq) AS seq FROM bot_events")
+        .toArray()[0];
+      this.#setKv("hub_forward_seq", String(typeof row?.seq === "number" ? row.seq : 0));
+    }
+    const events = this.#listEventRows(Math.max(0, Math.floor(after)));
+    const delay = Number(this.#getKv("test_app_watch_delay_ms") ?? "0");
+    if (Number.isFinite(delay) && delay > 0) {
+      // Test hook: lets a live event race the catch-up response.
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+    this.#scheduleHubFlush();
+    return events;
+  }
+
+  setAppWatchDelayForTests(ms: number | null): void {
+    if (ms === null) this.#deleteKv("test_app_watch_delay_ms");
+    else this.#setKv("test_app_watch_delay_ms", String(Math.max(0, Math.floor(ms))));
+  }
+
+  failAppWatchForTests(fail: boolean): void {
+    if (fail) this.#setKv("test_app_watch_fail", "1");
+    else this.#deleteKv("test_app_watch_fail");
+  }
+
+  #scheduleHubFlush(): void {
+    if (this.#hubFlush) return;
+    if (this.#getKv("app_watch") !== "1") return;
+    const run = this.#flushHubEvents()
+      .catch(() => false)
+      .then((drained) => {
+        this.#hubFlush = null;
+        if (!drained || this.#getKv("app_watch") !== "1") return;
+        const lastSeq = Number(this.#getKv("hub_forward_seq") ?? "0") || 0;
+        const row = this.ctx.storage.sql
+          .exec<{ seq: number | null }>("SELECT MAX(seq) AS seq FROM bot_events")
+          .toArray()[0];
+        if (
+          this.#hubPendingEvents.length > 0 ||
+          (typeof row?.seq === "number" && row.seq > lastSeq)
+        ) {
+          this.#scheduleHubFlush();
+        }
+      });
+    this.#hubFlush = run;
+    this.ctx.waitUntil(run);
+  }
+
+  /**
+   * Push persisted events to the Hub in order. No outgoing socket is held;
+   * each flush is one RPC batch and only the durable sequence cursor advances
+   * after the Hub accepted the batch, so a failed push is retried from the
+   * same sequence and a Bot DO restart resumes from storage.
+   */
+  async #flushHubEvents(): Promise<boolean> {
+    const hub = this.env.HUB.get(this.env.HUB.idFromName("hub")) as unknown as {
+      publishBotEvents(input: { botId: string; events: ApiEvent[] }): Promise<void>;
+    };
+    let attempts = 0;
+    for (;;) {
+      if (this.#getKv("app_watch") !== "1") return false;
+      if (this.#hubPendingEvents.length === 0) {
+        // After a restart (or a failed push whose rows still exist) recover
+        // any persisted events after the durable Hub cursor. Live deltas stay
+        // in memory until delivered, so deleting a finished run's delta rows
+        // cannot race the forwarder.
+        const lastSeq = Number(this.#getKv("hub_forward_seq") ?? "0") || 0;
+        const rows = this.ctx.storage.sql
+          .exec<EventRow & { created_at: number }>(
+            "SELECT seq, data_json, created_at FROM bot_events WHERE seq > ? ORDER BY seq ASC LIMIT 200",
+            lastSeq,
+          )
+          .toArray();
+        if (rows.length === 0) return true;
+        for (const row of rows) {
+          const data = JSON.parse(row.data_json) as Record<string, unknown>;
+          this.#hubPendingEvents.push({
+            seq: row.seq,
+            botId: this.botId,
+            at: row.created_at,
+            ...data,
+          } as unknown as ApiEvent);
+        }
+      }
+      const batch = this.#hubPendingEvents.slice(0, 200);
+      try {
+        await hub.publishBotEvents({ botId: this.botId, events: batch });
+        attempts = 0;
+        this.#hubPendingEvents.splice(0, batch.length);
+        this.#setKv("hub_forward_seq", String(batch[batch.length - 1]!.seq));
+      } catch {
+        attempts += 1;
+        if (attempts > 5) return false;
+        // The run may be active, so a short backoff is cheaper than losing the
+        // final event; the next append or catch-up also retries the outbox.
+        await new Promise((resolve) => setTimeout(resolve, Math.min(4000, 200 * 2 ** attempts)));
       }
     }
   }
@@ -2427,40 +2563,6 @@ export class BotDO extends DurableObject<Env> {
   }): Promise<ApiMemoryReceipt> {
     await this.#ensureReady();
     return this.#emitMemoryChanged(input);
-  }
-
-  /**
-   * Live computer presence pushed by the Hub. This is an ephemeral signal:
-   * keep the stored seq cursor untouched (the event reuses the current max
-   * seq) and do not add a row to bot history. Open screens reload
-   * /api/machines as the authority.
-   */
-  async notifyMachineStatus(input: {
-    machineId: string;
-    online: boolean;
-    lastSeen: number | null;
-  }): Promise<void> {
-    await this.#ensureReady();
-    const row = this.ctx.storage.sql
-      .exec<{ seq: number | null }>("SELECT MAX(seq) AS seq FROM bot_events")
-      .toArray()[0];
-    const seq = typeof row?.seq === "number" ? row.seq : 0;
-    const event = {
-      seq,
-      botId: this.botId,
-      at: this.#now(),
-      type: "machine.status",
-      machineId: input.machineId,
-      online: input.online,
-      lastSeen: input.lastSeen,
-    } as unknown as ApiEvent;
-    for (const socket of this.ctx.getWebSockets()) {
-      try {
-        socket.send(JSON.stringify(event));
-      } catch {
-        // A closed socket is dropped by the runtime.
-      }
-    }
   }
 
   async #findDuplicateMemory(
@@ -5083,6 +5185,7 @@ export class BotDO extends DurableObject<Env> {
     return new Response("Not Found", { status: 404 });
   }
 
+  /** @deprecated Legacy per-bot stream; remove once clients use `/api/events`. */
   #openEvents(request: Request): Response {
     this.#flushAllDeltas();
     const url = new URL(request.url);
@@ -5106,7 +5209,7 @@ export class BotDO extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  /** Closes already-open browser event streams for a revoked device. */
+  /** Closes legacy per-bot event streams for a revoked device. */
   async closeEventStreamsForDevice(deviceId: string): Promise<number> {
     if (!deviceId) return 0;
     let closed = 0;
