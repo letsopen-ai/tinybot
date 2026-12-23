@@ -33,7 +33,6 @@ import {
   safeProviderErrorReason,
   safeProviderIdentifier,
   safeProviderRequestId,
-  safeProviderRetryMessage,
   type ProviderErrorEvent,
   type ProviderErrorReason,
 } from "./provider-errors";
@@ -373,24 +372,7 @@ function wrapProviderErrors(
                 state.lastReason = reason;
                 report(makeEvent(reason, parsed.status, parsed.code));
               }
-              const finalReason =
-                aborted
-                  ? "unknown"
-                  : state.lastResponseFailed && state.lastReason
-                    ? state.lastReason
-                    : reason;
-              outer.push({
-                ...event,
-                error: {
-                  ...event.error,
-                  errorMessage: aborted
-                    ? "Request was aborted"
-                    : safeProviderRetryMessage(
-                        safeProviderErrorReason(finalReason),
-                        parsed.status ?? state.status,
-                      ),
-                },
-              });
+              outer.push(event);
               continue;
             }
             outer.push(event);
@@ -413,11 +395,6 @@ function wrapProviderErrors(
             state.lastReason = reason;
             report(makeEvent(reason, parsed.status, parsed.code));
           }
-          const finalReason = aborted
-            ? "unknown"
-            : state.lastResponseFailed && state.lastReason
-              ? state.lastReason
-              : reason;
           outer.push({
             type: "error",
             reason: aborted ? "aborted" : "error",
@@ -436,12 +413,7 @@ function wrapProviderErrors(
                 cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
               },
               stopReason: aborted ? "aborted" : "error",
-              errorMessage: aborted
-                ? "Request was aborted"
-                : safeProviderRetryMessage(
-                    safeProviderErrorReason(finalReason),
-                    parsed.status ?? state.status,
-                  ),
+              errorMessage: raw || (aborted ? "Request was aborted" : "provider error"),
               timestamp: Date.now(),
             } as any,
           });

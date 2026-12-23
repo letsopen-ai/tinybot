@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
+import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import { createModelRuntime } from "../src/models/connections";
 import {
   classifyProviderError,
@@ -170,8 +172,9 @@ describe("provider error safety", () => {
     const serialized = JSON.stringify(events);
     for (const leaked of [...leakedText, "Bad Code / spaces"]) {
       expect(serialized).not.toContain(leaked);
-      expect(result.errorMessage ?? "").not.toContain(leaked);
     }
+    // The original upstream text stays inside the run so pi can classify it.
+    expect(result.errorMessage).toContain("Bad Code / spaces");
     const copy = providerFailureText("", event);
     expect(copy).toBe("The model connection rejected the key.");
     for (const leaked of leakedText) expect(copy).not.toContain(leaked);
@@ -205,6 +208,100 @@ describe("provider error safety", () => {
     expect(providerFailureText("", events[0])).toBe(
       "The model connection could not be reached.",
     );
+  });
+
+  it("preserves context-overflow error text inside the run for 400 and 413", async () => {
+    for (const [status, payload, marker] of [
+      [
+        400,
+        { error: { message: "prompt is too long: 250000 tokens > 200000 maximum" } },
+        "prompt is too long",
+      ],
+      [
+        413,
+        { error: { message: "Request exceeds the maximum size", type: "request_too_large" } },
+        "request_too_large",
+      ],
+    ] as const) {
+      const checked = await customChecked();
+      expect(checked.ok).toBe(true);
+      if (!checked.ok) return;
+      const events: ProviderErrorEvent[] = [];
+      const fetchImpl = (async () =>
+        Response.json(payload, {
+          status,
+          headers: { "content-type": "application/json" },
+        })) as typeof fetch;
+      const runtime = createModelRuntime(
+        checked.connection,
+        { CUSTOM_API_KEY: "test-key" },
+        { onProviderError: (event) => events.push(event) },
+      );
+      const model = runtime.models.getModel("custom", "test-model")!;
+      const result = await runtime.models
+        .streamSimple(
+          model,
+          { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
+          { fetch: fetchImpl },
+        )
+        .result();
+      expect(result.stopReason).toBe("error");
+      expect(result.errorMessage).toContain(marker);
+      expect(isContextOverflow(result)).toBe(true);
+      expect(events).toHaveLength(1);
+      expect(events[0]?.reason).toBe("context_overflow");
+      expect(providerFailureText("", events[0])).toContain("too long");
+    }
+  });
+
+  it("preserves retryable mid-stream error text after HTTP 200", async () => {
+    const cases: Array<[string, string, boolean?]> = [
+      ["overloaded_error", "provider_error", true],
+      ["service temporarily unavailable", "provider_error", true],
+      ["server_error", "provider_error", true],
+      ["connection closed", "network", true],
+      ["stream ended before message_stop", "stream_incomplete", true],
+      ["529 overloaded_error", "provider_error", true],
+      ["rate limit", "rate_limit", true],
+      ["529", "provider_error", false],
+    ];
+    for (const [message, expectedReason, retryable = true] of cases) {
+      const checked = await customChecked();
+      expect(checked.ok).toBe(true);
+      if (!checked.ok) return;
+      const events: ProviderErrorEvent[] = [];
+      const fetchImpl = (async () => {
+        const chunk = {
+          id: "chatcmpl-test",
+          object: "chat.completion.chunk",
+          created: 1,
+          model: "test-model",
+          choices: [{ index: 0, delta: {}, finish_reason: message }],
+        };
+        return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      }) as typeof fetch;
+      const runtime = createModelRuntime(
+        checked.connection,
+        { CUSTOM_API_KEY: "test-key" },
+        { onProviderError: (event) => events.push(event) },
+      );
+      const model = runtime.models.getModel("custom", "test-model")!;
+      const result = await runtime.models
+        .streamSimple(
+          model,
+          { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
+          { fetch: fetchImpl },
+        )
+        .result();
+      expect(result.stopReason).toBe("error");
+      expect(result.errorMessage).toBe(`Provider finish_reason: ${message}`);
+      expect(isRetryableAssistantError(result)).toBe(retryable);
+      expect(events).toHaveLength(1);
+      expect(events[0]?.reason).toBe(expectedReason);
+    }
   });
 
   it("does not log aborted requests as provider failures", async () => {
@@ -244,6 +341,9 @@ describe("provider error safety", () => {
     );
     expect(providerFailureText("database connection failed while saving memory")).toBe(
       "The model could not complete the reply.",
+    );
+    expect(providerFailureText("400: Prompt is too long: 250000 tokens > 200000 maximum")).toBe(
+      "That conversation is too long for this model now. Start a new chat or let me trim it.",
     );
     expect(
       providerFailureText("", {

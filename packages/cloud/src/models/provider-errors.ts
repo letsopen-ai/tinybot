@@ -18,6 +18,7 @@ export type ProviderErrorReason =
   | "timeout"
   | "network"
   | "finish_error"
+  | "context_overflow"
   | "refresh_expired"
   | "refresh_failed"
   | "unknown";
@@ -34,6 +35,7 @@ const PROVIDER_ERROR_REASONS: readonly ProviderErrorReason[] = [
   "timeout",
   "network",
   "finish_error",
+  "context_overflow",
   "refresh_expired",
   "refresh_failed",
   "unknown",
@@ -207,20 +209,42 @@ export function classifyProviderError(
   if (status === 404 || /model_not_found|unknown_model|no_such_model/.test(text)) {
     return "model_not_found";
   }
-  if (status === 429 || /rate[_-]?limit|too_many_requests|quota/.test(text)) {
+  if (
+    status === 429 ||
+    /rate[\s_-]?limit|too_many_requests|too many requests|quota/.test(text)
+  ) {
     return "rate_limit";
   }
+  if (
+    status === 413 ||
+    /prompt (?:is )?too long|prompt too long|prompt exceeds max length|request_too_large|decoded body exceeds \d+ bytes|input is too long for requested model|exceeds (?:the )?context window|exceeds (?:the )?(?:model'?s )?maximum context length|maximum context length is \d+ tokens|context[_ ]length[_ ]exceeded|context window exceeded|context window exceeds limit|maximum allowed input length|maximum prompt length is \d+|input token count.*exceeds the maximum|input \(\d+ tokens\) is longer than the model'?s context length|exceeded model token limit|model_context_window_exceeded|prompt has [\d,]+ tokens?, but the configured context size|prompt too long; exceeded|too many tokens|token limit exceeded|reduce the length of the messages|exceeds the limit of \d+|exceeds the available context size|greater than the context length|range of input length should be|too large for model with \d+ maximum context length/.test(
+      text,
+    )
+  ) {
+    return "context_overflow";
+  }
   if (status === 400 || status === 422) return "request_rejected";
-  if (status !== null && status >= 500) return "provider_error";
+  if (
+    (status !== null && status >= 500) ||
+    /overloaded|overloaded_error|server_busy|service.?temporarily.?unavailable|service unavailable|provider.?is.?temporarily.?unavailable|server.?error|internal.?error|provider.?returned.?error|unable to complete this request|\b529\b/.test(
+      text,
+    )
+  ) {
+    return "provider_error";
+  }
   if (/timeout|timed out|timed_out|deadline|econnreset|etimedout/.test(text)) return "timeout";
   if (
-    /network|fetch failed|fetch_failed|connection error|connection refused|connection reset|econnrefused|enotfound|eai_again|socket hang up|other side closed/.test(
+    /network|fetch failed|fetch_failed|connection closed|connection error|connection refused|connection reset|econnrefused|enotfound|eai_again|socket hang up|other side closed/.test(
       text,
     )
   ) {
     return "network";
   }
-  if (/stream ended without|ended without|stream disconnected|cut short/.test(text)) {
+  if (
+    /stream ended without|ended without|stream disconnected|stream ended before|stream ended before message_stop|stream ended before a terminal response event|cut short/.test(
+      text,
+    )
+  ) {
     return "stream_incomplete";
   }
   if (/empty response|without any output|empty completion/.test(text)) return "empty_reply";
@@ -228,43 +252,6 @@ export function classifyProviderError(
   return "unknown";
 }
 
-
-/** Fixed safe retry-facing message; keeps pi's retry patterns working without raw text. */
-export function safeProviderRetryMessage(
-  reason: ProviderErrorReason,
-  status: number | null,
-): string {
-  switch (reason) {
-    case "auth":
-      return "401 unauthorized";
-    case "usage_limit":
-      return "usage limit";
-    case "rate_limit":
-      return "429 rate limit";
-    case "model_not_found":
-      return "404 model not found";
-    case "request_rejected":
-      return "400 bad request";
-    case "provider_error":
-      return `${status ?? 500} provider error`;
-    case "timeout":
-      return "timeout";
-    case "network":
-      return "network error";
-    case "stream_incomplete":
-      return "stream ended without finish";
-    case "empty_reply":
-      return "returned an empty response";
-    case "finish_error":
-      return "provider finish_reason: error";
-    case "refresh_expired":
-      return "Your ChatGPT connection expired. Reconnect ChatGPT in Settings → Model, then send again.";
-    case "refresh_failed":
-      return "Could not refresh ChatGPT sign-in. Try again.";
-    default:
-      return "provider error";
-  }
-}
 
 /** Human label for common providers. */
 export function providerLabel(provider: string | undefined): string {
@@ -349,6 +336,15 @@ export function providerFailureText(
     /rate[_-]?limit|too_many_requests|quota/.test(code ?? "")
   ) {
     return "The model provider rate-limited the request.";
+  }
+  if (
+    reason === "context_overflow" ||
+    (!hasStructured &&
+      /prompt (?:is )?too long|prompt too long|request_too_large|exceeds (?:the )?context window|maximum context length|maximum prompt length is \d+|reduce the length of the messages|range of input length should be|too large for model with \d+ maximum context length|too many tokens|token limit exceeded/i.test(
+        rawText,
+      ))
+  ) {
+    return "That conversation is too long for this model now. Start a new chat or let me trim it.";
   }
   if (status === 400 || status === 422 || reason === "request_rejected") {
     if (/model/.test(code ?? "") && /not|unknown|unsupported|invalid/.test(code ?? "")) {
