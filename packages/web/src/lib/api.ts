@@ -1005,18 +1005,18 @@ export function accessHint(botAccess: string[] | null): string {
 const STATUS_TEXT: Record<CloudConnectionId, Record<string, string>> = {
   gateway: {
     off: "Not configured",
-    keys: "Stored provider keys",
+    keys: "Key saved",
     credits: "Cloudflare credits",
   },
   chatgpt: {
     off: "Not connected",
     connected: "Connected",
-    expired: "Expired · Reconnect needed",
+    expired: "Expired · Reconnect",
   },
   custom: {
     off: "Not configured",
     settings: "Key missing",
-    stored: "Key stored",
+    stored: "Key saved",
     unreachable: "Endpoint unreachable",
     rejected: "Key rejected",
   },
@@ -1040,10 +1040,10 @@ const API_STATUS_TEXT: Record<string, string> = {
   not_configured: "Not configured",
   ready: "Ready",
   connected: "Connected",
-  expired: "Expired · Reconnect needed",
+  expired: "Expired · Reconnect",
   disconnected: "Not connected",
   key_missing: "Key missing",
-  key_stored: "Key stored",
+  key_stored: "Key saved",
   unreachable: "Endpoint unreachable",
   key_rejected: "Key rejected",
 };

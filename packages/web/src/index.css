@@ -88,8 +88,11 @@ input:focus-visible {
   outline: 3px solid var(--ink);
   outline-offset: 3px;
 }
-button:hover:not(:disabled) {
-  filter: brightness(0.94);
+/* Hover only where a pointer can hover; on touch it sticks to the last tap. */
+@media (hover: hover) {
+  button:hover:not(:disabled) {
+    filter: brightness(0.94);
+  }
 }
 svg {
   flex: none;
@@ -4913,9 +4916,11 @@ ol.mdList {
   font-weight: 750;
   color: var(--secondary);
 }
-.appSettingsNav:hover {
-  background: #eef2f5;
-  color: var(--ink);
+@media (hover: hover) {
+  .appSettingsNav:hover {
+    background: #eef2f5;
+    color: var(--ink);
+  }
 }
 .appSettingsNav img {
   width: 26px;
@@ -5403,8 +5408,10 @@ ol.mdList {
   gap: 13px;
   text-align: left;
 }
-.appSettingsProvider:hover {
-  background: var(--frost);
+@media (hover: hover) {
+  .appSettingsProvider:hover {
+    background: var(--frost);
+  }
 }
 .appSettingsProvider .grow {
   display: grid;

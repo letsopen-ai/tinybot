@@ -3,6 +3,7 @@ import { useAppState, useAppStore } from "@/lib/AppContext";
 import { CLOUD_CONNECTION_IDS, type AppSettingsPage, type Bot, type BotSettingsPage } from "@/lib/api";
 import { getActiveBot } from "@/lib/store";
 import { avatarForTheme, getBotTheme, onAccentForTheme } from "@/lib/theme";
+import { notificationPermission } from "@/lib/push";
 import { cn } from "@/lib/utils";
 import { botStatus } from "./BotBits";
 import { ChromeIcon } from "./Art";
@@ -128,16 +129,31 @@ export function MobileSettingsHub({ scope = "app" }: { scope?: "bot" | "app" }) 
 
   const connections = CLOUD_CONNECTION_IDS.map((id) => state.cloud[id].state);
   const connected = connections.filter((s) => ["connected", "keys", "credits", "stored"].includes(s));
-  const needsReconnect = connections.filter((s) => s === "expired" || s === "rejected");
+  const attention = connections.filter((s) => ["expired", "rejected", "unreachable"].includes(s));
+  const { push, usage } = state;
+  const limit = usage?.settings.dailyLimit;
+  // Hints only use state that is already loaded; unloaded data shows no hint.
   const hints: Partial<Record<AppSettingsPage, string>> = {
     providers: [
       connected.length ? `${connected.length} connected` : null,
-      needsReconnect.length ? `${needsReconnect.length} needs reconnect` : null,
+      attention.length ? `${attention.length} ${attention.length === 1 ? "needs" : "need"} attention` : null,
     ]
       .filter(Boolean)
       .join(" · "),
-    connectors: state.connectors ? `${state.connectors.length} ready` : undefined,
+    connectors: state.connectors
+      ? state.connectors.length
+        ? `${state.connectors.filter((connector) => connector.status === "ready").length} ready`
+        : "None yet"
+      : undefined,
     computers: `${state.machines.filter((machine) => machine.online).length} online`,
+    notifications:
+      push?.available && push.deviceSubscribed && notificationPermission() === "granted"
+        ? "On"
+        : undefined,
+    usage:
+      usage && limit
+        ? `Today ${Math.round(((limit.kind === "tokens" ? usage.today.totalTokens : usage.today.costUsd) / limit.amount) * 100)}%`
+        : undefined,
   };
 
   return (

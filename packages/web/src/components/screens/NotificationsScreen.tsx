@@ -32,8 +32,8 @@ function statusText(input: {
   }
   if (!input.available) {
     return {
-      title: "Not configured on this server",
-      detail: "The Hub could not create its notification key.",
+      title: "Notifications are off on this Hub",
+      detail: "This Hub can't send alerts right now.",
     };
   }
   if (input.permission === "denied") {

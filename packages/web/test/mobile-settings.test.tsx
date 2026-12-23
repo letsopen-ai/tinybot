@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "../src/App";
+import { AppStoreContext } from "../src/lib/AppContext";
+import { MobileSettingsHub } from "../src/components/MobileSettings";
+import type { AppState } from "../src/lib/api";
 import { createAppStore, type AppStore } from "../src/lib/store";
 import { CURRENT_TIMING_LARGE } from "./test-helpers";
 
@@ -144,6 +147,52 @@ describe("mobile Settings screen", () => {
     expect(await screen.findByRole("dialog", { name: "Computers" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Back" }));
     expect(await screen.findByRole("dialog", { name: "Settings" })).toBeTruthy();
+  });
+});
+
+describe("mobile Settings row hints", () => {
+  function renderHub(patch: (state: AppState) => Partial<AppState>) {
+    const real = createAppStore({ timing: CURRENT_TIMING_LARGE });
+    stores.push(real);
+    const snapshot = { ...real.getState(), ...patch(real.getState()) };
+    render(
+      <AppStoreContext.Provider value={{ ...real, getState: () => snapshot }}>
+        <MobileSettingsHub />
+      </AppStoreContext.Provider>,
+    );
+    return screen.getByRole("button", { name: /^Connectors/ });
+  }
+  const connector = (id: string, status: "ready" | "error" | "untested") =>
+    ({ id, name: id, status }) as unknown as NonNullable<AppState["connectors"]>[number];
+
+  it("counts only ready connectors", () => {
+    const row = renderHub(() => ({
+      connectors: [connector("a", "ready"), connector("b", "error"), connector("c", "untested")],
+    }));
+    expect(row.textContent).toContain("1 ready");
+  });
+
+  it("says None yet only for a loaded, empty connector list", () => {
+    expect(renderHub(() => ({ connectors: [] })).textContent).toContain("None yet");
+  });
+
+  it("shows no connector hint while connectors have not loaded", () => {
+    expect(renderHub(() => ({ connectors: undefined })).textContent).toBe("Connectors");
+  });
+
+  it("counts expired, rejected and unreachable providers as needing attention", () => {
+    renderHub((state) => ({
+      cloud: {
+        ...state.cloud,
+        chatgpt: { ...state.cloud.chatgpt, state: "expired" },
+        custom: { ...state.cloud.custom, state: "rejected" },
+        opencode: { ...state.cloud.opencode, state: "unreachable" },
+        openrouter: { ...state.cloud.openrouter, state: "off" },
+      },
+    }));
+    expect(screen.getByRole("button", { name: /^AI providers/ }).textContent).toContain(
+      "3 need attention",
+    );
   });
 });
 
