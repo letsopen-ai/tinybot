@@ -104,7 +104,7 @@ describe("mobile Settings screen", () => {
     await jumpTo(user, /^Settings/);
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
     const tabs = within(dialog).getAllByRole("tab");
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["This bot", "Tinybots"]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["This bot", "All bots"]);
     expect(tabs[1]?.getAttribute("aria-selected")).toBe("true");
     for (const label of ["Connections", "Personal & security", "Shared data & usage"]) {
       expect(within(dialog).getByText(label)).toBeTruthy();
@@ -193,6 +193,28 @@ describe("mobile Settings row hints", () => {
     expect(screen.getByRole("button", { name: /^AI providers/ }).textContent).toContain(
       "3 need attention",
     );
+  });
+});
+
+describe("mobile Settings All bots tab", () => {
+  it.each([
+    [3, 3, null],
+    [5, 5, null],
+    [8, 4, "+4"],
+  ])("with %i bots shows %i faces and chip %s", (count, faces, chip) => {
+    const real = createAppStore({ timing: CURRENT_TIMING_LARGE });
+    stores.push(real);
+    const base = real.getState();
+    const bots = Array.from({ length: count }, (_, i) => ({ ...base.bots[0]!, id: i ? `b${i}` : base.bots[0]!.id }));
+    const snapshot = { ...base, bots };
+    render(
+      <AppStoreContext.Provider value={{ ...real, getState: () => snapshot }}>
+        <MobileSettingsHub />
+      </AppStoreContext.Provider>,
+    );
+    const tab = screen.getByRole("tab", { name: "All bots" });
+    expect(tab.querySelectorAll(".mScopeFaces img")).toHaveLength(faces);
+    expect(tab.querySelector(".mScopeFaces i")?.textContent ?? null).toBe(chip);
   });
 });
 
