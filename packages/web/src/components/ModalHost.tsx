@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import type { AppState, Screen } from "@/lib/api";
 import { getBot } from "@/lib/store";
@@ -24,7 +25,8 @@ import { Icon } from "./Icon";
 import { BotsPanel } from "./BotsPanel";
 import { AppSettingsPageBody, AppSettingsPanel, appSettingsItem } from "./AppSettingsPanel";
 import { MobileBotsPanel, MobileSettingsHub } from "./MobileSettings";
-import { ChromeIcon } from "./Art";
+import { ChromeIcon, DeckIcon } from "./Art";
+import { DeckScreen } from "./DeckScreen";
 import { MOBILE_QUERY, useMediaQuery } from "@/lib/useMediaQuery";
 import { cn } from "@/lib/utils";
 
@@ -73,6 +75,8 @@ function titleForScreen(screen: Screen, state: AppState): string {
       return screen.routineId ? "Edit routine" : "New routine";
     case "usage":
       return "Usage";
+    case "deck":
+      return "Deck";
     default:
       return "tinybots";
   }
@@ -83,6 +87,7 @@ function mobileBodyForScreen(screen: Screen) {
   if (screen.name === "bots" && "view" in screen) {
     return <MobileBotsPanel view={screen.view} botId={screen.botId} page={screen.page} />;
   }
+  if (screen.name === "deck") return <DeckScreen />;
   if (screen.name === "appSettings") {
     return screen.hub ? (
       <MobileSettingsHub />
@@ -146,7 +151,11 @@ function bodyForScreen(screen: Screen) {
 
 /** Screens that own the full-screen mobile chrome (hubs and pages, not sheets). */
 function isFullScreenRoot(screen: Screen): boolean {
-  return screen.name === "appSettings" || (screen.name === "bots" && "view" in screen);
+  return (
+    screen.name === "appSettings" ||
+    screen.name === "deck" ||
+    (screen.name === "bots" && "view" in screen)
+  );
 }
 
 export function ModalHost() {
@@ -154,18 +163,27 @@ export function ModalHost() {
   const store = useAppStore();
   const isMobile = useMediaQuery(MOBILE_QUERY);
   const screen = state.modalStack.at(-1);
-  if (!screen) return null;
+  const deckOnDesktop = !isMobile && screen?.name === "deck";
+
+  // Deck is a mobile surface. If the viewport widens past the breakpoint while
+  // it is open, drop it instead of leaving an empty modal.
+  useEffect(() => {
+    if (deckOnDesktop) store.closeModal();
+  }, [deckOnDesktop, store]);
+
+  if (!screen || deckOnDesktop) return null;
   const showBack = state.modalStack.length > 1;
   const isCloudDetail =
     screen.name === "cloud" || screen.name === "chatgptSignIn" || screen.name === "customReplace";
   const isLineup = screen.name === "createBot";
-  const isSettingsPanel = isFullScreenRoot(screen);
+  const isSettingsPanel =
+    screen.name === "appSettings" || (screen.name === "bots" && "view" in screen);
 
   // Once a full-screen hub/page is in the stack on mobile, everything above it
   // (machine detail, connector detail, provider forms...) keeps the same
   // full-screen chrome so it does not flip back to a sheet mid-flow.
   const isMobileFull = isMobile && state.modalStack.some(isFullScreenRoot);
-  const useMobileBody = isMobile && isSettingsPanel;
+  const useMobileBody = isMobile && isFullScreenRoot(screen);
   const isHub =
     screen.name === "appSettings"
       ? Boolean(screen.hub)
@@ -194,6 +212,7 @@ export function ModalHost() {
           >
             <Icon name="back" size={19} />
           </button>
+          {screen.name === "deck" ? <DeckIcon size={34} /> : null}
           {isHub ? (
             <ChromeIcon name={screen.name === "bots" ? "bots" : "settings"} size={34} />
           ) : null}

@@ -1,7 +1,8 @@
 import { useRef } from "react";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import { getActiveBot } from "@/lib/store";
-import { ChromeIcon, type ChromeIconName } from "./Art";
+import { ChromeIcon, DeckIcon, type ChromeIconName } from "./Art";
+import { cn } from "@/lib/utils";
 import { Icon } from "./Icon";
 import { Sheet } from "./ui/sheet";
 
@@ -31,11 +32,18 @@ export function JumpToSheet({
 
   const rows: ReadonlyArray<{
     key: string;
-    icon: ChromeIconName;
+    icon: ChromeIconName | "deck";
     title: string;
     hint?: string;
     action: () => void;
   }> = [
+    {
+      key: "deck",
+      icon: "deck",
+      title: "Deck",
+      hint: `${bot.name}’s home`,
+      action: () => store.openRoot({ name: "deck" }),
+    },
     {
       key: "bots",
       icon: "bots",
@@ -105,10 +113,14 @@ export function JumpToSheet({
           <button
             key={row.key}
             type="button"
-            className="mh-sheet-row"
+            className={cn("mh-sheet-row", row.key === "deck" && "is-hot")}
             onClick={() => go(row.action)}
           >
-            <ChromeIcon name={row.icon} size={40} />
+            {row.icon === "deck" ? (
+              <DeckIcon size={40} />
+            ) : (
+              <ChromeIcon name={row.icon} size={40} />
+            )}
             <span className="grow">
               <b>{row.title}</b>
               {row.hint ? <small>{row.hint}</small> : null}

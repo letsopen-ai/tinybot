@@ -12,7 +12,7 @@ export const BOT_TILE: Record<Bot["theme"], string> = {
   blossom: "#FFD1E4",
 };
 
-function botArt(bot: Bot): { src: string; cutout: boolean } {
+export function botArt(bot: Bot): { src: string; cutout: boolean } {
   if (bot.theme === "blossom") return { src: "/assets/poses/blossom-solo.webp", cutout: true };
   if (bot.theme === "obsidian") return { src: "/assets/poses/obsidian-solo.webp", cutout: true };
   return { src: avatarForTheme(bot.theme), cutout: false };
