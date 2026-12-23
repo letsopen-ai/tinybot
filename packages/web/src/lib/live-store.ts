@@ -272,7 +272,16 @@ function mapApiBot(
         ? (bot.themeColor as ThemeId)
         : "mint-deep";
   const model = apiToUiConnection(bot.modelConnectionId);
-  const activeRun = bot.activeRun === undefined ? existing?.run ?? null : bot.activeRun ? mapApiRun(bot.activeRun, existing?.run) : null;
+  const activeRun =
+    bot.activeRuns !== undefined
+      ? bot.activeRuns[0]
+        ? mapApiRun(bot.activeRuns[0])
+        : null
+      : bot.activeRun === undefined
+        ? existing?.run ?? null
+        : bot.activeRun
+          ? mapApiRun(bot.activeRun, existing?.run)
+          : null;
   return {
     id: bot.id,
     name: bot.name,
@@ -326,7 +335,40 @@ function mapApiSession(session: ApiSession, draft: string, existing?: Session): 
     ...(existing?.streamRunId !== undefined ? { streamRunId: existing.streamRunId } : {}),
     loaded: existing?.loaded ?? false,
     sending: existing?.sending ?? false,
+    run: null,
   };
+}
+
+/** Keep the legacy bot-level mirror for card badges while chats own their runs. */
+function syncBotRun(draft: AppState, botId: string): void {
+  const bot = draft.bots.find((candidate) => candidate.id === botId);
+  if (!bot) return;
+  const runs: TaskRun[] = [];
+  for (const session of draft.sessions) {
+    if (session.botId === botId && session.run) runs.push(session.run);
+  }
+  if (runs.length === 0) {
+    bot.run = null;
+    return;
+  }
+  runs.sort((a, b) => b.startedAt - a.startedAt);
+  bot.run = runs[0]!;
+}
+
+/** Apply every active run from a bot detail response to its own chat. */
+function applyActiveRunsToDraft(
+  draft: AppState,
+  botId: string,
+  activeRuns: ApiRun[],
+): void {
+  for (const run of activeRuns) {
+    const sessionId = run.sourceSessionId ?? run.sessionId;
+    const session = draft.sessions.find(
+      (candidate) => candidate.id === sessionId && candidate.botId === botId,
+    );
+    if (session) session.run = mapApiRun(run, session.run);
+  }
+  syncBotRun(draft, botId);
 }
 
 function mapApiMemory(memory: ApiMemory): MemoryItem {
@@ -917,6 +959,7 @@ export function createLiveStore(
         memoryReceipts: [],
         taskReceipts: [],
         loaded: false,
+        run: null,
       };
       draft.sessions.push(session);
     } else if (title && session.title === "New chat") {
@@ -925,6 +968,31 @@ export function createLiveStore(
       session.title = title;
     }
     return session;
+  }
+
+  /**
+   * Resolve a run action target. New callers pass the chat's session id;
+   * legacy callers pass a bot id and get that bot's open or active chat.
+   */
+  function runSessionForTarget(draft: AppState, target?: string): Session | undefined {
+    if (target) {
+      const direct = draft.sessions.find((candidate) => candidate.id === target);
+      if (direct) return direct;
+    }
+    const botId = target ?? draft.activeBotId;
+    const bot = draft.bots.find((candidate) => candidate.id === botId);
+    if (!bot) return undefined;
+    const sessions = draft.sessions.filter((candidate) => candidate.botId === bot.id);
+    const open = sessions.find(
+      (candidate) => candidate.id === draft.openSessionByBot[bot.id],
+    );
+    if (open?.run) return open;
+    const running = sessions.filter((candidate) => candidate.run);
+    if (running.length > 0) {
+      running.sort((a, b) => (b.run?.startedAt ?? 0) - (a.run?.startedAt ?? 0));
+      return running[0];
+    }
+    return open;
   }
 
   function applyHistoryToDraft(
@@ -969,6 +1037,7 @@ export function createLiveStore(
     const activeRun = history.activeRun;
     if (activeRun && activeRun.sourceSessionId === session.id) {
       session.streamRunId = activeRun.id;
+      session.run = mapApiRun(activeRun, session.run);
       if (activeRun.streamText !== undefined) {
         session.streamText = activeRun.streamText;
       } else if (existingStreamRunId !== activeRun.id) {
@@ -979,11 +1048,9 @@ export function createLiveStore(
       delete session.streamText;
       delete session.streamRunId;
       delete session.liveImages;
+      session.run = null;
     }
-    const bot = draft.bots.find((candidate) => candidate.id === botId);
-    if (bot) {
-      bot.run = activeRun ? mapApiRun(activeRun, bot.run) : null;
-    }
+    syncBotRun(draft, botId);
   }
 
   function upsertRoutine(draft: AppState, routine: ApiRoutine): void {
@@ -1213,7 +1280,8 @@ export function createLiveStore(
             delete session.liveImages;
           }
           session.streamRunId = event.run.id;
-          if (bot) bot.run = mapApiRun(event.run, bot.run);
+          session.run = mapApiRun(event.run, session.run);
+          syncBotRun(draft, botId);
           break;
         }
         case "run.delta": {
@@ -1223,8 +1291,12 @@ export function createLiveStore(
             ? event.text
             : `${session.streamText ?? ""}${event.text}`;
           if (session.streamText === "") delete session.streamText;
-          if (bot?.run) {
-            bot.run = { ...bot.run, status: bot.run.paused ? "paused" : "running" };
+          if (session.run?.id === event.runId) {
+            session.run = {
+              ...session.run,
+              status: session.run.paused ? "paused" : "running",
+            };
+            syncBotRun(draft, botId);
           }
           break;
         }
@@ -1238,34 +1310,42 @@ export function createLiveStore(
           break;
         }
         case "run.tool": {
-          if (bot?.run) {
+          const session = ensureSession(draft, botId, event.sessionId);
+          if (session.run?.id === event.runId) {
             const base = event.machineName
               ? `${event.toolName} · ${event.machineName}`
               : event.toolName;
             const label = event.status === "started" ? base : `${base} (${event.status})`;
-            bot.run = { ...bot.run, currentTool: label, toolLabel: label };
+            session.run = { ...session.run, currentTool: label, toolLabel: label };
+            syncBotRun(draft, botId);
           }
           break;
         }
         case "run.paused": {
-          if (bot?.run && bot.run.id === event.runId) {
-            bot.run = { ...bot.run, paused: true, status: "paused", title: "Paused" };
+          const session = ensureSession(draft, botId, event.sessionId);
+          if (session.run?.id === event.runId) {
+            session.run = { ...session.run, paused: true, status: "paused", title: "Paused" };
+            syncBotRun(draft, botId);
           }
           break;
         }
         case "run.resumed": {
-          if (bot?.run && bot.run.id === event.runId) {
-            bot.run = { ...bot.run, paused: false, status: "running", title: "Working" };
+          const session = ensureSession(draft, botId, event.sessionId);
+          if (session.run?.id === event.runId) {
+            session.run = { ...session.run, paused: false, status: "running", title: "Working" };
+            syncBotRun(draft, botId);
           }
           break;
         }
         case "run.retrying": {
-          if (bot?.run && bot.run.id === event.runId) {
-            bot.run = {
-              ...bot.run,
+          const session = ensureSession(draft, botId, event.sessionId);
+          if (session.run?.id === event.runId) {
+            session.run = {
+              ...session.run,
               retrying: event.retrying,
-              title: event.retrying ? "Retrying…" : bot.run.paused ? "Paused" : "Working",
+              title: event.retrying ? "Retrying…" : session.run.paused ? "Paused" : "Working",
             };
+            syncBotRun(draft, botId);
           }
           break;
         }
@@ -1298,26 +1378,29 @@ export function createLiveStore(
               target.outcome = { status: event.status, text };
             }
           }
-          if (bot?.run && bot.run.id === event.runId) bot.run = null;
+          if (session.run?.id === event.runId) session.run = null;
+          syncBotRun(draft, botId);
           break;
         }
         case "run.blocked": {
           const session = ensureSession(draft, botId, event.sessionId);
           session.blocked = true;
           session.blockedResult = event.blocked;
-          if (event.blocked.reason === "bot_busy" && event.blocked.activeRun && bot) {
-            bot.run = mapApiRun(event.blocked.activeRun, bot.run);
+          if (event.blocked.reason === "bot_busy" && event.blocked.activeRun) {
+            session.run = mapApiRun(event.blocked.activeRun, session.run);
+            syncBotRun(draft, botId);
           }
           break;
         }
         case "approval.requested": {
           const session = ensureSession(draft, botId, event.sessionId);
           upsertApproval(session, event.approval);
-          if (bot?.run) {
-            bot.run = {
-              ...bot.run,
+          if (session.run?.id === event.runId) {
+            session.run = {
+              ...session.run,
               currentTool: `Approval: ${event.approval.connectorName} · ${event.approval.toolName}`,
             };
+            syncBotRun(draft, botId);
           }
           break;
         }
@@ -1329,11 +1412,12 @@ export function createLiveStore(
             if (bot && typeof proposed === "string") bot.soul = proposed;
           }
           void closeApprovalNotification(event.approval.id);
-          if (bot?.run && bot.run.id === event.runId) {
-            bot.run = {
-              ...bot.run,
+          if (session.run?.id === event.runId) {
+            session.run = {
+              ...session.run,
               currentTool: `${event.approval.connectorName} · ${event.approval.toolName}`,
             };
+            syncBotRun(draft, botId);
           }
           break;
         }
@@ -1811,6 +1895,16 @@ export function createLiveStore(
       };
       cursorByBot.clear();
       includedSeqBySession.clear();
+      // The bot detail lists every active run, so chats that are not open
+      // still know their own run is working. Open histories then confirm it.
+      {
+        const draft = structuredClone(nextState);
+        for (const entry of details) {
+          applyActiveRunsToDraft(draft, entry.detail.id, entry.detail.activeRuns ?? []);
+        }
+        nextState.bots = draft.bots;
+        nextState.sessions = draft.sessions;
+      }
       for (const { botId, history } of histories) {
         // Build against a temporary state so the shared reducer stays consistent.
         const draft = structuredClone(nextState);
@@ -2433,7 +2527,6 @@ export function createLiveStore(
     let restoreDraft: string | null = null;
     setState((draft) => {
       const session = ensureSession(draft, botId, sessionId);
-      const bot = draft.bots.find((candidate) => candidate.id === botId);
       session.sending = false;
       if (result.accepted) {
         session.blocked = false;
@@ -2452,7 +2545,8 @@ export function createLiveStore(
         // again here or a draft typed during the round trip would be lost.
         if (!finishedRunIds.has(result.run.id)) {
           session.streamRunId = result.run.id;
-          if (bot) bot.run = mapApiRun(result.run, bot.run);
+          session.run = mapApiRun(result.run, session.run);
+          syncBotRun(draft, botId);
         }
       } else {
         session.blocked = true;
@@ -2464,8 +2558,9 @@ export function createLiveStore(
           session.draft = restored;
           restoreDraft = restored;
         }
-        if (result.blocked.reason === "bot_busy" && result.blocked.activeRun && bot) {
-          bot.run = mapApiRun(result.blocked.activeRun, bot.run);
+        if (result.blocked.reason === "bot_busy" && result.blocked.activeRun) {
+          session.run = mapApiRun(result.blocked.activeRun, session.run);
+          syncBotRun(draft, botId);
         }
       }
     });
@@ -2662,18 +2757,21 @@ export function createLiveStore(
       void clickReplyInSession(session.botId, session.id, messageId, elementId);
     },
 
-    pauseRun(botId) {
-      const bot = state.bots.find((candidate) => candidate.id === (botId ?? state.activeBotId));
-      const run = bot?.run;
-      if (!bot || !run) return;
+    pauseRun(target) {
+      const session = runSessionForTarget(state, target);
+      const run = session?.run;
+      if (!session || !run) return;
+      const sessionId = session.id;
+      const botId = session.botId;
       if (run.live) {
         setState((draft) => {
-          const target = draft.bots.find((candidate) => candidate.id === bot.id);
-          if (target?.run) {
-            target.run = { ...target.run, paused: true, status: "paused", title: "Paused" };
+          const current = draft.sessions.find((candidate) => candidate.id === sessionId);
+          if (current?.run) {
+            current.run = { ...current.run, paused: true, status: "paused", title: "Paused" };
+            syncBotRun(draft, botId);
           }
         });
-        void transport.pause(bot.id, run.sessionId).catch((error) => {
+        void transport.pause(botId, sessionId).catch((error) => {
           if (!handleAuthError(error)) updateToast("Could not pause the run.");
         });
         return;
@@ -2681,35 +2779,41 @@ export function createLiveStore(
       // Demo runs are handled by the mock store.
     },
 
-    resumeRun(botId) {
-      const bot = state.bots.find((candidate) => candidate.id === (botId ?? state.activeBotId));
-      const run = bot?.run;
-      if (!bot || !run) return;
+    resumeRun(target) {
+      const session = runSessionForTarget(state, target);
+      const run = session?.run;
+      if (!session || !run) return;
+      const sessionId = session.id;
+      const botId = session.botId;
       if (run.live) {
         setState((draft) => {
-          const target = draft.bots.find((candidate) => candidate.id === bot.id);
-          if (target?.run) {
-            target.run = { ...target.run, paused: false, status: "running", title: "Working" };
+          const current = draft.sessions.find((candidate) => candidate.id === sessionId);
+          if (current?.run) {
+            current.run = { ...current.run, paused: false, status: "running", title: "Working" };
+            syncBotRun(draft, botId);
           }
         });
-        void transport.resume(bot.id, run.sessionId).catch((error) => {
+        void transport.resume(botId, sessionId).catch((error) => {
           if (!handleAuthError(error)) updateToast("Could not resume the run.");
         });
       }
     },
 
-    stopRun(botId) {
-      const bot = state.bots.find((candidate) => candidate.id === (botId ?? state.activeBotId));
-      const run = bot?.run;
-      if (!bot || !run) return;
+    stopRun(target) {
+      const session = runSessionForTarget(state, target);
+      const run = session?.run;
+      if (!session || !run) return;
+      const sessionId = session.id;
+      const botId = session.botId;
       if (run.live) {
         setState((draft) => {
-          const target = draft.bots.find((candidate) => candidate.id === bot.id);
-          if (target?.run) {
-            target.run = { ...target.run, status: "stopping", title: "Stopping…" };
+          const current = draft.sessions.find((candidate) => candidate.id === sessionId);
+          if (current?.run) {
+            current.run = { ...current.run, status: "stopping", title: "Stopping…" };
+            syncBotRun(draft, botId);
           }
         });
-        void transport.stop(bot.id, run.sessionId).catch((error) => {
+        void transport.stop(botId, sessionId).catch((error) => {
           if (!handleAuthError(error)) updateToast("Could not stop the run.");
         });
       }

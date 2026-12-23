@@ -588,8 +588,13 @@ const BLOCKED_COPY: Record<ApiBlocked["reason"], { message: string; recovery: st
     recovery: "Open Model",
   },
   bot_busy: {
-    message: "This bot is already running a task. Stop it or wait for it to finish.",
-    recovery: "Open the running session",
+    message: "This chat is already running a task. Stop it or wait for it to finish.",
+    recovery: "Open the running chat",
+  },
+  too_many_runs: {
+    message:
+      "Too many chats running at once for this bot (limit 3). Stop one or wait for a chat to finish, then send again.",
+    recovery: "Try again",
   },
   daily_limit: {
     message:

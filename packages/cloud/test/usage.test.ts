@@ -240,6 +240,330 @@ describe("usage recording per run", () => {
     expect(await setup.hub.listUsage({ botId: "bot_usage_finished" })).toHaveLength(1);
   });
 
+  it("does not let two concurrent chats both pass the daily hard stop", async () => {
+    const hub = hubStub("hub");
+    const today = await hub.getUsageSummary({ timeZone: "UTC" });
+    const limitAmount = today.today.totalTokens + 120;
+    await hub.saveUsageSettings({
+      timeZone: "UTC",
+      dailyLimit: { kind: "tokens", amount: limitAmount },
+      hardStop: true,
+      prices: {},
+    });
+    try {
+      scenario = {
+        kind: "text",
+        chunks: ["Concurrent reply."],
+        promptTokens: 60,
+        completionTokens: 0,
+        cachedTokens: 0,
+      };
+      const setup = await setupCustomBot(
+        "bot_usage_daily_race",
+        "sess_usage_daily_race_a",
+      );
+      const secondId = "sess_usage_daily_race_b";
+      await setup.hub.createSession({ id: secondId, botId: "bot_usage_daily_race", title: "Second" });
+      await runInDurableObject(setup.raw as never, async (bot: BotDO) => {
+        await bot.ensureSession("bot_usage_daily_race", secondId, "Second");
+      });
+      setModelFetchForTests((async (input: RequestInfo | URL, init?: RequestInit) => {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        return mockFetch(input, init);
+      }) as typeof fetch);
+
+      // Admission reserves estimated budget: the first chat reserves the whole
+      // remaining 120-token budget, so the simultaneous second chat is refused
+      // before either can overshoot it.
+      const [sentA, sentB] = await Promise.all([
+        setup.stub.sendMessage({
+          botId: "bot_usage_daily_race",
+          sessionId: "sess_usage_daily_race_a",
+          sessionTitle: "Chat",
+          text: "Spend from A",
+        }),
+        setup.stub.sendMessage({
+          botId: "bot_usage_daily_race",
+          sessionId: secondId,
+          sessionTitle: "Second",
+          text: "Spend from B",
+        }),
+      ]);
+      const accepted = [sentA, sentB].filter((result) => result.accepted);
+      const refused = [sentA, sentB].filter((result) => !result.accepted);
+      expect(accepted).toHaveLength(1);
+      expect(refused).toHaveLength(1);
+      if (!accepted[0]?.accepted || refused[0]?.accepted) return;
+      expect(refused[0].blocked.reason).toBe("daily_limit");
+      expect(refused[0].blocked.message).toContain("hard stop");
+      const firstRunId = accepted[0].run.id as string;
+      const waitFinish = (runId: string) =>
+        waitUntil(async () =>
+          (await setup.stub.listEvents("bot_usage_daily_race", 0)).some(
+            (event) => event.type === "run.finished" && event.runId === runId,
+          ),
+        );
+      await waitFinish(firstRunId);
+      let events = await setup.stub.listEvents("bot_usage_daily_race", 0);
+      expect(
+        events.find(
+          (event): event is Extract<ApiEvent, { type: "run.finished" }> =>
+            event.type === "run.finished" && event.runId === firstRunId,
+        )?.status,
+      ).toBe("done");
+      const reservationsAfterFirst = await runInDurableObject(
+        setup.hub as never,
+        async (_bot, state) =>
+          state.storage.sql
+            .exec<{ value_json: string }>(
+              "SELECT value_json FROM hub_settings WHERE key = '__usage_reservations'",
+            )
+            .toArray(),
+      );
+      expect(reservationsAfterFirst).toEqual([]);
+
+      // The second run starts with 60 tokens of remaining budget; its response
+      // crosses the limit and the atomic ceiling check stops it, then records
+      // its consumed tokens (settling the day at the limit) and releases its
+      // reservation.
+      const second = await setup.stub.sendMessage({
+        botId: "bot_usage_daily_race",
+        sessionId: secondId,
+        sessionTitle: "Second",
+        text: "Spend the rest",
+      });
+      expect(second.accepted).toBe(true);
+      if (!second.accepted) return;
+      await waitFinish(second.run.id as string);
+      events = await setup.stub.listEvents("bot_usage_daily_race", 0);
+      const secondFinish = events.find(
+        (event): event is Extract<ApiEvent, { type: "run.finished" }> =>
+          event.type === "run.finished" && event.runId === second.run.id,
+      )!;
+      expect(secondFinish.status).toBe("failed");
+      expect(secondFinish.text ?? "").toContain("daily token limit");
+      expect(secondFinish.text ?? "").toContain("hard stop");
+      const rows = await setup.hub.listUsage({ botId: "bot_usage_daily_race" });
+      expect(rows.map((row) => row.inputTokens).sort()).toEqual([60, 60]);
+      const reservations = await runInDurableObject(setup.hub as never, async (_bot, state) =>
+        state.storage.sql
+          .exec<{ value_json: string }>(
+            "SELECT value_json FROM hub_settings WHERE key = '__usage_reservations'",
+          )
+          .toArray(),
+      );
+      expect(reservations).toEqual([]);
+
+      // Once the day is over the hard stop, a further chat is refused at admission.
+      const blocked = await setup.stub.sendMessage({
+        botId: "bot_usage_daily_race",
+        sessionId: secondId,
+        sessionTitle: "Second",
+        text: "One more after the limit",
+      });
+      expect(blocked.accepted).toBe(false);
+      if (!blocked.accepted) {
+        expect(blocked.blocked.reason).toBe("daily_limit");
+        expect(blocked.blocked.message).toContain("hard stop");
+      }
+    } finally {
+      await hub.saveUsageSettings({
+        timeZone: "UTC",
+        dailyLimit: null,
+        hardStop: false,
+        prices: {},
+      });
+    }
+  });
+
+  it("releases admission reservations on stop and on crash recovery", async () => {
+    const hub = hubStub("hub");
+    const today = await hub.getUsageSummary({ timeZone: "UTC" });
+    await hub.saveUsageSettings({
+      timeZone: "UTC",
+      dailyLimit: { kind: "tokens", amount: today.today.totalTokens + 500 },
+      hardStop: true,
+      prices: {},
+    });
+    try {
+      scenario = {
+        kind: "tool",
+        promptTokens: 10,
+        completionTokens: 0,
+        cachedTokens: 0,
+      };
+      setModelFetchForTests(mockFetch);
+      const setup = await setupCustomBot("bot_usage_release", "sess_usage_release");
+      await runInDurableObject(setup.raw as never, async (bot: BotDO) => {
+        await bot.setHoldTool(null, true);
+      });
+      const sent = await setup.stub.sendMessage({
+        botId: "bot_usage_release",
+        sessionId: "sess_usage_release",
+        sessionTitle: "Chat",
+        text: "Stop after admission",
+      });
+      expect(sent.accepted).toBe(true);
+      if (!sent.accepted) return;
+      const runId = sent.run.id as string;
+      await waitUntil(async () =>
+        (await setup.stub.listEvents("bot_usage_release", 0)).some(
+          (event) => event.type === "approval.requested",
+        ) || (await setup.stub.getDebugState("bot_usage_release")).parkedTools.length > 0,
+      );
+      // Let the mid-stream ceiling check run: it must keep the admission
+      // estimate as the hold instead of lowering it to the tiny observed usage.
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      const beforeStop = await runInDurableObject(setup.hub as never, async (_bot, state) =>
+        state.storage.sql
+          .exec<{ value_json: string }>(
+            "SELECT value_json FROM hub_settings WHERE key = '__usage_reservations'",
+          )
+          .toArray()[0]?.value_json ?? "[]",
+      );
+      expect(beforeStop).toContain(runId);
+      const held = JSON.parse(beforeStop) as Array<{ runId: string; tokens: number }>;
+      expect(held.find((item) => item.runId === runId)?.tokens).toBe(500);
+      await setup.stub.stop("bot_usage_release", "sess_usage_release");
+      await waitUntil(async () =>
+        (await setup.stub.listEvents("bot_usage_release", 0)).some(
+          (event) => event.type === "run.finished" && event.runId === runId,
+        ),
+      );
+      await waitUntil(async () => {
+        const raw = await runInDurableObject(setup.hub as never, async (_bot, state) =>
+          state.storage.sql
+            .exec<{ value_json: string }>(
+              "SELECT value_json FROM hub_settings WHERE key = '__usage_reservations'",
+            )
+            .toArray()[0]?.value_json ?? "[]",
+        );
+        return !raw.includes(runId);
+      });
+
+      // A crashed run's reservation is released when recovery finalizes it
+      // (or when startup prunes reservations for runs no longer active).
+      const crashedRunId = "run_crash_reservation";
+      const reserved = await setup.hub.reserveDailyUsage({
+        runId: crashedRunId,
+        botId: "bot_usage_release",
+        tokens: 25,
+        costUsd: null,
+      });
+      expect(reserved.allowed).toBe(true);
+      await runInDurableObject(setup.raw as never, async (_bot, state) => {
+        const now = Date.now() - 1000;
+        state.storage.sql.exec(
+          `INSERT INTO bot_runs
+             (id, bot_id, session_id, session_title, operation_id, status, paused,
+              started_at, updated_at, usage_before_json, usage_per_conversation,
+              connection_id, connection_kind, model_id, timezone, origin, usage_recorded)
+           VALUES (?, 'bot_usage_release', 'sess_orphan_release', 'Orphan', '999998',
+                   'running', 0, ?, ?, '{}', 1, 'custom_openai', 'custom_openai',
+                   'test-model', 'UTC', 'chat', 0)`,
+          crashedRunId,
+          now,
+          now,
+        );
+      });
+      await evictDurableObject(setup.raw as never);
+      await runInDurableObject(setup.raw as never, async (bot: BotDO) => {
+        await bot.getDebugState("bot_usage_release");
+      });
+      await waitUntil(async () => {
+        const raw = await runInDurableObject(setup.hub as never, async (_bot, state) =>
+          state.storage.sql
+            .exec<{ value_json: string }>(
+              "SELECT value_json FROM hub_settings WHERE key = '__usage_reservations'",
+            )
+            .toArray()[0]?.value_json ?? "[]",
+        );
+        return !raw.includes(crashedRunId);
+      });
+    } finally {
+      await hub.saveUsageSettings({
+        timeZone: "UTC",
+        dailyLimit: null,
+        hardStop: false,
+        prices: {},
+      });
+    }
+  });
+
+  it("keeps the daily hold when usage saving fails and settles it on restart", async () => {
+    const hub = hubStub("hub");
+    const today = await hub.getUsageSummary({ timeZone: "UTC" });
+    await hub.saveUsageSettings({
+      timeZone: "UTC",
+      dailyLimit: { kind: "tokens", amount: today.today.totalTokens + 500 },
+      hardStop: true,
+      prices: {},
+    });
+    try {
+      scenario = {
+        kind: "text",
+        chunks: ["Reply with failed save."],
+        promptTokens: 30,
+        completionTokens: 0,
+        cachedTokens: 0,
+      };
+      setModelFetchForTests(mockFetch);
+      const setup = await setupCustomBot("bot_usage_failed_hold", "sess_usage_failed_hold");
+      await runInDurableObject(setup.raw as never, async (bot: BotDO) => {
+        await bot.failNextUsageSaves(1);
+      });
+      const sent = await setup.stub.sendMessage({
+        botId: "bot_usage_failed_hold",
+        sessionId: "sess_usage_failed_hold",
+        sessionTitle: "Chat",
+        text: "Finish but fail the save",
+      });
+      expect(sent.accepted).toBe(true);
+      if (!sent.accepted) return;
+      const runId = sent.run.id as string;
+      await waitUntil(async () =>
+        (await setup.stub.listEvents("bot_usage_failed_hold", 0)).some(
+          (event) => event.type === "run.finished" && event.runId === runId,
+        ),
+      );
+      // The run ended, but its usage record failed: the hold must remain.
+      const heldRaw = await runInDurableObject(setup.hub as never, async (_bot, state) =>
+        state.storage.sql
+          .exec<{ value_json: string }>(
+            "SELECT value_json FROM hub_settings WHERE key = '__usage_reservations'",
+          )
+          .toArray()[0]?.value_json ?? "[]",
+      );
+      const held = JSON.parse(heldRaw) as Array<{ runId: string; tokens: number }>;
+      expect(held.find((item) => item.runId === runId)?.tokens).toBe(500);
+      expect(await setup.hub.listUsage({ botId: "bot_usage_failed_hold" })).toHaveLength(0);
+
+      // Startup sweep retries the saved snapshot and only then settles the hold.
+      await evictDurableObject(setup.raw as never);
+      await runInDurableObject(setup.raw as never, async () => undefined);
+      await waitUntil(async () =>
+        (await setup.hub.listUsage({ botId: "bot_usage_failed_hold" })).length === 1,
+      );
+      await waitUntil(async () => {
+        const raw = await runInDurableObject(setup.hub as never, async (_bot, state) =>
+          state.storage.sql
+            .exec<{ value_json: string }>(
+              "SELECT value_json FROM hub_settings WHERE key = '__usage_reservations'",
+            )
+            .toArray()[0]?.value_json ?? "[]",
+        );
+        return !raw.includes(runId);
+      });
+    } finally {
+      await hub.saveUsageSettings({
+        timeZone: "UTC",
+        dailyLimit: null,
+        hardStop: false,
+        prices: {},
+      });
+    }
+  });
+
   it("saves each run's own usage when a Hub save fails and sends it after restart", async () => {
     setModelFetchForTests(mockFetch);
     scenario = {

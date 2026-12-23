@@ -205,6 +205,91 @@ describe("live store", () => {
     server.completeReply("bot_1", "sess_1", run.id, "Done later.");
   });
 
+  it("runs two chats of one bot in parallel and scopes status, streaming and stop per chat", async () => {
+    const { server } = serverWithBot();
+    server.sessions.get("bot_1")!.push({
+      id: "sess_2",
+      botId: "bot_1",
+      title: "Second chat",
+      lastOpenedAt: 2,
+      createdAt: 2,
+      updatedAt: 2,
+    });
+    server.messages.set("sess_2", []);
+    server.config.autoReply = false;
+    const store = await liveStore(server);
+
+    store.sendMessage("Work in A", "sess_1");
+    await waitFor(
+      () => store.getState().sessions.find((item) => item.id === "sess_1")?.run !== null,
+    );
+    const runA = store.getState().sessions.find((item) => item.id === "sess_1")!.run!;
+
+    // Switching to chat B finds an idle chat, not the bot's run from chat A.
+    store.selectSession("sess_2");
+    const second = store.getState().sessions.find((item) => item.id === "sess_2")!;
+    expect(second.run).toBeNull();
+    expect(second.streamText).toBeUndefined();
+    expect(store.getState().bots[0]?.run?.id).toBe(runA.id);
+
+    // Chat B can start its own run while A is still running.
+    store.sendMessage("Work in B", "sess_2");
+    await waitFor(
+      () => store.getState().sessions.find((item) => item.id === "sess_2")?.run !== null,
+    );
+    const runB = store.getState().sessions.find((item) => item.id === "sess_2")!.run!;
+    expect(runB.id).not.toBe(runA.id);
+    expect(
+      server.activeRunsForBot("bot_1").map((run) => run.id).sort(),
+    ).toEqual([runA.id, runB.id].sort());
+
+    server.emit("bot_1", {
+      type: "run.delta",
+      sessionId: "sess_1",
+      runId: runA.id,
+      text: "A chunk",
+    });
+    server.emit("bot_1", {
+      type: "run.delta",
+      sessionId: "sess_2",
+      runId: runB.id,
+      text: "B chunk",
+    });
+    await waitFor(
+      () =>
+        store.getState().sessions.find((item) => item.id === "sess_1")?.streamText ===
+          "A chunk" &&
+        store.getState().sessions.find((item) => item.id === "sess_2")?.streamText === "B chunk",
+    );
+
+    // Pausing A leaves B running.
+    store.pauseRun("sess_1");
+    await waitFor(
+      () => store.getState().sessions.find((item) => item.id === "sess_1")?.run?.paused === true,
+    );
+    expect(store.getState().sessions.find((item) => item.id === "sess_2")?.run?.paused).toBe(false);
+
+    // Stopping A does not stop B or clear B's stream.
+    store.stopRun("sess_1");
+    await waitFor(
+      () => store.getState().sessions.find((item) => item.id === "sess_1")?.run === null,
+    );
+    const secondAfterStop = store.getState().sessions.find((item) => item.id === "sess_2")!;
+    expect(secondAfterStop.run?.id).toBe(runB.id);
+    expect(secondAfterStop.streamText).toBe("B chunk");
+    expect(store.getState().bots[0]?.run?.id).toBe(runB.id);
+    expect(store.getState().sessions.find((item) => item.id === "sess_1")?.streamRunId).toBeUndefined();
+
+    server.completeReply("bot_1", "sess_2", runB.id, "B answer");
+    await waitFor(
+      () => store.getState().sessions.find((item) => item.id === "sess_2")?.run === null,
+    );
+    expect(store.getState().bots[0]?.run).toBeNull();
+    expect(
+      store.getState().sessions.find((item) => item.id === "sess_2")?.messages.at(-1)?.text,
+    ).toBe("B answer");
+  });
+
   it("hides memories when the route is 404 and stores memory receipts when available", async () => {
     const { server } = serverWithBot();
     server.config.memories404 = true;

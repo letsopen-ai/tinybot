@@ -165,9 +165,9 @@ describe("task runs, receipts and usage marks", () => {
     expect(getActiveBot(store.getState()).run?.step).toBe(2);
     expect(getActiveBot(store.getState()).run?.paused).toBe(true);
 
-    store.selectSession("passport");
+    store.selectSession("tokyo");
     expect(getActiveBot(store.getState()).run?.sessionId).toBe("tokyo");
-    // Repeat submission is ignored while a task is active for the bot.
+    // Repeat submission in the running chat is ignored while its task is active.
     const messagesBefore = getActiveSession(store.getState()).messages.length;
     store.sendMessage("Another request");
     expect(getActiveSession(store.getState()).messages.length).toBe(messagesBefore);
@@ -203,6 +203,36 @@ describe("task runs, receipts and usage marks", () => {
     expect(tokyo.taskReceipts.at(-1)?.kind).toBe("stopped");
     expect(tokyo.taskReceipts.at(-1)?.text).toContain("Stopped on MacBook Pro.");
     expect(kyoto.taskReceipts).toHaveLength(0);
+  });
+
+  it("stops every parallel chat using a machine when the bot loses access", () => {
+    vi.useFakeTimers();
+    const store = makeStore(CURRENT_TIMING_FAST);
+    store.sendMessage("Check me in on MacBook Pro.");
+    store.selectSession("kyoto");
+    store.sendMessage("Check me in on MacBook Pro.");
+    let state = store.getState();
+    const tokyo = state.sessions.find((session) => session.id === "tokyo")!;
+    const kyoto = state.sessions.find((session) => session.id === "kyoto")!;
+    expect(tokyo.run?.machines).toEqual(["mbp"]);
+    expect(kyoto.run?.machines).toEqual(["mbp"]);
+
+    store.saveMachineAccess("mbp", ["pip"]);
+    state = store.getState();
+    expect(state.sessions.find((session) => session.id === "tokyo")?.run).toBeNull();
+    expect(state.sessions.find((session) => session.id === "kyoto")?.run).toBeNull();
+    expect(state.bots.find((bot) => bot.id === "sunny")?.run).toBeNull();
+    expect(state.sessions.find((session) => session.id === "tokyo")?.taskReceipts.at(-1)).toMatchObject({
+      kind: "stopped",
+      text: "Sunny’s task stopped because it has no remaining computers.",
+    });
+    expect(state.sessions.find((session) => session.id === "kyoto")?.taskReceipts.at(-1)).toMatchObject({
+      kind: "stopped",
+      text: "Sunny’s task stopped because it has no remaining computers.",
+    });
+    vi.advanceTimersByTime(60_000);
+    expect(store.getState().sessions.find((session) => session.id === "tokyo")?.run).toBeNull();
+    expect(store.getState().sessions.find((session) => session.id === "kyoto")?.run).toBeNull();
   });
 
   it("supports multiple machines in one task and keeps usage marks separate per bot", () => {

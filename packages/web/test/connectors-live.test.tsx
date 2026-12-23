@@ -1033,21 +1033,26 @@ describe("live web approval card", () => {
     const botCard = screen.getByRole("region", { name: "Sunny" });
     await user.click(within(botCard).getByRole("button", { name: "Show all sessions for Sunny" }));
     await user.click(within(botCard).getByRole("button", { name: /Open Other chat with Sunny/ }));
-    const activity = await screen.findByLabelText("Task progress");
-    expect(within(activity).getByText("Waiting for you")).toBeTruthy();
-    expect(within(activity).getByText("Task from Hello")).toBeTruthy();
-    const header = screen.getByRole("button", { name: /Bots and sessions, Sunny/ });
-    expect(within(header).getByText("Approval needed")).toBeTruthy();
+    // The other chat is idle: the waiting run stays on Hello and its own row.
+    expect(screen.getByRole("log", { name: "Other chat with Sunny" })).toBeTruthy();
+    expect(screen.queryByLabelText("Task progress")).toBeNull();
+    expect(screen.queryByText("Task from Hello")).toBeNull();
+    expect((screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
     expect(within(botCard).getAllByText("Approval needed")).toHaveLength(2);
     const waitingRow = within(botCard).getByRole("button", { name: /Open Hello with Sunny/ });
     expect(waitingRow.getAttribute("aria-label")).toContain("approval needed");
+    expect(waitingRow.textContent).toContain("Working");
     expect(
       within(botCard).getByRole("button", { name: /Open Other chat with Sunny/ }).getAttribute(
         "aria-label",
       ),
     ).toBe("Open Other chat with Sunny");
 
-    await user.click(within(activity).getByRole("button", { name: "Open approval" }));
+    await user.click(waitingRow);
+    const activity = await screen.findByLabelText("Task progress");
+    expect(within(activity).getByText("Waiting for you")).toBeTruthy();
     expect(await screen.findByLabelText("Approval for Docs search search")).toBeTruthy();
   });
 });

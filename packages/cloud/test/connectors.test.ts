@@ -1404,6 +1404,65 @@ describe("connector tool execution and approvals", () => {
     expect(resolved).toHaveLength(1);
   });
 
+  it("keeps parked approval rows when a startup approval read fails transiently", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("approval-read-retry");
+    server.token = "approval-read-retry-token";
+    server.tools = [{ name: "echo", description: "Echo" }];
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { token: "approval-read-retry-token" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "echo", args: {}, id: "call_read_retry_1" },
+      { kind: "text", text: "Woken after the transient read failure." },
+    ]);
+    expect((await send(s, "ask")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "approval.requested"),
+    );
+    const requested = (await events(s)).find(
+      (event): event is Extract<ApiEvent, { type: "approval.requested" }> =>
+        event.type === "approval.requested",
+    )!;
+    // The approval is already decided in the Hub while the Bot DO is down.
+    const decided = await s.hub.decideApproval(requested.approval.id, {
+      decision: "allow_once",
+      decisionBy: "owner",
+    });
+    expect(decided.status).toBe("approved");
+    await s.hub.failNextApprovalReadsForTests(1);
+
+    const freshRaw = await restartBotDo(s.rawStub, s.botId);
+    const fresh = freshRaw as unknown as BotRpc;
+    await fresh.getDebugState(s.botId);
+    // The transient Hub failure must keep both parked rows for a later retry.
+    await runInDurableObject(freshRaw as never, async (_bot, state) => {
+      expect(
+        state.storage.sql.exec("SELECT * FROM connector_parked_approvals").toArray(),
+      ).toHaveLength(1);
+      expect(state.storage.sql.exec("SELECT * FROM bot_parked_tools").toArray()).toHaveLength(1);
+    });
+
+    await waitUntil(
+      async () =>
+        (await fresh.listEvents(s.botId, 0)).some(
+          (event) => event.type === "run.finished" && event.status === "done",
+        ),
+      8000,
+    );
+    expect(server.toolCalls).toHaveLength(1);
+    const resolved = (await fresh.listEvents(s.botId, 0)).filter(
+      (event) => event.type === "approval.resolved",
+    );
+    expect(resolved).toHaveLength(1);
+    await runInDurableObject(freshRaw as never, async (_bot, state) => {
+      expect(
+        state.storage.sql.exec("SELECT * FROM connector_parked_approvals").toArray(),
+      ).toHaveLength(0);
+    });
+  });
+
   it("sends the wake again when an already answered approval is answered again", async () => {
     const server = new FakeMcpServer();
     const s = await setupBot("wake-second-press");

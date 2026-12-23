@@ -461,7 +461,7 @@ export function ManageAccessScreen({ machineId }: { machineId: string }) {
         Removing access clears that agent’s pin and ends access to machine notes. Local tool
         permissions stay unchanged.
       </p>
-      {state.bots.some((bot) => bot.run?.machines.includes(machine.id)) ? (
+      {state.sessions.some((session) => session.run?.machines.includes(machine.id)) ? (
         <p>
           Removing access stops that agent’s work here. The task continues on any remaining
           computers.

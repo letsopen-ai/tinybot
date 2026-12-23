@@ -1,7 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
 import { Lifecycle } from "agents/lifecycle";
 import { PiHarness, type PiSession } from "agents/harness/pi";
-import { createRegistry, Harness, type EntryRecord } from "@earendil-works/pi-durable";
+import {
+  createRegistry,
+  Harness,
+  UsageDoc,
+  type EntryRecord,
+  type Extension,
+} from "@earendil-works/pi-durable";
 import {
   createModels,
   fauxAssistantMessage,
@@ -82,14 +88,20 @@ import {
 } from "./bot/tools";
 import { memoryReceiptFromEvent, toApiMemory } from "./memory";
 import { MAX_BOT_SOUL_CHARS } from "./bot/soul";
-import { BROKER_EXTENSION_NAME, MachineBroker, type BrokerHub } from "./broker";
+import {
+  MachineBroker,
+  brokerExtensionName,
+  isBrokerExtensionName,
+  type BrokerHub,
+} from "./broker";
 import { toApiRoutine, routineToolText } from "./routines/api";
 import type { RoutineStartInput, RoutineStartResult } from "./routines/scheduler";
 import {
   APPROVAL_TTL_MS,
   ApprovalSignal,
-  CONNECTOR_EXTENSION_NAME,
   ConnectorRuntime,
+  connectorExtensionName,
+  isConnectorExtensionName,
   toApiApproval,
   type ConnectorHub,
   type ConnectorToolsForBot,
@@ -117,7 +129,13 @@ const ACTIVE_STATUSES = "('running', 'paused', 'stopping')";
 const INTERACTIVE_FALLBACK_TEXT =
   "Interactive view unavailable — the card did not render. Ask me again and I will show it in plain text.";
 
+function isActiveRunStatus(status: string): boolean {
+  return status === "running" || status === "paused" || status === "stopping";
+}
+
 export const DEFAULT_CHAT_MAX_TURNS = 50;
+/** How many chats of one bot may have a run in flight at once. */
+export const DEFAULT_MAX_CONCURRENT_RUNS = 3;
 export const DEFAULT_ROUTINE_MAX_TURNS = 20;
 export const DEFAULT_ROUTINE_RUN_TOKENS = 250_000;
 export const DEFAULT_ROUTINE_RUN_USD = 2;
@@ -203,6 +221,7 @@ interface RunRow extends Record<string, SqlStorageValue> {
   routine_scheduled_for: number | null;
   usage_recorded: number;
   usage_record_json: string | null;
+  usage_per_conversation: number;
   retrying: number;
   limit_reason: string | null;
 }
@@ -479,9 +498,10 @@ export class BotDO extends DurableObject<Env> {
   readonly #ceilingRerun = new Set<string>();
   readonly #deltaBuffers = new Map<string, { sessionId: string; text: string }>();
   readonly #deltaTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  #recoveryBlockedReason: string | null = null;
+  readonly #recoveryBlockedReasons = new Map<string, string>();
   #sendLock: Promise<void> = Promise.resolve();
   readonly #sessionPromises = new Map<string, Promise<PiSession>>();
+  #approvalReconcileTimer: ReturnType<typeof setTimeout> | null = null;
 
   readonly pi: PiHarness;
   readonly lifecycle: Lifecycle<Env>;
@@ -501,7 +521,8 @@ export class BotDO extends DurableObject<Env> {
 
     const toolDeps = {
       now: () => new Date(),
-      currentRun: () => this.#currentToolRun(),
+      currentRun: (conversationId?: string | number) => this.#currentToolRun(conversationId),
+      currentRunById: (runId: string) => this.#toolRunById(runId),
       isPaused: (runId: string) => this.#isRunPaused(runId),
       shouldHoldTool: (runId: string) => this.#shouldHoldTool(runId),
       verifyRunToken: (runId: string, toolName?: string) =>
@@ -512,7 +533,7 @@ export class BotDO extends DurableObject<Env> {
         callId: string;
         toolName: string;
       }) => this.#parkTool(input.runId, input.taskId, input.callId, input.toolName),
-      clearParkedTool: (callId: string) => this.#clearParkedTool(callId),
+      clearParkedTool: (runId: string, callId: string) => this.#clearParkedTool(runId, callId),
       recordAsyncJob: (input: {
         runId: string;
         taskId: number;
@@ -692,16 +713,31 @@ export class BotDO extends DurableObject<Env> {
 
     ctx.blockConcurrencyWhile(async () => {
       await this.#prepareActiveRunModels();
-      const activeRun = this.#activeRunRow();
-      if (activeRun) await this.#prepareBrokerForRun(activeRun);
+      const activeRuns = this.#activeRunRows();
+      this.#pruneStaleRunRows(activeRuns.map((run) => run.id));
+      for (const activeRun of activeRuns) await this.#prepareBrokerForRun(activeRun);
       await this.lifecycle.start();
       this.#started = true;
       await this.#recoverActiveRun();
       await this.#resumeAsyncJobs().catch(() => undefined);
-      await this.#connectors.reconcileParkedApprovals().catch(() => undefined);
+      const reconcileRetry = await this.#connectors
+        .reconcileParkedApprovals()
+        .catch(() => true);
+      if (reconcileRetry) this.#scheduleApprovalReconcile();
       await this.#sweepUnrecordedUsage();
+      const keepReservations = this.ctx.storage.sql
+        .exec<{ id: string }>(
+          `SELECT id FROM bot_runs
+           WHERE status IN ${ACTIVE_STATUSES}
+              OR (usage_recorded = 0 AND usage_record_json IS NOT NULL)`,
+        )
+        .toArray()
+        .map((row) => row.id);
+      await this.#hub()
+        .pruneUsageReservations({ botId: this.botId, activeRunIds: keepReservations })
+        .catch(() => undefined);
       await this.#broker
-        .clearStaleUsage(this.#activeRunRow()?.id ?? null)
+        .clearStaleUsage(activeRuns.map((run) => run.id))
         .catch(() => undefined);
     });
   }
@@ -746,6 +782,7 @@ export class BotDO extends DurableObject<Env> {
         started_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
         usage_before_json TEXT NOT NULL DEFAULT '{}',
+        usage_per_conversation INTEGER NOT NULL DEFAULT 0,
         connection_id TEXT NOT NULL,
         connection_kind TEXT NOT NULL,
         model_id TEXT NOT NULL,
@@ -824,10 +861,11 @@ export class BotDO extends DurableObject<Env> {
         updated_at INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS bot_parked_tools (
-        task_id INTEGER PRIMARY KEY,
         run_id TEXT NOT NULL,
         call_id TEXT NOT NULL,
-        tool_name TEXT NOT NULL
+        task_id INTEGER NOT NULL,
+        tool_name TEXT NOT NULL,
+        PRIMARY KEY (run_id, call_id)
       );
       CREATE TABLE IF NOT EXISTS bot_async_jobs (
         call_id TEXT PRIMARY KEY,
@@ -869,6 +907,7 @@ export class BotDO extends DurableObject<Env> {
       "ALTER TABLE bot_runs ADD COLUMN usage_record_json TEXT",
       "ALTER TABLE bot_runs ADD COLUMN retrying INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE bot_runs ADD COLUMN limit_reason TEXT",
+      "ALTER TABLE bot_runs ADD COLUMN usage_per_conversation INTEGER NOT NULL DEFAULT 0",
     ]) {
       try {
         this.ctx.storage.sql.exec(statement);
@@ -876,6 +915,54 @@ export class BotDO extends DurableObject<Env> {
         // Column already exists.
       }
     }
+    this.#migrateParkedTools();
+  }
+
+  /**
+   * Older Bot DOs parked tools with task_id as the only primary key, so two
+   * concurrent chats with the same model tool-call id could overwrite or
+   * clear each other. Rebuild once, preserving existing single-run rows.
+   */
+  #migrateParkedTools(): void {
+    const columns = this.ctx.storage.sql
+      .exec<{ name: string; pk: number }>("PRAGMA table_info(bot_parked_tools)")
+      .toArray();
+    const primaryKey = columns
+      .filter((column) => column.pk > 0)
+      .sort((a, b) => a.pk - b.pk)
+      .map((column) => column.name);
+    if (primaryKey.join(",") === "run_id,call_id") return;
+    const names = new Set(columns.map((column) => column.name));
+    if (!names.has("call_id") || !names.has("task_id") || !names.has("tool_name")) return;
+    const runExpr = names.has("run_id") ? "run_id" : "''";
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS bot_parked_tools_v2 (
+          run_id TEXT NOT NULL,
+          call_id TEXT NOT NULL,
+          task_id INTEGER NOT NULL,
+          tool_name TEXT NOT NULL,
+          PRIMARY KEY (run_id, call_id)
+        );
+        INSERT OR REPLACE INTO bot_parked_tools_v2 (run_id, call_id, task_id, tool_name)
+          SELECT ${runExpr}, call_id, task_id, tool_name FROM bot_parked_tools;
+        DROP TABLE bot_parked_tools;
+        ALTER TABLE bot_parked_tools_v2 RENAME TO bot_parked_tools;
+      `);
+    });
+  }
+
+  /** Remove per-run rows that cannot belong to a currently active run. */
+  #pruneStaleRunRows(activeRunIds: readonly string[]): void {
+    if (activeRunIds.length === 0) {
+      this.ctx.storage.sql.exec("DELETE FROM bot_parked_tools");
+      return;
+    }
+    const placeholders = activeRunIds.map(() => "?").join(",");
+    this.ctx.storage.sql.exec(
+      `DELETE FROM bot_parked_tools WHERE run_id NOT IN (${placeholders})`,
+      ...activeRunIds,
+    );
   }
 
   #getKv(key: string): string | undefined {
@@ -1061,64 +1148,195 @@ export class BotDO extends DurableObject<Env> {
   }
 
   async #prepareActiveRunModels(): Promise<void> {
-    const run = this.#activeRunRow();
-    if (!run) return;
+    const runs = this.#activeRunRows();
+    if (runs.length === 0) return;
     if (this.#getKv("test_mode") === "1") {
       this.#models.clearProviders();
       this.#models.setProvider(this.#faux.provider);
       return;
     }
-    if (!run.connection_id) {
-      this.#recoveryBlockedReason = "The model connection is missing.";
+    for (const run of runs) {
+      if (!run.connection_id) {
+        this.#recoveryBlockedReasons.set(run.id, "The model connection is missing.");
+        continue;
+      }
+      try {
+        const hub = this.#hub();
+        const record = await hub.getModelConnection(run.connection_id);
+        const secret = await hub.getModelConnectionSecret(run.connection_id);
+        const checked = await checkConnection(record, this.#modelEnv(), secret, {
+          modelId: run.model_id,
+          skipProbe: true,
+          store: hub,
+        });
+        if (!checked.ok) {
+          this.#recoveryBlockedReasons.set(run.id, checked.blocked.message);
+          continue;
+        }
+        await persistCheckedChatGptRefresh(hub, this.#modelEnv(), checked.connection);
+        const runtime = createModelRuntime(checked.connection, this.#modelEnv(), {
+          modelId: run.model_id,
+          store: hub,
+          onProviderError: (event) => this.#recordProviderError(run.bot_id, event),
+        });
+        const provider = runtime.models.getProviders()[0];
+        if (!provider) {
+          this.#recoveryBlockedReasons.set(
+            run.id,
+            "The model connection could not be rebuilt.",
+          );
+          continue;
+        }
+        this.#models.setProvider(provider);
+      } catch {
+        this.#recoveryBlockedReasons.set(
+          run.id,
+          "The model connection could not be rebuilt.",
+        );
+      }
+    }
+  }
+
+  #scheduleApprovalReconcile(attempt = 0): void {
+    if (this.#approvalReconcileTimer !== null) return;
+    const delays = [100, 500, 2_000, 5_000, 15_000, 30_000];
+    if (attempt >= delays.length) {
+      console.warn(
+        `Bot ${this.botId}: parked approval reconcile still failing; leaving rows for next startup`,
+      );
       return;
     }
+    this.#approvalReconcileTimer = setTimeout(() => {
+      this.#approvalReconcileTimer = null;
+      void (async () => {
+        const retry = await this.#connectors
+          .reconcileParkedApprovals()
+          .catch(() => true);
+        if (retry) this.#scheduleApprovalReconcile(attempt + 1);
+      })();
+    }, delays[attempt]!);
+  }
+
+  /**
+   * Pre-existing active runs from before per-chat runs may lack an
+   * operation_id, carry a bot-wide usage_before snapshot, or have an unset
+   * conversation extension selection. Normalize those rows in place.
+   */
+  async #migrateActiveRunRow(run: RunRow): Promise<void> {
+    if (!run.operation_id) {
+      const session = this.ctx.storage.sql
+        .exec<SessionRow>("SELECT * FROM bot_sessions WHERE hub_id = ?", run.session_id)
+        .toArray()[0];
+      if (session) {
+        this.ctx.storage.sql.exec(
+          "UPDATE bot_runs SET operation_id = ? WHERE id = ?",
+          session.pi_id,
+          run.id,
+        );
+        run.operation_id = session.pi_id;
+      }
+    }
+    if (run.usage_per_conversation === 1) return;
     try {
-      const hub = this.#hub();
-      const record = await hub.getModelConnection(run.connection_id);
-      const secret = await hub.getModelConnectionSecret(run.connection_id);
-      const checked = await checkConnection(record, this.#modelEnv(), secret, {
-        modelId: run.model_id,
-        skipProbe: true,
-        store: hub,
-      });
-      if (!checked.ok) {
-        this.#recoveryBlockedReason = checked.blocked.message;
-        return;
-      }
-      await persistCheckedChatGptRefresh(hub, this.#modelEnv(), checked.connection);
-      const runtime = createModelRuntime(checked.connection, this.#modelEnv(), {
-        modelId: run.model_id,
-        store: hub,
-        onProviderError: (event) => this.#recordProviderError(run.bot_id, event),
-      });
-      this.#models.clearProviders();
-      const provider = runtime.models.getProviders()[0];
-      if (!provider) {
-        this.#recoveryBlockedReason = "The model connection could not be rebuilt.";
-        return;
-      }
-      this.#models.setProvider(provider);
+      // Old single-run rows stored a bot-wide usage snapshot. At most one run
+      // was active then, so other conversations' usage is global minus this
+      // conversation; subtract it to get this conversation's starting point.
+      const global = await this.#sumUsage();
+      const conversation = run.operation_id
+        ? await this.#sumUsage(run.operation_id)
+        : { input: 0, output: 0, cacheRead: 0, costTotal: 0, providerCostTotal: 0 };
+      const old = parseUsageTotals(run.usage_before_json);
+      const other = {
+        input: Math.max(0, global.input - conversation.input),
+        output: Math.max(0, global.output - conversation.output),
+        cacheRead: Math.max(0, global.cacheRead - conversation.cacheRead),
+        costTotal: Math.max(0, global.costTotal - conversation.costTotal),
+        providerCostTotal: Math.max(0, global.providerCostTotal - conversation.providerCostTotal),
+      };
+      // A legacy bot-wide snapshot always includes the other conversations'
+      // usage. A snapshot below that (possible for runs started by the
+      // intermediate per-chat branch before this flag existed) is already
+      // per-conversation, so keep it intact.
+      const metrics: Array<keyof UsageTotals> = [
+        "input",
+        "output",
+        "cacheRead",
+        "costTotal",
+        "providerCostTotal",
+      ];
+      const looksBotWide = metrics.every((key) => old[key] + 1e-9 >= other[key]);
+      const migrated: UsageTotals = looksBotWide
+        ? {
+            input: Math.max(0, old.input - other.input),
+            output: Math.max(0, old.output - other.output),
+            cacheRead: Math.max(0, old.cacheRead - other.cacheRead),
+            costTotal: Math.max(0, old.costTotal - other.costTotal),
+            providerCostTotal: Math.max(0, old.providerCostTotal - other.providerCostTotal),
+          }
+        : old;
+      const json = JSON.stringify(migrated);
+      this.ctx.storage.sql.exec(
+        "UPDATE bot_runs SET usage_before_json = ?, usage_per_conversation = 1 WHERE id = ?",
+        json,
+        run.id,
+      );
+      run.usage_before_json = json;
+      run.usage_per_conversation = 1;
     } catch {
-      this.#recoveryBlockedReason = "The model connection could not be rebuilt.";
+      // Keep the legacy row for the next recovery attempt.
+    }
+  }
+
+  async #migrateRecoveredConversation(run: RunRow, piSession: PiSession): Promise<void> {
+    try {
+      const selected = [
+        this.#tools.extension,
+        this.#registry.snapshot().extension(brokerExtensionName(run.id)),
+        this.#registry.snapshot().extension(connectorExtensionName(run.id)),
+      ].filter((extension): extension is Extension => extension !== undefined);
+      if (selected.length === 0) return;
+      const conversation = await this.pi.conversation(piSession.id);
+      if (!conversation) return;
+      await conversation.configure({ extensions: selected }, BACKGROUND_CONTEXT);
+    } catch {
+      // The default extension selection still covers legacy conversations;
+      // the next run's configure retries this migration.
     }
   }
 
   async #recoverActiveRun(): Promise<void> {
     if (this.#recovered) return;
     this.#recovered = true;
-    const run = this.#activeRunRow();
-    if (!run || this.#loops.has(run.id)) return;
-    if (this.#recoveryBlockedReason) {
-      await this.#finalizeRun(run.id, {
-        status: "unanswered",
-        reason: this.#recoveryBlockedReason,
-      });
-      return;
+    for (const run of this.#activeRunRows()) {
+      if (this.#loops.has(run.id)) continue;
+      await this.#migrateActiveRunRow(run);
+      const blockedReason = this.#recoveryBlockedReasons.get(run.id);
+      if (blockedReason) {
+        await this.#finalizeRun(run.id, { status: "unanswered", reason: blockedReason });
+        await this.#broker.endRun(run.id).catch(() => undefined);
+        await this.#cancelRemainingAsyncJobs(run.id).catch(() => undefined);
+        this.#connectors.endRun(run.id);
+        this.#uninstallRunExtensions(run.id);
+        this.#forgetRunCaches(run.id);
+        continue;
+      }
+      const piSession = this.#piSession(run.session_id);
+      if (!piSession) {
+        await this.#finalizeRun(run.id, {
+          status: "unanswered",
+          reason: "The run was interrupted and could not be resumed.",
+        });
+        await this.#broker.endRun(run.id).catch(() => undefined);
+        await this.#cancelRemainingAsyncJobs(run.id).catch(() => undefined);
+        this.#connectors.endRun(run.id);
+        this.#uninstallRunExtensions(run.id);
+        this.#forgetRunCaches(run.id);
+        continue;
+      }
+      await this.#prepareBrokerForRun(run);
+      await this.#migrateRecoveredConversation(run, piSession);
+      this.#trackRun(run, piSession);
     }
-    const piSession = this.#piSession(run.session_id);
-    if (!piSession) return;
-    await this.#prepareBrokerForRun(run);
-    this.#trackRun(run, piSession);
   }
 
   async #prepareBrokerForRun(run: RunRow): Promise<void> {
@@ -1129,8 +1347,8 @@ export class BotDO extends DurableObject<Env> {
         .tools()
         .filter(
           (entry) =>
-            entry.extension.name !== BROKER_EXTENSION_NAME &&
-            entry.extension.name !== CONNECTOR_EXTENSION_NAME,
+            !isBrokerExtensionName(entry.extension.name) &&
+            !isConnectorExtensionName(entry.extension.name),
         )
         .map((entry) => entry.tool.name);
       const prefix = this.#readPrefix(run.session_id);
@@ -1245,6 +1463,15 @@ export class BotDO extends DurableObject<Env> {
     this.ctx.storage.sql.exec("DELETE FROM bot_messages WHERE session_id = ?", sessionId);
     this.ctx.storage.sql.exec("DELETE FROM bot_sessions WHERE hub_id = ?", sessionId);
     this.ctx.storage.sql.exec("DELETE FROM bot_session_prefix WHERE session_id = ?", sessionId);
+    this.ctx.storage.sql.exec("DELETE FROM bot_viewers WHERE session_id = ?", sessionId);
+    const sessionRuns = this.ctx.storage.sql
+      .exec<{ id: string }>("SELECT id FROM bot_runs WHERE session_id = ?", sessionId)
+      .toArray();
+    for (const run of sessionRuns) {
+      this.ctx.storage.sql.exec("DELETE FROM bot_parked_tools WHERE run_id = ?", run.id);
+      this.ctx.storage.sql.exec("DELETE FROM connector_parked_approvals WHERE run_id = ?", run.id);
+      this.ctx.storage.sql.exec("DELETE FROM bot_async_jobs WHERE run_id = ?", run.id);
+    }
     this.#runArtifacts.clearSession(sessionId);
   }
 
@@ -1252,6 +1479,13 @@ export class BotDO extends DurableObject<Env> {
     void botId;
     await this.#ensureReady();
     return this.#activeRun();
+  }
+
+  /** Active runs for every chat of this bot, newest first. */
+  async getActiveRuns(botId: string): Promise<ApiRun[]> {
+    void botId;
+    await this.#ensureReady();
+    return this.#activeRuns();
   }
 
   // -------------------------------------------------------------------------
@@ -1362,14 +1596,53 @@ export class BotDO extends DurableObject<Env> {
     }
   }
 
-  #activeRunRow(): RunRow | null {
+  /** Every active run, newest first. Chats of one bot run in parallel. */
+  #activeRunRows(): RunRow[] {
+    return this.ctx.storage.sql
+      .exec<RunRow>(
+        `SELECT * FROM bot_runs WHERE status IN ${ACTIVE_STATUSES} ORDER BY started_at DESC, id DESC`,
+      )
+      .toArray();
+  }
+
+  /** The one active run a chat can have, or null when that chat is idle. */
+  #activeRunRowForSession(sessionId: string): RunRow | null {
     return (
       this.ctx.storage.sql
         .exec<RunRow>(
-          `SELECT * FROM bot_runs WHERE status IN ${ACTIVE_STATUSES} ORDER BY started_at DESC LIMIT 1`,
+          `SELECT * FROM bot_runs
+           WHERE session_id = ? AND status IN ${ACTIVE_STATUSES}
+           ORDER BY started_at DESC, id DESC LIMIT 1`,
+          sessionId,
         )
         .toArray()[0] ?? null
     );
+  }
+
+  /** The active run for one Pi conversation, so concurrent tools see their own run. */
+  #activeRunRowForConversation(conversationId: string): RunRow | null {
+    return (
+      this.ctx.storage.sql
+        .exec<RunRow>(
+          `SELECT * FROM bot_runs
+           WHERE operation_id = ? AND status IN ${ACTIVE_STATUSES}
+           ORDER BY started_at DESC, id DESC LIMIT 1`,
+          conversationId,
+        )
+        .toArray()[0] ?? null
+    );
+  }
+
+  #maxConcurrentRuns(): number {
+    const raw = this.#getKv("test_max_concurrent_runs");
+    const value = raw ? Number(raw) : NaN;
+    return Number.isFinite(value) && value >= 1
+      ? Math.floor(value)
+      : DEFAULT_MAX_CONCURRENT_RUNS;
+  }
+
+  #activeRunRow(): RunRow | null {
+    return this.#activeRunRows()[0] ?? null;
   }
 
   #runRow(runId: string): RunRow | null {
@@ -1383,6 +1656,20 @@ export class BotDO extends DurableObject<Env> {
   #activeRun(): ApiRun | null {
     const row = this.#activeRunRow();
     return row ? this.#runRecord(row) : null;
+  }
+
+  #activeRuns(): ApiRun[] {
+    return this.#activeRunRows().map((row) => this.#runRecord(row));
+  }
+
+  #toolRunFromRow(row: RunRow): ToolRun {
+    return {
+      id: row.id,
+      sessionId: row.session_id,
+      paused: row.paused === 1 || row.status === "paused",
+      timeZone: row.timezone,
+      origin: row.origin === "routine" ? "routine" : "chat",
+    };
   }
 
   #runRecord(row: RunRow): ApiRun {
@@ -1437,16 +1724,19 @@ export class BotDO extends DurableObject<Env> {
     });
   }
 
-  #currentToolRun(): ToolRun | null {
-    const row = this.#activeRunRow();
-    if (!row) return null;
-    return {
-      id: row.id,
-      sessionId: row.session_id,
-      paused: row.paused === 1 || row.status === "paused",
-      timeZone: row.timezone,
-      origin: row.origin === "routine" ? "routine" : "chat",
-    };
+  #currentToolRun(conversationId?: string | number): ToolRun | null {
+    if (conversationId !== undefined) {
+      const row = this.#activeRunRowForConversation(String(conversationId));
+      return row ? this.#toolRunFromRow(row) : null;
+    }
+    // Legacy fallback: only unambiguous while a single run is active.
+    const rows = this.#activeRunRows();
+    return rows.length === 1 ? this.#toolRunFromRow(rows[0]!) : null;
+  }
+
+  #toolRunById(runId: string): ToolRun | null {
+    const row = this.#runRow(runId);
+    return row && isActiveRunStatus(row.status) ? this.#toolRunFromRow(row) : null;
   }
 
   #isRunPaused(runId: string): boolean {
@@ -1463,16 +1753,24 @@ export class BotDO extends DurableObject<Env> {
 
   #parkTool(runId: string, taskId: number, callId: string, toolName: string): void {
     this.ctx.storage.sql.exec(
-      "INSERT OR REPLACE INTO bot_parked_tools (task_id, run_id, call_id, tool_name) VALUES (?, ?, ?, ?)",
-      taskId,
+      `INSERT INTO bot_parked_tools (run_id, call_id, task_id, tool_name)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(run_id, call_id) DO UPDATE SET
+         task_id = excluded.task_id,
+         tool_name = excluded.tool_name`,
       runId,
       callId,
+      taskId,
       toolName,
     );
   }
 
-  #clearParkedTool(callId: string): void {
-    this.ctx.storage.sql.exec("DELETE FROM bot_parked_tools WHERE call_id = ?", callId);
+  #clearParkedTool(runId: string, callId: string): void {
+    this.ctx.storage.sql.exec(
+      "DELETE FROM bot_parked_tools WHERE run_id = ? AND call_id = ?",
+      runId,
+      callId,
+    );
   }
 
   #recordAsyncJob(input: {
@@ -1769,7 +2067,7 @@ export class BotDO extends DurableObject<Env> {
     const caps = await this.#ensureRunCaps(run);
     if (!caps) return null;
     const before = parseUsageTotals(run.usage_before_json);
-    const after = await this.#sumUsage().catch(() => before);
+    const after = await this.#sumUsage(run.operation_id).catch(() => before);
     const input = Math.max(0, after.input - before.input);
     const output = Math.max(0, after.output - before.output);
     const cached = Math.max(0, after.cacheRead - before.cacheRead);
@@ -1799,15 +2097,21 @@ export class BotDO extends DurableObject<Env> {
       reason = `This run stopped at the per-run cost limit (${this.#formatLimitMoney(caps.moneyLimitUsd)}). You can change limits in Settings → Limits.`;
     }
 
-    if (!reason && caps.hardStop && caps.dailyLimit) {
-      const status = await this.#hub().getDailyLimitStatus().catch(() => null);
-      if (status?.limit) {
-        if (status.kind === "tokens") {
-          if (status.used + tokens >= status.limitAmount!) {
-            reason = `This run stopped because today's daily token limit was reached and the hard stop is on (${new Intl.NumberFormat("en-US").format(status.limitAmount!)} tokens). You can change the hard stop in Usage.`;
-          }
-        } else if (costUsd !== null && status.used + costUsd >= status.limitAmount!) {
-          reason = `This run stopped because today's daily cost limit was reached and the hard stop is on (${this.#formatLimitMoney(status.limitAmount!)}). You can change the hard stop in Usage.`;
+    if (caps.hardStop && caps.dailyLimit) {
+      const reservation = await this.#hub()
+        .reserveDailyUsage({
+          runId,
+          botId: run.bot_id,
+          tokens,
+          costUsd,
+          now: this.#now(),
+        })
+        .catch(() => null);
+      if (!reason && reservation && !reservation.allowed && reservation.limitAmount !== null) {
+        if (reservation.kind === "tokens") {
+          reason = `This run stopped because today's daily token limit was reached and the hard stop is on (${new Intl.NumberFormat("en-US").format(reservation.limitAmount)} tokens). You can change the hard stop in Usage.`;
+        } else if (reservation.kind === "money") {
+          reason = `This run stopped because today's daily cost limit was reached and the hard stop is on (${this.#formatLimitMoney(reservation.limitAmount)}). You can change the hard stop in Usage.`;
         }
       }
     }
@@ -1926,6 +2230,7 @@ export class BotDO extends DurableObject<Env> {
     await this.#ensureReady();
     return {
       activeRun: this.#activeRun(),
+      activeRuns: this.#activeRuns(),
       parkedTools: this.ctx.storage.sql
         .exec<ParkedToolRow>("SELECT * FROM bot_parked_tools ORDER BY task_id ASC")
         .toArray()
@@ -2799,7 +3104,8 @@ export class BotDO extends DurableObject<Env> {
       store: hub,
       onProviderError: (event) => this.#recordProviderError(bot.id, event),
     });
-    this.#models.clearProviders();
+    // Set the provider by id without clearing others: a concurrent chat run
+    // may still be resolving its own provider from the shared catalog.
     const provider = testMode ? this.#faux.provider : runtime.models.getProviders()[0];
     if (provider) this.#models.setProvider(provider);
     return {
@@ -2912,8 +3218,8 @@ export class BotDO extends DurableObject<Env> {
       .tools()
       .filter(
         (entry) =>
-          entry.extension.name !== BROKER_EXTENSION_NAME &&
-          entry.extension.name !== CONNECTOR_EXTENSION_NAME,
+          !isBrokerExtensionName(entry.extension.name) &&
+          !isConnectorExtensionName(entry.extension.name),
       )
       .map((entry) => entry.tool.name)
       .sort();
@@ -3215,12 +3521,20 @@ export class BotDO extends DurableObject<Env> {
       .map((name) => byName.get(name))
       .filter((tool) => tool !== undefined);
     const maxTurns = bot.maxTurns ?? defaultMaxTurns(origin, bot);
+    const selectedExtensions = [
+      this.#tools.extension,
+      this.#registry.snapshot().extension(brokerExtensionName(runId)),
+      this.#registry.snapshot().extension(connectorExtensionName(runId)),
+    ].filter((extension): extension is Extension => extension !== undefined);
     await conversation.configure(
       {
         model: { provider: modelRef.provider, modelId: modelRef.id },
         instructions: prefix.instructions,
         maxTurns,
         modelTools,
+        // Select this run's own broker/connector extensions plus the shared
+        // tools, so concurrent chats in other conversations never swap tools.
+        extensions: selectedExtensions,
       },
       BACKGROUND_CONTEXT,
     );
@@ -3258,9 +3572,8 @@ export class BotDO extends DurableObject<Env> {
     this.#setKv("test_usage_totals", JSON.stringify(current));
   }
 
-  async #sumUsage(): Promise<UsageTotals> {
+  async #sumUsage(conversationId?: string): Promise<UsageTotals> {
     const harness = await this.pi.pi();
-    const state = await harness.usage(BACKGROUND_CONTEXT);
     const totals: UsageTotals = {
       input: 0,
       output: 0,
@@ -3278,8 +3591,33 @@ export class BotDO extends DurableObject<Env> {
         if (cost.totalFromProvider === true) totals.providerCostTotal += cost.total;
       }
     };
-    for (const usage of Object.values(state.models)) add(usage as Record<string, unknown>);
-    for (const usage of Object.values(state.tools)) add(usage as Record<string, unknown>);
+    let states: Array<{ models: Record<string, unknown>; tools: Record<string, unknown> }> = [];
+    if (conversationId !== undefined) {
+      const numericId = Number(conversationId);
+      if (Number.isSafeInteger(numericId) && numericId > 0) {
+        const state = await harness.snapshot(
+          UsageDoc,
+          numericId as never,
+          BACKGROUND_CONTEXT,
+        );
+        if (state) {
+          states = [state as unknown as { models: Record<string, unknown>; tools: Record<string, unknown> }];
+        }
+      }
+    } else {
+      states = [
+        (await harness.usage(BACKGROUND_CONTEXT)) as unknown as {
+          models: Record<string, unknown>;
+          tools: Record<string, unknown>;
+        },
+      ];
+    }
+    for (const state of states) {
+      for (const usage of Object.values(state.models)) add(usage as Record<string, unknown>);
+      for (const usage of Object.values(state.tools)) add(usage as Record<string, unknown>);
+    }
+    // Test-only scripted usage is stored in a staging key because the fake
+    // provider's responses are not backed by a real conversation commit.
     const testRaw = this.#getKv("test_usage_totals");
     if (testRaw) {
       try {
@@ -3347,9 +3685,8 @@ export class BotDO extends DurableObject<Env> {
     if (!token) return false;
     if (await check(token)) return true;
 
-    const active = this.#activeRunRow();
     const run = this.#runRow(runId);
-    if (!active || active.id !== runId || !run || run.status === "stopping") {
+    if (!run || !isActiveRunStatus(run.status) || run.status === "stopping") {
       if (this.#runTokens.get(runId) === token) this.#runTokens.delete(runId);
       return false;
     }
@@ -3368,7 +3705,7 @@ export class BotDO extends DurableObject<Env> {
   ): Promise<void> {
     let after: UsageTotals;
     try {
-      after = await this.#sumUsage();
+      after = await this.#sumUsage(run.operation_id);
     } catch {
       after = before;
     }
@@ -3542,6 +3879,12 @@ export class BotDO extends DurableObject<Env> {
         input.occurrenceKey,
       );
     }
+    // Scheduled routines keep their existing admission rule: wait until no
+    // chat is running, so a routine never competes with the owner's live chat.
+    // Chat messages themselves only contend within their own session.
+    if (this.#activeRunRows().length > 0) {
+      return { status: "busy" };
+    }
     const result = await this.#sendMessage(
       {
         botId: input.botId,
@@ -3633,11 +3976,18 @@ export class BotDO extends DurableObject<Env> {
       }
     }
 
-    const active = this.#activeRun();
-    if (active) {
+    const activeRow = this.#activeRunRowForSession(input.sessionId);
+    if (activeRow) {
       return {
         accepted: false,
-        blocked: blockedResult("bot_busy", active),
+        blocked: blockedResult("bot_busy", this.#runRecord(activeRow)),
+        draft: input.text,
+      };
+    }
+    if (this.#activeRunRows().length >= this.#maxConcurrentRuns()) {
+      return {
+        accepted: false,
+        blocked: blockedResult("too_many_runs"),
         draft: input.text,
       };
     }
@@ -3652,170 +4002,225 @@ export class BotDO extends DurableObject<Env> {
       return { accepted: false, blocked: blockedResult("invalid_request"), draft: input.text };
     }
 
-    const dailyStatus = await hub.getDailyLimitStatus().catch(() => null);
-    if (dailyStatus?.hardStop && dailyStatus.reached) {
+    const runId = `run_${crypto.randomUUID()}`;
+    const admission = await hub
+      .admitDailyUsage({ runId, botId: input.botId, now: this.#now() })
+      .catch(() => null);
+    if (admission?.hardStop && !admission.allowed) {
       const blocked = blockedResult("daily_limit");
       this.#appendEvent("run.blocked", { sessionId: input.sessionId, blocked });
       return { accepted: false, blocked, draft: input.text };
     }
 
-    const checked = await this.#checkAndConfigure(bot);
-    if (!checked.ok) {
-      this.#appendEvent("run.blocked", { sessionId: input.sessionId, blocked: checked.blocked });
-      return { accepted: false, blocked: checked.blocked, draft: input.text };
-    }
+    let handedOff = false;
+    try {
+      const checked = await this.#checkAndConfigure(bot);
+      if (!checked.ok) {
+        this.#appendEvent("run.blocked", { sessionId: input.sessionId, blocked: checked.blocked });
+        return { accepted: false, blocked: checked.blocked, draft: input.text };
+      }
 
-    let sessionTitle = session.title;
-    if (sessionTitle === "New chat") {
-      const title = text.replace(/\s+/g, " ").trim().slice(0, 60);
-      if (title) {
-        await hub.updateSessionTitle(input.sessionId, title);
+      let sessionTitle = session.title;
+      if (sessionTitle === "New chat") {
+        const title = text.replace(/\s+/g, " ").trim().slice(0, 60);
+        if (title) {
+          await hub.updateSessionTitle(input.sessionId, title);
+          this.ctx.storage.sql.exec(
+            "UPDATE bot_sessions SET title = ? WHERE hub_id = ?",
+            title,
+            input.sessionId,
+          );
+          sessionTitle = title;
+        }
+      }
+
+      const timeZone = normalizedTimeZone(input.timeZone);
+      const piSession = await this.#ensureSession(input.sessionId, sessionTitle);
+      const machines = await hub.listMachinesForBot(input.botId);
+      const configured = await this.#configureSession(
+        piSession,
+        bot,
+        checked.modelRef,
+        timeZone,
+        text,
+        runId,
+        input.sessionId,
+        meta.origin,
+        meta.routine?.name,
+      );
+      if (meta.routine) {
         this.ctx.storage.sql.exec(
-          "UPDATE bot_sessions SET title = ? WHERE hub_id = ?",
-          title,
-          input.sessionId,
+          `INSERT INTO bot_routine_occurrences
+             (occurrence_key, routine_id, scheduled_for, run_id, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
+          meta.routine.occurrenceKey,
+          meta.routine.id,
+          meta.routine.scheduledFor,
+          runId,
+          this.#now(),
         );
-        sessionTitle = title;
       }
-    }
-
-    const timeZone = normalizedTimeZone(input.timeZone);
-    const piSession = await this.#ensureSession(input.sessionId, sessionTitle);
-    const runId = `run_${crypto.randomUUID()}`;
-    if (meta.routine) {
-      this.ctx.storage.sql.exec(
-        `INSERT INTO bot_routine_occurrences
-           (occurrence_key, routine_id, scheduled_for, run_id, created_at)
-         VALUES (?, ?, ?, ?, ?)`,
-        meta.routine.occurrenceKey,
-        meta.routine.id,
-        meta.routine.scheduledFor,
-        runId,
-        this.#now(),
-      );
-    }
-    const userMessage = this.#insertMessage({
-      id: input.clientId,
-      sessionId: input.sessionId,
-      role: "user",
-      text,
-      runId,
-    });
-    this.#appendEvent("session.message", { sessionId: input.sessionId, message: userMessage });
-
-    const machines = await hub.listMachinesForBot(input.botId);
-    const configured = await this.#configureSession(
-      piSession,
-      bot,
-      checked.modelRef,
-      timeZone,
-      text,
-      runId,
-      input.sessionId,
-      meta.origin,
-      meta.routine?.name,
-    );
-    const modelToolNames = configured.modelToolNames;
-
-    const usageBefore = await this.#sumUsage();
-    const startedAt = this.#now();
-    this.ctx.storage.sql.exec(
-      `INSERT INTO bot_runs
-         (id, bot_id, session_id, session_title, operation_id, status, paused,
-          started_at, updated_at, usage_before_json, connection_id, connection_kind,
-          model_id, timezone, origin, routine_id, routine_occurrence_key,
-          routine_scheduled_for)
-       VALUES (?, ?, ?, ?, ?, 'running', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      runId,
-      input.botId,
-      input.sessionId,
-      sessionTitle,
-      piSession.id,
-      startedAt,
-      startedAt,
-      JSON.stringify(usageBefore),
-      checked.connectionId,
-      checked.connectionKind,
-      checked.modelId,
-      timeZone,
-      meta.origin,
-      meta.routine?.id ?? null,
-      meta.routine?.occurrenceKey ?? null,
-      meta.routine?.scheduledFor ?? null,
-    );
-    try {
-      const token = await hub.issueRunToken({
-        runId,
-        botId: input.botId,
+      const userMessage = this.#insertMessage({
+        id: input.clientId,
         sessionId: input.sessionId,
-        allowedMachineIds: machines.map((machine) => machine.id),
-        allowedTools: [...new Set(modelToolNames)],
+        role: "user",
+        text,
+        runId,
       });
-      this.#runTokens.set(runId, token);
-    } catch {
-      // A run may still chat; tools will fail closed without a token.
-    }
+      this.#appendEvent("session.message", { sessionId: input.sessionId, message: userMessage });
 
-    const run = this.#runRow(runId)!;
-    const usageSettings = await hub.getUsageSettings().catch(() => null);
-    if (usageSettings) {
-      this.#runCaps.set(
-        run.id,
-        this.#buildRunCaps(bot, usageSettings, meta.origin, checked.connectionKind),
-      );
-    }
-    const runRecord = this.#runRecord(run);
-    this.#appendEvent("run.started", { sessionId: input.sessionId, run: runRecord });
-
-    try {
-      const submitText = configured.contextNote
-        ? `${text}\n\n${configured.contextNote}`
-        : text;
-      await piSession.submit(submitText, { operationId: runId, whenBusy: "reject" });
-    } catch {
-      const reason = "The run could not start.";
-      const finishedAt = this.#now();
+      const usageBefore = await this.#sumUsage(piSession.id);
+      const startedAt = this.#now();
       this.ctx.storage.sql.exec(
-        "UPDATE bot_runs SET status = 'failed', updated_at = ? WHERE id = ?",
-        finishedAt,
+        `INSERT INTO bot_runs
+           (id, bot_id, session_id, session_title, operation_id, status, paused,
+            started_at, updated_at, usage_before_json, usage_per_conversation,
+            connection_id, connection_kind, model_id, timezone, origin, routine_id,
+            routine_occurrence_key, routine_scheduled_for)
+         VALUES (?, ?, ?, ?, ?, 'running', 0, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
         runId,
+        input.botId,
+        input.sessionId,
+        sessionTitle,
+        piSession.id,
+        startedAt,
+        startedAt,
+        JSON.stringify(usageBefore),
+        checked.connectionId,
+        checked.connectionKind,
+        checked.modelId,
+        timeZone,
+        meta.origin,
+        meta.routine?.id ?? null,
+        meta.routine?.occurrenceKey ?? null,
+        meta.routine?.scheduledFor ?? null,
       );
-      this.#setRunOutcome(runId, { status: "failed", text: reason });
-      this.#runTokens.delete(runId);
-      this.#runCaps.delete(runId);
-      await this.#broker.endRun(runId).catch(() => undefined);
-      this.#runImages.clearRun(runId);
-      this.#runArtifacts.clearRun(runId);
-      this.#appendEvent("run.finished", {
-        sessionId: input.sessionId,
-        runId,
-        status: "failed",
-        text: reason,
-      });
-      const failedRun = this.#runRow(runId);
-      if (failedRun) {
-        await this.#captureUsage(
-          failedRun,
-          parseUsageTotals(failedRun.usage_before_json),
+      const run = this.#runRow(runId)!;
+      const modelToolNames = configured.modelToolNames;
+      try {
+        const token = await hub.issueRunToken({
+          runId,
+          botId: input.botId,
+          sessionId: input.sessionId,
+          allowedMachineIds: machines.map((machine) => machine.id),
+          allowedTools: [...new Set(modelToolNames)],
+        });
+        this.#runTokens.set(runId, token);
+      } catch {
+        // A run may still chat; tools will fail closed without a token.
+      }
+
+      const usageSettings = await hub.getUsageSettings().catch(() => null);
+      if (usageSettings) {
+        this.#runCaps.set(
+          run.id,
+          this.#buildRunCaps(bot, usageSettings, meta.origin, checked.connectionKind),
+        );
+      }
+      const runRecord = this.#runRecord(run);
+      this.#appendEvent("run.started", { sessionId: input.sessionId, run: runRecord });
+
+      try {
+        const submitText = configured.contextNote
+          ? `${text}\n\n${configured.contextNote}`
+          : text;
+        await piSession.submit(submitText, { operationId: runId, whenBusy: "reject" });
+      } catch {
+        const reason = "The run could not start.";
+        const finishedAt = this.#now();
+        this.ctx.storage.sql.exec(
+          "UPDATE bot_runs SET status = 'failed', updated_at = ? WHERE id = ?",
           finishedAt,
+          runId,
         );
+        this.#setRunOutcome(runId, { status: "failed", text: reason });
+        this.#runTokens.delete(runId);
+        this.#runCaps.delete(runId);
+        await this.#broker.endRun(runId).catch(() => undefined);
+        this.#connectors.endRun(runId);
+        this.#uninstallRunExtensions(runId);
+        this.#runImages.clearRun(runId);
+        this.#runArtifacts.clearRun(runId);
+        this.#appendEvent("run.finished", {
+          sessionId: input.sessionId,
+          runId,
+          status: "failed",
+          text: reason,
+        });
+        const failedRun = this.#runRow(runId);
+        if (failedRun) {
+          await this.#captureUsage(
+            failedRun,
+            parseUsageTotals(failedRun.usage_before_json),
+            finishedAt,
+          );
+        }
+        if (meta.routine) {
+          this.ctx.storage.sql.exec(
+            "DELETE FROM bot_routine_occurrences WHERE occurrence_key = ?",
+            meta.routine.occurrenceKey,
+          );
+        }
+        return {
+          accepted: false,
+          blocked: blockedResult("invalid_request"),
+          draft: input.text,
+          ...(meta.routine ? { temporary: true } : {}),
+        };
       }
+
+      this.#trackRun(run, piSession);
+      handedOff = true;
+      return { accepted: true, message: userMessage, run: runRecord };
+    } catch (error) {
+      // A failure while configuring the run must not leak this run's Pi
+      // extensions or prepared broker/connector state.
+      this.#uninstallRunExtensions(runId);
+      await this.#broker.endRun(runId).catch(() => undefined);
+      this.#connectors.endRun(runId);
       if (meta.routine) {
         this.ctx.storage.sql.exec(
           "DELETE FROM bot_routine_occurrences WHERE occurrence_key = ?",
           meta.routine.occurrenceKey,
         );
       }
-      return {
-        accepted: false,
-        blocked: blockedResult("invalid_request"),
-        draft: input.text,
-        ...(meta.routine ? { temporary: true } : {}),
-      };
+      throw error;
+    } finally {
+      if (!handedOff) {
+        // If no run row was created the reservation was only an admission
+        // hold; release it here. A created run row owns settlement through
+        // recordUsage (or keeps the hold while its usage save is retried).
+        const row = this.#runRow(runId);
+        if (!row) await hub.releaseUsageReservation(runId).catch(() => undefined);
+      }
     }
+  }
 
-    this.#trackRun(run, piSession);
-    return { accepted: true, message: userMessage, run: runRecord };
+  #forgetRunCaches(runId: string): void {
+    const ceilingTimer = this.#ceilingTimers.get(runId);
+    if (ceilingTimer !== undefined) {
+      clearTimeout(ceilingTimer);
+      this.#ceilingTimers.delete(runId);
+    }
+    const deltaTimer = this.#deltaTimers.get(runId);
+    if (deltaTimer !== undefined) {
+      clearTimeout(deltaTimer);
+      this.#deltaTimers.delete(runId);
+    }
+    this.#deltaBuffers.delete(runId);
+    this.#runTokens.delete(runId);
+    this.#runFailures.delete(runId);
+    this.#providerErrors.delete(runId);
+    this.#runCaps.delete(runId);
+    this.#ceilingReasons.delete(runId);
+    this.#ceilingRerun.delete(runId);
+    this.#loops.delete(runId);
+  }
+
+  #uninstallRunExtensions(runId: string): void {
+    for (const name of [brokerExtensionName(runId), connectorExtensionName(runId)]) {
+      this.#registry.uninstall({ name } as Extension);
+    }
   }
 
   #trackRun(run: RunRow, piSession: PiSession): void {
@@ -3923,23 +4328,16 @@ export class BotDO extends DurableObject<Env> {
         if (watch) {
           await watch.stop().catch(() => undefined);
         }
-        const ceilingTimer = this.#ceilingTimers.get(run.id);
-        if (ceilingTimer !== undefined) {
-          clearTimeout(ceilingTimer);
-          this.#ceilingTimers.delete(run.id);
-        }
         await this.#broker.endRun(run.id).catch(() => undefined);
         await this.#settleRunAsyncJobs(run.id).catch(() => undefined);
+        // The reservation is settled by recordUsage (or kept held if usage
+        // saving failed, so the sweep can retry without freeing budget).
         this.#runImages.clearRun(run.id);
         this.#runArtifacts.clearRun(run.id);
         this.#connectors.endRun(run.id);
-        this.#runTokens.delete(run.id);
-        this.#runFailures.delete(run.id);
-        this.#providerErrors.delete(run.id);
-        this.#runCaps.delete(run.id);
-        this.#ceilingReasons.delete(run.id);
-        this.#ceilingRerun.delete(run.id);
-        this.#loops.delete(run.id);
+        this.ctx.storage.sql.exec("DELETE FROM bot_parked_tools WHERE run_id = ?", run.id);
+        this.#uninstallRunExtensions(run.id);
+        this.#forgetRunCaches(run.id);
       }
     })();
     this.#loops.set(run.id, loop);
@@ -4072,6 +4470,7 @@ export class BotDO extends DurableObject<Env> {
     if (!run) return;
     const current = run.status as ApiRun["status"] | "done" | "stopped" | "failed";
     if (current === "done" || current === "stopped" || current === "failed") return;
+    this.ctx.storage.sql.exec("DELETE FROM bot_parked_tools WHERE run_id = ?", runId);
 
     await this.#broker.clearUsage(runId).catch(() => undefined);
     this.#flushDelta(runId);
@@ -4240,9 +4639,8 @@ export class BotDO extends DurableObject<Env> {
 
   async stop(botId: string, sessionId: string): Promise<{ stopped: boolean; runId?: string }> {
     void botId;
-    void sessionId;
     await this.#ensureReady();
-    const run = this.#activeRunRow();
+    const run = this.#activeRunRowForSession(sessionId);
     if (!run || run.status === "stopping") return { stopped: false };
     this.ctx.storage.sql.exec(
       "UPDATE bot_runs SET status = 'stopping', updated_at = ? WHERE id = ?",
@@ -4262,9 +4660,8 @@ export class BotDO extends DurableObject<Env> {
 
   async pause(botId: string, sessionId: string): Promise<{ paused: boolean; runId?: string }> {
     void botId;
-    void sessionId;
     await this.#ensureReady();
-    const run = this.#activeRunRow();
+    const run = this.#activeRunRowForSession(sessionId);
     if (!run || run.status === "stopping") return { paused: false };
     this.ctx.storage.sql.exec(
       "UPDATE bot_runs SET status = 'paused', paused = 1, updated_at = ? WHERE id = ?",
@@ -4278,9 +4675,8 @@ export class BotDO extends DurableObject<Env> {
 
   async resume(botId: string, sessionId: string): Promise<{ resumed: boolean; runId?: string }> {
     void botId;
-    void sessionId;
     await this.#ensureReady();
-    const run = this.#activeRunRow();
+    const run = this.#activeRunRowForSession(sessionId);
     if (!run || run.status === "stopping") return { resumed: false };
     this.ctx.storage.sql.exec(
       "UPDATE bot_runs SET status = 'running', paused = 0, updated_at = ? WHERE id = ?",
@@ -4321,7 +4717,7 @@ export class BotDO extends DurableObject<Env> {
       )
       .toArray()
       .map((row) => this.#messageRow(row));
-    const activeRow = this.#activeRunRow();
+    const activeRow = this.#activeRunRowForSession(session.id);
     const activeRun = activeRow
       ? (() => {
           const run = this.#runRecord(activeRow);
@@ -4579,6 +4975,10 @@ export class BotDO extends DurableObject<Env> {
   }
 
   async simulateEviction(): Promise<void> {
+    if (this.#approvalReconcileTimer !== null) {
+      clearTimeout(this.#approvalReconcileTimer);
+      this.#approvalReconcileTimer = null;
+    }
     await this.pi.dispose();
   }
 
