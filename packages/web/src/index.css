@@ -4744,7 +4744,7 @@ ol.mdList {
   color: var(--secondary);
 }
 .botSubitem:hover {
-  background: #eef2f5;
+  background: var(--frost);
   color: var(--ink);
 }
 .botSubitem img {
@@ -5504,7 +5504,7 @@ ol.mdList {
   }
   .mobileChatHeader {
     flex: none;
-    background: white;
+    background: var(--paper);
     border-bottom: 1px solid var(--line);
     position: relative;
     z-index: 6;
@@ -5601,7 +5601,7 @@ ol.mdList {
     width: 5px;
     height: 5px;
     border-radius: 50%;
-    background: #c9d0d7;
+    background: var(--mh-dot);
     display: block;
   }
   .mh-dot.is-active {
@@ -5626,7 +5626,7 @@ ol.mdList {
     padding: 0 8px;
     border-radius: 14px;
     background: var(--ink);
-    color: white;
+    color: var(--paper);
     display: inline-flex;
     align-items: center;
     gap: 3px;
@@ -5646,7 +5646,7 @@ ol.mdList {
   }
   .mh-expand {
     overflow: hidden;
-    background: white;
+    background: var(--paper);
   }
   .mh-strip {
     display: flex;
@@ -5727,7 +5727,7 @@ ol.mdList {
     padding: 0 12px;
     border-radius: 999px;
     background: var(--frost);
-    color: #4c5660;
+    color: var(--secondary);
     font-size: 12.5px;
     font-weight: 750;
     display: inline-flex;
@@ -5738,10 +5738,10 @@ ol.mdList {
   }
   .mh-session-chip.is-active {
     background: var(--ink);
-    color: white;
+    color: var(--paper);
   }
   .mh-session-chip.mh-new-chat {
-    background: white;
+    background: var(--paper);
     box-shadow: inset 0 0 0 1.5px var(--line);
     color: var(--ink);
   }
@@ -5758,7 +5758,7 @@ ol.mdList {
     width: 38px;
     height: 5px;
     border-radius: 3px;
-    background: #c9d0d7;
+    background: var(--mh-dot);
     margin: 10px auto 0;
   }
   .mh-sheet-row {
@@ -5847,7 +5847,7 @@ ol.mdList {
     min-height: 68px;
     padding: 10px 14px;
     border-radius: 22px;
-    background: #e7faee;
+    background: var(--mint-surface);
     box-shadow: inset 0 0 0 2px var(--ink);
     text-align: left;
   }
@@ -5859,7 +5859,7 @@ ol.mdList {
     display: block;
     font-size: 12px;
     font-weight: 750;
-    color: #0a5c27;
+    color: var(--mint-surface-ink);
   }
   .mCount {
     min-width: 28px;
@@ -5867,7 +5867,7 @@ ol.mdList {
     padding: 0 8px;
     border-radius: 14px;
     background: var(--ink);
-    color: white;
+    color: var(--paper);
     font-size: 13px;
     font-weight: 800;
     display: grid;
@@ -5959,7 +5959,7 @@ ol.mdList {
   }
   .mScopeTab.is-on {
     background: var(--ink);
-    color: white;
+    color: var(--paper);
   }
   .mList {
     display: flex;
@@ -5996,5 +5996,37 @@ ol.mdList {
   }
   .mRow:disabled {
     opacity: 0.62;
+  }
+}
+
+/* Mobile chrome tokens: light defaults, dark overrides below. */
+:root {
+  --mh-dot: #c9d0d7;
+  --mint-surface: #e7faee;
+  --mint-surface-ink: #0a5c27;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --mh-dot: #4c5863;
+    --mint-surface: #173825;
+    --mint-surface-ink: #7fe3a5;
+  }
+  /* Active chat chip takes the bot accent in dark; ink would be near-white. */
+  .mh-session-chip.is-active {
+    background: var(--bot-accent);
+    color: var(--on-accent);
+  }
+  .mh-dot.is-active {
+    box-shadow: 0 0 0 1.5px #ffffff4d;
+  }
+  .mobileChatHeader {
+    background: var(--frost);
+  }
+  .mh-expand {
+    background: var(--paper);
+  }
+  .mh-chev {
+    background: #26323c;
+    color: var(--ink);
   }
 }
