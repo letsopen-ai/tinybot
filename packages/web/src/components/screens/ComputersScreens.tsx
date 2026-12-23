@@ -6,12 +6,14 @@ import {
   accessSummary,
   canUseMachine,
   GROUPS,
+  machineConnectionStatus,
+  machineStatusText,
   machineToolSummary,
 } from "@/lib/api";
 import { getActiveBot, getActiveSession, getBot, getBotComputers } from "@/lib/store";
 import { BotCard } from "../BotCard";
 import { ChromeIcon, type ChromeIconName } from "../Art";
-import { MascotMoment, Stamp, UsageMarks } from "../BotBits";
+import { MachineStatus, MascotMoment, Stamp, UsageMarks } from "../BotBits";
 import { Icon } from "../Icon";
 import { buildPairingLink, formatPairingCode } from "@tinybots/protocol";
 import { CopyButton } from "../CopyButton";
@@ -98,24 +100,23 @@ export function ConnectionsScreen({ forBotId }: { forBotId?: string }) {
 
       {list.map((machine) => {
         const pinnedThis = bot ? bot.pin === machine.id : false;
-        const status = `${machine.online ? "Online" : `Offline · ${machine.lastSeenHoursAgo ?? 4}h ago`} · ${machine.os}`;
+        const status = machineStatusText(machine);
         return (
           <div className="connection" key={machine.id}>
             <div className="computerRow">
               <button
                 type="button"
                 className="row"
-                aria-label={`${machine.name}, ${
-                  machine.online
-                    ? "Online"
-                    : `Offline, last seen ${machine.lastSeenHoursAgo ?? 4} hours ago`
-                }, ${machine.os}`}
+                aria-label={`${machine.name}, ${status}, ${machine.os}`}
                 onClick={() => openMachine(machine.id)}
               >
                 <ChromeIcon name="computers" size={38} />
                 <span className="grow">
                   <b>{machine.name}</b>
-                  <small>{status}</small>
+                  <small className="computerMeta">
+                    <MachineStatus machine={machine} />
+                    <span className="computerOs">{machine.os}</span>
+                  </small>
                   <UsageMarks machineId={machine.id} />
                 </span>
               </button>
@@ -237,12 +238,12 @@ export function MachineDetailScreen({ machineId }: { machineId: string }) {
           {state.modalNotice}
         </div>
       ) : null}
-      <p>
-        {machine.os} · {machine.id} ·{" "}
-        {machine.online
-          ? "Online"
-          : `Offline · Last report ${machine.lastSeenHoursAgo ?? 4}h ago`}
-      </p>
+      <div className="machineDetailMeta">
+        <MachineStatus machine={machine} />
+        <span>
+          {machine.os} · {machine.id}
+        </span>
+      </div>
       <UsageMarks machineId={machine.id} />
       {!live ? (
         allowed ? (
@@ -324,9 +325,11 @@ export function MachineDetailScreen({ machineId }: { machineId: string }) {
         })}
       </div>
       <p>
-        {machine.online
+        {machineConnectionStatus(machine) === "connected"
           ? "Derived from tools reported by the desktop app."
-          : "Showing the last reported tools. Offline actions are never queued."}{" "}
+          : machineConnectionStatus(machine) === "disconnected"
+            ? "Showing the last reported tools. Nothing is queued while this computer is not connected."
+            : "Checking the live connection. Tools shown are the last reported ones."}{" "}
         Denied folders, denied commands and local rules stay on this computer.
       </p>
     </>

@@ -6319,3 +6319,112 @@ ol.mdList {
   box-shadow: 0 0 0 3px var(--bot-accent);
   border-radius: 50%;
 }
+
+/* Computer live-connection status shared by Settings, pickers and details. */
+.computerMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 4px;
+}
+.computerOs {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--secondary);
+}
+.machineDetailMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin: 6px 0 4px;
+}
+.machineDetailMeta > span:last-child {
+  color: var(--secondary);
+  font-size: 13px;
+  font-weight: 650;
+}
+.machineStatus {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
+  max-width: 100%;
+  line-height: 1.3;
+}
+.machineStatusPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  font-size: 12px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.machineStatus[data-status="connected"] .machineStatusPill {
+  color: var(--mint-surface-ink);
+}
+.machineStatus[data-status="disconnected"] .machineStatusPill,
+.machineStatus[data-status="unknown"] .machineStatusPill {
+  color: var(--secondary);
+}
+.machineStatusDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+.machineStatus[data-status="connected"] .machineStatusDot {
+  background: var(--tinybots-green-deep);
+}
+@media (prefers-color-scheme: dark) {
+  .machineStatus[data-status="connected"] .machineStatusDot {
+    background: var(--tinybots-green-bright);
+  }
+}
+.machineStatus[data-status="unknown"] .machineStatusDot {
+  background: transparent;
+  box-shadow: inset 0 0 0 2px currentColor;
+}
+.machineStatusSeen {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--secondary);
+  white-space: nowrap;
+}
+.machinePickerOption .machineStatus,
+.deckOption .machineStatus {
+  flex: none;
+  flex-wrap: nowrap;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+.machinePickerOption .machineStatusPill,
+.deckOption .machineStatusPill,
+.botPageRow .machineStatusPill {
+  min-height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+.machinePickerOption .machineStatusSeen,
+.deckOption .machineStatusSeen,
+.botPageRow .machineStatusSeen {
+  font-size: 10.5px;
+}
+.deckOption.is-on .machineStatusSeen {
+  color: var(--paper);
+}
+.botPageStatusLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+}

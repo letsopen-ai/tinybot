@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   parseFrameJson,
   serializeFrame,
+  type ApiEvent,
   type Frame,
   type ResultFrame,
   type StatusFrame,
@@ -437,6 +438,76 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
     // Timestamped ping wakes the DO and gets a matching pong.
     client.send({ t: "ping", ts: 123 });
     expect(await client.nextFrame()).toEqual({ t: "pong", ts: 123 });
+  });
+
+  it("publishes live machine status on connect, clean close and heartbeat expiry", async () => {
+    const stub = hubStub();
+    const botId = `bot_status_${crypto.randomUUID()}`;
+    await stub.createBot({ id: botId, name: "Status Bot" });
+    const botStub = env.BOT.get(env.BOT.idFromName(botId)) as unknown as {
+      listEvents(botId: string, after?: number): Promise<ApiEvent[]>;
+    };
+    const statusEvents = async () => {
+      const events = await botStub.listEvents(botId, 0);
+      return events.filter(
+        (event): event is Extract<ApiEvent, { type: "machine.status" }> =>
+          event.type === "machine.status",
+      );
+    };
+
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity);
+    const first = await openNodeSocket();
+    await authenticateNode(first, identity, pair.machine_id, { tools: [SAMPLE_TOOL] });
+
+    const connected = await waitForValue(async () => {
+      const events = await statusEvents();
+      return events.find((event) => event.online) ?? null;
+    });
+    expect(connected.machineId).toBe(pair.machine_id);
+    expect(connected.lastSeen).not.toBeNull();
+
+    first.close();
+    const disconnected = await waitForValue(async () => {
+      const events = await statusEvents();
+      return events.at(-1)?.online === false ? events.at(-1)! : null;
+    });
+    expect(disconnected.machineId).toBe(pair.machine_id);
+    expect(disconnected.lastSeen).not.toBeNull();
+
+    // Reconnect, then let the heartbeat window expire while the socket is
+    // still open (sleep or lost network) and run the Hub alarm.
+    const second = await openNodeSocket();
+    await authenticateNode(second, identity, pair.machine_id, { tools: [SAMPLE_TOOL] });
+    await waitForValue(async () => {
+      const events = await statusEvents();
+      return events.at(-1)?.online === true ? events.at(-1)! : null;
+    });
+    const beforeExpiry = Date.now();
+    const stale = beforeExpiry - 100_000;
+    await runInDurableObject(stub, (_instance, state) => {
+      const ws = state.getWebSockets("node")[0]!;
+      const attachment = ws.deserializeAttachment() as Record<string, unknown>;
+      ws.serializeAttachment({
+        ...attachment,
+        connectedAt: stale,
+        lastHeartbeatAt: stale,
+      });
+    });
+    await runInDurableObject(stub, async (instance) => {
+      await (instance as HubDO).alarm();
+    });
+    expect(await second.waitClose()).toMatchObject({
+      code: 1001,
+      reason: "heartbeat_timeout",
+    });
+    const expired = await waitForValue(async () => {
+      const events = await statusEvents();
+      return events.at(-1)?.online === false ? events.at(-1)! : null;
+    });
+    expect(expired.machineId).toBe(pair.machine_id);
+    expect(expired.lastSeen).toBeLessThanOrEqual(beforeExpiry);
+    expect((await stub.getMachineInfo(pair.machine_id))?.online).toBe(false);
   });
 
   it("returns clear {error, code} for wrong, expired and reused pairing codes", async () => {

@@ -24,6 +24,7 @@ import {
 import { avatarForTheme, getBotTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { ChromeIcon, type ChromeIconName } from "../Art";
+import { MachineStatus } from "../BotBits";
 import { Icon } from "../Icon";
 import { LineupBotPicker } from "../LineupBotPicker";
 import { RoutinesScreen } from "../screens/RoutinesScreens";
@@ -495,8 +496,9 @@ function AccessPage({ bot }: { bot: Bot }) {
                 <ChromeIcon name="computers" size={30} />
                 <div className="grow">
                   <b>{machine.name}</b>
-                  <small>
-                    {machine.online ? "Online" : "Offline"} · {machineToolSummary(machine)}
+                  <small className="botPageStatusLine">
+                    <MachineStatus machine={machine} />
+                    <span> · {machineToolSummary(machine)}</span>
                   </small>
                 </div>
                 <button

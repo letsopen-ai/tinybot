@@ -3,6 +3,7 @@ import { useAppState, useAppStore } from "@/lib/AppContext";
 import { getActiveBot, getBotComputers, getPinnedMachine } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { ChromeIcon } from "./Art";
+import { MachineStatus } from "./BotBits";
 import { Icon } from "./Icon";
 
 /**
@@ -107,7 +108,7 @@ export function MachinePicker() {
               >
                 <ChromeIcon name="computers" size={22} />
                 <span className="grow">{machine.name}</span>
-                <small>{machine.online ? "Online" : "Offline"}</small>
+                <MachineStatus machine={machine} className="machinePickerStatus" />
                 {selected ? <Icon name="check" size={17} /> : null}
               </button>
             );

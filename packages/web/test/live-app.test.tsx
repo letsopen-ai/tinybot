@@ -568,7 +568,7 @@ describe("live app: memory, model, devices and computers", () => {
     );
     expect(screen.getByRole("button", { name: "Computer, MacBook Pro" })).toBeTruthy();
     sheet = await openAppPage(user, "Computers");
-    await user.click(within(sheet).getByRole("button", { name: /MacBook Pro, Online/ }));
+    await user.click(within(sheet).getByRole("button", { name: /MacBook Pro, Connected/ }));
     sheet = dialog("MacBook Pro");
     expect(within(sheet).getByRole("button", { name: "Save name" })).toBeTruthy();
     expect(within(sheet).getByRole("button", { name: "Remove computer" })).toBeTruthy();

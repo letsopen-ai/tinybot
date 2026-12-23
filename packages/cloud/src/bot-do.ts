@@ -2429,6 +2429,20 @@ export class BotDO extends DurableObject<Env> {
     return this.#emitMemoryChanged(input);
   }
 
+  /** Live computer presence pushed by the Hub; persisted so reconnects catch up. */
+  async recordMachineStatus(input: {
+    machineId: string;
+    online: boolean;
+    lastSeen: number | null;
+  }): Promise<void> {
+    await this.#ensureReady();
+    this.#appendEvent("machine.status", {
+      machineId: input.machineId,
+      online: input.online,
+      lastSeen: input.lastSeen,
+    });
+  }
+
   async #findDuplicateMemory(
     scope: MemoryScope,
     botId: string | null,

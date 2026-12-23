@@ -401,7 +401,7 @@ function mapApiMachine(machine: ApiMachine, now: number): Machine {
     id: machine.id,
     name: machine.name,
     os,
-    online: machine.online,
+    online: typeof machine.online === "boolean" ? machine.online : null,
     ...(lastSeenHoursAgo !== undefined ? { lastSeenHoursAgo } : {}),
     lastSeen: machine.lastSeen,
     tools: {
@@ -1166,6 +1166,33 @@ export function createLiveStore(
         const mapped = mapConnection(event.connection);
         draft.cloud = { ...draft.cloud, [mapped.id]: mapped };
       });
+      return;
+    }
+
+    if (event.type === "machine.status") {
+      let missingMachine = false;
+      setState((draft) => {
+        const machine = draft.machines.find((candidate) => candidate.id === event.machineId);
+        if (!machine) {
+          missingMachine = true;
+          return;
+        }
+        machine.online = event.online;
+        machine.lastSeen = event.lastSeen;
+        if (typeof event.lastSeen === "number") {
+          machine.lastSeenHoursAgo = Math.max(
+            1,
+            Math.round((now() - event.lastSeen) / 3_600_000),
+          );
+        } else {
+          delete machine.lastSeenHoursAgo;
+        }
+      });
+      // A newly paired computer has no row yet; fetch it. An open pairing
+      // screen also reconciles its pending/connected card from the fresh list.
+      if (missingMachine || (state.pairing && !state.pairing.connectedMachine)) {
+        void loadMachines();
+      }
       return;
     }
 

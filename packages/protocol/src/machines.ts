@@ -166,7 +166,8 @@ export interface ApiMachine {
   tools: ToolDescriptor[];
   paused: boolean;
   nodeVersion: string | null;
-  online: boolean;
+  /** True only while the Hub has heard from the authenticated socket recently. */
+  online: boolean | null;
   lastSeen: number | null;
   createdAt: number;
   updatedAt: number;

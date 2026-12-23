@@ -1,6 +1,13 @@
 import type { CSSProperties } from "react";
 import { useAppState } from "@/lib/AppContext";
-import { usageMarksForMachine, type Bot, type Machine } from "@/lib/api";
+import {
+  formatMachineLastSeen,
+  machineConnectionStatus,
+  machineStatusLabel,
+  usageMarksForMachine,
+  type Bot,
+  type Machine,
+} from "@/lib/api";
 import { avatarForTheme, getBotTheme, usesBlossomSolo, usesEmeraldPoses } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { Icon } from "./Icon";
@@ -205,4 +212,31 @@ export function UsageMarks({ machineId }: { machineId: string }) {
 export function botStatus(bot: Bot): string {
   if (!bot.run) return "";
   return bot.run.retrying ? "Retrying…" : bot.run.paused ? "Paused" : "Working";
+}
+
+/** Solid-colour text + dot status shared by every Computers surface. */
+export function MachineStatus({
+  machine,
+  className,
+  showLastSeen = true,
+}: {
+  machine: Machine;
+  className?: string;
+  showLastSeen?: boolean;
+}) {
+  const status = machineConnectionStatus(machine);
+  const seen =
+    showLastSeen && status === "disconnected" ? formatMachineLastSeen(machine) : null;
+  return (
+    <span
+      className={cn("machineStatus", className)}
+      data-status={status}
+    >
+      <span className="machineStatusPill">
+        <span className="machineStatusDot" aria-hidden="true" />
+        <span className="machineStatusLabel">{machineStatusLabel(machine)}</span>
+      </span>
+      {seen ? <span className="machineStatusSeen">{seen}</span> : null}
+    </span>
+  );
 }

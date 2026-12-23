@@ -123,6 +123,8 @@ type WsStage =
   | "awaiting_auth"
   | "authenticated"
   | "superseded"
+  | "expired"
+  | "closed"
   | "unauthenticated_closed";
 
 interface NodeWsAttachment {
@@ -191,6 +193,7 @@ export class HubDO extends DurableObject<Env> {
   private failNextApprovalReads = 0;
   private machineDeadlineGraceMs = DEADLINE_GRACE_MS;
   private readonly pendingCalls = new Map<string, PendingCall>();
+  private machineStatusQueue: Promise<void> = Promise.resolve();
   private schemaInfo: InitializeSchemaResult = {
     version: 0,
     fts5: false,
@@ -263,6 +266,7 @@ export class HubDO extends DurableObject<Env> {
     await this.routines.alarm();
     await this.chatGptDevice.alarm();
     this.expireUnauthenticatedNodeSockets();
+    this.expireStaleNodeSockets();
     this.pruneMachineCalls();
     await this.refreshAlarm();
   }
@@ -295,6 +299,18 @@ export class HubDO extends DurableObject<Env> {
     return earliest;
   }
 
+  /** Wake the Hub when any authenticated node socket leaves the presence window. */
+  private nextNodePresenceDeadline(): number | null {
+    let earliest: number | null = null;
+    for (const ws of this.ctx.getWebSockets("node")) {
+      const att = this.getAttachment(ws);
+      if (att.stage !== "authenticated" || ws.readyState !== 1) continue;
+      const deadline = this.lastHeardAt(ws, att) + MACHINE_ONLINE_WINDOW_MS + 1;
+      if (earliest === null || deadline < earliest) earliest = deadline;
+    }
+    return earliest;
+  }
+
   private closeUnauthenticatedSocket(ws: WebSocket, att: NodeWsAttachment, reason: string): void {
     this.setAttachment(ws, { ...att, stage: "unauthenticated_closed" });
     try {
@@ -313,6 +329,48 @@ export class HubDO extends DurableObject<Env> {
       if (now - att.connectedAt >= NODE_HANDSHAKE_TIMEOUT_MS) {
         this.closeUnauthenticatedSocket(ws, att, "handshake_timeout");
       }
+    }
+  }
+
+  /**
+   * Drop authenticated sockets whose heartbeats stopped (sleep, lost network)
+   * after the online window and tell connected browsers the computer is gone.
+   * lastSeen is the last frame actually heard, not the expiry time.
+   */
+  private expireStaleNodeSockets(): void {
+    const now = Date.now();
+    const expired = new Map<string, number>();
+    for (const ws of this.ctx.getWebSockets("node")) {
+      if (ws.readyState !== 1) continue;
+      const att = this.getAttachment(ws);
+      if (att.stage !== "authenticated" || !att.machineId) continue;
+      const heardAt = this.lastHeardAt(ws, att);
+      if (now - heardAt <= MACHINE_ONLINE_WINDOW_MS) continue;
+      this.setAttachment(ws, { ...att, stage: "expired" });
+      expired.set(att.machineId, Math.max(expired.get(att.machineId) ?? heardAt, heardAt));
+      this.failPendingCallsForConnection(att.connectionId, "machine heartbeat lost");
+      try {
+        ws.close(1001, "heartbeat_timeout");
+      } catch {
+        // Socket may already be closing.
+      }
+    }
+    for (const [machineId, heardAt] of expired) {
+      let presence: { online: boolean; lastSeen: number | null } = {
+        online: false,
+        lastSeen: heardAt,
+      };
+      try {
+        const record = this.store.getMachine(machineId);
+        if (!record) continue;
+        const lastSeen = record.lastSeen === null ? heardAt : Math.max(record.lastSeen, heardAt);
+        this.store.updateMachineRuntime(machineId, { lastSeen });
+        const updated = this.store.getMachine(machineId) ?? record;
+        presence = this.getMachinePresence(updated, now);
+      } catch {
+        // Machine may have been removed while the socket was stale.
+      }
+      this.queueMachineStatus(machineId, presence);
     }
   }
 
@@ -355,9 +413,10 @@ export class HubDO extends DurableObject<Env> {
     const routineAt = this.routines.nextAlarmAt();
     const chatGptAt = this.chatGptDevice.nextAlarmAt();
     const handshakeAt = this.nextUnauthenticatedDeadline();
+    const presenceAt = this.nextNodePresenceDeadline();
     const machineAt = this.nextMachineCallDeadline();
     const cleanupAt = this.nextCleanupDeadline();
-    const candidates = [routineAt, chatGptAt, handshakeAt, machineAt, cleanupAt].filter(
+    const candidates = [routineAt, chatGptAt, handshakeAt, presenceAt, machineAt, cleanupAt].filter(
       (value): value is number => value !== null,
     );
     if (candidates.length === 0) {
@@ -1973,6 +2032,46 @@ export class HubDO extends DurableObject<Env> {
     return { online, lastSeen };
   }
 
+  /**
+   * Fan live presence out to every bot event stream. Events are persisted per
+   * bot so browsers catch up after a reconnect; the queue preserves ordering.
+   */
+  private queueMachineStatus(
+    machineId: string,
+    presence: { online: boolean; lastSeen: number | null },
+  ): void {
+    const run = this.machineStatusQueue.then(async () => {
+      let bots: BotRecord[];
+      try {
+        bots = this.store.listBots();
+      } catch {
+        return;
+      }
+      await Promise.all(
+        bots.map(async (bot) => {
+          try {
+            const stub = this.env.BOT.get(this.env.BOT.idFromName(bot.id)) as unknown as {
+              recordMachineStatus(input: {
+                machineId: string;
+                online: boolean;
+                lastSeen: number | null;
+              }): Promise<void>;
+            };
+            await stub.recordMachineStatus({
+              machineId,
+              online: presence.online,
+              lastSeen: presence.lastSeen,
+            });
+          } catch {
+            // A missing or still-booting bot must not affect presence itself.
+          }
+        }),
+      );
+    });
+    this.machineStatusQueue = run.catch(() => undefined);
+    this.ctx.waitUntil(this.machineStatusQueue);
+  }
+
   private toMachineInfo(machine: MachineRecord): RpcMachineInfo {
     const presence = this.getMachinePresence(machine);
     const toolSet = machine.toolsHash ? this.store.getToolSet(machine.toolsHash) : null;
@@ -2674,6 +2773,7 @@ export class HubDO extends DurableObject<Env> {
         return;
       }
 
+      const wasOnline = this.findOnlineSocket(machine.id) !== null;
       for (const other of this.ctx.getWebSockets("node")) {
         if (other === ws) {
           continue;
@@ -2704,6 +2804,9 @@ export class HubDO extends DurableObject<Env> {
         nodeVersion: att.nodeVersion ?? current.nodeVersion,
         lastSeen: now,
       });
+      if (!wasOnline) {
+        this.queueMachineStatus(machine.id, { online: true, lastSeen: now });
+      }
       await this.refreshAlarm();
       return;
     }
@@ -2829,12 +2932,22 @@ export class HubDO extends DurableObject<Env> {
   ): Promise<void> {
     const att = this.getAttachment(ws);
     if (att.stage === "authenticated" && att.machineId) {
+      const now = Date.now();
+      this.setAttachment(ws, { ...att, stage: "closed" });
       try {
-        this.store.updateMachineRuntime(att.machineId, { lastSeen: Date.now() });
+        this.store.updateMachineRuntime(att.machineId, { lastSeen: now });
       } catch {
         // Machine may have been removed.
       }
       this.failPendingCallsForConnection(att.connectionId, "machine disconnected during call");
+      try {
+        const record = this.store.getMachine(att.machineId);
+        if (record) {
+          this.queueMachineStatus(att.machineId, this.getMachinePresence(record, now));
+        }
+      } catch {
+        // Machine may have been removed.
+      }
     }
     await this.refreshAlarm();
   }
