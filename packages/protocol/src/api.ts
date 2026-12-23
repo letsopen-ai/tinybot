@@ -59,6 +59,7 @@ export type ApiBlockedReason =
   | "endpoint_unreachable"
   | "key_rejected"
   | "bot_busy"
+  | "too_many_runs"
   | "daily_limit"
   | "invalid_request";
 

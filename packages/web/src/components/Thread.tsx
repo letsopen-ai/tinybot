@@ -321,6 +321,10 @@ export function Thread() {
       store.openScreen({ name: "usage" });
       return;
     }
+    if (blocked.reason === "too_many_runs") {
+      if (session.draft.trim()) store.sendMessage(session.draft, session.id);
+      return;
+    }
     const connection = recoveryConnection(blocked.reason);
     store.openBots("bot", bot.id, "model");
     if (connection) store.openScreen({ name: "cloud", connectionId: connection });

@@ -1125,33 +1125,31 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
               );
             }
           }
-          if (bot.run?.machines.includes(machineId)) {
-            const run = bot.run;
+          for (const session of draft.sessions) {
+            if (session.botId !== bot.id) continue;
+            const run = session.run;
+            if (!run?.machines.includes(machineId)) continue;
             const remaining = run.machines.filter((id) => id !== machineId);
-            const origin = draft.sessions.find((session) => session.id === run.sessionId);
             if (remaining.length > 0) {
               run.machines = remaining;
-              if (origin) {
-                addTaskReceipt(
-                  origin,
-                  "info",
-                  `${bot.name} stopped using ${machine.name}. The task ${run.paused ? "remains paused" : "continues"} on ${formatMachineNames(draft.machines, remaining)}.`,
-                  currentTime,
-                );
-              }
+              addTaskReceipt(
+                session,
+                "info",
+                `${bot.name} stopped using ${machine.name}. The task ${run.paused ? "remains paused" : "continues"} on ${formatMachineNames(draft.machines, remaining)}.`,
+                currentTime,
+              );
             } else {
               clearRunTimer(run.id);
-              if (origin) {
-                addTaskReceipt(
-                  origin,
-                  "stopped",
-                  `${bot.name}’s task stopped because it has no remaining computers.`,
-                  currentTime,
-                );
-              }
-              bot.run = null;
+              addTaskReceipt(
+                session,
+                "stopped",
+                `${bot.name}’s task stopped because it has no remaining computers.`,
+                currentTime,
+              );
+              session.run = null;
             }
           }
+          syncDemoBotRun(draft, bot.id);
           const available = draft.machines.some(
             (candidate) =>
               canUseMachine(candidate, bot.id) && candidate.online && hasCliAccess(candidate),

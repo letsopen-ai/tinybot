@@ -373,6 +373,103 @@ export function dailyLimitStatus(
   };
 }
 
+/** In-flight usage claimed by active runs, counted before their final usage row lands. */
+export interface DailyUsageReservation {
+  tokens: number;
+  costUsd: number | null;
+  hasCost: boolean;
+  updatedAt: number;
+}
+
+export interface DailyUsageRequest {
+  tokens: number;
+  costUsd: number | null;
+  hasCost: boolean;
+}
+
+export interface DailyUsageCheck {
+  allowed: boolean;
+  hardStop: boolean;
+  kind: ApiUsageDailyLimit["kind"] | null;
+  limitAmount: number | null;
+  used: number;
+  hasCost: boolean;
+}
+
+/**
+ * Check the owner's local-day limit against committed usage records plus the
+ * in-flight reservations of other active runs (and optionally this run's
+ * requested usage). Kept pure so the Hub can evaluate it synchronously inside
+ * one Durable Object turn without two chats both passing the same limit.
+ */
+export function evaluateDailyLimitWithReservations(
+  records: readonly UsageRecord[],
+  reservations: readonly DailyUsageReservation[],
+  settings: ApiUsageSettings,
+  now: number,
+  request?: DailyUsageRequest,
+): DailyUsageCheck {
+  const window = localDayWindow(now, settings.timeZone);
+  const dayRecords = records.filter(
+    (record) => record.createdAt >= window.from && record.createdAt < window.to,
+  );
+  const totals = computeUsageTotals(dayRecords, settings.prices);
+  let reservedTokens = 0;
+  let reservedCost = 0;
+  let hasReservedCost = totals.hasCost;
+  for (const reservation of reservations) {
+    if (reservation.updatedAt < window.from || reservation.updatedAt >= window.to) continue;
+    reservedTokens += Math.max(0, Number.isFinite(reservation.tokens) ? reservation.tokens : 0);
+    if (reservation.hasCost && reservation.costUsd !== null && Number.isFinite(reservation.costUsd)) {
+      reservedCost += Math.max(0, reservation.costUsd);
+      hasReservedCost = true;
+    }
+  }
+  const requestedTokens = Math.max(
+    0,
+    request && Number.isFinite(request.tokens) ? request.tokens : 0,
+  );
+  const requestedCost =
+    request?.hasCost && request.costUsd !== null && Number.isFinite(request.costUsd)
+      ? Math.max(0, request.costUsd)
+      : 0;
+  const hasRequestedCost = request?.hasCost === true && request.costUsd !== null;
+  const usedTokens = totals.totalTokens + reservedTokens + requestedTokens;
+  const usedCost = totals.costUsd + reservedCost + requestedCost;
+  const hasCost = hasReservedCost || hasRequestedCost;
+  const limit = settings.dailyLimit;
+  const hardStop = settings.hardStop === true;
+  if (!limit) {
+    return {
+      allowed: true,
+      hardStop,
+      kind: null,
+      limitAmount: null,
+      used: 0,
+      hasCost,
+    };
+  }
+  if (limit.kind === "tokens") {
+    return {
+      allowed: !hardStop || usedTokens < limit.amount,
+      hardStop,
+      kind: "tokens",
+      limitAmount: limit.amount,
+      used: usedTokens,
+      hasCost,
+    };
+  }
+  const evaluable = hasCost;
+  return {
+    allowed: !hardStop || !evaluable || usedCost < limit.amount,
+    hardStop,
+    kind: "money",
+    limitAmount: limit.amount,
+    used: usedCost,
+    hasCost,
+  };
+}
+
 export function usageNoticeToApi(record: UsageNoticeRecord): ApiUsageNotice {
   return {
     id: record.id,

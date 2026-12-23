@@ -78,7 +78,7 @@ export interface ToolDeps extends RoutineToolDeps {
   shouldHoldTool(runId: string): boolean;
   verifyRunToken(runId: string, toolName?: string): Promise<boolean>;
   parkTool(input: { runId: string; taskId: TaskId; callId: string; toolName: string }): void;
-  clearParkedTool(callId: string): void;
+  clearParkedTool(runId: string, callId: string): void;
   recordAsyncJob(input: {
     runId: string;
     taskId: TaskId;
@@ -224,7 +224,7 @@ const currentTimeTool = (deps: ToolDeps): ToolRegistration =>
 
       if (checkpoint?.stage === "paused" && run) {
         await api.readSignal(PauseSignal, run.id, context);
-        deps.clearParkedTool(api.callId);
+        deps.clearParkedTool(run.id, api.callId);
         if (run.paused || deps.isPaused(run.id) || deps.shouldHoldTool(run.id)) {
           deps.parkTool({
             runId: run.id,
@@ -572,7 +572,7 @@ const showImageTool = (deps: ToolDeps): ToolRegistration =>
         }
         if (checkpoint?.stage === "paused") {
           await api.readSignal(PauseSignal, run.id, context);
-          deps.clearParkedTool(api.callId);
+          deps.clearParkedTool(run.id, api.callId);
           if (run.paused || deps.isPaused(run.id) || deps.shouldHoldTool(run.id)) {
             deps.parkTool({
               runId: run.id,
@@ -679,7 +679,7 @@ const artifactReadTool = (deps: ToolDeps): ToolRegistration =>
         }
         if (checkpoint?.stage === "paused") {
           await api.readSignal(PauseSignal, run.id, context);
-          deps.clearParkedTool(api.callId);
+          deps.clearParkedTool(run.id, api.callId);
           if (run.paused || deps.isPaused(run.id) || deps.shouldHoldTool(run.id)) {
             deps.parkTool({
               runId: run.id,

@@ -492,6 +492,15 @@ export interface ActionRecord {
   updatedAt: number;
 }
 
+export interface UsageReservationRecord {
+  runId: string;
+  botId: string;
+  tokens: number;
+  costUsd: number | null;
+  hasCost: boolean;
+  updatedAt: number;
+}
+
 export interface UsageRecord {
   id: string;
   dayUtc: string;
@@ -4976,6 +4985,64 @@ export class HubStore {
   // -------------------------------------------------------------------------
   // Usage records
   // -------------------------------------------------------------------------
+
+  // In-flight daily usage reservations are internal, so they live under a
+  // reserved settings key and never appear in the public settings API.
+  listUsageReservations(): UsageReservationRecord[] {
+    const row = this.sql
+      .exec<{ value_json: string }>(
+        "SELECT value_json FROM hub_settings WHERE key = ?",
+        "__usage_reservations",
+      )
+      .toArray()[0];
+    if (!row) return [];
+    try {
+      const parsed = JSON.parse(row.value_json) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      const out: UsageReservationRecord[] = [];
+      for (const item of parsed) {
+        if (!item || typeof item !== "object") continue;
+        const raw = item as Record<string, unknown>;
+        if (typeof raw.runId !== "string" || raw.runId.length === 0) continue;
+        if (typeof raw.botId !== "string" || raw.botId.length === 0) continue;
+        const tokens = typeof raw.tokens === "number" && Number.isFinite(raw.tokens) ? Math.max(0, raw.tokens) : 0;
+        const costUsd =
+          typeof raw.costUsd === "number" && Number.isFinite(raw.costUsd)
+            ? Math.max(0, raw.costUsd)
+            : null;
+        const updatedAt = typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt)
+          ? raw.updatedAt
+          : 0;
+        out.push({
+          runId: raw.runId,
+          botId: raw.botId,
+          tokens,
+          costUsd,
+          hasCost: raw.hasCost === true && costUsd !== null,
+          updatedAt,
+        });
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  saveUsageReservations(reservations: readonly UsageReservationRecord[]): void {
+    if (reservations.length === 0) {
+      this.sql.exec("DELETE FROM hub_settings WHERE key = ?", "__usage_reservations");
+      return;
+    }
+    this.sql.exec(
+      `INSERT INTO hub_settings (key, value_json, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         value_json = excluded.value_json,
+         updated_at = excluded.updated_at`,
+      "__usage_reservations",
+      JSON.stringify(reservations),
+      this.now(),
+    );
+  }
 
   recordUsage(input: {
     id?: string;

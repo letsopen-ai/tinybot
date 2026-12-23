@@ -97,8 +97,10 @@ A refused send keeps the draft and starts no run, memory write, or tool call.
 `gateway_unreachable`, `gateway_rejected`, `chatgpt_missing`,
 `chatgpt_expired`, `custom_missing_settings`, `custom_missing_key`,
 `opencode_go_missing_key`, `openrouter_missing_key`, `endpoint_unreachable`,
-`key_rejected`, or `bot_busy`. A busy chat (`bot_busy`) includes the
-active run and its source session; other chats of the same bot can still send.
+`key_rejected`, `bot_busy`, or `too_many_runs`. A busy chat (`bot_busy`)
+includes the active run and its source session; other chats of the same bot can
+still send, up to the per-bot cap of 3 concurrent runs. A fourth chat gets
+`too_many_runs` with its own blocked result and draft, not `bot_busy`.
 
 ### Model connections
 
@@ -253,15 +255,22 @@ Each Hub session maps to one Pi conversation, so transcripts are isolated.
 Pi owns run recovery: a resumed run does not repeat a completed tool call, and
 a parked tool resumes after eviction through the DO alarm.
 
-Each chat has at most one active run. Chats of the same bot run in parallel
-against separate Pi conversations, so chat B stays idle and can start its own
-run while chat A is working; run status, streaming, stop, pause and resume are
-scoped to one chat. Each run installs its own broker/connector Pi extension and
-uses its own usage document, run token, abort control and delta buffer. Bot
-settings and memories remain shared: memory writes go through the Hub's
+Each chat has at most one active run, and a bot runs at most 3 chats at once
+by default; a further chat gets a per-chat `too_many_runs` refusal. Chats of the
+same bot run in parallel against separate Pi conversations, so chat B stays
+idle and can start its own run while chat A is working; run status, streaming,
+stop, pause and resume are scoped to one chat. Each run installs its own
+broker/connector Pi extension and uses its own usage document, run token, abort
+control and delta buffer. Parked tool calls are keyed by `(run_id, call_id)` so
+two chats using the same model tool-call id never clear each other's wait.
+Bot settings and memories remain shared: memory writes go through the Hub's
 transactional save/replace path, and memory receipts are written back to the
-chat whose run made the change. Scheduled routine starts still wait until no
-chat is running. The registry is typed and
+chat whose run made the change. The Hub checks the daily hard stop against
+committed usage plus atomic in-flight run reservations, so parallel chats
+cannot both pass the same remaining budget. Terminal or crashed runs prune
+their parked tool and connector-approval rows at finish and on startup.
+Scheduled routine starts still wait until no chat is running. The registry is
+typed and
 ships `current_time`, `memory_save` and `memory_forget` (the memory tools are
 hidden when a bot's automatic memory is off), with remote MCP and computer
 tools added later. At run start, global and bot memories are selected into

@@ -721,6 +721,16 @@ export class FakeLiveServer implements LiveTransport {
       };
       return { accepted: false, blocked, draft: body.text };
     }
+    if (this.activeRunsForBot(botId).length >= 3) {
+      const blocked: ApiBlocked = {
+        reason: "too_many_runs",
+        message:
+          "Too many chats running at once for this bot (limit 3). Stop one or wait for a chat to finish, then send again.",
+        recovery: "Try again",
+        nothingRan: true,
+      };
+      return { accepted: false, blocked, draft: body.text };
+    }
     const session = (this.sessions.get(botId) ?? []).find((item) => item.id === sessionId);
     if (!session) throw new LiveApiError(404, "session_not_found", "session not found");
     const now = Date.now();

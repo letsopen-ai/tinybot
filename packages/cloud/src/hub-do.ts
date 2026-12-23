@@ -74,6 +74,7 @@ import {
   type UsageMarkRecord,
   type UsageMarkState,
   type UsageRecord,
+  type UsageReservationRecord,
   type UsageSummary,
 } from "./hub/store";
 import type { Env } from "./env";
@@ -83,11 +84,13 @@ import {
   buildUsageSummary,
   dailyLimitStatus,
   defaultUsageSettings,
+  evaluateDailyLimitWithReservations,
   evaluateDailyLimit,
   localDayKey,
   mergeUsageSettings,
   normalizeUsageSettings,
   summaryDayRange,
+  type DailyUsageCheck,
   type StoredUsageSettings,
 } from "./usage";
 import type {
@@ -1372,6 +1375,18 @@ export class HubDO extends DurableObject<Env> {
 
   async recordUsage(input: Parameters<HubStore["recordUsage"]>[0]): Promise<UsageRecord> {
     const record = this.store.recordUsage(input);
+    {
+      const current = this.store.listUsageReservations();
+      const settings = this.usageSettings();
+      const range = summaryDayRange(this.now(), settings.timeZone, 1);
+      const next = current.filter(
+        (reservation) =>
+          reservation.runId !== input.runId &&
+          reservation.updatedAt >= range.from &&
+          reservation.updatedAt < range.tomorrow,
+      );
+      if (next.length !== current.length) this.store.saveUsageReservations(next);
+    }
     try {
       const settings = this.usageSettings();
       if (settings.dailyLimit) {
@@ -1448,6 +1463,97 @@ export class HubDO extends DurableObject<Env> {
     const range = summaryDayRange(now, settings.timeZone, 1);
     const records = this.store.listUsage({ from: range.from, to: range.tomorrow });
     return dailyLimitStatus(records, settings, now);
+  }
+
+  /** Atomic admission check including usage claimed by active runs. */
+  async checkDailyLimitCapacity(now = this.now()): Promise<DailyUsageCheck> {
+    const settings = this.usageSettings();
+    const range = summaryDayRange(now, settings.timeZone, 1);
+    const records = this.store.listUsage({ from: range.from, to: range.tomorrow });
+    const reservations = this.store
+      .listUsageReservations()
+      .filter((item) => item.updatedAt >= range.from && item.updatedAt < range.tomorrow);
+    return evaluateDailyLimitWithReservations(records, reservations, settings, now);
+  }
+
+  /**
+   * Atomically claim this run's cumulative usage against the daily hard stop.
+   * Two concurrent chats are serialised by the Hub turn: the second sees the
+   * first's reservation and cannot both pass the same remaining budget.
+   */
+  async reserveDailyUsage(input: {
+    runId: string;
+    botId: string;
+    tokens: number;
+    costUsd: number | null;
+    now?: number;
+  }): Promise<DailyUsageCheck> {
+    const settings = this.usageSettings();
+    const now = input.now ?? this.now();
+    const range = summaryDayRange(now, settings.timeZone, 1);
+    const all = this.store.listUsageReservations();
+    const currentDay = all.filter(
+      (item) => item.updatedAt >= range.from && item.updatedAt < range.tomorrow,
+    );
+    const others = currentDay.filter((item) => item.runId !== input.runId);
+    const previous = currentDay.find((item) => item.runId === input.runId);
+    const records = this.store.listUsage({ from: range.from, to: range.tomorrow });
+    const costUsd =
+      input.costUsd !== null && Number.isFinite(input.costUsd)
+        ? Math.max(0, input.costUsd)
+        : null;
+    const requestedTokens = Math.max(
+      0,
+      Number.isFinite(input.tokens) ? Math.floor(input.tokens) : 0,
+    );
+    const check = evaluateDailyLimitWithReservations(records, others, settings, now, {
+      tokens: requestedTokens,
+      costUsd,
+      hasCost: costUsd !== null,
+    });
+    // A run that already reserved this much usage has passed the budget gate
+    // and may finish, even if another run later spent and recorded its own
+    // already-consumed tokens before this run's final ceiling check.
+    const coveredByPrevious =
+      previous !== undefined &&
+      settings.hardStop &&
+      settings.dailyLimit !== null &&
+      (settings.dailyLimit.kind === "tokens"
+        ? previous.tokens >= requestedTokens
+        : costUsd === null ||
+          (previous.hasCost && (previous.costUsd ?? 0) >= costUsd));
+    const allowed = check.allowed || coveredByPrevious;
+    const effectiveCheck = coveredByPrevious ? { ...check, allowed: true } : check;
+    let next: UsageReservationRecord[];
+    if (!settings.hardStop || !settings.dailyLimit) {
+      next = others;
+    } else if (allowed) {
+      next = [
+        ...others,
+        {
+          runId: input.runId,
+          botId: input.botId,
+          tokens: requestedTokens,
+          costUsd,
+          hasCost: costUsd !== null,
+          updatedAt: now,
+        },
+      ];
+    } else {
+      // Keep the previous allowed reservation (if any); the rejected run is
+      // stopping and will record its actual usage on finalize.
+      next = previous ? [...others, previous] : others;
+    }
+    if (next.length !== all.length || allowed || !previous) {
+      this.store.saveUsageReservations(next);
+    }
+    return effectiveCheck;
+  }
+
+  async releaseUsageReservation(runId: string): Promise<void> {
+    const current = this.store.listUsageReservations();
+    const next = current.filter((item) => item.runId !== runId);
+    if (next.length !== current.length) this.store.saveUsageReservations(next);
   }
 
   async notifyRunOutcome(input: {

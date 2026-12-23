@@ -123,6 +123,8 @@ function isActiveRunStatus(status: string): boolean {
 }
 
 export const DEFAULT_CHAT_MAX_TURNS = 50;
+/** How many chats of one bot may have a run in flight at once. */
+export const DEFAULT_MAX_CONCURRENT_RUNS = 3;
 export const DEFAULT_ROUTINE_MAX_TURNS = 20;
 export const DEFAULT_ROUTINE_RUN_TOKENS = 250_000;
 export const DEFAULT_ROUTINE_RUN_USD = 2;
@@ -528,7 +530,7 @@ export class BotDO extends DurableObject<Env> {
         callId: string;
         toolName: string;
       }) => this.#parkTool(input.runId, input.taskId, input.callId, input.toolName),
-      clearParkedTool: (callId: string) => this.#clearParkedTool(callId),
+      clearParkedTool: (runId: string, callId: string) => this.#clearParkedTool(runId, callId),
       recordAsyncJob: (input: {
         runId: string;
         taskId: number;
@@ -709,6 +711,7 @@ export class BotDO extends DurableObject<Env> {
     ctx.blockConcurrencyWhile(async () => {
       await this.#prepareActiveRunModels();
       const activeRuns = this.#activeRunRows();
+      this.#pruneStaleRunRows(activeRuns.map((run) => run.id));
       for (const activeRun of activeRuns) await this.#prepareBrokerForRun(activeRun);
       await this.lifecycle.start();
       this.#started = true;
@@ -840,10 +843,11 @@ export class BotDO extends DurableObject<Env> {
         updated_at INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS bot_parked_tools (
-        task_id INTEGER PRIMARY KEY,
         run_id TEXT NOT NULL,
         call_id TEXT NOT NULL,
-        tool_name TEXT NOT NULL
+        task_id INTEGER NOT NULL,
+        tool_name TEXT NOT NULL,
+        PRIMARY KEY (run_id, call_id)
       );
       CREATE TABLE IF NOT EXISTS bot_async_jobs (
         call_id TEXT PRIMARY KEY,
@@ -892,6 +896,54 @@ export class BotDO extends DurableObject<Env> {
         // Column already exists.
       }
     }
+    this.#migrateParkedTools();
+  }
+
+  /**
+   * Older Bot DOs parked tools with task_id as the only primary key, so two
+   * concurrent chats with the same model tool-call id could overwrite or
+   * clear each other. Rebuild once, preserving existing single-run rows.
+   */
+  #migrateParkedTools(): void {
+    const columns = this.ctx.storage.sql
+      .exec<{ name: string; pk: number }>("PRAGMA table_info(bot_parked_tools)")
+      .toArray();
+    const primaryKey = columns
+      .filter((column) => column.pk > 0)
+      .sort((a, b) => a.pk - b.pk)
+      .map((column) => column.name);
+    if (primaryKey.join(",") === "run_id,call_id") return;
+    const names = new Set(columns.map((column) => column.name));
+    if (!names.has("call_id") || !names.has("task_id") || !names.has("tool_name")) return;
+    const runExpr = names.has("run_id") ? "run_id" : "''";
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS bot_parked_tools_v2 (
+          run_id TEXT NOT NULL,
+          call_id TEXT NOT NULL,
+          task_id INTEGER NOT NULL,
+          tool_name TEXT NOT NULL,
+          PRIMARY KEY (run_id, call_id)
+        );
+        INSERT OR REPLACE INTO bot_parked_tools_v2 (run_id, call_id, task_id, tool_name)
+          SELECT ${runExpr}, call_id, task_id, tool_name FROM bot_parked_tools;
+        DROP TABLE bot_parked_tools;
+        ALTER TABLE bot_parked_tools_v2 RENAME TO bot_parked_tools;
+      `);
+    });
+  }
+
+  /** Remove per-run rows that cannot belong to a currently active run. */
+  #pruneStaleRunRows(activeRunIds: readonly string[]): void {
+    if (activeRunIds.length === 0) {
+      this.ctx.storage.sql.exec("DELETE FROM bot_parked_tools");
+      return;
+    }
+    const placeholders = activeRunIds.map(() => "?").join(",");
+    this.ctx.storage.sql.exec(
+      `DELETE FROM bot_parked_tools WHERE run_id NOT IN (${placeholders})`,
+      ...activeRunIds,
+    );
   }
 
   #getKv(key: string): string | undefined {
@@ -1134,12 +1186,25 @@ export class BotDO extends DurableObject<Env> {
       if (blockedReason) {
         await this.#finalizeRun(run.id, { status: "unanswered", reason: blockedReason });
         await this.#broker.endRun(run.id).catch(() => undefined);
+        await this.#settleRunAsyncJobs(run.id).catch(() => undefined);
         this.#connectors.endRun(run.id);
         this.#uninstallRunExtensions(run.id);
+        this.#forgetRunCaches(run.id);
         continue;
       }
       const piSession = this.#piSession(run.session_id);
-      if (!piSession) continue;
+      if (!piSession) {
+        await this.#finalizeRun(run.id, {
+          status: "unanswered",
+          reason: "The run was interrupted and could not be resumed.",
+        });
+        await this.#broker.endRun(run.id).catch(() => undefined);
+        await this.#settleRunAsyncJobs(run.id).catch(() => undefined);
+        this.#connectors.endRun(run.id);
+        this.#uninstallRunExtensions(run.id);
+        this.#forgetRunCaches(run.id);
+        continue;
+      }
       await this.#prepareBrokerForRun(run);
       this.#trackRun(run, piSession);
     }
@@ -1269,6 +1334,15 @@ export class BotDO extends DurableObject<Env> {
     this.ctx.storage.sql.exec("DELETE FROM bot_messages WHERE session_id = ?", sessionId);
     this.ctx.storage.sql.exec("DELETE FROM bot_sessions WHERE hub_id = ?", sessionId);
     this.ctx.storage.sql.exec("DELETE FROM bot_session_prefix WHERE session_id = ?", sessionId);
+    this.ctx.storage.sql.exec("DELETE FROM bot_viewers WHERE session_id = ?", sessionId);
+    const sessionRuns = this.ctx.storage.sql
+      .exec<{ id: string }>("SELECT id FROM bot_runs WHERE session_id = ?", sessionId)
+      .toArray();
+    for (const run of sessionRuns) {
+      this.ctx.storage.sql.exec("DELETE FROM bot_parked_tools WHERE run_id = ?", run.id);
+      this.ctx.storage.sql.exec("DELETE FROM connector_parked_approvals WHERE run_id = ?", run.id);
+      this.ctx.storage.sql.exec("DELETE FROM bot_async_jobs WHERE run_id = ?", run.id);
+    }
     this.#runArtifacts.clearSession(sessionId);
   }
 
@@ -1430,6 +1504,14 @@ export class BotDO extends DurableObject<Env> {
     );
   }
 
+  #maxConcurrentRuns(): number {
+    const raw = this.#getKv("test_max_concurrent_runs");
+    const value = raw ? Number(raw) : NaN;
+    return Number.isFinite(value) && value >= 1
+      ? Math.floor(value)
+      : DEFAULT_MAX_CONCURRENT_RUNS;
+  }
+
   #activeRunRow(): RunRow | null {
     return this.#activeRunRows()[0] ?? null;
   }
@@ -1506,16 +1588,24 @@ export class BotDO extends DurableObject<Env> {
 
   #parkTool(runId: string, taskId: number, callId: string, toolName: string): void {
     this.ctx.storage.sql.exec(
-      "INSERT OR REPLACE INTO bot_parked_tools (task_id, run_id, call_id, tool_name) VALUES (?, ?, ?, ?)",
-      taskId,
+      `INSERT INTO bot_parked_tools (run_id, call_id, task_id, tool_name)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(run_id, call_id) DO UPDATE SET
+         task_id = excluded.task_id,
+         tool_name = excluded.tool_name`,
       runId,
       callId,
+      taskId,
       toolName,
     );
   }
 
-  #clearParkedTool(callId: string): void {
-    this.ctx.storage.sql.exec("DELETE FROM bot_parked_tools WHERE call_id = ?", callId);
+  #clearParkedTool(runId: string, callId: string): void {
+    this.ctx.storage.sql.exec(
+      "DELETE FROM bot_parked_tools WHERE run_id = ? AND call_id = ?",
+      runId,
+      callId,
+    );
   }
 
   #recordAsyncJob(input: {
@@ -1842,15 +1932,21 @@ export class BotDO extends DurableObject<Env> {
       reason = `This run stopped at the per-run cost limit (${this.#formatLimitMoney(caps.moneyLimitUsd)}). You can change limits in Settings → Limits.`;
     }
 
-    if (!reason && caps.hardStop && caps.dailyLimit) {
-      const status = await this.#hub().getDailyLimitStatus().catch(() => null);
-      if (status?.limit) {
-        if (status.kind === "tokens") {
-          if (status.used + tokens >= status.limitAmount!) {
-            reason = `This run stopped because today's daily token limit was reached and the hard stop is on (${new Intl.NumberFormat("en-US").format(status.limitAmount!)} tokens). You can change the hard stop in Usage.`;
-          }
-        } else if (costUsd !== null && status.used + costUsd >= status.limitAmount!) {
-          reason = `This run stopped because today's daily cost limit was reached and the hard stop is on (${this.#formatLimitMoney(status.limitAmount!)}). You can change the hard stop in Usage.`;
+    if (caps.hardStop && caps.dailyLimit) {
+      const reservation = await this.#hub()
+        .reserveDailyUsage({
+          runId,
+          botId: run.bot_id,
+          tokens,
+          costUsd,
+          now: this.#now(),
+        })
+        .catch(() => null);
+      if (!reason && reservation && !reservation.allowed && reservation.limitAmount !== null) {
+        if (reservation.kind === "tokens") {
+          reason = `This run stopped because today's daily token limit was reached and the hard stop is on (${new Intl.NumberFormat("en-US").format(reservation.limitAmount)} tokens). You can change the hard stop in Usage.`;
+        } else if (reservation.kind === "money") {
+          reason = `This run stopped because today's daily cost limit was reached and the hard stop is on (${this.#formatLimitMoney(reservation.limitAmount)}). You can change the hard stop in Usage.`;
         }
       }
     }
@@ -3722,6 +3818,13 @@ export class BotDO extends DurableObject<Env> {
         draft: input.text,
       };
     }
+    if (this.#activeRunRows().length >= this.#maxConcurrentRuns()) {
+      return {
+        accepted: false,
+        blocked: blockedResult("too_many_runs"),
+        draft: input.text,
+      };
+    }
 
     const hub = this.#hub();
     const bot = await hub.getBot(input.botId);
@@ -3733,8 +3836,8 @@ export class BotDO extends DurableObject<Env> {
       return { accepted: false, blocked: blockedResult("invalid_request"), draft: input.text };
     }
 
-    const dailyStatus = await hub.getDailyLimitStatus().catch(() => null);
-    if (dailyStatus?.hardStop && dailyStatus.reached) {
+    const dailyStatus = await hub.checkDailyLimitCapacity().catch(() => null);
+    if (dailyStatus?.hardStop && !dailyStatus.allowed) {
       const blocked = blockedResult("daily_limit");
       this.#appendEvent("run.blocked", { sessionId: input.sessionId, blocked });
       return { accepted: false, blocked, draft: input.text };
@@ -3901,6 +4004,26 @@ export class BotDO extends DurableObject<Env> {
     return { accepted: true, message: userMessage, run: runRecord };
   }
 
+  #forgetRunCaches(runId: string): void {
+    const ceilingTimer = this.#ceilingTimers.get(runId);
+    if (ceilingTimer !== undefined) {
+      clearTimeout(ceilingTimer);
+      this.#ceilingTimers.delete(runId);
+    }
+    const deltaTimer = this.#deltaTimers.get(runId);
+    if (deltaTimer !== undefined) {
+      clearTimeout(deltaTimer);
+      this.#deltaTimers.delete(runId);
+    }
+    this.#deltaBuffers.delete(runId);
+    this.#runTokens.delete(runId);
+    this.#runFailures.delete(runId);
+    this.#runCaps.delete(runId);
+    this.#ceilingReasons.delete(runId);
+    this.#ceilingRerun.delete(runId);
+    this.#loops.delete(runId);
+  }
+
   #uninstallRunExtensions(runId: string): void {
     for (const name of [brokerExtensionName(runId), connectorExtensionName(runId)]) {
       this.#registry.uninstall({ name } as Extension);
@@ -4009,11 +4132,6 @@ export class BotDO extends DurableObject<Env> {
         if (watch) {
           await watch.stop().catch(() => undefined);
         }
-        const ceilingTimer = this.#ceilingTimers.get(run.id);
-        if (ceilingTimer !== undefined) {
-          clearTimeout(ceilingTimer);
-          this.#ceilingTimers.delete(run.id);
-        }
         await this.#broker.endRun(run.id).catch(() => undefined);
         await this.#settleRunAsyncJobs(run.id).catch(() => undefined);
         this.#runImages.clearRun(run.id);
@@ -4021,12 +4139,7 @@ export class BotDO extends DurableObject<Env> {
         this.#connectors.endRun(run.id);
         this.ctx.storage.sql.exec("DELETE FROM bot_parked_tools WHERE run_id = ?", run.id);
         this.#uninstallRunExtensions(run.id);
-        this.#runTokens.delete(run.id);
-        this.#runFailures.delete(run.id);
-        this.#runCaps.delete(run.id);
-        this.#ceilingReasons.delete(run.id);
-        this.#ceilingRerun.delete(run.id);
-        this.#loops.delete(run.id);
+        this.#forgetRunCaches(run.id);
       }
     })();
     this.#loops.set(run.id, loop);
@@ -4159,6 +4272,7 @@ export class BotDO extends DurableObject<Env> {
     if (!run) return;
     const current = run.status as ApiRun["status"] | "done" | "stopped" | "failed";
     if (current === "done" || current === "stopped" || current === "failed") return;
+    this.ctx.storage.sql.exec("DELETE FROM bot_parked_tools WHERE run_id = ?", runId);
 
     await this.#broker.clearUsage(runId).catch(() => undefined);
     this.#flushDelta(runId);

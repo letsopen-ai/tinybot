@@ -240,6 +240,111 @@ describe("usage recording per run", () => {
     expect(await setup.hub.listUsage({ botId: "bot_usage_finished" })).toHaveLength(1);
   });
 
+  it("does not let two concurrent chats both pass the daily hard stop", async () => {
+    const hub = hubStub("hub");
+    const today = await hub.getUsageSummary({ timeZone: "UTC" });
+    const limitAmount = today.today.totalTokens + 100;
+    await hub.saveUsageSettings({
+      timeZone: "UTC",
+      dailyLimit: { kind: "tokens", amount: limitAmount },
+      hardStop: true,
+      prices: {},
+    });
+    try {
+    scenario = {
+      kind: "text",
+      chunks: ["Concurrent reply."],
+      promptTokens: 60,
+      completionTokens: 0,
+      cachedTokens: 0,
+    };
+    const setup = await setupCustomBot(
+      "bot_usage_daily_race",
+      "sess_usage_daily_race_a",
+    );
+    const secondId = "sess_usage_daily_race_b";
+    await setup.hub.createSession({ id: secondId, botId: "bot_usage_daily_race", title: "Second" });
+    await runInDurableObject(setup.raw as never, async (bot: BotDO) => {
+      await bot.ensureSession("bot_usage_daily_race", secondId, "Second");
+    });
+    setModelFetchForTests((async (input: RequestInfo | URL, init?: RequestInit) => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      return mockFetch(input, init);
+    }) as typeof fetch);
+
+    const [sentA, sentB] = await Promise.all([
+      setup.stub.sendMessage({
+        botId: "bot_usage_daily_race",
+        sessionId: "sess_usage_daily_race_a",
+        sessionTitle: "Chat",
+        text: "Spend from A",
+      }),
+      setup.stub.sendMessage({
+        botId: "bot_usage_daily_race",
+        sessionId: secondId,
+        sessionTitle: "Second",
+        text: "Spend from B",
+      }),
+    ]);
+    expect(sentA.accepted).toBe(true);
+    expect(sentB.accepted).toBe(true);
+    if (!sentA.accepted || !sentB.accepted) return;
+    const runIds = [sentA.run.id as string, sentB.run.id as string];
+    await waitUntil(async () => {
+      const events = await setup.stub.listEvents("bot_usage_daily_race", 0);
+      const finished = new Set(
+        events
+          .filter(
+            (event) => event.type === "run.finished" && runIds.includes(event.runId),
+          )
+          .map((event) => event.type === "run.finished" && event.runId),
+      );
+      return finished.size === 2;
+    });
+    const events = await setup.stub.listEvents("bot_usage_daily_race", 0);
+    const finished = events.filter(
+      (event): event is Extract<ApiEvent, { type: "run.finished" }> =>
+        event.type === "run.finished" && runIds.includes(event.runId),
+    );
+    expect(finished).toHaveLength(2);
+    expect(finished.map((event) => event.status).sort()).toEqual(["done", "failed"]);
+    const failed = finished.find((event) => event.status === "failed")!;
+    expect(failed.text ?? "").toContain("daily token limit");
+    expect(failed.text ?? "").toContain("hard stop");
+    const rows = await setup.hub.listUsage({ botId: "bot_usage_daily_race" });
+    expect(rows.map((row) => row.inputTokens).sort()).toEqual([60, 60]);
+    // Completed runs release their in-flight reservations.
+    const reservations = await runInDurableObject(setup.hub as never, async (_bot, state) =>
+      state.storage.sql
+        .exec<{ value_json: string }>(
+          "SELECT value_json FROM hub_settings WHERE key = '__usage_reservations'",
+        )
+        .toArray(),
+    );
+    expect(reservations).toEqual([]);
+
+    // Once the day is over the hard stop, a further chat is refused at admission.
+    const blocked = await setup.stub.sendMessage({
+      botId: "bot_usage_daily_race",
+      sessionId: secondId,
+      sessionTitle: "Second",
+      text: "One more after the limit",
+    });
+    expect(blocked.accepted).toBe(false);
+    if (!blocked.accepted) {
+      expect(blocked.blocked.reason).toBe("daily_limit");
+      expect(blocked.blocked.message).toContain("hard stop");
+    }
+    } finally {
+      await hub.saveUsageSettings({
+        timeZone: "UTC",
+        dailyLimit: null,
+        hardStop: false,
+        prices: {},
+      });
+    }
+  });
+
   it("saves each run's own usage when a Hub save fails and sends it after restart", async () => {
     setModelFetchForTests(mockFetch);
     scenario = {

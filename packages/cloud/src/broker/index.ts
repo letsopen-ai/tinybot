@@ -950,7 +950,7 @@ export class MachineBroker {
     ) => Promise<void>) => {
       return async (args, api) => {
         const spec = screenDispatchSpecFromArgs(prepared, mode, args);
-        this.#deps.clearParkedTool(api.callId);
+        this.#deps.clearParkedTool(runId, api.callId);
         await this.#cancelToolCall(
           runId,
           api.callId,
@@ -1256,7 +1256,7 @@ export class MachineBroker {
     }
     if (checkpoint?.stage === "paused") {
       await api.readSignal(PauseSignal, run.id, context);
-      this.#deps.clearParkedTool(api.callId);
+      this.#deps.clearParkedTool(run.id, api.callId);
       if (run.paused || this.#deps.isPaused(run.id) || this.#deps.shouldHoldTool(run.id)) {
         this.#deps.parkTool({
           runId: run.id,

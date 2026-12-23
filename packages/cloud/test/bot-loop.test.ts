@@ -279,6 +279,246 @@ describe("Bot DO Pi loop", () => {
     ]);
   });
 
+  it("caps concurrent runs per bot at three chats and frees a slot when one ends", async () => {
+    const s = await setup("cap");
+    const others = await Promise.all(
+      ["cap_2", "cap_3", "cap_4"].map(async (suffix) => {
+        const created = await s.hub.createSession({
+          id: `sess_${suffix}`,
+          botId: s.botId,
+          title: `Chat ${suffix}`,
+        });
+        await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+          await bot.ensureSession(s.botId, created.id, created.title);
+        });
+        return created;
+      }),
+    );
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.setHoldTool(null, true);
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "current_time", args: {}, id: "call_cap_1" },
+      { kind: "toolCall", name: "current_time", args: {}, id: "call_cap_2" },
+      { kind: "toolCall", name: "current_time", args: {}, id: "call_cap_3" },
+      { kind: "toolCall", name: "current_time", args: {}, id: "call_cap_4" },
+      { kind: "text", text: "Done." },
+    ]);
+    const sessions = [s.sessionId, ...others.map((session) => session.id)];
+    const started: Array<{ sessionId: string; runId: string }> = [];
+    for (let index = 0; index < 3; index += 1) {
+      const result = await send(s, `Work in chat ${index + 1}`, sessions[index]!);
+      expect(result.accepted).toBe(true);
+      if (!result.accepted) return;
+      started.push({ sessionId: sessions[index]!, runId: result.run.id });
+      await waitUntil(
+        async () => (await s.stub.getDebugState(s.botId)).parkedTools.length === index + 1,
+      );
+    }
+
+    const refused = await send(s, "Work in chat 4", sessions[3]!);
+    expect(refused.accepted).toBe(false);
+    if (!refused.accepted) {
+      expect(refused.blocked.reason).toBe("too_many_runs");
+      expect(refused.blocked.message).toMatch(/too many chats running/i);
+      expect(refused.blocked.reason).not.toBe("bot_busy");
+    }
+    expect((await s.stub.getActiveRuns(s.botId)).map((run) => run.id).sort()).toEqual(
+      started.map((entry) => entry.runId).sort(),
+    );
+
+    // Stopping one chat frees exactly one slot for the fourth chat.
+    await s.stub.stop(s.botId, started[0]!.sessionId);
+    await waitForFinished(s, started[0]!.runId, "stopped");
+    await waitUntil(
+      async () => (await s.stub.getActiveRuns(s.botId)).length === 2,
+    );
+    const fourth = await send(s, "Work in chat 4 now", sessions[3]!);
+    expect(fourth.accepted).toBe(true);
+    if (!fourth.accepted) return;
+    await waitUntil(async () => (await s.stub.getActiveRuns(s.botId)).length === 3);
+    for (const entry of started.slice(1)) {
+      await s.stub.stop(s.botId, entry.sessionId);
+    }
+    await s.stub.stop(s.botId, sessions[3]!);
+  });
+
+  it("keeps parked tools separate when two chats use the same tool call id", async () => {
+    const s = await setup("same-call-id");
+    const second = await addSecondSession(s, "sess_same_call_id_2", "Second chat");
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.setHoldTool(null, true);
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "list_computers", args: {}, id: "call_same_id" },
+      { kind: "toolCall", name: "list_computers", args: {}, id: "call_same_id" },
+      { kind: "text", text: "A listed computers." },
+      { kind: "text", text: "B listed computers." },
+    ]);
+    const first = await send(s, "Check computers from A");
+    expect(first.accepted).toBe(true);
+    if (!first.accepted) return;
+    await waitUntil(async () => (await s.stub.getDebugState(s.botId)).parkedTools.length === 1);
+    const secondSend = await send(s, "Check computers from B", second.id);
+    expect(secondSend.accepted).toBe(true);
+    if (!secondSend.accepted) return;
+    await waitUntil(async () => (await s.stub.getDebugState(s.botId)).parkedTools.length === 2);
+    const parked = (await s.stub.getDebugState(s.botId)).parkedTools as Array<{
+      runId: string;
+      callId: string;
+    }>;
+    expect(parked.map((row) => row.runId).sort()).toEqual(
+      [first.run.id, secondSend.run.id].sort(),
+    );
+    expect(parked.every((row) => row.callId === "call_same_id")).toBe(true);
+
+    // Releasing A clears only A's parked row; B keeps waiting under the same call id.
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.releaseHeldTool(first.run.id);
+    });
+    await waitForFinished(s, first.run.id, "done");
+    await waitUntil(
+      async () =>
+        (await s.stub.getDebugState(s.botId)).parkedTools.length === 1 &&
+        (await s.stub.getDebugState(s.botId)).parkedTools.every(
+          (row) => (row as { runId?: string }).runId === secondSend.run.id,
+        ),
+    );
+    expect((await s.stub.getActiveRuns(s.botId)).map((run) => run.id)).toEqual([
+      secondSend.run.id,
+    ]);
+
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.releaseHeldTool(secondSend.run.id);
+    });
+    await waitForFinished(s, secondSend.run.id, "done");
+    const historyA = (await s.stub.getHistory(
+      s.botId,
+      (await s.hub.getSession(s.sessionId))!,
+    )) as ApiHistory;
+    const historyB = (await s.stub.getHistory(
+      s.botId,
+      (await s.hub.getSession(second.id))!,
+    )) as ApiHistory;
+    expect(historyA.messages.at(-1)?.text).toBe("A listed computers.");
+    expect(historyB.messages.at(-1)?.text).toBe("B listed computers.");
+  });
+
+  it("migrates legacy parked-tool keys and drops rows for dead runs", async () => {
+    const s = await setup("parked-migration");
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.setHoldTool(null, true);
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "current_time", args: {}, id: "call_legacy" },
+      { kind: "text", text: "Recovered." },
+    ]);
+    const sent = await send(s, "Survive parked migration");
+    expect(sent.accepted).toBe(true);
+    if (!sent.accepted) return;
+    await waitUntil(async () => (await s.stub.getDebugState(s.botId)).parkedTools.length === 1);
+    const parkedBefore = (await s.stub.getDebugState(s.botId)).parkedTools[0] as {
+      taskId: number;
+      callId: string;
+      toolName: string;
+    };
+
+    // Rewrite the table to the old task_id-only primary key with the active
+    // run's row plus one stale row from a crashed single-run row.
+    await runInDurableObject(s.stub as never, async (_bot, state) => {
+      state.storage.sql.exec(`
+        DROP TABLE bot_parked_tools;
+        CREATE TABLE bot_parked_tools (
+          task_id INTEGER PRIMARY KEY,
+          run_id TEXT NOT NULL,
+          call_id TEXT NOT NULL,
+          tool_name TEXT NOT NULL
+        );
+      `);
+      state.storage.sql.exec(
+        "INSERT INTO bot_parked_tools (task_id, run_id, call_id, tool_name) VALUES (?, ?, ?, ?)",
+        parkedBefore.taskId,
+        sent.run.id,
+        "call_legacy",
+        parkedBefore.toolName,
+      );
+      state.storage.sql.exec(
+        "INSERT INTO bot_parked_tools (task_id, run_id, call_id, tool_name) VALUES (?, ?, ?, ?)",
+        999_001,
+        "run_dead",
+        "call_legacy",
+        "current_time",
+      );
+    });
+
+    await evictDurableObject(s.stub as never);
+    await runInDurableObject(s.stub as never, async (_bot, state) => {
+      const pk = state.storage.sql
+        .exec<{ name: string; pk: number }>("PRAGMA table_info(bot_parked_tools)")
+        .toArray()
+        .filter((column) => column.pk > 0)
+        .sort((a, b) => a.pk - b.pk)
+        .map((column) => column.name);
+      expect(pk).toEqual(["run_id", "call_id"]);
+      const rows = state.storage.sql
+        .exec<{ run_id: string; call_id: string; task_id: number }>(
+          "SELECT run_id, call_id, task_id FROM bot_parked_tools",
+        )
+        .toArray();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        run_id: sent.run.id,
+        call_id: "call_legacy",
+        task_id: parkedBefore.taskId,
+      });
+    });
+
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.releaseHeldTool(sent.run.id);
+    });
+    await waitForFinished(s, sent.run.id, "done");
+    expect((await s.stub.getDebugState(s.botId)).parkedTools).toEqual([]);
+  });
+
+  it("finalizes a stale active run whose Pi session disappeared after a crash", async () => {
+    const s = await setup("orphan-run");
+    await runInDurableObject(s.stub as never, async (_bot, state) => {
+      const now = Date.now() - 1000;
+      state.storage.sql.exec(
+        `INSERT INTO bot_runs
+           (id, bot_id, session_id, session_title, operation_id, status, paused,
+            started_at, updated_at, usage_before_json, connection_id, connection_kind,
+            model_id, timezone, origin, usage_recorded)
+         VALUES ('run_orphan', ?, 'sess_orphan', 'Orphan chat', '999', 'running', 0,
+                 ?, ?, '{}', 'ai_gateway', 'ai_gateway', 'fake-model', 'UTC', 'chat', 0)`,
+        s.botId,
+        now,
+        now,
+      );
+      state.storage.sql.exec(
+        "INSERT INTO bot_parked_tools (run_id, call_id, task_id, tool_name) VALUES (?, ?, ?, ?)",
+        "run_orphan",
+        "call_orphan",
+        999_002,
+        "current_time",
+      );
+    });
+    await evictDurableObject(s.stub as never);
+    await runInDurableObject(s.stub as never, async (_bot, state) => {
+      const run = state.storage.sql
+        .exec<{ status: string; limit_reason: string | null }>(
+          "SELECT status, limit_reason FROM bot_runs WHERE id = 'run_orphan'",
+        )
+        .toArray()[0];
+      expect(run?.status).not.toBe("running");
+      const parked = state.storage.sql
+        .exec("SELECT * FROM bot_parked_tools WHERE run_id = 'run_orphan'")
+        .toArray();
+      expect(parked).toEqual([]);
+    });
+    expect(await s.stub.getActiveRuns(s.botId)).toEqual([]);
+  });
+
   it("binds each chat's per-run broker tools to its own run", async () => {
     const s = await setup("broker-parallel");
     const second = await addSecondSession(s, "sess_broker_parallel_2", "Second chat");

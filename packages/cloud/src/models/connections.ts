@@ -270,6 +270,11 @@ const BLOCKED_COPY: Record<ApiBlocked["reason"], { message: string; recovery: st
     message: "This chat is already running a task. Stop it or wait for it to finish.",
     recovery: "Open the running chat",
   },
+  too_many_runs: {
+    message:
+      "Too many chats running at once for this bot (limit 3). Stop one or wait for a chat to finish, then send again.",
+    recovery: "Try again",
+  },
   daily_limit: {
     message:
       "You reached today's daily limit and the hard stop is on. Raise or turn off the hard stop in Usage, then send again.",
