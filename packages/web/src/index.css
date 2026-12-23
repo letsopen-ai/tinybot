@@ -5691,13 +5691,15 @@ nav.mobileTabs button .chromeIcon {
     flex-direction: column;
     align-items: center;
     gap: 4px;
+    /* Square tiles that share the row evenly, capped so 2-3 bots stay square. */
     flex: 1 1 0;
     min-width: 0;
+    max-width: 96px;
   }
   .mh-bot-tile {
     display: block;
     width: 100%;
-    height: 82px;
+    aspect-ratio: 1;
     border-radius: 22px;
     position: relative;
     overflow: hidden;
@@ -5721,7 +5723,7 @@ nav.mobileTabs button .chromeIcon {
     left: 50%;
     bottom: -2px;
     transform: translateX(-50%);
-    height: 80px;
+    height: 98%;
     width: auto;
     max-width: none;
     object-fit: contain;
