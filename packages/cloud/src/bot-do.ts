@@ -4,6 +4,7 @@ import { PiHarness, type PiSession } from "agents/harness/pi";
 import {
   createRegistry,
   Harness,
+  ProviderDoc,
   UsageDoc,
   type EntryRecord,
   type Extension,
@@ -118,9 +119,9 @@ import {
 import {
   providerFailureText,
   safeProviderErrorCode,
+  safeProviderErrorReason,
   safeProviderIdentifier,
   safeProviderRequestId,
-  sanitizeProviderErrorMessage,
   type ProviderErrorDetails,
   type ProviderErrorEvent,
 } from "./models/provider-errors";
@@ -491,6 +492,8 @@ export class BotDO extends DurableObject<Env> {
   readonly #loops = new Map<string, Promise<void>>();
   readonly #runFailures = new Map<string, string>();
   readonly #providerErrors = new Map<string, ProviderErrorDetails>();
+  readonly #providerSessionByRun = new Map<string, string>();
+  readonly #runByProviderSession = new Map<string, string>();
   readonly #runCaps = new Map<string, RunCaps>();
   readonly #ceilingReasons = new Map<string, string>();
   readonly #ceilingTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -1156,6 +1159,8 @@ export class BotDO extends DurableObject<Env> {
       return;
     }
     for (const run of runs) {
+      const recoverySession = this.#piSession(run.session_id);
+      if (recoverySession) await this.#bindProviderSessionForRun(run.id, recoverySession);
       if (!run.connection_id) {
         this.#recoveryBlockedReasons.set(run.id, "The model connection is missing.");
         continue;
@@ -1688,8 +1693,46 @@ export class BotDO extends DurableObject<Env> {
     };
   }
 
+  #bindProviderSessionId(runId: string, providerSessionId: string): void {
+    if (!providerSessionId) return;
+    const previous = this.#providerSessionByRun.get(runId);
+    if (previous && previous !== providerSessionId) {
+      this.#runByProviderSession.delete(previous);
+    }
+    this.#providerSessionByRun.set(runId, providerSessionId);
+    this.#runByProviderSession.set(providerSessionId, runId);
+  }
+
+  async #bindProviderSessionForRun(runId: string, piSession: PiSession): Promise<void> {
+    try {
+      const conversation = await this.pi.conversation(piSession.id);
+      if (!conversation) return;
+      const providerSessionId = await conversation.commit(
+        async (tx) => (await tx.doc(ProviderDoc, conversation.id)).sessionId,
+        BACKGROUND_CONTEXT,
+      );
+      if (typeof providerSessionId === "string") {
+        this.#bindProviderSessionId(runId, providerSessionId);
+      }
+    } catch {
+      // Provider errors without a session binding stay unattributed rather
+      // than being charged to another concurrent chat.
+    }
+  }
+
   #recordProviderError(botId: string, event: ProviderErrorEvent): void {
-    const run = this.#activeRunRow();
+    const providerSessionId = event.providerSessionId
+      ? safeProviderIdentifier(event.providerSessionId, "")
+      : "";
+    const mappedRunId = providerSessionId
+      ? this.#runByProviderSession.get(providerSessionId)
+      : undefined;
+    const activeRuns = this.#activeRunRows();
+    const run = mappedRunId
+      ? this.#runRow(mappedRunId)
+      : activeRuns.length === 1
+        ? activeRuns[0]!
+        : null;
     const status =
       typeof event.status === "number" && Number.isInteger(event.status) && event.status >= 100 && event.status <= 599
         ? event.status
@@ -1699,21 +1742,21 @@ export class BotDO extends DurableObject<Env> {
       model: safeProviderIdentifier(event.model),
       status,
       code: safeProviderErrorCode(event.code),
-      message: sanitizeProviderErrorMessage(event.message),
+      reason: safeProviderErrorReason(event.reason),
       requestId: safeProviderRequestId(event.requestId),
     };
     if (run) this.#providerErrors.set(run.id, details);
     console.error({
       event: "provider_error",
       timestamp: this.#now(),
-      botId: safeProviderIdentifier(botId),
+      botId: safeProviderIdentifier(run?.bot_id ?? botId),
       runId: run?.id ? safeProviderIdentifier(run.id) : null,
       sessionId: run?.session_id ? safeProviderIdentifier(run.session_id) : null,
       provider: details.provider,
       model: details.model,
       status: details.status,
       code: details.code,
-      message: details.message,
+      reason: details.reason,
       requestId: details.requestId,
       connectionKind: event.connectionKind
         ? safeProviderIdentifier(event.connectionKind)
@@ -3538,6 +3581,7 @@ export class BotDO extends DurableObject<Env> {
       },
       BACKGROUND_CONTEXT,
     );
+    await this.#bindProviderSessionForRun(runId, piSession);
     return { modelToolNames: [...prefix.toolOrder], contextNote };
   }
 
@@ -4211,6 +4255,9 @@ export class BotDO extends DurableObject<Env> {
     this.#runTokens.delete(runId);
     this.#runFailures.delete(runId);
     this.#providerErrors.delete(runId);
+    const providerSessionId = this.#providerSessionByRun.get(runId);
+    if (providerSessionId) this.#runByProviderSession.delete(providerSessionId);
+    this.#providerSessionByRun.delete(runId);
     this.#runCaps.delete(runId);
     this.#ceilingReasons.delete(runId);
     this.#ceilingRerun.delete(runId);

@@ -1,10 +1,43 @@
 /**
  * Structured provider error capture and safe user-facing failure copy.
  *
- * Logs may keep allowlisted fields (provider, model, status, a validated
- * upstream error code, a strict request id and a strongly redacted message).
- * User-facing copy never includes upstream message text.
+ * Logs keep only allowlisted fields: provider, model, HTTP status, a strict
+ * upstream error code, a strict request id, and a fixed error reason category.
+ * Upstream message text is never logged or shown to users.
  */
+
+export type ProviderErrorReason =
+  | "auth"
+  | "usage_limit"
+  | "model_not_found"
+  | "rate_limit"
+  | "request_rejected"
+  | "provider_error"
+  | "stream_incomplete"
+  | "empty_reply"
+  | "timeout"
+  | "network"
+  | "finish_error"
+  | "refresh_expired"
+  | "refresh_failed"
+  | "unknown";
+
+const PROVIDER_ERROR_REASONS: readonly ProviderErrorReason[] = [
+  "auth",
+  "usage_limit",
+  "model_not_found",
+  "rate_limit",
+  "request_rejected",
+  "provider_error",
+  "stream_incomplete",
+  "empty_reply",
+  "timeout",
+  "network",
+  "finish_error",
+  "refresh_expired",
+  "refresh_failed",
+  "unknown",
+];
 
 export interface ProviderErrorDetails {
   /** Runtime provider id, for example chatgpt-legacy or openrouter. */
@@ -14,8 +47,8 @@ export interface ProviderErrorDetails {
   status: number | null;
   /** Upstream error code or type, validated against a strict allowlist. */
   code: string | null;
-  /** Sanitised upstream message, for logs only; never shown to users. */
-  message: string;
+  /** Fixed safe reason category; never upstream text. */
+  reason: ProviderErrorReason;
   /** Upstream request/log correlation id, validated against a strict pattern. */
   requestId: string | null;
 }
@@ -25,9 +58,10 @@ export interface ProviderErrorEvent extends ProviderErrorDetails {
   connectionKind?: string;
   /** Hub model connection record id, when known. */
   connectionId?: string;
+  /** Provider-facing conversation session id, for run attribution. */
+  providerSessionId?: string | null;
 }
 
-const MAX_ERROR_MESSAGE_CHARS = 240;
 const PROVIDER_CODE_PATTERN = /^[a-z0-9_.-]{1,64}$/;
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 const IDENTIFIER_PATTERN = /^[A-Za-z0-9._:/@+-]{1,160}$/;
@@ -53,6 +87,14 @@ export function safeProviderIdentifier(value: unknown, fallback = "unknown"): st
   return IDENTIFIER_PATTERN.test(trimmed) ? trimmed : fallback;
 }
 
+/** Validate a fixed reason category before logging or storing it. */
+export function safeProviderErrorReason(value: unknown): ProviderErrorReason {
+  return typeof value === "string" &&
+    (PROVIDER_ERROR_REASONS as readonly string[]).includes(value)
+    ? (value as ProviderErrorReason)
+    : "unknown";
+}
+
 function nonEmptyString(value: unknown): string | null {
   if (typeof value === "string") {
     const trimmed = value.trim();
@@ -62,10 +104,10 @@ function nonEmptyString(value: unknown): string | null {
   return null;
 }
 
-/** Extract code and message from common upstream error envelopes. */
-export function parseUpstreamErrorBody(raw: string): { code: string | null; message: string } {
+/** Extract the validated error code from common upstream error envelopes. */
+export function parseUpstreamErrorBody(raw: string): { code: string | null } {
   const trimmed = String(raw ?? "").trim();
-  if (!trimmed) return { code: null, message: "" };
+  if (!trimmed) return { code: null };
   try {
     const parsed = JSON.parse(trimmed) as unknown;
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
@@ -85,22 +127,15 @@ export function parseUpstreamErrorBody(raw: string): { code: string | null; mess
         nonEmptyString(root.code) ??
         nonEmptyString(root.type) ??
         nonEmptyString(detail?.code);
-      const message =
-        nonEmptyString(err?.message) ??
-        nonEmptyString(typeof error === "string" ? error : undefined) ??
-        nonEmptyString(root.message) ??
-        nonEmptyString(root.detail) ??
-        nonEmptyString(root.description) ??
-        trimmed;
-      return { code: safeProviderErrorCode(rawCode), message };
+      return { code: safeProviderErrorCode(rawCode) };
     }
   } catch {
     // Plain-text upstream body.
   }
-  return { code: null, message: trimmed };
+  return { code: null };
 }
 
-/** Parse status and body details from a formatted provider error string. */
+/** Parse status/code from a formatted provider error string. */
 export function parseProviderErrorMessage(
   raw: string,
   statusHint: number | null = null,
@@ -131,7 +166,6 @@ export function parseProviderErrorMessage(
 
   const body = parseUpstreamErrorBody(remainder);
   let code = body.code;
-  const message = body.message || remainder;
   if (!code) {
     const codeMatch =
       text.match(/error code[:\s]+([A-Za-z0-9_.-]+)/i) ??
@@ -139,95 +173,97 @@ export function parseProviderErrorMessage(
       text.match(/^(\d{4})\s*:/);
     code = safeProviderErrorCode(codeMatch?.[1]);
   }
-  return { status, code, message };
+  return { status, code, message: remainder };
 }
 
-/** Remove prompt echoes, including short prompts, content parts and tails. */
-export function removePromptEcho(
+/**
+ * Turn arbitrary upstream error text into a fixed safe category. The raw text
+ * is inspected only to pick a category and is never returned or logged.
+ */
+export function classifyProviderError(
   raw: string,
-  fragments: readonly { text: string; partial?: boolean }[],
-): string {
-  const marker = "\uE000prompt-omitted\uE001";
-  let text = raw;
-  const sorted = [...fragments]
-    .map((fragment) => ({
-      text: fragment.text,
-      partial: fragment.partial === true,
-    }))
-    .filter((fragment) => fragment.text.length > 0)
-    .sort((a, b) => b.text.length - a.text.length);
-  for (const fragment of sorted) {
-    if (fragment.text.length === 0) continue;
-    if (text.includes(fragment.text)) {
-      text = text.replaceAll(fragment.text, marker);
-    }
-    if (fragment.partial && fragment.text.length >= 8) {
-      // Catch partial echoes anywhere in the message, including tails of long
-      // prompts. Walk the message (not the prompt) to keep this bounded.
-      let out = "";
-      for (let index = 0; index < text.length; ) {
-        const window = text.slice(index, index + 8);
-        if (
-          window.length === 8 &&
-          !window.startsWith(marker.slice(0, 3)) &&
-          !window.includes("prompt-") &&
-          fragment.text.includes(window)
-        ) {
-          out += marker;
-          index += 8;
-        } else {
-          out += text[index] ?? "";
-          index += 1;
-        }
-      }
-      text = out;
-    }
+  status: number | null,
+  code: string | null,
+): ProviderErrorReason {
+  const text = `${raw ?? ""} ${code ?? ""}`.toLowerCase();
+  if (/chatgpt connection expired|reconnect chatgpt/.test(text)) return "refresh_expired";
+  if (/could not refresh chatgpt sign-in|refresh chatgpt sign-in/.test(text)) return "refresh_failed";
+  if (
+    status === 401 ||
+    status === 403 ||
+    /unauthor|auth_|invalid_api_key|api_key_rejected|key_rejected|forbidden|invalid.{0,12}key/.test(
+      text,
+    )
+  ) {
+    return "auth";
   }
-  return text.split(marker).join("[prompt omitted]");
+  if (
+    /usage[_ -]?limit|usage_not_included|insufficient_quota|out_of_budget|billing|subscription/.test(
+      text,
+    )
+  ) {
+    return "usage_limit";
+  }
+  if (status === 404 || /model_not_found|unknown_model|no_such_model/.test(text)) {
+    return "model_not_found";
+  }
+  if (status === 429 || /rate[_-]?limit|too_many_requests|quota/.test(text)) {
+    return "rate_limit";
+  }
+  if (status === 400 || status === 422) return "request_rejected";
+  if (status !== null && status >= 500) return "provider_error";
+  if (/timeout|timed out|timed_out|deadline|econnreset|etimedout/.test(text)) return "timeout";
+  if (
+    /network|fetch failed|fetch_failed|connection error|connection refused|connection reset|econnrefused|enotfound|eai_again|socket hang up|other side closed/.test(
+      text,
+    )
+  ) {
+    return "network";
+  }
+  if (/stream ended without|ended without|stream disconnected|cut short/.test(text)) {
+    return "stream_incomplete";
+  }
+  if (/empty response|without any output|empty completion/.test(text)) return "empty_reply";
+  if (/provider finish_reason|finish_reason/.test(text)) return "finish_error";
+  return "unknown";
 }
 
-/** Strongly redact credentials from an upstream error message. */
-export function sanitizeProviderErrorMessage(raw: string): string {
-  let text = String(raw ?? "");
-  text = text.replace(/<soul>[\s\S]*?<\/soul>/gi, "[persona omitted]");
-  // Authorization headers, including Basic base64 and Bearer tokens.
-  text = text.replace(
-    /\b(authorization|proxy-authorization|x-api-key)\s*[:=]\s*(?:(?:basic|bearer)\s+)?[^\s,;"']+/gi,
-    "$1=[redacted]",
-  );
-  text = text.replace(/\b(?:basic|bearer)\s+[A-Za-z0-9._~+/=-]{4,}/gi, "[redacted-auth]");
-  // Named credentials, including "Invalid API key provided: VALUE".
-  text = text.replace(
-    /\b(api[\s_-]?key|apikey|access[\s_-]?token|refresh[\s_-]?token|id[\s_-]?token|token|secret|password|credential|signature)\b(?:\s+provided)?\s*[:=]\s*["']?[^\s"',;]+/gi,
-    "$1=[redacted]",
-  );
-  text = text.replace(
-    /\b(invalid\s+api[\s_-]?key|api[\s_-]?key|apikey)\s+provided\s*[:=]?\s*["']?[^\s"',;]+/gi,
-    "api_key=[redacted]",
-  );
-  // URLs with embedded credentials and sensitive query parameters.
-  text = text.replace(/\b([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, "$1[redacted]@");
-  text = text.replace(
-    /([?&](?:api[_-]?key|key|token|secret|access[_-]?token|auth|signature)=)[^&#\s]+/gi,
-    "$1[redacted]",
-  );
-  // Common provider/token key prefixes, including short keys.
-  text = text.replace(/(?:\bsk|\bpk|\brk)-[A-Za-z0-9_-]{4,}\b/g, "[redacted-token]");
-  text = text.replace(/\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, "[redacted-token]");
-  text = text.replace(/\b(?:gh[pousr]_[A-Za-z0-9_]{6,}|github_pat_[A-Za-z0-9_]{8,})\b/g, "[redacted-token]");
-  text = text.replace(/\b(?:xox[baprs]-[A-Za-z0-9-]{6,}|AIza[A-Za-z0-9_-]{8,})\b/g, "[redacted-token]");
-  // Standalone opaque tokens/keys that do not start with known prefixes.
-  text = text.replace(/\b[A-Za-z0-9_+/=-]{24,}\b/g, "[redacted-token]");
-  // Long quoted spans often echo prompt content or values.
-  text = text.replace(/"([^"]{24,})"/g, '"[text omitted]"');
-  text = text.replace(/'([^']{24,})'/g, "'[text omitted]'");
-  text = text.replace(/“([^”]{24,})”/g, "“[text omitted]”");
-  text = text.replace(/[\u0000-\u001f\u007f]+/g, " ");
-  text = text.replace(/\s+/g, " ").trim();
-  if (text.length > MAX_ERROR_MESSAGE_CHARS) {
-    text = `${text.slice(0, MAX_ERROR_MESSAGE_CHARS - 1)}…`;
+
+/** Fixed safe retry-facing message; keeps pi's retry patterns working without raw text. */
+export function safeProviderRetryMessage(
+  reason: ProviderErrorReason,
+  status: number | null,
+): string {
+  switch (reason) {
+    case "auth":
+      return "401 unauthorized";
+    case "usage_limit":
+      return "usage limit";
+    case "rate_limit":
+      return "429 rate limit";
+    case "model_not_found":
+      return "404 model not found";
+    case "request_rejected":
+      return "400 bad request";
+    case "provider_error":
+      return `${status ?? 500} provider error`;
+    case "timeout":
+      return "timeout";
+    case "network":
+      return "network error";
+    case "stream_incomplete":
+      return "stream ended without finish";
+    case "empty_reply":
+      return "returned an empty response";
+    case "finish_error":
+      return "provider finish_reason: error";
+    case "refresh_expired":
+      return "Your ChatGPT connection expired. Reconnect ChatGPT in Settings → Model, then send again.";
+    case "refresh_failed":
+      return "Could not refresh ChatGPT sign-in. Try again.";
+    default:
+      return "provider error";
   }
-  return text;
 }
 
 /** Human label for common providers. */
@@ -271,66 +307,71 @@ export function providerFailureText(
   const parsed = structured ? null : parseProviderErrorMessage(rawText, null);
   const status = structured?.status ?? parsed?.status ?? rawStatus;
   const code = safeProviderErrorCode(structured?.code ?? parsed?.code);
-  const codeHint = (code ?? "").toLowerCase();
-  const hint = `${codeHint} ${structured?.message ?? ""}`.toLowerCase();
+  const reason = structured ? safeProviderErrorReason(structured.reason) : null;
   const label = providerLabel(structured?.provider);
   const hasStructured = structured !== undefined && structured !== null;
 
-  if (
-    !hasStructured &&
-    status === null &&
-    !/^(?:provider finish_reason|the stream ended without|the model returned an empty)/i.test(
-      rawText,
-    )
-  ) {
+  if (reason === "refresh_expired") {
+    return "Your ChatGPT connection expired. Reconnect ChatGPT in Settings → Model, then send again.";
+  }
+  if (reason === "refresh_failed") {
+    return "Couldn't refresh ChatGPT sign-in. Try again.";
+  }
+  if (!hasStructured && status === null && !/^(?:provider finish_reason|the stream ended without|the model returned an empty)/i.test(rawText)) {
     return "The model could not complete the reply.";
   }
   if (
     status === 401 ||
     status === 403 ||
-    /unauthor|auth_|invalid_api_key|api_key_rejected|key_rejected|forbidden/.test(codeHint)
+    reason === "auth" ||
+    /unauthor|auth_|invalid_api_key|api_key_rejected|key_rejected|forbidden/.test(code ?? "")
   ) {
     return "The model connection rejected the key.";
   }
-  if (/usage[_ -]?limit|usage_not_included|insufficient_quota|out_of_budget|billing|subscription/.test(hint)) {
+  if (
+    reason === "usage_limit" ||
+    /usage[_ -]?limit|usage_not_included|insufficient_quota|out_of_budget|billing|subscription/.test(
+      hasStructured ? `${reason ?? ""} ${code ?? ""}` : rawText.toLowerCase(),
+    )
+  ) {
     return `${label} says the usage limit is reached. Try again later.`;
   }
-  if (status === 404 || /model_not_found|unknown_model|no_such_model/.test(codeHint)) {
+  if (
+    status === 404 ||
+    reason === "model_not_found" ||
+    /model_not_found|unknown_model|no_such_model/.test(code ?? "")
+  ) {
     return "The model was not found on this connection.";
   }
-  if (status === 429 || /rate[_-]?limit|too_many_requests|quota/.test(codeHint)) {
+  if (
+    status === 429 ||
+    reason === "rate_limit" ||
+    /rate[_-]?limit|too_many_requests|quota/.test(code ?? "")
+  ) {
     return "The model provider rate-limited the request.";
   }
-  if (status === 400 || status === 422) {
-    if (/model/.test(codeHint) && /not|unknown|unsupported|invalid/.test(codeHint)) {
+  if (status === 400 || status === 422 || reason === "request_rejected") {
+    if (/model/.test(code ?? "") && /not|unknown|unsupported|invalid/.test(code ?? "")) {
       return "The model was not found on this connection.";
     }
-    return `${label} rejected the request (${status}).`;
+    return `${label} rejected the request (${status ?? 400}).`;
   }
-  if (status !== null && status >= 500) {
-    return `${label} had a hiccup (${status}). Try again.`;
+  if ((status !== null && status >= 500) || reason === "provider_error") {
+    return `${label} had a hiccup (${status ?? 500}). Try again.`;
   }
-  if (/timeout|timed_out|deadline|network|fetch_failed/.test(hint)) {
+  if (reason === "timeout" || /timeout|timed out|timed_out|deadline/.test(code ?? "")) {
     return "The model connection could not be reached.";
   }
-  if (/stream.*(?:ended|disconnected|cut short)|incomplete_stream/.test(hint)) {
+  if (reason === "network") {
+    return "The model connection could not be reached.";
+  }
+  if (reason === "stream_incomplete") {
     return "The model stopped mid-reply. Try again.";
   }
-  if (/empty|no_output/.test(hint)) {
+  if (reason === "empty_reply") {
     return "The model returned an empty reply. Try again.";
   }
-  if (/finish_reason|provider_error|model_error/.test(hint)) {
-    return "The model provider stopped the reply early. Try again.";
-  }
-  // Provider error events without an HTTP status can still carry known
-  // pi-ai stream failure messages in their sanitised log message.
-  if (hasStructured && /stream ended without|ended without|stream ended before|stream disconnected|cut short/.test(hint)) {
-    return "The model stopped mid-reply. Try again.";
-  }
-  if (hasStructured && /empty response|without any output|empty completion/.test(hint)) {
-    return "The model returned an empty reply. Try again.";
-  }
-  if (hasStructured && /provider finish_reason|finish_reason/.test(hint)) {
+  if (reason === "finish_error") {
     return "The model provider stopped the reply early. Try again.";
   }
   if (!hasStructured && /^provider finish_reason:/i.test(rawText)) {

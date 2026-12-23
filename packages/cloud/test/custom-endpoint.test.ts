@@ -523,13 +523,89 @@ describe("custom OpenAI-compatible connection", () => {
       expect(parsed.status).toBe(400);
       expect(parsed.code).toBe("invalid_request_error");
       expect(parsed.requestId).toBe("req_400_test");
-      expect(String(parsed.message)).toContain("Bad Request");
-      expect(String(parsed.message)).not.toContain("sk-secret123");
-      expect(String(parsed.message)).not.toContain("医疗预约");
+      expect(parsed.reason).toBe("request_rejected");
+      expect(parsed.message).toBeUndefined();
+      expect(JSON.stringify(parsed)).not.toContain("Bad Request");
+      expect(JSON.stringify(parsed)).not.toContain("sk-secret123");
+      expect(JSON.stringify(parsed)).not.toContain("医疗预约");
       expect(JSON.stringify(parsed)).not.toContain("Show the workflow");
     } finally {
       errorSpy.mockRestore();
     }
+  });
+
+  it("attributes concurrent chats' provider errors to the run that made each request", async () => {
+    const seen = new Set<string>();
+    let releaseBoth!: () => void;
+    const bothStarted = new Promise<void>((resolve) => {
+      releaseBoth = resolve;
+    });
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      if (request.method === "GET" && url.pathname.endsWith("/models")) {
+        return Response.json({ data: [{ id: "conn-model" }] });
+      }
+      const body = (await request.json()) as { messages?: Array<{ content?: string }> };
+      const last = body.messages?.at(-1)?.content ?? "";
+      if (last.includes("chat A")) {
+        seen.add("A");
+        if (seen.size === 2) releaseBoth();
+        await bothStarted;
+        return Response.json(
+          { error: { message: "chat A rejected", type: "invalid_request_error" } },
+          { status: 400, headers: { "x-request-id": "req_a" } },
+        );
+      }
+      if (last.includes("chat B")) {
+        seen.add("B");
+        if (seen.size === 2) releaseBoth();
+        await bothStarted;
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        return Response.json(
+          { error: { message: "chat B missing", code: "model_not_found" } },
+          { status: 404, headers: { "x-request-id": "req_b" } },
+        );
+      }
+      return textResponse(["unexpected"], "bot-model");
+    }) as typeof fetch;
+    setModelFetchForTests(fetchImpl);
+    const s = await setupCustom("parallel-attribution");
+    const second = await s.hub.createSession({
+      id: "sess_custom_parallel_2",
+      botId: s.botId,
+      title: "Second chat",
+    });
+    await s.stub.ensureSession(s.botId, second.id, second.title);
+    const firstSend = await send(s, "chat A");
+    expect(firstSend.accepted).toBe(true);
+    await waitUntil(async () => seen.has("A"));
+    const secondSend = (await s.stub.sendMessage({
+      botId: s.botId,
+      sessionId: second.id,
+      sessionTitle: second.title,
+      text: "chat B",
+    })) as { accepted: boolean; run?: { id: string } };
+    expect(secondSend.accepted).toBe(true);
+    await waitUntil(async () => seen.has("B"));
+    await waitUntil(async () =>
+      (await events(s)).some(
+        (event) => event.type === "run.finished" && event.runId === firstSend.run.id,
+      ),
+    );
+    const historyA = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(historyA.messages[0]?.outcome?.text).toBe(
+      "The custom endpoint rejected the request (400).",
+    );
+    await waitUntil(async () =>
+      (await events(s)).some(
+        (event) => event.type === "run.finished" && event.runId === secondSend.run?.id,
+      ),
+    );
+    const historyB = await s.stub.getHistory(s.botId, await s.hub.getSession(second.id));
+    expect(historyB.messages[0]?.outcome?.text).toBe(
+      "The model was not found on this connection.",
+    );
   });
 
   it("filters unsafe upstream codes and request ids from provider logs", async () => {

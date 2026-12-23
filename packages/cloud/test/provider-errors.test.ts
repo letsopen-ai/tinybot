@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { createModelRuntime } from "../src/models/connections";
 import {
+  classifyProviderError,
   providerFailureText,
   safeProviderErrorCode,
   safeProviderRequestId,
-  sanitizeProviderErrorMessage,
+  type ProviderErrorEvent,
 } from "../src/models/provider-errors";
 import { checkConnection } from "../src/models/connections";
-import type { ProviderErrorEvent } from "../src/models/provider-errors";
 
 function customChecked() {
   return checkConnection(
@@ -30,19 +30,21 @@ function customChecked() {
 }
 
 describe("provider error safety", () => {
-  it("redacts auth basic, short provider keys, arbitrary keys, URLs and secrets", () => {
-    const basic = btoa("alice:hunter2");
-    const provided = ["abc", "123", "XYZ"].join("");
-    const urlPass = ["hunter", "2"].join("");
-    const querySecret = ["query", "secret"].join("");
-    const standalone = ["A1b2C3d4E5f6G7h8", "I9j0K1l2M3n4"].join("");
-    const cleaned = sanitizeProviderErrorMessage(
-      `401 Authorization: Basic ${basic} Invalid API key provided: ${provided} api_key=${provided} password=${urlPass} https://user:${urlPass}@example.test/path?token=${querySecret} /v1/chat?api_key=${querySecret} token ${standalone}`,
+  it("classifies common auth and credential forms without retaining their text", () => {
+    expect(classifyProviderError("Authorization: Token shorttok", 401, null)).toBe("auth");
+    expect(
+      classifyProviderError("Authorization: Digest username=alice, response=deadbeef", 400, null),
+    ).toBe("request_rejected");
+    expect(classifyProviderError("invalid api key provided: shortkey", 400, null)).toBe("auth");
+    expect(classifyProviderError("invalid key: customkey", 400, null)).toBe("auth");
+    expect(classifyProviderError("fetch failed", null, null)).toBe("network");
+    expect(classifyProviderError("Connection error.", null, null)).toBe("network");
+    expect(classifyProviderError("Your ChatGPT connection expired", 401, null)).toBe(
+      "refresh_expired",
     );
-    for (const leaked of [basic, provided, urlPass, querySecret, standalone]) {
-      expect(cleaned).not.toContain(leaked);
-    }
-    expect(cleaned).not.toContain("alice");
+    expect(classifyProviderError("Could not refresh ChatGPT sign-in. Try again.", 401, null)).toBe(
+      "refresh_failed",
+    );
   });
 
   it("validates codes and request ids to strict allowlists", () => {
@@ -54,7 +56,7 @@ describe("provider error safety", () => {
     expect(safeProviderRequestId("x".repeat(129))).toBeNull();
   });
 
-  it("removes short prompts, partial tails, content parts and tool arguments", async () => {
+  it("never writes upstream text, secrets or prompts anywhere in provider events", async () => {
     const checked = await customChecked();
     expect(checked.ok).toBe(true);
     if (!checked.ok) return;
@@ -63,22 +65,45 @@ describe("provider error safety", () => {
     const basic = btoa("bob:hunter2");
     const provided = ["shortkey", "123"].join("");
     const urlPass = ["urlpass", "123"].join("");
+    const authToken = ["auth", "tokenvalue"].join("-");
+    const digest = ["digest", "responsevalue"].join("-");
+    const spacedToken = ["space", "tokenvalue"].join("-");
+    const accessToken = ["access", "tokenvalue"].join("-");
+    const customKey = ["custom", "keyvalue"].join("-");
     const leakedText = [
       "hi",
       "content part secret",
       "tool argument secret",
       "other content secret",
       "TAIL_SECRET_MARKER_123",
+      "system secret instructions",
+      "developer secret instructions",
       basic,
       provided,
       urlPass,
+      authToken,
+      digest,
+      spacedToken,
+      accessToken,
+      customKey,
       "querysecret",
     ];
     const fetchImpl = (async () =>
       new Response(
         JSON.stringify({
           error: {
-            message: `400 Authorization: Basic ${basic} Invalid API key provided: ${provided} echo hi content part secret tool argument secret other content secret TAIL_SECRET_MARKER_123 https://user:${urlPass}@example.test?token=querysecret`,
+            message: [
+              `400 Authorization: Basic ${basic}`,
+              `Authorization: Token ${authToken}`,
+              `Authorization: Digest username=alice, response=${digest}`,
+              `Invalid API key provided: ${provided}`,
+              `Invalid key: ${customKey}`,
+              `token ${spacedToken}`,
+              `access_token ${accessToken}`,
+              "echo hi content part secret tool argument secret other content secret",
+              "TAIL_SECRET_MARKER_123 system secret instructions developer secret instructions",
+              `https://user:${urlPass}@example.test?token=querysecret`,
+            ].join(" "),
             code: "Bad Code / spaces",
           },
         }),
@@ -101,6 +126,7 @@ describe("provider error safety", () => {
         model,
         {
           messages: [
+            { role: "system", content: "system secret instructions", timestamp: 0 },
             { role: "user", content: "hi", timestamp: 1 },
             { role: "user", content: [{ type: "text", text: "content part secret" }], timestamp: 2 },
             { role: "user", content: longPrompt, timestamp: 3 },
@@ -140,12 +166,45 @@ describe("provider error safety", () => {
     expect(event.status).toBe(400);
     expect(event.code).toBeNull();
     expect(event.requestId).toBeNull();
+    expect(event.reason).toBe("auth");
+    const serialized = JSON.stringify(events);
     for (const leaked of [...leakedText, "Bad Code / spaces"]) {
-      expect(event.message).not.toContain(leaked);
+      expect(serialized).not.toContain(leaked);
+      expect(result.errorMessage ?? "").not.toContain(leaked);
     }
     const copy = providerFailureText("", event);
-    expect(copy).toBe("The custom endpoint rejected the request (400).");
+    expect(copy).toBe("The model connection rejected the key.");
     for (const leaked of leakedText) expect(copy).not.toContain(leaked);
+  });
+
+  it("classifies network failures without leaking their message", async () => {
+    const checked = await customChecked();
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+    const events: ProviderErrorEvent[] = [];
+    const fetchImpl = (async () => {
+      throw new TypeError("fetch failed with network-secret-value");
+    }) as typeof fetch;
+    const runtime = createModelRuntime(
+      checked.connection,
+      { CUSTOM_API_KEY: "test-key" },
+      { onProviderError: (event) => events.push(event) },
+    );
+    const model = runtime.models.getModel("custom", "test-model")!;
+    const result = await runtime.models
+      .streamSimple(
+        model,
+        { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
+        { fetch: fetchImpl },
+      )
+      .result();
+    expect(result.stopReason).toBe("error");
+    expect(events).toHaveLength(1);
+    expect(events[0]?.reason).toBe("network");
+    expect(JSON.stringify(events)).not.toContain("network-secret-value");
+    expect(providerFailureText("", events[0])).toBe(
+      "The model connection could not be reached.",
+    );
   });
 
   it("does not log aborted requests as provider failures", async () => {
@@ -186,5 +245,35 @@ describe("provider error safety", () => {
     expect(providerFailureText("database connection failed while saving memory")).toBe(
       "The model could not complete the reply.",
     );
+    expect(
+      providerFailureText("", {
+        provider: "chatgpt-legacy",
+        model: "gpt-6.2-sol",
+        status: 401,
+        code: null,
+        reason: "refresh_expired",
+        requestId: null,
+      }),
+    ).toContain("ChatGPT connection expired");
+    expect(
+      providerFailureText("", {
+        provider: "custom",
+        model: "test-model",
+        status: null,
+        code: null,
+        reason: "network",
+        requestId: null,
+      }),
+    ).toBe("The model connection could not be reached.");
+    expect(
+      providerFailureText("", {
+        provider: "custom",
+        model: "test-model",
+        status: null,
+        code: null,
+        reason: "timeout",
+        requestId: null,
+      }),
+    ).toBe("The model connection could not be reached.");
   });
 });

@@ -25,15 +25,17 @@ import {
   setProviderCatalogFetchForTests,
 } from "./provider-catalog";
 import {
+  classifyProviderError,
   parseProviderErrorMessage,
   parseUpstreamErrorBody,
   providerRequestIdFromHeaders,
-  removePromptEcho,
   safeProviderErrorCode,
+  safeProviderErrorReason,
   safeProviderIdentifier,
   safeProviderRequestId,
-  sanitizeProviderErrorMessage,
+  safeProviderRetryMessage,
   type ProviderErrorEvent,
+  type ProviderErrorReason,
 } from "./provider-errors";
 import {
   CHATGPT_CHAT_BASE_URL,
@@ -210,51 +212,6 @@ export function decodeCodexRequestBody(
   }
 }
 
-function promptFragments(context: unknown): Array<{ text: string; partial?: boolean }> {
-  const fragments = new Map<string, boolean>();
-  let budget = 5000;
-  const add = (value: unknown, depth: number, partial: boolean) => {
-    if (depth > 8 || budget <= 0) return;
-    if (typeof value === "string") {
-      const trimmed = value.trim();
-      if (!trimmed || trimmed.includes("[prompt omitted]")) return;
-      const existing = fragments.get(trimmed);
-      if (existing === undefined || (partial && !existing)) {
-        fragments.set(trimmed, partial);
-        budget -= 1;
-      }
-      return;
-    }
-    if (Array.isArray(value)) {
-      for (const item of value) add(item, depth + 1, partial);
-      return;
-    }
-    if (value && typeof value === "object") {
-      for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
-        if (key === "data" && typeof nested === "string" && nested.length > 4096) continue;
-        add(nested, depth + 1, partial);
-      }
-      if (depth > 0) {
-        try {
-          const serialized = JSON.stringify(value);
-          if (serialized.length <= 4096) add(serialized, depth + 1, partial);
-        } catch {
-          // Ignore circular/unsafe values.
-        }
-      }
-    }
-  };
-  const messages = (context as { messages?: unknown } | null)?.messages;
-  if (!Array.isArray(messages)) return [];
-  for (const message of messages) {
-    if (!message || typeof message !== "object") continue;
-    const role = (message as { role?: unknown }).role;
-    const partial = role !== "system" && role !== "developer";
-    add(message, 0, partial);
-  }
-  return [...fragments.entries()].map(([text, partial]) => ({ text, partial }));
-}
-
 interface ProviderErrorMeta {
   connectionKind: string;
   connectionId: string;
@@ -274,35 +231,43 @@ function wrapProviderErrors(
   if (!onError) return provider;
   const wrapStream = (original: StreamLike): StreamLike => {
     return (model, context, options) => {
-      const fragments = promptFragments(context);
-      const safe = (raw: string) => {
-        const limited = raw.length > 8000 ? raw.slice(0, 8000) : raw;
-        return sanitizeProviderErrorMessage(removePromptEcho(limited, fragments));
-      };
+      const providerSessionId =
+        typeof options?.sessionId === "string"
+          ? safeProviderIdentifier(options.sessionId, "") || null
+          : null;
       const state: {
         lastResponseFailed: boolean;
+        lastReason: ProviderErrorReason | null;
         status: number | null;
         requestId: string | null;
       } = {
         lastResponseFailed: false,
+        lastReason: null,
         status: null,
         requestId: null,
       };
+      const makeEvent = (
+        reason: ProviderErrorReason,
+        status: number | null,
+        code: string | null,
+      ): ProviderErrorEvent => ({
+        provider: safeProviderIdentifier(model.provider),
+        model: safeProviderIdentifier(model.id),
+        status:
+          typeof status === "number" && status >= 100 && status <= 599 ? status : null,
+        code: safeProviderErrorCode(code),
+        reason: safeProviderErrorReason(reason),
+        requestId: safeProviderRequestId(state.requestId),
+        connectionKind: safeProviderIdentifier(meta.connectionKind),
+        connectionId: safeProviderIdentifier(meta.connectionId),
+        ...(providerSessionId ? { providerSessionId } : {}),
+      });
       const report = (event: ProviderErrorEvent) => {
-        onError({
-          ...event,
-          provider: safeProviderIdentifier(event.provider),
-          model: safeProviderIdentifier(event.model),
-          code: safeProviderErrorCode(event.code),
-          requestId: safeProviderRequestId(event.requestId),
-          message: safe(event.message),
-          ...(event.connectionKind !== undefined
-            ? { connectionKind: safeProviderIdentifier(event.connectionKind) }
-            : {}),
-          ...(event.connectionId !== undefined
-            ? { connectionId: safeProviderIdentifier(event.connectionId) }
-            : {}),
-        });
+        try {
+          onError(event);
+        } catch {
+          // Diagnostics must never turn a provider error into a transport retry.
+        }
       };
       const isAbortLike = (error: unknown): boolean => {
         if (!error || typeof error !== "object") return false;
@@ -344,18 +309,15 @@ function wrapProviderErrors(
           if (!init?.signal?.aborted && !isAbortLike(error)) {
             const raw = error instanceof Error ? error.message : String(error);
             const parsed = parseProviderErrorMessage(raw);
+            const reason = classifyProviderError(
+              parsed.message || raw,
+              parsed.status,
+              parsed.code,
+            );
             state.lastResponseFailed = true;
+            state.lastReason = reason;
             state.status = parsed.status;
-            report({
-              provider: model.provider,
-              model: model.id,
-              status: parsed.status,
-              code: parsed.code,
-              message: safe(parsed.message || raw),
-              requestId: state.requestId,
-              connectionKind: meta.connectionKind,
-              connectionId: meta.connectionId,
-            });
+            report(makeEvent(reason, parsed.status, parsed.code));
           }
           throw error;
         }
@@ -364,6 +326,7 @@ function wrapProviderErrors(
         if (requestId) state.requestId = requestId;
         if (response.ok) {
           state.lastResponseFailed = false;
+          state.lastReason = null;
         } else if (!init?.signal?.aborted) {
           let raw = "";
           try {
@@ -372,19 +335,14 @@ function wrapProviderErrors(
             // Ignore an unreadable error body; status still gets logged.
           }
           const parsed = parseUpstreamErrorBody(raw);
+          const reason = classifyProviderError(
+            raw || response.statusText,
+            response.status,
+            parsed.code,
+          );
           state.lastResponseFailed = true;
-          report({
-            provider: model.provider,
-            model: model.id,
-            status: response.status,
-            code: parsed.code,
-            message: safe(
-              parsed.message || response.statusText || `HTTP ${response.status}`,
-            ),
-            requestId: state.requestId,
-            connectionKind: meta.connectionKind,
-            connectionId: meta.connectionId,
-          });
+          state.lastReason = reason;
+          report(makeEvent(reason, response.status, parsed.code));
         }
         return response;
       };
@@ -396,24 +354,44 @@ function wrapProviderErrors(
       void (async () => {
         try {
           for await (const event of inner) {
-            if (
-              event.type === "error" &&
-              !options?.signal?.aborted &&
-              event.reason !== "aborted" &&
-              !state.lastResponseFailed
-            ) {
+            if (event.type === "error") {
               const raw = event.error.errorMessage ?? "";
               const parsed = parseProviderErrorMessage(raw, state.status);
-              report({
-                provider: model.provider,
-                model: model.id,
-                status: parsed.status,
-                code: parsed.code,
-                message: safe(parsed.message || raw || "provider error"),
-                requestId: state.requestId,
-                connectionKind: meta.connectionKind,
-                connectionId: meta.connectionId,
+              const reason = classifyProviderError(
+                parsed.message || raw,
+                parsed.status ?? state.status,
+                parsed.code,
+              );
+              const aborted =
+                Boolean(options?.signal?.aborted) || event.reason === "aborted";
+              if (
+                !aborted &&
+                (!state.lastResponseFailed ||
+                  reason === "refresh_expired" ||
+                  reason === "refresh_failed")
+              ) {
+                state.lastReason = reason;
+                report(makeEvent(reason, parsed.status, parsed.code));
+              }
+              const finalReason =
+                aborted
+                  ? "unknown"
+                  : state.lastResponseFailed && state.lastReason
+                    ? state.lastReason
+                    : reason;
+              outer.push({
+                ...event,
+                error: {
+                  ...event.error,
+                  errorMessage: aborted
+                    ? "Request was aborted"
+                    : safeProviderRetryMessage(
+                        safeProviderErrorReason(finalReason),
+                        parsed.status ?? state.status,
+                      ),
+                },
               });
+              continue;
             }
             outer.push(event);
           }
@@ -421,18 +399,25 @@ function wrapProviderErrors(
           const aborted = Boolean(options?.signal?.aborted) || isAbortLike(error);
           const raw = error instanceof Error ? error.message : String(error);
           const parsed = parseProviderErrorMessage(raw, state.status);
-          if (!aborted && !state.lastResponseFailed) {
-            report({
-              provider: model.provider,
-              model: model.id,
-              status: parsed.status,
-              code: parsed.code,
-              message: safe(parsed.message || raw || "provider error"),
-              requestId: state.requestId,
-              connectionKind: meta.connectionKind,
-              connectionId: meta.connectionId,
-            });
+          const reason = classifyProviderError(
+            parsed.message || raw,
+            parsed.status ?? state.status,
+            parsed.code,
+          );
+          if (
+            !aborted &&
+            (!state.lastResponseFailed ||
+              reason === "refresh_expired" ||
+              reason === "refresh_failed")
+          ) {
+            state.lastReason = reason;
+            report(makeEvent(reason, parsed.status, parsed.code));
           }
+          const finalReason = aborted
+            ? "unknown"
+            : state.lastResponseFailed && state.lastReason
+              ? state.lastReason
+              : reason;
           outer.push({
             type: "error",
             reason: aborted ? "aborted" : "error",
@@ -451,7 +436,12 @@ function wrapProviderErrors(
                 cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
               },
               stopReason: aborted ? "aborted" : "error",
-              errorMessage: safe(parsed.message || raw || "provider error"),
+              errorMessage: aborted
+                ? "Request was aborted"
+                : safeProviderRetryMessage(
+                    safeProviderErrorReason(finalReason),
+                    parsed.status ?? state.status,
+                  ),
               timestamp: Date.now(),
             } as any,
           });

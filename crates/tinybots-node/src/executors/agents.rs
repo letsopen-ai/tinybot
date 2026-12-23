@@ -117,12 +117,10 @@ pub async fn execute(
             None,
             Some("not_installed"),
             &missing_message(kind),
-            Some(&task),
             None,
         );
         return tool_error(request, missing_message(kind));
     };
-    let prompt_for_log = task.clone();
     let path_env = resolver.path_env();
 
     let timeout_min = settings.agents.timeout_min.max(1);
@@ -174,7 +172,6 @@ pub async fn execute(
                 None,
                 Some("spawn_failed"),
                 &message,
-                Some(&prompt_for_log),
                 None,
             );
             tool_error(request, message)
@@ -191,7 +188,6 @@ pub async fn execute(
                 None,
                 Some("timeout"),
                 &message,
-                Some(&prompt_for_log),
                 None,
             );
             ExecutionOutcome::error(ResultStatus::Timeout, message)
@@ -215,7 +211,6 @@ pub async fn execute(
                     None,
                     Some("unauthenticated"),
                     &message,
-                    Some(&prompt_for_log),
                     None,
                 );
                 return tool_error(request, message);
@@ -249,7 +244,6 @@ pub async fn execute(
                     extract_http_status(&detail),
                     Some(&code),
                     &detail,
-                    Some(&prompt_for_log),
                     extract_request_id(&detail),
                 );
             }

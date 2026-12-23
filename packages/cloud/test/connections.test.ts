@@ -12,6 +12,7 @@ import {
   type ChatGptSecret,
 } from "../src/models/connections";
 import { decryptSecret, encryptSecret } from "../src/models/crypto";
+import { providerFailureText } from "../src/models/provider-errors";
 import { buildSystemPrompt } from "../src/bot/system-prompt";
 import { parseReplyText, REPLY_ACTION, validateReplyPayload } from "@tinybots/protocol";
 
@@ -550,6 +551,63 @@ describe("model connections", () => {
     expect(events[0]?.status).toBe(401);
     expect(JSON.stringify(events)).not.toContain(TEST_REFRESH);
     expect(JSON.stringify(events)).not.toContain("next_refresh");
+  });
+
+  it("maps a failed ChatGPT refresh to expiry copy rather than stale model auth", async () => {
+    const oldAccessToken = jwtFor("acct_1");
+    const secret: ChatGptSecret = {
+      accessToken: oldAccessToken,
+      refreshToken: TEST_REFRESH,
+      expiresAt: NOW + 3_600_000,
+      accountId: "acct_1",
+    };
+    const ciphertext = await encryptChatGptSecret(secret, MASTER);
+    const connection = record(
+      "chatgpt_legacy",
+      { modelId: "gpt-6.2-sol", accountId: "acct_1", expiresAt: secret.expiresAt },
+      { hasSecret: true, status: "connected" },
+    );
+    const checked = await checkConnection(
+      connection,
+      { CONNECTOR_MASTER_KEY: MASTER },
+      ciphertext,
+      { now: NOW },
+    );
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+    const events: Array<Record<string, unknown>> = [];
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.url === "https://auth.openai.com/oauth/token") {
+        return Response.json(
+          { error: { message: "refresh_secret_marker", code: "invalid_grant" } },
+          { status: 403 },
+        );
+      }
+      return Response.json(
+        { error: { message: "model_auth_marker", code: "unauthorized" } },
+        { status: 401 },
+      );
+    }) as typeof fetch;
+    const runtime = createModelRuntime(
+      checked.connection,
+      { CONNECTOR_MASTER_KEY: MASTER },
+      { onProviderError: (event) => events.push(event as unknown as Record<string, unknown>) },
+    );
+    const model = runtime.models.getModel("chatgpt-legacy", "gpt-6.2-sol")!;
+    const result = await runtime.models
+      .streamSimple(
+        model,
+        { messages: [{ role: "user", content: "Hello", timestamp: Date.now() }] },
+        { fetch: fetchImpl, transport: "sse" },
+      )
+      .result();
+    expect(result.stopReason).toBe("error");
+    const last = events.at(-1);
+    expect(last?.reason).toBe("refresh_expired");
+    expect(JSON.stringify(events)).not.toContain("refresh_secret_marker");
+    expect(JSON.stringify(events)).not.toContain("model_auth_marker");
+    expect(providerFailureText("", last as never)).toContain("ChatGPT connection expired");
   });
 
   it("refuses redirects when refreshing the ChatGPT token", async () => {
