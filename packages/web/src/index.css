@@ -6037,13 +6037,6 @@ ol.mdList {
     font-weight: 700;
     color: var(--tiny-grey);
   }
-  .mRow.mProvider {
-    background: var(--paper);
-    box-shadow: inset 0 0 0 2px var(--line);
-  }
-  .mRow:disabled {
-    opacity: 0.62;
-  }
 }
 
 /* Mobile chrome tokens: light defaults, dark overrides below. */

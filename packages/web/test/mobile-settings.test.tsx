@@ -72,7 +72,7 @@ describe("mobile Bots screen", () => {
     expect(within(grid).getAllByRole("button")).toHaveLength(6);
     await user.click(within(grid).getByRole("button", { name: "Routines" }));
     expect(store.getState().modalStack).toHaveLength(2);
-    expect(await screen.findByRole("dialog", { name: "Pip" })).toBeTruthy();
+    expect(await screen.findByRole("dialog", { name: "Routines" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Back" }));
     expect(await screen.findByRole("dialog", { name: "Bots" })).toBeTruthy();
   });
@@ -96,18 +96,44 @@ describe("mobile Bots screen", () => {
 });
 
 describe("mobile Settings screen", () => {
-  it("shows the This bot / Tinybots scope and lists app pages", async () => {
+  it("shows the three desktop groups with one AI providers row and no provider names", async () => {
     const { user } = setup();
     await jumpTo(user, /^Settings/);
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
     const tabs = within(dialog).getAllByRole("tab");
     expect(tabs.map((tab) => tab.textContent)).toEqual(["This bot", "Tinybots"]);
     expect(tabs[1]?.getAttribute("aria-selected")).toBe("true");
-    for (const label of ["Connectors", "Computers", "Sign-in & security", "Usage & budget"]) {
+    for (const label of ["Connections", "Personal & security", "Shared data & usage"]) {
+      expect(within(dialog).getByText(label)).toBeTruthy();
+    }
+    for (const label of ["AI providers", "Connectors", "Computers", "Sign-in & security"]) {
       expect(within(dialog).getByRole("button", { name: new RegExp(label) })).toBeTruthy();
     }
-    await user.click(tabs[0] as HTMLElement);
-    expect(within(dialog).getByRole("button", { name: /^Routines/ })).toBeTruthy();
+    expect(within(dialog).queryByText(/ChatGPT|OpenRouter|OpenCode|AI Gateway/)).toBeNull();
+  });
+
+  it("opens AI providers one level down and Back returns to the hub", async () => {
+    const { user } = setup();
+    await jumpTo(user, /^Settings/);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    await user.click(within(dialog).getByRole("button", { name: /^AI providers/ }));
+    const providers = await screen.findByRole("dialog", { name: "AI providers" });
+    expect(within(providers).getByRole("button", { name: /ChatGPT/ })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByRole("dialog", { name: "Settings" })).toBeTruthy();
+  });
+
+  it("keeps the This bot scope after opening a page and going Back", async () => {
+    const { user } = setup();
+    await jumpTo(user, /^Settings/);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    await user.click(within(dialog).getAllByRole("tab")[0] as HTMLElement);
+    await user.click(within(dialog).getByRole("button", { name: /^Identity/ }));
+    const page = await screen.findByRole("dialog", { name: "Identity" });
+    expect(within(page).getAllByRole("heading", { name: "Identity" })).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    const hub = await screen.findByRole("dialog", { name: "Settings" });
+    expect(within(hub).getAllByRole("tab")[0]?.getAttribute("aria-selected")).toBe("true");
   });
 
   it("opens an app page full screen and Back returns to the hub", async () => {

@@ -23,6 +23,7 @@ import { RoutineEditScreen } from "./screens/RoutinesScreens";
 import { UsageScreen } from "./screens/UsageScreens";
 import { Icon } from "./Icon";
 import { BotsPanel } from "./BotsPanel";
+import { botSettingsPageLabel } from "./bots/BotPages";
 import { AppSettingsPageBody, AppSettingsPanel, appSettingsItem } from "./AppSettingsPanel";
 import { MobileBotsPanel, MobileSettingsHub } from "./MobileSettings";
 import { ChromeIcon, DeckIcon } from "./Art";
@@ -30,12 +31,14 @@ import { DeckScreen } from "./DeckScreen";
 import { MOBILE_QUERY, useMediaQuery } from "@/lib/useMediaQuery";
 import { cn } from "@/lib/utils";
 
-function titleForScreen(screen: Screen, state: AppState): string {
+function titleForScreen(screen: Screen, state: AppState, isMobile: boolean): string {
   switch (screen.name) {
     case "bots": {
       if (!("view" in screen)) return "Bots and sessions";
       if (screen.view === "shared") return "Shared memory";
       if (screen.view === "bot") {
+        // Mobile pages name themselves; the bot is shown by the page content.
+        if (isMobile) return botSettingsPageLabel(screen.page ?? "identity");
         return state.bots.find((bot) => bot.id === screen.botId)?.name ?? "Bots";
       }
       return "Bots";
@@ -90,7 +93,7 @@ function mobileBodyForScreen(screen: Screen) {
   if (screen.name === "deck") return <DeckScreen />;
   if (screen.name === "appSettings") {
     return screen.hub ? (
-      <MobileSettingsHub />
+      <MobileSettingsHub scope={screen.scope} />
     ) : (
       <section
         className="appSettingsBody"
@@ -216,7 +219,7 @@ export function ModalHost() {
           {isHub ? (
             <ChromeIcon name={screen.name === "bots" ? "bots" : "settings"} size={34} />
           ) : null}
-          <h2 id="modal-title">{titleForScreen(screen, state)}</h2>
+          <h2 id="modal-title">{titleForScreen(screen, state, isMobile)}</h2>
         </div>
       ) : (
         <div className="modalHead">
@@ -230,7 +233,7 @@ export function ModalHost() {
               <Icon name="back" size={19} />
             </button>
           ) : null}
-          <h2 id="modal-title">{titleForScreen(screen, state)}</h2>
+          <h2 id="modal-title">{titleForScreen(screen, state, isMobile)}</h2>
           <button
             type="button"
             className="round"
