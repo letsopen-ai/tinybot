@@ -251,6 +251,86 @@ describe("lenient reply tree repair", () => {
     }
   });
 
+
+  it("rejects oversized children arrays before repairing and caps repair notes", () => {
+    const huge = {
+      root: "root",
+      elements: {
+        root: {
+          type: "Card",
+          props: {},
+          children: Array.from({ length: 10_000 }, (_, index) => `missing_${index}`),
+        },
+      },
+    };
+    const oversized = validateReplyPayload(huge, { repair: true });
+    expect(oversized.ok).toBe(false);
+    if (!oversized.ok) expect(oversized.reason).toContain("too many children");
+
+    const noisy = {
+      root: "root",
+      elements: {
+        root: {
+          type: "Card",
+          props: {},
+          children: Array.from({ length: 80 }, () => "missing"),
+        },
+      },
+    };
+    const repaired = validateReplyPayload(noisy, { repair: true });
+    expect(repaired.ok).toBe(true);
+    if (repaired.ok) {
+      expect(repaired.repaired).toBe(true);
+      expect(repaired.repairNotes?.length).toBeGreaterThan(0);
+      expect(repaired.repairNotes?.length).toBeLessThanOrEqual(32);
+    }
+  });
+
+  it.each([
+    ["Text", { type: "Text", props: { text: "Root text" }, children: [] }],
+    ["Badge", { type: "Badge", props: { label: "Root badge" }, children: [] }],
+    ["KeyValue", { type: "KeyValue", props: { label: "L", value: "V" }, children: [] }],
+    ["List", { type: "List", props: { items: ["One"] }, children: [] }],
+    ["Divider", { type: "Divider", props: {}, children: [] }],
+    [
+      "ActionButton",
+      {
+        type: "ActionButton",
+        props: { label: "Go" },
+        children: [],
+        on: { press: { action: REPLY_ACTION, params: { message: "Go" } } },
+      },
+    ],
+    ["ConnectorSecret", { type: "ConnectorSecret", props: { provider: "github" }, children: [] }],
+  ])("does not attach orphan elements to a leaf %s root", (_label, rootElement) => {
+    const payload = {
+      root: "root",
+      elements: {
+        root: rootElement,
+        orphan: { type: "Text", props: { text: "Orphan text" }, children: [] },
+      },
+    };
+    expect(validateReplyPayload(payload).ok).toBe(false);
+    const repaired = validateReplyPayload(payload, { repair: true });
+    expect(repaired.ok).toBe(false);
+    if (!repaired.ok) expect(repaired.reason).toContain("not reachable");
+    // The unsupported leaf root must fail rather than silently dropping the orphan.
+  });
+
+  it("still attaches orphans to a Stack root that renders children", () => {
+    const payload = {
+      root: "root",
+      elements: {
+        root: { type: "Stack", props: { gap: "sm" }, children: ["first"] },
+        first: { type: "Text", props: { text: "First" }, children: [] },
+        orphan: { type: "Text", props: { text: "Orphan" }, children: [] },
+      },
+    };
+    const repaired = validateReplyPayload(payload, { repair: true });
+    expect(repaired.ok).toBe(true);
+    if (repaired.ok) expect(repaired.spec.elements.root?.children).toEqual(["first", "orphan"]);
+  });
+
   it("keeps the raw spec text and error when a block cannot be rendered", () => {
     const reply = [
       "Intro prose.",

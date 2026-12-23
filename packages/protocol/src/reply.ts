@@ -102,6 +102,7 @@ const ALLOWED_BINDING_KEYS = new Set(["action", "params"]);
 const ALLOWED_SPEC_KEYS = new Set(["root", "elements"]);
 const MAX_ELEMENTS = 80;
 const MAX_DEPTH = 12;
+const MAX_REPAIR_NOTES = 32;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -152,9 +153,10 @@ interface SpecRepairResult {
  * Leniently repairs only safe tree-shape mistakes a model commonly makes:
  * child ids that point at elements it never added, duplicate child ids, and
  * elements it added without listing them in a parent's children array (those
- * are attached to the root near their declared neighbours). Everything else —
- * unknown components, disallowed props/actions, cycles, multiple parents, bad
- * keys — is left for the strict validator to reject.
+ * are attached to the root near their declared neighbours when the root is a
+ * Card or Stack that renders children). Everything else — unknown components,
+ * disallowed props/actions, cycles, multiple parents, bad keys — is left for
+ * the strict validator to reject.
  */
 function repairSpecStructure(raw: Record<string, unknown>): SpecRepairResult | null {
   if (typeof raw.root !== "string" || !raw.root) return null;
@@ -174,6 +176,7 @@ function repairSpecStructure(raw: Record<string, unknown>): SpecRepairResult | n
     }
     if (candidate.children !== undefined) {
       if (!Array.isArray(candidate.children)) return null;
+      if (candidate.children.length > MAX_ELEMENTS) return null;
       for (const child of candidate.children) {
         if (typeof child !== "string") return null;
       }
@@ -183,6 +186,9 @@ function repairSpecStructure(raw: Record<string, unknown>): SpecRepairResult | n
   }
 
   const notes: string[] = [];
+  const addNote = (note: string): void => {
+    if (notes.length < MAX_REPAIR_NOTES) notes.push(note);
+  };
   const repairedElements = Object.create(null) as Record<string, Record<string, unknown>>;
   for (const [key, candidate] of candidates) {
     const copy = Object.create(null) as Record<string, unknown>;
@@ -192,11 +198,11 @@ function repairSpecStructure(raw: Record<string, unknown>): SpecRepairResult | n
       const children: string[] = [];
       for (const child of candidate.children as string[]) {
         if (!elementIds.has(child)) {
-          notes.push(`removed missing child "${child}" from "${key}"`);
+          addNote(`removed missing child "${child}" from "${key}"`);
           continue;
         }
         if (seen.has(child)) {
-          notes.push(`removed duplicate child "${child}" from "${key}"`);
+          addNote(`removed duplicate child "${child}" from "${key}"`);
           continue;
         }
         seen.add(child);
@@ -237,7 +243,9 @@ function repairSpecStructure(raw: Record<string, unknown>): SpecRepairResult | n
   const orphanRoots = elementOrder.filter(
     (key) => !reachable.has(key) && !parentCounts.has(key),
   );
-  if (orphanRoots.length > 0) {
+  const rootType = repairedElements[root]?.type;
+  const rootRendersChildren = rootType === "Card" || rootType === "Stack";
+  if (orphanRoots.length > 0 && rootRendersChildren) {
     const rootElement = repairedElements[root]!;
     const rootChildren = Array.isArray(rootElement.children)
       ? ([...rootElement.children] as string[])
@@ -264,7 +272,7 @@ function repairSpecStructure(raw: Record<string, unknown>): SpecRepairResult | n
         }
       }
       rootChildren.splice(Math.min(insertAt, rootChildren.length), 0, id);
-      notes.push(`attached unreachable element "${id}" to root "${root}"`);
+      addNote(`attached unreachable element "${id}" to root "${root}"`);
     }
     rootElement.children = rootChildren;
   }

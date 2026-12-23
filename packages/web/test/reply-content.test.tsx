@@ -247,6 +247,25 @@ describe("ReplyContent", () => {
     expect(screen.queryByText(raw)).toBeNull();
   });
 
+  it("shows the fallback instead of silently dropping orphans under a leaf root", () => {
+    render(
+      <ReplyContent
+        payload={{
+          root: "note",
+          elements: {
+            note: { type: "Text", props: { text: "Root text" }, children: [] },
+            orphan: { type: "Text", props: { text: "Orphan text" }, children: [] },
+          },
+        }}
+        prose="Intro prose."
+      />,
+    );
+    expect(screen.getByText("Intro prose.")).toBeTruthy();
+    expect(screen.getByText("Couldn't draw this card.")).toBeTruthy();
+    expect(screen.queryByText("Root text")).toBeNull();
+    expect(screen.queryByText("Orphan text")).toBeNull();
+  });
+
   it("uses the visible fallback title for a spec-only reply that cannot render", () => {
     const { container } = render(
       <ReplyContent
