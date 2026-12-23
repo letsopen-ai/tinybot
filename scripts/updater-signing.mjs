@@ -46,11 +46,17 @@ function redact(text, env = process.env) {
 function tauriCli(root) {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
   const cliVersion = (pkg.devDependencies?.["@tauri-apps/cli"] ?? "2.13.1").replace(/^[~^]/, "");
-  const localCli = path.join(root, "node_modules", ".bin", "tauri");
-  if (fs.existsSync(localCli)) {
-    return { command: localCli, prefix: [] };
+  // Run the CLI through Node so the same command works on macOS, Linux and
+  // Windows without spawning an extensionless shim or a .cmd file directly.
+  const jsCli = path.join(root, "node_modules", "@tauri-apps", "cli", "tauri.js");
+  if (fs.existsSync(jsCli)) {
+    return { command: process.execPath, prefix: [jsCli], shell: false };
   }
-  return { command: "pnpm", prefix: ["dlx", `@tauri-apps/cli@${cliVersion}`] };
+  return {
+    command: "pnpm",
+    prefix: ["dlx", `@tauri-apps/cli@${cliVersion}`],
+    shell: process.platform === "win32",
+  };
 }
 
 export function signaturePathFor(file) {
@@ -75,7 +81,7 @@ export function signUpdaterArtifact(
         "TAURI_SIGNING_PRIVATE_KEY_PATH and TAURI_SIGNING_PRIVATE_KEY_PASSWORD.",
     );
   }
-  const { command, prefix } = tauriCli(root);
+  const { command, prefix, shell } = tauriCli(root);
   const result = spawnSync(
     command,
     [...prefix, "signer", "sign", "--app-version", String(version), file],
@@ -85,6 +91,7 @@ export function signUpdaterArtifact(
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 120_000,
+      shell,
     },
   );
   if (result.error) {
