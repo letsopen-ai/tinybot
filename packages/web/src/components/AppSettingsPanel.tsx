@@ -37,7 +37,7 @@ export const APP_SETTINGS_GROUPS: ReadonlyArray<{
     label: "Personal & security",
     items: [
       { page: "security", label: "Sign-in & security", icon: "permissions" },
-      { page: "notifications", label: "Notifications", icon: "settings" },
+      { page: "notifications", label: "Notifications", icon: "chat" },
     ],
   },
   {

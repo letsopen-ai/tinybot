@@ -341,9 +341,9 @@ describe("blocked sends and model connections", () => {
   it("models all three connections and never auto-switches a bot", () => {
     const store = makeStore();
     let state = store.getState();
-    expect(statusOf(state.cloud.gateway!)).toBe("Stored provider keys");
+    expect(statusOf(state.cloud.gateway!)).toBe("Key saved");
     expect(statusOf(state.cloud.chatgpt!)).toBe("Connected");
-    expect(statusOf(state.cloud.custom!)).toBe("Key stored");
+    expect(statusOf(state.cloud.custom!)).toBe("Key saved");
     expect(modelLabelForBot(getActiveBot(state), state.cloud)).toBe("AI Gateway · google/sample");
 
     store.setGatewayBilling("credits");
@@ -365,7 +365,7 @@ describe("blocked sends and model connections", () => {
     store.setCustomState("settings");
     expect(statusOf(store.getState().cloud.custom!)).toBe("Key missing");
     store.setCustomState("stored");
-    expect(statusOf(store.getState().cloud.custom!)).toBe("Key stored");
+    expect(statusOf(store.getState().cloud.custom!)).toBe("Key saved");
     expect(store.getState().cloud.custom?.keyStored).toBe(true);
     store.setCustomState("rejected");
     expect(statusOf(store.getState().cloud.custom!)).toBe("Key rejected");

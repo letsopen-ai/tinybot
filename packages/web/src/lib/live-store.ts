@@ -864,7 +864,6 @@ export function createLiveStore(
     passkeyAvailable: null,
     passkeyCheckFailed: false,
     invite: null,
-    connectors: [],
     routines: [],
     routinesAvailable: false,
     usage: null,
@@ -2223,7 +2222,7 @@ export function createLiveStore(
       draft.memories = [];
       draft.devices = [];
       draft.invite = null;
-      draft.connectors = [];
+      draft.connectors = undefined;
       draft.cloud = defaultCloud();
       draft.activeBotId = "";
       draft.openSessionByBot = {};

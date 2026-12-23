@@ -450,7 +450,7 @@ describe("chat, activity, receipts and blocked sends", () => {
     sheet = dialog("ChatGPT (Codex)");
     expect(sheet.querySelectorAll("input, textarea")).toHaveLength(0);
     await user.click(within(sheet).getByRole("button", { name: "Mark as expired" }));
-    expect(within(sheet).getByText("Expired · Reconnect needed")).toBeTruthy();
+    expect(within(sheet).getByText("Expired · Reconnect")).toBeTruthy();
     await user.click(within(sheet).getByRole("button", { name: "Close" }));
 
     const memoryCount = store.getState().memories.length;
@@ -605,7 +605,7 @@ describe("settings, memory, computers and pairing views", () => {
     let replace = dialog("Custom OpenAI-compatible API");
     await user.click(within(replace).getByRole("button", { name: "Simulate saving key" }));
     cloud = dialog("Custom OpenAI-compatible API");
-    expect(within(cloud).getByText("Key stored")).toBeTruthy();
+    expect(within(cloud).getByText("Key saved")).toBeTruthy();
     await user.click(within(cloud).getByRole("button", { name: "Remove" }));
     expect(within(cloud).getByText("Key missing")).toBeTruthy();
     await user.click(within(cloud).getByRole("button", { name: "Back" }));
