@@ -85,13 +85,14 @@ describe("supported card catalog", () => {
 });
 
 describe("spec fence detection", () => {
-  it("ignores inline backticks, prose mentions and indented code", () => {
+  it("ignores inline backticks, prose mentions and blockquote fences", () => {
     const reply = [
       "Use `backticks` and mention ```spec without a newline.",
       "I also sent a ``` code block in JSON Patch format earlier.",
       "The tag looks like ```spec but this line is prose.",
-      "    ```spec",
-      '    {"op":"add","path":"/root","value":"card"}',
+      "> ```spec",
+      '> {"op":"add","path":"/root","value":"card"}',
+      "> ```",
       "",
       "No real fence here.",
     ].join("\n");
@@ -498,7 +499,7 @@ describe("list-indented, blockquoted and CRLF fences", () => {
     expect(parsed.text).toBe("Before.\n\nAfter.");
   });
 
-  it("parses a spec fence inside a blockquote and strips quote markers from raw spec", () => {
+  it("never recognises a spec fence inside a blockquote", () => {
     const fixture = cardFixture("metrics_rows");
     const lines = specToPatchLines(fixture.spec);
     const reply = [
@@ -509,26 +510,75 @@ describe("list-indented, blockquoted and CRLF fences", () => {
       "> ```",
       "Outside.",
     ].join("\n");
-    const parsed = parseReplyText(reply);
-    expect(parsed.valid).toBe(true);
-    expect(parsed.rawSpec).toBe(lines.join("\n"));
-    expect(parsed.spec?.elements.users?.type).toBe("KeyValue");
-    expect(parsed.text).toContain("> Here is the card:");
-    expect(parsed.text).toContain("Outside.");
-  });
-
-  it("still ignores 4-space indented code examples when not inside a list", () => {
-    const reply = [
-      "Example only, not a card:",
-      "",
-      "    ```spec",
-      '    {"op":"add","path":"/root","value":"card"}',
-      "    ```",
-    ].join("\n");
+    expect(findSpecFences(reply)).toEqual([]);
     const parsed = parseReplyText(reply);
     expect(parsed.valid).toBe(true);
     expect(parsed.fenceCount).toBe(0);
     expect(parsed.spec).toBeUndefined();
+    expect(parsed.text).toBe(reply);
+  });
+
+  it("accepts any whitespace indentation for opening and closing spec fences", () => {
+    const fixture = cardFixture("card_basic");
+    const lines = specToPatchLines(fixture.spec);
+    for (const prefix of ["    ", "\t", "        "]) {
+      const reply = [
+        "Example card:",
+        `${prefix}\`\`\`spec`,
+        ...lines.map((line) => `${prefix}${line}`),
+        `${prefix}\`\`\``,
+      ].join("\n");
+      const parsed = parseReplyText(reply);
+      expect(parsed.valid, JSON.stringify(prefix)).toBe(true);
+      expect(parsed.rawSpec, JSON.stringify(prefix)).toBe(lines.join("\n"));
+      expect(parsed.spec?.root, JSON.stringify(prefix)).toBe("card");
+    }
+  });
+
+  it("does not close a top-level spec fence on a quoted fence line inside its body", () => {
+    const fixture = cardFixture("card_basic");
+    const lines = specToPatchLines(fixture.spec);
+    const reply = [
+      "Before.",
+      "```spec",
+      ...lines,
+      "> ```",
+      "Still inside the body.",
+      "```",
+      "After.",
+    ].join("\n");
+    const parsed = parseReplyText(reply);
+    expect(parsed.valid).toBe(false);
+    expect(parsed.fenceCount).toBe(1);
+    expect(parsed.rawSpec).toContain("> ```");
+    expect(parsed.rawSpec).toContain("Still inside the body.");
+    expect(parsed.errors.join(" ")).toContain("invalid spec patch lines");
+    expect(parsed.text).toBe("Before.\n\nAfter.");
+  });
+
+  it("reports two real spec blocks in the same list independently", () => {
+    const first = cardFixture("card_basic");
+    const second = cardFixture("list_card");
+    const reply = [
+      "- First card:",
+      "",
+      "  ```spec",
+      ...specToPatchLines(first.spec).map((line) => `  ${line}`),
+      "  ```",
+      "",
+      "- Second card:",
+      "",
+      "  ```spec",
+      ...specToPatchLines(second.spec).map((line) => `  ${line}`),
+      "  ```",
+    ].join("\n");
+    expect(findSpecFences(reply)).toHaveLength(2);
+    const parsed = parseReplyText(reply);
+    expect(parsed.valid).toBe(false);
+    expect(parsed.fenceCount).toBe(2);
+    expect(parsed.errors).toContain("multiple spec fences (2)");
+    expect(parsed.rawSpec).toContain('"title":"Trip overview"');
+    expect(parsed.rawSpec).toContain('"title":"Groceries"');
   });
 
   it("parses valid cards and fallback specs with CRLF line endings", () => {
@@ -707,6 +757,20 @@ describe("strict patch format, limits, roots and leaves", () => {
     expect(emptyStackParsed.valid).toBe(false);
     expect(emptyStackParsed.errors.join(" ")).toContain("not reachable");
 
+    const emptyStackWithSibling = [
+      '{"op":"add","path":"/root","value":"card"}',
+      '{"op":"add","path":"/elements/card","value":{"type":"Card","props":{},"children":["stack","sibling"]}}',
+      '{"op":"add","path":"/elements/stack","value":{"type":"Stack","props":{},"children":[]}}',
+      '{"op":"add","path":"/elements/orphan","value":{"type":"Text","props":{"text":"Could be stack child or root sibling"},"children":[]}}',
+      '{"op":"add","path":"/elements/sibling","value":{"type":"Text","props":{"text":"Sibling"},"children":[]}}',
+    ].join("\n");
+    const emptySiblingParsed = parseReplyText(
+      `Before.\n\`\`\`spec\n${emptyStackWithSibling}\n\`\`\`\nAfter.`,
+    );
+    expect(emptySiblingParsed.valid).toBe(false);
+    expect(emptySiblingParsed.errors.join(" ")).toContain("not reachable");
+    expect(emptySiblingParsed.spec).toBeUndefined();
+
     const ambiguous = [
       '{"op":"add","path":"/root","value":"card"}',
       '{"op":"add","path":"/elements/card","value":{"type":"Card","props":{},"children":["stack","rootSibling"]}}',
@@ -742,8 +806,109 @@ describe("streaming partial fence edge cases", () => {
     }
   });
 
-  it("holds blockquote and indented partial fences at the end", () => {
-    expect(stripSpecFences("Before.\n> ```sp\n", { holdPartialFence: true })).toBe("Before.");
-    expect(stripSpecFences("Before.\n    ```sp\n", { holdPartialFence: true })).toBe("Before.");
+  it("holds indented partial fences but never a blockquote fence", () => {
+    expect(stripSpecFences("Before.\n    ```sp\n", { holdPartialFence: true })).toBe(
+      "Before.",
+    );
+    expect(stripSpecFences("Before.\n> ```sp\n", { holdPartialFence: true })).toBe(
+      "Before.\n> ```sp",
+    );
+  });
+
+  it("never hides the closing fence of an ordinary code block", () => {
+    for (const suffix of ["```", "```\n"]) {
+      const text = `Before.\n\`\`\`json\n{"a":1}\n${suffix}`;
+      expect(stripSpecFences(text, { holdPartialFence: true })).toBe(text.trim());
+    }
+    // The same line after a completed code block is a new possible spec opening.
+    expect(
+      stripSpecFences("Before.\n```json\n{}\n```\n```\n", { holdPartialFence: true }),
+    ).toBe("Before.\n```json\n{}\n```");
+  });
+});
+
+
+describe("re-review regressions", () => {
+  it("rejects dangerous top-level patch keys before normalizing", () => {
+    for (const key of ["__proto__", "constructor", "prototype"]) {
+      const line = `{"op":"add","path":"/elements/card","value":{"type":"Card","props":{},"children":[]},"children":[],"${key}":{"polluted":true}}`;
+      const parsed = parseReplyText(`Before.\n\`\`\`spec\n${line}\n\`\`\`\nAfter.`);
+      expect(parsed.valid, key).toBe(false);
+      expect(parsed.errors.join(" "), key).toContain(`disallowed spec patch field: ${key}`);
+      expect(parsed.repaired, key).toBeUndefined();
+      expect(({} as Record<string, unknown>).polluted, key).toBeUndefined();
+    }
+  });
+
+  it("shares the reserved authority label list with the prompt", () => {
+    for (const label of ["approval", "watch", "approve", "deny", "stop"]) {
+      const lines = [
+        '{"op":"add","path":"/root","value":"card"}',
+        '{"op":"add","path":"/elements/card","value":{"type":"Card","props":{},"children":["action"]}}',
+        JSON.stringify({
+          op: "add",
+          path: "/elements/action",
+          value: {
+            type: "ActionButton",
+            props: { label },
+            children: [],
+            on: {
+              press: { action: "REPLY_ACTION", params: { message: "Go" } },
+            },
+          },
+        }),
+      ].join("\n");
+      const parsed = parseReplyText(`\`\`\`spec\n${lines}\n\`\`\``);
+      expect(parsed.valid, label).toBe(false);
+      expect(parsed.errors.join(" "), label).toContain("reserved authority label");
+    }
+  });
+
+  it("counts blank lines towards the patch line limit", () => {
+    const lines = [
+      '{"op":"add","path":"/root","value":"card"}',
+      ...Array.from({ length: 159 }, () => ""),
+      '{"op":"add","path":"/elements/card","value":{"type":"Card","props":{},"children":[]}}',
+    ].join("\n");
+    const parsed = parseReplyText(`\`\`\`spec\n${lines}\n\`\`\``);
+    expect(parsed.valid).toBe(false);
+    expect(parsed.errors.join(" ")).toContain("too many spec patch lines");
+  });
+
+  it("checks total reply size before scanning and rejects huge non-fence replies too", () => {
+    const hugeProse = "x".repeat(160 * 32_770 + 100);
+    const parsed = parseReplyText(hugeProse);
+    expect(parsed.valid).toBe(false);
+    expect(parsed.fenceCount).toBe(0);
+    expect(parsed.errors.join(" ")).toContain("spec patch text too large");
+    expect(parsed.text.length).toBeLessThan(100_000);
+  });
+
+  it("streams every golden fixture split at every character without leaking spec", () => {
+    for (const fixture of CARD_FIXTURES) {
+      const reply = renderCardReply(fixture.spec, {
+        prose: "Before the card.",
+        after: "After the card.",
+      });
+      const whole = parseReplyText(reply);
+      expect(whole.valid, fixture.id).toBe(true);
+      expect(whole.text, fixture.id).toBe("Before the card.\n\nAfter the card.");
+      const patchLines = specToPatchLines(fixture.spec);
+      for (let length = 0; length <= reply.length; length += 1) {
+        const streamed = stripSpecFences(reply.slice(0, length), {
+          holdPartialFence: true,
+        });
+        expect(whole.text.startsWith(streamed), `${fixture.id}@${length}: ${JSON.stringify(streamed)}`).toBe(true);
+        expect(streamed, `${fixture.id}@${length} leaked op`).not.toContain('{"op":"add"');
+        expect(streamed, `${fixture.id}@${length} leaked path`).not.toContain('"path":"/');
+        for (const line of patchLines) {
+          expect(streamed.includes(line), `${fixture.id}@${length} leaked patch line`).toBe(false);
+        }
+      }
+      expect(
+        stripSpecFences(reply, { holdPartialFence: true }),
+        `${fixture.id} final stream`,
+      ).toBe(whole.text);
+    }
   });
 });

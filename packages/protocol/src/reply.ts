@@ -88,6 +88,7 @@ export const REPLY_CATALOG_COMPONENTS = {
 /** Labels that would impersonate an authority control. */
 export const RESERVED_AUTHORITY_LABELS = new Set([
   "approve",
+  "approval",
   "deny",
   "pause",
   "resume",
@@ -99,6 +100,7 @@ export const RESERVED_AUTHORITY_LABELS = new Set([
   "unpin",
   "reconnect",
   "receipt",
+  "watch",
 ]);
 
 const FORBIDDEN_KEYS = new Set(["watch", "onSuccess", "onError"]);
@@ -299,6 +301,15 @@ function repairSpecStructure(
     const previousType = previousId ? repairedElements[previousId]?.type : undefined;
     const previousIsContainer =
       typeof previousType === "string" && CONTAINER_COMPONENTS.has(previousType);
+    if (
+      previousIsContainer &&
+      !(previousId && nextParent && previousId === nextParent)
+    ) {
+      // An orphan after a container could be its last child or a sibling
+      // after the container; unless the next element identifies that
+      // container, placement is ambiguous and must fall back.
+      return null;
+    }
     if (previousId && nextParent && previousId === nextParent && previousIsContainer) {
       // The previous element is the container that owns the next element, so
       // the orphan declared between them belongs at the start of that container.
@@ -583,30 +594,23 @@ export interface SpecFenceBlock {
 interface LineSlice {
   start: number;
   end: number;
-  raw: string;
-  /** Text after stripping blockquote markers and trailing CR. */
   content: string;
-  quoteDepth: number;
 }
 
 interface ActiveFence {
   char: "`" | "~";
   length: number;
+  indent: number;
   spec: boolean;
   openStart: number;
   innerLines: string[];
 }
 
-function stripBlockquotePrefix(line: string): { content: string; quoteDepth: number } {
-  let content = line;
-  let quoteDepth = 0;
-  while (true) {
-    const match = /^ {0,3}> ?/.exec(content);
-    if (!match) break;
-    content = content.slice(match[0].length);
-    quoteDepth += 1;
-  }
-  return { content, quoteDepth };
+interface OpeningFence {
+  char: "`" | "~";
+  length: number;
+  indent: number;
+  spec: boolean;
 }
 
 function lineSlices(text: string): LineSlice[] {
@@ -616,86 +620,97 @@ function lineSlices(text: string): LineSlice[] {
     const newline = text.indexOf("\n", start);
     const end = newline === -1 ? text.length : newline + 1;
     const contentEnd = newline === -1 ? text.length : newline;
-    const raw = text.slice(start, contentEnd).replace(/\r$/, "");
-    const { content, quoteDepth } = stripBlockquotePrefix(raw);
-    lines.push({ start, end, raw, content, quoteDepth });
+    lines.push({
+      start,
+      end,
+      content: text.slice(start, contentEnd).replace(/\r$/, ""),
+    });
     start = end;
   }
   return lines;
 }
 
-const FENCE_OPEN = /^( {0,3})(`{3,}|~{3,})(.*)$/;
-const INDENTED_FENCE_OPEN = /^( +)(`{3,}|~{3,})(.*)$/;
+// Simplified documented fence rule:
+// - a spec fence may be indented by any whitespace, but is never recognised
+//   inside a blockquote (a leading `>` is not whitespace);
+// - it closes only on a line holding just a matching fence of the same
+//   character and at least the same length;
+// - inside an open fence, strip nothing except the opening indentation.
+const FENCE_OPEN = /^([ \t]*)(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE = /^[ \t]*(`{3,}|~{3,})[ \t]*$/;
-const LIST_MARKER = /^(\s*)(?:[-+*]|\d{1,9}[.)])([ \t]+)/;
+
+function openingFence(content: string): OpeningFence | null {
+  const match = FENCE_OPEN.exec(content);
+  if (!match) return null;
+  const indent = match[1] ?? "";
+  const marker = match[2] ?? "";
+  const rest = match[3] ?? "";
+  const char = marker[0] as "`" | "~";
+  // CommonMark forbids backticks in the info string of a backtick fence.
+  if (char === "`" && rest.includes("`")) return null;
+  return {
+    char,
+    length: marker.length,
+    indent: indent.length,
+    spec: char === "`" && rest.trim().toLowerCase() === "spec",
+  };
+}
+
+function closesFence(content: string, fence: { char: "`" | "~"; length: number }): boolean {
+  const match = FENCE_CLOSE.exec(content);
+  if (!match) return false;
+  const marker = match[1] ?? "";
+  return marker[0] === fence.char && marker.length >= fence.length;
+}
+
+function stripOpeningIndent(content: string, indent: number): string {
+  let index = 0;
+  while (
+    index < content.length &&
+    index < indent &&
+    (content[index] === " " || content[index] === "\t")
+  ) {
+    index += 1;
+  }
+  return content.slice(index);
+}
 
 /**
- * Find every real Markdown fenced code block whose info string is exactly
- * `spec`. Inline backticks, prose mentions such as "```spec", fences with any
- * other language tag (` ``` `, ` ```json `) and fences nested inside another
- * code block are not spec fences. Fences inside blockquotes or list items are
- * supported when their container prefix is clear.
+ * Find every real fenced ```spec block. Inline backticks, prose mentions such
+ * as "```spec", fences with any other tag (` ``` `, ` ```json `), fences
+ * inside a blockquote and fences nested inside another code block are not spec
+ * fences. Every real spec block is reported independently.
  */
 export function findSpecFences(text: string): SpecFenceBlock[] {
   const blocks: SpecFenceBlock[] = [];
   let active: ActiveFence | null = null;
-  let listContentIndent: number | null = null;
 
   for (const line of lineSlices(text)) {
-    const content = line.content;
     if (active) {
-      const close = FENCE_CLOSE.exec(content);
-      if (close) {
-        const marker = close[1] ?? "";
-        if (marker[0] === active.char && marker.length >= active.length) {
-          if (active.spec) {
-            blocks.push({
-              text: active.innerLines.join("\n").trim(),
-              closed: true,
-              start: active.openStart,
-              end: line.end,
-            });
-          }
-          active = null;
-          listContentIndent = null;
-          continue;
+      if (closesFence(line.content, active)) {
+        if (active.spec) {
+          blocks.push({
+            text: active.innerLines.join("\n").trim(),
+            closed: true,
+            start: active.openStart,
+            end: line.end,
+          });
         }
+        active = null;
+        continue;
       }
-      if (active.spec) active.innerLines.push(content);
+      if (active.spec) {
+        active.innerLines.push(stripOpeningIndent(line.content, active.indent));
+      }
       continue;
     }
-
-    if (!content.trim()) continue;
-    const listMarker = LIST_MARKER.exec(content);
-    if (listMarker) {
-      listContentIndent = listMarker[0].length;
-      continue;
-    }
-    const indent = /^ */.exec(content)?.[0].length ?? 0;
-    if (listContentIndent !== null && indent < listContentIndent) {
-      listContentIndent = null;
-    }
-
-    let open = FENCE_OPEN.exec(content);
-    if (!open && listContentIndent !== null && indent >= listContentIndent) {
-      const indented = INDENTED_FENCE_OPEN.exec(content);
-      if (indented && indent <= listContentIndent + 4) open = indented;
-    }
+    const open = openingFence(line.content);
     if (!open) continue;
-    const marker = open[2] ?? "";
-    const rest = open[3] ?? "";
-    const char = marker[0] as "`" | "~";
-    // CommonMark forbids backticks in the info string of a backtick fence.
-    if (char === "`" && rest.includes("`")) continue;
-    const info = rest.trim();
     active = {
-      char,
-      length: marker.length,
-      spec: char === "`" && info.toLowerCase() === "spec",
+      ...open,
       openStart: line.start,
       innerLines: [],
     };
-    listContentIndent = null;
   }
   if (active?.spec) {
     blocks.push({
@@ -708,28 +723,40 @@ export function findSpecFences(text: string): SpecFenceBlock[] {
   return blocks;
 }
 
+function scanOpenFence(text: string): { char: "`" | "~"; length: number } | null {
+  let active: { char: "`" | "~"; length: number } | null = null;
+  for (const line of lineSlices(text)) {
+    if (active) {
+      if (closesFence(line.content, active)) active = null;
+      continue;
+    }
+    const open = openingFence(line.content);
+    if (open) active = { char: open.char, length: open.length };
+  }
+  return active;
+}
+
 function partialSpecFenceStart(text: string): number | null {
   let end = text.length;
   if (end > 0 && text[end - 1] === "\n") end -= 1;
   if (end > 0 && text[end - 1] === "\r") end -= 1;
   const lineStart = text.lastIndexOf("\n", Math.max(0, end - 1)) + 1;
   const line = text.slice(lineStart, end);
-  // A fence being streamed: optional blockquote prefix, indentation, one or
-  // more backticks, optionally followed by a prefix of "spec". Any other
-  // fence tag or inline backtick with text before it is ordinary prose.
-  if (
-    !/^(?: {0,3}> ?)*[ \t]*`{1,}(?:s(?:p(?:e(?:c)?)?)?)?[ \t]*$/i.test(line)
-  ) {
+  // Only a line that could grow into an opening ```spec fence is held. A
+  // candidate line that would close an already-open non-spec code block is
+  // never held back.
+  if (!/^[ \t]*`{1,}(?:s(?:p(?:e(?:c)?)?)?)?[ \t]*$/i.test(line)) {
     return null;
   }
+  if (scanOpenFence(text.slice(0, lineStart)) !== null) return null;
   return lineStart;
 }
 
 /**
  * Remove real ```spec fences from model reply text, leaving ordinary prose
  * (including other code fences and inline backticks) untouched. With
- * `holdPartialFence`, also hold back a trailing partial ```spec opening line
- * (including one followed by a newline) while a reply is still streaming.
+ * `holdPartialFence`, hold back only a trailing partial possible opening
+ * ```spec line while a reply is still streaming.
  */
 export function stripSpecFences(
   text: string,
@@ -767,7 +794,7 @@ function normalizeElementPatch(entry: SpecStreamLine): SpecStreamLine | null {
     if (own(value, key)) return null;
     value[key] = record[key];
   }
-  const normalized: Record<string, unknown> = {};
+  const normalized = Object.create(null) as Record<string, unknown>;
   for (const [key, entryValue] of Object.entries(record)) {
     if (key === "children" || key === "on") continue;
     normalized[key] = key === "value" ? value : entryValue;
@@ -794,6 +821,11 @@ function parseSpecPatchLine(line: string): ParsedSpecPatchLine {
   }
   if (!isPlainObject(parsed)) return { error: "malformed JSON Patch line" };
   const raw = parsed as unknown as Record<string, unknown>;
+  for (const key of Object.keys(raw)) {
+    if (DANGEROUS_KEYS.has(key)) {
+      return { error: `disallowed spec patch field: ${key}` };
+    }
+  }
   if (raw.op !== "add") {
     return { error: `unsupported spec patch op: ${String(raw.op)}` };
   }
@@ -856,9 +888,10 @@ function parseSpecPatchLines(text: string): ParsedSpecPatchLines {
     };
   }
   // Check line count and line sizes before parsing or applying any patch.
-  let nonBlank = 0;
+  // Blank lines count towards the line limit.
+  let lineCount = 0;
   let cursor = 0;
-  while (cursor <= text.length) {
+  while (cursor < text.length) {
     const newline = text.indexOf("\n", cursor);
     const lineEnd = newline === -1 ? text.length : newline;
     let contentEnd = lineEnd;
@@ -872,16 +905,14 @@ function parseSpecPatchLines(text: string): ParsedSpecPatchLines {
         repairs: [],
       };
     }
-    if (length > 0 && text.slice(cursor, contentEnd).trim()) {
-      nonBlank += 1;
-      if (nonBlank > MAX_PATCH_LINES) {
-        return {
-          patches: [],
-          invalidLines: [],
-          errors: [`too many spec patch lines (max ${MAX_PATCH_LINES})`],
-          repairs: [],
-        };
-      }
+    lineCount += 1;
+    if (lineCount > MAX_PATCH_LINES) {
+      return {
+        patches: [],
+        invalidLines: [],
+        errors: [`too many spec patch lines (max ${MAX_PATCH_LINES})`],
+        repairs: [],
+      };
     }
     if (newline === -1) break;
     cursor = newline + 1;
@@ -954,6 +985,14 @@ function collectPreviouslyListed(patches: readonly SpecStreamLine[]): Set<string
  * visible fallback panel.
  */
 export function parseReplyText(replyText: string): ParsedReply {
+  if (replyText.length > MAX_PATCH_TOTAL_CHARS) {
+    return {
+      valid: false,
+      fenceCount: 0,
+      errors: [`spec patch text too large (max ${MAX_PATCH_TOTAL_CHARS} characters)`],
+      text: replyText.slice(0, MAX_PATCH_LINE_CHARS),
+    };
+  }
   const fences = findSpecFences(replyText);
   const fenceCount = fences.length;
   if (fenceCount === 0) {

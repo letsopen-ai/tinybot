@@ -10,9 +10,17 @@ script all use the same catalog and format below.
 ## Supported format: one ```spec fence with JSONL JSON Patch
 
 A card is sent as **one** fenced code block whose opening line is exactly
-```` ```spec ```` (case-insensitive tag, up to 3 spaces or a clear list/blockquote
-container prefix). The body contains **only** JSON Patch `add` operations, one
-JSON object per line (json-render's JSONL streaming format):
+```` ```spec ```` (case-insensitive tag). The simplified fence rule is:
+
+- a spec fence may be indented by any amount of whitespace, but is never
+  recognised inside a blockquote (a leading `>` is not whitespace);
+- it closes only on a line holding just a matching fence of the same character
+  and at least the same length (a `> ``` ` line inside the body does not close
+  it);
+- inside an open fence, nothing is stripped except the opening indentation.
+
+The body contains **only** JSON Patch `add` operations, one JSON object per
+line (json-render's JSONL streaming format):
 
 ````markdown
 Here is your card.
@@ -28,19 +36,22 @@ Here is your card.
 Rules:
 
 - Only a real fenced code block tagged `spec` counts. Inline backticks, a
-  ``` mentioned inside prose, bare fences (```` ``` ````), ```` ```json ```` and
-  a ```spec line inside another code fence are ordinary prose. They never
-  become a card and never become the fallback's raw JSON.
-- At most one `spec` fence per reply. Two real fences fail with
-  `multiple spec fences (2)` and show the fallback with both specs.
+  ``` mentioned inside prose, blockquoted fences, bare fences
+  (```` ``` ````), ```` ```json ```` and a ```spec line inside another code
+  fence are ordinary prose. They never become a card and never become the
+  fallback's raw JSON.
+- At most one `spec` fence per reply. Every real spec block is found
+  independently; two real fences always fail with `multiple spec fences (2)`
+  and show the fallback with both specs.
 - Every non-blank line inside the fence must be one JSON Patch operation with
   `op: "add"` and a path of exactly `/root` or `/elements/<id>`. `replace`,
   `remove`, `move`, `copy`, `test`, unknown ops, nested paths and unsupported
   fields are rejected explicitly. Blank lines between operations are allowed;
   pretty-printed multi-line JSON, prose, comments and a whole JSON spec object
   are not accepted.
-- Limits are checked before applying patches: at most 160 patch lines, 32,768
-  characters per line, 256 characters per path and bounded total patch text.
+- Limits are checked before scanning fences/applying patches: at most 160
+  patch lines (blank lines count), 32,768 characters per line, 256 characters
+  per path and bounded total reply/patch text.
 - The root must be a `Card` or `Stack`. Only `Card` and `Stack` may have child
   ids; every other component is a leaf and must have an empty/omitted
   `children`. Unknown components, leaf children, invalid props, disallowed
@@ -50,8 +61,9 @@ Rules:
   child ids are dropped from a parent's `children`. An unreachable element is
   rescued only when it was clearly forgotten (never listed in any current or
   earlier patch `children`) and its intended `Card`/`Stack` container can be
-  inferred from its declared neighbours; removed/unlinked elements and
-  ambiguous containers are left for strict validation and show the fallback.
+  inferred unambiguously from its declared neighbours; removed/unlinked
+  elements, containers next to a sibling and empty-container cases are left for
+  strict validation and show the fallback.
 - On any failure the parser removes the real spec fence from the prose, keeps
   the **actual inner spec text** as `rawSpec`, and the web client shows the
   fallback with a "Show raw JSON" panel containing that text. A reply with one
@@ -119,10 +131,13 @@ component and the common card combinations:
 - Protocol parser/validator tests: `pnpm --filter @tinybots/protocol test`
   (`packages/protocol/test/json-render-cards.test.ts` covers every golden
   fixture, multiple accepted reply shapes, prose/inline backticks, fence
-  mentions, CRLF, list-indented and blockquoted fences, two cards, unclosed and
-  partial streaming (including newline-terminated partial fences), Chinese,
-  long content, strict patch ops/paths/limits, root/leaf rules, orphan repair
-  restrictions, HTML-safe fallback raw text and removed-orphan fallback).
+  mentions, CRLF, any-indentation/list fences, ignored blockquote fences,
+  quoted lines inside bodies, two real blocks in one list, unclosed and
+  streaming partial fences (including never hiding an ordinary closing fence),
+  every-character streaming split checks, Chinese, long content, strict patch
+  ops/paths/limits (blank lines counted), root/leaf rules, orphan repair
+  restrictions, shared reserved labels, HTML-safe fallback raw text and
+  removed-orphan fallback).
 - Web render tests: `pnpm --filter @tinybots/web test`
   (`packages/web/test/json-render-cards.test.tsx` renders every golden fixture
   and fallback cases against the real `ReplyContent`).

@@ -27,8 +27,8 @@ node scripts/eval-reply-cards.mjs --models gateway --concurrency 2 --retries 1 \
   --out /tmp/eval-gateway-final.md
 ```
 
-Re-run after the strict add-only patch, root/leaf, list-fence and limit fixes:
-**14/14 passed (100%)**.
+Re-run after the simplified fence rule, streaming, orphan, patch-key and limit fixes:
+**13/14 passed (93%)**.
 
 | Card type | EN | ZH | Pass rate |
 | --- | --- | --- | --- |
@@ -37,10 +37,12 @@ Re-run after the strict add-only patch, root/leaf, list-fence and limit fixes:
 | list_card (Card + List) | pass | pass | 2/2 (100%) |
 | metrics_rows (Card + Badge + 3 KeyValue rows) | pass | pass | 2/2 (100%) |
 | actions_card (Card + Text + 2 ActionButtons) | pass | pass | 2/2 (100%) |
-| connector_secret (Card + ConnectorSecret) | pass | pass | 2/2 (100%) |
+| connector_secret (Card + ConnectorSecret) | fail | pass | 1/2 (50%) |
 | plan_report (Card + Badge + List + Divider + KeyValue) | pass | pass | 2/2 (100%) |
 
-All 7 card types passed in both English and Chinese; every reply used one
-real ```spec fence with JSON Patch `add` lines and rendered without fallback.
-The eval now also enforces the `lists` expectation (a `List` with at least the
-requested number of items) for `list_card`.
+Six card types passed in both English and Chinese, and `connector_secret`
+passed Chinese. The one English `connector_secret` failure was a model JSON
+mistake (missing closing brace in one patch line), not a parser or renderer
+regression; the parser correctly showed the fallback. The eval also enforces
+the `lists` expectation (a `List` with at least the requested number of items)
+for `list_card`.

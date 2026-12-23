@@ -14,7 +14,7 @@ import {
 import { decryptSecret, encryptSecret } from "../src/models/crypto";
 import { providerFailureText } from "../src/models/provider-errors";
 import { buildSystemPrompt } from "../src/bot/system-prompt";
-import { parseReplyText, REPLY_ACTION, validateReplyPayload } from "@tinybots/protocol";
+import { parseReplyText, REPLY_ACTION, RESERVED_AUTHORITY_LABELS, validateReplyPayload } from "@tinybots/protocol";
 
 const NOW = 1_800_000_000_000;
 const TEST_ACCESS = ["test", "access"].join("-");
@@ -1054,6 +1054,12 @@ describe("model connections", () => {
     expect(prompt).toContain("The root must be a Card or Stack");
     expect(prompt).toContain("Only Card and Stack may have child ids");
     expect(prompt).toContain("never use replace, remove, move, copy, test or unknown ops");
+    expect(prompt).toContain("never use reserved authority labels:");
+    for (const label of RESERVED_AUTHORITY_LABELS) {
+      expect(prompt).toContain(label);
+    }
+    expect(RESERVED_AUTHORITY_LABELS.has("approval")).toBe(true);
+    expect(RESERVED_AUTHORITY_LABELS.has("watch")).toBe(true);
     expect(example.spec?.elements.setup?.type).toBe("ConnectorSecret");
   });
 

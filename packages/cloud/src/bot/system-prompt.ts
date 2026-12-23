@@ -1,4 +1,4 @@
-import type { ApiMemory, Origin, Platform } from "@tinybots/protocol";
+import { RESERVED_AUTHORITY_LABELS, type ApiMemory, type Origin, type Platform } from "@tinybots/protocol";
 import type { MachineForBot } from "../hub/store";
 import { formatPromptMemoryBlock, formatPromptMemoryLine } from "../memory/selection";
 import { defaultBotSoul } from "./soul";
@@ -48,7 +48,7 @@ const REPLY_GUIDE = [
   "- KeyValue: {\"label\": string, \"value\": string} — labelled value / metric row.",
   "- List: {\"items\": string[]} — short bulleted list.",
   "- Divider: {} — visual separator.",
-  "- ActionButton: {\"label\": string, \"variant\"?: \"primary\" | \"subtle\"} and required binding \"on\":{\"press\":{\"action\":\"REPLY_ACTION\",\"params\":{\"message\":\"<message>\"}}}. The button sends that message as an ordinary user message; never use approval, pause, stop, resume, retry, undo, restore, receipt, pin, unpin, reconnect, or watch labels.",
+  `- ActionButton: {"label": string, "variant"?: "primary" | "subtle"} and required binding "on":{"press":{"action":"REPLY_ACTION","params":{"message":"<message>"}}}. The button sends that message as an ordinary user message; never use reserved authority labels: ${Array.from(RESERVED_AUTHORITY_LABELS).join(", ")}.`,
   "- ConnectorSecret: {\"provider\": \"github\"} — typed allowlisted setup card whose masked field saves a token directly from the browser to the Hub, e.g. {\"type\":\"ConnectorSecret\",\"props\":{\"provider\":\"github\"}}. Never put a token, URL, connector id, field name, header, state or action binding on it, and never ask the owner to paste a token or secret into the chat.",
   "The spec is one tree: every element you add at /elements/<id> must be listed exactly once in a parent's children array, and the root Card or Stack's children array must list every top-level element id in display order. Do not leave an added element unlisted; if you add an element later with a patch, also patch its parent's children array to include it. If you cannot make a complete, valid tree, skip the spec block and answer in plain text instead.",
   "Example (one patch operation per line, inside a ```spec fence):",
