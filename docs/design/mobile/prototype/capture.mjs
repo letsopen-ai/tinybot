@@ -1,13 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { chromium } from "/Users/cnie/cata-ciie-free/node_modules/playwright/index.mjs";
+// Resolves `playwright` from the environment (npm i -D playwright, or run with
+// NODE_PATH pointing at an install). See README.md.
+const { chromium } = await import("playwright");
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fileUrl = pathToFileURL(path.join(here, "tinybots-mobile-prototype.html")).href;
 const outRoot = path.resolve(here, "../screens");
-const exec = "/Users/cnie/Library/Caches/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-mac-arm64/chrome-headless-shell";
-const browser = await chromium.launch({ executablePath: exec });
+// Optional: PLAYWRIGHT_CHROMIUM_PATH=/path/to/chromium to use a specific browser.
+const browser = await chromium.launch({
+  executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH || undefined,
+});
 
 const STATES_BC = [
   ["chat", "01-chat"],

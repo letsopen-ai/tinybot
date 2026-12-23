@@ -5522,6 +5522,12 @@ nav.mobileTabs button .chromeIcon {
   .frame {
     height: var(--mobile-vh, calc(100dvh - env(safe-area-inset-top)));
   }
+  /* Vertical pan only (native scroll), and no pull-to-refresh chaining out of
+     * the thread, so pulling down at the top can expand the header instead. */
+  #thread {
+    touch-action: pan-y;
+    overscroll-behavior-y: contain;
+  }
   .mobileChatHeader {
     flex: none;
     background: white;

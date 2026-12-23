@@ -4,9 +4,12 @@ import { getActiveBot, getActiveSession } from "@/lib/store";
 import { sortedSessionsForBot, type Bot } from "@/lib/api";
 import { avatarForTheme, getBotTheme, onAccentForTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
+import { attachDrag } from "@/lib/gestures";
 import { ChromeIcon } from "./Art";
 import { Icon } from "./Icon";
 import { Sheet } from "./ui/sheet";
+
+const PULL_PX = 44;
 
 /** Tile colours for the expandable mobile bot strip. Solid blocks only. */
 const BOT_TILE: Record<Bot["theme"], string> = {
@@ -65,8 +68,12 @@ export function MobileChatHeader() {
     }
     function onFocusOut(event: FocusEvent): void {
       const target = event.target as HTMLElement | null;
-      if (!target) return;
-      if (target.id === "message") setKeyboardOpen(false);
+      if (!target?.closest?.("#composer")) return;
+      // Moving between the textarea and Send keeps the keyboard layout; only
+      // focus leaving the composer entirely (or going nowhere) clears it.
+      const next = event.relatedTarget as HTMLElement | null;
+      if (next?.closest?.("#composer")) return;
+      setKeyboardOpen(false);
     }
     function onSend(): void {
       setExpanded(false);
@@ -87,37 +94,34 @@ export function MobileChatHeader() {
     const found = document.getElementById("thread");
     if (!found) return;
     const thread: HTMLElement = found;
-    let pullStart: { x: number; y: number; top: number } | null = null;
+    let pullTop = 0;
+    let pulled = false;
 
     function onScroll(): void {
-      if (thread && thread.scrollTop > 28) setExpanded(false);
+      if (thread.scrollTop > 28) setExpanded(false);
     }
-    function onPointerDown(event: PointerEvent): void {
-      const target = event.target as HTMLElement | null;
-      if (target?.closest("button, a, input, textarea")) return;
-      pullStart = { x: event.clientX, y: event.clientY, top: thread.scrollTop };
+    function maybePull(dx: number, dy: number): void {
+      if (pulled || pullTop > 2) return;
+      if (dy > PULL_PX && dy > Math.abs(dx)) {
+        pulled = true;
+        setExpanded(true);
+      }
     }
-    function onPointerUp(event: PointerEvent): void {
-      if (!pullStart) return;
-      const dx = event.clientX - pullStart.x;
-      const dy = event.clientY - pullStart.y;
-      const atTop = pullStart.top <= 2;
-      pullStart = null;
-      if (atTop && dy > 44 && dy > Math.abs(dx)) setExpanded(true);
-    }
-    function onPointerCancel(): void {
-      pullStart = null;
-    }
-
     thread.addEventListener("scroll", onScroll, { passive: true });
-    thread.addEventListener("pointerdown", onPointerDown);
-    thread.addEventListener("pointerup", onPointerUp);
-    thread.addEventListener("pointercancel", onPointerCancel);
+    const detach = attachDrag(thread, {
+      accept: (target) => !(target as HTMLElement | null)?.closest?.("button, a, input, textarea"),
+      onStart: () => {
+        pullTop = thread.scrollTop;
+        pulled = false;
+      },
+      // Evaluated while moving: on touch the browser may take over the pan and
+      // cancel the gesture before it ever ends.
+      onMove: maybePull,
+      onEnd: maybePull,
+    });
     return () => {
       thread.removeEventListener("scroll", onScroll);
-      thread.removeEventListener("pointerdown", onPointerDown);
-      thread.removeEventListener("pointerup", onPointerUp);
-      thread.removeEventListener("pointercancel", onPointerCancel);
+      detach();
     };
   }, []);
 
@@ -167,11 +171,7 @@ export function MobileChatHeader() {
   return (
     <>
       <div
-        className={cn(
-          "mobileChatHeader",
-          expanded && "expanded",
-          keyboardOpen && "isKeyboard",
-        )}
+        className={cn("mobileChatHeader", expanded && "expanded", keyboardOpen && "isKeyboard")}
         style={style}
       >
         <div className="mh-slim">
@@ -241,10 +241,7 @@ export function MobileChatHeader() {
                     aria-pressed={active}
                     onClick={() => selectBot(candidate.id)}
                   >
-                    <span
-                      className="mh-bot-tile"
-                      style={{ background: BOT_TILE[candidate.theme] }}
-                    >
+                    <span className="mh-bot-tile" style={{ background: BOT_TILE[candidate.theme] }}>
                       <img
                         className={art.cutout ? "mh-bot-art mh-cutout" : "mh-bot-art"}
                         src={art.src}
@@ -282,11 +279,7 @@ export function MobileChatHeader() {
         ) : null}
       </div>
 
-      <Sheet
-        isOpen={jumpOpen}
-        onOpenChange={setJumpOpen}
-        className="mobileJumpModal"
-      >
+      <Sheet isOpen={jumpOpen} onOpenChange={setJumpOpen} className="mobileJumpModal">
         <div className="modalHead">
           <h2 id="modal-title">Jump to</h2>
           <button

@@ -88,7 +88,11 @@ describe("mobile chat header", () => {
     const chips = screen.getByRole("group", { name: /^Chats with/ });
     const other = within(chips)
       .getAllByRole("button")
-      .find((button) => button.getAttribute("aria-current") !== "true" && /^Open /.test(button.getAttribute("aria-label") ?? ""));
+      .find(
+        (button) =>
+          button.getAttribute("aria-current") !== "true" &&
+          /^Open /.test(button.getAttribute("aria-label") ?? ""),
+      );
     await user.click(other as HTMLElement);
     expect(toggle().getAttribute("aria-expanded")).toBe("false");
   });
@@ -117,6 +121,32 @@ describe("mobile chat header", () => {
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
   });
 
+  it("expands on a touch pull at the top even when the browser never ends the gesture", () => {
+    setup();
+    const thread = document.getElementById("thread") as HTMLElement;
+    thread.scrollTop = 0;
+    fireEvent.touchStart(thread, { touches: [{ clientX: 100, clientY: 100 }] });
+    fireEvent.touchMove(thread, { touches: [{ clientX: 102, clientY: 130 }] });
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    fireEvent.touchMove(thread, { touches: [{ clientX: 102, clientY: 160 }] });
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    fireEvent.touchCancel(thread);
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("ignores touch pulls when the thread is scrolled or the drag is sideways", () => {
+    setup();
+    const thread = document.getElementById("thread") as HTMLElement;
+    thread.scrollTop = 40;
+    fireEvent.touchStart(thread, { touches: [{ clientX: 100, clientY: 100 }] });
+    fireEvent.touchMove(thread, { touches: [{ clientX: 100, clientY: 200 }] });
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    thread.scrollTop = 0;
+    fireEvent.touchStart(thread, { touches: [{ clientX: 100, clientY: 100 }] });
+    fireEvent.touchMove(thread, { touches: [{ clientX: 220, clientY: 160 }] });
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("does not expand on short pulls or when the thread is scrolled", () => {
     setup();
     const thread = document.getElementById("thread") as HTMLElement;
@@ -128,6 +158,21 @@ describe("mobile chat header", () => {
     fireEvent.pointerDown(thread, { clientX: 100, clientY: 100 });
     fireEvent.pointerUp(thread, { clientX: 100, clientY: 200 });
     expect(toggle().getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps the keyboard layout while focus moves inside the composer and clears it on leaving", async () => {
+    const { user, container } = setup();
+    const textbox = screen.getByRole("textbox");
+    await user.click(textbox);
+    expect(container.querySelector(".mobileChatHeader.isKeyboard")).toBeTruthy();
+    fireEvent.change(textbox, { target: { value: "hi" } });
+    await user.tab();
+    expect(document.activeElement?.closest("#composer")).toBeTruthy();
+    expect(document.activeElement).not.toBe(textbox);
+    expect(container.querySelector(".mobileChatHeader.isKeyboard")).toBeTruthy();
+    await user.tab();
+    expect(document.activeElement?.closest("#composer")).toBeNull();
+    expect(container.querySelector(".mobileChatHeader.isKeyboard")).toBeNull();
   });
 
   it("sending a message collapses", async () => {
