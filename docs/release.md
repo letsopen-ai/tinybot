@@ -123,10 +123,15 @@ Do not edit the generated copies by hand. Edit `tauri.conf.json`, run
    The tag must be exactly `v` plus the version in `tauri.conf.json`. The gate
    refuses anything else.
 
-7. Watch the **Release** workflow. If the `release` environment has required
-   reviewers, approve the assembly job. The workflow creates a **draft**
-   release, uploads every asset, verifies the uploaded set and the checksums,
-   and only then publishes it.
+   Pushing the `v*` tag is the owner's action: only admin/write collaborators
+   can push tags, and that push is the only trigger that publishes a release.
+   There is no tag ruleset configured today.
+
+7. Watch the **Release** workflow. Once every gate and the post-upload
+   verification pass, a pushed `v*` tag builds and publishes without further
+   manual steps; there is no approval or environment gate. The workflow
+   creates a **draft** release, uploads every asset, verifies the uploaded set
+   and the checksums, and only then publishes it.
 
 8. After it publishes, install from the release page and check
    `SHA256SUMS` before installing. Confirm the macOS app opens and the window
@@ -158,8 +163,8 @@ gate
 
 Concurrency uses one group per run
 (`release-<repo>-<ref>-<run id>`) with `cancel-in-progress: false`. A run
-waiting for environment approval therefore cannot block a newer tag run, and
-an in-flight release is never cancelled half way through.
+therefore cannot block a newer tag run, and an in-flight release is never
+cancelled half way through.
 
 ### Gate
 
@@ -226,8 +231,9 @@ Any failure stops the release before a build starts.
   previous **draft** for the same tag, creates the draft, uploads all assets,
   verifies the uploaded names and sizes, downloads `SHA256SUMS` from the
   release and checks every file against it, and only then publishes.
-- Uses the `release` environment, so repository reviewers can gate the
-  assembly job without blocking newer runs.
+- Declares no environment and needs no reviewer approval: only a write-access
+  collaborator can push the tag, and that push is the owner's publishing
+  action.
 
 ## Where the files land
 
@@ -264,8 +270,8 @@ the bundle as the `release-dry-run` workflow artifact and writes a summary. It
 does **not** create a draft release and does not publish anything.
 
 The dry run derives the tag as `v<version>` from the checked-out tree. It does
-not need a tag to exist. It uses the `release-dry-run` environment, so it can
-never hold up a real release that uses the `release` environment.
+not need a tag to exist, it declares no environment and it waits for no
+approval. It never holds up a real release.
 
 A dry run is the right way to test a packaging change, a signing secret, or
 the macOS path before tagging.
@@ -412,8 +418,7 @@ independent of which runner the workflow uses.
 
 The secrets are stored in the repository under **Settings → Secrets and
 variables → Actions → Secrets**. The macOS job does not declare an
-environment, so repository secrets are the ones it reads, not environment
-secrets.
+environment, so it reads repository secrets directly.
 
 The workflow imports the `.p12` with `codesign` and `security` allowed to use
 the key, sets the partition list, adds the temporary keychain to the search
@@ -492,11 +497,10 @@ body, so the next release carries the change.
 3. The exact identity string is stored in `APPLE_SIGNING_IDENTITY`.
 4. The App Store Connect API key notarization set is stored in
    `APPLE_API_KEY`, `APPLE_API_ISSUER` and `APPLE_API_KEY_P8`.
-5. Optionally, the `release` environment with required reviewers, so the
-   assembly job waits for a human before publishing. Create the
-   `release-dry-run` environment only if dry runs should be gated too.
-6. Recommended: tag protection for `v*` so only maintainers can push a release
-   tag.
+5. Recommended: tag protection for `v*` so only maintainers can push a release
+   tag. There is no tag ruleset configured today; only admin/write
+   collaborators can push tags, which is why the tag push itself is the
+   owner's publishing action.
 
 No Windows or Linux signing material is needed, because those packages are
 unsigned by decision.
@@ -511,17 +515,17 @@ unsigned by decision.
 | `APPLE_API_KEY`, `APPLE_API_ISSUER`, `APPLE_API_KEY_P8` | repository secrets | macOS notarization through an App Store Connect API key. |
 | `APPLE_KEYCHAIN_PROFILE` | repository secret | macOS notarization through a stored `notarytool` profile (runner caveat above). |
 | macOS runner label | one `runs-on:` line in `.github/workflows/release.yml` | Hosted `macos-15`, decided by the owner. Changing that line is how another runner would be used. It is not a repository variable. |
-| `release` environment | environment | Optional required reviewers for publishing. |
-| `release-dry-run` environment | environment | Optional approval for dry runs; create it only if you want dry runs gated too. |
-
-There is no `MACOS_RELEASE_RUNNER` variable and no other repository variable;
+There is no release environment and no required-reviewer approval gate. There
+is no `MACOS_RELEASE_RUNNER` variable and no other repository variable;
 the runner is the single `runs-on:` line above. The workflow needs
 `contents: write` on the assembly job to create the release.
 That permission is declared in the workflow; an organisation policy that
 forbids it will stop publication.
 
 Tag protection for `v*` is recommended so only maintainers can push a release
-tag. Protect the tag, not the ability to create drafts.
+tag. There is no tag ruleset configured today; pushing a `v*` tag already
+requires admin/write access, which only the repository owner holds. Protect
+the tag, not the ability to create drafts.
 
 ## Limits of this pipeline
 
