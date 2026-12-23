@@ -22,7 +22,10 @@ import { RoutineEditScreen } from "./screens/RoutinesScreens";
 import { UsageScreen } from "./screens/UsageScreens";
 import { Icon } from "./Icon";
 import { BotsPanel } from "./BotsPanel";
-import { AppSettingsPanel, appSettingsItem } from "./AppSettingsPanel";
+import { AppSettingsPageBody, AppSettingsPanel, appSettingsItem } from "./AppSettingsPanel";
+import { MobileBotsPanel, MobileSettingsHub } from "./MobileSettings";
+import { ChromeIcon } from "./Art";
+import { MOBILE_QUERY, useMediaQuery } from "@/lib/useMediaQuery";
 import { cn } from "@/lib/utils";
 
 function titleForScreen(screen: Screen, state: AppState): string {
@@ -36,7 +39,7 @@ function titleForScreen(screen: Screen, state: AppState): string {
       return "Bots";
     }
     case "appSettings":
-      return appSettingsItem(screen.page).label;
+      return screen.hub ? "Settings" : appSettingsItem(screen.page).label;
     case "botComputers":
       return `Computers for ${getBot(state, screen.botId).name}`;
     case "machine":
@@ -73,6 +76,27 @@ function titleForScreen(screen: Screen, state: AppState): string {
     default:
       return "tinybots";
   }
+}
+
+/** Mobile full-screen Bots and Settings: hubs and pages, not the desktop rail layout. */
+function mobileBodyForScreen(screen: Screen) {
+  if (screen.name === "bots" && "view" in screen) {
+    return <MobileBotsPanel view={screen.view} botId={screen.botId} page={screen.page} />;
+  }
+  if (screen.name === "appSettings") {
+    return screen.hub ? (
+      <MobileSettingsHub />
+    ) : (
+      <section
+        className="appSettingsBody"
+        aria-label={appSettingsItem(screen.page).label}
+        data-testid="app-settings-page"
+      >
+        <AppSettingsPageBody page={screen.page} />
+      </section>
+    );
+  }
+  return null;
 }
 
 function bodyForScreen(screen: Screen) {
@@ -120,17 +144,32 @@ function bodyForScreen(screen: Screen) {
   }
 }
 
+/** Screens that own the full-screen mobile chrome (hubs and pages, not sheets). */
+function isFullScreenRoot(screen: Screen): boolean {
+  return screen.name === "appSettings" || (screen.name === "bots" && "view" in screen);
+}
+
 export function ModalHost() {
   const state = useAppState();
   const store = useAppStore();
+  const isMobile = useMediaQuery(MOBILE_QUERY);
   const screen = state.modalStack.at(-1);
   if (!screen) return null;
   const showBack = state.modalStack.length > 1;
   const isCloudDetail =
     screen.name === "cloud" || screen.name === "chatgptSignIn" || screen.name === "customReplace";
   const isLineup = screen.name === "createBot";
-  const isSettingsPanel =
-    screen.name === "appSettings" || (screen.name === "bots" && "view" in screen);
+  const isSettingsPanel = isFullScreenRoot(screen);
+
+  // Once a full-screen hub/page is in the stack on mobile, everything above it
+  // (machine detail, connector detail, provider forms...) keeps the same
+  // full-screen chrome so it does not flip back to a sheet mid-flow.
+  const isMobileFull = isMobile && state.modalStack.some(isFullScreenRoot);
+  const useMobileBody = isMobile && isSettingsPanel;
+  const isHub =
+    screen.name === "appSettings"
+      ? Boolean(screen.hub)
+      : screen.name === "bots" && "view" in screen && screen.view === "overview";
 
   return (
     <Sheet
@@ -141,31 +180,51 @@ export function ModalHost() {
       className={cn(
         isCloudDetail && "cloudDetail",
         isLineup && "lineupModal",
-        isSettingsPanel && "settingsPanelModal",
+        isSettingsPanel && !isMobile && "settingsPanelModal",
+        isMobileFull && "mobileFullModal",
       )}
     >
-      <div className="modalHead">
-        {showBack ? (
+      {isMobileFull ? (
+        <div className="modalHead mobileFullHead">
           <button
             type="button"
             className="round"
             aria-label="Back"
-            onClick={() => store.backScreen()}
+            onClick={() => (showBack ? store.backScreen() : store.closeModal())}
           >
             <Icon name="back" size={19} />
           </button>
-        ) : null}
-        <h2 id="modal-title">{titleForScreen(screen, state)}</h2>
-        <button
-          type="button"
-          className="round"
-          aria-label="Close"
-          onClick={() => store.closeModal()}
-        >
-          <Icon name="x" size={19} />
-        </button>
+          {isHub ? (
+            <ChromeIcon name={screen.name === "bots" ? "bots" : "settings"} size={34} />
+          ) : null}
+          <h2 id="modal-title">{titleForScreen(screen, state)}</h2>
+        </div>
+      ) : (
+        <div className="modalHead">
+          {showBack ? (
+            <button
+              type="button"
+              className="round"
+              aria-label="Back"
+              onClick={() => store.backScreen()}
+            >
+              <Icon name="back" size={19} />
+            </button>
+          ) : null}
+          <h2 id="modal-title">{titleForScreen(screen, state)}</h2>
+          <button
+            type="button"
+            className="round"
+            aria-label="Close"
+            onClick={() => store.closeModal()}
+          >
+            <Icon name="x" size={19} />
+          </button>
+        </div>
+      )}
+      <div className={cn("content", isMobileFull && "mobileFullContent")}>
+        {useMobileBody ? mobileBodyForScreen(screen) : bodyForScreen(screen)}
       </div>
-      <div className="content">{bodyForScreen(screen)}</div>
     </Sheet>
   );
 }

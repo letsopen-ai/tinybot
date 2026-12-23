@@ -89,7 +89,7 @@ function renderLive(server: FakeLiveServer, storage = memoryStorage()) {
 }
 
 async function waitReady(): Promise<void> {
-  await screen.findByRole("button", { name: /Settings/ });
+  await screen.findByRole("button", { name: "App settings" });
 }
 
 function stubImageFetch(handler: () => Promise<Response> | Response) {

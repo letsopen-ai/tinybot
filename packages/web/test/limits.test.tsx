@@ -121,7 +121,7 @@ describe("per-bot limits and retry state", () => {
     };
     server.setActiveRun(run);
     const { store } = renderLive(server);
-    await screen.findByRole("button", { name: /Settings/ });
+    await screen.findByRole("button", { name: "App settings" });
     await waitFor(() => expect(screen.getAllByText("Retrying…").length).toBeGreaterThan(0));
 
     server.emit("bot_1", {

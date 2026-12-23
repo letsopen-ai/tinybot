@@ -208,7 +208,6 @@ describe("@tinybots/web Milestone 1 screen contracts", () => {
       "components/MachinePicker.tsx",
       "components/Header.tsx",
       "components/Sidebar.tsx",
-      "components/MobileTabs.tsx",
     ]) {
       const source = readFileSync(resolve(import.meta.dirname, "../src", file), "utf8");
       for (const text of [

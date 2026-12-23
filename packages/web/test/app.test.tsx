@@ -116,7 +116,7 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
     expect(within(pip).getByRole("button", { name: "Show fewer sessions for Pip" })).toBeTruthy();
     expect(within(pip).getByRole("button", { name: "Open Weekly report with Pip" })).toBeTruthy();
     expect(screen.getByRole("log", { name: "Tokyo flight with Sunny" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Settings" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "App settings" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Bots and sessions, Sunny" })).toBeTruthy();
   });
 

@@ -182,7 +182,7 @@ describe("Milestone 1 Shared memory", () => {
   it("saves a bot memory with the private bot scope for that page's bot", async () => {
     const server = serverWithBot();
     const { store, user } = renderLive(server);
-    await screen.findByRole("button", { name: /Settings/ });
+    await screen.findByRole("button", { name: "App settings" });
     act(() => store.openBots("bot", "bot_2", "memory"));
     const panel = screen.getByRole("dialog");
 

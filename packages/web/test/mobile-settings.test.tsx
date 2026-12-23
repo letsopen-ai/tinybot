@@ -1,0 +1,160 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import App from "../src/App";
+import { createAppStore, type AppStore } from "../src/lib/store";
+import { CURRENT_TIMING_LARGE } from "./test-helpers";
+
+const stores: AppStore[] = [];
+const realMatchMedia = window.matchMedia;
+
+function mockViewport(mobile: boolean): void {
+  Object.defineProperty(window, "matchMedia", {
+    writable: true,
+    configurable: true,
+    value: (query: string) => ({
+      matches: mobile && query.includes("max-width: 800px"),
+      media: query,
+      onchange: null,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      dispatchEvent: () => false,
+    }),
+  });
+}
+
+beforeEach(() => mockViewport(true));
+afterEach(() => {
+  for (const store of stores.splice(0)) store.destroy();
+  Object.defineProperty(window, "matchMedia", {
+    writable: true,
+    configurable: true,
+    value: realMatchMedia,
+  });
+});
+
+function setup() {
+  const store = createAppStore({ timing: CURRENT_TIMING_LARGE });
+  stores.push(store);
+  const user = userEvent.setup();
+  render(<App store={store} />);
+  return { store, user };
+}
+
+async function jumpTo(user: ReturnType<typeof userEvent.setup>, label: RegExp) {
+  await user.click(screen.getByRole("button", { name: "Jump to" }));
+  const sheet = await screen.findByRole("dialog", { name: "Jump to" });
+  await user.click(within(sheet).getByRole("button", { name: label }));
+}
+
+describe("mobile Bots screen", () => {
+  it("is full screen with Shared memory first, then the bots", async () => {
+    const { user } = setup();
+    await jumpTo(user, /^Bots/);
+    const dialog = await screen.findByRole("dialog", { name: "Bots" });
+    expect(dialog.closest(".mobileFullModal")).toBeTruthy();
+    const buttons = within(dialog).getAllByRole("button");
+    const names = buttons.map((button) => button.getAttribute("aria-label") ?? button.textContent);
+    expect(names[0]).toBe("Back");
+    expect(names[1]).toMatch(/^Shared memory/);
+    expect(names.slice(2, 4)).toEqual(["Sunny settings", "Pip settings"]);
+    expect(within(dialog).queryByRole("navigation", { name: "App settings" })).toBeNull();
+  });
+
+  it("expands a bot into six pages and opens one, then goes back to the list", async () => {
+    const { user, store } = setup();
+    await jumpTo(user, /^Bots/);
+    const dialog = await screen.findByRole("dialog", { name: "Bots" });
+    await user.click(within(dialog).getByRole("button", { name: "Pip settings" }));
+    const grid = within(dialog).getByRole("group", { name: "Pip settings pages" });
+    expect(within(grid).getAllByRole("button")).toHaveLength(6);
+    await user.click(within(grid).getByRole("button", { name: "Routines" }));
+    expect(store.getState().modalStack).toHaveLength(2);
+    expect(await screen.findByRole("dialog", { name: "Pip" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByRole("dialog", { name: "Bots" })).toBeTruthy();
+  });
+
+  it("opens Shared memory from the top row and Back returns to Bots", async () => {
+    const { user } = setup();
+    await jumpTo(user, /^Bots/);
+    await user.click(await screen.findByRole("button", { name: /^Shared memory/ }));
+    expect(await screen.findByRole("dialog", { name: "Shared memory" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByRole("dialog", { name: "Bots" })).toBeTruthy();
+  });
+
+  it("Back on the root closes the screen and keeps the chat", async () => {
+    const { user, store } = setup();
+    await jumpTo(user, /^Bots/);
+    await user.click(await screen.findByRole("button", { name: "Back" }));
+    await waitFor(() => expect(store.getState().modalStack).toHaveLength(0));
+    expect(screen.getByRole("button", { name: /chat header/i })).toBeTruthy();
+  });
+});
+
+describe("mobile Settings screen", () => {
+  it("shows the This bot / Tinybots scope and lists app pages", async () => {
+    const { user } = setup();
+    await jumpTo(user, /^Settings/);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    const tabs = within(dialog).getAllByRole("tab");
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["This bot", "Tinybots"]);
+    expect(tabs[1]?.getAttribute("aria-selected")).toBe("true");
+    for (const label of ["Connectors", "Computers", "Sign-in & security", "Usage & budget"]) {
+      expect(within(dialog).getByRole("button", { name: new RegExp(label) })).toBeTruthy();
+    }
+    await user.click(tabs[0] as HTMLElement);
+    expect(within(dialog).getByRole("button", { name: /^Routines/ })).toBeTruthy();
+  });
+
+  it("opens an app page full screen and Back returns to the hub", async () => {
+    const { user } = setup();
+    await jumpTo(user, /^Settings/);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    await user.click(within(dialog).getByRole("button", { name: /^Computers/ }));
+    expect(await screen.findByRole("dialog", { name: "Computers" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByRole("dialog", { name: "Settings" })).toBeTruthy();
+  });
+});
+
+describe("mobile nested screens", () => {
+  it("keep the full-screen chrome for screens opened from a hub", async () => {
+    const { user, store } = setup();
+    await jumpTo(user, /^Settings/);
+    await screen.findByRole("dialog", { name: "Settings" });
+    act(() => {
+      store.openScreen({ name: "appSettings", page: "computers" });
+      store.openScreen({ name: "machine", machineId: "mbp" });
+    });
+    const detail = await screen.findByRole("dialog", { name: "MacBook Pro" });
+    expect(detail.closest(".mobileFullModal")).toBeTruthy();
+    expect(within(detail).getByRole("button", { name: "Back" })).toBeTruthy();
+    expect(within(detail).queryByRole("button", { name: "Close" })).toBeNull();
+    await user.click(within(detail).getByRole("button", { name: "Back" }));
+    const computers = await screen.findByRole("dialog", { name: "Computers" });
+    expect(computers.closest(".mobileFullModal")).toBeTruthy();
+  });
+
+  it("leaves unrelated sheets as bottom sheets", async () => {
+    const { store } = setup();
+    act(() => store.openScreen({ name: "machine", machineId: "mbp" }));
+    const detail = await screen.findByRole("dialog", { name: "MacBook Pro" });
+    expect(detail.closest(".mobileFullModal")).toBeNull();
+    expect(within(detail).getByRole("button", { name: "Close" })).toBeTruthy();
+  });
+});
+
+describe("desktop settings panels", () => {
+  it("keep the two-column rail layout", async () => {
+    mockViewport(false);
+    const { store } = setup();
+    store.openAppSettings("providers");
+    const panel = await screen.findByRole("dialog", { name: "AI providers" });
+    expect(panel.closest(".settingsPanelModal")).toBeTruthy();
+    expect(within(panel).getByRole("navigation", { name: "App settings" })).toBeTruthy();
+  });
+});

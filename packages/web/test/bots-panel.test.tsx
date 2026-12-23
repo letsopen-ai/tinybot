@@ -312,7 +312,7 @@ describe("Milestone 1 PR 2 real bot pages", () => {
   it("writes a shared memory once and shows it on every bot memory page", async () => {
     const server = serverWithBot();
     const { store, user } = renderLive(server);
-    await screen.findByRole("button", { name: /Settings/ });
+    await screen.findByRole("button", { name: "App settings" });
     act(() => store.openBots("shared"));
     const panel = screen.getByRole("dialog");
 
