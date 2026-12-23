@@ -11,6 +11,7 @@ import {
   notarizeAndStaple,
   signTargetArguments,
   signingIdentity,
+  updaterArchiveName,
 } from "../package-macos.mjs";
 
 const IDENTITY = "Developer ID Application: Example Corp (EXAMPLE123)";
@@ -251,4 +252,8 @@ test("staple and validate failures stay hard failures", () => {
     () => notarizeAndStaple(zip, app, "tinybots.app", creds, validateFailure.capture),
     /Stapled ticket did not validate for tinybots\.app: simulated failure/,
   );
+});
+
+test("the macOS updater archive carries the version and sits beside its signature", () => {
+  assert.equal(updaterArchiveName("0.2.0"), "tinybots_0.2.0_aarch64.app.tar.gz");
 });

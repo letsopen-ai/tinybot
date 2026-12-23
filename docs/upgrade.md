@@ -207,6 +207,35 @@ codes are issued.
 
 ## Upgrade the Mac app
 
+### Automatic updates (0.2.0 and later)
+
+tinybots 0.2.0 and later include automatic updates on the stable channel:
+macOS arm64, Windows x86_64 (NSIS installer) and Linux x86_64 AppImage. The app
+checks `https://github.com/letsopen-ai/tinybots/releases/latest/download/latest.json`
+shortly after launch and every few hours. The tray menu also has **Check for
+updates**.
+
+When a new version exists, the app shows its version and lets you choose
+**Install and restart** or **Later**. It never restarts without your choice.
+A background check that fails or is offline stays quiet; a manual check shows
+a clear error. .deb installs on Linux are updated with your package manager and
+are not offered an in-app install.
+
+An in-app update keeps the same app bundle identifier
+(`ai.letsopen.tinybots`), signing identity and local data folder. Your pairing
+key stays in the keychain, settings and other local data stay in
+`~/Library/Application Support/tinybots` (or the existing `tinyBot` folder),
+and macOS permissions stay granted because it is still the same signed app.
+
+**If you have 0.1.0, install 0.2.0 by hand once.** 0.1.0 has no updater; use
+the manual steps below for that first upgrade. After 0.2.0, later releases
+update in the app.
+
+### Install a release by hand
+
+Use these steps for 0.1.0 → 0.2.0, or whenever you prefer to install a release
+yourself.
+
 1. Quit tinybots from the tray with **Quit** so the node and embedded driver
    stop.
 2. Update your copy of the repository to the newer version. From the repository
@@ -218,7 +247,7 @@ codes are issued.
    ```
 
    This builds `target/release/bundle/macos/tinybots.app` and a dmg such as
-   `target/release/bundle/dmg/tinybots_0.1.0_aarch64.dmg`. See
+   `target/release/bundle/dmg/tinybots_0.2.0_aarch64.dmg`. See
    [install-macos.md](install-macos.md) for the build requirements, signing and
    notarization options. The build checks that the bundled `cua-driver` matches
    the pin and runs its self-check.
@@ -232,11 +261,11 @@ codes are issued.
    not need to pair again unless you unpair or remove this computer. A fresh
    install uses `~/Library/Application Support/tinybots`; an upgraded install
    keeps using the existing `tinyBot` folder described above.
-5. Open **About** in the window to confirm the version. Check that the Mac
+5. Open **Settings** in the window to confirm the version. Check that the Mac
    shows **Online** in the web app's **Computers** screen.
 
-There is no automatic updater. Each upgrade is a new build or dmg that you
-install yourself.
+For 0.2.0 and later, use **Check for updates** in the tray or wait for the
+automatic check; you can still install any release by hand with these steps.
 
 ## Roll back
 
@@ -274,11 +303,14 @@ restore the database because there is no import feature.
 
 ### Rolling back the Mac app
 
-There is no built-in rollback or automatic updater. Keep the previous dmg or
+There is no automatic rollback command. Automatic updates move the app forward
+and keep no previous app bundle, so keep the previous dmg, installer or
 `tinybots.app` before you upgrade. To roll back, quit tinybots from the tray and
-replace `Applications/tinybots.app` with the older copy. An ad-hoc rebuild may
-need **Accessibility** and **Screen Recording** granted again. Local settings,
-the audit log and the pairing key stay on the Mac.
+replace `Applications/tinybots.app` with the older copy. On Linux replace the
+AppImage or install the older `.deb`; on Windows run the older per-user NSIS
+installer. An ad-hoc rebuild may need **Accessibility** and **Screen Recording**
+granted again. Local settings, the audit log and the pairing key stay on the
+Mac.
 
 An older Mac app may not understand newer features on the Hub, and a much older
 app may need to be unpaired and paired again. If you also roll the Worker back,

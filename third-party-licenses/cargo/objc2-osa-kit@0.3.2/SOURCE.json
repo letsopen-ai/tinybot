@@ -1,0 +1,16 @@
+{
+  "license": "Zlib OR Apache-2.0 OR MIT",
+  "texts": [
+    {
+      "file": "LICENSE.txt",
+      "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+      "ref": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b"
+    },
+    {
+      "file": "LICENSE-MIT.txt",
+      "url": "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-MIT.txt",
+      "ref": "commit ee9a7ada2131f5944b8750428e265c15632f2a19"
+    }
+  ],
+  "note": "Same objc2 upstream crate family as objc2-app-kit 0.3.2: Zlib, Apache-2.0 or MIT at the user's option. The crate ships no license file, so the MIT text and the upstream license pointer are stored here."
+}

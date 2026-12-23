@@ -1237,6 +1237,39 @@ input:not([type]):focus {
   margin-top: 3px;
 }
 
+.updateControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.updateProgress {
+  width: 100%;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--sel);
+}
+
+.updateProgress i {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--mint);
+  transition: width 0.2s;
+}
+
+.updateError {
+  color: var(--bad);
+  font-size: 13.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+
 @media (max-width: 780px) {
   .stageScroll {
     padding: 20px 22px 16px;

@@ -6,6 +6,11 @@ license.workspace = true
 repository.workspace = true
 description = "Single-process Rust + Tauri v2 desktop node for tinybots"
 
+[features]
+# Isolated local data and file key store for local end-to-end updater tests.
+# Never enabled in release builds.
+e2e-isolation = []
+
 [lib]
 name = "tinybots_node"
 path = "src/lib.rs"
@@ -31,6 +36,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
 tauri = { version = "2.13", features = ["tray-icon"] }
+tauri-plugin-updater = "2.14"
 tinybots-protocol.workspace = true
 tokio = { version = "1.45", features = ["full"] }
 tokio-rustls = "0.26"
