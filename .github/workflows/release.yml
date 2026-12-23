@@ -15,10 +15,9 @@ on:
       - "v*"
   workflow_dispatch:
 
-# One group per run, never a shared group per tag: a run waiting for
-# environment approval can therefore never block a newer tag run. The run id
-# makes the group unique; cancel-in-progress stays false so an in-flight
-# release is not killed half way through.
+# One group per run, never a shared group per tag: a run can therefore never
+# block a newer tag run. The run id makes the group unique; cancel-in-progress
+# stays false so an in-flight release is not killed half way through.
 concurrency:
   group: release-${{ github.repository }}-${{ github.ref_name }}-${{ github.run_id }}
   cancel-in-progress: false
@@ -414,11 +413,8 @@ jobs:
       - linux
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # The release environment can require reviewers. A tag run asks for the
-    # "release" environment; a dispatch dry run uses its own environment so it
-    # cannot hold up a real release.
-    environment:
-      name: ${{ github.event_name == 'push' && 'release' || 'release-dry-run' }}
+    # No environment gate: only a write-access collaborator can push a v* tag,
+    # and that push is the intentional action that publishes the release.
     permissions:
       contents: write
     env:
