@@ -725,6 +725,53 @@ header {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.replyFallback {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.replyFallbackTitle {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.replyFallbackReason {
+  margin: 0;
+  font-size: 12px;
+  color: var(--chat-bot-muted);
+  overflow-wrap: anywhere;
+}
+.replyFallbackRaw {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  padding: 8px 10px;
+  font-size: 12px;
+}
+.replyFallbackToggle {
+  appearance: none;
+  border: none;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 650;
+  color: var(--chat-bot-muted);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.replyFallbackJson {
+  margin: 8px 0 0;
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+  line-height: 1.45;
+}
 .replyAction {
   height: 38px;
   padding: 0 15px;

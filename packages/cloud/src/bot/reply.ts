@@ -4,8 +4,12 @@ import { parseReplyText, validateReplyPayload } from "@tinybots/protocol";
 export interface ValidatedReply {
   /** Prose safe to show even when the interactive block was rejected. */
   text: string;
-  /** Present only when the whole block passed the shared catalog validator. */
+  /** Present when the block passed validation, after safe structural repair if needed. */
   rich?: Spec;
+  /** Present when a ```spec block existed but could not be validated. */
+  fallback?: { raw: string; reason?: string };
+  /** True when safe tree-shape repairs (missing children, orphans) were applied. */
+  repaired?: boolean;
 }
 
 export interface ReplyValidationResult extends ValidatedReply {
@@ -20,12 +24,21 @@ export interface ReplyValidationResult extends ValidatedReply {
  */
 export function validateReply(text: string): ReplyValidationResult {
   const parsed = parseReplyText(text);
+  const fallback =
+    !parsed.valid && parsed.rawSpec !== undefined
+      ? {
+          raw: parsed.rawSpec,
+          reason: parsed.errors[0] ?? "The card spec could not be rendered.",
+        }
+      : undefined;
   return {
     valid: parsed.valid,
     fenceCount: parsed.fenceCount,
     errors: parsed.errors,
     text: parsed.text,
     ...(parsed.spec ? { rich: parsed.spec } : {}),
+    ...(fallback ? { fallback } : {}),
+    ...(parsed.repaired ? { repaired: true } : {}),
   };
 }
 

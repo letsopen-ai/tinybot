@@ -5,6 +5,7 @@ import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "c
 import type { ApiEvent, ApiHistory, ApiRun, ApiSendResult } from "@tinybots/protocol";
 import type { BotDO } from "../src/bot-do";
 import { hubStub } from "./helpers";
+import { INCOMPLETE_CHILDREN_REPLY } from "../../protocol/test/fixtures/incomplete-children-reply";
 
 interface BotRpc {
   configureTestModel(input?: unknown): Promise<void>;
@@ -847,6 +848,8 @@ describe("Bot DO Pi loop", () => {
     let history = (await s.stub.getHistory(s.botId, (await s.hub.getSession(s.sessionId))!)) as ApiHistory;
     expect(history.messages[1]?.text).toBe("Here is the card.");
     expect(history.messages[1]?.rich).toBeUndefined();
+    expect(history.messages[1]?.richFallback?.raw).toContain('"path":"/elements/root"');
+    expect(history.messages[1]?.richFallback?.reason).toContain("not allowed");
 
     const valid = [
       "Choose one:",
@@ -877,6 +880,58 @@ describe("Bot DO Pi loop", () => {
     );
     history = (await s.stub.getHistory(s.botId, (await s.hub.getSession(s.sessionId))!)) as ApiHistory;
     expect(history.messages.some((message: { text: string }) => message.text === "Open my project folder")).toBe(true);
+  });
+
+  it("repairs the real reply whose card children omitted later elements", async () => {
+    const s = await setup("repair-reply");
+    await s.stub.scriptTurns([{ kind: "text", text: INCOMPLETE_CHILDREN_REPLY }]);
+    expect((await send(s, "Show it with json render")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    const history = (await s.stub.getHistory(s.botId, (await s.hub.getSession(s.sessionId))!)) as ApiHistory;
+    const reply = history.messages.at(-1)!;
+    expect(reply.rich).toBeDefined();
+    expect(reply.richFallback).toBeUndefined();
+    expect(reply.text).toContain("Here is the card:");
+    expect(reply.text).toContain("Note: I did not list every child id");
+    expect(reply.text).not.toContain("```spec");
+    const spec = reply.rich as {
+      elements: Record<string, { type: string; props?: Record<string, unknown>; children?: string[] }>;
+    };
+    expect(spec.elements.card?.children).toContain("time2");
+    expect(spec.elements.card?.children).toContain("time5");
+    expect(spec.elements.card?.children).toContain("score4");
+    expect(spec.elements.time2?.props).toEqual({
+      label: "Phase 2",
+      value: "Placeholder phase two",
+    });
+    expect(spec.elements.score4?.type).toBe("KeyValue");
+  });
+
+  it("keeps a visible fallback with raw JSON when prose surrounds an unrenderable spec", async () => {
+    const s = await setup("fallback-raw");
+    const invalid = [
+      "Here is the card.",
+      "```spec",
+      '{"op":"add","path":"/root","value":"root"}',
+      '{"op":"add","path":"/elements/root","value":{"type":"Card","props":{},"children":["bad"]}}',
+      '{"op":"add","path":"/elements/bad","value":{"type":"ActionButton","props":{"label":"Open"},"children":[],"on":{"press":{"action":"APPROVE"}}}}',
+      "```",
+      "Note after the card.",
+    ].join("\n");
+    await s.stub.scriptTurns([{ kind: "text", text: invalid }]);
+    expect((await send(s, "Show the card")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    const history = (await s.stub.getHistory(s.botId, (await s.hub.getSession(s.sessionId))!)) as ApiHistory;
+    const reply = history.messages.at(-1)!;
+    expect(reply.rich).toBeUndefined();
+    expect(reply.text).toContain("Here is the card.");
+    expect(reply.text).toContain("Note after the card.");
+    expect(reply.richFallback?.raw).toContain('"action":"APPROVE"');
+    expect(reply.richFallback?.reason).toBeTruthy();
   });
 
   it("reconnects the event stream from the last sequence without duplicates", async () => {

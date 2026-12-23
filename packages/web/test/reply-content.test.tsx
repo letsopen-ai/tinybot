@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { CURRENT_TIMING_LARGE } from "./test-helpers";
 import type { Spec } from "@json-render/core";
 import { parseReplyText } from "@tinybots/protocol";
+import { incompleteChildrenRawSpec } from "../../protocol/test/fixtures/incomplete-children-reply";
 import { REPLY_ACTION, SAMPLE_REPLY_SPEC, validateReplyPayload } from "../src/lib/json-render";
 import { ReplyContent } from "../src/components/ReplyContent";
 import { render, screen } from "@testing-library/react";
@@ -211,6 +212,74 @@ describe("restricted json-render validation", () => {
   });
 
 describe("ReplyContent", () => {
+  it("repairs the real reply whose card children omitted later elements and renders them", () => {
+    render(
+      <ReplyContent
+        payload={incompleteChildrenRawSpec()}
+        prose="Intro prose."
+      />,
+    );
+    expect(screen.getByText("Placeholder program · 12-week plan")).toBeTruthy();
+    expect(screen.getByText("Placeholder phase two")).toBeTruthy();
+    expect(screen.getByText("Placeholder phase five")).toBeTruthy();
+    expect(screen.getByText("Placeholder band four")).toBeTruthy();
+    expect(screen.queryByText("Intro prose.")).toBeNull();
+    expect(screen.queryByText(/Couldn't draw this card/)).toBeNull();
+  });
+
+  it("shows a visible fallback and reveals raw JSON on demand when a spec cannot render", async () => {
+    const user = userEvent.setup();
+    const raw = '{"op":"add","path":"/elements/card","value":{"type":"Missing"}}';
+    const { container } = render(
+      <ReplyContent
+        payload={{ root: "card", elements: { card: { type: "Missing", props: {}, children: [] } } }}
+        prose="Intro prose."
+        fallback={{ raw, reason: "unknown component type: Missing" }}
+      />,
+    );
+    expect(screen.getByText("Intro prose.")).toBeTruthy();
+    expect(screen.getByText("Couldn't draw this card.")).toBeTruthy();
+    expect(container.textContent).toContain("unknown component type: Missing");
+    expect(screen.queryByText(raw)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Show raw JSON" }));
+    expect(screen.getByText(raw)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Hide raw JSON" }));
+    expect(screen.queryByText(raw)).toBeNull();
+  });
+
+  it("shows the fallback instead of silently dropping orphans under a leaf root", () => {
+    render(
+      <ReplyContent
+        payload={{
+          root: "note",
+          elements: {
+            note: { type: "Text", props: { text: "Root text" }, children: [] },
+            orphan: { type: "Text", props: { text: "Orphan text" }, children: [] },
+          },
+        }}
+        prose="Intro prose."
+      />,
+    );
+    expect(screen.getByText("Intro prose.")).toBeTruthy();
+    expect(screen.getByText("Couldn't draw this card.")).toBeTruthy();
+    expect(screen.queryByText("Root text")).toBeNull();
+    expect(screen.queryByText("Orphan text")).toBeNull();
+  });
+
+  it("uses the visible fallback title for a spec-only reply that cannot render", () => {
+    const { container } = render(
+      <ReplyContent
+        payload={{ root: "card", elements: { card: { type: "Missing", props: {}, children: [] } } }}
+        prose=""
+        fallback={{ raw: '{"op":"add","path":"/root","value":"card"}' }}
+      />,
+    );
+    expect(container.textContent).toContain(
+      "Interactive view unavailable — couldn't draw this card.",
+    );
+    expect(screen.getByRole("button", { name: "Show raw JSON" })).toBeTruthy();
+  });
+
   it("renders a valid reply and turns a clicked REPLY_ACTION into an ordinary message", async () => {
     const user = userEvent.setup();
     const onReplyAction = vi.fn();
