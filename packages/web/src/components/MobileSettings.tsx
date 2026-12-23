@@ -116,7 +116,7 @@ export function MobileBotsPanel({
   );
 }
 
-/** Mobile Settings hub: This bot / Tinybots scope switch over the same groups as desktop. */
+/** Mobile Settings hub: This bot / All bots scope switch over the same groups as desktop. */
 export function MobileSettingsHub({ scope = "app" }: { scope?: "bot" | "app" }) {
   const state = useAppState();
   const store = useAppStore();
@@ -176,7 +176,15 @@ export function MobileSettingsHub({ scope = "app" }: { scope?: "bot" | "app" }) 
           className={cn("mScopeTab", scope === "app" && "is-on")}
           onClick={() => setScope("app")}
         >
-          Tinybots
+          {state.bots.length > 0 ? (
+            <span className="mScopeFaces" aria-hidden="true">
+              {state.bots.slice(0, state.bots.length > 5 ? 4 : 5).map((b) => (
+                <img key={b.id} src={avatarForTheme(b.theme)} alt="" width={18} height={18} />
+              ))}
+              {state.bots.length > 5 ? <i>+{state.bots.length - 4}</i> : null}
+            </span>
+          ) : null}
+          All bots
         </button>
       </div>
 
