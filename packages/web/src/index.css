@@ -6007,28 +6007,37 @@ ol.mdList {
     font-size: 14.5px;
     font-weight: 800;
     color: var(--ink);
+    white-space: nowrap;
+    --tab-bg: var(--frost);
   }
   .mScopeTab img {
     border-radius: 8px;
   }
-  .mScopeTab {
-    white-space: nowrap;
-    --tab-bg: var(--frost);
-  }
   .mScopeFaces {
     display: inline-flex;
     flex: none;
+    margin-right: -6px;
   }
-  .mScopeFaces > * {
+  .mScopeTab .mScopeFaces > * {
     box-sizing: content-box;
     flex: none;
     width: 18px;
     height: 18px;
     border: 2px solid var(--tab-bg);
     border-radius: 50%;
-    margin-left: -9px;
+    margin-left: -11px;
   }
-  .mScopeFaces > :first-child {
+  @media (min-width: 375px) {
+    .mScopeTab .mScopeFaces > * {
+      width: 20px;
+      height: 20px;
+      margin-left: -7px;
+    }
+    .mScopeFaces {
+      margin-right: 0;
+    }
+  }
+  .mScopeTab .mScopeFaces > :first-child {
     margin-left: 0;
   }
   .mScopeFaces i {
