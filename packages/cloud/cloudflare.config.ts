@@ -25,6 +25,16 @@ export default defineConfig(({ mode }) => {
 			entrypoint,
 			workersDev: false,
 			domains: publicHost ? [publicHost] : undefined,
+			observability: {
+				logs: {
+					enabled: true,
+					headSamplingRate: 1,
+					invocationLogs: true,
+					persist: true,
+				},
+				traces: { enabled: false },
+				issues: { enabled: true },
+			},
 			assets: {
 				notFoundHandling: "single-page-application",
 				runWorkerFirst: true,

@@ -24,6 +24,7 @@ pub mod pairing;
 pub mod permissions;
 pub mod picker;
 pub mod policy;
+pub mod provider_log;
 pub mod proxy;
 pub mod screen;
 pub mod selfcheck;

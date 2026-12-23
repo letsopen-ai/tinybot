@@ -8,6 +8,7 @@ interface ConfigValue {
     compatibilityFlags: string[];
     workersDev: boolean;
     domains?: string[];
+    observability?: Record<string, unknown>;
     assets: Record<string, unknown>;
     env: Record<string, Record<string, unknown>>;
     exports: Record<string, Record<string, unknown>>;
@@ -63,6 +64,16 @@ describe("cloudflare.config.ts", () => {
     expect(worker.compatibilityFlags).toEqual(["nodejs_compat"]);
     expect(worker.workersDev).toBe(false);
     expect(worker.domains).toBeUndefined();
+    expect(worker.observability).toEqual({
+      logs: {
+        enabled: true,
+        headSamplingRate: 1,
+        invocationLogs: true,
+        persist: true,
+      },
+      traces: { enabled: false },
+      issues: { enabled: true },
+    });
     expect(worker.assets).toEqual({
       notFoundHandling: "single-page-application",
       runWorkerFirst: true,
@@ -103,7 +114,7 @@ describe("cloudflare.config.ts", () => {
     for (const key of Object.keys(worker.env)) {
       expect(allowedEnv.has(key)).toBe(true);
     }
-    for (const key of ["triggers", "containers", "limits", "placement", "cache", "observability"]) {
+    for (const key of ["triggers", "containers", "limits", "placement", "cache"]) {
       expect((worker as Record<string, unknown>)[key]).toBeUndefined();
     }
   });

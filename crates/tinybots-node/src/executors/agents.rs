@@ -25,6 +25,7 @@ use crate::executors::process::{
 use crate::executors::{respond, tool_error};
 use crate::permissions::folders::authorize_working_directory;
 use crate::permissions::settings::Settings;
+use crate::provider_log::log_provider_error;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AgentKind {
@@ -60,8 +61,13 @@ pub async fn execute(
     request: &ExecutionRequest,
     settings: &Settings,
     home_dir: Option<&Path>,
+    config_dir: Option<&Path>,
     resolver: &ProgramResolver,
 ) -> ExecutionOutcome {
+    let log_path = config_dir.map(|dir| dir.join("provider-errors.jsonl"));
+    let provider = AgentKind::from_tool(&request.tool_name)
+        .map(|kind| kind.binary_name())
+        .unwrap_or("agent");
     let Some(kind) = AgentKind::from_tool(&request.tool_name) else {
         return tool_error(
             request,
@@ -104,8 +110,19 @@ pub async fn execute(
         Err(_) => return tool_error(request, "could not authorize working directory"),
     };
     let Some(program) = resolver.resolve_async(kind.binary_name()).await else {
+        log_provider_error(
+            log_path.as_deref(),
+            provider,
+            None,
+            None,
+            Some("not_installed"),
+            &missing_message(kind),
+            Some(&task),
+            None,
+        );
         return tool_error(request, missing_message(kind));
     };
+    let prompt_for_log = task.clone();
     let path_env = resolver.path_env();
 
     let timeout_min = settings.agents.timeout_min.max(1);
@@ -144,21 +161,41 @@ pub async fn execute(
     };
 
     match run_process(spec, &request.cancel).await {
-        Err(ProcessError::Spawn { source }) => tool_error(
-            request,
-            format!(
+        Err(ProcessError::Spawn { source }) => {
+            let message = format!(
                 "could not start {}: {source}. Check that {} is installed and usable on this computer.",
                 kind.binary_name(),
                 kind.display_name()
-            ),
-        ),
-        Ok(ProcessOutcome::TimedOut) => ExecutionOutcome::error(
-            ResultStatus::Timeout,
-            format!(
+            );
+            log_provider_error(
+                log_path.as_deref(),
+                provider,
+                None,
+                None,
+                Some("spawn_failed"),
+                &message,
+                Some(&prompt_for_log),
+                None,
+            );
+            tool_error(request, message)
+        }
+        Ok(ProcessOutcome::TimedOut) => {
+            let message = format!(
                 "{} timed out after {timeout_min} minute(s) and was killed",
                 kind.binary_name()
-            ),
-        ),
+            );
+            log_provider_error(
+                log_path.as_deref(),
+                provider,
+                None,
+                None,
+                Some("timeout"),
+                &message,
+                Some(&prompt_for_log),
+                None,
+            );
+            ExecutionOutcome::error(ResultStatus::Timeout, message)
+        }
         Ok(ProcessOutcome::Cancelled) => ExecutionOutcome::error(
             ResultStatus::Cancelled,
             format!("{} was cancelled and killed", kind.binary_name()),
@@ -170,10 +207,22 @@ pub async fn execute(
         }) => {
             let succeeded = exit_code == Some(0);
             if !succeeded && looks_unauthenticated(&stdout, &stderr) {
-                return tool_error(request, unauthenticated_message(kind));
+                let message = unauthenticated_message(kind);
+                log_provider_error(
+                    log_path.as_deref(),
+                    provider,
+                    None,
+                    None,
+                    Some("unauthenticated"),
+                    &message,
+                    Some(&prompt_for_log),
+                    None,
+                );
+                return tool_error(request, message);
             }
 
             let codex_output = temp.as_ref().map(|temp| temp.path.clone());
+            let stderr_snapshot = stderr.text.clone();
             let final_answer = tokio::task::spawn_blocking(move || {
                 final_answer(
                     codex_output.as_deref(),
@@ -187,6 +236,23 @@ pub async fn execute(
             let code = exit_code
                 .map(|code| code.to_string())
                 .unwrap_or_else(|| "terminated by signal".to_string());
+            if !succeeded {
+                let detail = if !stderr_snapshot.trim().is_empty() {
+                    stderr_snapshot
+                } else {
+                    final_answer.clone()
+                };
+                log_provider_error(
+                    log_path.as_deref(),
+                    provider,
+                    None,
+                    extract_http_status(&detail),
+                    Some(&code),
+                    &detail,
+                    Some(&prompt_for_log),
+                    extract_request_id(&detail),
+                );
+            }
             let text = format!("succeeded: {succeeded}\nexit_code: {code}\n\n{final_answer}");
             respond(request, text, false)
         }
@@ -311,6 +377,26 @@ fn unauthenticated_message(kind: AgentKind) -> String {
             "claude is not signed in on this computer. Open a terminal and run `claude` and sign in, then try again.".to_string()
         }
     }
+}
+
+fn extract_http_status(text: &str) -> Option<u16> {
+    text.split(|ch: char| !ch.is_ascii_digit())
+        .filter(|token| token.len() == 3)
+        .find_map(|token| token.parse::<u16>().ok())
+        .filter(|status| (400..=599).contains(status))
+}
+
+fn extract_request_id(text: &str) -> Option<&str> {
+    for marker in ["x-request-id:", "request-id:", "openai-request-id:", "cf-aig-log-id:"] {
+        if let Some(index) = text.to_ascii_lowercase().find(marker) {
+            let rest = text[index + marker.len()..].trim_start();
+            let token = rest.split_whitespace().next()?.trim_matches(|ch: char| matches!(ch, '"' | '\'' | ',' | ';'));
+            if !token.is_empty() {
+                return Some(token);
+            }
+        }
+    }
+    None
 }
 
 fn required_string(request: &ExecutionRequest, key: &str) -> Result<String, String> {

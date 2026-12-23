@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import type { ApiEvent, ApiHistory } from "@tinybots/protocol";
@@ -39,7 +39,13 @@ interface Setup {
 type Scenario =
   | { kind: "text"; chunks: string[] }
   | { kind: "tool"; prefix?: string; toolArgs?: string; afterTool: string }
-  | { kind: "error"; status: number; body?: string };
+  | {
+      kind: "error";
+      status: number;
+      body?: string;
+      code?: string;
+      requestId?: string;
+    };
 
 let scenario: Scenario = { kind: "text", chunks: ["Hello."] };
 let requests: Array<{ url: string; model?: string; body?: Record<string, unknown> }> = [];
@@ -117,8 +123,17 @@ const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise
   requests.push({ url: request.url, model, body });
   if (scenario.kind === "error") {
     return Response.json(
-      { error: { message: scenario.body ?? "unauthorized", type: "invalid_request_error" } },
-      { status: scenario.status },
+      {
+        error: {
+          message: scenario.body ?? "unauthorized",
+          type: "invalid_request_error",
+          ...(scenario.code ? { code: scenario.code } : {}),
+        },
+      },
+      {
+        status: scenario.status,
+        headers: scenario.requestId ? { "x-request-id": scenario.requestId } : undefined,
+      },
     );
   }
   if (scenario.kind === "tool") {
@@ -469,4 +484,69 @@ describe("custom OpenAI-compatible connection", () => {
     expect(redirectResponses).toBe(1);
     expect(leakedToOtherHost).toBe(false);
   });
+  it("shows specific provider copy and logs a sanitized structured error", async () => {
+    setModelFetchForTests(mockFetch);
+    const prompt = "请帮我看看医疗预约合规流程".repeat(3);
+    scenario = {
+      kind: "error",
+      status: 400,
+      body: `Bad Request: rejected sk-secret123 for prompt "${prompt}"`,
+      code: "invalid_request_error",
+      requestId: "req_400_test",
+    };
+    const logged: unknown[] = [];
+    const errorSpy = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      logged.push(...args);
+    });
+    try {
+      const s = await setupCustom("provider-400");
+      expect((await send(s, "Show the workflow")).accepted).toBe(true);
+      await waitUntil(async () =>
+        (await events(s)).some((event) => event.type === "run.finished" && event.status === "failed"),
+      );
+      const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+      const outcome = history.messages[0]?.outcome?.text ?? "";
+      expect(outcome).toContain("The custom endpoint rejected the request (400):");
+      expect(outcome).toContain("Bad Request");
+      expect(outcome).not.toContain("sk-secret123");
+      expect(outcome).not.toContain("医疗预约");
+      const parsed = logged.find(
+        (entry): entry is Record<string, unknown> =>
+          typeof entry === "object" &&
+          entry !== null &&
+          (entry as Record<string, unknown>).event === "provider_error",
+      );
+      expect(parsed).toBeDefined();
+      if (!parsed) return;
+      expect(parsed.provider).toBe("custom");
+      expect(parsed.model).toBe("bot-model");
+      expect(parsed.status).toBe(400);
+      expect(parsed.code).toBe("invalid_request_error");
+      expect(parsed.requestId).toBe("req_400_test");
+      expect(String(parsed.message)).toContain("Bad Request");
+      expect(String(parsed.message)).not.toContain("sk-secret123");
+      expect(String(parsed.message)).not.toContain("医疗预约");
+      expect(JSON.stringify(parsed)).not.toContain("Show the workflow");
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("shows a fallback when a spec-only reply fails to render", async () => {
+    setModelFetchForTests(mockFetch);
+    scenario = {
+      kind: "text",
+      chunks: ["```spec\nnot-json\n```"],
+    };
+    const s = await setupCustom("invalid-spec-only");
+    expect((await send(s, "Show it with json render")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    const reply = history.messages.at(-1);
+    expect(reply?.text).toContain("Interactive view unavailable");
+    expect(reply?.rich).toBeUndefined();
+  });
+
 });

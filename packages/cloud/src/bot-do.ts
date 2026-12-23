@@ -103,8 +103,15 @@ import {
   type ModelEnv,
   type ModelRef,
 } from "./models/connections";
+import {
+  providerFailureText,
+  type ProviderErrorDetails,
+  type ProviderErrorEvent,
+} from "./models/provider-errors";
 
 const ACTIVE_STATUSES = "('running', 'paused', 'stopping')";
+const INTERACTIVE_FALLBACK_TEXT =
+  "Interactive view unavailable — the card did not render. Ask me again and I will show it in plain text.";
 
 export const DEFAULT_CHAT_MAX_TURNS = 50;
 export const DEFAULT_ROUTINE_MAX_TURNS = 20;
@@ -416,22 +423,11 @@ function defaultMaxTurns(origin: string, bot: Pick<BotRecord, "routineCaps">): n
   return DEFAULT_CHAT_MAX_TURNS;
 }
 
-function failureText(raw: string | undefined): string {
-  const detail = (raw ?? "").toLowerCase();
-  if (!detail) return "The model could not complete the reply.";
-  if (/401|403|unauthor|invalid.{0,20}key|key.{0,20}reject|api key/.test(detail)) {
-    return "The model connection rejected the key.";
-  }
-  if (/404|model.{0,20}not found|unknown model|no such model/.test(detail)) {
-    return "The model was not found on this connection.";
-  }
-  if (/429|rate.?limit|quota|too many requests/.test(detail)) {
-    return "The model provider rate-limited the request.";
-  }
-  if (/timeout|timed out|network|fetch failed|unreachable|connection/.test(detail)) {
-    return "The model connection could not be reached.";
-  }
-  return "The model could not complete the reply.";
+function failureText(
+  raw: string | undefined,
+  providerError?: ProviderErrorDetails | null,
+): string {
+  return providerFailureText(raw, providerError);
 }
 
 function normalizedTimeZone(value: string | undefined): string {
@@ -471,6 +467,7 @@ export class BotDO extends DurableObject<Env> {
   readonly #runTokens = new Map<string, string>();
   readonly #loops = new Map<string, Promise<void>>();
   readonly #runFailures = new Map<string, string>();
+  readonly #providerErrors = new Map<string, ProviderErrorDetails>();
   readonly #runCaps = new Map<string, RunCaps>();
   readonly #ceilingReasons = new Map<string, string>();
   readonly #ceilingTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -1088,6 +1085,7 @@ export class BotDO extends DurableObject<Env> {
       const runtime = createModelRuntime(checked.connection, this.#modelEnv(), {
         modelId: run.model_id,
         store: hub,
+        onProviderError: (event) => this.#recordProviderError(run.bot_id, event),
       });
       this.#models.clearProviders();
       const provider = runtime.models.getProviders()[0];
@@ -1397,6 +1395,34 @@ export class BotDO extends DurableObject<Env> {
       updatedAt: row.updated_at,
       ...(row.retrying === 1 ? { retrying: true } : {}),
     };
+  }
+
+  #recordProviderError(botId: string, event: ProviderErrorEvent): void {
+    const run = this.#activeRunRow();
+    const details: ProviderErrorDetails = {
+      provider: event.provider,
+      model: event.model,
+      status: event.status,
+      code: event.code,
+      message: event.message,
+      requestId: event.requestId,
+    };
+    if (run) this.#providerErrors.set(run.id, details);
+    console.error({
+      event: "provider_error",
+      timestamp: this.#now(),
+      botId,
+      runId: run?.id ?? null,
+      sessionId: run?.session_id ?? null,
+      provider: event.provider,
+      model: event.model,
+      status: event.status,
+      code: event.code,
+      message: event.message,
+      requestId: event.requestId,
+      connectionKind: event.connectionKind ?? null,
+      connectionId: event.connectionId ?? null,
+    });
   }
 
   #currentToolRun(): ToolRun | null {
@@ -2759,6 +2785,7 @@ export class BotDO extends DurableObject<Env> {
       testModels: this.#models,
       testModel: { provider: "tinybot-fake", id: "tinybot-fake" },
       store: hub,
+      onProviderError: (event) => this.#recordProviderError(bot.id, event),
     });
     this.#models.clearProviders();
     const provider = testMode ? this.#faux.provider : runtime.models.getProviders()[0];
@@ -3851,7 +3878,10 @@ export class BotDO extends DurableObject<Env> {
         } catch {
           const current = this.#runRow(run.id);
           if (current && !["done", "stopped", "failed"].includes(current.status)) {
-            const reason = failureText(this.#runFailures.get(run.id) ?? message);
+            const reason = failureText(
+              this.#runFailures.get(run.id) ?? message,
+              this.#providerErrors.get(run.id),
+            );
             const finishedAt = this.#now();
             this.ctx.storage.sql.exec(
               "UPDATE bot_runs SET status = 'failed', updated_at = ? WHERE id = ?",
@@ -3893,6 +3923,7 @@ export class BotDO extends DurableObject<Env> {
         this.#connectors.endRun(run.id);
         this.#runTokens.delete(run.id);
         this.#runFailures.delete(run.id);
+        this.#providerErrors.delete(run.id);
         this.#runCaps.delete(run.id);
         this.#ceilingReasons.delete(run.id);
         this.#ceilingRerun.delete(run.id);
@@ -4079,6 +4110,13 @@ export class BotDO extends DurableObject<Env> {
         const accumulated = assistantTextFromEntries(entries, run.started_at);
         const rawText = accumulated || result.text || "";
         const validated = validateReply(rawText);
+        if (
+          validated.text.trim().length === 0 &&
+          validated.rich === undefined &&
+          /```spec\b/i.test(rawText)
+        ) {
+          validated.text = INTERACTIVE_FALLBACK_TEXT;
+        }
         if (validated.text.length > 0 && !this.#hasRunDelta(runId)) {
           this.#appendEvent("run.delta", {
             sessionId: run.session_id,
@@ -4167,7 +4205,10 @@ export class BotDO extends DurableObject<Env> {
       ceilingReason ??
       (turnLimited
         ? turnLimitMessage
-        : failureText(this.#runFailures.get(runId) ?? result.reason));
+        : failureText(
+            this.#runFailures.get(runId) ?? result.reason,
+            this.#providerErrors.get(runId),
+          ));
     this.#deleteRunImages(runId);
     this.#deleteRunDeltas(runId);
     this.#setRunOutcome(runId, { status: "failed", text: reason });

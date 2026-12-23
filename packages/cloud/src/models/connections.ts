@@ -1,8 +1,11 @@
 import {
+  createAssistantMessageEventStream,
   createModels,
   createProvider,
+  type AssistantMessageEventStream,
   type Model,
   type Models,
+  type Provider,
 } from "@earendil-works/pi-ai";
 import { stream as completionsStream, streamSimple as completionsStreamSimple } from "@earendil-works/pi-ai/api/openai-completions";
 import { stream as codexStream, streamSimple as codexStreamSimple } from "@earendil-works/pi-ai/api/openai-codex-responses";
@@ -21,6 +24,13 @@ import {
   lookupProviderModel,
   setProviderCatalogFetchForTests,
 } from "./provider-catalog";
+import {
+  parseProviderErrorMessage,
+  parseUpstreamErrorBody,
+  providerRequestIdFromHeaders,
+  sanitizeProviderErrorMessage,
+  type ProviderErrorEvent,
+} from "./provider-errors";
 import {
   CHATGPT_CHAT_BASE_URL,
   CHATGPT_CODEX_CLIENT_VERSION,
@@ -125,6 +135,8 @@ export interface ConnectionCheckOptions {
   testMode?: boolean;
   testModels?: Models;
   testModel?: ModelRef;
+  /** Receives structured, sanitised provider failures for logging and copy. */
+  onProviderError?: (error: ProviderErrorEvent) => void;
 }
 
 let testFetch: typeof fetch | undefined;
@@ -147,6 +159,239 @@ function activeFetch(explicit?: typeof fetch): typeof fetch {
 function noRedirectFetch(baseFetch: typeof fetch): typeof fetch {
   return ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
     baseFetch(input, { ...(init ?? {}), redirect: "manual" })) as typeof fetch;
+}
+
+function loadNodeZlib(): { zstdDecompressSync?: (input: Uint8Array) => Uint8Array } | null {
+  if (typeof process === "undefined" || typeof process.getBuiltinModule !== "function") {
+    return null;
+  }
+  try {
+    return process.getBuiltinModule("node:zlib") as {
+      zstdDecompressSync?: (input: Uint8Array) => Uint8Array;
+    } | null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The ChatGPT Codex backend rejects zstd-compressed SSE request bodies above
+ * its 128 KiB request threshold with HTTP 400 {"detail":"Bad Request"} while
+ * the same JSON passes uncompressed. Send the decompressed JSON instead.
+ */
+function decodeCodexRequestBody(
+  init: Parameters<typeof fetch>[1],
+  headers: Headers,
+): { init: Parameters<typeof fetch>[1]; headers: Headers } {
+  if (!init?.body || headers.get("content-encoding")?.toLowerCase() !== "zstd") {
+    return { init, headers };
+  }
+  const zlib = loadNodeZlib();
+  if (!zlib?.zstdDecompressSync) return { init, headers };
+  const body = init.body;
+  let bytes: Uint8Array | null = null;
+  if (body instanceof Uint8Array) bytes = body;
+  else if (body instanceof ArrayBuffer) bytes = new Uint8Array(body);
+  else if (ArrayBuffer.isView(body)) {
+    bytes = new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+  }
+  if (!bytes) return { init, headers };
+  try {
+    const decoded = new Uint8Array(zlib.zstdDecompressSync(bytes));
+    const nextHeaders = new Headers(headers);
+    nextHeaders.delete("content-encoding");
+    return { init: { ...init, body: decoded }, headers: nextHeaders };
+  } catch {
+    return { init, headers };
+  }
+}
+
+function promptFragments(context: unknown): string[] {
+  const fragments = new Set<string>();
+  const add = (value: unknown) => {
+    if (typeof value !== "string") return;
+    const trimmed = value.trim();
+    if (trimmed.length >= 16 && !trimmed.includes("[prompt omitted]")) {
+      fragments.add(trimmed.length > 160 ? trimmed.slice(0, 160) : trimmed);
+    }
+  };
+  const messages = (context as { messages?: unknown } | null)?.messages;
+  if (!Array.isArray(messages)) return [];
+  for (const message of messages) {
+    if (!message || typeof message !== "object") continue;
+    const content = (message as { content?: unknown }).content;
+    if (typeof content === "string") add(content);
+    else if (Array.isArray(content)) {
+      for (const part of content) {
+        if (part && typeof part === "object") add((part as { text?: unknown }).text);
+      }
+    }
+    if (fragments.size >= 60) break;
+  }
+  return [...fragments];
+}
+
+function withoutPromptEcho(raw: string, fragments: readonly string[]): string {
+  let text = raw;
+  for (const fragment of fragments) {
+    if (fragment && text.includes(fragment)) text = text.replaceAll(fragment, "[prompt omitted]");
+  }
+  return text;
+}
+
+interface ProviderErrorMeta {
+  connectionKind: string;
+  connectionId: string;
+}
+
+type StreamLike = (
+  model: Model<any>,
+  context: any,
+  options?: any,
+) => AssistantMessageEventStream;
+
+function wrapProviderErrors(
+  provider: Provider,
+  meta: ProviderErrorMeta,
+  onError: ((error: ProviderErrorEvent) => void) | undefined,
+): Provider {
+  if (!onError) return provider;
+  const wrapStream = (original: StreamLike): StreamLike => {
+    return (model, context, options) => {
+      const fragments = promptFragments(context);
+      const safe = (raw: string) => sanitizeProviderErrorMessage(withoutPromptEcho(raw, fragments));
+      const state: { logged: boolean; status: number | null; requestId: string | null } = {
+        logged: false,
+        status: null,
+        requestId: null,
+      };
+      const report = (event: ProviderErrorEvent) => {
+        if (state.logged) return;
+        state.logged = true;
+        onError(event);
+      };
+      const baseFetch = activeFetch(options?.fetch);
+      const loggingFetch: typeof fetch = async (input, init) => {
+        if (init?.signal?.aborted) return baseFetch(input, init);
+        let response: Response;
+        try {
+          response = await baseFetch(input, init);
+        } catch (error) {
+          if (!(error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError"))) {
+            const raw = error instanceof Error ? error.message : String(error);
+            const parsed = parseProviderErrorMessage(raw);
+            report({
+              provider: model.provider,
+              model: model.id,
+              status: parsed.status,
+              code: parsed.code,
+              message: safe(parsed.message || raw),
+              requestId: state.requestId,
+              connectionKind: meta.connectionKind,
+              connectionId: meta.connectionId,
+            });
+          }
+          throw error;
+        }
+        state.status = response.status;
+        const requestId = providerRequestIdFromHeaders(response.headers);
+        if (requestId) state.requestId = requestId;
+        if (!response.ok) {
+          let raw = "";
+          try {
+            raw = await response.clone().text();
+          } catch {
+            // Ignore an unreadable error body; status still gets logged.
+          }
+          const parsed = parseUpstreamErrorBody(raw);
+          report({
+            provider: model.provider,
+            model: model.id,
+            status: response.status,
+            code: parsed.code,
+            message: safe(
+              parsed.message || response.statusText || `HTTP ${response.status}`,
+            ),
+            requestId: state.requestId,
+            connectionKind: meta.connectionKind,
+            connectionId: meta.connectionId,
+          });
+        }
+        return response;
+      };
+      const inner = original.call(provider, model, context, {
+        ...(options ?? {}),
+        fetch: loggingFetch,
+      });
+      const outer = createAssistantMessageEventStream();
+      void (async () => {
+        try {
+          for await (const event of inner) {
+            if (event.type === "error") {
+              const raw = event.error.errorMessage ?? "";
+              const parsed = parseProviderErrorMessage(raw, state.status);
+              report({
+                provider: model.provider,
+                model: model.id,
+                status: parsed.status,
+                code: parsed.code,
+                message: safe(parsed.message || raw || "provider error"),
+                requestId: state.requestId,
+                connectionKind: meta.connectionKind,
+                connectionId: meta.connectionId,
+              });
+            }
+            outer.push(event);
+          }
+        } catch (error) {
+          const raw = error instanceof Error ? error.message : String(error);
+          const parsed = parseProviderErrorMessage(raw, state.status);
+          report({
+            provider: model.provider,
+            model: model.id,
+            status: parsed.status,
+            code: parsed.code,
+            message: safe(parsed.message || raw || "provider error"),
+            requestId: state.requestId,
+            connectionKind: meta.connectionKind,
+            connectionId: meta.connectionId,
+          });
+          const aborted = Boolean(options?.signal?.aborted);
+          outer.push({
+            type: "error",
+            reason: aborted ? "aborted" : "error",
+            error: {
+              role: "assistant",
+              content: [],
+              api: model.api,
+              provider: model.provider,
+              model: model.id,
+              usage: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 0,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              },
+              stopReason: aborted ? "aborted" : "error",
+              errorMessage: safe(parsed.message || raw || "provider error"),
+              timestamp: Date.now(),
+            } as any,
+          });
+        }
+      })();
+      return outer;
+    };
+  };
+  return new Proxy(provider, {
+    get(target, prop, receiver) {
+      if (prop === "stream") return wrapStream(target.stream as unknown as StreamLike);
+      if (prop === "streamSimple") return wrapStream(target.streamSimple as unknown as StreamLike);
+      const value = Reflect.get(target, prop, receiver) as unknown;
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
 }
 
 function effectiveModelId(config: ConnectionConfig, options: ConnectionCheckOptions): string | undefined {
@@ -825,7 +1070,13 @@ export function createModelRuntime(
     const gatewayId = effectiveGatewayId(config, env);
     const ai = createAI({ binding: env.AI, id: gatewayId });
     const models = createModels();
-    models.setProvider(ai.provider);
+    models.setProvider(
+      wrapProviderErrors(
+        ai.provider,
+        { connectionKind: record.kind, connectionId: record.id },
+        options.onProviderError,
+      ),
+    );
     const model = ai(modelId);
     return {
       models,
@@ -932,7 +1183,13 @@ export function createModelRuntime(
       },
     });
     const models = createModels();
-    models.setProvider(provider);
+    models.setProvider(
+      wrapProviderErrors(
+        provider,
+        { connectionKind: record.kind, connectionId: record.id },
+        options.onProviderError,
+      ),
+    );
     return {
       models,
       model: { provider: providerId, id: modelId },
@@ -979,7 +1236,13 @@ export function createModelRuntime(
       },
     });
     const models = createModels();
-    models.setProvider(provider);
+    models.setProvider(
+      wrapProviderErrors(
+        provider,
+        { connectionKind: record.kind, connectionId: record.id },
+        options.onProviderError,
+      ),
+    );
     return {
       models,
       model: { provider: "custom", id: modelId },
@@ -1086,13 +1349,14 @@ export function createModelRuntime(
         init?.headers ?? (input instanceof Request ? input.headers : undefined),
       );
       const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+      const decoded = decodeCodexRequestBody(init, baseHeaders);
       const send = (secretForRequest: ChatGptSecret): Promise<Response> => {
-        const headers = new Headers(baseHeaders);
+        const headers = new Headers(decoded.headers);
         headers.set("authorization", `Bearer ${secretForRequest.accessToken}`);
         const accountId = secretForRequest.accountId ?? config.accountId;
         if (accountId) headers.set("chatgpt-account-id", accountId);
         else headers.delete("chatgpt-account-id");
-        return baseFetch(requestUrl, { ...init, method, headers });
+        return baseFetch(requestUrl, { ...decoded.init, method, headers });
       };
       const usedSecret = currentSecret;
       let response = await send(usedSecret);
@@ -1170,7 +1434,13 @@ export function createModelRuntime(
     },
   });
   const models = createModels();
-  models.setProvider(provider);
+  models.setProvider(
+    wrapProviderErrors(
+      provider,
+      { connectionKind: record.kind, connectionId: record.id },
+      options.onProviderError,
+    ),
+  );
   return {
     models,
     model: { provider: "chatgpt-legacy", id: modelId },
