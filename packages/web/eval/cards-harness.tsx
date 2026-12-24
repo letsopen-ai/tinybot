@@ -3,10 +3,22 @@ import { parseReplyText } from "@tinybots/protocol";
 import { CARD_FIXTURES, cardFixture, renderCardReply } from "../../protocol/test/fixtures/cards";
 import { ReplyContent } from "@/components/ReplyContent";
 import { AppStoreContext } from "@/lib/AppContext";
+import { applyAppearance } from "@/lib/appearance";
 import { createAppStore } from "@/lib/store";
 import "@/index.css";
 
 const params = new URLSearchParams(window.location.search);
+const requestedScheme = params.get("scheme");
+if (requestedScheme === "light" || requestedScheme === "dark") {
+  try {
+    localStorage.setItem("tinybots.appearance", requestedScheme);
+  } catch {
+    // The harness still renders with the requested CSS attributes below.
+  }
+  document.documentElement.dataset.scheme = requestedScheme;
+  document.documentElement.style.colorScheme = requestedScheme;
+}
+applyAppearance();
 const cardId = params.get("card") ?? CARD_FIXTURES[0]!.id;
 const store = createAppStore();
 const fixture = cardFixture(cardId);

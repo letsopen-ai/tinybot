@@ -142,6 +142,7 @@ const APP_SETTINGS_PAGES: AppSettingsPage[] = [
   "computers",
   "security",
   "notifications",
+  "appearance",
   "usage",
   "export",
 ];
@@ -170,6 +171,7 @@ describe("@tinybots/web Milestone 1 screen contracts", () => {
       "computers",
       "security",
       "notifications",
+      "appearance",
       "usage",
       "export",
     ]);

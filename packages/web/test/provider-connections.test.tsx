@@ -57,7 +57,7 @@ async function openStaticCloud(
   connectionName: string,
 ) {
   await user.click(screen.getByRole("button", { name: "App settings" }));
-  const providers = screen.getByRole("dialog", { name: "AI providers" });
+  const providers = screen.getByRole("dialog", { name: "App settings" });
   const row = within(providers).getByRole("button", { name: new RegExp(`^${connectionName}`) });
   await user.click(row);
   return dialog(connectionName);
@@ -110,7 +110,7 @@ async function openLiveCloud(
 ) {
   await screen.findByRole("button", { name: /App settings/ });
   await user.click(screen.getByRole("button", { name: "App settings" }));
-  const providers = screen.getByRole("dialog", { name: "AI providers" });
+  const providers = screen.getByRole("dialog", { name: "App settings" });
   const row = within(providers).getByRole("button", { name: new RegExp(`^${connectionName}`) });
   await user.click(row);
   return dialog(connectionName);
@@ -588,7 +588,7 @@ describe("live provider settings screens", () => {
     const { user, store } = renderLive(server);
     await screen.findByRole("button", { name: /App settings/ });
     await user.click(screen.getByRole("button", { name: "App settings" }));
-    const providers = screen.getByRole("dialog", { name: "AI providers" });
+    const providers = screen.getByRole("dialog", { name: "App settings" });
     const gatewayRow = within(providers).getByRole("button", {
       name: /^Cloudflare AI Gateway/,
     }) as HTMLButtonElement;

@@ -146,10 +146,10 @@ describe("live web connectors screen", () => {
     const { store, user } = renderLive(server);
     await waitReady(store);
     await user.click(screen.getByRole("button", { name: "App settings" }));
-    let sheet = dialog("AI providers");
+    let sheet = dialog("App settings");
     expect(within(sheet).getByRole("button", { name: /Connectors/ })).toBeTruthy();
     await user.click(within(sheet).getByRole("button", { name: /Connectors/ }));
-    sheet = dialog("Connectors");
+    sheet = dialog("App settings");
     expect(within(sheet).getByText("No connectors yet.")).toBeTruthy();
 
     const token = "connector-token-not-shown";
@@ -240,7 +240,7 @@ describe("live web connectors screen", () => {
       expect(server.calls.some((call) => call.method === "deleteConnector")).toBe(true),
     );
     await waitFor(() => expect(store.getState().connectors?.length ?? 0).toBe(0));
-    detail = dialog("Connectors");
+    detail = dialog("App settings");
     expect(within(detail).getByText("No connectors yet.")).toBeTruthy();
   });
 
@@ -250,8 +250,8 @@ describe("live web connectors screen", () => {
     const { store, user } = renderLive(server);
     await waitReady(store);
     await user.click(screen.getByRole("button", { name: "App settings" }));
-    await user.click(within(dialog("AI providers")).getByRole("button", { name: /Connectors/ }));
-    const sheet = dialog("Connectors");
+    await user.click(within(dialog("App settings")).getByRole("button", { name: /Connectors/ }));
+    const sheet = dialog("App settings");
     await user.type(within(sheet).getByLabelText("Connector name"), "Broken");
     await user.type(within(sheet).getByLabelText("Connector address"), "https://mcp.example.test/mcp");
     await user.click(within(sheet).getByRole("button", { name: "Add connector" }));
@@ -270,12 +270,12 @@ describe("live web connector sign-in states", () => {
 
     async function openConnectors(): Promise<void> {
       await user.click(screen.getByRole("button", { name: "App settings" }));
-      await user.click(within(dialog("AI providers")).getByRole("button", { name: /Connectors/ }));
+      await user.click(within(dialog("App settings")).getByRole("button", { name: /Connectors/ }));
     }
 
     async function add(name: string, state: "sign_in" | "reauth" | "unsupported") {
       server.config.connectorOAuth = state;
-      const sheet = dialog("Connectors");
+      const sheet = dialog("App settings");
       await user.type(within(sheet).getByLabelText("Connector name"), name);
       await user.type(
         within(sheet).getByLabelText("Connector address"),

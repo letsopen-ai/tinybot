@@ -6,6 +6,11 @@ import {
   type CloudConnectionId,
 } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import {
+  APPEARANCE_OPTIONS,
+  setAppearance,
+  useAppearancePreference,
+} from "@/lib/appearance";
 import { ChromeIcon, type ChromeIconName } from "./Art";
 import { Icon } from "./Icon";
 import { ConnectorListScreen } from "./ConnectorScreens";
@@ -38,6 +43,7 @@ export const APP_SETTINGS_GROUPS: ReadonlyArray<{
     items: [
       { page: "security", label: "Sign-in & security", icon: "permissions" },
       { page: "notifications", label: "Notifications", icon: "chat" },
+      { page: "appearance", label: "Appearance", icon: "theme" },
     ],
   },
   {
@@ -59,6 +65,28 @@ export function appSettingsItem(page: AppSettingsPage): AppSettingsItem {
 
 function providerIcon(connectionId: CloudConnectionId): ChromeIconName {
   return connectionId === "gateway" ? "model" : "connectors";
+}
+
+function AppearanceScreen() {
+  const preference = useAppearancePreference();
+  return (
+    <>
+      <p>Choose how tinybots looks on this device.</p>
+      <div className="choices" role="group" aria-label="Appearance">
+        {APPEARANCE_OPTIONS.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            className={cn("pill", preference === option.value && "primary")}
+            aria-pressed={preference === option.value}
+            onClick={() => setAppearance(option.value)}
+          >
+            {option.label}
+          </button>
+        ))}
+      </div>
+    </>
+  );
 }
 
 /** Every connection at a glance, with the bots that use it. Read-only: the
@@ -119,6 +147,8 @@ export function AppSettingsPageBody({ page }: { page: AppSettingsPage }) {
       return <DevicesScreen />;
     case "notifications":
       return <NotificationsScreen />;
+    case "appearance":
+      return <AppearanceScreen />;
     case "usage":
       return <UsageScreen />;
     case "export":
@@ -135,13 +165,6 @@ export function AppSettingsPanel({ page }: { page: AppSettingsPage }) {
   return (
     <div className="appSettingsPanel">
       <nav className="appSettingsRail" aria-label="App settings">
-        <div className="appSettingsRailHead">
-          <ChromeIcon name="settings" size={30} />
-          <div>
-            <div className="kicker">tinybots Hub</div>
-            <h3>App settings</h3>
-          </div>
-        </div>
         <div className="appSettingsRailScroll">
           {APP_SETTINGS_GROUPS.map((group) => (
             <div className="appSettingsGroup" key={group.label}>
@@ -167,6 +190,7 @@ export function AppSettingsPanel({ page }: { page: AppSettingsPage }) {
         aria-label={active.label}
         data-testid="app-settings-page"
       >
+        <h3 className="settingsPaneTitle">{active.label}</h3>
         <AppSettingsPageBody page={page} />
       </section>
     </div>

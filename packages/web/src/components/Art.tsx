@@ -8,6 +8,7 @@
  * chrome detail reads; every smaller inline glyph (chevrons, close, check,
  * send, pause/stop/play, more) stays a crisp monochrome SVG.
  */
+import { useResolvedScheme } from "@/lib/appearance";
 import { cn } from "@/lib/utils";
 
 export type ChromeIconName =
@@ -38,13 +39,15 @@ export function ChromeIcon({
   name: ChromeIconName;
   size?: number;
   className?: string;
-  /** Pin a tone; omitted, the icon follows the system colour scheme. */
+  /** Pin a tone; omitted, the icon follows the appearance setting. */
   tone?: "light" | "dark";
 }) {
+  const scheme = useResolvedScheme();
+  const selectedTone = tone ?? scheme;
   const image = (
     <img
       className={cn("chromeIcon", className)}
-      src={`/assets/icons/chrome-${tone ?? "light"}/${name}.webp`}
+      src={`/assets/icons/chrome-${selectedTone}/${name}.webp`}
       width={size}
       height={size}
       alt=""
@@ -56,10 +59,7 @@ export function ChromeIcon({
   if (tone) return image;
   return (
     <picture>
-      <source
-        media="(prefers-color-scheme: dark)"
-        srcSet={`/assets/icons/chrome-dark/${name}.webp`}
-      />
+      <source srcSet={`/assets/icons/chrome-${selectedTone}/${name}.webp`} />
       {image}
     </picture>
   );
@@ -94,7 +94,7 @@ export function Pose({
   );
 }
 
-/** The Deck liquid-chrome icon; follows the colour scheme unless a tone is pinned. */
+/** The Deck liquid-chrome icon; follows the appearance setting unless a tone is pinned. */
 export function DeckIcon({
   size = 34,
   className,
@@ -104,10 +104,13 @@ export function DeckIcon({
   className?: string;
   tone?: "light" | "dark";
 }) {
+  const scheme = useResolvedScheme();
+  const selectedTone = tone ?? scheme;
+  const src = `/assets/icons/deck${selectedTone === "dark" ? "-dark" : ""}.webp`;
   const image = (
     <img
       className={cn("chromeIcon", className)}
-      src={`/assets/icons/deck${tone === "dark" ? "-dark" : ""}.webp`}
+      src={src}
       width={size}
       height={size}
       alt=""
@@ -118,7 +121,7 @@ export function DeckIcon({
   if (tone) return image;
   return (
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcSet="/assets/icons/deck-dark.webp" />
+      <source srcSet={src} />
       {image}
     </picture>
   );

@@ -181,6 +181,12 @@ nav button,
   display: block;
   border-radius: 15px;
 }
+:root {
+  color-scheme: light;
+}
+:root[data-scheme="dark"] {
+  color-scheme: dark;
+}
 .wordmark {
   font-weight: 750;
   letter-spacing: -1.4px;
@@ -192,14 +198,14 @@ nav button,
   color: var(--wordmark-tiny, var(--ink));
 }
 .wordmarkBots {
-  color: var(--wordmark-bots, #00822b);
+  color: var(--wordmark-bots, var(--tinybots-green-deep));
   font-weight: 800;
 }
 /* Dark surfaces switch to white "tiny" and electric emerald "bots". */
-[data-scheme="dark"] .wordmark,
+:where([data-scheme="dark"]) .wordmark,
 .wordmark.onDark {
   --wordmark-tiny: #ffffff;
-  --wordmark-bots: #00e04b;
+  --wordmark-bots: var(--tinybots-green-bright);
 }
 .identity small {
   margin-top: 4px;
@@ -4294,52 +4300,29 @@ ol.mdList {
 
 /* Dark surfaces keep the lineup full-colour on its studio backdrop and make
  * the stage beam edges/glow a touch stronger against the deeper modal. */
-[data-scheme="dark"] .lineupPicker,
-.lineupPicker[data-scheme="dark"] {
+:where([data-scheme="dark"]) .lineupPicker,
+.lineupPicker:where([data-scheme="dark"]) {
   --lineup-paper: #1d2228;
   --lineup-ink: #f4f6f8;
   --lineup-muted: #a7b2bc;
   --lineup-line: #3a434c;
   --lineup-frost: #252c33;
 }
-[data-scheme="dark"] .lineupDot.selected,
-.lineupPicker[data-scheme="dark"] .lineupDot.selected {
+:where([data-scheme="dark"]) .lineupDot.selected,
+.lineupPicker:where([data-scheme="dark"]) .lineupDot.selected {
   background: #2f3842;
 }
-[data-scheme="dark"] .spotBeamEdge,
-.lineupPicker[data-scheme="dark"] .spotBeamEdge {
+:where([data-scheme="dark"]) .spotBeamEdge,
+.lineupPicker:where([data-scheme="dark"]) .spotBeamEdge {
   stroke-opacity: 0.78;
 }
-[data-scheme="dark"] .lineupChoiceLamp,
-.lineupPicker[data-scheme="dark"] .lineupChoiceLamp {
+:where([data-scheme="dark"]) .lineupChoiceLamp,
+.lineupPicker:where([data-scheme="dark"]) .lineupChoiceLamp {
   box-shadow:
     0 0 0 1.5px color-mix(in srgb, var(--theme-accent) 62%, white),
     0 2px 0 0 #101419,
     0 5px 10px rgb(0 0 0 / 0.42),
     inset 0 1px 0 rgb(255 255 255 / 0.36);
-}
-
-@media (prefers-color-scheme: dark) {
-  .lineupPicker {
-    --lineup-paper: #1d2228;
-    --lineup-ink: #f4f6f8;
-    --lineup-muted: #a7b2bc;
-    --lineup-line: #3a434c;
-    --lineup-frost: #252c33;
-  }
-  .lineupDot.selected {
-    background: #2f3842;
-  }
-  .spotBeamEdge {
-    stroke-opacity: 0.78;
-  }
-  .lineupChoiceLamp {
-    box-shadow:
-      0 0 0 1.5px color-mix(in srgb, var(--theme-accent) 62%, white),
-      0 2px 0 0 #101419,
-      0 5px 10px rgb(0 0 0 / 0.42),
-      inset 0 1px 0 rgb(255 255 255 / 0.36);
-  }
 }
 
 @media (max-width: 680px) {
@@ -4418,175 +4401,204 @@ ol.mdList {
   }
 }
 
-/* System dark appearance: warm slate surfaces keep the vivid bot accents and
+/* Dark appearance: warm slate surfaces keep the vivid bot accents and
  * the approved plush art readable without changing any light-mode tokens. */
-@media (prefers-color-scheme: dark) {
-  :root {
-    --tinybot-paper: #151b20;
-    --tinybot-frost: #202830;
-    --tinybot-ink: #f2f5f7;
-    --tinybot-tiny-grey: #94a1ad;
-    --tinybot-line: #33404a;
-    --secondary: #a7b2bc;
-    --ink: var(--tinybot-ink);
-    --paper: var(--tinybot-paper);
-    --frost: var(--tinybot-frost);
-    --line: var(--tinybot-line);
-    --tiny-grey: var(--tinybot-tiny-grey);
-    --tint: color-mix(in srgb, var(--accent) 20%, var(--paper));
-    /* Dark chat bubbles keep a solid elevated slate instead of inverting to
-     * the light --ink text colour. */
-    --chat-bot-surface: #26323C;
-    --chat-bot-text: #F2F5F7;
-    --chat-bot-muted: #D0D5DB;
-    --chat-bot-quote: #E1E5E9;
-    --chat-bot-code-surface: #49535B;
-    --chat-bot-code-block-surface: #3F4C56;
-    --chat-bot-rule: #55626C;
-    --chat-user-surface: #202830;
-    --chat-user-text: #F2F5F7;
-    color: var(--ink);
-    background: #0f1418;
-  }
-  html,
-  body {
-    background-color: #0f1418;
-    color: var(--ink);
-  }
-  .signInPage {
-    background: #0f1418;
-  }
-  .signInCard,
-  .appModal,
-  main {
-    background: var(--paper);
-    color: var(--ink);
-  }
-  .signInCard,
-  .appModal {
-    border-color: var(--line);
-  }
-  .modalOverlay {
-    background: rgb(3 6 8 / 0.68);
-  }
-  .row {
-    background: var(--paper);
-    border-color: var(--line);
-  }
-  .item,
-  .notice,
-  .badge,
-  .pill,
-  #composer {
-    background: var(--frost);
-    color: var(--ink);
-  }
-  .moreComputers {
-    background: var(--paper);
-    border-color: var(--line);
-    color: var(--secondary);
-  }
-  .saved button,
-  .links button {
-    background: var(--paper);
-    color: var(--ink);
-  }
-  .approvalState.approved,
-  .approvalExpand {
-    color: var(--accent-bright, var(--accent));
-  }
-  .offlineNotice,
-  .usageNotice {
-    background: #3a2f16;
-    color: #ffe6a6;
-  }
-  .usageNotice button {
-    background: var(--paper);
-    color: var(--ink);
-  }
-  nav button {
-    background: var(--paper);
-    color: var(--secondary);
-  }
-  .active,
-  button.active:hover {
-    background: var(--ink);
-    color: #151b20;
-  }
-  .botRunStatus {
-    background: color-mix(in srgb, var(--bot-accent, var(--accent)) 24%, var(--paper));
-    color: var(--ink);
-  }
-  .botRunStatus.waiting {
-    background: var(--ink);
-    color: #151b20;
-  }
-  .botCard.selected .botRunStatus.waiting {
-    background: #151b20;
-    color: #ffffff;
-  }
-  .selected .session {
-    background: color-mix(in srgb, var(--bot-accent) 52%, #ffffff);
-    color: #1d2228;
-  }
-  .selected .session[aria-current="true"] {
-    background: #ffffff;
-    color: #1d2228;
-  }
-  .selected .computerIcon {
-    background: color-mix(in srgb, var(--bot-accent) 24%, #ffffff);
-    color: #1d2228;
-  }
-  .selected .computerIcon:hover {
-    background: #ffffff;
-  }
-  .sessionWaiting,
-  .sessionRunStatus {
-    background: var(--paper);
-    color: var(--ink);
-  }
-  .selected .session .sessionWaiting,
-  .selected .session .sessionRunStatus {
-    background: var(--paper);
-    color: var(--ink);
-  }
-  .activity {
-    background: #0b1014;
-    color: #f2f5f7;
-  }
-  .activity .usage {
-    color: #f2f5f7;
-  }
-  .actions .pill {
-    color: #f2f5f7;
-  }
-  .actions .pill:last-child {
-    background: #f2f5f7;
-    color: #151b20;
-  }
-  .signInCard input:not([type="checkbox"]),
-  .content label input:not([type="checkbox"]),
-  .content label textarea,
-  .content > input:not([type="checkbox"]),
-  textarea,
-  #shortname {
-    background: var(--frost);
-    color: var(--ink);
-  }
-  .lineupPicker {
-    --lineup-paper: #151b20;
-    --lineup-ink: #f2f5f7;
-    --lineup-muted: #a7b2bc;
-    --lineup-line: #3a4753;
-    --lineup-frost: #202830;
-  }
-  .lineupDot.selected {
-    background: #2f3a45;
-  }
-  .lineupChoice:not(.selected) .lineupChoiceArt {
-    opacity: 1;
-    filter: none;
-  }
+:root[data-scheme="dark"] {
+  --tinybot-paper: #151b20;
+  --tinybot-frost: #202830;
+  --tinybot-ink: #f2f5f7;
+  --tinybot-tiny-grey: #94a1ad;
+  --tinybot-line: #33404a;
+  --secondary: #a7b2bc;
+  --ink: var(--tinybot-ink);
+  --paper: var(--tinybot-paper);
+  --frost: var(--tinybot-frost);
+  --line: var(--tinybot-line);
+  --tiny-grey: var(--tinybot-tiny-grey);
+  --tint: color-mix(in srgb, var(--accent) 20%, var(--paper));
+  /* Dark chat bubbles keep a solid elevated slate instead of inverting to
+   * the light --ink text colour. */
+  --chat-bot-surface: #26323C;
+  --chat-bot-text: #F2F5F7;
+  --chat-bot-muted: #D0D5DB;
+  --chat-bot-quote: #E1E5E9;
+  --chat-bot-code-surface: #49535B;
+  --chat-bot-code-block-surface: #3F4C56;
+  --chat-bot-rule: #55626C;
+  --chat-user-surface: #202830;
+  --chat-user-text: #F2F5F7;
+  color: var(--ink);
+  background: #0f1418;
+}
+
+html:where([data-scheme="dark"]),
+:where([data-scheme="dark"]) body {
+  background-color: #0f1418;
+  color: var(--ink);
+}
+
+:where([data-scheme="dark"]) .signInPage {
+  background: #0f1418;
+}
+
+:where([data-scheme="dark"]) .signInCard,
+:where([data-scheme="dark"]) .appModal,
+:where([data-scheme="dark"]) main {
+  background: var(--paper);
+  color: var(--ink);
+}
+
+:where([data-scheme="dark"]) .signInCard,
+:where([data-scheme="dark"]) .appModal {
+  border-color: var(--line);
+}
+
+:where([data-scheme="dark"]) .modalOverlay {
+  background: rgb(3 6 8 / 0.68);
+}
+
+:where([data-scheme="dark"]) .row {
+  background: var(--paper);
+  border-color: var(--line);
+}
+
+:where([data-scheme="dark"]) .item,
+:where([data-scheme="dark"]) .notice,
+:where([data-scheme="dark"]) .badge,
+:where([data-scheme="dark"]) .pill,
+:where([data-scheme="dark"]) #composer {
+  background: var(--frost);
+  color: var(--ink);
+}
+
+:where([data-scheme="dark"]) .moreComputers {
+  background: var(--paper);
+  border-color: var(--line);
+  color: var(--secondary);
+}
+
+:where([data-scheme="dark"]) .saved button,
+:where([data-scheme="dark"]) .links button {
+  background: var(--paper);
+  color: var(--ink);
+}
+
+:where([data-scheme="dark"]) .approvalState.approved,
+:where([data-scheme="dark"]) .approvalExpand {
+  color: var(--accent-bright, var(--accent));
+}
+
+:where([data-scheme="dark"]) .offlineNotice,
+:where([data-scheme="dark"]) .usageNotice {
+  background: #3a2f16;
+  color: #ffe6a6;
+}
+
+:where([data-scheme="dark"]) .usageNotice button {
+  background: var(--paper);
+  color: var(--ink);
+}
+
+:where([data-scheme="dark"]) nav button {
+  background: var(--paper);
+  color: var(--secondary);
+}
+
+:where([data-scheme="dark"]) .active,
+:where([data-scheme="dark"]) button.active:hover {
+  background: var(--ink);
+  color: #151b20;
+}
+
+:where([data-scheme="dark"]) .botRunStatus {
+  background: color-mix(in srgb, var(--bot-accent, var(--accent)) 24%, var(--paper));
+  color: var(--ink);
+}
+
+:where([data-scheme="dark"]) .botRunStatus.waiting {
+  background: var(--ink);
+  color: #151b20;
+}
+
+:where([data-scheme="dark"]) .botCard.selected .botRunStatus.waiting {
+  background: #151b20;
+  color: #ffffff;
+}
+
+:where([data-scheme="dark"]) .selected .session {
+  background: color-mix(in srgb, var(--bot-accent) 52%, #ffffff);
+  color: #1d2228;
+}
+
+:where([data-scheme="dark"]) .selected .session[aria-current="true"] {
+  background: #ffffff;
+  color: #1d2228;
+}
+
+:where([data-scheme="dark"]) .selected .computerIcon {
+  background: color-mix(in srgb, var(--bot-accent) 24%, #ffffff);
+  color: #1d2228;
+}
+
+:where([data-scheme="dark"]) .selected .computerIcon:hover {
+  background: #ffffff;
+}
+
+:where([data-scheme="dark"]) .sessionWaiting,
+:where([data-scheme="dark"]) .sessionRunStatus {
+  background: var(--paper);
+  color: var(--ink);
+}
+
+:where([data-scheme="dark"]) .selected .session .sessionWaiting,
+:where([data-scheme="dark"]) .selected .session .sessionRunStatus {
+  background: var(--paper);
+  color: var(--ink);
+}
+
+:where([data-scheme="dark"]) .activity {
+  background: #0b1014;
+  color: #f2f5f7;
+}
+
+:where([data-scheme="dark"]) .activity .usage {
+  color: #f2f5f7;
+}
+
+:where([data-scheme="dark"]) .actions .pill {
+  color: #f2f5f7;
+}
+
+:where([data-scheme="dark"]) .actions .pill:last-child {
+  background: #f2f5f7;
+  color: #151b20;
+}
+
+:where([data-scheme="dark"]) .signInCard input:not([type="checkbox"]),
+:where([data-scheme="dark"]) .content label input:not([type="checkbox"]),
+:where([data-scheme="dark"]) .content label textarea,
+:where([data-scheme="dark"]) .content > input:not([type="checkbox"]),
+:where([data-scheme="dark"]) textarea,
+:where([data-scheme="dark"]) #shortname {
+  background: var(--frost);
+  color: var(--ink);
+}
+
+:where([data-scheme="dark"]) .lineupPicker {
+  --lineup-paper: #151b20;
+  --lineup-ink: #f2f5f7;
+  --lineup-muted: #a7b2bc;
+  --lineup-line: #3a4753;
+  --lineup-frost: #202830;
+}
+
+:where([data-scheme="dark"]) .lineupDot.selected {
+  background: #2f3a45;
+}
+
+:where([data-scheme="dark"]) .lineupChoice:not(.selected) .lineupChoiceArt {
+  opacity: 1;
+  filter: none;
 }
 
 /* Keep the lineup modal compact enough to show the full cast and submit row. */
@@ -4939,6 +4951,16 @@ ol.mdList {
   overflow: auto;
   padding: 20px 22px 26px;
   background: var(--paper);
+}
+.settingsPaneTitle {
+  margin: 0 0 10px;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.6px;
+  color: var(--ink);
+}
+.settingsPaneTitle + p {
+  margin-top: 0;
 }
 @media (max-width: 760px) {
   .settingsPanelModal {
@@ -6092,30 +6114,28 @@ ol.mdList {
   --mint-surface: #e7faee;
   --mint-surface-ink: #0a5c27;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --mh-dot: #4c5863;
-    --mint-surface: #173825;
-    --mint-surface-ink: #7fe3a5;
-  }
-  /* Active chat chip takes the bot accent in dark; ink would be near-white. */
-  .mh-session-chip.is-active {
-    background: var(--bot-accent);
-    color: var(--on-accent);
-  }
-  .mh-dot.is-active {
-    box-shadow: 0 0 0 1.5px #ffffff4d;
-  }
-  .mobileChatHeader {
-    background: var(--frost);
-  }
-  .mh-expand {
-    background: var(--paper);
-  }
-  .mh-chev {
-    background: #26323c;
-    color: var(--ink);
-  }
+:root[data-scheme="dark"] {
+  --mh-dot: #4c5863;
+  --mint-surface: #173825;
+  --mint-surface-ink: #7fe3a5;
+}
+/* Active chat chip takes the bot accent in dark; ink would be near-white. */
+:where([data-scheme="dark"]) .mh-session-chip.is-active {
+  background: var(--bot-accent);
+  color: var(--on-accent);
+}
+:where([data-scheme="dark"]) .mh-dot.is-active {
+  box-shadow: 0 0 0 1.5px #ffffff4d;
+}
+:where([data-scheme="dark"]) .mobileChatHeader {
+  background: var(--frost);
+}
+:where([data-scheme="dark"]) .mh-expand {
+  background: var(--paper);
+}
+:where([data-scheme="dark"]) .mh-chev {
+  background: #26323c;
+  color: var(--ink);
 }
 
 /* ------------------------------------------------------------------
@@ -6384,10 +6404,8 @@ ol.mdList {
 .machineStatus[data-status="connected"] .machineStatusDot {
   background: var(--tinybots-green-deep);
 }
-@media (prefers-color-scheme: dark) {
-  .machineStatus[data-status="connected"] .machineStatusDot {
-    background: var(--tinybots-green-bright);
-  }
+:where([data-scheme="dark"]) .machineStatus[data-status="connected"] .machineStatusDot {
+  background: var(--tinybots-green-bright);
 }
 .machineStatus[data-status="unknown"] .machineStatusDot {
   background: transparent;

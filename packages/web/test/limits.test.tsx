@@ -80,7 +80,7 @@ describe("per-bot limits and retry state", () => {
         name: "Run limits",
       }),
     );
-    const sheet = dialog("Sunny");
+    const sheet = dialog("Bots");
     expect(within(sheet).getByText(/250,000 tokens and \$2 per routine run/)).toBeTruthy();
 
     const turns = within(sheet).getByLabelText("Turn limit") as HTMLInputElement;

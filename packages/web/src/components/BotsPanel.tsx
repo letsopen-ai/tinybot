@@ -136,13 +136,6 @@ export function BotsPanel({
   return (
     <div className="botsPanel">
       <div className="botsRail">
-        <div className="botsRailHead">
-          <ChromeIcon name="bots" size={32} />
-          <div>
-            <div className="kicker">tinybots Hub</div>
-            <h3>Bots</h3>
-          </div>
-        </div>
         <div className="botsRailScroll">
           <button
             type="button"
@@ -171,7 +164,10 @@ export function BotsPanel({
         {expanded ? (
           <BotPage bot={expanded} page={activePage} />
         ) : view === "shared" ? (
-          <SharedMemoryScreen />
+          <>
+            <h3 className="settingsPaneTitle">Shared memory</h3>
+            <SharedMemoryScreen />
+          </>
         ) : (
           <BotsOverview />
         )}

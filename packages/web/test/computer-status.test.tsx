@@ -111,7 +111,7 @@ async function openLive(server: FakeLiveServer) {
 
 async function openComputers(store: AppStore): Promise<HTMLElement> {
   act(() => store.openAppSettings("computers"));
-  const sheet = await screen.findByRole("dialog", { name: "Computers" });
+  const sheet = await screen.findByRole("dialog", { name: "App settings" });
   return sheet;
 }
 

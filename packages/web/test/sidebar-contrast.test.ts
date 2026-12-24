@@ -36,7 +36,7 @@ const css = readFileSync(resolvePath(import.meta.dirname, "../src/index.css"), "
 const tokenCss = readFileSync(resolvePath(import.meta.dirname, "../src/styles/tokens.css"), "utf8");
 const light = tokens(/:root\s*\{([\s\S]*?)\}/.exec(tokenCss)?.[1] ?? "");
 const darkOverrides = tokens(
-  /:root\s*\{([^}]*--tinybot-paper[^}]*)\}/.exec(css)?.[1] ?? "",
+  /:root\[data-scheme="dark"\]\s*\{([^}]*--tinybot-paper[^}]*)\}/.exec(css)?.[1] ?? "",
 );
 const dark = { ...light, ...darkOverrides };
 

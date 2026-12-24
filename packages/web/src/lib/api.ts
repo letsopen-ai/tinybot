@@ -255,6 +255,7 @@ export type AppSettingsPage =
   | "computers"
   | "security"
   | "notifications"
+  | "appearance"
   | "usage"
   | "export";
 

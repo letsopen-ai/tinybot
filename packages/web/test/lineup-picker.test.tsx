@@ -310,7 +310,7 @@ describe("LineupBotPicker", () => {
     expect(edgeRule).not.toMatch(/rgb\(|stroke-width:\s*[2-9]/);
     expect(indexCss).not.toMatch(/spotBeamEdgeShadow/);
     // Both light and dark schemes keep the beam edges and full-colour lineup.
-    expect(indexCss).toMatch(/prefers-color-scheme: dark/);
+    expect(indexCss).toMatch(/:where\(\[data-scheme="dark"\]\) \.lineupPicker/);
     expect(indexCss).not.toMatch(/lineupChoiceGlow/);
   });
 });

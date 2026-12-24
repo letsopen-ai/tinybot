@@ -1,6 +1,7 @@
 import { type CSSProperties, useEffect } from "react";
 import { AppStoreContext, useAppState, useAppStore } from "@/lib/AppContext";
 import { createAppStore, getActiveBot, getActiveSession, type AppStore } from "@/lib/store";
+import { useAppearanceSync } from "@/lib/appearance";
 import { darkSurfaceAccent, getBotTheme, lightSurfaceAccent, onAccentForTheme } from "@/lib/theme";
 import { Header } from "@/components/Header";
 import { MobileChatHeader } from "@/components/MobileChatHeader";
@@ -162,6 +163,7 @@ function AppGate() {
 }
 
 export function App({ store }: { store?: AppStore } = {}) {
+  useAppearanceSync();
   const appStore = store ?? getDefaultStore();
   return (
     <AppStoreContext.Provider value={appStore}>
