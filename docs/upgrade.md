@@ -346,6 +346,10 @@ installer. An ad-hoc rebuild may need **Accessibility** and **Screen Recording**
 granted again. Local settings, the audit log and the pairing key stay on the
 Mac.
 
+Once 0.2.1 or later has saved `settings.toml`, 0.2.0 cannot read it (it rejects
+the new agent switches) and turns every permission group off until you remove
+the `antigravity`, `opencode` and `pi` lines.
+
 An older Mac app may not understand newer features on the Hub, and a much older
 app may need to be unpaired and paired again. If you also roll the Worker back,
 the database stays at the newer schema as described above.
