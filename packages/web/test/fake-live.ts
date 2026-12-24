@@ -1404,6 +1404,24 @@ export class FakeLiveServer implements LiveTransport {
     return { machine: { ...machine } };
   }
 
+  /** Set to make the next update request fail like the Hub would. */
+  updateRefusal: string | null = null;
+
+  async updateMachine(machineId: string, version: string): Promise<{ machine: ApiMachine }> {
+    this.record("updateMachine", machineId, version);
+    this.requireAuth();
+    const machine = this.machines.find((item) => item.id === machineId);
+    if (!machine?.update) throw new LiveApiError(404, "machine_not_found", "machine not found");
+    if (this.updateRefusal) {
+      throw new LiveApiError(409, "release_changed", this.updateRefusal);
+    }
+    machine.update = {
+      ...machine.update,
+      job: { phase: "requested", version, progress: null, error: null, updatedAt: Date.now() },
+    };
+    return { machine: { ...machine } };
+  }
+
   async deleteMachine(machineId: string): Promise<{ ok: true }> {
     this.record("deleteMachine", machineId);
     this.requireAuth();

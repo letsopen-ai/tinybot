@@ -16,6 +16,8 @@ export interface Env {
   BOOTSTRAP_CODE_HASH?: string;
   PUBLIC_HOST?: string;
   HUB_ID?: string;
+  /** Local development and tests only: another release manifest, or "off". */
+  UPDATE_FEED_URL?: string;
   /** Optional: only used to list AI Gateway names via the Cloudflare API. */
   CLOUDFLARE_ACCOUNT_ID?: string;
   /** Optional secret: only sent to api.cloudflare.com for gateway listing. */
@@ -37,6 +39,7 @@ declare global {
       BOOTSTRAP_CODE_HASH?: string;
       PUBLIC_HOST?: string;
       HUB_ID?: string;
+      UPDATE_FEED_URL?: string;
       CLOUDFLARE_ACCOUNT_ID?: string;
       CLOUDFLARE_API_TOKEN?: string;
       AI_GATEWAY_ID?: string;

@@ -90,7 +90,6 @@ export function createApp(options = {}) {
   let updateView = null;
   let updateSignature = "";
   let updateBusy = false;
-  let updateToastKey = "";
 
   function runWindowAction(command) {
     try {
@@ -971,6 +970,8 @@ export function createApp(options = {}) {
       case "installing":
       case "restarting":
         return "Updating…";
+      case "waiting":
+        return "Waiting for bot work…";
       case "up_to_date":
         return "Up to date";
       case "error":
@@ -987,7 +988,7 @@ export function createApp(options = {}) {
     const button = $("checkUpdatesBtn");
     if (label) setText(label, updateStatusLabel(updateView));
     if (button) {
-      const active = updateView && ["checking", "downloading", "installing", "restarting"].includes(updateView.status);
+      const active = updateView && ["checking", "downloading", "waiting", "installing", "restarting"].includes(updateView.status);
       button.disabled = busy || updateBusy || Boolean(active);
     }
   }
@@ -1006,8 +1007,11 @@ export function createApp(options = {}) {
     }
     const status = view.status;
     let mode = "closed";
-    if (status === "available") mode = "available";
-    else if (status === "downloading" || status === "installing") mode = "progress";
+    if (status === "available") mode = view.from_web ? "progress" : "available";
+    else if (["downloading", "waiting", "installing"].includes(status)) mode = "progress";
+    else if (status === "checking" && view.from_web) mode = "progress";
+    // Stays until dismissed: a check from the menu bar must visibly answer.
+    else if (status === "up_to_date" && view.manual) mode = "current";
     else if (status === "restarting") mode = "restarting";
     else if (status === "error") mode = "error";
     else if (status === "unsupported" && view.manual) mode = "info";
@@ -1028,10 +1032,10 @@ export function createApp(options = {}) {
     const ok = $("updateOkBtn");
 
     const showProgress = mode === "progress";
-    const showButtons = mode === "available" || mode === "error" || mode === "info";
+    const showButtons = ["available", "error", "info", "current"].includes(mode);
     const showLater = mode === "available";
     const showInstall = mode === "available";
-    const showOk = mode === "error" || mode === "info";
+    const showOk = ["error", "info", "current"].includes(mode);
 
     if (mode === "available") {
       setText(title, "Update available");
@@ -1043,11 +1047,18 @@ export function createApp(options = {}) {
       error.textContent = "";
     } else if (mode === "progress") {
       setText(title, "Updating tinybots");
+      const name = version ? `tinybots ${version}` : "the update";
+      const step =
+        status === "installing"
+          ? `Installing ${name}…`
+          : status === "waiting"
+            ? "Waiting for bot work to finish before installing…"
+            : status === "downloading"
+              ? `Downloading ${name}…`
+              : "Checking for the update…";
       setText(
         message,
-        status === "installing"
-          ? `Installing tinybots ${version}…`
-          : `Downloading tinybots ${version}…`
+        view.from_web ? `Started from the tinybots web app. ${step}` : step
       );
       error.hidden = true;
       error.textContent = "";
@@ -1057,6 +1068,11 @@ export function createApp(options = {}) {
         message,
         view.message || `tinybots ${version} is installed. Restarting now.`
       );
+      error.hidden = true;
+      error.textContent = "";
+    } else if (mode === "current") {
+      setText(title, "No update needed");
+      setText(message, view.message || `tinybots ${view.current_version} is up to date.`);
       error.hidden = true;
       error.textContent = "";
     } else if (mode === "error") {
@@ -1094,18 +1110,9 @@ export function createApp(options = {}) {
       renderUpdateSettings();
       return;
     }
-    const previousStatus = updateSignature ? JSON.parse(updateSignature).status : "";
     updateSignature = signature;
     renderUpdateSettings();
     renderUpdateDialog(view);
-    if (view.status === "up_to_date" && (options.announce || previousStatus !== "up_to_date")) {
-      const key = `${view.current_version}:${view.message || ""}`;
-      if (options.announce || key !== updateToastKey) {
-        updateToastKey = key;
-        showStatusMessage(view.message || `tinybots ${view.current_version} is up to date.`);
-      }
-    }
-    if (view.status !== "up_to_date") updateToastKey = "";
   }
 
   async function loadUpdateState() {
@@ -1604,7 +1611,7 @@ export function createApp(options = {}) {
     $("updateDialog").addEventListener("cancel", (event) => {
       event.preventDefault();
       const status = updateView && updateView.status;
-      if (["downloading", "installing", "restarting"].includes(status)) return;
+      if (["checking", "downloading", "waiting", "installing", "restarting"].includes(status)) return;
       void dismissUpdate();
     });
 

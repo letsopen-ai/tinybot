@@ -178,6 +178,8 @@ export interface AppActions {
   loadMachines(): void | Promise<void>;
   renameMachine(machineId: string, name: string): string | null | Promise<string | null>;
   removeMachine(machineId: string): boolean | Promise<boolean>;
+  /** Ask a computer to update to the version the owner confirmed. Returns an error. */
+  updateMachine(machineId: string, version: string): Promise<string | null>;
   loadMemories(botId?: string): void;
   addMemory(input: {
     text: string;
@@ -1513,6 +1515,10 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
 
     removeMachine() {
       return false;
+    },
+
+    updateMachine() {
+      return Promise.resolve("Updates are available for paired computers only.");
     },
 
     loadMemories() {

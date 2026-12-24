@@ -26,6 +26,7 @@ pub mod picker;
 pub mod policy;
 pub mod provider_log;
 pub mod proxy;
+pub mod remote_update;
 pub mod screen;
 pub mod selfcheck;
 pub mod service;

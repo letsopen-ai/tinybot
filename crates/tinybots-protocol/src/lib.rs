@@ -1,4 +1,5 @@
-//! Thin-envelope 10-frame protocol types defined by design v7 §6.4.
+//! Thin-envelope protocol types: the 10 frames of design v7 §6.4 plus four
+//! for owner-started remote updates.
 //!
 //! Wire-level compatibility with `@tinybots/protocol` is verified by round-trip
 //! unit tests against `packages/protocol/test-vectors/frames.json`.
@@ -9,11 +10,12 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-/// The 10 allowed thin-envelope frame types (design v7 §6.4).
+/// The allowed thin-envelope frame types (design v7 §6.4 and remote updates).
 ///
 /// Explicitly excludes settings mutation, local rule edits, resume-from-pause,
-/// telemetry toggles, and package installation frames.
-pub const FRAME_TYPES: [&str; 10] = [
+/// telemetry toggles, and package installation frames. `update` only says
+/// "update now"; it carries no address, key or package.
+pub const FRAME_TYPES: [&str; 14] = [
     "hello",
     "challenge",
     "auth",
@@ -24,6 +26,10 @@ pub const FRAME_TYPES: [&str; 10] = [
     "result",
     "cancel",
     "revoked",
+    "hub_features",
+    "update",
+    "update_info",
+    "update_status",
 ];
 
 #[derive(Debug)]
@@ -152,6 +158,45 @@ pub struct McpJsonRpcResponse {
     pub extra: BTreeMap<String, Value>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdatePhase {
+    Waiting,
+    Downloading,
+    Installing,
+    Restarting,
+    UpToDate,
+    Failed,
+}
+
+impl UpdatePhase {
+    /// Still running: another request joins this one instead of starting again.
+    pub const fn is_active(self) -> bool {
+        !matches!(self, Self::UpToDate | Self::Failed)
+    }
+}
+
+/// One web-started update as the app reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateJob {
+    pub id: String,
+    pub phase: UpdatePhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateUnsupportedReason {
+    Deb,
+    UnsupportedPlatform,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Frame {
@@ -208,6 +253,29 @@ pub enum Frame {
     },
     Revoked {
         m: String,
+    },
+    HubFeatures {
+        remote_update: bool,
+    },
+    Update {
+        m: String,
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
+    },
+    UpdateInfo {
+        m: String,
+        remote: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<UpdateUnsupportedReason>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job: Option<UpdateJob>,
+    },
+    UpdateStatus {
+        m: String,
+        job: UpdateJob,
     },
 }
 
@@ -326,6 +394,24 @@ impl Frame {
             Self::Revoked { m } => {
                 require_non_empty("m", m)?;
             }
+            Self::HubFeatures { .. } => {}
+            Self::Update { m, id, version } => {
+                require_non_empty("m", m)?;
+                require_non_empty("id", id)?;
+                if let Some(version) = version {
+                    require_non_empty("version", version)?;
+                }
+            }
+            Self::UpdateInfo { m, job, .. } => {
+                require_non_empty("m", m)?;
+                if let Some(job) = job {
+                    require_non_empty("job.id", &job.id)?;
+                }
+            }
+            Self::UpdateStatus { m, job } => {
+                require_non_empty("m", m)?;
+                require_non_empty("job.id", &job.id)?;
+            }
         }
         Ok(())
     }
@@ -342,6 +428,10 @@ impl Frame {
             Self::Result { .. } => "result",
             Self::Cancel { .. } => "cancel",
             Self::Revoked { .. } => "revoked",
+            Self::HubFeatures { .. } => "hub_features",
+            Self::Update { .. } => "update",
+            Self::UpdateInfo { .. } => "update_info",
+            Self::UpdateStatus { .. } => "update_status",
         }
     }
 
@@ -352,10 +442,15 @@ impl Frame {
             | Self::Call { m, .. }
             | Self::Result { m, .. }
             | Self::Cancel { m, .. }
-            | Self::Revoked { m } => Some(m),
-            Self::Challenge { .. } | Self::Auth { .. } | Self::Ping { .. } | Self::Pong { .. } => {
-                None
-            }
+            | Self::Revoked { m }
+            | Self::Update { m, .. }
+            | Self::UpdateInfo { m, .. }
+            | Self::UpdateStatus { m, .. } => Some(m),
+            Self::Challenge { .. }
+            | Self::Auth { .. }
+            | Self::Ping { .. }
+            | Self::Pong { .. }
+            | Self::HubFeatures { .. } => None,
         }
     }
 
@@ -375,6 +470,8 @@ impl Frame {
                 | Self::Ping { .. }
                 | Self::Pong { .. }
                 | Self::Result { .. }
+                | Self::UpdateInfo { .. }
+                | Self::UpdateStatus { .. }
         )
     }
 
@@ -387,6 +484,8 @@ impl Frame {
                 | Self::Call { .. }
                 | Self::Cancel { .. }
                 | Self::Revoked { .. }
+                | Self::HubFeatures { .. }
+                | Self::Update { .. }
         )
     }
 }

@@ -17,6 +17,7 @@ import type {
   ApiUsageNotice,
   ApiUsageSummary,
   ApiComputerMode,
+  ApiMachineUpdate,
   McpSetupProviderId,
 } from "@tinybots/protocol";
 import type { BotThemeToken } from "./theme";
@@ -64,6 +65,9 @@ export interface Machine {
   botAccess: string[] | null;
   notes: MachineNote[];
   state?: "pending" | "active" | "revoked";
+  /** The tinybots version the computer last reported. */
+  version?: string | null;
+  update?: ApiMachineUpdate;
 }
 
 export interface Bot {

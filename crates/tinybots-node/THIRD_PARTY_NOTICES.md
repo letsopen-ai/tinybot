@@ -14,7 +14,7 @@ tinybots is licensed under the MIT License. The macOS desktop package embeds the
 
 Generated from the lockfiles, installed package metadata and the committed license text store by `node scripts/notices.mjs`. Do not edit by hand.
 Target: `aarch64-apple-darwin`.
-Cargo.lock SHA-256: `52779fc1cdeb1e5fa160b55816ef40a930e784559e7a3b4d90e47ed5f1066dae`.
+Cargo.lock SHA-256: `f1f61a5eabef4f002043012df86d8d4ad7e9718c71ffd3c83de609eeb7b4eefb`.
 It lists the Rust crates reachable from `tinybots-node` for this target in `Cargo.lock`, excluding dev-only and packaging build tools. License identifiers come from `cargo metadata --offline --filter-platform`; license texts come from the installed crate sources or, where the crate ships none, from `third-party-licenses/cargo/`.
 
 - `adler2 2.0.1` — `0BSD OR MIT OR Apache-2.0`

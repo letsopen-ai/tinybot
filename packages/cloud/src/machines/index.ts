@@ -6,6 +6,7 @@ import {
   type MachinePairRequest,
   type MachinePairResponse,
   type MachineRenameRequest,
+  type MachineUpdateRequest,
   type PairingCodeResponse,
   type Platform,
 } from "@tinybots/protocol";
@@ -29,6 +30,7 @@ const PAIRING_CODES_PATH = "/api/machines/pairing-codes";
 const MACHINES_PATH = "/api/machines";
 const NODE_WS_PATH = "/ws/node";
 const MACHINE_PATH_PATTERN = /^\/api\/machines\/([^/]+)$/;
+const MACHINE_UPDATE_PATTERN = /^\/api\/machines\/([^/]+)\/update$/;
 
 // Compatibility window: codes issued by the previous six-digit release can
 // still be redeemed until they expire (10-minute TTL). New codes are always
@@ -220,6 +222,7 @@ async function handleCreatePairingCode(env: Env): Promise<Response> {
 
 async function handleListMachines(env: Env): Promise<Response> {
   const hub = getHub(env);
+  await hub.refreshRelease();
   const machines = await hub.listMachineInfo();
   return json({ machines: machines.map(toApiMachine) });
 }
@@ -256,6 +259,31 @@ async function handleRemoveMachine(env: Env, machineId: string): Promise<Respons
   return json({ ok: true });
 }
 
+async function handleUpdateMachine(
+  request: Request,
+  env: Env,
+  machineId: string,
+): Promise<Response> {
+  const body = await readJsonObject(request);
+  // Only the confirmed version is read. There is deliberately no way to say
+  // where an update comes from.
+  const version = body?.version;
+  if (typeof version !== "string" || version.length === 0 || version.length > 64) {
+    return errorResponse(400, "invalid_request", "version is required");
+  }
+  const requestBody: MachineUpdateRequest = { version };
+  const hub = getHub(env);
+  const result = await hub.requestMachineUpdate(machineId, requestBody.version);
+  if (!result.ok) {
+    return errorResponse(result.status, result.code, result.error);
+  }
+  const machine = await hub.getMachineInfo(machineId);
+  if (!machine) {
+    return errorResponse(404, "machine_not_found", "machine does not exist");
+  }
+  return json({ machine: toApiMachine(machine) }, 202);
+}
+
 /**
  * Signed-in device machine API: pairing-code creation, list, rename and remove.
  * The Worker calls this only after device-cookie authentication.
@@ -285,6 +313,19 @@ export async function handleMachineApi(
     }
     if (url.pathname === MACHINES_PAIR_PATH) {
       return null;
+    }
+    const update = MACHINE_UPDATE_PATTERN.exec(url.pathname);
+    if (update) {
+      if (request.method !== "POST") {
+        return methodNotAllowed();
+      }
+      let machineId: string;
+      try {
+        machineId = decodeURIComponent(update[1]!);
+      } catch {
+        return errorResponse(400, "invalid_request", "invalid machine id");
+      }
+      return await handleUpdateMachine(request, env, machineId);
     }
     const match = MACHINE_PATH_PATTERN.exec(url.pathname);
     if (match) {

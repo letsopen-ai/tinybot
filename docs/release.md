@@ -140,7 +140,11 @@ Do not edit the generated copies by hand. Edit `tauri.conf.json`, run
 
 Releases from 0.2.0 on include automatic updates on the stable channel through
 `latest.json`. The app checks after launch and every few hours and only installs
-when the user chooses **Install and restart**. Users on 0.1.0 must install 0.2.0
+when the user chooses **Install and restart**, or when the signed-in owner
+chooses **Update and restart** for that computer in the web app. The Hub reads
+the same `latest.json` to show which computers have a newer version, so a
+published release appears there within about 30 minutes and a yanked one stops
+being offered within the same time. Users on 0.1.0 must install 0.2.0
 by hand once; see [upgrade.md](upgrade.md) for the upgrade and rollback limits.
 
 ## What the workflow does

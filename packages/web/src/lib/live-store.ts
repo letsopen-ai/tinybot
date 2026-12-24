@@ -424,6 +424,8 @@ function mapApiMachine(machine: ApiMachine, now: number): Machine {
     botAccess: machine.bots,
     notes: [],
     state: machine.state,
+    version: machine.nodeVersion,
+    ...(machine.update ? { update: machine.update } : {}),
   };
 }
 
@@ -4036,6 +4038,19 @@ export function createLiveStore(
         .catch((error) => {
           if (handleAuthError(error)) return "Signed out.";
           return error instanceof Error ? error.message : "Could not rename this computer.";
+        });
+    },
+
+    updateMachine(machineId, version) {
+      return transport
+        .updateMachine(machineId, version)
+        .then(async () => {
+          await loadMachines();
+          return null;
+        })
+        .catch(async (error: unknown) => {
+          await loadMachines();
+          return error instanceof Error ? error.message : "Could not start the update.";
         });
     },
 

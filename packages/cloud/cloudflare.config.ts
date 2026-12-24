@@ -65,6 +65,10 @@ export default defineConfig(({ mode }) => {
 							CLOUDFLARE_API_TOKEN: bindings.secret(),
 						}
 					: {}),
+				// Local end-to-end tests can point the Hub at a test release feed.
+				...(localDev && process.env.UPDATE_FEED_URL
+					? { UPDATE_FEED_URL: bindings.text(process.env.UPDATE_FEED_URL) }
+					: {}),
 				...(publicHost ? { PUBLIC_HOST: bindings.text(publicHost) } : {}),
 				// Optional text variable: declared only when set in the deploy env.
 				...(cloudflareAccountId

@@ -7,7 +7,10 @@ import {
   type CallFrame,
   type CancelFrame,
   type ChallengeFrame,
+  type ApiMachineUpdate,
   type Frame,
+  type HubFeaturesFrame,
+  type UpdateFrame,
   type MachineCallInput,
   type MachineCallResult,
   type MachineCancelResult,
@@ -28,6 +31,8 @@ import {
   type PairingRedeemInput,
   type PairingRedeemResult,
 } from "./machines/pairing";
+import { DEFAULT_UPDATE_FEED_URL, ReleaseFeed, type FeedFetcher } from "./machines/release-feed";
+import { RemoteUpdateStore, isActiveUpdatePhase } from "./machines/remote-update";
 import {
   RunTokenError,
   RunTokenService,
@@ -206,7 +211,12 @@ export interface RpcMachineInfo {
   lastSeen: number | null;
   createdAt: number;
   updatedAt: number;
+  update: ApiMachineUpdate;
 }
+
+export type RequestMachineUpdateResult =
+  | { ok: true }
+  | { ok: false; status: number; code: string; error: string };
 
 /**
  * Singleton Hub Durable Object (v7 §3, addendum 2026-12-16).
@@ -223,6 +233,8 @@ export class HubDO extends DurableObject<Env> {
   private readonly connectors: ConnectorService;
   private readonly push: PushService;
   private readonly runTokens: RunTokenService;
+  private readonly updates: RemoteUpdateStore;
+  private readonly releases: ReleaseFeed;
   private testNowOverride: number | null = null;
   private failNextApprovalReads = 0;
   private appRetryBaseMs = 200;
@@ -271,8 +283,20 @@ export class HubDO extends DurableObject<Env> {
       now: () => this.now(),
     });
     this.runTokens = new RunTokenService({ sql: ctx.storage.sql });
+    this.updates = new RemoteUpdateStore(ctx.storage.sql, () => this.now());
+    this.releases = new ReleaseFeed(
+      ctx.storage,
+      () => {
+        const configured = env.UPDATE_FEED_URL?.trim();
+        if (configured === "off") return null;
+        return configured || DEFAULT_UPDATE_FEED_URL;
+      },
+      () => this.now(),
+      (task) => ctx.waitUntil(task),
+    );
     ctx.blockConcurrencyWhile(async () => {
       this.schemaInfo = initializeSchema(ctx.storage.sql, { transactionSync });
+      await this.releases.load();
       this.store.purgeDeletedMemories(this.now() - MEMORY_RETENTION_MS);
       this.store.purgeRoutineHistory(this.now() - MEMORY_RETENTION_MS);
       this.pruneMachineCalls();
@@ -306,6 +330,7 @@ export class HubDO extends DurableObject<Env> {
     await this.chatGptDevice.alarm();
     this.expireUnauthenticatedNodeSockets();
     this.expireStaleNodeSockets();
+    this.expireMachineUpdates();
     this.pruneMachineCalls();
     await this.refreshAlarm();
   }
@@ -461,9 +486,16 @@ export class HubDO extends DurableObject<Env> {
     const presenceAt = this.nextNodePresenceDeadline();
     const machineAt = this.nextMachineCallDeadline();
     const cleanupAt = this.nextCleanupDeadline();
-    const candidates = [routineAt, chatGptAt, handshakeAt, presenceAt, machineAt, cleanupAt].filter(
-      (value): value is number => value !== null,
-    );
+    const updateAt = this.updates.nextDeadline();
+    const candidates = [
+      routineAt,
+      chatGptAt,
+      handshakeAt,
+      presenceAt,
+      machineAt,
+      cleanupAt,
+      updateAt,
+    ].filter((value): value is number => value !== null);
     if (candidates.length === 0) {
       await this.ctx.storage.deleteAlarm();
       return;
@@ -2179,7 +2211,102 @@ export class HubDO extends DurableObject<Env> {
       lastSeen: presence.lastSeen,
       createdAt: machine.createdAt,
       updatedAt: machine.updatedAt,
+      update: this.updates.view(machine, this.releases.peek()),
     };
+  }
+
+  private expireMachineUpdates(): void {
+    if (this.updates.expire().length > 0) this.broadcastMachinesChanged();
+  }
+
+  private broadcastMachinesChanged(): void {
+    this.broadcastAppEvent({ type: "machines.changed", at: this.now() });
+  }
+
+  setReleaseFetcherForTests(fetcher: FeedFetcher): void {
+    this.releases.fetcher = fetcher;
+  }
+
+  /**
+   * Refresh the cached newest release if it is stale. Only the signed-in web
+   * API calls this; bot and broker reads use the cached value.
+   */
+  async refreshRelease(): Promise<void> {
+    this.expireMachineUpdates();
+    await this.releases.current();
+  }
+
+  /**
+   * Ask a computer to update. Reachable only from the signed-in web API: no bot
+   * tool, run token or MCP route calls this. The frame says "update now" and
+   * names the version the person saw; the app takes everything else from its
+   * built-in signed feed.
+   */
+  async requestMachineUpdate(
+    machineId: string,
+    version: string,
+  ): Promise<RequestMachineUpdateResult> {
+    const refuse = (status: number, code: string, error: string): RequestMachineUpdateResult => ({
+      ok: false,
+      status,
+      code,
+      error,
+    });
+    const release = await this.releases.current();
+    // No await from here on, so two requests cannot both start an update.
+    this.expireMachineUpdates();
+    const machine = this.store.getMachine(machineId);
+    if (!machine || machine.state !== "active") {
+      return refuse(404, "machine_not_found", "computer does not exist");
+    }
+    const row = this.updates.get(machineId);
+    if (row && isActiveUpdatePhase(row.phase)) return { ok: true };
+    const socket = this.findOnlineSocket(machineId);
+    if (!socket) {
+      return refuse(409, "machine_offline", "This computer is offline.");
+    }
+    if (row?.remote !== true) {
+      return refuse(
+        409,
+        "remote_update_unsupported",
+        "This computer cannot be updated from the web.",
+      );
+    }
+    if (!release) {
+      return refuse(503, "release_unknown", "Could not check for a newer version. Try again later.");
+    }
+    if (release.version !== version) {
+      return refuse(
+        409,
+        "release_changed",
+        `The newest version is now ${release.version}. Check it and try again.`,
+      );
+    }
+    const current = this.updates.view(machine, release);
+    if (!current.available || !machine.nodeVersion) {
+      return refuse(409, "up_to_date", "There is no newer version for this computer.");
+    }
+    const requestId = `upd_${crypto.randomUUID()}`;
+    this.updates.start({
+      machineId,
+      requestId,
+      connectionId: socket.att.connectionId,
+      version: release.version,
+      fromVersion: machine.nodeVersion,
+    });
+    const frame: UpdateFrame = { t: "update", m: machineId, id: requestId, version: release.version };
+    try {
+      socket.ws.send(serializeFrame(frame));
+    } catch {
+      this.updates.job(machineId, {
+        id: requestId,
+        phase: "failed",
+        error: "Could not reach this computer.",
+      });
+    }
+    this.broadcastMachinesChanged();
+    await this.refreshAlarm();
+    return { ok: true };
   }
 
   async listMachineInfo(): Promise<RpcMachineInfo[]> {
@@ -3364,13 +3491,20 @@ export class HubDO extends DurableObject<Env> {
         machineId: machine.id,
         hubId: att.hubId,
       });
+      const nodeVersion = att.nodeVersion ?? current.nodeVersion;
       this.store.updateMachineRuntime(machine.id, {
         platform: att.platform ?? current.platform,
-        nodeVersion: att.nodeVersion ?? current.nodeVersion,
+        nodeVersion,
         lastSeen: now,
       });
+      this.updates.connected(machine.id, nodeVersion, current.nodeVersion);
+      // Older apps ignore this frame; newer ones answer with `update_info`.
+      const features: HubFeaturesFrame = { t: "hub_features", remote_update: true };
+      ws.send(serializeFrame(features));
       if (!wasOnline) {
         this.queueMachineStatus(machine.id, { online: true, lastSeen: now });
+      } else if (nodeVersion !== current.nodeVersion) {
+        this.broadcastMachinesChanged();
       }
       await this.refreshAlarm();
       return;
@@ -3479,6 +3613,24 @@ export class HubDO extends DurableObject<Env> {
           this.notifyAsyncResult(row.bot_id, frame.id);
         }
         void this.refreshAlarm().catch(() => undefined);
+        return;
+      }
+      case "update_info": {
+        this.updates.info(
+          boundMachineId,
+          updatedAtt.connectionId,
+          this.store.getMachine(boundMachineId)?.nodeVersion ?? null,
+          frame,
+        );
+        this.broadcastMachinesChanged();
+        await this.refreshAlarm();
+        return;
+      }
+      case "update_status": {
+        if (this.updates.job(boundMachineId, frame.job)) {
+          this.broadcastMachinesChanged();
+          await this.refreshAlarm();
+        }
         return;
       }
       case "hello":

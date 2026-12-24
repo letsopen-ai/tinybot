@@ -70,7 +70,9 @@ pub fn validate_authenticated_inbound(
         | Frame::Pong { .. }
         | Frame::Call { .. }
         | Frame::Cancel { .. }
-        | Frame::Revoked { .. } => Ok(()),
+        | Frame::Revoked { .. }
+        | Frame::HubFeatures { .. }
+        | Frame::Update { .. } => Ok(()),
         other => Err(GateRejection::UnexpectedFrame {
             frame_type: other.frame_type(),
         }),

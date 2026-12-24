@@ -20,8 +20,10 @@ use tinybots_node::permissions::engine::{EngineOptions, PermissionEngine};
 use tinybots_node::permissions::settings::{Settings, write_settings_atomic};
 use tinybots_node::policy::{Decision, LocalPolicy, ToolSnapshot};
 use tinybots_node::proxy::ProxyMode;
+use tinybots_node::remote_update::{Capability, UpdateLink};
 use tinybots_protocol::{
     Frame, McpJsonRpcResponse, Origin, Platform, ResultStatus, ToolDescriptor, ToolKind,
+    UpdatePhase,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
@@ -2273,4 +2275,148 @@ async fn a_failing_notifier_never_stops_or_delays_the_call() {
     server.await.expect("server");
     assert_eq!(executor.calls(), 1);
     handle.shutdown().await;
+}
+
+// ---- web-started updates ----
+
+fn update_link() -> Arc<UpdateLink> {
+    let link = Arc::new(UpdateLink::default());
+    link.set_capability(Capability::for_platform("macos", "aarch64", true));
+    link
+}
+
+struct UpdateNode {
+    handle: NodeHandle,
+    ws: WebSocketStream<TcpStream>,
+    executor: Arc<TestExecutor>,
+    _dir: tempfile::TempDir,
+}
+
+async fn connect_update_node(link: &Arc<UpdateLink>) -> UpdateNode {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+    let port = listener.local_addr().expect("addr").port();
+    let identity = NodeIdentity::generate();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let executor = Arc::new(TestExecutor::default());
+    let link = Arc::clone(link);
+    let handle = spawn_test_node(
+        "m_self",
+        format!("ws://127.0.0.1:{port}"),
+        identity.clone(),
+        TestPolicy::new(vec![click_tool()], 2),
+        executor.clone(),
+        Arc::new(MemoryKeyStore::new()),
+        thread_audit(&dir),
+        |config| config.update = Some(link),
+    );
+    let (ws, _) = accept_and_handshake(&listener, "m_self", "hub_main", &identity, "n1").await;
+    UpdateNode {
+        handle,
+        ws,
+        executor,
+        _dir: dir,
+    }
+}
+
+async fn expect_frame(node: &mut UpdateNode) -> Frame {
+    next_frame(&mut node.ws, Duration::from_secs(2), true)
+        .await
+        .expect("a frame")
+}
+
+#[tokio::test]
+async fn an_older_hub_never_receives_update_frames() {
+    let link = update_link();
+    let mut requests = link.take_requests().expect("requests");
+    let mut node = connect_update_node(&link).await;
+
+    // No `hub_features`: nothing about updates is sent, and an `update` that
+    // arrives anyway is ignored.
+    send_frame(
+        &mut node.ws,
+        &Frame::Update {
+            m: "m_self".into(),
+            id: "upd_1".into(),
+            version: None,
+        },
+    )
+    .await;
+    link.set_capability(Capability::for_platform("macos", "aarch64", true));
+    assert_eq!(
+        next_frame(&mut node.ws, Duration::from_millis(200), true).await,
+        None
+    );
+    assert!(requests.try_recv().is_err());
+    node.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_newer_hub_gets_the_capability_request_progress_and_refused_work() {
+    let link = update_link();
+    let mut requests = link.take_requests().expect("requests");
+    let mut node = connect_update_node(&link).await;
+
+    send_frame(
+        &mut node.ws,
+        &Frame::HubFeatures {
+            remote_update: true,
+        },
+    )
+    .await;
+    assert!(matches!(
+        expect_frame(&mut node).await,
+        Frame::UpdateInfo { remote: true, job: None, ref target, .. }
+            if target.as_deref() == Some("darwin-aarch64")
+    ));
+
+    send_frame(
+        &mut node.ws,
+        &Frame::Update {
+            m: "m_self".into(),
+            id: "upd_1".into(),
+            version: Some("9.0.0".into()),
+        },
+    )
+    .await;
+    let request = tokio::time::timeout(Duration::from_secs(2), requests.recv())
+        .await
+        .expect("request in time")
+        .expect("request");
+    assert_eq!(request.version.as_deref(), Some("9.0.0"));
+    assert!(matches!(
+        expect_frame(&mut node).await,
+        Frame::UpdateStatus { job, .. } if job.id == "upd_1" && job.phase == UpdatePhase::Downloading
+    ));
+
+    let closed = link
+        .gate
+        .close_if_idle(Duration::ZERO)
+        .expect("nothing is running");
+    send_frame(
+        &mut node.ws,
+        &call_frame("m_self", "run:late", "click", json!({})),
+    )
+    .await;
+    assert!(matches!(
+        expect_frame(&mut node).await,
+        Frame::Result { status: ResultStatus::Busy, error: Some(ref error), .. }
+            if error.contains("installing an update")
+    ));
+    assert_eq!(node.executor.calls.load(Ordering::SeqCst), 0);
+
+    // A failed install reopens the door.
+    drop(closed);
+    send_frame(
+        &mut node.ws,
+        &call_frame("m_self", "run:after", "click", json!({})),
+    )
+    .await;
+    assert!(matches!(
+        expect_frame(&mut node).await,
+        Frame::Result {
+            status: ResultStatus::Ok,
+            ..
+        }
+    ));
+    node.handle.shutdown().await;
 }

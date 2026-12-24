@@ -18,6 +18,7 @@ import { MachineStatus, MascotMoment, Stamp, UsageMarks } from "../BotBits";
 import { Icon } from "../Icon";
 import { buildPairingLink, formatPairingCode } from "@tinybots/protocol";
 import { CopyButton } from "../CopyButton";
+import { MachineUpdateLine, MachineUpdateSection } from "../MachineUpdate";
 
 export function BotsSheetBody() {
   const state = useAppState();
@@ -126,6 +127,7 @@ export function ConnectionsScreen({ forBotId }: { forBotId?: string }) {
                     <MachineStatus machine={machine} />
                     <span className="computerOs">{machine.os}</span>
                   </small>
+                  <MachineUpdateLine machine={machine} />
                   <UsageMarks machineId={machine.id} />
                 </span>
               </button>
@@ -254,6 +256,7 @@ export function MachineDetailScreen({ machineId }: { machineId: string }) {
         </span>
       </div>
       <UsageMarks machineId={machine.id} />
+      <MachineUpdateSection machine={machine} />
       {!live ? (
         allowed ? (
           <button
