@@ -4,8 +4,10 @@ import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import { createModelRuntime } from "../src/models/connections";
 import {
   classifyProviderError,
+  parseUpstreamErrorBody,
   providerFailureText,
   safeProviderErrorCode,
+  safeProviderErrorParam,
   safeProviderRequestId,
   type ProviderErrorEvent,
 } from "../src/models/provider-errors";
@@ -58,6 +60,89 @@ describe("provider error safety", () => {
     expect(safeProviderRequestId("x".repeat(129))).toBeNull();
   });
 
+  it("validates upstream error params against a strict allowlist of known fields", () => {
+    expect(safeProviderErrorParam("reasoning.effort")).toBe("reasoning.effort");
+    expect(safeProviderErrorParam("  Text.Verbosity ")).toBe("text.verbosity");
+    expect(safeProviderErrorParam("max_output_tokens")).toBe("max_output_tokens");
+    expect(safeProviderErrorParam("reasoning.summary")).toBe("reasoning.summary");
+    expect(safeProviderErrorParam("prompt_cache_key")).toBe("prompt_cache_key");
+    expect(safeProviderErrorParam("tools")).toBe("tools");
+    expect(safeProviderErrorParam("input")).toBe("input");
+    expect(safeProviderErrorParam("messages")).toBe("messages");
+    expect(safeProviderErrorParam("bad param / secret")).toBeNull();
+    expect(safeProviderErrorParam("sk_live_secret123")).toBeNull();
+    expect(safeProviderErrorParam("unknown_field")).toBeNull();
+    expect(safeProviderErrorParam("reasoning.effort; drop table")).toBeNull();
+    expect(safeProviderErrorParam("__proto__")).toBeNull();
+    expect(safeProviderErrorParam("constructor")).toBeNull();
+    expect(safeProviderErrorParam("")).toBeNull();
+    expect(safeProviderErrorParam(123)).toBeNull();
+    expect(safeProviderErrorParam(null)).toBeNull();
+
+    expect(
+      parseUpstreamErrorBody(
+        JSON.stringify({ error: { code: "unsupported_value", param: "reasoning.effort" } }),
+      ),
+    ).toEqual({ code: "unsupported_value", param: "reasoning.effort" });
+    expect(
+      parseUpstreamErrorBody(JSON.stringify({ code: "invalid_request", param: "text.verbosity" })),
+    ).toEqual({ code: "invalid_request", param: "text.verbosity" });
+    expect(
+      parseUpstreamErrorBody(JSON.stringify({ detail: { code: "bad_param", param: "temperature" } })),
+    ).toEqual({ code: "bad_param", param: "temperature" });
+    expect(
+      parseUpstreamErrorBody(
+        JSON.stringify({
+          error: {
+            code: "unsupported_value",
+            param: "user_secret_token",
+            message: "Unsupported value for param: reasoning.effort",
+          },
+        }),
+      ),
+    ).toEqual({ code: "unsupported_value", param: null });
+  });
+
+  it("records allowlisted upstream error param without exposing it to users", async () => {
+    const checked = await customChecked();
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+    const events: ProviderErrorEvent[] = [];
+    const fetchImpl = (async () =>
+      Response.json(
+        {
+          error: {
+            code: "unsupported_value",
+            param: "reasoning.effort",
+            message: "Unsupported value: 'none' is not supported with this model.",
+          },
+        },
+        { status: 400, headers: { "content-type": "application/json" } },
+      )) as typeof fetch;
+    const runtime = createModelRuntime(
+      checked.connection,
+      { CUSTOM_API_KEY: "test-key" },
+      { onProviderError: (event) => events.push(event) },
+    );
+    const model = runtime.models.getModel("custom", "test-model")!;
+    const result = await runtime.models
+      .streamSimple(
+        model,
+        { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
+        { fetch: fetchImpl },
+      )
+      .result();
+    expect(result.stopReason).toBe("error");
+    expect(events).toHaveLength(1);
+    expect(events[0]?.code).toBe("unsupported_value");
+    expect(events[0]?.param).toBe("reasoning.effort");
+    expect(events[0]?.reason).toBe("request_rejected");
+    const copy = providerFailureText("", events[0]);
+    expect(copy).toBe("The custom endpoint rejected the request (400).");
+    expect(copy).not.toContain("reasoning.effort");
+    expect(copy).not.toContain("unsupported_value");
+  });
+
   it("never writes upstream text, secrets or prompts anywhere in provider events", async () => {
     const checked = await customChecked();
     expect(checked.ok).toBe(true);
@@ -107,6 +192,7 @@ describe("provider error safety", () => {
               `https://user:${urlPass}@example.test?token=querysecret`,
             ].join(" "),
             code: "Bad Code / spaces",
+            param: "bad param / querysecret",
           },
         }),
         {
@@ -167,10 +253,11 @@ describe("provider error safety", () => {
     const event = events[0]!;
     expect(event.status).toBe(400);
     expect(event.code).toBeNull();
+    expect(event.param).toBeNull();
     expect(event.requestId).toBeNull();
     expect(event.reason).toBe("auth");
     const serialized = JSON.stringify(events);
-    for (const leaked of [...leakedText, "Bad Code / spaces"]) {
+    for (const leaked of [...leakedText, "Bad Code / spaces", "bad param / querysecret"]) {
       expect(serialized).not.toContain(leaked);
     }
     // The original upstream text stays inside the run so pi can classify it.
@@ -351,6 +438,7 @@ describe("provider error safety", () => {
         model: "gpt-6.2-sol",
         status: 401,
         code: null,
+        param: null,
         reason: "refresh_expired",
         requestId: null,
       }),
@@ -361,6 +449,7 @@ describe("provider error safety", () => {
         model: "test-model",
         status: null,
         code: null,
+        param: null,
         reason: "network",
         requestId: null,
       }),
@@ -371,6 +460,7 @@ describe("provider error safety", () => {
         model: "test-model",
         status: null,
         code: null,
+        param: null,
         reason: "timeout",
         requestId: null,
       }),

@@ -44,6 +44,7 @@ type Scenario =
       status: number;
       body?: string;
       code?: string;
+      param?: string;
       requestId?: string;
     };
 
@@ -128,6 +129,7 @@ const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise
           message: scenario.body ?? "unauthorized",
           type: "invalid_request_error",
           ...(scenario.code ? { code: scenario.code } : {}),
+          ...(scenario.param ? { param: scenario.param } : {}),
         },
       },
       {
@@ -495,6 +497,7 @@ describe("custom OpenAI-compatible connection", () => {
       status: 400,
       body: `Bad Request: rejected sk-secret123 for prompt "${prompt}"`,
       code: "invalid_request_error",
+      param: "reasoning.effort",
       requestId: "req_400_test",
     };
     const logged: unknown[] = [];
@@ -525,9 +528,11 @@ describe("custom OpenAI-compatible connection", () => {
       expect(parsed.model).toBe("bot-model");
       expect(parsed.status).toBe(400);
       expect(parsed.code).toBe("invalid_request_error");
+      expect(parsed.param).toBe("reasoning.effort");
       expect(parsed.requestId).toBe("req_400_test");
       expect(parsed.reason).toBe("request_rejected");
       expect(parsed.message).toBeUndefined();
+      expect(outcome).not.toContain("reasoning.effort");
       expect(JSON.stringify(parsed)).not.toContain("Bad Request");
       expect(JSON.stringify(parsed)).not.toContain("sk-secret123");
       expect(JSON.stringify(parsed)).not.toContain("医疗预约");
@@ -738,6 +743,7 @@ describe("custom OpenAI-compatible connection", () => {
       status: 400,
       body: "Bad request",
       code: "Bad Code / with spaces",
+      param: "bad param / secret",
       requestId: "bad request id",
     };
     const logged: unknown[] = [];
@@ -759,7 +765,9 @@ describe("custom OpenAI-compatible connection", () => {
       expect(parsed).toBeDefined();
       if (!parsed) return;
       expect(parsed.code).toBeNull();
+      expect(parsed.param).toBeNull();
       expect(parsed.requestId).toBeNull();
+      expect(JSON.stringify(parsed)).not.toContain("bad param / secret");
     } finally {
       errorSpy.mockRestore();
     }

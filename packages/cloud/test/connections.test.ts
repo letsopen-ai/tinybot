@@ -371,6 +371,133 @@ describe("model connections", () => {
   });
 
 
+  it("omits reasoning.effort none for gpt-6.2-sol and sibling off:null models and preserves Codex connection settings", async () => {
+    const accessToken = jwtFor("acct_1");
+    const secret: ChatGptSecret = {
+      accessToken,
+      refreshToken: TEST_REFRESH,
+      expiresAt: NOW + 3_600_000,
+      accountId: "acct_1",
+    };
+    const ciphertext = await encryptChatGptSecret(secret, MASTER);
+    const offNullModels = [
+      { id: "gpt-6.2-sol", contextWindow: 500_000, maxTokens: 128_000 },
+      { id: "gpt-6-astra", contextWindow: 272_000, maxTokens: 128_000 },
+      { id: "gpt-6.1-sol", contextWindow: 500_000, maxTokens: 128_000 },
+      { id: "gpt-6.2-astra", contextWindow: 272_000, maxTokens: 128_000 },
+      { id: "gpt-6.3-astra", contextWindow: 272_000, maxTokens: 128_000 },
+    ];
+    for (const spec of offNullModels) {
+      const connection = record(
+        "chatgpt_legacy",
+        { modelId: spec.id, accountId: "acct_1", expiresAt: secret.expiresAt },
+        { hasSecret: true, status: "connected" },
+      );
+      const checked = await checkConnection(
+        connection,
+        { CONNECTOR_MASTER_KEY: MASTER },
+        ciphertext,
+        { testMode: false, now: NOW },
+      );
+      expect(checked.ok).toBe(true);
+      if (!checked.ok) return;
+      const runtime = createModelRuntime(checked.connection, { CONNECTOR_MASTER_KEY: MASTER });
+      const model = runtime.models.getModel("chatgpt-legacy", spec.id)!;
+      expect(model.provider).toBe("chatgpt-legacy");
+      expect(model.baseUrl).toBe("https://chatgpt.com/backend-api");
+      expect(model.headers).toMatchObject({
+        version: "0.178.0",
+        originator: "codex_cli_rs",
+        "user-agent": USER_AGENT,
+      });
+      expect(model.contextWindow).toBe(spec.contextWindow);
+      expect(model.maxTokens).toBe(spec.maxTokens);
+      expect((model as { thinkingLevelMap?: Record<string, unknown> }).thinkingLevelMap?.off).toBeNull();
+      expect((model as { compat?: Record<string, unknown> }).compat).toMatchObject({
+        supportsOpenAIGrammarTools: true,
+        supportsAdditionalTools: true,
+        supportsToolSearch: true,
+        supportsMidConvoSystemMessages: true,
+        supportsMidConvoEffort: true,
+      });
+      let captured: { body: Record<string, unknown>; headers: Headers } | null = null;
+      const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        const raw = await request.text();
+        captured = {
+          body: JSON.parse(raw) as Record<string, unknown>,
+          headers: request.headers,
+        };
+        return sseSuccessResponse("OK");
+      }) as typeof fetch;
+      const result = await runtime.models
+        .streamSimple(
+          model,
+          { messages: [{ role: "user", content: "Hello", timestamp: Date.now() }] },
+          { fetch: fetchImpl, transport: "sse" },
+        )
+        .result();
+      expect(result.stopReason).toBe("stop");
+      expect(captured).not.toBeNull();
+      expect(captured!.body.model).toBe(spec.id);
+      expect(captured!.body.reasoning).toBeUndefined();
+      expect(captured!.headers.get("authorization")).toBe(`Bearer ${accessToken}`);
+      expect(captured!.headers.get("chatgpt-account-id")).toBe("acct_1");
+    }
+  });
+
+  it("falls back to openAICompatibleModel defaults for unknown and prototype-named chatgpt-legacy slugs", async () => {
+    const accessToken = jwtFor("acct_1");
+    const secret: ChatGptSecret = {
+      accessToken,
+      refreshToken: TEST_REFRESH,
+      expiresAt: NOW + 3_600_000,
+      accountId: "acct_1",
+    };
+    const ciphertext = await encryptChatGptSecret(secret, MASTER);
+    for (const slug of ["gpt-9.9-unknown", "toString"]) {
+      const connection = record(
+        "chatgpt_legacy",
+        { modelId: slug, accountId: "acct_1", expiresAt: secret.expiresAt },
+        { hasSecret: true, status: "connected" },
+      );
+      const checked = await checkConnection(
+        connection,
+        { CONNECTOR_MASTER_KEY: MASTER },
+        ciphertext,
+        { testMode: false, now: NOW },
+      );
+      expect(checked.ok).toBe(true);
+      if (!checked.ok) return;
+      const runtime = createModelRuntime(checked.connection, { CONNECTOR_MASTER_KEY: MASTER });
+      const model = runtime.models.getModel("chatgpt-legacy", slug)!;
+      expect(model.provider).toBe("chatgpt-legacy");
+      expect(model.baseUrl).toBe("https://chatgpt.com/backend-api");
+      expect(model.contextWindow).toBe(272_000);
+      expect(model.maxTokens).toBe(32_000);
+      expect((model as { thinkingLevelMap?: unknown }).thinkingLevelMap).toBeUndefined();
+      expect((model as { compat?: unknown }).compat).toBeUndefined();
+      let capturedBody: Record<string, unknown> | null = null;
+      const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        capturedBody = JSON.parse(await request.text()) as Record<string, unknown>;
+        return sseSuccessResponse("OK");
+      }) as typeof fetch;
+      const result = await runtime.models
+        .streamSimple(
+          model,
+          { messages: [{ role: "user", content: "Hello", timestamp: Date.now() }] },
+          { fetch: fetchImpl, transport: "sse" },
+        )
+        .result();
+      expect(result.stopReason).toBe("stop");
+      expect(capturedBody).not.toBeNull();
+      expect(capturedBody!.model).toBe(slug);
+      // Unknown slugs still inherit openAICompatibleModel's reasoning: true with no thinkingLevelMap.
+      expect(capturedBody!.reasoning).toEqual({ effort: "none", summary: "auto" });
+    }
+  });
+
   it("confirms raw Codex SSE still compresses requests so the decode fix is exercised", async () => {
     let captured: { encoding: string | null; bytes: Uint8Array } | null = null;
     const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {

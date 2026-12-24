@@ -120,6 +120,7 @@ import {
 import {
   providerFailureText,
   safeProviderErrorCode,
+  safeProviderErrorParam,
   safeProviderErrorReason,
   safeProviderIdentifier,
   safeProviderRequestId,
@@ -1961,6 +1962,7 @@ export class BotDO extends DurableObject<Env> {
       model: safeProviderIdentifier(event.model),
       status,
       code: safeProviderErrorCode(event.code),
+      param: safeProviderErrorParam(event.param),
       reason: safeProviderErrorReason(event.reason),
       requestId: safeProviderRequestId(event.requestId),
     };
@@ -1975,6 +1977,7 @@ export class BotDO extends DurableObject<Env> {
       model: details.model,
       status: details.status,
       code: details.code,
+      param: details.param,
       reason: details.reason,
       requestId: details.requestId,
       connectionKind: event.connectionKind
