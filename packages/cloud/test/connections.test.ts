@@ -15,6 +15,7 @@ import { decryptSecret, encryptSecret } from "../src/models/crypto";
 import { providerFailureText } from "../src/models/provider-errors";
 import { buildSystemPrompt } from "../src/bot/system-prompt";
 import { parseReplyText, REPLY_ACTION, RESERVED_AUTHORITY_LABELS, validateReplyPayload } from "@tinybots/protocol";
+import { hubStub } from "./helpers";
 
 const NOW = 1_800_000_000_000;
 const TEST_ACCESS = ["test", "access"].join("-");
@@ -678,6 +679,462 @@ describe("model connections", () => {
     expect(events[0]?.status).toBe(401);
     expect(JSON.stringify(events)).not.toContain(TEST_REFRESH);
     expect(JSON.stringify(events)).not.toContain("next_refresh");
+  });
+
+  it("does not refresh or expire on a Cloudflare-mitigated HTML 403 from ChatGPT", async () => {
+    const accessToken = jwtFor("acct_1");
+    const secret: ChatGptSecret = {
+      accessToken,
+      refreshToken: TEST_REFRESH,
+      expiresAt: NOW + 3_600_000,
+      accountId: "acct_1",
+    };
+    const ciphertext = await encryptChatGptSecret(secret, MASTER);
+    const connection = record(
+      "chatgpt_legacy",
+      { modelId: "gpt-6.2-sol", accountId: "acct_1", expiresAt: secret.expiresAt },
+      { hasSecret: true, status: "connected" },
+    );
+    const checked = await checkConnection(
+      connection,
+      { CONNECTOR_MASTER_KEY: MASTER },
+      ciphertext,
+      { now: NOW },
+    );
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+    const memory = memoryConnectionStore(connection, ciphertext);
+    const events: Array<Record<string, unknown>> = [];
+    let refreshCalls = 0;
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.url === "https://auth.openai.com/oauth/token") {
+        refreshCalls += 1;
+        return new Response("<html>challenge</html>", {
+          status: 403,
+          headers: { "content-type": "text/html; charset=utf-8", "cf-mitigated": "challenge" },
+        });
+      }
+      return new Response("<html>Just a moment...</html>", {
+        status: 403,
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "cf-mitigated": "challenge",
+          "cf-ray": "a6f0fcf1f84b8329-KIX",
+        },
+      });
+    }) as typeof fetch;
+    const runtime = createModelRuntime(
+      checked.connection,
+      { CONNECTOR_MASTER_KEY: MASTER },
+      {
+        store: memory.store,
+        onProviderError: (event) => events.push(event as unknown as Record<string, unknown>),
+      },
+    );
+    const model = runtime.models.getModel("chatgpt-legacy", "gpt-6.2-sol")!;
+    const result = await runtime.models
+      .streamSimple(
+        model,
+        { messages: [{ role: "user", content: "Hello", timestamp: Date.now() }] },
+        { fetch: fetchImpl, transport: "sse" },
+      )
+      .result();
+    expect(result.stopReason).toBe("error");
+    expect(refreshCalls).toBe(0);
+    expect(memory.expiredCalls).toHaveLength(0);
+    expect(memory.getRecord().status).toBe("connected");
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      status: 403,
+      code: null,
+      requestId: "a6f0fcf1f84b8329-KIX",
+      contentType: "html",
+      cfMitigated: "challenge",
+    });
+    expect(providerFailureText("", events[0] as never)).toBe(
+      "ChatGPT blocked this request temporarily. Try again.",
+    );
+  });
+
+  it("does not mark connection expired when auth refresh returns HTML/challenge or opaque 403", async () => {
+    const cases: Array<{ name: string; response: () => Response; contentType: string; cfMitigated: string | null }> = [
+      {
+        name: "cf-mitigated HTML 403",
+        response: () =>
+          new Response("<html>blocked secret</html>", {
+            status: 403,
+            headers: {
+              "content-type": "text/html",
+              "cf-mitigated": "challenge",
+              "cf-ray": "auth_cf_403-KIX",
+            },
+          }),
+        contentType: "html",
+        cfMitigated: "challenge",
+      },
+      {
+        name: "opaque JSON 403 without OAuth code",
+        response: () =>
+          Response.json(
+            { detail: "forbidden region secret" },
+            { status: 403, headers: { "x-request-id": "auth_opaque_403" } },
+          ),
+        contentType: "json",
+        cfMitigated: null,
+      },
+    ];
+    for (const testCase of cases) {
+      const accessToken = jwtFor("acct_1");
+      const secret: ChatGptSecret = {
+        accessToken,
+        refreshToken: TEST_REFRESH,
+        expiresAt: NOW + 3_600_000,
+        accountId: "acct_1",
+      };
+      const ciphertext = await encryptChatGptSecret(secret, MASTER);
+      const connection = record(
+        "chatgpt_legacy",
+        { modelId: "gpt-6.2-sol", accountId: "acct_1", expiresAt: secret.expiresAt },
+        { hasSecret: true, status: "connected" },
+      );
+      const checked = await checkConnection(
+        connection,
+        { CONNECTOR_MASTER_KEY: MASTER },
+        ciphertext,
+        { now: NOW },
+      );
+      expect(checked.ok, testCase.name).toBe(true);
+      if (!checked.ok) return;
+      const memory = memoryConnectionStore(connection, ciphertext);
+      const events: Array<Record<string, unknown>> = [];
+      const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        if (request.url === "https://auth.openai.com/oauth/token") return testCase.response();
+        return Response.json(
+          { detail: "forbidden" },
+          { status: 403, headers: { "cf-ray": "chat_403-KIX" } },
+        );
+      }) as typeof fetch;
+      const runtime = createModelRuntime(
+        checked.connection,
+        { CONNECTOR_MASTER_KEY: MASTER },
+        {
+          store: memory.store,
+          onProviderError: (event) => events.push(event as unknown as Record<string, unknown>),
+        },
+      );
+      const model = runtime.models.getModel("chatgpt-legacy", "gpt-6.2-sol")!;
+      const result = await runtime.models
+        .streamSimple(
+          model,
+          { messages: [{ role: "user", content: "Hello", timestamp: Date.now() }] },
+          { fetch: fetchImpl, transport: "sse" },
+        )
+        .result();
+      expect(result.stopReason, testCase.name).toBe("error");
+      expect(memory.expiredCalls, testCase.name).toHaveLength(0);
+      expect(memory.getRecord().status, testCase.name).toBe("connected");
+      expect(events, testCase.name).toHaveLength(2);
+      expect(events[1], testCase.name).toMatchObject({
+        reason: "refresh_failed",
+        status: 403,
+        code: null,
+        contentType: testCase.contentType,
+        cfMitigated: testCase.cfMitigated,
+      });
+      expect(events[1]?.requestId, testCase.name).not.toBe("chat_403-KIX");
+      expect(JSON.stringify(events), testCase.name).not.toContain("secret");
+    }
+  });
+
+  it("logs real auth status, code, and request id when refresh fails with RFC 6749 invalid_grant", async () => {
+    const accessToken = jwtFor("acct_1");
+    const secret: ChatGptSecret = {
+      accessToken,
+      refreshToken: TEST_REFRESH,
+      expiresAt: NOW + 3_600_000,
+      accountId: "acct_1",
+    };
+    const ciphertext = await encryptChatGptSecret(secret, MASTER);
+    const connection = record(
+      "chatgpt_legacy",
+      { modelId: "gpt-6.2-sol", accountId: "acct_1", expiresAt: secret.expiresAt },
+      { hasSecret: true, status: "connected" },
+    );
+    const checked = await checkConnection(
+      connection,
+      { CONNECTOR_MASTER_KEY: MASTER },
+      ciphertext,
+      { now: NOW },
+    );
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+    const memory = memoryConnectionStore(connection, ciphertext);
+    const events: Array<Record<string, unknown>> = [];
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.url === "https://auth.openai.com/oauth/token") {
+        return Response.json(
+          { error: "invalid_grant", error_description: "refresh_secret_desc" },
+          { status: 400, headers: { "x-request-id": "req_auth_400" } },
+        );
+      }
+      return Response.json(
+        { detail: "forbidden" },
+        { status: 403, headers: { "cf-ray": "req_chat_403-KIX" } },
+      );
+    }) as typeof fetch;
+    const runtime = createModelRuntime(
+      checked.connection,
+      { CONNECTOR_MASTER_KEY: MASTER },
+      {
+        store: memory.store,
+        onProviderError: (event) => events.push(event as unknown as Record<string, unknown>),
+      },
+    );
+    const model = runtime.models.getModel("chatgpt-legacy", "gpt-6.2-sol")!;
+    const result = await runtime.models
+      .streamSimple(
+        model,
+        { messages: [{ role: "user", content: "Hello", timestamp: Date.now() }] },
+        { fetch: fetchImpl, transport: "sse" },
+      )
+      .result();
+    expect(result.stopReason).toBe("error");
+    expect(memory.expiredCalls).toHaveLength(1);
+    expect(memory.getRecord().status).toBe("expired");
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatchObject({
+      reason: "auth",
+      status: 403,
+      requestId: "req_chat_403-KIX",
+      contentType: "json",
+      cfMitigated: null,
+    });
+    expect(events[1]).toMatchObject({
+      reason: "refresh_expired",
+      status: 400,
+      code: "invalid_grant",
+      requestId: "req_auth_400",
+      contentType: "json",
+      cfMitigated: null,
+    });
+    expect(JSON.stringify(events)).not.toContain("refresh_secret_desc");
+  });
+
+  it("adopts a concurrently rotated secret after refresh_token_reused instead of failing expired", async () => {
+    const oldAccessToken = jwtFor("acct_1");
+    const newAccessToken = jwtFor("acct_2");
+    const secret: ChatGptSecret = {
+      accessToken: oldAccessToken,
+      refreshToken: TEST_REFRESH,
+      expiresAt: NOW + 3_600_000,
+      accountId: "acct_1",
+    };
+    const ciphertext = await encryptChatGptSecret(secret, MASTER);
+    const rotatedCiphertext = await encryptChatGptSecret(
+      {
+        accessToken: newAccessToken,
+        refreshToken: "rotated_refresh_winner",
+        expiresAt: NOW + 7_200_000,
+        accountId: "acct_2",
+      },
+      MASTER,
+    );
+    const connection = record(
+      "chatgpt_legacy",
+      { modelId: "gpt-6.2-sol", accountId: "acct_1", expiresAt: secret.expiresAt },
+      { hasSecret: true, status: "connected" },
+    );
+    const checked = await checkConnection(
+      connection,
+      { CONNECTOR_MASTER_KEY: MASTER },
+      ciphertext,
+      { now: NOW },
+    );
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+    const memory = memoryConnectionStore(connection, ciphertext);
+    const authHeaders: string[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.url === "https://auth.openai.com/oauth/token") {
+        // Another DO finished rotating while our refresh was in flight.
+        await memory.store.refreshModelConnectionSecretIfCurrent({
+          id: "chatgpt_legacy",
+          kind: "chatgpt_legacy",
+          expectedSecret: ciphertext,
+          encryptedSecret: rotatedCiphertext,
+          accountId: "acct_2",
+          expiresAt: NOW + 7_200_000,
+        });
+        return Response.json({ error: "refresh_token_reused" }, { status: 400 });
+      }
+      authHeaders.push(request.headers.get("authorization") ?? "");
+      if (authHeaders.length === 1) {
+        return Response.json({ error: { code: "unauthorized" } }, { status: 401 });
+      }
+      return sseSuccessResponse("OK");
+    }) as typeof fetch;
+    const runtime = createModelRuntime(
+      checked.connection,
+      { CONNECTOR_MASTER_KEY: MASTER },
+      { store: memory.store },
+    );
+    const model = runtime.models.getModel("chatgpt-legacy", "gpt-6.2-sol")!;
+    const result = await runtime.models
+      .streamSimple(
+        model,
+        { messages: [{ role: "user", content: "Hello", timestamp: Date.now() }] },
+        { fetch: fetchImpl, transport: "sse" },
+      )
+      .result();
+    expect(result.stopReason).toBe("stop");
+    expect(authHeaders).toEqual([`Bearer ${oldAccessToken}`, `Bearer ${newAccessToken}`]);
+    expect(memory.getRecord().status).toBe("connected");
+  });
+
+  it("recovers to connected in HubDO when loser expires before winner saves a rotated secret", async () => {
+    const hub = hubStub("hub-chatgpt-expiry-before-save");
+    const oldAccessToken = jwtFor("acct_1");
+    const newAccessToken = jwtFor("acct_2");
+    const newRefreshToken = "rotated_refresh_after_expiry";
+    const initialSecret: ChatGptSecret = {
+      accessToken: oldAccessToken,
+      refreshToken: TEST_REFRESH,
+      expiresAt: NOW + 3_600_000,
+      accountId: "acct_1",
+    };
+    const initialCiphertext = await encryptChatGptSecret(initialSecret, MASTER);
+    await hub.upsertModelConnection({
+      id: "chatgpt_legacy",
+      kind: "chatgpt_legacy",
+      label: "ChatGPT (Codex)",
+      configJson: JSON.stringify({
+        modelId: "gpt-6.2-sol",
+        accountId: "acct_1",
+        expiresAt: initialSecret.expiresAt,
+      }),
+      encryptedSecret: initialCiphertext,
+      status: "connected",
+    });
+    const storedRecord = await hub.getModelConnection("chatgpt_legacy");
+    expect(storedRecord).not.toBeNull();
+    const checked = await checkConnection(
+      storedRecord,
+      { CONNECTOR_MASTER_KEY: MASTER },
+      initialCiphertext,
+      { now: NOW },
+    );
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+
+    let releaseWinnerSave!: () => void;
+    const winnerSaveGate = new Promise<void>((resolve) => {
+      releaseWinnerSave = resolve;
+    });
+    let markLoserExpiredDone!: () => void;
+    const loserExpiredDone = new Promise<void>((resolve) => {
+      markLoserExpiredDone = resolve;
+    });
+    const loserOutcome: { record: ModelConnectionRecord | null } = { record: null };
+    const winnerOutcome: { record: ModelConnectionRecord | null } = { record: null };
+
+    const winnerStore: ChatGptConnectionStore = {
+      getModelConnection: (id) => hub.getModelConnection(id),
+      getModelConnectionSecret: (id) => hub.getModelConnectionSecret(id),
+      markModelConnectionExpiredIfSecretCurrent: (input) =>
+        hub.markModelConnectionExpiredIfSecretCurrent(input),
+      refreshModelConnectionSecretIfCurrent: async (input) => {
+        await winnerSaveGate;
+        winnerOutcome.record = await hub.refreshModelConnectionSecretIfCurrent(input);
+        return winnerOutcome.record;
+      },
+    };
+    const loserStore: ChatGptConnectionStore = {
+      getModelConnection: (id) => hub.getModelConnection(id),
+      getModelConnectionSecret: (id) => hub.getModelConnectionSecret(id),
+      refreshModelConnectionSecretIfCurrent: (input) =>
+        hub.refreshModelConnectionSecretIfCurrent(input),
+      markModelConnectionExpiredIfSecretCurrent: async (input) => {
+        loserOutcome.record = await hub.markModelConnectionExpiredIfSecretCurrent(input);
+        markLoserExpiredDone();
+        return loserOutcome.record;
+      },
+    };
+
+    const winnerRuntime = createModelRuntime(
+      checked.connection,
+      { CONNECTOR_MASTER_KEY: MASTER },
+      { store: winnerStore },
+    );
+    const loserRuntime = createModelRuntime(
+      checked.connection,
+      { CONNECTOR_MASTER_KEY: MASTER },
+      { store: loserStore },
+    );
+    const model = winnerRuntime.models.getModel("chatgpt-legacy", "gpt-6.2-sol")!;
+
+    let winnerHits = 0;
+    const winnerFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.url === "https://auth.openai.com/oauth/token") {
+        return Response.json({
+          access_token: newAccessToken,
+          refresh_token: newRefreshToken,
+          id_token: jwtFor("acct_2"),
+          expires_in: 3600,
+        });
+      }
+      winnerHits += 1;
+      if (winnerHits === 1) {
+        return Response.json({ error: { code: "unauthorized" } }, { status: 401 });
+      }
+      return sseSuccessResponse("OK");
+    }) as typeof fetch;
+
+    const loserFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.url === "https://auth.openai.com/oauth/token") {
+        return Response.json({ error: "refresh_token_reused" }, { status: 400 });
+      }
+      return Response.json({ error: { code: "unauthorized" } }, { status: 401 });
+    }) as typeof fetch;
+
+    const winnerPromise = winnerRuntime.models
+      .streamSimple(
+        model,
+        { messages: [{ role: "user", content: "Hello", timestamp: Date.now() }] },
+        { fetch: winnerFetch, transport: "sse" },
+      )
+      .result();
+    const loserPromise = loserRuntime.models
+      .streamSimple(
+        model,
+        { messages: [{ role: "user", content: "Hello", timestamp: Date.now() }] },
+        { fetch: loserFetch, transport: "sse" },
+      )
+      .result();
+
+    await loserExpiredDone;
+    expect(loserOutcome.record?.status).toBe("expired");
+    expect((await hub.getModelConnection("chatgpt_legacy"))?.status).toBe("expired");
+
+    releaseWinnerSave();
+    const [winnerResult, loserResult] = await Promise.all([winnerPromise, loserPromise]);
+    expect(winnerResult.stopReason).toBe("stop");
+    expect(loserResult.stopReason).toBe("error");
+    expect(winnerOutcome.record?.status).toBe("connected");
+
+    const finalRecord = await hub.getModelConnection("chatgpt_legacy");
+    expect(finalRecord?.status).toBe("connected");
+    const finalCipher = await hub.getModelConnectionSecret("chatgpt_legacy");
+    expect(finalCipher).not.toBeNull();
+    const finalSecret = JSON.parse(await decryptSecret(finalCipher!, MASTER)) as ChatGptSecret;
+    expect(finalSecret.accessToken).toBe(newAccessToken);
+    expect(finalSecret.refreshToken).toBe(newRefreshToken);
+    expect(finalSecret.accountId).toBe("acct_2");
   });
 
   it("maps a failed ChatGPT refresh to expiry copy rather than stale model auth", async () => {

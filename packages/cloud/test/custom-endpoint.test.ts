@@ -773,6 +773,55 @@ describe("custom OpenAI-compatible connection", () => {
     }
   });
 
+  it("preserves contentType and cfMitigated into BotDO outcome text for an edge-blocked 403", async () => {
+    const edgeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      if (request.method === "GET" && url.pathname.endsWith("/models")) {
+        return Response.json({ data: [{ id: "conn-model" }] });
+      }
+      return new Response("<html>Just a moment...</html>", {
+        status: 403,
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "cf-mitigated": "challenge",
+          "cf-ray": "edge_403-KIX",
+        },
+      });
+    }) as typeof fetch;
+    setModelFetchForTests(edgeFetch);
+    const logged: unknown[] = [];
+    const errorSpy = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      logged.push(...args);
+    });
+    try {
+      const s = await setupCustom("edge-403");
+      expect((await send(s, "Hello")).accepted).toBe(true);
+      await waitUntil(async () =>
+        (await events(s)).some((event) => event.type === "run.finished" && event.status === "failed"),
+      );
+      const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+      const outcome = history.messages[0]?.outcome?.text ?? "";
+      expect(outcome).toBe("The custom endpoint blocked this request temporarily. Try again.");
+      expect(outcome).not.toMatch(/reconnect|key/i);
+      const parsed = logged.find(
+        (entry): entry is Record<string, unknown> =>
+          typeof entry === "object" &&
+          entry !== null &&
+          (entry as Record<string, unknown>).event === "provider_error",
+      );
+      expect(parsed).toMatchObject({
+        status: 403,
+        reason: "auth",
+        requestId: "edge_403-KIX",
+        contentType: "html",
+        cfMitigated: "challenge",
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   it("shows a fallback when a spec-only reply fails to render", async () => {
     setModelFetchForTests(mockFetch);
     scenario = {

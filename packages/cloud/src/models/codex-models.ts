@@ -18,6 +18,7 @@ import {
   CHATGPT_CODEX_MODELS_URL,
   chatGptBackendHeaders,
 } from "./chatgpt-client";
+import { isEdgeBlockResponse } from "./provider-errors";
 
 const CHATGPT_CONNECTION_ID = "chatgpt_legacy";
 
@@ -381,7 +382,8 @@ export async function getCodexModelCatalog(
   let result = await requestModels();
 
   if (
-    (result.response.status === 401 || result.response.status === 403) &&
+    (result.response.status === 401 ||
+      (result.response.status === 403 && !isEdgeBlockResponse(result.response))) &&
     secret.refreshToken &&
     !refreshAttempted
   ) {

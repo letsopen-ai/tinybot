@@ -3,8 +3,8 @@
  *
  * Logs keep only allowlisted fields: provider, model, HTTP status, a strict
  * upstream error code, an allowlisted upstream error param, a strict request
- * id, and a fixed error reason category. Upstream message text is never logged
- * or shown to users.
+ * id, a fixed error reason category, a Content-Type category, and a fixed
+ * cf-mitigated flag. Upstream message text is never logged or shown to users.
  */
 
 export type ProviderErrorReason =
@@ -42,6 +42,18 @@ const PROVIDER_ERROR_REASONS: readonly ProviderErrorReason[] = [
   "unknown",
 ];
 
+export type ProviderContentType = "json" | "event_stream" | "html" | "text" | "other";
+export type ProviderCfMitigated = "challenge" | "other";
+
+const PROVIDER_CONTENT_TYPES: readonly ProviderContentType[] = [
+  "json",
+  "event_stream",
+  "html",
+  "text",
+  "other",
+];
+const PROVIDER_CF_MITIGATED_VALUES: readonly ProviderCfMitigated[] = ["challenge", "other"];
+
 export interface ProviderErrorDetails {
   /** Runtime provider id, for example chatgpt-legacy or openrouter. */
   provider: string;
@@ -56,6 +68,10 @@ export interface ProviderErrorDetails {
   reason: ProviderErrorReason;
   /** Upstream request/log correlation id, validated against a strict pattern. */
   requestId: string | null;
+  /** Fixed Content-Type category of the failing response; never raw header text. */
+  contentType?: ProviderContentType | null;
+  /** Fixed Cloudflare mitigation flag derived from cf-mitigated; never raw header text. */
+  cfMitigated?: ProviderCfMitigated | null;
 }
 
 export interface ProviderErrorEvent extends ProviderErrorDetails {
@@ -141,6 +157,49 @@ export function safeProviderErrorParam(value: unknown): string | null {
   return ALLOWED_PROVIDER_ERROR_PARAMS.has(normalized) ? normalized : null;
 }
 
+/** Validate a fixed Content-Type category before logging it. */
+export function safeProviderContentType(value: unknown): ProviderContentType | null {
+  return typeof value === "string" &&
+    (PROVIDER_CONTENT_TYPES as readonly string[]).includes(value)
+    ? (value as ProviderContentType)
+    : null;
+}
+
+/** Reduce a raw Content-Type header to a fixed safe category (never logs raw value). */
+export function classifyProviderContentType(value: unknown): ProviderContentType | null {
+  if (typeof value !== "string") return null;
+  const mediaType = value.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (!mediaType) return null;
+  if (mediaType === "application/json" || mediaType.endsWith("+json")) return "json";
+  if (mediaType === "text/event-stream") return "event_stream";
+  if (mediaType === "text/html" || mediaType === "application/xhtml+xml") return "html";
+  if (mediaType.startsWith("text/")) return "text";
+  return "other";
+}
+
+/** Validate a fixed cf-mitigated flag before logging it. */
+export function safeProviderCfMitigated(value: unknown): ProviderCfMitigated | null {
+  return typeof value === "string" &&
+    (PROVIDER_CF_MITIGATED_VALUES as readonly string[]).includes(value)
+    ? (value as ProviderCfMitigated)
+    : null;
+}
+
+/** Reduce a raw cf-mitigated header to a fixed safe flag (never logs raw value). */
+export function classifyProviderCfMitigated(value: unknown): ProviderCfMitigated | null {
+  if (typeof value !== "string") return null;
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) return null;
+  return normalized === "challenge" ? "challenge" : "other";
+}
+
+/** True when response headers show an edge/WAF block or HTML challenge page rather than a JSON API response. */
+export function isEdgeBlockResponse(response: Response): boolean {
+  if (classifyProviderCfMitigated(response.headers.get("cf-mitigated")) !== null) return true;
+  if (classifyProviderContentType(response.headers.get("content-type")) === "html") return true;
+  return false;
+}
+
 /** Normalize a correlation/request id to a strict single-token pattern. */
 export function safeProviderRequestId(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -192,6 +251,7 @@ export function parseUpstreamErrorBody(raw: string): { code: string | null; para
       const rawCode =
         nonEmptyString(err?.code) ??
         nonEmptyString(err?.type) ??
+        (typeof error === "string" ? nonEmptyString(error) : null) ??
         nonEmptyString(root.code) ??
         nonEmptyString(root.type) ??
         nonEmptyString(detail?.code);
@@ -369,6 +429,8 @@ export function providerFailureText(
   const code = safeProviderErrorCode(structured?.code ?? parsed?.code);
   const reason = structured ? safeProviderErrorReason(structured.reason) : null;
   const label = providerLabel(structured?.provider);
+  const contentType = structured ? safeProviderContentType(structured.contentType) : null;
+  const cfMitigated = structured ? safeProviderCfMitigated(structured.cfMitigated) : null;
   const hasStructured = structured !== undefined && structured !== null;
 
   if (reason === "refresh_expired") {
@@ -379,6 +441,9 @@ export function providerFailureText(
   }
   if (!hasStructured && status === null && !/^(?:provider finish_reason|the stream ended without|the model returned an empty)/i.test(rawText)) {
     return "The model could not complete the reply.";
+  }
+  if (status === 403 && (contentType === "html" || cfMitigated !== null)) {
+    return `${label} blocked this request temporarily. Try again.`;
   }
   if (
     status === 401 ||
