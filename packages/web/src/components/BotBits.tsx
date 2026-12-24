@@ -214,6 +214,28 @@ export function botStatus(bot: Bot): string {
   return bot.run.retrying ? "Retrying…" : bot.run.paused ? "Paused" : "Working";
 }
 
+/** Compact header indicator for the paired computer currently used by a run. */
+export function ActiveComputerBadge({
+  computer,
+  compact = false,
+}: {
+  computer: { id: string; name: string };
+  compact?: boolean;
+}) {
+  return (
+    <span
+      className={cn("activeComputerBadge", compact && "compact")}
+      role="status"
+      aria-live="polite"
+      aria-label={`Using ${computer.name}`}
+      title={computer.name}
+    >
+      <span className="activeComputerDot" aria-hidden="true" />
+      <span className="activeComputerName">{computer.name}</span>
+    </span>
+  );
+}
+
 /** Solid-colour text + dot status shared by every Computers surface. */
 export function MachineStatus({
   machine,

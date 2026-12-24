@@ -76,17 +76,27 @@ export function BotCard({ bot }: { bot: Bot }) {
             {waitingCount === 1 ? "Approval needed" : `${waitingCount} approvals`}
           </small>
         ) : anyRun ? (
-          <small className="botRunStatus" data-status={bot.id}>
-            {anyRetrying
-              ? "Retrying…"
-              : allPaused
-                ? runCount > 1
-                  ? `${runCount} paused`
-                  : "Paused"
+          anyRetrying || allPaused ? (
+            <small className="botRunStatus" data-status={bot.id}>
+              {anyRetrying
+                ? "Retrying…"
                 : runCount > 1
-                  ? `${runCount} working`
-                  : "Working"}
-          </small>
+                  ? `${runCount} paused`
+                  : "Paused"}
+            </small>
+          ) : (
+            <span
+              className="botRunStatus working"
+              data-status={bot.id}
+              role="status"
+              aria-label={runCount > 1 ? `${runCount} working` : "Working"}
+              title={runCount > 1 ? `${runCount} working` : "Working"}
+            >
+              <span className="workingDot" aria-hidden="true" />
+              {runCount > 1 ? <span className="workingCount">{runCount}</span> : null}
+              <span className="srOnly">{runCount > 1 ? `${runCount} working` : "Working"}</span>
+            </span>
+          )
         ) : null}
       </div>
 
@@ -95,6 +105,11 @@ export function BotCard({ bot }: { bot: Bot }) {
           const open = selected && session.id === activeSessionId;
           const waiting = sessionAwaitingApproval(session);
           const sessionRun = session.run ?? null;
+          const isWorking =
+            sessionRun !== null &&
+            !sessionRun.retrying &&
+            !sessionRun.paused &&
+            sessionRun.status !== "stopping";
           const runLabel = sessionRun
             ? sessionRun.retrying
               ? "Retrying…"
@@ -102,14 +117,14 @@ export function BotCard({ bot }: { bot: Bot }) {
                 ? "Paused"
                 : sessionRun.status === "stopping"
                   ? "Stopping…"
-                  : "Working"
+                  : ""
             : "";
           return (
             <Button
               key={session.id}
               className="session"
               aria-label={`Open ${session.title} with ${bot.name}${
-                waiting ? ", approval needed" : ""
+                waiting ? ", approval needed" : isWorking ? ", working" : ""
               }`}
               aria-current={open ? "true" : undefined}
               onPress={() => store.selectSession(session.id)}
@@ -122,6 +137,12 @@ export function BotCard({ bot }: { bot: Bot }) {
                 ) : null}
                 {waiting ? <small className="sessionWaiting">Approval needed</small> : null}
               </span>
+              {isWorking ? (
+                <span className="sessionWorkingDot" title="Working">
+                  <span className="workingDot" aria-hidden="true" />
+                  <span className="srOnly">Working</span>
+                </span>
+              ) : null}
               {routineSessions.has(session.id) ? (
                 <span className="routineMark" role="img" aria-label="Routine chat">
                   <Icon name="clock" size={14} />

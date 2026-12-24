@@ -112,6 +112,7 @@ export interface ToolDeps extends RoutineToolDeps {
     toolName: string;
     status: "started" | "finished" | "error" | "skipped_machine_offline";
     output?: string;
+    machineId?: string;
     machineName?: string;
   }): void;
   saveMemory(input: {

@@ -830,8 +830,10 @@ describe("live app: memory, model, devices and computers", () => {
       false,
     );
     expect(
-      within(botCard).getByRole("button", { name: "Open Tokyo flight with Sunny" }).textContent,
-    ).toContain("Working");
+      within(botCard).getByRole("button", { name: "Open Tokyo flight with Sunny, working" }).querySelector(
+        ".sessionWorkingDot .workingDot",
+      ),
+    ).toBeTruthy();
 
     await user.type(screen.getByLabelText("Message"), "Work in B");
     await user.click(screen.getByRole("button", { name: "Send message" }));

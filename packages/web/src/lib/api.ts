@@ -190,6 +190,8 @@ export interface TaskRun {
   status?: ApiRunStatus;
   sourceSessionTitle?: string;
   currentTool?: string;
+  activeMachineId?: string;
+  activeMachineName?: string;
 }
 
 export interface UsageMark {

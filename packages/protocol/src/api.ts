@@ -194,6 +194,10 @@ export interface ApiRun {
   streamText?: string;
   /** True while the model request is backing off between retries. */
   retrying?: boolean;
+  /** Paired computer id last actively used by this run, if any. */
+  activeMachineId?: string;
+  /** Display name of the paired computer last actively used by this run. */
+  activeMachineName?: string;
 }
 
 export interface ApiHistory {
@@ -405,6 +409,11 @@ export type ApiEvent =
       runId: string;
       toolName: string;
       status: "started" | "finished" | "error" | "skipped_machine_offline";
+      /**
+       * Present when the tool ran on a paired computer, never for remote
+       * connectors. Allows clients to distinguish computers from connectors.
+       */
+      machineId?: string;
       /**
        * Present when the tool ran on a paired computer, or the connector/server
        * name for a remote connector tool.

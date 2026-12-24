@@ -631,7 +631,7 @@ describe("live web approval card", () => {
     expect(within(botCard).queryByText("Approval needed")).toBeNull();
     expect(
       within(botCard).getByRole("button", { name: /Open Hello with Sunny/ }).getAttribute("aria-label"),
-    ).toBe("Open Hello with Sunny");
+    ).toBe("Open Hello with Sunny, working");
     expect(within(card).getByText("Allowed once")).toBeTruthy();
   });
 

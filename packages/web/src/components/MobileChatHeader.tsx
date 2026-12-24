@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useAppState, useAppStore } from "@/lib/AppContext";
+import { getActiveRunComputer } from "@/lib/selectors";
 import { getActiveBot, getActiveSession } from "@/lib/store";
 import { sortedSessionsForBot } from "@/lib/api";
 import { avatarForTheme, getBotTheme, onAccentForTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { attachDrag } from "@/lib/gestures";
+import { ActiveComputerBadge } from "./BotBits";
 import { Icon } from "./Icon";
 import { JumpToSheet } from "./JumpToSheet";
 import { BOT_TILE, MobileBotStrip } from "./MobileBotStrip";
@@ -28,6 +30,7 @@ export function MobileChatHeader() {
   const store = useAppStore();
   const bot = getActiveBot(state);
   const session = getActiveSession(state);
+  const activeComputer = getActiveRunComputer(state, session);
   const sessions = sortedSessionsForBot(state.sessions, bot.id);
   // Chip order follows recency; dots and swipe cycling need a stable order so
   // repeated swipes walk every chat instead of bouncing between two.
@@ -255,6 +258,7 @@ export function MobileChatHeader() {
               <Icon name="down" size={16} />
             </span>
           </button>
+          {activeComputer ? <ActiveComputerBadge computer={activeComputer} compact /> : null}
           <button
             type="button"
             className="mh-jump"
