@@ -40,7 +40,7 @@ function Harness({
 
 describe("LineupBotPicker", () => {
   it("shows the full six-bot lineup with exact non-overlapping slice math", () => {
-    expect(LINEUP_IMAGE).toBe("/assets/lineup-6.webp");
+    expect(LINEUP_IMAGE).toBe("/assets/lineup-6-cutout.webp");
     expect([LINEUP_WIDTH, LINEUP_HEIGHT]).toEqual([1672, 560]);
     expect(LINEUP_SLICES.map((slice) => slice.id)).toEqual([
       "mint-deep",
@@ -102,7 +102,7 @@ describe("LineupBotPicker", () => {
     // Every slice renders the same approved lineup image, cropped by its own style.
     const images = group.querySelectorAll("img");
     expect(images).toHaveLength(6);
-    for (const image of images) expect(image.getAttribute("src")).toBe("/assets/lineup-6.webp");
+    for (const image of images) expect(image.getAttribute("src")).toBe("/assets/lineup-6-cutout.webp");
     expect(screen.getByText("Pink bows, sparkles and heart")).toBeTruthy();
   });
 
@@ -173,70 +173,33 @@ describe("LineupBotPicker", () => {
     );
   });
 
-  it("keeps all six candidates full colour and draws a centred spotlight assembly for every slice", () => {
+  it("moves one shared light to the centre of the selected bot", async () => {
+    const user = userEvent.setup();
+    render(<Harness initial="mint-deep" />);
+    const group = screen.getByRole("radiogroup", { name: "Bot colour" });
+    const beam = group.querySelector(".lineupBeam");
+    expect(group.querySelectorAll(".lineupBeam")).toHaveLength(1);
+    for (const light of group.querySelectorAll(".lineupLight")) {
+      expect(light.getAttribute("aria-hidden")).toBe("true");
+    }
     for (const slice of LINEUP_SLICES) {
-      const { container, unmount } = render(<LineupBotPicker value={slice.id} onChange={() => {}} />);
-      const group = screen.getByRole("radiogroup", { name: "Bot colour" });
-      const radios = within(group).getAllByRole("radio");
-      expect(radios).toHaveLength(6);
-
-      const selected = radios.filter((radio) => radio.getAttribute("aria-checked") === "true");
-      expect(selected).toHaveLength(1);
-      expect(selected[0]!.classList.contains("selected")).toBe(true);
-
-      const lights = group.querySelector(".lineupStageLights");
-      expect(lights?.getAttribute("aria-hidden")).toBe("true");
-      expect(lights?.querySelector(".lineupChoiceLamp")).toBeNull();
-      expect(lights?.querySelector(".lineupChoicePill")).toBeNull();
-      const lightEls = [...(lights?.querySelectorAll(".lineupChoiceLight") ?? [])];
-      expect(lightEls).toHaveLength(6);
-      const selectedLights = lightEls.filter((light) => light.classList.contains("selected"));
-      expect(selectedLights).toHaveLength(1);
-      const selectedIndex = LINEUP_SLICES.findIndex((candidate) => candidate.id === slice.id);
-      expect(lightEls[selectedIndex]?.classList.contains("selected")).toBe(true);
-
-      const beamGradientRefs = new Set<string>();
-      for (let index = 0; index < radios.length; index += 1) {
-        const choice = radios[index] as HTMLElement;
-        expect(choice.classList.contains("selected")).toBe(choice === selected[0]);
-        expect(choice.querySelector(".lineupChoiceArt img")?.getAttribute("src")).toBe(
-          LINEUP_IMAGE,
-        );
-        // The lamp cap and accent pill stay outside the clipped stage lights overlay.
-        expect(choice.querySelector(".lineupChoiceLamp")).toBeTruthy();
-        expect(choice.querySelector(".lineupChoicePill")).toBeTruthy();
-        expect(choice.querySelector(".lineupChoiceBeam")).toBeNull();
-        expect(choice.querySelector(".lineupChoicePool")).toBeNull();
-
-        const light = lightEls[index]!;
-        expect(light.querySelector(".lineupChoiceLamp")).toBeNull();
-        expect(light.querySelector(".lineupChoicePool")).toBeTruthy();
-        const beam = light.querySelector("svg.lineupChoiceBeam");
-        expect(beam).toBeTruthy();
-        const polygon = beam?.querySelector("polygon.spotBeamFill");
-        expect(polygon).toBeTruthy();
-        expect(polygon?.getAttribute("points")).toBe("44,0 56,0 100,100 0,100");
-        expect(beam?.querySelectorAll("line.spotBeamEdge")).toHaveLength(2);
-        expect(beam?.querySelector(".spotBeamEdgeShadow")).toBeNull();
-        const fill = polygon?.getAttribute("fill") ?? "";
-        const gradientId = /^url\(#(.+)\)$/.exec(fill)?.[1];
-        expect(gradientId).toBeTruthy();
-        expect(container.querySelector(`[id="${gradientId}"]`)).toBeTruthy();
-        beamGradientRefs.add(fill);
-      }
-      expect(beamGradientRefs.size).toBe(6);
-
-      const selectedRadio = selected[0] as HTMLElement;
-      const selectedLight = selectedLights[0] as HTMLElement;
-      const expectedCenter = ((slice.center - slice.x0) / (slice.x1 - slice.x0)) * 100;
-      expect(Number.parseFloat(selectedRadio.style.getPropertyValue("--lineup-center-x"))).toBeCloseTo(
-        expectedCenter,
+      await user.click(screen.getByRole("radio", { name: getBotTheme(slice.id).label }));
+      expect(Number.parseFloat(group.style.getPropertyValue("--lineup-spot-x"))).toBeCloseTo(
+        (slice.center / LINEUP_WIDTH) * 100,
         5,
       );
-      expect(
-        Number.parseFloat(selectedLight.style.getPropertyValue("--lineup-center-x")),
-      ).toBeCloseTo(expectedCenter, 5);
-      unmount();
+      // The same element stays mounted, so the light glides instead of blinking.
+      expect(group.querySelector(".lineupBeam")).toBe(beam);
+    }
+  });
+
+  it("gives every bot one shadow and a name label", () => {
+    render(<Harness initial="honey" />);
+    for (const radio of screen.getAllByRole("radio")) {
+      expect(radio.querySelectorAll(".lineupShadow")).toHaveLength(1);
+      expect(radio.querySelector(".lineupChoicePill")?.textContent).toBe(
+        radio.getAttribute("aria-label"),
+      );
     }
   });
 
@@ -259,58 +222,29 @@ describe("LineupBotPicker", () => {
     }
   });
 
-  it("keeps unselected bots at full opacity with no desaturation and no boxed selected frame", () => {
-    const unselectedRules = ruleBodiesFor(".lineupChoice:not(.selected) .lineupChoiceArt");
-    expect(unselectedRules.length).toBeGreaterThan(0);
-    for (const body of unselectedRules) {
-      expect(body).toMatch(/opacity:\s*1\s*;/);
-      expect(body).toMatch(/filter:\s*none\s*;/);
-      expect(body).not.toMatch(/opacity:\s*0?\.\d/);
-      expect(body).not.toMatch(/saturate|brightness|contrast/);
+  it("never dims or desaturates a bot", () => {
+    for (const body of ruleBodiesFor(".lineupFigure")) {
+      expect(body).not.toMatch(/opacity|saturate|grayscale/);
     }
-    expect(indexCss).not.toMatch(/saturate\(/);
-    // The selected art is not wrapped in a boxed border/radius/shadow frame;
-    // the spotlight elements carry the selection instead.
-    const selectedArtRules = ruleBodiesFor(".lineupChoice.selected .lineupChoiceArt");
-    expect(selectedArtRules.length).toBeGreaterThan(0);
-    for (const body of selectedArtRules) {
-      expect(body).toMatch(/opacity:\s*1\s*;/);
-      expect(body).toMatch(/filter:\s*none\s*;/);
-      expect(body).not.toMatch(/box-shadow|border-radius|border(?!-)/);
-    }
-    // Unselected art has no hover filter either.
-    expect(indexCss).not.toMatch(/lineupChoice:hover:not\(\.selected\)\s*\{[^}]*filter/);
+    expect(ruleBodiesFor(".lineupFigure")[0]).not.toMatch(/filter:/);
   });
 
-  it("styles a hidden lamp, tapered beam and floor pool that appear only for the selected bot", () => {
-    const baseBeam = ruleBodiesFor(".lineupChoiceBeam")[0] ?? "";
-    expect(baseBeam).toMatch(/opacity:\s*0\s*;/);
+  it("follows the app theme and uses white light only", () => {
+    const [light, dark] = ruleBodiesFor(".lineupPicker");
+    for (const body of [light!, dark!]) {
+      expect(body).toMatch(/--lineup-backdrop:/);
+      for (const name of ["beam", "core", "pool"]) {
+        const value = new RegExp(`--lineup-${name}:([^;]+);`).exec(body)?.[1] ?? "";
+        const colours = value.match(/#[0-9a-f]+|rgb\([^)]*\)|var\([^)]*\)/gi) ?? [];
+        expect(colours.length).toBeGreaterThan(0);
+        for (const colour of colours) expect(colour).toMatch(/^(#ffffff|rgb\(255 255 255)/);
+      }
+    }
+  });
+
+  it("stops the glide when reduced motion is requested", () => {
     expect(indexCss).toMatch(
-      /\.lineupChoiceLight\.selected \.lineupChoiceBeam\s*\{[^}]*opacity:\s*1\s*;/,
+      /@media \(prefers-reduced-motion: reduce\) \{\s*\.lineupLight,[^}]*transition: none;/,
     );
-    const baseLamp = ruleBodiesFor(".lineupChoiceLamp")[0] ?? "";
-    expect(baseLamp).toMatch(/opacity:\s*0\s*;/);
-    expect(indexCss).toMatch(/\.lineupChoice\.selected \.lineupChoiceLamp\s*\{[^}]*opacity:\s*1\s*;/);
-    const basePool = ruleBodiesFor(".lineupChoicePool")[0] ?? "";
-    expect(basePool).toMatch(/opacity:\s*0\s*;/);
-    expect(basePool).toMatch(/border-radius:\s*50%\s*;/);
-    expect(basePool).toMatch(/radial-gradient\(/);
-    expect(indexCss).toMatch(/\.lineupChoiceLight\.selected \.lineupChoicePool\s*\{[^}]*opacity:/);
-    // The beam and pool are clipped to the rounded stage card, while the lamp
-    // cap and pill live outside that clipping layer.
-    const lightsRule = ruleBodiesFor(".lineupStageLights")[0] ?? "";
-    expect(lightsRule).toMatch(/position:\s*absolute\s*;/);
-    expect(lightsRule).toMatch(/inset:\s*0\s*;/);
-    expect(lightsRule).toMatch(/border-radius:\s*22px\s*;/);
-    expect(lightsRule).toMatch(/overflow:\s*hidden\s*;/);
-    // A delicate 1px accent rim replaces the dark wireframe outline.
-    const edgeRule = ruleBodiesFor(".spotBeamEdge")[0] ?? "";
-    expect(edgeRule).toMatch(/stroke-width:\s*1px\s*;/);
-    expect(edgeRule).toMatch(/stroke-opacity:\s*0\.\d+\s*;/);
-    expect(edgeRule).not.toMatch(/rgb\(|stroke-width:\s*[2-9]/);
-    expect(indexCss).not.toMatch(/spotBeamEdgeShadow/);
-    // Both light and dark schemes keep the beam edges and full-colour lineup.
-    expect(indexCss).toMatch(/:where\(\[data-scheme="dark"\]\) \.lineupPicker/);
-    expect(indexCss).not.toMatch(/lineupChoiceGlow/);
   });
 });
