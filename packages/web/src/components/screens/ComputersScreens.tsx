@@ -191,13 +191,22 @@ export function ConnectionsScreen({ forBotId }: { forBotId?: string }) {
 const TOOL_KEYS = ["screen", "folders", "commands", "agentCli"] as const;
 
 // The four local tool groups share the liquid-chrome primary icon set; the
-// Codex and Claude CLIs are one AI Agents group.
+// local coding CLIs are one AI Agents group.
 const TOOL_CHROME: readonly ChromeIconName[] = ["screen", "files", "commands", "ai-agents"];
 
-function toolBadge(machine: { tools: Record<(typeof TOOL_KEYS)[number], boolean> }, index: number): string {
+function toolBadge(
+  machine: { tools: Record<(typeof TOOL_KEYS)[number], boolean>; agentNames?: string[] },
+  index: number,
+): string {
   const key = TOOL_KEYS[index]!;
   if (!machine.tools[key]) return "Off";
-  if (index === 3) return "Codex";
+  if (index === 3) {
+    const names = machine.agentNames ?? [];
+    if (names.length === 1) return names[0]!;
+    if (names.length === 2) return names.join(" · ");
+    if (names.length > 2) return `${names.length} on`;
+    return "On";
+  }
   return "On";
 }
 
@@ -318,7 +327,7 @@ export function MachineDetailScreen({ machineId }: { machineId: string }) {
       </h3>
       <p>
         Read-only here. Change the local rules only in the tinybots desktop app on {machine.name}.
-        Files and Commands start on; Screen, Codex and Claude start off.
+        Files and Commands start on; Screen and AI Agents start off.
       </p>
       <div className="list">
         {GROUPS.map((group, index) => {

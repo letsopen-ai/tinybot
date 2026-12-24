@@ -5,6 +5,7 @@ import type { ApiMachine } from "@tinybots/protocol";
 import App from "../src/App";
 import { AppStoreContext } from "../src/lib/AppContext";
 import { MobileSettingsHub } from "../src/components/MobileSettings";
+import { MachineDetailScreen } from "../src/components/screens/ComputersScreens";
 import type { AppState, Machine } from "../src/lib/api";
 import { createAppStore, type AppStore } from "../src/lib/store";
 import { FakeLiveServer } from "./fake-live";
@@ -481,5 +482,35 @@ describe("computer connection status", () => {
     expect(renderHub(() => ({ machines: [], machinesAvailable: true })).textContent).toContain(
       "No computers yet",
     );
+  });
+
+  it("shows dynamic local agent badges on computer detail", () => {
+    const oneAgent = demoMachine({ id: "m1", name: "Studio", agentNames: ["opencode"] });
+    const twoAgents = demoMachine({
+      id: "m2",
+      name: "Mini",
+      agentNames: ["Antigravity", "Pi"],
+    });
+    const threeAgents = demoMachine({
+      id: "m3",
+      name: "Pro",
+      agentNames: ["Codex", "Antigravity", "Pi"],
+    });
+    for (const [machine, expected] of [
+      [oneAgent, "opencode"],
+      [twoAgents, "Antigravity · Pi"],
+      [threeAgents, "3 on"],
+    ] as const) {
+      cleanup();
+      const real = createAppStore({ timing: CURRENT_TIMING_LARGE });
+      stores.push(real);
+      const snapshot = { ...real.getState(), machines: [machine], machinesAvailable: true };
+      render(
+        <AppStoreContext.Provider value={{ ...real, getState: () => snapshot }}>
+          <MachineDetailScreen machineId={machine.id} />
+        </AppStoreContext.Provider>,
+      );
+      expect(screen.getByText(expected)).toBeTruthy();
+    }
   });
 });

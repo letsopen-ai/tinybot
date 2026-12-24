@@ -1169,6 +1169,7 @@ async fn stop_kills_running_command_agent_and_fake_screen_driver_then_resume_res
             codex: true,
             claude: false,
             timeout_min: 30,
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -1467,7 +1468,13 @@ async fn each_setting_is_saved_by_atomic_writer_and_takes_effect() {
     assert!(initial.settings.files.enabled);
     assert!(initial.settings.commands.enabled);
     assert!(!initial.settings.screen.enabled);
-    assert!(!initial.settings.agents.codex && !initial.settings.agents.claude);
+    assert!(
+        !initial.settings.agents.codex
+            && !initial.settings.agents.claude
+            && !initial.settings.agents.antigravity
+            && !initial.settings.agents.opencode
+            && !initial.settings.agents.pi
+    );
     assert!(
         paths.settings_path.is_file(),
         "fresh install must write settings.toml"
@@ -1505,6 +1512,7 @@ async fn each_setting_is_saved_by_atomic_writer_and_takes_effect() {
             codex: true,
             claude: false,
             timeout_min: 30,
+            ..Default::default()
         },
     };
     app.save_settings(&first, false)
@@ -1552,6 +1560,7 @@ async fn each_setting_is_saved_by_atomic_writer_and_takes_effect() {
             codex: true,
             claude: true,
             timeout_min: 30,
+            ..Default::default()
         },
         ..first.clone()
     };

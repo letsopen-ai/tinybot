@@ -61,6 +61,8 @@ export interface Machine {
   lastSeenHoursAgo?: number;
   lastSeen?: number | null;
   tools: LocalTools;
+  /** Display names of enabled local coding agents reported by this machine. */
+  agentNames?: string[];
   botAccess: string[] | null;
   notes: MachineNote[];
   state?: "pending" | "active" | "revoked";
@@ -586,6 +588,7 @@ export function createDemoSnapshot(now: number = Date.now()): AppSnapshot {
       os: "macOS",
       online: true,
       tools: { screen: true, folders: true, commands: false, agentCli: true },
+      agentNames: ["Codex"],
       botAccess: null,
       notes: [
         {

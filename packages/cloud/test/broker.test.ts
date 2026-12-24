@@ -2596,6 +2596,9 @@ describe("Machine tool union assembly", () => {
     run: false,
     agentCodex: false,
     agentClaude: false,
+    agentAntigravity: false,
+    agentOpencode: false,
+    agentPi: false,
   };
   function machine(name: string, tools: ToolDescriptor[]): BrokerMachine {
     return {

@@ -114,6 +114,9 @@ function machineLine(machine: PromptMachine, pinnedMachineId?: string | null): s
   if (machine.capabilities.run) groups.push("commands");
   if (machine.capabilities.agentCodex) groups.push("codex");
   if (machine.capabilities.agentClaude) groups.push("claude");
+  if (machine.capabilities.agentAntigravity) groups.push("antigravity");
+  if (machine.capabilities.agentOpencode) groups.push("opencode");
+  if (machine.capabilities.agentPi) groups.push("pi");
   const suffix = groups.length > 0 ? `; ${groups.join(" · ")}` : "; no tools enabled";
   const pin = machine.id === pinnedMachineId ? " · pinned" : "";
   return `${machine.name} (${PLATFORM_LABELS[machine.platform]}${suffix}${pin})`;

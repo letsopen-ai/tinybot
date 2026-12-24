@@ -339,7 +339,14 @@ class WriteOrderQueue {
 }
 
 function deadlineForTool(spec: AssembledMachineTool): number {
-  if (spec.kind === "agent" || spec.wireName === "agent_codex" || spec.wireName === "agent_claude") {
+  if (
+    spec.kind === "agent" ||
+    spec.wireName === "agent_codex" ||
+    spec.wireName === "agent_claude" ||
+    spec.wireName === "agent_antigravity" ||
+    spec.wireName === "agent_opencode" ||
+    spec.wireName === "agent_pi"
+  ) {
     return DEADLINES.agent;
   }
   if (spec.kind === "run") return DEADLINES.run;
@@ -860,6 +867,9 @@ export class MachineBroker {
             run: record.capabilities.run,
             agentCodex: record.capabilities.agentCodex,
             agentClaude: record.capabilities.agentClaude,
+            agentAntigravity: record.capabilities.agentAntigravity,
+            agentOpencode: record.capabilities.agentOpencode,
+            agentPi: record.capabilities.agentPi,
           },
         });
       }
@@ -2584,6 +2594,9 @@ export class MachineBroker {
           run: record.capabilities.run,
           agentCodex: record.capabilities.agentCodex,
           agentClaude: record.capabilities.agentClaude,
+          agentAntigravity: record.capabilities.agentAntigravity,
+          agentOpencode: record.capabilities.agentOpencode,
+          agentPi: record.capabilities.agentPi,
         };
         return {
           name: record.name,

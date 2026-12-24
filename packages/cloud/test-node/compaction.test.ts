@@ -58,6 +58,9 @@ function fixtureMachine(tools: ToolDescriptor[]): BrokerMachine {
       run: false,
       agentCodex: false,
       agentClaude: false,
+      agentAntigravity: false,
+      agentOpencode: false,
+      agentPi: false,
     },
   };
 }

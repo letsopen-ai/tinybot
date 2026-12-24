@@ -246,6 +246,9 @@ pub struct AppSnapshot {
     pub show_full_disk_access_step: bool,
     pub codex_found: bool,
     pub claude_found: bool,
+    pub antigravity_found: bool,
+    pub opencode_found: bool,
+    pub pi_found: bool,
     pub autostart_enabled: bool,
     pub test_build: bool,
     pub notice: Option<String>,
@@ -990,6 +993,9 @@ impl DesktopApp {
             && !self.fda_step_dismissed.load(Ordering::SeqCst);
         let codex_found = self.native.program_found("codex").await;
         let claude_found = self.native.program_found("claude").await;
+        let antigravity_found = self.native.program_found("agy").await;
+        let opencode_found = self.native.program_found("opencode").await;
+        let pi_found = self.native.program_found("pi").await;
         let autostart_enabled = self.autostart.is_enabled().unwrap_or(false);
         let conversion_notice = self
             .conversion_notice
@@ -1024,6 +1030,9 @@ impl DesktopApp {
             show_full_disk_access_step,
             codex_found,
             claude_found,
+            antigravity_found,
+            opencode_found,
+            pi_found,
             autostart_enabled,
             test_build: self.test_build,
             notice: None,

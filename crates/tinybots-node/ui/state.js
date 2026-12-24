@@ -163,7 +163,18 @@ const TOOL_WORDS = {
   run_exec: { label: "Ran a command", icon: "cli" },
   agent_codex: { label: "Used Codex", icon: "model" },
   agent_claude: { label: "Used Claude", icon: "model" },
+  agent_antigravity: { label: "Used Antigravity", icon: "model" },
+  agent_opencode: { label: "Used opencode", icon: "model" },
+  agent_pi: { label: "Used Pi", icon: "model" },
 };
+
+export const LOCAL_AGENTS = [
+  { key: "codex", label: "Codex", foundKey: "codex_found" },
+  { key: "claude", label: "Claude", foundKey: "claude_found" },
+  { key: "antigravity", label: "Antigravity", foundKey: "antigravity_found" },
+  { key: "opencode", label: "opencode", foundKey: "opencode_found" },
+  { key: "pi", label: "Pi", foundKey: "pi_found" },
+];
 
 const RESULT_REASONS = {
   rejected_local: "Not allowed by this Mac's settings",
@@ -180,6 +191,9 @@ const SETTING_KEYS = {
   commands: ["commands", "enabled"],
   codex: ["agents", "codex"],
   claude: ["agents", "claude"],
+  antigravity: ["agents", "antigravity"],
+  opencode: ["agents", "opencode"],
+  pi: ["agents", "pi"],
 };
 
 function settingsOf(snapshot) {
@@ -242,14 +256,12 @@ export function missingScreenPermissions(snapshot) {
 export function tileStatus(snapshot, key) {
   if (!snapshot) return "Starting…";
   if (key === "agents") {
-    const enabled = [];
-    if (settingValue(snapshot, "codex")) enabled.push("Codex");
-    if (settingValue(snapshot, "claude")) enabled.push("Claude");
+    const enabled = LOCAL_AGENTS.filter((agent) => settingValue(snapshot, agent.key));
     if (enabled.length === 0) return "Off";
-    const found =
-      (settingValue(snapshot, "codex") && snapshot.codex_found) ||
-      (settingValue(snapshot, "claude") && snapshot.claude_found);
-    return found ? enabled.join(" · ") : "Not found";
+    const found = enabled.some((agent) => Boolean(snapshot[agent.foundKey]));
+    if (!found) return "Not found";
+    if (enabled.length <= 2) return enabled.map((agent) => agent.label).join(" · ");
+    return `${enabled.length} on`;
   }
   if (!settingValue(snapshot, key)) return "Off";
   if (key === "screen") {
@@ -283,12 +295,11 @@ export function botsCanUseThisMac(snapshot) {
 export function tileTone(snapshot, key) {
   if (!snapshot) return "neutral";
   if (key === "agents") {
-    const codex = settingValue(snapshot, "codex");
-    const claude = settingValue(snapshot, "claude");
-    if (!codex && !claude) return "off";
+    const enabled = LOCAL_AGENTS.filter((agent) => settingValue(snapshot, agent.key));
+    if (enabled.length === 0) return "off";
     if (!botsCanUseThisMac(snapshot)) return "neutral";
-    const missing = (codex && !snapshot.codex_found) || (claude && !snapshot.claude_found);
-    const found = (codex && snapshot.codex_found) || (claude && snapshot.claude_found);
+    const missing = enabled.some((agent) => !snapshot[agent.foundKey]);
+    const found = enabled.some((agent) => Boolean(snapshot[agent.foundKey]));
     if (missing || !found) return "warn";
     return "on";
   }
