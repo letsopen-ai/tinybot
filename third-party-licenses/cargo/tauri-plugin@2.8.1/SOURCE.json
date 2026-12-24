@@ -1,0 +1,16 @@
+{
+  "license": "Apache-2.0 OR MIT",
+  "texts": [
+    {
+      "file": "LICENSE-APACHE-2.0.txt",
+      "url": "https://github.com/tauri-apps/tauri/blob/tauri-v2.8.1/LICENSE_APACHE-2.0",
+      "ref": "tauri-v2.8.1"
+    },
+    {
+      "file": "LICENSE-MIT.txt",
+      "url": "https://github.com/tauri-apps/tauri/blob/tauri-v2.8.1/LICENSE_MIT",
+      "ref": "tauri-v2.8.1"
+    }
+  ],
+  "note": "The tauri-plugin crate ships no license file. Both upstream Tauri license texts are stored here so recipients get the full Apache-2.0 and MIT options."
+}

@@ -17,6 +17,11 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import {
+  signUpdaterArtifact,
+  updaterSigningConfigured,
+} from "./updater-signing.mjs";
+
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(SCRIPT_DIR, "..");
 const CRATE_DIR = path.join(ROOT, "crates", "tinybots-node");
@@ -265,6 +270,10 @@ function buildTauriApp() {
     "app",
     "--no-sign",
     "--ci",
+    // The updater archive is created below from the signed, notarized and
+    // stapled app, never from this unsigned intermediate build.
+    "--config",
+    JSON.stringify({ bundle: { createUpdaterArtifacts: false } }),
   ];
   log("Building tinybots.app with the Tauri bundler (unsigned; signing happens below)");
   run(command, args, { cwd: CRATE_DIR, env: { ...process.env, CI: "1" } });
@@ -800,6 +809,40 @@ function checkDmg(dmgPath, pin) {
   }
 }
 
+export function updaterArchiveName(version) {
+  return `${PRODUCT_NAME}_${version}_${TAURI_TARGET}.app.tar.gz`;
+}
+
+function createUpdaterArchive(appPath, version) {
+  const outDir = path.join(BUNDLE_DIR, "macos");
+  fs.mkdirSync(outDir, { recursive: true });
+  // Remove any unversioned archive a Tauri build might have written from the
+  // intermediate unsigned app; only the final signed archive is released.
+  fs.rmSync(path.join(outDir, `${PRODUCT_NAME}.app.tar.gz`), { force: true });
+  fs.rmSync(path.join(outDir, `${PRODUCT_NAME}.app.tar.gz.sig`), { force: true });
+  const outFile = path.join(outDir, updaterArchiveName(version));
+  fs.rmSync(outFile, { force: true });
+  fs.rmSync(`${outFile}.sig`, { force: true });
+  log(`Archiving the signed, notarized and stapled app for in-app updates`);
+  run(
+    "tar",
+    [
+      "--no-xattrs",
+      "--no-mac-metadata",
+      "-czf",
+      outFile,
+      "-C",
+      path.dirname(appPath),
+      path.basename(appPath),
+    ],
+    { env: { ...process.env, COPYFILE_DISABLE: "1" } },
+  );
+  if (!fs.existsSync(outFile) || fs.statSync(outFile).size === 0) {
+    fail(`Updater archive was not created at ${path.relative(ROOT, outFile)}`);
+  }
+  return outFile;
+}
+
 function selfCheck(appPath, dmgPath, pin) {
   log("Running the packaging self-check");
   checkAppBundle(appPath, pin, "Self-check (app)");
@@ -847,9 +890,17 @@ async function main() {
   }
 
   selfCheck(appPath, dmgPath, pin);
+  let updaterArchive = null;
+  if (updaterSigningConfigured()) {
+    updaterArchive = createUpdaterArchive(appPath, version);
+    signUpdaterArtifact(updaterArchive, version, { root: ROOT, log });
+  } else {
+    log("Updater signing key is not set; skipping the signed updater archive.");
+  }
   console.log("");
   console.log(`App: ${appPath}`);
   console.log(`DMG: ${dmgPath}`);
+  if (updaterArchive) console.log(`Updater archive: ${updaterArchive}`);
   if (signing.adHoc) {
     console.log("Signed ad-hoc. macOS permissions may need to be granted again after a rebuild.");
   }

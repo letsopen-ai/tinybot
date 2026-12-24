@@ -40,8 +40,8 @@ lists the package contents and refuses to continue if anything is missing.
 
 The outputs are:
 
-- `target/release/bundle/deb/tinybots_0.1.0_amd64.deb`
-- `target/release/bundle/deb/tinybots_0.1.0_amd64.deb.sha256`
+- `target/release/bundle/deb/tinybots_0.2.0_amd64.deb`
+- `target/release/bundle/deb/tinybots_0.2.0_amd64.deb.sha256`
 
 `package:linux` in `package.json` runs the same script through pnpm.
 
@@ -51,13 +51,13 @@ Check the published checksum before installing:
 
 ```sh
 cd target/release/bundle/deb
-sha256sum -c tinybots_0.1.0_amd64.deb.sha256
+sha256sum -c tinybots_0.2.0_amd64.deb.sha256
 ```
 
 Then install the package with your package manager so its dependencies resolve:
 
 ```sh
-sudo apt-get install -y ./tinybots_0.1.0_amd64.deb
+sudo apt-get install -y ./tinybots_0.2.0_amd64.deb
 ```
 
 The package installs:

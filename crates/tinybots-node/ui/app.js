@@ -87,6 +87,10 @@ export function createApp(options = {}) {
   const permissionsSentToSettings = new Set();
   const permissionsReturned = new Set();
   let detailSignatureCache = "";
+  let updateView = null;
+  let updateSignature = "";
+  let updateBusy = false;
+  let updateToastKey = "";
 
   function runWindowAction(command) {
     try {
@@ -246,6 +250,7 @@ export function createApp(options = {}) {
     for (const el of doc.querySelectorAll(".sw")) {
       if (el.id !== "autostartSwitch") el.disabled = busy;
     }
+    renderUpdateSettings();
   }
 
   function showViews() {
@@ -954,6 +959,225 @@ export function createApp(options = {}) {
     updateControls();
   }
 
+  function updateStatusLabel(view) {
+    if (!view) return "Automatic";
+    switch (view.status) {
+      case "checking":
+        return "Checking…";
+      case "available":
+        return view.available_version ? `${view.available_version} available` : "Update available";
+      case "downloading":
+      case "installing":
+      case "restarting":
+        return "Updating…";
+      case "up_to_date":
+        return "Up to date";
+      case "error":
+        return "Check failed";
+      case "unsupported":
+        return "Managed by your package manager";
+      default:
+        return "Automatic";
+    }
+  }
+
+  function renderUpdateSettings() {
+    const label = $("updatesStatus");
+    const button = $("checkUpdatesBtn");
+    if (label) setText(label, updateStatusLabel(updateView));
+    if (button) {
+      const active = updateView && ["checking", "downloading", "installing", "restarting"].includes(updateView.status);
+      button.disabled = busy || updateBusy || Boolean(active);
+    }
+  }
+
+  function closeUpdateDialog() {
+    const dialog = $("updateDialog");
+    if (dialog && dialog.open) dialog.close();
+  }
+
+  function renderUpdateDialog(view) {
+    const dialog = $("updateDialog");
+    if (!dialog) return;
+    if (!view) {
+      closeUpdateDialog();
+      return;
+    }
+    const status = view.status;
+    let mode = "closed";
+    if (status === "available") mode = "available";
+    else if (status === "downloading" || status === "installing") mode = "progress";
+    else if (status === "restarting") mode = "restarting";
+    else if (status === "error") mode = "error";
+    else if (status === "unsupported" && view.manual) mode = "info";
+
+    if (mode === "closed") {
+      closeUpdateDialog();
+      return;
+    }
+
+    const version = view.available_version || "";
+    const title = $("updateTitle");
+    const message = $("updateMessage");
+    const error = $("updateError");
+    const progressWrap = $("updateProgressWrap");
+    const progressBar = $("updateProgressBar");
+    const later = $("updateLaterBtn");
+    const install = $("updateInstallBtn");
+    const ok = $("updateOkBtn");
+
+    const showProgress = mode === "progress";
+    const showButtons = mode === "available" || mode === "error" || mode === "info";
+    const showLater = mode === "available";
+    const showInstall = mode === "available";
+    const showOk = mode === "error" || mode === "info";
+
+    if (mode === "available") {
+      setText(title, "Update available");
+      setText(
+        message,
+        `tinybots ${version} is ready to install. Installing will restart tinybots.`
+      );
+      error.hidden = true;
+      error.textContent = "";
+    } else if (mode === "progress") {
+      setText(title, "Updating tinybots");
+      setText(
+        message,
+        status === "installing"
+          ? `Installing tinybots ${version}…`
+          : `Downloading tinybots ${version}…`
+      );
+      error.hidden = true;
+      error.textContent = "";
+    } else if (mode === "restarting") {
+      setText(title, "Restarting tinybots");
+      setText(
+        message,
+        view.message || `tinybots ${version} is installed. Restarting now.`
+      );
+      error.hidden = true;
+      error.textContent = "";
+    } else if (mode === "error") {
+      setText(title, view.available_version ? "Update failed" : "Update check failed");
+      setText(message, "");
+      error.textContent = view.error || "Could not check for updates. Try again later.";
+      error.hidden = false;
+    } else {
+      setText(title, "Updates not available here");
+      setText(message, view.message || "");
+      error.hidden = true;
+      error.textContent = "";
+    }
+
+    progressWrap.hidden = !showProgress;
+    progressWrap.setAttribute("aria-valuenow", String(view.progress ?? 0));
+    progressBar.style.width = `${Math.max(0, Math.min(100, Number(view.progress) || 0))}%`;
+    later.hidden = !showLater;
+    install.hidden = !showInstall;
+    ok.hidden = !showOk;
+    if (showButtons) {
+      later.disabled = updateBusy;
+      install.disabled = updateBusy || !view.supported;
+      ok.disabled = updateBusy;
+    }
+
+    if (!dialog.open) dialog.showModal();
+  }
+
+  function applyUpdateView(view, options = {}) {
+    if (!view) return;
+    updateView = view;
+    const signature = JSON.stringify(view);
+    if (signature === updateSignature && !options.announce) {
+      renderUpdateSettings();
+      return;
+    }
+    const previousStatus = updateSignature ? JSON.parse(updateSignature).status : "";
+    updateSignature = signature;
+    renderUpdateSettings();
+    renderUpdateDialog(view);
+    if (view.status === "up_to_date" && (options.announce || previousStatus !== "up_to_date")) {
+      const key = `${view.current_version}:${view.message || ""}`;
+      if (options.announce || key !== updateToastKey) {
+        updateToastKey = key;
+        showStatusMessage(view.message || `tinybots ${view.current_version} is up to date.`);
+      }
+    }
+    if (view.status !== "up_to_date") updateToastKey = "";
+  }
+
+  async function loadUpdateState() {
+    try {
+      applyUpdateView(await call("get_update_state"));
+    } catch (_) {
+      // The update poll is best effort; the window works without the bridge.
+    }
+  }
+
+  async function checkForUpdates() {
+    if (updateBusy) return;
+    updateBusy = true;
+    renderUpdateSettings();
+    try {
+      const view = await call("check_for_updates", { manual: true });
+      applyUpdateView(view, { announce: true });
+    } catch (err) {
+      showGlobalError(errorText(err));
+    } finally {
+      updateBusy = false;
+      renderUpdateSettings();
+      renderUpdateDialog(updateView);
+    }
+  }
+
+  async function dismissUpdate() {
+    if (updateBusy) return;
+    updateBusy = true;
+    renderUpdateDialog(updateView);
+    try {
+      const view = await call("dismiss_update");
+      updateBusy = false;
+      applyUpdateView(view);
+      renderUpdateDialog(updateView);
+    } catch (err) {
+      updateBusy = false;
+      showGlobalError(errorText(err));
+    } finally {
+      renderUpdateSettings();
+      renderUpdateDialog(updateView);
+    }
+  }
+
+  async function installUpdate() {
+    if (updateBusy) return;
+    updateBusy = true;
+    if (updateView) {
+      applyUpdateView({
+        ...updateView,
+        status: "downloading",
+        progress: 0,
+        error: null,
+        message: null,
+      });
+    }
+    try {
+      const view = await call("install_update");
+      updateBusy = false;
+      applyUpdateView(view);
+    } catch (_) {
+      updateBusy = false;
+      try {
+        applyUpdateView(await call("get_update_state"));
+      } catch (err) {
+        showGlobalError(errorText(err));
+      }
+    } finally {
+      renderUpdateSettings();
+      renderUpdateDialog(updateView);
+    }
+  }
+
   function renderSettings() {
     if (!state) return;
     setText($("settingsHub"), state.hub_address || "Not connected");
@@ -969,6 +1193,7 @@ export function createApp(options = {}) {
       problem.textContent = "";
       problem.hidden = true;
     }
+    renderUpdateSettings();
   }
 
   function renderFda() {
@@ -1216,6 +1441,7 @@ export function createApp(options = {}) {
       }
       applyState(updated);
     } catch (_) {}
+    await loadUpdateState();
     await loadActivity(true);
   }
 
@@ -1226,6 +1452,7 @@ export function createApp(options = {}) {
       showGlobalError(errorText(err));
       return;
     }
+    await loadUpdateState();
     await loadActivity();
   }
 
@@ -1237,6 +1464,7 @@ export function createApp(options = {}) {
       void (async () => {
         try {
           applyState(await call("get_state"));
+          applyUpdateView(await call("get_update_state"));
           renderActivity(await call("recent_activity", activityArgs()));
         } catch (_) {
           // A poll is retried; a transient bridge error is not a user action.
@@ -1358,6 +1586,25 @@ export function createApp(options = {}) {
       notices.hidden = !show;
       button.textContent = show ? "Hide notices" : "Third-party notices";
       button.setAttribute("aria-expanded", String(show));
+    });
+
+    $("checkUpdatesBtn").addEventListener("click", () => {
+      void checkForUpdates();
+    });
+    $("updateLaterBtn").addEventListener("click", () => {
+      void dismissUpdate();
+    });
+    $("updateOkBtn").addEventListener("click", () => {
+      void dismissUpdate();
+    });
+    $("updateInstallBtn").addEventListener("click", () => {
+      void installUpdate();
+    });
+    $("updateDialog").addEventListener("cancel", (event) => {
+      event.preventDefault();
+      const status = updateView && updateView.status;
+      if (["downloading", "installing", "restarting"].includes(status)) return;
+      void dismissUpdate();
     });
 
     win.addEventListener("focus", () => {

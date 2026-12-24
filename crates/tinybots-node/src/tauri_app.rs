@@ -18,6 +18,7 @@ use crate::desktop::{AboutInfo, ActivityItem, AppPaths, AppSnapshot, DesktopApp}
 use crate::permissions::settings::Settings;
 use crate::single_instance::SingleInstance;
 use crate::tray::{TrayModel, tray_icon_rgba};
+use crate::update::{OnBeforeExit, UpdateController, UpdateView};
 
 pub struct AppState {
     pub core: Arc<DesktopApp>,
@@ -26,6 +27,7 @@ pub struct AppState {
     pub pending_notice: Arc<StdMutex<Option<String>>>,
     pub instance: Arc<StdMutex<Option<SingleInstance>>>,
     pub window_check: Option<Arc<WindowCheck>>,
+    pub updates: Arc<UpdateController>,
 }
 
 /// Optional `--window-check-out` mode for CI. The page calls `page_ready` after
@@ -245,6 +247,99 @@ async fn dismiss_full_disk_access_step(
     let core = state.core.clone();
     core.dismiss_full_disk_access_step();
     Ok(core.snapshot().await)
+}
+
+fn update_before_exit_hook(
+    app: &AppHandle,
+    core: &Arc<DesktopApp>,
+    runtime: &tokio::runtime::Handle,
+    quitting: &Arc<AtomicBool>,
+    instance: &Arc<StdMutex<Option<SingleInstance>>>,
+) -> OnBeforeExit {
+    let app = app.clone();
+    let core = Arc::clone(core);
+    let runtime = runtime.clone();
+    let quitting = Arc::clone(quitting);
+    let instance = Arc::clone(instance);
+    Arc::new(move || {
+        let core_thread = Arc::clone(&core);
+        let runtime_thread = runtime.clone();
+        let _ = std::thread::Builder::new()
+            .name("tinybots-update-shutdown".to_string())
+            .spawn(move || {
+                runtime_thread.block_on(core_thread.shutdown());
+            })
+            .map(|handle| {
+                let _ = handle.join();
+            });
+        if let Ok(mut guard) = instance.lock()
+            && let Some(mut current) = guard.take()
+        {
+            current.release();
+        }
+        quitting.store(true, Ordering::SeqCst);
+        app.cleanup_before_exit();
+    })
+}
+
+async fn prepare_for_update_restart(
+    core: &DesktopApp,
+    quitting: &AtomicBool,
+    instance: &StdMutex<Option<SingleInstance>>,
+) {
+    quitting.store(true, Ordering::SeqCst);
+    core.shutdown().await;
+    if let Ok(mut guard) = instance.lock()
+        && let Some(mut current) = guard.take()
+    {
+        current.release();
+    }
+}
+
+#[tauri::command]
+fn get_update_state(state: tauri::State<'_, AppState>) -> Result<UpdateView, String> {
+    Ok(state.updates.view())
+}
+
+#[tauri::command]
+async fn check_for_updates(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    manual: Option<bool>,
+) -> Result<UpdateView, String> {
+    let manual = manual.unwrap_or(true);
+    let updates = Arc::clone(&state.updates);
+    let hook = update_before_exit_hook(
+        &app,
+        &state.core,
+        &state.runtime,
+        &state.quitting,
+        &state.instance,
+    );
+    Ok(updates.check(&app, manual, Some(hook)).await)
+}
+
+#[tauri::command]
+fn dismiss_update(state: tauri::State<'_, AppState>) -> Result<UpdateView, String> {
+    Ok(state.updates.dismiss())
+}
+
+#[tauri::command]
+async fn install_update(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<UpdateView, String> {
+    let updates = Arc::clone(&state.updates);
+    let view = updates.install().await?;
+    let core = Arc::clone(&state.core);
+    let quitting = Arc::clone(&state.quitting);
+    let instance = Arc::clone(&state.instance);
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        prepare_for_update_restart(&core, &quitting, &instance).await;
+        app.restart();
+    });
+    Ok(view)
 }
 
 fn spawn_quit_listener(
@@ -524,6 +619,7 @@ pub fn run() {
     let runtime_handle = runtime.handle().clone();
     let quitting = Arc::new(AtomicBool::new(false));
     let pending_notice = Arc::new(StdMutex::new(None));
+    let updates = Arc::new(UpdateController::system(crate::NODE_VERSION));
     let show_window_on_start = should_show_window_on_start(&args, core.is_paired_now());
     let state = AppState {
         core: Arc::clone(&core),
@@ -532,18 +628,22 @@ pub fn run() {
         pending_notice: Arc::clone(&pending_notice),
         instance: Arc::clone(&instance_state),
         window_check,
+        updates: Arc::clone(&updates),
     };
 
     let setup_core = Arc::clone(&core);
     let setup_runtime = runtime_handle.clone();
     let setup_quitting = Arc::clone(&quitting);
     let setup_notice = Arc::clone(&pending_notice);
+    let setup_instance = Arc::clone(&instance_state);
+    let setup_updates = Arc::clone(&updates);
     let window_quitting = Arc::clone(&quitting);
     let event_core = Arc::clone(&core);
     let event_runtime = runtime_handle.clone();
     let event_quitting = Arc::clone(&quitting);
 
     let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state)
         .setup(move |app| {
             if show_window_on_start {
@@ -577,6 +677,13 @@ pub fn run() {
             )?;
             let settings_item =
                 MenuItem::with_id(app, "settings", "Open settings", true, None::<&str>)?;
+            let check_updates_item = MenuItem::with_id(
+                app,
+                "check_updates",
+                "Check for updates",
+                true,
+                None::<&str>,
+            )?;
             let separator2 = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(
@@ -588,6 +695,7 @@ pub fn run() {
                     &resume_item,
                     &open_item,
                     &settings_item,
+                    &check_updates_item,
                     &separator2,
                     &quit_item,
                 ],
@@ -597,6 +705,8 @@ pub fn run() {
             let menu_runtime = setup_runtime.clone();
             let menu_quitting = Arc::clone(&setup_quitting);
             let menu_notice = Arc::clone(&setup_notice);
+            let menu_instance = Arc::clone(&setup_instance);
+            let menu_updates = Arc::clone(&setup_updates);
             let tray_result = TrayIconBuilder::with_id("tinybots")
                 // `icon_templated` is Tauri 2.13's non-deprecated spelling of
                 // `icon_as_template(true)`: macOS draws only the alpha channel,
@@ -628,6 +738,21 @@ pub fn run() {
                         app.clone(),
                     ),
                     "settings" => show_settings_window(app),
+                    "check_updates" => {
+                        show_settings_window(app);
+                        let app_handle = app.clone();
+                        let updates = Arc::clone(&menu_updates);
+                        let hook = update_before_exit_hook(
+                            app,
+                            &menu_core,
+                            &menu_runtime,
+                            &menu_quitting,
+                            &menu_instance,
+                        );
+                        menu_runtime.spawn(async move {
+                            let _ = updates.check(&app_handle, true, Some(hook)).await;
+                        });
+                    }
                     "quit" => {
                         shutdown_now(&menu_core, &menu_runtime, &menu_quitting);
                         app.exit(0);
@@ -683,6 +808,41 @@ pub fn run() {
                 }
             });
 
+            let schedule_app = app.handle().clone();
+            let schedule_core = Arc::clone(&setup_core);
+            let schedule_runtime = setup_runtime.clone();
+            let schedule_quitting = Arc::clone(&setup_quitting);
+            let schedule_instance = Arc::clone(&setup_instance);
+            let schedule_updates = Arc::clone(&setup_updates);
+            setup_runtime.spawn(async move {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                loop {
+                    if schedule_quitting.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if schedule_updates.should_run_background_check() {
+                        let hook = update_before_exit_hook(
+                            &schedule_app,
+                            &schedule_core,
+                            &schedule_runtime,
+                            &schedule_quitting,
+                            &schedule_instance,
+                        );
+                        let view = schedule_updates
+                            .check(&schedule_app, false, Some(hook))
+                            .await;
+                        if view.status == "available" {
+                            let handle = schedule_app.clone();
+                            let main_handle = handle.clone();
+                            let _ = handle.run_on_main_thread(move || {
+                                show_settings_window(&main_handle);
+                            });
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_secs(4 * 60 * 60)).await;
+                }
+            });
+
             if let Some(show_rx) = show_rx {
                 spawn_show_listener(app.handle(), show_rx)?;
             }
@@ -720,6 +880,10 @@ pub fn run() {
             recent_activity,
             get_version,
             get_about,
+            get_update_state,
+            check_for_updates,
+            install_update,
+            dismiss_update,
             page_ready,
         ]);
 

@@ -31,13 +31,13 @@ It stops with a plain message if a checksum does not match.
 
 The output is:
 
-- `target\release\bundle\nsis\tinybots_0.1.0_x64-setup.exe`
+- `target\release\bundle\nsis\tinybots_0.2.0_x64-setup.exe`
 
 `package:windows` in `package.json` runs the same script through pnpm.
 
 ## Install or upgrade
 
-1. Run `tinybots_0.1.0_x64-setup.exe`.
+1. Run `tinybots_0.2.0_x64-setup.exe`.
 2. Keep the default folder or choose another folder under your own profile.
    The installer does not ask for administrator rights.
 3. Choose **Install**. Start menu shortcuts are created for tinybots and its

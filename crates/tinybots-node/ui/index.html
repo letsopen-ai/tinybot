@@ -151,6 +151,13 @@
                   <dd id="settingsVersion">Loading…</dd>
                 </div>
                 <div>
+                  <dt>Updates</dt>
+                  <dd class="updateControls">
+                    <span id="updatesStatus">Automatic</span>
+                    <button id="checkUpdatesBtn" class="btn sm" type="button">Check now</button>
+                  </dd>
+                </div>
+                <div>
                   <dt>License</dt>
                   <dd>MIT License</dd>
                 </div>
@@ -303,6 +310,38 @@
         <div class="confirmActions">
           <button id="confirmCancelBtn" class="btn" type="button">Cancel</button>
           <button id="confirmOkBtn" class="btn primary" type="button">Confirm</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog
+      id="updateDialog"
+      class="confirmDialog updateDialog"
+      data-window-drag="true"
+      aria-labelledby="updateTitle"
+      aria-describedby="updateMessage"
+    >
+      <div class="confirmForm">
+        <h2 id="updateTitle">Update available</h2>
+        <p id="updateMessage" class="confirmMessage" data-window-drag="false"></p>
+        <p id="updateError" class="updateError" role="alert" data-window-drag="false" hidden></p>
+        <div
+          id="updateProgressWrap"
+          class="updateProgress"
+          role="progressbar"
+          aria-label="Update progress"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-valuenow="0"
+          data-window-drag="false"
+          hidden
+        >
+          <i id="updateProgressBar"></i>
+        </div>
+        <div class="confirmActions">
+          <button id="updateLaterBtn" class="btn" type="button">Later</button>
+          <button id="updateInstallBtn" class="btn primary" type="button">Install and restart</button>
+          <button id="updateOkBtn" class="btn primary" type="button" hidden>OK</button>
         </div>
       </div>
     </dialog>

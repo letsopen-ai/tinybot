@@ -26,6 +26,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { sha256File } from "./cua-driver-release.mjs";
 import { readReleaseIdentity } from "./sync-version.mjs";
+import {
+  signUpdaterArtifact,
+  updaterSigningConfigured,
+} from "./updater-signing.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(SCRIPT_DIR, "..");
@@ -350,6 +354,11 @@ async function main() {
     fail(`appimagetool did not produce ${path.relative(ROOT, outFile)}`);
   }
   const digest = await sha256File(outFile);
+  if (updaterSigningConfigured()) {
+    signUpdaterArtifact(outFile, version, { root: ROOT, log });
+  } else {
+    log("Updater signing key is not set; skipping the updater signature.");
+  }
   log(`AppImage ready: ${path.relative(ROOT, outFile)} (unsigned)`);
   log(`SHA-256: ${digest}`);
 }

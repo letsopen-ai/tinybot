@@ -16,6 +16,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  signUpdaterArtifact,
+  updaterSigningConfigured,
+} from "./updater-signing.mjs";
+import {
   CRATE_DIR,
   ROOT,
   copyDriverFiles,
@@ -178,6 +182,11 @@ function main() {
     run(makensis, [scriptPath]);
     if (!fs.existsSync(outFile) || fs.statSync(outFile).size === 0) {
       fail(`NSIS did not produce ${path.relative(ROOT, outFile)}`);
+    }
+    if (updaterSigningConfigured()) {
+      signUpdaterArtifact(outFile, version, { root: ROOT, log });
+    } else {
+      log("Updater signing key is not set; skipping the updater signature.");
     }
     log(`Installer ready: ${path.relative(ROOT, outFile)} (unsigned, per-user)`);
   });

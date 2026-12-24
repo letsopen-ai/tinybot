@@ -32,6 +32,7 @@ pub mod service;
 pub mod single_instance;
 pub mod tauri_app;
 pub mod tray;
+pub mod update;
 
 use tinybots_protocol::{Frame, Platform};
 

@@ -30,8 +30,8 @@ confirmed after the first dry run. They are final for this pipeline.
   the `.deb`, plus a `SHA256SUMS` file so users can verify the download.
 - **Mobile is the installable PWA built from `packages/web`.** It is not a
   native Tauri iOS or Android app, and no mobile target is built.
-- **The version stays semver and is `0.1.0` today.** Do not bump it as part of
-  release-pipeline work.
+- **The version is semver and is `0.2.0` today.** Releases check for updates on
+  the stable channel only; prereleases are not offered as updates.
 
 The pipeline reflects these decisions. It does not add Intel or universal
 macOS builds, a Windows signature, a Linux signature, or mobile targets.
@@ -39,7 +39,7 @@ macOS builds, a Windows signature, a Linux signature, or mobile targets.
 ## Version: one source of truth
 
 `crates/*/tauri.conf.json` is the source of truth. Today that is
-`crates/tinybots-node/tauri.conf.json` with `"version": "0.1.0"`.
+`crates/tinybots-node/tauri.conf.json` with `"version": "0.2.0"`.
 
 Why the Tauri config and not `package.json`:
 
@@ -70,12 +70,12 @@ working across the `tinybot` → `tinybots` rename.
 pnpm run version:sync     # write the other copies from tauri.conf.json
 pnpm run version:check    # fail (exit 1) if anything differs; writes nothing
 node scripts/sync-version.mjs --print        # print the version
-node scripts/sync-version.mjs --check-tag v0.1.0
+node scripts/sync-version.mjs --check-tag v0.2.0
 ```
 
 `version:check` runs in normal CI (`.github/workflows/ci.yml`) and in the
 release gate. `--check-tag` also runs in the release gate on a tag push, so a
-`v0.1.1` tag on a `0.1.0` tree fails before anything is built.
+`v0.2.1` tag on a `0.2.0` tree fails before anything is built.
 
 Do not edit the generated copies by hand. Edit `tauri.conf.json`, run
 `version:sync`, and commit the result.
@@ -138,8 +138,10 @@ Do not edit the generated copies by hand. Edit `tauri.conf.json`, run
    works, and that the Windows installer and Linux packages install on the
    platforms you can reach.
 
-There is no automatic updater. Users install each release themselves; see
-[upgrade.md](upgrade.md) for the upgrade and rollback limits.
+Releases from 0.2.0 on include automatic updates on the stable channel through
+`latest.json`. The app checks after launch and every few hours and only installs
+when the user chooses **Install and restart**. Users on 0.1.0 must install 0.2.0
+by hand once; see [upgrade.md](upgrade.md) for the upgrade and rollback limits.
 
 ## What the workflow does
 
@@ -153,12 +155,12 @@ gate
     |
     +--> macos    Apple silicon, package:macos on the hosted macos-15
     |             runner (the single runs-on line); Developer ID +
-    |             notarization from repository secrets
-    +--> windows  unsigned NSIS installer, package:windows
-    +--> linux    .deb from package:linux, AppImage from the same verified tree
+    |             notarization + updater app archive and .sig
+    +--> windows  unsigned NSIS installer + updater .sig, package:windows
+    +--> linux    .deb from package:linux, AppImage + updater .sig from the same tree
     |
-    +--> assemble  verify assets, SHA256SUMS, release notes,
-                   draft release, upload, verify, publish
+    +--> assemble  verify assets and signatures, generate and verify latest.json,
+                   SHA256SUMS, release notes, draft release, upload, verify, publish
 ```
 
 Concurrency uses one group per run
@@ -196,14 +198,25 @@ Any failure stops the release before a build starts.
   injects the pinned `cua-driver`, signs the helper first and the app second,
   notarizes and staples the app, builds the dmg, signs it, notarizes and
   staples it, and runs the packaging self-check.
+- After signing and stapling are complete, it archives that final app as
+  `tinybots_0.2.0_aarch64.app.tar.gz` and signs the archive with the updater key
+  (`.app.tar.gz.sig`). The archive therefore contains the signed, notarized and
+  stapled app, not the earlier unsigned build.
 - After the build, it verifies the Developer ID authority and timestamp on the
   app and dmg, runs `codesign --verify`, and runs `xcrun stapler validate` on
-  both.
+  both. It also extracts the updater archive and verifies the app inside it has
+  the Developer ID signature, a secure timestamp, the stapled ticket and the
+  bundled `cua-driver`.
 
 ### Windows
 
 - Builds the unsigned per-user NSIS installer with the existing
-  `pnpm run package:windows`. There is no signing step.
+  `pnpm run package:windows` and signs the installer as the updater artifact
+  (`.exe.sig`) with the updater key. There is still no Authenticode signing.
+- Tests the in-app update path by running the installer with the Tauri updater
+  arguments (`/P /UPDATE /R /ARGS ...` passive and `/S /UPDATE /R /ARGS ...`
+  silent), then checks that it installed in place and relaunched `tinybots.exe`
+  with the forwarded self-check argument.
 - The generated release notes carry the SmartScreen warning.
 
 ### Linux
@@ -216,21 +229,34 @@ Any failure stops the release before a build starts.
   (`target/linux-packaging/pkg`) into the AppImage. It does not compile the
   node again and does not download the driver again. It downloads the official
   `appimagetool` release and checks its SHA-256 before using it.
-- Neither file is code-signed. The assembled `SHA256SUMS` is the verification
-  path. The per-file `.deb.sha256` is not uploaded; the release carries one
-  `SHA256SUMS` over all four assets.
+- Neither file is Authenticode/code-signed. The AppImage carries a Tauri
+  updater signature (`.AppImage.sig`) so it can update itself; the `.deb` has no
+  updater signature and the app never offers an in-app install for a `.deb`
+  install. The assembled `SHA256SUMS` is the verification path. The per-file
+  `.deb.sha256` is not uploaded; the release carries one `SHA256SUMS` over all
+  released assets.
 
 ### Assembly
 
 - Downloads the build artifacts and verifies there is exactly one dmg, one
-  NSIS `.exe`, one `.deb` and one AppImage, that each name carries the
-  version, and that nothing unexpected is in the directory.
-- Writes `SHA256SUMS` over every released asset and generates the release
-  notes (`scripts/release-assets.mjs`).
+  macOS updater `.app.tar.gz`, one NSIS `.exe`, one `.deb` and one AppImage,
+  plus the updater `.sig` files for the macOS archive, Windows installer and
+  Linux AppImage. Every name carries the version, signatures are non-empty
+  base64, and nothing unexpected is in the directory.
+- Generates `latest.json` for the stable endpoint
+  `https://github.com/letsopen-ai/tinybots/releases/latest/download/latest.json`
+  with `darwin-aarch64`, `windows-x86_64` and `linux-x86_64` entries pointing at
+  the uploaded assets and carrying the matching signature contents.
+- Verifies `latest.json` lists every platform, each URL points at an asset in
+  the release directory, and each signature equals the matching `.sig` file.
+- Writes `SHA256SUMS` over every released asset (including `latest.json` and
+  the `.sig` files) and generates the release notes
+  (`scripts/release-assets.mjs`).
 - On a tag push: refuses to touch an already **published** release, removes a
-  previous **draft** for the same tag, creates the draft, uploads all assets,
-  verifies the uploaded names and sizes, downloads `SHA256SUMS` from the
-  release and checks every file against it, and only then publishes.
+  previous **draft** for the same tag, creates the draft, uploads all assets
+  (including updater artifacts, `.sig` files and `latest.json`), verifies the
+  uploaded names and sizes, downloads `SHA256SUMS` and `latest.json` and checks
+  them against the built files, and only then publishes.
 - Declares no environment and needs no reviewer approval: only a write-access
   collaborator can push the tag, and that push is the owner's publishing
   action.
@@ -238,23 +264,26 @@ Any failure stops the release before a build starts.
 ## Where the files land
 
 The exact file names come from the packaging scripts; they carry the product
-name and the version from `tauri.conf.json`. For `0.1.0` they look like this:
+name and the version from `tauri.conf.json`. For `0.2.0` they look like this:
 
 | Platform | Asset |
 | --- | --- |
-| macOS arm64 | `tinybots_0.1.0_aarch64.dmg` |
-| Windows x86_64 | `tinybots_0.1.0_x86_64-setup.exe` |
-| Linux x86_64 | `tinybots_0.1.0_amd64.deb` |
-| Linux x86_64 | `tinybots_0.1.0_x86_64.AppImage` |
+| macOS arm64 | `tinybots_0.2.0_aarch64.dmg` |
+| macOS arm64 updater | `tinybots_0.2.0_aarch64.app.tar.gz` and `.sig` |
+| Windows x86_64 | `tinybots_0.2.0_x86_64-setup.exe` and `.sig` |
+| Linux x86_64 | `tinybots_0.2.0_amd64.deb` |
+| Linux x86_64 | `tinybots_0.2.0_x86_64.AppImage` and `.sig` |
+| All updater | `latest.json` |
 | All | `SHA256SUMS` |
 
 Locally, the packaging scripts write under:
 
 - `target/release/bundle/dmg/*.dmg` and
   `target/release/bundle/macos/*.app`
-- `target/release/bundle/nsis/*.exe`
+- `target/release/bundle/macos/*.app.tar.gz` and `.sig`
+- `target/release/bundle/nsis/*.exe` and `.sig`
 - `target/release/bundle/deb/*.deb` (with a local `.deb.sha256` beside it)
-- `target/release/bundle/appimage/*.AppImage`
+- `target/release/bundle/appimage/*.AppImage` and `.sig`
 
 The assembly job runs on the hosted Ubuntu runner and does not keep a
 long-lived copy. The published assets are on the GitHub Release page. On a
@@ -264,10 +293,12 @@ tag run, the per-platform artifacts also live on the workflow run for 14 days.
 
 Run **Release** from the Actions tab on `main` (or on a branch) with
 `workflow_dispatch`. It runs the same gate, the same three builds and the same
-asset verification and checksum generation, including the macOS signing and
-notarization preflight, so a missing secret fails the dry run too. It uploads
-the bundle as the `release-dry-run` workflow artifact and writes a summary. It
-does **not** create a draft release and does not publish anything.
+asset verification, updater signing, `latest.json` generation and checksum
+generation, including the macOS signing and notarization preflight and the
+updater signing preflight, so a missing secret fails the dry run too. It
+uploads the bundle (including updater artifacts, `.sig` files and `latest.json`)
+as the `release-dry-run` workflow artifact and writes a summary. It does **not**
+create a draft release and does not publish anything.
 
 The dry run derives the tag as `v<version>` from the checked-out tree. It does
 not need a tag to exist, it declares no environment and it waits for no
@@ -300,9 +331,11 @@ Re-running a workflow for a tag whose release is published will fail at the
 
 ## Yank a bad release
 
-There is no auto-updater, so yanking a release stops new downloads but does
-not remove copies that people already installed. Say so in the replacement
-release notes and, if the problem affects data, link [upgrade.md](upgrade.md).
+Yanking a release removes its assets from the public release page, including
+`latest.json` for that tag, so new update checks stop offering it. It does not
+remove copies that people already installed, which keep running the old build.
+Say so in the replacement release notes and, if the problem affects data, link
+[upgrade.md](upgrade.md).
 
 To yank a published release without deleting the tag:
 
@@ -436,6 +469,44 @@ credentials are stored only as repository secrets and never in the repository;
 no secret values are written in this document. The configured notarization
 method is the App Store Connect API key.
 
+### Updater: one Tauri keypair for all three platforms
+
+The updater keypair is a Tauri/minisign keypair generated with
+`pnpm exec tauri signer generate`. The public key is committed in
+`crates/tinybots-node/tauri.conf.json`:
+
+```json
+"plugins": {
+  "updater": {
+    "pubkey": "…",
+    "requireSignedVersion": true,
+    "endpoints": [
+      "https://github.com/letsopen-ai/tinybots/releases/latest/download/latest.json"
+    ]
+  }
+}
+```
+
+The private key and its password are stored only in the repository secrets
+`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. They are
+never committed, printed or passed as command-line arguments: the workflow
+passes them through the environment, the packaging script pipes them to
+`tauri signer sign` through its environment, and `gh secret set` reads them
+from files on stdin. The backup outside the repository is in
+`~/Library/Application Support/tinybots-release/` (directory mode `0700`, files
+mode `0600`).
+
+The key signs the macOS app update archive, the Windows NSIS installer and the
+Linux AppImage with `--app-version` set to the release version. The `.sig`
+files and the generated `latest.json` are uploaded with the draft.
+`requireSignedVersion` is enabled in `tauri.conf.json`, so the updater rejects a
+manifest version that does not match the version bound into the signed
+artifact, preventing a tampered `latest.json` from pairing a newer version with
+an older signed artifact. Losing the
+private key or password means existing 0.2.0+ installs cannot verify future
+updates with this public key; keep the backup safe and reuse an existing key
+instead of generating another.
+
 ### Windows: unsigned on purpose
 
 The NSIS installer is built without signing:
@@ -481,8 +552,11 @@ release notes say to open the self-hosted Hub in a phone browser and use
 - that the desktop client connects to a self-hosted Cloudflare backend, with a
   link to [self-hosting.md](self-hosting.md);
 - that the mobile path is the installable PWA;
-- that there is no auto-updater and that upgrade and rollback limits are in
-  [upgrade.md](upgrade.md).
+- which platforms update in the app (macOS arm64, Windows NSIS and Linux
+  AppImage), that .deb does not offer an in-app install, and that 0.1.0 users
+  must install 0.2.0 by hand once;
+- that there is no automatic rollback and that upgrade and rollback limits are
+  in [upgrade.md](upgrade.md).
 
 Change the template in `scripts/release-assets.mjs`, not a published release
 body, so the next release carries the change.
@@ -497,13 +571,18 @@ body, so the next release carries the change.
 3. The exact identity string is stored in `APPLE_SIGNING_IDENTITY`.
 4. The App Store Connect API key notarization set is stored in
    `APPLE_API_KEY`, `APPLE_API_ISSUER` and `APPLE_API_KEY_P8`.
-5. Recommended: tag protection for `v*` so only maintainers can push a release
+5. The Tauri updater signing key and its password are stored in the repository
+   secrets `TAURI_SIGNING_PRIVATE_KEY` and
+   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. The matching public key is in
+   `crates/tinybots-node/tauri.conf.json` under `plugins.updater.pubkey`.
+6. Recommended: tag protection for `v*` so only maintainers can push a release
    tag. There is no tag ruleset configured today; only admin/write
    collaborators can push tags, which is why the tag push itself is the
    owner's publishing action.
 
-No Windows or Linux signing material is needed, because those packages are
-unsigned by decision.
+No Windows Authenticode or Linux code-signing material is needed, because those
+packages are unsigned by decision. The updater key signs update artifacts on
+all three platforms.
 
 ## Repository settings and configured secrets
 
@@ -514,6 +593,8 @@ unsigned by decision.
 | `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | repository secrets | macOS notarization through Apple ID. |
 | `APPLE_API_KEY`, `APPLE_API_ISSUER`, `APPLE_API_KEY_P8` | repository secrets | macOS notarization through an App Store Connect API key. |
 | `APPLE_KEYCHAIN_PROFILE` | repository secret | macOS notarization through a stored `notarytool` profile (runner caveat above). |
+| `TAURI_SIGNING_PRIVATE_KEY` | repository secret | Tauri updater signing key content for the macOS app archive, Windows NSIS installer and Linux AppImage. The public key is in `tauri.conf.json`. |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | repository secret | Password for `TAURI_SIGNING_PRIVATE_KEY`. |
 | macOS runner label | one `runs-on:` line in `.github/workflows/release.yml` | Hosted `macos-15`, decided by the owner. Changing that line is how another runner would be used. It is not a repository variable. |
 There is no release environment and no required-reviewer approval gate. There
 is no `MACOS_RELEASE_RUNNER` variable and no other repository variable;
@@ -532,12 +613,14 @@ the tag, not the ability to create drafts.
 - It does not bump versions. A human edits `tauri.conf.json` and runs the sync.
 - It does not deploy the Cloudflare Worker or create Hub secrets. That is
   [deploy.md](deploy.md).
-- It does not sign Windows or Linux artifacts, build Intel or universal macOS,
-  or build a native mobile app.
+- It does not Authenticode-sign Windows artifacts or code-sign Linux packages,
+  build Intel or universal macOS, or build a native mobile app. It does sign
+  the updater artifacts on all three platforms.
 - The macOS runner is the hosted `macos-15` runner, set by one `runs-on:`
   line; changing that line is how `xcode-27` or a self-hosted runner would be
   used.
-- It does not update an installed client. There is no auto-updater.
+- It does not roll back an installed client; automatic updates move the app
+  forward. It does not serve prereleases on the stable update channel.
 - It does not publish on `workflow_dispatch`; that path is a dry run only.
 - It does not keep a copy of the release outside GitHub Releases.
 
@@ -572,6 +655,10 @@ the tag, not the ability to create drafts.
   SHA-256 checked. A proxy or firewall that blocks GitHub releases will stop
   it; set `APPIMAGE_TOOL` to a local copy of the pinned
   `appimagetool-x86_64.AppImage` if the build host has one.
+- **Updater signing fails or a `.sig` is missing.** Check that
+  `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` are set
+  and that the private key matches the public key in `tauri.conf.json`. The
+  private key and password are never printed by the workflow.
 - **Assembly says an expected asset is missing.** The build job produced a
   differently named file or did not upload it. Check that job's log and the
   `package:*` output.

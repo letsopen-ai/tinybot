@@ -24,7 +24,9 @@ use crate::clock::{Clock, SystemClock};
 use crate::executor::ToolExecutor;
 use crate::executors::{AppExecutor, LocalExecutor};
 use crate::hub_open::{UrlOpener, safe_hub_url, system_url_opener};
-use crate::identity::{KeyStore, NodeIdentity, system_key_store};
+#[cfg(not(feature = "e2e-isolation"))]
+use crate::identity::system_key_store;
+use crate::identity::{KeyStore, NodeIdentity};
 use crate::notify::{ActivityNotifier, Notifier, system_notifier};
 use crate::pairing::{
     PairingError, PairingManager, is_valid_pairing_code, normalize_pairing_code,
@@ -77,16 +79,24 @@ impl AppPaths {
     }
 
     pub fn system() -> Self {
-        let settings = crate::permissions::default_settings_path()
-            .unwrap_or_else(|| PathBuf::from("settings.toml"));
-        let dir = settings
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
-        let mut paths = Self::in_dir(dir);
-        paths.settings_path = settings;
-        paths
+        #[cfg(feature = "e2e-isolation")]
+        {
+            let dir = e2e_data_dir();
+            return Self::in_dir(dir);
+        }
+        #[cfg(not(feature = "e2e-isolation"))]
+        {
+            let settings = crate::permissions::default_settings_path()
+                .unwrap_or_else(|| PathBuf::from("settings.toml"));
+            let dir = settings
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("."));
+            let mut paths = Self::in_dir(dir);
+            paths.settings_path = settings;
+            paths
+        }
     }
 
     pub fn fallback_key_path(&self) -> PathBuf {
@@ -118,12 +128,30 @@ pub struct DesktopAppConfig {
     pub hostname: Option<String>,
 }
 
+#[cfg(feature = "e2e-isolation")]
+fn e2e_data_dir() -> PathBuf {
+    std::env::var_os("TINYBOTS_E2E_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp/tinybots-e2e-data"))
+}
+
 impl DesktopAppConfig {
     /// Production configuration using this computer's standard app-data path,
     /// OS keychain with 0600 file fallback, system picker and login item.
     pub fn system() -> Self {
         let paths = AppPaths::system();
-        let key_store: Arc<dyn KeyStore> = system_key_store(paths.fallback_key_path());
+        let key_store: Arc<dyn KeyStore> = {
+            #[cfg(feature = "e2e-isolation")]
+            {
+                Arc::new(crate::identity::FileKeyStore::new(
+                    paths.fallback_key_path(),
+                ))
+            }
+            #[cfg(not(feature = "e2e-isolation"))]
+            {
+                system_key_store(paths.fallback_key_path())
+            }
+        };
         Self {
             paths,
             key_store,

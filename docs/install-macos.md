@@ -35,7 +35,7 @@ message and exits non-zero.
 The outputs are:
 
 - `target/release/bundle/macos/tinybots.app`
-- `target/release/bundle/dmg/tinybots_0.1.0_aarch64.dmg`
+- `target/release/bundle/dmg/tinybots_0.2.0_aarch64.dmg`
 
 Plain `cargo build`, `cargo test` and the Linux CI job do not need the driver
 and do not run this packaging step.
@@ -70,7 +70,7 @@ package build is left for later.
 
 ## Install an ad-hoc build
 
-1. Open `target/release/bundle/dmg/tinybots_0.1.0_aarch64.dmg`.
+1. Open `target/release/bundle/dmg/tinybots_0.2.0_aarch64.dmg`.
 2. Drag `tinybots` into `Applications`.
 3. Open `tinybots` from `Applications`. If macOS blocks it because it is not
    from an identified developer, open **System Settings → Privacy & Security**,

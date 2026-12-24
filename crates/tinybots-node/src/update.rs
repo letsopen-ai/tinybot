@@ -1,0 +1,586 @@
+//! In-app updates on the stable channel. The pure state transitions and user
+//! facing wording live here; `tauri_app` wires the Tauri commands, tray item
+//! and clean restart into the running app.
+
+use std::sync::Mutex as StdMutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use serde::Serialize;
+use tauri::AppHandle;
+use tauri_plugin_updater::{Error as UpdaterError, Update, UpdaterExt};
+
+pub type OnBeforeExit = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Idle,
+    Checking,
+    Available,
+    Downloading,
+    Installing,
+    Restarting,
+    UpToDate,
+    Error,
+    Unsupported,
+}
+
+impl Phase {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Checking => "checking",
+            Self::Available => "available",
+            Self::Downloading => "downloading",
+            Self::Installing => "installing",
+            Self::Restarting => "restarting",
+            Self::UpToDate => "up_to_date",
+            Self::Error => "error",
+            Self::Unsupported => "unsupported",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UpdateState {
+    phase: Phase,
+    available_version: Option<String>,
+    notes: Option<String>,
+    message: Option<String>,
+    error: Option<String>,
+    progress: Option<u8>,
+    manual: bool,
+}
+
+impl UpdateState {
+    fn idle(manual: bool) -> Self {
+        Self {
+            phase: Phase::Idle,
+            available_version: None,
+            notes: None,
+            message: None,
+            error: None,
+            progress: None,
+            manual,
+        }
+    }
+
+    fn unsupported() -> Self {
+        Self {
+            phase: Phase::Unsupported,
+            available_version: None,
+            notes: None,
+            message: Some(UNSUPPORTED_MESSAGE.to_string()),
+            error: None,
+            progress: None,
+            manual: false,
+        }
+    }
+}
+
+pub const UNSUPPORTED_MESSAGE: &str = "In-app updates are available for the Linux AppImage only. Update a .deb install with your package manager or install the latest release from GitHub.";
+
+/// What the window renders. `status` is a stable snake_case phase name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UpdateView {
+    pub status: String,
+    pub current_version: String,
+    pub available_version: Option<String>,
+    pub notes: Option<String>,
+    pub message: Option<String>,
+    pub error: Option<String>,
+    pub progress: Option<u8>,
+    pub supported: bool,
+    pub manual: bool,
+}
+
+/// Whether this install supports installing an update in place. macOS arm64,
+/// Windows NSIS and the Linux AppImage do; a Linux .deb does not, so it must
+/// never be offered an in-app install.
+pub fn in_app_updates_supported_from(os: &str, appimage: Option<&str>) -> bool {
+    match os {
+        "macos" | "windows" => true,
+        "linux" => appimage.is_some_and(|value| !value.trim().is_empty()),
+        _ => false,
+    }
+}
+
+pub fn in_app_updates_supported() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        in_app_updates_supported_from("macos", None)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        in_app_updates_supported_from("windows", None)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let appimage = std::env::var("APPIMAGE").ok();
+        in_app_updates_supported_from("linux", appimage.as_deref())
+    }
+}
+
+fn verification_wording() -> &'static str {
+    "The update could not be verified. Nothing was changed."
+}
+
+pub fn friendly_check_error(err: &UpdaterError) -> String {
+    match err {
+        UpdaterError::Reqwest(error) if error.is_timeout() => {
+            "The update check timed out. Check your internet connection and try again.".to_string()
+        }
+        UpdaterError::Reqwest(_) => {
+            "Could not reach the update server. Check your internet connection and try again."
+                .to_string()
+        }
+        UpdaterError::TargetNotFound(_) | UpdaterError::TargetsNotFound(_) => {
+            "This release does not include an update for this computer.".to_string()
+        }
+        UpdaterError::ReleaseNotFound => {
+            "The update server did not return a release. Try again later.".to_string()
+        }
+        UpdaterError::Minisign(_)
+        | UpdaterError::Base64(_)
+        | UpdaterError::SignatureUtf8(_)
+        | UpdaterError::MissingSignedVersion => verification_wording().to_string(),
+        UpdaterError::SignedVersionMismatch { .. } => verification_wording().to_string(),
+        UpdaterError::InsecureTransportProtocol => {
+            "The update server address is not secure. tinybots did not check for updates."
+                .to_string()
+        }
+        _ => "Could not check for updates. Try again later.".to_string(),
+    }
+}
+
+pub fn friendly_install_error(err: &UpdaterError) -> String {
+    match err {
+        UpdaterError::Reqwest(error) if error.is_timeout() => {
+            "The update download timed out. Check your internet connection and try again."
+                .to_string()
+        }
+        UpdaterError::Reqwest(_) => {
+            "The update download failed. Check your internet connection and try again."
+                .to_string()
+        }
+        UpdaterError::Network(_) => {
+            "The update download failed. Check your internet connection and try again."
+                .to_string()
+        }
+        UpdaterError::Minisign(_)
+        | UpdaterError::Base64(_)
+        | UpdaterError::SignatureUtf8(_)
+        | UpdaterError::MissingSignedVersion
+        | UpdaterError::SignedVersionMismatch { .. } => verification_wording().to_string(),
+        UpdaterError::PreviousAppNotRestored(path) => format!(
+            "The update could not be installed. The previous app was kept at {}. Quit tinybots and install the latest release from GitHub.",
+            path.display()
+        ),
+        UpdaterError::InvalidUpdaterFormat | UpdaterError::BinaryNotFoundInArchive => {
+            "The downloaded file is not a valid update for this computer. Nothing was changed."
+                .to_string()
+        }
+        UpdaterError::AuthenticationFailed => {
+            "Installing the update needs administrator approval, and it was cancelled."
+                .to_string()
+        }
+        UpdaterError::DebInstallFailed | UpdaterError::PackageInstallFailed => {
+            "The update package could not be installed. Nothing was changed.".to_string()
+        }
+        _ => {
+            "The update could not be installed. Quit tinybots and try again, or install the latest release from GitHub."
+                .to_string()
+        }
+    }
+}
+
+pub struct UpdateController {
+    current_version: String,
+    supported: bool,
+    state: StdMutex<UpdateState>,
+    pending: StdMutex<Option<Update>>,
+    deferred_version: StdMutex<Option<String>>,
+    installing: AtomicBool,
+    check_lock: tokio::sync::Mutex<()>,
+}
+
+impl UpdateController {
+    pub fn new(current_version: impl Into<String>, supported: bool) -> Self {
+        let state = if supported {
+            UpdateState::idle(false)
+        } else {
+            UpdateState::unsupported()
+        };
+        Self {
+            current_version: current_version.into(),
+            supported,
+            state: StdMutex::new(state),
+            pending: StdMutex::new(None),
+            deferred_version: StdMutex::new(None),
+            installing: AtomicBool::new(false),
+            check_lock: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    pub fn system(current_version: impl Into<String>) -> Self {
+        Self::new(current_version, in_app_updates_supported())
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, UpdateState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_pending(&self) -> std::sync::MutexGuard<'_, Option<Update>> {
+        self.pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_deferred(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.deferred_version
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn view(&self) -> UpdateView {
+        let state = self.lock_state();
+        UpdateView {
+            status: state.phase.key().to_string(),
+            current_version: self.current_version.clone(),
+            available_version: state.available_version.clone(),
+            notes: state.notes.clone(),
+            message: state.message.clone(),
+            error: state.error.clone(),
+            progress: state.progress,
+            supported: self.supported,
+            manual: state.manual,
+        }
+    }
+
+    pub fn status(&self) -> String {
+        self.lock_state().phase.key().to_string()
+    }
+
+    pub fn should_run_background_check(&self) -> bool {
+        if !self.supported || self.installing.load(Ordering::SeqCst) {
+            return false;
+        }
+        matches!(self.lock_state().phase, Phase::Idle | Phase::UpToDate)
+    }
+
+    fn set_state(&self, next: UpdateState) {
+        *self.lock_state() = next;
+    }
+
+    /// Check the stable endpoint. A background check is silent on failure and
+    /// keeps a deferred version prompt closed; a manual check reports errors,
+    /// up-to-date and unsupported states clearly.
+    pub async fn check(
+        &self,
+        app: &AppHandle,
+        manual: bool,
+        on_before_exit: Option<OnBeforeExit>,
+    ) -> UpdateView {
+        if !self.supported {
+            if manual {
+                let mut state = self.lock_state();
+                state.phase = Phase::Unsupported;
+                state.message = Some(UNSUPPORTED_MESSAGE.to_string());
+                state.error = None;
+                state.available_version = None;
+                state.progress = None;
+                state.manual = true;
+            }
+            return self.view();
+        }
+
+        let _guard = self.check_lock.lock().await;
+        if self.installing.load(Ordering::SeqCst) {
+            return self.view();
+        }
+        if !manual {
+            let phase = self.lock_state().phase;
+            if !matches!(phase, Phase::Idle | Phase::UpToDate) {
+                return self.view();
+            }
+        }
+
+        if manual {
+            if let Some(version) = self.lock_deferred().take() {
+                drop(version);
+            }
+            self.lock_pending().take();
+        }
+
+        {
+            let mut state = self.lock_state();
+            state.phase = Phase::Checking;
+            state.available_version = None;
+            state.notes = None;
+            state.message = None;
+            state.error = None;
+            state.progress = None;
+            state.manual = manual;
+        }
+
+        let mut builder = app.updater_builder().timeout(CHECK_TIMEOUT);
+        if let Some(hook) = on_before_exit {
+            builder = builder.on_before_exit(move || hook());
+        }
+        let result = match builder.build() {
+            Ok(updater) => updater.check().await,
+            Err(err) => Err(err),
+        };
+
+        match result {
+            Ok(Some(update)) => {
+                let version = update.version.clone();
+                let notes = update.body.clone();
+                let deferred = self.lock_deferred().as_deref() == Some(version.as_str());
+                if !manual && deferred {
+                    self.lock_pending().take();
+                    self.set_state(UpdateState::idle(false));
+                } else {
+                    *self.lock_pending() = Some(update);
+                    let mut state = UpdateState::idle(manual);
+                    state.phase = Phase::Available;
+                    state.available_version = Some(version);
+                    state.notes = notes;
+                    state.manual = manual;
+                    self.set_state(state);
+                }
+            }
+            Ok(None) => {
+                self.lock_pending().take();
+                if manual {
+                    let mut state = UpdateState::idle(true);
+                    state.phase = Phase::UpToDate;
+                    state.message =
+                        Some(format!("tinybots {} is up to date.", self.current_version));
+                    self.set_state(state);
+                } else {
+                    self.set_state(UpdateState::idle(false));
+                }
+            }
+            Err(err) => {
+                self.lock_pending().take();
+                if manual {
+                    let mut state = UpdateState::idle(true);
+                    state.phase = Phase::Error;
+                    state.error = Some(friendly_check_error(&err));
+                    self.set_state(state);
+                } else {
+                    eprintln!("tinybots update check failed: {err}");
+                    self.set_state(UpdateState::idle(false));
+                }
+            }
+        }
+        self.view()
+    }
+
+    /// Download and install the pending update. Signature verification happens
+    /// in the updater plugin before any files are replaced.
+    pub async fn install(&self) -> Result<UpdateView, String> {
+        if !self.supported {
+            return Err(UNSUPPORTED_MESSAGE.to_string());
+        }
+        if self.installing.swap(true, Ordering::SeqCst) {
+            return Ok(self.view());
+        }
+        let Some(update) = self.lock_pending().take() else {
+            self.installing.store(false, Ordering::SeqCst);
+            return Err("No update is ready to install. Check for updates again.".to_string());
+        };
+        let version = update.version.clone();
+        {
+            let mut state = self.lock_state();
+            state.phase = Phase::Downloading;
+            state.available_version = Some(version.clone());
+            state.error = None;
+            state.message = None;
+            state.progress = Some(0);
+            state.manual = true;
+        }
+
+        let mut downloaded: u64 = 0;
+        let download_result = update
+            .download(
+                |chunk, total| {
+                    downloaded = downloaded.saturating_add(chunk as u64);
+                    let progress = total
+                        .filter(|total| *total > 0)
+                        .map(|total| ((downloaded.min(total) * 100) / total).min(100) as u8);
+                    let mut state = self.lock_state();
+                    if state.phase == Phase::Downloading {
+                        state.progress = Some(progress.unwrap_or(0));
+                    }
+                },
+                || {},
+            )
+            .await;
+
+        let bytes = match download_result {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                self.installing.store(false, Ordering::SeqCst);
+                let message = friendly_install_error(&err);
+                self.set_install_error(version, message.clone());
+                return Err(message);
+            }
+        };
+
+        {
+            let mut state = self.lock_state();
+            state.phase = Phase::Installing;
+            state.progress = Some(100);
+        }
+        if let Err(err) = update.install(&bytes) {
+            self.installing.store(false, Ordering::SeqCst);
+            let message = friendly_install_error(&err);
+            self.set_install_error(version, message.clone());
+            return Err(message);
+        }
+
+        {
+            let mut state = self.lock_state();
+            state.phase = Phase::Restarting;
+            state.available_version = Some(version);
+            state.progress = None;
+            state.error = None;
+            state.message = Some("The update is installed. Restarting tinybots…".to_string());
+            state.manual = true;
+        }
+        Ok(self.view())
+    }
+
+    fn set_install_error(&self, version: String, message: String) {
+        let mut state = self.lock_state();
+        state.phase = Phase::Error;
+        state.available_version = Some(version);
+        state.error = Some(message);
+        state.message = None;
+        state.progress = None;
+        state.manual = true;
+    }
+
+    pub fn dismiss(&self) -> UpdateView {
+        if !self.supported {
+            let mut state = self.lock_state();
+            state.phase = Phase::Unsupported;
+            state.message = Some(UNSUPPORTED_MESSAGE.to_string());
+            state.error = None;
+            state.manual = false;
+            return self.view();
+        }
+        {
+            let mut state = self.lock_state();
+            match state.phase {
+                Phase::Available => {
+                    *self.lock_deferred() = state.available_version.clone();
+                    self.lock_pending().take();
+                    *state = UpdateState::idle(false);
+                }
+                Phase::Error => {
+                    *state = UpdateState::idle(false);
+                }
+                Phase::UpToDate => {
+                    state.manual = false;
+                }
+                _ => {}
+            }
+        }
+        self.view()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn in_app_updates_support_matches_the_shipping_platforms() {
+        assert!(in_app_updates_supported_from("macos", None));
+        assert!(in_app_updates_supported_from("windows", None));
+        assert!(in_app_updates_supported_from(
+            "linux",
+            Some("/home/me/tinybots.AppImage")
+        ));
+        assert!(!in_app_updates_supported_from("linux", None));
+        assert!(!in_app_updates_supported_from("linux", Some("  ")));
+        assert!(!in_app_updates_supported_from("freebsd", None));
+    }
+
+    #[test]
+    fn a_deb_install_is_unsupported_and_never_offers_install() {
+        let controller = UpdateController::new("0.2.0", false);
+        let view = controller.view();
+        assert_eq!(view.status, "unsupported");
+        assert!(!view.supported);
+        assert!(!view.manual);
+        assert!(
+            view.message
+                .as_deref()
+                .unwrap_or("")
+                .contains("package manager")
+        );
+        assert!(view.available_version.is_none());
+        assert!(!controller.should_run_background_check());
+    }
+
+    #[test]
+    fn fresh_controller_is_idle_and_current_version_is_reported() {
+        let controller = UpdateController::new("0.2.0", true);
+        let view = controller.view();
+        assert_eq!(view.status, "idle");
+        assert_eq!(view.current_version, "0.2.0");
+        assert!(view.supported);
+        assert!(controller.should_run_background_check());
+    }
+
+    #[test]
+    fn dismissing_an_available_update_defers_only_that_version() {
+        let controller = UpdateController::new("0.2.0", true);
+        {
+            let mut state = controller.lock_state();
+            state.phase = Phase::Available;
+            state.available_version = Some("0.3.0".to_string());
+            state.manual = true;
+        }
+        let dismissed = controller.dismiss();
+        assert_eq!(dismissed.status, "idle");
+        assert_eq!(controller.lock_deferred().as_deref(), Some("0.3.0"));
+        assert!(controller.should_run_background_check());
+    }
+
+    #[test]
+    fn friendly_errors_are_clear_and_never_expose_raw_urls() {
+        let missing = UpdaterError::TargetsNotFound(vec!["darwin-aarch64".to_string()]);
+        assert_eq!(
+            friendly_check_error(&missing),
+            "This release does not include an update for this computer."
+        );
+        assert_eq!(
+            friendly_check_error(&UpdaterError::ReleaseNotFound),
+            "The update server did not return a release. Try again later."
+        );
+        assert_eq!(
+            friendly_check_error(&UpdaterError::MissingSignedVersion),
+            "The update could not be verified. Nothing was changed."
+        );
+        assert_eq!(
+            friendly_install_error(&UpdaterError::SignedVersionMismatch {
+                signed: "0.1.0".to_string(),
+                announced: "0.2.0".to_string(),
+            }),
+            "The update could not be verified. Nothing was changed."
+        );
+        assert!(
+            friendly_install_error(&UpdaterError::InvalidUpdaterFormat)
+                .contains("not a valid update")
+        );
+    }
+}
