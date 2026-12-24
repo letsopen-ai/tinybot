@@ -28,6 +28,9 @@ export interface MachineCapabilities {
   run: boolean;
   agentCodex: boolean;
   agentClaude: boolean;
+  agentAntigravity: boolean;
+  agentOpencode: boolean;
+  agentPi: boolean;
 }
 
 export interface SanitizedToolSet {
@@ -516,6 +519,9 @@ export function emptyMachineCapabilities(): MachineCapabilities {
     run: false,
     agentCodex: false,
     agentClaude: false,
+    agentAntigravity: false,
+    agentOpencode: false,
+    agentPi: false,
   };
 }
 
@@ -533,6 +539,9 @@ export function deriveMachineCapabilities(tools: readonly ToolDescriptor[]): Mac
     run: names.has("run_exec"),
     agentCodex: names.has("agent_codex"),
     agentClaude: names.has("agent_claude"),
+    agentAntigravity: names.has("agent_antigravity"),
+    agentOpencode: names.has("agent_opencode"),
+    agentPi: names.has("agent_pi"),
   };
 }
 

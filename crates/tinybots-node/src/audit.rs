@@ -311,11 +311,13 @@ fn field_summary(tool: &str, key: &str) -> Option<FieldSummary> {
             "args" => Some(FieldSummary::Count),
             _ => None,
         },
-        "agent_codex" | "agent_claude" => match key {
-            "cwd" => Some(FieldSummary::Value),
-            "task" | "prompt" => Some(FieldSummary::Chars),
-            _ => None,
-        },
+        "agent_codex" | "agent_claude" | "agent_antigravity" | "agent_opencode" | "agent_pi" => {
+            match key {
+                "cwd" => Some(FieldSummary::Value),
+                "task" | "prompt" => Some(FieldSummary::Chars),
+                _ => None,
+            }
+        }
         "type_text" | "browser_type" | "clipboard_write" => match key {
             "text" | "content" => Some(FieldSummary::Chars),
             _ => screen_safe_field(key),

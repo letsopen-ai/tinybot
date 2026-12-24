@@ -1218,6 +1218,7 @@ async fn agent_codex_and_claude_use_fixed_templates_and_stdin_prompt() {
         codex: true,
         claude: true,
         timeout_min: 30,
+        ..Default::default()
     };
     fixture.write_settings(&settings);
     let engine = fixture.engine();
@@ -1310,6 +1311,7 @@ async fn agent_not_signed_in_returns_short_actionable_message() {
         codex: true,
         claude: true,
         timeout_min: 30,
+        ..Default::default()
     };
     fixture.write_settings(&settings);
     let engine = fixture.engine();
@@ -1365,6 +1367,9 @@ async fn agent_missing_program_returns_install_message() {
     settings.agents = AgentsSettings {
         codex: true,
         claude: true,
+        antigravity: true,
+        opencode: true,
+        pi: true,
         timeout_min: 30,
     };
     fixture.write_settings(&settings);
@@ -1376,6 +1381,9 @@ async fn agent_missing_program_returns_install_message() {
     for (id, tool, name) in [
         ("c:codex-missing", "agent_codex", "codex"),
         ("c:claude-missing", "agent_claude", "claude"),
+        ("c:agy-missing", "agent_antigravity", "agy"),
+        ("c:opencode-missing", "agent_opencode", "opencode"),
+        ("c:pi-missing", "agent_pi", "pi"),
     ] {
         let frame = call_tool(
             &mut node,
@@ -1445,6 +1453,9 @@ async fn app_executor_routes_native_tools_to_native_and_others_to_screen() {
         ("run_exec", true),
         ("agent_codex", true),
         ("agent_claude", true),
+        ("agent_antigravity", true),
+        ("agent_opencode", true),
+        ("agent_pi", true),
         ("screenshot", false),
         ("click", false),
     ] {
@@ -1500,4 +1511,201 @@ async fn app_executor_routes_native_tools_to_native_and_others_to_screen() {
         .await;
     let mcp = outcome.mcp.expect("mcp error response");
     assert!(mcp.error.is_some());
+}
+
+#[tokio::test]
+async fn agent_antigravity_opencode_and_pi_use_fixed_templates_and_parse_output() {
+    let fixture = Fixture::new("agents_ext");
+    write_script(
+        &fixture.fake_bin.join("agy"),
+        "#!/bin/sh\n\
+         printf '%s\\n' \"$*\" > agy-args.txt\n\
+         cat > agy-stdin.txt\n\
+         printf '%s\\n' '{\"event\":\"init\",\"conversation_id\":\"c1\"}'\n\
+         printf '%s\\n' '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"agy final answer\\n\"}}'\n\
+         exit 0\n",
+    );
+    write_script(
+        &fixture.fake_bin.join("opencode"),
+        "#!/bin/sh\n\
+         printf '%s\\n' \"$*\" > opencode-args.txt\n\
+         cat > opencode-stdin.txt\n\
+         printf '%s\\n' '{\"type\":\"step_start\",\"sessionID\":\"s1\"}'\n\
+         printf '%s\\n' '{\"type\":\"text\",\"part\":{\"type\":\"text\",\"text\":\"opencode final answer\"}}'\n\
+         exit 0\n",
+    );
+    write_script(
+        &fixture.fake_bin.join("pi"),
+        "#!/bin/sh\n\
+         printf '%s\\n' \"$*\" > pi-args.txt\n\
+         cat > pi-stdin.txt\n\
+         printf 'pi final answer\\n'\n\
+         exit 0\n",
+    );
+
+    let mut settings = fixture.default_settings();
+    settings.agents = AgentsSettings {
+        codex: false,
+        claude: false,
+        antigravity: true,
+        opencode: true,
+        pi: true,
+        timeout_min: 12,
+    };
+    fixture.write_settings(&settings);
+    let engine = fixture.engine();
+    let local = fixture.local_with_engine(&engine, Some(fixture.test_search_path(&[])));
+    let policy: Arc<dyn LocalPolicy> = Arc::new(engine);
+    let mut node = spawn_and_connect(&fixture, policy, local).await;
+
+    let agy_task = "inspect --dangerously-skip-permissions $(touch pwn)";
+    let frame = call_tool(
+        &mut node,
+        "c:agy",
+        "agent_antigravity",
+        json!({"task": agy_task, "cwd": fixture.abs(&fixture.proj)}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(!is_error, "{text}");
+    assert!(text.contains("succeeded: true"), "{text}");
+    assert!(text.contains("agy final answer"), "{text}");
+    let agy_args = fs::read_to_string(fixture.proj.join("agy-args.txt")).expect("agy args");
+    let agy_stdin = fs::read_to_string(fixture.proj.join("agy-stdin.txt")).expect("agy stdin");
+    assert!(agy_args.contains("--mode accept-edits"), "{agy_args}");
+    assert!(agy_args.contains("--sandbox"), "{agy_args}");
+    assert!(agy_args.contains("--disable-slash-commands"), "{agy_args}");
+    assert!(
+        agy_args.contains("--input-format stream-json"),
+        "{agy_args}"
+    );
+    assert!(
+        agy_args.contains("--output-format stream-json"),
+        "{agy_args}"
+    );
+    assert!(agy_args.contains("--print-timeout 12m"), "{agy_args}");
+    assert!(!agy_args.contains("inspect"), "{agy_args}");
+    let agy_msg: Value = serde_json::from_str(agy_stdin.trim()).expect("agy stdin json");
+    assert_eq!(agy_msg["event"], "user");
+    assert_eq!(agy_msg["message"]["role"], "user");
+    assert_eq!(agy_msg["message"]["content"], agy_task);
+    assert!(!fixture.proj.join("pwn").exists());
+
+    let oc_task = "summarize --model evil";
+    let frame = call_tool(
+        &mut node,
+        "c:opencode",
+        "agent_opencode",
+        json!({"task": oc_task, "cwd": fixture.abs(&fixture.proj)}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(!is_error, "{text}");
+    assert!(text.contains("succeeded: true"), "{text}");
+    assert!(text.contains("opencode final answer"), "{text}");
+    let oc_args = fs::read_to_string(fixture.proj.join("opencode-args.txt")).expect("oc args");
+    let oc_stdin = fs::read_to_string(fixture.proj.join("opencode-stdin.txt")).expect("oc stdin");
+    assert_eq!(oc_stdin, oc_task);
+    assert!(
+        oc_args.contains("run --standalone --auto --format json"),
+        "{oc_args}"
+    );
+    assert!(!oc_args.contains("evil"), "{oc_args}");
+
+    let pi_task = "check tests --extension bad.js";
+    let frame = call_tool(
+        &mut node,
+        "c:pi",
+        "agent_pi",
+        json!({"task": pi_task, "cwd": fixture.abs(&fixture.proj)}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(!is_error, "{text}");
+    assert!(text.contains("succeeded: true"), "{text}");
+    assert!(text.contains("pi final answer"), "{text}");
+    let pi_args = fs::read_to_string(fixture.proj.join("pi-args.txt")).expect("pi args");
+    let pi_stdin = fs::read_to_string(fixture.proj.join("pi-stdin.txt")).expect("pi stdin");
+    assert_eq!(pi_stdin, pi_task);
+    assert!(
+        pi_args.contains("-p --mode text --no-session --no-mcp --no-approve"),
+        "{pi_args}"
+    );
+    assert!(!pi_args.contains("bad.js"), "{pi_args}");
+
+    node.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn agent_antigravity_opencode_and_pi_report_unauth_and_json_errors() {
+    let fixture = Fixture::new("agents_ext_err");
+    write_script(
+        &fixture.fake_bin.join("agy"),
+        "#!/bin/sh\n\
+         printf '%s\\n' '{\"event\":\"result\",\"result\":{\"status\":\"ERROR\",\"response\":\"\",\"error\":\"please sign in\"}}'\n\
+         exit 0\n",
+    );
+    write_script(
+        &fixture.fake_bin.join("opencode"),
+        "#!/bin/sh\n\
+         printf '%s\\n' '{\"type\":\"error\",\"error\":{\"type\":\"provider.no-route\",\"message\":\"Model unavailable: bad/model\"}}'\n\
+         exit 1\n",
+    );
+    write_script(
+        &fixture.fake_bin.join("pi"),
+        "#!/bin/sh\n\
+         echo 'No API key found for the selected model.' >&2\n\
+         echo 'Use /login to log into a provider via OAuth or API key.' >&2\n\
+         exit 1\n",
+    );
+    let mut settings = fixture.default_settings();
+    settings.agents = AgentsSettings {
+        codex: false,
+        claude: false,
+        antigravity: true,
+        opencode: true,
+        pi: true,
+        timeout_min: 30,
+    };
+    fixture.write_settings(&settings);
+    let engine = fixture.engine();
+    let local = fixture.local_with_engine(&engine, Some(fixture.test_search_path(&[])));
+    let policy: Arc<dyn LocalPolicy> = Arc::new(engine);
+    let mut node = spawn_and_connect(&fixture, policy, local).await;
+
+    let frame = call_tool(
+        &mut node,
+        "c:agy-unauth",
+        "agent_antigravity",
+        json!({"task": "hi", "cwd": fixture.abs(&fixture.proj)}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(is_error, "{text}");
+    assert!(text.contains("agy login"), "{text}");
+
+    let frame = call_tool(
+        &mut node,
+        "c:oc-err",
+        "agent_opencode",
+        json!({"task": "hi", "cwd": fixture.abs(&fixture.proj)}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(!is_error, "{text}");
+    assert!(text.contains("succeeded: false"), "{text}");
+    assert!(text.contains("Model unavailable: bad/model"), "{text}");
+
+    let frame = call_tool(
+        &mut node,
+        "c:pi-unauth",
+        "agent_pi",
+        json!({"task": "hi", "cwd": fixture.abs(&fixture.proj)}),
+    )
+    .await;
+    let (text, is_error) = assert_ok_result(&frame);
+    assert!(is_error, "{text}");
+    assert!(text.contains("pi auth login"), "{text}");
+
+    node.handle.shutdown().await;
 }

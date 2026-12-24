@@ -1,9 +1,9 @@
-//! Local agent CLI tools: `agent_codex` and `agent_claude`.
+//! Local agent CLI tools: `agent_codex`, `agent_claude`, `agent_antigravity`,
+//! `agent_opencode`, and `agent_pi`.
 //!
-//! Both use the fixed non-interactive templates proven in the G-agent spike,
-//! deliver `task` only over stdin, run in any working folder that is not on the
-//! local deny list, use the user's environment/PATH, and return the final
-//! answer plus success state.
+//! All use fixed non-interactive templates, deliver `task` only over stdin,
+//! run in any working folder that is not on the local deny list, use the
+//! user's environment/PATH, and return the final answer plus success state.
 //! Missing binaries and unauthenticated CLIs produce short actionable messages.
 //! Credentials are never read or returned.
 
@@ -31,6 +31,9 @@ use crate::provider_log::log_provider_error;
 enum AgentKind {
     Codex,
     Claude,
+    Antigravity,
+    Opencode,
+    Pi,
 }
 
 impl AgentKind {
@@ -38,6 +41,9 @@ impl AgentKind {
         match self {
             Self::Codex => "codex",
             Self::Claude => "claude",
+            Self::Antigravity => "agy",
+            Self::Opencode => "opencode",
+            Self::Pi => "pi",
         }
     }
 
@@ -45,6 +51,9 @@ impl AgentKind {
         match self {
             Self::Codex => "Codex CLI",
             Self::Claude => "Claude Code CLI",
+            Self::Antigravity => "Antigravity CLI",
+            Self::Opencode => "opencode CLI",
+            Self::Pi => "Pi CLI",
         }
     }
 
@@ -52,6 +61,9 @@ impl AgentKind {
         match tool_name {
             "agent_codex" => Some(Self::Codex),
             "agent_claude" => Some(Self::Claude),
+            "agent_antigravity" => Some(Self::Antigravity),
+            "agent_opencode" => Some(Self::Opencode),
+            "agent_pi" => Some(Self::Pi),
             _ => None,
         }
     }
@@ -89,6 +101,9 @@ pub async fn execute(
     let enabled = match kind {
         AgentKind::Codex => settings.agents.codex,
         AgentKind::Claude => settings.agents.claude,
+        AgentKind::Antigravity => settings.agents.antigravity,
+        AgentKind::Opencode => settings.agents.opencode,
+        AgentKind::Pi => settings.agents.pi,
     };
     if !enabled {
         return tool_error(
@@ -147,13 +162,15 @@ pub async fn execute(
         kind,
         &resolved_cwd,
         temp.as_ref().map(|temp| temp.path.as_path()),
+        timeout_min,
     );
+    let stdin_data = build_stdin(kind, &task);
     let spec = ProcessSpec {
         program,
         args,
         cwd: resolved_cwd.clone(),
         path_env,
-        stdin_data: Some(task.into_bytes()),
+        stdin_data: Some(stdin_data),
         timeout,
         max_output: DEFAULT_MAX_OUTPUT_BYTES,
     };
@@ -201,7 +218,7 @@ pub async fn execute(
             stdout,
             stderr,
         }) => {
-            let succeeded = exit_code == Some(0);
+            let mut succeeded = exit_code == Some(0);
             if !succeeded && looks_unauthenticated(&stdout, &stderr) {
                 let message = unauthenticated_message(kind);
                 log_provider_error(
@@ -218,8 +235,10 @@ pub async fn execute(
 
             let codex_output = temp.as_ref().map(|temp| temp.path.clone());
             let stderr_snapshot = stderr.text.clone();
-            let final_answer = tokio::task::spawn_blocking(move || {
-                final_answer(
+            let stdout_snapshot = stdout.text.clone();
+            let (final_answer, output_ok) = tokio::task::spawn_blocking(move || {
+                parse_agent_output(
+                    kind,
                     codex_output.as_deref(),
                     &stdout,
                     &stderr,
@@ -227,7 +246,23 @@ pub async fn execute(
                 )
             })
             .await
-            .unwrap_or_else(|_| "could not read final answer".to_string());
+            .unwrap_or_else(|_| ("could not read final answer".to_string(), None));
+            if output_ok == Some(false) {
+                succeeded = false;
+                if looks_unauthenticated_text(&stdout_snapshot, &stderr_snapshot) {
+                    let message = unauthenticated_message(kind);
+                    log_provider_error(
+                        log_path.as_deref(),
+                        provider,
+                        None,
+                        None,
+                        Some("unauthenticated"),
+                        &message,
+                        None,
+                    );
+                    return tool_error(request, message);
+                }
+            }
             let code = exit_code
                 .map(|code| code.to_string())
                 .unwrap_or_else(|| "terminated by signal".to_string());
@@ -253,7 +288,30 @@ pub async fn execute(
     }
 }
 
-fn build_args(kind: AgentKind, cwd: &Path, output_file: Option<&Path>) -> Vec<String> {
+fn build_stdin(kind: AgentKind, task: &str) -> Vec<u8> {
+    match kind {
+        AgentKind::Antigravity => {
+            let mut line = serde_json::to_vec(&serde_json::json!({
+                "event": "user",
+                "message": {
+                    "role": "user",
+                    "content": task,
+                }
+            }))
+            .unwrap_or_default();
+            line.push(b'\n');
+            line
+        }
+        _ => task.as_bytes().to_vec(),
+    }
+}
+
+fn build_args(
+    kind: AgentKind,
+    cwd: &Path,
+    output_file: Option<&Path>,
+    timeout_min: u32,
+) -> Vec<String> {
     let cwd = cwd.to_string_lossy().into_owned();
     match kind {
         AgentKind::Codex => {
@@ -299,7 +357,182 @@ fn build_args(kind: AgentKind, cwd: &Path, output_file: Option<&Path>) -> Vec<St
             "--output-format".to_string(),
             "text".to_string(),
         ],
+        AgentKind::Antigravity => vec![
+            "--mode".to_string(),
+            "accept-edits".to_string(),
+            "--sandbox".to_string(),
+            "--disable-slash-commands".to_string(),
+            "--input-format".to_string(),
+            "stream-json".to_string(),
+            "--output-format".to_string(),
+            "stream-json".to_string(),
+            "--print-timeout".to_string(),
+            format!("{timeout_min}m"),
+        ],
+        AgentKind::Opencode => vec![
+            "run".to_string(),
+            "--standalone".to_string(),
+            "--auto".to_string(),
+            "--format".to_string(),
+            "json".to_string(),
+        ],
+        AgentKind::Pi => vec![
+            "-p".to_string(),
+            "--mode".to_string(),
+            "text".to_string(),
+            "--no-session".to_string(),
+            "--no-mcp".to_string(),
+            "--no-approve".to_string(),
+        ],
     }
+}
+
+fn parse_agent_output(
+    kind: AgentKind,
+    codex_output: Option<&Path>,
+    stdout: &Tail,
+    stderr: &Tail,
+    cap: usize,
+) -> (String, Option<bool>) {
+    match kind {
+        AgentKind::Codex => (final_answer(codex_output, stdout, stderr, cap), None),
+        AgentKind::Antigravity => {
+            if let Some(parsed) = parse_antigravity_stream_json(&stdout.text, cap) {
+                parsed
+            } else {
+                (final_answer(None, stdout, stderr, cap), None)
+            }
+        }
+        AgentKind::Opencode => {
+            if let Some(parsed) = parse_opencode_json(&stdout.text, cap) {
+                parsed
+            } else {
+                (final_answer(None, stdout, stderr, cap), None)
+            }
+        }
+        AgentKind::Claude | AgentKind::Pi => (final_answer(None, stdout, stderr, cap), None),
+    }
+}
+
+fn cap_text(text: &str, cap: usize) -> String {
+    let trimmed = text.trim_end();
+    if trimmed.len() <= cap {
+        trimmed.to_string()
+    } else {
+        tail_from_bytes(trimmed.as_bytes(), cap).rendered()
+    }
+}
+
+fn parse_antigravity_stream_json(raw: &str, cap: usize) -> Option<(String, Option<bool>)> {
+    let mut last_result: Option<(Option<String>, String, String)> = None;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        if value.get("event").and_then(Value::as_str) != Some("result") {
+            continue;
+        }
+        let Some(result) = value.get("result") else {
+            continue;
+        };
+        let status = result
+            .get("status")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let response = result
+            .get("response")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let error = result
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        last_result = Some((status, response, error));
+    }
+    let (status, response, error) = last_result?;
+    let ok = status
+        .as_deref()
+        .map(|s| !s.eq_ignore_ascii_case("ERROR") && !s.eq_ignore_ascii_case("FAILED"));
+    if ok == Some(false) && !error.trim().is_empty() {
+        return Some((cap_text(&error, cap), Some(false)));
+    }
+    if !response.trim().is_empty() {
+        return Some((cap_text(&response, cap), ok));
+    }
+    if !error.trim().is_empty() {
+        return Some((cap_text(&error, cap), ok));
+    }
+    Some(("(no output)".to_string(), ok))
+}
+
+fn parse_opencode_json(raw: &str, cap: usize) -> Option<(String, Option<bool>)> {
+    let mut text_parts: Vec<String> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+    let mut saw_event = false;
+    let mut saw_error = false;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        match value.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                saw_event = true;
+                if let Some(text) = value
+                    .get("part")
+                    .and_then(|part| part.get("text"))
+                    .and_then(Value::as_str)
+                    && !text.is_empty()
+                {
+                    text_parts.push(text.to_string());
+                }
+            }
+            Some("error") => {
+                saw_event = true;
+                saw_error = true;
+                let message = value
+                    .get("error")
+                    .and_then(|err| err.get("message").or(Some(err)))
+                    .map(|val| match val {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    })
+                    .unwrap_or_default();
+                if !message.trim().is_empty() {
+                    errors.push(message.trim().to_string());
+                }
+            }
+            Some(_) => {
+                saw_event = true;
+            }
+            None => {}
+        }
+    }
+    if !saw_event {
+        return None;
+    }
+    let ok = saw_error.then_some(false);
+    if !text_parts.is_empty() {
+        let mut combined = text_parts.join("\n\n");
+        if !errors.is_empty() {
+            combined.push_str("\n\nError: ");
+            combined.push_str(&errors.join("\n"));
+        }
+        return Some((cap_text(&combined, cap), ok));
+    }
+    if !errors.is_empty() {
+        return Some((cap_text(&errors.join("\n"), cap), ok));
+    }
+    Some(("(no output)".to_string(), ok))
 }
 
 fn final_answer(codex_output: Option<&Path>, stdout: &Tail, stderr: &Tail, cap: usize) -> String {
@@ -340,12 +573,22 @@ fn read_tail_file(path: &Path, cap: usize) -> io::Result<Tail> {
 }
 
 fn looks_unauthenticated(stdout: &Tail, stderr: &Tail) -> bool {
-    let combined = format!("{}\n{}", stdout.text, stderr.text).to_ascii_lowercase();
+    looks_unauthenticated_text(&stdout.text, &stderr.text)
+}
+
+fn looks_unauthenticated_text(stdout: &str, stderr: &str) -> bool {
+    let combined = format!("{stdout}\n{stderr}").to_ascii_lowercase();
     combined.contains("not logged in")
+        || combined.contains("not signed in")
         || combined.contains("please run /login")
+        || combined.contains("use /login")
         || combined.contains("codex login")
+        || combined.contains("agy login")
+        || combined.contains("opencode auth login")
+        || combined.contains("pi auth login")
         || combined.contains("codex_api_key")
         || combined.contains("anthropic_api_key")
+        || combined.contains("no api key found")
         || combined.contains("authentication required")
         || combined.contains("login required")
         || combined.contains("please sign in")
@@ -359,6 +602,15 @@ fn missing_message(kind: AgentKind) -> String {
         AgentKind::Claude => {
             "claude is not installed on this computer or not found on PATH. Install Claude Code on this computer, then try again.".to_string()
         }
+        AgentKind::Antigravity => {
+            "agy is not installed on this computer or not found on PATH. Install Antigravity CLI on this computer, then try again.".to_string()
+        }
+        AgentKind::Opencode => {
+            "opencode is not installed on this computer or not found on PATH. Install opencode CLI on this computer, then try again.".to_string()
+        }
+        AgentKind::Pi => {
+            "pi is not installed on this computer or not found on PATH. Install Pi CLI on this computer, then try again.".to_string()
+        }
     }
 }
 
@@ -369,6 +621,15 @@ fn unauthenticated_message(kind: AgentKind) -> String {
         }
         AgentKind::Claude => {
             "claude is not signed in on this computer. Open a terminal and run `claude` and sign in, then try again.".to_string()
+        }
+        AgentKind::Antigravity => {
+            "agy is not signed in on this computer. Open a terminal and run `agy login`, then try again.".to_string()
+        }
+        AgentKind::Opencode => {
+            "opencode is not signed in on this computer. Open a terminal and run `opencode auth login`, then try again.".to_string()
+        }
+        AgentKind::Pi => {
+            "pi is not signed in on this computer. Open a terminal and run `pi auth login`, then try again.".to_string()
         }
     }
 }
@@ -441,5 +702,56 @@ impl AgentTemp {
 impl Drop for AgentTemp {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opencode_json_preserves_partial_text_and_error() {
+        let raw = [
+            r#"{"type":"step_start","sessionID":"s1"}"#,
+            r#"{"type":"text","part":{"type":"text","text":"Started checking files."}}"#,
+            r#"{"type":"error","error":{"type":"rate_limit","message":"Rate limit exceeded"}}"#,
+        ]
+        .join("\n");
+        let (text, ok) = parse_opencode_json(&raw, DEFAULT_MAX_OUTPUT_BYTES).expect("parsed");
+        assert_eq!(ok, Some(false));
+        assert!(text.contains("Started checking files."), "{text}");
+        assert!(text.contains("Error: Rate limit exceeded"), "{text}");
+    }
+
+    #[test]
+    fn opencode_json_marks_text_with_empty_error_as_failed() {
+        let raw = [
+            r#"{"type":"text","part":{"type":"text","text":"Partial"}}"#,
+            r#"{"type":"error"}"#,
+        ]
+        .join("\n");
+        let (text, ok) = parse_opencode_json(&raw, DEFAULT_MAX_OUTPUT_BYTES).expect("parsed");
+        assert_eq!(ok, Some(false));
+        assert_eq!(text, "Partial");
+    }
+
+    #[test]
+    fn opencode_json_handles_text_only_error_only_and_non_json() {
+        let text_only = r#"{"type":"text","part":{"type":"text","text":"All done"}}"#;
+        assert_eq!(
+            parse_opencode_json(text_only, DEFAULT_MAX_OUTPUT_BYTES),
+            Some(("All done".to_string(), None))
+        );
+
+        let error_only = r#"{"type":"error","error":{"message":"Model unavailable"}}"#;
+        assert_eq!(
+            parse_opencode_json(error_only, DEFAULT_MAX_OUTPUT_BYTES),
+            Some(("Model unavailable".to_string(), Some(false)))
+        );
+
+        assert_eq!(
+            parse_opencode_json("plain text output", DEFAULT_MAX_OUTPUT_BYTES),
+            None
+        );
     }
 }

@@ -37,6 +37,10 @@ pub const DEFAULT_FILES_DENY: &[&str] = &[
     "~/.codex",
     "~/.claude",
     "~/.claude.json",
+    "~/.gemini/antigravity",
+    "~/.config/opencode",
+    "~/.local/share/opencode",
+    "~/.pi/agent",
     "~/.aws",
     "~/.gnupg",
     "~/.kube",
@@ -56,6 +60,9 @@ pub const DEFAULT_FILES_DENY: &[&str] = &[
     "~/.codex",
     "~/.claude",
     "~/.claude.json",
+    "~/.gemini/antigravity",
+    "~/.config/opencode",
+    "~/.pi/agent",
     "~/.aws",
     "~/.azure",
     "~/.kube",
@@ -75,6 +82,10 @@ pub const DEFAULT_FILES_DENY: &[&str] = &[
     "~/.codex",
     "~/.claude",
     "~/.claude.json",
+    "~/.gemini/antigravity",
+    "~/.config/opencode",
+    "~/.local/share/opencode",
+    "~/.pi/agent",
     "~/.aws",
     "~/.gnupg",
     "~/.kube",
@@ -196,6 +207,9 @@ impl Default for CommandsSettings {
 pub struct AgentsSettings {
     pub codex: bool,
     pub claude: bool,
+    pub antigravity: bool,
+    pub opencode: bool,
+    pub pi: bool,
     pub timeout_min: u32,
 }
 
@@ -204,6 +218,9 @@ impl Default for AgentsSettings {
         Self {
             codex: false,
             claude: false,
+            antigravity: false,
+            opencode: false,
+            pi: false,
             timeout_min: DEFAULT_AGENT_TIMEOUT_MIN,
         }
     }

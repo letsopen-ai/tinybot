@@ -437,6 +437,29 @@ describe("live store", () => {
     const error = await store.renameMachine("mac_1", "Studio Mac");
     expect(error).toBeNull();
     expect(store.getState().machines[0]?.name).toBe("Studio Mac");
+
+    // Local coding agent tools populate agentCli and friendly agentNames labels.
+    server.machines = [
+      {
+        ...server.machines[0]!,
+        id: "mac_agents",
+        name: "Agent Mac",
+        tools: [
+          { def: { name: "agent_antigravity", inputSchema: {} }, kind: "agent", readonly: false },
+          { def: { name: "agent_opencode", inputSchema: {} }, kind: "agent", readonly: false },
+          { def: { name: "agent_pi", inputSchema: {} }, kind: "agent", readonly: false },
+        ],
+      },
+    ];
+    await store.loadMachines();
+    await waitFor(() => store.getState().machines.some((m) => m.id === "mac_agents"));
+    expect(store.getState().machines.find((m) => m.id === "mac_agents")).toMatchObject({
+      tools: { screen: false, folders: false, commands: false, agentCli: true },
+      agentNames: ["Antigravity", "opencode", "Pi"],
+    });
+    server.machines = [{ ...server.machines[0]!, id: "mac_1", name: "Studio Mac", tools: [] }];
+    await store.loadMachines();
+    await waitFor(() => store.getState().machines.some((m) => m.id === "mac_1"));
     const removed = await store.removeMachine("mac_1");
     expect(removed).toBe(true);
     expect(store.getState().machines).toEqual([]);

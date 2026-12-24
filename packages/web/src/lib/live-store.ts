@@ -398,12 +398,34 @@ function mapApiMemory(memory: ApiMemory): MemoryItem {
   };
 }
 
+const LOCAL_AGENT_TOOL_LABELS: ReadonlyArray<readonly [string, string]> = [
+  ["agent_codex", "Codex"],
+  ["agent_claude", "Claude"],
+  ["agent_antigravity", "Antigravity"],
+  ["agent_opencode", "opencode"],
+  ["agent_pi", "Pi"],
+];
+
 function mapApiMachine(machine: ApiMachine, now: number): Machine {
   const os = machine.platform === "macos" ? "macOS" : machine.platform === "windows" ? "Windows" : "Linux";
   const kinds = new Set(machine.tools.map((tool) => tool.kind));
   const names = machine.tools.map((tool) => tool.def.name.toLowerCase());
+  const nameSet = new Set(names);
+  const agentNames = LOCAL_AGENT_TOOL_LABELS.filter(([toolName]) => nameSet.has(toolName)).map(
+    ([, label]) => label,
+  );
   const agentCli =
-    kinds.has("agent") || names.some((name) => name.includes("codex") || name.includes("claude") || name.includes("agent"));
+    kinds.has("agent") ||
+    agentNames.length > 0 ||
+    names.some(
+      (name) =>
+        name.startsWith("agent_") ||
+        name.includes("codex") ||
+        name.includes("claude") ||
+        name.includes("antigravity") ||
+        name.includes("opencode") ||
+        name.includes("agent"),
+    );
   const lastSeenHoursAgo =
     machine.lastSeen === null
       ? undefined
@@ -421,6 +443,7 @@ function mapApiMachine(machine: ApiMachine, now: number): Machine {
       commands: kinds.has("run"),
       agentCli,
     },
+    ...(agentNames.length > 0 ? { agentNames } : {}),
     botAccess: machine.bots,
     notes: [],
     state: machine.state,

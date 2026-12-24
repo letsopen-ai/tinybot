@@ -3,6 +3,7 @@
 
 import { createIcon } from "./icons.js";
 import {
+  LOCAL_AGENTS,
   TILE_KEYS,
   activityBotLine,
   activityIcon,
@@ -566,6 +567,9 @@ export function createApp(options = {}) {
       paused: state.paused,
       codex_found: state.codex_found,
       claude_found: state.claude_found,
+      antigravity_found: state.antigravity_found,
+      opencode_found: state.opencode_found,
+      pi_found: state.pi_found,
       permissionSent: [...permissionsSentToSettings].sort(),
       permissionReturned: [...permissionsReturned].sort(),
     });
@@ -935,11 +939,12 @@ export function createApp(options = {}) {
       make(
         "p",
         "lead",
-        "Bots can hand work to Codex or Claude on this Mac. Each agent uses your own subscription and quota; tinybots never reads or stores your login. Codex works in a folder that isn’t denied and keeps its own sandbox, but can still read files you can read."
+        "Bots can hand work to local coding CLIs on this Mac. Each agent uses your own subscription and quota; tinybots never reads or stores your login. Agents run in any folder that isn’t denied and can still read files you can read."
       )
     );
-    body.appendChild(agentRow("Codex", "codex", state && state.codex_found));
-    body.appendChild(agentRow("Claude", "claude", state && state.claude_found));
+    for (const agent of LOCAL_AGENTS) {
+      body.appendChild(agentRow(agent.label, agent.key, state && state[agent.foundKey]));
+    }
   }
 
   function renderDetail(force) {

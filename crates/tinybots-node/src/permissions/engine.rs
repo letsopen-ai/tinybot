@@ -18,7 +18,8 @@ use super::folders::{
 };
 use super::settings::{Settings, SettingsState, SettingsStatus, load_settings};
 use super::tools::{
-    AGENT_CLAUDE, AGENT_CODEX, FS_LIST, FS_READ, FS_WRITE, RUN_EXEC, build_snapshot,
+    AGENT_ANTIGRAVITY, AGENT_CLAUDE, AGENT_CODEX, AGENT_OPENCODE, AGENT_PI, FS_LIST, FS_READ,
+    FS_WRITE, RUN_EXEC, build_snapshot,
 };
 use super::watcher::{SettingsWatcher, WatcherOptions};
 
@@ -192,6 +193,9 @@ impl PermissionEngine {
             RUN_EXEC => self.evaluate_run_exec(settings, args),
             AGENT_CODEX => self.evaluate_agent(settings, args, settings.agents.codex),
             AGENT_CLAUDE => self.evaluate_agent(settings, args, settings.agents.claude),
+            AGENT_ANTIGRAVITY => self.evaluate_agent(settings, args, settings.agents.antigravity),
+            AGENT_OPENCODE => self.evaluate_agent(settings, args, settings.agents.opencode),
+            AGENT_PI => self.evaluate_agent(settings, args, settings.agents.pi),
             other => self.evaluate_cua_tool(settings, other, args),
         }
     }

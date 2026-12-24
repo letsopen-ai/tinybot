@@ -510,6 +510,58 @@ describe("tiles", () => {
         "agents"
       )
     ).toBe("Codex · Claude");
+    expect(
+      tileStatus(
+        snapshot({
+          settings: settings({
+            agents: {
+              codex: false,
+              claude: false,
+              antigravity: true,
+              opencode: true,
+              pi: false,
+              timeout_min: 30,
+            },
+          }),
+        }),
+        "agents"
+      )
+    ).toBe("Antigravity · opencode");
+    expect(
+      tileStatus(
+        snapshot({
+          settings: settings({
+            agents: {
+              codex: true,
+              claude: true,
+              antigravity: true,
+              opencode: false,
+              pi: false,
+              timeout_min: 30,
+            },
+          }),
+        }),
+        "agents"
+      )
+    ).toBe("3 on");
+    expect(
+      tileTone(
+        snapshot({
+          settings: settings({
+            agents: {
+              codex: false,
+              claude: false,
+              antigravity: true,
+              opencode: true,
+              pi: true,
+              timeout_min: 30,
+            },
+          }),
+          pi_found: false,
+        }),
+        "agents"
+      )
+    ).toBe("warn");
     expect(tileStatus(snapshot(), "agents")).toBe("Off");
     expect(
       tileTone(
@@ -593,6 +645,9 @@ describe("activity wording", () => {
     expect(activityLabel("run_exec")).toBe("Ran a command");
     expect(activityLabel("agent_codex")).toBe("Used Codex");
     expect(activityLabel("agent_claude")).toBe("Used Claude");
+    expect(activityLabel("agent_antigravity")).toBe("Used Antigravity");
+    expect(activityLabel("agent_opencode")).toBe("Used opencode");
+    expect(activityLabel("agent_pi")).toBe("Used Pi");
     expect(activityLabel("screenshot")).toBe("Used the screen");
     expect(activityLabel("browser_click")).toBe("Used the screen");
     expect(activityLabel("mystery_tool")).toBe("mystery_tool");

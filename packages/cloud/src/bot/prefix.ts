@@ -119,6 +119,9 @@ export interface PrefixBoundaryMachine {
     run: boolean;
     agentCodex: boolean;
     agentClaude: boolean;
+    agentAntigravity: boolean;
+    agentOpencode: boolean;
+    agentPi: boolean;
   };
 }
 
@@ -176,6 +179,9 @@ export function computeBoundaryFingerprint(input: PrefixBoundaryInput): string {
           run: machine.capabilities.run,
           agentCodex: machine.capabilities.agentCodex,
           agentClaude: machine.capabilities.agentClaude,
+          agentAntigravity: machine.capabilities.agentAntigravity,
+          agentOpencode: machine.capabilities.agentOpencode,
+          agentPi: machine.capabilities.agentPi,
         },
       })),
     connectors: [...input.connectors]

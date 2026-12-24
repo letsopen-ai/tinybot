@@ -27,6 +27,9 @@ export interface BrokerMachine {
     run: boolean;
     agentCodex: boolean;
     agentClaude: boolean;
+    agentAntigravity: boolean;
+    agentOpencode: boolean;
+    agentPi: boolean;
   };
 }
 
@@ -334,6 +337,9 @@ export function capabilityLabels(capabilities: BrokerMachine["capabilities"]): s
   if (capabilities.run) labels.push("commands");
   if (capabilities.agentCodex) labels.push("codex");
   if (capabilities.agentClaude) labels.push("claude");
+  if (capabilities.agentAntigravity) labels.push("antigravity");
+  if (capabilities.agentOpencode) labels.push("opencode");
+  if (capabilities.agentPi) labels.push("pi");
   return labels;
 }
 

@@ -143,6 +143,7 @@ fn agents_settings(codex: bool, claude: bool) -> Settings {
             codex,
             claude,
             timeout_min: 30,
+            ..Default::default()
         },
         ..Default::default()
     }
@@ -209,12 +210,26 @@ fn fresh_defaults_are_deny_lists_with_files_and_commands_on() {
     assert!(defaults.files.enabled);
     assert!(defaults.commands.enabled);
     assert!(!defaults.screen.enabled);
-    assert!(!defaults.agents.codex && !defaults.agents.claude);
+    assert!(
+        !defaults.agents.codex
+            && !defaults.agents.claude
+            && !defaults.agents.antigravity
+            && !defaults.agents.opencode
+            && !defaults.agents.pi
+    );
     assert!(defaults.commands.deny.is_empty());
     assert_eq!(defaults.commands.timeout_min, 10);
     assert_eq!(defaults.agents.timeout_min, 30);
     assert_eq!(defaults.limits.concurrency, 1);
-    for expected in ["~/.ssh", "~/.codex", "~/.claude", "~/.aws"] {
+    for expected in [
+        "~/.ssh",
+        "~/.codex",
+        "~/.claude",
+        "~/.gemini/antigravity",
+        "~/.config/opencode",
+        "~/.pi/agent",
+        "~/.aws",
+    ] {
         assert!(
             defaults.files.deny.iter().any(|entry| entry == expected),
             "missing default denied folder {expected}"
@@ -1439,6 +1454,7 @@ fn agents_work_in_any_folder_not_denied_and_keep_switches() {
         codex: false,
         claude: true,
         timeout_min: 30,
+        ..Default::default()
     };
     fixture.write_settings(&settings);
     let names: BTreeSet<String> = engine
@@ -1554,6 +1570,7 @@ fn reporting_lists_only_open_tools_with_kinds_readonly_and_stable_hash() {
         codex: true,
         claude: false,
         timeout_min: 30,
+        ..Default::default()
     };
     settings.limits = LimitsSettings { concurrency: 3 };
 
@@ -1994,6 +2011,7 @@ fn safe_settings_writer_is_atomic_and_0600_on_unix() {
             codex: true,
             claude: true,
             timeout_min: 20,
+            ..Default::default()
         },
         ..Default::default()
     };

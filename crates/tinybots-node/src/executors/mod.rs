@@ -29,7 +29,10 @@ use crate::executor::{
 };
 use crate::permissions::engine::{PermissionEngine, default_home_dir};
 use crate::permissions::settings::{Settings, load_settings};
-use crate::permissions::tools::{AGENT_CLAUDE, AGENT_CODEX, FS_LIST, FS_READ, FS_WRITE, RUN_EXEC};
+use crate::permissions::tools::{
+    AGENT_ANTIGRAVITY, AGENT_CLAUDE, AGENT_CODEX, AGENT_OPENCODE, AGENT_PI, FS_LIST, FS_READ,
+    FS_WRITE, RUN_EXEC,
+};
 
 pub use path_env::ProgramResolver;
 
@@ -41,6 +44,9 @@ pub const NATIVE_TOOL_NAMES: &[&str] = &[
     RUN_EXEC,
     AGENT_CODEX,
     AGENT_CLAUDE,
+    AGENT_ANTIGRAVITY,
+    AGENT_OPENCODE,
+    AGENT_PI,
 ];
 
 /// Native executor for folders, commands and local agent CLIs.
@@ -163,7 +169,7 @@ impl ToolExecutor for LocalExecutor {
                     commands::execute(&request, &settings, home, config_dir.as_deref(), &resolver)
                         .await
                 }
-                AGENT_CODEX | AGENT_CLAUDE => {
+                AGENT_CODEX | AGENT_CLAUDE | AGENT_ANTIGRAVITY | AGENT_OPENCODE | AGENT_PI => {
                     agents::execute(&request, &settings, home, config_dir.as_deref(), &resolver)
                         .await
                 }
