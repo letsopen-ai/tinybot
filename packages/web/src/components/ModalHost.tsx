@@ -44,8 +44,8 @@ function titleForScreen(screen: Screen, state: AppState, isMobile: boolean): str
       return "Bots";
     }
     case "appSettings":
-      if (isMobile && !screen.hub) return appSettingsItem(screen.page).label;
-      return "App settings";
+      if (!isMobile) return "App settings";
+      return screen.hub ? "Settings" : appSettingsItem(screen.page).label;
     case "botComputers":
       return `Computers for ${getBot(state, screen.botId).name}`;
     case "machine":

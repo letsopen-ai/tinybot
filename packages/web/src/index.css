@@ -4655,31 +4655,6 @@ html:where([data-scheme="dark"]),
   border-right: 1px solid var(--line);
   padding: 18px 12px 14px;
 }
-.botsRailHead,
-.appSettingsRailHead {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex: none;
-  padding: 0 6px 12px;
-}
-.botsRailHead img,
-.appSettingsRailHead img {
-  border-radius: 10px;
-}
-.kicker {
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--tiny-grey);
-}
-.botsRailHead h3,
-.appSettingsRailHead h3 {
-  font-size: 18px;
-  letter-spacing: -0.4px;
-  line-height: 1.15;
-}
 .botsRailScroll,
 .appSettingsRailScroll {
   flex: 1;
