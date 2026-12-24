@@ -20,6 +20,7 @@ use crate::pairing::{PairedCredentials, PairingError, read_credentials_file};
 use crate::permissions::{PermissionEngine, default_settings_path};
 use crate::policy::LocalPolicy;
 use crate::proxy::ProxyMode;
+use crate::remote_update::UpdateLink;
 
 #[derive(Debug)]
 pub enum ServiceError {
@@ -62,6 +63,7 @@ pub struct ServiceConfig {
     pub proxy_mode: ProxyMode,
     pub platform: Platform,
     pub paused: bool,
+    pub update: Option<Arc<UpdateLink>>,
 }
 
 impl ServiceConfig {
@@ -100,6 +102,7 @@ impl ServiceConfig {
             proxy_mode: ProxyMode::Auto,
             platform: crate::current_platform(),
             paused: false,
+            update: None,
         }
     }
 }
@@ -170,6 +173,7 @@ impl DesktopNodeHandle {
         node_config.proxy_mode = config.proxy_mode;
         node_config.credentials_path = Some(config.credentials_path.clone());
         node_config.paused = config.paused;
+        node_config.update = config.update.clone();
         let handle = spawn_node(
             node_config,
             identity,

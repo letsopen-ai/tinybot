@@ -6531,3 +6531,27 @@ header .botText {
     opacity: 1;
   }
 }
+
+/* Computer version and remote update */
+.computerVersion {
+  display: block;
+  margin-top: 2px;
+}
+.computerVersion [data-update="available"],
+.computerVersion [data-update="failed"] {
+  font-weight: 750;
+}
+.machineUpdate {
+  margin-top: 9px;
+}
+.machineUpdate p {
+  margin: 4px 0 0;
+}
+.machineUpdate a {
+  display: inline-block;
+  margin-top: 6px;
+  text-decoration: underline;
+}
+.machineUpdate .pill {
+  margin-top: 9px;
+}

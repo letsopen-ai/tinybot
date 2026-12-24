@@ -9,6 +9,9 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::AppHandle;
 use tauri_plugin_updater::{Error as UpdaterError, Update, UpdaterExt};
+use tinybots_protocol::UpdatePhase;
+
+use crate::remote_update::{LocalUpdate, UpdateBackend};
 
 pub type OnBeforeExit = std::sync::Arc<dyn Fn() + Send + Sync>;
 
@@ -20,6 +23,7 @@ enum Phase {
     Checking,
     Available,
     Downloading,
+    Waiting,
     Installing,
     Restarting,
     UpToDate,
@@ -34,6 +38,7 @@ impl Phase {
             Self::Checking => "checking",
             Self::Available => "available",
             Self::Downloading => "downloading",
+            Self::Waiting => "waiting",
             Self::Installing => "installing",
             Self::Restarting => "restarting",
             Self::UpToDate => "up_to_date",
@@ -52,6 +57,8 @@ struct UpdateState {
     error: Option<String>,
     progress: Option<u8>,
     manual: bool,
+    /// This update was started from the web app, not at this computer.
+    from_web: bool,
 }
 
 impl UpdateState {
@@ -64,6 +71,19 @@ impl UpdateState {
             error: None,
             progress: None,
             manual,
+            from_web: false,
+        }
+    }
+
+    /// A newer release was found. `from_web` must survive into the download
+    /// so the window keeps saying where the update was started.
+    fn available(version: String, notes: Option<String>, manual: bool, from_web: bool) -> Self {
+        Self {
+            phase: Phase::Available,
+            available_version: Some(version),
+            notes,
+            from_web,
+            ..Self::idle(manual)
         }
     }
 
@@ -76,6 +96,7 @@ impl UpdateState {
             error: None,
             progress: None,
             manual: false,
+            from_web: false,
         }
     }
 }
@@ -94,6 +115,7 @@ pub struct UpdateView {
     pub progress: Option<u8>,
     pub supported: bool,
     pub manual: bool,
+    pub from_web: bool,
 }
 
 /// Whether this install supports installing an update in place. macOS arm64,
@@ -201,6 +223,7 @@ pub struct UpdateController {
     supported: bool,
     state: StdMutex<UpdateState>,
     pending: StdMutex<Option<Update>>,
+    downloaded: StdMutex<Option<(Update, Vec<u8>)>>,
     deferred_version: StdMutex<Option<String>>,
     installing: AtomicBool,
     check_lock: tokio::sync::Mutex<()>,
@@ -218,6 +241,7 @@ impl UpdateController {
             supported,
             state: StdMutex::new(state),
             pending: StdMutex::new(None),
+            downloaded: StdMutex::new(None),
             deferred_version: StdMutex::new(None),
             installing: AtomicBool::new(false),
             check_lock: tokio::sync::Mutex::new(()),
@@ -258,6 +282,7 @@ impl UpdateController {
             progress: state.progress,
             supported: self.supported,
             manual: state.manual,
+            from_web: state.from_web,
         }
     }
 
@@ -302,6 +327,17 @@ impl UpdateController {
         if self.installing.load(Ordering::SeqCst) {
             return self.view();
         }
+        self.check_feed(app, manual, false, on_before_exit).await
+    }
+
+    /// Ask the built-in feed. The caller holds `check_lock`.
+    async fn check_feed(
+        &self,
+        app: &AppHandle,
+        manual: bool,
+        from_web: bool,
+        on_before_exit: Option<OnBeforeExit>,
+    ) -> UpdateView {
         if !manual {
             let phase = self.lock_state().phase;
             if !matches!(phase, Phase::Idle | Phase::UpToDate) {
@@ -325,6 +361,7 @@ impl UpdateController {
             state.error = None;
             state.progress = None;
             state.manual = manual;
+            state.from_web = from_web;
         }
 
         let mut builder = app.updater_builder().timeout(CHECK_TIMEOUT);
@@ -346,12 +383,7 @@ impl UpdateController {
                     self.set_state(UpdateState::idle(false));
                 } else {
                     *self.lock_pending() = Some(update);
-                    let mut state = UpdateState::idle(manual);
-                    state.phase = Phase::Available;
-                    state.available_version = Some(version);
-                    state.notes = notes;
-                    state.manual = manual;
-                    self.set_state(state);
+                    self.set_state(UpdateState::available(version, notes, manual, from_web));
                 }
             }
             Ok(None) => {
@@ -391,8 +423,28 @@ impl UpdateController {
         if self.installing.swap(true, Ordering::SeqCst) {
             return Ok(self.view());
         }
+        let result = match self.download(&|_| {}).await {
+            Ok(()) => self.apply(),
+            Err(err) => Err(err),
+        };
+        match result {
+            Ok(()) => Ok(self.view()),
+            Err(err) => {
+                self.installing.store(false, Ordering::SeqCst);
+                Err(err)
+            }
+        }
+    }
+
+    fn lock_downloaded(&self) -> std::sync::MutexGuard<'_, Option<(Update, Vec<u8>)>> {
+        self.downloaded
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Download and verify the pending update. The caller holds `installing`.
+    async fn download(&self, report: &(dyn Fn(u8) + Send + Sync)) -> Result<(), String> {
         let Some(update) = self.lock_pending().take() else {
-            self.installing.store(false, Ordering::SeqCst);
             return Err("No update is ready to install. Check for updates again.".to_string());
         };
         let version = update.version.clone();
@@ -414,32 +466,43 @@ impl UpdateController {
                     let progress = total
                         .filter(|total| *total > 0)
                         .map(|total| ((downloaded.min(total) * 100) / total).min(100) as u8);
-                    let mut state = self.lock_state();
-                    if state.phase == Phase::Downloading {
-                        state.progress = Some(progress.unwrap_or(0));
+                    {
+                        let mut state = self.lock_state();
+                        if state.phase == Phase::Downloading {
+                            state.progress = Some(progress.unwrap_or(0));
+                        }
                     }
+                    report(progress.unwrap_or(0));
                 },
                 || {},
             )
             .await;
 
-        let bytes = match download_result {
-            Ok(bytes) => bytes,
+        match download_result {
+            Ok(bytes) => {
+                *self.lock_downloaded() = Some((update, bytes));
+                Ok(())
+            }
             Err(err) => {
-                self.installing.store(false, Ordering::SeqCst);
                 let message = friendly_install_error(&err);
                 self.set_install_error(version, message.clone());
-                return Err(message);
+                Err(message)
             }
-        };
+        }
+    }
 
+    /// Replace the app with the downloaded update.
+    fn apply(&self) -> Result<(), String> {
+        let Some((update, bytes)) = self.lock_downloaded().take() else {
+            return Err("No update is ready to install. Check for updates again.".to_string());
+        };
+        let version = update.version.clone();
         {
             let mut state = self.lock_state();
             state.phase = Phase::Installing;
             state.progress = Some(100);
         }
         if let Err(err) = update.install(&bytes) {
-            self.installing.store(false, Ordering::SeqCst);
             let message = friendly_install_error(&err);
             self.set_install_error(version, message.clone());
             return Err(message);
@@ -454,13 +517,14 @@ impl UpdateController {
             state.message = Some("The update is installed. Restarting tinybots…".to_string());
             state.manual = true;
         }
-        Ok(self.view())
+        Ok(())
     }
 
     fn set_install_error(&self, version: String, message: String) {
         let mut state = self.lock_state();
         state.phase = Phase::Error;
         state.available_version = Some(version);
+        state.progress = None;
         state.error = Some(message);
         state.message = None;
         state.progress = None;
@@ -494,6 +558,106 @@ impl UpdateController {
             }
         }
         self.view()
+    }
+}
+
+/// The controller as the web-started update sees it.
+pub struct RemoteBackend {
+    pub controller: std::sync::Arc<UpdateController>,
+    pub app: AppHandle,
+    pub on_before_exit: OnBeforeExit,
+}
+
+impl UpdateBackend for RemoteBackend {
+    fn claim(&self) -> bool {
+        self.controller.claim_for_web()
+    }
+
+    fn local_update(&self) -> LocalUpdate {
+        self.controller.local_update()
+    }
+
+    async fn check(&self) -> Result<Option<String>, String> {
+        let controller = &self.controller;
+        let _guard = controller.check_lock.lock().await;
+        let view = controller
+            .check_feed(&self.app, true, true, Some(self.on_before_exit.clone()))
+            .await;
+        match view.status.as_str() {
+            "available" => Ok(view.available_version),
+            "up_to_date" => Ok(None),
+            _ => Err(view
+                .error
+                .unwrap_or_else(|| "Could not check for updates. Try again later.".to_string())),
+        }
+    }
+
+    async fn download(&self, progress: &(dyn Fn(u8) + Send + Sync)) -> Result<(), String> {
+        self.controller.download(progress).await
+    }
+
+    fn waiting(&self) {
+        self.controller.set_waiting();
+    }
+
+    async fn install(&self) -> Result<(), String> {
+        self.controller.apply()
+    }
+
+    fn give_up(&self, error: Option<String>) {
+        self.controller.give_up(error);
+    }
+}
+
+impl UpdateController {
+    /// Take the single install slot for a web-started update.
+    fn claim_for_web(&self) -> bool {
+        self.supported && !self.installing.swap(true, Ordering::SeqCst)
+    }
+
+    fn local_update(&self) -> LocalUpdate {
+        let state = self.lock_state();
+        match state.phase {
+            Phase::Downloading => LocalUpdate::Running(UpdatePhase::Downloading, state.progress),
+            Phase::Waiting => LocalUpdate::Running(UpdatePhase::Waiting, None),
+            Phase::Installing => LocalUpdate::Running(UpdatePhase::Installing, None),
+            Phase::Restarting => LocalUpdate::Running(UpdatePhase::Restarting, None),
+            Phase::Error => LocalUpdate::Failed(
+                state
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "The update failed.".to_string()),
+            ),
+            _ => LocalUpdate::Stopped,
+        }
+    }
+
+    fn set_waiting(&self) {
+        let mut state = self.lock_state();
+        state.phase = Phase::Waiting;
+        state.progress = None;
+    }
+
+    /// End a web-started update without restarting, keeping the reason visible.
+    fn give_up(&self, error: Option<String>) {
+        self.lock_downloaded().take();
+        self.lock_pending().take();
+        {
+            let mut state = self.lock_state();
+            match error {
+                Some(error) => {
+                    state.phase = Phase::Error;
+                    state.error = Some(error);
+                    state.message = None;
+                    state.progress = None;
+                    state.manual = true;
+                }
+                None => {
+                    state.manual = false;
+                }
+            }
+        }
+        self.installing.store(false, Ordering::SeqCst);
     }
 }
 
@@ -554,6 +718,40 @@ mod tests {
         assert_eq!(dismissed.status, "idle");
         assert_eq!(controller.lock_deferred().as_deref(), Some("0.3.0"));
         assert!(controller.should_run_background_check());
+    }
+
+    #[test]
+    fn a_web_update_holds_the_single_slot_and_a_failure_frees_it() {
+        let controller = UpdateController::new("0.2.0", true);
+        assert!(controller.claim_for_web());
+        assert!(!controller.claim_for_web(), "one install at a time");
+        assert!(!controller.should_run_background_check());
+        controller.set_waiting();
+        assert_eq!(controller.view().status, "waiting");
+        assert_eq!(
+            controller.local_update(),
+            LocalUpdate::Running(UpdatePhase::Waiting, None)
+        );
+        controller.give_up(Some("Busy.".to_string()));
+        let view = controller.view();
+        assert_eq!(view.status, "error");
+        assert_eq!(view.error.as_deref(), Some("Busy."));
+        assert!(controller.claim_for_web());
+
+        assert!(!UpdateController::new("0.2.0", false).claim_for_web());
+    }
+
+    #[test]
+    fn a_found_release_remembers_that_the_web_app_asked() {
+        let controller = UpdateController::new("0.2.0", true);
+        controller.set_state(UpdateState::available(
+            "0.2.1".to_string(),
+            None,
+            true,
+            true,
+        ));
+        controller.set_waiting();
+        assert!(controller.view().from_web);
     }
 
     #[test]

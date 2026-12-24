@@ -1,4 +1,10 @@
-import type { Origin, Platform, ResultStatus, ToolDescriptor } from "./frames";
+import type {
+  Origin,
+  Platform,
+  ResultStatus,
+  ToolDescriptor,
+  UpdateUnsupportedReason,
+} from "./frames";
 
 /** Pairing codes are single-use and valid for 10 minutes (v7 §5.1, §6.2). */
 export const PAIRING_CODE_TTL_MS = 10 * 60 * 1000;
@@ -153,6 +159,64 @@ export interface MachineJsonRpcResponse {
   error?: MachineJsonRpcError;
 }
 
+/**
+ * Progress of a web-started update as the Hub knows it. `updated` means the
+ * computer reconnected and reported the new version.
+ */
+export type MachineUpdatePhase =
+  | "requested"
+  | "waiting"
+  | "downloading"
+  | "installing"
+  | "restarting"
+  | "updated"
+  | "failed";
+
+export interface ApiMachineUpdate {
+  /** What the app said about remote updates. Null when it did not say (older app). */
+  remote: boolean | null;
+  reason: UpdateUnsupportedReason | null;
+  /** Newest published release, or null when the Hub could not find out. */
+  latestVersion: string | null;
+  /** A newer release than the computer's version includes this computer. */
+  available: boolean;
+  job: {
+    phase: MachineUpdatePhase;
+    version: string;
+    progress: number | null;
+    error: string | null;
+    updatedAt: number;
+  } | null;
+}
+
+/** Body for `POST /api/machines/:id/update`. */
+export interface MachineUpdateRequest {
+  /** The version the person confirmed. */
+  version: string;
+}
+
+/**
+ * Compare `major.minor.patch` versions; a pre-release sorts before its release.
+ * Returns null when either side is not a version.
+ */
+export function compareVersions(a: string, b: string): number | null {
+  const parse = (value: string) =>
+    /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(value.trim());
+  const left = parse(a);
+  const right = parse(b);
+  if (!left || !right) return null;
+  for (let i = 1; i <= 3; i += 1) {
+    const diff = Number(left[i]) - Number(right[i]);
+    if (diff !== 0) return Math.sign(diff);
+  }
+  const preLeft = left[4];
+  const preRight = right[4];
+  if (preLeft === preRight) return 0;
+  if (preLeft === undefined) return 1;
+  if (preRight === undefined) return -1;
+  return Math.sign(preLeft.localeCompare(preRight, "en", { numeric: true }));
+}
+
 /** One machine row as returned by the authenticated machine API. */
 export interface ApiMachine {
   id: string;
@@ -166,6 +230,8 @@ export interface ApiMachine {
   tools: ToolDescriptor[];
   paused: boolean;
   nodeVersion: string | null;
+  /** Absent from a Hub without remote updates. */
+  update?: ApiMachineUpdate;
   /** True only while the Hub has heard from the authenticated socket recently. */
   online: boolean | null;
   lastSeen: number | null;

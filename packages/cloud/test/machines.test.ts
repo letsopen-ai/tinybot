@@ -288,6 +288,7 @@ async function authenticateNode(
     tools: options.tools ?? [],
   };
   client.send(status);
+  expect(await client.nextFrame()).toEqual({ t: "hub_features", remote_update: true });
 }
 
 async function openAppEventStream(cursors: Record<string, number> = {}): Promise<{

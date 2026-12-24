@@ -12,7 +12,7 @@ To set up tinybots in your own Cloudflare account and use it with a Mac, start w
 
 ```text
 packages/
-  protocol/           Thin-envelope 10-frame protocol types, Zod schemas, and shared JSON test vectors
+  protocol/           Thin-envelope protocol types (14 frames), Zod schemas, and shared JSON test vectors
   cloud/              Cloudflare Worker + HubDO + BotDO Durable Objects skeleton
   web/                React + Vite + Tailwind CSS PWA shell (shadcn/ui on React Aria + Vercel json-render)
   desktop-ui/         Plain DOM tests for the Tauri node's local window
@@ -54,6 +54,11 @@ cargo test --workspace
 ```
 
 Both `packages/protocol` and `crates/tinybots-protocol` validate and round-trip the shared vectors in `packages/protocol/test-vectors/frames.json`.
+
+The four update frames keep older builds working. The Hub sends `hub_features`
+after sign-in, and an app sends `update_info` and `update_status` only after it
+has seen that, because an older Hub closes the socket on a frame it does not
+know. Older apps ignore `hub_features`, so the Hub never sends them `update`.
 
 ### macOS desktop app
 

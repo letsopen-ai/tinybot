@@ -46,6 +46,7 @@ export const SCHEMA_TABLES = [
   "push_subscriptions",
   "push_deliveries",
   "push_run_notifications",
+  "machine_updates",
   "schema_migrations",
 ] as const;
 
@@ -1053,6 +1054,30 @@ export function initializeSchema(
         "ALTER TABLE bots ADD COLUMN computer_mode TEXT NOT NULL DEFAULT 'auto' CHECK (computer_mode IN ('auto', 'none'))",
       );
       recordMigration(20, "bot_computer_mode");
+    });
+  }
+
+  // v21: owner-started remote updates. What each app says it can do, and the
+  // last update started from the web.
+  if (!applied.has(21)) {
+    transaction(() => {
+      sql.exec(`
+        CREATE TABLE IF NOT EXISTS machine_updates (
+          machine_id    TEXT PRIMARY KEY REFERENCES machines(id) ON DELETE CASCADE,
+          remote        INTEGER,
+          reason        TEXT,
+          target        TEXT,
+          request_id    TEXT,
+          connection_id TEXT,
+          version       TEXT,
+          from_version  TEXT,
+          phase         TEXT,
+          progress      INTEGER,
+          error         TEXT,
+          updated_at    INTEGER NOT NULL
+        );
+      `);
+      recordMigration(21, "machine_remote_updates");
     });
   }
 

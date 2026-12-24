@@ -5,6 +5,12 @@ import { z } from "zod";
  *
  * Explicitly excluded by design: settings mutation, local rule editing,
  * resume-from-pause, telemetry toggles, and package installation frames.
+ *
+ * Four frames add owner-started remote updates. `update` only says "update
+ * now": it carries no address, key or package, so the app still installs only
+ * from its built-in signed feed. A node sends `update_info` and `update_status`
+ * only after the Hub has sent `hub_features`, so an older Hub (which closes the
+ * socket on unknown frames) never sees them. Older apps ignore unknown frames.
  */
 export const FRAME_TYPES = [
   "hello",
@@ -17,6 +23,10 @@ export const FRAME_TYPES = [
   "result",
   "cancel",
   "revoked",
+  "hub_features",
+  "update",
+  "update_info",
+  "update_status",
 ] as const;
 
 export type FrameType = (typeof FRAME_TYPES)[number];
@@ -28,6 +38,8 @@ export const NODE_TO_HUB_FRAME_TYPES = [
   "ping",
   "pong",
   "result",
+  "update_info",
+  "update_status",
 ] as const;
 
 export type NodeToHubFrameType = (typeof NODE_TO_HUB_FRAME_TYPES)[number];
@@ -39,6 +51,8 @@ export const HUB_TO_NODE_FRAME_TYPES = [
   "call",
   "cancel",
   "revoked",
+  "hub_features",
+  "update",
 ] as const;
 
 export type HubToNodeFrameType = (typeof HUB_TO_NODE_FRAME_TYPES)[number];
@@ -197,6 +211,65 @@ export const RevokedFrameSchema = z.strictObject({
 });
 export type RevokedFrame = z.infer<typeof RevokedFrameSchema>;
 
+export const HubFeaturesFrameSchema = z.strictObject({
+  t: z.literal("hub_features"),
+  remote_update: z.boolean(),
+});
+export type HubFeaturesFrame = z.infer<typeof HubFeaturesFrameSchema>;
+
+/** `version` is the newest release the Hub saw, never a request to downgrade. */
+export const UpdateFrameSchema = z.strictObject({
+  t: z.literal("update"),
+  m: NonEmptyStringSchema,
+  id: NonEmptyStringSchema,
+  version: NonEmptyStringSchema.max(64).optional(),
+});
+export type UpdateFrame = z.infer<typeof UpdateFrameSchema>;
+
+export const UPDATE_JOB_PHASES = [
+  "waiting",
+  "downloading",
+  "installing",
+  "restarting",
+  "up_to_date",
+  "failed",
+] as const;
+export type UpdateJobPhase = (typeof UPDATE_JOB_PHASES)[number];
+
+export const MAX_UPDATE_ERROR_CHARS = 500;
+
+export const UpdateJobSchema = z.strictObject({
+  id: NonEmptyStringSchema,
+  phase: z.enum(UPDATE_JOB_PHASES),
+  version: NonEmptyStringSchema.max(64).optional(),
+  progress: z.number().int().min(0).max(100).optional(),
+  error: z.string().max(MAX_UPDATE_ERROR_CHARS).optional(),
+});
+export type UpdateJob = z.infer<typeof UpdateJobSchema>;
+
+export const UPDATE_UNSUPPORTED_REASONS = ["deb", "unsupported_platform"] as const;
+export type UpdateUnsupportedReason = (typeof UPDATE_UNSUPPORTED_REASONS)[number];
+
+export const UpdateInfoFrameSchema = z.strictObject({
+  t: z.literal("update_info"),
+  m: NonEmptyStringSchema,
+  /** Whether this install can apply an update the Hub asks for. */
+  remote: z.boolean(),
+  reason: z.enum(UPDATE_UNSUPPORTED_REASONS).optional(),
+  /** Update feed platform key, for example `darwin-aarch64`. */
+  target: NonEmptyStringSchema.max(64).optional(),
+  /** The web-started update this app is running or last ran since it launched. */
+  job: UpdateJobSchema.optional(),
+});
+export type UpdateInfoFrame = z.infer<typeof UpdateInfoFrameSchema>;
+
+export const UpdateStatusFrameSchema = z.strictObject({
+  t: z.literal("update_status"),
+  m: NonEmptyStringSchema,
+  job: UpdateJobSchema,
+});
+export type UpdateStatusFrame = z.infer<typeof UpdateStatusFrameSchema>;
+
 export const FrameSchema = z.discriminatedUnion("t", [
   HelloFrameSchema,
   ChallengeFrameSchema,
@@ -208,6 +281,10 @@ export const FrameSchema = z.discriminatedUnion("t", [
   ResultFrameSchema,
   CancelFrameSchema,
   RevokedFrameSchema,
+  HubFeaturesFrameSchema,
+  UpdateFrameSchema,
+  UpdateInfoFrameSchema,
+  UpdateStatusFrameSchema,
 ]);
 export type Frame = z.infer<typeof FrameSchema>;
 
@@ -218,6 +295,8 @@ export const NodeToHubFrameSchema = z.discriminatedUnion("t", [
   PingFrameSchema,
   PongFrameSchema,
   ResultFrameSchema,
+  UpdateInfoFrameSchema,
+  UpdateStatusFrameSchema,
 ]);
 export type NodeToHubFrame = z.infer<typeof NodeToHubFrameSchema>;
 
@@ -228,6 +307,8 @@ export const HubToNodeFrameSchema = z.discriminatedUnion("t", [
   CallFrameSchema,
   CancelFrameSchema,
   RevokedFrameSchema,
+  HubFeaturesFrameSchema,
+  UpdateFrameSchema,
 ]);
 export type HubToNodeFrame = z.infer<typeof HubToNodeFrameSchema>;
 

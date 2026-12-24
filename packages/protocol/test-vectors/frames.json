@@ -341,7 +341,13 @@
         "t": "revoked",
         "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ"
       }
-    }
+    },
+    {"name": "hub_features", "direction": "hub_to_node", "frame": {"t": "hub_features", "remote_update": true}},
+    {"name": "update", "direction": "hub_to_node", "frame": {"t": "update", "m": "m_1", "id": "upd_1", "version": "0.3.0"}},
+    {"name": "update without version", "direction": "hub_to_node", "frame": {"t": "update", "m": "m_1", "id": "upd_1"}},
+    {"name": "update_info", "direction": "node_to_hub", "frame": {"t": "update_info", "m": "m_1", "remote": true, "target": "darwin-aarch64", "job": {"id": "upd_1", "phase": "downloading", "version": "0.3.0", "progress": 40}}},
+    {"name": "update_info unsupported", "direction": "node_to_hub", "frame": {"t": "update_info", "m": "m_1", "remote": false, "reason": "deb"}},
+    {"name": "update_status", "direction": "node_to_hub", "frame": {"t": "update_status", "m": "m_1", "job": {"id": "upd_1", "phase": "failed", "error": "busy"}}}
   ],
   "invalid": [
     {
@@ -467,6 +473,9 @@
           "error": { "code": -1, "message": "conflict" }
         }
       }
-    }
+    },
+    {"name": "update with url", "reason": "the Hub cannot choose where an update comes from", "frame": {"t": "update", "m": "m_1", "id": "upd_1", "url": "https://example.test/latest.json"}},
+    {"name": "update with public key", "reason": "the Hub cannot choose the signing key", "frame": {"t": "update", "m": "m_1", "id": "upd_1", "pubkey": "abc"}},
+    {"name": "update_status unknown phase", "reason": "phase", "frame": {"t": "update_status", "m": "m_1", "job": {"id": "upd_1", "phase": "done"}}}
   ]
 }

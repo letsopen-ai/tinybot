@@ -27,7 +27,9 @@ use crate::hub_open::{UrlOpener, safe_hub_url, system_url_opener};
 #[cfg(not(feature = "e2e-isolation"))]
 use crate::identity::system_key_store;
 use crate::identity::{KeyStore, NodeIdentity};
-use crate::notify::{ActivityNotifier, Notifier, system_notifier};
+use crate::notify::{
+    ACTIVITY_NOTICE_TITLE, ActivityNotice, ActivityNotifier, Notifier, system_notifier,
+};
 use crate::pairing::{
     PairingError, PairingManager, is_valid_pairing_code, normalize_pairing_code,
     read_credentials_file,
@@ -40,6 +42,7 @@ use crate::permissions::{EngineOptions, PermissionEngine};
 use crate::picker::{FolderPicker, system_folder_picker};
 use crate::policy::LocalPolicy;
 use crate::proxy::{ProxyMode, is_loopback_host};
+use crate::remote_update::UpdateLink;
 use crate::screen::{
     PermissionRequester, PermissionsSnapshot, ScreenExecutor, ScreenHost, ScreenHostConfig,
     ScreenState,
@@ -277,6 +280,8 @@ pub struct DesktopApp {
     autostart: Arc<dyn Autostart>,
     folder_picker: Arc<dyn FolderPicker>,
     notices: Arc<ActivityNotifier>,
+    notifier: Arc<dyn Notifier>,
+    update_link: Arc<UpdateLink>,
     url_opener: Arc<dyn UrlOpener>,
     conversion_notice: StdMutex<Option<String>>,
     fda_step_dismissed: AtomicBool,
@@ -324,7 +329,7 @@ impl DesktopApp {
         let paused = read_paused_file(&config.paths.paused_path);
         let notices = Arc::new(ActivityNotifier::new(
             Arc::clone(&config.audit_clock),
-            config.notifier,
+            Arc::clone(&config.notifier),
         ));
         Self {
             paths: config.paths,
@@ -345,6 +350,8 @@ impl DesktopApp {
             autostart: config.autostart,
             folder_picker: config.folder_picker,
             notices,
+            notifier: config.notifier,
+            update_link: Arc::default(),
             url_opener: config.url_opener,
             conversion_notice: StdMutex::new(conversion_notice),
             fda_step_dismissed: AtomicBool::new(false),
@@ -357,6 +364,19 @@ impl DesktopApp {
 
     pub fn system() -> Self {
         Self::new(DesktopAppConfig::system())
+    }
+
+    /// Where web-started update requests arrive and progress is reported.
+    pub fn update_link(&self) -> Arc<UpdateLink> {
+        Arc::clone(&self.update_link)
+    }
+
+    /// Tell the person at this computer that the web app started an update.
+    pub fn notify_remote_update(&self) {
+        self.notifier.notify(&ActivityNotice {
+            title: ACTIVITY_NOTICE_TITLE.to_string(),
+            body: "An update was started from the tinybots web app.".to_string(),
+        });
     }
 
     pub fn paths(&self) -> &AppPaths {
@@ -560,6 +580,7 @@ impl DesktopApp {
         config.platform = self.platform;
         config.paused = self.paused.load(Ordering::SeqCst);
         config.notices = Arc::clone(&self.notices);
+        config.update = Some(Arc::clone(&self.update_link));
         let handle = DesktopNodeHandle::start_with_identity(config, identity)
             .await
             .map_err(|err| format!("could not start the node: {err}"))?;

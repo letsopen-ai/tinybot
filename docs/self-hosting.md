@@ -439,6 +439,12 @@ minutes by default; its output text is capped at 64 KiB.
   **Third-party notices** to load this platform's full notices and license
   texts in a scrollable, selectable box.
 
+### Keep the app up to date
+
+**Settings → Computers** in the web app shows each computer's tinybots version
+and, when a newer release exists, an **Update** button. See
+[upgrade.md](upgrade.md#update-a-paired-computer-from-the-web-app).
+
 ### Stop, Resume and Unpair
 
 The tray status is **Not paired**, **Offline**, **Online**, **Working**, or

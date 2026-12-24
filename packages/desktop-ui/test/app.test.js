@@ -738,3 +738,78 @@ describe("desktop window", () => {
     expect(document.getElementById("fdaView").hidden).toBe(true);
   });
 });
+
+describe("updates", () => {
+  const view = (overrides) => ({
+    status: "idle",
+    current_version: "0.2.0",
+    available_version: null,
+    notes: null,
+    message: null,
+    error: null,
+    progress: null,
+    supported: true,
+    manual: false,
+    from_web: false,
+    ...overrides,
+  });
+
+  async function startWith(update, state = snapshot()) {
+    const current = { view: update };
+    const context = setup(state);
+    const original = context.invoke.getMockImplementation();
+    context.invoke.mockImplementation(async (command, args) => {
+      if (command === "get_update_state") return current.view;
+      if (command === "dismiss_update") {
+        current.view = { ...current.view, manual: false };
+        return current.view;
+      }
+      return original(command, args);
+    });
+    await context.app.start();
+    await tick();
+    return { ...context, current };
+  }
+
+  const dialog = () => document.getElementById("updateDialog");
+
+  it("keeps the answer of a menu bar check on screen until dismissed, every time", async () => {
+    const upToDate = view({
+      status: "up_to_date",
+      manual: true,
+      message: "tinybots 0.2.0 is up to date.",
+    });
+    const context = await startWith(upToDate, snapshot({ paired: false }));
+    for (let round = 0; round < 2; round += 1) {
+      context.current.view = upToDate;
+      await context.app.refresh();
+      expect(dialog().open).toBe(true);
+      expect(dialog().textContent).toContain("tinybots 0.2.0 is up to date.");
+      document.getElementById("updateOkBtn").click();
+      await tick();
+      expect(dialog().open).toBe(false);
+    }
+  });
+
+  it("stays quiet after a background check", async () => {
+    await startWith(view({ status: "up_to_date" }));
+    expect(dialog().open).toBeFalsy();
+  });
+
+  it("says that an update was started from the web, without buttons", async () => {
+    const context = await startWith(
+      view({ status: "waiting", available_version: "0.3.0", from_web: true }),
+    );
+    expect(dialog().open).toBe(true);
+    expect(dialog().textContent).toContain("Started from the tinybots web app.");
+    expect(dialog().textContent).toContain("Waiting for bot work to finish");
+    expect(document.getElementById("updateInstallBtn").hidden).toBe(true);
+    context.current.view = view({
+      status: "restarting",
+      available_version: "0.3.0",
+      from_web: true,
+    });
+    await context.app.refresh();
+    expect(dialog().textContent).toContain("Restarting tinybots");
+  });
+});

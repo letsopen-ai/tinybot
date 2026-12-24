@@ -16,9 +16,10 @@ use tauri::{AppHandle, Manager, WindowEvent};
 use crate::autostart::HIDDEN_FLAG;
 use crate::desktop::{AboutInfo, ActivityItem, AppPaths, AppSnapshot, DesktopApp};
 use crate::permissions::settings::Settings;
+use crate::remote_update::{Capability, Outcome, Timing, run_update};
 use crate::single_instance::SingleInstance;
 use crate::tray::{TrayModel, tray_icon_rgba};
-use crate::update::{OnBeforeExit, UpdateController, UpdateView};
+use crate::update::{OnBeforeExit, RemoteBackend, UpdateController, UpdateView};
 
 pub struct AppState {
     pub core: Arc<DesktopApp>,
@@ -851,6 +852,46 @@ pub fn run() {
                     tokio::time::sleep(Duration::from_secs(4 * 60 * 60)).await;
                 }
             });
+
+            // Updates started from the web app. Only the built-in feed and key
+            // are used; the request carries nothing else.
+            let link = setup_core.update_link();
+            link.set_capability(Capability::system(crate::update::in_app_updates_supported()));
+            if let Some(mut requests) = link.take_requests() {
+                let backend = RemoteBackend {
+                    controller: Arc::clone(&setup_updates),
+                    app: app.handle().clone(),
+                    on_before_exit: update_before_exit_hook(
+                        app.handle(),
+                        &setup_core,
+                        &setup_runtime,
+                        &setup_quitting,
+                        &setup_instance,
+                    ),
+                };
+                let remote_core = Arc::clone(&setup_core);
+                let remote_quitting = Arc::clone(&setup_quitting);
+                let remote_instance = Arc::clone(&setup_instance);
+                setup_runtime.spawn(async move {
+                    while let Some(request) = requests.recv().await {
+                        remote_core.notify_remote_update();
+                        let handle = backend.app.clone();
+                        let _ = backend
+                            .app
+                            .run_on_main_thread(move || show_settings_window(&handle));
+                        let outcome = run_update(&link, &backend, request, Timing::default()).await;
+                        if outcome == Outcome::Restart {
+                            prepare_for_update_restart(
+                                &remote_core,
+                                &remote_quitting,
+                                &remote_instance,
+                            )
+                            .await;
+                            backend.app.restart();
+                        }
+                    }
+                });
+            }
 
             if let Some(show_rx) = show_rx {
                 spawn_show_listener(app.handle(), show_rx)?;

@@ -39,7 +39,7 @@ const vectorsPath = resolve(import.meta.dirname, "../test-vectors/frames.json");
 const vectors = JSON.parse(readFileSync(vectorsPath, "utf8")) as VectorFile;
 
 describe("@tinybots/protocol thin-envelope v7 §6.4", () => {
-  it("declares exactly the 10 allowed frame types", () => {
+  it("declares exactly the allowed frame types", () => {
     expect(FRAME_TYPES).toEqual([
       "hello",
       "challenge",
@@ -51,8 +51,12 @@ describe("@tinybots/protocol thin-envelope v7 §6.4", () => {
       "result",
       "cancel",
       "revoked",
+      "hub_features",
+      "update",
+      "update_info",
+      "update_status",
     ]);
-    expect(FRAME_TYPES).toHaveLength(10);
+    expect(FRAME_TYPES).toHaveLength(14);
   });
 
   it("declares the exact tool kinds, origins, and result statuses", () => {
@@ -69,7 +73,7 @@ describe("@tinybots/protocol thin-envelope v7 §6.4", () => {
     ]);
   });
 
-  it("covers all 10 frame types and all result statuses in shared valid vectors", () => {
+  it("covers every frame type and all result statuses in shared valid vectors", () => {
     const seenTypes = new Set<string>();
     const seenStatuses = new Set<string>();
     const seenKinds = new Set<string>();

@@ -16,6 +16,7 @@ export default defineConfig({
           SESSION_SIGNING_KEY: ["test", "session", "signing", "key"].join("-"),
           CONNECTOR_MASTER_KEY: ["test", "connector", "master", "key"].join("-"),
           CUSTOM_API_KEY: ["test", "custom", "api", "key"].join("-"),
+          UPDATE_FEED_URL: "off",
         },
       },
     }),

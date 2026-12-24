@@ -210,6 +210,7 @@ export interface LiveTransport {
   createPairingCode(): Promise<PairingCodeResponse>;
   renameMachine(machineId: string, name: string): Promise<MachineResponse>;
   deleteMachine(machineId: string): Promise<MachineDeleteResponse>;
+  updateMachine(machineId: string, version: string): Promise<MachineResponse>;
   getMemories(botId: string): Promise<{ memories: ApiMemory[] }>;
   getConnectors(): Promise<{ connectors: ApiConnector[] }>;
   createConnector(input: {
@@ -634,6 +635,13 @@ export class LiveClient implements LiveTransport {
     return this.request(`/api/machines/${encodeURIComponent(machineId)}`, {
       method: "PATCH",
       body: this.jsonBody({ name }),
+    });
+  }
+
+  updateMachine(machineId: string, version: string): Promise<MachineResponse> {
+    return this.request(`/api/machines/${encodeURIComponent(machineId)}/update`, {
+      method: "POST",
+      body: this.jsonBody({ version }),
     });
   }
 

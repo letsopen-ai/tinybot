@@ -216,9 +216,10 @@ shortly after launch and every few hours. The tray menu also has **Check for
 updates**.
 
 When a new version exists, the app shows its version and lets you choose
-**Install and restart** or **Later**. It never restarts without your choice.
-A background check that fails or is offline stays quiet; a manual check shows
-a clear error. .deb installs on Linux are updated with your package manager and
+**Install and restart** or **Later**. It never restarts without your choice,
+either here or in the web app (below). A background check that fails or is
+offline stays quiet; a manual check shows a clear error or says the app is up
+to date, and stays on screen until you choose **OK**. .deb installs on Linux are updated with your package manager and
 are not offered an in-app install.
 
 An in-app update keeps the same app bundle identifier
@@ -230,6 +231,39 @@ and macOS permissions stay granted because it is still the same signed app.
 **If you have 0.1.0, install 0.2.0 by hand once.** 0.1.0 has no updater; use
 the manual steps below for that first upgrade. After 0.2.0, later releases
 update in the app.
+
+### Update a paired computer from the web app
+
+**Settings → Computers** shows the tinybots version each paired computer runs.
+While a computer is offline it shows the last version it reported. When a newer
+release exists that the computer can install, the signed-in owner can choose
+**Update**, then **Update and restart**. Only the web app's signed-in session
+can do this; bots, bot tools and MCP clients have no way to start it.
+
+The Hub only asks the computer to update now. The app uses its own built-in
+feed, signature check and signed-version check, exactly as for a local update,
+so the request cannot choose a download, a key or an older version. The window
+on that computer says the update was started from the web app.
+
+| State shown | What it means |
+| --- | --- |
+| Waiting for current work | Bot work is running there. The app waits up to 10 minutes, then reports that it is busy and changes nothing. |
+| Downloading, Installing, Restarting | The update is running. New bot work is refused while installing. |
+| Updated | The computer reconnected and reported the new version. |
+| Update failed | The reason is shown with **Retry**. The old version keeps running. |
+
+If the computer does not come back with the new version in time, the web app
+reports a failure; open tinybots on that computer. Pairing, settings and macOS
+permissions are kept, as for a local update.
+
+A computer cannot be updated from the web when its app is 0.2.0 or older, when
+it was installed from a Linux `.deb`, or when the release has no build for it.
+Update it on that computer instead: **Check for updates** in the tinybots menu,
+your package manager or the `.deb` from GitHub, or a manual install.
+
+The Hub reads the latest version from the same `latest.json` and keeps it for
+30 minutes, so opening the page does not call GitHub each time. If GitHub cannot
+be reached, the Hub keeps using the last answer and tries again after 5 minutes.
 
 ### Install a release by hand
 

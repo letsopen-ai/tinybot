@@ -30,6 +30,7 @@ use crate::identity::{KeyStore, NodeIdentity};
 use crate::notify::ActivityNotifier;
 use crate::policy::{Decision, LocalPolicy, ToolSnapshot};
 use crate::proxy::{NodeWsStream, ProxyMode, connect_outbound_ws};
+use crate::remote_update::{INSTALLING_REFUSAL, Report, UpdateLink, WorkGuard};
 
 /// Bot names come from the Hub and are shown in tray labels and recent
 /// activity. Keep them short and plain; fall back to the id when absent.
@@ -71,6 +72,8 @@ pub struct NodeConfig {
     pub credentials_path: Option<PathBuf>,
     /// Initial pause state, persisted by the desktop app across restarts.
     pub paused: bool,
+    /// Web-started updates. Absent in headless runs, which cannot update.
+    pub update: Option<Arc<UpdateLink>>,
 }
 
 impl NodeConfig {
@@ -101,6 +104,7 @@ impl NodeConfig {
             max_result_frame_bytes: MAX_RESULT_FRAME_BYTES,
             credentials_path: None,
             paused: false,
+            update: None,
         }
     }
 }
@@ -404,6 +408,42 @@ async fn run_node_loop(
     }
 }
 
+async fn report_changed(receiver: &mut Option<watch::Receiver<Report>>) -> Option<Report> {
+    let Some(receiver) = receiver else {
+        return std::future::pending().await;
+    };
+    receiver.changed().await.ok()?;
+    Some(receiver.borrow_and_update().clone())
+}
+
+/// `update_info` when the capability is new to this connection, otherwise the
+/// running update's `update_status`.
+fn send_report(
+    ctx: &NodeContext,
+    out_tx: &mpsc::UnboundedSender<Frame>,
+    sent: &mut Report,
+    report: Report,
+) {
+    let Some(capability) = &report.capability else {
+        return;
+    };
+    let m = ctx.config.machine_id.clone();
+    if sent.capability != report.capability {
+        let _ = out_tx.send(Frame::UpdateInfo {
+            m,
+            remote: capability.remote,
+            reason: capability.reason,
+            target: capability.target.clone(),
+            job: report.job.clone(),
+        });
+    } else if sent.job != report.job
+        && let Some(job) = report.job.clone()
+    {
+        let _ = out_tx.send(Frame::UpdateStatus { m, job });
+    }
+    *sent = report;
+}
+
 fn build_status_frame(config: &NodeConfig, paused: bool, snapshot: &ToolSnapshot) -> Frame {
     Frame::Status {
         m: config.machine_id.clone(),
@@ -498,6 +538,8 @@ struct InFlightCall {
     cancel: CancelToken,
     join: JoinHandle<()>,
     duplicate_waiters: usize,
+    /// Held while the call runs so an update waits for it.
+    _work: Option<WorkGuard>,
 }
 
 struct CallCompletion {
@@ -760,6 +802,11 @@ async fn run_single_session(
     let mut oldest_unanswered_ping: Option<Instant> = None;
     let mut last_ping_sent_at = Instant::now();
     let mut policy_watch_open = true;
+    // Nothing about updates is sent until the Hub says it understands it: an
+    // older Hub closes the connection on frames it does not know.
+    let mut hub_takes_updates = false;
+    let mut report_rx = ctx.config.update.as_ref().map(|link| link.subscribe());
+    let mut sent_report = Report::default();
     let mut tick = tokio::time::interval(Duration::from_millis(20));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -817,6 +864,17 @@ async fn run_single_session(
                             Frame::Ping { ts } => {
                                 oldest_unanswered_ping = None;
                                 let _ = out_tx.send(Frame::Pong { ts });
+                            }
+                            Frame::HubFeatures { remote_update } => {
+                                hub_takes_updates = remote_update;
+                                if remote_update && let Some(link) = &ctx.config.update {
+                                    send_report(ctx, &out_tx, &mut sent_report, link.report());
+                                }
+                            }
+                            Frame::Update { id, version, .. } => {
+                                if hub_takes_updates && let Some(link) = &ctx.config.update {
+                                    link.request(id, version);
+                                }
                             }
                             Frame::Revoked { .. } => {
                                 abort_in_flight(ctx, cache, &mut in_flight, "Call aborted: machine revoked");
@@ -940,6 +998,12 @@ async fn run_single_session(
                     if oldest_unanswered_ping.is_none() {
                         oldest_unanswered_ping = Some(now);
                     }
+                }
+            }
+            changed = report_changed(&mut report_rx), if hub_takes_updates => {
+                match changed {
+                    Some(report) => send_report(ctx, &out_tx, &mut sent_report, report),
+                    None => report_rx = None,
                 }
             }
             res = policy_rx.changed(), if policy_watch_open => {
@@ -1199,6 +1263,34 @@ fn handle_call(
         return;
     }
 
+    let work = match ctx.config.update.as_ref().map(|link| link.gate.enter()) {
+        Some(None) => {
+            ctx.metrics.calls_busy.fetch_add(1, Ordering::SeqCst);
+            let error = INSTALLING_REFUSAL.to_string();
+            write_audit(
+                ctx,
+                &bot_display,
+                origin,
+                &id,
+                &tool_name,
+                &summary,
+                "reject",
+                ResultStatus::Busy,
+                0,
+                Some(&error),
+            );
+            let _ = out_tx.send(build_simple_result(
+                ctx,
+                &id,
+                ResultStatus::Busy,
+                Some(error),
+            ));
+            return;
+        }
+        Some(guard) => guard,
+        None => None,
+    };
+
     // The first allowed call after a long quiet period tells the person at this
     // computer that a bot has started (v7 §5.1). Refused, paused, busy,
     // duplicate and replayed calls return above and never raise a notice. The
@@ -1247,6 +1339,7 @@ fn handle_call(
             cancel,
             join,
             duplicate_waiters: 0,
+            _work: work,
         },
     );
     ctx.metrics.calls_started.fetch_add(1, Ordering::SeqCst);
