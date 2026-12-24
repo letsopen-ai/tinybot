@@ -28,6 +28,7 @@ import {
   type BotsView,
   type BotSettingsPage,
   type CloudConnectionId,
+  type ComputerChoice,
   type Machine,
   type MemoryItem,
   type MemoryReceipt,
@@ -103,6 +104,8 @@ export interface AppActions {
   resumeRun(botId?: string): void;
   stopRun(botId?: string): void;
   togglePin(botId: string, machineId: string): void;
+  /** Saves an explicit computer choice: auto (Let choose), none (No computer), or a machine. */
+  chooseComputer(botId: string, choice: ComputerChoice): void;
   setTheme(botId: string, theme: ThemeId): void;
   selectModel(botId: string, connectionId: CloudConnectionId): boolean;
   setAutoMemory(botId: string, enabled: boolean): void;
@@ -388,6 +391,11 @@ function chooseForTask(
   const named = state.machines.filter(
     (machine) => mentions(machine.name.toLowerCase()) || mentions(machine.id),
   );
+  if (bot.computerMode === "none") {
+    return {
+      error: `No computer is set for ${bot.name}. Chat, memory and connectors still work.`,
+    };
+  }
   const pin = state.machines.find((machine) => machine.id === bot.pin);
   const needsPin = /\bpinned (computer|machine|device)\b/i.test(text);
   const unclear = /\b(that|other|which) (computer|machine|device)\b/i.test(text);
@@ -901,7 +909,30 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
         const bot = draft.bots.find((candidate) => candidate.id === botId);
         const machine = draft.machines.find((candidate) => candidate.id === machineId);
         if (!bot || !machine || !canUseMachine(machine, botId)) return;
-        bot.pin = bot.pin === machineId ? null : machineId;
+        const wasPinned = bot.computerMode === "auto" && bot.pin === machineId;
+        bot.computerMode = "auto";
+        bot.pin = wasPinned ? null : machineId;
+      });
+    },
+
+    chooseComputer(botId, choice) {
+      setState((draft) => {
+        const bot = draft.bots.find((candidate) => candidate.id === botId);
+        if (!bot) return;
+        if (choice.kind === "none") {
+          bot.computerMode = "none";
+          bot.pin = null;
+          return;
+        }
+        if (choice.kind === "auto") {
+          bot.computerMode = "auto";
+          bot.pin = null;
+          return;
+        }
+        const machine = draft.machines.find((candidate) => candidate.id === choice.machineId);
+        if (!machine || !canUseMachine(machine, botId)) return;
+        bot.computerMode = "auto";
+        bot.pin = machine.id;
       });
     },
 

@@ -23,6 +23,14 @@ export type ApiThemeColor = (typeof API_THEME_COLORS)[number];
 export const API_BOT_AVATARS = ["auto", "obsidian"] as const;
 export type ApiBotAvatar = (typeof API_BOT_AVATARS)[number];
 
+/**
+ * Whether a bot may use paired computers. "auto" preserves the existing
+ * behaviour (the bot chooses, or follows pinnedMachineId); "none" is an
+ * explicit saved "No computer" choice, distinct from an unset pinnedMachineId.
+ */
+export const API_COMPUTER_MODES = ["auto", "none"] as const;
+export type ApiComputerMode = (typeof API_COMPUTER_MODES)[number];
+
 export const API_CONNECTION_KINDS = [
   "ai_gateway",
   "chatgpt_legacy",
@@ -89,6 +97,8 @@ export interface ApiBot {
   modelConnectionId: string | null;
   modelId: string | null;
   autoMemory: boolean;
+  /** "none" disables paired-computer tools; "auto" keeps the existing choice. */
+  computerMode: ApiComputerMode;
   pinnedMachineId: string | null;
   /** Per-run turn ceiling; absent/null uses the default (50 chat, 20 routine). */
   maxTurns?: number | null;

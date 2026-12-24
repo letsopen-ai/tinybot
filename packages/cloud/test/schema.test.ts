@@ -26,7 +26,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
     };
     expect(body.ok).toBe(true);
     expect(body.object).toBe("HubDO");
-    expect(body.schemaVersion).toBe(19);
+    expect(body.schemaVersion).toBe(20);
     expect(typeof body.fts5).toBe("boolean");
     expect(body.cachedToolSets).toBe(0);
   });
@@ -43,7 +43,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
       for (const table of SCHEMA_TABLES) {
         expect(tableNames, `missing table ${table}`).toContain(table);
       }
-      expect(getSchemaVersion(sql)).toBe(19);
+      expect(getSchemaVersion(sql)).toBe(20);
 
       const migrations = sql
         .exec<{
@@ -51,7 +51,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
           name: string;
         }>("SELECT version, name FROM schema_migrations ORDER BY version")
         .toArray();
-      expect(migrations.map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+      expect(migrations.map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
       expect(["memories_fts5", "memories_fts5_skipped"]).toContain(migrations[1]!.name);
       expect(migrations[2]!.name).toBe("machine_connection_state");
       expect(["memories_fts5_trigram", "memories_fts5_trigram_skipped"]).toContain(
@@ -64,6 +64,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
       expect(migrations[8]!.name).toBe("connector_sign_in_v1");
       expect(migrations[9]!.name).toBe("connector_sign_in_generation");
       expect(migrations[10]!.name).toBe("web_push_v1");
+      expect(migrations[19]!.name).toBe("bot_computer_mode");
     });
   });
 
@@ -102,7 +103,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
       expect(result.appliedVersions).toEqual([]);
-      expect(result.version).toBe(19);
+      expect(result.version).toBe(20);
     });
 
     expect((await stub.getBot(bot.id))?.name).toBe("Sunny");
@@ -220,7 +221,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         forceFtsFallback: true,
       });
       expect(result.fts5).toBe(false);
-      expect(result.appliedVersions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+      expect(result.appliedVersions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
       expect(hasMemoriesFts(sql)).toBe(false);
 
       const skipped = sql
@@ -258,7 +259,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
       expect(result.appliedVersions).toEqual([18]);
-      expect(result.version).toBe(19);
+      expect(result.version).toBe(20);
       const machineColumns = sql
         .exec<{ name: string }>("PRAGMA table_info(machines)")
         .toArray()
@@ -292,7 +293,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
       expect(result.appliedVersions).toEqual([7]);
-      expect(result.version).toBe(19);
+      expect(result.version).toBe(20);
       const columns = sql
         .exec<{ name: string }>("PRAGMA table_info(usage_records)")
         .toArray()
@@ -338,7 +339,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
       expect(result.appliedVersions).toEqual([11]);
-      expect(result.version).toBe(19);
+      expect(result.version).toBe(20);
       const tables = sql
         .exec<{ name: string }>(
           "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('push_subscriptions', 'push_deliveries') ORDER BY name",
@@ -370,7 +371,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
       expect(result.appliedVersions).toEqual([13]);
-      expect(result.version).toBe(19);
+      expect(result.version).toBe(20);
       const legacy = sql
         .exec<{
           sign_in_passkey_id: string | null;
@@ -417,7 +418,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
       expect(result.appliedVersions).toEqual([14]);
-      expect(result.version).toBe(19);
+      expect(result.version).toBe(20);
 
       const store = new HubStore(sql, {
         transactionSync: (fn) => state.storage.transactionSync(fn),
@@ -459,7 +460,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
       expect(result.appliedVersions).toEqual([15]);
-      expect(result.version).toBe(19);
+      expect(result.version).toBe(20);
       const store = new HubStore(sql, {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
@@ -510,8 +511,8 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
           routine_caps        INTEGER NOT NULL DEFAULT 1 CHECK (routine_caps IN (0, 1))
         );
         INSERT INTO bots_v18
-          (id, name, theme_color, created_at, updated_at, avatar, personality, soul)
-        VALUES ('bot_keep', 'Sunny', 'apricot', 1, 1, 'obsidian', 'Calm.', 'You are Sunny.');
+          (id, name, theme_color, pinned_machine_id, created_at, updated_at, avatar, personality, soul)
+        VALUES ('bot_keep', 'Sunny', 'apricot', 'mach_keep', 1, 1, 'obsidian', 'Calm.', 'You are Sunny.');
         DROP TABLE bots;
         ALTER TABLE bots_v18 RENAME TO bots;
         INSERT INTO sessions (id, bot_id, title, last_opened_at, created_at, updated_at)
@@ -536,7 +537,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         VALUES ('conn_keep', 'MCP', 'https://example.com/mcp', 'none', 'ready', 1, 1);
         INSERT INTO bot_connectors (connector_id, bot_id, enabled)
         VALUES ('conn_keep', 'bot_keep', 1);
-        DELETE FROM schema_migrations WHERE version = 19;
+        DELETE FROM schema_migrations WHERE version IN (19, 20);
       `);
 
       // Production Durable Object SQLite rejects schema introspection with
@@ -563,8 +564,8 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
       const result = initializeSchema(guardedSql, {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
-      expect(result.appliedVersions).toEqual([19]);
-      expect(result.version).toBe(19);
+      expect(result.appliedVersions).toEqual([19, 20]);
+      expect(result.version).toBe(20);
       const store = new HubStore(sql, {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
@@ -577,6 +578,8 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         personality: "Calm.",
         soul: "You are Sunny.",
         routineCaps: true,
+        computerMode: "auto",
+        pinnedMachineId: "mach_keep",
       });
       expect(store.listSessions("bot_keep").map((session) => session.id)).toEqual(["sess_keep"]);
       expect(store.listRoutines("bot_keep").map((routine) => routine.id)).toEqual(["rout_keep"]);
@@ -639,7 +642,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
       expect(result.appliedVersions).toEqual([4]);
-      expect(result.version).toBe(19);
+      expect(result.version).toBe(20);
       expect(result.fts5).toBe(true);
       const migrations = sql
         .exec<{ version: number; name: string }>(
@@ -666,6 +669,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         [17, "model_connection_providers"],
         [18, "machine_pairing_identity"],
         [19, "bot_blossom_theme"],
+        [20, "bot_computer_mode"],
       ]);
       const ftsSql = sql
         .exec<{ sql: string }>(

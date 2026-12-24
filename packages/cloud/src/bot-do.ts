@@ -1362,6 +1362,7 @@ export class BotDO extends DurableObject<Env> {
           runId: run.id,
           sessionId: run.session_id,
           pinnedMachineId: prefix ? prefix.broker.pinnedMachineId : (bot?.pinnedMachineId ?? null),
+          noComputer: bot?.computerMode === "none",
           reservedToolNames: baseReserved,
           supportsImages,
           now: new Date(),
@@ -3407,6 +3408,7 @@ export class BotDO extends DurableObject<Env> {
             personality: bot.personality,
             soul: bot.soul,
             autoMemory: bot.autoMemory,
+            computerMode: bot.computerMode,
             pinnedMachineId: bot.pinnedMachineId,
           },
           machines: machines.map((machine) => ({
@@ -3481,6 +3483,9 @@ export class BotDO extends DurableObject<Env> {
     if (prefix && prefix.memoryEnabled !== bot.autoMemory) {
       prefix = null;
     }
+    if (prefix && prefix.broker.noComputer !== (bot.computerMode === "none")) {
+      prefix = null;
+    }
 
     // Stale-memory detection runs before boundary invalidation: a same-turn
     // boundary refresh must still report forgotten/updated notes instead of
@@ -3534,6 +3539,7 @@ export class BotDO extends DurableObject<Env> {
         runId,
         sessionId,
         pinnedMachineId: prefix.broker.pinnedMachineId,
+        noComputer: bot.computerMode === "none",
         reservedToolNames,
         supportsImages,
         now,
@@ -3598,6 +3604,7 @@ export class BotDO extends DurableObject<Env> {
         runId,
         sessionId,
         pinnedMachineId: bot.pinnedMachineId,
+        noComputer: bot.computerMode === "none",
         reservedToolNames,
         supportsImages,
         now,
@@ -3631,6 +3638,7 @@ export class BotDO extends DurableObject<Env> {
       const instructions = buildStaticConversationPrompt({
         machines: setup.frozen.machines,
         pinnedMachineId: setup.frozen.pinnedMachineId,
+        noComputer: setup.frozen.noComputer,
         botName: bot.name,
         botPersonality: bot.personality,
         botSoul: bot.soul,
@@ -3685,6 +3693,7 @@ export class BotDO extends DurableObject<Env> {
               personality: bot.personality,
               soul: bot.soul,
               autoMemory: bot.autoMemory,
+              computerMode: bot.computerMode,
               pinnedMachineId: bot.pinnedMachineId,
             },
             machines: [],
@@ -3702,6 +3711,7 @@ export class BotDO extends DurableObject<Env> {
         runId,
         sessionId,
         pinnedMachineId: prefix.broker.pinnedMachineId,
+        noComputer: bot.computerMode === "none",
         reservedToolNames,
         supportsImages,
         now,

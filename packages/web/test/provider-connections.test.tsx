@@ -79,6 +79,7 @@ function serverWithBot() {
     modelConnectionId: "ai_gateway",
     modelId: "fake-model",
     autoMemory: true,
+    computerMode: "auto",
     pinnedMachineId: null,
     createdAt: 1,
     updatedAt: 1,

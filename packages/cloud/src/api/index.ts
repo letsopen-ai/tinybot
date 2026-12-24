@@ -1,5 +1,6 @@
 import {
   API_BOT_AVATARS,
+  API_COMPUTER_MODES,
   API_RECOMMENDED_MODELS,
   type ApiBlocked,
   type ApiBotAvatar,
@@ -314,6 +315,10 @@ function isThemeColor(value: string | undefined): boolean {
 
 function isBotAvatar(value: string | undefined): value is ApiBotAvatar | undefined {
   return value === undefined || (API_BOT_AVATARS as readonly string[]).includes(value);
+}
+
+function isComputerMode(value: unknown): value is "auto" | "none" {
+  return typeof value === "string" && (API_COMPUTER_MODES as readonly string[]).includes(value);
 }
 
 interface HubErrorLike {
@@ -707,6 +712,9 @@ export async function handleApi(
         if (Object.hasOwn(body, "soul") && typeof body.soul !== "string") {
           return json(errorBody("invalid_bot_soul", "soul must be a string"), 400);
         }
+        if (Object.hasOwn(body, "computerMode") && !isComputerMode(body.computerMode)) {
+          return json(errorBody("invalid_setting", "computerMode must be 'auto' or 'none'"), 400);
+        }
         const created = await hub.createBot({
           name,
           themeColor,
@@ -716,6 +724,7 @@ export async function handleApi(
           modelConnectionId: stringField(body.modelConnectionId) ?? null,
           modelId: stringField(body.modelId) ?? null,
           autoMemory: body.autoMemory === false ? false : true,
+          ...(isComputerMode(body.computerMode) ? { computerMode: body.computerMode } : {}),
           ...botSafetyFields(body),
         });
         return json({ bot: toApiBot(created) }, 201);
@@ -756,6 +765,9 @@ export async function handleApi(
         if (Object.hasOwn(body, "soul") && typeof body.soul !== "string") {
           return json(errorBody("invalid_bot_soul", "soul must be a string"), 400);
         }
+        if (Object.hasOwn(body, "computerMode") && !isComputerMode(body.computerMode)) {
+          return json(errorBody("invalid_setting", "computerMode must be 'auto' or 'none'"), 400);
+        }
         const updated = await hub.updateBot(botId, {
           name: stringField(body.name),
           themeColor,
@@ -768,6 +780,7 @@ export async function handleApi(
               : stringField(body.modelConnectionId),
           modelId: body.modelId === null ? null : stringField(body.modelId),
           autoMemory: typeof body.autoMemory === "boolean" ? body.autoMemory : undefined,
+          computerMode: isComputerMode(body.computerMode) ? body.computerMode : undefined,
           pinnedMachineId,
           ...botSafetyFields(body),
         });

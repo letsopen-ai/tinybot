@@ -491,6 +491,7 @@ export class FakeLiveServer implements LiveTransport {
     modelConnectionId?: string | null;
     modelId?: string | null;
     autoMemory?: boolean;
+    computerMode?: ApiBot["computerMode"];
     maxTurns?: number | null;
     runTokenLimit?: number | null;
     runMoneyLimitUsd?: number | null;
@@ -511,6 +512,7 @@ export class FakeLiveServer implements LiveTransport {
       modelConnectionId: input.modelConnectionId ?? null,
       modelId: input.modelId ?? null,
       autoMemory: input.autoMemory !== false,
+      computerMode: input.computerMode ?? "auto",
       pinnedMachineId: null,
       maxTurns: input.maxTurns ?? null,
       runTokenLimit: input.runTokenLimit ?? null,
@@ -535,6 +537,7 @@ export class FakeLiveServer implements LiveTransport {
       modelConnectionId?: string | null;
       modelId?: string | null;
       autoMemory?: boolean;
+      computerMode?: ApiBot["computerMode"];
       pinnedMachineId?: string | null;
       maxTurns?: number | null;
       runTokenLimit?: number | null;
@@ -554,7 +557,14 @@ export class FakeLiveServer implements LiveTransport {
     if (patch.modelConnectionId !== undefined) bot.modelConnectionId = patch.modelConnectionId;
     if (patch.modelId !== undefined) bot.modelId = patch.modelId;
     if (patch.autoMemory !== undefined) bot.autoMemory = patch.autoMemory;
-    if (patch.pinnedMachineId !== undefined) bot.pinnedMachineId = patch.pinnedMachineId;
+    if (patch.computerMode !== undefined) bot.computerMode = patch.computerMode;
+    if (patch.pinnedMachineId !== undefined) {
+      bot.pinnedMachineId = patch.pinnedMachineId;
+      if (patch.pinnedMachineId !== null && patch.computerMode === undefined) {
+        bot.computerMode = "auto";
+      }
+    }
+    if (bot.computerMode === "none") bot.pinnedMachineId = null;
     if (patch.maxTurns !== undefined) bot.maxTurns = patch.maxTurns;
     if (patch.runTokenLimit !== undefined) bot.runTokenLimit = patch.runTokenLimit;
     if (patch.runMoneyLimitUsd !== undefined) bot.runMoneyLimitUsd = patch.runMoneyLimitUsd;

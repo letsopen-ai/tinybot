@@ -2643,6 +2643,15 @@ export class HubDO extends DurableObject<Env> {
         error: `machine ${machine.name} was removed`,
       };
     }
+    if (this.store.getBot(botId)?.computerMode === "none") {
+      return {
+        ok: false,
+        machineId,
+        callId,
+        code: "machine_access_denied",
+        error: "No computer is selected for this bot.",
+      };
+    }
     if (!this.store.hasMachineAccess(machineId, botId)) {
       return {
         ok: false,
