@@ -1,6 +1,6 @@
 {
   "name": "tinybots",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "tinybots — Your bots. Your machines.",
   "packageManager": "pnpm@10.33.0",
