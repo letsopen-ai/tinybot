@@ -1,4 +1,5 @@
 import type {
+  ApiAppEvent,
   ApiApproval,
   ApiApprovalDecision,
   ApiBot,
@@ -47,7 +48,7 @@ import {
   type LiveDevice,
   type LiveDeviceRemovalChoice,
   type LiveDeviceRemovalResult,
-  type LiveEventHandlers,
+  type LiveStreamHandlers,
   type LiveInvite,
   type LivePasskey,
   type LiveTransport,
@@ -319,7 +320,12 @@ export class FakeLiveServer implements LiveTransport {
   messages = new Map<string, ApiMessage[]>();
   runs = new Map<string, ApiRun>();
   events = new Map<string, ApiEvent[]>();
-  listeners = new Map<string, Set<{ getAfter: () => number; handlers: LiveEventHandlers }>>();
+  listeners = new Set<{
+    getCursors: () => Readonly<Record<string, number>>;
+    handlers: LiveStreamHandlers;
+    connected: boolean;
+  }>();
+  streamConnections = 0;
   connections: ApiConnection[] = [
     {
       id: "ai_gateway",
@@ -493,8 +499,10 @@ export class FakeLiveServer implements LiveTransport {
     this.record("createBot", input);
     this.requireAuth();
     const now = Date.now();
+    let botId = this.id("bot");
+    while (this.bots.some((candidate) => candidate.id === botId)) botId = this.id("bot");
     const bot: ApiBot = {
-      id: this.id("bot"),
+      id: botId,
       name: input.name,
       themeColor: (input.themeColor ?? "mint-deep") as ApiBot["themeColor"],
       avatar: (input.avatar ?? "auto") as ApiBot["avatar"],
@@ -567,8 +575,14 @@ export class FakeLiveServer implements LiveTransport {
     this.record("createSession", botId, title);
     this.requireAuth();
     const now = Date.now();
+    const existingIds = new Set<string>();
+    for (const list of this.sessions.values()) {
+      for (const item of list) existingIds.add(item.id);
+    }
+    let sessionId = this.id("sess");
+    while (existingIds.has(sessionId)) sessionId = this.id("sess");
     const session: ApiSession = {
-      id: this.id("sess"),
+      id: sessionId,
       botId,
       title,
       lastOpenedAt: now,
@@ -660,9 +674,40 @@ export class FakeLiveServer implements LiveTransport {
   }
 
   deliverEvent(botId: string, event: ApiEvent): void {
-    for (const listener of this.listeners.get(botId) ?? []) {
-      if (event.seq > listener.getAfter()) listener.handlers.onEvent(event);
+    for (const listener of this.listeners) {
+      if (!listener.connected) continue;
+      if (event.seq > (listener.getCursors()[botId] ?? 0)) {
+        listener.handlers.onEvent(botId, event);
+      }
     }
+  }
+
+  /** Deliver a frame without cursor filtering, as a server replay could. */
+  deliverDuplicate(botId: string, event: ApiEvent): void {
+    for (const listener of this.listeners) {
+      if (listener.connected) listener.handlers.onEvent(botId, event);
+    }
+  }
+
+  emitApp(event: ApiAppEvent): void {
+    if (event.type === "bot.created" && !this.bots.some((bot) => bot.id === event.bot.id)) {
+      this.bots.push(event.bot);
+    }
+    if (event.type === "bot.deleted") {
+      this.bots = this.bots.filter((bot) => bot.id !== event.botId);
+    }
+    for (const listener of this.listeners) {
+      if (listener.connected) listener.handlers.onAppEvent(event);
+    }
+  }
+
+  private appStateEvent(): ApiAppEvent {
+    return {
+      type: "app.state",
+      at: Date.now(),
+      bots: this.bots.map((bot) => ({ ...bot })),
+      machines: this.machines.map((machine) => ({ ...machine })),
+    };
   }
 
   setActiveRun(run: ApiRun): void {
@@ -1982,38 +2027,48 @@ export class FakeLiveServer implements LiveTransport {
     return { ok: true, viewing };
   }
 
-  connectEvents(
-    botId: string,
-    getAfter: () => number,
-    handlers: LiveEventHandlers,
+  connectStream(
+    getCursors: () => Readonly<Record<string, number>>,
+    handlers: LiveStreamHandlers,
   ): () => void {
-    this.record("connectEvents", botId);
-    const listener = { getAfter, handlers };
-    const set = this.listeners.get(botId) ?? new Set();
-    set.add(listener);
-    this.listeners.set(botId, set);
-    handlers.onStatus("open");
-    for (const event of this.events.get(botId) ?? []) {
-      if (event.seq > getAfter()) handlers.onEvent(event);
+    this.record("connectStream");
+    this.streamConnections += 1;
+    const listener = { getCursors, handlers, connected: true };
+    this.listeners.add(listener);
+    handlers.onAppEvent(this.appStateEvent());
+    const cursors = getCursors();
+    for (const [botId, list] of this.events) {
+      for (const event of list) {
+        if (event.seq > (cursors[botId] ?? 0)) handlers.onEvent(botId, event);
+      }
     }
+    handlers.onStatus("open");
     return () => {
-      set.delete(listener);
+      listener.connected = false;
+      this.listeners.delete(listener);
     };
   }
 
-  simulateDisconnect(botId: string): void {
-    for (const listener of this.listeners.get(botId) ?? []) {
+  simulateDisconnect(_botId?: string): void {
+    for (const listener of this.listeners) {
+      listener.connected = false;
       listener.handlers.onStatus("closed");
     }
   }
 
-  /** Replays the events the client missed, as the real WebSocket does. */
-  simulateReconnect(botId: string): void {
-    for (const listener of this.listeners.get(botId) ?? []) {
-      listener.handlers.onStatus("open");
-      for (const event of this.events.get(botId) ?? []) {
-        if (event.seq > listener.getAfter()) listener.handlers.onEvent(event);
+  /** Replays app state and the events the client missed, as the real socket does. */
+  simulateReconnect(_botId?: string): void {
+    for (const listener of this.listeners) {
+      listener.connected = true;
+      listener.handlers.onAppEvent(this.appStateEvent());
+      listener.handlers.onStatus("connecting");
+      const cursors = listener.getCursors();
+      for (const [botId, list] of this.events) {
+        for (const event of list) {
+          if (event.seq > (cursors[botId] ?? 0)) listener.handlers.onEvent(botId, event);
+        }
       }
+      listener.handlers.onStatus("open");
     }
   }
 }

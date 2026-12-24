@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   parseFrameJson,
   serializeFrame,
+  type ApiAppEvent,
   type ApiEvent,
   type Frame,
   type ResultFrame,
@@ -289,32 +290,37 @@ async function authenticateNode(
   client.send(status);
 }
 
-async function openBotEventStream(botId: string): Promise<{
+async function openAppEventStream(cursors: Record<string, number> = {}): Promise<{
   socket: WebSocket;
-  statuses: () => Array<Extract<ApiEvent, { type: "machine.status" }>>;
+  statuses: () => Array<Extract<ApiAppEvent, { type: "machine.status" }>>;
+  events: () => unknown[];
   close: () => void;
 }> {
-  const raw = env.BOT.get(env.BOT.idFromName(botId)) as unknown as {
+  const raw = hubStub() as unknown as {
     fetch(request: Request): Promise<Response>;
   };
   const response = await raw.fetch(
-    new Request("https://bot.test/api/bots/x/events?after=0", {
-      headers: { upgrade: "websocket" },
+    new Request("https://hub.test/api/events", {
+      headers: { upgrade: "websocket", "x-tinybot-device-id": "dev_test" },
     }),
   );
   expect(response.status).toBe(101);
   const socket = response.webSocket!;
   socket.accept();
-  const events: ApiEvent[] = [];
+  const events: unknown[] = [];
   socket.addEventListener("message", (event) => {
-    events.push(JSON.parse(String(event.data)) as ApiEvent);
+    events.push(JSON.parse(String(event.data)));
   });
+  socket.send(JSON.stringify({ type: "sync", cursors }));
   return {
     socket,
+    events: () => events,
     statuses: () =>
       events.filter(
-        (event): event is Extract<ApiEvent, { type: "machine.status" }> =>
-          event.type === "machine.status",
+        (event): event is Extract<ApiAppEvent, { type: "machine.status" }> =>
+          typeof event === "object" &&
+          event !== null &&
+          (event as { type?: string }).type === "machine.status",
       ),
     close: () => {
       try {
@@ -480,9 +486,14 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
   it("broadcasts live machine status on connect, clean close and heartbeat expiry without storing history", async () => {
     const stub = hubStub();
     const botId = `bot_status_${crypto.randomUUID()}`;
+    const secondBotId = `bot_status_two_${crypto.randomUUID()}`;
     await stub.createBot({ id: botId, name: "Status Bot" });
-    const stream = await openBotEventStream(botId);
+    await stub.createBot({ id: secondBotId, name: "Second Status Bot" });
+    const stream = await openAppEventStream();
     const botStub = env.BOT.get(env.BOT.idFromName(botId)) as unknown as {
+      listEvents(botId: string, after?: number): Promise<ApiEvent[]>;
+    };
+    const secondBotStub = env.BOT.get(env.BOT.idFromName(secondBotId)) as unknown as {
       listEvents(botId: string, after?: number): Promise<ApiEvent[]>;
     };
 
@@ -497,6 +508,8 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
     });
     expect(connected.machineId).toBe(pair.machine_id);
     expect(connected.lastSeen).not.toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(stream.statuses().filter((event) => event.online)).toHaveLength(1);
 
     first.close();
     const disconnected = await waitForValue(async () => {
@@ -505,6 +518,9 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
     });
     expect(disconnected.machineId).toBe(pair.machine_id);
     expect(disconnected.lastSeen).not.toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(stream.statuses().filter((event) => event.online)).toHaveLength(1);
+    expect(stream.statuses().filter((event) => !event.online)).toHaveLength(1);
 
     // Reconnect, then let the heartbeat window expire while the socket is
     // still open (sleep or lost network) and run the Hub alarm.
@@ -542,7 +558,29 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
 
     // The ephemeral signal must not create stored rows or advance the seq cursor.
     expect(await botStub.listEvents(botId, 0)).toEqual([]);
-    expect(stream.statuses().every((event) => event.seq === 0)).toBe(true);
+    expect(await secondBotStub.listEvents(secondBotId, 0)).toEqual([]);
+    expect(stream.statuses().filter((event) => event.online)).toHaveLength(2);
+    expect(stream.statuses().filter((event) => !event.online)).toHaveLength(2);
+
+    // A fresh connection gets the current authoritative computer state once.
+    const reopened = await openAppEventStream();
+    const state = await waitForValue(async () => {
+      const appState = reopened
+        .events()
+        .find(
+          (event): event is Extract<ApiAppEvent, { type: "app.state" }> =>
+            typeof event === "object" &&
+            event !== null &&
+            (event as { type?: string }).type === "app.state",
+        );
+      return appState ?? null;
+    });
+    expect(state.bots.map((bot) => bot.id)).toEqual(
+      expect.arrayContaining([botId, secondBotId]),
+    );
+    expect(state.machines).toHaveLength(1);
+    expect(state.machines[0]).toMatchObject({ id: pair.machine_id, online: false });
+    reopened.close();
     stream.close();
   });
 
@@ -550,7 +588,7 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
     const stub = hubStub();
     const botId = `bot_error_${crypto.randomUUID()}`;
     await stub.createBot({ id: botId, name: "Error Bot" });
-    const stream = await openBotEventStream(botId);
+    const stream = await openAppEventStream();
     const identity = await generateIdentity();
     const pair = await pairMachine(identity);
     const client = await openNodeSocket();
@@ -592,7 +630,7 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
     const stub = hubStub();
     const botId = `bot_error_close_${crypto.randomUUID()}`;
     await stub.createBot({ id: botId, name: "Error Close Bot" });
-    const stream = await openBotEventStream(botId);
+    const stream = await openAppEventStream();
     const identity = await generateIdentity();
     const pair = await pairMachine(identity);
     const client = await openNodeSocket();
@@ -629,7 +667,7 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
     const stub = hubStub();
     const botId = `bot_two_sockets_${crypto.randomUUID()}`;
     await stub.createBot({ id: botId, name: "Two Socket Bot" });
-    const stream = await openBotEventStream(botId);
+    const stream = await openAppEventStream();
     const identity = await generateIdentity();
     const pair = await pairMachine(identity);
     const live = await openNodeSocket();

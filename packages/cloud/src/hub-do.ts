@@ -41,7 +41,8 @@ import {
   ChatGptDeviceLoginService,
   type ChatGptDeviceStatusResult,
 } from "./models/chatgpt-device";
-import type { ApiChatGptDeviceLogin } from "@tinybots/protocol";
+import type { ApiAppEvent, ApiChatGptDeviceLogin, ApiEvent, ApiMachine } from "@tinybots/protocol";
+import { toApiBot, toApiMachine } from "./api-shapes";
 import { PushService } from "./push/service";
 import { ConnectorService } from "./connectors/service";
 import { ConnectorStore } from "./connectors/store";
@@ -139,6 +140,39 @@ interface NodeWsAttachment {
   nodeVersion?: string;
 }
 
+interface AppWsAttachment {
+  kind: "app";
+  deviceId: string;
+  connectionId: string;
+  /** True once the connection's initial snapshot + catch-up was sent. */
+  synced: boolean;
+}
+
+interface AppSocketState {
+  ws: WebSocket;
+  connectionId: string;
+  syncStarted: boolean;
+  closed: boolean;
+  /** Last event sequence sent per bot. Missing entries default to 0. */
+  cursors: Map<string, number>;
+  /** Bots whose initial catch-up is still in flight; live events buffer. */
+  pendingBots: Set<string>;
+  pending: Map<string, Map<number, ApiEvent>>;
+  catchUps: Set<string>;
+  /** Scheduled retries for failed catch-ups, one per bot on this socket. */
+  retryTimers: Map<string, ReturnType<typeof setTimeout>>;
+  retryAttempts: Map<string, number>;
+  /**
+   * State rebuilt after Hub hibernation. The bot outbox is ordered and
+   * gapless, so events are relayed directly and the client filters repeats.
+   */
+  adopted: boolean;
+}
+
+const APP_CATCHUP_TIMEOUT_MS = 2_000;
+const APP_CATCHUP_CONCURRENCY = 8;
+const APP_PENDING_PER_BOT_LIMIT = 1_000;
+
 interface PendingCall {
   callId: string;
   machineId: string;
@@ -191,9 +225,11 @@ export class HubDO extends DurableObject<Env> {
   private readonly runTokens: RunTokenService;
   private testNowOverride: number | null = null;
   private failNextApprovalReads = 0;
+  private appRetryBaseMs = 200;
+  private appWatchRpcDelayMs = 0;
   private machineDeadlineGraceMs = DEADLINE_GRACE_MS;
   private readonly pendingCalls = new Map<string, PendingCall>();
-  private machineStatusQueue: Promise<void> = Promise.resolve();
+  private readonly appStates = new Map<string, AppSocketState>();
   private schemaInfo: InitializeSchemaResult = {
     version: 0,
     fts5: false,
@@ -247,6 +283,9 @@ export class HubDO extends DurableObject<Env> {
     ctx.setWebSocketAutoResponse(
       new WebSocketRequestResponsePair(AUTO_PING_REQUEST, AUTO_PONG_RESPONSE),
     );
+    // Hibernation preserves accepted sockets and attachments, not sync state.
+    // An unsynced socket has no catch-up snapshot to resume; force a reconnect.
+    this.closeUnsyncedAppSockets();
   }
 
   private get hubId(): string {
@@ -468,6 +507,28 @@ export class HubDO extends DurableObject<Env> {
       await this.refreshAlarm();
       return new Response(null, { status: 101, webSocket: client });
     }
+    if (url.pathname === "/api/events") {
+      if (request.method !== "GET") {
+        return new Response("Method Not Allowed", { status: 405 });
+      }
+      if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+        return new Response("Expected WebSocket upgrade", { status: 426 });
+      }
+      const deviceId = request.headers.get("x-tinybot-device-id")?.trim();
+      if (!deviceId) {
+        return new Response("Unauthorized", { status: 401 });
+      }
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
+      this.ctx.acceptWebSocket(server, ["app"]);
+      this.setAppAttachment(server, {
+        kind: "app",
+        deviceId,
+        connectionId: crypto.randomUUID(),
+        synced: false,
+      });
+      return new Response(null, { status: 101, webSocket: client });
+    }
     if (url.pathname === "/healthz") {
       return Response.json({
         ok: true,
@@ -492,7 +553,15 @@ export class HubDO extends DurableObject<Env> {
   // -------------------------------------------------------------------------
 
   async createBot(input: Parameters<HubStore["createBot"]>[0]): Promise<BotRecord> {
-    return this.store.createBot(input);
+    const created = this.store.createBot(input);
+    this.broadcastAppEvent({ type: "bot.created", at: this.now(), bot: toApiBot(created) });
+    if (this.hasSyncedAppSockets()) {
+      // Enable forwarding on the existing app stream without holding up bot
+      // creation. Any event emitted while the Bot DO wakes is persisted and
+      // flushed from its outbox as soon as the watch is on.
+      this.reconcileBotWatch(created.id);
+    }
+    return created;
   }
 
   async getBot(botId: string): Promise<BotRecord | null> {
@@ -510,11 +579,15 @@ export class HubDO extends DurableObject<Env> {
   async deleteBot(botId: string): Promise<boolean> {
     const deleted = this.store.deleteBot(botId);
     if (deleted) {
+      this.broadcastAppEvent({ type: "bot.deleted", at: this.now(), botId });
       try {
         const bot = this.env.BOT.get(this.env.BOT.idFromName(botId)) as unknown as {
           deleteAllImages(botId: string): Promise<void>;
+          setAppWatch(enabled: boolean): Promise<void>;
         };
         await bot.deleteAllImages(botId);
+        this.ctx.waitUntil(bot.setAppWatch(false).catch(() => undefined));
+        this.reconcileBotWatch(botId);
       } catch {
         // The Hub row is gone even if the Bot DO was already evicted; its
         // storage is orphaned and cannot be reached by the API again.
@@ -571,7 +644,9 @@ export class HubDO extends DurableObject<Env> {
   }
 
   async pairMachine(input: Parameters<HubStore["pairMachine"]>[0]): Promise<MachineRecord> {
-    return this.store.pairMachine(input);
+    const machine = this.store.pairMachine(input);
+    this.broadcastAppEvent({ type: "machines.changed", at: this.now() });
+    return machine;
   }
 
   async getMachine(machineId: string): Promise<MachineRecord | null> {
@@ -590,16 +665,21 @@ export class HubDO extends DurableObject<Env> {
     machineId: string,
     input: Parameters<HubStore["approveMachine"]>[1] = {},
   ): Promise<MachineRecord> {
-    return this.store.approveMachine(machineId, input);
+    const machine = this.store.approveMachine(machineId, input);
+    this.broadcastAppEvent({ type: "machines.changed", at: this.now() });
+    return machine;
   }
 
   async renameMachine(machineId: string, name: string): Promise<MachineRecord> {
-    return this.store.renameMachine(machineId, name);
+    const machine = this.store.renameMachine(machineId, name);
+    this.broadcastAppEvent({ type: "machines.changed", at: this.now() });
+    return machine;
   }
 
   async revokeMachine(machineId: string): Promise<MachineRecord> {
     const revoked = this.store.revokeMachine(machineId);
     this.disconnectRevokedMachine(revoked);
+    this.broadcastAppEvent({ type: "machines.changed", at: this.now() });
     return revoked;
   }
 
@@ -611,6 +691,7 @@ export class HubDO extends DurableObject<Env> {
     try {
       const revoked = this.store.revokeMachine(machineId);
       this.disconnectRevokedMachine(revoked);
+      this.broadcastAppEvent({ type: "machines.changed", at: this.now() });
       return { ok: true, machine: revoked };
     } catch (error) {
       if (error instanceof HubError) {
@@ -627,7 +708,9 @@ export class HubDO extends DurableObject<Env> {
     { ok: true; machine: MachineRecord } | { ok: false; code: string; error: string }
   > {
     try {
-      return { ok: true, machine: this.store.renameMachine(machineId, name) };
+      const machine = this.store.renameMachine(machineId, name);
+      this.broadcastAppEvent({ type: "machines.changed", at: this.now() });
+      return { ok: true, machine };
     } catch (error) {
       if (error instanceof HubError) {
         return { ok: false, code: error.code, error: error.message };
@@ -1887,6 +1970,7 @@ export class HubDO extends DurableObject<Env> {
       });
       const machine = this.store.approveMachine(paired.id);
       this.writePairingAttempts(now, 0, now);
+      this.broadcastAppEvent({ type: "machines.changed", at: this.now() });
       return { ok: true, machine };
     } catch (error) {
       if (error instanceof HubError) {
@@ -1954,6 +2038,28 @@ export class HubDO extends DurableObject<Env> {
   private recordPairingFailure(now: number): void {
     const current = this.readPairingAttempts(now);
     this.writePairingAttempts(current.windowStart, current.failures + 1, now);
+  }
+
+  private getAppAttachment(ws: WebSocket): AppWsAttachment | null {
+    const raw = ws.deserializeAttachment() as Partial<AppWsAttachment> | null;
+    if (
+      raw &&
+      raw.kind === "app" &&
+      typeof raw.deviceId === "string" &&
+      typeof raw.connectionId === "string"
+    ) {
+      return {
+        kind: "app",
+        deviceId: raw.deviceId,
+        connectionId: raw.connectionId,
+        synced: raw.synced === true,
+      };
+    }
+    return null;
+  }
+
+  private setAppAttachment(ws: WebSocket, att: AppWsAttachment): void {
+    ws.serializeAttachment(att);
   }
 
   private getAttachment(ws: WebSocket): NodeWsAttachment {
@@ -2039,43 +2145,20 @@ export class HubDO extends DurableObject<Env> {
   }
 
   /**
-   * Fan live presence out to every bot event stream. Events are persisted per
-   * bot so browsers catch up after a reconnect; the queue preserves ordering.
+   * Send computer presence once on the app stream. /api/machines stays the
+   * authority for the full machine view; no per-bot fan-out is involved.
    */
   private queueMachineStatus(
     machineId: string,
     presence: { online: boolean; lastSeen: number | null },
   ): void {
-    const run = this.machineStatusQueue.then(async () => {
-      let bots: BotRecord[];
-      try {
-        bots = this.store.listBots();
-      } catch {
-        return;
-      }
-      await Promise.all(
-        bots.map(async (bot) => {
-          try {
-            const stub = this.env.BOT.get(this.env.BOT.idFromName(bot.id)) as unknown as {
-              notifyMachineStatus(input: {
-                machineId: string;
-                online: boolean;
-                lastSeen: number | null;
-              }): Promise<void>;
-            };
-            await stub.notifyMachineStatus({
-              machineId,
-              online: presence.online,
-              lastSeen: presence.lastSeen,
-            });
-          } catch {
-            // A missing or still-booting bot must not affect presence itself.
-          }
-        }),
-      );
+    this.broadcastAppEvent({
+      type: "machine.status",
+      at: this.now(),
+      machineId,
+      online: presence.online,
+      lastSeen: presence.lastSeen,
     });
-    this.machineStatusQueue = run.catch(() => undefined);
-    this.ctx.waitUntil(this.machineStatusQueue);
   }
 
   private toMachineInfo(machine: MachineRecord): RpcMachineInfo {
@@ -2695,9 +2778,476 @@ export class HubDO extends DurableObject<Env> {
     }
   }
 
+  // ---- Single app event stream ----
+
+  private botEventStub(botId: string): {
+    watchEventsAfter(after: number): Promise<ApiEvent[]>;
+    setAppWatch(enabled: boolean): Promise<void>;
+  } {
+    return this.env.BOT.get(this.env.BOT.idFromName(botId)) as unknown as {
+      watchEventsAfter(after: number): Promise<ApiEvent[]>;
+      setAppWatch(enabled: boolean): Promise<void>;
+    };
+  }
+
+  private async setBotWatch(botId: string, enabled: boolean): Promise<void> {
+    if (this.appWatchRpcDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, this.appWatchRpcDelayMs));
+    }
+    try {
+      await this.botEventStub(botId).setAppWatch(enabled);
+    } catch {
+      // A missing or waking Bot DO must not break app presence.
+    }
+  }
+
+  private reconcileBotWatch(botId: string): void {
+    const run = (async () => {
+      // Re-check after every RPC so a sync/close racing the disable/enable
+      // leaves forwarding on exactly when the Hub has a synced listener.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const wanted = this.store.getBot(botId) !== null && this.hasSyncedAppSockets();
+        await this.setBotWatch(botId, wanted);
+        const current = this.store.getBot(botId) !== null && this.hasSyncedAppSockets();
+        if (current === wanted) return;
+      }
+    })();
+    this.ctx.waitUntil(run.catch(() => undefined));
+  }
+
+  setAppRetryDelayForTests(ms: number | null): void {
+    this.appRetryBaseMs = ms === null ? 200 : Math.max(1, Math.floor(ms));
+  }
+
+  setAppWatchRpcDelayForTests(ms: number | null): void {
+    this.appWatchRpcDelayMs = ms === null ? 0 : Math.max(0, Math.floor(ms));
+  }
+
+  private hasSyncedAppSockets(): boolean {
+    for (const ws of this.ctx.getWebSockets("app")) {
+      if (ws.readyState !== 1) continue;
+      const att = this.getAppAttachment(ws);
+      if (!att) continue;
+      const state = this.appStates.get(att.connectionId);
+      if (att.synced || (state && state.syncStarted && !state.closed)) return true;
+    }
+    return false;
+  }
+
+  private scheduleDisableWatchIfIdle(): void {
+    if (this.hasSyncedAppSockets()) return;
+    let bots: BotRecord[];
+    try {
+      bots = this.store.listBots();
+    } catch {
+      return;
+    }
+    for (const bot of bots) this.reconcileBotWatch(bot.id);
+  }
+
+  /** Existing hibernated sockets without a completed sync must reconnect. */
+  private closeUnsyncedAppSockets(): void {
+    for (const ws of this.ctx.getWebSockets("app")) {
+      const att = this.getAppAttachment(ws);
+      if (!att || att.synced) continue;
+      this.dropAppState(ws, att);
+      try {
+        ws.close(1012, "sync_lost");
+      } catch {
+        // Socket may already be closed.
+      }
+    }
+  }
+
+  private sendJson(ws: WebSocket, value: unknown): boolean {
+    try {
+      ws.send(JSON.stringify(value));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private broadcastAppEvent(event: ApiAppEvent): void {
+    for (const ws of this.ctx.getWebSockets("app")) {
+      if (ws.readyState !== 1) continue;
+      const att = this.getAppAttachment(ws);
+      if (!att) continue;
+      const state = this.appStates.get(att.connectionId);
+      const active = state ? state.syncStarted && !state.closed : att.synced;
+      if (active) this.sendJson(ws, event);
+    }
+  }
+
+  private appStateFor(ws: WebSocket, att: AppWsAttachment): AppSocketState {
+    let state = this.appStates.get(att.connectionId);
+    if (!state) {
+      state = {
+        ws,
+        connectionId: att.connectionId,
+        syncStarted: att.synced,
+        closed: false,
+        cursors: new Map(),
+        pendingBots: new Set(),
+        pending: new Map(),
+        catchUps: new Set(),
+        retryTimers: new Map(),
+        retryAttempts: new Map(),
+        adopted: att.synced,
+      };
+      this.appStates.set(att.connectionId, state);
+    } else {
+      state.ws = ws;
+      state.closed = false;
+    }
+    return state;
+  }
+
+  private machineApiSnapshot(): ApiMachine[] {
+    return this.store
+      .listMachines()
+      .filter((machine) => machine.state !== "revoked")
+      .map((machine) => toApiMachine(this.toMachineInfo(machine)));
+  }
+
+  private async withAppTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("app catch-up timeout")), ms);
+        }),
+      ]);
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+  }
+
+  private bufferBotEvent(state: AppSocketState, event: ApiEvent): void {
+    let bySeq = state.pending.get(event.botId);
+    if (!bySeq) {
+      bySeq = new Map();
+      state.pending.set(event.botId, bySeq);
+    }
+    bySeq.set(event.seq, event);
+    if (bySeq.size > APP_PENDING_PER_BOT_LIMIT) {
+      const first = bySeq.keys().next().value;
+      if (first !== undefined) bySeq.delete(first);
+      // Dropped buffered events are still in the Bot DO; a catch-up from the
+      // delivered cursor recovers them instead of leaving a silent gap.
+      this.requestBotCatchUp(state, event.botId);
+    }
+  }
+
+  private sendBotEvent(state: AppSocketState, event: ApiEvent): boolean {
+    if (state.closed) return false;
+    if (!this.sendJson(state.ws, event)) return false;
+    state.cursors.set(event.botId, event.seq);
+    return true;
+  }
+
+  private deliverBotEventToState(state: AppSocketState, event: ApiEvent): void {
+    if (state.closed) return;
+    const cursor = state.cursors.get(event.botId);
+    if (cursor === undefined) {
+      this.sendBotEvent(state, event);
+      return;
+    }
+    if (event.seq <= cursor) return;
+    if (event.seq > cursor + 1) {
+      this.bufferBotEvent(state, event);
+      this.requestBotCatchUp(state, event.botId);
+      return;
+    }
+    this.sendBotEvent(state, event);
+  }
+
+  private clearBotRetry(state: AppSocketState, botId: string): void {
+    const timer = state.retryTimers.get(botId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      state.retryTimers.delete(botId);
+    }
+    state.retryAttempts.delete(botId);
+  }
+
+  private clearAllRetries(state: AppSocketState): void {
+    for (const timer of state.retryTimers.values()) clearTimeout(timer);
+    state.retryTimers.clear();
+    state.retryAttempts.clear();
+  }
+
+  private startBotCatchUp(state: AppSocketState, botId: string): void {
+    if (state.closed || state.catchUps.has(botId)) return;
+    const run = this.catchUpBot(state, botId).catch(() => undefined);
+    this.ctx.waitUntil(run);
+  }
+
+  private requestBotCatchUp(state: AppSocketState, botId: string): void {
+    if (state.closed || state.catchUps.has(botId) || state.retryTimers.has(botId)) return;
+    // An initial catch-up already queued by runAppSync covers every row.
+    if (state.pendingBots.has(botId)) return;
+    this.startBotCatchUp(state, botId);
+  }
+
+  private scheduleBotRetry(state: AppSocketState, botId: string): void {
+    if (state.closed || state.retryTimers.has(botId)) return;
+    const attempt = (state.retryAttempts.get(botId) ?? 0) + 1;
+    state.retryAttempts.set(botId, attempt);
+    const base = Math.max(1, this.appRetryBaseMs);
+    const delay = Math.min(5_000, base * 2 ** Math.min(attempt - 1, 5));
+    const timer = setTimeout(() => {
+      state.retryTimers.delete(botId);
+      if (state.closed) return;
+      if (this.store.getBot(botId) === null) {
+        this.ctx.waitUntil(this.setBotWatch(botId, false));
+        return;
+      }
+      this.startBotCatchUp(state, botId);
+    }, delay);
+    state.retryTimers.set(botId, timer);
+  }
+
+  private async catchUpBot(state: AppSocketState, botId: string): Promise<void> {
+    if (state.catchUps.has(botId)) return;
+    state.catchUps.add(botId);
+    let succeeded = false;
+    let deleted = false;
+    try {
+      const cursor = state.cursors.get(botId) ?? 0;
+      let events: ApiEvent[] | null = null;
+      try {
+        events = await this.withAppTimeout(
+          this.botEventStub(botId).watchEventsAfter(cursor),
+          APP_CATCHUP_TIMEOUT_MS,
+        );
+      } catch {
+        events = null;
+      }
+      if (state.closed) return;
+      if (this.store.getBot(botId) === null) {
+        deleted = true;
+        return;
+      }
+      if (events) {
+        succeeded = true;
+        this.clearBotRetry(state, botId);
+        for (const event of events) {
+          if (event.botId !== botId) continue;
+          if (event.seq <= (state.cursors.get(botId) ?? 0)) continue;
+          this.sendBotEvent(state, event);
+        }
+        state.pendingBots.delete(botId);
+        const buffered = state.pending.get(botId);
+        state.pending.delete(botId);
+        if (buffered) {
+          const ordered = [...buffered.values()].sort((a, b) => a.seq - b.seq);
+          for (const event of ordered) {
+            if (state.closed) return;
+            this.deliverBotEventToState(state, event);
+          }
+        }
+      }
+    } finally {
+      state.catchUps.delete(botId);
+      if (deleted) {
+        this.ctx.waitUntil(this.setBotWatch(botId, false));
+      } else if (!state.closed && !succeeded) {
+        // Keep pendingBots and the live buffer intact; the retry replays the
+        // missed rows and then flushes buffered events in order.
+        this.scheduleBotRetry(state, botId);
+      } else if (
+        !state.closed &&
+        succeeded &&
+        (state.pending.get(botId)?.size ?? 0) > 0
+      ) {
+        // Flushing the buffer hit another gap; fetch it without waiting for a
+        // new event.
+        this.requestBotCatchUp(state, botId);
+      }
+    }
+  }
+  private async runAppSync(state: AppSocketState, botIds: string[]): Promise<void> {
+    const queue = [...botIds];
+    const workerCount = Math.min(APP_CATCHUP_CONCURRENCY, Math.max(1, queue.length));
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        for (;;) {
+          if (state.closed) return;
+          const botId = queue.shift();
+          if (botId === undefined) return;
+          await this.catchUpBot(state, botId);
+        }
+      }),
+    );
+    if (state.closed) return;
+    this.sendJson(state.ws, { type: "ready", at: this.now() });
+    const att = this.getAppAttachment(state.ws);
+    if (att) this.setAppAttachment(state.ws, { ...att, synced: true });
+  }
+
+  private handleAppMessage(ws: WebSocket, message: string): void {
+    const att = this.getAppAttachment(ws);
+    if (!att) {
+      try {
+        ws.close(1008, "invalid_app_socket");
+      } catch {
+        // Socket may already be closing.
+      }
+      return;
+    }
+    const state = this.appStateFor(ws, att);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(message);
+    } catch {
+      try {
+        ws.close(1008, "invalid_frame");
+      } catch {
+        // Socket may already be closing.
+      }
+      return;
+    }
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      (parsed as { type?: unknown }).type !== "sync"
+    ) {
+      try {
+        ws.close(1008, "invalid_frame");
+      } catch {
+        // Socket may already be closing.
+      }
+      return;
+    }
+    if (state.syncStarted) return;
+    const rawCursors = (parsed as { cursors?: unknown }).cursors;
+    const cursors: Record<string, unknown> =
+      rawCursors && typeof rawCursors === "object" && !Array.isArray(rawCursors)
+        ? (rawCursors as Record<string, unknown>)
+        : {};
+    state.syncStarted = true;
+    const bots = this.store.listBots();
+    const botIds: string[] = [];
+    for (const bot of bots) {
+      botIds.push(bot.id);
+      const raw = cursors[bot.id];
+      const seq =
+        typeof raw === "number" && Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : 0;
+      state.cursors.set(bot.id, seq);
+      state.pendingBots.add(bot.id);
+    }
+    const appState: ApiAppEvent = {
+      type: "app.state",
+      at: this.now(),
+      bots: bots.map((bot) => toApiBot(bot)),
+      machines: this.machineApiSnapshot(),
+    };
+    this.sendJson(ws, appState);
+    const run = this.runAppSync(state, botIds);
+    this.ctx.waitUntil(run.catch(() => undefined));
+  }
+
+  private dropAppState(ws: WebSocket, att: AppWsAttachment): void {
+    const state = this.appStates.get(att.connectionId);
+    if (state) {
+      state.closed = true;
+      this.clearAllRetries(state);
+      this.appStates.delete(att.connectionId);
+    }
+    this.setAppAttachment(ws, { ...att, synced: false });
+  }
+
+  private closeAppSocket(ws: WebSocket, code: number, reason: string): void {
+    const att = this.getAppAttachment(ws);
+    if (!att) return;
+    this.dropAppState(ws, att);
+    try {
+      if (code >= 1000 && code < 5000 && ![1004, 1005, 1006, 1015].includes(code)) {
+        ws.close(code, reason);
+      } else {
+        ws.close();
+      }
+    } catch {
+      // Socket may already be closed.
+    }
+    this.scheduleDisableWatchIfIdle();
+  }
+
+  /**
+   * Publish events from one Bot DO. Batches are ordered by the Bot DO's own
+   * durable outbox; a slow/failing bot only delays its own batches.
+   */
+  async publishBotEvents(input: { botId: string; events: ApiEvent[] }): Promise<void> {
+    const events = Array.isArray(input.events) ? input.events : [];
+    if (events.length === 0) return;
+    if (!this.hasSyncedAppSockets()) {
+      // No app stream is listening; disable after re-checking so a socket that
+      // syncs while the disable RPC is in flight turns forwarding back on.
+      this.reconcileBotWatch(input.botId);
+      return;
+    }
+    for (const event of events) {
+      if (event.botId !== input.botId) continue;
+      this.broadcastBotEvent(event);
+    }
+  }
+
+  private broadcastBotEvent(event: ApiEvent): void {
+    for (const ws of this.ctx.getWebSockets("app")) {
+      if (ws.readyState !== 1) continue;
+      const att = this.getAppAttachment(ws);
+      if (!att) continue;
+      const state = this.appStates.get(att.connectionId);
+      if (!state) {
+        if (att.synced) this.sendJson(ws, event);
+        continue;
+      }
+      if (state.closed || !state.syncStarted) continue;
+      if (state.adopted) {
+        this.sendJson(ws, event);
+        continue;
+      }
+      if (state.pendingBots.has(event.botId)) {
+        this.bufferBotEvent(state, event);
+        continue;
+      }
+      this.deliverBotEventToState(state, event);
+    }
+  }
+
+  /** Close every app event stream owned by a revoked device at once. */
+  async closeAppEventStreamsForDevice(deviceId: string): Promise<number> {
+    if (!deviceId) return 0;
+    let closed = 0;
+    for (const ws of this.ctx.getWebSockets("app")) {
+      const att = this.getAppAttachment(ws);
+      if (!att || att.deviceId !== deviceId) continue;
+      this.dropAppState(ws, att);
+      try {
+        ws.close(1008, "device_revoked");
+      } catch {
+        // Socket may already be closing.
+      }
+      closed += 1;
+    }
+    this.scheduleDisableWatchIfIdle();
+    return closed;
+  }
+
   // ---- WebSocket Hibernation handlers ----
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    const appAtt = this.getAppAttachment(ws);
+    if (appAtt) {
+      if (typeof message !== "string") {
+        ws.close(1003, "text_frames_only");
+        return;
+      }
+      this.handleAppMessage(ws, message);
+      return;
+    }
     const att = this.getAttachment(ws);
     if (
       this.isUnauthenticatedNodeSocket(att) &&
@@ -2962,10 +3512,15 @@ export class HubDO extends DurableObject<Env> {
 
   async webSocketClose(
     ws: WebSocket,
-    _code: number,
-    _reason: string,
+    code: number,
+    reason: string,
     _wasClean: boolean,
   ): Promise<void> {
+    const appAtt = this.getAppAttachment(ws);
+    if (appAtt) {
+      this.closeAppSocket(ws, code, reason);
+      return;
+    }
     const att = this.getAttachment(ws);
     if (att.stage === "authenticated" && att.machineId) {
       this.disconnectAuthenticatedSocket(ws, att, "machine disconnected during call");
@@ -2974,6 +3529,17 @@ export class HubDO extends DurableObject<Env> {
   }
 
   async webSocketError(ws: WebSocket, _error: unknown): Promise<void> {
+    const appAtt = this.getAppAttachment(ws);
+    if (appAtt) {
+      this.dropAppState(ws, appAtt);
+      try {
+        ws.close(1011, "connection_error");
+      } catch {
+        // Socket may already be closed.
+      }
+      this.scheduleDisableWatchIfIdle();
+      return;
+    }
     const att = this.getAttachment(ws);
     if (att.stage === "authenticated" && att.machineId) {
       this.disconnectAuthenticatedSocket(ws, att, "machine connection error during call");

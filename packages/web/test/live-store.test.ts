@@ -126,9 +126,7 @@ describe("live store", () => {
     await waitFor(() => store.getState().sessions[0]?.streamText === "Hello");
     // Replaying the same sequence must not duplicate text.
     const duplicate = server.events.get(bot.id)!.at(-1)!;
-    for (const listener of server.listeners.get(bot.id) ?? []) {
-      listener.handlers.onEvent(duplicate);
-    }
+    server.deliverDuplicate(bot.id, duplicate);
     expect(store.getState().sessions[0]?.streamText).toBe("Hello");
 
     server.emit(bot.id, {
@@ -379,9 +377,11 @@ describe("live store", () => {
 
   it("lists, renames and removes machines, pins for a bot, and reports 404 as unavailable", async () => {
     const { server } = serverWithBot();
-    server.config.machines404 = true;
     const store = await liveStore(server);
-    await waitFor(() => store.getState().machinesAvailable === false);
+    // A Hub without the machines endpoint reports 404 as unavailable.
+    server.config.machines404 = true;
+    await store.loadMachines();
+    expect(store.getState().machinesAvailable).toBe(false);
 
     server.config.machines404 = false;
     server.machines = [

@@ -70,6 +70,7 @@ import {
   type PushTarget,
 } from "./push";
 import type {
+  ApiAppEvent,
   ApiApproval,
   ApiApprovalDecision,
   ApiBot,
@@ -882,13 +883,15 @@ export function createLiveStore(
   const listeners = new Set<() => void>();
   const cursorByBot = new Map<string, number>();
   const includedSeqBySession = new Map<string, number>();
+  const earlyEventsByBot = new Map<string, ApiEvent[]>();
   const finishedRunIds = new Set<string>();
   // One in-flight send per session, keyed by session id. The entry keeps the
   // optimistic message visible across a history refresh and rejects a second
   // submit while the first round trip is still open.
   const pendingSends = new Map<string, PendingSend>();
-  const streamClosers = new Map<string, () => void>();
-  const streamStatusByBot = new Map<string, "connecting" | "open" | "closed">();
+  let streamCloser: (() => void) | null = null;
+  let streamStatus: "connecting" | "open" | "closed" = "closed";
+  let streamActive = false;
   let hadOpenStream = false;
   let destroyed = false;
   let pendingPushTarget: PushTarget | null = null;
@@ -912,8 +915,7 @@ export function createLiveStore(
   }
 
   function updateReconnecting(): void {
-    const anyClosed = [...streamStatusByBot.values()].some((status) => status !== "open");
-    const reconnecting = hadOpenStream && anyClosed;
+    const reconnecting = hadOpenStream && streamStatus !== "open";
     if (state.reconnecting !== reconnecting) {
       state = { ...state, reconnecting };
       emitChange();
@@ -921,10 +923,17 @@ export function createLiveStore(
   }
 
   function closeStreams(): void {
-    for (const close of streamClosers.values()) close();
-    streamClosers.clear();
-    streamStatusByBot.clear();
+    const close = streamCloser;
+    streamCloser = null;
+    streamActive = false;
+    streamStatus = "closed";
     hadOpenStream = false;
+    earlyEventsByBot.clear();
+    if (state.reconnecting) {
+      state = { ...state, reconnecting: false };
+      emitChange();
+    }
+    if (close) close();
   }
 
   /** Coalesce machine change signals (and stream opens) into one reload. */
@@ -1035,7 +1044,7 @@ export function createLiveStore(
     history: ApiHistory,
     options: { initial?: boolean } = {},
   ): void {
-    if (options.initial || !streamClosers.has(botId)) {
+    if (options.initial || !streamActive) {
       cursorByBot.set(botId, Math.max(cursorByBot.get(botId) ?? 0, history.lastSeq));
     }
     includedSeqBySession.set(
@@ -1182,16 +1191,16 @@ export function createLiveStore(
 
   function handleEvent(botId: string, event: ApiEvent): void {
     if (destroyed) return;
-    if (event.type === "machine.status") {
-      // The Hub's event is only a signal; /api/machines is the authority.
-      // Do not trust payload order or touch this bot's seq cursor.
-      scheduleMachinesReload();
+    if (!state.bots.some((bot) => bot.id === botId)) {
+      const queued = earlyEventsByBot.get(botId) ?? [];
+      if (queued.length < 1_000) queued.push(event);
+      earlyEventsByBot.set(botId, queued);
       return;
     }
     if (event.type === "run.finished") finishedRunIds.add(event.runId);
     const cursor = cursorByBot.get(botId) ?? 0;
     const eventSessionId = "sessionId" in event ? event.sessionId : undefined;
-    if (eventSessionId && streamClosers.has(botId)) {
+    if (eventSessionId && streamActive) {
       const included = includedSeqBySession.get(eventSessionId) ?? 0;
       if (event.seq <= included) {
         cursorByBot.set(botId, Math.max(cursor, event.seq));
@@ -1469,26 +1478,238 @@ export function createLiveStore(
     if (event.type === "run.finished") void loadUsage({ silent: true });
   }
 
-  function connectBotStreams(botIds: string[]): void {
-    for (const botId of botIds) {
-      if (streamClosers.has(botId)) continue;
-      const close = transport.connectEvents(
-        botId,
-        () => cursorByBot.get(botId) ?? 0,
-        {
-          onEvent: (event) => handleEvent(botId, event),
-          onStatus: (status) => {
-            streamStatusByBot.set(botId, status);
-            if (status === "open") {
-              hadOpenStream = true;
-              scheduleMachinesReload();
-              if (pendingPushTarget) void resolvePushTarget(pendingPushTarget);
-            }
-            updateReconnecting();
-          },
+  function connectAppStream(): void {
+    if (streamCloser || destroyed) return;
+    streamActive = true;
+    const close = transport.connectStream(
+      () => Object.fromEntries(cursorByBot),
+      {
+        onEvent: (botId, event) => handleEvent(botId, event),
+        onAppEvent: (event) => handleAppEvent(event),
+        onStatus: (status) => {
+          streamStatus = status;
+          if (status === "open") {
+            hadOpenStream = true;
+            if (pendingPushTarget) void resolvePushTarget(pendingPushTarget);
+          }
+          updateReconnecting();
         },
-      );
-      streamClosers.set(botId, close);
+      },
+    );
+    streamCloser = close;
+  }
+
+  function flushEarlyEvents(botId: string): void {
+    const queued = earlyEventsByBot.get(botId);
+    if (!queued) return;
+    earlyEventsByBot.delete(botId);
+    for (const event of queued) handleEvent(botId, event);
+  }
+
+  function upsertBotFromEvent(apiBot: ApiBot): void {
+    const existing = state.bots.find((candidate) => candidate.id === apiBot.id);
+    if (existing) {
+      setState((draft) => {
+        const index = draft.bots.findIndex((candidate) => candidate.id === apiBot.id);
+        if (index !== -1) {
+          draft.bots[index] = mapApiBot(apiBot, draft.bots[index], index);
+        }
+      });
+      return;
+    }
+    const stable =
+      state.bots.length > 0 &&
+      state.activeBotId !== "" &&
+      state.sessions.some((session) => session.botId === state.activeBotId);
+    if (stable) {
+      const mapped = mapApiBot(apiBot, undefined, state.bots.length);
+      setState((draft) => {
+        if (draft.bots.some((candidate) => candidate.id === apiBot.id)) return;
+        draft.bots = [...draft.bots, mapped];
+      });
+      flushEarlyEvents(apiBot.id);
+      void refreshBotSessions(apiBot.id);
+      return;
+    }
+    // Onboarding has no active chat yet, and the app view requires a bot with
+    // at least one session. Wait for the creator's session instead of briefly
+    // rendering a bot with no chat (the same client's REST createBot flow adds
+    // both atomically).
+    void (async () => {
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        if (destroyed || state.bots.some((bot) => bot.id === apiBot.id)) return;
+        try {
+          const { sessions } = await transport.getSessions(apiBot.id);
+          if (destroyed || state.bots.some((bot) => bot.id === apiBot.id)) return;
+          if (sessions.length > 0) {
+            const mappedSessions = sessions.map((session) =>
+              mapApiSession(session, draftFor(session.id)),
+            );
+            const first = mappedSessions[0]!;
+            setState((draft) => {
+              if (draft.bots.some((bot) => bot.id === apiBot.id)) return;
+              const mapped = mapApiBot(apiBot, undefined, draft.bots.length);
+              draft.bots = [...draft.bots, mapped];
+              const known = new Set(draft.sessions.map((session) => session.id));
+              for (const session of mappedSessions) {
+                if (!known.has(session.id)) draft.sessions.push(session);
+              }
+              draft.activeBotId = apiBot.id;
+              draft.openSessionByBot = {
+                ...draft.openSessionByBot,
+                [apiBot.id]: first.id,
+              };
+            });
+            flushEarlyEvents(apiBot.id);
+            void loadHistory(apiBot.id, first.id);
+            void loadMemories(apiBot.id);
+            return;
+          }
+        } catch {
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    })();
+  }
+
+  function removeBotFromEvent(botId: string): void {
+    cursorByBot.delete(botId);
+    earlyEventsByBot.delete(botId);
+    setState((draft) => {
+      draft.bots = draft.bots.filter((candidate) => candidate.id !== botId);
+      draft.sessions = draft.sessions.filter((session) => session.botId !== botId);
+      const open = { ...draft.openSessionByBot };
+      delete open[botId];
+      draft.openSessionByBot = open;
+      if (draft.activeBotId === botId) {
+        draft.activeBotId = draft.bots[0]?.id ?? "";
+      }
+    });
+  }
+
+  function applyMachinesSnapshot(machines: ApiMachine[]): void {
+    if (destroyed) return;
+    const requestId = ++machineRequestCounter;
+    if (requestId < latestAppliedMachineRequest) return;
+    latestAppliedMachineRequest = requestId;
+    const stamp = now();
+    const active = machines.filter((machine) => machine.state !== "revoked");
+    setState((draft) => {
+      applyMachinesToDraft(draft, active, stamp);
+    });
+  }
+
+  function applyAppState(event: Extract<ApiAppEvent, { type: "app.state" }>): void {
+    if (destroyed) return;
+    const nextBotIds = new Set(event.bots.map((bot) => bot.id));
+    const hasLoadedSession = state.sessions.some((session) => nextBotIds.has(session.botId));
+    if (event.bots.length > 0 && !hasLoadedSession) {
+      // Another device created the first bot while this client was away: fetch
+      // its sessions before switching from onboarding to the chat view.
+      applyMachinesSnapshot(event.machines);
+      void (async () => {
+        const fetched = await Promise.all(
+          event.bots.map(async (bot) => {
+            try {
+              return (await transport.getSessions(bot.id)).sessions;
+            } catch {
+              return [];
+            }
+          }),
+        );
+        if (destroyed) return;
+        applyAppStateWithSessions(event, fetched);
+      })();
+      return;
+    }
+    const fetched = event.bots.map(() => [] as ApiSession[]);
+    applyAppStateWithSessions(event, fetched);
+    applyMachinesSnapshot(event.machines);
+  }
+
+  function applyAppStateWithSessions(
+    event: Extract<ApiAppEvent, { type: "app.state" }>,
+    fetchedSessions: ApiSession[][],
+  ): void {
+    const previousBotIds = new Set(state.bots.map((bot) => bot.id));
+    const nextBots = event.bots.map((apiBot, index) =>
+      mapApiBot(
+        apiBot,
+        state.bots.find((candidate) => candidate.id === apiBot.id),
+        index,
+      ),
+    );
+    const nextBotIds = new Set(nextBots.map((bot) => bot.id));
+    for (const botId of [...cursorByBot.keys()]) {
+      if (!nextBotIds.has(botId)) cursorByBot.delete(botId);
+    }
+    setState((draft) => {
+      draft.bots = nextBots;
+      const keptSessions = draft.sessions.filter((session) => nextBotIds.has(session.botId));
+      const knownSessions = new Set(keptSessions.map((session) => session.id));
+      for (let index = 0; index < event.bots.length; index += 1) {
+        for (const apiSession of fetchedSessions[index] ?? []) {
+          if (knownSessions.has(apiSession.id)) continue;
+          knownSessions.add(apiSession.id);
+          keptSessions.push(mapApiSession(apiSession, draftFor(apiSession.id)));
+        }
+      }
+      draft.sessions = keptSessions;
+      const open: Record<string, string> = {};
+      for (const [botId, sessionId] of Object.entries(draft.openSessionByBot)) {
+        if (nextBotIds.has(botId)) open[botId] = sessionId;
+      }
+      draft.openSessionByBot = open;
+      let active = nextBotIds.has(draft.activeBotId) ? draft.activeBotId : "";
+      if (!active || !keptSessions.some((session) => session.botId === active)) {
+        active =
+          nextBots.find((bot) => keptSessions.some((session) => session.botId === bot.id))?.id ??
+          nextBots[0]?.id ??
+          "";
+      }
+      draft.activeBotId = active;
+      if (active && !open[active]) {
+        const top = keptSessions
+          .filter((session) => session.botId === active)
+          .sort((a, b) => b.lastOpenedAt - a.lastOpenedAt)[0];
+        if (top) draft.openSessionByBot = { ...open, [active]: top.id };
+      }
+    });
+    const appliedSessions = state.sessions;
+    for (let index = 0; index < event.bots.length; index += 1) {
+      const bot = event.bots[index]!;
+      flushEarlyEvents(bot.id);
+      if (previousBotIds.has(bot.id)) continue;
+      const firstSession = appliedSessions
+        .filter((session) => session.botId === bot.id)
+        .sort((a, b) => b.lastOpenedAt - a.lastOpenedAt)[0];
+      if (firstSession) {
+        void loadHistory(bot.id, firstSession.id);
+      } else {
+        void refreshBotSessions(bot.id);
+      }
+    }
+    if (state.activeBotId && !previousBotIds.has(state.activeBotId)) {
+      void loadMemories(state.activeBotId);
+    }
+  }
+  function handleAppEvent(event: ApiAppEvent): void {
+    if (destroyed) return;
+    switch (event.type) {
+      case "app.state":
+        applyAppState(event);
+        return;
+      case "machine.status":
+      case "machines.changed":
+        scheduleMachinesReload();
+        return;
+      case "bot.created":
+        upsertBotFromEvent(event.bot);
+        return;
+      case "bot.deleted":
+        removeBotFromEvent(event.botId);
+        return;
     }
   }
 
@@ -1869,6 +2090,7 @@ export function createLiveStore(
           draft.auth = "ready";
           draft.pairing = null;
         });
+        connectAppStream();
         void loadPasskeys();
         return;
       }
@@ -1971,7 +2193,7 @@ export function createLiveStore(
       activeBotId = nextState.activeBotId;
       closeStreams();
       state = nextState;
-      connectBotStreams(nextBots.map((bot) => bot.id));
+      connectAppStream();
       emitChange();
 
       await loadMemories(activeBotId);
@@ -2039,6 +2261,72 @@ export function createLiveStore(
     }
   }
 
+  function applyMachinesToDraft(
+    draft: AppState,
+    active: ApiMachine[],
+    stamp: number,
+  ): void {
+    draft.machinesAvailable = true;
+    draft.machines = active.map((machine) => mapApiMachine(machine, stamp));
+    const pairing = draft.pairing;
+    if (!pairing || pairing.connectedMachine) return;
+    if (pairing.pairingId) {
+      const matched = active.find((machine) => machine.pairingId === pairing.pairingId);
+      if (matched) {
+        draft.pairing = matched.online
+          ? {
+              ...pairing,
+              connectedMachine: { id: matched.id, name: matched.name },
+              pendingMachine: null,
+            }
+          : {
+              ...pairing,
+              pendingMachine: { id: matched.id, name: matched.name },
+            };
+      } else if (pairing.pendingMachine) {
+        draft.pairing = { ...pairing, pendingMachine: null };
+      }
+      return;
+    }
+    // Fallback for a Hub that did not return a pairingId. Track one
+    // candidate after the baseline so another machine cannot hijack it.
+    if (pairing.pendingMachine) {
+      const tracked = active.find((machine) => machine.id === pairing.pendingMachine!.id);
+      if (!tracked) {
+        draft.pairing = { ...pairing, pendingMachine: null };
+      } else if (tracked.online) {
+        draft.pairing = {
+          ...pairing,
+          connectedMachine: { id: tracked.id, name: tracked.name },
+          pendingMachine: null,
+        };
+      } else if (tracked.name !== pairing.pendingMachine.name) {
+        draft.pairing = {
+          ...pairing,
+          pendingMachine: { id: tracked.id, name: tracked.name },
+        };
+      }
+      return;
+    }
+    const known = new Set(pairing.knownMachineIds ?? []);
+    const pairingCreatedAt = pairing.expiresAt - PAIRING_CODE_TTL_MS;
+    const fresh = active.filter(
+      (machine) => !known.has(machine.id) && machine.createdAt >= pairingCreatedAt,
+    );
+    if (fresh.length === 0) return;
+    const candidate = fresh.find((machine) => machine.online) ?? fresh[0]!;
+    draft.pairing = candidate.online
+      ? {
+          ...pairing,
+          connectedMachine: { id: candidate.id, name: candidate.name },
+          pendingMachine: null,
+        }
+      : {
+          ...pairing,
+          pendingMachine: { id: candidate.id, name: candidate.name },
+        };
+  }
+
   async function loadMachines(): Promise<void> {
     if (destroyed) return;
     const requestId = ++machineRequestCounter;
@@ -2048,69 +2336,8 @@ export function createLiveStore(
       latestAppliedMachineRequest = requestId;
       const stamp = now();
       const active = result.machines.filter((machine) => machine.state !== "revoked");
-      const mapped = active.map((machine) => mapApiMachine(machine, stamp));
       setState((draft) => {
-        draft.machinesAvailable = true;
-        draft.machines = mapped;
-        const pairing = draft.pairing;
-        if (!pairing || pairing.connectedMachine) return;
-        if (pairing.pairingId) {
-          const matched = active.find((machine) => machine.pairingId === pairing.pairingId);
-          if (matched) {
-            draft.pairing = matched.online
-              ? {
-                  ...pairing,
-                  connectedMachine: { id: matched.id, name: matched.name },
-                  pendingMachine: null,
-                }
-              : {
-                  ...pairing,
-                  pendingMachine: { id: matched.id, name: matched.name },
-                };
-          } else if (pairing.pendingMachine) {
-            draft.pairing = { ...pairing, pendingMachine: null };
-          }
-          return;
-        }
-        // Fallback for a Hub that did not return a pairingId. Track one
-        // candidate after the baseline so another machine cannot hijack it.
-        if (pairing.pendingMachine) {
-          const tracked = active.find(
-            (machine) => machine.id === pairing.pendingMachine!.id,
-          );
-          if (!tracked) {
-            draft.pairing = { ...pairing, pendingMachine: null };
-          } else if (tracked.online) {
-            draft.pairing = {
-              ...pairing,
-              connectedMachine: { id: tracked.id, name: tracked.name },
-              pendingMachine: null,
-            };
-          } else if (tracked.name !== pairing.pendingMachine.name) {
-            draft.pairing = {
-              ...pairing,
-              pendingMachine: { id: tracked.id, name: tracked.name },
-            };
-          }
-          return;
-        }
-        const known = new Set(pairing.knownMachineIds ?? []);
-        const pairingCreatedAt = pairing.expiresAt - PAIRING_CODE_TTL_MS;
-        const fresh = active.filter(
-          (machine) => !known.has(machine.id) && machine.createdAt >= pairingCreatedAt,
-        );
-        if (fresh.length === 0) return;
-        const candidate = fresh.find((machine) => machine.online) ?? fresh[0]!;
-        draft.pairing = candidate.online
-          ? {
-              ...pairing,
-              connectedMachine: { id: candidate.id, name: candidate.name },
-              pendingMachine: null,
-            }
-          : {
-              ...pairing,
-              pendingMachine: { id: candidate.id, name: candidate.name },
-            };
+        applyMachinesToDraft(draft, active, stamp);
       });
     } catch (error) {
       if (destroyed) return;
@@ -3469,7 +3696,7 @@ export function createLiveStore(
     },
 
     dispatch() {
-      // Live events arrive over the Bot DO WebSocket stream.
+      // Live events arrive over the single Hub app event stream.
     },
 
     destroy() {
@@ -3505,23 +3732,31 @@ export function createLiveStore(
             modelConnectionId: UI_TO_API[input.connectionId],
           });
           const { session } = await transport.createSession(bot.id, "New chat");
-          const mappedBot = mapApiBot(bot, undefined, state.bots.length);
+          const mappedBot = mapApiBot(
+            bot,
+            state.bots.find((candidate) => candidate.id === bot.id),
+            state.bots.length,
+          );
           const mappedSession: Session = {
             ...mapApiSession(session, ""),
             loaded: true,
             blocked: false,
           };
-          cursorByBot.set(bot.id, 0);
+          if (!cursorByBot.has(bot.id)) cursorByBot.set(bot.id, 0);
           setState((draft) => {
-            draft.bots = [...draft.bots, mappedBot];
-            draft.sessions = [...draft.sessions, mappedSession];
+            const existing = draft.bots.findIndex((candidate) => candidate.id === bot.id);
+            if (existing === -1) draft.bots = [...draft.bots, mappedBot];
+            else draft.bots[existing] = mappedBot;
+            if (!draft.sessions.some((candidate) => candidate.id === session.id)) {
+              draft.sessions = [...draft.sessions, mappedSession];
+            }
             draft.activeBotId = bot.id;
             draft.openSessionByBot = { ...draft.openSessionByBot, [bot.id]: session.id };
             draft.modalStack = [];
             draft.auth = "ready";
             draft.bootError = null;
           });
-          connectBotStreams([bot.id]);
+          flushEarlyEvents(bot.id);
           void loadMemories(bot.id);
         } catch (error) {
           if (handleAuthError(error)) return;
