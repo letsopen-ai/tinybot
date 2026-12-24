@@ -15,6 +15,15 @@ Unicode true
 !define APP_KEY "Software\tinybots"
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 
+; Updater arguments, matching the Tauri NSIS updater flow:
+;   /P /UPDATE /R /ARGS <app arguments>
+; /S is also supported for a silent update. Passive and update modes skip the
+; wizard pages, install in place and relaunch with /ARGS after success.
+Var InstallerArgs
+Var PassiveMode
+Var UpdateMode
+Var LaunchArgs
+
 Name "${PRODUCT_NAME}"
 OutFile "@@OUTFILE@@"
 InstallDir "$LOCALAPPDATA\Programs\tinybots"
@@ -32,9 +41,12 @@ VIAddVersionKey "ProductVersion" "@@VERSION@@"
 !define MUI_ABORTWARNING
 !define MUI_ICON "@@ICON@@"
 !define MUI_UNICON "@@ICON@@"
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -94,6 +106,20 @@ un.stop_done:
 FunctionEnd
 
 Function .onInit
+  ${GetParameters} $InstallerArgs
+  ${GetOptions} $InstallerArgs "/P" $PassiveMode
+  ${IfNot} ${Errors}
+    StrCpy $PassiveMode 1
+  ${Else}
+    StrCpy $PassiveMode 0
+  ${EndIf}
+  ${GetOptions} $InstallerArgs "/UPDATE" $UpdateMode
+  ${IfNot} ${Errors}
+    StrCpy $UpdateMode 1
+  ${Else}
+    StrCpy $UpdateMode 0
+  ${EndIf}
+
   Call CleanLegacyPreview
   Call StopTinyBot
   ; Fail plainly instead of half replacing a locked program.
@@ -150,7 +176,38 @@ Section "Install"
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" "$0"
+
+  ; Passive and update installs have no finish page; close after install.
+  ${If} $PassiveMode = 1
+  ${OrIf} $UpdateMode = 1
+    SetAutoClose true
+  ${EndIf}
 SectionEnd
+
+; Relaunch the newly installed app for an updater-driven install. Tauri passes
+; /R to request the restart and /ARGS with the arguments to forward.
+Function .onInstSuccess
+  ${If} $PassiveMode = 1
+  ${OrIf} ${Silent}
+    ${GetParameters} $InstallerArgs
+    ${GetOptions} $InstallerArgs "/R" $LaunchArgs
+    ${IfNot} ${Errors}
+      StrCpy $LaunchArgs ""
+      ${GetOptions} $InstallerArgs "/ARGS" $LaunchArgs
+      ${If} ${Errors}
+        StrCpy $LaunchArgs ""
+      ${EndIf}
+      Exec '"$INSTDIR\tinybots.exe" $LaunchArgs'
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+Function SkipIfPassive
+  ${If} $PassiveMode = 1
+  ${OrIf} $UpdateMode = 1
+    Abort
+  ${EndIf}
+FunctionEnd
 
 Section "Uninstall"
   SetShellVarContext current

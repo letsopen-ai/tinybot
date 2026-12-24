@@ -13,6 +13,7 @@ on:
       - "scripts/package-windows.mjs"
       - "scripts/package-linux.mjs"
       - "scripts/cua-driver-release.mjs"
+      - "scripts/test/windows-updater-flow.ps1"
       - ".github/workflows/desktop-package.yml"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -66,6 +67,10 @@ jobs:
           if (Test-Path (Join-Path (Split-Path $app) 'cua-driver-uia.exe')) {
             throw 'the reserved cua-driver-uia helper must not be bundled'
           }
+
+      - name: Test passive and silent updater install and relaunch
+        shell: pwsh
+        run: ./scripts/test/windows-updater-flow.ps1
 
       - name: Run the installed app self-check
         shell: pwsh

@@ -47,6 +47,20 @@ test("signature paths sit beside the artifact", () => {
   );
 });
 
+test("the updater config pins the stable channel and requires signed versions", () => {
+  const config = JSON.parse(
+    fs.readFileSync(
+      path.join(import.meta.dirname, "..", "..", "crates", "tinybots-node", "tauri.conf.json"),
+      "utf8",
+    ),
+  );
+  assert.equal(config.plugins.updater.requireSignedVersion, true);
+  assert.deepEqual(config.plugins.updater.endpoints, [
+    "https://github.com/letsopen-ai/tinybots/releases/latest/download/latest.json",
+  ]);
+  assert.match(config.plugins.updater.pubkey, /^[A-Za-z0-9+/]+={0,2}$/);
+});
+
 test("a missing key skips signing for local builds but fails when required", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tinybots-updater-sign-test-"));
   try {

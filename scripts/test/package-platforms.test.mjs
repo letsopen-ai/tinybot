@@ -107,3 +107,24 @@ test("packaging copies the notices for its own platform", () => {
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
+
+test("the Windows NSIS installer handles Tauri passive/update relaunch arguments", () => {
+  const nsi = fs.readFileSync(
+    path.join(CRATE_DIR, "packaging", "windows", "tinybots.nsi"),
+    "utf8",
+  );
+  // Tauri passes /P /UPDATE /R /ARGS (or /S for quiet), and expects the
+  // installer to skip wizard pages, auto-close and relaunch with the args.
+  for (const needle of [
+    '"/P"',
+    '"/UPDATE"',
+    '"/R"',
+    '"/ARGS"',
+    "SkipIfPassive",
+    "SetAutoClose true",
+    "Function .onInstSuccess",
+    'Exec \'"$INSTDIR\\tinybots.exe" $LaunchArgs\'',
+  ]) {
+    assert.ok(nsi.includes(needle), `tinybots.nsi is missing ${needle}`);
+  }
+});

@@ -384,6 +384,10 @@ jobs:
           if (-not $sig) { throw "missing updater signature for $($installers[0].Name)" }
           if ($sig.Length -eq 0) { throw "the updater signature is empty" }
 
+      - name: Test passive and silent updater install and relaunch
+        shell: pwsh
+        run: ./scripts/test/windows-updater-flow.ps1
+
       - name: Upload the installer and updater signature
         uses: actions/upload-artifact@v4
         with:

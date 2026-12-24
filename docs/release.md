@@ -213,6 +213,10 @@ Any failure stops the release before a build starts.
 - Builds the unsigned per-user NSIS installer with the existing
   `pnpm run package:windows` and signs the installer as the updater artifact
   (`.exe.sig`) with the updater key. There is still no Authenticode signing.
+- Tests the in-app update path by running the installer with the Tauri updater
+  arguments (`/P /UPDATE /R /ARGS ...` passive and `/S /UPDATE /R /ARGS ...`
+  silent), then checks that it installed in place and relaunched `tinybots.exe`
+  with the forwarded self-check argument.
 - The generated release notes carry the SmartScreen warning.
 
 ### Linux
@@ -475,6 +479,7 @@ The updater keypair is a Tauri/minisign keypair generated with
 "plugins": {
   "updater": {
     "pubkey": "…",
+    "requireSignedVersion": true,
     "endpoints": [
       "https://github.com/letsopen-ai/tinybots/releases/latest/download/latest.json"
     ]
@@ -493,7 +498,11 @@ mode `0600`).
 
 The key signs the macOS app update archive, the Windows NSIS installer and the
 Linux AppImage with `--app-version` set to the release version. The `.sig`
-files and the generated `latest.json` are uploaded with the draft. Losing the
+files and the generated `latest.json` are uploaded with the draft.
+`requireSignedVersion` is enabled in `tauri.conf.json`, so the updater rejects a
+manifest version that does not match the version bound into the signed
+artifact, preventing a tampered `latest.json` from pairing a newer version with
+an older signed artifact. Losing the
 private key or password means existing 0.2.0+ installs cannot verify future
 updates with this public key; keep the backup safe and reuse an existing key
 instead of generating another.
