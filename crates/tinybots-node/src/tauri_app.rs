@@ -464,9 +464,14 @@ fn get_about(state: tauri::State<'_, AppState>) -> Result<AboutInfo, String> {
 }
 
 fn menu_status_text(model: &TrayModel) -> String {
-    match &model.detail_text {
+    let text = match &model.detail_text {
         Some(detail) => format!("{} — {}", model.status_text, detail),
         None => model.status_text.clone(),
+    };
+    if crate::IS_TEST_BUILD {
+        format!("TEST COPY: {text}")
+    } else {
+        text
     }
 }
 
@@ -484,7 +489,11 @@ fn show_settings_window(app: &AppHandle) {
     }
     let builder =
         tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
-            .title("tinybots")
+            .title(if crate::IS_TEST_BUILD {
+                "tinybots (test copy)"
+            } else {
+                "tinybots"
+            })
             .inner_size(820.0, 540.0)
             .min_inner_size(720.0, 500.0);
     // Let the state colour run under the real macOS traffic lights. Other

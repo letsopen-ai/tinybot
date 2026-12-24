@@ -129,6 +129,18 @@ describe("desktop window", () => {
     expect(document.getElementById("panelActions").textContent).toContain("Stop all bots");
   });
 
+  it("labels a test copy and never labels the installed app", async () => {
+    const view = setup(snapshot());
+    await tick();
+    const banner = document.getElementById("testBuildBanner");
+    expect(banner.hidden).toBe(true);
+    view.app.stop();
+    setup(snapshot({ test_build: true, paired: false }));
+    await tick();
+    expect(document.getElementById("testBuildBanner").hidden).toBe(false);
+    expect(document.getElementById("testBuildBanner").textContent).toContain("Test copy");
+  });
+
   it("moves the window from the panel and stage but not from controls", async () => {
     const invokeWindow = vi.fn(async () => {});
     setup(snapshot(), [], { invokeWindow });

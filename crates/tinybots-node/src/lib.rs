@@ -37,6 +37,8 @@ pub mod update;
 use tinybots_protocol::{Frame, Platform};
 
 pub const NODE_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// True only in local end-to-end test copies; release builds never set it.
+pub const IS_TEST_BUILD: bool = cfg!(feature = "e2e-isolation");
 
 /// Returns the thin-envelope protocol platform identifier for the current OS.
 pub const fn current_platform() -> Platform {

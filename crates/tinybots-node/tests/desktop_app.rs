@@ -335,6 +335,7 @@ fn test_config_with(
         platform: Platform::Macos,
         proxy_mode: ProxyMode::Direct,
         hostname: Some("testhost".to_string()),
+        test_build: false,
     }
 }
 
@@ -848,6 +849,64 @@ async fn spawn_pair_server(
 }
 
 // ---- tests ----
+
+/// A test copy of the app once paired with the owner's real Hub. The Hub then
+/// listed this computer twice and removing the "old" entry unpaired the
+/// installed app.
+#[tokio::test]
+async fn test_build_pairs_only_with_a_hub_on_this_computer() {
+    let (_temp, paths, home, _project, fake_bin, control_dir) = create_paths("test-build");
+    let key_store = Arc::new(FileKeyStore::new(paths.config_dir.join("node.key")));
+    let mut config = test_config(
+        paths.clone(),
+        key_store.clone(),
+        home,
+        FakeRequester::new(PermissionsSnapshot {
+            accessibility: true,
+            screen_recording: true,
+            full_disk_access: true,
+        }),
+        FakeAutostart::new(),
+        FakePicker::new(),
+        Some(default_search_path(&fake_bin)),
+        ScreenHostConfig::new(None, "ai.letsopen.tinybots.test")
+            .with_isolated_home_dir(control_dir),
+    );
+    config.test_build = true;
+    let app = DesktopApp::new(config);
+    app.start().await.expect("start unpaired");
+    assert!(app.snapshot().await.test_build);
+
+    // `.invalid` never resolves, so a missing check fails without reaching a Hub.
+    for (address, code) in [
+        ("https://hub.invalid", "K7M9-Q2X4-8RTV"),
+        ("https://hub.invalid/#pair=K7M9-Q2X4-8RTV", ""),
+        ("https://localhost.hub.invalid", "K7M9-Q2X4-8RTV"),
+    ] {
+        let err = app.pair(address, code).await.expect_err("must refuse");
+        assert_eq!(err, tinybots_node::desktop::TEST_BUILD_PAIRING_REFUSED);
+    }
+    assert!(!paths.credentials_path.exists());
+    assert!(key_store.load_private_key().expect("key").is_none());
+
+    // A fake Hub on this computer still works for end-to-end tests.
+    let (base_url, _rx, task) = spawn_pair_server(
+        200,
+        json!({
+            "machine_id": "m_test_build",
+            "hub_id": "hub_main",
+            "ws_url": "ws://127.0.0.1:9/ws/node"
+        })
+        .to_string(),
+    )
+    .await;
+    app.pair(&base_url, "K7M9-Q2X4-8RTV")
+        .await
+        .expect("local Hub pairs");
+    assert!(app.is_paired_now());
+    task.await.expect("pair server");
+    app.shutdown().await;
+}
 
 #[tokio::test]
 async fn pairing_errors_are_clear_and_success_connects_at_once_then_unpair_cleans_up() {

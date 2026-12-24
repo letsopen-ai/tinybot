@@ -339,6 +339,7 @@ export function createApp(options = {}) {
         permissionsReturned.delete(kind);
       }
     }
+    $("testBuildBanner").hidden = !next.test_build;
     if (next.notice) showGlobalError(next.notice);
     if (next.conversion_notice) {
       $("conversionNoticeText").textContent = next.conversion_notice;
