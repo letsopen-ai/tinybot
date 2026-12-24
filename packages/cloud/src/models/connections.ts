@@ -26,15 +26,22 @@ import {
   setProviderCatalogFetchForTests,
 } from "./provider-catalog";
 import {
+  classifyProviderCfMitigated,
+  classifyProviderContentType,
   classifyProviderError,
+  isEdgeBlockResponse,
   parseProviderErrorMessage,
   parseUpstreamErrorBody,
   providerRequestIdFromHeaders,
+  safeProviderCfMitigated,
+  safeProviderContentType,
   safeProviderErrorCode,
   safeProviderErrorParam,
   safeProviderErrorReason,
   safeProviderIdentifier,
   safeProviderRequestId,
+  type ProviderCfMitigated,
+  type ProviderContentType,
   type ProviderErrorEvent,
   type ProviderErrorReason,
 } from "./provider-errors";
@@ -218,6 +225,22 @@ interface ProviderErrorMeta {
   connectionId: string;
 }
 
+const REPORT_REFRESH_ERROR = Symbol("reportRefreshError");
+
+interface RefreshErrorReport {
+  reason: "refresh_expired" | "refresh_failed";
+  status: number | null;
+  code: string | null;
+  param: string | null;
+  requestId: string | null;
+  contentType: ProviderContentType | null;
+  cfMitigated: ProviderCfMitigated | null;
+}
+
+type LoggingFetch = typeof fetch & {
+  [REPORT_REFRESH_ERROR]?: (event: RefreshErrorReport) => void;
+};
+
 type StreamLike = (
   model: Model<any>,
   context: any,
@@ -239,11 +262,13 @@ function wrapProviderErrors(
       const state: {
         lastResponseFailed: boolean;
         lastReason: ProviderErrorReason | null;
+        refreshReported: boolean;
         status: number | null;
         requestId: string | null;
       } = {
         lastResponseFailed: false,
         lastReason: null,
+        refreshReported: false,
         status: null,
         requestId: null,
       };
@@ -252,6 +277,11 @@ function wrapProviderErrors(
         status: number | null,
         code: string | null,
         param: string | null = null,
+        overrides?: {
+          requestId?: string | null;
+          contentType?: ProviderContentType | null;
+          cfMitigated?: ProviderCfMitigated | null;
+        },
       ): ProviderErrorEvent => ({
         provider: safeProviderIdentifier(model.provider),
         model: safeProviderIdentifier(model.id),
@@ -260,7 +290,11 @@ function wrapProviderErrors(
         code: safeProviderErrorCode(code),
         param: safeProviderErrorParam(param),
         reason: safeProviderErrorReason(reason),
-        requestId: safeProviderRequestId(state.requestId),
+        requestId: safeProviderRequestId(
+          overrides && "requestId" in overrides ? overrides.requestId : state.requestId,
+        ),
+        contentType: safeProviderContentType(overrides?.contentType ?? null),
+        cfMitigated: safeProviderCfMitigated(overrides?.cfMitigated ?? null),
         connectionKind: safeProviderIdentifier(meta.connectionKind),
         connectionId: safeProviderIdentifier(meta.connectionId),
         ...(providerSessionId ? { providerSessionId } : {}),
@@ -298,7 +332,7 @@ function wrapProviderErrors(
         }
       };
       const baseFetch = activeFetch(options?.fetch);
-      const loggingFetch: typeof fetch = async (input, init) => {
+      const loggingFetch: LoggingFetch = async (input, init) => {
         // Auth refresh endpoints (for example auth.openai.com) are not model
         // provider calls and must not be logged as model failures.
         if (modelHost && requestHost(input) !== modelHost) {
@@ -338,6 +372,8 @@ function wrapProviderErrors(
             // Ignore an unreadable error body; status still gets logged.
           }
           const parsed = parseUpstreamErrorBody(raw);
+          const contentType = classifyProviderContentType(response.headers.get("content-type"));
+          const cfMitigated = classifyProviderCfMitigated(response.headers.get("cf-mitigated"));
           const reason = classifyProviderError(
             raw || response.statusText,
             response.status,
@@ -345,9 +381,31 @@ function wrapProviderErrors(
           );
           state.lastResponseFailed = true;
           state.lastReason = reason;
-          report(makeEvent(reason, response.status, parsed.code, parsed.param));
+          report(
+            makeEvent(reason, response.status, parsed.code, parsed.param, {
+              contentType,
+              cfMitigated,
+            }),
+          );
         }
         return response;
+      };
+      loggingFetch[REPORT_REFRESH_ERROR] = (refreshEvent) => {
+        state.refreshReported = true;
+        state.lastReason = refreshEvent.reason;
+        report(
+          makeEvent(
+            refreshEvent.reason,
+            refreshEvent.status,
+            refreshEvent.code,
+            refreshEvent.param,
+            {
+              requestId: refreshEvent.requestId,
+              contentType: refreshEvent.contentType,
+              cfMitigated: refreshEvent.cfMitigated,
+            },
+          ),
+        );
       };
       const inner = original.call(provider, model, context, {
         ...(options ?? {}),
@@ -367,11 +425,12 @@ function wrapProviderErrors(
               );
               const aborted =
                 Boolean(options?.signal?.aborted) || event.reason === "aborted";
+              const isRefreshReason =
+                reason === "refresh_expired" || reason === "refresh_failed";
               if (
                 !aborted &&
-                (!state.lastResponseFailed ||
-                  reason === "refresh_expired" ||
-                  reason === "refresh_failed")
+                !(isRefreshReason && state.refreshReported) &&
+                (!state.lastResponseFailed || isRefreshReason)
               ) {
                 state.lastReason = reason;
                 report(makeEvent(reason, parsed.status, parsed.code, parsed.param));
@@ -390,11 +449,12 @@ function wrapProviderErrors(
             parsed.status ?? state.status,
             parsed.code,
           );
+          const isRefreshReason =
+            reason === "refresh_expired" || reason === "refresh_failed";
           if (
             !aborted &&
-            (!state.lastResponseFailed ||
-              reason === "refresh_expired" ||
-              reason === "refresh_failed")
+            !(isRefreshReason && state.refreshReported) &&
+            (!state.lastResponseFailed || isRefreshReason)
           ) {
             state.lastReason = reason;
             report(makeEvent(reason, parsed.status, parsed.code, parsed.param));
@@ -646,15 +706,38 @@ export class ChatGptRefreshError extends Error {
   readonly status: number | null;
   /** True when OpenAI rejected the stored credentials and reconnection is required. */
   readonly rejected: boolean;
+  /** Allowlisted OAuth/upstream error code from the refresh response. */
+  readonly code: string | null;
+  /** Allowlisted upstream error param from the refresh response. */
+  readonly param: string | null;
+  /** Allowlisted request/correlation id from the refresh response. */
+  readonly requestId: string | null;
+  /** Fixed Content-Type category from the refresh response. */
+  readonly contentType: ProviderContentType | null;
+  /** Fixed Cloudflare mitigation flag from the refresh response. */
+  readonly cfMitigated: ProviderCfMitigated | null;
 
   constructor(
     message: string,
-    options: { status?: number; rejected?: boolean } = {},
+    options: {
+      status?: number;
+      rejected?: boolean;
+      code?: string | null;
+      param?: string | null;
+      requestId?: string | null;
+      contentType?: ProviderContentType | null;
+      cfMitigated?: ProviderCfMitigated | null;
+    } = {},
   ) {
     super(message);
     this.name = "ChatGptRefreshError";
     this.status = options.status ?? null;
     this.rejected = options.rejected === true;
+    this.code = safeProviderErrorCode(options.code);
+    this.param = safeProviderErrorParam(options.param);
+    this.requestId = safeProviderRequestId(options.requestId);
+    this.contentType = safeProviderContentType(options.contentType);
+    this.cfMitigated = safeProviderCfMitigated(options.cfMitigated);
   }
 }
 
@@ -664,8 +747,34 @@ export interface RefreshChatGptOptions {
   now?: () => number;
 }
 
-function isRejectedRefreshStatus(status: number): boolean {
-  return status === 400 || status === 401 || status === 403;
+const REJECTED_REFRESH_ERROR_CODES: ReadonlySet<string> = new Set([
+  "expired_token",
+  "invalid_client",
+  "invalid_grant",
+  "invalid_token",
+  "refresh_token_expired",
+  "refresh_token_invalidated",
+  "refresh_token_reused",
+  "token_expired",
+  "token_revoked",
+  "unauthorized",
+  "unauthorized_client",
+]);
+
+function isRejectedRefreshResponse(input: {
+  status: number;
+  code: string | null;
+  contentType: ProviderContentType | null;
+  cfMitigated: ProviderCfMitigated | null;
+}): boolean {
+  if (input.cfMitigated !== null || input.contentType === "html") return false;
+  if (input.code && REJECTED_REFRESH_ERROR_CODES.has(input.code)) return true;
+  // A bare HTTP 401 from the token endpoint without an edge-block indicator
+  // still indicates rejected credentials; opaque 400/403 without an OAuth
+  // rejection code (for example WAF, bot-check, or region blocks) must not
+  // mark the stored connection expired.
+  if (input.status === 401 && !input.code) return true;
+  return false;
 }
 
 function accountIdFromJwtToken(token: unknown): string | undefined {
@@ -720,9 +829,29 @@ export async function refreshChatGptSecret(
       signal: controller.signal,
     });
     if (!response.ok) {
+      let raw = "";
+      try {
+        raw = await response.text();
+      } catch {
+        // Ignore an unreadable error body; status/header diagnostics still apply.
+      }
+      const parsed = parseUpstreamErrorBody(raw);
+      const requestId = providerRequestIdFromHeaders(response.headers);
+      const contentType = classifyProviderContentType(response.headers.get("content-type"));
+      const cfMitigated = classifyProviderCfMitigated(response.headers.get("cf-mitigated"));
       throw new ChatGptRefreshError(`chatgpt refresh failed with ${response.status}`, {
         status: response.status,
-        rejected: isRejectedRefreshStatus(response.status),
+        rejected: isRejectedRefreshResponse({
+          status: response.status,
+          code: parsed.code,
+          contentType,
+          cfMitigated,
+        }),
+        code: parsed.code,
+        param: parsed.param,
+        requestId,
+        contentType,
+        cfMitigated,
       });
     }
     try {
@@ -1379,11 +1508,15 @@ export function createModelRuntime(
           connectionStore &&
           currentCiphertext
         ) {
-          await markChatGptConnectionExpiredIfCurrent(
+          const expired = await markChatGptConnectionExpiredIfCurrent(
             connectionStore,
             checked.record,
             currentCiphertext,
           );
+          if (!expired) {
+            const adopted = await adoptLatestSecret(failedToken);
+            if (adopted) return adopted;
+          }
         }
         throw error;
       }
@@ -1438,7 +1571,10 @@ export function createModelRuntime(
       };
       const usedSecret = currentSecret;
       let response = await send(usedSecret);
-      if (response.status === 401 || response.status === 403) {
+      if (
+        response.status === 401 ||
+        (response.status === 403 && !isEdgeBlockResponse(response))
+      ) {
         try {
           const refreshed = await refreshStreamSecret(
             usedSecret.accessToken,
@@ -1453,7 +1589,20 @@ export function createModelRuntime(
             response = await send(refreshed);
           }
         } catch (error) {
-          if (error instanceof ChatGptRefreshError && error.rejected) {
+          const refreshError = error instanceof ChatGptRefreshError ? error : null;
+          const reportRefreshError = (streamOptions?.fetch as LoggingFetch | undefined)?.[
+            REPORT_REFRESH_ERROR
+          ];
+          reportRefreshError?.({
+            reason: refreshError?.rejected ? "refresh_expired" : "refresh_failed",
+            status: refreshError?.status ?? null,
+            code: refreshError?.code ?? null,
+            param: refreshError?.param ?? null,
+            requestId: refreshError?.requestId ?? null,
+            contentType: refreshError?.contentType ?? null,
+            cfMitigated: refreshError?.cfMitigated ?? null,
+          });
+          if (refreshError?.rejected) {
             throw new Error(
               "Your ChatGPT connection expired. Reconnect ChatGPT in Settings → Model, then send again.",
             );

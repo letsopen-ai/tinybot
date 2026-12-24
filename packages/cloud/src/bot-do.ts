@@ -119,6 +119,8 @@ import {
 } from "./models/connections";
 import {
   providerFailureText,
+  safeProviderCfMitigated,
+  safeProviderContentType,
   safeProviderErrorCode,
   safeProviderErrorParam,
   safeProviderErrorReason,
@@ -1965,6 +1967,8 @@ export class BotDO extends DurableObject<Env> {
       param: safeProviderErrorParam(event.param),
       reason: safeProviderErrorReason(event.reason),
       requestId: safeProviderRequestId(event.requestId),
+      contentType: safeProviderContentType(event.contentType),
+      cfMitigated: safeProviderCfMitigated(event.cfMitigated),
     };
     if (run) this.#providerErrors.set(run.id, details);
     console.error({
@@ -1980,6 +1984,8 @@ export class BotDO extends DurableObject<Env> {
       param: details.param,
       reason: details.reason,
       requestId: details.requestId,
+      contentType: details.contentType ?? null,
+      cfMitigated: details.cfMitigated ?? null,
       connectionKind: event.connectionKind
         ? safeProviderIdentifier(event.connectionKind)
         : null,

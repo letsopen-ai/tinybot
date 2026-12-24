@@ -3,9 +3,13 @@ import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import { createModelRuntime } from "../src/models/connections";
 import {
+  classifyProviderCfMitigated,
+  classifyProviderContentType,
   classifyProviderError,
   parseUpstreamErrorBody,
   providerFailureText,
+  safeProviderCfMitigated,
+  safeProviderContentType,
   safeProviderErrorCode,
   safeProviderErrorParam,
   safeProviderRequestId,
@@ -58,6 +62,36 @@ describe("provider error safety", () => {
     expect(safeProviderRequestId("bad request id")).toBeNull();
     expect(safeProviderRequestId("req_123:abc-XYZ.1")).toBe("req_123:abc-XYZ.1");
     expect(safeProviderRequestId("x".repeat(129))).toBeNull();
+  });
+
+  it("reduces content-type and cf-mitigated headers to fixed allowlisted flags and parses RFC 6749 error strings", () => {
+    expect(classifyProviderContentType("application/json; charset=utf-8")).toBe("json");
+    expect(classifyProviderContentType("application/problem+json")).toBe("json");
+    expect(classifyProviderContentType("text/event-stream; charset=utf-8")).toBe("event_stream");
+    expect(classifyProviderContentType("text/html; charset=utf-8")).toBe("html");
+    expect(classifyProviderContentType("text/plain")).toBe("text");
+    expect(classifyProviderContentType("application/octet-stream; secret=1")).toBe("other");
+    expect(classifyProviderContentType("")).toBeNull();
+    expect(classifyProviderContentType(null)).toBeNull();
+    expect(safeProviderContentType("html")).toBe("html");
+    expect(safeProviderContentType("text/html")).toBeNull();
+
+    expect(classifyProviderCfMitigated("challenge")).toBe("challenge");
+    expect(classifyProviderCfMitigated("  CHALLENGE ")).toBe("challenge");
+    expect(classifyProviderCfMitigated("arbitrary-secret-value")).toBe("other");
+    expect(classifyProviderCfMitigated("")).toBeNull();
+    expect(classifyProviderCfMitigated(undefined)).toBeNull();
+    expect(safeProviderCfMitigated("challenge")).toBe("challenge");
+    expect(safeProviderCfMitigated("arbitrary-secret-value")).toBeNull();
+
+    expect(
+      parseUpstreamErrorBody(
+        JSON.stringify({ error: "invalid_grant", error_description: "secret token info" }),
+      ),
+    ).toEqual({ code: "invalid_grant", param: null });
+    expect(
+      parseUpstreamErrorBody(JSON.stringify({ error: "bad secret / message" })),
+    ).toEqual({ code: null, param: null });
   });
 
   it("validates upstream error params against a strict allowlist of known fields", () => {
