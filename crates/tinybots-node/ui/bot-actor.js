@@ -2,17 +2,14 @@
 // (the web imports this file), so both draw the same layers from one manifest.
 //
 // A character is a stack of square, pre-aligned images under
-// `assets/bots/<bot id>/`. To add one, copy its seven files there (in this
-// folder and in packages/web/public) and replace its `null` below with `pack()`.
+// `assets/bots/<bot id>/`: seven files, kept identical here and in
+// packages/web/public, plus the measured pivots in the manifest below.
 
 /** Canonical bot ids: the web theme ids, and what the Hub sends as `bot_avatar`. */
 export const BOT_IDS = ["mint-deep", "obsidian", "citron", "apricot", "honey", "blossom"];
 
 /** Who stands in the desktop window when no bot is working. */
 export const DEFAULT_BOT_ID = "mint-deep";
-
-/** At this size and below an avatar stays a still picture. */
-export const MAX_STILL_SIZE = 36;
 
 function pack({ ankleOriginY, leftPivot, rightPivot, soleOriginY }) {
   return {
@@ -30,7 +27,6 @@ function pack({ ankleOriginY, leftPivot, rightPivot, soleOriginY }) {
   };
 }
 
-/** `null` means the pack has not landed yet, so the still picture is shown. */
 export const BOT_ANIM_MANIFEST = {
   "mint-deep": pack({
     ankleOriginY: "73.05%",
@@ -38,20 +34,49 @@ export const BOT_ANIM_MANIFEST = {
     rightPivot: "54.3% 89.1%",
     soleOriginY: "89.84%",
   }),
-  obsidian: null,
-  citron: null,
-  apricot: null,
-  honey: null,
-  blossom: null,
+  obsidian: pack({
+    ankleOriginY: "78.91%",
+    leftPivot: "44.5% 89.1%",
+    rightPivot: "53.9% 89.1%",
+    soleOriginY: "89.84%",
+  }),
+  citron: pack({
+    ankleOriginY: "73.05%",
+    leftPivot: "44.9% 89.1%",
+    rightPivot: "54.3% 89.1%",
+    soleOriginY: "89.84%",
+  }),
+  apricot: pack({
+    ankleOriginY: "75.20%",
+    leftPivot: "45.3% 89.1%",
+    rightPivot: "55.1% 89.1%",
+    soleOriginY: "89.84%",
+  }),
+  honey: pack({
+    ankleOriginY: "72.66%",
+    leftPivot: "44.9% 88.7%",
+    rightPivot: "54.3% 89.1%",
+    soleOriginY: "89.84%",
+  }),
+  blossom: pack({
+    ankleOriginY: "74.22%",
+    leftPivot: "44.5% 89.1%",
+    rightPivot: "54.3% 89.1%",
+    soleOriginY: "89.84%",
+  }),
 };
 
+// Starts each bot at a different point in its cycles, so characters side by
+// side never blink or tap in lockstep.
+const PHASE_STEP_S = 1.7;
+
 export function botAnimation(botId) {
-  return Object.hasOwn(BOT_ANIM_MANIFEST, botId) ? BOT_ANIM_MANIFEST[botId] : null;
+  return BOT_ANIM_MANIFEST[BOT_IDS.includes(botId) ? botId : "obsidian"];
 }
 
 /**
- * Builds one decorative character. `mode` is "idle" or "working". Without a
- * pack it shows `still.webp` from the same folder. `base` ends with "/".
+ * Builds one decorative character. `mode` is "idle" or "working"; an unknown
+ * id gets Obsidian, the app's fallback avatar. `base` ends with "/".
  */
 export function buildBotActor(doc, { botId, mode = "idle", base = "assets/bots/" }) {
   const id = BOT_IDS.includes(botId) ? botId : "obsidian";
@@ -75,13 +100,8 @@ export function buildBotActor(doc, { botId, mode = "idle", base = "assets/bots/"
   actor.setAttribute("aria-hidden", "true");
   actor.dataset.bot = id;
 
-  if (!animation) {
-    actor.dataset.mode = "still";
-    actor.append(image("still.webp", "baStill"));
-    return actor;
-  }
-
   actor.dataset.mode = mode === "working" ? "working" : "idle";
+  actor.style.setProperty("--ba-delay", `${(-BOT_IDS.indexOf(id) * PHASE_STEP_S).toFixed(1)}s`);
   if (mode === "working") {
     const { animWebp, staticWebp, soleOriginY } = animation.working;
     actor.style.setProperty("--ba-sole", soleOriginY);

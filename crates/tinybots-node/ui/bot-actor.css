@@ -8,7 +8,6 @@
   isolation: isolate;
 }
 .botActor .baLayer,
-.botActor .baStill,
 .botActor picture {
   position: absolute;
   inset: 0;
@@ -20,10 +19,6 @@
   object-fit: contain;
   user-select: none;
   pointer-events: none;
-}
-.botActor .baStill {
-  border-radius: 26%;
-  object-fit: cover;
 }
 
 /* Soft floor shadows: a blurred solid ellipse, never a gradient. */
@@ -40,14 +35,14 @@
   top: calc(var(--ba-left-y) - 1.9%);
   width: 22%;
   transform-origin: 80% 50%;
-  animation: baShadowLeft 11.4s ease-in-out infinite;
+  animation: baShadowLeft 11.4s ease-in-out var(--ba-delay, 0s) infinite;
 }
 .botActor .baShadowRight {
   left: calc(var(--ba-right-x) - 4.3%);
   top: calc(var(--ba-right-y) - 1.9%);
   width: 22%;
   transform-origin: 20% 50%;
-  animation: baShadowRight 7.8s cubic-bezier(0.32, 0.05, 0.28, 1) infinite;
+  animation: baShadowRight 7.8s cubic-bezier(0.32, 0.05, 0.28, 1) var(--ba-delay, 0s) infinite;
 }
 .botActor .baShadowSeat {
   left: 22%;
@@ -60,33 +55,33 @@
    breathes, shifts its weight, blinks and glances. */
 .botActor .baBootLeft {
   transform-origin: var(--ba-left-x) var(--ba-left-y);
-  animation: baBootLeft 11.4s ease-in-out infinite;
+  animation: baBootLeft 11.4s ease-in-out var(--ba-delay, 0s) infinite;
 }
 .botActor .baBootRight {
   transform-origin: var(--ba-right-x) var(--ba-right-y);
-  animation: baBootRight 7.8s cubic-bezier(0.32, 0.05, 0.28, 1) infinite;
+  animation: baBootRight 7.8s cubic-bezier(0.32, 0.05, 0.28, 1) var(--ba-delay, 0s) infinite;
 }
 .botActor .baSway {
   transform-origin: 50% var(--ba-ankle);
-  animation: baSway 7.1s ease-in-out infinite;
+  animation: baSway 7.1s ease-in-out var(--ba-delay, 0s) infinite;
 }
 .botActor .baBreath {
   transform-origin: 50% var(--ba-ankle);
-  animation: baBreath 3.9s ease-in-out infinite;
+  animation: baBreath 3.9s ease-in-out var(--ba-delay, 0s) infinite;
 }
 .botActor .baGlance {
   opacity: 0;
-  animation: baGlance 9.4s steps(1, end) infinite;
+  animation: baGlance 9.4s steps(1, end) var(--ba-delay, 0s) infinite;
 }
 .botActor .baBlink {
   opacity: 0;
-  animation: baBlink 4.8s steps(1, end) infinite;
+  animation: baBlink 4.8s steps(1, end) var(--ba-delay, 0s) infinite;
 }
 
 /* Working: seated, breathing about the soles. */
 .botActor .baWork {
   transform-origin: 50% var(--ba-sole);
-  animation: baWork 2.2s ease-in-out infinite;
+  animation: baWork 2.2s ease-in-out var(--ba-delay, 0s) infinite;
 }
 
 /* Rests in the neutral pose while nobody is looking, never mid-blink. */

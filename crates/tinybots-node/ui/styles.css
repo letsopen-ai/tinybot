@@ -1420,8 +1420,3 @@ input:not([type]):focus {
     scroll-behavior: auto !important;
   }
 }
-
-/* The frame already rounds and clips a still picture. */
-.actorFrame .botActor .baStill {
-  border-radius: 0;
-}

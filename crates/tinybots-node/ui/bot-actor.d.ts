@@ -17,9 +17,8 @@ export interface BotAnimation {
 
 export const BOT_IDS: readonly BotActorId[];
 export const DEFAULT_BOT_ID: BotActorId;
-export const MAX_STILL_SIZE: number;
-export const BOT_ANIM_MANIFEST: Record<BotActorId, BotAnimation | null>;
-export function botAnimation(botId: string): BotAnimation | null;
+export const BOT_ANIM_MANIFEST: Record<BotActorId, BotAnimation>;
+export function botAnimation(botId: string): BotAnimation;
 export function buildBotActor(
   doc: Document,
   options: { botId: string; mode?: BotActorMode; base?: string },

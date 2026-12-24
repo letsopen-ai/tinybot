@@ -16,12 +16,10 @@ const webBots = path.join(root, "packages/web/public/assets/bots");
 const bot = (id, extra = {}) => ({ id, name: id, avatar: "mint-deep", busy: true, idle_ms: 0, ...extra });
 
 describe("character manifest", () => {
-  it("has a still picture for every bot and both copies of every pack file", () => {
+  it("has all seven files for every bot, identical in the web and desktop copies", () => {
     expect(Object.keys(BOT_ANIM_MANIFEST).sort()).toEqual([...BOT_IDS].sort());
     for (const id of BOT_IDS) {
-      expect(fs.existsSync(path.join(ui, "assets/bots", id, "still.webp")), id).toBe(true);
       const pack = BOT_ANIM_MANIFEST[id];
-      if (!pack) continue;
       const files = [...Object.values(pack.idle), ...Object.values(pack.working)].filter((value) =>
         value.endsWith(".webp"),
       );
@@ -33,7 +31,7 @@ describe("character manifest", () => {
     }
   });
 
-  it("draws the idle layers, the working loop with a reduced-motion frame, or a still picture", () => {
+  it("draws the idle layers and the working loop with a reduced-motion frame", () => {
     const idle = buildBotActor(document, { botId: "mint-deep" });
     expect(idle.dataset.mode).toBe("idle");
     expect(idle.querySelectorAll("img")).toHaveLength(5);
@@ -44,12 +42,14 @@ describe("character manifest", () => {
       "assets/bots/mint-deep/work-static.webp",
     );
     expect(working.querySelector("img").getAttribute("src")).toBe("assets/bots/mint-deep/work.webp");
+    expect(buildBotActor(document, { botId: "something-new" }).dataset.bot).toBe("obsidian");
+  });
 
-    for (const botId of ["honey", "something-new"]) {
-      const still = buildBotActor(document, { botId, mode: "working" });
-      expect(still.dataset.mode).toBe("still");
-      expect(still.querySelectorAll("img")).toHaveLength(1);
-    }
+  it("starts every bot at its own point in the cycle", () => {
+    const delays = BOT_IDS.map((botId) =>
+      buildBotActor(document, { botId }).style.getPropertyValue("--ba-delay"),
+    );
+    expect(new Set(delays).size).toBe(BOT_IDS.length);
   });
 
   it("keeps the character styles solid and never lifts it off the floor", () => {

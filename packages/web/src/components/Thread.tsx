@@ -15,8 +15,8 @@ import { getActiveBot, getActiveSession, getPinnedMachine, memoryById } from "@/
 import { ActivityPanel } from "./ActivityPanel";
 import { Markdown } from "./Markdown";
 import { ReplyContent } from "./ReplyContent";
-import { BotActor, hasBotActor } from "./BotActor";
-import { StateMascot, HeroPortrait } from "./BotBits";
+import { BotActor } from "./BotActor";
+import { StateMascot } from "./BotBits";
 import { Icon } from "./Icon";
 import { ApprovalCard } from "./ApprovalCard";
 import { ImageGallery, ImageLightboxProvider } from "./BotImages";
@@ -168,11 +168,7 @@ function welcomeLine(bot: Bot): string {
 function WelcomeThread({ bot }: { bot: Bot }) {
   return (
     <div className="emptyThread">
-      {hasBotActor(bot.theme, 192) ? (
-        <BotActor botId={bot.theme} mode="idle" size={192} className="emptyThreadActor" />
-      ) : (
-        <HeroPortrait bot={bot} width={128} className="emptyThreadPortrait" />
-      )}
+      <BotActor botId={bot.theme} mode="idle" size={192} className="emptyThreadActor" />
       <h2>Hi, I’m {bot.name}.</h2>
       <p>{welcomeLine(bot)}</p>
     </div>

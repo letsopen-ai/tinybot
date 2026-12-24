@@ -1,7 +1,5 @@
 import { useLayoutEffect, useRef } from "react";
 import {
-  MAX_STILL_SIZE,
-  botAnimation,
   buildBotActor,
   type BotActorId,
   type BotActorMode,
@@ -9,14 +7,9 @@ import {
 import "../../../../crates/tinybots-node/ui/bot-actor.css";
 import { cn } from "@/lib/utils";
 
-/** Whether this bot has a character pack to show at this size. */
-export function hasBotActor(botId: BotActorId, size: number): boolean {
-  return size > MAX_STILL_SIZE && botAnimation(botId) !== null;
-}
-
 /**
- * The animated character, shared with the desktop window. Callers check
- * `hasBotActor` first and keep their still art otherwise.
+ * The animated character, shared with the desktop window. For large views only:
+ * small avatars stay still pictures.
  */
 export function BotActor({
   botId,
