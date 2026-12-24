@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import type { AppState, Screen } from "@/lib/api";
 import { getBot } from "@/lib/store";
@@ -168,6 +168,12 @@ export function ModalHost() {
   const isMobile = useMediaQuery(MOBILE_QUERY);
   const screen = state.modalStack.at(-1);
   const deckOnDesktop = !isMobile && screen?.name === "deck";
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const screenKey = screen ? JSON.stringify(screen) : "";
+
+  useLayoutEffect(() => {
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+  }, [screenKey]);
 
   // Deck is a mobile surface. If the viewport widens past the breakpoint while
   // it is open, drop it instead of leaving an empty modal.
@@ -182,6 +188,22 @@ export function ModalHost() {
   const isLineup = screen.name === "createBot";
   const isSettingsPanel =
     screen.name === "appSettings" || (screen.name === "bots" && "view" in screen);
+  const isCompactModal =
+    screen.name === "session" ||
+    screen.name === "pair" ||
+    screen.name === "chatgptSignIn" ||
+    screen.name === "customReplace";
+  const isMediumModal =
+    screen.name === "botComputers" ||
+    screen.name === "machine" ||
+    screen.name === "machineNotes" ||
+    screen.name === "manageAccess" ||
+    screen.name === "approval" ||
+    screen.name === "routineEdit" ||
+    screen.name === "devices" ||
+    screen.name === "cloud";
+  const isWideModal = screen.name === "connector" || screen.name === "usage";
+  const isBotsSheet = screen.name === "bots" && !("view" in screen);
 
   // Once a full-screen hub/page is in the stack on mobile, everything above it
   // (machine detail, connector detail, provider forms...) keeps the same
@@ -203,6 +225,10 @@ export function ModalHost() {
         isCloudDetail && "cloudDetail",
         isLineup && "lineupModal",
         isSettingsPanel && !isMobile && "settingsPanelModal",
+        isCompactModal && "modalCompact",
+        isMediumModal && "modalMedium",
+        isWideModal && "modalWide",
+        isBotsSheet && "modalSheet",
         isMobileFull && "mobileFullModal",
       )}
     >
@@ -245,7 +271,7 @@ export function ModalHost() {
           </button>
         </div>
       )}
-      <div className={cn("content", isMobileFull && "mobileFullContent")}>
+      <div ref={contentRef} className={cn("content", isMobileFull && "mobileFullContent")}>
         {useMobileBody ? mobileBodyForScreen(screen) : bodyForScreen(screen)}
       </div>
     </Sheet>

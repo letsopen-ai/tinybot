@@ -335,7 +335,7 @@ export function CloudScreen({ connectionId }: { connectionId: CloudConnectionId 
 
       {!selected && !issue ? (
         <Button
-          className="pill primary wide"
+          className="pill wide"
           onPress={() => store.selectModel(bot.id, connectionId)}
         >
           Use for {bot.name}

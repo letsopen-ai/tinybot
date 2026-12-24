@@ -448,12 +448,12 @@ nav button,
   border-color: var(--ink);
 }
 .selected .computerIcon[data-use]:not([data-use=""]) {
-  box-shadow: 0 0 0 2px var(--ink);
-  color: var(--ink);
+  box-shadow: 0 0 0 2px var(--on-accent, var(--ink));
+  color: var(--on-accent, var(--ink));
 }
 
 .selected .computerIcon[data-use]:not([data-use=""])::after {
-  background: var(--ink);
+  background: var(--on-accent, var(--ink));
 }
 .noComputers {
   display: block;
@@ -744,7 +744,7 @@ header {
   margin: 0;
   font-size: 13px;
   font-weight: 700;
-  color: var(--ink);
+  color: var(--chat-bot-text);
 }
 .replyFallbackReason {
   margin: 0;
@@ -754,9 +754,10 @@ header {
 }
 .replyFallbackRaw {
   min-width: 0;
-  border: 1px solid var(--line);
+  border: 1px solid var(--chat-bot-rule);
   border-radius: 12px;
-  background: var(--paper);
+  background: var(--chat-bot-code-block-surface);
+  color: var(--chat-bot-text);
   padding: 8px 10px;
   font-size: 12px;
 }
@@ -768,7 +769,7 @@ header {
   cursor: pointer;
   font: inherit;
   font-weight: 650;
-  color: var(--chat-bot-muted);
+  color: var(--chat-bot-text);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -1560,22 +1561,12 @@ footer {
   height: 46px;
   padding: 0;
 }
-nav {
-  display: none;
-}
-nav button {
-  background: white;
-  color: var(--secondary);
-  height: 40px;
-  font-size: 13px;
-}
-nav button:hover,
 .tabs button:hover {
   background: var(--frost);
 }
-.active,
-button.active:hover {
-  color: white;
+.tabs button.active,
+.tabs button.active:hover {
+  color: var(--paper);
   background: var(--ink);
 }
 .notice {
@@ -1912,8 +1903,8 @@ button.active:hover {
   flex: none;
 }
 .empty {
-  background: white;
-  border: 1px solid #ccd1d5;
+  background: var(--paper);
+  border: 1px solid var(--line);
 }
 .wide {
   width: 100%;
@@ -2434,6 +2425,8 @@ body {
 .selected .newSession {
   color: var(--on-accent, var(--ink));
 }
+.pill.danger,
+.links button.danger,
 .danger {
   color: #8c2d1f;
   background: #fbeae6;
@@ -2446,6 +2439,15 @@ body {
   font-size: 13px;
   font-weight: 700;
   color: var(--ink);
+}
+.content label.row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+.content label.row input[type="checkbox"] {
+  margin: 0;
+  flex: none;
 }
 .content label input:not([type="checkbox"]),
 .content label textarea,
@@ -2467,7 +2469,9 @@ body {
 }
 .inviteItem code {
   display: block;
-  background: white;
+  background: var(--frost);
+  color: var(--ink);
+  border: 1px solid var(--line);
   border-radius: 12px;
   padding: 10px 12px;
   margin: 8px 0 4px;
@@ -2495,7 +2499,8 @@ body {
   min-width: 180px;
 }
 .passkeyOffer button {
-  background: white;
+  background: var(--paper);
+  color: var(--ink);
   border-radius: 100px;
   padding: 6px 13px;
   font-size: 12px;
@@ -2860,8 +2865,11 @@ ol.mdList {
   width: 28px;
   height: 16px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--ink) 18%, white);
+  background: color-mix(in srgb, var(--ink) 18%, var(--paper));
   position: relative;
+}
+.connectionSwitch .switch::before {
+  display: none;
 }
 .connectionSwitch .switch::after {
   content: "";
@@ -2871,7 +2879,7 @@ ol.mdList {
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  background: white;
+  background: var(--ink);
   box-shadow: 0 1px 2px rgb(0 0 0 / 20%);
   transition: transform 0.15s ease;
 }
@@ -2879,6 +2887,7 @@ ol.mdList {
   background: var(--accent);
 }
 .connectionSwitch[aria-checked="true"] .switch::after {
+  background: var(--on-accent, var(--ink));
   transform: translateX(12px);
 }
 .toolPolicy {
@@ -3068,7 +3077,8 @@ ol.mdList {
   min-width: 180px;
 }
 .usageNotice button {
-  background: white;
+  background: var(--paper);
+  color: var(--ink);
   border-radius: 100px;
   padding: 6px 13px;
   font-size: 12px;
@@ -3091,7 +3101,7 @@ ol.mdList {
   padding: 15px 16px;
 }
 .routinePaused {
-  background: #f7f8f9;
+  background: var(--paper);
 }
 .routineTop {
   display: flex;
@@ -3104,10 +3114,12 @@ ol.mdList {
   margin: 0 0 3px;
 }
 .routineState.done {
-  background: color-mix(in srgb, var(--accent) 24%, white);
+  background: color-mix(in srgb, var(--accent) 24%, var(--paper));
+  color: var(--ink);
 }
 .routineState.paused {
-  background: #e8ebee;
+  background: var(--frost);
+  color: var(--ink);
 }
 .routineSchedule,
 .routineNext,
@@ -3128,7 +3140,8 @@ ol.mdList {
 }
 .routineConfirm {
   margin-top: 12px;
-  background: white;
+  background: var(--paper);
+  color: var(--ink);
   border: 1px solid var(--line);
   border-radius: 15px;
   padding: 12px;
@@ -3158,11 +3171,25 @@ ol.mdList {
 .routineTzHint {
   margin-top: 5px;
 }
+.routineEditActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 18px;
+}
+.routineEditActions .pill {
+  flex: 1 1 160px;
+  height: 44px;
+  margin-top: 0;
+}
 .usageTokenGrid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   margin: 8px 0 6px;
+}
+.usageTokenGrid > div {
+  min-width: 0;
 }
 .usageTokenGrid dt {
   font-size: 11px;
@@ -3171,9 +3198,12 @@ ol.mdList {
 }
 .usageTokenGrid dd {
   margin: 2px 0 0;
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 800;
-  letter-spacing: -0.3px;
+  letter-spacing: -0.5px;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .usageCost,
 .usageRoutine {
@@ -3198,7 +3228,7 @@ ol.mdList {
   height: 36px;
   border-radius: 12px;
   overflow: hidden;
-  background: white;
+  background: var(--frost);
   box-shadow: 0 0 0 1px #1015121f;
 }
 .usageBotAvatar img {
@@ -3210,11 +3240,13 @@ ol.mdList {
 }
 .usageBotGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   gap: 10px;
 }
 .usageBotGrid > div {
-  background: white;
+  background: var(--frost);
+  color: var(--ink);
+  border: 1px solid var(--line);
   border-radius: 14px;
   padding: 10px;
 }
@@ -3887,7 +3919,7 @@ ol.mdList {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 320px;
+  max-height: 360px;
   overflow-y: auto;
   margin: 8px 0 12px;
   padding: 2px;
@@ -4313,44 +4345,44 @@ ol.mdList {
   }
 }
 
-/* Dark appearance: warm slate surfaces keep the vivid bot accents and
+/* Dark appearance: Pure Graphite surfaces keep the vivid bot accents and
  * the approved plush art readable without changing any light-mode tokens. */
 :root[data-scheme="dark"] {
-  --tinybot-paper: #151b20;
-  --tinybot-frost: #202830;
-  --tinybot-ink: #f2f5f7;
-  --tinybot-tiny-grey: #94a1ad;
-  --tinybot-line: #33404a;
-  --secondary: #a7b2bc;
+  --tinybot-paper: #131316;
+  --tinybot-frost: #1c1c20;
+  --tinybot-ink: #f4f4f6;
+  --tinybot-tiny-grey: #92929c;
+  --tinybot-line: #2b2c31;
+  --secondary: #a8a8b2;
   --ink: var(--tinybot-ink);
   --paper: var(--tinybot-paper);
   --frost: var(--tinybot-frost);
   --line: var(--tinybot-line);
   --tiny-grey: var(--tinybot-tiny-grey);
   --tint: color-mix(in srgb, var(--accent) 20%, var(--paper));
-  /* Dark chat bubbles keep a solid elevated slate instead of inverting to
+  /* Dark chat bubbles keep a solid elevated surface instead of inverting to
    * the light --ink text colour. */
-  --chat-bot-surface: #26323C;
-  --chat-bot-text: #F2F5F7;
-  --chat-bot-muted: #D0D5DB;
-  --chat-bot-quote: #E1E5E9;
-  --chat-bot-code-surface: #49535B;
-  --chat-bot-code-block-surface: #3F4C56;
-  --chat-bot-rule: #55626C;
-  --chat-user-surface: #202830;
-  --chat-user-text: #F2F5F7;
+  --chat-bot-surface: #1a1a1e;
+  --chat-bot-text: #f4f4f6;
+  --chat-bot-muted: #c8c8d0;
+  --chat-bot-quote: #dddde4;
+  --chat-bot-code-surface: #2e2e35;
+  --chat-bot-code-block-surface: #101013;
+  --chat-bot-rule: #3a3a42;
+  --chat-user-surface: #26262c;
+  --chat-user-text: #f4f4f6;
   color: var(--ink);
-  background: #0f1418;
+  background: #0b0b0d;
 }
 
 html:where([data-scheme="dark"]),
 :where([data-scheme="dark"]) body {
-  background-color: #0f1418;
+  background-color: #0b0b0d;
   color: var(--ink);
 }
 
 :where([data-scheme="dark"]) .signInPage {
-  background: #0f1418;
+  background: #0b0b0d;
 }
 
 :where([data-scheme="dark"]) .signInCard,
@@ -4395,6 +4427,33 @@ html:where([data-scheme="dark"]),
   color: var(--ink);
 }
 
+:where([data-scheme="dark"]) .switch {
+  background: var(--line);
+}
+
+:where([data-scheme="dark"]) .switch::before {
+  background: #c8c8d0;
+}
+
+:where([data-scheme="dark"]) [aria-checked="true"] .switch::before {
+  background: var(--chat-bot-text);
+}
+
+:where([data-scheme="dark"]) .danger,
+:where([data-scheme="dark"]) .pill.danger,
+:where([data-scheme="dark"]) .links button.danger {
+  background: #361b1c;
+  color: #ff9b93;
+}
+
+:where([data-scheme="dark"]) .routineActions .routineDelete {
+  color: #ff9b93;
+}
+
+:where([data-scheme="dark"]) .passkeyError {
+  color: #ff9b93 !important;
+}
+
 :where([data-scheme="dark"]) .approvalState.approved,
 :where([data-scheme="dark"]) .approvalExpand {
   color: var(--accent-bright, var(--accent));
@@ -4411,15 +4470,10 @@ html:where([data-scheme="dark"]),
   color: var(--ink);
 }
 
-:where([data-scheme="dark"]) nav button {
-  background: var(--paper);
-  color: var(--secondary);
-}
-
-:where([data-scheme="dark"]) .active,
-:where([data-scheme="dark"]) button.active:hover {
+:where([data-scheme="dark"]) .tabs button.active,
+:where([data-scheme="dark"]) .tabs button.active:hover {
   background: var(--ink);
-  color: #151b20;
+  color: var(--paper);
 }
 
 :where([data-scheme="dark"]) .botRunStatus {
@@ -4427,14 +4481,19 @@ html:where([data-scheme="dark"]),
   color: var(--ink);
 }
 
+:where([data-scheme="dark"]) .botCard.selected .botRunStatus {
+  background: color-mix(in srgb, var(--bot-accent, var(--accent)) 24%, var(--paper));
+  color: var(--ink);
+}
+
 :where([data-scheme="dark"]) .botRunStatus.waiting {
   background: var(--ink);
-  color: #151b20;
+  color: var(--paper);
 }
 
 :where([data-scheme="dark"]) .botCard.selected .botRunStatus.waiting {
-  background: #151b20;
-  color: #ffffff;
+  background: var(--paper);
+  color: var(--ink);
 }
 
 :where([data-scheme="dark"]) .selected .session {
@@ -4469,21 +4528,21 @@ html:where([data-scheme="dark"]),
 }
 
 :where([data-scheme="dark"]) .activity {
-  background: #0b1014;
-  color: #f2f5f7;
+  background: #0e0e11;
+  color: var(--ink);
 }
 
 :where([data-scheme="dark"]) .activity .usage {
-  color: #f2f5f7;
+  color: var(--ink);
 }
 
 :where([data-scheme="dark"]) .actions .pill {
-  color: #f2f5f7;
+  color: var(--ink);
 }
 
 :where([data-scheme="dark"]) .actions .pill:last-child {
-  background: #f2f5f7;
-  color: #151b20;
+  background: var(--ink);
+  color: var(--paper);
 }
 
 :where([data-scheme="dark"]) .signInCard input:not([type="checkbox"]),
@@ -4497,12 +4556,12 @@ html:where([data-scheme="dark"]),
 }
 
 :where([data-scheme="dark"]) .lineupPicker {
-  --lineup-paper: #151b20;
-  --lineup-ink: #f2f5f7;
-  --lineup-muted: #a7b2bc;
-  --lineup-line: #3a4753;
-  --lineup-frost: #202830;
-  --lineup-backdrop: linear-gradient(180deg, #171b22 0%, #11141a 78%, #0d1015 100%);
+  --lineup-paper: #131316;
+  --lineup-ink: #f4f4f6;
+  --lineup-muted: #a8a8b2;
+  --lineup-line: #3a3a42;
+  --lineup-frost: #1c1c20;
+  --lineup-backdrop: linear-gradient(180deg, #17171a 0%, #111114 78%, #0d0d10 100%);
   --lineup-rim: inset 0 0 0 1px rgb(255 255 255 / 0.06);
   --lineup-beam: linear-gradient(
     180deg,
@@ -4526,12 +4585,12 @@ html:where([data-scheme="dark"]),
 }
 
 :where([data-scheme="dark"]) .lineupDot.selected {
-  background: #2f3a45;
+  background: #2e2e35;
 }
 
 :where([data-scheme="dark"]) .lineupChoice[data-bot="obsidian"] .lineupChoicePill {
-  background: #f3f5f7;
-  color: #11141a;
+  background: #f4f4f6;
+  color: #0b0b0d;
 }
 
 /* Keep the lineup modal compact enough to show the full cast and submit row. */
@@ -4625,6 +4684,8 @@ html:where([data-scheme="dark"]),
 .botsSharedRow.active {
   border-color: var(--accent);
   box-shadow: inset 3px 0 0 var(--accent);
+  background: var(--paper);
+  color: var(--ink);
 }
 .botsSep {
   height: 1px;
@@ -4659,6 +4720,8 @@ html:where([data-scheme="dark"]),
 }
 .botAccordionHead.active {
   border-color: var(--bot-accent);
+  background: var(--tint);
+  color: var(--ink);
 }
 .botAccordionAvatar {
   width: 30px;
@@ -4699,7 +4762,7 @@ html:where([data-scheme="dark"]),
 .botSubnav {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   margin: 3px 0 6px 14px;
   padding: 3px 0 3px 6px;
   border-left: 2px solid var(--line);
@@ -4709,8 +4772,8 @@ html:where([data-scheme="dark"]),
   align-items: center;
   gap: 8px;
   width: 100%;
-  background: var(--paper);
-  border-radius: 10px;
+  background: transparent;
+  border-radius: 9px;
   padding: 4px 7px;
   text-align: left;
   font-size: 12px;
@@ -4718,7 +4781,7 @@ html:where([data-scheme="dark"]),
   color: var(--secondary);
 }
 .botSubitem:hover {
-  background: var(--frost);
+  background: var(--line);
   color: var(--ink);
 }
 .botSubitem img {
@@ -4727,7 +4790,8 @@ html:where([data-scheme="dark"]),
   border-radius: 7px;
   flex: none;
 }
-.botSubitem.active {
+.botSubitem.active,
+.botSubitem.active:hover {
   background: var(--bot-accent);
   color: var(--on-accent);
 }
@@ -4820,6 +4884,11 @@ html:where([data-scheme="dark"]),
   font-size: 13px;
   color: var(--secondary);
 }
+.appSettingsGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
 .appSettingsGroupLabel {
   font-size: 10px;
   font-weight: 800;
@@ -4829,11 +4898,14 @@ html:where([data-scheme="dark"]),
   padding: 11px 8px 5px;
 }
 .appSettingsNav {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 9px;
   width: 100%;
-  border-radius: 13px;
+  height: 40px;
+  background: transparent;
+  border-radius: 10px;
   padding: 7px 9px;
   text-align: left;
   font-size: 12.5px;
@@ -4852,10 +4924,21 @@ html:where([data-scheme="dark"]),
   border-radius: 8px;
   flex: none;
 }
-.appSettingsNav.active {
+.appSettingsNav.active,
+.appSettingsNav.active:hover {
   background: var(--paper);
   color: var(--ink);
-  box-shadow: inset 3px 0 0 var(--accent);
+  box-shadow: none;
+}
+.appSettingsNav.active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
 }
 .appSettingsBody {
   min-width: 0;
@@ -5117,6 +5200,12 @@ html:where([data-scheme="dark"]),
   background: var(--frost);
   border-radius: 16px;
   padding: 11px 12px;
+}
+.botPageCard .pill:not(.primary),
+.sharedMemoryForm .pill:not(.primary) {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  color: var(--ink);
 }
 .botPageCardRow {
   display: flex;
@@ -6049,7 +6138,7 @@ html:where([data-scheme="dark"]),
   background: var(--paper);
 }
 :where([data-scheme="dark"]) .mh-chev {
-  background: #26323c;
+  background: var(--chat-bot-code-surface);
   color: var(--ink);
 }
 
@@ -6355,7 +6444,8 @@ html:where([data-scheme="dark"]),
 .deckOption.is-on .machineStatusSeen {
   color: var(--paper);
 }
-.botPageStatusLine {
+.botPageStatusLine,
+.botPageRow small.botPageStatusLine {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -6429,8 +6519,8 @@ html:where([data-scheme="dark"]),
   background: var(--tinybots-green-deep);
 }
 :where([data-scheme="dark"]) .botCard.selected .botRunStatus.working {
-  background: #151b20;
-  color: #ffffff;
+  background: var(--paper);
+  color: var(--ink);
 }
 :where([data-scheme="dark"]) .botCard.selected .botRunStatus.working .workingDot {
   background: var(--tinybots-green-bright);
@@ -6559,4 +6649,80 @@ header .botText {
 }
 .machineUpdate .pill {
   margin-top: 9px;
+}
+
+/* Desktop modal width tiers. Mobile <=800px keeps the sheet/full-screen
+ * layout untouched. */
+.checkboxGrid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+  margin-top: 10px;
+}
+.checkboxGrid label.row {
+  margin-top: 0;
+}
+@media (min-width: 801px) {
+  .appModal.modalCompact {
+    width: min(560px, 94vw);
+  }
+  .appModal.modalMedium {
+    width: min(700px, 94vw);
+  }
+  .appModal.cloudDetail.modalMedium {
+    width: min(720px, 94vw);
+  }
+  .appModal.modalWide {
+    width: min(820px, 94vw);
+  }
+  .appModal.modalSheet {
+    width: min(640px, 94vw);
+  }
+  .appModal.modalSheet .sheetCards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 10px;
+  }
+  .appModal.modalSheet .sheetCards .botCard + .botCard {
+    margin-top: 0;
+  }
+  .appModal.modalMedium .list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .appModal.modalMedium .list .row {
+    margin-top: 0;
+  }
+  .checkboxGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.customApiKeyCard {
+  margin-top: 14px;
+}
+
+/* Soften the mobile dark Deck and Bots chrome: solid graphite surfaces
+ * instead of pure-white outlines and solid white buttons. */
+:where([data-scheme="dark"]) .mSharedRow {
+  box-shadow: inset 0 0 0 1px var(--mint-surface-ink);
+}
+:where([data-scheme="dark"]) .mBotCard.is-open {
+  box-shadow: inset 0 0 0 1.5px var(--bot-accent, var(--accent));
+}
+:where([data-scheme="dark"]) .deckCard {
+  box-shadow: inset 0 0 0 1.5px var(--line);
+}
+:where([data-scheme="dark"]) .deckBtn {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+:where([data-scheme="dark"]) .deckOption.is-on {
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1.5px var(--bot-accent, var(--accent));
+}
+:where([data-scheme="dark"]) .deckOption.is-on small,
+:where([data-scheme="dark"]) .deckOption.is-on .machineStatusSeen {
+  color: var(--secondary);
 }

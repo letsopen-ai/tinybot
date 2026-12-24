@@ -1,7 +1,7 @@
 (function () {
   var KEY = "tinybots.appearance";
   var LIGHT_THEME_COLOR = "#05CA47";
-  var DARK_THEME_COLOR = "#151b20";
+  var DARK_THEME_COLOR = "#0B0B0D";
   var mq =
     typeof window.matchMedia === "function"
       ? window.matchMedia("(prefers-color-scheme: dark)")
