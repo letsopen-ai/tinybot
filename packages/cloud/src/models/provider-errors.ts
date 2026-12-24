@@ -429,6 +429,8 @@ export function providerFailureText(
   const code = safeProviderErrorCode(structured?.code ?? parsed?.code);
   const reason = structured ? safeProviderErrorReason(structured.reason) : null;
   const label = providerLabel(structured?.provider);
+  const contentType = structured ? safeProviderContentType(structured.contentType) : null;
+  const cfMitigated = structured ? safeProviderCfMitigated(structured.cfMitigated) : null;
   const hasStructured = structured !== undefined && structured !== null;
 
   if (reason === "refresh_expired") {
@@ -439,6 +441,9 @@ export function providerFailureText(
   }
   if (!hasStructured && status === null && !/^(?:provider finish_reason|the stream ended without|the model returned an empty)/i.test(rawText)) {
     return "The model could not complete the reply.";
+  }
+  if (status === 403 && (contentType === "html" || cfMitigated !== null)) {
+    return `${label} blocked this request temporarily. Try again.`;
   }
   if (
     status === 401 ||

@@ -499,5 +499,50 @@ describe("provider error safety", () => {
         requestId: null,
       }),
     ).toBe("The model connection could not be reached.");
+    for (const edgeCase of [
+      { contentType: "html" as const, cfMitigated: "challenge" as const },
+      { contentType: "html" as const, cfMitigated: null },
+      { contentType: "json" as const, cfMitigated: "challenge" as const },
+      { contentType: "other" as const, cfMitigated: "other" as const },
+    ]) {
+      const copy = providerFailureText("", {
+        provider: "chatgpt-legacy",
+        model: "gpt-6.2-sol",
+        status: 403,
+        code: null,
+        param: null,
+        reason: "auth",
+        requestId: "a6f0fcf1f84b8329-KIX",
+        ...edgeCase,
+      });
+      expect(copy).toBe("ChatGPT blocked this request temporarily. Try again.");
+      expect(copy).not.toMatch(/reconnect|key/i);
+    }
+    expect(
+      providerFailureText("", {
+        provider: "chatgpt-legacy",
+        model: "gpt-6.2-sol",
+        status: 403,
+        code: null,
+        param: null,
+        reason: "auth",
+        requestId: null,
+        contentType: "json",
+        cfMitigated: null,
+      }),
+    ).toBe("The model connection rejected the key.");
+    expect(
+      providerFailureText("", {
+        provider: "chatgpt-legacy",
+        model: "gpt-6.2-sol",
+        status: 401,
+        code: null,
+        param: null,
+        reason: "auth",
+        requestId: null,
+        contentType: "json",
+        cfMitigated: null,
+      }),
+    ).toBe("The model connection rejected the key.");
   });
 });
