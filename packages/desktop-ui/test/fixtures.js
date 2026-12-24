@@ -31,6 +31,7 @@ export function snapshot(overrides = {}) {
     codex_found: true,
     claude_found: true,
     autostart_enabled: false,
+    test_build: false,
     notice: null,
   };
   const next = { ...base, ...overrides };

@@ -133,6 +133,7 @@ async fn main() {
         platform: tinybots_node::current_platform(),
         proxy_mode: ProxyMode::Direct,
         hostname: Some(hostname),
+        test_build: false,
     };
     let app = Arc::new(DesktopApp::new(config));
     if let Err(err) = app.start().await {

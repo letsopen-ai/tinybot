@@ -39,7 +39,7 @@ use crate::permissions::settings::{
 use crate::permissions::{EngineOptions, PermissionEngine};
 use crate::picker::{FolderPicker, system_folder_picker};
 use crate::policy::LocalPolicy;
-use crate::proxy::ProxyMode;
+use crate::proxy::{ProxyMode, is_loopback_host};
 use crate::screen::{
     PermissionRequester, PermissionsSnapshot, ScreenExecutor, ScreenHost, ScreenHostConfig,
     ScreenState,
@@ -56,6 +56,10 @@ pub const THIRD_PARTY_NOTICES: &str = include_str!("../packaging/linux/THIRD_PAR
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub const THIRD_PARTY_NOTICES: &str = include_str!("../THIRD_PARTY_NOTICES.md");
 pub const UNPAIR_CONFIRMATION: &str = "Unpair this computer? tinybots will stop the node and remove its local credentials. Also remove this computer in the tinybots web app; otherwise it will stay listed there.";
+
+/// A test copy that pairs with the real Hub looks like this computer's own
+/// pairing there, so the owner may remove the installed app's entry instead.
+pub const TEST_BUILD_PAIRING_REFUSED: &str = "This is a test copy of tinybots, so it cannot pair with your Hub. Close it and pair from the installed tinybots app.";
 
 #[derive(Debug, Clone)]
 pub struct AppPaths {
@@ -126,6 +130,9 @@ pub struct DesktopAppConfig {
     pub platform: Platform,
     pub proxy_mode: ProxyMode,
     pub hostname: Option<String>,
+    /// An isolated copy for end-to-end tests. It is labelled in the window and
+    /// menu, and pairs only with a Hub on this computer.
+    pub test_build: bool,
 }
 
 #[cfg(feature = "e2e-isolation")]
@@ -168,6 +175,7 @@ impl DesktopAppConfig {
             platform: crate::current_platform(),
             proxy_mode: ProxyMode::Auto,
             hostname: None,
+            test_build: crate::IS_TEST_BUILD,
         }
     }
 }
@@ -239,6 +247,7 @@ pub struct AppSnapshot {
     pub codex_found: bool,
     pub claude_found: bool,
     pub autostart_enabled: bool,
+    pub test_build: bool,
     pub notice: Option<String>,
 }
 
@@ -264,6 +273,7 @@ pub struct DesktopApp {
     platform: Platform,
     proxy_mode: ProxyMode,
     hostname: Option<String>,
+    test_build: bool,
     autostart: Arc<dyn Autostart>,
     folder_picker: Arc<dyn FolderPicker>,
     notices: Arc<ActivityNotifier>,
@@ -331,6 +341,7 @@ impl DesktopApp {
             platform: config.platform,
             proxy_mode: config.proxy_mode,
             hostname: config.hostname,
+            test_build: config.test_build,
             autostart: config.autostart,
             folder_picker: config.folder_picker,
             notices,
@@ -590,6 +601,9 @@ impl DesktopApp {
             );
         }
         let (base_url, code) = parse_pairing_input(hub_address, code)?;
+        if self.test_build && !is_local_hub(&base_url) {
+            return Err(TEST_BUILD_PAIRING_REFUSED.to_string());
+        }
         let hostname = self.hostname.clone().unwrap_or_else(system_hostname);
         let manager = PairingManager::new(
             &base_url,
@@ -1011,6 +1025,7 @@ impl DesktopApp {
             codex_found,
             claude_found,
             autostart_enabled,
+            test_build: self.test_build,
             notice: None,
         }
     }
@@ -1201,6 +1216,13 @@ fn parse_pairing_input(hub_address: &str, code: &str) -> Result<(String, String)
         return Err("Enter the 12-character pairing code from the tinybots web app.".to_string());
     }
     Ok((base_url, normalized))
+}
+
+fn is_local_hub(base_url: &str) -> bool {
+    url::Url::parse(base_url)
+        .ok()
+        .and_then(|url| url.host_str().map(is_loopback_host))
+        .unwrap_or(false)
 }
 
 fn friendly_pairing_error(err: PairingError, hub_address: &str) -> String {
