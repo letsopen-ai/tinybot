@@ -7,6 +7,7 @@ import { getBotTheme, onAccentForTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { botStatus, MachineStatus } from "./BotBits";
 import { ChromeIcon, DeckIcon } from "./Art";
+import { BotActor, hasBotActor } from "./BotActor";
 import { Icon } from "./Icon";
 import { BOT_TILE, botArt } from "./MobileBotStrip";
 
@@ -55,9 +56,19 @@ export function DeckScreen() {
           <span>{bot.name}’s Deck</span>
         </div>
         <div className="deckHeroBody">
-          <span className="deckArt">
-            <img className={art.cutout ? "deckCutout" : undefined} src={art.src} alt="" />
-          </span>
+          {hasBotActor(bot.theme, 132) ? (
+            <span className="deckArt deckArtActor">
+              <BotActor
+                botId={bot.theme}
+                mode={bot.run && !bot.run.paused ? "working" : "idle"}
+                size={132}
+              />
+            </span>
+          ) : (
+            <span className="deckArt">
+              <img className={art.cutout ? "deckCutout" : undefined} src={art.src} alt="" />
+            </span>
+          )}
           <span className="deckName">
             <b>{bot.name}</b>
             <small>{bot.role}</small>

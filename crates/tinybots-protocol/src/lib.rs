@@ -197,6 +197,10 @@ pub enum UpdateUnsupportedReason {
     UnsupportedPlatform,
 }
 
+/// Request header on the node's WebSocket upgrade listing the extras it accepts.
+pub const NODE_CAPS_HEADER: &str = "x-tinybots-node-caps";
+pub const NODE_CAPS: &str = "bot-avatar";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Frame {
@@ -232,6 +236,9 @@ pub enum Frame {
         bot: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bot_name: Option<String>,
+        /// Character id. Only sent to nodes that advertise `bot-avatar`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bot_avatar: Option<String>,
         origin: Origin,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         deadline_ms: Option<u64>,

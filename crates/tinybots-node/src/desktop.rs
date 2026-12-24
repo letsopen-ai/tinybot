@@ -19,6 +19,7 @@ use tinybots_protocol::Platform;
 use crate::NODE_VERSION;
 use crate::audit::AuditLog;
 use crate::autostart::{Autostart, system_autostart};
+use crate::client::BotPresence;
 use crate::client::NodeMetrics;
 use crate::clock::{Clock, SystemClock};
 use crate::executor::ToolExecutor;
@@ -827,6 +828,18 @@ impl DesktopApp {
         tokio::task::spawn_blocking(move || picker.pick_folder())
             .await
             .map_err(|err| format!("Folder picker failed: {err}"))?
+    }
+
+    /// Who is using this computer now or a moment ago, for the window's
+    /// character. Cheap enough to poll faster than the full snapshot.
+    pub fn bot_presence(&self) -> Vec<BotPresence> {
+        if self.paused.load(Ordering::SeqCst) {
+            return Vec::new();
+        }
+        self.current_metrics()
+            .filter(|metrics| metrics.connected.load(Ordering::SeqCst))
+            .map(|metrics| metrics.bot_presence())
+            .unwrap_or_default()
     }
 
     pub fn recent_activity(&self) -> Result<Vec<ActivityItem>, String> {

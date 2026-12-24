@@ -687,6 +687,7 @@ fn call_frame_named(
         id: id.to_string(),
         bot: bot.to_string(),
         bot_name: bot_name.map(str::to_string),
+        bot_avatar: None,
         origin: Origin::Chat,
         deadline_ms: None,
         mcp: dummy_call_request(tool, map),

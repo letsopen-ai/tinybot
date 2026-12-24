@@ -1,14 +1,17 @@
 // The tinybots desktop window. Plain DOM: no framework and no build step.
 // Every user or bot supplied string is written with textContent, never HTML.
 
+import { DEFAULT_BOT_ID, buildBotActor } from "./bot-actor.js";
 import { createIcon } from "./icons.js";
 import {
+  IDLE_SCENE,
   LOCAL_AGENTS,
   TILE_KEYS,
   activityBotLine,
   activityIcon,
   activityRowTitle,
   activityView,
+  actorScene,
   canStartWindowDrag,
   denyList,
   localDayKey,
@@ -22,6 +25,7 @@ import {
 } from "./state.js";
 
 const POLL_MS = 2000;
+const PRESENCE_MS = 700;
 const STATUS_MS = 5000;
 const TOP_BAND_PX = 40;
 
@@ -74,6 +78,11 @@ export function createApp(options = {}) {
   let polling = false;
   let statusTimer = null;
   let pollTimer = null;
+  let presenceTimer = null;
+  let presencePolling = false;
+  let scene = IDLE_SCENE;
+  let actorSignature = "";
+  let focused = true;
   let noticesLoaded = false;
   let showAllFolders = false;
   let fdaOpenedSettings = false;
@@ -305,6 +314,7 @@ export function createApp(options = {}) {
     const target = lastTile;
     currentView = "main";
     showViews();
+    renderActor();
     renderMain();
     if (target && target !== "settings") {
       const tile = $(`tile-${target}`);
@@ -424,6 +434,43 @@ export function createApp(options = {}) {
     applyState(updated);
   }
 
+  // Idle motion rests when the window is in the background. A working bot is
+  // usually watched while another app has focus, so it only rests when hidden.
+  function updateActorPause() {
+    const paused = doc.hidden || (!focused && scene.mode === "idle");
+    $("panelHero").dataset.actorPaused = String(paused);
+  }
+
+  function renderActor() {
+    const working = scene.mode === "working";
+    const botId = working ? scene.avatar || "obsidian" : DEFAULT_BOT_ID;
+    const signature = `${scene.mode}:${botId}:${scene.botId || ""}`;
+    if (signature !== actorSignature) {
+      const actor = buildBotActor(doc, { botId, mode: scene.mode });
+      if (actorSignature) actor.classList.add("pop");
+      actorSignature = signature;
+      $("actorFrame").replaceChildren(actor);
+    }
+    $("actorPill").hidden = !working;
+    setText($("actorPillText"), working ? `Working · ${scene.name}` : "");
+    $("actorPlus").hidden = !(working && scene.extra > 0);
+    setText($("actorPlus"), scene.extra > 0 ? `+${scene.extra}` : "");
+    updateActorPause();
+  }
+
+  async function pollPresence() {
+    if (presencePolling || doc.hidden) return;
+    presencePolling = true;
+    try {
+      scene = actorScene(scene, await call("bot_presence"), Date.now());
+      renderActor();
+    } catch (_) {
+      // Retried on the next tick; the character just stays as it is.
+    } finally {
+      presencePolling = false;
+    }
+  }
+
   function renderPanel() {
     const panel = panelState(state, { busy, stopping });
     const permissionKind = panelPermissionKind(panel);
@@ -432,8 +479,8 @@ export function createApp(options = {}) {
     $("panel").dataset.tone = panel.tone;
     setText($("panelHeadline"), panel.headline);
     setText($("panelBody"), panel.body);
-    // The plush hero is drawn for the emerald pane only, so it can never sit on
-    // an apricot or honey warning colour as a hard green rectangle.
+    // The character belongs to the mint pane only, so it never sits beside a
+    // warning that bots cannot use this computer.
     $("panelHero").hidden = panel.tone !== "mint";
 
     const signature = JSON.stringify({ actions: panel.actions, hint, showReopen });
@@ -1620,11 +1667,21 @@ export function createApp(options = {}) {
       void dismissUpdate();
     });
 
+    win.addEventListener("blur", () => {
+      focused = false;
+      updateActorPause();
+    });
     win.addEventListener("focus", () => {
+      focused = true;
+      updateActorPause();
       void refreshPermissionsOnFocus();
     });
     doc.addEventListener("visibilitychange", () => {
-      if (!doc.hidden) void refreshPermissionsOnFocus();
+      updateActorPause();
+      if (!doc.hidden) {
+        void pollPresence();
+        void refreshPermissionsOnFocus();
+      }
     });
   }
 
@@ -1644,11 +1701,15 @@ export function createApp(options = {}) {
     void loadVersion();
     void refreshAll();
     startPolling();
+    void pollPresence();
+    presenceTimer = win.setInterval(() => void pollPresence(), PRESENCE_MS);
   }
 
   function stop() {
     if (pollTimer) clearInterval(pollTimer);
+    if (presenceTimer) clearInterval(presenceTimer);
     if (statusTimer) clearTimeout(statusTimer);
+    presenceTimer = null;
     pollTimer = null;
     statusTimer = null;
   }

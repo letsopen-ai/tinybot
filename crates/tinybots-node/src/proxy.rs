@@ -12,6 +12,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWrite
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{WebSocketStream, client_async_with_config};
 use url::Url;
@@ -606,7 +607,13 @@ pub async fn connect_outbound_ws(
     ws_cfg.max_message_size = Some(8 * 1024 * 1024);
     ws_cfg.max_frame_size = Some(8 * 1024 * 1024);
 
-    let req = ws_url.into_client_request()?;
+    let mut req = ws_url.into_client_request()?;
+    // Sent on the upgrade because neither side tolerates unknown frame fields:
+    // an older Hub simply ignores the header.
+    req.headers_mut().insert(
+        tinybots_protocol::NODE_CAPS_HEADER,
+        HeaderValue::from_static(tinybots_protocol::NODE_CAPS),
+    );
     let (ws_stream, _resp) = client_async_with_config(req, boxed, Some(ws_cfg))
         .await
         .with_context(|| format!("WebSocket upgrade to {ws_url}"))?;
@@ -619,6 +626,8 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
+    use tokio_tungstenite::accept_hdr_async;
+    use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 
     use futures_util::{SinkExt, StreamExt};
     use tokio::net::TcpListener;
@@ -751,7 +760,18 @@ mod tests {
         let wss_port = wss_listener.local_addr().expect("addr").port();
         let wss_task = tokio::spawn(async move {
             let (tcp, _) = wss_listener.accept().await.expect("accept");
-            let mut ws = accept_async(tcp).await.expect("ws");
+            // The Hub reads this header to decide whether to send `bot_avatar`.
+            #[allow(clippy::result_large_err)]
+            let check = |req: &Request, res: Response| {
+                assert_eq!(
+                    req.headers()
+                        .get("x-tinybots-node-caps")
+                        .and_then(|value| value.to_str().ok()),
+                    Some("bot-avatar")
+                );
+                Ok(res)
+            };
+            let mut ws = accept_hdr_async(tcp, check).await.expect("ws");
             if let Some(Ok(Message::Text(text))) = ws.next().await {
                 let _ = ws.send(Message::Text(text)).await;
             }

@@ -6,6 +6,7 @@
     <meta name="color-scheme" content="light dark" />
     <title>tinybots — Your bots. Your machines.</title>
     <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="bot-actor.css" />
     <script type="module" src="main.js"></script>
   </head>
   <body>
@@ -22,14 +23,11 @@
           <p id="panelBody">Getting this Mac ready.</p>
         </div>
         <div id="panelHero" class="panelHero" hidden>
-          <img
-            src="assets/obsidian-hero.webp"
-            width="551"
-            height="623"
-            alt=""
-            aria-hidden="true"
-            decoding="async"
-          />
+          <div class="actorStage"><div id="actorFrame" class="actorFrame"></div></div>
+          <p id="actorPill" class="actorPill" hidden>
+            <span id="actorPillText" class="actorPillText"></span>
+            <span id="actorPlus" class="actorPlus" hidden></span>
+          </p>
         </div>
         <div id="panelActions" class="panelActions"></div>
       </aside>

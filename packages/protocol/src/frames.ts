@@ -57,6 +57,10 @@ export const HUB_TO_NODE_FRAME_TYPES = [
 
 export type HubToNodeFrameType = (typeof HUB_TO_NODE_FRAME_TYPES)[number];
 
+/** Request header on the node's WebSocket upgrade: comma-separated extras it accepts. */
+export const NODE_CAPS_HEADER = "x-tinybots-node-caps";
+export const NODE_CAP_BOT_AVATAR = "bot-avatar";
+
 export const PLATFORMS = ["macos", "windows", "linux"] as const;
 export type Platform = (typeof PLATFORMS)[number];
 export const PlatformSchema = z.enum(PLATFORMS);
@@ -181,6 +185,11 @@ export const CallFrameSchema = z.strictObject({
   id: NonEmptyStringSchema,
   bot: NonEmptyStringSchema,
   bot_name: z.string().optional(),
+  /**
+   * The bot's character id (a theme colour, or "obsidian"). Older apps reject
+   * unknown fields, so the Hub sends it only to a node that asked for it.
+   */
+  bot_avatar: z.string().max(64).optional(),
   origin: OriginSchema,
   deadline_ms: z.number().int().positive().optional(),
   mcp: McpToolsCallRequestSchema,

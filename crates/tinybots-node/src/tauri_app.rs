@@ -14,6 +14,7 @@ use tauri::{AppHandle, Manager, WindowEvent};
 // The functions below stay intentionally tiny: each one reads arguments, calls
 // `DesktopApp`, and returns a fresh snapshot for the settings window.
 use crate::autostart::HIDDEN_FLAG;
+use crate::client::BotPresence;
 use crate::desktop::{AboutInfo, ActivityItem, AppPaths, AppSnapshot, DesktopApp};
 use crate::permissions::settings::Settings;
 use crate::remote_update::{Capability, InstallFailure, Outcome, Timing, run_update};
@@ -459,6 +460,11 @@ fn recent_activity(
     day_starts: Vec<u64>,
 ) -> Result<Vec<ActivityItem>, String> {
     state.core.recent_activity_with_day_starts(&day_starts)
+}
+
+#[tauri::command]
+fn bot_presence(state: tauri::State<'_, AppState>) -> Vec<BotPresence> {
+    state.core.bot_presence()
 }
 
 #[tauri::command]
@@ -947,6 +953,7 @@ pub fn run() {
             set_autostart,
             pick_folder,
             recent_activity,
+            bot_presence,
             get_version,
             get_about,
             get_update_state,

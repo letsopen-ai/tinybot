@@ -12,6 +12,8 @@ import {
   type HubFeaturesFrame,
   type UpdateFrame,
   type MachineCallInput,
+  NODE_CAP_BOT_AVATAR,
+  NODE_CAPS_HEADER,
   type MachineCallResult,
   type MachineCancelResult,
   type MachineDispatchResult,
@@ -143,6 +145,8 @@ interface NodeWsAttachment {
   nonce?: string;
   platform?: Platform;
   nodeVersion?: string;
+  /** The node accepts `bot_avatar` on `call`. */
+  botAvatar?: boolean;
 }
 
 interface AppWsAttachment {
@@ -530,8 +534,10 @@ export class HubDO extends DurableObject<Env> {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
       this.ctx.acceptWebSocket(server, ["node"]);
+      const caps = request.headers.get(NODE_CAPS_HEADER)?.split(",") ?? [];
       this.setAttachment(server, {
         stage: "awaiting_hello",
+        ...(caps.some((cap) => cap.trim() === NODE_CAP_BOT_AVATAR) ? { botAvatar: true } : {}),
         connectionId: crypto.randomUUID(),
         connectedAt: now,
         lastHeartbeatAt: now,
@@ -2805,13 +2811,21 @@ export class HubDO extends DurableObject<Env> {
     const deadlineMs = input.deadlineMs !== undefined ? Math.floor(input.deadlineMs) : undefined;
     const deadlineAt =
       deadlineMs !== undefined ? now + deadlineMs + this.machineDeadlineGraceMs : null;
-    const botName = this.store.getBot(botId)?.name;
+    const bot = this.store.getBot(botId);
+    const botName = bot?.name;
+    const botAvatar =
+      bot && socket.att.botAvatar
+        ? bot.avatar === "obsidian"
+          ? "obsidian"
+          : bot.themeColor
+        : undefined;
     const callFrame: CallFrame = {
       t: "call",
       m: machineId,
       id: callId,
       bot: botId,
       ...(botName !== undefined ? { bot_name: botName } : {}),
+      ...(botAvatar !== undefined ? { bot_avatar: botAvatar } : {}),
       origin,
       ...(deadlineMs !== undefined ? { deadline_ms: deadlineMs } : {}),
       mcp: {
@@ -3490,6 +3504,7 @@ export class HubDO extends DurableObject<Env> {
         lastHeartbeatAt: now,
         machineId: machine.id,
         hubId: att.hubId,
+        ...(att.botAvatar ? { botAvatar: true } : {}),
       });
       const nodeVersion = att.nodeVersion ?? current.nodeVersion;
       this.store.updateMachineRuntime(machine.id, {

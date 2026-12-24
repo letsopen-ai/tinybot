@@ -1281,6 +1281,22 @@ header {
   line-height: 1.6;
   text-wrap: pretty;
 }
+/* Animated character (ui/bot-actor.css draws it). */
+.botActorHost {
+  display: block;
+  flex: none;
+}
+.botActorHost .botActor {
+  width: 100%;
+}
+.emptyThreadActor {
+  margin: 0 auto;
+}
+.stateMascotActor {
+  border-radius: 20px;
+  background: var(--paper);
+}
+
 .heroPortrait {
   display: block;
   flex: none;
@@ -6185,6 +6201,9 @@ html:where([data-scheme="dark"]),
   background: var(--deck-tile);
   box-shadow: inset 0 0 0 3px var(--on-accent);
   overflow: hidden;
+}
+.deckArt.deckArtActor {
+  background: var(--paper);
 }
 .deckArt img {
   display: block;

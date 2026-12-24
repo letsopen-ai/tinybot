@@ -1,0 +1,151 @@
+/* The animated bot character (see bot-actor.js). Every layer is the same square
+   canvas. Feet only rotate about the heel: nothing ever moves a boot upward. */
+.botActor {
+  position: relative;
+  display: block;
+  flex: none;
+  aspect-ratio: 1;
+  isolation: isolate;
+}
+.botActor .baLayer,
+.botActor .baStill,
+.botActor picture {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.botActor img {
+  object-fit: contain;
+  user-select: none;
+  pointer-events: none;
+}
+.botActor .baStill {
+  border-radius: 26%;
+  object-fit: cover;
+}
+
+/* Soft floor shadows: a blurred solid ellipse, never a gradient. */
+.botActor .baShadow {
+  position: absolute;
+  height: 5.6%;
+  border-radius: 50%;
+  background: #000000;
+  opacity: 0.26;
+  filter: blur(5px);
+}
+.botActor .baShadowLeft {
+  left: calc(var(--ba-left-x) - 17.3%);
+  top: calc(var(--ba-left-y) - 1.9%);
+  width: 22%;
+  transform-origin: 80% 50%;
+  animation: baShadowLeft 11.4s ease-in-out infinite;
+}
+.botActor .baShadowRight {
+  left: calc(var(--ba-right-x) - 4.3%);
+  top: calc(var(--ba-right-y) - 1.9%);
+  width: 22%;
+  transform-origin: 20% 50%;
+  animation: baShadowRight 7.8s cubic-bezier(0.32, 0.05, 0.28, 1) infinite;
+}
+.botActor .baShadowSeat {
+  left: 22%;
+  top: calc(var(--ba-sole) - 3.4%);
+  width: 56%;
+  height: 6.5%;
+}
+
+/* Idle: two boots that fidget on their own periods, and an upper body that
+   breathes, shifts its weight, blinks and glances. */
+.botActor .baBootLeft {
+  transform-origin: var(--ba-left-x) var(--ba-left-y);
+  animation: baBootLeft 11.4s ease-in-out infinite;
+}
+.botActor .baBootRight {
+  transform-origin: var(--ba-right-x) var(--ba-right-y);
+  animation: baBootRight 7.8s cubic-bezier(0.32, 0.05, 0.28, 1) infinite;
+}
+.botActor .baSway {
+  transform-origin: 50% var(--ba-ankle);
+  animation: baSway 7.1s ease-in-out infinite;
+}
+.botActor .baBreath {
+  transform-origin: 50% var(--ba-ankle);
+  animation: baBreath 3.9s ease-in-out infinite;
+}
+.botActor .baGlance {
+  opacity: 0;
+  animation: baGlance 9.4s steps(1, end) infinite;
+}
+.botActor .baBlink {
+  opacity: 0;
+  animation: baBlink 4.8s steps(1, end) infinite;
+}
+
+/* Working: seated, breathing about the soles. */
+.botActor .baWork {
+  transform-origin: 50% var(--ba-sole);
+  animation: baWork 2.2s ease-in-out infinite;
+}
+
+/* Rests in the neutral pose while nobody is looking, never mid-blink. */
+[data-actor-paused="true"] .botActor * {
+  animation: none !important;
+}
+
+@keyframes baBootRight {
+  0%, 66%, 100% { transform: rotate(0deg); }
+  71% { transform: rotate(-6.2deg); }
+  76%, 80% { transform: rotate(0deg); }
+  85% { transform: rotate(-4.8deg); }
+  90% { transform: rotate(0deg); }
+}
+@keyframes baShadowRight {
+  0%, 66%, 100% { opacity: 0.26; transform: scaleX(1); }
+  71% { opacity: 0.18; transform: scaleX(0.92); }
+  76%, 80% { opacity: 0.26; transform: scaleX(1); }
+  85% { opacity: 0.2; transform: scaleX(0.94); }
+  90% { opacity: 0.26; transform: scaleX(1); }
+}
+@keyframes baBootLeft {
+  0%, 74%, 100% { transform: rotate(0deg); }
+  82% { transform: rotate(4.2deg); }
+  87% { transform: rotate(4deg); }
+  94% { transform: rotate(0deg); }
+}
+@keyframes baShadowLeft {
+  0%, 74%, 100% { opacity: 0.26; transform: scaleX(1); }
+  82%, 87% { opacity: 0.2; transform: scaleX(0.94); }
+  94% { opacity: 0.26; transform: scaleX(1); }
+}
+@keyframes baBreath {
+  0% { transform: scale(1, 1); }
+  36% { transform: scale(1.012, 1.028); }
+  46% { transform: scale(1.013, 1.03); }
+  88%, 100% { transform: scale(1, 1); }
+}
+@keyframes baSway {
+  0%, 100% { transform: skewX(0deg); }
+  30% { transform: skewX(0.95deg); }
+  68% { transform: skewX(-0.95deg); }
+}
+@keyframes baBlink {
+  0%, 60%, 64%, 90%, 93%, 100% { opacity: 0; }
+  61%, 63%, 91%, 92.5% { opacity: 1; }
+}
+@keyframes baGlance {
+  0%, 40%, 62%, 100% { opacity: 0; }
+  41%, 61% { opacity: 1; }
+}
+@keyframes baWork {
+  0%, 100% { transform: scale(1, 1); }
+  40% { transform: scale(0.994, 1.016); }
+  72% { transform: scale(1.006, 0.994); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .botActor * {
+    animation: none !important;
+  }
+}
