@@ -21,7 +21,8 @@ permissions:
 jobs:
   package:
     name: Build and self-check tinybots.app (Apple silicon)
-    runs-on: macos-15
+    # Floating label: currently arm64 macOS 26, and moves with GitHub's images.
+    runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
