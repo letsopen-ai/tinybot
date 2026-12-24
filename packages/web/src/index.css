@@ -6544,6 +6544,11 @@ header .botText {
 .machineUpdate {
   margin-top: 9px;
 }
+.machineUpdate b svg {
+  display: inline-block;
+  margin-right: 5px;
+  vertical-align: -2px;
+}
 .machineUpdate p {
   margin: 4px 0 0;
 }

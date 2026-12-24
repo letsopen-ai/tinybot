@@ -11,7 +11,10 @@ use tauri::AppHandle;
 use tauri_plugin_updater::{Error as UpdaterError, Update, UpdaterExt};
 use tinybots_protocol::UpdatePhase;
 
-use crate::remote_update::{LocalUpdate, UpdateBackend};
+use crate::remote_update::{
+    DOWNLOAD_IDLE_LIMIT, InstallFailure, LocalUpdate, STALLED_MESSAGE, UpdateBackend,
+    unless_stalled,
+};
 
 pub type OnBeforeExit = std::sync::Arc<dyn Fn() + Send + Sync>;
 
@@ -102,6 +105,22 @@ impl UpdateState {
 }
 
 pub const UNSUPPORTED_MESSAGE: &str = "In-app updates are available for the Linux AppImage only. Update a .deb install with your package manager or install the latest release from GitHub.";
+
+/// What the caller of [`UpdateController::install`] must do next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AfterInstall {
+    /// This call installed nothing.
+    Stay,
+    Restart,
+    /// The install failed after the node was shut down.
+    Relaunch(InstallFailure),
+}
+
+#[derive(Debug)]
+pub struct InstallOutcome {
+    pub view: UpdateView,
+    pub next: AfterInstall,
+}
 
 /// What the window renders. `status` is a stable snake_case phase name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -226,6 +245,8 @@ pub struct UpdateController {
     downloaded: StdMutex<Option<(Update, Vec<u8>)>>,
     deferred_version: StdMutex<Option<String>>,
     installing: AtomicBool,
+    /// The updater ran the before-exit hook, so the node is gone.
+    torn_down: std::sync::Arc<AtomicBool>,
     check_lock: tokio::sync::Mutex<()>,
 }
 
@@ -244,6 +265,7 @@ impl UpdateController {
             downloaded: StdMutex::new(None),
             deferred_version: StdMutex::new(None),
             installing: AtomicBool::new(false),
+            torn_down: Default::default(),
             check_lock: tokio::sync::Mutex::new(()),
         }
     }
@@ -366,7 +388,11 @@ impl UpdateController {
 
         let mut builder = app.updater_builder().timeout(CHECK_TIMEOUT);
         if let Some(hook) = on_before_exit {
-            builder = builder.on_before_exit(move || hook());
+            let torn_down = std::sync::Arc::clone(&self.torn_down);
+            builder = builder.on_before_exit(move || {
+                torn_down.store(true, Ordering::SeqCst);
+                hook();
+            });
         }
         let result = match builder.build() {
             Ok(updater) => updater.check().await,
@@ -416,24 +442,60 @@ impl UpdateController {
 
     /// Download and install the pending update. Signature verification happens
     /// in the updater plugin before any files are replaced.
-    pub async fn install(&self) -> Result<UpdateView, String> {
+    pub async fn install(&self) -> Result<InstallOutcome, String> {
         if !self.supported {
             return Err(UNSUPPORTED_MESSAGE.to_string());
         }
         if self.installing.swap(true, Ordering::SeqCst) {
-            return Ok(self.view());
+            // Join the update already running (the web app may have started
+            // it); whoever holds the slot decides about restarting.
+            return Ok(InstallOutcome {
+                view: self.view(),
+                next: AfterInstall::Stay,
+            });
         }
-        let result = match self.download(&|_| {}).await {
-            Ok(()) => self.apply(),
-            Err(err) => Err(err),
+        let activity = tokio::sync::Notify::new();
+        let tick = |_| activity.notify_one();
+        let download = self.download(&tick);
+        let result = match unless_stalled(DOWNLOAD_IDLE_LIMIT, &activity, download).await {
+            Some(Ok(())) => self.apply(),
+            Some(Err(err)) => Err(err),
+            None => {
+                let version = self.lock_state().available_version.clone();
+                self.set_install_error(version.unwrap_or_default(), STALLED_MESSAGE.to_string());
+                Err(STALLED_MESSAGE.to_string())
+            }
         };
-        match result {
-            Ok(()) => Ok(self.view()),
+        self.finish_install(result)
+    }
+
+    fn finish_install(&self, result: Result<(), String>) -> Result<InstallOutcome, String> {
+        let next = match result {
+            Ok(()) => AfterInstall::Restart,
+            Err(error) if self.torn_down.load(Ordering::SeqCst) => {
+                AfterInstall::Relaunch(InstallFailure {
+                    id: None,
+                    version: self.lock_state().available_version.clone(),
+                    error,
+                })
+            }
             Err(err) => {
                 self.installing.store(false, Ordering::SeqCst);
-                Err(err)
+                return Err(err);
             }
-        }
+        };
+        Ok(InstallOutcome {
+            view: self.view(),
+            next,
+        })
+    }
+
+    /// Show a failure recorded before the app relaunched.
+    pub fn restore_failure(&self, failure: &InstallFailure) {
+        self.set_install_error(
+            failure.version.clone().unwrap_or_default(),
+            failure.error.clone(),
+        );
     }
 
     fn lock_downloaded(&self) -> std::sync::MutexGuard<'_, Option<(Update, Vec<u8>)>> {
@@ -532,6 +594,11 @@ impl UpdateController {
     }
 
     pub fn dismiss(&self) -> UpdateView {
+        // A stale "Later" button must not drop the release another update is
+        // about to download.
+        if self.installing.load(Ordering::SeqCst) {
+            return self.view();
+        }
         if !self.supported {
             let mut state = self.lock_state();
             state.phase = Phase::Unsupported;
@@ -602,6 +669,10 @@ impl UpdateBackend for RemoteBackend {
 
     async fn install(&self) -> Result<(), String> {
         self.controller.apply()
+    }
+
+    fn torn_down(&self) -> bool {
+        self.controller.torn_down.load(Ordering::SeqCst)
     }
 
     fn give_up(&self, error: Option<String>) {
@@ -739,6 +810,51 @@ mod tests {
         assert!(controller.claim_for_web());
 
         assert!(!UpdateController::new("0.2.0", false).claim_for_web());
+    }
+
+    #[tokio::test]
+    async fn a_local_install_during_a_web_update_joins_it_without_restarting() {
+        let controller = UpdateController::new("0.2.0", true);
+        assert!(controller.claim_for_web());
+        controller.set_waiting();
+        let outcome = controller.install().await.expect("joins");
+        assert_eq!(outcome.next, AfterInstall::Stay);
+        assert_eq!(outcome.view.status, "waiting");
+        assert!(!controller.claim_for_web(), "the web update keeps the slot");
+    }
+
+    #[test]
+    fn a_stale_later_button_cannot_drop_a_running_update() {
+        let controller = UpdateController::new("0.2.0", true);
+        controller.set_state(UpdateState::available(
+            "0.2.1".to_string(),
+            None,
+            true,
+            true,
+        ));
+        assert!(controller.claim_for_web());
+        assert_eq!(controller.dismiss().status, "available");
+    }
+
+    #[test]
+    fn a_failure_after_shutting_down_asks_for_a_relaunch() {
+        let controller = UpdateController::new("0.2.0", true);
+        assert!(controller.claim_for_web());
+        controller.torn_down.store(true, Ordering::SeqCst);
+        let outcome = controller
+            .finish_install(Err("The installer was blocked.".to_string()))
+            .expect("relaunch");
+        let AfterInstall::Relaunch(failure) = outcome.next else {
+            panic!("expected a relaunch");
+        };
+
+        let relaunched = UpdateController::new("0.2.0", true);
+        relaunched.restore_failure(&failure);
+        assert_eq!(relaunched.view().status, "error");
+        assert_eq!(
+            relaunched.view().error.as_deref(),
+            Some("The installer was blocked.")
+        );
     }
 
     #[test]

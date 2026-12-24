@@ -250,7 +250,7 @@ on that computer says the update was started from the web app.
 | Waiting for current work | Bot work is running there. The app waits up to 10 minutes, then reports that it is busy and changes nothing. |
 | Downloading, Installing, Restarting | The update is running. New bot work is refused while installing. |
 | Updated | The computer reconnected and reported the new version. |
-| Update failed | The reason is shown with **Retry**. The old version keeps running. |
+| Update failed | The reason is shown with **Retry**, which installs the newest release. The old version keeps running. A download that receives nothing for 2 minutes fails this way. On Windows, if the installer cannot start, tinybots reopens on the old version. |
 
 If the computer does not come back with the new version in time, the web app
 reports a failure; open tinybots on that computer. Pairing, settings and macOS

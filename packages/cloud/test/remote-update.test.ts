@@ -358,6 +358,18 @@ describe("update progress", () => {
     expect((await listed()).update).toMatchObject({ available: true, job: null });
   });
 
+  it("shows the reason a relaunched app reports for a failed install", async () => {
+    const { id, key, node } = await capableNode();
+    const job = await start(id, node);
+    await node.report({ id: job, phase: "installing", version: "0.3.0" });
+    node.socket.close(1000, "relaunch");
+
+    const next = await Node.connect(id, key, "0.2.0");
+    next.info({ id: job, phase: "failed", version: "0.3.0", error: "Blocked." });
+    await next.settle();
+    expect((await listed()).update?.job).toMatchObject({ phase: "failed", error: "Blocked." });
+  });
+
   it("starts one update for two requests and ignores reports for another request", async () => {
     const { id, node } = await capableNode();
     const [first, second] = await Promise.all([requestUpdate(id), requestUpdate(id)]);

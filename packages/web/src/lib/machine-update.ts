@@ -93,7 +93,9 @@ export function machineUpdateSummary(
           ? "Retry when the computer is connected."
           : undefined,
       ...(canRetry ? { action: "retry" as const } : {}),
-      version: target,
+      // A newer release may have come out since the attempt, and the Hub only
+      // starts the newest one.
+      version: update.latestVersion ?? target,
     };
   }
 

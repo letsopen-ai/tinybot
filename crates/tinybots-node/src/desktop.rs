@@ -371,6 +371,11 @@ impl DesktopApp {
         Arc::clone(&self.update_link)
     }
 
+    /// Where a failed install is noted across the relaunch.
+    pub fn update_failure_path(&self) -> PathBuf {
+        self.paths.config_dir.join("update-failure.json")
+    }
+
     /// Tell the person at this computer that the web app started an update.
     pub fn notify_remote_update(&self) {
         self.notifier.notify(&ActivityNotice {

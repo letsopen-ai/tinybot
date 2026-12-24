@@ -63,6 +63,11 @@ describe("computer update states", () => {
     expect(summary({ job: job("updated"), available: false }).text).toBe("Updated to version 0.3.0");
   });
 
+  it("retries with the newest release, not the one that failed", () => {
+    const failed = summary({ latestVersion: "0.3.1", job: job("failed") });
+    expect(failed).toMatchObject({ action: "retry", version: "0.3.1" });
+  });
+
   it("says nothing without a version or a Hub that knows updates", () => {
     expect(machineUpdateSummary({ version: null, online: true, update: update() })).toBeNull();
     expect(machineUpdateSummary({ version: "0.2.0", online: true })).toBeNull();

@@ -10,14 +10,21 @@
 //! long as the app, across node reconnects and restarts.
 
 use std::future::Future;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use tinybots_protocol::{UpdateJob, UpdatePhase, UpdateUnsupportedReason};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 
 pub const BUSY_MESSAGE: &str =
     "This computer stayed busy with bot work. Try again when the work is done.";
+pub const STALLED_MESSAGE: &str =
+    "The update download stopped making progress. Check the internet connection and try again.";
+/// Longest a download may go without receiving anything. The updater sets no
+/// limit of its own, so a connection that stays open but silent would hang.
+pub const DOWNLOAD_IDLE_LIMIT: Duration = Duration::from_secs(2 * 60);
 pub const INSTALLING_REFUSAL: &str = "tinybots is installing an update on this computer; the call was not run. Try again in a few minutes.";
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -222,6 +229,32 @@ impl UpdateLink {
         }
     }
 
+    /// The failure of a web-started install, as the Hub should hear it.
+    pub fn failure(&self) -> Option<InstallFailure> {
+        let job = self.report().job?;
+        Some(InstallFailure {
+            id: Some(job.id),
+            version: job.version,
+            error: job.error?,
+        })
+    }
+
+    /// Report a failure recorded before the app relaunched.
+    pub fn restore(&self, failure: &InstallFailure) {
+        let Some(id) = failure.id.clone() else {
+            return;
+        };
+        self.report.send_modify(|report| {
+            report.job = Some(UpdateJob {
+                id,
+                phase: UpdatePhase::Failed,
+                version: failure.version.clone(),
+                progress: None,
+                error: Some(failure.error.clone()),
+            });
+        });
+    }
+
     fn update_job(&self, change: impl FnOnce(&mut UpdateJob)) {
         self.report.send_if_modified(|report| {
             let Some(job) = &mut report.job else {
@@ -264,6 +297,51 @@ impl UpdateLink {
     }
 }
 
+/// Run `work`, dropping it (which cancels its request) once `activity` has
+/// been quiet for `idle`. `None` means it stalled.
+pub async fn unless_stalled<T>(
+    idle: Duration,
+    activity: &Notify,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            done = &mut work => return Some(done),
+            () = activity.notified() => {}
+            () = tokio::time::sleep(idle) => return None,
+        }
+    }
+}
+
+/// An install that failed after the app had already shut its node down. It is
+/// written to disk so the relaunched app can say what happened.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallFailure {
+    /// The web request, when the web app started this update.
+    pub id: Option<String>,
+    pub version: Option<String>,
+    pub error: String,
+}
+
+impl InstallFailure {
+    pub fn save(&self, path: &Path) {
+        let written = serde_json::to_vec(self)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| std::fs::write(path, bytes));
+        if let Err(err) = written {
+            eprintln!("tinybots could not record the failed update: {err}");
+        }
+    }
+
+    /// Read and remove the record, so it is reported once.
+    pub fn take(path: &Path) -> Option<Self> {
+        let bytes = std::fs::read(path).ok()?;
+        let _ = std::fs::remove_file(path);
+        serde_json::from_slice(&bytes).ok()
+    }
+}
+
 /// An update the person at the computer started, seen while a web request waits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LocalUpdate {
@@ -286,6 +364,9 @@ pub trait UpdateBackend: Send + Sync {
     ) -> impl Future<Output = Result<(), String>> + Send;
     fn waiting(&self);
     fn install(&self) -> impl Future<Output = Result<(), String>> + Send;
+    /// A failed install had already shut the node down, so only a relaunch
+    /// brings this computer back (the Windows installer launch).
+    fn torn_down(&self) -> bool;
     /// Release the slot without restarting. `error` is shown on this computer.
     fn give_up(&self, error: Option<String>);
 }
@@ -299,6 +380,8 @@ pub struct Timing {
     pub poll: Duration,
     /// Time for a status frame to leave before the app may exit.
     pub flush: Duration,
+    /// Longest a download may receive nothing.
+    pub download_idle: Duration,
 }
 
 impl Default for Timing {
@@ -308,6 +391,7 @@ impl Default for Timing {
             quiet: Duration::from_secs(20),
             poll: Duration::from_millis(500),
             flush: Duration::from_millis(1000),
+            download_idle: DOWNLOAD_IDLE_LIMIT,
         }
     }
 }
@@ -316,6 +400,9 @@ impl Default for Timing {
 pub enum Outcome {
     /// The new version is installed; the caller restarts the app.
     Restart,
+    /// The install failed and took the node down; the caller records the
+    /// failure and relaunches the running version.
+    Relaunch,
     /// Nothing changed; the running version stays.
     Stayed,
 }
@@ -382,11 +469,16 @@ pub async fn run_update(
     link.set_version(&version);
 
     link.set_phase(UpdatePhase::Downloading, Some(0));
-    if let Err(error) = backend
-        .download(&|percent| link.set_progress(percent))
-        .await
-    {
-        return fail(error);
+    let activity = Notify::new();
+    let progress = |percent| {
+        activity.notify_one();
+        link.set_progress(percent);
+    };
+    let download = backend.download(&progress);
+    match unless_stalled(timing.download_idle, &activity, download).await {
+        Some(Ok(())) => {}
+        Some(Err(error)) => return fail(error),
+        None => return fail(STALLED_MESSAGE.to_string()),
     }
 
     let started = Instant::now();
@@ -405,6 +497,11 @@ pub async fn run_update(
     link.set_phase(UpdatePhase::Installing, None);
     tokio::time::sleep(timing.flush).await;
     if let Err(error) = backend.install().await {
+        if backend.torn_down() {
+            closed.keep_closed();
+            link.fail(&error);
+            return Outcome::Relaunch;
+        }
         drop(closed);
         return fail(error);
     }
@@ -427,6 +524,9 @@ mod tests {
         check_error: Option<&'static str>,
         download_error: Option<&'static str>,
         install_error: Option<&'static str>,
+        torn_down: bool,
+        /// Downloads that start and then receive nothing.
+        stall_once: AtomicBool,
         events: Mutex<Vec<String>>,
     }
 
@@ -469,6 +569,9 @@ mod tests {
         async fn download(&self, progress: &(dyn Fn(u8) + Send + Sync)) -> Result<(), String> {
             self.log("download");
             progress(42);
+            if self.stall_once.swap(false, Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
             result(self.download_error)
         }
         fn waiting(&self) {
@@ -477,6 +580,9 @@ mod tests {
         async fn install(&self) -> Result<(), String> {
             self.log("install");
             result(self.install_error)
+        }
+        fn torn_down(&self) -> bool {
+            self.torn_down
         }
         fn give_up(&self, _error: Option<String>) {
             self.log("give_up");
@@ -488,6 +594,7 @@ mod tests {
         quiet: Duration::ZERO,
         poll: Duration::from_millis(5),
         flush: Duration::ZERO,
+        download_idle: Duration::from_millis(40),
     };
 
     fn link() -> Arc<UpdateLink> {
@@ -541,6 +648,65 @@ mod tests {
             assert!(fake.events().contains(&"give_up".to_string()));
             assert!(link.gate.enter().is_some());
         }
+    }
+
+    #[tokio::test]
+    async fn a_stalled_download_fails_and_a_retry_starts_again() {
+        let link = link();
+        let mut requests = link.take_requests().unwrap();
+        let fake = Fake {
+            stall_once: true.into(),
+            ..Fake::found("0.3.0")
+        };
+        let outcome = tokio::time::timeout(Duration::from_secs(5), run(&link, &fake, "0.3.0"))
+            .await
+            .expect("the download must not hang");
+        assert_eq!(outcome, Outcome::Stayed);
+        assert_eq!(job(&link).error.as_deref(), Some(STALLED_MESSAGE));
+        assert!(link.gate.enter().is_some(), "bot work is accepted");
+        requests.try_recv().expect("the first attempt");
+        link.request("upd_2".into(), Some("0.3.0".into()));
+        assert!(requests.try_recv().is_ok(), "a retry is a fresh attempt");
+    }
+
+    #[tokio::test]
+    async fn a_download_that_keeps_arriving_is_not_cut_off() {
+        let activity = Notify::new();
+        let slow = async {
+            for _ in 0..5 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                activity.notify_one();
+            }
+        };
+        assert_eq!(
+            unless_stalled(Duration::from_millis(60), &activity, slow).await,
+            Some(())
+        );
+    }
+
+    #[tokio::test]
+    async fn an_install_that_took_the_node_down_relaunches_and_reports_why() {
+        let link = link();
+        let fake = Fake {
+            install_error: Some("The installer was blocked."),
+            torn_down: true,
+            ..Fake::found("0.3.0")
+        };
+        assert_eq!(run(&link, &fake, "0.3.0").await, Outcome::Relaunch);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("failure.json");
+        link.failure().expect("a failure to record").save(&path);
+        let relaunched = UpdateLink::default();
+        relaunched.restore(&InstallFailure::take(&path).expect("recorded"));
+        let restored = job(&relaunched);
+        assert_eq!(restored.id, "upd_1");
+        assert_eq!(restored.phase, UpdatePhase::Failed);
+        assert_eq!(
+            restored.error.as_deref(),
+            Some("The installer was blocked.")
+        );
+        assert_eq!(InstallFailure::take(&path), None, "reported once");
     }
 
     #[tokio::test]

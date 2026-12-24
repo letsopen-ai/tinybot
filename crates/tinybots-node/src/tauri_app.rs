@@ -16,10 +16,12 @@ use tauri::{AppHandle, Manager, WindowEvent};
 use crate::autostart::HIDDEN_FLAG;
 use crate::desktop::{AboutInfo, ActivityItem, AppPaths, AppSnapshot, DesktopApp};
 use crate::permissions::settings::Settings;
-use crate::remote_update::{Capability, Outcome, Timing, run_update};
+use crate::remote_update::{Capability, InstallFailure, Outcome, Timing, run_update};
 use crate::single_instance::SingleInstance;
 use crate::tray::{TrayModel, tray_icon_rgba};
-use crate::update::{OnBeforeExit, RemoteBackend, UpdateController, UpdateView};
+use crate::update::{
+    AfterInstall, InstallOutcome, OnBeforeExit, RemoteBackend, UpdateController, UpdateView,
+};
 
 pub struct AppState {
     pub core: Arc<DesktopApp>,
@@ -331,7 +333,12 @@ async fn install_update(
     state: tauri::State<'_, AppState>,
 ) -> Result<UpdateView, String> {
     let updates = Arc::clone(&state.updates);
-    let view = updates.install().await?;
+    let InstallOutcome { view, next } = updates.install().await?;
+    match next {
+        AfterInstall::Stay => return Ok(view),
+        AfterInstall::Restart => {}
+        AfterInstall::Relaunch(failure) => failure.save(&state.core.update_failure_path()),
+    }
     let core = Arc::clone(&state.core);
     let quitting = Arc::clone(&state.quitting);
     let instance = Arc::clone(&state.instance);
@@ -856,6 +863,13 @@ pub fn run() {
             // Updates started from the web app. Only the built-in feed and key
             // are used; the request carries nothing else.
             let link = setup_core.update_link();
+            // Restore before the capability is set, so the first report to the
+            // Hub already carries the failure.
+            if let Some(failure) = InstallFailure::take(&setup_core.update_failure_path()) {
+                link.restore(&failure);
+                setup_updates.restore_failure(&failure);
+                show_settings_window(app.handle());
+            }
             link.set_capability(Capability::system(crate::update::in_app_updates_supported()));
             if let Some(mut requests) = link.take_requests() {
                 let backend = RemoteBackend {
@@ -880,7 +894,12 @@ pub fn run() {
                             .app
                             .run_on_main_thread(move || show_settings_window(&handle));
                         let outcome = run_update(&link, &backend, request, Timing::default()).await;
-                        if outcome == Outcome::Restart {
+                        if outcome == Outcome::Relaunch
+                            && let Some(failure) = link.failure()
+                        {
+                            failure.save(&remote_core.update_failure_path());
+                        }
+                        if outcome != Outcome::Stayed {
                             prepare_for_update_restart(
                                 &remote_core,
                                 &remote_quitting,
