@@ -1,4 +1,4 @@
-import { env, runInDurableObject } from "cloudflare:test";
+import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type {
   ApiAppEvent,
@@ -21,7 +21,11 @@ interface BotRpc {
   setHoldTool(runId: string | null, hold: boolean): Promise<void>;
   releaseHeldTool(runId: string): Promise<void>;
   setAppWatchDelayForTests(ms: number | null): void;
+  setAppWatch(enabled: boolean): Promise<void>;
   failAppWatchForTests(fail: boolean): void;
+  failAppWatchTimesForTests(count: number): void;
+  failHubPublishForTests(count: number): void;
+  setHubRetryDelayForTests(ms: number | null): void;
   sendMessage(input: {
     botId: string;
     sessionId: string;
@@ -378,6 +382,14 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const stream of openStreams.splice(0)) stream.close();
   await new Promise((resolve) => setTimeout(resolve, 25));
+  await runInDurableObject(hubStub(), (instance) => {
+    const hub = instance as unknown as {
+      setAppRetryDelayForTests(ms: number | null): void;
+      setAppWatchRpcDelayForTests(ms: number | null): void;
+    };
+    hub.setAppRetryDelayForTests(null);
+    hub.setAppWatchRpcDelayForTests(null);
+  });
 });
 
 describe("single app event stream", () => {
@@ -773,7 +785,7 @@ describe("single app event stream", () => {
     const slow = await setupBot("slow");
     const normal = await setupBot("normal", "Normal reply.");
     await runInDurableObject(rawBotStub(failing.botId) as never, async (bot) => {
-      (bot as unknown as BotDO).failAppWatchForTests(true);
+      (bot as unknown as BotDO).failAppWatchTimesForTests(1);
     });
     await runInDurableObject(rawBotStub(slow.botId) as never, async (bot) => {
       (bot as unknown as BotDO).setAppWatchDelayForTests(900);
@@ -864,6 +876,314 @@ describe("single app event stream", () => {
     );
     expect(badOrigin.status).toBe(403);
     expect(await badOrigin.text()).toContain("invalid_origin");
+  });
+
+  it("retries a failed initial catch-up while ready is sent and the bot stays silent", async () => {
+    const bot = await setupBot("retry-once", "Missed reply text.");
+    const sent = await send(bot, "Before stream");
+    expect(sent.accepted).toBe(true);
+    if (!sent.accepted) return;
+    await waitForFinished(bot, sent.run.id);
+
+    await runInDurableObject(rawBotStub(bot.botId) as never, async (instance) => {
+      (instance as unknown as BotDO).failAppWatchTimesForTests(1);
+    });
+    const hub = hubStub() as unknown as {
+      setAppRetryDelayForTests(ms: number | null): void;
+    };
+    await hub.setAppRetryDelayForTests(25);
+
+    const stream = await openAppStream({ [bot.botId]: 0 });
+    await stream.waitReady();
+    // No further bot event arrives; the scheduled retry must deliver the
+    // events missed by the failed initial catch-up.
+    await waitUntil(async () =>
+      stream
+        .botEvents()
+        .some(
+          (event) =>
+            event.type === "run.finished" &&
+            event.status === "done" &&
+            event.runId === sent.run.id,
+        ),
+    );
+    const events = stream.botEvents().filter((event) => event.botId === bot.botId);
+    expect(events.map((event) => event.seq)).toEqual(
+      [...events.map((event) => event.seq)].sort((a, b) => a - b),
+    );
+    expect(new Set(events.map((event) => event.seq)).size).toBe(events.length);
+    const finished = events.find(
+      (event): event is Extract<ApiEvent, { type: "run.finished" }> =>
+        event.type === "run.finished" && event.runId === sent.run.id,
+    )!;
+    expect(finished.text).toBe("Missed reply text.");
+    const assistant = events.find(
+      (event): event is Extract<ApiEvent, { type: "session.message" }> =>
+        event.type === "session.message" && event.message.role === "assistant",
+    );
+    expect(assistant?.message.text).toBe("Missed reply text.");
+  });
+
+  it("recovers a gap that arrives inside the old throttle window with no further event", async () => {
+    const bot = await setupBot("gap-throttle", "First reply.");
+    const first = await send(bot, "First");
+    expect(first.accepted).toBe(true);
+    if (!first.accepted) return;
+    await waitForFinished(bot, first.run.id);
+
+    const stream = await openAppStream({ [bot.botId]: 0 });
+    await stream.waitReady();
+    await waitUntil(async () =>
+      stream.botEvents().some((event) => event.type === "run.finished"),
+    );
+
+    // Persist a second reply without pushing it, then deliver only its last
+    // event so the Hub sees a gap within 1 s of the initial catch-up. No
+    // further event is emitted after this push.
+    await runInDurableObject(rawBotStub(bot.botId) as never, async (instance) => {
+      await (instance as unknown as BotDO).setAppWatch(false);
+    });
+    await scriptBot(bot, [{ kind: "text", text: "Gap reply text." }]);
+    const second = await send(bot, "Second");
+    expect(second.accepted).toBe(true);
+    if (!second.accepted) return;
+    await waitForFinished(bot, second.run.id);
+    const stored = await bot.stub.listEvents(bot.botId, 0);
+    const last = stored.at(-1)!;
+    expect(last.type).toBe("run.finished");
+
+    const hub = hubStub() as unknown as {
+      publishBotEvents(input: { botId: string; events: ApiEvent[] }): Promise<void>;
+    };
+    await hub.publishBotEvents({ botId: bot.botId, events: [last] });
+
+    await waitUntil(async () =>
+      stream.botEvents().some(
+        (event) =>
+          event.type === "run.finished" &&
+          event.status === "done" &&
+          event.runId === second.run.id,
+      ),
+    );
+    const events = stream.botEvents().filter((event) => event.botId === bot.botId);
+    const seqs = events.map((event) => event.seq);
+    expect(new Set(seqs).size).toBe(seqs.length);
+    expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+    const finishes = events.filter(
+      (event): event is Extract<ApiEvent, { type: "run.finished" }> =>
+        event.type === "run.finished" && event.runId === second.run.id,
+    );
+    expect(finishes).toHaveLength(1);
+    expect(finishes[0]!.text).toBe("Gap reply text.");
+    const assistant = events.find(
+      (event): event is Extract<ApiEvent, { type: "session.message" }> =>
+        event.type === "session.message" &&
+        event.message.role === "assistant" &&
+        event.message.text === "Gap reply text.",
+    );
+    expect(assistant).toBeTruthy();
+  });
+
+  async function restartBot(bot: Setup): Promise<void> {
+    try {
+      await runInDurableObject(rawBotStub(bot.botId) as never, (_instance, state) => {
+        state.abort("test_bot_restart");
+      });
+    } catch (error) {
+      expect(String(error)).toContain("test_bot_restart");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    bot.stub = botRpc(bot.botId);
+  }
+
+  async function assertRestartOutboxCase(adopted: boolean): Promise<void> {
+    const bot = await setupBot(adopted ? "outbox-adopted" : "outbox-normal", "First unforwarded.");
+    await runInDurableObject(rawBotStub(bot.botId) as never, async (instance) => {
+      const instanceBot = instance as unknown as BotDO;
+      instanceBot.setHubRetryDelayForTests(20);
+      instanceBot.failHubPublishForTests(1000);
+    });
+    const stream = await openAppStream({ [bot.botId]: 0 });
+    await stream.waitReady();
+    if (adopted) {
+      await runInDurableObject(hubStub() as never, (instance) => {
+        (instance as unknown as { appStates: Map<string, unknown> }).appStates.clear();
+      });
+    }
+
+    const first = await send(bot, "First before restart");
+    expect(first.accepted).toBe(true);
+    if (!first.accepted) return;
+    await waitForFinished(bot, first.run.id);
+
+    await restartBot(bot);
+    await runInDurableObject(rawBotStub(bot.botId) as never, async (instance) => {
+      const instanceBot = instance as unknown as BotDO;
+      instanceBot.failHubPublishForTests(0);
+      instanceBot.setHubRetryDelayForTests(20);
+    });
+    await scriptBot(bot, [{ kind: "text", text: "Second after restart." }]);
+    const second = await send(bot, "Second after restart");
+    expect(second.accepted).toBe(true);
+    if (!second.accepted) return;
+    await waitForFinished(bot, second.run.id);
+
+    await waitUntil(async () =>
+      stream.botEvents().some(
+        (event) =>
+          event.type === "run.finished" &&
+          event.status === "done" &&
+          event.runId === second.run.id,
+      ),
+    );
+    const events = stream.botEvents().filter((event) => event.botId === bot.botId);
+    const seqs = events.map((event) => event.seq);
+    expect(new Set(seqs).size).toBe(seqs.length);
+    expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+    const assistantTexts = events
+      .filter(
+        (event): event is Extract<ApiEvent, { type: "session.message" }> =>
+          event.type === "session.message" && event.message.role === "assistant",
+      )
+      .map((event) => event.message.text);
+    expect(assistantTexts).toEqual(["First unforwarded.", "Second after restart."]);
+    const finishes = events.filter(
+      (event): event is Extract<ApiEvent, { type: "run.finished" }> =>
+        event.type === "run.finished" && event.status === "done",
+    );
+    expect(finishes.map((event) => event.text)).toEqual([
+      "First unforwarded.",
+      "Second after restart.",
+    ]);
+  }
+
+  it("recovers unforwarded rows across a Bot restart before a new event (normal socket)", async () => {
+    await assertRestartOutboxCase(false);
+  });
+
+  it("recovers unforwarded rows across a Bot restart on a post-hibernation adopted socket", async () => {
+    await assertRestartOutboxCase(true);
+  });
+
+  it("retries an outbox that gave up without needing a new event", async () => {
+    const bot = await setupBot("outbox-giveup", "Recovered after give-up.");
+    const stream = await openAppStream({ [bot.botId]: 0 });
+    await stream.waitReady();
+    await runInDurableObject(rawBotStub(bot.botId) as never, async (instance) => {
+      const instanceBot = instance as unknown as BotDO;
+      instanceBot.setHubRetryDelayForTests(1);
+      // Six failures exhaust one flush's in-loop retries; the scheduled
+      // outbox retry must succeed with no further bot event.
+      instanceBot.failHubPublishForTests(6);
+    });
+
+    const sent = await send(bot, "Trigger give-up");
+    expect(sent.accepted).toBe(true);
+    if (!sent.accepted) return;
+    await waitUntil(
+      async () =>
+        stream.botEvents().some(
+          (event) =>
+            event.type === "run.finished" &&
+            event.status === "done" &&
+            event.runId === sent.run.id,
+        ),
+      3000,
+    );
+    const events = stream.botEvents().filter((event) => event.botId === bot.botId);
+    const seqs = events.map((event) => event.seq);
+    expect(new Set(seqs).size).toBe(seqs.length);
+    expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+    const finished = events.find(
+      (event): event is Extract<ApiEvent, { type: "run.finished" }> =>
+        event.type === "run.finished" && event.runId === sent.run.id,
+    )!;
+    expect(finished.text).toBe("Recovered after give-up.");
+    const assistant = events.filter(
+      (event): event is Extract<ApiEvent, { type: "session.message" }> =>
+        event.type === "session.message" && event.message.role === "assistant",
+    );
+    expect(assistant.map((event) => event.message.text)).toEqual(["Recovered after give-up."]);
+  });
+
+  it("re-enables forwarding when a sync races a no-listener disable", async () => {
+    const bot = await setupBot("watch-race", "Race reply.");
+    const before = await openAppStream({ [bot.botId]: 0 });
+    await before.waitReady();
+    before.socket.close();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    const hub = hubStub() as unknown as {
+      setAppWatchRpcDelayForTests(ms: number | null): void;
+      publishBotEvents(input: { botId: string; events: ApiEvent[] }): Promise<void>;
+    };
+    await hub.setAppWatchRpcDelayForTests(30);
+    // No listeners now: this starts the delayed disable reconcile.
+    await hub.publishBotEvents({
+      botId: bot.botId,
+      events: [
+        {
+          seq: 0,
+          botId: bot.botId,
+          at: Date.now(),
+          type: "run.delta",
+          sessionId: bot.sessionId,
+          runId: "ignored",
+          text: "",
+        } as ApiEvent,
+      ],
+    });
+    // Sync a new socket while that disable RPC is in flight.
+    const stream = await openAppStream({ [bot.botId]: 0 });
+    await stream.waitReady();
+    await new Promise((resolve) => setTimeout(resolve, 160));
+
+    const sent = await send(bot, "After race");
+    expect(sent.accepted).toBe(true);
+    if (!sent.accepted) return;
+    await waitUntil(async () =>
+      stream.botEvents().some(
+        (event) =>
+          event.type === "run.finished" &&
+          event.status === "done" &&
+          event.runId === sent.run.id,
+      ),
+    );
+    const finished = stream
+      .botEvents()
+      .find(
+        (event): event is Extract<ApiEvent, { type: "run.finished" }> =>
+          event.type === "run.finished" && event.runId === sent.run.id,
+      );
+    expect(finished?.text).toBe("Race reply.");
+  });
+
+  it("closes an unsynced app socket when the Hub wakes from hibernation", async () => {
+    const raw = hubStub() as unknown as { fetch(request: Request): Promise<Response> };
+    const response = await raw.fetch(
+      new Request("https://hub.test/api/events", {
+        headers: { upgrade: "websocket", "x-tinybot-device-id": "dev_wake" },
+      }),
+    );
+    expect(response.status).toBe(101);
+    const socket = response.webSocket!;
+    socket.accept();
+    const closed = new Promise<{ code: number; reason: string }>((resolve) => {
+      socket.addEventListener("close", (event) => {
+        resolve({ code: event.code, reason: event.reason });
+      });
+    });
+    await evictDurableObject(hubStub() as never);
+    // Waking the Hub (any request) must close the socket whose sync state was
+    // lost; the client then reconnects and syncs again.
+    await hubStub().listBots();
+    const outcome = await Promise.race([
+      closed,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("unsynced app socket stayed open")), 1500),
+      ),
+    ]);
+    expect(outcome).toMatchObject({ code: 1012, reason: "sync_lost" });
   });
 
   it("keeps the deprecated per-bot endpoint working alongside the app stream", async () => {

@@ -877,6 +877,7 @@ export class LiveClient implements LiveTransport {
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let pingTimer: ReturnType<typeof setInterval> | null = null;
     let pongTimer: ReturnType<typeof setTimeout> | null = null;
+    let readyTimer: ReturnType<typeof setTimeout> | null = null;
     let attempt = 0;
     let lastInboundAt = 0;
     let ready = false;
@@ -884,6 +885,7 @@ export class LiveClient implements LiveTransport {
 
     const PING_INTERVAL_MS = 20_000;
     const PONG_TIMEOUT_MS = 10_000;
+    const READY_TIMEOUT_MS = 10_000;
     const MAX_RECONNECT_MS = 15_000;
 
     const resolveUrl = (): string => {
@@ -908,6 +910,10 @@ export class LiveClient implements LiveTransport {
       if (pongTimer !== null) {
         clearTimeout(pongTimer);
         pongTimer = null;
+      }
+      if (readyTimer !== null) {
+        clearTimeout(readyTimer);
+        readyTimer = null;
       }
     };
 
@@ -945,6 +951,32 @@ export class LiveClient implements LiveTransport {
         if (closed || socket !== next || next.readyState !== 1) return;
         if (lastInboundAt < sentAt) forceReconnect();
       }, PONG_TIMEOUT_MS);
+    };
+
+    const armReadyDeadline = (next: WebSocket) => {
+      if (readyTimer !== null) clearTimeout(readyTimer);
+      readyTimer = setTimeout(() => {
+        readyTimer = null;
+        if (closed || socket !== next || ready) return;
+        if (pingTimer !== null) {
+          clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        if (pongTimer !== null) {
+          clearTimeout(pongTimer);
+          pongTimer = null;
+        }
+        socket = null;
+        try {
+          next.close();
+        } catch {
+          // Ignore.
+        }
+        handlers.onStatus("closed");
+        // Timeout is a failed attempt: keep the backoff counter so repeated
+        // "connected but never ready" sockets do not spin at minimum delay.
+        scheduleReconnect();
+      }, READY_TIMEOUT_MS);
     };
 
     const forceReconnect = () => {
@@ -986,6 +1018,7 @@ export class LiveClient implements LiveTransport {
       socket = next;
       ready = false;
       lastInboundAt = Date.now();
+      armReadyDeadline(next);
       next.onopen = () => {
         if (closed || socket !== next) return;
         markAlive();
@@ -1018,6 +1051,10 @@ export class LiveClient implements LiveTransport {
           if (!ready) {
             ready = true;
             attempt = 0;
+            if (readyTimer !== null) {
+              clearTimeout(readyTimer);
+              readyTimer = null;
+            }
             handlers.onStatus("open");
           }
           return;
@@ -1057,6 +1094,10 @@ export class LiveClient implements LiveTransport {
         if (pongTimer !== null) {
           clearTimeout(pongTimer);
           pongTimer = null;
+        }
+        if (readyTimer !== null) {
+          clearTimeout(readyTimer);
+          readyTimer = null;
         }
         handlers.onStatus("closed");
         if (closed) return;

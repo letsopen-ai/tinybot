@@ -499,6 +499,8 @@ export class BotDO extends DurableObject<Env> {
   #approvalReconcileTimer: ReturnType<typeof setTimeout> | null = null;
   #hubFlush: Promise<void> | null = null;
   #hubPendingEvents: ApiEvent[] = [];
+  #hubRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  #hubRetryAttempts = 0;
 
   readonly pi: PiHarness;
   readonly lifecycle: Lifecycle<Env>;
@@ -1620,7 +1622,15 @@ export class BotDO extends DurableObject<Env> {
   async setAppWatch(enabled: boolean): Promise<void> {
     await this.#ensureReady();
     this.#setKv("app_watch", enabled ? "1" : "0");
-    if (enabled) this.#scheduleHubFlush();
+    if (enabled) {
+      this.#scheduleHubFlush();
+      return;
+    }
+    if (this.#hubRetryTimer !== null) {
+      clearTimeout(this.#hubRetryTimer);
+      this.#hubRetryTimer = null;
+    }
+    this.#hubRetryAttempts = 0;
   }
 
   /**
@@ -1630,7 +1640,9 @@ export class BotDO extends DurableObject<Env> {
    */
   async watchEventsAfter(after: number): Promise<ApiEvent[]> {
     await this.#ensureReady();
-    if (this.#getKv("test_app_watch_fail") === "1") {
+    const remainingFailures = Number(this.#getKv("test_app_watch_fail") ?? "0");
+    if (Number.isFinite(remainingFailures) && remainingFailures > 0) {
+      this.#setKv("test_app_watch_fail", String(Math.floor(remainingFailures) - 1));
       throw new Error("forced app watch failure");
     }
     const wasWatching = this.#getKv("app_watch") === "1";
@@ -1658,18 +1670,61 @@ export class BotDO extends DurableObject<Env> {
   }
 
   failAppWatchForTests(fail: boolean): void {
-    if (fail) this.#setKv("test_app_watch_fail", "1");
+    if (fail) this.#setKv("test_app_watch_fail", "999999");
     else this.#deleteKv("test_app_watch_fail");
+  }
+
+  failAppWatchTimesForTests(count: number): void {
+    if (count <= 0) this.#deleteKv("test_app_watch_fail");
+    else this.#setKv("test_app_watch_fail", String(Math.floor(count)));
+  }
+
+  failHubPublishForTests(count: number): void {
+    if (count <= 0) this.#deleteKv("test_hub_publish_fail");
+    else this.#setKv("test_hub_publish_fail", String(Math.floor(count)));
+  }
+
+  setHubRetryDelayForTests(ms: number | null): void {
+    if (ms === null) this.#deleteKv("test_hub_retry_delay_ms");
+    else this.#setKv("test_hub_retry_delay_ms", String(Math.max(1, Math.floor(ms))));
+  }
+
+  #hubRetryDelayMs(): number {
+    const raw = this.#getKv("test_hub_retry_delay_ms");
+    const value = raw ? Number(raw) : NaN;
+    return Number.isFinite(value) && value > 0 ? Math.floor(value) : 200;
+  }
+
+  #scheduleHubRetry(): void {
+    if (this.#hubRetryTimer !== null || this.#getKv("app_watch") !== "1") return;
+    const attempt = this.#hubRetryAttempts;
+    this.#hubRetryAttempts += 1;
+    const base = this.#hubRetryDelayMs();
+    const delay = Math.min(5_000, base * 2 ** Math.min(attempt, 5));
+    this.#hubRetryTimer = setTimeout(() => {
+      this.#hubRetryTimer = null;
+      if (this.#getKv("app_watch") !== "1") return;
+      this.#scheduleHubFlush();
+    }, delay);
   }
 
   #scheduleHubFlush(): void {
     if (this.#hubFlush) return;
     if (this.#getKv("app_watch") !== "1") return;
+    if (this.#hubRetryTimer !== null) {
+      clearTimeout(this.#hubRetryTimer);
+      this.#hubRetryTimer = null;
+    }
     const run = this.#flushHubEvents()
       .catch(() => false)
       .then((drained) => {
         this.#hubFlush = null;
-        if (!drained || this.#getKv("app_watch") !== "1") return;
+        if (!drained) {
+          this.#scheduleHubRetry();
+          return;
+        }
+        this.#hubRetryAttempts = 0;
+        if (this.#getKv("app_watch") !== "1") return;
         const lastSeq = Number(this.#getKv("hub_forward_seq") ?? "0") || 0;
         const row = this.ctx.storage.sql
           .exec<{ seq: number | null }>("SELECT MAX(seq) AS seq FROM bot_events")
@@ -1695,44 +1750,55 @@ export class BotDO extends DurableObject<Env> {
     const hub = this.env.HUB.get(this.env.HUB.idFromName("hub")) as unknown as {
       publishBotEvents(input: { botId: string; events: ApiEvent[] }): Promise<void>;
     };
+    const baseDelay = this.#hubRetryDelayMs();
     let attempts = 0;
     for (;;) {
       if (this.#getKv("app_watch") !== "1") return false;
-      if (this.#hubPendingEvents.length === 0) {
-        // After a restart (or a failed push whose rows still exist) recover
-        // any persisted events after the durable Hub cursor. Live deltas stay
-        // in memory until delivered, so deleting a finished run's delta rows
-        // cannot race the forwarder.
-        const lastSeq = Number(this.#getKv("hub_forward_seq") ?? "0") || 0;
-        const rows = this.ctx.storage.sql
-          .exec<EventRow & { created_at: number }>(
-            "SELECT seq, data_json, created_at FROM bot_events WHERE seq > ? ORDER BY seq ASC LIMIT 200",
-            lastSeq,
-          )
-          .toArray();
-        if (rows.length === 0) return true;
-        for (const row of rows) {
-          const data = JSON.parse(row.data_json) as Record<string, unknown>;
-          this.#hubPendingEvents.push({
-            seq: row.seq,
-            botId: this.botId,
-            at: row.created_at,
-            ...data,
-          } as unknown as ApiEvent);
-        }
+      const lastSeq = Number(this.#getKv("hub_forward_seq") ?? "0") || 0;
+      // Merge persisted rows after the durable cursor with in-memory live
+      // events. A restart recovers unforwarded stored rows before any newly
+      // appended event; a live delta that was deleted at run finish still
+      // travels through the pending list.
+      const bySeq = new Map<number, ApiEvent>();
+      const rows = this.ctx.storage.sql
+        .exec<EventRow & { created_at: number }>(
+          "SELECT seq, data_json, created_at FROM bot_events WHERE seq > ? ORDER BY seq ASC LIMIT 200",
+          lastSeq,
+        )
+        .toArray();
+      for (const row of rows) {
+        const data = JSON.parse(row.data_json) as Record<string, unknown>;
+        bySeq.set(row.seq, {
+          seq: row.seq,
+          botId: this.botId,
+          at: row.created_at,
+          ...data,
+        } as unknown as ApiEvent);
       }
-      const batch = this.#hubPendingEvents.slice(0, 200);
+      for (const event of this.#hubPendingEvents) {
+        if (event.seq > lastSeq) bySeq.set(event.seq, event);
+      }
+      if (bySeq.size === 0) return true;
+      const batch = [...bySeq.values()].sort((a, b) => a.seq - b.seq).slice(0, 200);
       try {
+        const failRemaining = Number(this.#getKv("test_hub_publish_fail") ?? "0");
+        if (Number.isFinite(failRemaining) && failRemaining > 0) {
+          this.#setKv("test_hub_publish_fail", String(Math.floor(failRemaining) - 1));
+          throw new Error("forced hub publish failure");
+        }
         await hub.publishBotEvents({ botId: this.botId, events: batch });
         attempts = 0;
-        this.#hubPendingEvents.splice(0, batch.length);
-        this.#setKv("hub_forward_seq", String(batch[batch.length - 1]!.seq));
+        const lastSent = batch[batch.length - 1]!.seq;
+        this.#hubPendingEvents = this.#hubPendingEvents.filter((event) => event.seq > lastSent);
+        this.#setKv("hub_forward_seq", String(lastSent));
       } catch {
         attempts += 1;
         if (attempts > 5) return false;
         // The run may be active, so a short backoff is cheaper than losing the
         // final event; the next append or catch-up also retries the outbox.
-        await new Promise((resolve) => setTimeout(resolve, Math.min(4000, 200 * 2 ** attempts)));
+        await new Promise((resolve) =>
+          setTimeout(resolve, Math.min(4_000, baseDelay * 2 ** attempts)),
+        );
       }
     }
   }

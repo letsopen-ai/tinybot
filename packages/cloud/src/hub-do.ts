@@ -159,7 +159,9 @@ interface AppSocketState {
   pendingBots: Set<string>;
   pending: Map<string, Map<number, ApiEvent>>;
   catchUps: Set<string>;
-  lastCatchUpAt: Map<string, number>;
+  /** Scheduled retries for failed catch-ups, one per bot on this socket. */
+  retryTimers: Map<string, ReturnType<typeof setTimeout>>;
+  retryAttempts: Map<string, number>;
   /**
    * State rebuilt after Hub hibernation. The bot outbox is ordered and
    * gapless, so events are relayed directly and the client filters repeats.
@@ -223,6 +225,8 @@ export class HubDO extends DurableObject<Env> {
   private readonly runTokens: RunTokenService;
   private testNowOverride: number | null = null;
   private failNextApprovalReads = 0;
+  private appRetryBaseMs = 200;
+  private appWatchRpcDelayMs = 0;
   private machineDeadlineGraceMs = DEADLINE_GRACE_MS;
   private readonly pendingCalls = new Map<string, PendingCall>();
   private readonly appStates = new Map<string, AppSocketState>();
@@ -279,6 +283,9 @@ export class HubDO extends DurableObject<Env> {
     ctx.setWebSocketAutoResponse(
       new WebSocketRequestResponsePair(AUTO_PING_REQUEST, AUTO_PONG_RESPONSE),
     );
+    // Hibernation preserves accepted sockets and attachments, not sync state.
+    // An unsynced socket has no catch-up snapshot to resume; force a reconnect.
+    this.closeUnsyncedAppSockets();
   }
 
   private get hubId(): string {
@@ -552,7 +559,7 @@ export class HubDO extends DurableObject<Env> {
       // Enable forwarding on the existing app stream without holding up bot
       // creation. Any event emitted while the Bot DO wakes is persisted and
       // flushed from its outbox as soon as the watch is on.
-      this.ctx.waitUntil(this.setBotWatch(created.id, true));
+      this.reconcileBotWatch(created.id);
     }
     return created;
   }
@@ -580,6 +587,7 @@ export class HubDO extends DurableObject<Env> {
         };
         await bot.deleteAllImages(botId);
         this.ctx.waitUntil(bot.setAppWatch(false).catch(() => undefined));
+        this.reconcileBotWatch(botId);
       } catch {
         // The Hub row is gone even if the Bot DO was already evicted; its
         // storage is orphaned and cannot be reached by the API again.
@@ -2783,11 +2791,36 @@ export class HubDO extends DurableObject<Env> {
   }
 
   private async setBotWatch(botId: string, enabled: boolean): Promise<void> {
+    if (this.appWatchRpcDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, this.appWatchRpcDelayMs));
+    }
     try {
       await this.botEventStub(botId).setAppWatch(enabled);
     } catch {
       // A missing or waking Bot DO must not break app presence.
     }
+  }
+
+  private reconcileBotWatch(botId: string): void {
+    const run = (async () => {
+      // Re-check after every RPC so a sync/close racing the disable/enable
+      // leaves forwarding on exactly when the Hub has a synced listener.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const wanted = this.store.getBot(botId) !== null && this.hasSyncedAppSockets();
+        await this.setBotWatch(botId, wanted);
+        const current = this.store.getBot(botId) !== null && this.hasSyncedAppSockets();
+        if (current === wanted) return;
+      }
+    })();
+    this.ctx.waitUntil(run.catch(() => undefined));
+  }
+
+  setAppRetryDelayForTests(ms: number | null): void {
+    this.appRetryBaseMs = ms === null ? 200 : Math.max(1, Math.floor(ms));
+  }
+
+  setAppWatchRpcDelayForTests(ms: number | null): void {
+    this.appWatchRpcDelayMs = ms === null ? 0 : Math.max(0, Math.floor(ms));
   }
 
   private hasSyncedAppSockets(): boolean {
@@ -2803,20 +2836,27 @@ export class HubDO extends DurableObject<Env> {
 
   private scheduleDisableWatchIfIdle(): void {
     if (this.hasSyncedAppSockets()) return;
-    const run = (async () => {
+    let bots: BotRecord[];
+    try {
+      bots = this.store.listBots();
+    } catch {
+      return;
+    }
+    for (const bot of bots) this.reconcileBotWatch(bot.id);
+  }
+
+  /** Existing hibernated sockets without a completed sync must reconnect. */
+  private closeUnsyncedAppSockets(): void {
+    for (const ws of this.ctx.getWebSockets("app")) {
+      const att = this.getAppAttachment(ws);
+      if (!att || att.synced) continue;
+      this.dropAppState(ws, att);
       try {
-        const bots = this.store.listBots();
-        await Promise.all(bots.map((bot) => this.setBotWatch(bot.id, false)));
-        if (this.hasSyncedAppSockets()) {
-          // A connection synced while the disable calls were in flight; make
-          // sure its bots forward live events again.
-          await Promise.all(bots.map((bot) => this.setBotWatch(bot.id, true)));
-        }
+        ws.close(1012, "sync_lost");
       } catch {
-        // Best effort; the next sync enables watching again.
+        // Socket may already be closed.
       }
-    })();
-    this.ctx.waitUntil(run.catch(() => undefined));
+    }
   }
 
   private sendJson(ws: WebSocket, value: unknown): boolean {
@@ -2851,7 +2891,8 @@ export class HubDO extends DurableObject<Env> {
         pendingBots: new Set(),
         pending: new Map(),
         catchUps: new Set(),
-        lastCatchUpAt: new Map(),
+        retryTimers: new Map(),
+        retryAttempts: new Map(),
         adopted: att.synced,
       };
       this.appStates.set(att.connectionId, state);
@@ -2893,6 +2934,9 @@ export class HubDO extends DurableObject<Env> {
     if (bySeq.size > APP_PENDING_PER_BOT_LIMIT) {
       const first = bySeq.keys().next().value;
       if (first !== undefined) bySeq.delete(first);
+      // Dropped buffered events are still in the Bot DO; a catch-up from the
+      // delivered cursor recovers them instead of leaving a silent gap.
+      this.requestBotCatchUp(state, event.botId);
     }
   }
 
@@ -2913,54 +2957,117 @@ export class HubDO extends DurableObject<Env> {
     if (event.seq <= cursor) return;
     if (event.seq > cursor + 1) {
       this.bufferBotEvent(state, event);
-      this.startGapCatchUp(state, event.botId);
+      this.requestBotCatchUp(state, event.botId);
       return;
     }
     this.sendBotEvent(state, event);
   }
 
-  private startGapCatchUp(state: AppSocketState, botId: string): void {
+  private clearBotRetry(state: AppSocketState, botId: string): void {
+    const timer = state.retryTimers.get(botId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      state.retryTimers.delete(botId);
+    }
+    state.retryAttempts.delete(botId);
+  }
+
+  private clearAllRetries(state: AppSocketState): void {
+    for (const timer of state.retryTimers.values()) clearTimeout(timer);
+    state.retryTimers.clear();
+    state.retryAttempts.clear();
+  }
+
+  private startBotCatchUp(state: AppSocketState, botId: string): void {
     if (state.closed || state.catchUps.has(botId)) return;
-    const last = state.lastCatchUpAt.get(botId) ?? 0;
-    if (Date.now() - last < 1_000) return;
     const run = this.catchUpBot(state, botId).catch(() => undefined);
     this.ctx.waitUntil(run);
+  }
+
+  private requestBotCatchUp(state: AppSocketState, botId: string): void {
+    if (state.closed || state.catchUps.has(botId) || state.retryTimers.has(botId)) return;
+    // An initial catch-up already queued by runAppSync covers every row.
+    if (state.pendingBots.has(botId)) return;
+    this.startBotCatchUp(state, botId);
+  }
+
+  private scheduleBotRetry(state: AppSocketState, botId: string): void {
+    if (state.closed || state.retryTimers.has(botId)) return;
+    const attempt = (state.retryAttempts.get(botId) ?? 0) + 1;
+    state.retryAttempts.set(botId, attempt);
+    const base = Math.max(1, this.appRetryBaseMs);
+    const delay = Math.min(5_000, base * 2 ** Math.min(attempt - 1, 5));
+    const timer = setTimeout(() => {
+      state.retryTimers.delete(botId);
+      if (state.closed) return;
+      if (this.store.getBot(botId) === null) {
+        this.ctx.waitUntil(this.setBotWatch(botId, false));
+        return;
+      }
+      this.startBotCatchUp(state, botId);
+    }, delay);
+    state.retryTimers.set(botId, timer);
   }
 
   private async catchUpBot(state: AppSocketState, botId: string): Promise<void> {
     if (state.catchUps.has(botId)) return;
     state.catchUps.add(botId);
-    state.lastCatchUpAt.set(botId, Date.now());
-    const cursor = state.cursors.get(botId) ?? 0;
-    let events: ApiEvent[] | null = null;
+    let succeeded = false;
+    let deleted = false;
     try {
-      events = await this.withAppTimeout(
-        this.botEventStub(botId).watchEventsAfter(cursor),
-        APP_CATCHUP_TIMEOUT_MS,
-      );
-    } catch {
-      events = null;
-    }
-    state.catchUps.delete(botId);
-    if (state.closed) return;
-    if (events) {
-      for (const event of events) {
-        if (event.botId !== botId) continue;
-        if (event.seq <= (state.cursors.get(botId) ?? 0)) continue;
-        this.sendBotEvent(state, event);
+      const cursor = state.cursors.get(botId) ?? 0;
+      let events: ApiEvent[] | null = null;
+      try {
+        events = await this.withAppTimeout(
+          this.botEventStub(botId).watchEventsAfter(cursor),
+          APP_CATCHUP_TIMEOUT_MS,
+        );
+      } catch {
+        events = null;
+      }
+      if (state.closed) return;
+      if (this.store.getBot(botId) === null) {
+        deleted = true;
+        return;
+      }
+      if (events) {
+        succeeded = true;
+        this.clearBotRetry(state, botId);
+        for (const event of events) {
+          if (event.botId !== botId) continue;
+          if (event.seq <= (state.cursors.get(botId) ?? 0)) continue;
+          this.sendBotEvent(state, event);
+        }
+        state.pendingBots.delete(botId);
+        const buffered = state.pending.get(botId);
+        state.pending.delete(botId);
+        if (buffered) {
+          const ordered = [...buffered.values()].sort((a, b) => a.seq - b.seq);
+          for (const event of ordered) {
+            if (state.closed) return;
+            this.deliverBotEventToState(state, event);
+          }
+        }
+      }
+    } finally {
+      state.catchUps.delete(botId);
+      if (deleted) {
+        this.ctx.waitUntil(this.setBotWatch(botId, false));
+      } else if (!state.closed && !succeeded) {
+        // Keep pendingBots and the live buffer intact; the retry replays the
+        // missed rows and then flushes buffered events in order.
+        this.scheduleBotRetry(state, botId);
+      } else if (
+        !state.closed &&
+        succeeded &&
+        (state.pending.get(botId)?.size ?? 0) > 0
+      ) {
+        // Flushing the buffer hit another gap; fetch it without waiting for a
+        // new event.
+        this.requestBotCatchUp(state, botId);
       }
     }
-    state.pendingBots.delete(botId);
-    const buffered = state.pending.get(botId);
-    state.pending.delete(botId);
-    if (!buffered) return;
-    const ordered = [...buffered.values()].sort((a, b) => a.seq - b.seq);
-    for (const event of ordered) {
-      if (state.closed) return;
-      this.deliverBotEventToState(state, event);
-    }
   }
-
   private async runAppSync(state: AppSocketState, botIds: string[]): Promise<void> {
     const queue = [...botIds];
     const workerCount = Math.min(APP_CATCHUP_CONCURRENCY, Math.max(1, queue.length));
@@ -3046,6 +3153,7 @@ export class HubDO extends DurableObject<Env> {
     const state = this.appStates.get(att.connectionId);
     if (state) {
       state.closed = true;
+      this.clearAllRetries(state);
       this.appStates.delete(att.connectionId);
     }
     this.setAppAttachment(ws, { ...att, synced: false });
@@ -3075,10 +3183,9 @@ export class HubDO extends DurableObject<Env> {
     const events = Array.isArray(input.events) ? input.events : [];
     if (events.length === 0) return;
     if (!this.hasSyncedAppSockets()) {
-      // No app stream is listening; stop this bot from waking the Hub until
-      // the next sync re-enables watching.
-      const botId = input.botId;
-      this.ctx.waitUntil(this.setBotWatch(botId, false));
+      // No app stream is listening; disable after re-checking so a socket that
+      // syncs while the disable RPC is in flight turns forwarding back on.
+      this.reconcileBotWatch(input.botId);
       return;
     }
     for (const event of events) {

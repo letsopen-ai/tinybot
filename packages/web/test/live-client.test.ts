@@ -176,6 +176,54 @@ describe("LiveClient app event stream", () => {
     close();
   });
 
+  it("reconnects when ready never arrives even while pongs keep arriving", () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    FakeSocket.instances = [];
+    globalThis.WebSocket = FakeSocket as unknown as typeof WebSocket;
+    const client = new LiveClient({ baseUrl: "https://hub.example.test" });
+    const statuses: string[] = [];
+    const close = client.connectStream(
+      () => ({}),
+      {
+        onEvent() {},
+        onAppEvent() {},
+        onStatus(status) {
+          statuses.push(status);
+        },
+      },
+    );
+    const first = FakeSocket.instances[0]!;
+    first.open();
+    for (let second = 0; second < 10; second += 1) {
+      vi.advanceTimersByTime(1_000);
+      first.rawMessage('{"t":"pong"}');
+    }
+    expect(statuses.at(-1)).toBe("closed");
+    expect(FakeSocket.instances).toHaveLength(1);
+
+    // First failed attempt uses attempt 0: 500ms * 0.75 = 375ms.
+    vi.advanceTimersByTime(374);
+    expect(FakeSocket.instances).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(FakeSocket.instances).toHaveLength(2);
+    const second = FakeSocket.instances[1]!;
+    second.open();
+    for (let tick = 0; tick < 10; tick += 1) {
+      vi.advanceTimersByTime(1_000);
+      second.rawMessage('{"t":"pong"}');
+    }
+    expect(statuses.at(-1)).toBe("closed");
+    expect(FakeSocket.instances).toHaveLength(2);
+
+    // The deadline did not reset the backoff counter: 1000ms * 0.75 = 750ms.
+    vi.advanceTimersByTime(749);
+    expect(FakeSocket.instances).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(FakeSocket.instances).toHaveLength(3);
+    close();
+  });
+
   it("reconnects with exponential backoff and jitter", () => {
     vi.useFakeTimers();
     vi.spyOn(Math, "random").mockReturnValue(0.5);

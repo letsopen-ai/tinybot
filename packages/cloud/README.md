@@ -246,7 +246,13 @@ Bot DOs push persisted events to the Hub with RPC batches from a durable
 outbox (`hub_forward_seq`) while watched; no outgoing WebSocket is held. The Hub
 buffers live pushes per bot while that bot's catch-up is in flight, then
 delivers in sequence order, so there is no replay/live gap. A slow or failing
-bot's catch-up is bounded and isolated; its pusher retries independently. The
+bot's catch-up is bounded and isolated and retried with bounded backoff while
+the socket stays open (buffering live events and trimming the buffer through a
+catch-up, not silent loss); the Bot outbox recovers persisted rows after its
+cursor and retries after failure without needing a new event. The client
+requires `ready` within a deadline even while heartbeat pongs keep arriving,
+and a Hub instance waking with an unsynced app socket closes it so the client
+reconnects. The
 Hub's `app.state` is resent after every reconnect, and `machine.status` is sent
 once per connection (not fanned out through every Bot DO). Bots created while a
 connection is open start forwarding immediately; deleted bots stop and emit
