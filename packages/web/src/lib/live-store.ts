@@ -33,6 +33,7 @@ import {
   type BotsView,
   type BotSettingsPage,
   type CloudConnectionId,
+  type ComputerChoice,
   type DeviceInfo,
   type Machine,
   type MemoryItem,
@@ -294,6 +295,7 @@ function mapApiBot(
     model: model ?? "gateway",
     modelSet: bot.modelConnectionId !== null,
     autoMemory: bot.autoMemory,
+    computerMode: bot.computerMode ?? "auto",
     maxTurns: bot.maxTurns ?? null,
     runTokenLimit: bot.runTokenLimit ?? null,
     runMoneyLimitUsd: bot.runMoneyLimitUsd ?? null,
@@ -889,6 +891,9 @@ export function createLiveStore(
   // optimistic message visible across a history refresh and rejects a second
   // submit while the first round trip is still open.
   const pendingSends = new Map<string, PendingSend>();
+  // Per-bot request sequence for the Computer setting, so a late success or
+  // failure from an older choice cannot overwrite a newer one.
+  const computerChoiceSeqByBot = new Map<string, number>();
   let streamCloser: (() => void) | null = null;
   let streamStatus: "connecting" | "open" | "closed" = "closed";
   let streamActive = false;
@@ -2960,6 +2965,52 @@ export function createLiveStore(
     }
   }
 
+  function chooseComputer(botId: string, choice: ComputerChoice): void {
+    const bot = state.bots.find((candidate) => candidate.id === botId);
+    if (!bot) return;
+    if (choice.kind === "machine") {
+      const machine = state.machines.find((candidate) => candidate.id === choice.machineId);
+      if (!machine) return;
+      if (machine.botAccess !== null && !machine.botAccess.includes(botId)) return;
+    }
+    const previousMode = bot.computerMode;
+    const previousPin = bot.pin;
+    const requestSeq = (computerChoiceSeqByBot.get(botId) ?? 0) + 1;
+    computerChoiceSeqByBot.set(botId, requestSeq);
+    const patch: Parameters<LiveTransport["updateBot"]>[1] =
+      choice.kind === "none"
+        ? { computerMode: "none", pinnedMachineId: null }
+        : choice.kind === "auto"
+          ? { computerMode: "auto", pinnedMachineId: null }
+          : { computerMode: "auto", pinnedMachineId: choice.machineId };
+    const nextMode = patch.computerMode ?? "auto";
+    const nextPin = patch.pinnedMachineId ?? null;
+    setState((draft) => {
+      const target = draft.bots.find((candidate) => candidate.id === botId);
+      if (!target) return;
+      target.computerMode = nextMode;
+      target.pin = nextPin;
+    });
+    void updateBotPatch(botId, patch).then((updated) => {
+      if (computerChoiceSeqByBot.get(botId) !== requestSeq) return;
+      if (!updated) {
+        setState((draft) => {
+          const target = draft.bots.find((candidate) => candidate.id === botId);
+          if (!target) return;
+          target.computerMode = previousMode;
+          target.pin = previousPin;
+        });
+        return;
+      }
+      setState((draft) => {
+        const target = draft.bots.find((candidate) => candidate.id === botId);
+        if (!target) return;
+        target.computerMode = updated.computerMode ?? "auto";
+        target.pin = updated.pinnedMachineId;
+      });
+    });
+  }
+
   const actions: AppActions = {
     selectSession(sessionId) {
       const session = state.sessions.find((candidate) => candidate.id === sessionId);
@@ -3107,20 +3158,14 @@ export function createLiveStore(
       const machine = state.machines.find((candidate) => candidate.id === machineId);
       if (!bot || !machine) return;
       if (machine.botAccess !== null && !machine.botAccess.includes(botId)) return;
-      const next = bot.pin === machineId ? null : machineId;
-      setState((draft) => {
-        const target = draft.bots.find((candidate) => candidate.id === botId);
-        if (target) target.pin = next;
-      });
-      void updateBotPatch(botId, { pinnedMachineId: next }).then((updated) => {
-        if (updated) {
-          setState((draft) => {
-            const target = draft.bots.find((candidate) => candidate.id === botId);
-            if (target) target.pin = updated.pinnedMachineId;
-          });
-        }
-      });
+      const wasPinned = bot.computerMode === "auto" && bot.pin === machineId;
+      chooseComputer(
+        botId,
+        wasPinned ? { kind: "auto" } : { kind: "machine", machineId },
+      );
     },
+
+    chooseComputer,
 
     setTheme(botId, theme) {
       setState((draft) => {

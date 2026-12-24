@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useAppState, useAppStore } from "@/lib/AppContext";
+import { botHasNoComputer } from "@/lib/api";
 import { getActiveBot, getBotComputers, getPinnedMachine } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { ChromeIcon } from "./Art";
@@ -18,6 +19,7 @@ export function MachinePicker() {
   const store = useAppStore();
   const bot = getActiveBot(state);
   const pin = getPinnedMachine(state, bot);
+  const noComputer = botHasNoComputer(bot);
   const allowed = getBotComputers(state, bot.id);
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -45,18 +47,20 @@ export function MachinePicker() {
     };
   }, [open]);
 
-  function clearPin(): void {
-    // togglePin on the pinned machine clears the pin; with no pin it is a no-op.
-    if (pin) store.togglePin(bot.id, pin.id);
+  function chooseLetBotPick(): void {
+    store.chooseComputer(bot.id, { kind: "auto" });
+    setOpen(false);
   }
 
-  function chooseLetBotPick(): void {
-    clearPin();
+  function chooseNoComputer(): void {
+    store.chooseComputer(bot.id, { kind: "none" });
     setOpen(false);
   }
 
   function chooseMachine(machineId: string): void {
-    if (pin?.id !== machineId) store.togglePin(bot.id, machineId);
+    if (noComputer || pin?.id !== machineId) {
+      store.chooseComputer(bot.id, { kind: "machine", machineId });
+    }
     setOpen(false);
   }
 
@@ -65,20 +69,30 @@ export function MachinePicker() {
     store.openAppSettings("computers");
   }
 
-  const label = pin ? pin.name : `${bot.name}’s pick`;
+  const label = noComputer ? "No computer" : pin ? pin.name : `${bot.name}’s pick`;
 
   return (
     <div className="machinePicker" ref={rootRef}>
       <button
         type="button"
-        className={cn("pill machinePickerTrigger", pin && "pinned")}
+        className={cn(
+          "pill machinePickerTrigger",
+          pin && !noComputer && "pinned",
+          noComputer && "noComputer",
+        )}
         aria-label={`Computer, ${label}`}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         onClick={() => setOpen((current) => !current)}
       >
-        {pin ? <Icon name="pin" size={17} /> : <ChromeIcon name="computers" size={24} />}
+        {noComputer ? (
+          <Icon name="laptop" size={19} />
+        ) : pin ? (
+          <Icon name="pin" size={17} />
+        ) : (
+          <ChromeIcon name="computers" size={24} />
+        )}
         <span>{label}</span>
         <Icon name="down" size={15} />
       </button>
@@ -88,12 +102,23 @@ export function MachinePicker() {
           <button
             type="button"
             role="menuitemradio"
-            aria-checked={!pin}
-            className={cn("machinePickerOption", !pin && "selected")}
+            aria-checked={!noComputer && !pin}
+            className={cn("machinePickerOption", !noComputer && !pin && "selected")}
             onClick={chooseLetBotPick}
           >
             <span className="grow">Let {bot.name} choose</span>
-            {!pin ? <Icon name="check" size={17} /> : null}
+            {!noComputer && !pin ? <Icon name="check" size={17} /> : null}
+          </button>
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={noComputer}
+            className={cn("machinePickerOption", noComputer && "selected")}
+            onClick={chooseNoComputer}
+          >
+            <Icon name="laptop" size={19} />
+            <span className="grow">No computer</span>
+            {noComputer ? <Icon name="check" size={17} /> : null}
           </button>
           {allowed.map((machine) => {
             const selected = pin?.id === machine.id;

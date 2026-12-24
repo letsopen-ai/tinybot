@@ -8,6 +8,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import {
+  botHasNoComputer,
   CLOUD_CONNECTION_IDS,
   canUseMachine,
   computersForBot,
@@ -460,26 +461,49 @@ function AccessPage({ bot }: { bot: Bot }) {
   const store = useAppStore();
   const computers = computersForBot(state.machines, state.bots, bot.id);
   const pinned = state.machines.find((machine) => machine.id === bot.pin);
+  const noComputer = botHasNoComputer(bot);
   const connectors = state.connectors ?? [];
 
   return (
     <div className="botPage">
       <h3 className="botPageTitle">Computers</h3>
       <div className="botPageCurrent">
-        <Icon name="pin" size={16} />
+        <Icon name={noComputer ? "laptop" : "pin"} size={16} />
         <span className="grow">
-          {pinned ? `Pinned to ${pinned.name}` : `${bot.name} chooses per task`}
+          {noComputer
+            ? "No computer"
+            : pinned
+              ? `Pinned to ${pinned.name}`
+              : `${bot.name} chooses per task`}
         </span>
-        {pinned ? (
+        {noComputer ? (
           <button
             type="button"
             className="botPageLink"
             aria-label={`Let ${bot.name} choose a computer`}
-            onClick={() => store.togglePin(bot.id, pinned.id)}
+            onClick={() => store.chooseComputer(bot.id, { kind: "auto" })}
           >
             Let {bot.name} choose
           </button>
-        ) : null}
+        ) : pinned ? (
+          <button
+            type="button"
+            className="botPageLink"
+            aria-label={`Let ${bot.name} choose a computer`}
+            onClick={() => store.chooseComputer(bot.id, { kind: "auto" })}
+          >
+            Let {bot.name} choose
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="botPageLink"
+            aria-label={`Use no computer for ${bot.name}`}
+            onClick={() => store.chooseComputer(bot.id, { kind: "none" })}
+          >
+            No computer
+          </button>
+        )}
       </div>
       {computers.length === 0 ? (
         <p className="botsEmpty">No computers yet.</p>

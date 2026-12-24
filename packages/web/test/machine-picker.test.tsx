@@ -66,6 +66,7 @@ function serverWithBot() {
     modelConnectionId: "ai_gateway",
     modelId: "fake-model",
     autoMemory: true,
+    computerMode: "auto",
     pinnedMachineId: null,
     createdAt: 1,
     updatedAt: 1,
@@ -186,6 +187,42 @@ describe("header MachinePicker", () => {
     ).toBe("true");
   });
 
+  it("chooses No computer as a saved value distinct from Let choose and switches back", async () => {
+    const { user, store } = setup();
+    let menu = await openMenu(user);
+    const noComputerItem = within(menu).getByRole("menuitemradio", { name: "No computer" });
+    expect(noComputerItem.getAttribute("aria-checked")).toBe("false");
+
+    await user.click(noComputerItem);
+    expect(store.getState().bots.find((bot) => bot.id === "sunny")?.computerMode).toBe("none");
+    expect(store.getState().bots.find((bot) => bot.id === "sunny")?.pin).toBeNull();
+    expect(trigger("No computer")).toBeTruthy();
+    expect(screen.getAllByText("No computer").length).toBeGreaterThan(1);
+
+    menu = await openMenu(user);
+    expect(
+      within(menu).getByRole("menuitemradio", { name: "No computer" }).getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(
+      within(menu).getByRole("menuitemradio", { name: /Let Sunny choose/ }).getAttribute("aria-checked"),
+    ).toBe("false");
+
+    // Choosing a specific computer switches back from No computer.
+    await user.click(within(menu).getByRole("menuitemradio", { name: /^MacBook Pro/ }));
+    expect(store.getState().bots.find((bot) => bot.id === "sunny")?.computerMode).toBe("auto");
+    expect(store.getState().bots.find((bot) => bot.id === "sunny")?.pin).toBe("mbp");
+    expect(trigger("MacBook Pro")).toBeTruthy();
+
+    // No computer and then Let choose restores the auto choice.
+    menu = await openMenu(user);
+    await user.click(within(menu).getByRole("menuitemradio", { name: "No computer" }));
+    menu = await openMenu(user);
+    await user.click(within(menu).getByRole("menuitemradio", { name: /Let Sunny choose/ }));
+    expect(store.getState().bots.find((bot) => bot.id === "sunny")?.computerMode).toBe("auto");
+    expect(store.getState().bots.find((bot) => bot.id === "sunny")?.pin).toBeNull();
+    expect(trigger("Sunny’s pick")).toBeTruthy();
+  });
+
   it("closes on Escape and on an outside click", async () => {
     const { user } = setup();
     await openMenu(user);
@@ -216,5 +253,41 @@ describe("header MachinePicker", () => {
     );
     await waitFor(() => expect(trigger("MacBook Pro")).toBeTruthy());
     expect(store.getState().bots[0]?.pin).toBe("mac_1");
+  });
+
+  it("saves No computer through the Hub and switches back to a computer", async () => {
+    const server = serverWithBot();
+    const { user, store } = renderLive(server);
+    await screen.findByRole("button", { name: /App settings/ });
+    let menu = await openMenu(user);
+    await user.click(within(menu).getByRole("menuitemradio", { name: "No computer" }));
+    await waitFor(() =>
+      expect(
+        server.calls.find(
+          (call) =>
+            call.method === "updateBot" &&
+            (call.args[1] as { computerMode?: string }).computerMode === "none",
+        ),
+      ).toBeTruthy(),
+    );
+    await waitFor(() => expect(trigger("No computer")).toBeTruthy());
+    expect(server.bots[0]?.computerMode).toBe("none");
+    expect(server.bots[0]?.pinnedMachineId).toBeNull();
+    expect(store.getState().bots[0]?.computerMode).toBe("none");
+
+    menu = await openMenu(user);
+    await user.click(within(menu).getByRole("menuitemradio", { name: /^MacBook Pro/ }));
+    await waitFor(() =>
+      expect(
+        server.calls.find(
+          (call) =>
+            call.method === "updateBot" &&
+            (call.args[1] as { pinnedMachineId?: string | null }).pinnedMachineId === "mac_1",
+        ),
+      ).toBeTruthy(),
+    );
+    await waitFor(() => expect(trigger("MacBook Pro")).toBeTruthy());
+    expect(server.bots[0]?.computerMode).toBe("auto");
+    expect(server.bots[0]?.pinnedMachineId).toBe("mac_1");
   });
 });

@@ -358,6 +358,59 @@ describe("authenticated /api surface", () => {
     expect(sessions.sessions.some((session) => session.id === created.session.id)).toBe(false);
   });
 
+
+  it("round-trips No computer distinctly from unset and switches back to a computer", async () => {
+    const botId = await createBot("api-no-computer");
+    const machine = await addActiveMachine(hubStub("hub"), {
+      id: "m_api_no_computer",
+      name: "no-pc",
+      bots: null,
+    });
+    const initial = await json<{ bot: { computerMode: string; pinnedMachineId: string | null } }>(
+      await api(`/api/bots/${botId}`),
+    );
+    expect(initial.bot.computerMode).toBe("auto");
+    expect(initial.bot.pinnedMachineId).toBeNull();
+
+    const noComputer = await api(`/api/bots/${botId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ computerMode: "none" }),
+    });
+    expect(noComputer.status).toBe(200);
+    const none = await json<{ bot: { computerMode: string; pinnedMachineId: string | null } }>(
+      noComputer,
+    );
+    expect(none.bot.computerMode).toBe("none");
+    expect(none.bot.pinnedMachineId).toBeNull();
+
+    const pinned = await api(`/api/bots/${botId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ pinnedMachineId: machine.id }),
+    });
+    expect(pinned.status).toBe(200);
+    const chosen = await json<{ bot: { computerMode: string; pinnedMachineId: string | null } }>(
+      pinned,
+    );
+    expect(chosen.bot.computerMode).toBe("auto");
+    expect(chosen.bot.pinnedMachineId).toBe(machine.id);
+
+    const unpinned = await api(`/api/bots/${botId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ computerMode: "auto", pinnedMachineId: null }),
+    });
+    expect(unpinned.status).toBe(200);
+    const auto = await json<{ bot: { computerMode: string; pinnedMachineId: string | null } }>(
+      unpinned,
+    );
+    expect(auto.bot.computerMode).toBe("auto");
+    expect(auto.bot.pinnedMachineId).toBeNull();
+
+    const invalid = await api(`/api/bots/${botId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ computerMode: "off" }),
+    });
+    expect(invalid.status).toBe(400);
+  });
   it("titles a New chat from its first message without a model call", async () => {
     const botId = await createBot("api-title");
     const created = await json<{ session: { id: string } }>(

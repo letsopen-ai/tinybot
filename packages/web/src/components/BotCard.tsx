@@ -2,6 +2,7 @@ import type { CSSProperties } from "react";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import {
+  botHasNoComputer,
   computersForBot,
   sortedSessionsForBot,
   type Bot,
@@ -46,6 +47,7 @@ export function BotCard({ bot }: { bot: Bot }) {
   const moreCount = Math.max(0, sessions.length - 1);
   const hiddenCount = sessions.length - visibleSessions.length;
   const showExpand = bot.expanded ? moreCount > 0 : hiddenCount > 0;
+  const noComputer = botHasNoComputer(bot);
   const computers = computersForBot(state.machines, state.bots, bot.id);
   const shown = computers.slice(0, COMPUTER_ICON_LIMIT);
   const extra = computers.length - shown.length;
@@ -157,7 +159,9 @@ export function BotCard({ bot }: { bot: Bot }) {
         ) : null}
       </div>
 
-      {computers.length === 0 ? (
+      {noComputer ? (
+        <small className="noComputers">No computer</small>
+      ) : computers.length === 0 ? (
         <small className="noComputers">
           {state.machines.length === 0 ? "No computers yet" : "No computer access"}
         </small>

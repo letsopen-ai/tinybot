@@ -12,7 +12,7 @@ import {
  * prefix now records which tools are eager and which are deferred, so older
  * snapshots rebuild once at a deliberate cache boundary.
  */
-export const CONVERSATION_PREFIX_VERSION = 3;
+export const CONVERSATION_PREFIX_VERSION = 4;
 
 /**
  * Persisted immutable prefix for one Hub session/conversation. Built on the
@@ -140,6 +140,7 @@ export interface PrefixBoundaryInput {
     personality: string;
     soul: string;
     autoMemory: boolean;
+    computerMode?: "auto" | "none";
     pinnedMachineId: string | null;
   };
   machines: readonly PrefixBoundaryMachine[];
@@ -158,6 +159,7 @@ export function computeBoundaryFingerprint(input: PrefixBoundaryInput): string {
       personality: input.bot.personality,
       soul: input.bot.soul,
       autoMemory: input.bot.autoMemory,
+      computerMode: input.bot.computerMode ?? "auto",
       pinnedMachineId: input.bot.pinnedMachineId ?? null,
     },
     machines: [...input.machines]
