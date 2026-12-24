@@ -410,7 +410,7 @@ describe("live app: removing devices and passkeys", () => {
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Remove Laptop?" })).toBeNull(),
     );
-    expect(await screen.findByRole("dialog", { name: "Sign-in & security" })).toBeTruthy();
+    expect(await screen.findByRole("dialog", { name: "App settings" })).toBeTruthy();
     expect(server.calls.some((call) => call.method === "revokeDevice")).toBe(false);
     expect(server.devices.find((device) => device.id === "dev_laptop")?.revokedAt).toBeNull();
   });
@@ -517,7 +517,7 @@ describe("live app: removing devices and passkeys", () => {
     expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeTruthy();
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(server.calls.some((call) => call.method === "logout")).toBe(false);
-    expect(screen.getByRole("dialog", { name: "Sign-in & security" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "App settings" })).toBeTruthy();
   });
 
   it("focuses Cancel so Enter never deletes", async () => {

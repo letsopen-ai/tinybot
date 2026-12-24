@@ -102,8 +102,8 @@ async function openAppSettingsPage(
   label: string,
 ): Promise<HTMLElement> {
   await user.click(screen.getByRole("button", { name: "App settings" }));
-  await user.click(within(dialog("AI providers")).getByRole("button", { name: label }));
-  return dialog(label);
+  await user.click(within(dialog("App settings")).getByRole("button", { name: label }));
+  return dialog("App settings");
 }
 
 async function openRoutines(
@@ -121,7 +121,7 @@ async function openRoutines(
       name: "Routines",
     }),
   );
-  return screen.getByRole("dialog", { name: "Sunny" });
+  return screen.getByRole("dialog", { name: "Bots" });
 }
 
 const T = Date.parse("2026-12-18T15:00:00Z");

@@ -35,15 +35,16 @@ function titleForScreen(screen: Screen, state: AppState, isMobile: boolean): str
   switch (screen.name) {
     case "bots": {
       if (!("view" in screen)) return "Bots and sessions";
+      if (!isMobile) return "Bots";
       if (screen.view === "shared") return "Shared memory";
       if (screen.view === "bot") {
         // Mobile pages name themselves; the bot is shown by the page content.
-        if (isMobile) return botSettingsPageLabel(screen.page ?? "identity");
-        return state.bots.find((bot) => bot.id === screen.botId)?.name ?? "Bots";
+        return botSettingsPageLabel(screen.page ?? "identity");
       }
       return "Bots";
     }
     case "appSettings":
+      if (!isMobile) return "App settings";
       return screen.hub ? "Settings" : appSettingsItem(screen.page).label;
     case "botComputers":
       return `Computers for ${getBot(state, screen.botId).name}`;

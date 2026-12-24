@@ -160,7 +160,7 @@ describe("header MachinePicker", () => {
     ).toContain("Connected");
 
     await user.click(within(menu).getByRole("menuitem", { name: "Manage computers" }));
-    expect(screen.getByRole("dialog", { name: "Computers" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "App settings" })).toBeTruthy();
     expect(store.getState().modalStack.at(-1)).toEqual({ name: "appSettings", page: "computers" });
   });
 

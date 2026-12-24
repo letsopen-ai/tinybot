@@ -30,11 +30,11 @@ const indexCss = readFileSync(resolve(import.meta.dirname, "../src/index.css"), 
 
 const lightChatTokens = declarations(/:root\s*\{([\s\S]*?)\}/.exec(tokensCss)?.[1] ?? "");
 const darkChatTokens = declarations(
-  /:root\s*\{([^}]*--chat-bot-surface[^}]*)\}/.exec(indexCss)?.[1] ?? "",
+  /:root\[data-scheme="dark"\]\s*\{([^}]*--chat-bot-surface[^}]*)\}/.exec(indexCss)?.[1] ?? "",
 );
-const darkPaper = declarations(/:root\s*\{([^}]*--tinybot-paper[^}]*)\}/.exec(indexCss)?.[1] ?? "")[
-  "--tinybot-paper"
-]!;
+const darkPaper = declarations(
+  /:root\[data-scheme="dark"\]\s*\{([^}]*--tinybot-paper[^}]*)\}/.exec(indexCss)?.[1] ?? "",
+)["--tinybot-paper"]!;
 
 function token(tokens: Record<string, string>, name: string): string {
   const value = tokens[name];

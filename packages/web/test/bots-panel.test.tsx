@@ -164,7 +164,8 @@ describe("Milestone 1 Bots accordion", () => {
   it("opens Shared memory as its own Bots view", () => {
     const { store } = setup();
     const panel = openBots(store, "shared");
-    expect(within(panel).getByText("Shared memory", { selector: "#modal-title" })).toBeTruthy();
+    expect(within(panel).getByText("Bots", { selector: "#modal-title" })).toBeTruthy();
+    expect(within(panel).getByRole("heading", { name: "Shared memory", level: 3 })).toBeTruthy();
     expect(
       within(panel).getByRole("button", { name: /^Shared memory/ }).getAttribute("aria-current"),
     ).toBe("page");
@@ -197,7 +198,9 @@ describe("Milestone 1 App settings skeleton", () => {
     const { store, user } = setup();
     act(() => store.openAppSettings());
     const panel = screen.getByRole("dialog");
-    expect(within(panel).getByText("AI providers", { selector: "#modal-title" })).toBeTruthy();
+    expect(within(panel).getByText("App settings", { selector: "#modal-title" })).toBeTruthy();
+    expect(within(panel).queryByText(/tinybots Hub/i)).toBeNull();
+    expect(within(panel).getByRole("heading", { name: "AI providers", level: 3 })).toBeTruthy();
     expect(within(panel).getByText("Connections")).toBeTruthy();
     expect(within(panel).getByText("Personal & security")).toBeTruthy();
     expect(within(panel).getByText("Shared data & usage")).toBeTruthy();
@@ -213,6 +216,7 @@ describe("Milestone 1 App settings skeleton", () => {
       "Computers",
       "Sign-in & security",
       "Notifications",
+      "Appearance",
       "Usage & budget",
       "Data & export",
     ]);
@@ -231,6 +235,7 @@ describe("Milestone 1 App settings skeleton", () => {
     expect(within(panel).getByTestId("app-settings-page").getAttribute("aria-label")).toBe(
       "Computers",
     );
+    expect(within(panel).getByRole("heading", { name: "Computers", level: 3 })).toBeTruthy();
   });
 
   it("keeps Bots underneath so Back returns to the Bots rail", async () => {
@@ -246,7 +251,8 @@ describe("Milestone 1 App settings skeleton", () => {
     const panel = screen.getByRole("dialog");
     await user.click(within(panel).getByRole("button", { name: "Back" }));
     expect(store.getState().modalStack.map((screen) => screen.name)).toEqual(["bots"]);
-    expect(screen.getByText("Shared memory", { selector: "#modal-title" })).toBeTruthy();
+    expect(screen.getByText("Bots", { selector: "#modal-title" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Shared memory", level: 3 })).toBeTruthy();
   });
 });
 

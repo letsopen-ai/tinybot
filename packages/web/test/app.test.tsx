@@ -50,17 +50,17 @@ function dialog(name: string | RegExp): HTMLElement {
 function openBotPage(
   store: AppStore,
   botId: string,
-  botName: string,
+  _botName: string,
   page: BotSettingsPage,
 ): HTMLElement {
   act(() => store.openBots("bot", botId, page));
-  return dialog(botName);
+  return dialog("Bots");
 }
 
 /** App settings is the only computers entry once the shell rows are gone. */
 function openAllComputers(store: AppStore): HTMLElement {
   act(() => store.openAppSettings("computers"));
-  return dialog("Computers");
+  return dialog("App settings");
 }
 
 describe("Card Studio navigation, sessions and themed bot cards", () => {
@@ -446,7 +446,7 @@ describe("chat, activity, receipts and blocked sends", () => {
     expect(within(sheet).getByLabelText("Connections for Sunny")).toBeTruthy();
     await user.click(within(sheet).getByRole("button", { name: "Use ChatGPT (Codex) for Sunny" }));
     act(() => store.openAppSettings("providers"));
-    await user.click(within(dialog("AI providers")).getByRole("button", { name: /ChatGPT \(Codex\)/ }));
+    await user.click(within(dialog("App settings")).getByRole("button", { name: /ChatGPT \(Codex\)/ }));
     sheet = dialog("ChatGPT (Codex)");
     expect(sheet.querySelectorAll("input, textarea")).toHaveLength(0);
     await user.click(within(sheet).getByRole("button", { name: "Mark as expired" }));
@@ -473,13 +473,13 @@ describe("chat, activity, receipts and blocked sends", () => {
 
     // Open Model from the blocked notice, reconnect ChatGPT and resend explicitly.
     await user.click(within(alert).getByRole("button", { name: /Open Model/ }));
-    sheet = dialog("Sunny");
+    sheet = dialog("Bots");
     expect(
       within(sheet).getByRole("button", { name: "Use ChatGPT (Codex) for Sunny" }).getAttribute("aria-pressed"),
     ).toBe("true");
     act(() => store.openAppSettings("providers"));
     await user.click(
-      within(dialog("AI providers")).getByRole("button", { name: /^ChatGPT \(Codex\)/ }),
+      within(dialog("App settings")).getByRole("button", { name: /^ChatGPT \(Codex\)/ }),
     );
     sheet = dialog("ChatGPT (Codex)");
     await user.click(within(sheet).getByRole("button", { name: "Reconnect ChatGPT" }));
@@ -570,7 +570,7 @@ describe("settings, memory, computers and pairing views", () => {
 
     // Open Gateway detail from App settings → AI providers, no credential inputs.
     act(() => store.openAppSettings("providers"));
-    sheet = dialog("AI providers");
+    sheet = dialog("App settings");
     await user.click(within(sheet).getByRole("button", { name: /^Cloudflare AI Gateway/ }));
     let cloud = dialog("Cloudflare AI Gateway");
     expect(within(cloud).getByLabelText("Model ID")).toHaveProperty("value", "google/sample");
@@ -590,7 +590,7 @@ describe("settings, memory, computers and pairing views", () => {
     await user.click(within(sheet).getByRole("button", { name: "Use Custom OpenAI-compatible API for Sunny" }));
     act(() => store.openAppSettings("providers"));
     await user.click(
-      within(dialog("AI providers")).getByRole("button", { name: /^Custom OpenAI-compatible API/ }),
+      within(dialog("App settings")).getByRole("button", { name: /^Custom OpenAI-compatible API/ }),
     );
     cloud = dialog("Custom OpenAI-compatible API");
     expect(cloud.querySelectorAll("input, textarea")).toHaveLength(0);
@@ -611,9 +611,9 @@ describe("settings, memory, computers and pairing views", () => {
     await user.click(within(cloud).getByRole("button", { name: "Back" }));
 
     // Local CLI delegation is separate from cloud connection choice.
-    sheet = dialog("AI providers");
+    sheet = dialog("App settings");
     act(() => store.openBots("bot", "sunny", "model"));
-    sheet = dialog("Sunny");
+    sheet = dialog("Bots");
     const delegate = within(sheet).getByRole("switch", { name: "Delegate to Codex" });
     await user.click(delegate);
     expect(store.getState().bots.find((bot) => bot.id === "sunny")?.delegateToCodex).toBe(true);
@@ -716,7 +716,7 @@ describe("static ChatGPT polish, model picker and copy controls", () => {
     const writeText = stubClipboard();
     act(() => store.openAppSettings("providers"));
     await user.click(
-      within(dialog("AI providers")).getByRole("button", { name: /^ChatGPT \(Codex\)/ }),
+      within(dialog("App settings")).getByRole("button", { name: /^ChatGPT \(Codex\)/ }),
     );
     let cloud = dialog("ChatGPT (Codex)");
     expect(cloud.textContent).not.toMatch(/legacy/i);

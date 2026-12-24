@@ -79,7 +79,7 @@ function renderLive(server: FakeLiveServer) {
 async function openChatGptDialog(user: ReturnType<typeof userEvent.setup>) {
   await screen.findByRole("button", { name: /App settings/ });
   await user.click(screen.getByRole("button", { name: "App settings" }));
-  const providers = screen.getByRole("dialog", { name: "AI providers" });
+  const providers = screen.getByRole("dialog", { name: "App settings" });
   await user.click(within(providers).getByRole("button", { name: /ChatGPT \(Codex\)/ }));
   return screen.findByRole("dialog", { name: "ChatGPT (Codex)" });
 }

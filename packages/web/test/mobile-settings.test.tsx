@@ -109,10 +109,16 @@ describe("mobile Settings screen", () => {
     for (const label of ["Connections", "Personal & security", "Shared data & usage"]) {
       expect(within(dialog).getByText(label)).toBeTruthy();
     }
-    for (const label of ["AI providers", "Connectors", "Computers", "Sign-in & security"]) {
+    for (const label of ["AI providers", "Connectors", "Computers", "Sign-in & security", "Appearance"]) {
       expect(within(dialog).getByRole("button", { name: new RegExp(label) })).toBeTruthy();
     }
+    expect(within(dialog).queryByRole("navigation", { name: "App settings" })).toBeNull();
     expect(within(dialog).queryByText(/ChatGPT|OpenRouter|OpenCode|AI Gateway/)).toBeNull();
+    await user.click(tabs[0] as HTMLElement);
+    const botHub = await screen.findByRole("dialog", { name: "Settings" });
+    expect(within(botHub).getByRole("tab", { name: /This bot/ }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
   });
 
   it("opens AI providers one level down and Back returns to the hub", async () => {
@@ -122,6 +128,8 @@ describe("mobile Settings screen", () => {
     await user.click(within(dialog).getByRole("button", { name: /^AI providers/ }));
     const providers = await screen.findByRole("dialog", { name: "AI providers" });
     expect(within(providers).getByRole("button", { name: /ChatGPT/ })).toBeTruthy();
+    expect(within(providers).queryByRole("navigation", { name: "App settings" })).toBeNull();
+    expect(within(providers).getByRole("heading", { name: "AI providers", level: 2 })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Back" }));
     expect(await screen.findByRole("dialog", { name: "Settings" })).toBeTruthy();
   });
@@ -250,8 +258,9 @@ describe("desktop settings panels", () => {
     mockViewport(false);
     const { store } = setup();
     store.openAppSettings("providers");
-    const panel = await screen.findByRole("dialog", { name: "AI providers" });
+    const panel = await screen.findByRole("dialog", { name: "App settings" });
     expect(panel.closest(".settingsPanelModal")).toBeTruthy();
     expect(within(panel).getByRole("navigation", { name: "App settings" })).toBeTruthy();
+    expect(within(panel).getByRole("heading", { name: "AI providers", level: 3 })).toBeTruthy();
   });
 });

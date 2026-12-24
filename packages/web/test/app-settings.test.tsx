@@ -29,13 +29,16 @@ function dialog(name: string | RegExp): HTMLElement {
 
 async function openSettings(user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> {
   await user.click(within(sidebar()).getByRole("button", { name: "App settings" }));
-  return screen.findByRole("dialog", { name: "AI providers" });
+  return screen.findByRole("dialog", { name: "App settings" });
 }
 
 describe("App settings panel", () => {
   it("opens from the sidebar with the three groups and no Shared memory entry", async () => {
     const { user } = setup();
     const panel = await openSettings(user);
+    expect(within(panel).getByRole("heading", { name: "App settings", level: 2 })).toBeTruthy();
+    expect(within(panel).queryByText(/tinybots Hub/i)).toBeNull();
+    expect(within(panel).getByRole("heading", { name: "AI providers", level: 3 })).toBeTruthy();
 
     const rail = within(panel).getByRole("navigation", { name: "App settings" });
     expect(within(rail).getByText("Connections")).toBeTruthy();
@@ -47,6 +50,7 @@ describe("App settings panel", () => {
       "Computers",
       "Sign-in & security",
       "Notifications",
+      "Appearance",
       "Usage & budget",
       "Data & export",
     ]);
@@ -69,6 +73,7 @@ describe("App settings panel", () => {
       { label: "Computers", marker: /MacBook Pro/ },
       { label: "Sign-in & security", marker: /^Passkeys$/ },
       { label: "Notifications", marker: /not supported in this browser/i },
+      { label: "Appearance", marker: /Choose how tinybots looks/ },
       { label: "Usage & budget", marker: /loading usage|today|no usage/i },
       { label: "Data & export", marker: /What is in the file/ },
       { label: "AI providers", marker: /Used by/ },
@@ -78,6 +83,9 @@ describe("App settings panel", () => {
       await user.click(within(rail).getByRole("button", { name: page.label }));
       const body = screen.getByTestId("app-settings-page");
       expect(body.getAttribute("aria-label")).toBe(page.label);
+      expect(
+        within(body).getByRole("heading", { name: page.label, level: 3 }),
+      ).toBeTruthy();
       expect(within(body).getAllByText(page.marker).length).toBeGreaterThan(0);
     }
 
@@ -122,7 +130,7 @@ describe("App settings panel", () => {
     await user.click(within(panel).getByRole("button", { name: "Close" }));
 
     await user.click(within(aside).getByRole("button", { name: "App settings" }));
-    panel = await screen.findByRole("dialog", { name: "AI providers" });
+    panel = await screen.findByRole("dialog", { name: "App settings" });
     expect(within(panel).getByRole("navigation", { name: "App settings" })).toBeTruthy();
     await user.click(within(panel).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

@@ -77,11 +77,11 @@ function dialog(name: string | RegExp): HTMLElement {
 function openBotPage(
   store: AppStore,
   botId: string,
-  botName: string,
+  _botName: string,
   page: BotSettingsPage,
 ): HTMLElement {
   act(() => store.openBots("bot", botId, page));
-  return dialog(botName);
+  return dialog("Bots");
 }
 
 /** Open an App settings page from the sidebar entry. */
@@ -90,8 +90,8 @@ async function openAppPage(
   label: string,
 ): Promise<HTMLElement> {
   await user.click(screen.getByRole("button", { name: "App settings" }));
-  await user.click(within(dialog("AI providers")).getByRole("button", { name: label }));
-  return dialog(label);
+  await user.click(within(dialog("App settings")).getByRole("button", { name: label }));
+  return dialog("App settings");
 }
 
 async function waitReady(): Promise<void> {
@@ -414,7 +414,7 @@ describe("live app: memory, model, devices and computers", () => {
     expect(store.getState().bots[0]?.soul).toBe("You are Sunny, a calm travel planner.");
 
     act(() => store.expandBotsBot("bot_1", "memory"));
-    sheet = dialog("Sunny");
+    sheet = dialog("Bots");
     await within(sheet).findByText("Memories for Sunny");
     expect(within(sheet).getByText("Shared with all bots", { selector: "h3" })).toBeTruthy();
     expect(within(sheet).getByText("Sunny remembers window seats.")).toBeTruthy();
@@ -444,7 +444,7 @@ describe("live app: memory, model, devices and computers", () => {
     let sheet = openBotPage(store, "bot_1", "Sunny", "model");
     expect(within(sheet).getByLabelText("Connections for Sunny")).toBeTruthy();
     act(() => store.openAppSettings("providers"));
-    sheet = dialog("AI providers");
+    sheet = dialog("App settings");
     await user.click(within(sheet).getByRole("button", { name: /^Custom OpenAI-compatible API/ }));
     let cloud = dialog("Custom OpenAI-compatible API");
     expect(cloud.textContent).toContain("CUSTOM_API_KEY");
@@ -457,7 +457,7 @@ describe("live app: memory, model, devices and computers", () => {
     expect(server.connections[2]?.status).toBe("key_stored");
     await user.click(within(cloud).getByRole("button", { name: "Back" }));
 
-    sheet = dialog("AI providers");
+    sheet = dialog("App settings");
     await user.click(within(sheet).getByRole("button", { name: /^ChatGPT \(Codex\)/ }));
     cloud = dialog("ChatGPT (Codex)");
     expect(within(cloud).queryByLabelText("ChatGPT access token")).toBeNull();

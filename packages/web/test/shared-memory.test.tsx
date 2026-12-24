@@ -165,7 +165,8 @@ describe("Milestone 1 Shared memory", () => {
         "aria-current",
       ),
     ).toBe("page");
-    expect(screen.getByText("Shared memory", { selector: "#modal-title" })).toBeTruthy();
+    expect(screen.getByText("Bots", { selector: "#modal-title" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Shared memory", level: 3 })).toBeTruthy();
     expect(within(panel).getByRole("region", { name: "Shared memory" })).toBeTruthy();
   });
 

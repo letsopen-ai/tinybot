@@ -30,9 +30,9 @@ const light = {
   ...tokens(/:root\s*\{([\s\S]*?)\}/.exec(tokenCss)?.[1] ?? ""),
   ...tokens(/:root\s*\{\s*--mh-dot[^}]*\}/.exec(css)?.[0] ?? ""),
 };
-const darkRoot = tokens(/:root\s*\{([^}]*--tinybot-paper[^}]*)\}/.exec(css)?.[1] ?? "");
+const darkRoot = tokens(/:root\[data-scheme="dark"\]\s*\{([^}]*--tinybot-paper[^}]*)\}/.exec(css)?.[1] ?? "");
 const darkMobile = tokens(
-  /:root\s*\{\s*--mh-dot[^}]*\}\s*@media[^{]*\{\s*:root\s*\{([^}]*)\}/.exec(css)?.[1] ?? "",
+  /:root\[data-scheme="dark"\]\s*\{([^}]*--mh-dot[^}]*)\}/.exec(css)?.[1] ?? "",
 );
 const dark = { ...darkRoot, ...darkMobile };
 
