@@ -161,6 +161,7 @@ function safeBotSettings(bot: BotRecord): Record<string, unknown> {
     personality: bot.personality,
     soul: bot.soul,
     autoMemory: bot.autoMemory,
+    computerMode: bot.computerMode,
     pinnedMachineId: bot.pinnedMachineId,
     createdAt: bot.createdAt,
     updatedAt: bot.updatedAt,

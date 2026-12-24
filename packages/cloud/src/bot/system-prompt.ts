@@ -72,6 +72,8 @@ export interface SystemPromptInput {
   timeZone?: string;
   /** The bot's preferred machine, if one is pinned. */
   pinnedMachineId?: string | null;
+  /** True when the bot's saved setting is "No computer". */
+  noComputer?: boolean;
   /** Automatic memory is on by default; when off no memory tools or notes are given. */
   memoryEnabled?: boolean;
   /** Global and bot memories already selected for this run. */
@@ -141,6 +143,7 @@ export interface StaticConversationPromptInput {
   botPersonality?: string;
   botSoul?: string;
   pinnedMachineId?: string | null;
+  noComputer?: boolean;
   memoryEnabled?: boolean;
   /** Initial memory snapshot for this conversation. */
   memories?: readonly ApiMemory[];
@@ -154,6 +157,7 @@ interface PromptParts {
   botPersonality?: string;
   botSoul?: string;
   pinnedMachineId?: string | null;
+  noComputer?: boolean;
   memoryEnabled?: boolean;
   memories?: readonly ApiMemory[];
   computerPrompt?: string;
@@ -174,8 +178,14 @@ function buildPrompt(input: PromptParts, volatile: {
   const botName = input.botName?.trim() || "tinybots";
   const soul = input.botSoul?.trim() || defaultBotSoul(botName);
   const personality = input.botPersonality?.trim();
+  const coreRules = input.noComputer
+    ? CORE_RULES.replace(
+        " If a task needs a computer, use a machine from the list; do not silently switch machines.",
+        " No computer is selected for this bot: it has no computer tools and cannot use files, commands, screen or local agents on a computer. Cloud chat, memory and connectors still work.",
+      )
+    : CORE_RULES;
   const lines = [
-    CORE_RULES,
+    coreRules,
     "",
     `Your name is ${botName}.`,
     ...(personality ? [`Personality: ${personality}.`] : []),
@@ -186,7 +196,9 @@ function buildPrompt(input: PromptParts, volatile: {
     "</soul>",
     "",
     ...(volatile?.dateLine ? [volatile.dateLine] : []),
-    `Available machines: ${machines}.`,
+    ...(input.noComputer
+      ? ["No computer is selected for this bot. Available computer tools: none."]
+      : [`Available machines: ${machines}.`]),
     ...(input.computerPrompt ? [input.computerPrompt] : []),
     "",
   ];

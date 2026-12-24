@@ -5446,6 +5446,9 @@ ol.mdList {
 .machinePickerTrigger.pinned {
   background: var(--tint);
 }
+.machinePickerTrigger.noComputer {
+  background: var(--tint);
+}
 .machinePickerMenu {
   position: absolute;
   top: calc(100% + 8px);

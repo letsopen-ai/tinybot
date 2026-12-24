@@ -123,6 +123,7 @@ export interface LiveTransport {
     modelConnectionId?: string | null;
     modelId?: string | null;
     autoMemory?: boolean;
+    computerMode?: ApiBot["computerMode"];
     maxTurns?: number | null;
     runTokenLimit?: number | null;
     runMoneyLimitUsd?: number | null;
@@ -139,6 +140,7 @@ export interface LiveTransport {
       modelConnectionId?: string | null;
       modelId?: string | null;
       autoMemory?: boolean;
+      computerMode?: ApiBot["computerMode"];
       pinnedMachineId?: string | null;
       maxTurns?: number | null;
       runTokenLimit?: number | null;
@@ -360,6 +362,7 @@ export class LiveClient implements LiveTransport {
     modelConnectionId?: string | null;
     modelId?: string | null;
     autoMemory?: boolean;
+    computerMode?: ApiBot["computerMode"];
     maxTurns?: number | null;
     runTokenLimit?: number | null;
     runMoneyLimitUsd?: number | null;
@@ -379,6 +382,7 @@ export class LiveClient implements LiveTransport {
       modelConnectionId?: string | null;
       modelId?: string | null;
       autoMemory?: boolean;
+      computerMode?: ApiBot["computerMode"];
       pinnedMachineId?: string | null;
       maxTurns?: number | null;
       runTokenLimit?: number | null;

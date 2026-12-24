@@ -1,7 +1,7 @@
 import { type CSSProperties } from "react";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import { waitingApproval } from "@/lib/approvals";
-import { sortedSessionsForBot } from "@/lib/api";
+import { botHasNoComputer, sortedSessionsForBot } from "@/lib/api";
 import { getActiveBot, getBotComputers, getPinnedMachine } from "@/lib/store";
 import { getBotTheme, onAccentForTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
@@ -22,6 +22,7 @@ export function DeckScreen() {
   const sessions = sortedSessionsForBot(state.sessions, bot.id);
   const waiting = sessions.filter((session) => waitingApproval(session.approvals));
   const pin = getPinnedMachine(state, bot);
+  const noComputer = botHasNoComputer(bot);
   const computers = getBotComputers(state, bot.id);
   const art = botArt(bot);
   const status = botStatus(bot) || "Ready";
@@ -34,9 +35,9 @@ export function DeckScreen() {
 
   function chooseMachine(machineId: string | null): void {
     if (machineId === null) {
-      if (pin) store.togglePin(bot.id, pin.id);
-    } else if (pin?.id !== machineId) {
-      store.togglePin(bot.id, machineId);
+      store.chooseComputer(bot.id, { kind: "auto" });
+    } else if (noComputer || pin?.id !== machineId) {
+      store.chooseComputer(bot.id, { kind: "machine", machineId });
     }
   }
 
@@ -65,7 +66,7 @@ export function DeckScreen() {
         <div className="deckChips">
           <span>{status}</span>
           <span>{sessions.length === 1 ? "1 chat" : `${sessions.length} chats`}</span>
-          <span>{pin ? "Pinned" : "Auto"}</span>
+          <span>{noComputer ? "No computer" : pin ? "Pinned" : "Auto"}</span>
         </div>
       </section>
 
@@ -96,12 +97,22 @@ export function DeckScreen() {
           <button
             type="button"
             role="radio"
-            aria-checked={!pin}
-            className={cn("deckOption", !pin && "is-on")}
+            aria-checked={!noComputer && !pin}
+            className={cn("deckOption", !noComputer && !pin && "is-on")}
             onClick={() => chooseMachine(null)}
           >
             <span className="deckRadio" aria-hidden="true" />
             <span className="grow">Let {bot.name} choose</span>
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={noComputer}
+            className={cn("deckOption", noComputer && "is-on")}
+            onClick={() => store.chooseComputer(bot.id, { kind: "none" })}
+          >
+            <span className="deckRadio" aria-hidden="true" />
+            <span className="grow">No computer</span>
           </button>
           {computers.map((machine) => {
             const selected = pin?.id === machine.id;

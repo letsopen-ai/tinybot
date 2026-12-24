@@ -60,6 +60,8 @@ export interface FrozenBrokerPrefix {
   /** Every machine tool in the catalog, eager or deferred. */
   specs: AssembledMachineTool[];
   pinnedMachineId: string | null;
+  /** True when the bot's saved setting is "No computer". */
+  noComputer: boolean;
   /** Model-facing eager tool names, frozen for the whole conversation. */
   exposed?: string[];
   /** Screen tools reachable only through cua_help/cua_observe/cua_act. */

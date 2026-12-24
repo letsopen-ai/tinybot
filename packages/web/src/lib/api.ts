@@ -16,6 +16,7 @@ import type {
   ConnectorToolPolicy,
   ApiUsageNotice,
   ApiUsageSummary,
+  ApiComputerMode,
   McpSetupProviderId,
 } from "@tinybots/protocol";
 import type { BotThemeToken } from "./theme";
@@ -75,6 +76,8 @@ export interface Bot {
   theme: ThemeId;
   model: CloudConnectionId;
   autoMemory: boolean;
+  /** "none" is the explicit saved "No computer" choice; "auto" keeps choosing/pin. */
+  computerMode: ApiComputerMode;
   maxTurns?: number | null;
   runTokenLimit?: number | null;
   runMoneyLimitUsd?: number | null;
@@ -85,6 +88,15 @@ export interface Bot {
   expanded: boolean;
   run: TaskRun | null;
   modelSet?: boolean;
+}
+
+export type ComputerChoice =
+  | { kind: "auto" }
+  | { kind: "none" }
+  | { kind: "machine"; machineId: string };
+
+export function botHasNoComputer(bot: Pick<Bot, "computerMode">): boolean {
+  return bot.computerMode === "none";
 }
 
 export interface MemoryItem {
@@ -503,6 +515,7 @@ export function withExtraDemoBots(snapshot: AppSnapshot, now: number = Date.now(
       theme: item.theme,
       model: "gateway",
       autoMemory: true,
+      computerMode: "auto",
       delegateToCodex: false,
       pin: null,
       lastUsed: {},
@@ -652,6 +665,7 @@ export function createDemoSnapshot(now: number = Date.now()): AppSnapshot {
       theme: "apricot",
       model: "gateway",
       autoMemory: true,
+      computerMode: "auto",
       delegateToCodex: false,
       pin: null,
       lastUsed: {
@@ -673,6 +687,7 @@ export function createDemoSnapshot(now: number = Date.now()): AppSnapshot {
       theme: "mint-deep",
       model: "chatgpt",
       autoMemory: true,
+      computerMode: "auto",
       delegateToCodex: false,
       pin: null,
       lastUsed: {

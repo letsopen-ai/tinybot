@@ -4,6 +4,7 @@ import { useAppState, useAppStore } from "@/lib/AppContext";
 import {
   accessHint,
   accessSummary,
+  botHasNoComputer,
   canUseMachine,
   GROUPS,
   machineConnectionStatus,
@@ -57,6 +58,7 @@ export function ConnectionsScreen({ forBotId }: { forBotId?: string }) {
   const bot = forBotId ? getBot(state, forBotId) : null;
   const list = bot ? getBotComputers(state, bot.id) : state.machines;
   const pinned = bot ? state.machines.find((machine) => machine.id === bot.pin) : undefined;
+  const noComputer = bot ? botHasNoComputer(bot) : false;
 
   function openMachine(machineId: string): void {
     if (bot) store.openMachineFromBot(bot.id, machineId);
@@ -78,10 +80,17 @@ export function ConnectionsScreen({ forBotId }: { forBotId?: string }) {
     <>
       <p>
         {bot
-          ? `${bot.name} can use several computers per task. A pin marks ${bot.name}’s preference; the bot may still use another allowed computer when a task needs it.`
+          ? noComputer
+            ? `${bot.name} has no computer. Chat, memory and connectors still work.`
+            : `${bot.name} can use several computers per task. A pin marks ${bot.name}’s preference; the bot may still use another allowed computer when a task needs it.`
           : "All bots can use paired computers by default. Each bot picks its preferred computer in its own list."}
       </p>
-      {bot && pinned ? (
+      {bot && noComputer ? (
+        <div className="pinStatus">
+          <Icon name="laptop" size={15} />
+          <span>No computer for {bot.name}</span>
+        </div>
+      ) : bot && pinned ? (
         <div className="pinStatus">
           <Icon name="pin" size={15} />
           <span>
@@ -99,7 +108,7 @@ export function ConnectionsScreen({ forBotId }: { forBotId?: string }) {
       ) : null}
 
       {list.map((machine) => {
-        const pinnedThis = bot ? bot.pin === machine.id : false;
+        const pinnedThis = bot ? !noComputer && bot.pin === machine.id : false;
         const status = machineStatusText(machine);
         return (
           <div className="connection" key={machine.id}>
@@ -157,7 +166,7 @@ export function ConnectionsScreen({ forBotId }: { forBotId?: string }) {
         );
       })}
 
-      {bot && list.length === 0 ? (
+      {bot && list.length === 0 && !noComputer ? (
         <div className="notice">{bot.name} has no computer access.</div>
       ) : null}
 

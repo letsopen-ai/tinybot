@@ -140,6 +140,50 @@ describe("HubStore: bots, sessions and pins", () => {
   });
 });
 
+describe("HubStore: No computer setting", () => {
+  it("saves No computer distinctly from unset and restores machine access when switched back", async () => {
+    const stub = hubStub("store-no-computer");
+    const created = await stub.createBot({ id: "bot_nc", name: "No PC" });
+    expect(created.computerMode).toBe("auto");
+    expect(created.pinnedMachineId).toBeNull();
+    const machine = await addActiveMachine(stub, {
+      id: "m_nc",
+      name: "studio",
+      bots: null,
+    });
+    expect((await stub.listMachinesForBot("bot_nc")).map((m) => m.id)).toEqual([machine.id]);
+    expect(await stub.hasMachineAccess(machine.id, "bot_nc")).toBe(true);
+
+    await stub.updateBot("bot_nc", { pinnedMachineId: machine.id });
+    const off = await stub.updateBot("bot_nc", { computerMode: "none" });
+    expect(off.computerMode).toBe("none");
+    expect(off.pinnedMachineId).toBeNull();
+    expect(await stub.listMachinesForBot("bot_nc")).toEqual([]);
+    expect(await stub.hasMachineAccess(machine.id, "bot_nc")).toBe(false);
+
+    // Unset still means "Let <bot> choose", not No computer.
+    const auto = await stub.updateBot("bot_nc", {
+      computerMode: "auto",
+      pinnedMachineId: null,
+    });
+    expect(auto.computerMode).toBe("auto");
+    expect(auto.pinnedMachineId).toBeNull();
+    expect((await stub.listMachinesForBot("bot_nc")).map((m) => m.id)).toEqual([machine.id]);
+    expect(await stub.hasMachineAccess(machine.id, "bot_nc")).toBe(true);
+
+    // Choosing a specific computer while on No computer switches back to auto.
+    await stub.updateBot("bot_nc", { computerMode: "none" });
+    const pinned = await stub.updateBot("bot_nc", { pinnedMachineId: machine.id });
+    expect(pinned.computerMode).toBe("auto");
+    expect(pinned.pinnedMachineId).toBe(machine.id);
+    expect((await stub.listMachinesForBot("bot_nc")).map((m) => m.id)).toEqual([machine.id]);
+
+    // Existing bots migrate to auto, never to no computer.
+    const existing = await stub.getBot("bot_nc");
+    expect(existing?.computerMode).toBe("auto");
+  });
+});
+
 describe("HubStore: machines, pairing and access", () => {
   it("pairs, approves, renames and revokes machines with strict short names", async () => {
     const stub = hubStub("store-machine-lifecycle");

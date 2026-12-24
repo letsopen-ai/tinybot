@@ -47,6 +47,7 @@ function serverWithBot() {
     modelConnectionId: "ai_gateway",
     modelId: "fake-model",
     autoMemory: true,
+    computerMode: "auto",
     pinnedMachineId: null,
     createdAt: 1,
     updatedAt: 1,
@@ -62,6 +63,24 @@ function serverWithBot() {
   server.sessions.set("bot_1", [session]);
   server.messages.set("sess_1", []);
   return { server, session };
+}
+
+function testMachine(id = "mac_1", name = "MacBook Pro") {
+  return {
+    id,
+    name,
+    state: "active" as const,
+    platform: "macos" as const,
+    bots: null,
+    toolsHash: null,
+    tools: [],
+    paused: false,
+    nodeVersion: "0.1.0",
+    online: true,
+    lastSeen: Date.now(),
+    createdAt: 1,
+    updatedAt: 1,
+  };
 }
 
 async function liveStore(server: FakeLiveServer, storage = memoryStorage()) {
@@ -426,6 +445,94 @@ describe("live store", () => {
     await waitFor(() => store.getState().pairing?.code === "K7M9Q2X48RTV");
   });
 
+  it("restores the previous computer choice when saving fails", async () => {
+    const { server } = serverWithBot();
+    const store = await liveStore(server);
+    expect(store.getState().bots[0]).toMatchObject({ computerMode: "auto", pin: null });
+
+    server.config.failUpdateBot = "Could not save the computer choice.";
+    store.chooseComputer("bot_1", { kind: "none" });
+    expect(store.getState().bots[0]).toMatchObject({ computerMode: "none", pin: null });
+    await waitFor(() => store.getState().toast === "Could not save the computer choice.");
+    expect(store.getState().bots[0]).toMatchObject({ computerMode: "auto", pin: null });
+    expect(server.bots[0]).toMatchObject({ computerMode: "auto", pinnedMachineId: null });
+
+    const pinned = serverWithBot();
+    pinned.server.bots[0]!.pinnedMachineId = "mac_1";
+    const pinnedStore = await liveStore(pinned.server);
+    expect(pinnedStore.getState().bots[0]).toMatchObject({
+      computerMode: "auto",
+      pin: "mac_1",
+    });
+    pinned.server.config.failUpdateBot = "Could not save the computer choice.";
+    pinnedStore.chooseComputer("bot_1", { kind: "none" });
+    expect(pinnedStore.getState().bots[0]).toMatchObject({ computerMode: "none", pin: null });
+    await waitFor(() => pinnedStore.getState().toast === "Could not save the computer choice.");
+    expect(pinnedStore.getState().bots[0]).toMatchObject({
+      computerMode: "auto",
+      pin: "mac_1",
+    });
+  });
+
+  it("ignores an older computer choice success after a newer choice", async () => {
+    const { server } = serverWithBot();
+    server.machines = [testMachine()];
+    const store = await liveStore(server);
+    await store.loadMachines();
+    expect(store.getState().machines).toHaveLength(1);
+
+    const originalUpdateBot = server.updateBot.bind(server);
+    const pending: Array<() => void> = [];
+    server.updateBot = ((botId, patch) => {
+      const result = originalUpdateBot(botId, patch);
+      return new Promise<Awaited<ReturnType<FakeLiveServer["updateBot"]>>>((resolve, reject) => {
+        pending.push(() => {
+          void result.then(resolve, reject);
+        });
+      });
+    }) as FakeLiveServer["updateBot"];
+
+    store.chooseComputer("bot_1", { kind: "none" });
+    store.chooseComputer("bot_1", { kind: "machine", machineId: "mac_1" });
+    expect(pending).toHaveLength(2);
+    expect(store.getState().bots[0]).toMatchObject({ computerMode: "auto", pin: "mac_1" });
+
+    // The newer response lands first; the older one from No computer arrives late.
+    pending[1]!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    pending[0]!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(store.getState().bots[0]).toMatchObject({ computerMode: "auto", pin: "mac_1" });
+  });
+
+  it("ignores an older computer choice failure after a newer choice", async () => {
+    const { server } = serverWithBot();
+    server.bots[0]!.pinnedMachineId = "mac_1";
+    const store = await liveStore(server);
+    expect(store.getState().bots[0]).toMatchObject({ computerMode: "auto", pin: "mac_1" });
+
+    const originalUpdateBot = server.updateBot.bind(server);
+    let calls = 0;
+    const pendingFailure: Array<(error: Error) => void> = [];
+    server.updateBot = ((botId, patch) => {
+      if (calls++ === 0) {
+        return new Promise<never>((_resolve, reject) => {
+          pendingFailure.push(reject);
+        });
+      }
+      return originalUpdateBot(botId, patch);
+    }) as FakeLiveServer["updateBot"];
+
+    store.chooseComputer("bot_1", { kind: "none" });
+    store.chooseComputer("bot_1", { kind: "auto" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(store.getState().bots[0]).toMatchObject({ computerMode: "auto", pin: null });
+
+    pendingFailure[0]!(new Error("older save failed"));
+    await waitFor(() => store.getState().toast === "older save failed");
+    expect(store.getState().bots[0]).toMatchObject({ computerMode: "auto", pin: null });
+  });
+
   it("does not resurrect a run that finished before the send or click response arrives", async () => {
     const { server } = serverWithBot();
     server.config.autoReply = false;
@@ -494,6 +601,7 @@ describe("live store", () => {
       modelConnectionId: "ai_gateway",
       modelId: "fake-model",
       autoMemory: true,
+      computerMode: "auto",
       pinnedMachineId: null,
       createdAt: 1,
       updatedAt: 1,

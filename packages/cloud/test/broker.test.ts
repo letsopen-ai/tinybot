@@ -3485,6 +3485,77 @@ describe("cache-safe conversation prefixes (integration)", () => {
     expect(bodySystemPrompt(bodies.at(-1)!)).toContain("newly updated prefix soul");
   });
 
+  it("saves No computer separately and removes then restores machine tools and dispatch", async () => {
+    const s = await setupCustomImageBot("prefix-no-computer");
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "no-computer-mac");
+    await connectNode(identity, pair.machine_id, { tools: [CLICK] });
+    const bodies: Array<Record<string, unknown>> = [];
+    let replies = 0;
+    setModelFetchForTests((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input.clone() : new Request(input, init);
+      const url = new URL(request.url);
+      if (request.method === "GET" && url.pathname.endsWith("/models")) {
+        return Response.json({ data: [{ id: "conn-model" }] });
+      }
+      const rawBody = await request.text();
+      bodies.push(rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {});
+      replies += 1;
+      return sseText(`Reply ${replies}.`);
+    }) as typeof fetch);
+
+    // Default unset means the bot chooses and keeps computer tools.
+    await sendCustomTurn(s, "Hello with a computer");
+    const computerBody = bodies.at(-1)!;
+    expect(bodyToolsJson(computerBody)).toContain('"cua_click"');
+    expect(bodyToolsJson(computerBody)).toContain('"list_computers"');
+    expect(bodySystemPrompt(computerBody)).toContain("Available machines:");
+    expect(bodySystemPrompt(computerBody)).toContain(pair.name);
+
+    await s.hub.updateBot(s.botId, { computerMode: "none" });
+    expect(await s.hub.listMachinesForBot(s.botId)).toEqual([]);
+    expect(await s.hub.hasMachineAccess(pair.machine_id, s.botId)).toBe(false);
+    const refused = await s.hub.callMachine({
+      machineId: pair.machine_id,
+      botId: s.botId,
+      origin: "chat",
+      callId: "call_no_computer_dispatch",
+      tool: "click",
+      arguments: { x: 1 },
+    });
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) {
+      expect(refused.code).toBe("machine_access_denied");
+      expect(refused.error).toContain("No computer");
+    }
+
+    await sendCustomTurn(s, "Hello with no computer");
+    const noComputerBody = bodies.at(-1)!;
+    const noComputerTools = bodyToolsJson(noComputerBody);
+    expect(noComputerTools).not.toContain('"cua_click"');
+    expect(noComputerTools).not.toContain('"list_computers"');
+    expect(noComputerTools).not.toContain('"machine_note_add"');
+    expect(noComputerTools).toContain('"current_time"');
+    const noComputerSystem = bodySystemPrompt(noComputerBody);
+    expect(noComputerSystem).toContain("No computer is selected for this bot.");
+    expect(noComputerSystem).not.toContain("Available machines:");
+    expect(noComputerSystem).not.toContain(pair.name);
+    expect(bodyMessagesJson(noComputerBody)).toContain("Computer status: No computer.");
+
+    // Switching back to a computer restores tools and dispatch in the same chat.
+    await s.hub.updateBot(s.botId, { computerMode: "auto" });
+    expect((await s.hub.listMachinesForBot(s.botId)).map((m) => m.id)).toEqual([
+      pair.machine_id,
+    ]);
+    expect(await s.hub.hasMachineAccess(pair.machine_id, s.botId)).toBe(true);
+    await sendCustomTurn(s, "Hello with the computer back");
+    const restoredBody = bodies.at(-1)!;
+    expect(bodyToolsJson(restoredBody)).toContain('"cua_click"');
+    expect(bodyToolsJson(restoredBody)).toContain('"list_computers"');
+    expect(bodySystemPrompt(restoredBody)).toContain("Available machines:");
+    expect(bodySystemPrompt(restoredBody)).not.toContain("No computer is selected for this bot.");
+  });
+
   it("propagates forgotten and updated snapshot memories without lingering stale text", async () => {
     const s = await setupCustomImageBot("prefix-memory-changes");
     const memory = await s.hub.createMemory({

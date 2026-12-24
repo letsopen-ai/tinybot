@@ -1044,6 +1044,18 @@ export function initializeSchema(
     });
   }
 
+  // v20: an explicit "No computer" setting per bot. "auto" preserves the
+  // existing behaviour (the bot chooses, or follows pinned_machine_id), so
+  // existing bots migrate with "auto" and are never switched to no computer.
+  if (!applied.has(20)) {
+    transaction(() => {
+      sql.exec(
+        "ALTER TABLE bots ADD COLUMN computer_mode TEXT NOT NULL DEFAULT 'auto' CHECK (computer_mode IN ('auto', 'none'))",
+      );
+      recordMigration(20, "bot_computer_mode");
+    });
+  }
+
   const version = getSchemaVersion(sql);
   return {
     version,

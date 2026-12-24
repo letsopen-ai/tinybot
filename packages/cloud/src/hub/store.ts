@@ -1,7 +1,9 @@
 import {
   API_BOT_AVATARS,
+  API_COMPUTER_MODES,
   type ApiApprovalDecision,
   type ApiBotAvatar,
+  type ApiComputerMode,
   type ApiRoutineOutcome,
   type ApiRoutineSchedule,
   type Origin,
@@ -191,6 +193,8 @@ export interface BotRecord {
   modelConnectionId: string | null;
   modelId: string | null;
   autoMemory: boolean;
+  /** "none" disables paired computers; "auto" keeps the existing choice. */
+  computerMode: ApiComputerMode;
   pinnedMachineId: string | null;
   /** Per-run turn ceiling; null uses the default (50 chat, 20 routine). */
   maxTurns: number | null;
@@ -557,6 +561,7 @@ type BotRow = {
   model_connection_id: string | null;
   model_id: string | null;
   auto_memory: number;
+  computer_mode: string;
   pinned_machine_id: string | null;
   max_turns: number | null;
   run_token_limit: number | null;
@@ -857,6 +862,13 @@ export function normalizeCanonicalMemory(text: string): string {
     .replace(/[\s.!?,;:]+$/u, "");
 }
 
+function normalizeComputerMode(value: unknown): ApiComputerMode {
+  if (typeof value === "string" && (API_COMPUTER_MODES as readonly string[]).includes(value)) {
+    return value as ApiComputerMode;
+  }
+  throw new HubError("invalid_setting", "computerMode must be 'auto' or 'none'");
+}
+
 function normalizeMaxTurns(value: number | null | undefined): number | null {
   if (value === undefined || value === null) return null;
   if (!Number.isInteger(value) || value < 1 || value > 1000) {
@@ -892,6 +904,7 @@ function rowToBot(row: BotRow): BotRecord {
     modelConnectionId: row.model_connection_id,
     modelId: row.model_id,
     autoMemory: row.auto_memory === 1,
+    computerMode: row.computer_mode === "none" ? "none" : "auto",
     pinnedMachineId: row.pinned_machine_id,
     maxTurns: row.max_turns ?? null,
     runTokenLimit: row.run_token_limit ?? null,
@@ -1315,6 +1328,7 @@ export class HubStore {
     modelConnectionId?: string | null;
     modelId?: string | null;
     autoMemory?: boolean;
+    computerMode?: ApiComputerMode | string;
     maxTurns?: number | null;
     runTokenLimit?: number | null;
     runMoneyLimitUsd?: number | null;
@@ -1338,6 +1352,8 @@ export class HubStore {
     if (input.modelConnectionId) {
       this.assertModelConnectionExists(input.modelConnectionId);
     }
+    const computerMode =
+      input.computerMode === undefined ? "auto" : normalizeComputerMode(input.computerMode);
     const maxTurns = normalizeMaxTurns(input.maxTurns);
     const runTokenLimit = normalizeRunTokenLimit(input.runTokenLimit);
     const runMoneyLimitUsd = normalizeRunMoneyLimit(input.runMoneyLimitUsd);
@@ -1347,9 +1363,9 @@ export class HubStore {
     this.sql.exec(
       `INSERT INTO bots
          (id, name, theme_color, avatar, personality, soul, model_connection_id, model_id,
-          auto_memory, pinned_machine_id, max_turns, run_token_limit, run_money_limit_usd,
-          routine_caps, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
+          auto_memory, computer_mode, pinned_machine_id, max_turns, run_token_limit,
+          run_money_limit_usd, routine_caps, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
       id,
       name,
       themeColor,
@@ -1359,6 +1375,7 @@ export class HubStore {
       input.modelConnectionId ?? null,
       input.modelId ?? null,
       input.autoMemory === false ? 0 : 1,
+      computerMode,
       maxTurns,
       runTokenLimit,
       runMoneyLimitUsd,
@@ -1392,6 +1409,7 @@ export class HubStore {
       modelConnectionId?: string | null;
       modelId?: string | null;
       autoMemory?: boolean;
+      computerMode?: ApiComputerMode | string;
       pinnedMachineId?: string | null;
       maxTurns?: number | null;
       runTokenLimit?: number | null;
@@ -1430,20 +1448,33 @@ export class HubStore {
     }
     const modelId = patch.modelId === undefined ? current.modelId : patch.modelId;
     const autoMemory = patch.autoMemory === undefined ? current.autoMemory : patch.autoMemory;
-    let pinnedMachineId = current.pinnedMachineId;
-    if (patch.pinnedMachineId !== undefined) {
-      pinnedMachineId = patch.pinnedMachineId;
-      if (pinnedMachineId !== null) {
-        const machine = this.getMachineRow(pinnedMachineId);
-        if (!machine) {
-          throw new HubError("machine_not_found", `machine ${pinnedMachineId} does not exist`);
-        }
-        if (machine.state !== "active" || !this.isBotAllowedOnMachineRow(machine, botId)) {
-          throw new HubError(
-            "machine_access_denied",
-            `bot ${botId} is not allowed to pin machine ${machine.name}`,
-          );
-        }
+    let computerMode =
+      patch.computerMode === undefined
+        ? current.computerMode
+        : normalizeComputerMode(patch.computerMode);
+    let pinnedMachineId =
+      patch.pinnedMachineId === undefined ? current.pinnedMachineId : patch.pinnedMachineId;
+    if (
+      patch.pinnedMachineId !== undefined &&
+      patch.pinnedMachineId !== null &&
+      patch.computerMode === undefined
+    ) {
+      // Choosing a specific computer switches back from "No computer".
+      computerMode = "auto";
+    }
+    if (computerMode === "none") {
+      pinnedMachineId = null;
+    }
+    if (pinnedMachineId !== null) {
+      const machine = this.getMachineRow(pinnedMachineId);
+      if (!machine) {
+        throw new HubError("machine_not_found", `machine ${pinnedMachineId} does not exist`);
+      }
+      if (machine.state !== "active" || !this.isBotAllowedOnMachineRow(machine, botId)) {
+        throw new HubError(
+          "machine_access_denied",
+          `bot ${botId} is not allowed to pin machine ${machine.name}`,
+        );
       }
     }
     const maxTurns =
@@ -1461,9 +1492,9 @@ export class HubStore {
     this.sql.exec(
       `UPDATE bots
          SET name = ?, theme_color = ?, avatar = ?, personality = ?, soul = ?,
-             model_connection_id = ?, model_id = ?, auto_memory = ?, pinned_machine_id = ?,
-             max_turns = ?, run_token_limit = ?, run_money_limit_usd = ?, routine_caps = ?,
-             updated_at = ?
+             model_connection_id = ?, model_id = ?, auto_memory = ?, computer_mode = ?,
+             pinned_machine_id = ?, max_turns = ?, run_token_limit = ?, run_money_limit_usd = ?,
+             routine_caps = ?, updated_at = ?
        WHERE id = ?`,
       name,
       themeColor,
@@ -1473,6 +1504,7 @@ export class HubStore {
       modelConnectionId,
       modelId,
       autoMemory ? 1 : 0,
+      computerMode,
       pinnedMachineId,
       maxTurns,
       runTokenLimit,
@@ -1595,6 +1627,10 @@ export class HubStore {
     if (!row || row.state !== "active") {
       return false;
     }
+    const bot = this.getBot(botId);
+    if (bot?.computerMode === "none") {
+      return false;
+    }
     return this.isBotAllowedOnMachineRow(row, botId);
   }
 
@@ -1635,7 +1671,7 @@ export class HubStore {
       );
     }
     this.sql.exec(
-      "UPDATE bots SET pinned_machine_id = ?, updated_at = ? WHERE id = ?",
+      "UPDATE bots SET computer_mode = 'auto', pinned_machine_id = ?, updated_at = ? WHERE id = ?",
       machineId,
       this.now(),
       botId,
@@ -2087,6 +2123,9 @@ export class HubStore {
    */
   listMachinesForBot(botId: string): MachineForBot[] {
     this.assertBotExists(botId);
+    if (this.getBot(botId)?.computerMode === "none") {
+      return [];
+    }
     const rows = this.sql
       .exec<MachineForBotRow>(
         `SELECT m.*, (
