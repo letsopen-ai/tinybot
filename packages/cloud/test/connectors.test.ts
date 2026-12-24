@@ -1312,6 +1312,14 @@ describe("connector tool execution and approvals", () => {
         (event) => event.type === "run.tool" && event.toolName === echoName,
       ),
     );
+    const connectorToolEvent = (await events(s)).find(
+      (event) => event.type === "run.tool" && event.toolName === echoName,
+    );
+    expect(
+      connectorToolEvent && connectorToolEvent.type === "run.tool"
+        ? connectorToolEvent.machineId
+        : undefined,
+    ).toBeUndefined();
     const stopped = await s.stub.stop(s.botId, s.sessionId);
     expect(stopped.stopped).toBe(true);
     await waitUntil(async () =>

@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import { botHasNoComputer } from "@/lib/api";
 import { getActiveBot, getBotComputers, getPinnedMachine } from "@/lib/store";
+import type { ActiveRunComputer } from "@/lib/selectors";
 import { cn } from "@/lib/utils";
 import { ChromeIcon } from "./Art";
 import { MachineStatus } from "./BotBits";
@@ -14,7 +15,11 @@ import { Icon } from "./Icon";
  * a pin shows the pinned computer. Pinning is a preference, not an exclusive
  * default: the bot may still use another allowed computer for a task.
  */
-export function MachinePicker() {
+export function MachinePicker({
+  activeComputer = null,
+}: {
+  activeComputer?: ActiveRunComputer | null;
+} = {}) {
   const state = useAppState();
   const store = useAppStore();
   const bot = getActiveBot(state);
@@ -79,6 +84,7 @@ export function MachinePicker() {
           "pill machinePickerTrigger",
           pin && !noComputer && "pinned",
           noComputer && "noComputer",
+          activeComputer && "isActive",
         )}
         aria-label={`Computer, ${label}`}
         aria-haspopup="menu"
@@ -86,6 +92,15 @@ export function MachinePicker() {
         aria-controls={open ? menuId : undefined}
         onClick={() => setOpen((current) => !current)}
       >
+        {activeComputer ? (
+          <span
+            className="activeComputerDot"
+            role="status"
+            aria-live="polite"
+            aria-label={`Using ${activeComputer.name}`}
+            title={`Using ${activeComputer.name}`}
+          />
+        ) : null}
         {noComputer ? (
           <Icon name="laptop" size={19} />
         ) : pin ? (

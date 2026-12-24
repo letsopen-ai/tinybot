@@ -48,6 +48,32 @@ export function getBotComputers(state: AppState, botId: string): Machine[] {
   return computersForBot(state.machines, state.bots, botId);
 }
 
+export interface ActiveRunComputer {
+  id: string;
+  name: string;
+}
+
+/**
+ * Returns the paired computer a session's active run is currently using.
+ * Returns null while disconnected/reconnecting, paused, stopping, or when the
+ * machine is known to be offline.
+ */
+export function getActiveRunComputer(
+  state: AppState,
+  session: Session | undefined,
+): ActiveRunComputer | null {
+  if (state.reconnecting) return null;
+  const run = session?.run ?? null;
+  if (!run || run.paused || run.status === "stopping") return null;
+  const machineId = run.activeMachineId ?? run.machines.at(-1);
+  if (!machineId) return null;
+  const machine = state.machines.find((candidate) => candidate.id === machineId);
+  if (machine && machine.online === false) return null;
+  const name = machine?.name ?? run.activeMachineName;
+  if (!name) return null;
+  return { id: machineId, name };
+}
+
 export function usageStateForBot(
   bot: Bot,
   machineId: string,

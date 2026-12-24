@@ -224,6 +224,8 @@ interface RunRow extends Record<string, SqlStorageValue> {
   usage_per_conversation: number;
   retrying: number;
   limit_reason: string | null;
+  active_machine_id: string | null;
+  active_machine_name: string | null;
 }
 
 interface MessageRow extends Record<string, SqlStorageValue> {
@@ -567,6 +569,7 @@ export class BotDO extends DurableObject<Env> {
         toolName: string;
         status: "started" | "finished" | "error" | "skipped_machine_offline";
         output?: string;
+        machineId?: string;
         machineName?: string;
       }) => this.#recordToolCall(input),
       saveMemory: (input: {
@@ -794,7 +797,9 @@ export class BotDO extends DurableObject<Env> {
         usage_recorded INTEGER NOT NULL DEFAULT 0,
         usage_record_json TEXT,
         retrying INTEGER NOT NULL DEFAULT 0,
-        limit_reason TEXT
+        limit_reason TEXT,
+        active_machine_id TEXT,
+        active_machine_name TEXT
       );
       CREATE TABLE IF NOT EXISTS bot_routine_occurrences (
         occurrence_key TEXT PRIMARY KEY,
@@ -909,6 +914,8 @@ export class BotDO extends DurableObject<Env> {
       "ALTER TABLE bot_runs ADD COLUMN retrying INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE bot_runs ADD COLUMN limit_reason TEXT",
       "ALTER TABLE bot_runs ADD COLUMN usage_per_conversation INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE bot_runs ADD COLUMN active_machine_id TEXT",
+      "ALTER TABLE bot_runs ADD COLUMN active_machine_name TEXT",
     ]) {
       try {
         this.ctx.storage.sql.exec(statement);
@@ -1893,6 +1900,15 @@ export class BotDO extends DurableObject<Env> {
       startedAt: row.started_at,
       updatedAt: row.updated_at,
       ...(row.retrying === 1 ? { retrying: true } : {}),
+      ...(row.active_machine_id &&
+      row.status !== "done" &&
+      row.status !== "stopped" &&
+      row.status !== "failed"
+        ? {
+            activeMachineId: row.active_machine_id,
+            ...(row.active_machine_name ? { activeMachineName: row.active_machine_name } : {}),
+          }
+        : {}),
     };
   }
 
@@ -2436,6 +2452,7 @@ export class BotDO extends DurableObject<Env> {
     toolName: string;
     status: "started" | "finished" | "error" | "skipped_machine_offline";
     output?: string;
+    machineId?: string;
     machineName?: string;
   }): void {
     if (input.status === "skipped_machine_offline" && input.runId) {
@@ -2459,6 +2476,16 @@ export class BotDO extends DurableObject<Env> {
       input.machineName ?? null,
       createdAt,
     );
+    if (input.runId && input.machineId && input.status === "started") {
+      this.ctx.storage.sql.exec(
+        `UPDATE bot_runs SET active_machine_id = ?, active_machine_name = ?, updated_at = ?
+         WHERE id = ? AND status IN ${ACTIVE_STATUSES}`,
+        input.machineId,
+        input.machineName ?? null,
+        createdAt,
+        input.runId,
+      );
+    }
     const run = input.runId ? this.#runRow(input.runId) : null;
     if (run) {
       this.#appendEvent("run.tool", {
@@ -2466,6 +2493,7 @@ export class BotDO extends DurableObject<Env> {
         runId: run.id,
         toolName: input.toolName,
         status: input.status === "started" ? "started" : input.status,
+        ...(input.machineId ? { machineId: input.machineId } : {}),
         ...(input.machineName ? { machineName: input.machineName } : {}),
       });
     }
@@ -4385,7 +4413,7 @@ export class BotDO extends DurableObject<Env> {
         const reason = "The run could not start.";
         const finishedAt = this.#now();
         this.ctx.storage.sql.exec(
-          "UPDATE bot_runs SET status = 'failed', updated_at = ? WHERE id = ?",
+          "UPDATE bot_runs SET status = 'failed', updated_at = ?, active_machine_id = NULL, active_machine_name = NULL WHERE id = ?",
           finishedAt,
           runId,
         );
@@ -4560,7 +4588,7 @@ export class BotDO extends DurableObject<Env> {
             );
             const finishedAt = this.#now();
             this.ctx.storage.sql.exec(
-              "UPDATE bot_runs SET status = 'failed', updated_at = ? WHERE id = ?",
+              "UPDATE bot_runs SET status = 'failed', updated_at = ?, active_machine_id = NULL, active_machine_name = NULL WHERE id = ?",
               finishedAt,
               run.id,
             );
@@ -4761,7 +4789,7 @@ export class BotDO extends DurableObject<Env> {
       ceilingReason ?? (turnLimited ? turnLimitMessage : run.limit_reason ?? null);
     const finishedAt = this.#now();
     const updated = this.ctx.storage.sql.exec(
-      `UPDATE bot_runs SET status = ?, updated_at = ?, retrying = 0, limit_reason = ?
+      `UPDATE bot_runs SET status = ?, updated_at = ?, retrying = 0, limit_reason = ?, active_machine_id = NULL, active_machine_name = NULL
        WHERE id = ? AND status IN ${ACTIVE_STATUSES}`,
       status,
       finishedAt,
@@ -4839,7 +4867,7 @@ export class BotDO extends DurableObject<Env> {
         const reason = "The reply could not be saved.";
         this.#deleteRunImages(runId);
         this.ctx.storage.sql.exec(
-          "UPDATE bot_runs SET status = 'failed', updated_at = ? WHERE id = ?",
+          "UPDATE bot_runs SET status = 'failed', updated_at = ?, active_machine_id = NULL, active_machine_name = NULL WHERE id = ?",
           this.#now(),
           runId,
         );

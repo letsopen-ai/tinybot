@@ -239,6 +239,12 @@ function apiToUiConnection(id: string | null | undefined): CloudConnectionId | n
 
 function mapApiRun(run: ApiRun, existing?: TaskRun | null): TaskRun {
   const paused = run.status === "paused";
+  const sameRun = existing?.id === run.id;
+  const activeMachineId =
+    run.activeMachineId ?? (sameRun ? existing?.activeMachineId : undefined);
+  const activeMachineName =
+    run.activeMachineName ??
+    (run.activeMachineId ? undefined : sameRun ? existing?.activeMachineName : undefined);
   return {
     id: run.id,
     botId: run.botId,
@@ -259,6 +265,8 @@ function mapApiRun(run: ApiRun, existing?: TaskRun | null): TaskRun {
     status: run.status,
     sourceSessionTitle: run.sourceSessionTitle ?? run.sessionTitle,
     currentTool: existing?.currentTool,
+    ...(activeMachineId ? { activeMachineId } : {}),
+    ...(activeMachineName ? { activeMachineName } : {}),
   };
 }
 
@@ -1370,7 +1378,21 @@ export function createLiveStore(
               ? `${event.toolName} · ${event.machineName}`
               : event.toolName;
             const label = event.status === "started" ? base : `${base} (${event.status})`;
-            session.run = { ...session.run, currentTool: label, toolLabel: label };
+            const nextActive =
+              event.machineId && event.status === "started"
+                ? {
+                    activeMachineId: event.machineId,
+                    activeMachineName:
+                      event.machineName ??
+                      draft.machines.find((candidate) => candidate.id === event.machineId)?.name,
+                  }
+                : null;
+            session.run = {
+              ...session.run,
+              currentTool: label,
+              toolLabel: label,
+              ...(nextActive ?? {}),
+            };
             syncBotRun(draft, botId);
           }
           break;

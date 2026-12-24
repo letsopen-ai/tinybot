@@ -585,6 +585,12 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
       botId: s.botId,
       state: "working",
     });
+    const midRunHistory = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(midRunHistory.activeRun).toMatchObject({
+      id: result.run.id,
+      activeMachineId: pair.machine_id,
+      activeMachineName: pair.name,
+    });
     release();
     await waitUntil(async () =>
       (await s.stub.listEvents(s.botId, 0)).some(
@@ -607,6 +613,12 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
           event.machineName === pair.name,
       ),
     ).toBe(true);
+    const startedToolEvent = toolEvents.find(
+      (event) => event.type === "run.tool" && event.status === "started",
+    );
+    expect(startedToolEvent && startedToolEvent.type === "run.tool" && startedToolEvent.machineId).toBe(
+      pair.machine_id,
+    );
     const calls = await s.stub.getToolCalls(s.botId);
     expect(calls.map((call) => call.machine_name)).toEqual([pair.name, pair.name]);
     const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));

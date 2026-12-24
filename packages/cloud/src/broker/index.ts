@@ -1723,6 +1723,7 @@ export class MachineBroker {
         callId: api.callId,
         toolName,
         status: "started",
+        machineId: target.id,
         machineName: target.name,
       });
 
@@ -1957,6 +1958,7 @@ export class MachineBroker {
         callId: api.callId,
         toolName,
         status: "started",
+        machineId: target.id,
         machineName: target.name,
       });
       void this.#markMachineUsed(prepared, target, spec.wireName);
