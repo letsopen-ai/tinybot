@@ -9,6 +9,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { stream as completionsStream, streamSimple as completionsStreamSimple } from "@earendil-works/pi-ai/api/openai-completions";
 import { stream as codexStream, streamSimple as codexStreamSimple } from "@earendil-works/pi-ai/api/openai-codex-responses";
+import { OPENAI_CODEX_MODELS } from "@earendil-works/pi-ai/providers/openai-codex.models";
 import { createAI } from "agents/models/pi-ai";
 import {
   API_OPENCODE_GO_BASE_URL,
@@ -30,6 +31,7 @@ import {
   parseUpstreamErrorBody,
   providerRequestIdFromHeaders,
   safeProviderErrorCode,
+  safeProviderErrorParam,
   safeProviderErrorReason,
   safeProviderIdentifier,
   safeProviderRequestId,
@@ -249,12 +251,14 @@ function wrapProviderErrors(
         reason: ProviderErrorReason,
         status: number | null,
         code: string | null,
+        param: string | null = null,
       ): ProviderErrorEvent => ({
         provider: safeProviderIdentifier(model.provider),
         model: safeProviderIdentifier(model.id),
         status:
           typeof status === "number" && status >= 100 && status <= 599 ? status : null,
         code: safeProviderErrorCode(code),
+        param: safeProviderErrorParam(param),
         reason: safeProviderErrorReason(reason),
         requestId: safeProviderRequestId(state.requestId),
         connectionKind: safeProviderIdentifier(meta.connectionKind),
@@ -316,7 +320,7 @@ function wrapProviderErrors(
             state.lastResponseFailed = true;
             state.lastReason = reason;
             state.status = parsed.status;
-            report(makeEvent(reason, parsed.status, parsed.code));
+            report(makeEvent(reason, parsed.status, parsed.code, parsed.param));
           }
           throw error;
         }
@@ -341,7 +345,7 @@ function wrapProviderErrors(
           );
           state.lastResponseFailed = true;
           state.lastReason = reason;
-          report(makeEvent(reason, response.status, parsed.code));
+          report(makeEvent(reason, response.status, parsed.code, parsed.param));
         }
         return response;
       };
@@ -370,7 +374,7 @@ function wrapProviderErrors(
                   reason === "refresh_failed")
               ) {
                 state.lastReason = reason;
-                report(makeEvent(reason, parsed.status, parsed.code));
+                report(makeEvent(reason, parsed.status, parsed.code, parsed.param));
               }
               outer.push(event);
               continue;
@@ -393,7 +397,7 @@ function wrapProviderErrors(
               reason === "refresh_failed")
           ) {
             state.lastReason = reason;
-            report(makeEvent(reason, parsed.status, parsed.code));
+            report(makeEvent(reason, parsed.status, parsed.code, parsed.param));
           }
           outer.push({
             type: "error",
@@ -1090,6 +1094,37 @@ function openAICompatibleModel<TApi extends "openai-completions" | "openai-codex
   } as unknown as Model<TApi>;
 }
 
+function lookupCodexCatalogModel(modelId: string): Model<"openai-codex-responses"> | undefined {
+  if (!Object.prototype.hasOwnProperty.call(OPENAI_CODEX_MODELS, modelId)) return undefined;
+  return (OPENAI_CODEX_MODELS as Record<string, Model<"openai-codex-responses">>)[modelId];
+}
+
+function buildChatGptLegacyModel(
+  modelId: string,
+  baseUrl: string,
+  headers: Record<string, string>,
+): Model<"openai-codex-responses"> {
+  const fallback = openAICompatibleModel({
+    provider: "chatgpt-legacy",
+    modelId,
+    baseUrl,
+    api: "openai-codex-responses",
+    headers,
+  });
+  const catalog = lookupCodexCatalogModel(modelId);
+  if (!catalog) return fallback;
+  return {
+    ...fallback,
+    name: catalog.name,
+    reasoning: catalog.reasoning,
+    input: [...catalog.input],
+    contextWindow: catalog.contextWindow,
+    maxTokens: catalog.maxTokens,
+    ...(catalog.thinkingLevelMap ? { thinkingLevelMap: { ...catalog.thinkingLevelMap } } : {}),
+    ...(catalog.compat ? { compat: { ...catalog.compat } } : {}),
+  } as unknown as Model<"openai-codex-responses">;
+}
+
 export function createModelRuntime(
   checked: CheckedConnection,
   env: ModelEnv,
@@ -1449,16 +1484,10 @@ export function createModelRuntime(
       },
     },
     models: [
-      openAICompatibleModel({
-        provider: "chatgpt-legacy",
-        modelId,
-        baseUrl,
-        api: "openai-codex-responses",
-        headers: {
-          "user-agent": CHATGPT_CODEX_USER_AGENT,
-          originator: CHATGPT_CODEX_ORIGINATOR,
-          version: CHATGPT_CODEX_CLIENT_VERSION,
-        },
+      buildChatGptLegacyModel(modelId, baseUrl, {
+        "user-agent": CHATGPT_CODEX_USER_AGENT,
+        originator: CHATGPT_CODEX_ORIGINATOR,
+        version: CHATGPT_CODEX_CLIENT_VERSION,
       }),
     ],
     api: {

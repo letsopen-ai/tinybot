@@ -2,8 +2,9 @@
  * Structured provider error capture and safe user-facing failure copy.
  *
  * Logs keep only allowlisted fields: provider, model, HTTP status, a strict
- * upstream error code, a strict request id, and a fixed error reason category.
- * Upstream message text is never logged or shown to users.
+ * upstream error code, an allowlisted upstream error param, a strict request
+ * id, and a fixed error reason category. Upstream message text is never logged
+ * or shown to users.
  */
 
 export type ProviderErrorReason =
@@ -49,6 +50,8 @@ export interface ProviderErrorDetails {
   status: number | null;
   /** Upstream error code or type, validated against a strict allowlist. */
   code: string | null;
+  /** Upstream error param, validated against a strict allowlist of known field names. */
+  param: string | null;
   /** Fixed safe reason category; never upstream text. */
   reason: ProviderErrorReason;
   /** Upstream request/log correlation id, validated against a strict pattern. */
@@ -68,11 +71,74 @@ const PROVIDER_CODE_PATTERN = /^[a-z0-9_.-]{1,64}$/;
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 const IDENTIFIER_PATTERN = /^[A-Za-z0-9._:/@+-]{1,160}$/;
 
+const ALLOWED_PROVIDER_ERROR_PARAMS: ReadonlySet<string> = new Set([
+  "background",
+  "context",
+  "conversation",
+  "effort",
+  "frequency_penalty",
+  "function_call",
+  "functions",
+  "include",
+  "input",
+  "instructions",
+  "logprobs",
+  "max_completion_tokens",
+  "max_output_tokens",
+  "max_tokens",
+  "messages",
+  "metadata",
+  "model",
+  "n",
+  "output_config",
+  "output_config.effort",
+  "parallel_tool_calls",
+  "presence_penalty",
+  "previous_response_id",
+  "prompt_cache_key",
+  "prompt_cache_retention",
+  "reasoning",
+  "reasoning.effort",
+  "reasoning.summary",
+  "reasoning_effort",
+  "response_format",
+  "safety_identifier",
+  "seed",
+  "service_tier",
+  "stop",
+  "store",
+  "stream",
+  "stream_options",
+  "summary",
+  "system",
+  "temperature",
+  "text",
+  "text.format",
+  "text.verbosity",
+  "thinking",
+  "thinking.budget_tokens",
+  "thinking.type",
+  "tool_choice",
+  "tools",
+  "top_logprobs",
+  "top_p",
+  "truncation",
+  "user",
+  "verbosity",
+]);
+
 /** Normalize a known upstream error code to the strict logging allowlist. */
 export function safeProviderErrorCode(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const normalized = value.trim().toLowerCase();
   return PROVIDER_CODE_PATTERN.test(normalized) ? normalized : null;
+}
+
+/** Normalize an upstream error param to a strict allowlist of known field names. */
+export function safeProviderErrorParam(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const normalized = value.trim().toLowerCase();
+  return ALLOWED_PROVIDER_ERROR_PARAMS.has(normalized) ? normalized : null;
 }
 
 /** Normalize a correlation/request id to a strict single-token pattern. */
@@ -106,10 +172,10 @@ function nonEmptyString(value: unknown): string | null {
   return null;
 }
 
-/** Extract the validated error code from common upstream error envelopes. */
-export function parseUpstreamErrorBody(raw: string): { code: string | null } {
+/** Extract the validated error code and param from common upstream error envelopes. */
+export function parseUpstreamErrorBody(raw: string): { code: string | null; param: string | null } {
   const trimmed = String(raw ?? "").trim();
-  if (!trimmed) return { code: null };
+  if (!trimmed) return { code: null, param: null };
   try {
     const parsed = JSON.parse(trimmed) as unknown;
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
@@ -129,21 +195,28 @@ export function parseUpstreamErrorBody(raw: string): { code: string | null } {
         nonEmptyString(root.code) ??
         nonEmptyString(root.type) ??
         nonEmptyString(detail?.code);
-      return { code: safeProviderErrorCode(rawCode) };
+      const rawParam =
+        nonEmptyString(err?.param) ??
+        nonEmptyString(root.param) ??
+        nonEmptyString(detail?.param);
+      return {
+        code: safeProviderErrorCode(rawCode),
+        param: safeProviderErrorParam(rawParam),
+      };
     }
   } catch {
     // Plain-text upstream body.
   }
-  return { code: null };
+  return { code: null, param: null };
 }
 
-/** Parse status/code from a formatted provider error string. */
+/** Parse status/code/param from a formatted provider error string. */
 export function parseProviderErrorMessage(
   raw: string,
   statusHint: number | null = null,
-): { status: number | null; code: string | null; message: string } {
+): { status: number | null; code: string | null; param: string | null; message: string } {
   const text = String(raw ?? "").trim();
-  if (!text) return { status: statusHint, code: null, message: "" };
+  if (!text) return { status: statusHint, code: null, param: null, message: "" };
 
   let status = statusHint;
   let remainder = text;
@@ -175,7 +248,7 @@ export function parseProviderErrorMessage(
       text.match(/^(\d{4})\s*:/);
     code = safeProviderErrorCode(codeMatch?.[1]);
   }
-  return { status, code, message: remainder };
+  return { status, code, param: body.param, message: remainder };
 }
 
 /**
