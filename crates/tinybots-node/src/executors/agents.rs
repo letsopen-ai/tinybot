@@ -475,6 +475,7 @@ fn parse_opencode_json(raw: &str, cap: usize) -> Option<(String, Option<bool>)> 
     let mut text_parts: Vec<String> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
     let mut saw_event = false;
+    let mut saw_error = false;
     for line in raw.lines() {
         let trimmed = line.trim();
         if !trimmed.starts_with('{') {
@@ -497,6 +498,7 @@ fn parse_opencode_json(raw: &str, cap: usize) -> Option<(String, Option<bool>)> 
             }
             Some("error") => {
                 saw_event = true;
+                saw_error = true;
                 let message = value
                     .get("error")
                     .and_then(|err| err.get("message").or(Some(err)))
@@ -518,13 +520,19 @@ fn parse_opencode_json(raw: &str, cap: usize) -> Option<(String, Option<bool>)> 
     if !saw_event {
         return None;
     }
+    let ok = saw_error.then_some(false);
     if !text_parts.is_empty() {
-        return Some((cap_text(&text_parts.join("\n\n"), cap), None));
+        let mut combined = text_parts.join("\n\n");
+        if !errors.is_empty() {
+            combined.push_str("\n\nError: ");
+            combined.push_str(&errors.join("\n"));
+        }
+        return Some((cap_text(&combined, cap), ok));
     }
     if !errors.is_empty() {
-        return Some((cap_text(&errors.join("\n"), cap), Some(false)));
+        return Some((cap_text(&errors.join("\n"), cap), ok));
     }
-    Some(("(no output)".to_string(), None))
+    Some(("(no output)".to_string(), ok))
 }
 
 fn final_answer(codex_output: Option<&Path>, stdout: &Tail, stderr: &Tail, cap: usize) -> String {
@@ -694,5 +702,56 @@ impl AgentTemp {
 impl Drop for AgentTemp {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opencode_json_preserves_partial_text_and_error() {
+        let raw = [
+            r#"{"type":"step_start","sessionID":"s1"}"#,
+            r#"{"type":"text","part":{"type":"text","text":"Started checking files."}}"#,
+            r#"{"type":"error","error":{"type":"rate_limit","message":"Rate limit exceeded"}}"#,
+        ]
+        .join("\n");
+        let (text, ok) = parse_opencode_json(&raw, DEFAULT_MAX_OUTPUT_BYTES).expect("parsed");
+        assert_eq!(ok, Some(false));
+        assert!(text.contains("Started checking files."), "{text}");
+        assert!(text.contains("Error: Rate limit exceeded"), "{text}");
+    }
+
+    #[test]
+    fn opencode_json_marks_text_with_empty_error_as_failed() {
+        let raw = [
+            r#"{"type":"text","part":{"type":"text","text":"Partial"}}"#,
+            r#"{"type":"error"}"#,
+        ]
+        .join("\n");
+        let (text, ok) = parse_opencode_json(&raw, DEFAULT_MAX_OUTPUT_BYTES).expect("parsed");
+        assert_eq!(ok, Some(false));
+        assert_eq!(text, "Partial");
+    }
+
+    #[test]
+    fn opencode_json_handles_text_only_error_only_and_non_json() {
+        let text_only = r#"{"type":"text","part":{"type":"text","text":"All done"}}"#;
+        assert_eq!(
+            parse_opencode_json(text_only, DEFAULT_MAX_OUTPUT_BYTES),
+            Some(("All done".to_string(), None))
+        );
+
+        let error_only = r#"{"type":"error","error":{"message":"Model unavailable"}}"#;
+        assert_eq!(
+            parse_opencode_json(error_only, DEFAULT_MAX_OUTPUT_BYTES),
+            Some(("Model unavailable".to_string(), Some(false)))
+        );
+
+        assert_eq!(
+            parse_opencode_json("plain text output", DEFAULT_MAX_OUTPUT_BYTES),
+            None
+        );
     }
 }
