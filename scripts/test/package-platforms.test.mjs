@@ -123,8 +123,17 @@ test("the Windows NSIS installer handles Tauri passive/update relaunch arguments
     "SkipIfPassive",
     "SetAutoClose true",
     "Function .onInstSuccess",
+    "${OrIf} $UpdateMode = 1",
+    "${StrStr} $ArgsTail $InstallerArgs \"/ARGS\"",
+    'StrCpy $LaunchArgs $InstallerArgs "" $ArgsOffset',
     'Exec \'"$INSTDIR\\tinybots.exe" $LaunchArgs\'',
   ]) {
     assert.ok(nsi.includes(needle), `tinybots.nsi is missing ${needle}`);
   }
+  // /ARGS must be taken as the raw remainder, not through GetOptions which
+  // strips matching outer quotes and breaks arguments containing spaces.
+  const getOptionsArgs = nsi
+    .split("\n")
+    .filter((line) => line.includes("GetOptions") && line.includes('"/ARGS"'));
+  assert.deepEqual(getOptionsArgs, []);
 });

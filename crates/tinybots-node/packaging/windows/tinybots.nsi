@@ -7,6 +7,8 @@ Unicode true
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
 !include "LogicLib.nsh"
+!include "StrFunc.nsh"
+${Using:StrFunc} StrStr
 
 !define PRODUCT_NAME "tinybots"
 !define PRODUCT_PUBLISHER "tinybots"
@@ -23,6 +25,9 @@ Var InstallerArgs
 Var PassiveMode
 Var UpdateMode
 Var LaunchArgs
+Var ArgsTail
+Var ArgsOffset
+Var ArgsChar
 
 Name "${PRODUCT_NAME}"
 OutFile "@@OUTFILE@@"
@@ -185,18 +190,28 @@ Section "Install"
 SectionEnd
 
 ; Relaunch the newly installed app for an updater-driven install. Tauri passes
-; /R to request the restart and /ARGS with the arguments to forward.
+; /R to request the restart and /ARGS with the arguments to forward. The raw
+; remainder after /ARGS is preserved so quoted arguments containing spaces are
+; not stripped or split. /R absent means no relaunch.
 Function .onInstSuccess
   ${If} $PassiveMode = 1
   ${OrIf} ${Silent}
+  ${OrIf} $UpdateMode = 1
     ${GetParameters} $InstallerArgs
     ${GetOptions} $InstallerArgs "/R" $LaunchArgs
     ${IfNot} ${Errors}
       StrCpy $LaunchArgs ""
-      ${GetOptions} $InstallerArgs "/ARGS" $LaunchArgs
-      ${If} ${Errors}
-        StrCpy $LaunchArgs ""
-      ${EndIf}
+      ${StrStr} $ArgsTail $InstallerArgs "/ARGS"
+      StrCmp $ArgsTail "" onInstSuccess_args_done
+      StrLen $ArgsOffset $InstallerArgs
+      StrLen $ArgsChar $ArgsTail
+      IntOp $ArgsOffset $ArgsOffset - $ArgsChar
+      IntOp $ArgsOffset $ArgsOffset + 5
+      StrCpy $ArgsChar $InstallerArgs 1 $ArgsOffset
+      StrCmp $ArgsChar " " 0 +2
+      IntOp $ArgsOffset $ArgsOffset + 1
+      StrCpy $LaunchArgs $InstallerArgs "" $ArgsOffset
+onInstSuccess_args_done:
       Exec '"$INSTDIR\tinybots.exe" $LaunchArgs'
     ${EndIf}
   ${EndIf}
