@@ -1,4 +1,4 @@
-import { useId, useRef, type CSSProperties, type KeyboardEvent } from "react";
+import { useRef, type CSSProperties, type KeyboardEvent } from "react";
 import {
   BOT_THEMES,
   getBotTheme,
@@ -7,7 +7,7 @@ import {
 } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 
-export const LINEUP_IMAGE = "/assets/lineup-6.webp";
+export const LINEUP_IMAGE = "/assets/lineup-6-cutout.webp";
 export const LINEUP_WIDTH = 1672;
 export const LINEUP_HEIGHT = 560;
 
@@ -21,8 +21,8 @@ export interface LineupSlice {
 }
 
 /**
- * Exact horizontal slices of lineup-6.webp in visual left-to-right order.
- * Every boundary falls in the neutral studio gap between two characters, so a
+ * Exact horizontal slices of lineup-6-cutout.webp in visual left-to-right order.
+ * Every boundary falls in the transparent gap between two characters, so a
  * slice never clips a neighbour's ear, bow, arm, prop or boot.
  */
 export const LINEUP_SLICES: readonly LineupSlice[] = [
@@ -49,10 +49,9 @@ export interface LineupBotPickerProps {
 }
 
 /**
- * Full-cast group lineup spotlight picker. The approved six-bot lineup is
- * always shown together in full colour; the selected character stands under a
- * crisp overhead stage spotlight beam and tinted floor pool, lifted slightly
- * with its accent pill label.
+ * Full-cast lineup picker. All six bots share one stage in full colour, and a
+ * soft white spotlight glides to the selected bot. The stage follows the app's
+ * light or dark appearance.
  */
 export function LineupBotPicker({
   value,
@@ -61,7 +60,6 @@ export function LineupBotPicker({
   className,
 }: LineupBotPickerProps) {
   const radios = useRef(new Map<BotThemeToken["id"], HTMLButtonElement>());
-  const beamIdPrefix = `lineup-beam-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const selectedSlice = LINEUP_SLICES.find((slice) => slice.id === value) ?? LINEUP_SLICES[0]!;
   const selectedTheme = getBotTheme(selectedSlice.id);
 
@@ -98,113 +96,73 @@ export function LineupBotPicker({
 
   return (
     <div className={cn("lineupPicker", className)}>
-      <div className="lineupStageShell">
-        <div
-          className="lineupStage"
-          role="radiogroup"
-          aria-label={ariaLabel}
-          onKeyDown={onKeyDown}
-          style={{ "--lineup-accent": selectedTheme.hex } as CSSProperties}
-        >
-          {LINEUP_SLICES.map((slice) => {
-            const theme = getBotTheme(slice.id);
-            const selected = slice.id === value;
-            const widthPx = slice.x1 - slice.x0;
-            const buttonStyle = {
-              left: `${(slice.x0 / LINEUP_WIDTH) * 100}%`,
-              width: `${(widthPx / LINEUP_WIDTH) * 100}%`,
-              "--theme-accent": theme.hex,
-              "--theme-on-accent": onAccentForTheme(theme.id),
-              "--lineup-center-x": `${((slice.center - slice.x0) / widthPx) * 100}%`,
-            } as CSSProperties;
-            const imageStyle = {
-              width: `${(LINEUP_WIDTH / widthPx) * 100}%`,
-              left: `${-(slice.x0 / widthPx) * 100}%`,
-            } as CSSProperties;
-            return (
-              <button
-                key={slice.id}
-                ref={(element) => {
-                  if (element) radios.current.set(slice.id, element);
-                  else radios.current.delete(slice.id);
-                }}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                aria-label={theme.label}
-                tabIndex={selected ? 0 : -1}
-                className={cn("lineupChoice", selected && "selected")}
-                style={buttonStyle}
-                onClick={() => select(slice.id)}
-              >
-                <span className="lineupChoiceArt" aria-hidden="true">
-                  <span className="lineupChoiceFigure">
-                    <img
-                      src={LINEUP_IMAGE}
-                      width={LINEUP_WIDTH}
-                      height={LINEUP_HEIGHT}
-                      alt=""
-                      draggable={false}
-                      decoding="async"
-                      style={imageStyle}
-                    />
-                  </span>
-                </span>
-                <span className="lineupChoiceLamp" aria-hidden="true" />
-                <span className="lineupChoicePill" aria-hidden="true">
-                  {theme.label}
-                </span>
-              </button>
-            );
-          })}
-          <div className="lineupStageLights" aria-hidden="true">
-            {LINEUP_SLICES.map((slice) => {
-              const theme = getBotTheme(slice.id);
-              const selected = slice.id === value;
-              const widthPx = slice.x1 - slice.x0;
-              const beamGradientId = `${beamIdPrefix}-${slice.id}`;
-              const lightStyle = {
-                left: `${(slice.x0 / LINEUP_WIDTH) * 100}%`,
-                width: `${(widthPx / LINEUP_WIDTH) * 100}%`,
-                "--theme-accent": theme.hex,
-                "--lineup-center-x": `${((slice.center - slice.x0) / widthPx) * 100}%`,
-              } as CSSProperties;
-              return (
-                <span
-                  key={slice.id}
-                  className={cn("lineupChoiceLight", selected && "selected")}
-                  style={lightStyle}
-                >
-                  <svg
-                    className="lineupChoiceBeam"
-                    viewBox="0 0 100 100"
-                    preserveAspectRatio="none"
-                    focusable="false"
-                  >
-                    <defs>
-                      <linearGradient id={beamGradientId} x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" className="spotStopHot" />
-                        <stop offset="9%" className="spotStopLamp" />
-                        <stop offset="34%" className="spotStopWarm" />
-                        <stop offset="64%" className="spotStopBody" />
-                        <stop offset="90%" className="spotStopFloor" />
-                        <stop offset="100%" className="spotStopPool" />
-                      </linearGradient>
-                    </defs>
-                    <polygon
-                      className="spotBeamFill"
-                      points="44,0 56,0 100,100 0,100"
-                      fill={`url(#${beamGradientId})`}
-                    />
-                    <line className="spotBeamEdge" x1="44" y1="0" x2="0" y2="100" />
-                    <line className="spotBeamEdge" x1="56" y1="0" x2="100" y2="100" />
-                  </svg>
-                  <span className="lineupChoicePool" />
-                </span>
-              );
-            })}
-          </div>
-        </div>
+      <div
+        className="lineupStage"
+        role="radiogroup"
+        aria-label={ariaLabel}
+        onKeyDown={onKeyDown}
+        style={
+          { "--lineup-spot-x": `${(selectedSlice.center / LINEUP_WIDTH) * 100}%` } as CSSProperties
+        }
+      >
+        <span className="lineupLight" aria-hidden="true">
+          <span className="lineupBeam" />
+          <span className="lineupBeamCore" />
+          <span className="lineupPool" />
+        </span>
+        {LINEUP_SLICES.map((slice) => {
+          const theme = getBotTheme(slice.id);
+          const selected = slice.id === value;
+          const widthPx = slice.x1 - slice.x0;
+          const buttonStyle = {
+            left: `${(slice.x0 / LINEUP_WIDTH) * 100}%`,
+            width: `${(widthPx / LINEUP_WIDTH) * 100}%`,
+            "--theme-accent": theme.hex,
+            "--theme-on-accent": onAccentForTheme(theme.id),
+            "--lineup-center-x": `${((slice.center - slice.x0) / widthPx) * 100}%`,
+          } as CSSProperties;
+          const imageStyle = {
+            width: `${(LINEUP_WIDTH / widthPx) * 100}%`,
+            left: `${-(slice.x0 / widthPx) * 100}%`,
+          } as CSSProperties;
+          return (
+            <button
+              key={slice.id}
+              ref={(element) => {
+                if (element) radios.current.set(slice.id, element);
+                else radios.current.delete(slice.id);
+              }}
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              aria-label={theme.label}
+              tabIndex={selected ? 0 : -1}
+              className={cn("lineupChoice", selected && "selected")}
+              data-bot={slice.id}
+              style={buttonStyle}
+              onClick={() => select(slice.id)}
+            >
+              <span className="lineupShadow" aria-hidden="true" />
+              <span className="lineupFigure" aria-hidden="true">
+                <img
+                  src={LINEUP_IMAGE}
+                  width={LINEUP_WIDTH}
+                  height={LINEUP_HEIGHT}
+                  alt=""
+                  draggable={false}
+                  decoding="async"
+                  style={imageStyle}
+                />
+              </span>
+              <span className="lineupChoicePill" aria-hidden="true">
+                {theme.label}
+              </span>
+            </button>
+          );
+        })}
+        <span className="lineupLight lineupLightFront" aria-hidden="true">
+          <span className="lineupGlow" />
+        </span>
       </div>
 
       <div className="lineupSummary">
