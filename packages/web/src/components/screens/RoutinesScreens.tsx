@@ -614,12 +614,14 @@ export function RoutineEditScreen({
         </p>
       ) : null}
 
-      <Button type="submit" className="pill primary wide" isDisabled={busy}>
-        {routineId ? "Save routine" : "Create routine"}
-      </Button>
-      <Button className="pill wide" onPress={() => store.backScreen()} isDisabled={busy}>
-        Cancel
-      </Button>
+      <div className="routineEditActions">
+        <Button type="submit" className="pill primary" isDisabled={busy}>
+          {routineId ? "Save routine" : "Create routine"}
+        </Button>
+        <Button className="pill" onPress={() => store.backScreen()} isDisabled={busy}>
+          Cancel
+        </Button>
+      </div>
     </form>
   );
 }

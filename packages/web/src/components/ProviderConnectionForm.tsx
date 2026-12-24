@@ -283,7 +283,7 @@ export function ProviderKeyBody({
       <Button className="pill primary wide" onPress={() => void saveKey()} isDisabled={busy}>
         Save key
       </Button>
-      <Button className="pill primary wide" onPress={() => void saveModel()} isDisabled={busy}>
+      <Button className="pill wide" onPress={() => void saveModel()} isDisabled={busy}>
         Save model
       </Button>
     </>

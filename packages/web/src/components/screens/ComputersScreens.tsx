@@ -469,18 +469,20 @@ export function ManageAccessScreen({ machineId }: { machineId: string }) {
       <p id="accessHint" role="status">
         {accessHint(access)}
       </p>
-      {state.bots.map((bot) => (
-        <label className="row" key={bot.id}>
-          <input
-            type="checkbox"
-            name="agent"
-            value={bot.id}
-            checked={selected.has(bot.id)}
-            onChange={() => toggle(bot.id)}
-          />
-          {bot.name}
-        </label>
-      ))}
+      <div className="checkboxGrid">
+        {state.bots.map((bot) => (
+          <label className="row" key={bot.id}>
+            <input
+              type="checkbox"
+              name="agent"
+              value={bot.id}
+              checked={selected.has(bot.id)}
+              onChange={() => toggle(bot.id)}
+            />
+            {bot.name}
+          </label>
+        ))}
+      </div>
       <p>
         Removing access clears that agent’s pin and ends access to machine notes. Local tool
         permissions stay unchanged.
@@ -681,18 +683,20 @@ export function ApprovalScreen() {
       <p id="accessHint" role="status">
         {accessHint(access)}
       </p>
-      {state.bots.map((bot) => (
-        <label className="row" key={bot.id}>
-          <input
-            type="checkbox"
-            name="agent"
-            value={bot.id}
-            checked={selected.has(bot.id)}
-            onChange={() => toggle(bot.id)}
-          />
-          {bot.name}
-        </label>
-      ))}
+      <div className="checkboxGrid">
+        {state.bots.map((bot) => (
+          <label className="row" key={bot.id}>
+            <input
+              type="checkbox"
+              name="agent"
+              value={bot.id}
+              checked={selected.has(bot.id)}
+              onChange={() => toggle(bot.id)}
+            />
+            {bot.name}
+          </label>
+        ))}
+      </div>
       <p>
         All four tool groups stay off until you enable them in the tinybots desktop app on this Mac.
       </p>

@@ -303,15 +303,6 @@ export function OnboardingScreen() {
       <main className="signInCard onboardingCard">
         <Identity />
         <PasskeyOffer />
-        <img
-          className="onboardingHero"
-          src="/assets/lineup-6.webp"
-          width={1672}
-          height={560}
-          alt="Six tinybots plush characters in emerald green, obsidian black, citron lime, apricot orange, honey gold and blossom pink"
-          loading="lazy"
-          decoding="async"
-        />
         <h1>Name your first bot</h1>
         <CreateBotForm />
       </main>
@@ -1543,7 +1534,7 @@ function CustomBodyLive({ connection }: { connection: ModelConnection }) {
           onChange={(event) => setModelId(event.target.value)}
         />
       </label>
-      <div className="item">
+      <div className="item customApiKeyCard">
         <small>CUSTOM_API_KEY is a Worker secret</small>
         <b>
           {connection.apiStatus === "key_stored" || connection.hasSecret
@@ -1621,7 +1612,7 @@ export function LiveCloudScreen({ connectionId }: { connectionId: CloudConnectio
 
       {!selected && usable ? (
         <Button
-          className="pill primary wide"
+          className="pill wide"
           onPress={() => store.selectModel(bot.id, connectionId)}
         >
           Use for {bot.name}

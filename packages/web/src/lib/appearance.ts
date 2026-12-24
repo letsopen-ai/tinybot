@@ -11,7 +11,7 @@ export const APPEARANCE_OPTIONS: ReadonlyArray<{ value: Appearance; label: strin
 ];
 export const THEME_COLORS = {
   light: "#05CA47",
-  dark: "#151b20",
+  dark: "#0B0B0D",
 } as const;
 
 const APPEARANCE_EVENT = "tinybots:appearance-change";
