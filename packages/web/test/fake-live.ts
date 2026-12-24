@@ -407,6 +407,7 @@ export class FakeLiveServer implements LiveTransport {
     replyChunks: ["Hello", " from the Hub."],
     nextBlocked: null as ApiBlocked | null,
     failSend: false,
+    failUpdateBot: null as string | null,
     /** Delays the response (and the echo) so tests can inspect the pending state. */
     sendWait: null as Promise<void> | null,
     tokenExpired: false,
@@ -547,6 +548,9 @@ export class FakeLiveServer implements LiveTransport {
   ): Promise<{ bot: ApiBot }> {
     this.record("updateBot", botId, patch);
     this.requireAuth();
+    if (this.config.failUpdateBot) {
+      throw new LiveApiError(500, "update_failed", this.config.failUpdateBot);
+    }
     const bot = this.bots.find((candidate) => candidate.id === botId);
     if (!bot) throw new LiveApiError(404, "bot_not_found", "bot not found");
     if (patch.name !== undefined) bot.name = patch.name;

@@ -891,6 +891,9 @@ export function createLiveStore(
   // optimistic message visible across a history refresh and rejects a second
   // submit while the first round trip is still open.
   const pendingSends = new Map<string, PendingSend>();
+  // Per-bot request sequence for the Computer setting, so a late success or
+  // failure from an older choice cannot overwrite a newer one.
+  const computerChoiceSeqByBot = new Map<string, number>();
   let streamCloser: (() => void) | null = null;
   let streamStatus: "connecting" | "open" | "closed" = "closed";
   let streamActive = false;
@@ -2970,6 +2973,10 @@ export function createLiveStore(
       if (!machine) return;
       if (machine.botAccess !== null && !machine.botAccess.includes(botId)) return;
     }
+    const previousMode = bot.computerMode;
+    const previousPin = bot.pin;
+    const requestSeq = (computerChoiceSeqByBot.get(botId) ?? 0) + 1;
+    computerChoiceSeqByBot.set(botId, requestSeq);
     const patch: Parameters<LiveTransport["updateBot"]>[1] =
       choice.kind === "none"
         ? { computerMode: "none", pinnedMachineId: null }
@@ -2985,7 +2992,16 @@ export function createLiveStore(
       target.pin = nextPin;
     });
     void updateBotPatch(botId, patch).then((updated) => {
-      if (!updated) return;
+      if (computerChoiceSeqByBot.get(botId) !== requestSeq) return;
+      if (!updated) {
+        setState((draft) => {
+          const target = draft.bots.find((candidate) => candidate.id === botId);
+          if (!target) return;
+          target.computerMode = previousMode;
+          target.pin = previousPin;
+        });
+        return;
+      }
       setState((draft) => {
         const target = draft.bots.find((candidate) => candidate.id === botId);
         if (!target) return;
