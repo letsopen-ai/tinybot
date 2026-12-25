@@ -190,10 +190,6 @@ select:focus-visible,
   padding: 12px 0 0;
 }
 
-.panelHero[hidden] {
-  display: none;
-}
-
 .actorStage {
   flex: 1 1 0;
   min-height: 0;
@@ -214,6 +210,19 @@ select:focus-visible,
 
 .actorFrame .botActor {
   width: 100%;
+}
+
+/* Off the mint pane the character shares the space with more copy and buttons:
+   cap it, and drop it when the leftover room is too small to read. */
+.now:not([data-tone="mint"]) .actorFrame {
+  width: min(100cqw, 100cqh, 260px);
+  height: min(100cqw, 100cqh, 260px);
+}
+
+@container (max-height: 63px) {
+  .actorFrame {
+    display: none;
+  }
 }
 
 /* A short hop-less pop about the soles when the character changes. */

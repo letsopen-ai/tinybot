@@ -2,6 +2,7 @@ import { type CSSProperties, useEffect } from "react";
 import { AppStoreContext, useAppState, useAppStore } from "@/lib/AppContext";
 import { createAppStore, getActiveBot, getActiveSession, type AppStore } from "@/lib/store";
 import { useAppearanceSync } from "@/lib/appearance";
+import { saveLastBotId } from "@/lib/last-bot";
 import { darkSurfaceAccent, getBotTheme, lightSurfaceAccent, onAccentForTheme } from "@/lib/theme";
 import { Header } from "@/components/Header";
 import { MobileChatHeader } from "@/components/MobileChatHeader";
@@ -82,6 +83,11 @@ function AppView() {
       `color-mix(in srgb, ${theme.hex} 14%, var(--paper))`,
     );
   }, [theme.hex]);
+
+  // The next loading or sign-in page shows this bot's character.
+  useEffect(() => {
+    if (state.mode === "live" && state.auth === "ready" && bot.id) saveLastBotId(theme.id);
+  }, [state.mode, state.auth, bot.id, theme.id]);
 
   // Track the visual viewport so the mobile shell shrinks with the software
   // keyboard instead of letting the composer hide behind it.

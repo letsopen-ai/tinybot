@@ -57,10 +57,9 @@ export function DeckScreen() {
             <BotActor
               botId={bot.theme}
               mode={bot.run && !bot.run.paused ? "working" : "idle"}
-              size={132}
             />
           </span>
-          <span className="deckName">
+          <span className="deckName" data-long={bot.name.length > 5 ? "true" : undefined}>
             <b>{bot.name}</b>
             <small>{bot.role}</small>
           </span>

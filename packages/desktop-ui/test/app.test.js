@@ -835,3 +835,30 @@ describe("the bot character", () => {
     expect(document.getElementById("actorPlus").textContent).toBe("+1");
   });
 });
+
+describe("the character off the mint pane", () => {
+  const actor = () => document.querySelector("#actorFrame .botActor");
+  const paused = () => document.getElementById("panelHero").dataset.actorPaused;
+
+  it.each([
+    ["pairing", { paired: false }, "idle", "false"],
+    ["offline", { connected: false }, "working", "false"],
+    ["paused", { paused: true }, "idle", "true"],
+    ["an error", { key_status: "unavailable" }, "idle", "true"],
+    ["broken settings", { settings_broken: true }, "idle", "true"],
+  ])("stands in %s", async (_name, overrides, mode, still) => {
+    setup(snapshot(overrides));
+    await tick();
+    expect(document.getElementById("panelHero").hidden).toBe(false);
+    expect(actor().dataset.mode).toBe(mode);
+    expect(actor().dataset.bot).toBe("mint-deep");
+    expect(paused()).toBe(still);
+    expect(document.getElementById("actorPill").hidden).toBe(true);
+  });
+
+  it("is working while the window starts up", () => {
+    setup(snapshot());
+    expect(document.getElementById("panelHeadline").textContent).toBe("Starting…");
+    expect(actor().dataset.mode).toBe("working");
+  });
+});
