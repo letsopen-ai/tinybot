@@ -7,8 +7,8 @@ import { getBotTheme, onAccentForTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { botStatus, MachineStatus } from "./BotBits";
 import { ChromeIcon, DeckIcon } from "./Art";
+import { BotActor } from "./BotActor";
 import { Icon } from "./Icon";
-import { BOT_TILE, botArt } from "./MobileBotStrip";
 
 /**
  * Mobile Deck: the active bot's home. Hero, inbox (chats waiting on an
@@ -24,7 +24,6 @@ export function DeckScreen() {
   const pin = getPinnedMachine(state, bot);
   const noComputer = botHasNoComputer(bot);
   const computers = getBotComputers(state, bot.id);
-  const art = botArt(bot);
   const status = botStatus(bot) || "Ready";
   const activeId = state.openSessionByBot[bot.id];
 
@@ -44,7 +43,6 @@ export function DeckScreen() {
   const style = {
     "--bot-accent": theme.hex,
     "--on-accent": onAccentForTheme(theme.id),
-    "--deck-tile": BOT_TILE[bot.theme],
   } as CSSProperties;
 
   return (
@@ -56,7 +54,11 @@ export function DeckScreen() {
         </div>
         <div className="deckHeroBody">
           <span className="deckArt">
-            <img className={art.cutout ? "deckCutout" : undefined} src={art.src} alt="" />
+            <BotActor
+              botId={bot.theme}
+              mode={bot.run && !bot.run.paused ? "working" : "idle"}
+              size={132}
+            />
           </span>
           <span className="deckName">
             <b>{bot.name}</b>

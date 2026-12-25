@@ -1244,29 +1244,6 @@ header {
   padding: 20px 12px 26px;
   text-align: center;
 }
-.emptyThread .heroPortrait {
-  border-radius: 30px;
-  background: var(--frost);
-  box-shadow:
-    0 0 0 1px #1015121f,
-    0 0 0 5px color-mix(in srgb, var(--bot-accent, var(--accent)) 26%, white),
-    0 20px 42px #10151229;
-}
-.emptyThread .heroPortraitPose {
-  background: transparent;
-  border-radius: 26px;
-  box-shadow: none;
-}
-.emptyThread .heroPortraitSolo {
-  background: transparent;
-  border-radius: 0;
-  box-shadow: none;
-  overflow: visible;
-}
-.emptyThread .heroPortraitPose img,
-.emptyThread .heroPortraitSolo img {
-  filter: drop-shadow(0 16px 24px #10151233);
-}
 .emptyThread h2 {
   margin: 6px 0 0;
   font-size: clamp(26px, 3vw, 36px);
@@ -1281,6 +1258,22 @@ header {
   line-height: 1.6;
   text-wrap: pretty;
 }
+/* Animated character (ui/bot-actor.css draws it). */
+.botActorHost {
+  display: block;
+  flex: none;
+}
+.botActorHost .botActor {
+  width: 100%;
+}
+.emptyThreadActor {
+  margin: 0 auto;
+}
+/* Sits straight on the dark activity card. */
+.stateMascotActor {
+  padding: 2px;
+}
+
 .heroPortrait {
   display: block;
   flex: none;
@@ -6177,30 +6170,13 @@ html:where([data-scheme="dark"]),
   margin-top: 12px;
 }
 .deckArt {
-  position: relative;
   flex: none;
   width: 132px;
   height: 132px;
   border-radius: 28px;
-  background: var(--deck-tile);
+  background: var(--paper);
   box-shadow: inset 0 0 0 3px var(--on-accent);
   overflow: hidden;
-}
-.deckArt img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.deckArt img.deckCutout {
-  position: absolute;
-  left: 50%;
-  bottom: -2px;
-  height: 128px;
-  width: auto;
-  max-width: none;
-  transform: translateX(-50%);
-  object-fit: contain;
 }
 .deckName b {
   display: block;

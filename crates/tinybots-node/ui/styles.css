@@ -178,27 +178,100 @@ select:focus-visible,
   flex: none;
 }
 
-/* Centred plush showcase between the status copy and the actions. The art is
-   alpha-cut out, so the emerald pane itself stays seamless at every size. */
+/* The bot's character between the status copy and the actions, on a solid
+   block so a green bot never sits green on the mint pane. */
 .panelHero {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  padding: 10px 0 6px;
-  overflow: hidden;
+  gap: 8px;
+  padding: 12px 0 0;
 }
 
 .panelHero[hidden] {
   display: none;
 }
 
-.panelHero img {
+.actorStage {
+  flex: 1 1 0;
+  min-height: 0;
   width: 100%;
-  height: 100%;
-  object-fit: contain;
-  filter: drop-shadow(0 16px 20px rgb(10 17 12 / 24%));
+  container-type: size;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.actorFrame {
+  width: min(100cqw, 100cqh);
+  height: min(100cqw, 100cqh);
+  overflow: hidden;
+  border-radius: 28px;
+  background: var(--paper);
+}
+
+.actorFrame .botActor {
+  width: 100%;
+}
+
+/* A short hop-less pop about the soles when the character changes. */
+.actorFrame .botActor.pop {
+  transform-origin: 50% 89%;
+  animation: actorPop 280ms ease-out;
+}
+
+@keyframes actorPop {
+  0% {
+    transform: scale(0.9);
+  }
+  65% {
+    transform: scale(1.03);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.actorPill {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.now .actorPill {
+  margin-top: 0;
+  max-width: 100%;
+  font-size: 13px;
+}
+
+.actorPill[hidden],
+.actorPlus[hidden] {
+  display: none;
+}
+
+.actorPillText,
+.actorPlus {
+  border-radius: 999px;
+  padding: 5px 12px;
+  background: var(--panel-primary-bg);
+  color: var(--panel-primary-fg);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.actorPillText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.actorPlus {
+  flex: none;
+  padding-inline: 9px;
 }
 
 .now h1 {

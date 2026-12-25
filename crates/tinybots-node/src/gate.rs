@@ -121,6 +121,7 @@ mod tests {
             id: "run:tc".to_string(),
             bot: "bot".to_string(),
             bot_name: None,
+            bot_avatar: None,
             origin: Origin::Chat,
             deadline_ms: None,
             mcp: tinybots_protocol::McpToolsCallRequest {

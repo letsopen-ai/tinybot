@@ -10,6 +10,7 @@ import {
 } from "@/lib/api";
 import { avatarForTheme, getBotTheme, usesBlossomSolo, usesEmeraldPoses } from "@/lib/theme";
 import { cn } from "@/lib/utils";
+import { BotActor } from "./BotActor";
 import { Icon } from "./Icon";
 import type { PoseName } from "./Art";
 
@@ -151,6 +152,16 @@ export function StateMascot({
 }) {
   const theme = getBotTheme(bot.theme);
   const emerald = usesEmeraldPoses(theme.id);
+  if (state === "working") {
+    return (
+      <BotActor
+        botId={theme.id}
+        mode="working"
+        size={width + 24}
+        className={cn("stateMascotActor", className)}
+      />
+    );
+  }
   return (
     <span
       className={cn("stateMascot", emerald ? "stateMascotPose" : "stateMascotAvatar", className)}

@@ -112,7 +112,27 @@ impl NodeConfig {
 #[derive(Debug, Default)]
 struct ActiveBot {
     name: String,
+    avatar: Option<String>,
     count: usize,
+    /// Order of the latest call start; the highest is the most recent bot.
+    seq: u64,
+    idle_since: Option<Instant>,
+}
+
+/// How long a bot stays listed after its last call, so the window can hold it
+/// across back-to-back calls.
+const PRESENCE_LINGER: Duration = Duration::from_secs(10);
+
+/// A bot working on this computer now or a moment ago.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct BotPresence {
+    pub id: String,
+    pub name: String,
+    pub avatar: Option<String>,
+    pub busy: bool,
+    /// Milliseconds since its last call ended; 0 while busy.
+    pub idle_ms: u64,
+    pub seq: u64,
 }
 
 #[derive(Debug, Default)]
@@ -134,6 +154,7 @@ pub struct NodeMetrics {
     pub security_rejections: AtomicU64,
     pub duplicates_replayed: AtomicU64,
     active_bots: StdMutex<BTreeMap<String, ActiveBot>>,
+    bot_seq: AtomicU64,
 }
 
 impl NodeMetrics {
@@ -161,18 +182,46 @@ impl NodeMetrics {
         names
     }
 
-    fn add_active_bot(&self, bot_id: &str, display_name: &str) {
+    /// Busy and recently busy bots, most recently started first.
+    pub fn bot_presence(&self) -> Vec<BotPresence> {
         let mut guard = self
             .active_bots
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let bot = guard
-            .entry(bot_id.to_string())
-            .or_insert_with(|| ActiveBot {
-                name: display_name.to_string(),
-                count: 0,
-            });
+        guard.retain(|_, bot| {
+            bot.count > 0
+                || bot
+                    .idle_since
+                    .is_some_and(|at| at.elapsed() < PRESENCE_LINGER)
+        });
+        let mut presence: Vec<BotPresence> = guard
+            .iter()
+            .map(|(id, bot)| BotPresence {
+                id: id.clone(),
+                name: bot.name.clone(),
+                avatar: bot.avatar.clone(),
+                busy: bot.count > 0,
+                idle_ms: match bot.idle_since {
+                    Some(at) if bot.count == 0 => at.elapsed().as_millis() as u64,
+                    _ => 0,
+                },
+                seq: bot.seq,
+            })
+            .collect();
+        presence.sort_by_key(|bot| std::cmp::Reverse(bot.seq));
+        presence
+    }
+
+    fn add_active_bot(&self, bot_id: &str, display_name: &str, avatar: Option<&str>) {
+        let mut guard = self
+            .active_bots
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let bot = guard.entry(bot_id.to_string()).or_default();
         bot.name = display_name.to_string();
+        bot.avatar = avatar.map(str::to_string);
+        bot.seq = self.bot_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        bot.idle_since = None;
         bot.count += 1;
     }
 
@@ -184,7 +233,7 @@ impl NodeMetrics {
         if let Some(bot) = guard.get_mut(bot_id) {
             bot.count = bot.count.saturating_sub(1);
             if bot.count == 0 {
-                guard.remove(bot_id);
+                bot.idle_since = Some(Instant::now());
             }
         }
     }
@@ -900,7 +949,7 @@ async fn run_single_session(
                                     );
                                 }
                             }
-                            Frame::Call { id, bot, bot_name, origin, deadline_ms, mcp, .. } => {
+                            Frame::Call { id, bot, bot_name, bot_avatar, origin, deadline_ms, mcp, .. } => {
                                 handle_call(
                                     ctx,
                                     cache,
@@ -910,6 +959,7 @@ async fn run_single_session(
                                     id,
                                     bot,
                                     bot_name,
+                                    bot_avatar,
                                     origin,
                                     deadline_ms,
                                     mcp,
@@ -1043,6 +1093,7 @@ fn handle_call(
     id: String,
     bot: String,
     bot_name: Option<String>,
+    bot_avatar: Option<String>,
     origin: Origin,
     deadline_ms: Option<u64>,
     mcp: McpToolsCallRequest,
@@ -1324,7 +1375,8 @@ fn handle_call(
         });
     });
     let deadline = deadline_ms.and_then(|ms| now.checked_add(Duration::from_millis(ms)));
-    ctx.metrics.add_active_bot(&bot, &bot_display);
+    ctx.metrics
+        .add_active_bot(&bot, &bot_display, bot_avatar.as_deref());
     in_flight.insert(
         id,
         InFlightCall {
@@ -1390,6 +1442,23 @@ pub fn dummy_call_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presence_lists_the_newest_bot_first_and_keeps_it_after_its_call() {
+        let metrics = NodeMetrics::default();
+        metrics.add_active_bot("b1", "Sunny", Some("mint-deep"));
+        metrics.add_active_bot("b2", "Pip", None);
+        metrics.remove_active_bot("b1");
+
+        let presence = metrics.bot_presence();
+        let ids: Vec<&str> = presence.iter().map(|bot| bot.id.as_str()).collect();
+        assert_eq!(ids, ["b2", "b1"]);
+        assert!(presence[0].busy);
+        assert!(!presence[1].busy);
+        assert_eq!(presence[1].avatar.as_deref(), Some("mint-deep"));
+        // A finished bot no longer counts as working for the tray.
+        assert_eq!(metrics.active_bots(), ["Pip"]);
+    }
 
     #[test]
     fn bot_display_name_falls_back_and_limits_length() {

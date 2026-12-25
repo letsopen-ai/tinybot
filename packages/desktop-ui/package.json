@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "vitest run",
-    "typecheck": "node --check ../../crates/tinybots-node/ui/state.js && node --check ../../crates/tinybots-node/ui/icons.js && node --check ../../crates/tinybots-node/ui/app.js && node --check ../../crates/tinybots-node/ui/main.js"
+    "typecheck": "node --check ../../crates/tinybots-node/ui/bot-actor.js && node --check ../../crates/tinybots-node/ui/state.js && node --check ../../crates/tinybots-node/ui/icons.js && node --check ../../crates/tinybots-node/ui/app.js && node --check ../../crates/tinybots-node/ui/main.js"
   },
   "devDependencies": {
     "jsdom": "^31.3.0",

@@ -180,10 +180,10 @@ class TestWsClient {
 
 const openClients: TestWsClient[] = [];
 
-async function openNodeSocket(): Promise<TestWsClient> {
+async function openNodeSocket(headers: Record<string, string> = {}): Promise<TestWsClient> {
   const response = await handleMachinePublic(
     new Request("https://hub.example.test/ws/node", {
-      headers: { Upgrade: "websocket" },
+      headers: { Upgrade: "websocket", ...headers },
     }),
     testEnv,
   );
@@ -482,6 +482,34 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
     // Timestamped ping wakes the DO and gets a matching pong.
     client.send({ t: "ping", ts: 123 });
     expect(await client.nextFrame()).toEqual({ t: "pong", ts: 123 });
+  });
+
+  it("sends bot_avatar only to a node that advertised it on the upgrade", async () => {
+    const stub = hubStub();
+    const bot = await runInDurableObject(stub, (instance) =>
+      instance.createBot({ name: "Sunny", themeColor: "citron", avatar: "obsidian" }),
+    );
+    for (const [headers, avatar] of [
+      [{ "x-tinybots-node-caps": "bot-avatar" }, "obsidian"],
+      [{}, undefined],
+    ] as const) {
+      const identity = await generateIdentity();
+      const pair = await pairMachine(identity, avatar ? "new-mac" : "old-mac");
+      const client = await openNodeSocket(headers);
+      await authenticateNode(client, identity, pair.machine_id);
+      void stub.callMachine({
+        machineId: pair.machine_id,
+        botId: bot.id,
+        origin: "chat",
+        callId: `run_${pair.machine_id}:tc_1`,
+        tool: "click",
+        arguments: {},
+        deadlineMs: 500,
+      });
+      const frame = await client.nextFrame();
+      expect(frame).toMatchObject({ t: "call", bot_name: "Sunny" });
+      expect((frame as { bot_avatar?: string }).bot_avatar).toBe(avatar);
+    }
   });
 
   it("broadcasts live machine status on connect, clean close and heartbeat expiry without storing history", async () => {

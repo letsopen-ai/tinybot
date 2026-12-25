@@ -190,6 +190,25 @@
       }
     },
     {
+      "name": "call_with_bot_avatar",
+      "direction": "hub_to_node",
+      "frame": {
+        "t": "call",
+        "m": "m_01JFK8X9Q2N5M7P3R4T6V8W0YZ",
+        "id": "run_01JFK:tc_02",
+        "bot": "bot_main",
+        "bot_name": "Sunny",
+        "bot_avatar": "mint-deep",
+        "origin": "chat",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": "2",
+          "method": "tools/call",
+          "params": { "name": "screenshot", "arguments": {} }
+        }
+      }
+    },
+    {
       "name": "call_routine_without_deadline",
       "direction": "hub_to_node",
       "frame": {

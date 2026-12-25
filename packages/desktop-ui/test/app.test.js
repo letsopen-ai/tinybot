@@ -48,6 +48,8 @@ function setup(initialState, initialActivity = [], options = {}) {
         return state;
       case "recent_activity":
         return activity;
+      case "bot_presence":
+        return options.presence || [];
       case "get_version":
         return "0.1.0";
       case "get_about":
@@ -811,5 +813,25 @@ describe("updates", () => {
     });
     await context.app.refresh();
     expect(dialog().textContent).toContain("Restarting tinybots");
+  });
+});
+
+describe("the bot character", () => {
+  it("shows the idle character, then the working bot with its pill and count", async () => {
+    setup(snapshot());
+    await tick();
+    expect(document.querySelector("#actorFrame .botActor").dataset.mode).toBe("idle");
+    expect(document.getElementById("actorPill").hidden).toBe(true);
+
+    for (const app of running.splice(0)) app.stop();
+    const presence = [
+      { id: "b1", name: "Sunny", avatar: "mint-deep", busy: true, idle_ms: 0 },
+      { id: "b2", name: "Pip", avatar: "honey", busy: true, idle_ms: 0 },
+    ];
+    setup(snapshot(), [], { presence });
+    await tick();
+    expect(document.querySelector("#actorFrame .botActor").dataset.mode).toBe("working");
+    expect(document.getElementById("actorPillText").textContent).toBe("Working · Sunny");
+    expect(document.getElementById("actorPlus").textContent).toBe("+1");
   });
 });

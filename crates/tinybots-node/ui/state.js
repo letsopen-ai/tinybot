@@ -663,3 +663,35 @@ export function activityView(items, nowMs = Date.now()) {
     })),
   };
 }
+
+// Who stands in the window. A bot stays for HOLD_MS after its last call so
+// back-to-back calls do not flicker, and the centre changes hands between two
+// present bots at most once per SWITCH_COOLDOWN_MS.
+export const HOLD_MS = 4000;
+export const SWITCH_COOLDOWN_MS = 1800;
+
+export const IDLE_SCENE = Object.freeze({
+  mode: "idle",
+  botId: null,
+  name: "",
+  avatar: null,
+  extra: 0,
+  switchedAt: 0,
+});
+
+/** `presence` is the `bot_presence` list, most recently started first. */
+export function actorScene(previous, presence, nowMs) {
+  const present = (presence || []).filter((bot) => bot.busy || bot.idle_ms < HOLD_MS);
+  if (present.length === 0) return IDLE_SCENE;
+  const current = present.find((bot) => bot.id === previous.botId);
+  const cooling = nowMs - previous.switchedAt < SWITCH_COOLDOWN_MS;
+  const bot = current && cooling ? current : present[0];
+  return {
+    mode: "working",
+    botId: bot.id,
+    name: bot.name,
+    avatar: bot.avatar,
+    extra: present.length - 1,
+    switchedAt: current && bot.id === current.id ? previous.switchedAt : nowMs,
+  };
+}
