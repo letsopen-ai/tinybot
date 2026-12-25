@@ -3,6 +3,7 @@ import type {
   ApiApproval,
   ApiApprovalDecision,
   ApiApprovalDevice,
+  ApiPasskeyNotice,
   ApiPasskeyStep,
   ApiSecretList,
   ApiSecretRequest,
@@ -366,6 +367,8 @@ export interface PasskeyInfo {
   deviceId: string;
   usedBy: PasskeyUseInfo[];
   unknownUse: boolean;
+  /** Until then it cannot remove passkeys from before its setup link. */
+  holdUntil: number | null;
 }
 
 export interface DeviceInvite {
@@ -414,6 +417,8 @@ export interface AppState {
   passkeyStep?: ApiPasskeyStep | "added" | "checked" | null;
   /** This browser's device id and how often approving asks for a passkey. */
   approvalDevice?: ApiApprovalDevice | null;
+  /** Passkey changes to tell the owner about on this device, newest first. */
+  passkeyNotices?: ApiPasskeyNotice[];
   passkeyAvailable?: boolean | null;
   passkeyCheckFailed?: boolean;
   invite?: DeviceInvite | null;

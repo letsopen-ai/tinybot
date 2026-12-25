@@ -163,7 +163,7 @@ export function PasskeyStepScreen({ step }: { step: Step }) {
     title = step === "recover" ? "Add a new passkey" : "Add your passkey";
     text =
       step === "recover"
-        ? "Your setup link lets you add one passkey on this device. Your old ones stay until you remove them."
+        ? "Your setup link lets you add one passkey on this device. Your old ones stay, and this one can’t remove them for a day."
         : "Your bots ask before they spend, send or delete. Your passkey is how you say yes.";
     actions = (
       <>

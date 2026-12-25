@@ -12,6 +12,7 @@ import {
   type ApiUpdateRoutineRequest,
   type ApiUsageSettingsPatch,
   type ApiFormSubmitRequest,
+  type ApiPasskeyNotice,
   type SecretConsumerKind,
   type ApprovalWindowMinutes,
 } from "@tinybots/protocol";
@@ -223,6 +224,10 @@ export interface AppActions {
   closePasskeyStep(): void;
   setApprovalWindow(minutes: ApprovalWindowMinutes): Promise<string | null>;
   removePasskey(passkeyId: string, knownUsedBy?: string[]): Promise<PasskeyRemovalResult>;
+  /** Reverses a passkey change, with a check by another passkey. */
+  undoPasskeyNotice(notice: ApiPasskeyNotice): Promise<string | null>;
+  /** Hides a passkey notice on this device. */
+  dismissPasskeyNotice(noticeId: string): Promise<void>;
   signInWithPasskey(): Promise<string | null>;
   loadMachines(): void | Promise<void>;
   renameMachine(machineId: string, name: string): string | null | Promise<string | null>;
@@ -1661,6 +1666,14 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
 
     setApprovalWindow() {
       return Promise.resolve("Passkeys are available in the live app.");
+    },
+
+    undoPasskeyNotice() {
+      return Promise.resolve("Passkeys are available in the live app.");
+    },
+
+    dismissPasskeyNotice() {
+      return Promise.resolve();
     },
 
     removePasskey() {

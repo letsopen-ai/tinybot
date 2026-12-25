@@ -94,7 +94,7 @@ the real approval card and result.
 
 Chrome's virtual WebAuthn authenticator (CDP `WebAuthn`) answers every passkey
 prompt: the first passkey after the setup link, approvals, a second passkey, the
-approval setting and signing back in. This is not a test of real Face ID or
+approval setting, signing back in and starting again after a reset. This is not a test of real Face ID or
 Touch ID hardware.
 
 To refresh the committed desktop and phone-size screenshots from headless
@@ -140,7 +140,10 @@ servers, and the temporary localhost port).
 11. Add a second passkey in **Settings → Sign-in & security**, confirmed with
     the first, and change how often approving asks. Sign out and sign in with a
     passkey. Check the new device row and cookie with a short browser label, the
-    sync message, and the explanation shown in a browser without WebAuthn.
+    sync message, and the explanation shown in a browser without WebAuthn. The
+    new device shows a notice about the added passkey. Remove that passkey,
+    check that Undo is refused without a passkey, then undo. Check that undoing
+    its return names it first, cancel, and dismiss.
 12. Add a connector to the fake sign-in endpoint. Check the one **Sign in to
     <host>** button and the separate sign-in-host line, the same-tab service
     page, and the returned connector Ready with its tools. Revoke access at the
@@ -148,6 +151,12 @@ servers, and the temporary localhost port).
     the plain message, cancel a sign-in and return to the connector, then add
     the fake service that offers no supported registration and check the
     unsupported message and its access-token fallback.
+13. Let two devices in by invite and see one notice for both, without Undo. Check
+    that a device cannot be removed with the cookie alone, then remove one with
+    the passkey. Open a passkey reset link: loading it changes nothing;
+    confirming it signs out the other device, removes every passkey and asks this
+    one for a new passkey. The bot and its chats are still there, and the link
+    does not work twice.
 
 ## Live public MCP servers (opt-in)
 

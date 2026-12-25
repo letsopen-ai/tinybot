@@ -3,10 +3,14 @@ import {
   API_COMPUTER_MODES,
   MAX_APPROVAL_WINDOW_MS,
   isApprovalWindowMinutes,
+  type ApiApproval,
   type ApiApprovalDecision,
   type ApiBotAvatar,
   type ApiComputerMode,
+  type ApiPasskeyNotice,
+  type ApiPasskeyNoticeKind,
   type ApiPasskeyStep,
+  type ApiPasskeyUndo,
   type ApiRoutineOutcome,
   type ApiRoutineSchedule,
   type ApprovalWindowMinutes,
@@ -124,6 +128,14 @@ export type HubErrorCode =
   | "passkey_proof_required"
   | "passkey_proof_invalid"
   | "last_passkey"
+  | "passkey_recovery_hold"
+  | "passkey_removed"
+  | "passkey_notice_not_found"
+  | "passkey_undo_done"
+  | "passkey_undo_expired"
+  | "passkey_undo_same"
+  | "passkey_undo_changed"
+  | "no_other_passkey"
   | "no_passkey"
   | "invalid_webauthn_challenge"
   | "invalid_usage_record"
@@ -163,6 +175,18 @@ export const MAX_PASSKEY_CHALLENGES_PER_DEVICE = 10;
 export const MAX_DELEGATIONS_PER_DEVICE = 10;
 /** How long a setup-link sign-in may add a passkey without an existing one. */
 export const PASSKEY_RECOVERY_TTL_MS = 15 * 60 * 1000;
+/** How long a passkey from a setup link cannot remove the ones before it. */
+export const PASSKEY_RECOVERY_HOLD_MS = 24 * 60 * 60 * 1000;
+/** How long the link from `deploy --reset-passkeys` works after it was made. */
+export const PASSKEY_RESET_TTL_MS = 15 * 60 * 1000;
+/** Clocks differ a little between the deploying computer and the Hub. */
+const PASSKEY_RESET_CLOCK_SLACK_MS = 60 * 1000;
+/** How long a removed passkey can come back through Undo. */
+export const PASSKEY_RESTORE_MS = 7 * 24 * 60 * 60 * 1000;
+/** A device that signs in later still sees changes from this long ago. */
+export const PASSKEY_NOTICE_NEW_DEVICE_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_PASSKEY_NOTICES = 50;
+const MAX_PASSKEY_EVENTS_READ = 2000;
 export const MAX_ROUTINES_PER_BOT = 50;
 /** The owner can keep push subscriptions on a small number of devices. */
 export const MAX_PUSH_SUBSCRIPTIONS = 10;
@@ -331,7 +355,15 @@ export interface DeviceRecord {
   passkeyStep: "setup" | "invite" | null;
   /** Setup-link right to add one passkey without an existing one. */
   passkeyRecoveryUntil: number | null;
+  /** The device whose invite let this one in. */
+  invitedByDeviceId: string | null;
 }
+
+/** How a browser signs in. The Hub uses up the code and saves the device at once. */
+export type DeviceSignInMethod =
+  | { kind: "setup"; codeHash: string }
+  | { kind: "invite"; codeHash: string }
+  | { kind: "passkey"; passkeyId: string; counter: number };
 
 export interface PasskeyRemovalChoice {
   /** Exactly the passkeys that belonged to the device when the owner chose. */
@@ -353,8 +385,16 @@ export type PasskeyChange =
   /** Signs out exactly these devices and keeps the passkeys they added. */
   | { kind: "sign-out"; deviceIds: string[] }
   | { kind: "approval-window"; minutes: ApprovalWindowMinutes }
+  /** Reverses one recorded change; see HubStore.undoPasskeyEvent. */
+  | ({ kind: "undo"; noticeId: string } & PasskeyUndoScope)
   /** Changes nothing by itself: one of the passkeys works on this device. */
   | { kind: "check" };
+
+/** What the owner was told an undo takes away. */
+export interface PasskeyUndoScope {
+  passkeyIds: string[];
+  deviceIds: string[];
+}
 
 export interface PasskeyChangeProof {
   deviceId: string;
@@ -369,6 +409,24 @@ export interface PasskeyChangeResult {
   /** Devices this change signed out; their open streams must close. */
   signedOut: string[];
   device: DeviceRecord;
+}
+
+/** One passkey change or setup-link sign-in, kept for every device to see. */
+export interface PasskeyEventRecord {
+  id: string;
+  seq: number;
+  kind: ApiPasskeyNoticeKind;
+  passkeyId: string | null;
+  passkeyName: string | null;
+  deviceId: string;
+  deviceLabel: string;
+  recovery: boolean;
+  /** Setting up an empty tinybots: there is nobody to tell. */
+  quiet: boolean;
+  createdAt: number;
+  undoneAt: number | null;
+  /** The passkey that confirmed this one, for `added`. */
+  vouchedByPasskeyId: string | null;
 }
 
 export interface DeviceInviteRecord {
@@ -413,6 +471,8 @@ export interface PasskeyRecord {
   transports: string[];
   createdAt: number;
   lastUsedAt: number | null;
+  /** When the setup-link recovery behind this passkey happened, if any. */
+  recoveryHoldFrom: number | null;
 }
 
 export type WebAuthnChallengePurpose = "register" | "signin";
@@ -556,6 +616,7 @@ type RoutineToolCallRow = {
 } & Record<string, SqlStorageValue>;
 
 export type ApprovalKind = "computer" | "connector" | "soul";
+export type ApprovalClosedReason = NonNullable<ApiApproval["closedReason"]>;
 
 export interface ApprovalRecord {
   id: string;
@@ -583,7 +644,7 @@ export interface ApprovalRecord {
   proofType: "passkey" | "delegation" | null;
   proofCredentialId: string | null;
   /** Set when an upgrade, not a person, closed it. */
-  closedReason: "before-passkeys" | null;
+  closedReason: ApprovalClosedReason | null;
 }
 
 export interface ActionRecord {
@@ -772,6 +833,7 @@ type DeviceRow = {
   approval_window_minutes: number;
   passkey_step: string | null;
   passkey_recovery_until: number | null;
+  invited_by_device_id: string | null;
 } & Record<string, SqlStorageValue>;
 
 type PasskeyRow = {
@@ -784,6 +846,24 @@ type PasskeyRow = {
   transports: string;
   created_at: number;
   last_used_at: number | null;
+  recovery_hold_from: number | null;
+} & Record<string, SqlStorageValue>;
+
+type RemovedPasskeyRow = PasskeyRow & { removed_at: number };
+
+type PasskeyEventRow = {
+  id: string;
+  seq: number;
+  kind: string;
+  passkey_id: string | null;
+  passkey_name: string | null;
+  device_id: string;
+  device_label: string;
+  recovery: number;
+  quiet: number;
+  created_at: number;
+  undone_at: number | null;
+  vouched_by_passkey_id: string | null;
 } & Record<string, SqlStorageValue>;
 
 type WebAuthnChallengeRow = {
@@ -1169,6 +1249,7 @@ function rowToDevice(row: DeviceRow): DeviceRecord {
     passkeyStep:
       row.passkey_step === "setup" || row.passkey_step === "invite" ? row.passkey_step : null,
     passkeyRecoveryUntil: row.passkey_recovery_until ?? null,
+    invitedByDeviceId: row.invited_by_device_id ?? null,
   };
 }
 
@@ -1218,7 +1299,43 @@ function rowToPasskey(row: PasskeyRow): PasskeyRecord {
     transports,
     createdAt: row.created_at,
     lastUsedAt: row.last_used_at,
+    recoveryHoldFrom: row.recovery_hold_from ?? null,
   };
+}
+
+function rowToPasskeyEvent(row: PasskeyEventRow): PasskeyEventRecord {
+  return {
+    id: row.id,
+    seq: row.seq,
+    kind: row.kind as ApiPasskeyNoticeKind,
+    passkeyId: row.passkey_id,
+    passkeyName: row.passkey_name,
+    deviceId: row.device_id,
+    deviceLabel: row.device_label,
+    recovery: row.recovery === 1,
+    quiet: row.quiet === 1,
+    createdAt: row.created_at,
+    undoneAt: row.undone_at,
+    vouchedByPasskeyId: row.vouched_by_passkey_id,
+  };
+}
+
+function inRecoveryHold(passkey: PasskeyRecord, now: number): boolean {
+  const from = passkey.recoveryHoldFrom;
+  return from !== null && now < from + PASSKEY_RECOVERY_HOLD_MS;
+}
+
+/**
+ * A passkey from a stolen setup link must not lock the owner out before the
+ * notice reaches them. For a day it cannot remove any passkey that was there
+ * before the recovery. Passkeys it vouches for or restores carry the same
+ * hold, so it cannot get around this with a helper.
+ */
+function heldBack(by: PasskeyRecord, target: PasskeyRecord, now: number): boolean {
+  const from = by.recoveryHoldFrom;
+  if (from === null || !inRecoveryHold(by, now) || target.id === by.id) return false;
+  const cameWithRecovery = target.createdAt === from && target.recoveryHoldFrom === from;
+  return target.createdAt <= from && !cameWithRecovery;
 }
 
 function rowToDelegation(row: ApprovalDelegationRow): ApprovalDelegationRecord {
@@ -1359,7 +1476,10 @@ function rowToApproval(row: ApprovalRow): ApprovalRecord {
     proofType:
       row.proof_type === "passkey" || row.proof_type === "delegation" ? row.proof_type : null,
     proofCredentialId: row.proof_credential_id ?? null,
-    closedReason: row.closed_reason === "before-passkeys" ? row.closed_reason : null,
+    closedReason:
+      row.closed_reason === "before-passkeys" || row.closed_reason === "passkey-reset"
+        ? row.closed_reason
+        : null,
   };
 }
 
@@ -2508,6 +2628,7 @@ export class HubStore {
     signInPasskeyCounter?: number;
     /** Set by link sign-ins, which still have a passkey step to do. */
     passkeyStep?: "setup" | "invite" | null;
+    invitedByDeviceId?: string | null;
   }): DeviceRecord {
     const label = input.label.trim();
     if (!label || !input.tokenHash) {
@@ -2529,8 +2650,8 @@ export class HubStore {
           `INSERT INTO devices
              (id, label, token_hash, created_at, last_seen_at, revoked_at,
               sign_in_passkey_id, passkey_signin_unknown, passkey_step,
-              passkey_recovery_until)
-           VALUES (?, ?, ?, ?, ?, NULL, ?, 0, ?, ?)`,
+              passkey_recovery_until, invited_by_device_id)
+           VALUES (?, ?, ?, ?, ?, NULL, ?, 0, ?, ?, ?)`,
           id,
           label,
           input.tokenHash,
@@ -2539,6 +2660,7 @@ export class HubStore {
           input.signInPasskeyId ?? null,
           input.passkeyStep ?? null,
           input.passkeyStep === "setup" ? timestamp + PASSKEY_RECOVERY_TTL_MS : null,
+          input.invitedByDeviceId ?? null,
         );
       } catch (error) {
         if (isUniqueConstraintError(error)) {
@@ -2546,8 +2668,149 @@ export class HubStore {
         }
         throw error;
       }
-      return this.getDevice(id)!;
+      const device = this.getDevice(id)!;
+      if (input.passkeyStep) {
+        const recovery = input.passkeyStep === "setup";
+        const event = this.recordPasskeyEvent(`${input.passkeyStep}-signin`, device, null, {
+          recovery,
+          quiet: this.countPasskeys() === 0 && this.isOnlyDevice(id),
+        });
+        // Whoever just used the link knows. Everyone else gets the notice.
+        this.dismissPasskeyNotice(event.id, id);
+      }
+      return device;
     });
+  }
+
+  /**
+   * Signs a browser in. A link's code is used up in the same transaction that
+   * saves the device, so a passkey reset can never fall between the two.
+   * Returns null when the setup code was already used.
+   */
+  signInDevice(input: {
+    label: string;
+    tokenHash: string;
+    method: DeviceSignInMethod;
+  }): DeviceRecord | null {
+    const { label, tokenHash, method } = input;
+    return this.tx(() => {
+      switch (method.kind) {
+        case "setup":
+          return this.claimBootstrapCode(method.codeHash)
+            ? this.createDevice({ label, tokenHash, passkeyStep: "setup" })
+            : null;
+        case "invite": {
+          const invite = this.consumeDeviceInvite(method.codeHash);
+          return this.createDevice({
+            label,
+            tokenHash,
+            passkeyStep: "invite",
+            invitedByDeviceId: invite.createdByDeviceId,
+          });
+        }
+        case "passkey":
+          return this.createDevice({
+            label,
+            tokenHash,
+            signInPasskeyId: method.passkeyId,
+            signInPasskeyCounter: method.counter,
+          });
+      }
+    });
+  }
+
+  /**
+   * The owner's last word: whoever can deploy can always take tinybots back,
+   * whatever passkeys and holds a thief set up. One transaction forgets every
+   * passkey, session and open link, and signs in the device that asked. It has
+   * no passkey yet, so it goes to the "add your passkey" step. Bots, chats,
+   * settings, memories, connectors and paired computers stay, but nothing a
+   * thief started can finish afterwards: pairing codes, connector and ChatGPT
+   * sign-ins, and allowed actions that did not run yet. Returns null, and
+   * changes nothing, when the code was used or is too old.
+   */
+  resetPasskeys(input: {
+    expiresAt: number;
+    /** The setup link that could still be open somewhere. */
+    setupCodeHash: string | null;
+    label: string;
+    tokenHash: string;
+  }): { device: DeviceRecord; signedOut: string[]; closedApprovals: ApprovalRecord[] } | null {
+    const now = this.now();
+    if (input.expiresAt <= now) return null;
+    // A longer life than the command gives is not a link it made.
+    if (input.expiresAt > now + PASSKEY_RESET_TTL_MS + PASSKEY_RESET_CLOCK_SLACK_MS) return null;
+    return this.tx(() => {
+      if (!this.claimResetCode(input.expiresAt)) return null;
+      if (input.setupCodeHash) this.claimBootstrapCode(input.setupCodeHash);
+      const signedOut = this.listDevices()
+        .filter((device) => device.revokedAt === null)
+        .map((device) => this.revokeDevice(device.id).id);
+      for (const table of [
+        "approval_delegations",
+        "passkeys",
+        "removed_passkeys",
+        "passkey_challenges",
+        "webauthn_challenges",
+      ]) {
+        this.sql.exec(`DELETE FROM ${table}`);
+      }
+      this.sql.exec("DELETE FROM device_invites WHERE used_at IS NULL");
+      this.sql.exec("DELETE FROM pairing_codes WHERE used_at IS NULL");
+      this.sql.exec("DELETE FROM connector_oauth_states");
+      this.sql.exec(
+        `UPDATE chatgpt_device_login
+            SET status = 'failed', device_auth_id = '', user_code = '', updated_at = ?,
+                message = 'Your passkeys were reset before this finished. Try again.'
+          WHERE status = 'pending'`,
+        now,
+      );
+      const closedApprovals = this.sql
+        .exec<{ id: string }>(
+          `UPDATE approvals SET status = 'cancelled', closed_reason = 'passkey-reset'
+            WHERE status = 'approved' AND kind = 'connector' AND proof_type IS NOT NULL
+              AND used_at IS NULL
+            RETURNING id`,
+        )
+        .toArray()
+        .map(({ id }) => this.getApproval(id)!);
+      // An "Always allow" that never ran does not count for later calls either.
+      for (const { connectorId, botId, toolName, decision } of closedApprovals) {
+        if (decision !== "always_allow") continue;
+        this.sql.exec(
+          `UPDATE bot_connector_tools SET policy = 'ask'
+            WHERE connector_id = ? AND bot_id = ? AND tool_name = ?`,
+          connectorId,
+          botId,
+          toolName,
+        );
+      }
+      // They are about passkeys and devices that are gone.
+      this.sql.exec("UPDATE passkey_events SET quiet = 1");
+      const device = this.createDevice({ label: input.label, tokenHash: input.tokenHash });
+      return { device, signedOut, closedApprovals };
+    });
+  }
+
+  /**
+   * A server that still has an older secret must not take that code again, so
+   * a code only works if it was made after the last one used.
+   */
+  private claimResetCode(expiresAt: number): boolean {
+    const key = "__passkey_reset_used_until";
+    const row = this.sql
+      .exec<{ value_json: string }>("SELECT value_json FROM hub_settings WHERE key = ?", key)
+      .toArray()[0];
+    if (row && expiresAt <= Number(row.value_json)) return false;
+    this.sql.exec(
+      `INSERT INTO hub_settings (key, value_json, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      key,
+      JSON.stringify(expiresAt),
+      this.now(),
+    );
+    return true;
   }
 
   getDevice(deviceId: string): DeviceRecord | null {
@@ -3038,20 +3301,26 @@ export class HubStore {
   ): PasskeyChangeResult {
     const now = this.now();
     return this.tx(() => {
-      this.claimAssertion(proof.deviceId, proof.assertion, now);
+      const by = this.claimAssertion(proof.deviceId, proof.assertion, now);
       const { change, deviceId } = proof;
       let added: PasskeyRecord | null = null;
       let removed: PasskeyRecord[] = [];
       let signedOut: string[] = [];
       switch (change.kind) {
         case "add":
-          added = this.insertPasskey(deviceId, change.passkey, now);
+          added = this.insertPasskey(deviceId, change.passkey, now, by.recoveryHoldFrom, {
+            vouchedBy: by.id,
+          });
           break;
         case "remove":
-          removed = this.removePasskeys(change, options.removal?.knownUsedBy);
+          removed = this.removePasskeys(deviceId, by, change, options.removal?.knownUsedBy);
           if (change.targetDeviceId !== null) signedOut = [change.targetDeviceId];
           break;
+        case "undo":
+          ({ added, removed, signedOut } = this.undoPasskeyEvent(deviceId, by, change.noticeId));
+          break;
         case "sign-out":
+          this.requireTrustToSignOut(by, deviceId, change.deviceIds);
           signedOut = change.deviceIds.map((id) => this.revokeDevice(id).id);
           break;
         case "approval-window":
@@ -3079,26 +3348,41 @@ export class HubStore {
     return this.tx(() => {
       const device = this.requireActiveDevice(deviceId);
       const recovering = device.passkeyRecoveryUntil !== null && device.passkeyRecoveryUntil > now;
-      if (this.countPasskeys() > 0 && !recovering) return null;
-      return this.insertPasskey(deviceId, passkey, now);
+      const first = this.countPasskeys() === 0;
+      if (!first && !recovering) return null;
+      return this.insertPasskey(deviceId, passkey, now, first ? null : now, {
+        recovery: recovering,
+        quiet: first && this.isOnlyDevice(deviceId),
+      });
     });
   }
 
-  private insertPasskey(deviceId: string, passkey: NewPasskey, now: number): PasskeyRecord {
+  private isOnlyDevice(deviceId: string): boolean {
+    return !this.listDevices().some(
+      (device) => device.id !== deviceId && device.revokedAt === null,
+    );
+  }
+
+  private insertPasskey(
+    deviceId: string,
+    passkey: NewPasskey,
+    now: number,
+    recoveryHoldFrom: number | null,
+    event: { recovery?: boolean; quiet?: boolean; vouchedBy?: string } = {},
+  ): PasskeyRecord {
     const credentialId = passkey.credentialId.trim();
     const publicKey = passkey.publicKey.trim();
     const name = passkey.name.trim();
     if (!credentialId || !publicKey || !name || name.length > 128) {
       throw new HubError("invalid_passkey", "a passkey needs a credential id, public key and name");
     }
-    if (this.getPasskeyByCredentialId(credentialId)) {
-      throw new HubError("passkey_exists", "this passkey is already registered");
-    }
+    this.requireNewCredential(credentialId);
     const id = newId("pk_");
     this.sql.exec(
       `INSERT INTO passkeys
-         (id, credential_id, public_key, device_id, name, counter, transports, created_at, last_used_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+         (id, credential_id, public_key, device_id, name, counter, transports, created_at,
+          last_used_at, recovery_hold_from)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
       id,
       credentialId,
       publicKey,
@@ -3107,9 +3391,47 @@ export class HubStore {
       passkey.counter,
       JSON.stringify(passkey.transports),
       now,
+      recoveryHoldFrom,
     );
     this.finishPasskeyStep(deviceId);
-    return this.getPasskey(id)!;
+    const added = this.getPasskey(id)!;
+    this.recordPasskeyEvent("added", this.getDevice(deviceId)!, added, event);
+    return added;
+  }
+
+  /**
+   * Refuses a credential id that is in use or could still come back. With no
+   * attestation a software key can claim any id, and one that takes a removed
+   * passkey's id would block its Undo.
+   */
+  requireNewCredential(credentialId: string): void {
+    if (this.getPasskeyByCredentialId(credentialId)) {
+      throw new HubError("passkey_exists", "this passkey is already registered");
+    }
+    const removed = this.sql
+      .exec(
+        "SELECT 1 FROM removed_passkeys WHERE credential_id = ? AND removed_at > ?",
+        credentialId,
+        this.now() - PASSKEY_RESTORE_MS,
+      )
+      .toArray();
+    if (removed.length > 0) {
+      throw new HubError("passkey_removed", "this passkey was removed; undo that instead");
+    }
+  }
+
+  /** For a day a passkey from a setup link cannot end anybody else's session. */
+  private requireTrustToSignOut(
+    by: PasskeyRecord,
+    deviceId: string,
+    deviceIds: readonly string[],
+  ): void {
+    if (inRecoveryHold(by, this.now()) && deviceIds.some((id) => id !== deviceId)) {
+      throw new HubError(
+        "passkey_recovery_hold",
+        "a passkey from a setup link cannot sign out other devices for a day",
+      );
+    }
   }
 
   /**
@@ -3117,6 +3439,8 @@ export class HubStore {
    * `knownUsedBy` is what the owner saw; a stale dialog changes nothing.
    */
   private removePasskeys(
+    deviceId: string,
+    by: PasskeyRecord,
     change: Extract<PasskeyChange, { kind: "remove" }>,
     knownUsedBy: PasskeyRemovalChoice["knownUsedBy"] | undefined,
   ): PasskeyRecord[] {
@@ -3152,17 +3476,489 @@ export class HubStore {
       }
       return passkey;
     });
-    // An empty list would let any signed-in browser add the "first" one again.
-    if (removed.length > 0 && all.length === removed.length) {
-      throw new HubError("last_passkey", "add another passkey before removing the last one");
-    }
-    for (const passkey of removed) {
-      // No approval key outlives the passkey that authorized it.
-      this.sql.exec("DELETE FROM approval_delegations WHERE passkey_id = ?", passkey.id);
-      this.sql.exec("DELETE FROM passkeys WHERE id = ?", passkey.id);
-    }
+    this.takePasskeys(deviceId, by, removed);
+    if (targetDeviceId !== null) this.requireTrustToSignOut(by, deviceId, [targetDeviceId]);
     if (targetDeviceId !== null) this.revokeDevice(targetDeviceId);
     return removed;
+  }
+
+  /** The only way a passkey stops working, whoever asked and why. */
+  private takePasskeys(
+    deviceId: string,
+    by: PasskeyRecord,
+    passkeys: readonly PasskeyRecord[],
+  ): void {
+    const now = this.now();
+    // An empty list would let any signed-in browser add the "first" one again.
+    if (passkeys.length > 0 && this.countPasskeys() <= passkeys.length) {
+      throw new HubError("last_passkey", "add another passkey before removing the last one");
+    }
+    if (passkeys.some((passkey) => heldBack(by, passkey, now))) {
+      throw new HubError(
+        "passkey_recovery_hold",
+        "a passkey from a setup link cannot remove older ones for a day",
+      );
+    }
+    const device = this.getDevice(deviceId)!;
+    this.sql.exec("DELETE FROM removed_passkeys WHERE removed_at <= ?", now - PASSKEY_RESTORE_MS);
+    for (const passkey of passkeys) {
+      // No approval key outlives the passkey that authorized it.
+      this.sql.exec("DELETE FROM approval_delegations WHERE passkey_id = ?", passkey.id);
+      this.sql.exec(
+        `INSERT INTO removed_passkeys
+           (id, credential_id, public_key, device_id, name, counter, transports, created_at,
+            last_used_at, recovery_hold_from, removed_at)
+         SELECT id, credential_id, public_key, device_id, name, counter, transports, created_at,
+                last_used_at, recovery_hold_from, ?
+           FROM passkeys WHERE id = ?`,
+        now,
+        passkey.id,
+      );
+      this.sql.exec("DELETE FROM passkeys WHERE id = ?", passkey.id);
+      this.recordPasskeyEvent("removed", device, passkey);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Passkey notices and undo
+  // -------------------------------------------------------------------------
+
+  private recordPasskeyEvent(
+    kind: ApiPasskeyNoticeKind,
+    device: DeviceRecord,
+    passkey: PasskeyRecord | null,
+    options: { recovery?: boolean; quiet?: boolean; vouchedBy?: string } = {},
+  ): PasskeyEventRecord {
+    const id = newId("pke_");
+    this.sql.exec(
+      `INSERT INTO passkey_events
+         (id, kind, passkey_id, passkey_name, device_id, device_label, recovery, quiet, created_at,
+          vouched_by_passkey_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      kind,
+      passkey?.id ?? null,
+      passkey?.name ?? null,
+      device.id,
+      device.label,
+      options.recovery ? 1 : 0,
+      options.quiet ? 1 : 0,
+      this.now(),
+      options.vouchedBy ?? null,
+    );
+    return this.getPasskeyEvent(id)!;
+  }
+
+  getPasskeyEvent(id: string): PasskeyEventRecord | null {
+    const row = this.sql
+      .exec<PasskeyEventRow>("SELECT * FROM passkey_events WHERE id = ?", id)
+      .toArray()[0];
+    return row ? rowToPasskeyEvent(row) : null;
+  }
+
+  /** Events nobody has been told about yet. Reading them marks them told. */
+  takeUnannouncedPasskeyEvents(): PasskeyEventRecord[] {
+    return this.tx(() => {
+      const rows = this.sql
+        .exec<PasskeyEventRow>("SELECT * FROM passkey_events WHERE announced_at IS NULL ORDER BY seq")
+        .toArray();
+      if (rows.length > 0) {
+        this.sql.exec(
+          "UPDATE passkey_events SET announced_at = ? WHERE announced_at IS NULL",
+          this.now(),
+        );
+      }
+      return rows.map(rowToPasskeyEvent).filter((event) => !event.quiet);
+    });
+  }
+
+  /**
+   * What this device has not dismissed yet, newest first. A device that was
+   * offline finds everything since it signed in; a newer one the last week, so
+   * signing every device out does not hide what happened.
+   */
+  listPasskeyNotices(deviceId: string): ApiPasskeyNotice[] {
+    const device = this.getDevice(deviceId);
+    if (!device || device.revokedAt !== null) return [];
+    return this.passkeyNoticeLines(device).map(({ event, count }) => {
+      const undo = this.passkeyUndoState(event, deviceId);
+      return {
+        id: event.id,
+        kind: event.kind,
+        ...(count > 1 ? { count } : {}),
+        at: event.createdAt,
+        device: {
+          id: event.deviceId,
+          label: event.deviceLabel,
+          current: event.deviceId === deviceId,
+        },
+        passkeyName: event.passkeyName,
+        recovery: event.recovery,
+        undo,
+        ...(undo === "ready" ? { undoes: this.describeUndo(event, deviceId) } : {}),
+      };
+    });
+  }
+
+  /**
+   * The events a device still has to see, as the lines it shows. Whatever came
+   * later, three kinds always get in, and come first: anything that came from
+   * a setup link, the upgrade notice, and every removal that can still be
+   * undone. The rest folds together only where no Undo is lost.
+   */
+  private passkeyNoticeLines(
+    device: DeviceRecord,
+  ): Array<{ event: PasskeyEventRecord; count: number; covers: PasskeyEventRecord[] }> {
+    const now = this.now();
+    const since = Math.min(device.createdAt, now - PASSKEY_NOTICE_NEW_DEVICE_MS);
+    const read = (pick: string, ...params: SqlStorageValue[]) =>
+      this.sql
+        .exec<PasskeyEventRow>(
+          `SELECT * FROM passkey_events
+            WHERE quiet = 0 AND created_at >= ?
+              AND id NOT IN (SELECT event_id FROM passkey_event_dismissals WHERE device_id = ?)
+              ${pick}`,
+          since,
+          device.id,
+          ...params,
+        )
+        .toArray()
+        .map(rowToPasskeyEvent);
+    const line = (event: PasskeyEventRecord, covers = [event], count = 1) => ({
+      event,
+      covers,
+      count,
+    });
+    const first = read("AND (recovery = 1 OR kind = 'upgrade') ORDER BY recovery DESC, seq DESC").map(
+      (event) => line(event),
+    );
+    // A passkey that its own device removed within a day of adding it is a
+    // throwaway. A script can make any number of those, so they may fold.
+    const kept = read(
+      `AND kind = 'removed' AND passkey_id IN (
+         SELECT id FROM removed_passkeys
+          WHERE removed_at > ?
+            AND (removed_at - created_at >= ? OR device_id <> passkey_events.device_id))`,
+      now - PASSKEY_RESTORE_MS,
+      PASSKEY_RECOVERY_HOLD_MS,
+    );
+    const keptIds = new Set(kept.map(({ passkeyId }) => passkeyId));
+    const seen = new Map(
+      [
+        ...kept,
+        ...read(
+          "AND recovery = 0 AND kind <> 'upgrade' ORDER BY seq DESC LIMIT ?",
+          MAX_PASSKEY_EVENTS_READ,
+        ),
+      ].map((event) => [event.id, event]),
+    );
+    const events = [...seen.values()].sort((left, right) => right.seq - left.seq);
+
+    const byPasskey = new Map<string, PasskeyEventRecord[]>();
+    for (const event of events) {
+      if (event.passkeyId === null) continue;
+      byPasskey.set(event.passkeyId, [...(byPasskey.get(event.passkeyId) ?? []), event]);
+    }
+    const changes: ReturnType<typeof line>[] = [];
+    // Throwaways: nothing is left of them but the device that made them.
+    const passing = new Map<string, PasskeyEventRecord[][]>();
+    for (const history of byPasskey.values()) {
+      const [latest] = history;
+      const added = history.find((event) => event.kind === "added");
+      if (
+        latest!.kind === "removed" &&
+        added?.deviceId === latest!.deviceId &&
+        latest!.createdAt - added.createdAt < PASSKEY_RECOVERY_HOLD_MS
+      ) {
+        passing.set(added.deviceId, [...(passing.get(added.deviceId) ?? []), history]);
+        continue;
+      }
+      changes.push(...this.foldSettled(history).map((covers) => line(covers[0]!, covers)));
+    }
+    for (const histories of passing.values()) {
+      if (histories.length === 1) {
+        changes.push(...this.foldSettled(histories[0]!).map((covers) => line(covers[0]!, covers)));
+        continue;
+      }
+      // Undoing the newest one signs the device out, which ends them all.
+      const covers = histories.flat();
+      const newest = covers
+        .filter((event) => event.kind === "added")
+        .reduce((left, right) => (left.seq > right.seq ? left : right));
+      changes.push(line(newest, covers, histories.length));
+    }
+    changes.sort((left, right) => right.event.seq - left.event.seq);
+    const restorable = changes.filter(
+      ({ event }) => event.kind === "removed" && keptIds.has(event.passkeyId),
+    );
+    const rest = changes.filter((change) => !restorable.includes(change));
+
+    const invited = events.filter((event) => event.kind === "invite-signin");
+    return [
+      ...first,
+      ...restorable,
+      ...rest.slice(0, MAX_PASSKEY_NOTICES),
+      ...(invited.length > 0 ? [line(invited[0]!, invited, invited.length)] : []),
+    ];
+  }
+
+  /** One passkey's events, newest first; what is settled joins the newest. */
+  private foldSettled(history: PasskeyEventRecord[]): PasskeyEventRecord[][] {
+    const [latest, ...older] = history;
+    const open = older.filter((event) => this.passkeyUndoState(event) !== "done");
+    return [
+      [latest!, ...older.filter((event) => !open.includes(event))],
+      ...open.map((event) => [event]),
+    ];
+  }
+
+  /** Hides a notice, with everything its line stood for, on one device only. */
+  dismissPasskeyNotice(noticeId: string, deviceId: string): void {
+    const event = this.getPasskeyEvent(noticeId);
+    if (!event) {
+      throw new HubError("passkey_notice_not_found", "that notice does not exist");
+    }
+    this.tx(() => {
+      const device = this.getDevice(deviceId);
+      const lines = device ? this.passkeyNoticeLines(device) : [];
+      const covers = lines.find((line) => line.event.id === noticeId)?.covers ?? [event];
+      for (const { id } of covers) {
+        this.sql.exec(
+          `INSERT OR IGNORE INTO passkey_event_dismissals (event_id, device_id, created_at)
+           VALUES (?, ?, ?)`,
+          id,
+          deviceId,
+          this.now(),
+        );
+      }
+    });
+  }
+
+  /**
+   * Everything an undo takes away: the passkey, every passkey it vouched for
+   * since, however far down, and the devices behind them. Those are the ones
+   * that added a passkey or signed in with it, and everyone they invited.
+   * `keep` is the passkey that confirms the undo: it stays, and so do the
+   * devices that only it leads to.
+   */
+  private undoReach(
+    event: PasskeyEventRecord,
+    keep: string | null = null,
+  ): { passkeys: PasskeyRecord[]; devices: DeviceRecord[] } {
+    if (event.kind !== "added" && event.kind !== "restored" && event.kind !== "setup-signin") {
+      return { passkeys: [], devices: [] };
+    }
+    const passkeyIds = new Set<string>();
+    const deviceIds = new Set<string>();
+    if (event.kind !== "restored") deviceIds.add(event.deviceId);
+    if (event.passkeyId !== null) passkeyIds.add(event.passkeyId);
+    // Sets visit what is added during the loop, so these follow the chain.
+    for (const id of passkeyIds) {
+      const vouched = this.sql
+        .exec<PasskeyEventRow>(
+          `SELECT * FROM passkey_events
+            WHERE kind = 'added' AND vouched_by_passkey_id = ? AND seq > ?`,
+          id,
+          event.seq,
+        )
+        .toArray();
+      for (const row of vouched) {
+        passkeyIds.add(row.passkey_id!);
+        if (row.passkey_id !== keep) deviceIds.add(row.device_id);
+      }
+    }
+    const devices = this.listDevices();
+    for (const device of devices) {
+      const { signInPasskeyId } = device;
+      if (signInPasskeyId === null || signInPasskeyId === keep) continue;
+      // A passkey that only came back signed its older devices in before that.
+      if (signInPasskeyId === event.passkeyId && event.kind === "restored") continue;
+      if (passkeyIds.has(signInPasskeyId)) deviceIds.add(device.id);
+    }
+    const invited = new Map<string, string[]>();
+    for (const { id, invitedByDeviceId } of devices) {
+      if (invitedByDeviceId === null) continue;
+      invited.set(invitedByDeviceId, [...(invited.get(invitedByDeviceId) ?? []), id]);
+    }
+    for (const id of deviceIds) for (const guest of invited.get(id) ?? []) deviceIds.add(guest);
+    return {
+      passkeys: this.listPasskeys().filter(({ id }) => passkeyIds.has(id) && id !== keep),
+      devices: devices.filter(({ id }) => deviceIds.has(id)),
+    };
+  }
+
+  /** Names what an undo takes away, for the owner to agree to. */
+  private describeUndo(
+    event: PasskeyEventRecord,
+    viewerId: string,
+  ): NonNullable<ApiPasskeyNotice["undoes"]> {
+    const { passkeys, devices } = this.undoReach(event);
+    return {
+      passkeys: passkeys.map(({ id, name }) => ({ id, name })),
+      devices: devices
+        .filter(({ revokedAt }) => revokedAt === null)
+        .map(({ id, label }) => ({ id, label, current: id === viewerId })),
+    };
+  }
+
+  /** What the owner agrees to must be all there is at that moment. */
+  requireFullUndo(event: PasskeyEventRecord, shown: PasskeyUndoScope): void {
+    const { passkeys, devices } = this.undoReach(event);
+    const active = devices.filter(({ revokedAt }) => revokedAt === null);
+    const all = (ids: string[], records: Array<{ id: string }>) =>
+      sameDeviceIds(ids, records.map(({ id }) => id));
+    if (!all(shown.passkeyIds, passkeys) || !all(shown.deviceIds, active)) {
+      throw new HubError("passkey_undo_changed", "this undo would now take away something else");
+    }
+  }
+
+  /**
+   * Whether some passkey could undo this now, seen from one device. The guard
+   * decides for real.
+   */
+  passkeyUndoState(event: PasskeyEventRecord, viewerId: string | null = null): ApiPasskeyUndo {
+    const now = this.now();
+    if (event.kind === "invite-signin" || event.kind === "upgrade") return "none";
+    if (event.undoneAt !== null) return "done";
+    const passkey = event.passkeyId === null ? null : this.getPasskey(event.passkeyId);
+    const reach = this.undoReach(event);
+    const nothingLeft =
+      reach.passkeys.length === 0 && reach.devices.every(({ revokedAt }) => revokedAt !== null);
+    switch (event.kind) {
+      case "removed":
+        if (passkey) return "done";
+        if (!this.getRemovedPasskey(event.passkeyId ?? "", now)) return "expired";
+        break;
+      case "restored":
+        if (!passkey) return "done";
+        break;
+      case "added":
+      case "setup-signin":
+        if (nothingLeft) return "done";
+        break;
+    }
+    const others = this.listPasskeys().filter(({ id }) => id !== event.passkeyId);
+    if (others.length === 0) return "no-other-passkey";
+    const signsOutOthers = reach.devices.some(
+      (device) => device.revokedAt === null && device.id !== viewerId,
+    );
+    return others.every(
+      (other) =>
+        reach.passkeys.some((target) => heldBack(other, target, now)) ||
+        (signsOutOthers && inRecoveryHold(other, now)),
+    )
+      ? "recovery-hold"
+      : "ready";
+  }
+
+  /** False when the hold keeps every passkey there is from doing this. */
+  canTakeAway(passkeyIds: readonly string[], signsOutOthers: boolean): boolean {
+    const now = this.now();
+    const all = this.listPasskeys();
+    const targets = all.filter(({ id }) => passkeyIds.includes(id));
+    return all.some(
+      (by) =>
+        !targets.some((target) => heldBack(by, target, now)) &&
+        !(signsOutOthers && inRecoveryHold(by, now)),
+    );
+  }
+
+  /**
+   * Reverses one event inside the guard's transaction. The first of two
+   * devices does it; the second finds it done and changes nothing.
+   */
+  private undoPasskeyEvent(
+    deviceId: string,
+    by: PasskeyRecord,
+    noticeId: string,
+  ): Pick<PasskeyChangeResult, "added" | "removed" | "signedOut"> {
+    const now = this.now();
+    const event = this.getPasskeyEvent(noticeId);
+    if (!event) {
+      throw new HubError("passkey_notice_not_found", "that notice does not exist");
+    }
+    // Neither side of a dispute gets to settle it for itself.
+    if (event.passkeyId === by.id) {
+      throw new HubError("passkey_undo_same", "undoing this needs one of the other passkeys");
+    }
+    const result: Pick<PasskeyChangeResult, "added" | "removed" | "signedOut"> = {
+      added: null,
+      removed: [],
+      signedOut: [],
+    };
+    if (event.kind === "invite-signin" || event.kind === "upgrade") {
+      throw new HubError("passkey_undo_done", "there is nothing to undo here");
+    }
+    if (event.undoneAt !== null) return result;
+
+    const passkey = event.passkeyId === null ? null : this.getPasskey(event.passkeyId);
+    if (event.kind === "removed") {
+      if (!passkey) result.added = this.restorePasskey(deviceId, by, event.passkeyId ?? "", now);
+    }
+    // Worked out again here: what a thief added since the owner agreed can only
+    // hang from a passkey the owner agreed to remove, so it goes too.
+    const { passkeys, devices: behind } = this.undoReach(event, by.id);
+    if (passkeys.length > 0) this.takePasskeys(deviceId, by, passkeys);
+    result.removed = passkeys;
+    result.signedOut = behind.filter(({ revokedAt }) => revokedAt === null).map(({ id }) => id);
+    this.requireTrustToSignOut(by, deviceId, result.signedOut);
+    for (const id of result.signedOut) this.revokeDevice(id);
+    for (const { id } of behind) {
+      this.sql.exec(
+        "DELETE FROM device_invites WHERE created_by_device_id = ? AND used_at IS NULL",
+        id,
+      );
+    }
+    this.sql.exec(
+      "UPDATE passkey_events SET undone_at = ?, undone_by_device_id = ? WHERE id = ?",
+      now,
+      deviceId,
+      event.id,
+    );
+    this.dismissPasskeyNotice(event.id, deviceId);
+    return result;
+  }
+
+  private getRemovedPasskey(id: string, now: number): PasskeyRecord | null {
+    const row = this.sql
+      .exec<RemovedPasskeyRow>(
+        "SELECT * FROM removed_passkeys WHERE id = ? AND removed_at > ?",
+        id,
+        now - PASSKEY_RESTORE_MS,
+      )
+      .toArray()[0];
+    return row ? rowToPasskey(row) : null;
+  }
+
+  /** Brings back the same credential and public key under the same id. */
+  private restorePasskey(
+    deviceId: string,
+    by: PasskeyRecord,
+    id: string,
+    now: number,
+  ): PasskeyRecord {
+    const removed = this.getRemovedPasskey(id, now);
+    if (!removed) {
+      throw new HubError("passkey_undo_expired", "that passkey was removed too long ago");
+    }
+    if (this.getPasskeyByCredentialId(removed.credentialId)) {
+      throw new HubError("passkey_exists", "this passkey is already registered");
+    }
+    const holds = [removed.recoveryHoldFrom, by.recoveryHoldFrom].filter((at) => at !== null);
+    this.sql.exec(
+      `INSERT INTO passkeys
+         (id, credential_id, public_key, device_id, name, counter, transports, created_at,
+          last_used_at, recovery_hold_from)
+       SELECT id, credential_id, public_key, device_id, name, counter, transports, created_at,
+              last_used_at, ?
+         FROM removed_passkeys WHERE id = ?`,
+      holds.length > 0 ? Math.max(...holds) : null,
+      id,
+    );
+    this.sql.exec("DELETE FROM removed_passkeys WHERE id = ?", id);
+    const restored = this.getPasskey(id)!;
+    this.recordPasskeyEvent("restored", this.getDevice(deviceId)!, restored);
+    return restored;
   }
 
   /** What this device still has to do before the app opens, if anything. */
@@ -5364,6 +6160,23 @@ export class HubStore {
       id,
     );
     return this.getApproval(id);
+  }
+
+  /**
+   * Marks an allow as used, just before its call goes out. False means it was
+   * closed in the meantime and nothing may run.
+   */
+  claimApprovalUse(id: string): boolean {
+    return (
+      this.sql
+        .exec(
+          `UPDATE approvals SET used_at = COALESCE(used_at, ?)
+            WHERE id = ? AND status = 'approved' RETURNING id`,
+          this.now(),
+          id,
+        )
+        .toArray().length === 1
+    );
   }
 
   /**

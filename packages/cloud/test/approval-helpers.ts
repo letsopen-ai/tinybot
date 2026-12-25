@@ -4,7 +4,12 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { approvalArgumentsDigest, type ApiApprovalDecision } from "@tinybots/protocol";
 import worker from "../src/index";
-import { HUB_INSTANCE_NAME, issueDevice } from "../src/auth/session";
+import {
+  HUB_INSTANCE_NAME,
+  createSessionCookie,
+  hashDeviceToken,
+  newDeviceToken,
+} from "../src/auth/session";
 import type { Env } from "../src/env";
 import { TestAuthenticator, base64Url } from "./webauthn-helpers";
 
@@ -128,7 +133,7 @@ export interface OwnerSession {
   /** Makes one passkey change with a fresh check, and expects it to work. */
   change(change: unknown, by?: TestAuthenticator): Promise<void>;
   /** Adds another passkey, vouched for by this browser's own. */
-  addPasskey(): Promise<TestAuthenticator>;
+  addPasskey(by?: TestAuthenticator): Promise<TestAuthenticator>;
 }
 
 /** Counters live here because one synced passkey can serve many sessions. */
@@ -146,20 +151,18 @@ export async function ownerSession(
   method: "setup" | "invite" | "none" = "none",
 ): Promise<OwnerSession> {
   const testEnv = envWithHost(host);
-  const issued = (await issueDevice(testEnv, label, {
-    kind: method === "setup" ? "setup" : "invite",
-  }))!;
-  const deviceId = issued.device.id;
-  if (method === "none") {
+  const token = newDeviceToken();
+  const setCookie = (await createSessionCookie(testEnv, token))!;
+  const { id: deviceId } = await rawHub().createDevice({
+    label,
+    tokenHash: await hashDeviceToken(token),
     // A sign-in from before passkeys were required has no step of its own.
-    await runInDurableObject(rawHub(), (_hub, state) => {
-      state.storage.sql.exec("UPDATE devices SET passkey_step = NULL WHERE id = ?", deviceId);
-    });
-  }
+    passkeyStep: method === "none" ? null : method,
+  });
   const authenticator = passkey ?? (await TestAuthenticator.create({ rpID: host }));
   if (passkey === undefined) await seedPasskey(deviceId, authenticator);
   const origin = `https://${host}`;
-  const cookie = issued.setCookie.split(";")[0]!;
+  const cookie = setCookie.split(";")[0]!;
   ownerIp += 1;
   const ip = `198.19.0.${(ownerIp % 250) + 1}`;
 
@@ -200,7 +203,7 @@ export async function ownerSession(
       const response = await answer(options.challenge, {}, by);
       await json(await post("/api/auth/passkey-changes", { change, response }), 200);
     },
-    async addPasskey() {
+    async addPasskey(by) {
       const added = await TestAuthenticator.create({ rpID: host });
       const { options } = await json<{ options: { challenge: string } }>(
         await post("/api/auth/passkeys/register/options", {}),
@@ -213,7 +216,7 @@ export async function ownerSession(
         }),
         202,
       );
-      const response = await answer(confirm.challenge);
+      const response = await answer(confirm.challenge, {}, by);
       await json(await post("/api/auth/passkey-changes", { change: { kind: "add" }, response }), 200);
       return added;
     },
@@ -226,6 +229,10 @@ export async function resetOwners(): Promise<void> {
   await runInDurableObject(rawHub(), (_hub, state) => {
     for (const table of [
       "approval_delegations",
+      "passkey_event_dismissals",
+      "passkey_events",
+      "removed_passkeys",
+      "push_subscriptions",
       "passkey_challenges",
       "webauthn_challenges",
       "passkeys",

@@ -47,10 +47,12 @@ All bodies are JSON. Errors are `{ "error": { "code", "message" } }`.
 | `GET /api/auth/passkey/available` | `{ "available": boolean }`; no credential IDs or count |
 | `POST /api/auth/passkey/signin/options` | Create a single-use sign-in challenge and discovery options |
 | `POST /api/auth/passkey/signin/verify` | Verify an assertion and issue a normal device cookie |
-| `GET /api/auth/passkeys` | Passkey names and times, this device's passkey `step`, its approval window setting and the windows still open (signed in) |
+| `POST /api/auth/passkey-reset` | Spend the code from `deploy --reset-passkeys` (`{ code, label }`): removes every passkey and sign-in, then signs in this device. `401 invalid_reset_code` when wrong, used or expired. Rate limited |
+| `GET /api/auth/passkeys` | Passkey names and times, this device's passkey `step`, its approval window setting and the windows still open, and undismissed `notices` (signed in) |
 | `POST /api/auth/passkeys/register/options` | Create a device-bound registration challenge (signed in) |
 | `POST /api/auth/passkeys/register/verify` | Verify attestation. `201` stores the very first passkey or a setup-link recovery; `202 { confirm }` means an existing passkey must answer that challenge first |
-| `POST /api/auth/passkey-changes/options` | Challenge for one exact `{ change }`: `check`, `approval-window`, `remove` or `sign-out` |
+| `POST /api/auth/passkey-changes/options` | Challenge for one exact `{ change }`: `check`, `approval-window`, `remove`, `sign-out` or `undo` |
+| `POST /api/auth/passkey-notices/:id/dismiss` | Hide a passkey notice on this device. Needs no passkey |
 | `POST /api/auth/passkey-changes` | Apply `{ change, response }`; also finishes `{ kind: "add" }`. Refused without a fresh passkey check |
 | `DELETE /api/auth/passkeys/:id` | Remove one passkey (`{ response }`) without signing out devices. The last one cannot be removed |
 | `POST /api/auth/approval-delegations/options` | Challenge for a temporary approval key (`{ publicKey, windowMinutes }`) |
@@ -226,7 +228,12 @@ is the only way to allow, and `HubStore.applyPasskeyChange` the only way to
 change passkeys, a device's approval window, or another device's sign-in once
 one exists. `HubStore.signOutThisDevice` is the only free sign-out. Add a new
 signed-in passkey route to `PASSKEY_ROUTES`; `test/passkey-guard.test.ts` walks
-that table. The protocol and its limits are in
+that table. Schema v25 records every passkey change in `passkey_events`, which
+each device sees until it dismisses it, and moves removed passkeys to
+`removed_passkeys` for a seven-day Undo. It also records which device invited
+which (`devices.invited_by_device_id`). `HubStore.resetPasskeys` is the only way
+round the guard; it needs the code whose hash and expiry are in the
+`PASSKEY_RESET_CODE` secret, and `/reset-passkeys` is its page. The protocol and its limits are in
 [docs/decisions/passkey-approvals.md](../../docs/decisions/passkey-approvals.md).
 
 The Hub's Streamable HTTP MCP client handles JSON and event-stream responses,

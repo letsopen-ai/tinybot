@@ -1,3 +1,6 @@
+/** Whoever can deploy can always take tinybots back with this. */
+export const RESET_PASSKEYS_COMMAND = "pnpm run deploy -- --reset-passkeys";
+
 export type PasskeyPlatform =
   | "iPhone"
   | "iPad"

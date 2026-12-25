@@ -67,6 +67,7 @@ const LIVE_MCP_SERVERS = [
 
 const LOCAL_HOST = "127.0.0.1";
 const BOOTSTRAP_CODE = "rehearsal-setup-code";
+const RESET_CODE = "rehearsal-reset-code";
 const MODEL_PUBLIC_ORIGIN = "https://rehearsal-model.tinybots.test";
 const MODEL_BASE_URL = `${MODEL_PUBLIC_ORIGIN}/v1`;
 const MCP_PUBLIC_ORIGIN = "https://rehearsal-mcp.tinybots.test";
@@ -958,6 +959,8 @@ async function main() {
       CONNECTOR_MASTER_KEY: `rehearsal-connector-${crypto.randomBytes(24).toString("hex")}`,
       CUSTOM_API_KEY: `rehearsal-custom-${crypto.randomBytes(24).toString("hex")}`,
       BOOTSTRAP_CODE_HASH: sha256Hex(BOOTSTRAP_CODE),
+      // As deploy --reset-passkeys stores it. Step 13 runs well within 15 minutes.
+      PASSKEY_RESET_CODE: `v1.${Date.now() + 15 * 60 * 1000}.${sha256Hex(RESET_CODE)}`,
     };
     writeExclusive(
       devVarsPath,
@@ -2264,10 +2267,76 @@ async function main() {
       passkeysAfterSignIn.data.passkeys.some((passkey) => passkey.lastUsedAt !== null),
       "using a passkey should record its last-used time",
     );
+
+    // Every signed-in device hears about passkey changes, this new one too.
+    const noticeTitle = "document.querySelector('.passkeyNotice b')?.innerText ?? ''";
+    await page.waitFor(`${noticeTitle}.startsWith('Passkey added')`, {
+      label: "notice about the added passkey",
+    });
+    await shot("16b-passkey-notice", { dark: true });
+    await openSettings();
+    await page.clickByText("Sign-in & security", { exact: false });
+    await page.waitFor("document.body.innerText.includes('Rehearsal passkey')", {
+      label: "passkeys to remove one from",
+    });
+    await page.evaluate(
+      "Array.from(document.querySelectorAll('.item')).find((item) => item.querySelector('b')?.innerText === 'Rehearsal passkey')?.querySelector('.links button')?.click()",
+    );
+    await page.waitFor("document.body.innerText.includes('Remove this passkey?')", {
+      label: "passkey removal question",
+    });
+    await page.clickByText("Remove passkey", { exact: true });
+    await waitUntil(async () => {
+      const listed = await api("/api/auth/passkeys");
+      return listed.data.passkeys.length === 1;
+    }, 15000, 200, "passkey removed after a check");
+    await closeModal();
+    await page.waitFor(`${noticeTitle}.startsWith('Passkey removed')`, {
+      label: "notice about the removed passkey",
+    });
+    const removedNotice = (await api("/api/auth/passkeys")).data.notices[0];
+    const unchecked = await page.evaluate(`fetch('/api/auth/passkey-changes', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ change: { kind: 'undo', noticeId: ${JSON.stringify(removedNotice.id)}, passkeyIds: [], deviceIds: [] } }),
+    }).then((response) => response.status)`);
+    assert(unchecked === 403, `an undo without a passkey should be refused, got ${unchecked}`);
+    await page.clickByText("Undo", { exact: true });
+    await page.waitFor(`${noticeTitle}.startsWith('Passkey is back')`, {
+      label: "passkey restored by Undo",
+      timeout: 15000,
+    });
+    const restored = (await api("/api/auth/passkeys")).data.passkeys;
+    assert(
+      restored.length === 2 && restored.some((passkey) => passkey.name === "Rehearsal passkey"),
+      "Undo should bring the removed passkey back",
+    );
+    await shot("16c-passkey-restored");
+    // Taking a passkey away names everything first, and Cancel changes nothing.
+    await page.clickByText("Undo", { exact: true });
+    await page.waitFor(
+      "document.querySelector('[aria-label=\"Passkeys to remove\"]')?.innerText.trim() === 'Rehearsal passkey'",
+      { label: "what an undo would remove" },
+    );
+    await shot("16d-passkey-undo-list");
+    await page.clickByText("Cancel", { exact: true });
+    assert(
+      (await api("/api/auth/passkeys")).data.passkeys.length === 2,
+      "looking at the list should change nothing",
+    );
+    for (let left = 5; left > 0 && (await page.evaluate(noticeTitle)); left -= 1) {
+      const title = await page.evaluate("document.querySelector('.passkeyNotice')?.innerText");
+      await page.clickByText("Dismiss", { exact: true });
+      await page.waitFor(
+        `document.querySelector('.passkeyNotice')?.innerText !== ${JSON.stringify(title)}`,
+        { label: "notice dismissed" },
+      );
+    }
+    assert(!(await page.evaluate(noticeTitle)), "dismissed notices should stay away");
     record(
       "11",
       "pass",
-      "second passkey added with Chrome's virtual authenticator only after the first confirmed it, and the approval setting changed with a passkey check; sign out then passkey sign-in created a normal device row and cookie; unsupported browser showed an explanation",
+      "second passkey added with Chrome's virtual authenticator only after the first confirmed it, and the approval setting changed with a passkey check; sign out then passkey sign-in created a normal device row and cookie; unsupported browser showed an explanation; the new device was told about the added passkey, and a removed one came back through Undo only with a passkey check",
     );
 
     await captureNotificationStates();
@@ -2770,10 +2839,117 @@ async function main() {
       record("L10", "pass", "both live connectors were removed; their tools left the model tool list");
     }
 
+    // ---- Step 13: invited devices, and starting again with a reset link ----
+    async function joinByInvite(label) {
+      const invite = await api("/api/auth/invites", { method: "POST", body: {} });
+      assert(invite.status === 201 || invite.status === 200, `invite failed: ${invite.status}`);
+      const response = await fetch(`${webUrl}/api/auth/invite`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: webUrl },
+        body: JSON.stringify({ code: invite.data.code, label }),
+      });
+      assert(response.status === 200, `joining by invite failed: ${response.status}`);
+      const own = response.headers.getSetCookie().map((value) => value.split(";")[0]).join("; ");
+      const { device } = await response.json();
+      const status = async () =>
+        (await fetch(`${webUrl}/api/auth/me`, { headers: { cookie: own } })).status;
+      return { id: device.id, status };
+    }
+    await page.goto(webUrl);
+    await page.waitFor("!!document.getElementById('composer')", { label: "app before invites" });
+    const spare = await joinByInvite("Old tablet");
+    const helper = await joinByInvite("New phone");
+    await page.waitFor(`${noticeTitle}.startsWith('2 new devices signed in')`, {
+      label: "one notice for both invited devices",
+    });
+    assert(
+      await page.evaluate(
+        "!document.querySelector('.passkeyNotice').innerText.includes('Undo')",
+      ),
+      "a sign-in by invite has no Undo",
+    );
+    await shot("22-invite-notice", { dark: true });
+    const uncheckedRemoval = await api(`/api/auth/devices/${spare.id}`, { method: "DELETE" });
+    assert(
+      uncheckedRemoval.status === 403 && (await spare.status()) === 200,
+      `removing a device without a passkey should be refused, got ${uncheckedRemoval.status}`,
+    );
+    await page.clickByText("Check devices and passkeys", { exact: true });
+    await page.waitFor("document.body.innerText.includes('Old tablet')", {
+      label: "devices to remove one from",
+    });
+    await page.evaluate(
+      "Array.from(document.querySelectorAll('.item')).find((item) => item.querySelector('b')?.innerText.includes('Old tablet'))?.querySelector('.links button')?.click()",
+    );
+    await page.waitFor("document.body.innerText.includes('This device has no passkeys.')", {
+      label: "device removal question",
+    });
+    await page.clickByText("Remove device", { exact: true });
+    await waitUntil(
+      async () => (await spare.status()) === 401,
+      15000,
+      200,
+      "device removed after a passkey check",
+    );
+    assert((await helper.status()) === 200, "only the chosen device should be signed out");
+
+    const passkeysBefore = (await api("/api/auth/passkeys")).data.passkeys.length;
+    await page.goto(`${webUrl}/reset-passkeys#${RESET_CODE}`);
+    await page.waitFor("document.body.innerText.includes('Every passkey is removed.')", {
+      label: "reset page explains itself",
+    });
+    await shot("23-reset-passkeys");
+    assert(
+      (await api("/api/auth/passkeys")).data.passkeys.length === passkeysBefore &&
+        (await helper.status()) === 200,
+      "loading the reset link must change nothing",
+    );
+    const botsBefore = (await api("/api/bots")).data.bots.map((bot) => bot.id);
+    await page.clickByText("Reset passkeys and sign in here", { exact: true });
+    await page.waitFor("document.querySelector('.passkeyStep h1')?.innerText === 'Add your passkey'", {
+      label: "passkey step after the reset",
+      timeout: 20000,
+    });
+    assert((await api("/api/auth/me")).status === 401, "the old session should have ended");
+    assert((await helper.status()) === 401, "every other device should be signed out");
+    await refreshCookie();
+    assert(
+      (await api("/api/auth/passkeys")).data.passkeys.length === 0,
+      "the reset should remove every passkey",
+    );
+    // Headless Chrome drops the focus on this redirect, and WebAuthn needs it.
+    await page.send("Page.bringToFront", {}, page.sessionId);
+    await page.clickByText("Add passkey", { exact: false });
+    await page.waitFor("document.querySelector('.passkeyStep h1')?.innerText === 'Passkey added'", {
+      label: "new passkey after the reset",
+      timeout: 15000,
+    });
+    const after = (await api("/api/auth/passkeys")).data;
+    assert(
+      after.passkeys.length === 1 && after.notices.length === 0,
+      "only the new passkey should be left, with nothing to undo",
+    );
+    assert(
+      JSON.stringify((await api("/api/bots")).data.bots.map((bot) => bot.id)) ===
+        JSON.stringify(botsBefore),
+      "the bots should still be there",
+    );
+    const reused = await fetch(`${webUrl}/api/auth/passkey-reset`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: webUrl },
+      body: JSON.stringify({ code: RESET_CODE, label: "Second try" }),
+    });
+    assert(reused.status === 401, `a used reset link should not work, got ${reused.status}`);
+    record(
+      "13",
+      "pass",
+      "invited devices showed one notice without Undo; removing one needed a passkey; a reset link changed nothing until confirmed, then signed every other device out, removed every passkey, kept the bots and did not work twice",
+    );
+
     const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
     const liveChecks = results.filter((entry) => String(entry.step).startsWith("L")).length;
     log(
-      `all twelve steps passed in ${elapsed}s${liveChecks > 0 ? `; ${liveChecks} live connector checks passed` : ""}`,
+      `all thirteen steps passed in ${elapsed}s${liveChecks > 0 ? `; ${liveChecks} live connector checks passed` : ""}`,
     );
     if (SCREENSHOTS_DIR) log(`screenshots written to ${SCREENSHOTS_DIR}`);
     for (const entry of results) log(`${entry.step}. ${entry.status}: ${entry.note}`);

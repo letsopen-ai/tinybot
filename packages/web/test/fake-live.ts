@@ -15,6 +15,7 @@ import type {
   ApiApprovalDecision,
   ApiApprovalDevice,
   ApiApprovalProof,
+  ApiPasskeyNotice,
   ApiPasskeyStep,
   ApiBot,
   ApiBlocked,
@@ -74,6 +75,7 @@ import {
   type LivePageQuery,
   type LivePasskey,
   type LivePasskeyChange,
+  type LivePasskeyChangeResult,
   type LivePasskeyList,
   type LiveTransport,
 } from "../src/lib/live";
@@ -410,6 +412,9 @@ export class FakeLiveServer implements LiveTransport {
   devices: LiveDevice[] = [];
   passkeys: LivePasskey[] = [];
   passkeyStep: ApiPasskeyStep | null = null;
+  passkeyNotices: ApiPasskeyNotice[] = [];
+  /** Undo answers as if this device had made the change. */
+  undoSignsOut = false;
   approvalDevice: ApiApprovalDevice | null = null;
   /** Adding needs an existing passkey to say yes, as the Hub does. */
   passkeyConfirm = false;
@@ -1418,13 +1423,17 @@ export class FakeLiveServer implements LiveTransport {
   async applyPasskeyChange(
     change: LivePasskeyChange,
     response: AuthenticationResponseJSON,
-  ): Promise<{ device: ApiApprovalDevice; passkey?: LivePasskey }> {
+  ): Promise<LivePasskeyChangeResult> {
     this.record("applyPasskeyChange", change, response);
     this.requireAuth();
     this.requireProof(response);
     this.approvalDevice ??= { id: "dev_self", approvalWindowMinutes: 5 };
     if (change.kind === "approval-window") {
       this.approvalDevice = { ...this.approvalDevice, approvalWindowMinutes: change.minutes };
+    }
+    if (change.kind === "undo") {
+      this.passkeyNotices = this.passkeyNotices.filter(({ id }) => id !== change.noticeId);
+      return { device: this.approvalDevice, ...(this.undoSignsOut ? { signedOut: true } : {}) };
     }
     this.passkeyStep = null;
     const passkey = change.kind === "add" ? this.waitingPasskey : null;
@@ -1476,7 +1485,15 @@ export class FakeLiveServer implements LiveTransport {
       passkeys: this.passkeys.map((passkey) => ({ ...passkey })),
       step: this.passkeyStep,
       device: this.approvalDevice,
+      notices: this.passkeyNotices.map((notice) => ({ ...notice })),
     };
+  }
+
+  async dismissPasskeyNotice(noticeId: string): Promise<{ dismissed: true }> {
+    this.record("dismissPasskeyNotice", noticeId);
+    this.requireAuth();
+    this.passkeyNotices = this.passkeyNotices.filter(({ id }) => id !== noticeId);
+    return { dismissed: true };
   }
 
   async beginPasskeyRegistration(

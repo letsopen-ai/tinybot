@@ -14,6 +14,8 @@ export interface Env {
   CONNECTOR_MASTER_KEY?: string;
   CUSTOM_API_KEY?: string;
   BOOTSTRAP_CODE_HASH?: string;
+  /** Set by `deploy --reset-passkeys`; see auth/passkey-reset.ts. */
+  PASSKEY_RESET_CODE?: string;
   PUBLIC_HOST?: string;
   HUB_ID?: string;
   /** Local development and tests only: another release manifest, or "off". */
@@ -37,6 +39,7 @@ declare global {
       CONNECTOR_MASTER_KEY?: string;
       CUSTOM_API_KEY?: string;
       BOOTSTRAP_CODE_HASH?: string;
+      PASSKEY_RESET_CODE?: string;
       PUBLIC_HOST?: string;
       HUB_ID?: string;
       UPDATE_FEED_URL?: string;

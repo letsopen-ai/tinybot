@@ -104,7 +104,7 @@ export interface ApiApproval {
   /** The device that answered; absent until answered or on older approvals. */
   decidedBy?: ApiApprovalDecider;
   /** Allowed before passkeys were required, and closed without running. */
-  closedReason?: "before-passkeys";
+  closedReason?: "before-passkeys" | "passkey-reset";
 }
 
 export interface ApiApprovalDecider {

@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { parsePasskeyResetCode } from "../src/auth/passkey-reset";
 
 const ROOT = path.resolve(import.meta.dirname, "../../..");
 const DEPLOY_SCRIPT = path.join(ROOT, "scripts/deploy.mjs");
@@ -610,5 +612,147 @@ describe("deploy script", () => {
       expect(secretPutCalls(state)).toHaveLength(0);
       expect(state.deploys).toHaveLength(0);
     }
+  });
+});
+
+describe("deploy script --reset-passkeys", () => {
+  /** The server's clock is an hour ahead, so a link made from this one is wrong. */
+  const SERVER_AHEAD_MS = 60 * 60 * 1000;
+
+  /** Runs against a fake /healthz, so it has to leave this process responsive. */
+  async function runReset(
+    args: string[],
+    options: { input?: string; health?: unknown; mode?: string } = {},
+  ): Promise<{ status: number | null; stdout: string; stderr: string; seen: string[] }> {
+    const seen: string[] = [];
+    const server = createServer((request, response) => {
+      seen.push(`${request.method} ${request.url}`);
+      response.setHeader("date", new Date(Date.now() + SERVER_AHEAD_MS).toUTCString());
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify(options.health ?? { ok: true, passkeyReset: true }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as { port: number };
+    try {
+      return await new Promise((resolve, reject) => {
+        const env: NodeJS.ProcessEnv = {
+          ...process.env,
+          CF_BIN: fakeCf,
+          FAKE_CF_STATE: statePath,
+          FAKE_CF_MODE: options.mode ?? "ok",
+          PNPM_BIN: fakePnpm,
+          FAKE_PNPM_LOG: pnpmLog,
+          TINYBOTS_HEALTH_ORIGIN: `http://127.0.0.1:${port}`,
+        };
+        delete env.CLOUDFLARE_ACCOUNT_ID;
+        const child = spawn(
+          process.execPath,
+          [DEPLOY_SCRIPT, "--host", "hub.example.test", "--reset-passkeys", ...args],
+          { cwd: ROOT, env },
+        );
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (chunk) => (stdout += chunk));
+        child.stderr.on("data", (chunk) => (stderr += chunk));
+        child.on("error", reject);
+        child.on("close", (status) => resolve({ status, stdout, stderr, seen }));
+        child.stdin.end(options.input ?? "");
+      });
+    } finally {
+      server.close();
+    }
+  }
+
+  const resetLink = (stdout: string) =>
+    /https:\/\/hub\.example\.test\/reset-passkeys#([A-Za-z0-9_-]+)/.exec(stdout)?.[1] ?? null;
+
+  const existing = {
+    BOOTSTRAP_CODE_HASH: "old-hash",
+    SESSION_SIGNING_KEY: "session",
+    CONNECTOR_MASTER_KEY: "connector",
+  };
+
+  function expectNothingChanged(): void {
+    const state = readState();
+    expect(state.secrets).toEqual(existing);
+    expect(secretPutCalls(state)).toHaveLength(0);
+    expect(state.deploys).toHaveLength(0);
+    expect(readFileSync(pnpmLog, "utf8")).toBe("");
+  }
+
+  it("changes one secret and neither builds nor deploys", async () => {
+    resetState(existing);
+    const result = await runReset([], { input: "reset passkeys\n" });
+    expect(result.status).toBe(0);
+    const code = resetLink(result.stdout)!;
+    expect(code.length).toBeGreaterThanOrEqual(40);
+
+    const state = readState();
+    const { PASSKEY_RESET_CODE: stored, ...rest } = state.secrets;
+    expect(rest).toEqual(existing);
+    const parsed = parsePasskeyResetCode(stored)!;
+    expect(parsed.codeHash).toBe(sha256Hex(code));
+    // 15 minutes on the server's clock.
+    const left = parsed.expiresAt - (Date.now() + SERVER_AHEAD_MS);
+    expect(left).toBeGreaterThan(14 * 60_000);
+    expect(left).toBeLessThanOrEqual(15 * 60_000);
+
+    expect(secretPutCalls(state)).toHaveLength(1);
+    expect(state.deploys).toHaveLength(0);
+    expect(readFileSync(pnpmLog, "utf8")).toBe("");
+    expect(JSON.stringify(state)).not.toContain(code);
+    expect(result.stderr).not.toContain(code);
+    expect(result.stdout).not.toContain(stored);
+    // Only asks for the version. The link itself is never opened.
+    expect(new Set(result.seen)).toEqual(new Set(["GET /healthz"]));
+  });
+
+  it.each(["", "yes\n", "reset\n"])("stops without the exact words: %j", async (input) => {
+    resetState(existing);
+    const result = await runReset([], { input });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("Nothing was changed");
+    expect(resetLink(result.stdout)).toBeNull();
+    expectNothingChanged();
+  });
+
+  it("stops when the running version has no reset page", async () => {
+    resetState(existing);
+    const result = await runReset([], { input: "reset passkeys\n", health: { ok: true } });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("too old");
+    expectNothingChanged();
+  });
+
+  it("only explains itself on a dry run", async () => {
+    resetState(existing);
+    const result = await runReset(["--dry-run"]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("removes every passkey and signs out every device");
+    expect(resetLink(result.stdout)).toBeNull();
+    expectNothingChanged();
+  });
+
+  it("does not mix with options that deploy, or run before the first deploy", async () => {
+    resetState(existing);
+    for (const other of ["--new-bootstrap", "--rotate-session-key", "--rotate-connector-key"]) {
+      const mixed = await runReset([other], { input: "reset passkeys\n" });
+      expect(mixed.status).not.toBe(0);
+      expect(mixed.stderr).toContain("without the other options");
+    }
+    expectNothingChanged();
+    resetState({}, false);
+    const early = await runReset([], { input: "reset passkeys\n" });
+    expect(early.status).not.toBe(0);
+    expect(early.stderr).toContain("not deployed");
+    expect(readState().secrets).toEqual({});
+  });
+
+  it("leaves a stored reset code out of a normal deploy", () => {
+    resetState({ ...existing, PASSKEY_RESET_CODE: "v1.kept" });
+    const result = runDeploy(["--host", "hub.example.test"]);
+    expect(result.status).toBe(0);
+    expect(readState().secrets.PASSKEY_RESET_CODE).toBe("v1.kept");
+    expect(String(result.stdout)).not.toContain("reset-passkeys#");
   });
 });

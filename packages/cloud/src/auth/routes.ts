@@ -6,6 +6,7 @@ import {
   sha256Hex,
   timingSafeEqual,
 } from "./crypto";
+import { parsePasskeyResetCode } from "./passkey-reset";
 import { checkSignInRateLimit } from "./rate-limit";
 import type { DeviceRecord, PasskeyRemovalChoice } from "../hub/store";
 import type { HubOutcome } from "../hub-do";
@@ -15,8 +16,11 @@ import {
   cleanDeviceLabel,
   clearDeviceCookie,
   closeDeviceEventStreams,
+  createSessionCookie,
   getHub,
+  hashDeviceToken,
   issueDevice,
+  newDeviceToken,
   publicDevice,
 } from "./session";
 import {
@@ -63,14 +67,9 @@ async function handleBootstrap(request: Request, env: Env): Promise<Response> {
   if (!timingSafeEqual(codeHash, configuredHash)) {
     return jsonError(401, "invalid_code");
   }
-  const hub = getHub(env);
-  const claimed = await hub.claimBootstrapCode(codeHash, Date.now());
-  if (!claimed) {
-    return jsonError(401, "invalid_code");
-  }
-  const issued = await issueDevice(env, body.label, { kind: "setup" });
+  const issued = await issueDevice(env, body.label, { kind: "setup", codeHash });
   if (!issued) {
-    return jsonError(500, "auth_not_configured");
+    return jsonError(401, "invalid_code");
   }
   return jsonResponse(
     { device: publicDevice(issued.device) },
@@ -87,18 +86,49 @@ async function handleInviteSignIn(request: Request, env: Env): Promise<Response>
     return jsonError(400, "invalid_request");
   }
   const codeHash = await sha256Hex(body.code);
-  const hub = getHub(env);
-  const invite = await hub.redeemDeviceInvite(codeHash, Date.now());
-  if (!invite) {
-    return jsonError(401, "invalid_invite");
-  }
-  const issued = await issueDevice(env, body.label, { kind: "invite" });
+  const issued = await issueDevice(env, body.label, { kind: "invite", codeHash });
   if (!issued) {
-    return jsonError(500, "auth_not_configured");
+    return jsonError(401, "invalid_invite");
   }
   return jsonResponse(
     { device: publicDevice(issued.device) },
     { status: 200, headers: { "set-cookie": issued.setCookie } },
+  );
+}
+
+/**
+ * Takes tinybots back with the link from `pnpm run deploy -- --reset-passkeys`.
+ * Wrong, used and expired codes all get the same answer. Only this POST
+ * changes anything; loading the page does not send the code.
+ */
+async function handlePasskeyReset(request: Request, env: Env): Promise<Response> {
+  if (!env.SESSION_SIGNING_KEY) {
+    return jsonError(500, "auth_not_configured");
+  }
+  const body = await readCodeBody(request);
+  if (!body) {
+    return jsonError(400, "invalid_request");
+  }
+  const codeHash = await sha256Hex(body.code);
+  const configured = parsePasskeyResetCode(env.PASSKEY_RESET_CODE);
+  if (!configured || !timingSafeEqual(codeHash, configured.codeHash)) {
+    return jsonError(401, "invalid_reset_code");
+  }
+  const token = newDeviceToken();
+  const setCookie = (await createSessionCookie(env, token))!;
+  const reset = await getHub(env).resetPasskeys({
+    ...configured,
+    setupCodeHash: env.BOOTSTRAP_CODE_HASH?.trim().toLowerCase() || null,
+    label: body.label,
+    tokenHash: await hashDeviceToken(token),
+  });
+  if (!reset) {
+    return jsonError(401, "invalid_reset_code");
+  }
+  await Promise.all(reset.signedOut.map((id) => closeDeviceEventStreams(env, id)));
+  return jsonResponse(
+    { device: publicDevice(reset.device) },
+    { status: 200, headers: { "set-cookie": setCookie } },
   );
 }
 
@@ -229,7 +259,13 @@ async function removeDevice(
 }
 
 function removalFailure(code: string): Response {
-  if (code === "device_passkeys_changed" || code === "last_passkey") return jsonError(409, code);
+  if (
+    code === "device_passkeys_changed" ||
+    code === "last_passkey" ||
+    code === "passkey_recovery_hold"
+  ) {
+    return jsonError(409, code);
+  }
   if (code === "passkey_proof_required" || code === "passkey_proof_invalid") {
     return jsonError(403, code);
   }
@@ -344,6 +380,19 @@ export async function handleAuthRequest(
       });
     }
     return handleInviteSignIn(request, env);
+  }
+
+  if (path === "/api/auth/passkey-reset") {
+    if (method !== "POST") {
+      return methodNotAllowed("POST");
+    }
+    const rate = checkSignInRateLimit(request, "passkey-reset");
+    if (!rate.allowed) {
+      return jsonError(429, "rate_limited", {
+        headers: { "retry-after": String(rate.retryAfterSeconds) },
+      });
+    }
+    return handlePasskeyReset(request, env);
   }
 
   const publicPasskeyResponse = await handlePasskeyPublicRequest(request, env, url);

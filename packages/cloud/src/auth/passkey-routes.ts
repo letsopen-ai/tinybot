@@ -7,7 +7,7 @@ import {
 import type { ApiApprovalDelegation, ApiApprovalDevice } from "@tinybots/protocol";
 import type { Env } from "../env";
 import {
-  HubError,
+  PASSKEY_RECOVERY_HOLD_MS,
   type DeviceRecord,
   type PasskeyRecord,
 } from "../hub/store";
@@ -54,19 +54,6 @@ function rateLimited(retryAfterSeconds: number): Response {
   });
 }
 
-/**
- * Durable Object RPC can rebuild a HubError without preserving its class. The
- * code survives, so check both the local class and the serialized shape.
- */
-function hubErrorCode(error: unknown): string | null {
-  if (error instanceof HubError) return error.code;
-  if (error && typeof error === "object" && "code" in error) {
-    const code = (error as { code?: unknown }).code;
-    if (typeof code === "string") return code;
-  }
-  return null;
-}
-
 async function readJsonBody(request: Request): Promise<Record<string, unknown> | null> {
   const contentLength = Number(request.headers.get("content-length") ?? "0");
   if (Number.isFinite(contentLength) && contentLength > MAX_WEBAUTHN_RESPONSE_BYTES) {
@@ -95,8 +82,14 @@ function publicPasskey(
   deviceId: string;
   usedBy: Array<{ deviceId: string; label: string }>;
   unknownUse: boolean;
+  /** Until then it cannot remove passkeys from before its setup link. */
+  holdUntil: number | null;
 } {
   const usage = knownPasskeyUse(passkey, devices);
+  const holdUntil =
+    passkey.recoveryHoldFrom === null
+      ? null
+      : passkey.recoveryHoldFrom + PASSKEY_RECOVERY_HOLD_MS;
   return {
     id: passkey.id,
     name: passkey.name,
@@ -105,6 +98,7 @@ function publicPasskey(
     deviceId: passkey.deviceId,
     usedBy: usage.usedBy,
     unknownUse: usage.unknownUse,
+    holdUntil: holdUntil !== null && holdUntil > Date.now() ? holdUntil : null,
   };
 }
 
@@ -209,22 +203,13 @@ async function handleSignInVerify(request: Request, env: Env): Promise<Response>
     return jsonError(401, "invalid_passkey");
   }
 
-  let issued: Awaited<ReturnType<typeof issueDevice>>;
-  try {
-    issued = await issueDevice(env, cleanDeviceLabel(body.label), {
-      kind: "passkey",
-      passkeyId: passkey.id,
-      counter: assertion.newCounter,
-    });
-  } catch (error) {
-    const code = hubErrorCode(error);
-    if (code === "passkey_not_found" || code === "passkey_proof_invalid") {
-      return jsonError(401, "invalid_passkey");
-    }
-    throw error;
-  }
+  const issued = await issueDevice(env, cleanDeviceLabel(body.label), {
+    kind: "passkey",
+    passkeyId: passkey.id,
+    counter: assertion.newCounter,
+  });
   if (!issued) {
-    return jsonError(500, "auth_not_configured");
+    return jsonError(401, "invalid_passkey");
   }
   return jsonResponse(
     { device: publicDevice(issued.device) },
@@ -234,11 +219,12 @@ async function handleSignInVerify(request: Request, env: Env): Promise<Response>
 
 async function handleListPasskeys(env: Env, deviceId: string): Promise<Response> {
   const hub = getHub(env);
-  const [passkeys, devices, step, windowIds] = await Promise.all([
+  const [passkeys, devices, step, windowIds, notices] = await Promise.all([
     hub.listPasskeys(),
     hub.listDevices(),
     hub.passkeyStep(deviceId),
     hub.usableDelegationIds(deviceId),
+    hub.listPasskeyNotices(deviceId),
   ]);
   const device = devices.find((candidate) => candidate.id === deviceId);
   return jsonResponse({
@@ -246,6 +232,7 @@ async function handleListPasskeys(env: Env, deviceId: string): Promise<Response>
     // What this device must do before the app opens, if anything.
     step,
     device: device ? { ...approvalDevice(device), windowIds } : null,
+    notices,
   });
 }
 
@@ -258,6 +245,13 @@ const CONFLICTS = new Set([
   "no_passkey",
   "device_passkeys_changed",
   "passkey_exists",
+  "passkey_removed",
+  "passkey_recovery_hold",
+  "passkey_undo_done",
+  "passkey_undo_expired",
+  "passkey_undo_same",
+  "passkey_undo_changed",
+  "no_other_passkey",
 ]);
 
 /** Plain codes for the settings and onboarding screens. */
@@ -433,7 +427,9 @@ async function handleRegistrationVerify(
       },
       site: config,
     });
-    if (!saved.ok) return jsonError(400, "invalid_passkey");
+    if (!saved.ok) {
+      return CONFLICTS.has(saved.code) ? hubFailure(saved.code) : jsonError(400, "invalid_passkey");
+    }
     // Not saved yet: attestation cannot tell a real authenticator from a
     // software key, so an existing passkey has to vouch for this one.
     if ("confirm" in saved.result) {
@@ -597,6 +593,16 @@ export async function handlePasskeyAuthenticatedRequest(
       return jsonError(403, "passkey_proof_required");
     }
     return route.handle(request, env, deviceId, site);
+  }
+
+  // Free on purpose: it hides a notice on this device and changes nothing else.
+  const dismissal = /^\/api\/auth\/passkey-notices\/([\w-]{1,128})\/dismiss$/.exec(path);
+  if (dismissal) {
+    if (method !== "POST") {
+      return methodNotAllowed("POST");
+    }
+    const dismissed = await getHub(env).dismissPasskeyNotice(dismissal[1]!, deviceId);
+    return dismissed.ok ? jsonResponse({ dismissed: true }) : hubFailure(dismissed.code);
   }
 
   const match = /^\/api\/auth\/passkeys\/([^/]+)$/.exec(path);
