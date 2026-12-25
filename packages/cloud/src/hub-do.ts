@@ -1150,13 +1150,16 @@ export class HubDO extends DurableObject<Env> {
   // Per-computer screen leases (PR 1 of 2)
   // -------------------------------------------------------------------------
 
-  private screenToolMeta(machine: MachineRecord, toolName: string): { isScreen: boolean; readonly: boolean } {
-    if (!machine.toolsHash) return { isScreen: false, readonly: false };
+  private screenToolMeta(
+    machine: MachineRecord,
+    toolName: string,
+  ): { known: boolean; isScreen: boolean; readonly: boolean } {
+    if (!machine.toolsHash) return { known: false, isScreen: false, readonly: false };
     const toolSet = this.store.getToolSet(machine.toolsHash);
-    if (!toolSet) return { isScreen: false, readonly: false };
+    if (!toolSet) return { known: false, isScreen: false, readonly: false };
     const descriptor = toolSet.tools.find((entry) => entry.def.name === toolName);
-    if (!descriptor) return { isScreen: false, readonly: false };
-    return { isScreen: descriptor.kind === "screen", readonly: descriptor.readonly };
+    if (!descriptor) return { known: false, isScreen: false, readonly: false };
+    return { known: true, isScreen: descriptor.kind === "screen", readonly: descriptor.readonly };
   }
 
   private broadcastScreenLeaseChanges(machineIds: readonly string[]): void {
@@ -1186,7 +1189,7 @@ export class HubDO extends DurableObject<Env> {
 
   private scheduleScreenWakeups(): void {
     if (this.screenWakeupFlush) return;
-    const pending = this.screenLeases.listWakeups(1);
+    const pending = this.screenLeases.listDueWakeups(1);
     if (pending.length === 0) return;
     const flush = this.flushScreenWakeups().finally(() => {
       this.screenWakeupFlush = null;
@@ -1196,7 +1199,7 @@ export class HubDO extends DurableObject<Env> {
   }
 
   private async flushScreenWakeups(): Promise<void> {
-    const wakeups = this.screenLeases.listWakeups(50);
+    const wakeups = this.screenLeases.listDueWakeups(50);
     for (const wakeup of wakeups) {
       try {
         const bot = this.env.BOT.get(this.env.BOT.idFromName(wakeup.botId)) as unknown as {
@@ -1204,12 +1207,19 @@ export class HubDO extends DurableObject<Env> {
         };
         const ack = await bot.onScreenLeaseWake(wakeup);
         if (ack?.gone) {
-          this.screenLeases.deleteWakeupsForRun(wakeup.runId);
+          this.screenLeases.deleteWakeupsForRun({
+            botId: wakeup.botId,
+            sessionId: wakeup.sessionId,
+            runId: wakeup.runId,
+          });
         } else if (ack?.delivered) {
           this.screenLeases.deleteWakeup(wakeup.id);
+        } else {
+          this.screenLeases.recordWakeupFailure(wakeup.id);
         }
       } catch {
-        // Leave in the bounded outbox; the alarm retries delivery.
+        // Exponential backoff up to 5 minutes so an unreachable bot never storms alarms.
+        this.screenLeases.recordWakeupFailure(wakeup.id);
       }
     }
     await this.refreshAlarm().catch(() => undefined);
@@ -1305,6 +1315,13 @@ export class HubDO extends DurableObject<Env> {
 
   async releaseScreenForRun(input: ScreenLeaseRun & { ended?: boolean }): Promise<void> {
     const changed = this.screenLeases.releaseForRun(input);
+    this.broadcastScreenLeaseChanges(changed);
+    this.scheduleScreenWakeups();
+    await this.refreshAlarm().catch(() => undefined);
+  }
+
+  async releaseScreenHeldForRun(input: ScreenLeaseRun): Promise<void> {
+    const changed = this.screenLeases.releaseHeldForRun(input);
     this.broadcastScreenLeaseChanges(changed);
     this.scheduleScreenWakeups();
     await this.refreshAlarm().catch(() => undefined);
@@ -3135,10 +3152,11 @@ export class HubDO extends DurableObject<Env> {
         machine_id: string;
         connection_id: string;
         bot_id: string;
+        tool_name: string;
         async: number;
         deadline_at: number | null;
       }>(
-        `SELECT call_id, machine_id, connection_id, bot_id, async, deadline_at
+        `SELECT call_id, machine_id, connection_id, bot_id, tool_name, async, deadline_at
          FROM machine_calls WHERE status = 'dispatching' ORDER BY created_at ASC`,
       )
       .toArray();
@@ -3146,6 +3164,17 @@ export class HubDO extends DurableObject<Env> {
       const existing = this.pendingCalls.get(row.call_id);
       const deadlineAt =
         typeof row.deadline_at === "number" ? row.deadline_at : undefined;
+      const machine = this.store.getMachine(row.machine_id);
+      const meta = machine
+        ? this.screenToolMeta(machine, row.tool_name)
+        : { known: false, isScreen: false, readonly: false };
+      if (!meta.known || meta.isScreen) {
+        this.screenLeases.seedInflightIfMissing(
+          row.call_id,
+          row.machine_id,
+          deadlineAt ?? now + 60_000 + this.machineDeadlineGraceMs,
+        );
+      }
       if (existing) {
         if (existing.deadlineAt !== deadlineAt) {
           existing.deadlineAt = deadlineAt;
@@ -3391,12 +3420,23 @@ export class HubDO extends DurableObject<Env> {
     const deadlineAt =
       deadlineMs !== undefined ? now + deadlineMs + this.machineDeadlineGraceMs : null;
 
-    // Rule 1 & Rule 3: enforce screen lease & fencing atomically right before dispatch.
+    // Rule 1, 2, 3 & Findings 1, 2:
+    // - Hub's own tool descriptor decides `readonly` (never trust caller).
+    // - Require a screen lease when either side says `screen`, when caller
+    //   supplied `screenLease`, or when Hub does not know the tool while
+    //   someone holds or has an in-flight call on this computer's screen.
+    //   Known non-screen tools (files, commands, agents) stay free.
     const toolMeta = this.screenToolMeta(machine, tool);
     const screenLease = input.screenLease;
-    const enforceScreenLease = toolMeta.isScreen || screenLease !== undefined;
+    const unknownWhileActive =
+      !toolMeta.known && this.screenLeases.hasActiveScreenOrInflight(machineId);
+    const enforceScreenLease =
+      toolMeta.isScreen ||
+      input.kind === "screen" ||
+      screenLease !== undefined ||
+      unknownWhileActive;
     let screenInflight = false;
-    let screenReadonly = toolMeta.readonly;
+    const screenReadonly = toolMeta.known ? toolMeta.readonly : false;
     if (enforceScreenLease) {
       if (!screenLease) {
         return {
@@ -3407,7 +3447,6 @@ export class HubDO extends DurableObject<Env> {
           error: "A screen lease is required for screen calls; nothing was sent.",
         };
       }
-      screenReadonly = screenLease.readonly || toolMeta.readonly;
       const inflightDeadline = deadlineAt ?? now + 60_000 + this.machineDeadlineGraceMs;
       const check = this.screenLeases.verifyAndBeginInflight({
         machineId,
@@ -4141,7 +4180,11 @@ export class HubDO extends DurableObject<Env> {
         lastSeen: now,
       });
       this.updates.connected(machine.id, nodeVersion, current.nodeVersion);
-      this.screenLeases.markMachineOnline(machine.id);
+      const reconnectedChanged = this.screenLeases.markMachineOnline(machine.id);
+      if (reconnectedChanged.length > 0) {
+        this.broadcastScreenLeaseChanges(reconnectedChanged);
+        this.scheduleScreenWakeups();
+      }
       // Older apps ignore this frame; newer ones answer with `update_info`.
       const features: HubFeaturesFrame = { t: "hub_features", remote_update: true };
       ws.send(serializeFrame(features));
@@ -4220,8 +4263,12 @@ export class HubDO extends DurableObject<Env> {
           );
           this.settleFromResult(row.bot_id, frame.id);
         };
-        const mcpObj = frame.mcp as { error?: unknown; result?: { isError?: boolean } } | undefined;
-        const mcpHasError = mcpObj?.error !== undefined || mcpObj?.result?.isError === true;
+        const mcpObj = frame.mcp as { error?: unknown; result?: unknown } | undefined;
+        const mcpResultObj =
+          mcpObj?.result && typeof mcpObj.result === "object"
+            ? (mcpObj.result as { isError?: boolean })
+            : undefined;
+        const mcpHasError = mcpObj?.error !== undefined || mcpResultObj?.isError === true;
         const pendingForResult = this.pendingCalls.get(frame.id);
         const machineForMeta = this.store.getMachine(boundMachineId);
         const isReadonlyScreen =
@@ -4230,7 +4277,9 @@ export class HubDO extends DurableObject<Env> {
             const meta = this.screenToolMeta(machineForMeta, row.tool_name);
             return meta.isScreen && meta.readonly;
           })() : false);
-        const readonlyOk = isReadonlyScreen && frame.status === "ok" && !mcpHasError;
+        // Finding 19: require a present, non-error MCP result to clear needs_look.
+        const readonlyOk =
+          isReadonlyScreen && frame.status === "ok" && mcpObj?.result !== undefined && !mcpHasError;
         if (row.status === "timeout" || row.status === "unknown") {
           // Too late for the run, but it still says whether the step happened and
           // releases any in-flight screen guard.

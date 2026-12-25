@@ -3,6 +3,7 @@ import type {
   Platform,
   ResultStatus,
   ToolDescriptor,
+  ToolKind,
   UpdateUnsupportedReason,
 } from "./frames";
 
@@ -269,12 +270,11 @@ export interface MachineDeleteResponse {
   ok: true;
 }
 
-/** Proof that a call holds a computer's screen lease. */
+/** Proof that a call holds a computer's screen lease. Hub decides `readonly`. */
 export interface MachineCallScreenLease {
   sessionId: string;
   runId: string;
   fence: number;
-  readonly: boolean;
 }
 
 /** Input for HubDO `callMachine`. `callId` is `run_id:tool_call_id`. */
@@ -286,6 +286,8 @@ export interface MachineCallInput {
   tool: string;
   arguments: Record<string, unknown>;
   deadlineMs?: number;
+  /** Tool kind known by the caller; Hub enforces a lease when either side says `screen`. */
+  kind?: ToolKind;
   /** Required for every call of kind `screen`. */
   screenLease?: MachineCallScreenLease;
 }

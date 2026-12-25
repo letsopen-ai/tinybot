@@ -728,8 +728,11 @@ export class BotDO extends DurableObject<Env> {
       onRunParked: (runId: string) => {
         const run = this.#runRow(runId);
         if (run) {
+          // Finding 5: release held leases only; keep queued waits on other machines.
+          this.#syncRunClock(runId);
+          this.#emitWork(runId);
           this.ctx.waitUntil(
-            this.#broker.releaseScreenForRun(run.id, run.session_id, false).catch(() => undefined),
+            this.#broker.releaseHeldScreenForRun(run.id, run.session_id).catch(() => undefined),
           );
         }
       },
@@ -1584,7 +1587,7 @@ export class BotDO extends DurableObject<Env> {
       const blockedReason = this.#recoveryBlockedReasons.get(run.id);
       if (blockedReason) {
         await this.#finalizeRun(run.id, { status: "unanswered", reason: blockedReason });
-        await this.#broker.endRun(run.id).catch(() => undefined);
+        await this.#broker.endRun(run.id, run.session_id).catch(() => undefined);
         await this.#cancelRemainingAsyncJobs(run.id).catch(() => undefined);
         this.#connectors.endRun(run.id);
         this.#uninstallRunExtensions(run.id);
@@ -1597,7 +1600,7 @@ export class BotDO extends DurableObject<Env> {
           status: "unanswered",
           reason: "The run was interrupted and could not be resumed.",
         });
-        await this.#broker.endRun(run.id).catch(() => undefined);
+        await this.#broker.endRun(run.id, run.session_id).catch(() => undefined);
         await this.#cancelRemainingAsyncJobs(run.id).catch(() => undefined);
         this.#connectors.endRun(run.id);
         this.#uninstallRunExtensions(run.id);
@@ -2798,6 +2801,7 @@ export class BotDO extends DurableObject<Env> {
         ...(input.machineId ? { machineId: input.machineId } : {}),
         ...(input.machineName ? { machineName: input.machineName } : {}),
       });
+      this.#syncRunClock(run.id);
       this.#emitWork(run.id);
     }
   }
@@ -2867,6 +2871,45 @@ export class BotDO extends DurableObject<Env> {
     );
   }
 
+  /**
+   * Finding 9 & C: keeps `bot_runs` clock aligned with `#workItem`'s `waitingOn`
+   * rule — only pauses while running when nothing else in the run is moving.
+   */
+  #syncRunClock(runId: string): void {
+    const row = this.#runRow(runId);
+    if (!row || row.status !== "running" || row.paused === 1) return;
+    const open = this.#openToolCalls(runId);
+    const busy = open.filter((call) => this.#busyCalls.has(`${runId}:${call.call_id}`));
+    const waiting =
+      busy.length === open.length &&
+      (this.#hasParkedApproval(runId) ||
+        this.#screenWaitForRun(runId) !== null ||
+        busy.length > 0);
+    const now = this.#now();
+    if (waiting && row.clock_started_at !== null) {
+      this.ctx.storage.sql.exec(
+        `UPDATE bot_runs
+            SET active_ms = active_ms + MAX(0, ? - clock_started_at),
+                clock_started_at = NULL,
+                updated_at = ?
+          WHERE id = ? AND status = 'running'`,
+        now,
+        now,
+        runId,
+      );
+    } else if (!waiting && row.clock_started_at === null) {
+      this.ctx.storage.sql.exec(
+        `UPDATE bot_runs
+            SET clock_started_at = ?,
+                updated_at = ?
+          WHERE id = ? AND status = 'running' AND paused = 0`,
+        now,
+        now,
+        runId,
+      );
+    }
+  }
+
   #recordScreenWait(input: ScreenWaitRecord): void {
     const now = this.#now();
     this.ctx.storage.sql.exec(
@@ -2896,22 +2939,38 @@ export class BotDO extends DurableObject<Env> {
       input.expiresAt,
       now,
     );
-    // Rule 6: waiting time is not active time; pause the run clock while waiting.
-    this.ctx.storage.sql.exec(
-      `UPDATE bot_runs
-          SET active_ms = CASE WHEN clock_started_at IS NULL THEN active_ms
-                ELSE active_ms + MAX(0, ? - clock_started_at) END,
-              clock_started_at = NULL,
-              updated_at = ?
-        WHERE id = ? AND status = 'running'`,
-      now,
-      now,
-      input.runId,
-    );
+    // Rule 6 & Finding C: pause active clock only when nothing else in the run is moving.
+    this.#syncRunClock(input.runId);
     this.#emitWork(input.runId);
   }
 
   #clearScreenWait(runId: string, callId?: string, machineId?: string): void {
+    // Adjustment B: do nothing unless a wait row actually existed and was deleted.
+    const exists =
+      callId !== undefined
+        ? this.ctx.storage.sql
+            .exec<{ present: number }>(
+              "SELECT 1 AS present FROM bot_screen_waits WHERE run_id = ? AND call_id = ? LIMIT 1",
+              runId,
+              callId,
+            )
+            .toArray().length > 0
+        : machineId !== undefined
+          ? this.ctx.storage.sql
+              .exec<{ present: number }>(
+                "SELECT 1 AS present FROM bot_screen_waits WHERE run_id = ? AND machine_id = ? LIMIT 1",
+                runId,
+                machineId,
+              )
+              .toArray().length > 0
+          : this.ctx.storage.sql
+              .exec<{ present: number }>(
+                "SELECT 1 AS present FROM bot_screen_waits WHERE run_id = ? LIMIT 1",
+                runId,
+              )
+              .toArray().length > 0;
+    if (!exists) return;
+
     if (callId !== undefined) {
       this.ctx.storage.sql.exec(
         "DELETE FROM bot_screen_waits WHERE run_id = ? AND call_id = ?",
@@ -2927,24 +2986,7 @@ export class BotDO extends DurableObject<Env> {
     } else {
       this.ctx.storage.sql.exec("DELETE FROM bot_screen_waits WHERE run_id = ?", runId);
     }
-    const remaining = this.ctx.storage.sql
-      .exec<{ count: number }>(
-        "SELECT COUNT(*) AS count FROM bot_screen_waits WHERE run_id = ?",
-        runId,
-      )
-      .toArray()[0]?.count ?? 0;
-    if (remaining === 0) {
-      const now = this.#now();
-      this.ctx.storage.sql.exec(
-        `UPDATE bot_runs
-            SET clock_started_at = COALESCE(clock_started_at, ?),
-                updated_at = ?
-          WHERE id = ? AND status = 'running' AND paused = 0`,
-        now,
-        now,
-        runId,
-      );
-    }
+    this.#syncRunClock(runId);
     this.#emitWork(runId);
   }
 
@@ -2952,22 +2994,23 @@ export class BotDO extends DurableObject<Env> {
     runId: string,
     payload: { kind: "granted" | "timeout" | "offline" | "reacquire"; fence?: number; needsLook?: boolean; reason?: string; holderName?: string },
     machineId?: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const waits = machineId
       ? this.#screenWaitsForRunMachine(runId, machineId)
       : this.ctx.storage.sql
           .exec<ScreenWaitRow>("SELECT * FROM bot_screen_waits WHERE run_id = ?", runId)
           .toArray();
+    let accepted = false;
     for (const row of waits) {
-      await this.pi
-        .signal(
-          row.task_id as never,
-          ScreenLeaseSignal,
-          `${runId}:${row.machine_id}`,
-          payload,
-        )
-        .catch(() => undefined);
+      const result = await this.pi.signal(
+        row.task_id as never,
+        ScreenLeaseSignal,
+        `${runId}:${row.machine_id}`,
+        payload,
+      );
+      if (result === "delivered" || result === "duplicate") accepted = true;
     }
+    return accepted;
   }
 
   /** Called by the Hub outbox when a screen lease wakeup is ready for this bot. */
@@ -2976,22 +3019,48 @@ export class BotDO extends DurableObject<Env> {
     const run = this.#runRow(wakeup.runId);
     const active = run !== null && ["running", "paused", "stopping"].includes(run.status);
     if (!run || run.status !== "running") {
-      // A grant arriving just as the owner pressed Stop (or Pause) must not leave a lease behind.
+      // Finding 13: never swallow a release failure — return delivered: false so Hub retries.
       if (wakeup.kind === "granted") {
-        await this.#hub()
-          .releaseScreenForRun({
-            botId: this.botId,
-            sessionId: wakeup.sessionId,
-            runId: wakeup.runId,
-            ended: !active,
-          })
-          .catch(() => undefined);
+        try {
+          if (wakeup.fence !== null) {
+            await this.#hub().releaseScreenIfMatch({
+              machineId: wakeup.machineId,
+              botId: this.botId,
+              sessionId: wakeup.sessionId,
+              runId: wakeup.runId,
+              fence: wakeup.fence,
+            });
+          } else {
+            await this.#hub().releaseScreenForRun({
+              botId: this.botId,
+              sessionId: wakeup.sessionId,
+              runId: wakeup.runId,
+              ended: !active,
+            });
+          }
+        } catch {
+          return { delivered: false };
+        }
       }
       return { delivered: true, gone: !active };
     }
     const waits = this.#screenWaitsForRunMachine(wakeup.runId, wakeup.machineId);
     if (waits.length === 0) {
-      // Duplicate or late wakeup: do nothing.
+      // Finding 6 & A: a grant wakeup that nobody is waiting for releases
+      // exactly that fence so it is never stranded for 60s.
+      if (wakeup.kind === "granted" && wakeup.fence !== null) {
+        try {
+          await this.#hub().releaseScreenIfMatch({
+            machineId: wakeup.machineId,
+            botId: this.botId,
+            sessionId: wakeup.sessionId,
+            runId: wakeup.runId,
+            fence: wakeup.fence,
+          });
+        } catch {
+          return { delivered: false };
+        }
+      }
       return { delivered: true };
     }
     if (wakeup.kind === "holder_changed") {
@@ -3023,7 +3092,25 @@ export class BotDO extends DurableObject<Env> {
       ...(wakeup.reason ? { reason: wakeup.reason } : {}),
       ...(holderName ? { holderName } : {}),
     };
-    await this.#signalScreenWaitersForRun(wakeup.runId, payload, wakeup.machineId);
+    let accepted = false;
+    try {
+      accepted = await this.#signalScreenWaitersForRun(wakeup.runId, payload, wakeup.machineId);
+    } catch {
+      return { delivered: false };
+    }
+    if (!accepted && wakeup.kind === "granted" && wakeup.fence !== null) {
+      try {
+        await this.#hub().releaseScreenIfMatch({
+          machineId: wakeup.machineId,
+          botId: this.botId,
+          sessionId: wakeup.sessionId,
+          runId: wakeup.runId,
+          fence: wakeup.fence,
+        });
+      } catch {
+        return { delivered: false };
+      }
+    }
     return { delivered: true };
   }
 
@@ -3796,7 +3883,8 @@ export class BotDO extends DurableObject<Env> {
   // -------------------------------------------------------------------------
 
   async #requestSecretFromTool(input: SecretToolInput): Promise<MemoryToolOutcome> {
-    await this.#broker.releaseScreenForRun(input.runId, input.sessionId, false).catch(() => undefined);
+    // Finding 5: release held leases only; keep queued waits on other machines.
+    await this.#broker.releaseHeldScreenForRun(input.runId, input.sessionId).catch(() => undefined);
     const created = await this.#hub().createSecretRequest({
       ...input,
       botId: this.botId,
@@ -5582,7 +5670,7 @@ export class BotDO extends DurableObject<Env> {
         this.#setRunOutcome(runId, { status: "failed", text: reason });
         this.#runTokens.delete(runId);
         this.#runCaps.delete(runId);
-        await this.#broker.endRun(runId).catch(() => undefined);
+        await this.#broker.endRun(runId, input.sessionId).catch(() => undefined);
         this.#connectors.endRun(runId);
         this.#uninstallRunExtensions(runId);
         this.#runImages.clearRun(runId);
@@ -5623,7 +5711,7 @@ export class BotDO extends DurableObject<Env> {
       // A failure while configuring the run must not leak this run's Pi
       // extensions or prepared broker/connector state.
       this.#uninstallRunExtensions(runId);
-      await this.#broker.endRun(runId).catch(() => undefined);
+      await this.#broker.endRun(runId, input.sessionId).catch(() => undefined);
       this.#connectors.endRun(runId);
       if (meta.routine) {
         this.ctx.storage.sql.exec(
@@ -5803,7 +5891,7 @@ export class BotDO extends DurableObject<Env> {
         if (watch) {
           await watch.stop().catch(() => undefined);
         }
-        await this.#broker.endRun(run.id).catch(() => undefined);
+        await this.#broker.endRun(run.id, run.session_id).catch(() => undefined);
         await this.#settleRunAsyncJobs(run.id).catch(() => undefined);
         // The reservation is settled by recordUsage (or kept held if usage
         // saving failed, so the sweep can retry without freeing budget).
@@ -6240,7 +6328,7 @@ export class BotDO extends DurableObject<Env> {
       this.#now(),
       run.id,
     );
-    await this.#signalScreenWaitersForRun(run.id, { kind: "reacquire" });
+    await this.#signalScreenWaitersForRun(run.id, { kind: "reacquire" }).catch(() => undefined);
     await this.#broker.releaseScreenForRun(run.id, run.session_id, false).catch(() => undefined);
     await this.#broker.setUsageState(run.id, "paused").catch(() => undefined);
     this.#appendEvent("run.paused", { sessionId: run.session_id, runId: run.id });

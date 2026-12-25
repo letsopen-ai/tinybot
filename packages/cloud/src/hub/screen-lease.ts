@@ -6,6 +6,12 @@ export const SCREEN_LEASE_WAIT_TIMEOUT_MS = 10 * 60_000;
 export const SCREEN_LEASE_OFFLINE_GRACE_MS = 30_000;
 export const SCREEN_LEASE_WAKEUP_RETENTION_MS = 60 * 60_000;
 export const SCREEN_LEASE_MAX_WAKEUPS = 500;
+const WAKEUP_BACKOFF_MS = [2_000, 5_000, 15_000, 60_000, 300_000] as const;
+
+export function wakeupBackoffMs(attempts: number): number {
+  const index = Math.min(WAKEUP_BACKOFF_MS.length - 1, Math.max(0, attempts));
+  return WAKEUP_BACKOFF_MS[index]!;
+}
 
 export type ScreenWakeKind = "granted" | "timeout" | "offline" | "holder_changed";
 
@@ -98,6 +104,8 @@ interface WakeupRow extends Record<string, SqlStorageValue> {
   reason: string | null;
   holder_json: string | null;
   created_at: number;
+  attempts: number;
+  next_attempt_at: number;
 }
 
 function sameRun(
@@ -278,33 +286,108 @@ export class ScreenLeaseStore {
       .map(rowToWakeup);
   }
 
+  listDueWakeups(limit = 50): ScreenWakeupRecord[] {
+    const now = this.now();
+    return this.sql
+      .exec<WakeupRow>(
+        "SELECT * FROM screen_lease_wakeups WHERE next_attempt_at <= ? ORDER BY next_attempt_at ASC, created_at ASC LIMIT ?",
+        now,
+        limit,
+      )
+      .toArray()
+      .map(rowToWakeup);
+  }
+
+  recordWakeupFailure(id: string): void {
+    const now = this.now();
+    const row = this.sql
+      .exec<{ attempts: number }>(
+        "SELECT attempts FROM screen_lease_wakeups WHERE id = ?",
+        id,
+      )
+      .toArray()[0];
+    if (!row) return;
+    const delay = wakeupBackoffMs(row.attempts);
+    this.sql.exec(
+      "UPDATE screen_lease_wakeups SET attempts = ?, next_attempt_at = ? WHERE id = ?",
+      row.attempts + 1,
+      now + delay,
+      id,
+    );
+  }
+
   deleteWakeup(id: string): void {
     this.sql.exec("DELETE FROM screen_lease_wakeups WHERE id = ?", id);
   }
 
-  deleteWakeupsForRun(runId: string): void {
-    this.sql.exec("DELETE FROM screen_lease_wakeups WHERE run_id = ?", runId);
+  deleteWakeupsForRun(run: ScreenLeaseRun | string): void {
+    if (typeof run === "string") {
+      this.sql.exec("DELETE FROM screen_lease_wakeups WHERE run_id = ?", run);
+      return;
+    }
+    this.sql.exec(
+      "DELETE FROM screen_lease_wakeups WHERE bot_id = ? AND session_id = ? AND run_id = ?",
+      run.botId,
+      run.sessionId,
+      run.runId,
+    );
+  }
+
+  /** True when a lease is currently held or an in-flight call is active on this screen. */
+  hasActiveScreenOrInflight(machineId: string): boolean {
+    return this.getLeaseRow(machineId) !== null || this.inflightCount(machineId) > 0;
+  }
+
+  /** Seeds an in-flight guard for a live dispatching call restored after upgrade. */
+  seedInflightIfMissing(callId: string, machineId: string, deadlineAt: number): void {
+    this.tx(() => {
+      this.sql.exec(
+        `INSERT OR IGNORE INTO screen_lease_inflight (call_id, machine_id, fence, deadline_at)
+         VALUES (?, ?, 0, ?)`,
+        callId,
+        machineId,
+        deadlineAt,
+      );
+    });
   }
 
   private pruneWakeupsLocked(now: number): void {
     this.sql.exec(
-      "DELETE FROM screen_lease_wakeups WHERE created_at <= ?",
+      "DELETE FROM screen_lease_wakeups WHERE kind = 'holder_changed' AND created_at <= ?",
       now - SCREEN_LEASE_WAKEUP_RETENTION_MS,
     );
-    const count =
+    const totalCount = (): number =>
       this.sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM screen_lease_wakeups").toArray()[0]
         ?.count ?? 0;
-    if (count > SCREEN_LEASE_MAX_WAKEUPS) {
-      this.sql.exec(
-        `DELETE FROM screen_lease_wakeups
-          WHERE id IN (
-            SELECT id FROM screen_lease_wakeups
-             ORDER BY created_at ASC
-             LIMIT ?
-          )`,
-        count - SCREEN_LEASE_MAX_WAKEUPS,
-      );
-    }
+    let count = totalCount();
+    if (count <= SCREEN_LEASE_MAX_WAKEUPS) return;
+
+    // Finding 8: holder_changed is purely cosmetic — evict it first and never
+    // drop granted, timeout, or offline wakeups because of holder_changed churn.
+    const excess = count - SCREEN_LEASE_MAX_WAKEUPS;
+    this.sql.exec(
+      `DELETE FROM screen_lease_wakeups
+        WHERE id IN (
+          SELECT id FROM screen_lease_wakeups
+           WHERE kind = 'holder_changed'
+           ORDER BY created_at ASC
+           LIMIT ?
+        )`,
+      excess,
+    );
+    count = totalCount();
+    if (count <= SCREEN_LEASE_MAX_WAKEUPS) return;
+
+    this.sql.exec(
+      `DELETE FROM screen_lease_wakeups
+        WHERE id IN (
+          SELECT id FROM screen_lease_wakeups
+           WHERE kind IN ('timeout', 'offline')
+           ORDER BY created_at ASC
+           LIMIT ?
+        )`,
+      count - SCREEN_LEASE_MAX_WAKEUPS,
+    );
   }
 
   private enqueueWakeup(input: {
@@ -319,28 +402,31 @@ export class ScreenLeaseStore {
     holder?: ApiScreenLeaseHolder | null;
     now: number;
   }): void {
-    // Keep at most one wakeup per (machine, run, kind) and drop stale
-    // holder_changed notices when a terminal/grant wakeup arrives.
+    // Keep at most one wakeup per (machine, bot, session, run, kind) and drop
+    // stale holder_changed notices when a terminal/grant wakeup arrives.
     if (input.kind !== "holder_changed") {
       this.sql.exec(
         `DELETE FROM screen_lease_wakeups
-          WHERE machine_id = ? AND run_id = ? AND kind = 'holder_changed'`,
+          WHERE machine_id = ? AND bot_id = ? AND session_id = ? AND run_id = ? AND kind = 'holder_changed'`,
         input.machineId,
+        input.botId,
+        input.sessionId,
         input.runId,
       );
     }
     this.sql.exec(
       `INSERT INTO screen_lease_wakeups
-         (id, machine_id, bot_id, session_id, run_id, kind, fence, needs_look, reason, holder_json, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(machine_id, run_id, kind) DO UPDATE SET
+         (id, machine_id, bot_id, session_id, run_id, kind, fence, needs_look, reason, holder_json, created_at, attempts, next_attempt_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+       ON CONFLICT(machine_id, bot_id, session_id, run_id, kind) DO UPDATE SET
          id = excluded.id,
-         session_id = excluded.session_id,
          fence = excluded.fence,
          needs_look = excluded.needs_look,
          reason = excluded.reason,
          holder_json = excluded.holder_json,
-         created_at = excluded.created_at`,
+         created_at = excluded.created_at,
+         attempts = 0,
+         next_attempt_at = excluded.next_attempt_at`,
       crypto.randomUUID(),
       input.machineId,
       input.botId,
@@ -351,6 +437,7 @@ export class ScreenLeaseStore {
       input.needsLook ? 1 : 0,
       input.reason ?? null,
       input.holder ? JSON.stringify(input.holder) : null,
+      input.now,
       input.now,
     );
     this.pruneWakeupsLocked(input.now);
@@ -449,11 +536,23 @@ export class ScreenLeaseStore {
     }
   }
 
-  private releaseAndPromoteLocked(machineId: string, now: number): void {
-    this.sql.exec("DELETE FROM screen_leases WHERE machine_id = ?", machineId);
+  private isMachineOfflineGraceLocked(machineId: string): boolean {
+    const row = this.sql
+      .exec<{ offline_clear_at: number | null }>(
+        "SELECT offline_clear_at FROM screen_lease_fences WHERE machine_id = ?",
+        machineId,
+      )
+      .toArray()[0];
+    return typeof row?.offline_clear_at === "number";
+  }
+
+  private promoteNextLocked(machineId: string, now: number): void {
     // An in-flight call whose outcome is unknown (even after a reconnect) keeps
     // blocking the screen until its result or deadline.
     if (this.inflightCount(machineId) > 0) return;
+    // Finding 12: never promote onto a computer inside its offline grace window.
+    if (this.isMachineOfflineGraceLocked(machineId)) return;
+    if (this.getLeaseRow(machineId) !== null) return;
 
     const next = this.sql
       .exec<QueueRow>(
@@ -480,6 +579,11 @@ export class ScreenLeaseStore {
       now,
     });
     this.notifyWaitersLocked(machineId, granted.holder, now);
+  }
+
+  private releaseAndPromoteLocked(machineId: string, now: number): void {
+    this.sql.exec("DELETE FROM screen_leases WHERE machine_id = ?", machineId);
+    this.promoteNextLocked(machineId, now);
   }
 
   private clearOfflineMachineLocked(
@@ -533,7 +637,8 @@ export class ScreenLeaseStore {
   }
 
   private processExpiriesLocked(now: number, changed: Set<string>): void {
-    // 1. Remove expired in-flight calls and complete pending releases.
+    // 1. Remove expired in-flight calls and complete pending releases (including
+    // unleased pre-upgrade calls with no screen_leases row).
     const expiredInflight = this.sql
       .exec<{ call_id: string; machine_id: string; fence: number }>(
         "SELECT call_id, machine_id, fence FROM screen_lease_inflight WHERE deadline_at <= ?",
@@ -543,11 +648,13 @@ export class ScreenLeaseStore {
     for (const row of expiredInflight) {
       this.sql.exec("DELETE FROM screen_lease_inflight WHERE call_id = ?", row.call_id);
       const lease = this.getLeaseRow(row.machine_id);
-      if (lease && lease.fence === row.fence && lease.release_requested === 1) {
-        if (this.inflightCount(row.machine_id) === 0) {
-          this.releaseAndPromoteLocked(row.machine_id, now);
-          changed.add(row.machine_id);
-        }
+      if (this.inflightCount(row.machine_id) > 0) continue;
+      if (!lease) {
+        this.promoteNextLocked(row.machine_id, now);
+        if (this.getLeaseRow(row.machine_id) !== null) changed.add(row.machine_id);
+      } else if (lease.fence === row.fence && lease.release_requested === 1) {
+        this.releaseAndPromoteLocked(row.machine_id, now);
+        changed.add(row.machine_id);
       }
     }
 
@@ -640,13 +747,18 @@ export class ScreenLeaseStore {
     });
   }
 
-  /** Cancels any pending offline clear when the computer reconnects in time. */
-  markMachineOnline(machineId: string): void {
-    this.tx(() => {
+  /** Cancels any pending offline clear when the computer reconnects in time, and promotes if free. */
+  markMachineOnline(machineId: string): string[] {
+    return this.tx(() => {
+      const now = this.now();
       this.sql.exec(
         "UPDATE screen_lease_fences SET offline_clear_at = NULL WHERE machine_id = ?",
         machineId,
       );
+      const before = this.getLeaseRow(machineId)?.run_id ?? null;
+      this.promoteNextLocked(machineId, now);
+      const after = this.getLeaseRow(machineId)?.run_id ?? null;
+      return before !== after ? [machineId] : [];
     });
   }
 
@@ -679,8 +791,10 @@ export class ScreenLeaseStore {
           input.machineId,
         );
         this.sql.exec(
-          "DELETE FROM screen_lease_queue WHERE machine_id = ? AND run_id = ?",
+          "DELETE FROM screen_lease_queue WHERE machine_id = ? AND bot_id = ? AND session_id = ? AND run_id = ?",
           input.machineId,
+          input.botId,
+          input.sessionId,
           input.runId,
         );
         const holder = this.getLease(input.machineId)!;
@@ -708,8 +822,10 @@ export class ScreenLeaseStore {
             this.sql.exec("DELETE FROM screen_lease_queue WHERE seq = ?", head.seq);
           } else {
             this.sql.exec(
-              "DELETE FROM screen_lease_queue WHERE machine_id = ? AND run_id = ?",
+              "DELETE FROM screen_lease_queue WHERE machine_id = ? AND bot_id = ? AND session_id = ? AND run_id = ?",
               input.machineId,
+              input.botId,
+              input.sessionId,
               input.runId,
             );
           }
@@ -753,11 +869,13 @@ export class ScreenLeaseStore {
         }
       }
 
-      // Queue by run: one slot per (machine, run). Joining again never resets expires_at.
+      // Queue by run: one slot per (machine, bot, session, run). Joining again never resets expires_at.
       const existingQueued = this.sql
         .exec<QueueRow>(
-          "SELECT * FROM screen_lease_queue WHERE machine_id = ? AND run_id = ?",
+          "SELECT * FROM screen_lease_queue WHERE machine_id = ? AND bot_id = ? AND session_id = ? AND run_id = ?",
           input.machineId,
+          input.botId,
+          input.sessionId,
           input.runId,
         )
         .toArray()[0];
@@ -957,14 +1075,52 @@ export class ScreenLeaseStore {
         input.runId,
       );
       if (input.ended) {
-        this.sql.exec("DELETE FROM screen_lease_wakeups WHERE run_id = ?", input.runId);
+        this.sql.exec(
+          "DELETE FROM screen_lease_wakeups WHERE bot_id = ? AND session_id = ? AND run_id = ?",
+          input.botId,
+          input.sessionId,
+          input.runId,
+        );
       } else {
         // Also drop any stale grant/holder_changed wakeup for a paused/stopped run.
         this.sql.exec(
-          "DELETE FROM screen_lease_wakeups WHERE run_id = ? AND kind IN ('granted', 'holder_changed')",
+          "DELETE FROM screen_lease_wakeups WHERE bot_id = ? AND session_id = ? AND run_id = ? AND kind IN ('granted', 'holder_changed')",
+          input.botId,
+          input.sessionId,
           input.runId,
         );
       }
+      const held = this.sql
+        .exec<{ machine_id: string }>(
+          "SELECT machine_id FROM screen_leases WHERE bot_id = ? AND session_id = ? AND run_id = ?",
+          input.botId,
+          input.sessionId,
+          input.runId,
+        )
+        .toArray();
+      for (const lease of held) {
+        if (this.inflightCount(lease.machine_id) > 0) {
+          this.sql.exec(
+            "UPDATE screen_leases SET release_requested = 1 WHERE machine_id = ?",
+            lease.machine_id,
+          );
+        } else {
+          this.releaseAndPromoteLocked(lease.machine_id, now);
+          changed.add(lease.machine_id);
+        }
+      }
+      return [...changed];
+    });
+  }
+
+  /**
+   * Finding 5: releases held leases for a run that parked for an approval or
+   * secret, while leaving any queued waits on other computers intact.
+   */
+  releaseHeldForRun(input: ScreenLeaseRun): string[] {
+    return this.tx(() => {
+      const now = this.now();
+      const changed = new Set<string>();
       const held = this.sql
         .exec<{ machine_id: string }>(
           "SELECT machine_id FROM screen_leases WHERE bot_id = ? AND session_id = ? AND run_id = ?",
@@ -1051,9 +1207,16 @@ export class ScreenLeaseStore {
         )
         .toArray();
       for (const lease of held) {
-        this.sql.exec("DELETE FROM screen_lease_inflight WHERE machine_id = ?", lease.machine_id);
-        this.releaseAndPromoteLocked(lease.machine_id, now);
-        changed.add(lease.machine_id);
+        // Finding 3: keep in-flight calls blocking the screen until result or deadline.
+        if (this.inflightCount(lease.machine_id) > 0) {
+          this.sql.exec(
+            "UPDATE screen_leases SET release_requested = 1 WHERE machine_id = ?",
+            lease.machine_id,
+          );
+        } else {
+          this.releaseAndPromoteLocked(lease.machine_id, now);
+          changed.add(lease.machine_id);
+        }
       }
       return [...changed];
     });
@@ -1122,8 +1285,10 @@ export class ScreenLeaseStore {
       }
       const queued = this.sql
         .exec<QueueRow>(
-          "SELECT * FROM screen_lease_queue WHERE machine_id = ? AND run_id = ?",
+          "SELECT * FROM screen_lease_queue WHERE machine_id = ? AND bot_id = ? AND session_id = ? AND run_id = ?",
           machineId,
+          run.botId,
+          run.sessionId,
           run.runId,
         )
         .toArray()[0];
@@ -1187,9 +1352,9 @@ export class ScreenLeaseStore {
     if (typeof inflight === "number") candidates.push(inflight);
 
     const wakeup = this.sql
-      .exec<{ at: number | null }>("SELECT MIN(created_at) AS at FROM screen_lease_wakeups")
+      .exec<{ at: number | null }>("SELECT MIN(next_attempt_at) AS at FROM screen_lease_wakeups")
       .toArray()[0]?.at;
-    if (typeof wakeup === "number") candidates.push(this.now() + 2_000);
+    if (typeof wakeup === "number") candidates.push(Math.max(this.now(), wakeup));
 
     return candidates.length > 0 ? Math.min(...candidates) : null;
   }

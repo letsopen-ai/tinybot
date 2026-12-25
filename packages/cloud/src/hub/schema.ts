@@ -1410,7 +1410,7 @@ export function initializeSchema(
           tool_name   TEXT NOT NULL,
           enqueued_at INTEGER NOT NULL,
           expires_at  INTEGER NOT NULL,
-          UNIQUE (machine_id, run_id)
+          UNIQUE (machine_id, bot_id, session_id, run_id)
         );
         CREATE INDEX IF NOT EXISTS idx_screen_lease_queue_machine
           ON screen_lease_queue (machine_id, seq);
@@ -1429,22 +1429,74 @@ export function initializeSchema(
         CREATE INDEX IF NOT EXISTS idx_screen_lease_inflight_deadline
           ON screen_lease_inflight (deadline_at);
         CREATE TABLE IF NOT EXISTS screen_lease_wakeups (
-          id          TEXT PRIMARY KEY,
-          machine_id  TEXT NOT NULL,
-          bot_id      TEXT NOT NULL,
-          session_id  TEXT NOT NULL,
-          run_id      TEXT NOT NULL,
-          kind        TEXT NOT NULL CHECK (kind IN ('granted', 'timeout', 'offline', 'holder_changed')),
-          fence       INTEGER,
-          needs_look  INTEGER NOT NULL DEFAULT 0 CHECK (needs_look IN (0, 1)),
-          reason      TEXT,
-          holder_json TEXT,
-          created_at  INTEGER NOT NULL,
-          UNIQUE (machine_id, run_id, kind)
+          id              TEXT PRIMARY KEY,
+          machine_id      TEXT NOT NULL,
+          bot_id          TEXT NOT NULL,
+          session_id      TEXT NOT NULL,
+          run_id          TEXT NOT NULL,
+          kind            TEXT NOT NULL CHECK (kind IN ('granted', 'timeout', 'offline', 'holder_changed')),
+          fence           INTEGER,
+          needs_look      INTEGER NOT NULL DEFAULT 0 CHECK (needs_look IN (0, 1)),
+          reason          TEXT,
+          holder_json     TEXT,
+          created_at      INTEGER NOT NULL,
+          attempts        INTEGER NOT NULL DEFAULT 0,
+          next_attempt_at INTEGER NOT NULL DEFAULT 0,
+          UNIQUE (machine_id, bot_id, session_id, run_id, kind)
         );
         CREATE INDEX IF NOT EXISTS idx_screen_lease_wakeups_bot
           ON screen_lease_wakeups (bot_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_screen_lease_wakeups_due
+          ON screen_lease_wakeups (next_attempt_at);
       `);
+      // Seed in-flight guards for any screen (or unknown-kind) calls already
+      // dispatching when upgrading from v25 -> v26. Fence 0 blocks new grants
+      // until the call finishes or hits its deadline.
+      const fallbackDeadline = now() + 75_000;
+      const dispatching = sql
+        .exec<{
+          call_id: string;
+          machine_id: string;
+          tool_name: string;
+          deadline_at: number | null;
+          tools_json: string | null;
+        }>(
+          `SELECT c.call_id, c.machine_id, c.tool_name, c.deadline_at, ts.tools_json
+             FROM machine_calls c
+             LEFT JOIN machines m ON m.id = c.machine_id
+             LEFT JOIN tool_sets ts ON ts.hash = m.tools_hash
+            WHERE c.status = 'dispatching'`,
+        )
+        .toArray();
+      for (const row of dispatching) {
+        let isKnownNonScreen = false;
+        if (row.tools_json) {
+          try {
+            const parsed: unknown = JSON.parse(row.tools_json);
+            if (Array.isArray(parsed)) {
+              const found = parsed.find(
+                (entry) =>
+                  entry &&
+                  typeof entry === "object" &&
+                  (entry as { def?: { name?: unknown } }).def?.name === row.tool_name,
+              ) as { kind?: unknown } | undefined;
+              if (found && found.kind !== "screen" && typeof found.kind === "string") {
+                isKnownNonScreen = true;
+              }
+            }
+          } catch {
+            isKnownNonScreen = false;
+          }
+        }
+        if (isKnownNonScreen) continue;
+        sql.exec(
+          `INSERT OR IGNORE INTO screen_lease_inflight (call_id, machine_id, fence, deadline_at)
+           VALUES (?, ?, 0, ?)`,
+          row.call_id,
+          row.machine_id,
+          typeof row.deadline_at === "number" ? row.deadline_at : fallbackDeadline,
+        );
+      }
       recordMigration(26, "screen_leases");
     });
   }
