@@ -6,7 +6,12 @@ import type {
   ConnectorToolPolicy,
 } from "@tinybots/protocol";
 import type { Env } from "../env";
-import { decryptSecret, encryptSecret } from "../models/crypto";
+import {
+  decryptSecret,
+  encryptSecret,
+  secretOrigin,
+  type SecretBinding,
+} from "../models/crypto";
 import { HubError, type ApprovalRecord } from "../hub/store";
 import {
   validateHeaderName,
@@ -21,7 +26,7 @@ import {
 import { connectorHostOnly } from "./address";
 import { sanitizeConnectorTools, type ConnectorToolsForBot } from "./model";
 import { approvalArgumentsMatch } from "./approval";
-import type { ConnectorRecord, ConnectorStore } from "./store";
+import { newConnectorId, type ConnectorRecord, type ConnectorStore } from "./store";
 import {
   OAuthRequestError,
   OAuthTokenError,
@@ -65,6 +70,10 @@ export type ConnectorCallResult =
       isError: boolean;
     }
   | { ok: false; code: string; error: string };
+
+function bindingFor(record: Pick<ConnectorRecord, "id" | "url">): SecretBinding {
+  return { id: record.id, origin: record.url };
+}
 
 function connectorName(raw: string): string {
   const name = raw.trim();
@@ -175,17 +184,27 @@ export class ConnectorService {
     return this.env.CONNECTOR_MASTER_KEY;
   }
 
-  async #encrypt(kind: ConnectorAuthKind, value: string): Promise<string | null> {
-    if (kind === "none") return null;
+  async #encrypt(
+    kind: "token" | "header",
+    value: string,
+    binding: SecretBinding,
+  ): Promise<string> {
     const plaintext = JSON.stringify(kind === "token" ? { token: value } : { headerValue: value });
-    return encryptSecret(plaintext, this.#masterKey());
+    return encryptSecret(plaintext, this.#masterKey(), binding);
+  }
+
+  /** Seals an OAuth token blob to this connector and its origin. */
+  #seal(record: ConnectorRecord, blob: OAuthSecretBlob): Promise<string> {
+    return encryptSecret(JSON.stringify(blob), this.#masterKey(), bindingFor(record));
   }
 
   async #oauthBlob(record: ConnectorRecord): Promise<OAuthSecretBlob | null> {
     const ciphertext = this.store.getConnectorSecret(record.id);
     if (!ciphertext) return null;
     try {
-      return parseOAuthBlob(await decryptSecret(ciphertext, this.#masterKey()));
+      return parseOAuthBlob(
+        await decryptSecret(ciphertext, this.#masterKey(), bindingFor(record)),
+      );
     } catch {
       return null;
     }
@@ -230,7 +249,7 @@ export class ConnectorService {
     }
     let parsed: Record<string, unknown>;
     try {
-      const plaintext = await decryptSecret(ciphertext, this.#masterKey());
+      const plaintext = await decryptSecret(ciphertext, this.#masterKey(), bindingFor(record));
       const value: unknown = JSON.parse(plaintext);
       parsed =
         value && typeof value === "object" && !Array.isArray(value)
@@ -378,7 +397,7 @@ export class ConnectorService {
       scope: tokens.scope,
       clientSecret: tokens.clientSecret,
     };
-    const encryptedSecret = await encryptSecret(JSON.stringify(blob), this.#masterKey());
+    const encryptedSecret = await this.#seal(record, blob);
     let oauthJson: string;
     if (source === "refresh") {
       // A refresh keeps the current connection state, including any
@@ -422,7 +441,7 @@ export class ConnectorService {
     const blob = await this.#oauthBlob(record);
     const host = connectorHostOnly(record.url);
     const kept = blob?.clientSecret
-      ? await encryptSecret(JSON.stringify({ clientSecret: blob.clientSecret }), this.#masterKey())
+      ? await this.#seal(record, { clientSecret: blob.clientSecret })
       : null;
     return this.store.setConnectorOAuthIfGeneration(record.id, expectedGeneration, {
       oauthJson: serializeOAuthConfig({
@@ -500,11 +519,31 @@ export class ConnectorService {
     let out = text;
     const secrets: string[] = [];
     if (auth.kind === "token") secrets.push(auth.token);
-    if (auth.kind === "header") secrets.push(auth.headerValue);
+    if (auth.kind === "header") {
+      secrets.push(auth.headerValue);
+      // "Scheme value" headers: a server may echo the value without its scheme.
+      const bare = auth.headerValue.slice(auth.headerValue.lastIndexOf(" ") + 1);
+      if (bare.length >= 8) secrets.push(bare);
+    }
     for (const secret of secrets) {
       if (secret && secret.length > 0) out = out.split(secret).join("[redacted]");
     }
     return out;
+  }
+
+  /** Tool names, descriptions and schemas reach the model, so clean them as well. */
+  #redactTools<T>(value: T, auth: ConnectorAuth): T {
+    const clean = (item: unknown): unknown => {
+      if (typeof item === "string") return this.#redact(item, auth);
+      if (Array.isArray(item)) return item.map(clean);
+      if (item && typeof item === "object") {
+        return Object.fromEntries(
+          Object.entries(item).map(([key, child]) => [this.#redact(key, auth), clean(child)]),
+        );
+      }
+      return item;
+    };
+    return clean(value) as T;
   }
 
   #describeConnector(record: ConnectorRecord, botIds: readonly string[]): ApiConnector {
@@ -600,6 +639,8 @@ export class ConnectorService {
     const oauth = authKind === "oauth";
     let headerName: string | null = null;
     let encryptedSecret: string | null = null;
+    const id = newConnectorId();
+    const binding = { id, origin: checkedUrl.url };
     if (oauth) {
       // The endpoints and client registration are discovered on the first
       // test or sign-in; nothing secret exists yet.
@@ -608,7 +649,7 @@ export class ConnectorService {
       if (!token || /[\r\n]/.test(token)) {
         throw new HubError("connector_invalid", "access token is required and must be one line");
       }
-      encryptedSecret = await this.#encrypt("token", token);
+      encryptedSecret = await this.#encrypt("token", token, binding);
     } else if (authKind === "header") {
       const checkedHeader = validateHeaderName(input.headerName ?? "");
       if (!checkedHeader.ok) {
@@ -619,9 +660,10 @@ export class ConnectorService {
         throw new HubError("connector_invalid", checkedValue.message);
       }
       headerName = checkedHeader.name;
-      encryptedSecret = await this.#encrypt("header", checkedValue.value);
+      encryptedSecret = await this.#encrypt("header", checkedValue.value, binding);
     }
     const record = this.store.createConnector({
+      id,
       name,
       url: checkedUrl.url,
       authKind,
@@ -690,7 +732,7 @@ export class ConnectorService {
         if (/[\r\n]/.test(patch.token)) {
           throw new HubError("connector_invalid", "access token must be one line");
         }
-        encryptedSecret = await this.#encrypt("token", patch.token);
+        encryptedSecret = await this.#encrypt("token", patch.token, { id, origin: url });
         secretChanged = true;
       } else if (authKindChanged) {
         throw new HubError("connector_invalid", "a new access token is required");
@@ -711,7 +753,7 @@ export class ConnectorService {
         if (!checkedValue.ok) {
           throw new HubError("connector_invalid", checkedValue.message);
         }
-        encryptedSecret = await this.#encrypt("header", checkedValue.value);
+        encryptedSecret = await this.#encrypt("header", checkedValue.value, { id, origin: url });
         secretChanged = true;
       } else if (authKindChanged) {
         throw new HubError("connector_invalid", "a new header value is required");
@@ -723,6 +765,20 @@ export class ConnectorService {
       !secretChanged
     ) {
       throw new HubError("connector_invalid", "a new secret is required when changing auth");
+    }
+
+    // A saved secret belongs to the origin it was entered for. Never carry it to
+    // another one: the next test or tool call would send it there.
+    if (
+      current.hasSecret &&
+      !secretChanged &&
+      (authKind === "token" || authKind === "header") &&
+      secretOrigin(url) !== secretOrigin(current.url)
+    ) {
+      throw new HubError(
+        "connector_origin_changed",
+        `The saved ${authKind === "token" ? "access token" : "header value"} belongs to ${connectorHostOnly(current.url)} and is not sent to another address. Enter it again to use ${connectorHostOnly(url)}.`,
+      );
     }
 
     const authChanged = authKindChanged || secretChanged || headerNameChanged;
@@ -857,7 +913,7 @@ export class ConnectorService {
       });
       const listed = await client.listTools({ maxTools: 100 });
       if (!this.#unchanged(current)) return this.getConnector(id);
-      this.store.replaceConnectorTools(id, sanitizeConnectorTools(listed), {
+      this.store.replaceConnectorTools(id, sanitizeConnectorTools(this.#redactTools(listed, auth)), {
         status: "ready",
         lastError: null,
       });
@@ -880,7 +936,7 @@ export class ConnectorService {
           });
           const listed = await retry.listTools({ maxTools: 100 });
           if (!this.#unchanged(current)) return this.getConnector(id);
-          this.store.replaceConnectorTools(id, sanitizeConnectorTools(listed), {
+          this.store.replaceConnectorTools(id, sanitizeConnectorTools(this.#redactTools(listed, fresh.auth)), {
             status: "ready",
             lastError: null,
           });
@@ -954,10 +1010,7 @@ export class ConnectorService {
     try {
       const registration = await discoverOAuthForConnector(record.url, error.challenge, baseUrl);
       const encryptedSecret = registration.clientSecret
-        ? await encryptSecret(
-            JSON.stringify({ clientSecret: registration.clientSecret }),
-            this.#masterKey(),
-          )
+        ? await this.#seal(record, { clientSecret: registration.clientSecret })
         : null;
       const saved = this.store.setConnectorOAuthIfGeneration(
         record.id,
@@ -1086,7 +1139,7 @@ export class ConnectorService {
           }
         : null;
     const encryptedBlob = nextBlob
-      ? await encryptSecret(JSON.stringify(nextBlob), this.#masterKey())
+      ? await this.#seal(record, nextBlob)
       : null;
     const live = this.store.getConnector(record.id);
     if (
@@ -1230,7 +1283,7 @@ export class ConnectorService {
     const config = parseOAuthConfig(record.oauthJson);
     const blob = await this.#oauthBlob(record);
     const kept = blob?.clientSecret
-      ? await encryptSecret(JSON.stringify({ clientSecret: blob.clientSecret }), this.#masterKey())
+      ? await this.#seal(record, { clientSecret: blob.clientSecret })
       : null;
     const saved = this.store.setConnectorOAuthIfGeneration(id, generation, {
       oauthJson: config ? serializeOAuthConfig(configWithTokens(config, false)) : null,
@@ -1350,6 +1403,7 @@ export class ConnectorService {
         error: this.#redact(safeErrorText(error), authSafeFallback()),
       };
     }
+    this.store.markConnectorUsed(record.id);
     let auth = resolved.auth;
     const previous = this.#pending.get(input.callId);
     if (previous) previous.abort("cancelled");

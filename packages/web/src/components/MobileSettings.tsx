@@ -171,6 +171,9 @@ export function MobileSettingsHub({ scope = "app" }: { scope?: "bot" | "app" }) 
         ? `${state.connectors.filter((connector) => connector.status === "ready").length} ready`
         : "None yet"
       : undefined,
+    secrets: state.secrets?.requests.length
+      ? `${state.secrets.requests.length} waiting`
+      : undefined,
     computers: computersHint(state),
     notifications:
       push?.available && push.deviceSubscribed && notificationPermission() === "granted"

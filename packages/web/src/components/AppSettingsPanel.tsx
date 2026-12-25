@@ -19,6 +19,7 @@ import { DevicesScreen } from "./LiveScreens";
 import { NotificationsScreen } from "./screens/NotificationsScreen";
 import { UsageScreen } from "./screens/UsageScreens";
 import { ExportScreen } from "./screens/ExportScreens";
+import { SecretsScreen } from "./screens/SecretsScreen";
 
 interface AppSettingsItem {
   page: AppSettingsPage;
@@ -35,6 +36,7 @@ export const APP_SETTINGS_GROUPS: ReadonlyArray<{
     items: [
       { page: "providers", label: "AI providers", icon: "model" },
       { page: "connectors", label: "Connectors", icon: "connectors" },
+      { page: "secrets", label: "Secrets", icon: "permissions" },
       { page: "computers", label: "Computers", icon: "computers" },
     ],
   },
@@ -141,6 +143,8 @@ export function AppSettingsPageBody({ page }: { page: AppSettingsPage }) {
       return <ProvidersPage />;
     case "connectors":
       return <ConnectorListScreen />;
+    case "secrets":
+      return <SecretsScreen />;
     case "computers":
       return <ConnectionsScreen />;
     case "security":

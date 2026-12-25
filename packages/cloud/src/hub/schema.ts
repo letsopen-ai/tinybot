@@ -47,6 +47,8 @@ export const SCHEMA_TABLES = [
   "push_deliveries",
   "push_run_notifications",
   "machine_updates",
+  "credential_requests",
+  "credential_events",
   "schema_migrations",
 ] as const;
 
@@ -1078,6 +1080,51 @@ export function initializeSchema(
         );
       `);
       recordMigration(21, "machine_remote_updates");
+    });
+  }
+
+  // v22: secret requests made by bots and their audit trail. Neither table has a
+  // column for a value: secrets live encrypted on connectors and
+  // model_connections, the only things that use them.
+  if (!applied.has(22)) {
+    transaction(() => {
+      sql.exec(`
+        CREATE TABLE IF NOT EXISTS credential_requests (
+          id                TEXT PRIMARY KEY,
+          bot_id            TEXT NOT NULL,
+          session_id        TEXT NOT NULL,
+          run_id            TEXT NOT NULL,
+          call_id           TEXT NOT NULL,
+          routine           INTEGER NOT NULL DEFAULT 0,
+          purpose           TEXT NOT NULL,
+          target_json       TEXT NOT NULL,
+          fields_json       TEXT NOT NULL,
+          status            TEXT NOT NULL
+                            CHECK (status IN ('pending', 'saved', 'cancelled', 'expired')),
+          tested_ok         INTEGER,
+          expires_at        INTEGER NOT NULL,
+          created_at        INTEGER NOT NULL,
+          resolved_at       INTEGER,
+          auto_continued_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_credential_requests_session
+          ON credential_requests (session_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_credential_requests_status
+          ON credential_requests (status, expires_at);
+        CREATE TABLE IF NOT EXISTS credential_events (
+          id            INTEGER PRIMARY KEY AUTOINCREMENT,
+          request_id    TEXT,
+          kind          TEXT NOT NULL,
+          consumer_kind TEXT,
+          consumer_id   TEXT,
+          origin        TEXT,
+          bot_id        TEXT,
+          device_id     TEXT,
+          created_at    INTEGER NOT NULL
+        );
+        ALTER TABLE connectors ADD COLUMN last_used_at INTEGER;
+      `);
+      recordMigration(22, "secret_requests");
     });
   }
 

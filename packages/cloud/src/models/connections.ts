@@ -19,7 +19,7 @@ import {
 } from "@tinybots/protocol";
 import type { HubStore, ModelConnectionKind, ModelConnectionRecord } from "../hub/store";
 import { validateRemoteUrl } from "../connectors/address";
-import { decryptSecret, encryptSecret } from "./crypto";
+import { decryptSecret, encryptSecret, type SecretBinding } from "./crypto";
 import {
   defaultModelIdForProvider,
   lookupProviderModel,
@@ -63,6 +63,12 @@ export interface GatewayConfig {
 export interface CustomConfig {
   baseUrl?: string;
   modelId?: string;
+  /**
+   * `hub`: the key is encrypted on this row and belongs to this baseUrl. The
+   * Worker's CUSTOM_API_KEY is then never used, not even when the row's key is
+   * missing or unreadable. Absent: the key is the CUSTOM_API_KEY Worker secret.
+   */
+  keySource?: "hub";
 }
 
 export interface ChatGptConfig {
@@ -547,6 +553,7 @@ export function describeConnection(record: ModelConnectionRecord): ApiConnection
       ...(config.gatewayId ? { gatewayId: config.gatewayId } : {}),
       ...(config.modelId ? { modelId: config.modelId } : {}),
       ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
+      ...(config.keySource ? { keySource: config.keySource } : {}),
       ...(config.accountId ? { accountId: config.accountId } : {}),
       ...(config.expiresAt ? { expiresAt: config.expiresAt } : {}),
     },
@@ -991,7 +998,7 @@ export async function persistCheckedChatGptRefresh(
 export interface CheckedConnection {
   record: ModelConnectionRecord;
   config: ConnectionConfig;
-  /** Decrypted provider API key for the duration of this check only. */
+  /** Provider API key for the duration of this check only. */
   apiKey?: string;
   chatGptSecret?: ChatGptSecret;
   /** Ciphertext the ChatGPT secret was derived from, for CAS writes. */
@@ -1054,7 +1061,15 @@ export async function checkConnection(
     if (!config.baseUrl || !effectiveModelId(config, options) || !isBaseUrlHttps(config.baseUrl)) {
       return { ok: false, blocked: blockedResult("custom_missing_settings") };
     }
-    if (!env.CUSTOM_API_KEY) {
+    const apiKey =
+      config.keySource === "hub"
+        ? await decryptProviderApiKey(
+            secretCiphertext,
+            env.CONNECTOR_MASTER_KEY,
+            modelSecretBinding(record.kind, config.baseUrl),
+          )
+        : env.CUSTOM_API_KEY;
+    if (!apiKey) {
       return { ok: false, blocked: blockedResult("custom_missing_key") };
     }
     if (record.status === "key_rejected") {
@@ -1065,7 +1080,7 @@ export async function checkConnection(
     }
     if (!testMode && !options.skipProbe) {
       const probe = options.probe ?? ((probeConfig, key) => defaultProbe(probeConfig, key, options.fetchImpl));
-      const result = await probe(config, env.CUSTOM_API_KEY);
+      const result = await probe(config, apiKey);
       if (result === "rejected") {
         return { ok: false, blocked: blockedResult("key_rejected") };
       }
@@ -1073,11 +1088,15 @@ export async function checkConnection(
         return { ok: false, blocked: blockedResult("endpoint_unreachable") };
       }
     }
-    return { ok: true, connection: { record, config } };
+    return { ok: true, connection: { record, config, apiKey } };
   }
 
   if (record.kind === "opencode_go" || record.kind === "openrouter") {
-    const apiKey = await decryptProviderApiKey(secretCiphertext, env.CONNECTOR_MASTER_KEY);
+    const apiKey = await decryptProviderApiKey(
+      secretCiphertext,
+      env.CONNECTOR_MASTER_KEY,
+      modelSecretBinding(record.kind),
+    );
     if (!apiKey) {
       return {
         ok: false,
@@ -1157,22 +1176,67 @@ export async function encryptChatGptSecret(
   return encryptSecret(JSON.stringify(secret), masterSecret);
 }
 
+/** A provider key opens only for its own connection and the origin it is sent to. */
+export function modelSecretBinding(
+  kind: "custom_openai" | "openrouter" | "opencode_go",
+  baseUrl = "",
+): SecretBinding {
+  return {
+    id: kind,
+    origin:
+      kind === "openrouter"
+        ? API_OPENROUTER_BASE_URL
+        : kind === "opencode_go"
+          ? API_OPENCODE_GO_BASE_URL
+          : baseUrl,
+  };
+}
+
+/**
+ * Checks a just-saved key against its own destination. true: accepted, false:
+ * refused, null: the answer does not say (unreachable, or no such endpoint).
+ */
+export async function probeModelKey(
+  kind: "custom_openai" | "openrouter" | "opencode_go",
+  baseUrl: string,
+  apiKey: string,
+): Promise<boolean | null> {
+  // OpenRouter lists models without a key, so only its key endpoint proves anything.
+  // OpenCode Go has no endpoint known to check a key without using it.
+  if (kind === "opencode_go") return null;
+  const path = kind === "openrouter" ? "/key" : "/models";
+  try {
+    const response = await activeFetch()(`${trimTrailingSlash(baseUrl)}${path}`, {
+      headers: { authorization: `Bearer ${apiKey}` },
+      redirect: "manual",
+      signal: AbortSignal.timeout(10_000),
+    });
+    await response.body?.cancel();
+    if (response.ok) return true;
+    return [400, 401, 403].includes(response.status) ? false : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Encrypt a provider API key at rest; ciphertext only, never logged. */
 export async function encryptProviderApiKey(
   apiKey: string,
   masterSecret: string,
+  binding?: SecretBinding,
 ): Promise<string> {
-  return encryptSecret(apiKey, masterSecret);
+  return encryptSecret(apiKey, masterSecret, binding);
 }
 
 /** Decrypt a stored provider API key; returns null when unavailable/corrupt. */
 export async function decryptProviderApiKey(
   ciphertext: string | null,
   masterSecret: string | undefined,
+  binding?: SecretBinding,
 ): Promise<string | null> {
   if (!ciphertext || !masterSecret) return null;
   try {
-    const plaintext = await decryptSecret(ciphertext, masterSecret);
+    const plaintext = await decryptSecret(ciphertext, masterSecret, binding);
     const key = plaintext.trim();
     return key.length > 0 ? key : null;
   } catch {
@@ -1408,7 +1472,7 @@ export function createModelRuntime(
   if (record.kind === "custom_openai") {
     const modelId = effectiveModelId(config, options)!;
     const baseUrl = trimTrailingSlash(config.baseUrl!);
-    const apiKey = env.CUSTOM_API_KEY ?? "";
+    const apiKey = checked.apiKey ?? "";
     const provider = createProvider({
       id: "custom",
       name: "Custom OpenAI-compatible API",

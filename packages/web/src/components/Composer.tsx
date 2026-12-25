@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
+import { findKeyInText } from "@tinybots/protocol";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import { getActiveBot, getActiveSession } from "@/lib/store";
 import { Icon } from "./Icon";
@@ -16,6 +17,8 @@ export function Composer() {
     : bot.delegateToCodex
       ? "Delegate to Codex…"
       : `Message ${bot.name}…`;
+
+  const pastedKey = useMemo(() => findKeyInText(session.draft), [session.draft]);
 
   useLayoutEffect(() => {
     const element = textareaRef.current;
@@ -37,6 +40,13 @@ export function Composer() {
   }
 
   return (
+    <>
+    {pastedKey ? (
+      <p className="composerWarning" role="status">
+        This looks like a {pastedKey.provider} key. Keep it out of the chat: ask {bot.name} for a
+        secure card instead.
+      </p>
+    ) : null}
     <form
       id="composer"
       onSubmit={(event) => {
@@ -78,5 +88,6 @@ export function Composer() {
         <Icon name="up" size={23} />
       </button>
     </form>
+    </>
   );
 }

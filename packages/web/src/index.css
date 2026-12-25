@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./styles/secrets.css";
 @import "./styles/tokens.css";
 @import "./styles/reply-ui.css";
 

@@ -53,7 +53,20 @@ import { toApiBot, toApiMachine } from "./api-shapes";
 import { PushService } from "./push/service";
 import { ConnectorService } from "./connectors/service";
 import { ConnectorStore } from "./connectors/store";
-import type { ApiApprovalDecision, Origin } from "@tinybots/protocol";
+import type {
+  ApiApprovalDecision,
+  ApiSecretFulfilRequest,
+  ApiSecretList,
+  ApiSecretRequest,
+  Origin,
+} from "@tinybots/protocol";
+import {
+  SecretService,
+  type CreateSecretRequestResult,
+  type SecretRequestInput,
+  type SecretWriteResult,
+} from "./secrets/service";
+import { SecretStore } from "./secrets/store";
 import {
   HubError,
   HubStore,
@@ -235,6 +248,8 @@ export class HubDO extends DurableObject<Env> {
   private readonly routines: RoutineScheduler;
   private readonly chatGptDevice: ChatGptDeviceLoginService;
   private readonly connectors: ConnectorService;
+  private readonly secretRequests: SecretStore;
+  private readonly secrets: SecretService;
   private readonly push: PushService;
   private readonly runTokens: RunTokenService;
   private readonly updates: RemoteUpdateStore;
@@ -259,11 +274,20 @@ export class HubDO extends DurableObject<Env> {
       transactionSync,
       now: () => this.now(),
     });
-    this.connectors = new ConnectorService(
-      new ConnectorStore(ctx.storage.sql, { transactionSync }),
+    const connectorStore = new ConnectorStore(ctx.storage.sql, { transactionSync });
+    this.connectors = new ConnectorService(connectorStore, env, {
+      getApproval: (id) => this.store.getApproval(id),
+    });
+    this.secretRequests = new SecretStore(ctx.storage.sql, () => this.now());
+    this.secrets = new SecretService({
+      requests: this.secretRequests,
+      hub: this.store,
+      connectors: this.connectors,
+      connectorStore,
       env,
-      { getApproval: (id) => this.store.getApproval(id) },
-    );
+      now: () => this.now(),
+      transactionSync,
+    });
     this.push = new PushService({
       store: this.store,
       env,
@@ -1543,6 +1567,60 @@ export class HubDO extends DurableObject<Env> {
 
   async cancelConnectorCall(callId: string): Promise<void> {
     this.connectors.cancelCall(callId);
+  }
+
+  // -------------------------------------------------------------------------
+  // Secret requests and Settings → Secrets
+  // -------------------------------------------------------------------------
+
+  async createSecretRequest(input: SecretRequestInput): Promise<CreateSecretRequestResult> {
+    return this.secrets.createRequest(input);
+  }
+
+  async getSecretRequest(id: string): Promise<ApiSecretRequest | null> {
+    return this.secrets.getRequest(id);
+  }
+
+  async listSecretRequests(filter: { sessionId?: string; pending?: boolean }): Promise<ApiSecretRequest[]> {
+    return this.secrets.listRequests(filter);
+  }
+
+  async fulfilSecretRequest(
+    id: string,
+    input: ApiSecretFulfilRequest,
+    deviceId: string,
+    baseUrl?: string,
+  ): Promise<SecretWriteResult> {
+    return this.secrets.fulfil(id, input, deviceId, baseUrl);
+  }
+
+  async cancelSecretRequest(id: string): Promise<SecretWriteResult> {
+    return this.secrets.cancel(id);
+  }
+
+  async claimSecretAutoContinue(id: string): Promise<boolean> {
+    return this.secretRequests.claimAutoContinue(id);
+  }
+
+  async listSecrets(): Promise<ApiSecretList> {
+    return {
+      secrets: this.secrets.listSecrets(),
+      requests: this.secrets.listRequests({ pending: true }),
+    };
+  }
+
+  async replaceSecret(
+    kind: string,
+    id: string,
+    input: Parameters<SecretService["replaceSecret"]>[2],
+    deviceId: string,
+    baseUrl?: string,
+  ): Promise<Awaited<ReturnType<SecretService["replaceSecret"]>>> {
+    return this.secrets.replaceSecret(kind, id, input, deviceId, baseUrl);
+  }
+
+  async deleteSecret(kind: string, id: string, deviceId: string): Promise<boolean> {
+    return this.secrets.deleteSecret(kind, id, deviceId);
   }
 
   // -------------------------------------------------------------------------

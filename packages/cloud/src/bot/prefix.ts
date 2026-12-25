@@ -13,8 +13,10 @@ import {
  * snapshots rebuild once at a deliberate cache boundary.
  * Bumped to 5 for the UI-first reply rules, so existing chats get them.
  * Bumped to 6 for the display component catalog and the `ui_help` tool.
+ * Bumped to 7 for reply forms and the artifact guide.
+ * Bumped to 8 for `request_secret`, so existing chats get the tool.
  */
-export const CONVERSATION_PREFIX_VERSION = 7;
+export const CONVERSATION_PREFIX_VERSION = 8;
 
 /**
  * Persisted immutable prefix for one Hub session/conversation. Built on the

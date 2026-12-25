@@ -10,6 +10,7 @@ import type { Env } from "../src/env";
 import { HubStore } from "../src/hub/store";
 import { initializeSchema, getSchemaVersion } from "../src/hub/schema";
 import {
+  modelSecretBinding,
   checkConnection,
   createModelRuntime,
   encryptProviderApiKey,
@@ -270,7 +271,7 @@ describe("OpenCode Go and OpenRouter connections API", () => {
     const ciphertext = await hub.getModelConnectionSecret("opencode_go");
     expect(ciphertext).toBeTruthy();
     expect(ciphertext).not.toContain(API_KEY);
-    expect(await decryptSecret(ciphertext!, MASTER)).toBe(API_KEY);
+    expect(await decryptSecret(ciphertext!, MASTER, modelSecretBinding("opencode_go"))).toBe(API_KEY);
 
     // Updating only the model keeps the stored ciphertext/key untouched.
     const updated = await api("/api/model/connections/opencode_go", {
@@ -1005,7 +1006,7 @@ describe("v17 migration preserves existing connections and usage", () => {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
       expect(result.appliedVersions).toEqual([17]);
-      expect(result.version).toBe(21);
+      expect(result.version).toBe(22);
       const store = new HubStore(sql, {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
@@ -1040,7 +1041,7 @@ describe("v17 migration preserves existing connections and usage", () => {
       });
       expect(store.getUsageRecord("usg_keep")?.connectionKind).toBe("custom_openai");
       expect(store.listUsage({ botId: "bot_keep" })).toHaveLength(2);
-      expect(getSchemaVersion(sql)).toBe(21);
+      expect(getSchemaVersion(sql)).toBe(22);
     });
   });
 });

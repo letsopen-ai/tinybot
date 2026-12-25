@@ -6,9 +6,12 @@ import {
   type ApiGatewayList,
   type ApiGatewayModelCatalog,
   type ApiProviderModelCatalog,
+  type ApiSecretFulfilRequest,
+  type ApiSecretWarning,
   type ApiUpdateRoutineRequest,
   type ApiUsageSettingsPatch,
   type ApiFormSubmitRequest,
+  type SecretConsumerKind,
 } from "@tinybots/protocol";
 import type { FormSubmitResult } from "@/components/reply-ui/context";
 import { createLiveStore } from "./live-store";
@@ -267,6 +270,19 @@ export interface AppActions {
     approvalId: string,
     decision: ApiApprovalDecision,
   ): Promise<void>;
+  /** Sends the value straight to the Hub. It is never kept in app state. */
+  fulfilSecretRequest(
+    requestId: string,
+    input: ApiSecretFulfilRequest,
+  ): Promise<SecretSaveResult>;
+  cancelSecretRequest(requestId: string): Promise<string | null>;
+  loadSecrets(): void;
+  replaceSecret(
+    kind: SecretConsumerKind,
+    id: string,
+    input: { value: string; confirmDomain?: string },
+  ): Promise<SecretSaveResult>;
+  deleteSecret(kind: SecretConsumerKind, id: string): Promise<string | null>;
   loadRoutines(botId?: string): void;
   createRoutine(botId: string, input: ApiCreateRoutineRequest): Promise<string | null>;
   updateRoutine(id: string, patch: ApiUpdateRoutineRequest): Promise<string | null>;
@@ -288,6 +304,17 @@ export interface AppActions {
     approvalId?: string;
   }): void;
 }
+
+export type SecretSaveResult =
+  | { ok: true; testedOk: boolean | null }
+  | {
+      ok: false;
+      message: string;
+      /** The owner must type this hostname first. */
+      confirm?: { hostname: string; warnings: ApiSecretWarning[] };
+      /** Something is already saved there. */
+      overwrite?: true;
+    };
 
 export interface AppStore extends AppActions {
   getState(): AppState;
@@ -1716,6 +1743,26 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
 
     decideApproval() {
       return Promise.resolve();
+    },
+
+    fulfilSecretRequest() {
+      return Promise.resolve({ ok: false as const, message: "Secrets are available in the live app." });
+    },
+
+    cancelSecretRequest() {
+      return Promise.resolve("Secrets are available in the live app.");
+    },
+
+    loadSecrets() {
+      // Secrets are available in the live app.
+    },
+
+    replaceSecret() {
+      return Promise.resolve({ ok: false as const, message: "Secrets are available in the live app." });
+    },
+
+    deleteSecret() {
+      return Promise.resolve("Secrets are available in the live app.");
     },
 
     loadRoutines() {

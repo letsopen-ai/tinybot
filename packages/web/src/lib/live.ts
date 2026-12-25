@@ -15,6 +15,11 @@ import {
 import type {
   ApiApproval,
   ApiApprovalDecision,
+  ApiSecretConfirmBody,
+  ApiSecretFulfilRequest,
+  ApiSecretList,
+  ApiSecretRequest,
+  SecretConsumerKind,
   ApiBlocked,
   ApiBot,
   ApiChatGptDeviceLogin,
@@ -265,6 +270,21 @@ export interface LiveTransport {
     botId: string,
     status?: ApiApproval["status"],
   ): Promise<{ approvals: ApiApproval[] }>;
+  getSecrets(): Promise<ApiSecretList>;
+  /** Plain HTTPS requests. A secret value never goes over the live socket. */
+  fulfilSecretRequest(
+    requestId: string,
+    input: ApiSecretFulfilRequest,
+  ): Promise<{ request: ApiSecretRequest } | LiveSecretRefusal>;
+  cancelSecretRequest(
+    requestId: string,
+  ): Promise<{ request: ApiSecretRequest } | LiveSecretRefusal>;
+  replaceSecret(
+    kind: SecretConsumerKind,
+    id: string,
+    input: { value: string; confirmDomain?: string },
+  ): Promise<{ testedOk: boolean | null } | LiveSecretRefusal>;
+  deleteSecret(kind: SecretConsumerKind, id: string): Promise<{ deleted: boolean }>;
   createMemory(
     botId: string,
     input: { text: string; kind: string; scope: string },
@@ -298,6 +318,14 @@ export interface LiveTransport {
     handlers: LiveStreamHandlers,
   ): () => void;
 }
+
+/** A refused save. The Hub says what the owner still has to confirm; never the value. */
+export type LiveSecretRefusal =
+  | ApiSecretConfirmBody
+  | {
+      error: { code: Exclude<string, "secret_confirm_domain">; message: string };
+      request?: ApiSecretRequest;
+    };
 
 export class LiveClient implements LiveTransport {
   readonly baseUrl: string;
@@ -814,6 +842,47 @@ export class LiveClient implements LiveTransport {
   ): Promise<{ approvals: ApiApproval[] }> {
     const query = status ? `?status=${encodeURIComponent(status)}` : "";
     return this.request(`/api/bots/${encodeURIComponent(botId)}/approvals${query}`);
+  }
+
+  getSecrets(): Promise<ApiSecretList> {
+    return this.request("/api/secrets");
+  }
+
+  fulfilSecretRequest(
+    requestId: string,
+    input: ApiSecretFulfilRequest,
+  ): Promise<{ request: ApiSecretRequest } | LiveSecretRefusal> {
+    return this.request(
+      `/api/secret-requests/${encodeURIComponent(requestId)}/fulfil`,
+      { method: "POST", body: this.jsonBody(input) },
+      [400, 409],
+    );
+  }
+
+  cancelSecretRequest(
+    requestId: string,
+  ): Promise<{ request: ApiSecretRequest } | LiveSecretRefusal> {
+    return this.request(
+      `/api/secret-requests/${encodeURIComponent(requestId)}/cancel`,
+      { method: "POST" },
+      [409],
+    );
+  }
+
+  replaceSecret(
+    kind: SecretConsumerKind,
+    id: string,
+    input: { value: string; confirmDomain?: string },
+  ): Promise<{ testedOk: boolean | null } | LiveSecretRefusal> {
+    return this.request(
+      `/api/secrets/${kind}/${encodeURIComponent(id)}/replace`,
+      { method: "POST", body: this.jsonBody(input) },
+      [400, 409],
+    );
+  }
+
+  deleteSecret(kind: SecretConsumerKind, id: string): Promise<{ deleted: boolean }> {
+    return this.request(`/api/secrets/${kind}/${encodeURIComponent(id)}`, { method: "DELETE" });
   }
 
   getRoutines(botId?: string): Promise<{ routines: ApiRoutine[] }> {

@@ -220,6 +220,12 @@ To replace an existing key later, use the same hidden-prompt commands with
 `--replace-custom-api-key` added to `pnpm run deploy` (or update the Worker
 secret as above), then reload the page.
 
+A bot can also ask for this key in chat. The request appears as a card that
+shows the destination address, and the key you enter there goes straight to the
+Hub, which stores it encrypted instead of using `CUSTOM_API_KEY`. Bots and the
+chat never see it. Review, replace or delete keys saved this way in **Settings →
+Secrets**. Changing the endpoint address later needs the key again.
+
 ### Option C: ChatGPT (legacy token)
 
 This is marked **Unofficial connection** in the app: terms and availability can

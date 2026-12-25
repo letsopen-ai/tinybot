@@ -43,6 +43,7 @@ import {
   encryptChatGptSecret,
   encryptProviderApiKey,
   markChatGptConnectionExpiredIfCurrent,
+  modelSecretBinding,
   normalizeConnectionLabel,
   parseConnectionConfig,
   persistRefreshedChatGptSecret,
@@ -59,7 +60,8 @@ import {
   getGatewayModelCatalog,
   isAiBindingConfigured,
 } from "../models/gateway-catalog";
-import { decryptSecret } from "../models/crypto";
+import { decryptSecret, secretOrigin } from "../models/crypto";
+import { handleSecretsApi } from "../secrets/api";
 import { validateRemoteUrl } from "../connectors/address";
 import { handleConnectorApi } from "../connectors/api";
 import { handleUsageApi } from "../usage/api";
@@ -507,6 +509,18 @@ async function updateConnection(
         return json(errorBody("invalid_setting", `custom baseUrl: ${checkedUrl.message}`), 400);
       }
     }
+    // The saved key belongs to the origin it was entered for. Never let an edit
+    // send it somewhere else.
+    const hubKey = config.keySource === "hub";
+    if (hubKey && secretOrigin(baseUrl ?? "") !== secretOrigin(config.baseUrl ?? "")) {
+      return json(
+        errorBody(
+          "connection_origin_changed",
+          "The saved API key belongs to the current address and is not sent to another one. Delete the key in Settings → Secrets first, then set the new address.",
+        ),
+        400,
+      );
+    }
     const nextConfig = { ...config, baseUrl, modelId };
     const configured = Boolean(baseUrl && modelId);
     const record = await hub.upsertModelConnection({
@@ -516,7 +530,7 @@ async function updateConnection(
       configJson: JSON.stringify(nextConfig),
       status: !configured
         ? "not_configured"
-        : env.CUSTOM_API_KEY
+        : (hubKey ? existing?.hasSecret : env.CUSTOM_API_KEY)
           ? "key_stored"
           : "key_missing",
     });
@@ -579,7 +593,11 @@ async function updateConnection(
           400,
         );
       }
-      encryptedSecret = await encryptProviderApiKey(apiKey, env.CONNECTOR_MASTER_KEY);
+      encryptedSecret = await encryptProviderApiKey(
+        apiKey,
+        env.CONNECTOR_MASTER_KEY,
+        modelSecretBinding(kind),
+      );
     }
     const modelId =
       modelIdInput ??
@@ -687,6 +705,9 @@ export async function handleApi(
 
     const connectorResponse = await handleConnectorApi(request, env, ctx, parts, method, auth);
     if (connectorResponse) return connectorResponse;
+
+    const secretsResponse = await handleSecretsApi(request, env, ctx, parts, method, auth);
+    if (secretsResponse) return secretsResponse;
 
     // /api/usage[/settings|/notices/ack]
     const usageResponse = await handleUsageApi(request, url, hub, parts);

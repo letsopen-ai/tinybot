@@ -47,6 +47,7 @@ describe("App settings panel", () => {
     expect(within(rail).getAllByRole("button").map((item) => item.textContent)).toEqual([
       "AI providers",
       "Connectors",
+      "Secrets",
       "Computers",
       "Sign-in & security",
       "Notifications",
