@@ -71,6 +71,10 @@ Rules:
 - During streaming the server hides real spec fences (including an unclosed
   fence) and holds a trailing partial opening fence, so raw JSON never
   flickers into the chat. Prose mentions/inline backticks are never hidden.
+  The hidden fence text is streamed separately as `run.spec` events (and
+  `activeRun.streamSpec` in history), which the web client shows in a
+  collapsed live preview until the finished card replaces it. `run.delta`
+  stays prose-only, so clients that ignore `run.spec` never show raw JSON.
 
 ### Why JSONL JSON Patch (and not a whole JSON spec object)
 

@@ -192,6 +192,8 @@ export interface ApiRun {
   updatedAt: number;
   /** Text streamed so far for an active run, included with history. */
   streamText?: string;
+  /** Raw ```spec block streamed so far for an active run, included with history. */
+  streamSpec?: { text: string; done: boolean };
   /** True while the model request is backing off between retries. */
   retrying?: boolean;
   /** Paired computer id last actively used by this run, if any. */
@@ -361,6 +363,7 @@ export const API_EVENT_TYPES = [
   "session.message",
   "run.started",
   "run.delta",
+  "run.spec",
   "run.tool",
   "run.image",
   "run.paused",
@@ -402,6 +405,23 @@ export type ApiEvent =
       text: string;
       /** Replaces the streamed text so far (for example after a model retry). */
       replace?: boolean;
+    })
+  | (ApiEventBase & {
+      /**
+       * Raw ```spec block text for a live preview. Kept apart from run.delta so
+       * clients that do not know this event never show raw JSON as prose.
+       */
+      type: "run.spec";
+      sessionId: string;
+      runId: string;
+      text: string;
+      /**
+       * Replaces the preview so far. A replacement with empty text and no
+       * `done` removes the preview (for example after a model retry).
+       */
+      replace?: boolean;
+      /** True when every spec block opened so far has closed. */
+      done?: boolean;
     })
   | (ApiEventBase & {
       type: "run.tool";
