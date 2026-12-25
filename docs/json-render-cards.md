@@ -51,15 +51,15 @@ Rules:
 - Limits are checked before scanning fences/applying patches: at most 160
   patch lines (blank lines count), 32,768 characters per line, 256 characters
   per path and bounded total reply/patch text.
-- The root must be a `Card` or `Stack`. Only `Card` and `Stack` may have child
-  ids; every other component is a leaf and must have an empty/omitted
-  `children`. Unknown components, leaf children, invalid props, disallowed
+- Any component may be the root, so one `Table` or `Chart` needs no wrapper.
+  Only `Card`, `Stack`, `Grid` and `Section` have child ids; every other
+  component is a leaf and must have an empty/omitted `children`. Unknown components, leaf children, invalid props, disallowed
   actions/keys, multiple parents, cycles, depth beyond 12 and more than 80
   elements fail strictly.
 - Safe tree-shape mistakes are repaired first: missing child ids and duplicate
   child ids are dropped from a parent's `children`. An unreachable element is
   rescued only when it was clearly forgotten (never listed in any current or
-  earlier patch `children`) and its intended `Card`/`Stack` container can be
+  earlier patch `children`) and its intended container can be
   inferred unambiguously from its declared neighbours; removed/unlinked
   elements, containers next to a sibling and empty-container cases are left for
   strict validation and show the fallback.
@@ -76,7 +76,9 @@ The model instructions are UI first: options, comparisons, steps, plans, status,
 numbers, dates and questions for the owner are drawn as cards; greetings, quick
 facts, yes/no answers and short opinions stay plain text. A reply leads with one
 short sentence, has at most one primary button and never imitates a component,
-approval or secret field with text. `node scripts/eval-reply-cards.mjs --suite
+approval or secret field with text. The renderer also enforces the button rule:
+the first primary button of a reply stays primary and later ones are drawn as
+subtle (a button with no `variant` counts as primary). `node scripts/eval-reply-cards.mjs --suite
 ui-choice` measures this with prompts that never name a component; results are
 in `docs/validation/ui-first-eval.md`.
 
@@ -104,26 +106,28 @@ in `docs/validation/ui-first-eval.md`.
 Line repairs (a line that does not parse as JSON):
 
 - one extra closing brace is removed;
+- `children` left inside `props` (the usual result of an unclosed `props`) is
+  moved back out, on elements that cannot act;
 - otherwise up to three closing braces are appended. The completed line is
   accepted only if the whole card then validates with no element degraded.
   Lines carrying an `ActionButton`, a `ConnectorSecret` or an `on` binding are
   never completed this way.
 
-Per element, for the presentational components (`Card`, `Stack`, `Text`,
-`Badge`, `KeyValue`, `List`, `Divider`):
+Per element, for every component except `ActionButton` and `ConnectorSecret`:
 
-- unknown props are dropped;
-- numbers and booleans become strings where a string is expected (including
-  `List` items);
+- unknown props, including nested ones, are dropped;
+- numbers and booleans become strings where a string is expected, numeric
+  strings become numbers where a number is expected, and `null` is dropped;
 - an unreadable optional prop on a container is dropped;
 - a leaf that still cannot be read becomes a muted "Part of this card couldn't
-  be shown." line. A card with no readable leaf at all fails.
+  be shown." line (a `Links` item with a disallowed URL does this). A card with
+  no readable leaf at all fails.
 
 These stay strict and fail the whole card: `ActionButton` and
 `ConnectorSecret` props, `on` bindings (including `on`, `action` or `params`
-misplaced in props), dangerous keys, unknown component types or element fields,
-leaf children, cycles, multiple parents, and every length, count, line, path and
-depth limit.
+misplaced in props at any depth), dangerous keys, unknown component types or
+element fields, leaf children, cycles, multiple parents, and every length,
+count, line, path and depth limit.
 
 ## Reply blocks
 
@@ -171,21 +175,73 @@ model never asks whether it is enabled or tells the owner to turn it on.
 
 ## Components and props
 
-Components are presentational only (except `ActionButton` and `ConnectorSecret`). The root element must be `Card` or `Stack`,
-and only `Card`/`Stack` may have children; every other component is a leaf that
-rejects non-empty children in both the parser/validator and renderer.
+`packages/protocol/src/ui/catalog.ts` holds one schema, description, tier and
+example per component. The validator, web registry, system prompt and `ui_help`
+tool are built from it, and a test checks that the signatures below match. In
+signatures `?` means optional, a field without a type is a string, `[x]` is an
+array and `a|b` is one of.
 
-| Component | Props | Children | Notes |
-| --- | --- | --- | --- |
-| `Card` | `title?: string` (max 120) | yes | Card surface / grouping container; may be root. |
-| `Stack` | `gap?: "sm" \| "md" \| "lg"` | yes | Vertical layout; may be root. |
-| `Text` | `text: string` (max 2000) | no | Paragraph of prose. |
-| `Badge` | `label: string` (max 120) | no | Small status label. |
-| `KeyValue` | `label: string` (max 120), `value: string` (max 500) | no | Labelled value / metric row. |
-| `List` | `items: string[]` (max 20 items, each max 500 chars) | no | Bulleted list. |
-| `Divider` | `{}` (no props) | no | Visual separator. |
-| `ActionButton` | `label: string` (1–80), `variant?: "primary" \| "subtle"` | no | Requires `on.press = {action:"REPLY_ACTION", params:{message: string (1–1500)}}`. The click sends `message` as an ordinary user message. Reserved authority labels are rejected (see below). |
-| `ConnectorSecret` | `provider: "github"` | no | Typed allowlisted setup card; masked token field saves directly to the Hub, never through chat. No token, URL, connector id, field name, header, state or action binding is allowed. |
+The system prompt carries the signatures of the common components. The others
+are only named there; the bot reads their props with the `ui_help` tool.
+
+### In the prompt
+
+| Signature | Use |
+| --- | --- |
+| `Card {title?}` | Optional titled surface that groups related elements; has children. |
+| `Stack {gap?: sm\|md\|lg, direction?: vertical\|horizontal}` | Plain layout of its children; horizontal wraps on narrow screens. |
+| `Grid {columns?: 2\|3\|4}` | Equal columns for its children; one column on phones. |
+| `Text {text}` | Paragraph. |
+| `Callout {title?, text, tone?: info\|ok\|warn\|error}` | Highlighted note, warning or result. |
+| `Badge {label, tone?: neutral\|ok\|warn\|error\|info}` | Small status label. |
+| `KeyValues {items: [{label, value, hint?}]}` | Labelled values; use one element for all rows. |
+| `Table {columns: [string], rows: [[string\|number]], caption?, searchable?: bool}` | Sortable table; rows are arrays of cells in column order. |
+| `Metrics {items: [{label, value, delta?, tone?: neutral\|ok\|warn\|error}]}` | Headline figures as tiles. |
+| `Chart {kind: bar\|line\|area\|donut, title?, labels: [string], series: [{name, values: [number]}], unit?}` | Chart; each series has one value per label. A donut uses the first series. |
+| `Steps {items: [{title, detail?, status?: todo\|active\|done\|error}]}` | Numbered how-to or plan with status. |
+| `Code {code, language?, title?}` | Code or command with a Copy button. |
+| `ActionButton {label, variant?: primary\|subtle}` | Sends its message as the owner's next chat message. |
+| `List {items: [string]}` | Short bulleted list. |
+| `ConnectorSecret {provider: github}` | Secure token setup card for a supported provider. |
+
+### Behind `ui_help`
+
+| Signature | Use |
+| --- | --- |
+| `Section {title?, subtitle?}` | Titled group of children, lighter than a Card. |
+| `Tabs {items: [{label, text?, kv?: [{label, value}]}]}` | Switchable panels; each has Markdown text and/or label-value rows. |
+| `Accordion {items: [{title, content, open?: bool}]}` | Collapsible sections with Markdown content. |
+| `Heading {text, level?: 1\|2\|3}` | Section heading. |
+| `Diff {title?, before?, after?, patch?}` | Changed lines: give a unified patch, or before and after. |
+| `Quote {text, attribution?}` | Quoted words. |
+| `Progress {label?, value: number, max?: number, tone?: neutral\|ok\|warn\|error, showPercent?: bool}` | Progress bar; max defaults to 100. |
+| `Timeline {items: [{time, title, detail?, tone?: neutral\|ok\|warn\|error}]}` | Events in time order. |
+| `Checklist {items: [{label, checked?: bool}]}` | Tickable list; ticks are temporary and reset on reload. |
+| `Links {items: [{label, url, note?}]}` | Links; https: and mailto: only, the real host is shown. |
+| `KeyValue {label, value}` | One labelled value; prefer KeyValues. |
+| `Divider {}` | Separator line. |
+
+All display components are presentational and hold only local state, which
+resets on reload: `Table` search and sort, `Tabs`, `Accordion`, `Checklist`
+ticks (captioned as temporary), `Chart` readout and table view, and the `Code`
+copy button. No `$state`, `watch` or expression language is exposed to models.
+
+- `Card` inside a `Card` is drawn flat. `Grid` falls to one column when narrow.
+- `Links` accepts `https:` and `mailto:` only, rejects user-info and hidden
+  recipients, always shows the real host or address beside the label, and opens
+  with `rel="noopener noreferrer"`. Markdown inside card text is never a link.
+- `Chart` is plain SVG with a fixed six-colour order validated against the dark
+  bot surface. A donut uses the first series and folds past six slices into
+  "Other".
+- There are no image components; nothing loads remote content.
+- `ActionButton` needs `on.press = {action:"REPLY_ACTION", params:{message: string (1–1500)}}`.
+  The click sends `message` as an ordinary user message.
+- `ConnectorSecret` saves a masked token straight to the Hub, never through
+  chat. No token, URL, connector id, field name, header, state or action binding
+  is allowed.
+
+`replySpecToText` gives every component a plain-text form for search, previews
+and notifications.
 
 Reserved authority labels (`RESERVED_AUTHORITY_LABELS`: approve, allow once,
 always allow, grant access, authorize, deny, reject, stop, undo, 批准, 同意,
@@ -210,14 +266,17 @@ component and the common card combinations:
 - `card_basic`: Card + Text + Badge + Divider.
 - `stack_layout`: Stack root + nested Stack + Text + Badge.
 - `list_card`: Card + List.
-- `metrics_rows`: Card + Badge + KeyValue metric rows (the table/metric row
-  presentation; there is no separate Table or Metric component in the catalog).
+- `metrics_rows`: Card + Badge + KeyValue metric rows.
 - `actions_card`: Card + Text + primary/subtle ActionButtons.
 - `connector_secret`: Card + ConnectorSecret (GitHub).
 - `plan_report`: plan/report card with sections: Badge, Text headings, Divider,
   Lists and KeyValue timeline rows.
 - `chinese_report`: Chinese text, list, badge, divider and metric row.
 - `long_content`: long Text and a large List that must wrap safely.
+- `metrics_callouts`, `table_root`, `charts`, `steps_timeline`,
+  `code_diff_quote`, `tabs_accordion`, `checklist_links`, `grid_nested` and
+  `multi_primary`: the display components, a cardless root, nested-card
+  flattening and primary-button demotion.
 
 `REPLY_SCENARIOS` in the same file adds whole replies: prose with a card, two
 cards, a broken card between Markdown prose, and a button whose message differs
@@ -243,6 +302,9 @@ from its label.
 - Headless Chrome light/dark checks at 900px and 390px, and screenshots:
   `pnpm run test:cards` (add `-- --screenshots <dir>` to write PNGs). It
   includes a mid-stream card (`streaming_card`).
+- Display components, `ui_help` text, link rules and these signatures:
+  `packages/protocol/test/reply-ui.test.ts` and
+  `packages/web/test/reply-ui.test.tsx`.
 - Real-model eval (on demand, not CI): `node scripts/eval-reply-cards.mjs`.
   See `node scripts/eval-reply-cards.mjs --help` for provider environment
   variables for the ChatGPT/Codex connection and the AI Gateway default. The

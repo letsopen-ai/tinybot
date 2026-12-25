@@ -14,7 +14,7 @@ function safeHref(raw: string): string | null {
   return null;
 }
 
-function renderInline(text: string, keyPrefix: string): ReactNode[] {
+function renderInline(text: string, keyPrefix: string, links = true): ReactNode[] {
   const nodes: ReactNode[] = [];
   let index = 0;
   let key = 0;
@@ -38,7 +38,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
     const linkMatch = /^\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/.exec(rest);
     if (linkMatch) {
       const label = linkMatch[1] ?? "";
-      const href = safeHref(linkMatch[2] ?? "");
+      const href = links ? safeHref(linkMatch[2] ?? "") : null;
       if (href) {
         nodes.push(
           <a
@@ -60,7 +60,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
     if (boldMatch && boldMatch[2]) {
       nodes.push(
         <strong key={`${keyPrefix}-b-${key++}`}>
-          {renderInline(boldMatch[2], `${keyPrefix}-b${key}`)}
+          {renderInline(boldMatch[2], `${keyPrefix}-b${key}`, links)}
         </strong>,
       );
       index += boldMatch[0].length;
@@ -70,7 +70,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
     if (italicMatch && italicMatch[2]) {
       nodes.push(
         <em key={`${keyPrefix}-i-${key++}`}>
-          {renderInline(italicMatch[2], `${keyPrefix}-i${key}`)}
+          {renderInline(italicMatch[2], `${keyPrefix}-i${key}`, links)}
         </em>,
       );
       index += italicMatch[0].length;
@@ -101,7 +101,14 @@ function isTableSeparator(line: string): boolean {
   return cells.length > 0 && cells.every((cell) => /^:?-{3,}:?$/.test(cell));
 }
 
-export function Markdown({ text }: { text: string }) {
+/** Emphasis and inline code only, for short text inside a card. Never a link. */
+export function InlineMarkdown({ text }: { text: string }) {
+  return <>{renderInline(text, "inline", false)}</>;
+}
+
+/** `links={false}` shows link syntax as written, for text inside a card. */
+export function Markdown({ text, links = true }: { text: string; links?: boolean }) {
+  const inline = (value: string, key: string) => renderInline(value, key, links);
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const blocks: ReactNode[] = [];
   let index = 0;
@@ -141,7 +148,7 @@ export function Markdown({ text }: { text: string }) {
       const Tag = `h${level}` as "h1" | "h2" | "h3" | "h4" | "h5" | "h6";
       blocks.push(
         <Tag key={`block-${blockKey++}`} className="mdHeading">
-          {renderInline(content, `h${blockKey}`)}
+          {inline(content, `h${blockKey}`)}
         </Tag>,
       );
       index += 1;
@@ -162,7 +169,7 @@ export function Markdown({ text }: { text: string }) {
             <thead>
               <tr>
                 {header.map((cell, cellIndex) => (
-                  <th key={cellIndex}>{renderInline(cell, `th${blockKey}-${cellIndex}`)}</th>
+                  <th key={cellIndex}>{inline(cell, `th${blockKey}-${cellIndex}`)}</th>
                 ))}
               </tr>
             </thead>
@@ -171,7 +178,7 @@ export function Markdown({ text }: { text: string }) {
                 <tr key={rowIndex}>
                   {header.map((_, cellIndex) => (
                     <td key={cellIndex}>
-                      {renderInline(row[cellIndex] ?? "", `td${blockKey}-${rowIndex}-${cellIndex}`)}
+                      {inline(row[cellIndex] ?? "", `td${blockKey}-${rowIndex}-${cellIndex}`)}
                     </td>
                   ))}
                 </tr>
@@ -195,7 +202,7 @@ export function Markdown({ text }: { text: string }) {
       blocks.push(
         <ul key={`block-${blockKey++}`} className="mdList">
           {items.map((item, itemIndex) => (
-            <li key={itemIndex}>{renderInline(item, `ul${blockKey}-${itemIndex}`)}</li>
+            <li key={itemIndex}>{inline(item, `ul${blockKey}-${itemIndex}`)}</li>
           ))}
         </ul>,
       );
@@ -214,7 +221,7 @@ export function Markdown({ text }: { text: string }) {
       blocks.push(
         <ol key={`block-${blockKey++}`} className="mdList">
           {items.map((item, itemIndex) => (
-            <li key={itemIndex}>{renderInline(item, `ol${blockKey}-${itemIndex}`)}</li>
+            <li key={itemIndex}>{inline(item, `ol${blockKey}-${itemIndex}`)}</li>
           ))}
         </ol>,
       );
@@ -235,7 +242,7 @@ export function Markdown({ text }: { text: string }) {
       }
       blocks.push(
         <blockquote key={`block-${blockKey++}`} className="mdQuote">
-          {renderInline(quoteLines.join("\n"), `q${blockKey}`)}
+          {inline(quoteLines.join("\n"), `q${blockKey}`)}
         </blockquote>,
       );
       continue;
@@ -255,7 +262,7 @@ export function Markdown({ text }: { text: string }) {
     }
     blocks.push(
       <p key={`block-${blockKey++}`} className="mdParagraph">
-        {renderInline(paragraphLines.join("\n"), `p${blockKey}`)}
+        {inline(paragraphLines.join("\n"), `p${blockKey}`)}
       </p>,
     );
   }

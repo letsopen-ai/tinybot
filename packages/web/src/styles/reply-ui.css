@@ -1,0 +1,621 @@
+/* Native reply components. Bot bubbles are dark in both colour schemes, so every
+ * colour here is chosen against --chat-bot-surface. Solid fills only. */
+.replyContent {
+  --reply-ok: #4ade80;
+  --reply-warn: #fbbf24;
+  --reply-error: #f87171;
+  --reply-info: #60a5fa;
+  --reply-on-tone: #101418;
+  /* Categorical order validated for the #1D2228 surface. */
+  --reply-series-1: #338ced;
+  --reply-series-2: #e76624;
+  --reply-series-3: #00a888;
+  --reply-series-4: #d28e05;
+  --reply-series-5: #e24d8b;
+  --reply-series-6: #0aac23;
+}
+
+.replyTone-neutral { --reply-tone: var(--chat-bot-muted); }
+.replyTone-info { --reply-tone: var(--reply-info); }
+.replyTone-ok { --reply-tone: var(--reply-ok); }
+.replyTone-warn { --reply-tone: var(--reply-warn); }
+.replyTone-error { --reply-tone: var(--reply-error); }
+
+/* Wide blocks get the thread's width instead of shrinking to their text. */
+.bubble:has(.replyWide) {
+  width: min(100%, 680px);
+  max-width: 100%;
+  min-width: 0;
+}
+.replyContent > *,
+.replyStack > *,
+.replyGrid > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.replyCardFlat {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.replyStack.replyStackRow {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+.replyStackRow > :is(.replyCard, .replyCardFlat, .replyStack, .replySection, .replyWide, .replyCallout) {
+  flex: 1 1 200px;
+}
+/* As many of the asked columns as fit at 170px each, else one. */
+.replyGrid {
+  --columns: 2;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(
+    auto-fit,
+    minmax(
+      min(100%, max(170px, calc((100% - (var(--columns) - 1) * 12px) / var(--columns)))),
+      1fr
+    )
+  );
+  align-items: start;
+}
+.replyGrid3 { --columns: 3; }
+.replyGrid4 { --columns: 4; }
+.replyGrid > :is(.replyCard, .replyCardFlat) {
+  border: 1px solid var(--chat-bot-rule);
+  border-radius: 14px;
+  padding: 12px;
+}
+.replySection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.replySection > h4 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 800;
+}
+.replySection > p {
+  margin: -6px 0 0;
+  font-size: 12px;
+  color: var(--chat-bot-muted);
+}
+
+.replyHeading {
+  margin: 0;
+  font-weight: 800;
+  line-height: 1.3;
+}
+.replyHeading1 { font-size: 19px; }
+.replyHeading2 { font-size: 16px; }
+.replyHeading3 {
+  font-size: 13px;
+  color: var(--chat-bot-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.replyCallout {
+  border-left: 4px solid var(--reply-tone);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--reply-tone) 16%, var(--chat-bot-surface));
+  padding: 9px 12px;
+  font-size: 13px;
+}
+.replyCallout b { display: block; }
+.replyCallout p { margin: 0; white-space: pre-wrap; }
+
+.replyQuote {
+  margin: 0;
+  border-left: 3px solid var(--chat-bot-rule);
+  padding-left: 12px;
+}
+.replyQuote blockquote {
+  margin: 0;
+  font-size: 15px;
+  color: var(--chat-bot-quote);
+  white-space: pre-wrap;
+}
+.replyQuote figcaption {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--chat-bot-muted);
+}
+
+.replyChip {
+  flex: none;
+  appearance: none;
+  border: 1px solid var(--chat-bot-rule);
+  border-radius: 100px;
+  background: var(--chat-bot-code-surface);
+  color: var(--chat-bot-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 6px 11px;
+  cursor: pointer;
+}
+.replyChip[aria-pressed="true"] {
+  background: var(--chat-bot-text);
+  color: var(--chat-bot-surface);
+}
+
+/* Code and diff blocks. */
+.replyCode,
+.replyDiff {
+  border-radius: 12px;
+  background: var(--chat-bot-code-block-surface);
+  overflow: hidden;
+}
+.replyBlockBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px 7px 12px;
+  border-bottom: 1px solid var(--chat-bot-rule);
+  font-size: 12px;
+  font-weight: 700;
+}
+.replyBlockBar > span:first-child {
+  flex: 1;
+  min-width: 0;
+}
+.replyBlockMeta {
+  color: var(--chat-bot-muted);
+  font-weight: 500;
+}
+.replyCode pre,
+.replyDiff pre {
+  margin: 0;
+  max-height: 360px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.replyCode pre { padding: 10px 12px; }
+.replyDiff pre {
+  display: flex;
+  flex-direction: column;
+  padding: 6px 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.replyDiffLine {
+  min-width: max-content;
+  padding: 0 12px 0 0;
+}
+.replyDiffMark {
+  display: inline-block;
+  width: 26px;
+  text-align: center;
+  user-select: none;
+}
+.replyDiff-add { background: color-mix(in srgb, var(--reply-ok) 24%, var(--chat-bot-surface)); }
+.replyDiff-remove { background: color-mix(in srgb, var(--reply-error) 26%, var(--chat-bot-surface)); }
+.replyDiff-meta { color: var(--chat-bot-muted); padding-left: 12px; }
+
+/* Tabs and accordion. */
+.replyTabs {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.replyTabList {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--chat-bot-rule);
+}
+.replyTabList button {
+  appearance: none;
+  border: none;
+  border-bottom: 3px solid transparent;
+  background: none;
+  color: var(--chat-bot-muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 6px 10px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.replyTabList button[aria-selected="true"] {
+  color: var(--chat-bot-text);
+  border-bottom-color: var(--reply-info);
+}
+.replyTabs [role="tabpanel"] {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+.replyAccordionItem { border-top: 1px solid var(--chat-bot-rule); }
+.replyAccordionItem > button {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  gap: 12px;
+  appearance: none;
+  border: none;
+  background: none;
+  color: var(--chat-bot-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: left;
+  padding: 9px 0;
+  cursor: pointer;
+}
+.replyAccordionBody {
+  padding-bottom: 10px;
+  font-size: 13px;
+  color: var(--chat-bot-quote);
+}
+
+/* Label and value rows. */
+.replyKeyValues {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+}
+.replyKeyValues dt { color: var(--chat-bot-muted); min-width: 0; }
+.replyKeyValues dd {
+  margin: 0;
+  min-width: 0;
+  text-align: right;
+}
+.replyKeyValues small {
+  display: block;
+  font-size: 11px;
+  color: var(--chat-bot-muted);
+}
+
+.replyMetrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
+  gap: 8px;
+  margin: 0;
+}
+.replyMetric {
+  border-radius: 12px;
+  border-top: 3px solid var(--reply-tone);
+  background: var(--chat-bot-code-block-surface);
+  padding: 9px 12px;
+}
+.replyMetric dt { font-size: 12px; color: var(--chat-bot-muted); }
+.replyMetric dd { margin: 0; }
+.replyMetric b {
+  display: block;
+  font-size: 21px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.replyMetric span {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--reply-tone);
+}
+
+.replyProgress { font-size: 12px; }
+.replyProgress > div:first-child:not([role]) {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 5px;
+}
+.replyProgressTrack {
+  height: 8px;
+  border-radius: 8px;
+  background: var(--chat-bot-code-surface);
+  overflow: hidden;
+}
+.replyProgressTrack > span {
+  display: block;
+  height: 100%;
+  border-radius: 8px;
+  background: var(--reply-tone);
+}
+
+/* Tables (also the table view of a chart). */
+.replyTableBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.replyTableCaption { font-size: 13px; font-weight: 800; }
+.replyTableSearch {
+  border: 1px solid var(--chat-bot-rule);
+  border-radius: 100px;
+  background: var(--chat-bot-code-block-surface);
+  color: var(--chat-bot-text);
+  font: inherit;
+  font-size: 13px;
+  padding: 5px 12px;
+  width: min(100%, 240px);
+}
+.replyTableSearch::placeholder { color: var(--chat-bot-muted); }
+.replyTableScroll {
+  overflow: auto;
+  max-height: 420px;
+  border: 1px solid var(--chat-bot-rule);
+  border-radius: 12px;
+}
+.replyTableScroll table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.replyTableScroll th,
+.replyTableScroll td {
+  padding: 6px 10px;
+  text-align: left;
+  vertical-align: top;
+  min-width: 72px;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+.replyTableScroll thead th {
+  position: sticky;
+  top: 0;
+  background: var(--chat-bot-code-surface);
+  font-weight: 800;
+  white-space: nowrap;
+}
+.replyTableScroll tbody tr + tr > * { border-top: 1px solid var(--chat-bot-rule); }
+.replyTableScroll .replyNumeric {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.replyTableScroll thead button {
+  appearance: none;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  cursor: pointer;
+}
+.replyEmpty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--chat-bot-muted);
+}
+
+/* Charts. */
+.replyChart {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+}
+.replyChartHead {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.replyChartHead figcaption { font-size: 13px; font-weight: 800; }
+.replyChartHead small { display: inline; font-weight: 500; color: var(--chat-bot-muted); }
+.replyChartPlot {
+  min-width: 0;
+  width: 100%;
+  overflow: hidden;
+}
+.replyChart svg {
+  display: block;
+  overflow: visible;
+}
+.replyChart svg text {
+  font-size: 11px;
+  fill: var(--chat-bot-muted);
+}
+.replyChartGrid { stroke: var(--chat-bot-rule); stroke-width: 1; }
+.replyChartBand { fill: var(--chat-bot-text); opacity: 0.08; }
+.replyChartHit { fill: transparent; }
+.replyChartArea { opacity: 0.22; }
+.replyChartDot { stroke: var(--chat-bot-surface); stroke-width: 2; }
+.replyChartReadout {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  min-height: 19px;
+  font-size: 12px;
+  line-height: 19px;
+}
+.replyChartReadout i,
+.replyLegend i {
+  display: inline-block;
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  margin-right: 6px;
+}
+.replyLegend {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 12px;
+}
+.replyLegendRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+.replyDonut {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+}
+.replyDonut svg { flex: none; }
+.replyDonut .replyDonutValue {
+  font-size: 20px;
+  font-weight: 800;
+  fill: var(--chat-bot-text);
+}
+.replyDonut .replyLegend { flex: 1 1 180px; min-width: 0; }
+.replyDonut .replyLegend button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  appearance: none;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  padding: 3px 0;
+  gap: 0;
+}
+.replyDonut .replyLegend span { flex: 1; min-width: 0; }
+.replyDonut .replyLegend small {
+  width: 36px;
+  text-align: right;
+  color: var(--chat-bot-muted);
+}
+
+/* Steps, timeline, checklist, links. */
+.replySteps,
+.replyTimeline,
+.replyLinks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+}
+.replySteps p,
+.replyTimeline p,
+.replyLinks p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--chat-bot-muted);
+}
+.replyStep {
+  display: flex;
+  gap: 10px;
+}
+.replyStep > div { min-width: 0; }
+.replyStepMark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--chat-bot-code-surface);
+  font-size: 11px;
+  font-weight: 800;
+}
+.replyStep-active .replyStepMark { background: var(--reply-info); color: var(--reply-on-tone); }
+.replyStep-done .replyStepMark { background: var(--reply-ok); color: var(--reply-on-tone); }
+.replyStep-error .replyStepMark { background: var(--reply-error); color: var(--reply-on-tone); }
+.replyTimeline { gap: 0; }
+.replyTimeline li {
+  position: relative;
+  border-left: 2px solid var(--chat-bot-rule);
+  margin-left: 5px;
+  padding: 0 0 12px 16px;
+}
+.replyTimeline li:last-child { padding-bottom: 0; }
+.replyTimeline li::before {
+  content: "";
+  position: absolute;
+  left: -6px;
+  top: 4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--reply-tone);
+}
+.replyTimeline time {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--chat-bot-muted);
+}
+.replyChecklist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+}
+.replyChecklist label {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 4px 0;
+  cursor: pointer;
+}
+.replyChecklist input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  accent-color: var(--reply-ok);
+}
+.replyChecked span {
+  color: var(--chat-bot-muted);
+  text-decoration: line-through;
+}
+.replyChecklist small {
+  font-size: 11px;
+  color: var(--chat-bot-muted);
+}
+.replyLinks a {
+  color: var(--chat-bot-text);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.replyLinkHost {
+  display: inline-block;
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--reply-info);
+  unicode-bidi: isolate;
+  overflow-wrap: anywhere;
+}
+
+/* Two classes, so the base .replyBadge rule in index.css cannot win. */
+.replyBadge.replyBadgeTone {
+  background: var(--reply-tone);
+  color: var(--reply-on-tone);
+}
+.replyBadge.replyBadgeTone.replyTone-neutral {
+  background: var(--chat-bot-code-surface);
+  color: var(--chat-bot-text);
+}
+
+.replyContent :is(button, input, a, [tabindex]):focus-visible {
+  outline: 2px solid var(--chat-bot-text);
+  outline-offset: 1px;
+}
+/* The plot clips, so its ring is drawn inside. */
+.replyContent .replyChartPlot svg:focus-visible {
+  outline-offset: -2px;
+  border-radius: 6px;
+}
+
+@media (max-width: 620px) {
+  /* Comfortable touch targets. */
+  .replyChip,
+  .replyTabList button,
+  .replyAccordionItem > button,
+  .replyChecklist label,
+  .replyDonut .replyLegend button {
+    min-height: 40px;
+  }
+  .replyTableSearch { min-height: 40px; font-size: 16px; }
+}

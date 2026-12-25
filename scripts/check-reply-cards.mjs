@@ -45,7 +45,30 @@ const FIXTURES = [
   "broken_card",
   "differing_button",
   "streaming_card",
+  "metrics_callouts",
+  "table_root",
+  "charts",
+  "steps_timeline",
+  "code_diff_quote",
+  "tabs_accordion",
+  "checklist_links",
+  "grid_nested",
+  "multi_primary",
 ];
+/** Local interactions applied before the snapshot, so their states are checked too. */
+const INTERACTIONS = {
+  // Sort by price, then search.
+  table_root: `(() => {
+    const header = Array.from(document.querySelectorAll('thead button')).find((b) => b.textContent.startsWith('Price'));
+    header.click();
+    header.click();
+  })()`,
+  // Show one chart's table view and another's readout.
+  charts: `(() => {
+    document.querySelectorAll('.replyChartHead button')[2].click();
+    document.querySelector('.replyChart svg[tabindex]').focus();
+  })()`,
+};
 const VIEWPORTS = [
   { suffix: "", width: 900, height: 1000, mobile: false },
   { suffix: "-mobile", width: 390, height: 844, mobile: true },
@@ -128,6 +151,11 @@ async function main() {
           label: `fonts ${fixture} ${scheme}`,
         });
         await sleep(150);
+        const action = INTERACTIONS[fixture];
+        if (action) {
+          await page.evaluate(action);
+          await sleep(100);
+        }
         const snapshot = await page.evaluate(`(() => {
           const root = document.getElementById('root');
           const content = document.querySelector('.replyContent');
@@ -151,6 +179,10 @@ async function main() {
             pending: document.querySelectorAll('.replyPending').length,
             disabledButtons: buttons.filter((button) => button.disabled).length,
             buttons: buttons.length,
+            primaryButtons: document.querySelectorAll('.replyActionPrimary').length,
+            nestedCards: document.querySelectorAll('.replyCard .replyCard').length,
+            charts: document.querySelectorAll('.replyChartPlot svg, .replyDonut svg').length,
+            tables: document.querySelectorAll('.replyContent table').length,
             subtleBackground: subtle ? getComputedStyle(subtle).backgroundColor : null,
             subtleColor: subtle ? getComputedStyle(subtle).color : null,
             bubbleColor: bubbleStyle?.color ?? null,
@@ -191,6 +223,10 @@ async function main() {
         );
         assert(!snapshot.horizontalOverflow, `${fixture} ${scheme}: horizontal overflow`);
         assert(snapshot.bubbleWithinViewport, `${fixture} ${scheme}: bubble exceeds viewport`);
+        assert(snapshot.primaryButtons <= 1, `${key}: more than one primary button`);
+        assert(snapshot.nestedCards === 0, `${key}: a card is nested inside a card`);
+        assert(fixture !== "charts" || snapshot.charts === 3, `${key}: expected three charts and one table`);
+        assert(fixture !== "table_root" || snapshot.tables === 1, `${key}: expected a table`);
         snapshots[key] = snapshot;
 
         if (SCREENSHOTS_DIR) {

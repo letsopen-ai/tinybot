@@ -6,7 +6,14 @@ import {
   type UIElement,
 } from "@json-render/core";
 import { z } from "zod";
-import { mcpSetupProviderSchema } from "./mcp-setup";
+import {
+  CONTAINER_COMPONENTS,
+  REPLY_COMPONENT_INFO,
+  REPLY_COMPONENT_NAMES,
+  REPLY_COMPONENT_SCHEMAS,
+  type ReplyComponentName,
+} from "./ui/catalog";
+import { diffLines } from "./ui/diff";
 
 /**
  * The one reply catalog and validator shared by the cloud Bot DO and the web
@@ -17,73 +24,22 @@ import { mcpSetupProviderSchema } from "./mcp-setup";
  */
 export const REPLY_ACTION = "REPLY_ACTION" as const;
 
-export const REPLY_COMPONENT_SCHEMAS = {
-  Card: z.object({ title: z.string().max(120).optional() }).strict(),
-  Stack: z.object({ gap: z.enum(["sm", "md", "lg"]).optional() }).strict(),
-  Text: z.object({ text: z.string().max(2000) }).strict(),
-  Badge: z.object({ label: z.string().max(120) }).strict(),
-  KeyValue: z.object({ label: z.string().max(120), value: z.string().max(500) }).strict(),
-  List: z.object({ items: z.array(z.string().max(500)).max(20) }).strict(),
-  Divider: z.object({}).strict(),
-  ActionButton: z
-    .object({
-      label: z.string().min(1).max(80),
-      variant: z.enum(["primary", "subtle"]).optional(),
-    })
-    .strict(),
-  ConnectorSecret: z
-    .object({
-      provider: mcpSetupProviderSchema,
-    })
-    .strict(),
-} as const;
-
-export type ReplyComponentName = keyof typeof REPLY_COMPONENT_SCHEMAS;
-
 export const REPLY_ACTION_PARAMS_SCHEMA = z
   .object({ message: z.string().min(1).max(1500) })
   .strict();
 
 /** Catalog description shared by the web registry and the server prompt. */
-export const REPLY_CATALOG_COMPONENTS = {
-  Card: {
-    props: REPLY_COMPONENT_SCHEMAS.Card,
-    description: "A Card Studio surface grouping presentational reply content.",
-  },
-  Stack: {
-    props: REPLY_COMPONENT_SCHEMAS.Stack,
-    description: "Vertical layout for reply content.",
-  },
-  Text: {
-    props: REPLY_COMPONENT_SCHEMAS.Text,
-    description: "A paragraph of prose inside a reply.",
-  },
-  Badge: {
-    props: REPLY_COMPONENT_SCHEMAS.Badge,
-    description: "A small status label.",
-  },
-  KeyValue: {
-    props: REPLY_COMPONENT_SCHEMAS.KeyValue,
-    description: "A labelled value row.",
-  },
-  List: {
-    props: REPLY_COMPONENT_SCHEMAS.List,
-    description: "A short list of text items.",
-  },
-  Divider: {
-    props: REPLY_COMPONENT_SCHEMAS.Divider,
-    description: "A visual separator.",
-  },
-  ActionButton: {
-    props: REPLY_COMPONENT_SCHEMAS.ActionButton,
-    description: "Sends a validated REPLY_ACTION message as an ordinary user message.",
-  },
-  ConnectorSecret: {
-    props: REPLY_COMPONENT_SCHEMAS.ConnectorSecret,
-    description:
-      "A typed setup card for an allowlisted provider; its masked field saves a token directly to the Hub, never through chat.",
-  },
-} as const;
+export const REPLY_CATALOG_COMPONENTS = Object.fromEntries(
+  REPLY_COMPONENT_NAMES.map((name) => [
+    name,
+    { props: REPLY_COMPONENT_SCHEMAS[name], description: REPLY_COMPONENT_INFO[name].description },
+  ]),
+) as {
+  [Name in ReplyComponentName]: {
+    props: (typeof REPLY_COMPONENT_SCHEMAS)[Name];
+    description: string;
+  };
+};
 
 /** Labels that would impersonate an authority control. */
 export const RESERVED_AUTHORITY_LABELS = new Set([
@@ -183,7 +139,6 @@ const MAX_PATCH_LINES = 160;
 const MAX_PATCH_LINE_CHARS = 32_768;
 const MAX_PATCH_PATH_CHARS = 256;
 const MAX_PATCH_TOTAL_CHARS = MAX_PATCH_LINES * (MAX_PATCH_LINE_CHARS + 2);
-const CONTAINER_COMPONENTS = new Set<string>(["Card", "Stack"]);
 /** Components that act or hold a credential field: never repaired or degraded. */
 const STRICT_COMPONENTS = new Set<string>(["ActionButton", "ConnectorSecret"]);
 /** A dropped prop with one of these names would be a misplaced action binding. */
@@ -446,20 +401,76 @@ export interface ReplyValidationOptions {
   degrade?: boolean;
 }
 
-function asText(value: unknown): unknown {
-  return (typeof value === "number" && Number.isFinite(value)) || typeof value === "boolean"
-    ? String(value)
-    : value;
-}
-
 type SalvagedProps =
   | { props: Record<string, unknown>; notes: string[] }
   | { unreadable: true }
   | { error: string };
 
+interface SchemaIssue {
+  code?: string;
+  expected?: unknown;
+  path: PropertyKey[];
+  keys?: string[];
+}
+
+const NUMERIC_TEXT = /^\s*-?\d+(\.\d+)?\s*$/;
+
+/**
+ * Applies the safe fixes one schema issue allows, in place: numbers and booleans
+ * become strings where text is expected, numeric text becomes a number where one
+ * is expected, nulls and unknown nested keys are dropped. Returns null when the
+ * issue hides a misplaced action binding.
+ */
+function fixIssue(
+  props: Record<string, unknown>,
+  issue: SchemaIssue,
+  note: (text: string) => void,
+): boolean | null {
+  let parent: unknown = props;
+  const path = issue.path as Array<string | number>;
+  const walk = issue.code === "unrecognized_keys" ? path : path.slice(0, -1);
+  for (const key of walk) {
+    if (typeof parent !== "object" || parent === null) return false;
+    parent = (parent as Record<string, unknown>)[key as string];
+  }
+  if (typeof parent !== "object" || parent === null) return false;
+  const holder = parent as Record<string, unknown>;
+  const where = path.join(".");
+  if (issue.code === "unrecognized_keys") {
+    for (const key of issue.keys ?? []) {
+      if (ACTION_PROP_KEYS.has(key)) return null;
+      delete holder[key];
+      note(`dropped unknown prop "${where}.${key}"`);
+    }
+    return (issue.keys?.length ?? 0) > 0;
+  }
+  const last = path.at(-1) as string | undefined;
+  if (last === undefined || !own(holder, last)) return false;
+  const value = holder[last];
+  if (value === null) {
+    if (Array.isArray(holder)) holder[last] = "";
+    else delete holder[last];
+    note(`dropped empty value "${where}"`);
+    return true;
+  }
+  const wantsNumber = issue.expected === "number" || issue.code === "invalid_value";
+  if (wantsNumber && typeof value === "string" && NUMERIC_TEXT.test(value)) {
+    holder[last] = Number(value);
+    note(`read "${where}" as a number`);
+    return true;
+  }
+  const wantsText = issue.expected === "string" || issue.code === "invalid_union";
+  if (wantsText && ((typeof value === "number" && Number.isFinite(value)) || typeof value === "boolean")) {
+    holder[last] = String(value);
+    note(`read "${where}" as text`);
+    return true;
+  }
+  return false;
+}
+
 /**
  * Forgiving prop reading for presentational components: unknown props are
- * dropped, numbers and booleans become strings, and a bad optional container
+ * dropped, scalar types are converted where safe, and a bad optional container
  * prop is removed. Length and count limits stay fatal.
  */
 function salvageProps(type: ReplyComponentName, id: string, raw: unknown): SalvagedProps {
@@ -478,16 +489,27 @@ function salvageProps(type: ReplyComponentName, id: string, raw: unknown): Salva
         notes.push(`dropped unknown prop "${key}" from "${id}"`);
         continue;
       }
-      const next = Array.isArray(value) ? value.map(asText) : asText(value);
-      const changed = Array.isArray(value)
-        ? value.some((entry, index) => entry !== (next as unknown[])[index])
-        : next !== value;
-      if (changed) notes.push(`read "${key}" on "${id}" as text`);
-      props[key] = next;
+      props[key] = structuredClone(value);
     }
   }
+  const tooBig = (issues: SchemaIssue[]) => issues.some((issue) => issue.code === "too_big");
   let result = schemaForType.safeParse(props);
-  if (!result.success && result.error.issues.some((issue) => issue.code === "too_big")) {
+  // Each pass can only uncover one more layer of a nested value.
+  for (let pass = 0; pass < 3 && !result.success; pass += 1) {
+    const issues = result.error.issues as unknown as SchemaIssue[];
+    if (tooBig(issues)) return { error: `invalid props for ${type}` };
+    let changed = false;
+    for (const issue of issues) {
+      const fixed = fixIssue(props, issue, (text) => {
+        if (notes.length < MAX_REPAIR_NOTES) notes.push(`${text} on "${id}"`);
+      });
+      if (fixed === null) return { error: `invalid props for ${type}` };
+      changed ||= fixed;
+    }
+    if (!changed) break;
+    result = schemaForType.safeParse(props);
+  }
+  if (!result.success && tooBig(result.error.issues as unknown as SchemaIssue[])) {
     return { error: `invalid props for ${type}` };
   }
   if (!result.success && isContainer) {
@@ -576,9 +598,6 @@ function validateReplyPayloadUnsafe(
       return invalid(`unknown component type: ${String(type)}`);
     }
     const isContainer = CONTAINER_COMPONENTS.has(type);
-    if (key === rootId && !isContainer) {
-      return invalid("root must be a Card or Stack");
-    }
     let props: Record<string, unknown>;
     let unreadable = false;
     if (degrade && !STRICT_COMPONENTS.has(type)) {
@@ -1055,7 +1074,7 @@ function streamingSpecTree(body: string, closed: boolean): Spec {
   };
 
   const root = own(draft.elements, rootId) ? streamingElement(draft.elements[rootId]) : null;
-  if (root && CONTAINER_COMPONENTS.has(root.type)) {
+  if (root) {
     visit(rootId, 1);
   } else {
     let childId = "pending-child";
@@ -1149,14 +1168,31 @@ type ParsedSpecPatchLine =
   | { patch: SpecStreamLine; repaired: boolean; appendedBraces?: boolean }
   | { error: string };
 
+/**
+ * The most common broken line leaves "props" open, so "children" lands inside
+ * it. Moves it back out, only on elements that cannot act: never on a button, a
+ * secret card or anything carrying an action binding.
+ */
+function liftNestedChildren(value: Record<string, unknown>): Record<string, unknown> | null {
+  const { type, props } = value;
+  if (typeof type !== "string" || STRICT_COMPONENTS.has(type)) return null;
+  if (own(value, "on") || own(value, "children") || !isPlainObject(props)) return null;
+  if (Object.keys(props).some((key) => ACTION_PROP_KEYS.has(key))) return null;
+  const { children, ...rest } = props;
+  if (!Array.isArray(children) || !children.every((child) => typeof child === "string")) return null;
+  return { ...value, props: rest, children };
+}
+
 /** True when a patch carries something that acts, so its line is never completed by guessing. */
 function patchActs(patch: unknown): boolean {
   if (!isPlainObject(patch)) return true;
   const value = patch.value;
   if (!isPlainObject(value)) return false;
+  const props = value.props;
   return (
     own(patch, "on") ||
     own(value, "on") ||
+    (isPlainObject(props) && Object.keys(props).some((key) => ACTION_PROP_KEYS.has(key))) ||
     (typeof value.type === "string" && STRICT_COMPONENTS.has(value.type))
   );
 }
@@ -1225,6 +1261,11 @@ function parseSpecPatchLine(line: string): ParsedSpecPatchLine {
     }
     if (hasForbiddenKey(record.value)) {
       return { error: "control-plane keys are not allowed" };
+    }
+    const lifted = liftNestedChildren(record.value);
+    if (lifted) {
+      record.value = lifted;
+      repaired = true;
     }
   }
   return { patch: normalized, repaired, ...(appendedBraces ? { appendedBraces } : {}) };
@@ -1407,34 +1448,132 @@ export function replySpecToText(spec: Spec): string {
   const visit = (id: string, depth: number): void => {
     const element = spec.elements[id];
     if (!element || depth > MAX_DEPTH) return;
-    const props = (element.props ?? {}) as Record<string, unknown>;
-    switch (element.type) {
-      case "Card":
-        if (props.title) lines.push(String(props.title));
-        break;
-      case "Text":
-        if (props.text !== UNAVAILABLE_ITEM_TEXT) lines.push(String(props.text ?? ""));
-        break;
-      case "Badge":
-        lines.push(String(props.label ?? ""));
-        break;
-      case "KeyValue":
-        lines.push(`${String(props.label)}: ${String(props.value)}`);
-        break;
-      case "List":
-        for (const item of (props.items as string[] | undefined) ?? []) lines.push(`- ${item}`);
-        break;
-      case "ActionButton":
-        lines.push(`[${String(props.label)}]`);
-        break;
-      case "ConnectorSecret":
-        lines.push("Connector setup card");
-        break;
-    }
+    lines.push(...elementText(element));
     for (const child of element.children ?? []) visit(child, depth + 1);
   };
   visit(spec.root, 1);
   return lines.filter((line) => line.trim().length > 0).join("\n");
+}
+
+type Props<Name extends ReplyComponentName> = z.output<(typeof REPLY_COMPONENT_SCHEMAS)[Name]>;
+
+const joined = (parts: ReadonlyArray<string | undefined>, separator: string): string =>
+  parts.filter(Boolean).join(separator);
+
+/** The lines one validated element contributes to the plain-text projection. */
+function elementText(element: UIElement): string[] {
+  const raw = (element.props ?? {}) as unknown;
+  switch (element.type as ReplyComponentName) {
+    case "Card":
+      return [(raw as Props<"Card">).title ?? ""];
+    case "Section": {
+      const props = raw as Props<"Section">;
+      return [props.title ?? "", props.subtitle ?? ""];
+    }
+    case "Text": {
+      const { text } = raw as Props<"Text">;
+      return text === UNAVAILABLE_ITEM_TEXT ? [] : [text];
+    }
+    case "Heading":
+      return [(raw as Props<"Heading">).text];
+    case "Callout": {
+      const props = raw as Props<"Callout">;
+      return [joined([props.title, props.text], ": ")];
+    }
+    case "Quote": {
+      const props = raw as Props<"Quote">;
+      return [joined([`“${props.text}”`, props.attribution], " — ")];
+    }
+    case "Code": {
+      const props = raw as Props<"Code">;
+      return [props.title ?? "", props.code];
+    }
+    case "Diff": {
+      const props = raw as Props<"Diff">;
+      const changes = diffLines(props)
+        .map((line) => (line.kind === "add" ? "+" : line.kind === "remove" ? "-" : " ") + line.text);
+      return [props.title ?? "", ...changes];
+    }
+    case "Badge":
+      return [(raw as Props<"Badge">).label];
+    case "KeyValue": {
+      const props = raw as Props<"KeyValue">;
+      return [`${props.label}: ${props.value}`];
+    }
+    case "KeyValues":
+      return (raw as Props<"KeyValues">).items.map(
+        (item) => `${item.label}: ${item.value}${item.hint ? ` (${item.hint})` : ""}`,
+      );
+    case "Metrics":
+      return (raw as Props<"Metrics">).items.map(
+        (item) => `${item.label}: ${item.value}${item.delta ? ` (${item.delta})` : ""}`,
+      );
+    case "Table": {
+      const props = raw as Props<"Table">;
+      return [
+        props.caption ?? "",
+        props.columns.join(" | "),
+        ...props.rows.map((row) => row.join(" | ")),
+      ];
+    }
+    case "Chart": {
+      const props = raw as Props<"Chart">;
+      const unit = props.unit ? ` ${props.unit}` : "";
+      return [
+        props.title ?? "",
+        ...props.labels.map((label, index) => {
+          const values = props.series.flatMap((series) => {
+            const value = series.values[index];
+            if (value === undefined) return [];
+            return [`${props.series.length > 1 ? `${series.name} ` : ""}${value}${unit}`];
+          });
+          return `${label}: ${values.join(", ")}`;
+        }),
+      ];
+    }
+    case "Progress": {
+      const props = raw as Props<"Progress">;
+      return [joined([props.label, `${props.value} of ${props.max ?? 100}`], ": ")];
+    }
+    case "Steps":
+      return (raw as Props<"Steps">).items.map(
+        (item, index) =>
+          `${index + 1}. ${joined([item.title, item.detail], " — ")}${
+            item.status ? ` [${item.status}]` : ""
+          }`,
+      );
+    case "Timeline":
+      return (raw as Props<"Timeline">).items.map((item) =>
+        joined([item.time, joined([item.title, item.detail], ": ")], " — "),
+      );
+    case "Checklist":
+      return (raw as Props<"Checklist">).items.map(
+        (item) => `[${item.checked ? "x" : " "}] ${item.label}`,
+      );
+    case "Tabs":
+      return (raw as Props<"Tabs">).items.flatMap((item) => [
+        item.label,
+        item.text ?? "",
+        ...(item.kv ?? []).map((row) => `${row.label}: ${row.value}`),
+      ]);
+    case "Accordion":
+      return (raw as Props<"Accordion">).items.flatMap((item) => [item.title, item.content]);
+    case "Links":
+      return (raw as Props<"Links">).items.map(
+        (item) => `${item.label}: ${item.url}${item.note ? ` (${item.note})` : ""}`,
+      );
+    case "List":
+      return (raw as Props<"List">).items.map((item) => `- ${item}`);
+    case "ActionButton":
+      return [`[${(raw as Props<"ActionButton">).label}]`];
+    case "ConnectorSecret":
+      return ["Connector setup card"];
+    case "Stack":
+    case "Grid":
+    case "Divider":
+      return [];
+  }
+  return [];
 }
 
 /** Plain-text projection of a whole reply. Blocks that could not be drawn add nothing. */

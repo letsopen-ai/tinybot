@@ -236,14 +236,8 @@ describe("fallback shows the actual spec text, mid-stream", () => {
 
 
 describe("invalid roots, leaf children and raw text safety", () => {
-  it("shows fallback for a leaf root and for children on a leaf component", () => {
+  it("shows fallback for children on a leaf component", () => {
     const cases = [
-      {
-        root: "text",
-        elements: {
-          text: { type: "Text", props: { text: "Leaf root" }, children: [] },
-        },
-      },
       {
         root: "card",
         elements: {

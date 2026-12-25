@@ -96,12 +96,15 @@ function App() {
             background: "var(--frost)",
           }}
         >
+          {/* The thread column bubbles are sized against. */}
+          <div style={{ maxWidth: "680px", margin: "0 auto" }}>
           <div
             className="bubble"
-            style={{ maxWidth: "520px", margin: "0 auto", whiteSpace: "normal" }}
+            style={{ whiteSpace: "normal" }}
           >
             <ReplyBlocks blocks={blocks} {...(streamSpec ? { live: true } : {})} />
             {streamSpec ? <SpecPreview {...streamSpec} /> : null}
+          </div>
           </div>
         </main>
       </div>
