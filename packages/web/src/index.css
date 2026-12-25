@@ -511,7 +511,8 @@ nav button,
   margin-top: 9px;
 }
 .activity .usage {
-  color: white;
+  color: var(--activity-muted);
+  font-size: 12px;
 }
 .activity .usage svg {
   color: var(--accent);
@@ -1444,17 +1445,218 @@ header {
   text-decoration: line-through;
 }
 .activity {
-  margin-top: 20px;
-  color: white;
-  background: var(--ink);
-  border-radius: 26px;
-  padding: 24px 26px;
+  position: relative;
+  margin-top: 4px;
+  padding-top: 52px;
+  color: #FFFFFF;
+  background: transparent;
+  --activity-bg: #1D2228;
+  --activity-border: #343A42;
+  --activity-text: #FFFFFF;
+  --activity-muted: #C9CFD6;
+  --activity-pill-bg: #343A42;
+  --activity-pill-hover: #3E4650;
+  --activity-pill-fg: #FFFFFF;
+  --activity-stop-bg: #FFFFFF;
+  --activity-stop-fg: #1D2228;
+  --activity-stop-hover: #E9ECEF;
+  --activity-mascot-size: 112px;
+  --activity-mascot-left: 8px;
+  --activity-mascot-bottom: 2px;
+  --activity-bar-pad-left: 124px;
 }
-.activity > b {
-  font-size: 12px;
+.activityBar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 66px;
+  padding: 10px 14px 10px var(--activity-bar-pad-left);
+  border-radius: 20px;
+  background: var(--activity-bg);
+  border: 1px solid var(--activity-border);
+  color: var(--activity-text);
+}
+.activityMascot {
+  position: absolute;
+  left: var(--activity-mascot-left);
+  bottom: var(--activity-mascot-bottom);
+  width: var(--activity-mascot-size);
+  height: var(--activity-mascot-size);
+  pointer-events: none;
+  z-index: 2;
+}
+.activityMascotActor {
+  width: 100%;
+  height: 100%;
+  padding: 0;
+}
+.activityBody {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.activitySource {
+  font-size: 11px;
+  line-height: 1.25;
+  font-weight: 650;
+  color: var(--activity-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.activityStatusLine {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.activityStatusLine h2 {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.25;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--activity-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.activityDot {
+  flex: none;
+  width: 8px;
+  height: 8px;
   display: block;
-  margin-bottom: 8px;
-  color: #d0d5db;
+  background: var(--accent);
+  animation: statusDotBlink 1.3s ease-in-out infinite;
+}
+.paused .activityDot,
+.stopping .activityDot {
+  background: var(--activity-muted);
+  animation: none;
+}
+.activityMeta {
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--activity-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.activitySep {
+  opacity: 0.65;
+}
+.activityElapsed {
+  font-variant-numeric: tabular-nums;
+}
+.activityStepMachines {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 2px;
+}
+.activityMachineLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+}
+.activityHeading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.activityHeading h2 {
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.25;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--activity-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.activityStepCount {
+  flex: none;
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.paused .activityStepCount {
+  color: var(--activity-text);
+}
+.activitySteps .bars {
+  margin: 4px 0 3px;
+}
+.activityActions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.activityActions .pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 38px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  background: var(--activity-pill-bg);
+  color: var(--activity-pill-fg);
+  box-shadow: none;
+}
+.activityActions .pill:hover,
+.activityActions .pill[data-hovered] {
+  background: var(--activity-pill-hover);
+}
+.activityActions .pill:focus-visible,
+.activityActions .pill[data-focus-visible] {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.activityActions .activityIconPill {
+  width: 38px;
+  padding: 0;
+}
+.activityActions .pill.activityStopPill,
+.activityActions .pill:last-child {
+  background: var(--activity-stop-bg);
+  color: var(--activity-stop-fg);
+}
+.activityActions .pill.activityStopPill:hover,
+.activityActions .pill.activityStopPill[data-hovered],
+.activityActions .pill:last-child:hover,
+.activityActions .pill:last-child[data-hovered] {
+  background: var(--activity-stop-hover);
+}
+.activityActions .pill.activityApprovalPill {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.activityActions .pill.activityApprovalPill:hover,
+.activityActions .pill.activityApprovalPill[data-hovered] {
+  background: var(--accent);
+  filter: brightness(0.94);
+}
+@media (prefers-reduced-motion: reduce) {
+  .activityDot {
+    animation: none;
+  }
 }
 .live {
   font-size: 13px;
@@ -2192,9 +2394,47 @@ input[type="checkbox"] {
     margin: 0;
   }
   .activity {
-    margin-top: 15px;
-    padding: 18px;
-    border-radius: 22px;
+    margin-top: 2px;
+    padding-top: 36px;
+    --activity-mascot-size: 84px;
+    --activity-mascot-left: 2px;
+    --activity-mascot-bottom: 2px;
+    --activity-bar-pad-left: 84px;
+  }
+  .activityBar {
+    gap: 8px;
+    min-height: 62px;
+    padding: 9px 10px 9px var(--activity-bar-pad-left);
+    border-radius: 18px;
+  }
+  .activityBar.hasApprovalAction {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+  .activityBar.hasApprovalAction .activityActions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .activityStatusLine h2 {
+    font-size: 14px;
+  }
+  .activityHeading h2 {
+    font-size: 16px;
+  }
+  .activityMeta {
+    font-size: 12px;
+  }
+  .activityActions {
+    gap: 6px;
+  }
+  .activityActions .pill {
+    height: 36px;
+    padding: 0 11px;
+    font-size: 12.5px;
+  }
+  .activityActions .pill.activityIconPill {
+    width: 36px;
+    padding: 0;
   }
   .title {
     margin: 7px 0 12px;
@@ -2360,7 +2600,7 @@ input[type="checkbox"] {
     padding-block: 11px;
   }
   .activity {
-    margin-top: 15px;
+    margin-top: 4px;
   }
 }
 
@@ -2407,6 +2647,7 @@ body {
 /* The Obsidian accent is ink, so the dark activity card uses a readable slate. */
 .appRoot[data-theme="obsidian"] .activity {
   --accent: #a7b2bc;
+  --on-accent: #131316;
 }
 /* Blossom uses her bright pink companion on the dark activity card. */
 .appRoot[data-theme="blossom"] .activity {
@@ -4585,12 +4826,22 @@ html:where([data-scheme="dark"]),
 }
 
 :where([data-scheme="dark"]) .activity {
-  background: #0e0e11;
-  color: var(--ink);
+  background: transparent;
+  --activity-bg: #202026;
+  --activity-border: #35353E;
+  --activity-text: #F4F4F6;
+  --activity-muted: #B6B6C0;
+  --activity-pill-bg: #2E2E36;
+  --activity-pill-hover: #383842;
+  --activity-pill-fg: #F4F4F6;
+  --activity-stop-bg: #F4F4F6;
+  --activity-stop-fg: #131316;
+  --activity-stop-hover: #DFDFE6;
+  color: var(--activity-text);
 }
 
 :where([data-scheme="dark"]) .activity .usage {
-  color: var(--ink);
+  color: var(--activity-muted);
 }
 
 :where([data-scheme="dark"]) .actions .pill {
@@ -4600,6 +4851,22 @@ html:where([data-scheme="dark"]),
 :where([data-scheme="dark"]) .actions .pill:last-child {
   background: var(--ink);
   color: var(--paper);
+}
+
+:where([data-scheme="dark"]) .activityActions .pill {
+  background: var(--activity-pill-bg);
+  color: var(--activity-pill-fg);
+}
+
+:where([data-scheme="dark"]) .activityActions .pill.activityStopPill,
+:where([data-scheme="dark"]) .activityActions .pill:last-child {
+  background: var(--activity-stop-bg);
+  color: var(--activity-stop-fg);
+}
+
+:where([data-scheme="dark"]) .activityActions .pill.activityApprovalPill {
+  background: var(--accent);
+  color: var(--on-accent);
 }
 
 :where([data-scheme="dark"]) .signInCard input:not([type="checkbox"]),

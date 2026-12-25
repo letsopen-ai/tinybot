@@ -19,12 +19,18 @@ export function BotActor({
 }: {
   botId: BotActorId;
   mode: BotActorMode;
-  size: number;
+  size?: number;
   className?: string;
 }) {
   const ref = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
     ref.current?.replaceChildren(buildBotActor(document, { botId, mode, base: "/assets/bots/" }));
   }, [botId, mode]);
-  return <span ref={ref} className={cn("botActorHost", className)} style={{ width: size, height: size }} />;
+  return (
+    <span
+      ref={ref}
+      className={cn("botActorHost", className)}
+      style={size !== undefined ? { width: size, height: size } : undefined}
+    />
+  );
 }

@@ -142,22 +142,35 @@ export function MascotMoment({
 export function StateMascot({
   bot,
   state,
-  width = 72,
+  width,
   className,
+  variant = "default",
 }: {
   bot: Bot;
   state: MascotState;
   width?: number;
   className?: string;
+  variant?: "default" | "actor";
 }) {
   const theme = getBotTheme(bot.theme);
   const emerald = usesEmeraldPoses(theme.id);
+  if (variant === "actor") {
+    return (
+      <BotActor
+        botId={theme.id}
+        mode={state === "waiting" || state === "idle" ? "idle" : "working"}
+        size={width}
+        className={cn("stateMascotActor", className)}
+      />
+    );
+  }
+  const resolvedWidth = width ?? 72;
   if (state === "working") {
     return (
       <BotActor
         botId={theme.id}
         mode="working"
-        size={width + 24}
+        size={resolvedWidth + 24}
         className={cn("stateMascotActor", className)}
       />
     );
@@ -168,11 +181,11 @@ export function StateMascot({
       style={
         {
           "--bot-accent": theme.hex,
-          width,
+          width: resolvedWidth,
           // Emerald poses keep the tall card ratio. Every other theme uses a
           // square portrait with its state pill below it, so ears, goggles and
           // headphones are never cropped and the face stays uncovered.
-          height: emerald ? Math.round(width * 1.25) : width + 22,
+          height: emerald ? Math.round(resolvedWidth * 1.25) : resolvedWidth + 22,
         } as CSSProperties
       }
     >
