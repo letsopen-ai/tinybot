@@ -29,7 +29,7 @@ function rowTitle(row: InboxRow, botName: string): string {
 
 function whyUnknown(row: ApiInboxUnknown, botName: string): string {
   if (row.status === "already_ran") {
-    return `You asked to try again, but ${row.target.name} says this step had already run. ${botName} didn’t repeat it.`;
+    return `You asked to try again, but ${row.target.name} says this step had already run. Nothing was repeated.`;
   }
   if (row.reportedError) {
     return `The computer reported an error, so part of it may have happened. ${botName} hasn’t tried again.`;

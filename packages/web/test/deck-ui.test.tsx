@@ -286,7 +286,7 @@ describe("Deck inbox", () => {
     const target = { kind: "computer", id: "m", name: "MacBook" };
     server.inbox = [lost("one", 1, { target, status: "already_ran" })];
     act(() => server.emitApp({ type: "inbox.changed", botId: "bot_1", pending: 1 } as never));
-    expect(await within(inbox).findByText(/MacBook says this step had already run/)).toBeTruthy();
+    expect(await within(inbox).findByText(/MacBook says this step had already run\. Nothing was repeated\./)).toBeTruthy();
     expect(within(inbox).queryByText("Sunny will try again")).toBeNull();
     expect(within(inbox).queryByRole("button", { name: /try again/ })).toBeNull();
     await user.click(within(inbox).getByRole("button", { name: "Got it" }));
