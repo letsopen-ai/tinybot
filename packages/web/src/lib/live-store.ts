@@ -28,7 +28,7 @@ import {
 import { createLiveDeck } from "./live-deck";
 import type { FormSubmitResult } from "@/components/reply-ui/context";
 import { answerApproval, dropApprovalKey, matchApprovalKey } from "./approve";
-import { passkeyDeviceLabel } from "./passkey-label";
+import { RESET_PASSKEYS_COMMAND, passkeyDeviceLabel } from "./passkey-label";
 import {
   PasskeyCeremonyTimeoutError,
   linkAbortSignals,
@@ -68,6 +68,7 @@ import {
   connectorMatchesMcpProvider,
   isMcpSetupProviderId,
   type ApiFormSubmitRequest,
+  type ApiPasskeyNotice,
   type ApprovalWindowMinutes,
 } from "@tinybots/protocol";
 import {
@@ -494,6 +495,7 @@ function mapLivePasskey(passkey: LivePasskey): PasskeyInfo {
     deviceId: passkey.deviceId ?? "",
     usedBy: passkey.usedBy ?? [],
     unknownUse: passkey.unknownUse ?? false,
+    holdUntil: passkey.holdUntil ?? null,
   };
 }
 
@@ -626,6 +628,10 @@ function passkeyRegistrationMessage(error: unknown): string {
     }
   }
   if (error instanceof LiveApiError) {
+    if (error.code === "passkey_removed") {
+      return "That passkey was removed less than 7 days ago. Bring it back with Undo, or add a different one.";
+    }
+    if (error.code === "passkey_exists") return "That passkey is already in your list.";
     if (error.status === 0) {
       return withPasskeyDetail("Network error. Check your connection and try again.", error);
     }
@@ -654,6 +660,20 @@ function passkeyCheckMessage(error: unknown, kept: string): string {
     switch (error.code) {
       case "last_passkey":
         return "That’s your only passkey. Add another one first, then remove this one.";
+      case "passkey_recovery_hold":
+        return `A passkey from a setup link can’t remove older ones or sign out other devices on its first day. Use an older one, or wait. Lost them all? On the computer you deploy from, run ${RESET_PASSKEYS_COMMAND}`;
+      case "passkey_undo_same":
+        return "That’s the passkey this is about. Use another one.";
+      case "no_other_passkey":
+        return `Undo needs another passkey, and there isn’t one. On the computer you deploy from, run ${RESET_PASSKEYS_COMMAND}`;
+      case "passkey_exists":
+        return "It can’t come back while another passkey uses the same id. Remove that one first, then press Undo again.";
+      case "passkey_undo_expired":
+        return "It was removed more than 7 days ago, so it can’t come back.";
+      case "passkey_undo_changed":
+        return "This changed while you were looking. Press Undo again to see the new list.";
+      case "passkey_undo_done":
+        return "That’s already undone.";
       case "no_passkey":
         return `This needs a passkey, and there isn’t one yet. Add one first. ${kept}`;
       case "approval_changed":
@@ -1097,8 +1117,10 @@ export function createLiveStore(
   function forgetPasskeyState(): void {
     dropApprovalKey();
     pendingPasskeyConfirm = null;
+    passkeyStepClosed = false;
     setState((draft) => {
       draft.passkeyStep = null;
+      draft.passkeyNotices = [];
       draft.approvalDevice = null;
     });
   }
@@ -1928,9 +1950,14 @@ export function createLiveStore(
       case "app.state":
         applyAppState(event);
         deck.onAppState(event.at, event.inboxCounts);
+        // A reconnect may have missed a passkey change.
+        void loadPasskeys();
         return;
       case "inbox.changed":
         deck.onInboxChanged(event.botId, event.pending);
+        return;
+      case "passkeys.changed":
+        void loadPasskeys();
         return;
       case "machine.status":
       case "machines.changed":
@@ -2607,17 +2634,27 @@ export function createLiveStore(
     }
   }
 
+  let passkeyRequestCounter = 0;
+  /** The owner left the step; a later reload must not bring it back. */
+  let passkeyStepClosed = false;
+
   async function loadPasskeys(): Promise<boolean> {
+    const requestId = ++passkeyRequestCounter;
     const askedAt = Date.now();
     try {
       const result = await transport.listPasskeys();
+      // A newer read is on its way, and this one may miss the latest change.
+      if (requestId !== passkeyRequestCounter) return true;
       matchApprovalKey(result.device ?? null, askedAt);
       setState((draft) => {
         draft.passkeys = result.passkeys.map(mapLivePasskey);
         draft.approvalDevice = result.device ?? null;
+        draft.passkeyNotices = result.notices ?? [];
         // Keep "Passkey added" on screen until the owner moves on.
         if (draft.passkeyStep !== "added" && draft.passkeyStep !== "checked") {
-          draft.passkeyStep = result.step ?? null;
+          const step = result.step ?? null;
+          // Without any passkey there is no way around the step.
+          draft.passkeyStep = passkeyStepClosed && step !== "add" ? null : step;
         }
       });
       return true;
@@ -2759,6 +2796,52 @@ export function createLiveStore(
     }
   }
 
+  /** Undoes a notice as it was shown: anything the owner did not see is refused. */
+  async function undoPasskeyNotice(notice: ApiPasskeyNotice): Promise<string | null> {
+    const noticeId = notice.id;
+    try {
+      const change: LivePasskeyChange = {
+        kind: "undo",
+        noticeId,
+        passkeyIds: notice.undoes?.passkeys.map(({ id }) => id) ?? [],
+        deviceIds: notice.undoes?.devices.map(({ id }) => id) ?? [],
+      };
+      const result = await transport.applyPasskeyChange(change, await answerFor(change));
+      dropApprovalKey();
+      if (result.signedOut) {
+        endSession();
+        return null;
+      }
+      hidePasskeyNotice(noticeId);
+      await loadPasskeys();
+      return null;
+    } catch (error) {
+      if (handleAuthError(error)) return null;
+      // Another device may have been faster; show what is true now.
+      if (error instanceof LiveApiError) void loadPasskeys();
+      const message = passkeyCheckMessage(error, "Nothing changed.");
+      return wasCancelled(error)
+        ? `${message} Undo needs one of your other passkeys. Lost them all? On the computer you deploy from, run ${RESET_PASSKEYS_COMMAND}`
+        : message;
+    }
+  }
+
+  function hidePasskeyNotice(noticeId: string): void {
+    setState((draft) => {
+      draft.passkeyNotices = (draft.passkeyNotices ?? []).filter(({ id }) => id !== noticeId);
+    });
+  }
+
+  async function dismissPasskeyNotice(noticeId: string): Promise<void> {
+    try {
+      await transport.dismissPasskeyNotice(noticeId);
+      hidePasskeyNotice(noticeId);
+    } catch (error) {
+      if (handleAuthError(error)) return;
+      updateToast("Could not dismiss that notice.");
+    }
+  }
+
   function removalFailure(error: unknown): PasskeyRemovalResult {
     if (error instanceof LiveApiError && error.code === "device_passkeys_changed") {
       return { ok: false, conflict: true };
@@ -2839,6 +2922,12 @@ export function createLiveStore(
       if (!failure.conflict && !failure.message) updateToast("Could not sign out.");
       return failure;
     }
+    endSession();
+    return { ok: true, conflict: false };
+  }
+
+  /** Clears everything a signed-out browser should not show. */
+  function endSession(): void {
     closeStreams();
     forgetPasskeyState();
     cursorByBot.clear();
@@ -2865,7 +2954,6 @@ export function createLiveStore(
       draft.routines = [];
       draft.cancelledTasks = [];
     });
-    return { ok: true, conflict: false };
   }
 
   async function signInWithPasskey(): Promise<string | null> {
@@ -4535,9 +4623,18 @@ export function createLiveStore(
 
     closePasskeyStep() {
       pendingPasskeyConfirm = null;
+      passkeyStepClosed = true;
       setState((draft) => {
         draft.passkeyStep = null;
       });
+    },
+
+    undoPasskeyNotice(notice) {
+      return undoPasskeyNotice(notice);
+    },
+
+    dismissPasskeyNotice(noticeId) {
+      return dismissPasskeyNotice(noticeId);
     },
 
     setApprovalWindow(minutes) {

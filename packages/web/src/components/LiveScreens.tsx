@@ -814,6 +814,19 @@ export function DevicesScreen() {
                   ? "Not used yet"
                   : `Last used ${passkeyDate(passkey.lastUsedAt)}`}
               </small>
+              {passkey.holdUntil !== null ? (
+                <small>
+                  Added with a setup link. It can’t remove your older
+                  passkeys or sign out other devices until{" "}
+                  {new Date(passkey.holdUntil).toLocaleString(undefined, {
+                    month: "short",
+                    day: "numeric",
+                    hour: "numeric",
+                    minute: "2-digit",
+                  })}
+                  .
+                </small>
+              ) : null}
               <div className="links">
                 <button type="button" onClick={() => openPasskeyRemoval(passkey)}>
                   Remove

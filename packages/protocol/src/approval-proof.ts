@@ -108,3 +108,59 @@ export interface ApiApprovalDelegation {
   /** Time left by the server clock when it answered. */
   expiresInMs: number;
 }
+
+/**
+ * Something that happened to the owner's passkeys, shown on every device.
+ * - `setup-signin`: a sign-in with the one-time setup link.
+ * - `invite-signin`: a sign-in with an invite from another device.
+ * - `upgrade`: passkeys from before they could approve can approve now.
+ */
+export type ApiPasskeyNoticeKind =
+  | "added"
+  | "removed"
+  | "restored"
+  | "setup-signin"
+  | "invite-signin"
+  | "upgrade";
+
+/**
+ * Whether this change can still be undone, and if not, why.
+ * - `no-other-passkey`: only the passkey in question is left to ask.
+ * - `recovery-hold`: every other passkey came from a setup link too recently.
+ * - `expired`: the removed passkey is past its restore time.
+ * - `done`: it was undone already, or there is nothing left to undo.
+ * - `none`: this kind has no undo; Settings has what the owner may want to do.
+ */
+export type ApiPasskeyUndo =
+  | "ready"
+  | "no-other-passkey"
+  | "recovery-hold"
+  | "expired"
+  | "done"
+  | "none";
+
+export interface ApiPasskeyNotice {
+  id: string;
+  kind: ApiPasskeyNoticeKind;
+  /**
+   * Set when one line stands for several: passkeys one device added and
+   * removed again, or devices that signed in with an invite.
+   */
+  count?: number;
+  at: number;
+  /** The device that did it. `current` is the one asking. */
+  device: { id: string; label: string; current: boolean };
+  /** Null for a sign-in. */
+  passkeyName: string | null;
+  /** A one-time setup link was used. */
+  recovery: boolean;
+  undo: ApiPasskeyUndo;
+  /**
+   * Everything Undo takes away, when it is `ready`. The owner sees all of it
+   * first, and the request sends the ids back.
+   */
+  undoes?: {
+    passkeys: Array<{ id: string; name: string }>;
+    devices: Array<{ id: string; label: string; current: boolean }>;
+  };
+}

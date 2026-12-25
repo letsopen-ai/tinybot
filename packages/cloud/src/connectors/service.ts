@@ -171,6 +171,7 @@ export class ConnectorService {
     private readonly env: Env,
     private readonly approvals: {
       getApproval(id: string): ApprovalRecord | null;
+      claimApprovalUse(id: string): boolean;
     },
   ) {}
 
@@ -1402,6 +1403,14 @@ export class ConnectorService {
         ok: false,
         code: "connector_secret_missing",
         error: this.#redact(safeErrorText(error), authSafeFallback()),
+      };
+    }
+    // Signing in took a moment, and the approval may have been closed meanwhile.
+    if (input.approvalId && !this.approvals.claimApprovalUse(input.approvalId)) {
+      return {
+        ok: false,
+        code: "approval_required",
+        error: "The connector approval was closed before it ran.",
       };
     }
     this.store.markConnectorUsed(record.id);

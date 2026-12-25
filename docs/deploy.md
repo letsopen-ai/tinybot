@@ -101,7 +101,10 @@ legacy Cloudflare CLI against this account.
    `HttpOnly`, `SameSite=Strict`). The link works once. The next screen asks for
    a **passkey**, which every approval needs. When passkeys already exist, a new
    setup link lets that one device add one more within 15 minutes, without
-   checking an old one. That is the recovery path.
+   checking an old one. That is the recovery path. Every other signed-in device
+   is told, and for 24 hours the new passkey cannot remove older ones or sign
+   out other devices. If someone else may have a passkey, use
+   `--reset-passkeys` below instead.
 
 ## Add or remove devices
 
@@ -118,7 +121,8 @@ contains a one-time `https://<your-host>/invite#<code>` URL. Device management
 uses the same signed-in cookie:
 
 - `GET /api/auth/devices` lists devices.
-- `POST /api/auth/devices/<id>/revoke` revokes a device.
+- `POST /api/auth/devices/<id>/revoke` revokes a device. Any device but your own
+  needs a passkey check, so this is easiest in **Settings → Sign-in & security**.
 - `POST /api/auth/logout` signs out and revokes the current device.
 
 ## Run it again
@@ -132,6 +136,15 @@ when you mean to change state:
   deploying.
 - `--new-bootstrap` stores a new bootstrap hash after the deploy succeeds and
   prints a new one-time setup link.
+- `--reset-passkeys` takes tinybots back when someone else may have a passkey. It
+  asks you to type `reset passkeys`, then prints a link that works once, for 15
+  minutes. Confirming it removes every passkey, signs out every device, cancels
+  invites and setup links, and signs in that device. It stores one secret,
+  `PASSKEY_RESET_CODE`, and does not build or deploy: Cloudflare makes a new
+  version of the code that is already running with only that secret changed. The
+  running version must already know this command. It cannot be combined with the
+  other flags, except `--host` and `--dry-run`. See
+  [self-hosting.md](self-hosting.md#if-someone-else-may-have-a-passkey).
 - `--rotate-session-key` replaces `SESSION_SIGNING_KEY` and signs every device
   out.
 - `--rotate-connector-key` replaces `CONNECTOR_MASTER_KEY`.

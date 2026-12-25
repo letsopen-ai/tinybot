@@ -5,6 +5,7 @@ import {
   canonicalJson,
   isApprovalWindowMinutes,
   type ApiApprovalDecision,
+  type ApiPasskeyUndo,
   type ApprovalWindowMinutes,
 } from "@tinybots/protocol";
 import { verifyOwnerAssertion, type VerifiedAssertion } from "../auth/assertion";
@@ -20,6 +21,7 @@ import {
   HubError,
   type ApprovalDelegationRecord,
   type ApprovalRecord,
+  type HubErrorCode,
   type HubStore,
   type NewPasskey,
   type PasskeyChallengePurpose,
@@ -67,16 +69,27 @@ async function importApprovalKey(publicKey: unknown): Promise<CryptoKey | null> 
   }
 }
 
+const UNDO_REFUSALS: Record<ApiPasskeyUndo, HubErrorCode | null> = {
+  ready: null,
+  done: "passkey_undo_done",
+  none: "passkey_undo_done",
+  expired: "passkey_undo_expired",
+  "no-other-passkey": "no_other_passkey",
+  "recovery-hold": "passkey_recovery_hold",
+};
+
 /** The change as the owner asked for it. A new passkey is only in the challenge. */
 export type RequestedChange = Exclude<PasskeyChange, { kind: "add" }> | { kind: "add" };
+
+const MAX_UNDO_IDS = 10_000;
 
 /** Checks a change sent by a page. Null means it is not one the Hub knows. */
 export function parsePasskeyChange(value: unknown): RequestedChange | null {
   const raw = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
   const validId = (id: unknown) => typeof id === "string" && id.length > 0 && id.length <= 128;
-  const validIds = (ids: unknown): ids is string[] =>
+  const validIds = (ids: unknown, max = 100): ids is string[] =>
     Array.isArray(ids) &&
-    ids.length <= 100 &&
+    ids.length <= max &&
     ids.every(validId) &&
     new Set(ids).size === ids.length;
   switch (raw.kind) {
@@ -99,6 +112,18 @@ export function parsePasskeyChange(value: unknown): RequestedChange | null {
         targetDeviceId: target as string | null,
       };
     }
+    case "undo":
+      // A thief can add many, and that must not make an undo too big to send.
+      return validId(raw.noticeId) &&
+        validIds(raw.passkeyIds, MAX_UNDO_IDS) &&
+        validIds(raw.deviceIds, MAX_UNDO_IDS)
+        ? {
+            kind: "undo",
+            noticeId: raw.noticeId as string,
+            passkeyIds: [...raw.passkeyIds].sort(),
+            deviceIds: [...raw.deviceIds].sort(),
+          }
+        : null;
     case "sign-out":
       return validIds(raw.deviceIds) && raw.deviceIds.length > 0
         ? { kind: "sign-out", deviceIds: [...raw.deviceIds].sort() }
@@ -126,6 +151,8 @@ export class PasskeyProofService {
     deviceId: string,
     subject: object,
     site: WebAuthnConfig,
+    /** A passkey that may not answer this, so the prompt leaves it out. */
+    exceptPasskeyId: string | null = null,
   ): Promise<RequestOptions> {
     const { challenge } = await generateAuthenticationOptions({ rpID: site.rpID });
     this.store.createPasskeyChallenge({
@@ -140,11 +167,14 @@ export class PasskeyProofService {
       rpId: site.rpID,
       timeout: WEBAUTHN_TIMEOUT_MS,
       userVerification: "required",
-      allowCredentials: this.store.listPasskeys().map((passkey) => ({
-        id: passkey.credentialId,
-        type: "public-key",
-        transports: passkey.transports,
-      })),
+      allowCredentials: this.store
+        .listPasskeys()
+        .filter(({ id }) => id !== exceptPasskeyId)
+        .map((passkey) => ({
+          id: passkey.credentialId,
+          type: "public-key",
+          transports: passkey.transports,
+        })),
     };
   }
 
@@ -351,9 +381,7 @@ export class PasskeyProofService {
   }): Promise<{ added: PasskeyRecord } | { confirm: RequestOptions }> {
     const added = this.store.addPasskeyWithoutCheck(input.deviceId, input.passkey);
     if (added) return { added };
-    if (this.store.getPasskeyByCredentialId(input.passkey.credentialId)) {
-      throw new HubError("passkey_exists", "this passkey is already registered");
-    }
+    this.store.requireNewCredential(input.passkey.credentialId);
     const change: PasskeyChange = { kind: "add", passkey: input.passkey };
     return { confirm: await this.#challenge("passkey-change", input.deviceId, change, input.site) };
   }
@@ -374,6 +402,35 @@ export class PasskeyProofService {
       if (left.length === 0) {
         throw new HubError("last_passkey", "add another passkey before removing the last one");
       }
+    }
+    if (change.kind === "remove" || change.kind === "sign-out") {
+      const [passkeyIds, devices] =
+        change.kind === "remove"
+          ? [change.passkeyIds, [change.targetDeviceId]]
+          : [[], change.deviceIds];
+      const others = devices.some((id) => id !== null && id !== input.deviceId);
+      if (!this.store.canTakeAway(passkeyIds, others)) {
+        throw new HubError(
+          "passkey_recovery_hold",
+          "a passkey from a setup link cannot remove older ones or sign out others for a day",
+        );
+      }
+    }
+    if (change.kind === "undo") {
+      const event = this.store.getPasskeyEvent(change.noticeId);
+      if (!event) {
+        throw new HubError("passkey_notice_not_found", "that notice does not exist");
+      }
+      const refusal = UNDO_REFUSALS[this.store.passkeyUndoState(event, input.deviceId)];
+      if (refusal) throw new HubError(refusal, "this change cannot be undone now");
+      this.store.requireFullUndo(event, change, input.deviceId);
+      return this.#challenge(
+        "passkey-change",
+        input.deviceId,
+        change,
+        input.site,
+        event.passkeyId,
+      );
     }
     return this.#challenge("passkey-change", input.deviceId, change, input.site);
   }

@@ -1,5 +1,5 @@
 import type { HubDO } from "../hub-do";
-import type { DeviceRecord } from "../hub/store";
+import type { DeviceRecord, DeviceSignInMethod } from "../hub/store";
 import type { Env } from "../env";
 import { randomBase64Url, sha256Hex, signHmac, verifyHmac } from "./crypto";
 
@@ -95,36 +95,23 @@ export function cleanDeviceLabel(value: unknown): string {
   return cleaned || "Device";
 }
 
-export type SignInMethod =
-  | { kind: "setup" }
-  | { kind: "invite" }
-  | { kind: "passkey"; passkeyId: string; counter: number };
-
 /**
  * Creates a normal device row and signed device cookie. Passkey sign-in uses
  * this same path as the setup link and invites. How the device got in decides
  * what it still has to do: only a setup link may add a passkey without one.
+ * Returns null when the Hub does not accept the code, invite or passkey.
  */
 export async function issueDevice(
   env: Env,
   label: string,
-  method: SignInMethod,
+  method: DeviceSignInMethod,
 ): Promise<{ device: DeviceRecord; setCookie: string } | null> {
   const token = newDeviceToken();
-  const tokenHash = await hashDeviceToken(token);
-  const hub = getHub(env);
-  const device = await hub.createDevice({
-    label,
-    tokenHash,
-    signInPasskeyId: method.kind === "passkey" ? method.passkeyId : null,
-    signInPasskeyCounter: method.kind === "passkey" ? method.counter : undefined,
-    passkeyStep: method.kind === "passkey" ? null : method.kind,
-  });
   const setCookie = await createSessionCookie(env, token);
-  if (!setCookie) {
-    return null;
-  }
-  return { device, setCookie };
+  if (!setCookie) throw new Error("SESSION_SIGNING_KEY is not configured");
+  const tokenHash = await hashDeviceToken(token);
+  const signedIn = await getHub(env).signInDevice({ label, tokenHash, method });
+  return signedIn.ok && signedIn.result ? { device: signedIn.result, setCookie } : null;
 }
 
 /**

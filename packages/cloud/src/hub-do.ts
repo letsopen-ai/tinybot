@@ -72,6 +72,7 @@ import { PushService } from "./push/service";
 import { ConnectorService } from "./connectors/service";
 import { ConnectorStore } from "./connectors/store";
 import type {
+  ApiPasskeyNotice,
   ApiPasskeyStep,
   ApiSecretFulfilRequest,
   ApiSecretList,
@@ -304,6 +305,7 @@ export class HubDO extends DurableObject<Env> {
     const connectorStore = new ConnectorStore(ctx.storage.sql, { transactionSync });
     this.connectors = new ConnectorService(connectorStore, env, {
       getApproval: (id) => this.store.getApproval(id),
+      claimApprovalUse: (id) => this.store.claimApprovalUse(id),
     });
     this.secretRequests = new SecretStore(ctx.storage.sql, () => this.now());
     this.secrets = new SecretService({
@@ -359,8 +361,9 @@ export class HubDO extends DurableObject<Env> {
       this.pruneMachineCalls();
       this.restorePendingCalls();
       this.push.resumePending();
+      this.announcePasskeyEvents();
       await this.refreshAlarm();
-      if (oldSoulApprovals.length > 0) ctx.waitUntil(this.closeSoulApprovals(oldSoulApprovals));
+      if (oldSoulApprovals.length > 0) ctx.waitUntil(this.announceClosedApprovals(oldSoulApprovals));
     });
     ctx.setWebSocketAutoResponse(
       new WebSocketRequestResponsePair(AUTO_PING_REQUEST, AUTO_PONG_RESPONSE),
@@ -384,8 +387,8 @@ export class HubDO extends DurableObject<Env> {
     }
   }
 
-  /** Tells open chats that those cards are closed. Reloading shows the same. */
-  private async closeSoulApprovals(
+  /** Tells bots and open chats that those cards are closed. Reloading shows the same. */
+  private async announceClosedApprovals(
     approvals: ReadonlyArray<{ id: string; botId: string }>,
   ): Promise<void> {
     for (const { id, botId } of approvals) {
@@ -1123,7 +1126,9 @@ export class HubDO extends DurableObject<Env> {
   // -------------------------------------------------------------------------
 
   async createDevice(input: Parameters<HubStore["createDevice"]>[0]): Promise<DeviceRecord> {
-    return this.store.createDevice(input);
+    const device = this.store.createDevice(input);
+    this.announcePasskeyEvents();
+    return device;
   }
   async getDevice(deviceId: string): Promise<DeviceRecord | null> {
     return this.store.getDevice(deviceId);
@@ -1133,10 +1138,26 @@ export class HubDO extends DurableObject<Env> {
     return this.store.listDevices();
   }
 
-  async claimBootstrapCode(codeHash: string, at?: number): Promise<boolean> {
-    return this.store.claimBootstrapCode(codeHash, at);
+  /** Uses up the sign-in code and saves the device together. Null when refused. */
+  async signInDevice(
+    input: Parameters<HubStore["signInDevice"]>[0],
+  ): Promise<HubOutcome<DeviceRecord | null>> {
+    const signedIn = await this.outcome(() => this.store.signInDevice(input));
+    this.announcePasskeyEvents();
+    return signedIn;
   }
 
+  /** The deploy-side way back in; see HubStore.resetPasskeys. */
+  async resetPasskeys(
+    input: Parameters<HubStore["resetPasskeys"]>[0],
+  ): Promise<ReturnType<HubStore["resetPasskeys"]>> {
+    const reset = this.store.resetPasskeys(input);
+    if (!reset) return null;
+    // A bot that was about to use one of these hears that it has to ask again.
+    this.ctx.waitUntil(this.announceClosedApprovals(reset.closedApprovals));
+    await this.refreshAlarm();
+    return reset;
+  }
 
   async getDeviceByTokenHash(tokenHash: string): Promise<DeviceRecord | null> {
     return this.store.getDeviceByTokenHash(tokenHash);
@@ -1177,20 +1198,6 @@ export class HubDO extends DurableObject<Env> {
   }
 
   /** Null on missing, used or expired invite; avoids throwing across RPC. */
-  async redeemDeviceInvite(
-    codeHash: string,
-    at?: number,
-  ): Promise<DeviceInviteRecord | null> {
-    try {
-      return this.store.consumeDeviceInvite(codeHash, at);
-    } catch (error) {
-      if (error instanceof HubError) {
-        return null;
-      }
-      throw error;
-    }
-  }
-
   // -------------------------------------------------------------------------
   // Passkeys and WebAuthn challenges
   // -------------------------------------------------------------------------
@@ -1221,7 +1228,9 @@ export class HubDO extends DurableObject<Env> {
 
   /** Saves the passkey, or returns the check an existing passkey must pass. */
   async addPasskey(input: Parameters<PasskeyProofService["addPasskey"]>[0]) {
-    return this.outcome(() => this.proofs.addPasskey(input));
+    const added = await this.outcome(() => this.proofs.addPasskey(input));
+    this.announcePasskeyEvents();
+    return added;
   }
 
   async beginPasskeyChange(input: Parameters<PasskeyProofService["beginChange"]>[0]) {
@@ -1232,7 +1241,44 @@ export class HubDO extends DurableObject<Env> {
   async applyPasskeyChange(
     input: Parameters<PasskeyProofService["applyChange"]>[0],
   ): Promise<HubOutcome<PasskeyChangeResult>> {
-    return this.outcome(() => this.proofs.applyChange(input));
+    const applied = await this.outcome(() => this.proofs.applyChange(input));
+    if (applied.ok) {
+      for (const deviceId of applied.result.signedOut) {
+        await this.closeAppEventStreamsForDevice(deviceId);
+      }
+      // Undoing a sign-in records nothing new, but its notice changed.
+      const told = this.announcePasskeyEvents();
+      if (!told && input.change.kind === "undo") this.broadcastPasskeysChanged();
+    }
+    return applied;
+  }
+
+  /**
+   * Tells every device about new passkey events: open ones through the app
+   * socket, the rest by push and on their next open. The store marks what was
+   * told, so a restart in between loses nothing.
+   */
+  private announcePasskeyEvents(): boolean {
+    const events = this.store.takeUnannouncedPasskeyEvents();
+    if (events.length === 0) return false;
+    this.broadcastPasskeysChanged();
+    this.push.schedulePasskeyEvents(events);
+    return true;
+  }
+
+  private broadcastPasskeysChanged(): void {
+    this.broadcastAppEvent({ type: "passkeys.changed", at: this.now() });
+  }
+
+  async listPasskeyNotices(deviceId: string): Promise<ApiPasskeyNotice[]> {
+    return this.store.listPasskeyNotices(deviceId);
+  }
+
+  async dismissPasskeyNotice(noticeId: string, deviceId: string): Promise<HubOutcome<null>> {
+    return this.outcome(() => {
+      this.store.dismissPasskeyNotice(noticeId, deviceId);
+      return null;
+    });
   }
 
   async beginApprovalDelegation(input: Parameters<PasskeyProofService["beginDelegation"]>[0]) {

@@ -142,11 +142,28 @@ Open **Settings → Sign-in & security**.
 - **Remove a device:** this needs your passkey. tinybots asks whether to remove
   the passkeys it added too. **Remove device only** leaves them able to sign in
   and approve, so choose **Remove device and passkeys** for a lost device. It
-  also says when a passkey may be on devices that never signed in here.
+  also says when a passkey may be on devices that never signed in here. Signing
+  out the device you are holding needs no passkey.
 
 A device you invite asks you to check a passkey you already have, for example
 from your passkey manager or by scanning the QR code with your phone. After that
 you can add one on that device too.
+
+### When a passkey changes
+
+Every signed-in device tells you when a passkey is added, removed or restored,
+and when someone signs in with a setup link or an invite. A device that was off shows it the
+next time you open tinybots. With notifications on, you get one of those too.
+
+- **Undo** reverses it, after a check with a different passkey than the one in
+  the notice. Undoing an added passkey also removes every passkey it let in, and
+  signs out the devices behind them. You see the full list first. The passkey you
+  use to confirm stays. A removed passkey can come back for seven days.
+- **Check devices and passkeys** opens the list, for a device you do not know.
+- **Sign out this Mac** signs out only the device you are holding.
+- **Dismiss** hides the notice on this device.
+
+If Undo has no other passkey to ask, [reset your passkeys](#if-someone-else-may-have-a-passkey).
 
 ### If you lose every passkey
 
@@ -161,12 +178,42 @@ pnpm run deploy -- --new-bootstrap
 That prints a fresh one-time setup link. Open it on the device you want to use
 and click **Add passkey**. The link works once, and gives only that device 15
 minutes to add one passkey without checking an old one. If the time runs out,
-print another link. Your old passkeys stay in the list. Remove the ones you
-lost under **Settings → Sign-in & security**.
+print another link. Your other devices are told about it.
+
+Your old passkeys stay in the list. For the first 24 hours the new passkey
+cannot remove them or sign out other devices, so a stolen link cannot lock you
+out. After that, remove the ones you lost under **Settings → Sign-in &
+security**. If you cannot wait, or are not sure who has them, reset instead.
 
 Treat the setup link like a master key: whoever opens it first can add a passkey
 and approve things. Someone who can deploy to your Cloudflare account can make
 one.
+
+### If someone else may have a passkey
+
+You see a passkey you do not know, or someone used a setup link before you. On
+the computer you deploy from, run:
+
+```sh
+pnpm run deploy -- --reset-passkeys
+```
+
+1. Type `reset passkeys` when it asks.
+2. Open the link it prints within 15 minutes, on the device you want to use. The
+   page says what will happen. Nothing changes until you press **Reset passkeys
+   and sign in here**.
+3. Add your new passkey. Then invite your other devices again.
+
+If the page says the link was not accepted, wait a few seconds and reload. A new
+link can take a moment to work.
+
+This removes every passkey, signs out every device and cancels open invites,
+setup links, computer pairing codes and unfinished sign-ins. Anything you allowed
+that did not run yet is cancelled too, and the bot asks again. Your bots, chats, settings, memories and computers stay, so also
+look through **Computers** and your connectors for anything you did not add.
+
+The command does not change the version you are running. It needs a version that
+knows this command; if yours is older, it says so and changes nothing.
 
 ### Changing the domain
 
@@ -642,6 +689,8 @@ named in the message first.
 
 - **That setup code is invalid or already used.** The setup link is one-time.
   Run `pnpm run deploy -- --new-bootstrap` to print a fresh one-time link.
+- **This link was used or is more than 15 minutes old.** Run
+  `pnpm run deploy -- --reset-passkeys` again.
 - **That invite is invalid, expired or already used.** Invites last 10 minutes
   and work once. Create a new one in **Settings → Devices → Create invite
   link**.
@@ -657,6 +706,11 @@ named in the message first.
 - **This changed while you were looking.** The action is not the one you were
   shown any more. Read the card again before you answer.
 - **That’s your only passkey.** Add another one first, then remove this one.
+- **A passkey from a setup link can’t remove older ones or sign out other devices
+  on its first day.** Use an older passkey, or wait. If the older ones are not
+  yours, [reset your passkeys](#if-someone-else-may-have-a-passkey).
+- **That passkey was removed less than 7 days ago.** Bring it back with **Undo**
+  in the notice, or add a different one.
 - **Passkeys don’t work on this address.** Open tinybots on your own domain.
 - **That passkey didn’t work.** Try again. If it still fails, the passkey may
   have been removed or the domain may have changed. Use the setup or invite

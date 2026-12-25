@@ -829,11 +829,11 @@ describe("passkey registration and sign-in", () => {
       consumeWebAuthnChallenge: (input: never) => realHub.consumeWebAuthnChallenge(input),
       getPasskeyByCredentialId: (credentialId: string) =>
         realHub.getPasskeyByCredentialId(credentialId),
-      createDevice: async (input: never) => {
+      signInDevice: async (input: never) => {
         await runInDurableObject(realHub, (_hub, state) => {
           state.storage.sql.exec("DELETE FROM passkeys WHERE id = ?", passkey.id);
         });
-        return realHub.createDevice(input);
+        return realHub.signInDevice(input);
       },
     };
     const racingEnv = {

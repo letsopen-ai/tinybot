@@ -348,6 +348,7 @@ export const API_APP_EVENT_TYPES = [
   "machines.changed",
   "bot.created",
   "bot.deleted",
+  "passkeys.changed",
   "inbox.changed",
 ] as const;
 export type ApiAppEventType = (typeof API_APP_EVENT_TYPES)[number];
@@ -379,7 +380,9 @@ export type ApiAppEvent =
     }
   | { type: "machines.changed"; at: number }
   | { type: "bot.created"; at: number; bot: ApiBot }
-  | { type: "bot.deleted"; at: number; botId: string };
+  | { type: "bot.deleted"; at: number; botId: string }
+  /** A passkey changed somewhere. Read the notices for this device again. */
+  | { type: "passkeys.changed"; at: number };
 
 /**
  * Static heartbeat frames for the event stream. The literal request matches

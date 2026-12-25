@@ -17,6 +17,7 @@ import type {
   ApiApprovalDelegation,
   ApiApprovalDevice,
   ApiApprovalProof,
+  ApiPasskeyNotice,
   ApiPasskeyStep,
   ApprovalWindowMinutes,
   ApiApprovalDecision,
@@ -84,13 +85,23 @@ export type LivePasskeyChange =
   | { kind: "check" }
   | { kind: "approval-window"; minutes: ApprovalWindowMinutes }
   | { kind: "remove"; passkeyIds: string[]; targetDeviceId: string | null }
-  | { kind: "sign-out"; deviceIds: string[] };
+  | { kind: "sign-out"; deviceIds: string[] }
+  | { kind: "undo"; noticeId: string; passkeyIds: string[]; deviceIds: string[] };
+
+export interface LivePasskeyChangeResult {
+  device: ApiApprovalDevice;
+  passkey?: LivePasskey;
+  /** This change signed out the device that asked for it. */
+  signedOut?: boolean;
+}
 
 export interface LivePasskeyList {
   passkeys: LivePasskey[];
   /** What this device must do before the app opens, if anything. */
   step?: ApiPasskeyStep | null;
   device?: ApiApprovalDevice | null;
+  /** Passkey changes this device has not dismissed yet, newest first. */
+  notices?: ApiPasskeyNotice[];
 }
 
 export interface LiveDevice {
@@ -115,6 +126,7 @@ export interface LivePasskey {
   deviceId?: string;
   usedBy?: LivePasskeyUse[];
   unknownUse?: boolean;
+  holdUntil?: number | null;
 }
 
 export interface LivePasskeyChoice {
@@ -264,7 +276,8 @@ export interface LiveTransport {
   applyPasskeyChange(
     change: LivePasskeyChange,
     response: AuthenticationResponseJSON,
-  ): Promise<{ device: ApiApprovalDevice; passkey?: LivePasskey }>;
+  ): Promise<LivePasskeyChangeResult>;
+  dismissPasskeyNotice(noticeId: string): Promise<{ dismissed: true }>;
   deletePasskey(
     passkeyId: string,
     knownUsedBy: string[] | undefined,
@@ -769,10 +782,16 @@ export class LiveClient implements LiveTransport {
   applyPasskeyChange(
     change: LivePasskeyChange,
     response: AuthenticationResponseJSON,
-  ): Promise<{ device: ApiApprovalDevice; passkey?: LivePasskey }> {
+  ): Promise<LivePasskeyChangeResult> {
     return this.request("/api/auth/passkey-changes", {
       method: "POST",
       body: this.jsonBody({ change, response }),
+    });
+  }
+
+  dismissPasskeyNotice(noticeId: string): Promise<{ dismissed: true }> {
+    return this.request(`/api/auth/passkey-notices/${encodeURIComponent(noticeId)}/dismiss`, {
+      method: "POST",
     });
   }
 

@@ -277,6 +277,9 @@ function approvalErrorMessage(
   if (closedReason === "before-passkeys") {
     return `The owner allowed connector tool '${toolName}' before an update that made every allow need their passkey, so that answer no longer counts. The tool was not run. Tell the owner, then call the tool again to ask again.`;
   }
+  if (closedReason === "passkey-reset") {
+    return `The owner reset their passkeys before connector tool '${toolName}' ran, so that answer no longer counts. The tool was not run. Tell the owner, then call the tool again to ask again.`;
+  }
   if (status === "denied") {
     return `The owner denied permission to run connector tool '${toolName}'. The tool was not run.`;
   }
@@ -1046,6 +1049,15 @@ export class ConnectorRuntime {
       await this.#cancelApprovalIfPending(existingApprovalId);
       this.#forgetParkedApproval(existingApprovalId);
       this.deps.clearParkedTool(run.id, api.callId);
+      // "Always allow" comes through here too. The call still belongs to that
+      // answer: a reset may have closed it, and running it must mark it used.
+      const answered = await this.hub.getApproval(existingApprovalId).catch(() => null);
+      if (answered?.closedReason) {
+        return fail(
+          approvalErrorMessage(spec.catalogName, answered.status, answered.closedReason),
+        );
+      }
+      if (answered?.status === "approved") approvalId = answered.id;
     }
 
     const control = this.#controlFor(run.id);

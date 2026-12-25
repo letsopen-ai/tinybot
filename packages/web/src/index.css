@@ -2871,6 +2871,59 @@ body {
   font-size: 13px;
   overflow-wrap: anywhere;
 }
+.passkeyNotices {
+  flex: none;
+  padding: 12px var(--pad) 0;
+}
+.passkeyNotice {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 14px 16px;
+  border: 1.5px solid var(--ink);
+  border-radius: 19px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.passkeyNotice p {
+  margin: 4px 0 0;
+}
+.passkeyNoticeText b {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.passkeyNoticeText small {
+  margin-left: auto;
+  color: var(--secondary);
+}
+.passkeyNoticeText p:not(:first-of-type) {
+  color: var(--secondary);
+}
+.passkeyNoticeText ul {
+  margin: 4px 0 0;
+  padding-left: 20px;
+  max-height: 140px;
+  overflow-y: auto;
+}
+.resetPasskeysHelp code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--frost);
+  color: var(--ink);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.passkeyNoticeActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .passkeyConfirm {
   display: flex;
   flex-direction: column;
@@ -2926,6 +2979,9 @@ body {
   background: var(--ink);
 }
 @media (max-width: 800px) {
+  .passkeyNoticeActions .pill {
+    padding-inline: 12px;
+  }
   .passkeyStepBody h1 {
     font-size: 38px;
     letter-spacing: -1.6px;

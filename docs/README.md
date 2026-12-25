@@ -51,7 +51,7 @@ After trying the Mac app, the owner chose [simple deny-list local permissions fo
 
 ### Passkey-verified approvals (25 December 2026)
 
-Every approval needs a passkey, checked by the Hub: each time, or once per 5 or 15 minutes on that device. Every change to passkeys needs a fresh check too. [The decision record](decisions/passkey-approvals.md) has the protocol, the threat model and its limits.
+Every approval needs a passkey, checked by the Hub: each time, or once per 5 or 15 minutes on that device. Every change to passkeys needs a fresh check too, shows on every signed-in device and can be undone. [The decision record](decisions/passkey-approvals.md) has the protocol, the threat model and its limits.
 
 ### Other decisions in the addendum
 

@@ -78,6 +78,7 @@ describe("every passkey route refuses without a fresh check", () => {
     { kind: "approval-window", minutes: 0 },
     { kind: "approval-window", minutes: 15 },
     { kind: "remove", passkeyIds: ["pk_x"], targetDeviceId: null },
+    { kind: "undo", noticeId: "pke_x", passkeyIds: [], deviceIds: [] },
     { kind: "remove", passkeyIds: [], targetDeviceId: "dev_x" },
     { kind: "sign-out", deviceIds: ["dev_x"] },
   ];
