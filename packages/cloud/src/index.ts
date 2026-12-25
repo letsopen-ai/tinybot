@@ -10,6 +10,7 @@ import {
   jsonError,
   withSecurityHeaders,
 } from "./http/security";
+import { isArtifactFramePath } from "./http/artifact-frame";
 import { renderSetupPage } from "./http/setup-page";
 import { handleMachineApi, handleMachinePublic } from "./machines";
 import { handleOAuthPublic } from "./connectors/oauth";
@@ -153,7 +154,9 @@ const worker: ExportedHandler<Env> = {
       const response = await handleApi(request, env, ctx, {
         deviceId: authenticated.device.id,
       });
-      return withSecurityHeaders(response);
+      return withSecurityHeaders(response, {
+        artifactFrame: response.ok && isArtifactFramePath(url.pathname),
+      });
     }
 
     return withSecurityHeaders(await serveWebAsset(request, env));

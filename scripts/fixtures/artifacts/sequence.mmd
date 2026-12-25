@@ -1,0 +1,10 @@
+%% title: Pairing a computer
+sequenceDiagram
+  participant P as Phone
+  participant H as Hub
+  participant C as Computer
+  C->>H: Request a pairing code
+  H-->>C: Short code
+  P->>H: Enter the code
+  H->>C: Paired
+  C-->>P: Ready to help

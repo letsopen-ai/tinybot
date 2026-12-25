@@ -144,8 +144,9 @@ export async function launchChrome({
     });
   }
 
-  async function newPage({ width: w = width, height: h = height, mobile = false } = {}) {
-    const { targetId } = await send("Target.createTarget", { url: "about:blank" });
+  async function newPage({ width: w = width, height: h = height, mobile = false, newWindow = false } = {}) {
+    // A background tab does not paint; its own window does.
+    const { targetId } = await send("Target.createTarget", { url: "about:blank", newWindow });
     const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
     await send("Page.enable", {}, sessionId);
     await send("Runtime.enable", {}, sessionId);

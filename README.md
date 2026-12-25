@@ -4,7 +4,7 @@ Your bots. Your machines.
 
 ![Five shaggy-plush tinybots characters lined up in obsidian black, emerald green, apricot orange, citron lime and honey gold](docs/assets/family-5-lineup.webp)
 
-Design documents, the prototype, research reports, and open questions are in [docs/](docs/README.md). The supported interactive reply cards, spec format, tests and model eval are documented in [docs/json-render-cards.md](docs/json-render-cards.md).
+Design documents, the prototype, research reports, and open questions are in [docs/](docs/README.md). The supported interactive reply cards, spec format, tests and model eval are documented in [docs/json-render-cards.md](docs/json-render-cards.md), and sandboxed pages and diagrams in [docs/artifacts.md](docs/artifacts.md).
 
 To set up tinybots in your own Cloudflare account and use it with a Mac, start with [docs/self-hosting.md](docs/self-hosting.md). For upgrading, data export, rollback limits, and pinned versions, see [docs/upgrade.md](docs/upgrade.md). Third-party notices (including license identifiers and texts) are generated with `pnpm run notices` and checked with `pnpm run notices:check`; texts for packages that ship none are committed under [`third-party-licenses/`](third-party-licenses/README.md).
 

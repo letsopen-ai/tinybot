@@ -78,6 +78,7 @@ Recommendations not adopted by the addendum or the [Phase 0 decisions](decisions
 ```text
 docs/
   README.md                          this index
+  artifacts.md                       sandboxed HTML pages and diagrams in replies
   self-hosting.md                    complete self-host path from Cloudflare to a Mac
   deploy.md                          self-host deploy and device sign-in guide
   upgrade.md                         upgrade, export and rollback guide, pinned versions

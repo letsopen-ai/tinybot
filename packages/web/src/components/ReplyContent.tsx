@@ -1,6 +1,7 @@
 import { Component, type ReactNode, useMemo, useState } from "react";
 import { JSONUIProvider, Renderer } from "@json-render/react";
 import { INTERACTIVE_FALLBACK_TEXT, type ReplyBlock } from "@tinybots/protocol";
+import { ArtifactViewer, type ArtifactHost } from "@/components/ArtifactViewer";
 import { Markdown } from "@/components/Markdown";
 import {
   REPLY_ACTION,
@@ -15,7 +16,7 @@ export interface ReplyContentProps {
   /** Markdown prose shown with the card, or alone with a fallback. */
   prose: string;
   /** Raw spec text kept when a ```spec block could not be rendered. */
-  fallback?: { raw?: string; reason?: string };
+  fallback?: { raw?: string; reason?: string; source?: "artifact" };
   /** Receives a validated REPLY_ACTION message to send as the user. */
   onReplyAction?: (message: string) => void;
   /** Live path: receives the stored element id and its validated message. */
@@ -50,11 +51,14 @@ function ReplyFallback({
   prose,
   raw,
   reason,
+  source,
   inReply,
 }: {
   prose: string;
   raw?: string;
   reason?: string;
+  /** Set when an interactive page or diagram failed, not a card. */
+  source?: "artifact";
   /** True when other blocks of the same reply carry the content. */
   inReply?: boolean;
 }) {
@@ -67,7 +71,9 @@ function ReplyFallback({
     <div className="replyFallback">
       {customProse ? <Markdown text={trimmed} /> : null}
       <p className="replyFallbackTitle" role="status">
-        {(trimmed.length === 0 && !inReply) || defaultProse
+        {source === "artifact"
+          ? "Couldn't show this artifact."
+          : (trimmed.length === 0 && !inReply) || defaultProse
           ? "Interactive view unavailable — couldn't draw this card."
           : "Couldn't draw this card."}
       </p>
@@ -80,7 +86,7 @@ function ReplyFallback({
             aria-expanded={showRaw}
             onClick={() => setShowRaw((value) => !value)}
           >
-            {showRaw ? "Hide raw JSON" : "Show raw JSON"}
+            {showRaw ? "Hide" : "Show"} {source === "artifact" ? "source" : "raw JSON"}
           </button>
           {showRaw ? <pre className="replyFallbackJson">{raw}</pre> : null}
         </div>
@@ -113,6 +119,7 @@ export function ReplyContent({
       prose={prose}
       {...(inReply ? { inReply } : {})}
       raw={fallback?.raw ?? rawFromPayload}
+      source={fallback?.source}
       reason={fallback?.reason ?? (validation && !validation.ok ? validation.reason : undefined)}
     />
   );
@@ -188,16 +195,26 @@ function isBlock(value: unknown): value is ReplyBlock {
   if (typeof block.id !== "string") return false;
   if (block.type === "text") return typeof block.markdown === "string";
   if (block.type === "ui") return typeof block.spec === "object" && block.spec !== null;
+  if (block.type === "artifact") {
+    return (
+      typeof block.artifactId === "string" &&
+      typeof block.title === "string" &&
+      (block.kind === "html" || block.kind === "mermaid")
+    );
+  }
   return block.type === "broken" && typeof block.raw === "string" && typeof block.reason === "string";
 }
 
-/** The ordered prose and cards of one reply. Each card fails on its own. */
+/** The ordered prose, cards and artifacts of one reply. Each fails on its own. */
 export function ReplyBlocks({
   blocks,
+  artifactHost,
   onReplyAction,
   onReplyClick,
 }: {
   blocks: readonly unknown[];
+  /** The bot these artifacts belong to. Without it only their titles show. */
+  artifactHost?: ArtifactHost;
   onReplyAction?: (message: string) => void;
   /** Live path: receives the stored block and element ids. */
   onReplyClick?: (blockId: string, elementId: string, message: string) => void;
@@ -206,6 +223,13 @@ export function ReplyBlocks({
     <div className="replyBlocks">
       {blocks.filter(isBlock).map((block) => {
         if (block.type === "text") return <Markdown key={block.id} text={block.markdown} />;
+        if (block.type === "artifact") {
+          return artifactHost ? (
+            <ArtifactViewer key={block.id} block={block} host={artifactHost} />
+          ) : (
+            <p key={block.id}>{block.title}</p>
+          );
+        }
         return (
           <ReplyContent
             key={block.id}
@@ -213,7 +237,7 @@ export function ReplyBlocks({
             prose=""
             {...(block.type === "ui"
               ? { payload: block.spec }
-              : { fallback: { raw: block.raw, reason: block.reason } })}
+              : { fallback: { raw: block.raw, reason: block.reason, source: block.source } })}
             {...(onReplyAction ? { onReplyAction } : {})}
             {...(onReplyClick
               ? {

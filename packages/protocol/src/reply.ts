@@ -6,6 +6,12 @@ import {
   type UIElement,
 } from "@json-render/core";
 import { z } from "zod";
+import {
+  artifactFenceKind,
+  parseArtifactFence,
+  type ArtifactKind,
+  type ReplyArtifact,
+} from "./artifact";
 import { mcpSetupProviderSchema } from "./mcp-setup";
 
 /**
@@ -731,20 +737,33 @@ export const INTERACTIVE_FALLBACK_TEXT =
 export type ReplyBlock =
   | { id: string; type: "text"; markdown: string }
   | { id: string; type: "ui"; spec: Spec; repaired?: boolean }
-  | { id: string; type: "broken"; raw: string; reason: string };
+  | {
+      id: string;
+      type: "artifact";
+      /** Key of the separately stored content; the block never carries it. */
+      artifactId: string;
+      title: string;
+      kind: ArtifactKind;
+      height?: number;
+    }
+  /** `source` is set when the block was an artifact, not a card. */
+  | { id: string; type: "broken"; raw: string; reason: string; source?: "artifact" };
 
 export const MAX_REPLY_BLOCKS = 6;
 /** Stored raw text of one block that could not be rendered. */
 export const MAX_BROKEN_RAW_CHARS = 64_000;
 
 export interface ParsedReply {
-  /** True when no ```spec fence had to be rejected. */
+  /** True when no fence had to be rejected. */
   valid: boolean;
+  /** Real ```spec, ```artifact and ```mermaid fences. */
   fenceCount: number;
   errors: string[];
-  /** Prose only, with every ```spec fence removed. */
+  /** Prose only, with every such fence removed. */
   text: string;
   blocks: ReplyBlock[];
+  /** Content of the artifact blocks, to be stored separately. */
+  artifacts: ReplyArtifact[];
   /** The first card that validated. */
   spec?: Spec;
   /** Messages any card in this reply may send. */
@@ -755,7 +774,7 @@ export interface ParsedReply {
   repairNotes?: readonly string[];
 }
 
-/** One real fenced ```spec block found in model reply text. */
+/** One real fenced block found in model reply text. */
 export interface SpecFenceBlock {
   /** Inner text between the opening and closing fence lines (trimmed). */
   text: string;
@@ -765,6 +784,12 @@ export interface SpecFenceBlock {
   start: number;
   /** Offset just after the closing fence line, or the end of the text. */
   end: number;
+}
+
+interface ReplyFence extends SpecFenceBlock {
+  /** Null for a ```spec fence. */
+  artifact: ArtifactKind | null;
+  info: string;
 }
 
 interface LineSlice {
@@ -778,6 +803,8 @@ interface ActiveFence {
   length: number;
   indent: number;
   spec: boolean;
+  artifact: ArtifactKind | null;
+  info: string;
   openStart: number;
   innerLines: string[];
 }
@@ -787,6 +814,9 @@ interface OpeningFence {
   length: number;
   indent: number;
   spec: boolean;
+  /** Set for ```artifact and ```mermaid. */
+  artifact: ArtifactKind | null;
+  info: string;
 }
 
 function lineSlices(text: string): LineSlice[] {
@@ -829,6 +859,8 @@ function openingFence(content: string): OpeningFence | null {
     length: marker.length,
     indent: indent.length,
     spec: char === "`" && rest.trim().toLowerCase() === "spec",
+    artifact: char === "`" ? artifactFenceKind(rest) : null,
+    info: rest,
   };
 }
 
@@ -851,6 +883,42 @@ function stripOpeningIndent(content: string, indent: number): string {
   return content.slice(index);
 }
 
+/** Every real ```spec, ```artifact and ```mermaid fence, in order. */
+function findReplyFences(text: string): ReplyFence[] {
+  const blocks: ReplyFence[] = [];
+  let active: ActiveFence | null = null;
+  const push = (fence: ActiveFence, closed: boolean, end: number): void => {
+    if (!fence.spec && !fence.artifact) return;
+    blocks.push({
+      text: fence.innerLines.join("\n").trim(),
+      closed,
+      start: fence.openStart,
+      end,
+      artifact: fence.artifact,
+      info: fence.info,
+    });
+  };
+
+  for (const line of lineSlices(text)) {
+    if (active) {
+      if (closesFence(line.content, active)) {
+        push(active, true, line.end);
+        active = null;
+        continue;
+      }
+      if (active.spec || active.artifact) {
+        active.innerLines.push(stripOpeningIndent(line.content, active.indent));
+      }
+      continue;
+    }
+    const open = openingFence(line.content);
+    if (!open) continue;
+    active = { ...open, openStart: line.start, innerLines: [] };
+  }
+  if (active) push(active, false, text.length);
+  return blocks;
+}
+
 /**
  * Find every real fenced ```spec block. Inline backticks, prose mentions such
  * as "```spec", fences with any other tag (` ``` `, ` ```json `), fences
@@ -858,45 +926,9 @@ function stripOpeningIndent(content: string, indent: number): string {
  * fences. Every real spec block is reported independently.
  */
 export function findSpecFences(text: string): SpecFenceBlock[] {
-  const blocks: SpecFenceBlock[] = [];
-  let active: ActiveFence | null = null;
-
-  for (const line of lineSlices(text)) {
-    if (active) {
-      if (closesFence(line.content, active)) {
-        if (active.spec) {
-          blocks.push({
-            text: active.innerLines.join("\n").trim(),
-            closed: true,
-            start: active.openStart,
-            end: line.end,
-          });
-        }
-        active = null;
-        continue;
-      }
-      if (active.spec) {
-        active.innerLines.push(stripOpeningIndent(line.content, active.indent));
-      }
-      continue;
-    }
-    const open = openingFence(line.content);
-    if (!open) continue;
-    active = {
-      ...open,
-      openStart: line.start,
-      innerLines: [],
-    };
-  }
-  if (active?.spec) {
-    blocks.push({
-      text: active.innerLines.join("\n").trim(),
-      closed: false,
-      start: active.openStart,
-      end: text.length,
-    });
-  }
-  return blocks;
+  return findReplyFences(text)
+    .filter((fence) => fence.artifact === null)
+    .map(({ text: inner, closed, start, end }) => ({ text: inner, closed, start, end }));
 }
 
 function scanOpenFence(text: string): { char: "`" | "~"; length: number } | null {
@@ -912,16 +944,19 @@ function scanOpenFence(text: string): { char: "`" | "~"; length: number } | null
   return active;
 }
 
+const HIDDEN_FENCE_TAGS = ["spec", "artifact", "mermaid"];
+
 function partialSpecFenceStart(text: string): number | null {
   let end = text.length;
   if (end > 0 && text[end - 1] === "\n") end -= 1;
   if (end > 0 && text[end - 1] === "\r") end -= 1;
   const lineStart = text.lastIndexOf("\n", Math.max(0, end - 1)) + 1;
   const line = text.slice(lineStart, end);
-  // Only a line that could grow into an opening ```spec fence is held. A
-  // candidate line that would close an already-open non-spec code block is
+  // Only a line that could grow into an opening fence we hide is held. A
+  // candidate line that would close an already-open other code block is
   // never held back.
-  if (!/^[ \t]*`{1,}(?:s(?:p(?:e(?:c)?)?)?)?[ \t]*$/i.test(line)) {
+  const tag = /^[ \t]*`+([a-z]*)[ \t]*$/i.exec(line)?.[1]?.toLowerCase();
+  if (tag === undefined || !HIDDEN_FENCE_TAGS.some((hidden) => hidden.startsWith(tag))) {
     return null;
   }
   if (scanOpenFence(text.slice(0, lineStart)) !== null) return null;
@@ -973,27 +1008,42 @@ export function extractStreamingSpec(text: string): StreamingSpec | null {
   return { text: blocks.join("\n").slice(0, MAX_STREAM_SPEC_CHARS), done };
 }
 
+/** What the live stream shows where an artifact is being written. */
+export const ARTIFACT_STREAM_NOTES: Record<ArtifactKind, string> = {
+  html: "*Making something interactive…*",
+  mermaid: "*Drawing a diagram…*",
+};
+
 /**
- * Remove real ```spec fences from model reply text, leaving ordinary prose
- * (including other code fences and inline backticks) untouched. With
- * `holdPartialFence`, hold back only a trailing partial possible opening
- * ```spec line while a reply is still streaming.
+ * Remove real ```spec, ```artifact and ```mermaid fences from model reply text,
+ * leaving ordinary prose (including other code fences and inline backticks)
+ * untouched. With `holdPartialFence`, hold back only a trailing partial
+ * possible opening line while a reply is still streaming. `artifactNotes`
+ * leaves a fixed line where each artifact is, so a long one is not silence.
  */
 export function stripSpecFences(
   text: string,
-  options: { holdPartialFence?: boolean } = {},
+  options: { holdPartialFence?: boolean; artifactNotes?: boolean } = {},
 ): string {
-  const blocks = findSpecFences(text);
+  const blocks = findReplyFences(text);
   let prose = text;
+  if (options.holdPartialFence) {
+    // Fences are cut from the end, so an earlier offset stays valid.
+    const last = blocks.at(-1);
+    const partialStart = !last || last.closed ? partialSpecFenceStart(prose) : null;
+    if (partialStart !== null) prose = prose.slice(0, partialStart);
+  }
   for (let index = blocks.length - 1; index >= 0; index -= 1) {
     const block = blocks[index]!;
+    // An opening line without its newline could still turn into another tag.
+    const settled = block.closed || text.slice(block.start).includes("\n");
+    const note =
+      options.artifactNotes && block.artifact && settled
+        ? `\n${ARTIFACT_STREAM_NOTES[block.artifact]}\n`
+        : "";
     // Keep a paragraph break where the block used to be so prose before and
     // after the card stays visually separated.
-    prose = `${prose.slice(0, block.start)}\n${prose.slice(block.end)}`;
-  }
-  if (options.holdPartialFence) {
-    const partialStart = partialSpecFenceStart(prose);
-    if (partialStart !== null) prose = prose.slice(0, partialStart);
+    prose = `${prose.slice(0, block.start)}\n${note}${prose.slice(block.end)}`;
   }
   return prose.replace(/\r\n?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
@@ -1323,7 +1373,9 @@ export function replyBlocksToText(blocks: readonly ReplyBlock[]): string {
         ? block.markdown
         : block.type === "ui"
           ? replySpecToText(block.spec)
-          : "",
+          : block.type === "artifact"
+            ? `[${block.kind === "mermaid" ? "Diagram" : "Interactive"}: ${block.title}]`
+            : "",
     )
     .filter((part) => part.length > 0)
     .join("\n\n");
@@ -1332,10 +1384,23 @@ export function replyBlocksToText(blocks: readonly ReplyBlock[]): string {
 type NewBlock =
   | { type: "text"; markdown: string }
   | { type: "ui"; spec: Spec; repaired?: boolean }
-  | { type: "broken"; raw: string; reason: string };
+  | { type: "artifact"; artifactId: string; title: string; kind: ArtifactKind; height?: number }
+  | { type: "broken"; raw: string; reason: string; source?: "artifact" };
+
+/** An artifact past the block cap stays readable as an ordinary code block. */
+function artifactAsCode(
+  block: { artifactId: string; title: string; kind: ArtifactKind },
+  artifacts: readonly ReplyArtifact[],
+): string {
+  const content = artifacts.find((artifact) => artifact.id === block.artifactId)?.content ?? "";
+  // Longer than any backtick run inside, so the content cannot close the block.
+  const longest = Math.max(2, ...[...content.matchAll(/`+/g)].map((run) => run[0].length));
+  const fence = "`".repeat(longest + 1);
+  return `${block.title}:\n\n${fence}${block.kind}\n${content}\n${fence}`;
+}
 
 /** Past the block cap, the rest of the reply is kept as one plain text block. */
-function capBlocks(blocks: NewBlock[]): ReplyBlock[] {
+function capBlocks(blocks: NewBlock[], artifacts: readonly ReplyArtifact[]): ReplyBlock[] {
   let capped = blocks;
   if (blocks.length > MAX_REPLY_BLOCKS) {
     const rest = blocks
@@ -1345,7 +1410,9 @@ function capBlocks(blocks: NewBlock[]): ReplyBlock[] {
           ? block.markdown
           : block.type === "ui"
             ? replySpecToText(block.spec)
-            : "(A card couldn't be shown.)",
+            : block.type === "artifact"
+              ? artifactAsCode(block, artifacts)
+              : "(A card couldn't be shown.)",
       )
       .join("\n\n");
     capped = [...blocks.slice(0, MAX_REPLY_BLOCKS - 1), { type: "text", markdown: rest }];
@@ -1354,12 +1421,15 @@ function capBlocks(blocks: NewBlock[]): ReplyBlock[] {
 }
 
 /**
- * Split a model reply into ordered blocks. Every real ```spec fence is parsed
+ * Split a model reply into ordered blocks. Every real fence is parsed
  * on its own, so a bad one never takes another card or the prose with it. Pass
  * one string per assistant turn: a fence left open in one turn then cannot
  * swallow the next.
  */
-export function parseReplyText(reply: string | readonly string[]): ParsedReply {
+export function parseReplyText(
+  reply: string | readonly string[],
+  options: { newArtifactId?: () => string } = {},
+): ParsedReply {
   const parts = typeof reply === "string" ? [reply] : reply;
   const total = parts.reduce((sum, part) => sum + part.length, 0);
   if (total > MAX_PATCH_TOTAL_CHARS) {
@@ -1370,6 +1440,7 @@ export function parseReplyText(reply: string | readonly string[]): ParsedReply {
       errors: [`spec patch text too large (max ${MAX_PATCH_TOTAL_CHARS} characters)`],
       text,
       blocks: [{ id: "b1", type: "text", markdown: text }],
+      artifacts: [],
     };
   }
 
@@ -1379,6 +1450,7 @@ export function parseReplyText(reply: string | readonly string[]): ParsedReply {
   const errors: string[] = [];
   const repairNotes: string[] = [];
   const allowedMessages = new Set<string>();
+  const artifacts: ReplyArtifact[] = [];
   let spec: Spec | undefined;
   let repaired = false;
   let fenceCount = 0;
@@ -1394,10 +1466,34 @@ export function parseReplyText(reply: string | readonly string[]): ParsedReply {
 
   for (const part of parts) {
     let cursor = 0;
-    for (const fence of findSpecFences(part)) {
+    for (const fence of findReplyFences(part)) {
       addProse(part.slice(cursor, fence.start));
       cursor = fence.end;
       fenceCount += 1;
+      if (fence.artifact) {
+        const made = parseArtifactFence(fence.info, fence.text);
+        if (!made.ok) {
+          errors.push(made.reason);
+          blocks.push({
+            type: "broken",
+            raw: fence.text.slice(0, MAX_BROKEN_RAW_CHARS),
+            reason: made.reason,
+            source: "artifact",
+          });
+          continue;
+        }
+        const { kind, title, height, content } = made;
+        const id = options.newArtifactId?.() ?? `artifact-${artifacts.length + 1}`;
+        artifacts.push({ id, kind, title, content });
+        blocks.push({
+          type: "artifact",
+          artifactId: id,
+          title,
+          kind,
+          ...(height === undefined ? {} : { height }),
+        });
+        continue;
+      }
       raw.push(fence.text);
       const parsed = parseSpecBlock(fence.text);
       if (!parsed.ok) {
@@ -1418,12 +1514,17 @@ export function parseReplyText(reply: string | readonly string[]): ParsedReply {
     addProse(part.slice(cursor));
   }
 
+  const capped = capBlocks(blocks, artifacts);
+  const kept = new Set(
+    capped.map((block) => (block.type === "artifact" ? block.artifactId : undefined)),
+  );
   return {
     valid: errors.length === 0,
     fenceCount,
     errors,
     text: prose.join("\n\n"),
-    blocks: capBlocks(blocks),
+    blocks: capped,
+    artifacts: artifacts.filter((artifact) => kept.has(artifact.id)),
     ...(spec ? { spec, allowedMessages } : {}),
     ...(raw.length > 0 ? { rawSpec: raw.join("\n\n") } : {}),
     ...(repaired ? { repaired: true, repairNotes } : {}),

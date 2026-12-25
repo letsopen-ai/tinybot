@@ -108,7 +108,8 @@ A reply with at least one fence is stored as ordered `blocks` on the message:
 | --- | --- |
 | `text` | `markdown`: prose between fences, rendered as Markdown |
 | `ui` | `spec`, `repaired?` |
-| `broken` | `raw`, `reason` |
+| `artifact` | `artifactId`, `title`, `kind`, `height?`: see [Sandboxed artifacts](artifacts.md) |
+| `broken` | `raw`, `reason`, `source?` |
 
 - Each assistant turn of a run is split separately, so a fence left open before
   a tool call cannot swallow the text after it.

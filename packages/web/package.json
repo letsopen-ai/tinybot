@@ -16,6 +16,7 @@
     "@simplewebauthn/browser": "14.2.0",
     "@tinybots/protocol": "workspace:*",
     "clsx": "^2.1.1",
+    "mermaid": "13.0.0",
     "react": "^19.3.1",
     "react-aria-components": "^1.23.0",
     "react-dom": "^19.3.1",

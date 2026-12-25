@@ -65,6 +65,8 @@ import { handleConnectorApi } from "../connectors/api";
 import { handleUsageApi } from "../usage/api";
 import { handlePushApi } from "../push/api";
 import { createExportResponse } from "../export";
+import { artifactFrameResponse } from "../http/artifact-frame";
+import type { StoredArtifact } from "../bot/stored-artifacts";
 
 /**
  * The authenticated API surface. The Worker authenticates the device first and
@@ -103,6 +105,7 @@ interface BotRpc {
     viewing: boolean,
   ): Promise<void>;
   getShownImage(botId: string, imageId: string): Promise<ShownImageBytes | null>;
+  getArtifact(botId: string, artifactId: string): Promise<StoredArtifact | null>;
   ensureSession(botId: string, sessionId: string, title: string): Promise<void>;
   getHistory(botId: string, session: SessionRecord): Promise<ApiHistory>;
   renameSession(botId: string, sessionId: string, title: string): Promise<void>;
@@ -993,6 +996,40 @@ export async function handleApi(
           "x-content-type-options": "nosniff",
           // Even if a browser ignores the image type, this document cannot
           // run scripts, forms or plugins.
+          "content-security-policy": "default-src 'none'; sandbox",
+        },
+      });
+    }
+
+    // /api/bots/:botId/artifacts/:artifactId[/source]
+    if (
+      parts[1] === "bots" &&
+      parts[3] === "artifacts" &&
+      (parts.length === 5 || (parts.length === 6 && parts[5] === "source")) &&
+      method === "GET"
+    ) {
+      const botId = parts[2]!;
+      const framed = parts.length === 5;
+      // Opened as a page of its own, an artifact would run without its Run
+      // button and without the app's frame-src around it.
+      const destination = request.headers.get("sec-fetch-dest");
+      if (framed && destination !== null && destination !== "iframe") {
+        return json(errorBody("frame_only", "open this artifact from its chat"), 403);
+      }
+      await getBotOrThrow(hub, botId);
+      const artifact = await botStub(env, botId).getArtifact(botId, parts[4]!);
+      if (!artifact) {
+        return json(errorBody("artifact_not_found", "artifact not found"), 404);
+      }
+      if (framed) {
+        const scheme = url.searchParams.get("scheme") === "dark" ? "dark" : "light";
+        return artifactFrameResponse(artifact, scheme);
+      }
+      return new Response(artifact.content, {
+        headers: {
+          "content-type": "text/plain; charset=utf-8",
+          "cache-control": "private, no-store",
+          "cross-origin-resource-policy": "same-origin",
           "content-security-policy": "default-src 'none'; sandbox",
         },
       });
