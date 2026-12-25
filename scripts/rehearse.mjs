@@ -1433,13 +1433,13 @@ async function main() {
       label: "activity panel for slow command",
     });
     await waitUntil(() => fs.existsSync(slowPidPath), 5000, 50, "slow command pid file");
-    await page.clickByText("Pause", { exact: true });
+    await page.clickByAria("Pause");
     await page.waitFor(
-      "document.body.innerText.includes('Paused') && Array.from(document.querySelectorAll('button')).some((b) => b.innerText.trim() === 'Resume')",
+      "document.body.innerText.includes('Paused') && Array.from(document.querySelectorAll('button')).some((b) => (b.getAttribute('aria-label') ?? b.innerText.trim()) === 'Resume')",
       { label: "paused state" },
     );
     await shot("07-paused");
-    await page.clickByText("Resume", { exact: true });
+    await page.clickByAria("Resume");
     await waitReply("Slow command finished after resume.");
     const pauseResult = lastModelRequest()?.toolResults?.at(-1)?.content ?? "";
     assert(
@@ -1477,7 +1477,7 @@ async function main() {
       }
     }, 5000, 50, "stopped command process ended");
     const resumeVisibleAfterStop = await page.evaluate(
-      "Array.from(document.querySelectorAll('button')).some((b) => b.innerText.trim() === 'Resume')",
+      "Array.from(document.querySelectorAll('button')).some((b) => (b.getAttribute('aria-label') ?? b.innerText.trim()) === 'Resume')",
     );
     assert(!resumeVisibleAfterStop, "Stop cancels the run and clears its controls; no Resume is shown");
     record(
