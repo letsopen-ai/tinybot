@@ -4846,7 +4846,7 @@ export class BotDO extends DurableObject<Env> {
         if (typeof data.text !== "string") continue;
         done = data.done === true;
         exists = !(data.replace === true && !data.text && !done);
-        text = exists ? text + data.text : "";
+        text = exists ? (data.replace === true ? data.text : text + data.text) : "";
       } catch {
         // Ignore a corrupt historical stream row.
       }
