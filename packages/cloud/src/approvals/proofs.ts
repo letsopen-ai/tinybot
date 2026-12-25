@@ -423,7 +423,7 @@ export class PasskeyProofService {
       }
       const refusal = UNDO_REFUSALS[this.store.passkeyUndoState(event, input.deviceId)];
       if (refusal) throw new HubError(refusal, "this change cannot be undone now");
-      this.store.requireFullUndo(event, change);
+      this.store.requireFullUndo(event, change, input.deviceId);
       return this.#challenge(
         "passkey-change",
         input.deviceId,

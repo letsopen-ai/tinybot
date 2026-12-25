@@ -2758,6 +2758,10 @@ export class HubStore {
       this.sql.exec("DELETE FROM device_invites WHERE used_at IS NULL");
       this.sql.exec("DELETE FROM pairing_codes WHERE used_at IS NULL");
       this.sql.exec("DELETE FROM connector_oauth_states");
+      // One that is exchanging its code right now finds a newer generation.
+      this.sql.exec(
+        "UPDATE connectors SET oauth_generation = oauth_generation + 1 WHERE oauth = 1",
+      );
       this.sql.exec(
         `UPDATE chatgpt_device_login
             SET status = 'failed', device_auth_id = '', user_code = '', updated_at = ?,
@@ -2779,7 +2783,7 @@ export class HubStore {
         if (decision !== "always_allow") continue;
         this.sql.exec(
           `UPDATE bot_connector_tools SET policy = 'ask'
-            WHERE connector_id = ? AND bot_id = ? AND tool_name = ?`,
+            WHERE connector_id = ? AND bot_id = ? AND tool_name = ? AND policy = 'allow'`,
           connectorId,
           botId,
           toolName,
@@ -3754,15 +3758,7 @@ export class HubStore {
     if (event.passkeyId !== null) passkeyIds.add(event.passkeyId);
     // Sets visit what is added during the loop, so these follow the chain.
     for (const id of passkeyIds) {
-      const vouched = this.sql
-        .exec<PasskeyEventRow>(
-          `SELECT * FROM passkey_events
-            WHERE kind = 'added' AND vouched_by_passkey_id = ? AND seq > ?`,
-          id,
-          event.seq,
-        )
-        .toArray();
-      for (const row of vouched) {
+      for (const row of this.vouchedSince(id, event.seq)) {
         passkeyIds.add(row.passkey_id!);
         if (row.passkey_id !== keep) deviceIds.add(row.device_id);
       }
@@ -3771,20 +3767,42 @@ export class HubStore {
     for (const device of devices) {
       const { signInPasskeyId } = device;
       if (signInPasskeyId === null || signInPasskeyId === keep) continue;
-      // A passkey that only came back signed its older devices in before that.
-      if (signInPasskeyId === event.passkeyId && event.kind === "restored") continue;
+      // Devices it signed in before it was removed are no part of its return.
+      if (
+        event.kind === "restored" &&
+        signInPasskeyId === event.passkeyId &&
+        device.createdAt < event.createdAt
+      ) {
+        continue;
+      }
       if (passkeyIds.has(signInPasskeyId)) deviceIds.add(device.id);
     }
+    this.addInvited(deviceIds, devices);
+    return {
+      passkeys: this.listPasskeys().filter(({ id }) => passkeyIds.has(id) && id !== keep),
+      devices: devices.filter(({ id }) => deviceIds.has(id)),
+    };
+  }
+
+  private vouchedSince(passkeyId: string, seq: number): PasskeyEventRow[] {
+    return this.sql
+      .exec<PasskeyEventRow>(
+        `SELECT * FROM passkey_events
+          WHERE kind = 'added' AND vouched_by_passkey_id = ? AND seq > ?`,
+        passkeyId,
+        seq,
+      )
+      .toArray();
+  }
+
+  /** Adds everyone these devices invited, directly or through others. */
+  private addInvited(deviceIds: Set<string>, devices: DeviceRecord[]): void {
     const invited = new Map<string, string[]>();
     for (const { id, invitedByDeviceId } of devices) {
       if (invitedByDeviceId === null) continue;
       invited.set(invitedByDeviceId, [...(invited.get(invitedByDeviceId) ?? []), id]);
     }
     for (const id of deviceIds) for (const guest of invited.get(id) ?? []) deviceIds.add(guest);
-    return {
-      passkeys: this.listPasskeys().filter(({ id }) => passkeyIds.has(id) && id !== keep),
-      devices: devices.filter(({ id }) => deviceIds.has(id)),
-    };
   }
 
   /** Names what an undo takes away, for the owner to agree to. */
@@ -3801,13 +3819,38 @@ export class HubStore {
     };
   }
 
-  /** What the owner agrees to must be all there is at that moment. */
-  requireFullUndo(event: PasskeyEventRecord, shown: PasskeyUndoScope): void {
-    const { passkeys, devices } = this.undoReach(event);
-    const active = devices.filter(({ revokedAt }) => revokedAt === null);
-    const all = (ids: string[], records: Array<{ id: string }>) =>
-      sameDeviceIds(ids, records.map(({ id }) => id));
-    if (!all(shown.passkeyIds, passkeys) || !all(shown.deviceIds, active)) {
+  /**
+   * The list the owner saw must still be right. It may miss what hangs from
+   * something on it, because the undo takes that too. Otherwise a thief could
+   * keep inviting devices to hold up the undo.
+   */
+  requireFullUndo(event: PasskeyEventRecord, shown: PasskeyUndoScope, viewerId: string): void {
+    const reach = this.undoReach(event);
+    const passkeyIds = new Set(reach.passkeys.map(({ id }) => id));
+    const deviceIds = new Set(
+      reach.devices.filter(({ revokedAt }) => revokedAt === null).map(({ id }) => id),
+    );
+    const agreedPasskeys = new Set(shown.passkeyIds);
+    const agreedDevices = new Set(shown.deviceIds);
+    const stillThere =
+      shown.passkeyIds.every((id) => passkeyIds.has(id)) &&
+      shown.deviceIds.every((id) => deviceIds.has(id));
+    // Nobody signs out the device in their hands without having read it.
+    const surprise = deviceIds.has(viewerId) && !agreedDevices.has(viewerId);
+
+    for (const id of agreedPasskeys) {
+      for (const row of this.vouchedSince(id, event.seq)) agreedPasskeys.add(row.passkey_id!);
+    }
+    const devices = this.listDevices();
+    for (const { id, signInPasskeyId } of devices) {
+      if (signInPasskeyId !== null && agreedPasskeys.has(signInPasskeyId)) agreedDevices.add(id);
+    }
+    this.addInvited(agreedDevices, devices);
+    const covered =
+      [...passkeyIds].every((id) => agreedPasskeys.has(id)) &&
+      [...deviceIds].every((id) => agreedDevices.has(id));
+
+    if (!stillThere || surprise || !covered) {
       throw new HubError("passkey_undo_changed", "this undo would now take away something else");
     }
   }

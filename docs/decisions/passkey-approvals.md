@@ -142,7 +142,7 @@ Undo is a passkey change of its own, tied to one event.
 | --- | --- |
 | Added | Removes the passkey and every passkey it vouched for since, however far down, ends their approval windows, and signs out the devices that added them or signed in with them |
 | Removed | Restores the same credential and public key, for up to seven days. A device removed with it stays signed out |
-| Restored | Removes it again, with every passkey it vouched for since it came back |
+| Restored | Removes it again, with every passkey it vouched for and every device it signed in since it came back |
 | Setup-link sign-in | Signs out that device |
 
 Signing out a device this way also signs out every device it invited, directly
@@ -150,9 +150,12 @@ or through others, and cancels their unused invites. The Hub records who
 invited whom, and which passkey vouched for which.
 
 - The app first names every passkey that goes and every device that is signed
-  out. The request carries that list, and the Hub refuses it with
-  `passkey_undo_changed` when it is not all there is. Anything the chain adds
-  after the passkey prompt opened goes too.
+  out. The request carries that list. What was added since and hangs from
+  something on it goes too, without a new look: vouched for by a listed passkey,
+  signed in with one, or invited by a listed device. So nobody can hold up an
+  undo by adding more. The Hub answers `passkey_undo_changed` when a listed item
+  is gone, when something else appeared, or when this device would be signed out
+  and the list did not say so.
 - The passkey that confirms an undo always stays, even when it is in the chain,
   and so do the devices only it let in. Passkeys from before the undone one are
   never touched.
@@ -193,7 +196,8 @@ pnpm run deploy -- --reset-passkeys
    computer pairing codes, unfinished connector and ChatGPT sign-ins, and actions
    that were allowed but did not run yet. The card says **Passkeys were reset, so
    it didn’t run**, and the bot is told to ask again. An "Always allow" among
-   them goes back to Ask.
+   them goes back to Ask, unless the tool was turned off since. A connector that
+   was renewing its sign-in at that moment may ask to sign in again.
 
 Bots, chats, settings, memories, connectors and paired computers stay. So do
 approvals that still wait: they need a new passkey anyway.

@@ -332,6 +332,40 @@ describe("the owner wins with a reset link", () => {
     expect((await hub.getApproval(pending.id))!.status).toBe("pending");
   });
 
+  it("does not turn a tool back on that the owner turned off", async () => {
+    const mac = await ownerSession(HOST, "Owner Mac");
+    const hub = rawHub();
+    const { id: botId } = await hub.createBot({ name: "Strict", themeColor: "apricot" });
+    await sql(
+      `INSERT INTO connectors (id, name, url, status, created_at, updated_at)
+       VALUES ('strict', 'Q', 'https://q.example/mcp', 'ready', 1, 1)`,
+    );
+    const by = { deviceId: mac.deviceId, origin: ORIGIN, authenticator: mac.authenticator, counter: 50 };
+    for (const toolName of ["left", "off"]) {
+      const { id } = await hub.createApproval({
+        runId: `run_${toolName}`,
+        botId,
+        toolName,
+        argsSummary: "",
+        kind: "connector",
+        connectorId: "strict",
+        machineId: "strict",
+        argumentsJson: "{}",
+      });
+      expect((await decideWithPasskey(mac.send, by, botId, id, "always_allow")).status).toBe(200);
+    }
+    await sql("UPDATE bot_connector_tools SET policy = 'off' WHERE tool_name = 'off'");
+    expect((await useResetLink(await makeResetLink())).status).toBe(200);
+    expect(
+      await sql(
+        "SELECT tool_name, policy FROM bot_connector_tools WHERE connector_id = 'strict' ORDER BY tool_name",
+      ),
+    ).toEqual([
+      { tool_name: "left", policy: "ask" },
+      { tool_name: "off", policy: "off" },
+    ]);
+  });
+
   it("keeps bots, settings and memories", async () => {
     await ownerSession(HOST, "Owner Mac");
     const hub = rawHub();

@@ -505,22 +505,94 @@ describe("undoing a passkey that let others in", () => {
     expect((await tablet.send("/api/auth/me")).status).toBe(200);
   });
 
-  it("needs a new look when the list grew before the owner agreed", async () => {
-    const { thief, added } = await chain();
-    await thief.session.addPasskey(thief.passkey);
-    const refused = await begin(owner, undoOf(added));
-    expect(refused.status).toBe(409);
-    expect(await errorOf(refused)).toBe("passkey_undo_changed");
-    // Nor can a request hide what it takes away.
-    const fresh = undoOf((await notices(owner)).find(({ id }) => id === added.id)!);
+  const invitedBy = async (label: string, by: string) => {
+    const guest = await ownerSession(HOST, label, null);
+    await sql("UPDATE devices SET invited_by_device_id = ? WHERE id = ?", by, guest.deviceId);
+    return guest;
+  };
+
+  it("cannot be held up by adding more to the chain", async () => {
+    const { thief, helper, added } = await chain();
+    // All of this came after the owner looked, and hangs from what they saw.
+    const guest = await invitedBy("Guest", thief.session.deviceId);
+    const guestOfGuest = await invitedBy("Guest of guest", guest.deviceId);
+    const fourth = await thief.session.addPasskey(helper);
+    const fifth = await thief.session.addPasskey(fourth);
+    const late = await ownerSession(HOST, "Late", fifth);
+    await signedInWith(late, fifth);
+
+    expect((await apply(owner, undoOf(added))).status).toBe(200);
+    for (const { send } of [thief.session, guest, guestOfGuest, late]) {
+      expect((await send("/api/auth/me")).status).toBe(401);
+    }
+    expect(await rawHub().countPasskeys()).toBe(1);
+    expect((await owner.send("/api/auth/me")).status).toBe(200);
+  });
+
+  it("needs a new look when a listed item is gone or something else appeared", async () => {
+    const { thief, helper, tablet, added } = await chain();
+    const other = await owner.addPasskey();
+    const shown = undoOf(added);
+    const otherId = (await idOf(other))!;
     for (const change of [
-      { ...fresh, passkeyIds: fresh.passkeyIds.slice(1) },
-      { ...fresh, deviceIds: [] },
+      { ...shown, passkeyIds: [], deviceIds: [] },
+      // The first passkey and its device hang from nothing else on the list.
+      { ...shown, passkeyIds: shown.passkeyIds.filter((id) => id !== thief.id) },
+      { ...shown, deviceIds: shown.deviceIds.filter((id) => id !== thief.session.deviceId) },
+      { ...shown, passkeyIds: [...shown.passkeyIds, otherId] },
+      { ...shown, deviceIds: [...shown.deviceIds, owner.deviceId] },
     ]) {
       expect(await errorOf(await begin(owner, change))).toBe("passkey_undo_changed");
     }
-    expect((await apply(owner, fresh)).status).toBe(200);
-    expect(await rawHub().countPasskeys()).toBe(1);
+
+    // A device from elsewhere adds a passkey with one of the chain.
+    const stranger = await ownerSession(HOST, "Stranger", null);
+    await stranger.addPasskey(helper);
+    expect(await errorOf(await begin(owner, shown))).toBe("passkey_undo_changed");
+    const fresh = (await notices(owner)).find(({ id }) => id === added.id)!;
+    expect(fresh.undoes!.devices.map(({ label }) => label)).toContain("Stranger");
+
+    await sql("UPDATE devices SET revoked_at = 1 WHERE id = ?", tablet.deviceId);
+    expect(await errorOf(await begin(owner, undoOf(fresh)))).toBe("passkey_undo_changed");
+    const last = (await notices(owner)).find(({ id }) => id === added.id)!;
+    expect((await apply(owner, undoOf(last))).status).toBe(200);
+  });
+
+  it("never signs out the device in hand without having said so", async () => {
+    const { thief, added } = await chain();
+    const shown = undoOf(added);
+    // Everything else would let this pass: it hangs from a listed device.
+    const guest = await invitedBy("Guest", thief.session.deviceId);
+    expect(await errorOf(await begin(guest, shown))).toBe("passkey_undo_changed");
+    expect((await begin(owner, shown)).status).toBe(200);
+
+    const seen = (await notices(guest)).find(({ id }) => id === added.id)!;
+    expect(seen.undoes!.devices).toContainEqual({
+      id: guest.deviceId,
+      label: "Guest",
+      current: true,
+    });
+    expect((await begin(guest, undoOf(seen))).status).toBe(200);
+  });
+
+  it("ends what a passkey signed in after it came back, not before", async () => {
+    const evil = await owner.addPasskey();
+    const evilId = (await idOf(evil))!;
+    const before = await ownerSession(HOST, "Before", evil);
+    await signedInWith(before, evil);
+    await sql("UPDATE devices SET created_at = created_at - 1000 WHERE id = ?", before.deviceId);
+    expect((await apply(owner, removalOf(evilId))).status).toBe(200);
+    expect((await apply(before, undoOf(await notice(before, "removed")), owner.authenticator)).status).toBe(200);
+    const late = await ownerSession(HOST, "Late", evil);
+    await signedInWith(late, evil);
+    const guest = await invitedBy("Guest", late.deviceId);
+
+    const restored = await notice(owner, "restored");
+    expect(restored.undoes!.devices.map(({ label }) => label).sort()).toEqual(["Guest", "Late"]);
+    expect((await apply(owner, undoOf(restored))).status).toBe(200);
+    expect(await idOf(evil)).toBeNull();
+    for (const { send } of [late, guest]) expect((await send("/api/auth/me")).status).toBe(401);
+    expect((await before.send("/api/auth/me")).status).toBe(200);
   });
 
   it("also ends what the chain added while the owner was agreeing", async () => {
