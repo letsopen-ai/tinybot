@@ -9,7 +9,7 @@ import {
   type ToolDescriptor,
 } from "@tinybots/protocol";
 import { computeToolSetHash } from "../src/hub/capabilities";
-import { ScreenLeaseStore } from "../src/hub/screen-lease";
+import { ScreenLeaseStore, SCREEN_LEASE_MAX_WAKEUPS } from "../src/hub/screen-lease";
 import { initializeSchema } from "../src/hub/schema";
 import { base64UrlEncode } from "../src/machines/crypto";
 import { MachineBroker, type BrokerHub } from "../src/broker";
@@ -330,7 +330,7 @@ describe("Screen lock (PR 1 of 2)", () => {
       callId: "stale_call_1",
       tool: "click",
       arguments: { x: 1, y: 2 },
-      screenLease: { sessionId: "s1", runId: "r1", fence: fence1, readonly: false },
+      screenLease: { sessionId: "s1", runId: "r1", fence: fence1 },
     });
     expect(stale.ok).toBe(false);
     if (!stale.ok) expect(stale.code).toBe("screen_lease_lost");
@@ -413,7 +413,7 @@ describe("Screen lock (PR 1 of 2)", () => {
       callId: "mut_refused",
       tool: "click",
       arguments: { x: 1, y: 2 },
-      screenLease: { sessionId: "s2", runId: "r2", fence: g2.fence, readonly: false },
+      screenLease: { sessionId: "s2", runId: "r2", fence: g2.fence },
     });
     expect(refused.ok).toBe(false);
     if (!refused.ok) expect(refused.code).toBe("screen_needs_look");
@@ -426,7 +426,7 @@ describe("Screen lock (PR 1 of 2)", () => {
       callId: "shot_ok",
       tool: "screenshot",
       arguments: {},
-      screenLease: { sessionId: "s2", runId: "r2", fence: g2.fence, readonly: true },
+      screenLease: { sessionId: "s2", runId: "r2", fence: g2.fence },
     });
     let shotFrame = await client.nextFrame();
     while (shotFrame.t === "hub_features") shotFrame = await client.nextFrame();
@@ -442,7 +442,7 @@ describe("Screen lock (PR 1 of 2)", () => {
       callId: "mut_ok",
       tool: "click",
       arguments: { x: 5, y: 6 },
-      screenLease: { sessionId: "s2", runId: "r2", fence: g2.fence, readonly: false },
+      screenLease: { sessionId: "s2", runId: "r2", fence: g2.fence },
     });
     const clickFrame = await client.nextFrame();
     expect(clickFrame.t).toBe("call");
@@ -473,7 +473,7 @@ describe("Screen lock (PR 1 of 2)", () => {
       tool: "click",
       arguments: { x: 1, y: 1 },
       deadlineMs: 30_000,
-      screenLease: { sessionId: "s1", runId: "r1", fence: g1.fence, readonly: false },
+      screenLease: { sessionId: "s1", runId: "r1", fence: g1.fence },
     });
     let frame = await client.nextFrame();
     while (frame.t === "hub_features") frame = await client.nextFrame();
@@ -560,7 +560,7 @@ describe("Screen lock (PR 1 of 2)", () => {
       tool: "click",
       arguments: { x: 1, y: 1 },
       deadlineMs: 60_000,
-      screenLease: { sessionId: "s1", runId: "r1", fence: g1.fence, readonly: false },
+      screenLease: { sessionId: "s1", runId: "r1", fence: g1.fence },
     });
     let frame = await client.nextFrame();
     while (frame.t === "hub_features") frame = await client.nextFrame();
@@ -627,11 +627,35 @@ describe("Screen lock (PR 1 of 2)", () => {
       expect(w2.holder.sessionTitle).toBe("Tokyo flight");
     }
 
-    // Revoke clears lease and queue immediately.
-    await hub.revokeMachine("m_sb");
+    // Revoke clears lease and queue immediately AND delivers an offline wakeup for waiters.
+    const deliveredWakes: Array<{ kind: string; runId: string; reason: string | null }> = [];
+    await runInDurableObject(hub, async (instance) => {
+      const inst = instance as unknown as { env: { BOT: typeof env.BOT } };
+      const origBot = inst.env.BOT;
+      inst.env = {
+        ...inst.env,
+        BOT: {
+          idFromName: (name: string) => origBot.idFromName(name),
+          get: () => ({
+            onScreenLeaseWake: async (wakeup: { kind: string; runId: string; reason: string | null }) => {
+              deliveredWakes.push({ kind: wakeup.kind, runId: wakeup.runId, reason: wakeup.reason });
+              return { delivered: true, gone: true };
+            },
+          }),
+        } as unknown as typeof env.BOT,
+      };
+      try {
+        await instance.revokeMachine("m_sb");
+      } finally {
+        inst.env = { ...inst.env, BOT: origBot };
+      }
+    });
     expect(await hub.getScreenLease("m_sb")).toBeNull();
+    expect(deliveredWakes.some((w) => w.kind === "offline" && w.runId === "r2")).toBe(true);
     await runInDurableObject(hub, (_instance, state) => {
-      const q = state.storage.sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM screen_lease_queue WHERE machine_id = 'm_sb'").toArray()[0]?.c;
+      const q = state.storage.sql
+        .exec<{ c: number }>("SELECT COUNT(*) AS c FROM screen_lease_queue WHERE machine_id = 'm_sb'")
+        .toArray()[0]?.c;
       expect(q).toBe(0);
     });
     client.close();
@@ -766,189 +790,6 @@ describe("Screen lock (PR 1 of 2)", () => {
     }
   });
 
-  it("survives Hub restart while holding and while waiting, and bounds wakeup outbox", async () => {
-    const hub = hubStub(`sl-restart-${crypto.randomUUID()}`);
-    await seedBotAndSession(hub, "b1", "Pip", "s1", "One");
-    await seedBotAndSession(hub, "b2", "Sunny", "s2", "Two");
-    const { client } = await seedOnlineMachine(hub, "m_rst", "studio");
-
-    const t0 = 1_700_000_000_000;
-    await hub.setTestNow(t0);
-    await hub.acquireScreenLease({ machineId: "m_rst", botId: "b1", sessionId: "s1", runId: "r1", toolName: "click" });
-    await hub.acquireScreenLease({ machineId: "m_rst", botId: "b2", sessionId: "s2", runId: "r2", toolName: "click" });
-
-    // Re-open ScreenLeaseStore directly on the same SQLite storage (simulating Hub DO restart).
-    await runInDurableObject(hub, (_instance, state) => {
-      const tx = <T>(fn: () => T) => state.storage.transactionSync(fn);
-      initializeSchema(state.storage.sql, { transactionSync: tx });
-      const restarted = new ScreenLeaseStore(state.storage.sql, {
-        transactionSync: tx,
-        now: () => t0 + 1_000,
-      });
-      expect(restarted.getLease("m_rst")?.runId).toBe("r1");
-      expect(restarted.getWaitStatus("m_rst", { botId: "b2", sessionId: "s2", runId: "r2" }).status).toBe("waiting");
-      // Release r1 -> creates exactly one granted wakeup for r2.
-      restarted.releaseForRun({ botId: "b1", sessionId: "s1", runId: "r1", ended: true });
-      const wakeups = restarted.listWakeups();
-      expect(wakeups.filter((w) => w.kind === "granted" && w.runId === "r2")).toHaveLength(1);
-      // Ending r2 drops its wakeups cleanly.
-      restarted.releaseForRun({ botId: "b2", sessionId: "s2", runId: "r2", ended: true });
-      expect(restarted.listWakeups().filter((w) => w.runId === "r2")).toHaveLength(0);
-    });
-    await hub.setTestNow(null);
-    client.close();
-  });
-
-  it("releases a lease if a grant arrives just as the run stops, and cleans up stale leases at startup", async () => {
-    const hub = hubStub("hub");
-    await seedBotAndSession(hub, "b_stop_race", "Pip", "s_stop_race", "Stop race");
-    const { client } = await seedOnlineMachine(hub, "m_sr", "studio");
-
-    const bot = botStub("b_stop_race");
-    // Seed a stopping run in BotDO.
-    await runInDurableObject(bot, (_instance, state) => {
-      const now = Date.now();
-      state.storage.sql.exec(
-        "INSERT OR REPLACE INTO bot_sessions (hub_id, pi_id, title, created_at, last_used_at) VALUES (?, ?, ?, ?, ?)",
-        "s_stop_race",
-        "pi_sr",
-        "Stop race",
-        now,
-        now,
-      );
-      state.storage.sql.exec(
-        `INSERT OR REPLACE INTO bot_runs
-          (id, bot_id, session_id, session_title, operation_id, status, paused, started_at, updated_at,
-           connection_id, connection_kind, model_id, active_ms, clock_started_at)
-         VALUES (?, ?, ?, ?, ?, 'stopping', 0, ?, ?, 'c', 'ai_gateway', 'm', 1000, NULL)`,
-        "r_sr",
-        "b_stop_race",
-        "s_stop_race",
-        "Stop race",
-        "op_sr",
-        now,
-        now,
-      );
-    });
-
-    const granted = await hub.acquireScreenLease({
-      machineId: "m_sr",
-      botId: "b_stop_race",
-      sessionId: "s_stop_race",
-      runId: "r_sr",
-      toolName: "click",
-    });
-    expect(granted.status).toBe("granted");
-
-    // Grant wakeup arrives while run is stopping -> BotDO MUST release immediately!
-    const ack = await bot.onScreenLeaseWake({
-      id: "w1",
-      machineId: "m_sr",
-      botId: "b_stop_race",
-      sessionId: "s_stop_race",
-      runId: "r_sr",
-      kind: "granted",
-      fence: granted.status === "granted" ? granted.fence : 1,
-      needsLook: false,
-      reason: null,
-      holder: null,
-      createdAt: Date.now(),
-    });
-    expect(ack.delivered).toBe(true);
-    expect(await hub.getScreenLease("m_sr")).toBeNull();
-
-    // Duplicate/late wakeup for a run with no waits does nothing.
-    const dup = await bot.onScreenLeaseWake({
-      id: "w2",
-      machineId: "m_sr",
-      botId: "b_stop_race",
-      sessionId: "s_stop_race",
-      runId: "r_unknown",
-      kind: "holder_changed",
-      fence: null,
-      needsLook: false,
-      reason: null,
-      holder: null,
-      createdAt: Date.now(),
-    });
-    expect(dup.delivered).toBe(true);
-    expect(dup.gone).toBe(true);
-
-    // Stale lease held by a run that no longer exists is cleaned up at startup!
-    await hub.acquireScreenLease({
-      machineId: "m_sr",
-      botId: "b_stop_race",
-      sessionId: "s_stop_race",
-      runId: "r_ghost",
-      toolName: "click",
-    });
-    expect((await hub.getScreenLease("m_sr"))?.runId).toBe("r_ghost");
-    await hub.clearStaleScreenLeases("b_stop_race", ["r_sr"]);
-    expect(await hub.getScreenLease("m_sr")).toBeNull();
-
-    // Clean up hub rows so other suites using "hub" stay isolated.
-    await hub.revokeMachine("m_sr");
-    client.close();
-  });
-
-  it("pauses active clock while waiting on a screen and resumes when wait clears", async () => {
-    const bot = botStub(`b_clock_${crypto.randomUUID()}`);
-    await runInDurableObject(bot, async (instance, state) => {
-      const now = 1_700_000_000_000;
-      const origNow = Date.now;
-      state.storage.sql.exec(
-        "INSERT OR REPLACE INTO bot_sessions (hub_id, pi_id, title, created_at, last_used_at) VALUES (?, ?, ?, ?, ?)",
-        "s_clk",
-        "pi_clk",
-        "Clock chat",
-        now,
-        now,
-      );
-      state.storage.sql.exec(
-        `INSERT OR REPLACE INTO bot_runs
-          (id, bot_id, session_id, session_title, operation_id, status, paused, started_at, updated_at,
-           connection_id, connection_kind, model_id, active_ms, clock_started_at)
-         VALUES (?, ?, ?, ?, ?, 'running', 0, ?, ?, 'c', 'ai_gateway', 'm', 0, ?)`,
-        "r_clk",
-        "b_clk",
-        "s_clk",
-        "Clock chat",
-        "op_clk",
-        now,
-        now,
-        now,
-      );
-      // Record screen wait at now + 5000 -> activeMs banks 5000 and clock stops.
-      state.storage.sql.exec(
-        `INSERT INTO bot_screen_waits
-          (run_id, machine_id, machine_name, call_id, task_id,
-           holder_bot_id, holder_bot_name, holder_session_id, holder_session_title,
-           expires_at, created_at)
-         VALUES ('r_clk', 'm1', 'studio', 'c1', 1, 'b2', 'Pip', 's2', 'Pip chat', ?, ?)`,
-        now + 600_000,
-        now + 5_000,
-      );
-      state.storage.sql.exec(
-        `UPDATE bot_runs
-            SET active_ms = CASE WHEN clock_started_at IS NULL THEN active_ms
-                  ELSE active_ms + MAX(0, ? - clock_started_at) END,
-                clock_started_at = NULL
-          WHERE id = 'r_clk'`,
-        now + 5_000,
-      );
-      const work = await instance.listWork("b_clk");
-      expect(work.active[0]?.state).toBe("waiting");
-      expect(work.active[0]?.activeMs).toBe(5_000);
-      expect(work.active[0]?.clockStartedAt).toBeNull();
-      expect(work.active[0]?.waitingOn).toMatchObject({
-        kind: "screen",
-        holderBotName: "Pip",
-        sameBot: false,
-      });
-      void origNow;
-    });
-  });
-
   it("broadcasts screen.lease app event on the existing /api/events WebSocket", async () => {
     const hub = hubStub(`sl-ws-${crypto.randomUUID()}`);
     await seedBotAndSession(hub, "b1", "Pip", "s1", "One");
@@ -984,50 +825,1398 @@ describe("Screen lock (PR 1 of 2)", () => {
     appWs.close();
     client.close();
   });
+});
 
-  it("releases a held lease when a run pauses or parks for approval, and times out a waiter after 10 min", async () => {
-    const hub = hubStub(`sl-pause-apr-${crypto.randomUUID()}`);
+function makeMinimalBrokerDeps(overrides: Partial<ToolDeps> = {}): ToolDeps {
+  return {
+    now: () => new Date(),
+    currentRun: () => ({ id: "r1", sessionId: "s1", paused: false, timeZone: "UTC", origin: "chat" }),
+    currentRunById: () => ({ id: "r1", sessionId: "s1", paused: false, timeZone: "UTC", origin: "chat" }),
+    isPaused: () => false,
+    shouldHoldTool: () => false,
+    verifyRunToken: async () => true,
+    parkTool: () => {},
+    clearParkedTool: () => {},
+    recordAsyncJob: () => {},
+    clearAsyncJob: () => {},
+    listAsyncJobs: () => [],
+    checkCeiling: async () => null,
+    recordToolCall: () => {},
+    saveMemory: async () => ({ ok: true, text: "" }),
+    forgetMemory: async () => ({ ok: true, text: "" }),
+    proposeSoul: async () => ({ ok: true, text: "" }),
+    requestSecret: async () => ({ ok: true, text: "" }),
+    registerRunImage: () => ({ ok: false, error: "no" }),
+    getRunImage: () => null,
+    registerRunArtifact: () => ({ ok: false, error: "no" }),
+    getRunArtifact: () => null,
+    showImage: async () => ({ ok: false, text: "no" }),
+    createRoutineFromTool: async () => ({ ok: false, text: "no" }),
+    listRoutinesFromTool: async () => ({ ok: false, text: "no" }),
+    updateRoutineFromTool: async () => ({ ok: false, text: "no" }),
+    deleteRoutineFromTool: async () => ({ ok: false, text: "no" }),
+    ...overrides,
+  } as unknown as ToolDeps;
+}
+
+function makeBrokerHub(
+  tools: readonly ToolDescriptor[] = [SCREEN_CLICK],
+  overrides: Partial<BrokerHub> = {},
+): BrokerHub {
+  const now = Date.now();
+  const hasScreen = tools.some((t) => t.kind === "screen");
+  const hasFsRead = tools.some((t) => t.kind === "fs" && t.readonly);
+  return {
+    listMachinesForBot: async () => [
+      {
+        id: "m1",
+        name: "studio",
+        platform: "macos",
+        paused: false,
+        lastSeen: now,
+        state: "active",
+        bots: null,
+        toolsHash: "h1",
+        nodeVersion: "0.2.1",
+        pairingId: null,
+        createdAt: 1,
+        updatedAt: 1,
+        capabilities: {
+          screen: hasScreen,
+          fsRead: hasFsRead,
+          fsWrite: false,
+          run: false,
+          agentCodex: false,
+          agentClaude: false,
+          agentAntigravity: false,
+          agentOpencode: false,
+          agentPi: false,
+        },
+      },
+    ],
+    listMachineInfo: async () => [
+      {
+        id: "m1",
+        name: "studio",
+        state: "active",
+        pairingId: null,
+        platform: "macos",
+        bots: null,
+        toolsHash: "h1",
+        toolsJson: JSON.stringify(tools),
+        paused: false,
+        nodeVersion: "0.2.1",
+        online: true,
+        lastSeen: now,
+        screenLease: null,
+        createdAt: 1,
+        updatedAt: 1,
+        update: { remote: null, reason: null, latestVersion: null, available: false, job: null },
+      },
+    ],
+    getMachineInfo: async () => null,
+    listUsageMarks: async () => [],
+    listBots: async () => [],
+    listMachineNotes: async () => [],
+    addMachineNote: async () => { throw new Error("no"); },
+    callMachine: async () => { throw new Error("must not send"); },
+    dispatchMachineCall: async () => { throw new Error("no"); },
+    getMachineCallResult: async () => null,
+    ackMachineCallResult: async () => {},
+    cancelMachineCall: async () => ({ ok: false }),
+    setUsageMark: async () => { throw new Error("no"); },
+    clearUsageMark: async () => false,
+    createAction: async () => null,
+    ...overrides,
+  } as unknown as BrokerHub;
+}
+
+describe("Screen lock review fixes and stress test", () => {
+  it("survives Hub and BotDO restart while holding and waiting, bounds outbox keeping granted over holder_changed, and backs off wakeup retries", async () => {
+    const hub = hubStub(`sl-restart-${crypto.randomUUID()}`);
     await seedBotAndSession(hub, "b1", "Pip", "s1", "One");
     await seedBotAndSession(hub, "b2", "Sunny", "s2", "Two");
-    const { client } = await seedOnlineMachine(hub, "m_pa", "studio");
+    const { client } = await seedOnlineMachine(hub, "m_rst", "studio");
 
     const t0 = 1_700_000_000_000;
     await hub.setTestNow(t0);
-    // Pause releases lease and removes waiter from queue immediately.
-    expect((await hub.acquireScreenLease({ machineId: "m_pa", botId: "b1", sessionId: "s1", runId: "r1", toolName: "click" })).status).toBe("granted");
-    expect((await hub.acquireScreenLease({ machineId: "m_pa", botId: "b2", sessionId: "s2", runId: "r2", toolName: "click" })).status).toBe("waiting");
-    await hub.releaseScreenForRun({ botId: "b2", sessionId: "s2", runId: "r2", ended: false });
-    await runInDurableObject(hub, (_instance, state) => {
-      const q = state.storage.sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM screen_lease_queue WHERE machine_id = 'm_pa'").toArray()[0]?.c;
-      expect(q).toBe(0);
-    });
-    // Parked approval releases b1's lease immediately.
-    await hub.releaseScreenForRun({ botId: "b1", sessionId: "s1", runId: "r1", ended: false });
-    expect(await hub.getScreenLease("m_pa")).toBeNull();
+    await hub.acquireScreenLease({ machineId: "m_rst", botId: "b1", sessionId: "s1", runId: "r1", toolName: "click" });
+    await hub.acquireScreenLease({ machineId: "m_rst", botId: "b2", sessionId: "s2", runId: "r2", toolName: "click" });
 
-    // Waiter hits 10-minute timeout (while holder keeps renewing every 30s).
-    await hub.acquireScreenLease({ machineId: "m_pa", botId: "b1", sessionId: "s1", runId: "r1", toolName: "click" });
-    await hub.acquireScreenLease({ machineId: "m_pa", botId: "b2", sessionId: "s2", runId: "r2", toolName: "click" });
-    for (let step = 1; step <= 19; step += 1) {
-      await hub.setTestNow(t0 + step * 30_000);
-      await hub.acquireScreenLease({ machineId: "m_pa", botId: "b1", sessionId: "s1", runId: "r1", toolName: "screenshot" });
+    // Re-open ScreenLeaseStore on the same SQLite storage (Hub DO restart).
+    await runInDurableObject(hub, (_instance, state) => {
+      const tx = <T>(fn: () => T) => state.storage.transactionSync(fn);
+      initializeSchema(state.storage.sql, { transactionSync: tx });
+      let now = t0 + 1_000;
+      const restarted = new ScreenLeaseStore(state.storage.sql, {
+        transactionSync: tx,
+        now: () => now,
+      });
+      expect(restarted.getLease("m_rst")?.runId).toBe("r1");
+      expect(restarted.getWaitStatus("m_rst", { botId: "b2", sessionId: "s2", runId: "r2" }).status).toBe("waiting");
+
+      // Release r1 -> creates exactly one granted wakeup for r2.
+      restarted.releaseForRun({ botId: "b1", sessionId: "s1", runId: "r1", ended: true });
+      const granted = restarted.listWakeups(10).find((w) => w.kind === "granted" && w.runId === "r2");
+      expect(granted).toBeDefined();
+
+      // Finding 18: failed wakeups back off exponentially up to 5 minutes.
+      const expectedDelays = [2_000, 5_000, 15_000, 60_000, 300_000, 300_000];
+      for (const expectedDelay of expectedDelays) {
+        restarted.recordWakeupFailure(granted!.id);
+        const row = state.storage.sql
+          .exec<{ next_attempt_at: number }>(
+            "SELECT next_attempt_at FROM screen_lease_wakeups WHERE id = ?",
+            granted!.id,
+          )
+          .toArray()[0]!;
+        expect(row.next_attempt_at).toBe(now + expectedDelay);
+        expect(restarted.listDueWakeups(10).some((w) => w.id === granted!.id)).toBe(false);
+        now = row.next_attempt_at;
+        expect(restarted.listDueWakeups(10).some((w) => w.id === granted!.id)).toBe(true);
+      }
+
+      // Finding 8: flooding with >SCREEN_LEASE_MAX_WAKEUPS holder_changed rows
+      // must evict holder_changed first and NEVER evict the granted wakeup.
+      for (let i = 0; i < SCREEN_LEASE_MAX_WAKEUPS + 20; i += 1) {
+        now += 1;
+        restarted.acquire({ machineId: `mf_${i}`, botId: "b1", sessionId: "s1", runId: `rfa_${i}`, toolName: "click" });
+        restarted.acquire({ machineId: `mf_${i}`, botId: "b1", sessionId: "s1", runId: `rfb_${i}`, toolName: "click" });
+        restarted.acquire({ machineId: `mf_${i}`, botId: "b1", sessionId: "s1", runId: `rfc_${i}`, toolName: "click" });
+        restarted.releaseForRun({ botId: "b1", sessionId: "s1", runId: `rfa_${i}`, ended: true });
+        const tempGrant = restarted
+          .listWakeups(1000)
+          .find((w) => w.machineId === `mf_${i}` && w.kind === "granted");
+        if (tempGrant) restarted.deleteWakeup(tempGrant.id);
+      }
+      const remaining = restarted.listWakeups(SCREEN_LEASE_MAX_WAKEUPS + 50);
+      expect(remaining.length).toBeLessThanOrEqual(SCREEN_LEASE_MAX_WAKEUPS);
+      expect(remaining.some((w) => w.id === granted!.id && w.kind === "granted")).toBe(true);
+
+      // Ending r2 drops its wakeups cleanly.
+      restarted.releaseForRun({ botId: "b2", sessionId: "s2", runId: "r2", ended: true });
+      expect(restarted.listWakeups(1000).filter((w) => w.runId === "r2")).toHaveLength(0);
+    });
+
+    // Real BotDO state survives restart while waiting (wait row stays in SQLite
+    // and listWork still reports waiting after reopening the BotDO).
+    const bot = botStub(`b_bot_rst_${crypto.randomUUID()}`);
+    await runInDurableObject(bot, async (instance, state) => {
+      const now = Date.now();
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO bot_sessions (hub_id, pi_id, title, created_at, last_used_at) VALUES (?, ?, ?, ?, ?)",
+        "s_br",
+        "pi_br",
+        "Restart chat",
+        now,
+        now,
+      );
+      state.storage.sql.exec(
+        `INSERT OR REPLACE INTO bot_runs
+          (id, bot_id, session_id, session_title, operation_id, status, paused, started_at, updated_at,
+           connection_id, connection_kind, model_id, active_ms, clock_started_at)
+         VALUES (?, ?, ?, ?, ?, 'running', 0, ?, ?, 'c', 'ai_gateway', 'm', 2500, NULL)`,
+        "r_br",
+        "b_bot_rst",
+        "s_br",
+        "Restart chat",
+        "op_br",
+        now - 5_000,
+        now,
+      );
+      state.storage.sql.exec(
+        `INSERT INTO bot_screen_waits
+          (run_id, machine_id, machine_name, call_id, task_id,
+           holder_bot_id, holder_bot_name, holder_session_id, holder_session_title,
+           expires_at, created_at)
+         VALUES ('r_br', 'm_rst', 'studio', 'c_br', 1, 'b1', 'Pip', 's1', 'One', ?, ?)`,
+        now + 600_000,
+        now,
+      );
+      const work = await instance.listWork("b_bot_rst");
+      expect(work.active[0]?.state).toBe("waiting");
+      expect(work.active[0]?.waitingOn).toMatchObject({ kind: "screen", holderBotName: "Pip" });
+      expect(work.active[0]?.activeMs).toBe(2500);
+      expect(work.active[0]?.clockStartedAt).toBeNull();
+    });
+
+    await hub.setTestNow(null);
+    client.close();
+  });
+
+  it("releases a lease on stopping/late granted wakeups, retries when Hub release throws, and cleans up stale leases", async () => {
+    const hub = hubStub("hub");
+    await seedBotAndSession(hub, "b_stop_race", "Pip", "s_stop_race", "Stop race");
+    const { client } = await seedOnlineMachine(hub, "m_sr", "studio");
+
+    const bot = botStub("b_stop_race");
+    await runInDurableObject(bot, (_instance, state) => {
+      const now = Date.now();
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO bot_sessions (hub_id, pi_id, title, created_at, last_used_at) VALUES (?, ?, ?, ?, ?)",
+        "s_stop_race",
+        "pi_sr",
+        "Stop race",
+        now,
+        now,
+      );
+      state.storage.sql.exec(
+        `INSERT OR REPLACE INTO bot_runs
+          (id, bot_id, session_id, session_title, operation_id, status, paused, started_at, updated_at,
+           connection_id, connection_kind, model_id, active_ms, clock_started_at)
+         VALUES (?, ?, ?, ?, ?, 'stopping', 0, ?, ?, 'c', 'ai_gateway', 'm', 1000, NULL)`,
+        "r_sr",
+        "b_stop_race",
+        "s_stop_race",
+        "Stop race",
+        "op_sr",
+        now,
+        now,
+      );
+      // Running run with NO bot_screen_waits row (Finding 6 & A).
+      state.storage.sql.exec(
+        `INSERT OR REPLACE INTO bot_runs
+          (id, bot_id, session_id, session_title, operation_id, status, paused, started_at, updated_at,
+           connection_id, connection_kind, model_id, active_ms, clock_started_at)
+         VALUES (?, ?, ?, ?, ?, 'running', 0, ?, ?, 'c', 'ai_gateway', 'm', 0, ?)`,
+        "r_late",
+        "b_stop_race",
+        "s_stop_race",
+        "Stop race",
+        "op_late",
+        now,
+        now,
+        now,
+      );
+    });
+
+    const grantedStop = await hub.acquireScreenLease({
+      machineId: "m_sr",
+      botId: "b_stop_race",
+      sessionId: "s_stop_race",
+      runId: "r_sr",
+      toolName: "click",
+    });
+    expect(grantedStop.status).toBe("granted");
+
+    // Grant wakeup arrives while run is stopping -> BotDO MUST release immediately!
+    const ackStop = await bot.onScreenLeaseWake({
+      id: "w1",
+      machineId: "m_sr",
+      botId: "b_stop_race",
+      sessionId: "s_stop_race",
+      runId: "r_sr",
+      kind: "granted",
+      fence: grantedStop.status === "granted" ? grantedStop.fence : 1,
+      needsLook: false,
+      reason: null,
+      holder: null,
+      createdAt: Date.now(),
+    });
+    expect(ackStop.delivered).toBe(true);
+    expect(await hub.getScreenLease("m_sr")).toBeNull();
+
+    // Finding 6 & A: late granted wakeup for a RUNNING run with no wait row
+    // releases ONLY that fence and does NOT clobber a newer fence.
+    const gLate = await hub.acquireScreenLease({
+      machineId: "m_sr",
+      botId: "b_stop_race",
+      sessionId: "s_stop_race",
+      runId: "r_late",
+      toolName: "click",
+    });
+    expect(gLate.status).toBe("granted");
+    const lateFence = gLate.status === "granted" ? gLate.fence : 0;
+
+    // Stale fence wakeup does NOT release current newer lease.
+    const ackStale = await bot.onScreenLeaseWake({
+      id: "w_stale",
+      machineId: "m_sr",
+      botId: "b_stop_race",
+      sessionId: "s_stop_race",
+      runId: "r_late",
+      kind: "granted",
+      fence: Math.max(0, lateFence - 1),
+      needsLook: false,
+      reason: null,
+      holder: null,
+      createdAt: Date.now(),
+    });
+    expect(ackStale.delivered).toBe(true);
+    expect((await hub.getScreenLease("m_sr"))?.runId).toBe("r_late");
+
+    // Exact matching fence wakeup DOES release the stranded lease.
+    const ackLate = await bot.onScreenLeaseWake({
+      id: "w_late",
+      machineId: "m_sr",
+      botId: "b_stop_race",
+      sessionId: "s_stop_race",
+      runId: "r_late",
+      kind: "granted",
+      fence: lateFence,
+      needsLook: false,
+      reason: null,
+      holder: null,
+      createdAt: Date.now(),
+    });
+    expect(ackLate.delivered).toBe(true);
+    expect(await hub.getScreenLease("m_sr")).toBeNull();
+
+    // Finding 13: when Hub releaseScreenIfMatch throws, onScreenLeaseWake
+    // returns { delivered: false } so the Hub keeps and retries the wakeup.
+    await runInDurableObject(bot, async (instance) => {
+      const inst = instance as unknown as { env: { HUB: typeof env.HUB } };
+      const origHub = inst.env.HUB;
+      inst.env = {
+        ...inst.env,
+        HUB: {
+          idFromName: (name: string) => origHub.idFromName(name),
+          get: () => ({
+            releaseScreenIfMatch: async () => {
+              throw new Error("hub temporarily down");
+            },
+            releaseScreenForRun: async () => {
+              throw new Error("hub temporarily down");
+            },
+          }),
+        } as unknown as typeof env.HUB,
+      };
+      try {
+        const failedAck = await instance.onScreenLeaseWake({
+          id: "w_retry",
+          machineId: "m_sr",
+          botId: "b_stop_race",
+          sessionId: "s_stop_race",
+          runId: "r_sr",
+          kind: "granted",
+          fence: 99,
+          needsLook: false,
+          reason: null,
+          holder: null,
+          createdAt: Date.now(),
+        });
+        expect(failedAck.delivered).toBe(false);
+
+        const failedLateAck = await instance.onScreenLeaseWake({
+          id: "w_retry_late",
+          machineId: "m_sr",
+          botId: "b_stop_race",
+          sessionId: "s_stop_race",
+          runId: "r_late",
+          kind: "granted",
+          fence: 99,
+          needsLook: false,
+          reason: null,
+          holder: null,
+          createdAt: Date.now(),
+        });
+        expect(failedLateAck.delivered).toBe(false);
+      } finally {
+        inst.env = { ...inst.env, HUB: origHub };
+      }
+    });
+
+    // Duplicate/late wakeup for a run with no waits does nothing.
+    const dup = await bot.onScreenLeaseWake({
+      id: "w2",
+      machineId: "m_sr",
+      botId: "b_stop_race",
+      sessionId: "s_stop_race",
+      runId: "r_unknown",
+      kind: "holder_changed",
+      fence: null,
+      needsLook: false,
+      reason: null,
+      holder: null,
+      createdAt: Date.now(),
+    });
+    expect(dup.delivered).toBe(true);
+    expect(dup.gone).toBe(true);
+
+    // Stale lease held by a run that no longer exists is cleaned up at startup!
+    await hub.acquireScreenLease({
+      machineId: "m_sr",
+      botId: "b_stop_race",
+      sessionId: "s_stop_race",
+      runId: "r_ghost",
+      toolName: "click",
+    });
+    expect((await hub.getScreenLease("m_sr"))?.runId).toBe("r_ghost");
+    await hub.clearStaleScreenLeases("b_stop_race", ["r_sr"]);
+    expect(await hub.getScreenLease("m_sr")).toBeNull();
+
+    await hub.revokeMachine("m_sr");
+    client.close();
+  });
+
+  it("Finding 9, B & C: keeps clock running during parallel fs_read + waiting screen call, resumes on clear, and skips work events on no-op clear", async () => {
+    const botId = `b_par_clk_${crypto.randomUUID()}`;
+    const hub = hubStub("hub");
+    await seedBotAndSession(hub, botId, "Pip", "s_pc", "Clock chat");
+    const bot = botStub(botId);
+
+    await runInDurableObject(bot, async (instance, state) => {
+      const t0 = 1_700_000_000_000;
+      const origNow = Date.now;
+      Date.now = () => t0;
+      try {
+        await instance.ensureSession(botId, "s_pc", "Clock chat");
+        state.storage.sql.exec(
+          `INSERT OR REPLACE INTO bot_runs
+            (id, bot_id, session_id, session_title, operation_id, status, paused, started_at, updated_at,
+             connection_id, connection_kind, model_id, active_ms, clock_started_at)
+           VALUES ('r_pc', ?, 's_pc', 'Clock chat', 'op_pc', 'running', 0, ?, ?, 'c', 'ai_gateway', 'm', 0, ?)`,
+          botId,
+          t0,
+          t0,
+          t0,
+        );
+        const initialEvents = (await instance.listEvents(botId, 0)).filter(
+          (e) => e.type === "work.changed",
+        ).length;
+
+        // Wire a real broker inside the BotDO via the real tool callbacks!
+        const broker = new MachineBroker(
+          botId,
+          makeMinimalBrokerDeps({
+            now: () => new Date(Date.now()),
+            currentRun: () => ({ id: "r_pc", sessionId: "s_pc", paused: false, timeZone: "UTC", origin: "chat" }),
+            currentRunById: () => ({ id: "r_pc", sessionId: "s_pc", paused: false, timeZone: "UTC", origin: "chat" }),
+            recordToolCall: (call) => {
+              state.storage.sql.exec(
+                "INSERT INTO bot_tool_calls (run_id, call_id, tool_name, status, target, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                call.runId,
+                call.callId,
+                call.toolName,
+                call.status,
+                call.machineName ?? "computer",
+                Date.now(),
+              );
+              if (call.status !== "started") {
+                // Simulate BotDO.#recordToolCall -> #clearScreenWait (no-op when no wait row!)
+                const hasWait =
+                  state.storage.sql
+                    .exec("SELECT 1 FROM bot_screen_waits WHERE run_id = ? AND call_id = ? LIMIT 1", call.runId, call.callId)
+                    .toArray().length > 0;
+                expect(hasWait).toBe(false);
+              }
+            },
+          }),
+          makeBrokerHub([SCREEN_CLICK, FS_READ], {
+            callMachine: async () => ({
+              ok: true,
+              machineId: "m1",
+              callId: "r_pc:c_fs",
+              status: "ok",
+              ms: 5,
+              mcp: { jsonrpc: "2.0", id: "r_pc:c_fs", result: { content: [{ type: "text", text: "data" }] } } as never,
+            }),
+          }),
+        );
+        const prepared = await broker.prepareRunInput({
+          runId: "r_pc",
+          sessionId: "s_pc",
+          reservedToolNames: [],
+          supportsImages: true,
+          now: new Date(t0),
+        });
+        const fsTool = prepared.extension.tools?.find((t) => t.name === "fs_read")!;
+        await fsTool.execute(
+          { path: "/tmp/a" },
+          { callId: "c_fs_noop", taskId: 1, conversationId: "conv", checkpoint: undefined, now: () => Date.now(), readSignal: async () => undefined } as never,
+          {} as never,
+        );
+        // Adjustment B: finishing a non-waiting fs_read must NOT emit work.changed.
+        const eventsAfterFs = (await instance.listEvents(botId, 0)).filter(
+          (e) => e.type === "work.changed",
+        ).length;
+        expect(eventsAfterFs).toBe(initialEvents);
+
+        // Now verify parallel open fs_read + waiting screen call keeps clock running
+        // using real pause/resume transitions on the real BotDO.
+        state.storage.sql.exec(
+          "INSERT INTO bot_tool_calls (run_id, call_id, tool_name, status, target, created_at) VALUES ('r_pc', 'c_fs_open', 'fs_read', 'started', 'studio', ?)",
+          t0,
+        );
+        // Real BotDO.#workItem must show state='running', waitingOn=null while fs_read is open.
+        state.storage.sql.exec(
+          `INSERT INTO bot_screen_waits
+            (run_id, machine_id, machine_name, call_id, task_id,
+             holder_bot_id, holder_bot_name, holder_session_id, holder_session_title,
+             expires_at, created_at)
+           VALUES ('r_pc', 'm1', 'studio', 'c_scr', 1, 'b2', 'Sunny', 's2', 'Two', ?, ?)`,
+          t0 + 600_000,
+          t0 + 1_000,
+        );
+        const workParallel = await instance.listWork(botId);
+        expect(workParallel.active[0]?.state).toBe("running");
+        expect(workParallel.active[0]?.waitingOn).toBeNull();
+        expect(workParallel.active[0]?.clockStartedAt).toBe(t0);
+
+        // Pause & resume through real BotDO methods clears screen wait and resumes clock!
+        Date.now = () => t0 + 5_000;
+        await instance.pause(botId, "s_pc");
+        const pausedWork = await instance.listWork(botId);
+        expect(pausedWork.active[0]?.state).toBe("paused");
+        expect(pausedWork.active[0]?.clockStartedAt).toBeNull();
+
+        Date.now = () => t0 + 25_000;
+        await instance.resume(botId, "s_pc");
+        const resumedWork = await instance.listWork(botId);
+        expect(resumedWork.active[0]?.state).toBe("running");
+        expect(resumedWork.active[0]?.waitingOn).toBeNull();
+        expect(resumedWork.active[0]?.clockStartedAt).toBe(t0 + 25_000);
+        expect(resumedWork.active[0]?.activeMs).toBe(5_000);
+      } finally {
+        Date.now = origNow;
+      }
+    });
+  });
+
+  it("Finding 5, 15, 16 & real pause/approval park: releaseHeldForRun keeps waits on other computers; timeout & Hub-unreachable return distinct results; pause re-parks on PauseSignal", async () => {
+    const hub = hubStub(`sl-park-apr-${crypto.randomUUID()}`);
+    await seedBotAndSession(hub, "b1", "Pip", "s1", "One");
+    await seedBotAndSession(hub, "b2", "Sunny", "s2", "Two");
+    const m1 = await seedOnlineMachine(hub, "m_pa1", "studio");
+    const m2 = await seedOnlineMachine(hub, "m_pa2", "laptop");
+
+    const t0 = 1_700_000_000_000;
+    await hub.setTestNow(t0);
+
+    // b1 holds m_pa1 and b2 holds m_pa2. b1 also waits on m_pa2 via direct store
+    // (simulating parallel calls before an approval parks b1).
+    await hub.acquireScreenLease({ machineId: "m_pa1", botId: "b1", sessionId: "s1", runId: "r1", toolName: "click" });
+    await hub.acquireScreenLease({ machineId: "m_pa2", botId: "b2", sessionId: "s2", runId: "r2", toolName: "click" });
+    await runInDurableObject(hub, (_instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO screen_lease_queue
+          (machine_id, bot_id, session_id, run_id, tool_name, enqueued_at, expires_at, seq)
+         VALUES ('m_pa2', 'b1', 's1', 'r1', 'click', ?, ?, 1)`,
+        t0,
+        t0 + 600_000,
+      );
+    });
+
+    // Finding 5: parking for an approval/secret calls releaseScreenHeldForRun:
+    // releases m_pa1 (held) while KEEPING r1's place in line on m_pa2!
+    await hub.releaseScreenHeldForRun({ botId: "b1", sessionId: "s1", runId: "r1" });
+    expect(await hub.getScreenLease("m_pa1")).toBeNull();
+    expect((await hub.getScreenWaitStatus({ machineId: "m_pa2", botId: "b1", sessionId: "s1", runId: "r1" })).status).toBe("waiting");
+
+    // Full pause/stop releaseScreenForRun removes both held lease and queued wait.
+    await hub.releaseScreenForRun({ botId: "b1", sessionId: "s1", runId: "r1", ended: false });
+    expect((await hub.getScreenWaitStatus({ machineId: "m_pa2", botId: "b1", sessionId: "s1", runId: "r1" })).status).toBe("gone");
+
+    // Finding 15: screen_wait expiry distinguishes Hub unreachable (isError: true)
+    // from genuine 10-minute timeout (isError: false, names holder).
+    const unreachBroker = new MachineBroker(
+      "b_exp",
+      makeMinimalBrokerDeps({ clearScreenWait: () => {} }),
+      makeBrokerHub([SCREEN_CLICK], {
+        getScreenWaitStatus: async () => {
+          throw new Error("hub down");
+        },
+      }),
+    );
+    const prepUnreach = await unreachBroker.prepareRunInput({
+      runId: "r1",
+      sessionId: "s1",
+      reservedToolNames: [],
+      supportsImages: true,
+      now: new Date(t0),
+    });
+    const clickUnreach = prepUnreach.extension.tools?.find((t) => t.name === "cua_click")!;
+    const unreachRes = await clickUnreach.execute(
+      { x: 1, y: 2 },
+      {
+        callId: "c_exp_err",
+        taskId: 1,
+        conversationId: "conv",
+        checkpoint: {
+          stage: "screen_wait",
+          machineId: "m1",
+          machineName: "studio",
+          holderBotId: "b2",
+          holderBotName: "Sunny",
+          holderSessionId: "s2",
+          holderSessionTitle: "Two",
+          expiresAt: t0,
+        },
+        now: () => t0 + 1,
+        wake: { reason: "expired" },
+        readSignal: async () => undefined,
+      } as never,
+      {} as never,
+    );
+    expect("isError" in unreachRes && unreachRes.isError).toBe(true);
+    if ("output" in unreachRes && unreachRes.output) {
+      expect(unreachRes.output.map((b) => (b.type === "text" ? b.text : "")).join("\n")).toMatch(
+        /Could not reach the Hub/i,
+      );
     }
-    await hub.setTestNow(t0 + 20 * 30_000);
+
+    const timeoutBroker = new MachineBroker(
+      "b_exp",
+      makeMinimalBrokerDeps({ clearScreenWait: () => {} }),
+      makeBrokerHub([SCREEN_CLICK], {
+        getScreenWaitStatus: async () => ({ status: "gone" }),
+        getMachineInfo: async () => ({
+          id: "m1",
+          name: "studio",
+          state: "active",
+          pairingId: null,
+          platform: "macos",
+          bots: null,
+          toolsHash: "h1",
+          toolsJson: JSON.stringify([SCREEN_CLICK]),
+          paused: false,
+          nodeVersion: "0.2.1",
+          online: true,
+          lastSeen: t0,
+          screenLease: null,
+          createdAt: 1,
+          updatedAt: 1,
+          update: { remote: null, reason: null, latestVersion: null, available: false, job: null },
+        }),
+      }),
+    );
+    const prepTimeout = await timeoutBroker.prepareRunInput({
+      runId: "r1",
+      sessionId: "s1",
+      reservedToolNames: [],
+      supportsImages: true,
+      now: new Date(t0),
+    });
+    const clickTimeout = prepTimeout.extension.tools?.find((t) => t.name === "cua_click")!;
+    const timeoutRes = await clickTimeout.execute(
+      { x: 1, y: 2 },
+      {
+        callId: "c_exp_to",
+        taskId: 1,
+        conversationId: "conv",
+        checkpoint: {
+          stage: "screen_wait",
+          machineId: "m1",
+          machineName: "studio",
+          holderBotId: "b2",
+          holderBotName: "Sunny",
+          holderSessionId: "s2",
+          holderSessionTitle: "Two",
+          expiresAt: t0,
+        },
+        now: () => t0 + 1,
+        wake: { reason: "expired" },
+        readSignal: async () => undefined,
+      } as never,
+      {} as never,
+    );
+    expect("isError" in timeoutRes && timeoutRes.isError).toBe(false);
+    if ("output" in timeoutRes && timeoutRes.output) {
+      const text = timeoutRes.output.map((b) => (b.type === "text" ? b.text : "")).join("\n");
+      expect(text).toMatch(/10 minutes/i);
+      expect(text).toContain("Sunny");
+    }
+
+    // Finding 16: granted wakeup arriving while paused releases that exact fence
+    // and re-parks on PauseSignal (kind: "sleep") instead of failing.
+    let releasedFence: number | null = null;
+    const pauseRaceBroker = new MachineBroker(
+      "b_pause",
+      makeMinimalBrokerDeps({
+        currentRun: () => ({ id: "r1", sessionId: "s1", paused: true, timeZone: "UTC", origin: "chat" }),
+        isPaused: () => true,
+        clearScreenWait: () => {},
+      }),
+      makeBrokerHub([SCREEN_CLICK], {
+        releaseScreenIfMatch: async (input) => {
+          releasedFence = input.fence;
+        },
+      }),
+    );
+    const prepPause = await pauseRaceBroker.prepareRunInput({
+      runId: "r1",
+      sessionId: "s1",
+      reservedToolNames: [],
+      supportsImages: true,
+      now: new Date(t0),
+    });
+    const clickPause = prepPause.extension.tools?.find((t) => t.name === "cua_click")!;
+    const pauseRes = await clickPause.execute(
+      { x: 1, y: 2 },
+      {
+        callId: "c_pause_race",
+        taskId: 1,
+        conversationId: "conv",
+        checkpoint: { stage: "screen_wait", machineId: "m1", machineName: "studio" },
+        now: () => t0,
+        readSignal: async () => ({ kind: "value", value: { kind: "granted", fence: 7, needsLook: false } }),
+      } as never,
+      {} as never,
+    );
+    expect(releasedFence).toBe(7);
+    expect("kind" in pauseRes && pauseRes.kind).toBe("sleep");
+
+    await hub.setTestNow(null);
+    m1.client.close();
+    m2.client.close();
+  });
+
+  it("Finding 1, 2, 19: Hub-authoritative readonly, missing toolsHash fail-closed, and malformed ok keeps needs_look", async () => {
+    const hub = hubStub(`sl-hub-auth-${crypto.randomUUID()}`);
+    await seedBotAndSession(hub, "b1", "Pip", "s1", "One");
+    await seedBotAndSession(hub, "b2", "Sunny", "s2", "Two");
+    const mA = await seedOnlineMachine(hub, "m_ha", "mac-a");
+    const mB = await seedOnlineMachine(hub, "m_hb", "mac-b");
+
+    // b1 takes and releases -> b2 gets needsLook=true.
+    await hub.acquireScreenLease({ machineId: "m_ha", botId: "b1", sessionId: "s1", runId: "r1", toolName: "click" });
+    await hub.releaseScreenForRun({ botId: "b1", sessionId: "s1", runId: "r1", ended: true });
+    const g2 = await hub.acquireScreenLease({ machineId: "m_ha", botId: "b2", sessionId: "s2", runId: "r2", toolName: "click" });
+    if (g2.status !== "granted") throw new Error("expected grant");
+    expect(g2.needsLook).toBe(true);
+
+    // Finding 1: spoofed readonly: true on mutating click is ignored (TS type drops it too).
+    const spoofed = await hub.callMachine({
+      machineId: "m_ha",
+      botId: "b2",
+      origin: "chat",
+      callId: "spoof_click",
+      tool: "click",
+      arguments: { x: 1, y: 2 },
+      screenLease: { sessionId: "s2", runId: "r2", fence: g2.fence, readonly: true } as never,
+    });
+    expect(spoofed.ok).toBe(false);
+    if (!spoofed.ok) expect(spoofed.code).toBe("screen_needs_look");
+
+    // Failed read-only screenshot (isError: true) keeps needs_look=1.
+    const shotFail = hub.callMachine({
+      machineId: "m_ha",
+      botId: "b2",
+      origin: "chat",
+      callId: "shot_fail",
+      tool: "screenshot",
+      arguments: {},
+      screenLease: { sessionId: "s2", runId: "r2", fence: g2.fence },
+    });
+    let f = await mA.client.nextFrame();
+    while (f.t === "hub_features") f = await mA.client.nextFrame();
+    mA.client.send({
+      t: "result",
+      m: "m_ha",
+      id: "shot_fail",
+      status: "ok",
+      ms: 5,
+      mcp: { jsonrpc: "2.0", id: "shot_fail", result: { isError: true, content: [{ type: "text", text: "denied" }] } },
+    } satisfies ResultFrame);
+    await shotFail;
+    const afterFail = await hub.acquireScreenLease({ machineId: "m_ha", botId: "b2", sessionId: "s2", runId: "r2", toolName: "click" });
+    expect(afterFail.status === "granted" && afterFail.needsLook).toBe(true);
+
+    // Read-only look on another computer keeps needs_look=1 on m_ha.
+    const gB = await hub.acquireScreenLease({ machineId: "m_hb", botId: "b2", sessionId: "s2", runId: "r2", toolName: "screenshot" });
+    if (gB.status !== "granted") throw new Error("expected grant");
+    const shotB = hub.callMachine({
+      machineId: "m_hb",
+      botId: "b2",
+      origin: "chat",
+      callId: "shot_b",
+      tool: "screenshot",
+      arguments: {},
+      screenLease: { sessionId: "s2", runId: "r2", fence: gB.fence },
+    });
+    let fb = await mB.client.nextFrame();
+    while (fb.t === "hub_features") fb = await mB.client.nextFrame();
+    mB.client.send({
+      t: "result",
+      m: "m_hb",
+      id: "shot_b",
+      status: "ok",
+      ms: 5,
+      mcp: { jsonrpc: "2.0", id: "shot_b", result: { content: [{ type: "text", text: "ok" }] } },
+    } satisfies ResultFrame);
+    await shotB;
+    const stillNeeds = await hub.acquireScreenLease({ machineId: "m_ha", botId: "b2", sessionId: "s2", runId: "r2", toolName: "click" });
+    expect(stillNeeds.status === "granted" && stillNeeds.needsLook).toBe(true);
+
+    // Finding 19: status="ok" with missing mcp payload keeps needs_look=1.
+    const shotEmpty = hub.callMachine({
+      machineId: "m_ha",
+      botId: "b2",
+      origin: "chat",
+      callId: "shot_empty",
+      tool: "screenshot",
+      arguments: {},
+      screenLease: { sessionId: "s2", runId: "r2", fence: g2.fence },
+    });
+    const fe = await mA.client.nextFrame();
+    expect(fe.t).toBe("call");
+    mA.client.send({ t: "result", m: "m_ha", id: "shot_empty", status: "ok", ms: 5 } satisfies ResultFrame);
+    await shotEmpty;
+    const afterEmpty = await hub.acquireScreenLease({ machineId: "m_ha", botId: "b2", sessionId: "s2", runId: "r2", toolName: "click" });
+    expect(afterEmpty.status === "granted" && afterEmpty.needsLook).toBe(true);
+
+    // Finding 2: missing toolsHash refuses unleased unknown call while b2 holds the screen.
+    await runInDurableObject(hub, (_instance, state) => {
+      state.storage.sql.exec("UPDATE machines SET tools_hash = NULL WHERE id = 'm_ha'");
+    });
+    const noHash = await hub.callMachine({
+      machineId: "m_ha",
+      botId: "b1",
+      origin: "chat",
+      callId: "nohash_click",
+      tool: "click",
+      arguments: { x: 1, y: 2 },
+    });
+    expect(noHash.ok).toBe(false);
+    if (!noHash.ok) expect(noHash.code).toBe("screen_lease_lost");
+
+    mA.client.close();
+    mB.client.close();
+  });
+
+  it("Finding 3, 4, 12, 14: deleteBot keeps inflight, v25->v26 seeds fence=0 guard & promotes on expiry, offline grace defers promotion, queue keys by session", async () => {
+    const hub = hubStub(`sl-guards-${crypto.randomUUID()}`);
+    await seedBotAndSession(hub, "b1", "Pip", "s1", "One");
+    await seedBotAndSession(hub, "b2", "Sunny", "s2", "Two");
+    const mDel = await seedOnlineMachine(hub, "m_del", "studio-del");
+    const mUpg = await seedOnlineMachine(hub, "m_upg", "studio-upg");
+    const mOff = await seedOnlineMachine(hub, "m_off", "studio-off");
+
+    // Finding 3: deleting b1 mid-call keeps screen_lease_inflight and blocks b2 until result.
+    const g1 = await hub.acquireScreenLease({ machineId: "m_del", botId: "b1", sessionId: "s1", runId: "r1", toolName: "click" });
+    if (g1.status !== "granted") throw new Error("expected grant");
+    await hub.acquireScreenLease({ machineId: "m_del", botId: "b2", sessionId: "s2", runId: "r2", toolName: "click" });
+    const inf = hub.callMachine({
+      machineId: "m_del",
+      botId: "b1",
+      origin: "chat",
+      callId: "del_inf_1",
+      tool: "click",
+      arguments: { x: 1, y: 1 },
+      deadlineMs: 30_000,
+      screenLease: { sessionId: "s1", runId: "r1", fence: g1.fence },
+    });
+    let df = await mDel.client.nextFrame();
+    while (df.t === "hub_features") df = await mDel.client.nextFrame();
+    await hub.deleteBot("b1");
+    expect((await hub.getScreenLease("m_del"))?.runId).toBe("r1");
+    await runInDurableObject(hub, (_instance, state) => {
+      const c = state.storage.sql
+        .exec<{ c: number }>("SELECT COUNT(*) AS c FROM screen_lease_inflight WHERE machine_id = 'm_del'")
+        .toArray()[0]?.c;
+      expect(c).toBe(1);
+    });
+    mDel.client.send({
+      t: "result",
+      m: "m_del",
+      id: "del_inf_1",
+      status: "ok",
+      ms: 5,
+      mcp: { jsonrpc: "2.0", id: "del_inf_1", result: { content: [{ type: "text", text: "ok" }] } },
+    } satisfies ResultFrame);
+    await inf;
+    expect((await hub.getScreenLease("m_del"))?.runId).toBe("r2");
+
+    // Finding 4: Hub v25 -> v26 upgrade seeds fence=0 inflight guard for dispatching
+    // screen calls; unleased inflight blocks b2 and promotes b2 on expiry with no lease row.
+    await runInDurableObject(hub, (_instance, state) => {
+      const sql = state.storage.sql;
+      const now = 1_700_000_000_000;
+      sql.exec(
+        `INSERT INTO machine_calls
+          (call_id, machine_id, connection_id, bot_id, origin, tool_name, status, async, result_json, deadline_at, created_at, updated_at)
+         VALUES ('pre_upg_call', 'm_upg', 'conn_old', 'b2', 'chat', 'click', 'dispatching', 0, NULL, ?, ?, ?)`,
+        now + 10_000,
+        now,
+        now,
+      );
+      sql.exec("DROP TABLE IF EXISTS screen_lease_wakeups");
+      sql.exec("DROP TABLE IF EXISTS screen_lease_inflight");
+      sql.exec("DROP TABLE IF EXISTS screen_lease_queue");
+      sql.exec("DROP TABLE IF EXISTS screen_leases");
+      sql.exec("DROP TABLE IF EXISTS screen_lease_fences");
+      sql.exec("DELETE FROM schema_migrations WHERE version = 26");
+      const applied = initializeSchema(sql, { transactionSync: (fn) => state.storage.transactionSync(fn) });
+      expect(applied.appliedVersions).toEqual([26]);
+      const inflight = sql.exec<{ fence: number }>("SELECT fence FROM screen_lease_inflight WHERE call_id = 'pre_upg_call'").toArray();
+      expect(inflight).toEqual([{ fence: 0 }]);
+
+      const store = new ScreenLeaseStore(sql, {
+        transactionSync: (fn) => state.storage.transactionSync(fn),
+        now: () => now + 1_000,
+      });
+      const queued = store.acquire({ machineId: "m_upg", botId: "b2", sessionId: "s2", runId: "r_upg", toolName: "click" });
+      expect(queued.status).toBe("waiting");
+      expect(store.getLease("m_upg")).toBeNull();
+
+      // When pre-upgrade inflight deadline passes, line promotes even with no lease row!
+      const storeExp = new ScreenLeaseStore(sql, {
+        transactionSync: (fn) => state.storage.transactionSync(fn),
+        now: () => now + 10_000,
+      });
+      storeExp.processExpiries();
+      expect(storeExp.getLease("m_upg")?.runId).toBe("r_upg");
+    });
+
+    // Finding 12: releasing during 30s offline grace does NOT promote onto offline machine;
+    // reconnect promotes, or expiry clears with an offline wakeup.
+    const t0 = 1_700_000_000_000;
+    await hub.setTestNow(t0);
+    await hub.acquireScreenLease({ machineId: "m_off", botId: "b2", sessionId: "s2", runId: "r_off1", toolName: "click" });
+    await hub.acquireScreenLease({ machineId: "m_off", botId: "b2", sessionId: "s2", runId: "r_off2", toolName: "click" });
+    mOff.client.close();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    await hub.setTestNow(t0 + 10_000);
+    await hub.releaseScreenForRun({ botId: "b2", sessionId: "s2", runId: "r_off1", ended: true });
+    expect(await hub.getScreenLease("m_off")).toBeNull();
+    // Reconnect within grace -> promotes r_off2!
+    const mOff2 = await connectNode(hub, "m_off", mOff.identity.privateKey);
+    expect((await hub.getScreenLease("m_off"))?.runId).toBe("r_off2");
+    // Disconnect again with a waiter -> release -> stay offline past 30s -> offline wakeup!
+    await hub.acquireScreenLease({ machineId: "m_off", botId: "b2", sessionId: "s2", runId: "r_off3", toolName: "click" });
+    mOff2.close();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    await hub.setTestNow(t0 + 15_000);
+    await hub.releaseScreenForRun({ botId: "b2", sessionId: "s2", runId: "r_off2", ended: true });
+    expect(await hub.getScreenLease("m_off")).toBeNull();
+    await hub.setTestNow(t0 + 46_000);
     await runInDurableObject(hub, (_instance, state) => {
       const store = new ScreenLeaseStore(state.storage.sql, {
         transactionSync: (fn) => state.storage.transactionSync(fn),
-        now: () => t0 + 20 * 30_000,
+        now: () => t0 + 46_000,
       });
       store.processExpiries();
-      const timeoutWake = store.listWakeups().filter((w) => w.machineId === "m_pa" && w.kind === "timeout");
-      expect(timeoutWake.map((w) => ({ kind: w.kind, runId: w.runId }))).toEqual([
-        { kind: "timeout", runId: "r2" },
-      ]);
-      // Queue is now empty.
-      const q = state.storage.sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM screen_lease_queue WHERE machine_id = 'm_pa'").toArray()[0]?.c;
-      expect(q).toBe(0);
+      const wakeups = store.listWakeups(100).filter((w) => w.machineId === "m_off" && w.runId === "r_off3");
+      expect(wakeups.some((w) => w.kind === "offline")).toBe(true);
     });
+
+    // Finding 14: UNIQUE(machine_id, bot_id, session_id, run_id) allows same runId across sessions.
+    await runInDurableObject(hub, (_instance, state) => {
+      const store = new ScreenLeaseStore(state.storage.sql, {
+        transactionSync: (fn) => state.storage.transactionSync(fn),
+        now: () => t0,
+      });
+      store.acquire({ machineId: "m_rk", botId: "b2", sessionId: "s1", runId: "r_same", toolName: "click" });
+      store.acquire({ machineId: "m_rk", botId: "b2", sessionId: "s2", runId: "r_same", toolName: "click" });
+      store.acquire({ machineId: "m_rk", botId: "b2", sessionId: "s3", runId: "r_same", toolName: "click" });
+      const rows = state.storage.sql
+        .exec<{ session_id: string }>(
+          "SELECT session_id FROM screen_lease_queue WHERE machine_id = 'm_rk' ORDER BY seq ASC",
+        )
+        .toArray();
+      expect(rows.map((r) => r.session_id)).toEqual(["s2", "s3"]);
+    });
+
     await hub.setTestNow(null);
-    client.close();
+    mDel.client.close();
+    mUpg.client.close();
+  });
+
+  it("Finding 7, 10, 11, 17 & Adjustment A: clears wait on cua_act early exit, releases on early exit after acquire, endRun with sessionId, skips getMachineInfo, and catches gap grant", async () => {
+    // Finding 7: cua_act waking from screen_wait with invalid action clears wait & releases fence.
+    let clearedCallId: string | null = null;
+    let releasedFence7: number | null = null;
+    const manyScreenTools: ToolDescriptor[] = Array.from({ length: 20 }, (_, i) => ({
+      kind: "screen" as const,
+      readonly: false,
+      def: {
+        name: `screen_op_${i}`,
+        description: `Screen op ${i}`,
+        inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      },
+    }));
+    const broker7 = new MachineBroker(
+      "b7",
+      makeMinimalBrokerDeps({
+        clearScreenWait: (_r, c) => {
+          clearedCallId = c ?? null;
+        },
+      }),
+      makeBrokerHub(manyScreenTools, {
+        releaseScreenIfMatch: async (input) => {
+          releasedFence7 = input.fence;
+        },
+      }),
+    );
+    const prep7 = await broker7.prepareRunInput({
+      runId: "r1",
+      sessionId: "s1",
+      reservedToolNames: [],
+      supportsImages: true,
+      now: new Date(),
+    });
+    const cuaAct = prep7.extension.tools?.find((t) => t.name === "cua_act")!;
+    const res7 = await cuaAct.execute(
+      { action: "removed_action", args: {} },
+      {
+        callId: "c_act_gone",
+        taskId: 1,
+        conversationId: "conv",
+        checkpoint: { stage: "screen_wait", machineId: "m1", machineName: "studio" },
+        now: () => Date.now(),
+        readSignal: async () => ({ kind: "value", value: { kind: "granted", fence: 5, needsLook: false } }),
+      } as never,
+      {} as never,
+    );
+    expect("isError" in res7 && res7.isError).toBe(true);
+    expect(clearedCallId).toBe("c_act_gone");
+    expect(releasedFence7).toBe(5);
+
+    // Finding 10: early abort after acquireScreenLease releases heldScreenFence.
+    let releasedFence10: number | null = null;
+    const broker10 = new MachineBroker(
+      "b10",
+      makeMinimalBrokerDeps(),
+      makeBrokerHub([SCREEN_CLICK], {
+        acquireScreenLease: async () => {
+          void broker10.cancelRun("r1");
+          return {
+            status: "granted",
+            fence: 11,
+            needsLook: false,
+            idleExpiresAt: Date.now() + 60_000,
+            holder: { botId: "b10", botName: "Pip", sessionId: "s1", sessionTitle: "One", runId: "r1", acquiredAt: Date.now(), idleExpiresAt: Date.now() + 60_000 },
+            changedMachines: [],
+          };
+        },
+        releaseScreenIfMatch: async (input) => {
+          releasedFence10 = input.fence;
+        },
+      }),
+    );
+    const prep10 = await broker10.prepareRunInput({
+      runId: "r1",
+      sessionId: "s1",
+      reservedToolNames: [],
+      supportsImages: true,
+      now: new Date(),
+    });
+    const click10 = prep10.extension.tools?.find((t) => t.name === "cua_click")!;
+    await click10.execute(
+      { x: 1, y: 2 },
+      { callId: "c10", taskId: 1, conversationId: "conv", checkpoint: undefined, now: () => Date.now(), readSignal: async () => undefined } as never,
+      {} as never,
+    );
+    expect(releasedFence10).toBe(11);
+
+    // Finding 11: broker.endRun(runId, sessionId) releases even when caches are evicted.
+    let endRunReleased: { runId: string; sessionId: string } | null = null;
+    const broker11 = new MachineBroker(
+      "b11",
+      makeMinimalBrokerDeps({ currentRunById: () => null }),
+      makeBrokerHub([SCREEN_CLICK], {
+        releaseScreenForRun: async (input) => {
+          endRunReleased = { runId: input.runId, sessionId: input.sessionId };
+        },
+      }),
+    );
+    await broker11.endRun("r_evicted", "s_evicted");
+    expect(endRunReleased).toEqual({ runId: "r_evicted", sessionId: "s_evicted" });
+
+    // Finding 17: single-bot screen call skips redundant getMachineInfo.
+    const rpcOrder: string[] = [];
+    const broker17 = new MachineBroker(
+      "b17",
+      makeMinimalBrokerDeps(),
+      makeBrokerHub([SCREEN_CLICK], {
+        acquireScreenLease: async () => {
+          rpcOrder.push("acquireScreenLease");
+          return {
+            status: "granted",
+            fence: 1,
+            needsLook: false,
+            idleExpiresAt: Date.now() + 60_000,
+            holder: { botId: "b17", botName: "Pip", sessionId: "s1", sessionTitle: "One", runId: "r1", acquiredAt: Date.now(), idleExpiresAt: Date.now() + 60_000 },
+            changedMachines: [],
+          };
+        },
+        getMachineInfo: async () => {
+          rpcOrder.push("getMachineInfo");
+          return null;
+        },
+        callMachine: async () => {
+          rpcOrder.push("callMachine");
+          return {
+            ok: true,
+            machineId: "m1",
+            callId: "r1:c17",
+            status: "ok",
+            ms: 5,
+            mcp: { jsonrpc: "2.0", id: "r1:c17", result: { content: [{ type: "text", text: "ok" }] } } as never,
+          };
+        },
+      }),
+    );
+    const prep17 = await broker17.prepareRunInput({
+      runId: "r1",
+      sessionId: "s1",
+      reservedToolNames: [],
+      supportsImages: true,
+      now: new Date(),
+    });
+    const click17 = prep17.extension.tools?.find((t) => t.name === "cua_click")!;
+    await click17.execute(
+      { x: 1, y: 2 },
+      { callId: "c17", taskId: 1, conversationId: "conv", checkpoint: undefined, now: () => Date.now(), readSignal: async () => undefined } as never,
+      {} as never,
+    );
+    expect(rpcOrder).toEqual(["acquireScreenLease", "callMachine"]);
+
+    // Adjustment A: grant arrives in the gap between acquireScreenLease returning
+    // "waiting" and recordScreenWait -> getScreenWaitStatus catches it and proceeds!
+    const eventsA: string[] = [];
+    const brokerA = new MachineBroker(
+      "bA",
+      makeMinimalBrokerDeps({
+        recordScreenWait: () => {
+          eventsA.push("recordScreenWait");
+        },
+        clearScreenWait: () => {
+          eventsA.push("clearScreenWait");
+        },
+      }),
+      makeBrokerHub([SCREEN_CLICK], {
+        acquireScreenLease: async () => {
+          eventsA.push("acquire:waiting");
+          return {
+            status: "waiting",
+            expiresAt: Date.now() + 600_000,
+            position: 1,
+            holder: { botId: "other", botName: "Pip", sessionId: "s_o", sessionTitle: "Other", runId: "r_o", acquiredAt: Date.now(), idleExpiresAt: Date.now() + 60_000 },
+            changedMachines: [],
+          };
+        },
+        getScreenWaitStatus: async () => {
+          eventsA.push("recheck:holding");
+          return {
+            status: "holding",
+            fence: 3,
+            needsLook: false,
+            idleExpiresAt: Date.now() + 60_000,
+            holder: { botId: "bA", botName: "Pip", sessionId: "s1", sessionTitle: "One", runId: "r1", acquiredAt: Date.now(), idleExpiresAt: Date.now() + 60_000 },
+          };
+        },
+        callMachine: async () => {
+          eventsA.push("callMachine:3");
+          return {
+            ok: true,
+            machineId: "m1",
+            callId: "r1:cA",
+            status: "ok",
+            ms: 5,
+            mcp: { jsonrpc: "2.0", id: "r1:cA", result: { content: [{ type: "text", text: "ok" }] } } as never,
+          };
+        },
+      }),
+    );
+    const prepA = await brokerA.prepareRunInput({
+      runId: "r1",
+      sessionId: "s1",
+      reservedToolNames: [],
+      supportsImages: true,
+      now: new Date(),
+    });
+    const clickA = prepA.extension.tools?.find((t) => t.name === "cua_click")!;
+    const resA = await clickA.execute(
+      { x: 1, y: 2 },
+      { callId: "cA", taskId: 1, conversationId: "conv", checkpoint: undefined, now: () => Date.now(), readSignal: async () => undefined } as never,
+      {} as never,
+    );
+    expect("isError" in resA && resA.isError).toBeFalsy();
+    expect(eventsA).toEqual(["acquire:waiting", "recordScreenWait", "recheck:holding", "clearScreenWait", "callMachine:3"]);
+  });
+
+  it("stress tests 4 runs of 3 bots across 2 computers for 300 deterministic seeds with zero invariant violations", async () => {
+    const hub = hubStub(`sl-stress-${crypto.randomUUID()}`);
+    await seedBotAndSession(hub, "b1", "Pip", "s1a", "Chat 1A");
+    await hub.createSession({ id: "s1b", botId: "b1", title: "Chat 1B" });
+    await seedBotAndSession(hub, "b2", "Sunny", "s2", "Chat 2");
+    await seedBotAndSession(hub, "b3", "Milo", "s3", "Chat 3");
+
+    const runs = [
+      { botId: "b1", sessionId: "s1a", runId: "r1" },
+      { botId: "b1", sessionId: "s1b", runId: "r2" },
+      { botId: "b2", sessionId: "s2", runId: "r3" },
+      { botId: "b3", sessionId: "s3", runId: "r4" },
+    ];
+    const machines = ["m1", "m2"];
+    const SEEDS = 300;
+    const STEPS = 80;
+
+    function mulberry32(seed: number) {
+      let a = seed >>> 0;
+      return () => {
+        a |= 0;
+        a = (a + 0x6d2b79f5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    await runInDurableObject(hub, (_instance, state) => {
+      const sql = state.storage.sql;
+      const tx = <T>(fn: () => T) => state.storage.transactionSync(fn);
+      initializeSchema(sql, { transactionSync: tx });
+      // Ensure machines exist in machines table so metadata joins stay valid.
+      for (const m of machines) {
+        sql.exec(
+          `INSERT OR REPLACE INTO machines (id, name, state, pubkey, platform, bots, paused, created_at, updated_at)
+           VALUES (?, ?, 'active', ?, 'macos', NULL, 0, 1, 1)`,
+          m,
+          m,
+          `pk_${m}`,
+        );
+      }
+
+      for (let seed = 1; seed <= SEEDS; seed += 1) {
+        const rand = mulberry32(seed);
+        let now = 1_700_000_000_000;
+        let callSeq = 0;
+
+        sql.exec("DELETE FROM screen_lease_wakeups");
+        sql.exec("DELETE FROM screen_lease_inflight");
+        sql.exec("DELETE FROM screen_lease_queue");
+        sql.exec("DELETE FROM screen_leases");
+        sql.exec("DELETE FROM screen_lease_fences");
+
+        let store = new ScreenLeaseStore(sql, { transactionSync: tx, now: () => now });
+        const lastFence: Record<string, number> = { m1: 0, m2: 0 };
+        const lastHolderRun: Record<string, string | null> = { m1: null, m2: null };
+        const paused = new Set<string>();
+        const offline = new Set<string>();
+        const activeCalls: Array<{ callId: string; machineId: string; runKey: string; deadlineAt: number }> = [];
+
+        const checkInvariants = () => {
+          for (const m of machines) {
+            const leaseRows = sql
+              .exec<{ run_id: string; bot_id: string; session_id: string; fence: number }>(
+                "SELECT run_id, bot_id, session_id, fence FROM screen_leases WHERE machine_id = ?",
+                m,
+              )
+              .toArray();
+            expect(leaseRows.length).toBeLessThanOrEqual(1);
+            if (leaseRows.length === 1) {
+              const row = leaseRows[0]!;
+              const runKey = `${row.bot_id}:${row.session_id}:${row.run_id}`;
+              if (runKey !== lastHolderRun[m]) {
+                expect(row.fence).toBeGreaterThan(lastFence[m]!);
+                lastFence[m] = row.fence;
+                lastHolderRun[m] = runKey;
+              } else {
+                expect(row.fence).toBeGreaterThanOrEqual(lastFence[m]!);
+                lastFence[m] = row.fence;
+              }
+            }
+
+            const inflightRows = sql
+              .exec<{ call_id: string; fence: number }>(
+                "SELECT call_id, fence FROM screen_lease_inflight WHERE machine_id = ?",
+                m,
+              )
+              .toArray();
+            const liveForMachine = activeCalls.filter((c) => c.machineId === m && inflightRows.some((r) => r.call_id === c.callId));
+            const uniqueRuns = new Set(liveForMachine.map((c) => c.runKey));
+            expect(uniqueRuns.size).toBeLessThanOrEqual(1);
+
+            const qRows = sql
+              .exec<{ bot_id: string; session_id: string; run_id: string }>(
+                "SELECT bot_id, session_id, run_id FROM screen_lease_queue WHERE machine_id = ?",
+                m,
+              )
+              .toArray();
+            const qKeys = new Set(qRows.map((r) => `${r.bot_id}:${r.session_id}:${r.run_id}`));
+            expect(qKeys.size).toBe(qRows.length);
+          }
+        };
+
+        for (let step = 0; step < STEPS; step += 1) {
+          const action = Math.floor(rand() * 10);
+          const run = runs[Math.floor(rand() * runs.length)]!;
+          const runKey = `${run.botId}:${run.sessionId}:${run.runId}`;
+          const m = machines[Math.floor(rand() * machines.length)]!;
+
+          if (action === 0 || action === 1 || action === 2) {
+            if (!paused.has(runKey) && !offline.has(m)) {
+              const res = store.acquire({
+                machineId: m,
+                botId: run.botId,
+                sessionId: run.sessionId,
+                runId: run.runId,
+                toolName: rand() < 0.4 ? "screenshot" : "click",
+              });
+              if (res.status === "granted" && rand() < 0.6) {
+                callSeq += 1;
+                const callId = `sc_${seed}_${callSeq}`;
+                const deadlineAt = now + 5_000 + Math.floor(rand() * 25_000);
+                const started = store.verifyAndBeginInflight({
+                  machineId: m,
+                  botId: run.botId,
+                  sessionId: run.sessionId,
+                  runId: run.runId,
+                  fence: res.fence,
+                  callId,
+                  readonly: rand() < 0.4,
+                  deadlineAt,
+                });
+                if (started.ok) {
+                  activeCalls.push({ callId, machineId: m, runKey, deadlineAt });
+                }
+              }
+            }
+          } else if (action === 3) {
+            if (activeCalls.length > 0) {
+              const idx = Math.floor(rand() * activeCalls.length);
+              const call = activeCalls.splice(idx, 1)[0]!;
+              store.completeInflight(call.callId, { readonlyOk: rand() < 0.7 });
+            }
+          } else if (action === 4) {
+            // Stop / finish run.
+            store.releaseForRun({ botId: run.botId, sessionId: run.sessionId, runId: run.runId, ended: true });
+            paused.delete(runKey);
+          } else if (action === 5) {
+            // Pause run.
+            paused.add(runKey);
+            store.releaseForRun({ botId: run.botId, sessionId: run.sessionId, runId: run.runId, ended: false });
+          } else if (action === 6) {
+            // Resume run.
+            paused.delete(runKey);
+          } else if (action === 7) {
+            // Disconnect or reconnect machine.
+            if (offline.has(m)) {
+              offline.delete(m);
+              store.markMachineOnline(m);
+            } else {
+              offline.add(m);
+              store.markMachineOffline(m);
+            }
+          } else if (action === 8) {
+            // Simulate Hub/store restart.
+            store = new ScreenLeaseStore(sql, { transactionSync: tx, now: () => now });
+          } else {
+            // Jump time forward by 1s..45s and process expiries.
+            now += 1_000 + Math.floor(rand() * 45_000);
+            store.processExpiries();
+            for (let i = activeCalls.length - 1; i >= 0; i -= 1) {
+              if (activeCalls[i]!.deadlineAt <= now) activeCalls.splice(i, 1);
+            }
+          }
+
+          checkInvariants();
+        }
+
+        // End of seed: stop every run, advance past offline grace + max inflight deadline,
+        // process expiries, and verify nobody is left waiting and no lease remains.
+        for (const run of runs) {
+          store.releaseForRun({ botId: run.botId, sessionId: run.sessionId, runId: run.runId, ended: true });
+        }
+        now += 120_000;
+        store.processExpiries();
+
+        expect(sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM screen_leases").toArray()[0]?.c).toBe(0);
+        expect(sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM screen_lease_queue").toArray()[0]?.c).toBe(0);
+        expect(sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM screen_lease_inflight").toArray()[0]?.c).toBe(0);
+      }
+    });
   });
 });

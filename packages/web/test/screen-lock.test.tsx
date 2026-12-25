@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { createDemoSnapshot, withExtraDemoBots } from "../src/lib/api";
 import { workActionText } from "../src/lib/deck";
 import { createDemoDecks } from "../src/lib/demo-deck";
@@ -158,5 +158,115 @@ describe("Screen lock UI", () => {
     expect(screen.getByRole("button", { name: "Stop Passport renewal" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Pause" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
+  });
+
+  it("renders the live ActivityPanel branch for another bot and sameBot chat title, pausing the clock while waiting", () => {
+    vi.useFakeTimers();
+    try {
+      const t0 = new Date("2026-12-26T00:00:00Z").getTime();
+      vi.setSystemTime(t0);
+      const server = new FakeLiveServer();
+      const base = createDemoSnapshot();
+      const sunny = base.bots.find((b) => b.id === "sunny")!;
+      const store = createAppStore({ transport: server, storage: null });
+      stores.push(store);
+      const session = {
+        ...base.sessions[0]!,
+        id: "sess_live",
+        botId: sunny.id,
+        title: "Hotel booking",
+        approvals: [],
+      };
+      const waitingOtherBot = {
+        id: "r_live_1",
+        sessionId: session.id,
+        title: "Hotel booking",
+        status: "running" as const,
+        paused: false,
+        live: true,
+        mode: "desktop" as const,
+        machines: ["m1"],
+        toolLabel: "Screen",
+        action: "Working",
+        startedAt: t0 - 12_000,
+        activeMs: 12_000,
+        clockStartedAt: null,
+        waitingOn: {
+          kind: "screen" as const,
+          machineId: "m1",
+          machineName: "Studio",
+          holderBotId: "pip",
+          holderBotName: "Pip",
+          holderSessionId: "s_pip",
+          holderSessionTitle: "Weekly report",
+          sameBot: false,
+        },
+      };
+
+      const { rerender } = render(
+        <AppStoreContext.Provider value={store}>
+          <ActivityPanel run={waitingOtherBot} bot={sunny} activeSession={session} />
+        </AppStoreContext.Provider>,
+      );
+
+      expect(screen.getByRole("heading", { name: "Waiting for the screen" })).toBeTruthy();
+      expect(screen.getByText("Pip is using it.")).toBeTruthy();
+      expect(screen.getByText("0:12")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Pause" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
+
+      // Advance time by 10 seconds: clock stays stopped while waitingOn is screen.
+      act(() => {
+        vi.advanceTimersByTime(10_000);
+      });
+      expect(screen.getByText("0:12")).toBeTruthy();
+
+      // Same bot, different chat: names the chat title instead of the bot name.
+      rerender(
+        <AppStoreContext.Provider value={store}>
+          <ActivityPanel
+            run={{
+              ...waitingOtherBot,
+              waitingOn: {
+                ...waitingOtherBot.waitingOn,
+                holderBotId: sunny.id,
+                holderBotName: sunny.name,
+                holderSessionTitle: "Tokyo flight",
+                sameBot: true,
+              },
+            }}
+            bot={sunny}
+            activeSession={session}
+          />
+        </AppStoreContext.Provider>,
+      );
+      expect(screen.getByText("Tokyo flight is using it.")).toBeTruthy();
+      expect(screen.getByText("0:12")).toBeTruthy();
+
+      // Clearing waitingOn resumes clock ticking from activeMs + clockStartedAt.
+      const resumeAt = Date.now();
+      rerender(
+        <AppStoreContext.Provider value={store}>
+          <ActivityPanel
+            run={{
+              ...waitingOtherBot,
+              waitingOn: null,
+              activeMs: 12_000,
+              clockStartedAt: resumeAt,
+            }}
+            bot={sunny}
+            activeSession={session}
+          />
+        </AppStoreContext.Provider>,
+      );
+      expect(screen.getByRole("heading", { name: "Working" })).toBeTruthy();
+      expect(screen.getByText("0:12")).toBeTruthy();
+      act(() => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(screen.getByText("0:17")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

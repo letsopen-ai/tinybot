@@ -77,7 +77,7 @@ async function seedScreenLease(
   botId: string,
   runId: string,
   fence = 1,
-): Promise<{ sessionId: string; runId: string; fence: number; readonly: boolean }> {
+): Promise<{ sessionId: string; runId: string; fence: number }> {
   const sessionId = `sess_${runId}`;
   await runInDurableObject(hubStub(), (_instance, state) => {
     const now = Date.now();
@@ -96,7 +96,7 @@ async function seedScreenLease(
       now + 60_000,
     );
   });
-  return { sessionId, runId, fence, readonly: false };
+  return { sessionId, runId, fence };
 }
 
 async function generateIdentity(): Promise<{ privateKey: CryptoKey; pubkey: string }> {
