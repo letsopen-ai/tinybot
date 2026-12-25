@@ -39,6 +39,8 @@ export function toApiRoutine(record: RoutineRecord): ApiRoutine {
     lastReason: record.lastReason,
     sessionId: record.sessionId,
     createdAt: record.createdAt,
+    cancelledAt: record.cancelledAt,
+    missedAt: record.missedAt,
   };
 }
 

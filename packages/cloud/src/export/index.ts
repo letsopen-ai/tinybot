@@ -292,7 +292,7 @@ export function createExportResponse(
           botName: memory.botId ? (botNames.get(memory.botId) ?? null) : null,
           kind: memory.kind,
           text: memory.text,
-          sourceSessionId: memory.sourceMsgId,
+          sourceSessionId: memory.sourceSessionId,
           createdAt: memory.createdAt,
           updatedAt: memory.updatedAt,
         }),

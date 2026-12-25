@@ -41,3 +41,4 @@ coverage/
 ._*
 .Spotlight-V100
 .Trashes
+.gstack/

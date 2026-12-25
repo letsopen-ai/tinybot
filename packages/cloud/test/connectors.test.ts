@@ -1367,6 +1367,35 @@ describe("connector tool execution and approvals", () => {
     expect(error?.output).toContain("not repeated");
     expect(error?.output).not.toContain("Could not reach");
     expect(server.toolCalls).toHaveLength(1);
+    const inbox = await s.hub.listInbox({ botId: s.botId });
+    expect(inbox.items).toMatchObject([
+      { type: "unknown", toolName: "write_page", target: { kind: "connector", id: connector.id } },
+    ]);
+
+    // "Try again" is a new call, and the tool's rule is applied to it afresh.
+    server.callOverride = null;
+    await setPolicy(connector.id, s.botId, "write_page", "ask");
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "write_page", args: { path: "x" }, id: "call_drop_2" },
+      { kind: "text", text: "Written now." },
+    ]);
+    const retry = () =>
+      api(`/api/bots/${s.botId}/inbox/${encodeURIComponent(inbox.items[0]!.id)}`, {
+        method: "POST",
+        body: JSON.stringify({ decision: "retry" }),
+      });
+    expect((await retry()).status).toBe(200);
+    await waitUntil(async () => (await s.hub.listInbox({ botId: s.botId })).pending === 1);
+    expect((await retry()).status).toBe(200);
+    const [asked] = (await s.hub.listInbox({ botId: s.botId })).items;
+    expect(asked).toMatchObject({ type: "approval", toolName: "write_page" });
+    expect(server.toolCalls).toHaveLength(1);
+    const work = await runInDurableObject(s.rawStub as never, (bot: BotDO) =>
+      bot.listWork(s.botId),
+    );
+    expect(work.active).toMatchObject([{ state: "waiting", waitingOn: { kind: "approval" } }]);
+    expect((await decide(s.botId, asked!.id, "allow_once")).status).toBe(200);
+    await waitUntil(async () => server.toolCalls.length === 2);
   });
 
   it("recovers an approval whose wake failed by restarting the Bot DO", async () => {

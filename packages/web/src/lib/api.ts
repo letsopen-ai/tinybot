@@ -22,8 +22,10 @@ import type {
   ApiComputerMode,
   ApiMachineUpdate,
   McpSetupProviderId,
+  ApiWorkWaiting,
 } from "@tinybots/protocol";
 import type { ReplyBlock } from "@tinybots/protocol";
+import type { DeckData } from "./deck";
 import type { BotThemeToken } from "./theme";
 
 export type ThemeId = BotThemeToken["id"];
@@ -197,14 +199,18 @@ export interface TaskRun {
   mode: TaskMode;
   title: string;
   toolLabel: string;
-  steps: [string, string, string];
-  step: number;
-  totalSteps: 3;
   paused: boolean;
   retrying?: boolean;
   startedAt: number;
-  dueAt: number;
-  remainingMs: number;
+  /** Active time already banked, in ms. Unknown on an older Worker. */
+  activeMs?: number | null;
+  /** Server time the clock last started, or null while it is stopped. */
+  clockStartedAt?: number | null;
+  /** The current step in the backend's fixed wording. */
+  action?: string | null;
+  waitingOn?: ApiWorkWaiting | null;
+  /** The computer the current step uses. */
+  computer?: { id: string; name: string } | null;
   live?: boolean;
   status?: ApiRunStatus;
   sourceSessionTitle?: string;
@@ -403,6 +409,14 @@ export interface AppState {
   secrets?: ApiSecretList | null;
   routines?: ApiRoutine[];
   routinesAvailable?: boolean;
+  /** One-time tasks that were cancelled and can still be brought back. */
+  cancelledTasks?: ApiRoutine[];
+  /** Deck lists per bot, loaded on demand. Read them with the selectors in deck.ts. */
+  decks?: Record<string, DeckData>;
+  /** Pending inbox items for every bot. Undefined on an older Worker. */
+  inboxCounts?: Record<string, number>;
+  /** Server time minus this device's time. */
+  clockOffsetMs?: number;
   usage?: ApiUsageSummary | null;
   usageAvailable?: boolean;
   usageNotices?: ApiUsageNotice[];
@@ -439,7 +453,6 @@ export type BotEvent =
   | { type: "task.started"; run: TaskRun }
   | { type: "task.paused"; botId: string; runId: string }
   | { type: "task.resumed"; botId: string; runId: string }
-  | { type: "task.step"; botId: string; runId: string; step: number }
   | { type: "task.completed"; botId: string; runId: string; text: string }
   | { type: "task.stopped"; botId: string; runId: string; text: string }
   | { type: "memory.saved"; memory: MemoryItem; sessionId: string; afterMessageId: string }

@@ -1,3 +1,4 @@
+import { selectWork } from "../src/lib/deck";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   accessSummary,
@@ -144,25 +145,25 @@ describe("typed demo state and session behavior", () => {
 });
 
 describe("task runs, receipts and usage marks", () => {
-  it("runs steps, holds when paused past completion, resumes and delivers the result to the origin session", () => {
+  it("moves through its actions, holds when paused past completion, resumes and delivers the result to the origin session", () => {
     vi.useFakeTimers();
     const store = makeStore(CURRENT_TIMING_FAST);
     store.sendMessage("Check me in. I prefer window seats on evening flights.");
     let state = store.getState();
     let sunny = getActiveBot(state);
-    expect(sunny.run).toMatchObject({ step: 1, paused: false, machines: ["mbp"], sessionId: "tokyo" });
+    expect(sunny.run).toMatchObject({ action: "Opening your booking", paused: false, machines: ["mbp"], sessionId: "tokyo" });
     const tokyo = state.sessions.find((session) => session.id === "tokyo")!;
     expect(tokyo.memoryReceipts).toHaveLength(1);
     expect(state.memories.some((memory) => memory.text === "Prefers window seats on evening flights")).toBe(true);
 
     vi.advanceTimersByTime(100);
     sunny = getActiveBot(store.getState());
-    expect(sunny.run?.step).toBe(2);
+    expect(sunny.run?.action).toBe("Selecting window seat 14A");
 
     store.pauseRun("sunny");
     expect(getActiveBot(store.getState()).run?.paused).toBe(true);
     vi.advanceTimersByTime(10_000);
-    expect(getActiveBot(store.getState()).run?.step).toBe(2);
+    expect(getActiveBot(store.getState()).run?.action).toBe("Selecting window seat 14A");
     expect(getActiveBot(store.getState()).run?.paused).toBe(true);
 
     store.selectSession("tokyo");
@@ -174,7 +175,7 @@ describe("task runs, receipts and usage marks", () => {
 
     store.resumeRun("sunny");
     vi.advanceTimersByTime(200);
-    expect(getActiveBot(store.getState()).run?.step).toBe(3);
+    expect(getActiveBot(store.getState()).run?.action).toBe("Confirming check-in");
     vi.advanceTimersByTime(100);
     state = store.getState();
     sunny = getActiveBot(state);
@@ -221,6 +222,7 @@ describe("task runs, receipts and usage marks", () => {
     state = store.getState();
     expect(state.sessions.find((session) => session.id === "tokyo")?.run).toBeNull();
     expect(state.sessions.find((session) => session.id === "kyoto")?.run).toBeNull();
+    expect(selectWork(state, "sunny").active).toEqual([]);
     expect(state.bots.find((bot) => bot.id === "sunny")?.run).toBeNull();
     expect(state.sessions.find((session) => session.id === "tokyo")?.taskReceipts.at(-1)).toMatchObject({
       kind: "stopped",

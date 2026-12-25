@@ -45,6 +45,10 @@ export interface ApiRoutine {
   lastReason: string | null;
   sessionId: string | null;
   createdAt: number;
+  /** Set while a one-time task is cancelled and can still be brought back. */
+  cancelledAt?: number | null;
+  /** Set when a one-time task never started; `lastReason` says why. */
+  missedAt?: number | null;
 }
 
 export interface ApiCreateRoutineRequest {

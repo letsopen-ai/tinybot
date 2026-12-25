@@ -15,8 +15,10 @@ import {
  * Bumped to 6 for the display component catalog and the `ui_help` tool.
  * Bumped to 7 for reply forms and the artifact guide.
  * Bumped to 8 for `request_secret`, so existing chats get the tool.
+ * Bumped to 9 for one-time tasks and soul changes without approval; the prefix
+ * also records which soul it was built from.
  */
-export const CONVERSATION_PREFIX_VERSION = 8;
+export const CONVERSATION_PREFIX_VERSION = 9;
 
 /**
  * Persisted immutable prefix for one Hub session/conversation. Built on the
@@ -31,6 +33,8 @@ export interface FrozenConversationPrefix {
   broker: FrozenBrokerPrefix;
   connectors: FrozenConnectorPrefix;
   toolOrder: string[];
+  /** Hash of the soul text in `instructions`, the base of any soul change. */
+  soulHash: string;
   memoryEnabled: boolean;
   /** Hash of deliberate bot/machine/connector boundary state that forces a rebuild. */
   boundaryFingerprint: string;

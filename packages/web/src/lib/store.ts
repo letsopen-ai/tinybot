@@ -8,12 +8,24 @@ import {
   type ApiProviderModelCatalog,
   type ApiSecretFulfilRequest,
   type ApiSecretWarning,
+  type ApiUnknownDecision,
   type ApiUpdateRoutineRequest,
   type ApiUsageSettingsPatch,
   type ApiFormSubmitRequest,
   type SecretConsumerKind,
 } from "@tinybots/protocol";
 import type { FormSubmitResult } from "@/components/reply-ui/context";
+import {
+  type DeckList,
+  deckFor,
+  markForgotten,
+  pauseClock,
+  putLearned,
+  putRoutine,
+  putWork,
+  resumeClock,
+} from "./deck";
+import { createDemoDecks, demoWorkItem } from "./demo-deck";
 import { createLiveStore } from "./live-store";
 import {
   LiveClient,
@@ -291,6 +303,21 @@ export interface AppActions {
   resumeRoutine(id: string): Promise<boolean>;
   runRoutine(id: string): Promise<string | null>;
   openRoutineChat(botId: string, sessionId: string): void;
+  /** Cancels a one-time task that has not started. Returns an error, or null. */
+  cancelTask(id: string): Promise<string | null>;
+  /** Undoes `cancelTask`. */
+  restoreTask(id: string): Promise<string | null>;
+  /** Loads one bot's Work, Inbox, Learned and Scheduled; events keep them current. */
+  loadDeck(botId: string): Promise<void>;
+  loadMoreDeck(botId: string, list: DeckList): Promise<void>;
+  /** The owner's answer about an action whose result is unknown. */
+  resolveUnknown(
+    botId: string,
+    itemId: string,
+    decision: ApiUnknownDecision,
+  ): Promise<string | null>;
+  /** Puts back the exact soul from before a learned change. */
+  undoSoulChange(botId: string, changeId: string): Promise<string | null>;
   loadUsage(): void;
   saveUsageSettings(patch: ApiUsageSettingsPatch): Promise<string | null>;
   acknowledgeUsageNotices(ids: string[]): Promise<void>;
@@ -388,30 +415,30 @@ function addTaskReceipt(session: Session, kind: TaskReceipt["kind"], text: strin
 
 const TASK_COPY: Record<
   TaskMode,
-  { title: string; toolLabel: string; steps: [string, string, string]; completion: string }
+  { title: string; toolLabel: string; actions: [string, string, string]; completion: string }
 > = {
   flight: {
     title: "Checking in",
     toolLabel: "Safari",
-    steps: ["Opening your booking", "Selecting window seat 14A", "Confirming check-in"],
+    actions: ["Opening your booking", "Selecting window seat 14A", "Confirming check-in"],
     completion: "Checked in for Tokyo. You’re in 14A, a window seat.",
   },
   folder: {
     title: "Finding files",
     toolLabel: "Files",
-    steps: ["Opening the folder", "Looking for matches", "Reviewing files"],
+    actions: ["Opening the folder", "Looking for matches", "Reviewing files"],
     completion: "I found the latest draft in the project folder.",
   },
   cli: {
     title: "Running Codex",
     toolLabel: "AI Agents",
-    steps: ["Starting Codex", "Working in the project folder", "Collecting the result"],
+    actions: ["Starting Codex", "Working in the project folder", "Collecting the result"],
     completion: "Codex finished the sample task.",
   },
   screen: {
     title: "Working",
     toolLabel: "Screen",
-    steps: ["Opening the app", "Reviewing the screen", "Finishing up"],
+    actions: ["Opening the app", "Reviewing the screen", "Finishing up"],
     completion: "The desktop preview is complete. No real changes were made.",
   },
 };
@@ -570,6 +597,7 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
   }
   let state: AppState = {
     ...structuredClone(snapshot),
+    ...createDemoDecks(snapshot, now()),
     modalStack: [],
     modalNotice: "",
     toast: null,
@@ -586,6 +614,8 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
   };
   const listeners = new Set<() => void>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** What the demo script does next for each run. Only its action is shown. */
+  const script = new Map<string, { next: number; dueAt: number; remainingMs: number }>();
 
   function emitChange(): void {
     for (const listener of listeners) listener();
@@ -651,23 +681,39 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
     timers.set(runId, timer);
   }
 
+  function finishDemoWork(
+    draft: AppState,
+    run: TaskRun,
+    end: { state: "done" | "stopped"; result: string; at: number },
+  ): void {
+    const ended = { ...run, ...pauseClock(run, end.at) };
+    putWork(deckFor(draft, run.botId), demoWorkItem(draft, ended, end));
+  }
+
   function onRunTimer(botId: string, runId: string): void {
     let nextSchedule: { botId: string; runId: string; delay: number } | null = null;
     setState((draft) => {
       const session = draft.sessions.find((candidate) => candidate.run?.id === runId);
       const run = session?.run;
-      if (!session || !run || run.paused) return;
+      const plan = script.get(runId);
+      if (!session || !run || !plan || run.paused) return;
       const currentTime = now();
-      if (run.step < 3) {
-        run.step += 1;
-        const delay = durationForStep(run.step);
-        run.dueAt = currentTime + delay;
-        run.remainingMs = delay;
+      const copy = TASK_COPY[run.mode];
+      const action = copy.actions[plan.next];
+      if (action) {
+        plan.next += 1;
+        const delay = durationForStep(plan.next);
+        plan.dueAt = currentTime + delay;
+        plan.remainingMs = delay;
+        run.action = action;
+        putWork(deckFor(draft, session.botId), demoWorkItem(draft, run));
+        syncDemoBotRun(draft, session.botId);
         nextSchedule = { botId, runId, delay };
         return;
       }
-      const copy = TASK_COPY[run.mode];
+      script.delete(runId);
       addTaskReceipt(session, "completed", copy.completion, currentTime);
+      finishDemoWork(draft, run, { state: "done", result: copy.completion, at: currentTime });
       session.run = null;
       syncDemoBotRun(draft, session.botId);
     });
@@ -711,6 +757,23 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
       draft.modalStack = [...draft.modalStack, screen];
     }
     draft.modalNotice = "";
+  }
+
+  function removeDemoInboxItem(draft: AppState, botId: string, itemId: string): void {
+    const deck = deckFor(draft, botId);
+    deck.inbox = deck.inbox.filter((item) => item.id !== itemId);
+    draft.inboxCounts = { ...draft.inboxCounts, [botId]: deck.inbox.length };
+  }
+
+  function switchDemoRoutine(id: string, enabled: boolean): boolean {
+    if (!state.routines?.some((routine) => routine.id === id)) return false;
+    setState((draft) => {
+      const routine = draft.routines?.find((candidate) => candidate.id === id);
+      if (!routine) return;
+      routine.enabled = enabled;
+      routine.nextRunAt = enabled ? now() + 86_400_000 : null;
+    });
+    return true;
   }
 
   const actions: AppActions = {
@@ -855,6 +918,16 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
             afterMessageId: assistantId,
             createdAt: currentTime,
           };
+          putLearned(deckFor(draft, bot.id), {
+            type: "memory",
+            id: memory.id,
+            botId: bot.id,
+            scope: "bot",
+            text: memory.text,
+            at: memory.createdAt,
+            sessionId: session.id,
+            sessionTitle: session.title,
+          });
           session.memoryReceipts.push(receipt);
         }
 
@@ -870,14 +943,18 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
             mode,
             title: copy.title,
             toolLabel: copy.toolLabel,
-            steps: copy.steps,
-            step: 1,
-            totalSteps: 3,
             paused: false,
             startedAt: currentTime,
-            dueAt: currentTime + delay,
-            remainingMs: delay,
+            activeMs: 0,
+            clockStartedAt: currentTime,
+            action: copy.actions[0],
+            computer: {
+              id: targets[0]!,
+              name: formatMachineNames(draft.machines, targets.slice(0, 1)),
+            },
           };
+          script.set(runId, { next: 1, dueAt: currentTime + delay, remainingMs: delay });
+          putWork(deckFor(draft, bot.id), demoWorkItem(draft, run));
           for (const machineId of targets) {
             bot.lastUsed = { ...bot.lastUsed, [machineId]: currentTime };
           }
@@ -898,10 +975,11 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
         const session = demoRunSession(draft, target);
         const run = session?.run;
         if (!session || !run || run.paused) return;
-        const remaining = Math.max(0, run.dueAt - now());
+        const plan = script.get(run.id);
+        if (plan) plan.remainingMs = Math.max(0, plan.dueAt - now());
         run.paused = true;
-        run.remainingMs = remaining;
-        run.dueAt = now();
+        Object.assign(run, pauseClock(run, now()));
+        putWork(deckFor(draft, session.botId), demoWorkItem(draft, run));
         syncDemoBotRun(draft, session.botId);
         clearId = run.id;
       });
@@ -915,10 +993,14 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
         const run = session?.run;
         if (!session || !run || !run.paused) return;
         const currentTime = now();
+        const plan = script.get(run.id);
+        const delay = plan?.remainingMs ?? 0;
+        if (plan) plan.dueAt = currentTime + delay;
         run.paused = false;
-        run.dueAt = currentTime + run.remainingMs;
+        Object.assign(run, resumeClock(run, currentTime));
+        putWork(deckFor(draft, session.botId), demoWorkItem(draft, run));
         syncDemoBotRun(draft, session.botId);
-        resume = { botId: session.botId, runId: run.id, delay: run.remainingMs };
+        resume = { botId: session.botId, runId: run.id, delay };
       });
       if (resume) {
         const { botId: resumeBotId, runId, delay } = resume;
@@ -940,6 +1022,12 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
           `Stopped on ${names}. Any completed steps may still apply.`,
           now(),
         );
+        script.delete(run.id);
+        finishDemoWork(draft, run, {
+          state: "stopped",
+          result: "Stopped before an answer.",
+          at: now(),
+        });
         session.run = null;
         syncDemoBotRun(draft, session.botId);
       });
@@ -1046,6 +1134,7 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
       setState((draft) => {
         const memory = draft.memories.find((candidate) => candidate.id === memoryId);
         if (memory) memory.deleted = true;
+        markForgotten(draft, memoryId, true);
       });
     },
 
@@ -1053,6 +1142,7 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
       setState((draft) => {
         const memory = draft.memories.find((candidate) => candidate.id === memoryId);
         if (memory) memory.deleted = true;
+        markForgotten(draft, memoryId, true);
       });
     },
 
@@ -1060,6 +1150,7 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
       setState((draft) => {
         const memory = draft.memories.find((candidate) => candidate.id === memoryId);
         if (memory) memory.deleted = false;
+        markForgotten(draft, memoryId, false);
       });
     },
 
@@ -1071,6 +1162,10 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
         const memory = draft.memories.find((candidate) => candidate.id === memoryId);
         if (!memory) return;
         memory.text = text;
+        for (const deck of Object.values(draft.decks ?? {})) {
+          const learned = deck.learned.find((item) => item.type === "memory" && item.id === memoryId);
+          if (learned) learned.text = text;
+        }
         edited = true;
       });
       return edited;
@@ -1230,6 +1325,12 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
                 `${bot.name}’s task stopped because it has no remaining computers.`,
                 currentTime,
               );
+              script.delete(run.id);
+              finishDemoWork(draft, run, {
+                state: "stopped",
+                result: "Stopped: no computer left to use.",
+                at: currentTime,
+              });
               session.run = null;
             }
           }
@@ -1741,7 +1842,8 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
       });
     },
 
-    decideApproval() {
+    decideApproval(botId, approvalId) {
+      setState((draft) => removeDemoInboxItem(draft, botId, approvalId));
       return Promise.resolve();
     },
 
@@ -1781,12 +1883,12 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
       return Promise.resolve(false);
     },
 
-    pauseRoutine() {
-      return Promise.resolve(false);
+    pauseRoutine(id) {
+      return Promise.resolve(switchDemoRoutine(id, false));
     },
 
-    resumeRoutine() {
-      return Promise.resolve(false);
+    resumeRoutine(id) {
+      return Promise.resolve(switchDemoRoutine(id, true));
     },
 
     runRoutine() {
@@ -1795,6 +1897,46 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
 
     openRoutineChat() {
       // Routine chats are available in the live app.
+    },
+
+    cancelTask(id) {
+      setState((draft) => {
+        const task = (draft.routines ?? []).find((candidate) => candidate.id === id);
+        if (task) putRoutine(draft, { ...task, cancelledAt: now() });
+      });
+      return Promise.resolve(null);
+    },
+
+    restoreTask(id) {
+      setState((draft) => {
+        const task = (draft.cancelledTasks ?? []).find((candidate) => candidate.id === id);
+        if (task) putRoutine(draft, { ...task, cancelledAt: null });
+      });
+      return Promise.resolve(null);
+    },
+
+    loadDeck() {
+      return Promise.resolve();
+    },
+
+    loadMoreDeck() {
+      return Promise.resolve();
+    },
+
+    resolveUnknown(botId, itemId) {
+      setState((draft) => removeDemoInboxItem(draft, botId, itemId));
+      return Promise.resolve(null);
+    },
+
+    undoSoulChange(botId, changeId) {
+      setState((draft) => {
+        const bot = draft.bots.find((candidate) => candidate.id === botId);
+        const change = deckFor(draft, botId).learned.find((item) => item.id === changeId);
+        if (!bot || change?.type !== "soul" || change.soul !== bot.soul) return;
+        bot.soul = change.previousSoul;
+        change.undoneAt = now();
+      });
+      return Promise.resolve(null);
     },
 
     loadUsage() {

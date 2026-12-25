@@ -5,6 +5,7 @@
  * it, so it contains only serializable types and small constants.
  */
 
+import type { ApiLearnedSoul, ApiWorkItem } from "./deck";
 import type { ReplyBlock } from "./reply";
 import type { FormValues } from "./ui/form";
 import type { ApiApproval } from "./connectors";
@@ -220,6 +221,12 @@ export interface ApiRun {
   activeMachineId?: string;
   /** Display name of the paired computer last actively used by this run. */
   activeMachineName?: string;
+  /** Active time already banked, in ms; see `ApiWorkItem`. Absent on an older Worker. */
+  activeMs?: number;
+  /** Server time the clock last started, or null while it is stopped. */
+  clockStartedAt?: number | null;
+  /** Short, fixed wording for the current step. Never tool arguments. */
+  action?: string | null;
 }
 
 export interface ApiHistory {
@@ -339,6 +346,7 @@ export const API_APP_EVENT_TYPES = [
   "machines.changed",
   "bot.created",
   "bot.deleted",
+  "inbox.changed",
 ] as const;
 export type ApiAppEventType = (typeof API_APP_EVENT_TYPES)[number];
 
@@ -350,6 +358,15 @@ export type ApiAppEvent =
       bots: ApiBot[];
       /** Authoritative computer list, including live presence. */
       machines: ApiMachine[];
+      /** Pending inbox items per bot id. Absent on an older Worker. */
+      inboxCounts?: Record<string, number>;
+    }
+  | {
+      /** A bot's inbox changed. Carries the new count; the list is fetched. */
+      type: "inbox.changed";
+      at: number;
+      botId: string;
+      pending: number;
     }
   | {
       type: "machine.status";
@@ -403,6 +420,9 @@ export const API_EVENT_TYPES = [
   "approval.resolved",
   "secret.requested",
   "secret.resolved",
+  "work.changed",
+  "work.removed",
+  "soul.changed",
 ] as const;
 export type ApiEventType = (typeof API_EVENT_TYPES)[number];
 
@@ -547,6 +567,28 @@ export type ApiEvent =
       sessionId: string;
       runId: string;
       resolution: ApiSecretResolution;
+    })
+  | (ApiEventBase & {
+      /** The whole Work item. Only the latest one per run is kept. */
+      type: "work.changed";
+      sessionId: string;
+      runId: string;
+      item: ApiWorkItem;
+    })
+  | (ApiEventBase & {
+      /** A chat was deleted, and its work with it. */
+      type: "work.removed";
+      sessionId: string;
+    })
+  | (ApiEventBase & {
+      /** The bot changed its own soul, or the owner undid that. */
+      type: "soul.changed";
+      action: "learned" | "undone";
+      sessionId: string;
+      runId: string;
+      change: ApiLearnedSoul;
+      /** The bot's soul after this event. */
+      soul: string;
     });
 
 /** Body for `POST /api/bots/:botId/sessions/:sessionId/messages`. */

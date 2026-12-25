@@ -8,7 +8,10 @@ export function toApiMemory(record: MemoryRecord): ApiMemory {
     scope: record.scope,
     kind: record.kind,
     text: record.text,
-    sourceSessionId: record.sourceMsgId,
+    sourceSessionId: record.sourceSessionId,
+    sourceRunId: record.sourceRunId,
+    author: record.author,
+    authorBotId: record.authorBotId,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   };

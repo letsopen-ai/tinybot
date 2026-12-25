@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import type { Bot, Session, TaskRun } from "@/lib/api";
 import { waitingApprovalForRun } from "@/lib/approvals";
+import { runElapsedMs, serverNow, workActionText } from "@/lib/deck";
 import { Icon } from "./Icon";
 import { StateMascot, UsageMarks } from "./BotBits";
 
@@ -15,8 +16,8 @@ function modeSubtitle(run: TaskRun, machineNames: string): string {
   return `Desktop app · ${machineNames}`;
 }
 
-export function formatElapsed(startedAt: number, now: number): string {
-  const totalSeconds = Math.max(0, Math.floor((now - startedAt) / 1000));
+export function formatElapsed(elapsedMs: number): string {
+  const totalSeconds = Math.max(0, Math.floor(elapsedMs / 1000));
   const hours = Math.floor(totalSeconds / 3600);
   const minutes = Math.floor((totalSeconds % 3600) / 60);
   const seconds = totalSeconds % 60;
@@ -50,7 +51,7 @@ export function ActivityPanel({
   const stopping = run.status === "stopping";
   const mascotState =
     awaiting || paused ? "waiting" : run.mode === "cli" || run.mode === "folder" ? "searching" : "working";
-  const shouldTick = Boolean(run.live) && !paused && !stopping;
+  const shouldTick = !paused && !stopping;
 
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -59,6 +60,8 @@ export function ActivityPanel({
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [shouldTick, run.id, run.startedAt]);
+
+  const elapsed = formatElapsed(runElapsedMs(run, serverNow(state, now)));
 
   if (run.live) {
     const statusLabel = stopping
@@ -75,8 +78,9 @@ export function ActivityPanel({
       run.sessionId !== activeSession.id ||
       (run.sourceSessionTitle !== undefined && run.sourceSessionTitle !== activeSession.title);
     const sourceTitle = run.sourceSessionTitle ?? source?.title ?? "another chat";
-    const elapsed = formatElapsed(run.startedAt, now);
     const spec = runSession.id === activeSession.id ? activeSession.streamSpec : undefined;
+    // The backend's own wording; an older Worker only sends the tool's name.
+    const step = workActionText(run) ?? run.currentTool;
     const detail = spec
       ? spec.done
         ? "card ready"
@@ -84,10 +88,10 @@ export function ActivityPanel({
       : retrying
         ? "trying again"
         : paused || run.status === "paused"
-          ? run.currentTool ?? "between steps"
+          ? step ?? "between steps"
           : stopping
             ? "finishing up"
-            : (run.currentTool ?? undefined);
+            : step;
 
     return (
       <section
@@ -174,7 +178,6 @@ export function ActivityPanel({
   const machineNames = run.machines
     .map((id) => state.machines.find((machine) => machine.id === id)?.name ?? id)
     .join(", ");
-  const currentStep = run.steps[run.step - 1] ?? "";
 
   return (
     <section
@@ -210,17 +213,10 @@ export function ActivityPanel({
           </div>
           <div className="activityHeading">
             <h2>{paused ? "Paused" : run.title}</h2>
-            <strong className="activityStepCount">
-              {run.step}/{run.totalSteps}
-            </strong>
-          </div>
-          <div className="bars">
-            {[1, 2, 3].map((stepNumber) => (
-              <i key={stepNumber} className={stepNumber <= run.step ? "filled" : ""} />
-            ))}
+            <strong className="activityStepCount">{elapsed}</strong>
           </div>
           <div className="activityMeta">
-            <span className="activityDetail">{currentStep}</span>
+            <span className="activityDetail">{run.action}</span>
             <span className="activitySep"> · </span>
             <span>{modeSubtitle(run, machineNames)}</span>
           </div>

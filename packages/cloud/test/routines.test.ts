@@ -756,6 +756,108 @@ describe("routines in workerd with the fake model and controlled time", () => {
     ).toHaveLength(0);
   });
 
+  describe("one-time tasks", () => {
+    const due = Date.parse("2026-12-18T08:00:00Z");
+    const oneTime = async (s: Awaited<ReturnType<typeof setupBot>>, id: string) => {
+      await s.hub.setTestNow(T0);
+      return createRoutine(s.hub, s.botId, {
+        id,
+        name: "Call the bank",
+        schedule: { kind: "once", at: due },
+      });
+    };
+    const runs = async (s: Awaited<ReturnType<typeof setupBot>>) =>
+      (await s.stub.listEvents(s.botId, 0)).filter((event) => event.type === "run.started").length;
+    const cancel = (id: string) => api(`/api/routines/${id}/cancel`, { method: "POST" });
+    const restore = (id: string) => api(`/api/routines/${id}/restore`, { method: "POST" });
+
+    it("fires exactly once over repeated alarms and restarts, and shows in Work", async () => {
+      const s = await setupBot("once-exact");
+      const task = await oneTime(s, "rt_once_exact");
+      await s.stub.scriptTurns([{ kind: "text", text: "Called the bank." }]);
+      await evictDurableObject(s.hub as never);
+      await s.hub.setTestNow(due);
+      await Promise.all([fireAlarm(s.hub), fireAlarm(s.hub)]);
+      await evictDurableObject(s.hub as never);
+      await s.hub.setTestNow(due + 60_000);
+      await fireAlarm(s.hub);
+      await waitForRoutineOutcome(s.hub, task.id, "finished");
+      await s.hub.setTestNow(due + 86_400_000);
+      await fireAlarm(s.hub);
+      expect(await runs(s)).toBe(1);
+      const after = (await s.hub.getRoutine(task.id))!;
+      expect(after).toMatchObject({ nextRunAt: null, missedAt: null, cancelledAt: null });
+      const work = await runInDurableObject(s.raw as never, (bot: BotDO) =>
+        bot.listWork(s.botId),
+      );
+      expect(work.finished).toMatchObject([
+        { origin: "routine", sessionId: after.sessionId, result: "Called the bank." },
+      ]);
+      expect((await cancel(task.id)).status).toBe(409);
+    });
+
+    it("cancels with undo, and a cancelled task never fires", async () => {
+      const s = await setupBot("once-cancel");
+      const task = await oneTime(s, "rt_once_cancel");
+      expect((await cancel(task.id)).status).toBe(200);
+      expect((await cancel(task.id)).status).toBe(200);
+      expect(await s.hub.listRoutines(s.botId)).toEqual([]);
+      await evictDurableObject(s.hub as never);
+      await s.hub.setTestNow(T0);
+      expect((await restore(task.id)).status).toBe(200);
+      expect((await s.hub.getRoutine(task.id))!.nextRunAt).toBe(due);
+      expect((await cancel(task.id)).status).toBe(200);
+      await s.hub.setTestNow(due);
+      await fireAlarm(s.hub);
+      expect(await runs(s)).toBe(0);
+      // Its time has passed, so undo can not bring it back.
+      expect((await restore(task.id)).status).toBe(409);
+      const changed = (await s.stub.listEvents(s.botId, 0)).filter(
+        (event) => event.type === "routine.changed",
+      );
+      expect(changed.length).toBeGreaterThan(0);
+    });
+
+    it("cancels a paused task, but not a routine", async () => {
+      const s = await setupBot("once-paused");
+      const task = await oneTime(s, "rt_once_paused");
+      await s.hub.updateRoutine(task.id, { enabled: false, nextRunAt: null });
+      expect((await cancel(task.id)).status).toBe(200);
+      const routine = await createRoutine(s.hub, s.botId, { id: "rt_not_once" });
+      expect((await cancel(routine.id)).status).toBe(409);
+      expect((await s.hub.getRoutine(routine.id))!.enabled).toBe(true);
+    });
+
+    it("keeps a missed task listed with the reason", async () => {
+      const s = await setupBot("once-missed");
+      const task = await oneTime(s, "rt_once_missed");
+      await s.hub.setTestNow(due + 2 * 3_600_000);
+      await fireAlarm(s.hub);
+      const listed = await s.hub.listRoutines(s.botId);
+      expect(listed).toMatchObject([
+        {
+          id: task.id,
+          missedAt: due + 2 * 3_600_000,
+          lastReason: "missed by more than an hour",
+          nextRunAt: null,
+        },
+      ]);
+      expect(await runs(s)).toBe(0);
+    });
+
+    it("run now uses up the one occurrence", async () => {
+      const s = await setupBot("once-now");
+      const task = await oneTime(s, "rt_once_now");
+      await s.stub.scriptTurns([{ kind: "text", text: "Early." }]);
+      expect((await s.hub.runRoutineNow(task.id)).started).toBe(true);
+      await waitForRoutineOutcome(s.hub, task.id, "finished");
+      await s.hub.setTestNow(due);
+      await fireAlarm(s.hub);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(await runs(s)).toBe(1);
+    });
+  });
+
   it("waits for a busy bot, retries, and runs once free", async () => {
     const s = await setupBot("busy");
     const session = await s.hub.createSession({ botId: s.botId, title: "Chat" });

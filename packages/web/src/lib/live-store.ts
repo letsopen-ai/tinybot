@@ -14,6 +14,8 @@ import type {
   PasskeyRemovalResult,
   SecretSaveResult,
 } from "./store";
+import { markForgotten, pauseClock, putLearnedMemory, putRoutine, resumeClock, serverNow } from "./deck";
+import { createLiveDeck } from "./live-deck";
 import type { FormSubmitResult } from "@/components/reply-ui/context";
 import { passkeyDeviceLabel } from "./passkey-label";
 import {
@@ -258,14 +260,19 @@ function mapApiRun(run: ApiRun, existing?: TaskRun | null): TaskRun {
     mode: "screen",
     title: run.retrying ? "Retrying…" : paused ? "Paused" : "Working",
     toolLabel: existing?.currentTool ?? "tinybots",
-    steps: ["Working", "Finishing", "Done"],
-    step: 1,
-    totalSteps: 3,
     paused,
     retrying: run.retrying === true,
     startedAt: run.startedAt,
-    dueAt: 0,
-    remainingMs: 0,
+    ...(run.activeMs !== undefined
+      ? { activeMs: run.activeMs, clockStartedAt: run.clockStartedAt ?? null, action: run.action }
+      : sameRun
+        ? {
+            activeMs: existing?.activeMs,
+            clockStartedAt: existing?.clockStartedAt,
+            action: existing?.action,
+          }
+        : {}),
+    ...(sameRun ? { waitingOn: existing?.waitingOn, computer: existing?.computer } : {}),
     live: true,
     status: run.status,
     sourceSessionTitle: run.sourceSessionTitle ?? run.sessionTitle,
@@ -1037,11 +1044,24 @@ export function createLiveStore(
         draft.activeBotId = "";
         draft.openSessionByBot = {};
         draft.modalStack = [];
+        delete draft.decks;
+        delete draft.inboxCounts;
+        draft.routines = [];
+        draft.cancelledTasks = [];
       });
       return true;
     }
     return false;
   }
+
+  const deck = createLiveDeck({
+    transport,
+    getState: () => state,
+    setState,
+    now,
+    handleAuthError,
+    isDestroyed: () => destroyed,
+  });
 
   function ensureSession(draft: AppState, botId: string, sessionId: string, title?: string): Session {
     let session = draft.sessions.find((candidate) => candidate.id === sessionId);
@@ -1159,11 +1179,7 @@ export function createLiveStore(
   }
 
   function upsertRoutine(draft: AppState, routine: ApiRoutine): void {
-    const list = draft.routines ?? [];
-    const index = list.findIndex((candidate) => candidate.id === routine.id);
-    if (index === -1) list.push(routine);
-    else list[index] = routine;
-    draft.routines = list;
+    putRoutine(draft, routine);
     draft.routinesAvailable = true;
   }
 
@@ -1261,6 +1277,9 @@ export function createLiveStore(
     }
     if (event.type === "run.finished") finishedRunIds.add(event.runId);
     const cursor = cursorByBot.get(botId) ?? 0;
+    // A chat's history can be newer than a Deck list, so this comes before the
+    // check that skips events the open chat already contains.
+    if (event.seq > cursor) deck.onEvent(botId, event);
     const eventSessionId = "sessionId" in event ? event.sessionId : undefined;
     if (eventSessionId && streamActive) {
       const included = includedSeqBySession.get(eventSessionId) ?? 0;
@@ -1345,6 +1364,9 @@ export function createLiveStore(
         draft.routinesAvailable = true;
         if (event.action === "deleted") {
           draft.routines = (draft.routines ?? []).filter(
+            (routine) => routine.id !== event.routineId,
+          );
+          draft.cancelledTasks = (draft.cancelledTasks ?? []).filter(
             (routine) => routine.id !== event.routineId,
           );
         } else if (event.routine) {
@@ -1463,7 +1485,13 @@ export function createLiveStore(
         case "run.paused": {
           const session = ensureSession(draft, botId, event.sessionId);
           if (session.run?.id === event.runId) {
-            session.run = { ...session.run, paused: true, status: "paused", title: "Paused" };
+            session.run = {
+              ...session.run,
+              ...pauseClock(session.run, event.at),
+              paused: true,
+              status: "paused",
+              title: "Paused",
+            };
             syncBotRun(draft, botId);
           }
           break;
@@ -1471,7 +1499,13 @@ export function createLiveStore(
         case "run.resumed": {
           const session = ensureSession(draft, botId, event.sessionId);
           if (session.run?.id === event.runId) {
-            session.run = { ...session.run, paused: false, status: "running", title: "Working" };
+            session.run = {
+              ...session.run,
+              ...resumeClock(session.run, event.at),
+              paused: false,
+              status: "running",
+              title: "Working",
+            };
             syncBotRun(draft, botId);
           }
           break;
@@ -1689,6 +1723,8 @@ export function createLiveStore(
       const open = { ...draft.openSessionByBot };
       delete open[botId];
       draft.openSessionByBot = open;
+      delete draft.decks?.[botId];
+      delete draft.inboxCounts?.[botId];
       if (draft.activeBotId === botId) {
         draft.activeBotId = draft.bots[0]?.id ?? "";
       }
@@ -1806,6 +1842,10 @@ export function createLiveStore(
     switch (event.type) {
       case "app.state":
         applyAppState(event);
+        deck.onAppState(event.at, event.inboxCounts);
+        return;
+      case "inbox.changed":
+        deck.onInboxChanged(event.botId, event.pending);
         return;
       case "machine.status":
       case "machines.changed":
@@ -2302,6 +2342,7 @@ export function createLiveStore(
       state = nextState;
       connectAppStream();
       emitChange();
+      deck.reloadAll();
 
       await loadMemories(activeBotId);
       await loadConnectors();
@@ -2618,6 +2659,10 @@ export function createLiveStore(
       draft.openSessionByBot = {};
       draft.modalStack = [];
       draft.pairing = null;
+      delete draft.decks;
+      delete draft.inboxCounts;
+      draft.routines = [];
+      draft.cancelledTasks = [];
     });
     return { ok: true, conflict: false };
   }
@@ -3211,6 +3256,21 @@ export function createLiveStore(
     });
   }
 
+  /** Cancels or restores a one-time task. Returns an error to show, or null. */
+  async function taskAction(
+    request: Promise<{ routine: ApiRoutine }>,
+    fallback: string,
+  ): Promise<string | null> {
+    try {
+      const { routine } = await request;
+      setState((draft) => upsertRoutine(draft, routine));
+      return null;
+    } catch (error) {
+      if (handleAuthError(error)) return "Signed out.";
+      return error instanceof Error ? error.message : fallback;
+    }
+  }
+
   const actions: AppActions = {
     selectSession(sessionId) {
       const session = state.sessions.find((candidate) => candidate.id === sessionId);
@@ -3307,7 +3367,13 @@ export function createLiveStore(
         setState((draft) => {
           const current = draft.sessions.find((candidate) => candidate.id === sessionId);
           if (current?.run) {
-            current.run = { ...current.run, paused: true, status: "paused", title: "Paused" };
+            current.run = {
+              ...current.run,
+              ...pauseClock(current.run, serverNow(draft, now())),
+              paused: true,
+              status: "paused",
+              title: "Paused",
+            };
             syncBotRun(draft, botId);
           }
         });
@@ -3329,7 +3395,13 @@ export function createLiveStore(
         setState((draft) => {
           const current = draft.sessions.find((candidate) => candidate.id === sessionId);
           if (current?.run) {
-            current.run = { ...current.run, paused: false, status: "running", title: "Working" };
+            current.run = {
+              ...current.run,
+              ...resumeClock(current.run, serverNow(draft, now())),
+              paused: false,
+              status: "running",
+              title: "Working",
+            };
             syncBotRun(draft, botId);
           }
         });
@@ -3438,6 +3510,7 @@ export function createLiveStore(
       setState((draft) => {
         const memory = draft.memories.find((candidate) => candidate.id === memoryId);
         if (memory) memory.deleted = true;
+        markForgotten(draft, memoryId, true);
       });
       void transport
         .deleteMemory(memoryId)
@@ -3455,6 +3528,11 @@ export function createLiveStore(
         })
         .catch((error) => {
           if (handleAuthError(error)) return;
+          setState((draft) => {
+            const memory = draft.memories.find((candidate) => candidate.id === memoryId);
+            if (memory) memory.deleted = false;
+            markForgotten(draft, memoryId, false);
+          });
           updateToast("Could not forget that memory.");
         });
     },
@@ -3463,6 +3541,7 @@ export function createLiveStore(
       setState((draft) => {
         const memory = draft.memories.find((candidate) => candidate.id === memoryId);
         if (memory) memory.deleted = false;
+        markForgotten(draft, memoryId, false);
       });
       void transport
         .restoreMemory(memoryId)
@@ -3474,11 +3553,17 @@ export function createLiveStore(
               const mapped = mapApiMemory(updated);
               if (index === -1) draft.memories.push(mapped);
               else draft.memories[index] = { ...draft.memories[index]!, ...mapped, deleted: false };
+              putLearnedMemory(draft, updated);
             });
           }
         })
         .catch((error) => {
           if (handleAuthError(error)) return;
+          setState((draft) => {
+            const memory = draft.memories.find((candidate) => candidate.id === memoryId);
+            if (memory) memory.deleted = true;
+            markForgotten(draft, memoryId, true);
+          });
           updateToast("Could not restore that memory.");
         });
     },
@@ -3498,6 +3583,7 @@ export function createLiveStore(
             setState((draft) => {
               const memory = draft.memories.find((candidate) => candidate.id === memoryId);
               if (memory) memory.text = updated.text;
+              putLearnedMemory(draft, updated);
             });
           }
           return true;
@@ -3608,6 +3694,31 @@ export function createLiveStore(
           if (handleAuthError(error)) return "Signed out.";
           return error instanceof Error ? error.message : "Could not run the routine.";
         });
+    },
+
+    cancelTask(id) {
+      return taskAction(transport.cancelTask(id), "Could not cancel that task.");
+    },
+
+    restoreTask(id) {
+      return taskAction(transport.restoreTask(id), "Could not bring that task back.");
+    },
+
+    loadDeck(botId) {
+      void loadRoutines(botId);
+      return deck.load(botId);
+    },
+
+    loadMoreDeck(botId, list) {
+      return deck.loadMore(botId, list);
+    },
+
+    resolveUnknown(botId, itemId, decision) {
+      return deck.resolveUnknown(botId, itemId, decision);
+    },
+
+    undoSoulChange(botId, changeId) {
+      return deck.undoSoulChange(botId, changeId);
     },
 
     openRoutineChat(botId, sessionId) {

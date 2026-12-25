@@ -579,7 +579,9 @@ describe("single app event stream", () => {
     const stored = await bot.stub.listEvents(bot.botId, 0);
     const finalSeqSet = new Set(seqs);
     for (const event of stored) expect(finalSeqSet.has(event.seq)).toBe(true);
-    expect(finalEvents).toHaveLength(stored.length + 1); // the live run.delta is deleted at finish
+    // Older work rows of a run are replaced in storage, so live has more of them.
+    const others = (events: ApiEvent[]) => events.filter((event) => event.type !== "work.changed");
+    expect(others(finalEvents)).toHaveLength(others(stored).length + 1); // the live run.delta is deleted at finish
     const finishedEvent = finalEvents.find(
       (event): event is Extract<ApiEvent, { type: "run.finished" }> =>
         event.type === "run.finished" &&
@@ -950,7 +952,7 @@ describe("single app event stream", () => {
     await waitForFinished(bot, second.run.id);
     const stored = await bot.stub.listEvents(bot.botId, 0);
     const last = stored.at(-1)!;
-    expect(last.type).toBe("run.finished");
+    expect(last.type).toBe("work.changed");
 
     const hub = hubStub() as unknown as {
       publishBotEvents(input: { botId: string; events: ApiEvent[] }): Promise<void>;
