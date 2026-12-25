@@ -9,6 +9,7 @@ import { MobileChatHeader } from "@/components/MobileChatHeader";
 import { MOBILE_QUERY, useMediaQuery } from "@/lib/useMediaQuery";
 import { Sidebar } from "@/components/Sidebar";
 import { Thread } from "@/components/Thread";
+import { Deck } from "@/components/deck/Deck";
 import { Composer } from "@/components/Composer";
 import { ModalHost } from "@/components/ModalHost";
 import { BootScreen, OnboardingScreen, PasskeyOffer, SignInPage } from "@/components/LiveScreens";
@@ -112,8 +113,11 @@ function AppView() {
 
   const session = getActiveSession(state);
   const sessionId = session?.id ?? "";
+  const deckOpen = state.deckOpen === true;
   useEffect(() => {
     if (state.mode !== "live" || state.auth !== "ready" || !bot.id || !sessionId) return;
+    // On the Deck no chat is on screen, so none counts as being read.
+    if (deckOpen) return;
     let visible = document.visibilityState === "visible";
     const send = () => store.setSessionPresence(bot.id, sessionId, visible);
     send();
@@ -130,20 +134,26 @@ function AppView() {
       document.removeEventListener("visibilitychange", onVisibility);
       store.setSessionPresence(bot.id, sessionId, false);
     };
-  }, [store, state.mode, state.auth, bot.id, sessionId]);
+  }, [store, state.mode, state.auth, bot.id, sessionId, deckOpen]);
 
   return (
     <div className="appRoot" style={style} data-bot={bot.id} data-theme={theme.id}>
       <div className="frame">
         <Sidebar />
         <main>
-          {isMobile ? <MobileChatHeader /> : <Header />}
+          {deckOpen ? null : isMobile ? <MobileChatHeader /> : <Header />}
           <UsageNotices />
           <PasskeyOffer />
-          <Thread />
-          <footer>
-            <Composer />
-          </footer>
+          {deckOpen ? (
+            <Deck key={bot.id} bot={bot} />
+          ) : (
+            <>
+              <Thread />
+              <footer>
+                <Composer />
+              </footer>
+            </>
+          )}
         </main>
       </div>
       <ModalHost />

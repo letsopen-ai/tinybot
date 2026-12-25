@@ -617,7 +617,7 @@ describe("live web approval card", () => {
     expect(within(header).getByText("Approval needed")).toBeTruthy();
 
     const botCard = screen.getByRole("region", { name: "Sunny" });
-    expect(within(botCard).getAllByText("Approval needed")).toHaveLength(2);
+    expect(within(botCard).getAllByText("Approval needed")).toHaveLength(1);
     const sessionButton = within(botCard).getByRole("button", { name: /Open Hello with Sunny/ });
     expect(sessionButton.getAttribute("aria-label")).toContain("approval needed");
 
@@ -792,14 +792,13 @@ describe("live web approval card", () => {
     const { store, user } = renderLive(server);
     await waitReady(store);
     const botCard = screen.getByRole("region", { name: "Sunny" });
-    expect(within(botCard).getByText("2 approvals")).toBeTruthy();
     // Both waiting sessions stay visible while the first session is open.
     expect(within(botCard).getAllByText("Approval needed")).toHaveLength(2);
     const secondRow = within(botCard).getByRole("button", { name: /Open Second chat with Sunny/ });
     const thirdRow = within(botCard).getByRole("button", { name: /Open Third chat with Sunny/ });
     expect(secondRow.getAttribute("aria-label")).toContain("approval needed");
     expect(thirdRow.getAttribute("aria-label")).toContain("approval needed");
-    expect(within(botCard).queryByText(/more session/)).toBeNull();
+    expect(within(botCard).queryByRole("button", { name: /Show all/ })).toBeNull();
 
     await user.click(secondRow);
     expect(await screen.findByLabelText("Approval for Docs search append")).toBeTruthy();
@@ -818,9 +817,9 @@ describe("live web approval card", () => {
     const secondCard = await screen.findByLabelText("Approval for Docs search append");
     await user.click(within(secondCard).getByRole("button", { name: "Allow once" }));
     await waitFor(() =>
-      expect(within(botCard).queryByText("2 approvals")).toBeNull(),
+      expect(within(botCard).getAllByText("Approval needed")).toHaveLength(1),
     );
-    expect(within(botCard).getAllByText("Approval needed")).toHaveLength(2);
+    expect(within(botCard).getAllByText("Approval needed")).toHaveLength(1);
     expect(
       within(botCard).getByRole("button", { name: /Open Second chat with Sunny/ }).getAttribute(
         "aria-label",
@@ -892,7 +891,7 @@ describe("live web approval card", () => {
     await waitReady(store);
     expect(
       within(screen.getByRole("region", { name: "Sunny" })).getAllByText("Approval needed"),
-    ).toHaveLength(2);
+    ).toHaveLength(1);
 
     // The answer comes from another device and this tab never sees the event.
     answered.status = "approved";
@@ -931,7 +930,7 @@ describe("live web approval card", () => {
     await waitReady(store);
     expect(
       within(screen.getByRole("region", { name: "Sunny" })).getAllByText("Approval needed"),
-    ).toHaveLength(2);
+    ).toHaveLength(1);
 
     let answeredDuringRefresh = false;
     server.beforeHistory = () => {
@@ -992,7 +991,7 @@ describe("live web approval card", () => {
     await waitReady(store);
     expect(
       within(screen.getByRole("region", { name: "Sunny" })).getAllByText("Approval needed"),
-    ).toHaveLength(2);
+    ).toHaveLength(1);
 
     server.config.failListApprovals = true;
     const memoryCalls = server.calls.filter((call) => call.method === "getMemories").length;
@@ -1004,7 +1003,7 @@ describe("live web approval card", () => {
     );
     expect(
       within(screen.getByRole("region", { name: "Sunny" })).getAllByText("Approval needed"),
-    ).toHaveLength(2);
+    ).toHaveLength(1);
   });
 
   it("keeps the waiting task visible while another session is open and returns to its approval in one step", async () => {
@@ -1032,7 +1031,6 @@ describe("live web approval card", () => {
     );
 
     const botCard = screen.getByRole("region", { name: "Sunny" });
-    await user.click(within(botCard).getByRole("button", { name: "Show all sessions for Sunny" }));
     await user.click(within(botCard).getByRole("button", { name: /Open Other chat with Sunny/ }));
     // The other chat is idle: the waiting run stays on Hello and its own row.
     expect(screen.getByRole("log", { name: "Other chat with Sunny" })).toBeTruthy();
@@ -1041,7 +1039,7 @@ describe("live web approval card", () => {
     expect((screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement).disabled).toBe(
       false,
     );
-    expect(within(botCard).getAllByText("Approval needed")).toHaveLength(2);
+    expect(within(botCard).getAllByText("Approval needed")).toHaveLength(1);
     const waitingRow = within(botCard).getByRole("button", { name: /Open Hello with Sunny/ });
     expect(waitingRow.getAttribute("aria-label")).toContain("approval needed");
     expect(waitingRow.textContent).toContain("Working");

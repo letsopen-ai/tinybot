@@ -76,9 +76,8 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
     expect(
       within(sunny).getByRole("button", { name: "Open Tokyo flight with Sunny" }).getAttribute("aria-current"),
     ).toBe("true");
-    await user.click(within(sunny).getByRole("button", { name: "Show all sessions for Sunny" }));
     expect(
-      within(sunny).getByRole("button", { name: "Open Hotel in Kyoto with Sunny" }),
+      within(sunny).getByRole("button", { name: /^Open Hotel in Kyoto with Sunny/ }),
     ).toBeTruthy();
 
     // Only the selected bot's open session is checked/current.
@@ -87,37 +86,59 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
     expect(pipProject.querySelectorAll("svg")).toHaveLength(1);
   });
 
-  it("expands and collapses session cards with aria-expanded while keeping focus and selection", async () => {
-    const { container, user } = setup();
+  it("shows three chats and the open one, and expands the rest without moving focus or selection", async () => {
+    const { container, user, store } = setup();
+    act(() => {
+      void store.startChat("sunny", "Packing list");
+      void store.startChat("sunny", "Train times");
+    });
     const sunny = card(container, "Sunny");
+    const titles = () =>
+      [...sunny.querySelectorAll(".sessionTitle")].map((element) => element.textContent);
+    // The Kyoto chat waits for an approval, so it is never hidden either.
+    expect(titles()).toEqual(["Train times", "Packing list", "Tokyo flight", "Hotel in Kyoto"]);
     const expand = within(sunny).getByRole("button", { name: "Show all sessions for Sunny" });
     expect(expand.getAttribute("aria-expanded")).toBe("false");
-    expect(expand.textContent).toContain("2 more sessions");
+    expect(expand.textContent).toBe("1 more");
 
     await user.click(expand);
     const collapse = within(sunny).getByRole("button", { name: "Show fewer sessions for Sunny" });
     expect(collapse.getAttribute("aria-expanded")).toBe("true");
-    expect(collapse.textContent).toContain("Show fewer");
     expect(document.activeElement).toBe(collapse);
-    expect(
-      within(sunny).getByRole("button", { name: "Open Tokyo flight with Sunny" }).getAttribute("aria-current"),
-    ).toBe("true");
-    expect(within(sunny).getByRole("button", { name: "Open Hotel in Kyoto with Sunny" })).toBeTruthy();
-    expect(within(sunny).getByRole("button", { name: "Open Passport renewal with Sunny" })).toBeTruthy();
-    expect(screen.getByRole("log", { name: "Tokyo flight with Sunny" })).toBeTruthy();
-
+    expect(titles()).toHaveLength(5);
+    expect(screen.getByRole("log", { name: "Train times with Sunny" })).toBeTruthy();
     await user.click(collapse);
-    expect(within(sunny).getByRole("button", { name: "Show all sessions for Sunny" }).getAttribute("aria-expanded")).toBe("false");
-    expect(within(sunny).queryByRole("button", { name: "Open Passport renewal with Sunny" })).toBeNull();
+    expect(titles()).toHaveLength(4);
+  });
 
-    // Expand Pip without selecting it; chat and selection stay on Sunny.
-    const pip = card(container, "Pip");
-    await user.click(within(pip).getByRole("button", { name: "Show all sessions for Pip" }));
-    expect(within(pip).getByRole("button", { name: "Show fewer sessions for Pip" })).toBeTruthy();
-    expect(within(pip).getByRole("button", { name: "Open Weekly report with Pip" })).toBeTruthy();
-    expect(screen.getByRole("log", { name: "Tokyo flight with Sunny" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "App settings" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Bots and sessions, Sunny" })).toBeTruthy();
+  it("puts working chats first and leaves a bot with few chats without a button", async () => {
+    const { container, user, store } = setup();
+    await user.click(screen.getByRole("button", { name: /Check me in/ }));
+    act(() => {
+      store.selectSession("kyoto");
+      store.selectSession("passport");
+    });
+    const titles = [...card(container, "Sunny").querySelectorAll(".sessionTitle")].map(
+      (element) => element.textContent,
+    );
+    expect(titles).toEqual(["Tokyo flight", "Passport renewal", "Hotel in Kyoto"]);
+    expect(
+      within(card(container, "Pip")).queryByRole("button", { name: /Show all sessions/ }),
+    ).toBeNull();
+  });
+
+  it("opens the Deck from the bot's name and shows how many things wait there", async () => {
+    const { container, user, store } = setup();
+    const name = within(card(container, "Sunny")).getByRole("button", {
+      name: "Sunny’s Deck, 2 waiting for you",
+    });
+    expect(name.querySelector(".botWaiting")?.textContent).toBe("2");
+    await user.click(name);
+    expect(store.getState().deckOpen).toBe(true);
+    expect(name.getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("region", { name: "Sunny’s Deck" })).toBeTruthy();
+    // No chat is marked as open while the Deck is.
+    expect(card(container, "Sunny").querySelector('.session[aria-current="true"]')).toBeNull();
   });
 
   it("keeps independent drafts and messages per session and closes the mobile sheet on selection", async () => {
@@ -126,30 +147,27 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
     const input = screen.getByLabelText("Message") as HTMLInputElement;
 
     await user.type(input, "draft for Tokyo");
-    await user.click(within(sunny).getByRole("button", { name: "Show all sessions for Sunny" }));
-    await user.click(within(sunny).getByRole("button", { name: "Open Hotel in Kyoto with Sunny" }));
+    await user.click(within(sunny).getByRole("button", { name: /^Open Hotel in Kyoto with Sunny/ }));
     expect((screen.getByLabelText("Message") as HTMLInputElement).value).toBe("");
     await user.type(screen.getByLabelText("Message"), "draft for Kyoto");
     expect(screen.getByRole("log", { name: "Hotel in Kyoto with Sunny" })).toBeTruthy();
 
     // Choosing a session moves it to the top of that bot's sessions.
     expect(
-      within(sunny).getByRole("button", { name: "Open Hotel in Kyoto with Sunny" }).getAttribute("aria-current"),
+      within(sunny).getByRole("button", { name: /^Open Hotel in Kyoto with Sunny/ }).getAttribute("aria-current"),
     ).toBe("true");
 
     await user.click(within(sunny).getByRole("button", { name: "Open Tokyo flight with Sunny" }));
     expect((screen.getByLabelText("Message") as HTMLInputElement).value).toBe("draft for Tokyo");
-    await user.click(within(sunny).getByRole("button", { name: "Open Hotel in Kyoto with Sunny" }));
+    await user.click(within(sunny).getByRole("button", { name: /^Open Hotel in Kyoto with Sunny/ }));
     expect((screen.getByLabelText("Message") as HTMLInputElement).value).toBe("draft for Kyoto");
 
-    // Collapse Sunny, switch to Pip's Weekly report, then verify Sunny still shows Hotel in Kyoto.
-    await user.click(within(sunny).getByRole("button", { name: "Show fewer sessions for Sunny" }));
+    // Switch to Pip's Weekly report, then verify Sunny still shows Hotel in Kyoto.
     const pip = card(container, "Pip");
     await user.click(within(pip).getByRole("button", { name: "Open Project notes with Pip" }));
-    await user.click(within(pip).getByRole("button", { name: "Show all sessions for Pip" }));
     await user.click(within(pip).getByRole("button", { name: "Open Weekly report with Pip" }));
     expect(screen.getByRole("log", { name: "Weekly report with Pip" })).toBeTruthy();
-    expect(within(sunny).getByRole("button", { name: "Open Hotel in Kyoto with Sunny" })).toBeTruthy();
+    expect(within(sunny).getByRole("button", { name: /^Open Hotel in Kyoto with Sunny/ })).toBeTruthy();
     expect((screen.getByLabelText("Message") as HTMLInputElement).value).toBe("");
 
     // Open the mobile Bots and sessions sheet from the header and choose a session; it closes.
@@ -185,8 +203,7 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
     expect(screen.getByRole("button", { name: "Computer, MacBook Pro" })).toBeTruthy();
     let sheet: HTMLElement;
 
-    await user.click(within(card(container, "Sunny")).getByRole("button", { name: "Show all sessions for Sunny" }));
-    await user.click(within(card(container, "Sunny")).getByRole("button", { name: "Open Hotel in Kyoto with Sunny" }));
+    await user.click(within(card(container, "Sunny")).getByRole("button", { name: /^Open Hotel in Kyoto with Sunny/ }));
     expect(screen.getByRole("button", { name: "Computer, MacBook Pro" })).toBeTruthy();
 
     // Theme updates live and is bot-scoped.
@@ -227,29 +244,11 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
   });
 });
 
-describe("computer icons, access and pin placement", () => {
-  it("sorts icons per bot, caps at four with +N and opens the bot's ordered list", async () => {
-    const { container, user } = setup();
-    const sunnyGroup = within(card(container, "Sunny")).getByRole("group", { name: "Computers for Sunny" });
-    expect(within(sunnyGroup).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual([
-      "MacBook Pro for Sunny",
-      "Studio PC for Sunny",
-      "Travel Mac for Sunny",
-      "Office PC for Sunny",
-      "Show all computers for Sunny (+2 more)",
-    ]);
-    expect(within(sunnyGroup).getAllByRole("button").at(-1)?.textContent).toBe("+2");
-
-    const pipGroup = within(card(container, "Pip")).getByRole("group", { name: "Computers for Pip" });
-    expect(within(pipGroup).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual([
-      "Office PC for Pip",
-      "MacBook Pro for Pip",
-      "Studio PC for Pip",
-      "Travel Mac for Pip",
-      "Show all computers for Pip (+2 more)",
-    ]);
-
-    await user.click(within(sunnyGroup).getByRole("button", { name: "Show all computers for Sunny (+2 more)" }));
+describe("computer lists, access and pin placement", () => {
+  it("keeps computers off the sidebar and opens the bot's ordered list", async () => {
+    const { container, store } = setup();
+    expect(within(card(container, "Sunny")).queryByRole("group", { name: /Computers/ })).toBeNull();
+    act(() => store.openBotComputers("sunny"));
     const sheet = dialog("Computers for Sunny");
     const names = Array.from(sheet.querySelectorAll(".connection")).map(
       (element) => element.querySelector(".row b")?.textContent,
@@ -287,21 +286,10 @@ describe("computer icons, access and pin placement", () => {
     expect(sheet.textContent).not.toMatch(/pinned/i);
   });
 
-  it("hides restricted computers from a bot's icons and list while keeping machine details available", async () => {
-    const { container, user, store } = setup();
+  it("hides restricted computers from a bot's list while keeping machine details available", async () => {
+    const { user, store } = setup();
     act(() => store.saveMachineAccess("win", ["pip"]));
-    // Restricted bot sees only its allowed computers.
-    const sunnyGroup = within(card(container, "Sunny")).getByRole("group", { name: "Computers for Sunny" });
-    const sunnyNames = within(sunnyGroup).getAllByRole("button").map((button) => button.getAttribute("aria-label"));
-    expect(sunnyNames.some((name) => name?.includes("Studio PC"))).toBe(false);
-    expect(sunnyNames.at(-1)).toBe("Show all computers for Sunny (+1 more)");
-
-    const pipGroup = within(card(container, "Pip")).getByRole("group", { name: "Computers for Pip" });
-    expect(
-      within(pipGroup).getAllByRole("button").some((button) => button.getAttribute("aria-label") === "Studio PC for Pip"),
-    ).toBe(true);
-
-    await user.click(within(sunnyGroup).getByRole("button", { name: /Show all computers for Sunny/ }));
+    act(() => store.openBotComputers("sunny"));
     let sheet = dialog("Computers for Sunny");
     expect(within(sheet).queryByText("Studio PC")).toBeNull();
     await user.click(within(sheet).getByRole("button", { name: "Close" }));
@@ -374,21 +362,14 @@ describe("chat, activity, receipts and blocked sends", () => {
     expect(screen.getByText(/Remembered:/)).toBeTruthy();
     expect(store.getState().memories.some((memory) => memory.text === "Prefers window seats on evening flights")).toBe(true);
     const sunnyCard = card(container, "Sunny");
-    expect(
-      within(sunnyCard).getByRole("button", { name: "MacBook Pro for Sunny · In use · Working" }),
-    ).toBeTruthy();
     expect((screen.getByLabelText("Message") as HTMLInputElement).disabled).toBe(false);
     expect((screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement).disabled).toBe(true);
 
     await user.click(screen.getByRole("button", { name: "Pause" }));
     expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
     expect(within(screen.getByLabelText("Task progress")).getByText("Paused")).toBeTruthy();
-    expect(
-      within(sunnyCard).getByRole("button", { name: "MacBook Pro for Sunny · In use · Paused" }),
-    ).toBeTruthy();
 
     // Switch to another Sunny session: it is idle and usable because runs are per chat.
-    await user.click(within(sunnyCard).getByRole("button", { name: "Show all sessions for Sunny" }));
     await user.click(within(sunnyCard).getByRole("button", { name: /Open Passport renewal with Sunny/ }));
     expect(screen.getByRole("log", { name: "Passport renewal with Sunny" })).toBeTruthy();
     expect(screen.queryByLabelText("Task progress")).toBeNull();
@@ -412,31 +393,18 @@ describe("chat, activity, receipts and blocked sends", () => {
     expect(screen.queryByText(/Stopped on MacBook Pro/)).toBeNull();
   });
 
-  it("shows active icons and shared usage marks for multiple machines", async () => {
-    const { container, user, store } = setup();
+  it("shows shared usage marks for multiple machines", async () => {
+    const { user, store } = setup();
     await user.click(screen.getByLabelText("Message"));
     await user.type(screen.getByLabelText("Message"), "Find the latest draft on MacBook Pro and Home PC.");
     await user.click(screen.getByRole("button", { name: "Send message" }));
 
     expect(store.getState().bots.find((bot) => bot.id === "sunny")?.run?.machines).toEqual(["mbp", "home"]);
-    const sunnyCard = card(container, "Sunny");
-    expect(
-      within(sunnyCard).getByRole("button", { name: "MacBook Pro for Sunny · In use · Working" }),
-    ).toBeTruthy();
-    expect(
-      within(sunnyCard).getByRole("button", { name: "Home PC for Sunny · In use · Working" }),
-    ).toBeTruthy();
     expect(screen.getByText((_content, element) => element?.classList.contains("live") && (element.textContent ?? "").includes("MacBook Pro"))).toBeTruthy();
     expect(screen.getByText((_content, element) => element?.classList.contains("live") && (element.textContent ?? "").includes("Home PC"))).toBeTruthy();
     expect(screen.getAllByText("Sunny is working").length).toBeGreaterThanOrEqual(2);
 
     await user.click(screen.getByRole("button", { name: "Pause" }));
-    expect(
-      within(sunnyCard).getByRole("button", { name: "MacBook Pro for Sunny · In use · Paused" }),
-    ).toBeTruthy();
-    expect(
-      within(sunnyCard).getByRole("button", { name: "Home PC for Sunny · In use · Paused" }),
-    ).toBeTruthy();
     expect(screen.getAllByText("Sunny is paused").length).toBeGreaterThanOrEqual(2);
   });
 
@@ -658,8 +626,9 @@ describe("settings, memory, computers and pairing views", () => {
 
   it("adds author-attributed machine notes and gates them by bot access", async () => {
     const { container, user, store } = setup();
-    await user.click(within(card(container, "Sunny")).getByRole("group", { name: "Computers for Sunny" }).querySelector('button[aria-label="MacBook Pro for Sunny"]')!);
-    // The icon opens machine detail after selecting Sunny's session.
+    const openMac = async () =>
+      user.click(within(openAllComputers(store)).getByRole("button", { name: /MacBook Pro, Connected/ }));
+    await openMac();
     let sheet = dialog("MacBook Pro");
     await user.click(within(sheet).getByRole("button", { name: /Machine notes/ }));
     sheet = dialog("Machine notes");
@@ -675,7 +644,7 @@ describe("settings, memory, computers and pairing views", () => {
     // Pip can read Sunny's note and add its own.
     await user.click(within(sheet).getByRole("button", { name: "Close" }));
     await user.click(within(card(container, "Pip")).getByRole("button", { name: "Open Project notes with Pip" }));
-    await user.click(within(card(container, "Pip")).getByRole("group", { name: "Computers for Pip" }).querySelector('button[aria-label="MacBook Pro for Pip"]')!);
+    await openMac();
     sheet = dialog("MacBook Pro");
     await user.click(within(sheet).getByRole("button", { name: /Machine notes/ }));
     sheet = dialog("Machine notes");

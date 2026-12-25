@@ -1785,7 +1785,7 @@ async function main() {
           headline: activity?.querySelector('h2')?.textContent ?? '',
           waiting: activity?.getAttribute('data-waiting-approval') ?? null,
           header: document.querySelector('header .bot small')?.textContent ?? '',
-          botPill: document.querySelector('.botRunStatus.waiting')?.textContent ?? '',
+          botCount: document.querySelector('.botWaiting')?.textContent ?? '',
           sessionMark: document.querySelector('.sessionWaiting')?.textContent ?? '',
         };
       })()`);
@@ -1804,7 +1804,7 @@ async function main() {
       );
     }
     await page.setViewport(1280, 900, false);
-    assert(waiting.botPill === "Approval needed", `bot card status was ${waiting.botPill}`);
+    assert(waiting.botCount === "1", `the bot card counted ${waiting.botCount} waiting`);
     assert(
       waiting.sessionMark === "Approval needed",
       `session waiting mark was ${waiting.sessionMark}`,
@@ -1905,7 +1905,7 @@ async function main() {
         "the phone bots sheet should mark the waiting session",
       );
       assert(
-        await page.evaluate("!!document.querySelector('.appModal .botRunStatus.waiting')"),
+        await page.evaluate("!!document.querySelector('.appModal .botWaiting')"),
         "the phone bots sheet should mark the waiting bot",
       );
       await sleep(250);
@@ -1925,7 +1925,7 @@ async function main() {
     await page.clickByText("Allow once", { exact: true });
     await waitReply("The connector replied.");
     await page.waitFor(
-      "!document.querySelector('.botRunStatus.waiting') && !document.querySelector('.sessionWaiting')",
+      "!document.querySelector('.botWaiting') && !document.querySelector('.sessionWaiting')",
       { label: "waiting state cleared after Allow once", timeout: 10000 },
     );
     assert((await threadText()).includes("Allowed once"), "approval card should show Allowed once");

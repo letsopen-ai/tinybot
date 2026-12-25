@@ -114,3 +114,17 @@ export function darkSurfaceAccent(id: BotThemeToken["id"]): string {
   if (id === "blossom") return BLOSSOM_TOKENS.darkAccent;
   return getBotTheme(id).hex;
 }
+
+/**
+ * Fill and text for a bot's Deck. Obsidian's ink would vanish into the dark
+ * page, so it uses its slate there.
+ */
+export function deckAccent(
+  id: BotThemeToken["id"],
+  scheme: "light" | "dark",
+): { fill: string; on: string } {
+  if (id === "obsidian" && scheme === "dark") {
+    return { fill: darkSurfaceAccent(id), on: CARD_STUDIO_TOKENS.ink };
+  }
+  return { fill: getBotTheme(id).hex, on: onAccentForTheme(id) };
+}

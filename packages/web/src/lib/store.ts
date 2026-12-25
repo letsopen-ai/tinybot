@@ -25,8 +25,8 @@ import {
   putWork,
   resumeClock,
 } from "./deck";
-import { DEMO_CALL_ARGUMENTS, createDemoDecks, demoWorkItem } from "./demo-deck";
-import type { InboxCallDetails } from "./live-deck";
+import { DEMO_CALL_ARGUMENTS, addBusyDemo, addDemoApproval, createDemoDecks, demoWorkItem } from "./demo-deck";
+import type { InboxCallDetails, UnknownAnswer } from "./live-deck";
 import { createLiveStore } from "./live-store";
 import {
   LiveClient,
@@ -312,6 +312,13 @@ export interface AppActions {
   cancelTask(id: string): Promise<string | null>;
   /** Undoes `cancelTask`. */
   restoreTask(id: string): Promise<string | null>;
+  /** Shows a bot's Deck in the main view. Opening any chat leaves it. */
+  openDeck(botId: string): void;
+  /** Goes back to the chat that was open. */
+  closeDeck(): void;
+  setDeckDraft(botId: string, text: string): void;
+  /** Starts a new chat with this first message and opens it. Returns an error, or null. */
+  startChat(botId: string, text: string): Promise<string | null>;
   /** Loads one bot's Work, Inbox, Learned and Scheduled; events keep them current. */
   loadDeck(botId: string): Promise<void>;
   loadMoreDeck(botId: string, list: DeckList): Promise<void>;
@@ -320,7 +327,7 @@ export interface AppActions {
     botId: string,
     itemId: string,
     decision: ApiUnknownDecision,
-  ): Promise<string | null>;
+  ): Promise<UnknownAnswer>;
   /** What exactly was sent for an unknown result, read when the owner asks. */
   inboxCallDetails(botId: string, itemId: string): Promise<InboxCallDetails>;
   /** Puts back the exact soul from before a learned change. */
@@ -365,7 +372,6 @@ export {
   getActiveSession,
   getPinnedMachine,
   getBotComputers,
-  usageStateForBot,
   modelStatusForConnection,
   machineById,
   memoryById,
@@ -593,15 +599,13 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
   const scheduler = options.scheduler ?? DEFAULT_SCHEDULER;
   const nextId = nextIdFactory();
 
-  let snapshot = options.snapshot ?? api.loadSnapshot() ?? createDemoSnapshot(now());
-  if (
+  const fourBots =
     import.meta.env.DEV &&
     !options.snapshot &&
     typeof location !== "undefined" &&
-    new URLSearchParams(location.search).get("bots") === "4"
-  ) {
-    snapshot = withExtraDemoBots(snapshot, now());
-  }
+    new URLSearchParams(location.search).get("bots") === "4";
+  let snapshot = options.snapshot ?? api.loadSnapshot() ?? createDemoSnapshot(now());
+  if (fourBots) snapshot = withExtraDemoBots(snapshot, now());
   let state: AppState = {
     ...structuredClone(snapshot),
     ...createDemoDecks(snapshot, now()),
@@ -619,6 +623,8 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
     devices: [],
     invite: null,
   };
+  addDemoApproval(state);
+  if (fourBots) addBusyDemo(state, now());
   const listeners = new Set<() => void>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   /** What the demo script does next for each run. Only its action is shown. */
@@ -796,6 +802,7 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
         session.lastOpenedAt = Math.max(currentTime, maxOpened + 1);
         draft.activeBotId = session.botId;
         draft.openSessionByBot[session.botId] = session.id;
+        draft.deckOpen = false;
         const top = draft.modalStack.at(-1);
         if (top?.name === "bots") draft.modalStack = [];
       });
@@ -805,6 +812,7 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
       setState((draft) => {
         if (!draft.bots.some((bot) => bot.id === botId)) return;
         activateBotTopSession(draft, botId);
+        draft.deckOpen = false;
       });
     },
 
@@ -1849,8 +1857,17 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
       });
     },
 
-    decideApproval(botId, approvalId) {
-      setState((draft) => removeDemoInboxItem(draft, botId, approvalId));
+    decideApproval(botId, approvalId, decision) {
+      setState((draft) => {
+        removeDemoInboxItem(draft, botId, approvalId);
+        for (const session of draft.sessions) {
+          const approval = session.approvals?.find((candidate) => candidate.id === approvalId);
+          if (!approval) continue;
+          approval.status = decision === "deny" ? "denied" : "approved";
+          approval.decision = decision;
+          approval.resolvedAt = now();
+        }
+      });
       return Promise.resolve();
     },
 
@@ -1922,6 +1939,50 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
       return Promise.resolve(null);
     },
 
+    openDeck(botId) {
+      setState((draft) => {
+        if (!draft.bots.some((bot) => bot.id === botId)) return;
+        activateBotTopSession(draft, botId);
+        draft.deckOpen = true;
+        draft.modalStack = [];
+      });
+    },
+
+    closeDeck() {
+      setState((draft) => {
+        draft.deckOpen = false;
+      });
+    },
+
+    setDeckDraft(botId, text) {
+      setState((draft) => {
+        draft.deckDrafts = { ...draft.deckDrafts, [botId]: text };
+      });
+    },
+
+    startChat(botId, rawText) {
+      const text = rawText.trim();
+      if (!text || !state.bots.some((bot) => bot.id === botId)) return Promise.resolve(null);
+      const sessionId = `chat-${nextId()}`;
+      setState((draft) => {
+        draft.sessions.push({
+          id: sessionId,
+          botId,
+          title: text.slice(0, 60),
+          messages: [],
+          draft: "",
+          blocked: false,
+          lastOpenedAt: now(),
+          memoryReceipts: [],
+          taskReceipts: [],
+        });
+        draft.deckDrafts = { ...draft.deckDrafts, [botId]: "" };
+      });
+      actions.selectSession(sessionId);
+      actions.sendMessage(text, sessionId);
+      return Promise.resolve(null);
+    },
+
     loadDeck() {
       return Promise.resolve();
     },
@@ -1932,7 +1993,7 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
 
     resolveUnknown(botId, itemId) {
       setState((draft) => removeDemoInboxItem(draft, botId, itemId));
-      return Promise.resolve(null);
+      return Promise.resolve({ ok: true, repeatInChat: false });
     },
 
     inboxCallDetails(botId, itemId) {

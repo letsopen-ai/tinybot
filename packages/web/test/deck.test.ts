@@ -325,11 +325,17 @@ describe("Inbox in the live store", () => {
     server.inbox = [unknownItem("u_1")];
     await store.loadDeck("bot_1");
     server.config.unreachableAnswers = 1;
-    expect(await store.resolveUnknown("bot_1", "u_1", "retry")).toBeNull();
+    expect(await store.resolveUnknown("bot_1", "u_1", "retry")).toEqual({
+      ok: true,
+      repeatInChat: false,
+    });
     expect(reads("resolveInboxItem")).toBe(2);
     expect(inbox().items).toEqual([]);
     expect(selectInboxCount(store.getState(), "bot_1")).toBe(0);
-    expect(await store.resolveUnknown("bot_1", "u_1", "happened")).toMatch(/already answered/);
+    expect(await store.resolveUnknown("bot_1", "u_1", "happened")).toMatchObject({
+      ok: false,
+      message: expect.stringMatching(/already answered/),
+    });
   });
 
   it("shows an item again when the step had already run, until the owner closes it", async () => {
@@ -337,7 +343,7 @@ describe("Inbox in the live store", () => {
     server.inbox = [unknownItem("u_1", { status: "already_ran" })];
     await store.loadDeck("bot_1");
     expect(inbox().items).toMatchObject([{ id: "u_1", status: "already_ran" }]);
-    expect(await store.resolveUnknown("bot_1", "u_1", "happened")).toBeNull();
+    expect(await store.resolveUnknown("bot_1", "u_1", "happened")).toMatchObject({ ok: true });
     expect(inbox().items).toEqual([]);
   });
 
@@ -353,8 +359,10 @@ describe("Inbox in the live store", () => {
     expect(JSON.stringify(store.getState())).not.toContain("anna@example.com");
     server.config.callsAreGone = true;
     expect(await store.inboxCallDetails("bot_1", "u_1")).toMatchObject({ ok: false });
-    expect(await store.resolveUnknown("bot_1", "u_1", "retry")).toBeNull();
-    expect(store.getState().toast).toMatch(/Tell me in the chat/);
+    expect(await store.resolveUnknown("bot_1", "u_1", "retry")).toEqual({
+      ok: true,
+      repeatInChat: true,
+    });
   });
 });
 

@@ -74,23 +74,6 @@ export function getActiveRunComputer(
   return { id: machineId, name };
 }
 
-export function usageStateForBot(
-  bot: Bot,
-  machineId: string,
-  sessions?: readonly Session[],
-): "working" | "paused" | null {
-  const runs = sessions
-    ? sessions
-        .filter((session) => session.botId === bot.id && session.run)
-        .map((session) => session.run!)
-        .filter((run) => run.machines.includes(machineId))
-    : bot.run && bot.run.machines.includes(machineId)
-      ? [bot.run]
-      : [];
-  if (runs.length === 0) return null;
-  return runs.some((run) => !run.paused) ? "working" : "paused";
-}
-
 export function modelStatusForConnection(connection: ModelConnection): string {
   return statusOf(connection);
 }
@@ -108,3 +91,37 @@ export function issueForBot(state: AppState, bot: Bot): string {
 }
 
 export { canUseMachine };
+
+/**
+ * Bots with a run whose current step is on this computer. The given bot comes
+ * first, so its own Deck shows it even on a shared computer.
+ */
+export function botsUsingMachine(state: AppState, machineId: string, firstBotId?: string): Bot[] {
+  const using = new Set<string>();
+  for (const session of state.sessions) {
+    const run = session.run;
+    if (!run || run.waitingOn) continue;
+    const active = getActiveRunComputer(state, session);
+    if (!active) continue;
+    // Newer Workers say which computer this very step uses, or that none does.
+    const current = run.computer === undefined ? active.id : run.computer?.id;
+    if (current === machineId) using.add(session.botId);
+  }
+  return state.bots
+    .filter((bot) => using.has(bot.id))
+    .sort((a, b) => Number(b.id === firstBotId) - Number(a.id === firstBotId));
+}
+
+export type ComputerArt = "laptop" | "desktop" | "tower";
+
+/**
+ * Which drawing fits a computer. Only the system is reported, so the name gives
+ * the shape when it says so; otherwise a Mac is a laptop and the rest a tower.
+ */
+export function computerArt(machine: Pick<Machine, "name" | "os">): ComputerArt {
+  if (/book|laptop|thinkpad|surface|framework/i.test(machine.name)) return "laptop";
+  if (/\b(imac|mini|nuc|all-in-one)\b/i.test(machine.name)) return "desktop";
+  if (machine.os === "macOS" && /studio/i.test(machine.name)) return "desktop";
+  if (/mac[ _-]?pro|tower|desktop|server/i.test(machine.name)) return "tower";
+  return machine.os === "macOS" ? "laptop" : "tower";
+}

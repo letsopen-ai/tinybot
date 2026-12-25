@@ -2,6 +2,7 @@
 @import "./styles/secrets.css";
 @import "./styles/tokens.css";
 @import "./styles/reply-ui.css";
+@import "./styles/deck.css";
 
 @font-face {
   font-family: "Plus Jakarta Sans";
@@ -155,8 +156,6 @@ nav button,
 .tools,
 .suggest,
 .choices,
-.computerIcons,
-.computerIcon,
 .pinStatus {
   display: flex;
   align-items: center;
@@ -231,7 +230,7 @@ nav button,
   flex: none;
   border-radius: 24px;
   background: var(--paper);
-  padding: 16px 13px 9px;
+  padding: 13px 13px 10px;
   display: flex;
   flex-direction: column;
 }
@@ -258,36 +257,62 @@ nav button,
 }
 .botInfo {
   gap: 11px;
-  padding: 0 5px 14px;
+  width: 100%;
+  padding: 3px;
+  border-radius: 18px;
+  text-align: left;
 }
 .botInfo b {
+  display: block;
   font-size: 18px;
   letter-spacing: -0.5px;
+  line-height: 1.2;
 }
 .botInfo .stamp {
-  width: 52px;
-  height: 52px;
-  border-radius: 17px;
-  box-shadow:
-    inset 0 0 0 1px #10151224,
-    0 0 0 2px color-mix(in srgb, var(--bot-accent, var(--accent)) 34%, white),
-    0 8px 18px #10151229;
+  width: 50px;
+  height: 50px;
+  border-radius: 15px;
 }
 
-.botRunStatus {
-  font-size: 11px;
-  font-weight: 750;
-  border-radius: 18px;
-  background: color-mix(in srgb, var(--bot-accent, var(--accent)) 12%, white);
-  color: var(--ink);
-  padding: 6px 9px;
-}
-.botRunStatus.waiting {
+.botWaiting {
+  display: grid;
+  place-items: center;
+  flex: none;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 12px;
   background: var(--ink);
-  color: white;
+  color: var(--paper);
+  font-size: 13px;
+  font-weight: 800;
 }
-.botCard.selected .botRunStatus.waiting {
-  color: white;
+.selected .botWaiting {
+  background: var(--on-accent);
+  color: var(--bot-accent);
+}
+.botDeck {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+}
+.botInfo[aria-current] .botDeck {
+  background: var(--paper);
+}
+@media (hover: hover) {
+  .botInfo:hover .botDeck {
+    background: var(--frost);
+  }
+  .selected .botInfo:hover .botDeck {
+    background: var(--paper);
+  }
+}
+/* Obsidian's ink would vanish on the dark page. */
+:root[data-scheme="dark"] .botCard.selected[data-bot-theme="obsidian"] {
+  --bot-accent: var(--obsidian-backing) !important;
 }
 .sessionText {
   display: flex;
@@ -316,7 +341,7 @@ nav button,
   letter-spacing: 0.2px;
   border-radius: 10px;
   padding: 4px 7px;
-  background: var(--paper);
+  background: var(--frost);
   color: var(--ink);
 }
 .selected .sessionWaiting,
@@ -329,41 +354,53 @@ nav button,
 }
 .session {
   width: 100%;
-  border-radius: 15px;
-  color: var(--ink);
+  border-radius: 14px;
+  color: inherit;
   gap: 10px;
-  padding: 8px 13px;
+  padding: 6px 13px;
   text-align: left;
-  min-height: 46px;
-  font-size: 14px;
-  background: var(--frost);
+  min-height: 42px;
+  font-size: 15px;
+  background: transparent;
   height: auto;
   font-weight: 700;
 }
 .session + .session {
-  margin-top: 6px;
+  margin-top: 4px;
 }
 .selected .session {
-  background: color-mix(in srgb, var(--bot-accent) 65%, white);
+  color: var(--on-accent, var(--ink));
 }
 .session[aria-current="true"] {
   background: var(--paper);
+  color: var(--ink);
   font-weight: 800;
 }
-.session[aria-current="true"] svg:last-child {
-  stroke-width: 3;
+@media (hover: hover) {
+  .session:hover {
+    background: var(--frost);
+  }
+  .selected .session:not([aria-current="true"]):hover {
+    background: transparent;
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+}
+.sessionTools {
+  display: flex;
+  margin-top: 2px;
 }
 .expandSessions {
   display: flex;
+  flex: 1;
   align-items: center;
-  gap: 10px;
-  margin-top: 4px;
-  padding: 0 13px;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 10px;
   min-height: 36px;
   border-radius: 12px;
   font-size: 13px;
-  width: 100%;
-  text-align: left;
+  text-align: center;
   height: auto;
   font-weight: 700;
 }
@@ -377,91 +414,9 @@ nav button,
   color: var(--on-accent, var(--ink));
 }
 .selected .expandSessions:hover {
-  background: color-mix(in srgb, var(--bot-accent) 65%, white);
-  color: var(--ink);
-}
-.computerIcons {
-  flex-wrap: wrap;
-  gap: 7px;
-  margin: 11px 5px 2px;
-}
-.computerIcon {
-  display: grid;
-  place-items: center;
-  position: relative;
-  flex: none;
-  width: 36px;
-  height: 36px;
-  border-radius: 12px;
-  background: var(--frost);
-  color: var(--secondary);
-  transition:
-    background 0.12s,
-    color 0.12s,
-    box-shadow 0.12s;
-  padding: 0;
-}
-.computerIcon:hover {
-  background: color-mix(in srgb, var(--bot-accent, var(--accent)) 15%, white);
-  color: var(--ink);
-}
-.computerIcon[data-use]:not([data-use=""]) {
-  background: var(--use-accent);
-  color: var(--on-accent, var(--ink));
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--use-accent) 28%, white);
-}
-.computerIcon[data-use]:not([data-use=""])::after {
-  content: "";
-  position: absolute;
-  top: -2px;
-  right: -2px;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--on-accent, var(--ink));
-  border: 2px solid white;
-}
-.computerIcons .computerIcon[data-use="Paused"] {
-  background: color-mix(in srgb, var(--use-accent) 42%, white);
-}
-.computerIcons .computerIcon[data-use="Paused"]::after {
-  background: var(--tiny-grey);
-}
-.moreComputers {
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: -0.2px;
-  background: white;
-  border: 1px dashed #ccd1d5;
-  color: var(--secondary);
-  display: grid;
-  place-items: center;
-}
-.moreComputers:hover {
-  border-color: var(--bot-accent, var(--accent));
-}
-.selected .computerIcon {
-  background: color-mix(in srgb, var(--bot-accent) 20%, white);
-  color: var(--ink);
-}
-.selected .computerIcon:hover {
-  background: var(--paper);
-}
-.selected .moreComputers {
-  border-color: var(--ink);
-}
-.selected .computerIcon[data-use]:not([data-use=""]) {
-  box-shadow: 0 0 0 2px var(--on-accent, var(--ink));
-  color: var(--on-accent, var(--ink));
-}
-
-.selected .computerIcon[data-use]:not([data-use=""])::after {
-  background: var(--on-accent, var(--ink));
-}
-.noComputers {
-  display: block;
-  margin: 10px 5px 3px;
-  font-size: 12px;
+  background: transparent;
+  text-decoration: underline;
+  text-underline-offset: 4px;
 }
 .pinStatus {
   gap: 7px;
@@ -1508,7 +1463,7 @@ ul.replyList {
   height: 120px;
 }
 /* Obsidian's black fur vanishes into a dark surface, so dark scheme gives it a
- * solid disc. The Deck art box is a frame of its own and takes the colour. */
+ * solid disc. The Deck's stage takes the colour instead. */
 :root[data-scheme="dark"] .botActor[data-bot="obsidian"]::before {
   content: "";
   position: absolute;
@@ -1525,13 +1480,6 @@ ul.replyList {
   border-radius: 16px;
   background: var(--obsidian-backing);
 }
-:root[data-scheme="dark"] .deckArt:has([data-bot="obsidian"]) {
-  background: var(--obsidian-backing);
-}
-:root[data-scheme="dark"] .deckArt .botActor::before {
-  content: none;
-}
-
 /* Friendly empty states: a big plush moment instead of a bare line of text. */
 .mascotMoment {
   display: flex;
@@ -4891,12 +4839,6 @@ html:where([data-scheme="dark"]),
   color: var(--ink);
 }
 
-:where([data-scheme="dark"]) .moreComputers {
-  background: var(--paper);
-  border-color: var(--line);
-  color: var(--secondary);
-}
-
 :where([data-scheme="dark"]) .saved button,
 :where([data-scheme="dark"]) .links button {
   background: var(--paper);
@@ -4952,48 +4894,18 @@ html:where([data-scheme="dark"]),
   color: var(--paper);
 }
 
-:where([data-scheme="dark"]) .botRunStatus {
-  background: color-mix(in srgb, var(--bot-accent, var(--accent)) 24%, var(--paper));
-  color: var(--ink);
-}
-
-:where([data-scheme="dark"]) .botCard.selected .botRunStatus {
-  background: color-mix(in srgb, var(--bot-accent, var(--accent)) 24%, var(--paper));
-  color: var(--ink);
-}
-
-:where([data-scheme="dark"]) .botRunStatus.waiting {
-  background: var(--ink);
-  color: var(--paper);
-}
-
-:where([data-scheme="dark"]) .botCard.selected .botRunStatus.waiting {
-  background: var(--paper);
-  color: var(--ink);
-}
-
 :where([data-scheme="dark"]) .selected .session {
-  background: color-mix(in srgb, var(--bot-accent) 52%, #ffffff);
-  color: #1d2228;
+  color: var(--on-accent);
 }
 
 :where([data-scheme="dark"]) .selected .session[aria-current="true"] {
-  background: #ffffff;
-  color: #1d2228;
-}
-
-:where([data-scheme="dark"]) .selected .computerIcon {
-  background: color-mix(in srgb, var(--bot-accent) 24%, #ffffff);
-  color: #1d2228;
-}
-
-:where([data-scheme="dark"]) .selected .computerIcon:hover {
-  background: #ffffff;
+  background: var(--paper);
+  color: var(--ink);
 }
 
 :where([data-scheme="dark"]) .sessionWaiting,
 :where([data-scheme="dark"]) .sessionRunStatus {
-  background: var(--paper);
+  background: var(--frost);
   color: var(--ink);
 }
 
@@ -6639,7 +6551,7 @@ html:where([data-scheme="dark"]),
 }
 
 /* ------------------------------------------------------------------
-   Mobile Deck (bot home) and the Deck row in Jump to. Solid colours only.
+   The Deck row in Jump to. Solid colours only.
    ------------------------------------------------------------------ */
 .mh-sheet-row.is-hot {
   background: var(--ink);
@@ -6648,191 +6560,6 @@ html:where([data-scheme="dark"]),
 .mh-sheet-row.is-hot small {
   color: var(--paper);
 }
-.deck-screen {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.deckHero {
-  background: var(--bot-accent);
-  color: var(--on-accent);
-  border-radius: 28px;
-  padding: 16px;
-}
-.deckKicker {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 14px;
-  font-weight: 800;
-}
-.deckHeroBody {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  margin-top: 12px;
-}
-.deckArt {
-  flex: none;
-  width: min(160px, 44vw);
-  height: min(160px, 44vw);
-  border-radius: 28px;
-  background: var(--paper);
-  box-shadow: inset 0 0 0 3px var(--on-accent);
-  overflow: hidden;
-}
-.deckName {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.deckName b {
-  display: block;
-  font-size: 40px;
-  line-height: 1;
-  letter-spacing: -1.6px;
-}
-/* Longer names step down so they are not broken mid-word beside the hero. */
-.deckName[data-long] b {
-  font-size: clamp(19px, 6vw, 26px);
-  line-height: 1.1;
-  letter-spacing: -0.8px;
-}
-.deckName small {
-  display: block;
-  color: inherit;
-  margin-top: 6px;
-  font-size: 15px;
-  font-weight: 800;
-}
-.deckChips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 14px;
-}
-.deckChips span {
-  height: 44px;
-  padding: 0 16px;
-  border-radius: 22px;
-  background: #ffffff;
-  color: #1d2228;
-  display: inline-flex;
-  align-items: center;
-  font-size: 15px;
-  font-weight: 800;
-}
-.deckCard {
-  border-radius: 26px;
-  padding: 14px;
-  box-shadow: inset 0 0 0 2px var(--ink);
-}
-.deckCardHead {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  padding: 2px 4px 10px;
-}
-.deckCard > .deckCardHead:last-child {
-  padding-bottom: 2px;
-}
-.deckCardHead h3 {
-  font-size: 18px;
-  font-weight: 800;
-}
-.deckCardHead small {
-  font-size: 13px;
-  font-weight: 750;
-  color: var(--tiny-grey);
-}
-.deckInboxItem {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 4px 8px;
-}
-.deckInboxItem small {
-  flex-basis: 100%;
-  font-size: 13px;
-  font-weight: 750;
-  color: var(--tiny-grey);
-}
-.deckInboxItem b {
-  flex-basis: 100%;
-  font-size: 17px;
-}
-.deckBtn {
-  height: 44px;
-  padding: 0 20px;
-  border-radius: 22px;
-  background: var(--ink);
-  color: var(--paper);
-  font-size: 15px;
-  font-weight: 800;
-}
-.deckOptions {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.deckOption {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 52px;
-  padding: 0 16px;
-  border-radius: 16px;
-  background: var(--frost);
-  font-size: 16px;
-  font-weight: 800;
-  text-align: left;
-  width: 100%;
-}
-.deckOption small {
-  font-size: 13px;
-  font-weight: 750;
-  color: var(--tiny-grey);
-}
-.deckOption.is-on {
-  background: var(--ink);
-  color: var(--paper);
-}
-.deckOption.is-on small {
-  color: var(--paper);
-}
-.deckRadio {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  box-shadow: inset 0 0 0 3px currentColor;
-  flex: none;
-  position: relative;
-}
-.deckOption.is-on .deckRadio::after {
-  content: "";
-  position: absolute;
-  inset: 7px;
-  border-radius: 50%;
-  background: currentColor;
-}
-.deckChat {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-  min-height: 60px;
-  padding: 0 4px;
-  text-align: left;
-}
-.deckChat b {
-  display: block;
-  font-size: 17px;
-}
-.deckChat[aria-current="true"] .chromeIcon {
-  box-shadow: 0 0 0 3px var(--bot-accent);
-  border-radius: 50%;
-}
-
 /* Computer live-connection status shared by Settings, pickers and details. */
 .computerMeta {
   display: flex;
@@ -6910,8 +6637,7 @@ html:where([data-scheme="dark"]),
   color: var(--secondary);
   white-space: nowrap;
 }
-.machinePickerOption .machineStatus,
-.deckOption .machineStatus {
+.machinePickerOption .machineStatus {
   flex: none;
   flex-wrap: nowrap;
   flex-direction: column;
@@ -6919,19 +6645,14 @@ html:where([data-scheme="dark"]),
   gap: 2px;
 }
 .machinePickerOption .machineStatusPill,
-.deckOption .machineStatusPill,
 .botPageRow .machineStatusPill {
   min-height: 22px;
   padding: 0 8px;
   font-size: 11px;
 }
 .machinePickerOption .machineStatusSeen,
-.deckOption .machineStatusSeen,
 .botPageRow .machineStatusSeen {
   font-size: 10.5px;
-}
-.deckOption.is-on .machineStatusSeen {
-  color: var(--paper);
 }
 .botPageStatusLine,
 .botPageRow small.botPageStatusLine {
@@ -6980,46 +6701,15 @@ html:where([data-scheme="dark"]),
   background: var(--tinybots-green-bright);
 }
 .selected .session .workingDot {
-  background: #1d2228;
+  background: currentColor;
 }
-.selected .session[aria-current="true"] .workingDot,
+.selected .session[aria-current="true"] .workingDot {
+  background: var(--tinybots-green-deep);
+}
 :where([data-scheme="dark"]) .selected .session[aria-current="true"] .workingDot {
-  background: var(--tinybots-green-deep);
-}
-
-.botRunStatus.working {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 6px 8px;
-  flex: none;
-  background: var(--frost);
-  color: var(--ink);
-}
-:where([data-scheme="dark"]) .botRunStatus.working {
-  background: var(--frost);
-  color: var(--ink);
-}
-.botCard.selected .botRunStatus.working {
-  background: var(--paper);
-  color: var(--ink);
-}
-.botCard.selected .botRunStatus.working .workingDot {
-  background: var(--tinybots-green-deep);
-}
-:where([data-scheme="dark"]) .botCard.selected .botRunStatus.working {
-  background: var(--paper);
-  color: var(--ink);
-}
-:where([data-scheme="dark"]) .botCard.selected .botRunStatus.working .workingDot {
   background: var(--tinybots-green-bright);
 }
-.workingCount {
-  font-size: 11px;
-  font-weight: 800;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-}
+
 .sessionWorkingDot {
   display: inline-flex;
   align-items: center;
@@ -7041,6 +6731,18 @@ header .bot {
 }
 header .botText {
   min-width: 0;
+}
+.headerDeck {
+  flex: none;
+  padding: 0 16px 0 10px;
+}
+@media (max-width: 1180px) {
+  .headerDeck {
+    padding: 0 8px;
+  }
+  .headerDeck > span {
+    display: none;
+  }
 }
 .activeComputerBadge {
   display: inline-flex;
@@ -7191,27 +6893,11 @@ header .botText {
   margin-top: 14px;
 }
 
-/* Soften the mobile dark Deck and Bots chrome: solid graphite surfaces
+/* Soften the mobile dark Bots chrome: solid graphite surfaces
  * instead of pure-white outlines and solid white buttons. */
 :where([data-scheme="dark"]) .mSharedRow {
   box-shadow: inset 0 0 0 1px var(--mint-surface-ink);
 }
 :where([data-scheme="dark"]) .mBotCard.is-open {
   box-shadow: inset 0 0 0 1.5px var(--bot-accent, var(--accent));
-}
-:where([data-scheme="dark"]) .deckCard {
-  box-shadow: inset 0 0 0 1.5px var(--line);
-}
-:where([data-scheme="dark"]) .deckBtn {
-  background: var(--accent);
-  color: var(--on-accent);
-}
-:where([data-scheme="dark"]) .deckOption.is-on {
-  background: var(--paper);
-  color: var(--ink);
-  box-shadow: inset 0 0 0 1.5px var(--bot-accent, var(--accent));
-}
-:where([data-scheme="dark"]) .deckOption.is-on small,
-:where([data-scheme="dark"]) .deckOption.is-on .machineStatusSeen {
-  color: var(--secondary);
 }

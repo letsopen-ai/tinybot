@@ -314,21 +314,13 @@ describe("active computer indicator in chat header", () => {
 });
 
 describe("sidebar working dot indicator", () => {
-  it("replaces visible Working text badges with accessible blinking dots in bot cards and chat rows", async () => {
+  it("replaces visible Working text badges with accessible blinking dots in chat rows", async () => {
     setViewport(false);
     const server = createLiveServer({ pinnedMachineId: null });
     renderLive(server);
 
     const botCard = await screen.findByRole("region", { name: "Sunny" });
     act(() => startRun(server, "sess_1", "run_w1"));
-
-    // Bot card header uses a status dot instead of visible "Working" badge text.
-    const botStatusEl = botCard.querySelector(".botRunStatus.working") as HTMLElement;
-    expect(botStatusEl).toBeTruthy();
-    expect(botStatusEl.getAttribute("aria-label")).toBe("Working");
-    expect(botStatusEl.getAttribute("title")).toBe("Working");
-    expect(botStatusEl.querySelector(".workingDot")).toBeTruthy();
-    expect(botStatusEl.querySelector(".srOnly")?.textContent).toBe("Working");
 
     // Chat row uses a blinking dot and accessible label instead of a .sessionRunStatus text pill.
     const activeRow = within(botCard).getByRole("button", {
@@ -339,20 +331,8 @@ describe("sidebar working dot indicator", () => {
     expect(activeRow.querySelector(".sessionWorkingDot .srOnly")?.textContent).toBe("Working");
 
     // Idle chat stays clean with no dot.
-    await act(async () => {
-      within(botCard).getByRole("button", { name: "Show all sessions for Sunny" }).click();
-    });
     const idleRow = within(botCard).getByRole("button", { name: "Open Beta chat with Sunny" });
     expect(idleRow.querySelector(".sessionWorkingDot")).toBeNull();
-
-    // Two concurrent working runs show dot + numeric count in the bot header.
-    act(() => startRun(server, "sess_2", "run_w2"));
-    await waitFor(() =>
-      expect(botCard.querySelector(".botRunStatus.working .workingCount")?.textContent).toBe("2"),
-    );
-    expect(botCard.querySelector(".botRunStatus.working")?.getAttribute("aria-label")).toBe(
-      "2 working",
-    );
 
     // Paused keeps its explicit text badge.
     act(() => {

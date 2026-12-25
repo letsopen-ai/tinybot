@@ -1,4 +1,4 @@
-import type { ApiEvent, ApiInboxPage, ApiUnknownDecision, ApiWorkItem } from "@tinybots/protocol";
+import type { ApiApproval, ApiEvent, ApiInboxPage, ApiUnknownDecision, ApiWorkItem } from "@tinybots/protocol";
 import { DECK_PAGE_DEFAULT, DECK_PAGE_MAX } from "@tinybots/protocol";
 import type { AppState, TaskRun } from "./api";
 import {
@@ -11,13 +11,15 @@ import {
   putLearnedMemory,
   putSoul,
   putWork,
+  setDeckRead,
 } from "./deck";
 import { LiveApiError, type LiveTransport } from "./live";
 
 const LISTS: readonly DeckList[] = ["work", "inbox", "learned"];
-const REPEAT_IN_CHAT =
-  "I can't find exactly what was sent any more, so I left it. Tell me in the chat what to do.";
 const RETRY_ANSWER_MS = [500, 1500];
+
+/** `repeatInChat`: nothing was tried again, because the exact call is gone. */
+export type UnknownAnswer = { ok: true; repeatInChat: boolean } | { ok: false; message: string };
 
 export type InboxCallDetails =
   | { ok: true; arguments: Record<string, unknown> }
@@ -31,6 +33,8 @@ export interface LiveDeckDeps {
   /** True when the error signed the owner out, so nothing else should be said. */
   handleAuthError(error: unknown): boolean;
   isDestroyed(): boolean;
+  /** Adds approvals this device has not heard of. Known ones stay as they are. */
+  addApprovals(draft: AppState, approvals: readonly ApiApproval[]): void;
 }
 
 /** Loads the Deck lists of the live store and keeps them current from events. */
@@ -43,8 +47,32 @@ export function createLiveDeck(deps: LiveDeckDeps) {
     draft.inboxCounts = { ...draft.inboxCounts, [botId]: pending };
   }
 
-  function applyInbox(botId: string, page: ApiInboxPage, more: boolean): void {
+  /** An approval's details come by another way, and can be missing when an event was missed. */
+  async function missingApprovals(botId: string, page: ApiInboxPage): Promise<ApiApproval[]> {
+    const known = new Set(
+      getState().sessions.flatMap((session) => session.approvals ?? []).map(({ id }) => id),
+    );
+    const missing = new Set(
+      page.items.filter((item) => item.type === "approval" && !known.has(item.id)).map(({ id }) => id),
+    );
+    if (missing.size === 0) return [];
+    try {
+      const { approvals } = await transport.listApprovals(botId, "pending");
+      return approvals.filter((approval) => missing.has(approval.id));
+    } catch {
+      // The Inbox still lists the item, and says that its details are missing.
+      return [];
+    }
+  }
+
+  function applyInbox(
+    botId: string,
+    page: ApiInboxPage,
+    approvals: readonly ApiApproval[],
+    more: boolean,
+  ): void {
     setState((draft) => {
+      deps.addApprovals(draft, approvals);
       const deck = deckFor(draft, botId);
       const kept = more ? deck.inbox : [];
       const known = new Set(kept.map((item) => item.id));
@@ -72,7 +100,8 @@ export function createLiveDeck(deps: LiveDeckDeps) {
       if (!gone()) setState((draft) => applyWorkPage(deckFor(draft, botId), page, more));
     } else if (list === "inbox") {
       const page = await transport.getInbox(botId, query);
-      if (!gone()) applyInbox(botId, page, more);
+      const approvals = await missingApprovals(botId, page);
+      if (!gone()) applyInbox(botId, page, approvals, more);
     } else {
       const page = await transport.getLearned(botId, query);
       if (!gone()) setState((draft) => applyLearnedPage(deckFor(draft, botId), page, more));
@@ -91,9 +120,15 @@ export function createLiveDeck(deps: LiveDeckDeps) {
     reads.set(key, current);
     try {
       await read(botId, list, more);
+      if (getState().decks?.[botId]?.failed[list]) {
+        setState((draft) => setDeckRead(draft, botId, list, true));
+      }
     } catch (error) {
       // The list keeps what it has; `loaded` stays false when it never loaded.
       if (deps.handleAuthError(error)) current.again = false;
+      else if (!deps.isDestroyed() && getState().bots.some((bot) => bot.id === botId)) {
+        setState((draft) => setDeckRead(draft, botId, list, false));
+      }
     } finally {
       reads.delete(key);
     }
@@ -102,7 +137,7 @@ export function createLiveDeck(deps: LiveDeckDeps) {
 
   function reload(lists: readonly DeckList[]): void {
     for (const [botId, deck] of Object.entries(getState().decks ?? {})) {
-      for (const list of lists) if (deck.loaded[list]) void load(botId, list);
+      for (const list of lists) if (deck.loaded[list] || deck.failed[list]) void load(botId, list);
     }
   }
 
@@ -214,7 +249,7 @@ export function createLiveDeck(deps: LiveDeckDeps) {
       botId: string,
       itemId: string,
       decision: ApiUnknownDecision,
-    ): Promise<string | null> {
+    ): Promise<UnknownAnswer> {
       for (let attempt = 0; ; attempt += 1) {
         try {
           const { pending, repeatInChat } = await transport.resolveInboxItem(botId, itemId, decision);
@@ -222,11 +257,10 @@ export function createLiveDeck(deps: LiveDeckDeps) {
             const deck = deckFor(draft, botId);
             deck.inbox = deck.inbox.filter((item) => item.id !== itemId);
             setCount(draft, botId, pending);
-            if (repeatInChat) draft.toast = REPEAT_IN_CHAT;
           });
-          return null;
+          return { ok: true, repeatInChat: repeatInChat === true };
         } catch (error) {
-          if (deps.handleAuthError(error)) return "Signed out.";
+          if (deps.handleAuthError(error)) return { ok: false, message: "Signed out." };
           const wait = RETRY_ANSWER_MS[attempt];
           // The answer is saved once; repeating it only makes sure the bot hears it.
           if (error instanceof LiveApiError && error.code === "bot_unreachable" && wait) {
@@ -234,7 +268,10 @@ export function createLiveDeck(deps: LiveDeckDeps) {
             continue;
           }
           void load(botId, "inbox");
-          return error instanceof Error ? error.message : "Could not save that answer.";
+          return {
+            ok: false,
+            message: error instanceof Error ? error.message : "Could not save that answer.",
+          };
         }
       }
     },

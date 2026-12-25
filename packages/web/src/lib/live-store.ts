@@ -22,6 +22,7 @@ import {
   putSoul,
   resumeClock,
   serverNow,
+  setDeckRead,
 } from "./deck";
 import { createLiveDeck } from "./live-deck";
 import type { FormSubmitResult } from "@/components/reply-ui/context";
@@ -1055,6 +1056,8 @@ export function createLiveStore(
         draft.activeBotId = "";
         draft.openSessionByBot = {};
         draft.modalStack = [];
+        delete draft.deckOpen;
+        delete draft.deckDrafts;
         delete draft.decks;
         delete draft.inboxCounts;
         draft.routines = [];
@@ -1072,6 +1075,13 @@ export function createLiveStore(
     now,
     handleAuthError,
     isDestroyed: () => destroyed,
+    addApprovals: (draft, approvals) => {
+      for (const approval of approvals) {
+        const session = ensureSession(draft, approval.botId, approval.sessionId);
+        // An answer that arrived meanwhile is newer than this list.
+        if (!session.approvals?.some(({ id }) => id === approval.id)) upsertApproval(session, approval);
+      }
+    },
   });
 
   function ensureSession(draft: AppState, botId: string, sessionId: string, title?: string): Session {
@@ -1205,16 +1215,25 @@ export function createLiveStore(
         } else {
           draft.routines = routines;
         }
+        for (const bot of draft.bots) {
+          if (!botId || bot.id === botId) setDeckRead(draft, bot.id, "scheduled", true);
+        }
       });
     } catch (error) {
       if (error instanceof LiveApiError && error.status === 404) {
         setState((draft) => {
           draft.routinesAvailable = false;
           draft.routines = [];
+          for (const bot of draft.bots) setDeckRead(draft, bot.id, "scheduled", true);
         });
         return;
       }
       if (handleAuthError(error)) return;
+      setState((draft) => {
+        for (const bot of draft.bots) {
+          if (!botId || bot.id === botId) setDeckRead(draft, bot.id, "scheduled", false);
+        }
+      });
     }
   }
 
@@ -1940,6 +1959,7 @@ export function createLiveStore(
     setState((draft) => {
       draft.activeBotId = target.botId;
       draft.openSessionByBot[target.botId] = target.sessionId;
+      draft.deckOpen = false;
       draft.modalStack = [];
       draft.focusApprovalId = target.approvalId ?? null;
       const item = draft.sessions.find((candidate) => candidate.id === target.sessionId);
@@ -2665,6 +2685,8 @@ export function createLiveStore(
       draft.openSessionByBot = {};
       draft.modalStack = [];
       draft.pairing = null;
+      delete draft.deckOpen;
+      delete draft.deckDrafts;
       delete draft.decks;
       delete draft.inboxCounts;
       draft.routines = [];
@@ -3292,6 +3314,7 @@ export function createLiveStore(
         target.lastOpenedAt = Math.max(currentTime, maxOpened + 1);
         draft.activeBotId = target.botId;
         draft.openSessionByBot[target.botId] = target.id;
+        draft.deckOpen = false;
         if (draft.modalStack.at(-1)?.name === "bots") {
           draft.modalStack = [];
         }
@@ -3710,6 +3733,50 @@ export function createLiveStore(
       return taskAction(transport.restoreTask(id), "Could not bring that task back.");
     },
 
+    openDeck(botId) {
+      if (!state.bots.some((bot) => bot.id === botId)) return;
+      const changed = state.activeBotId !== botId;
+      setState((draft) => {
+        clearConnectedPairing(draft);
+        draft.activeBotId = botId;
+        draft.deckOpen = true;
+        draft.modalStack = [];
+        draft.modalNotice = "";
+      });
+      if (changed) void loadMemories(botId);
+    },
+
+    closeDeck() {
+      // Also loads the chat's history when it was never opened.
+      actions.selectBotTopSession(state.activeBotId);
+    },
+
+    setDeckDraft(botId, text) {
+      setState((draft) => {
+        draft.deckDrafts = { ...draft.deckDrafts, [botId]: text };
+      });
+    },
+
+    async startChat(botId, rawText) {
+      const text = rawText.trim();
+      if (!text) return null;
+      try {
+        const { session } = await transport.createSession(botId, "New chat");
+        setState((draft) => {
+          if (!draft.sessions.some((candidate) => candidate.id === session.id)) {
+            draft.sessions.push({ ...mapApiSession(session, ""), loaded: true });
+          }
+          draft.deckDrafts = { ...draft.deckDrafts, [botId]: "" };
+        });
+        actions.selectSession(session.id);
+        void sendToSession(botId, session.id, text);
+        return null;
+      } catch (error) {
+        if (handleAuthError(error)) return "Signed out.";
+        return error instanceof Error ? error.message : "Could not start a chat.";
+      }
+    },
+
     loadDeck(botId) {
       void loadRoutines(botId);
       return deck.load(botId);
@@ -3919,7 +3986,7 @@ export function createLiveStore(
     openBotComputers(botId) {
       const targetId = botId ?? state.activeBotId;
       if (!state.bots.some((bot) => bot.id === targetId)) return;
-      actions.selectBotTopSession(targetId);
+      if (state.activeBotId !== targetId) actions.selectBotTopSession(targetId);
       setState((draft) => {
         clearConnectedPairing(draft);
         draft.modalStack = [{ name: "botComputers", botId: targetId }];
@@ -3941,7 +4008,7 @@ export function createLiveStore(
     openMachineFromBot(botId, machineId) {
       if (!state.bots.some((bot) => bot.id === botId)) return;
       if (!state.machines.some((machine) => machine.id === machineId)) return;
-      actions.selectBotTopSession(botId);
+      if (state.activeBotId !== botId) actions.selectBotTopSession(botId);
       setState((draft) => {
         draft.modalStack = [
           { name: "botComputers", botId },
@@ -4192,6 +4259,7 @@ export function createLiveStore(
             draft.sessions.push(mapped);
             draft.activeBotId = botId;
             draft.openSessionByBot[botId] = session.id;
+            draft.deckOpen = false;
             if (draft.modalStack.at(-1)?.name === "bots") draft.modalStack = [];
             draft.modalNotice = "";
           });

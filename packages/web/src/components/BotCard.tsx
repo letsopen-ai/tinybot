@@ -1,115 +1,85 @@
 import type { CSSProperties } from "react";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
-import {
-  botHasNoComputer,
-  computersForBot,
-  sortedSessionsForBot,
-  type Bot,
-} from "@/lib/api";
-import { usageStateForBot } from "@/lib/store";
-import {
-  sessionAwaitingApproval,
-  sessionsAwaitingApproval,
-} from "@/lib/approvals";
+import { sortedSessionsForBot, type Bot, type Session } from "@/lib/api";
+import { selectInboxCount } from "@/lib/deck";
+import { sessionAwaitingApproval } from "@/lib/approvals";
 import { getBotTheme, onAccentForTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
+import { ChromeIcon } from "./Art";
 import { Icon } from "./Icon";
-import { computerGlyph, Stamp } from "./BotBits";
+import { Stamp } from "./BotBits";
 
-export const COMPUTER_ICON_LIMIT = 4;
+const TOP_CHATS = 3;
+
+function isWorking(session: Session): boolean {
+  const run = session.run ?? null;
+  return run !== null && !run.retrying && !run.paused && !run.waitingOn && run.status !== "stopping";
+}
 
 export function BotCard({ bot }: { bot: Bot }) {
   const store = useAppStore();
   const state = useAppState();
   const selected = state.activeBotId === bot.id;
-  const sessions = sortedSessionsForBot(state.sessions, bot.id);
+  const onDeck = selected && state.deckOpen === true;
+  const recent = sortedSessionsForBot(state.sessions, bot.id);
+  // Working chats lead; otherwise the newest stay on top.
+  const sessions = [...recent].sort((a, b) => Number(isWorking(b)) - Number(isWorking(a)));
   const routineSessions = new Set(
     (state.routines ?? [])
       .map((routine) => routine.sessionId)
       .filter((id): id is string => Boolean(id)),
   );
-  const preferredSessionId = state.openSessionByBot[bot.id];
-  const activeSessionId = selected ? (preferredSessionId ?? sessions[0]?.id) : undefined;
-  const waitingSessionIds = sessionsAwaitingApproval(state.sessions, bot.id);
-  const waitingCount = waitingSessionIds.size;
-  const botWaiting = waitingCount > 0;
-  const runningSessions = sessions.filter((session) => session.run);
-  const runCount = runningSessions.length;
-  const anyRun = runningSessions[0]?.run ?? null;
-  const allPaused = runCount > 0 && runningSessions.every((session) => session.run?.paused);
-  const anyRetrying = runningSessions.some((session) => session.run?.retrying);
-  // A waiting session stays visible even while another session is open, so the
-  // owner can open the approval in one step.
+  const openSessionId =
+    selected && !onDeck ? (state.openSessionByBot[bot.id] ?? recent[0]?.id) : undefined;
+  // The open chat and chats that wait for the owner stay visible below the top three.
   const visibleSessions = bot.expanded
     ? sessions
-    : sessions.filter((session, index) => index === 0 || waitingSessionIds.has(session.id));
-  const moreCount = Math.max(0, sessions.length - 1);
+    : sessions.filter(
+        (session, index) =>
+          index < TOP_CHATS || session.id === openSessionId || sessionAwaitingApproval(session),
+      );
   const hiddenCount = sessions.length - visibleSessions.length;
-  const showExpand = bot.expanded ? moreCount > 0 : hiddenCount > 0;
-  const noComputer = botHasNoComputer(bot);
-  const computers = computersForBot(state.machines, state.bots, bot.id);
-  const shown = computers.slice(0, COMPUTER_ICON_LIMIT);
-  const extra = computers.length - shown.length;
+  const showExpand = bot.expanded ? sessions.length > TOP_CHATS : hiddenCount > 0;
+  const waiting = selectInboxCount(state, bot.id);
   const theme = getBotTheme(bot.theme);
-  const accent = theme.hex;
 
   return (
     <section
       className={cn("botCard", selected && "selected")}
       aria-label={bot.name}
+      data-bot-theme={theme.id}
       style={
         {
-          "--bot-accent": accent,
+          "--bot-accent": theme.hex,
           "--on-accent": onAccentForTheme(theme.id),
         } as CSSProperties
       }
     >
-      <div className="botInfo">
+      <button
+        type="button"
+        className="botInfo"
+        aria-label={`${bot.name}’s Deck${waiting ? `, ${waiting} waiting for you` : ""}`}
+        aria-current={onDeck ? "page" : undefined}
+        onClick={() => store.openDeck(bot.id)}
+      >
         <Stamp bot={bot} size={25} />
-        <div className="grow">
+        <span className="grow">
           <b>{bot.name}</b>
           <small>{bot.role}</small>
-        </div>
-        {botWaiting ? (
-          <small className="botRunStatus waiting" data-status={bot.id} aria-live="polite">
-            {waitingCount === 1 ? "Approval needed" : `${waitingCount} approvals`}
-          </small>
-        ) : anyRun ? (
-          anyRetrying || allPaused ? (
-            <small className="botRunStatus" data-status={bot.id}>
-              {anyRetrying
-                ? "Retrying…"
-                : runCount > 1
-                  ? `${runCount} paused`
-                  : "Paused"}
-            </small>
-          ) : (
-            <span
-              className="botRunStatus working"
-              data-status={bot.id}
-              role="status"
-              aria-label={runCount > 1 ? `${runCount} working` : "Working"}
-              title={runCount > 1 ? `${runCount} working` : "Working"}
-            >
-              <span className="workingDot" aria-hidden="true" />
-              {runCount > 1 ? <span className="workingCount">{runCount}</span> : null}
-              <span className="srOnly">{runCount > 1 ? `${runCount} working` : "Working"}</span>
-            </span>
-          )
-        ) : null}
-      </div>
+        </span>
+        {waiting ? <span className="botWaiting">{waiting}</span> : null}
+        <span className="botDeck">
+          <ChromeIcon name="deck" size={32} />
+        </span>
+      </button>
 
       <div data-sessions={bot.id}>
         {visibleSessions.map((session) => {
-          const open = selected && session.id === activeSessionId;
-          const waiting = sessionAwaitingApproval(session);
+          const open = session.id === openSessionId;
+          const awaiting = sessionAwaitingApproval(session);
           const sessionRun = session.run ?? null;
-          const isWorking =
-            sessionRun !== null &&
-            !sessionRun.retrying &&
-            !sessionRun.paused &&
-            sessionRun.status !== "stopping";
+          const working = isWorking(session);
           const runLabel = sessionRun
             ? sessionRun.retrying
               ? "Retrying…"
@@ -124,7 +94,7 @@ export function BotCard({ bot }: { bot: Bot }) {
               key={session.id}
               className="session"
               aria-label={`Open ${session.title} with ${bot.name}${
-                waiting ? ", approval needed" : isWorking ? ", working" : ""
+                awaiting ? ", approval needed" : working ? ", working" : ""
               }`}
               aria-current={open ? "true" : undefined}
               onPress={() => store.selectSession(session.id)}
@@ -135,9 +105,9 @@ export function BotCard({ bot }: { bot: Bot }) {
                 {runLabel ? (
                   <small className="sessionRunStatus">{runLabel}</small>
                 ) : null}
-                {waiting ? <small className="sessionWaiting">Approval needed</small> : null}
+                {awaiting ? <small className="sessionWaiting">Approval needed</small> : null}
               </span>
-              {isWorking ? (
+              {working ? (
                 <span className="sessionWorkingDot" title="Working">
                   <span className="workingDot" aria-hidden="true" />
                   <span className="srOnly">Working</span>
@@ -148,77 +118,36 @@ export function BotCard({ bot }: { bot: Bot }) {
                   <Icon name="clock" size={14} />
                 </span>
               ) : null}
-              {open ? <Icon name="check" size={17} /> : null}
             </Button>
           );
         })}
-        {showExpand ? (
-          <Button
-            key="expand"
-            className="expandSessions"
-            aria-expanded={bot.expanded}
-            aria-label={`${bot.expanded ? "Show fewer" : "Show all"} sessions for ${bot.name}`}
-            onPress={() => store.toggleSessions(bot.id)}
-          >
-            <Icon name="down" size={17} />
-            <span>
-              {bot.expanded
-                ? "Show fewer"
-                : `${hiddenCount} more session${hiddenCount === 1 ? "" : "s"}`}
-            </span>
-          </Button>
-        ) : null}
-        {state.mode === "live" ? (
-          <Button
-            className="expandSessions newSession"
-            aria-label={`New chat with ${bot.name}`}
-            onPress={() => store.createSession(bot.id)}
-          >
-            <Icon name="plus" size={16} />
-            <span>New chat</span>
-          </Button>
+        {showExpand || state.mode === "live" ? (
+          <div className="sessionTools">
+            {showExpand ? (
+              <Button
+                key="expand"
+                className="expandSessions"
+                aria-expanded={bot.expanded}
+                aria-label={`${bot.expanded ? "Show fewer" : "Show all"} sessions for ${bot.name}`}
+                onPress={() => store.toggleSessions(bot.id)}
+              >
+                <Icon name="down" size={16} />
+                <span>{bot.expanded ? "Show fewer" : `${hiddenCount} more`}</span>
+              </Button>
+            ) : null}
+            {state.mode === "live" ? (
+              <Button
+                className="expandSessions newSession"
+                aria-label={`New chat with ${bot.name}`}
+                onPress={() => store.createSession(bot.id)}
+              >
+                <Icon name="plus" size={16} />
+                <span>New chat</span>
+              </Button>
+            ) : null}
+          </div>
         ) : null}
       </div>
-
-      {noComputer ? (
-        <small className="noComputers">No computer</small>
-      ) : computers.length === 0 ? (
-        <small className="noComputers">
-          {state.machines.length === 0 ? "No computers yet" : "No computer access"}
-        </small>
-      ) : (
-        <div
-          className="computerIcons"
-          role="group"
-          aria-label={`Computers for ${bot.name}`}
-          style={{ "--use-accent": accent } as CSSProperties}
-        >
-          {shown.map((machine) => {
-            const usage = usageStateForBot(bot, machine.id, state.sessions);
-            const usageLabel = usage === "paused" ? "Paused" : usage === "working" ? "Working" : "";
-            return (
-              <Button
-                key={machine.id}
-                className="computerIcon"
-                data-use={usageLabel}
-                aria-label={`${machine.name} for ${bot.name}${usageLabel ? ` · In use · ${usageLabel}` : ""}`}
-                onPress={() => store.openMachineFromBot(bot.id, machine.id)}
-              >
-                <Icon name={computerGlyph(machine)} size={20} />
-              </Button>
-            );
-          })}
-          {extra > 0 ? (
-            <Button
-              className="computerIcon moreComputers"
-              aria-label={`Show all computers for ${bot.name} (+${extra} more)`}
-              onPress={() => store.openBotComputers(bot.id)}
-            >
-              +{extra}
-            </Button>
-          ) : null}
-        </div>
-      )}
     </section>
   );
 }

@@ -197,7 +197,6 @@ describe("header MachinePicker", () => {
     expect(store.getState().bots.find((bot) => bot.id === "sunny")?.computerMode).toBe("none");
     expect(store.getState().bots.find((bot) => bot.id === "sunny")?.pin).toBeNull();
     expect(trigger("No computer")).toBeTruthy();
-    expect(screen.getAllByText("No computer").length).toBeGreaterThan(1);
 
     menu = await openMenu(user);
     expect(

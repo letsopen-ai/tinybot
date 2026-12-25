@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { ApiApproval, ApiApprovalDecision } from "@tinybots/protocol";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
@@ -9,15 +9,15 @@ import { Icon } from "./Icon";
 
 const PREVIEW_CHARS = 280;
 
-function prettyArguments(approval: ApiApproval): string {
+export function prettyArguments(args: ApiApproval["arguments"]): string {
   try {
-    return JSON.stringify(approval.arguments ?? {}, null, 2);
+    return JSON.stringify(args ?? {}, null, 2);
   } catch {
     return "{}";
   }
 }
 
-function finalLabel(approval: ApiApproval, pending: boolean): string {
+export function finalLabel(approval: ApiApproval, pending: boolean): string {
   const soul = approval.kind === "soul";
   if (pending) return "Waiting for your decision";
   if (approval.status === "approved") {
@@ -33,14 +33,67 @@ function finalLabel(approval: ApiApproval, pending: boolean): string {
   return "Expired after 24 hours";
 }
 
+/**
+ * The one place an owner answers an approval, used by the chat card and the
+ * Deck's Inbox. Anything about how an answer is given belongs in here.
+ */
+export function ApprovalActions({
+  approval,
+  isDisabled = false,
+  onAnswered,
+  children,
+}: {
+  approval: ApiApproval;
+  isDisabled?: boolean;
+  /** Runs after the answer was sent, also when it did not go through. */
+  onAnswered?: () => void;
+  /** Extra buttons after the answers. */
+  children?: ReactNode;
+}) {
+  const store = useAppStore();
+  const [busy, setBusy] = useState(false);
+  const soul = approval.kind === "soul";
+  const off = busy || isDisabled;
+
+  async function decide(decision: ApiApprovalDecision): Promise<void> {
+    if (off) return;
+    setBusy(true);
+    try {
+      await store.decideApproval(approval.botId, approval.id, decision);
+      onAnswered?.();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="approvalActions">
+      <Button
+        className="pill primary"
+        onPress={() => void decide("allow_once")}
+        isDisabled={off}
+      >
+        {soul ? "Save soul" : "Allow once"}
+      </Button>
+      {soul ? null : (
+        <Button className="pill" onPress={() => void decide("always_allow")} isDisabled={off}>
+          Always allow
+        </Button>
+      )}
+      <Button className="pill" onPress={() => void decide("deny")} isDisabled={off}>
+        {soul ? "Keep current soul" : "Deny"}
+      </Button>
+      {children}
+    </div>
+  );
+}
+
 export function ApprovalCard({ approval }: { approval: ApiApproval }) {
   const state = useAppState();
-  const store = useAppStore();
   const bot = state.bots.find((candidate) => candidate.id === approval.botId);
   const [expanded, setExpanded] = useState(false);
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const text = prettyArguments(approval);
+  const text = prettyArguments(approval.arguments);
   const long = text.length > PREVIEW_CHARS;
   const shown = expanded || !long ? text : `${text.slice(0, PREVIEW_CHARS)}…`;
   const pending = isWaitingApproval(approval);
@@ -54,16 +107,6 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
   const cardLabel = soul
     ? `Soul update for ${botName}`
     : `Approval for ${approval.connectorName} ${approval.toolName}`;
-
-  async function decide(decision: ApiApprovalDecision): Promise<void> {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await store.decideApproval(approval.botId, approval.id, decision);
-    } finally {
-      setBusy(false);
-    }
-  }
 
   function line(expandedState: boolean) {
     return (
@@ -174,27 +217,7 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
         ) : null}
       </div>
       {pending ? (
-        <div className="approvalActions">
-          <Button
-            className="pill primary"
-            onPress={() => void decide("allow_once")}
-            isDisabled={busy}
-          >
-            {soul ? "Save soul" : "Allow once"}
-          </Button>
-          {soul ? null : (
-            <Button
-              className="pill"
-              onPress={() => void decide("always_allow")}
-              isDisabled={busy}
-            >
-              Always allow
-            </Button>
-          )}
-          <Button className="pill" onPress={() => void decide("deny")} isDisabled={busy}>
-            {soul ? "Keep current soul" : "Deny"}
-          </Button>
-        </div>
+        <ApprovalActions approval={approval} />
       ) : (
         <div className={`approvalFinal ${approval.status}`} role="status">
           <Icon name={approval.status === "approved" ? "check" : "lock"} size={16} />
