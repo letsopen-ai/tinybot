@@ -25,7 +25,8 @@ import {
   putWork,
   resumeClock,
 } from "./deck";
-import { createDemoDecks, demoWorkItem } from "./demo-deck";
+import { DEMO_CALL_ARGUMENTS, createDemoDecks, demoWorkItem } from "./demo-deck";
+import type { InboxCallDetails } from "./live-deck";
 import { createLiveStore } from "./live-store";
 import {
   LiveClient,
@@ -174,7 +175,11 @@ export interface AppActions {
     connectionId: CloudConnectionId;
   }): void;
   renameBot(botId: string, name: string): boolean | Promise<boolean>;
-  saveSoul(botId: string, input: { personality: string; soul: string }): boolean | Promise<boolean>;
+  /** `soulVersion` is the version the text was written from; an older one is refused. */
+  saveSoul(
+    botId: string,
+    input: { personality: string; soul: string; soulVersion?: number },
+  ): boolean | Promise<boolean>;
   createSession(botId: string, title?: string): void;
   renameSession(sessionId: string, title: string): string | null | Promise<string | null>;
   deleteSession(sessionId: string): boolean | Promise<boolean>;
@@ -316,6 +321,8 @@ export interface AppActions {
     itemId: string,
     decision: ApiUnknownDecision,
   ): Promise<string | null>;
+  /** What exactly was sent for an unknown result, read when the owner asks. */
+  inboxCallDetails(botId: string, itemId: string): Promise<InboxCallDetails>;
   /** Puts back the exact soul from before a learned change. */
   undoSoulChange(botId: string, changeId: string): Promise<string | null>;
   loadUsage(): void;
@@ -1926,6 +1933,15 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
     resolveUnknown(botId, itemId) {
       setState((draft) => removeDemoInboxItem(draft, botId, itemId));
       return Promise.resolve(null);
+    },
+
+    inboxCallDetails(botId, itemId) {
+      const item = state.decks?.[botId]?.inbox.find((candidate) => candidate.id === itemId);
+      return Promise.resolve(
+        item
+          ? { ok: true, arguments: DEMO_CALL_ARGUMENTS }
+          : { ok: false, message: "That item no longer exists." },
+      );
     },
 
     undoSoulChange(botId, changeId) {

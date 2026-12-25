@@ -346,7 +346,7 @@ interface HubErrorLike {
 
 function codeStatus(code: string): number {
   if (code.endsWith("_not_found")) return 404;
-  if (code === "memory_duplicate") return 409;
+  if (code === "memory_duplicate" || code === "soul_stale") return 409;
   return 400;
 }
 
@@ -375,6 +375,9 @@ export function hubErrorFrom(error: unknown): HubErrorLike | null {
   }
   if (/bot personality must/i.test(message)) {
     return { code: "invalid_bot_personality", message, status: 400 };
+  }
+  if (/soul changed since you opened it/i.test(message)) {
+    return { code: "soul_stale", message, status: 409 };
   }
   if (/bot soul must/i.test(message)) {
     return { code: "invalid_bot_soul", message, status: 400 };
@@ -810,6 +813,7 @@ export async function handleApi(
           avatar,
           ...(typeof body.personality === "string" ? { personality: body.personality } : {}),
           ...(typeof body.soul === "string" ? { soul: body.soul } : {}),
+          ...(typeof body.soulVersion === "number" ? { baseSoulVersion: body.soulVersion } : {}),
           modelConnectionId:
             body.modelConnectionId === null
               ? null

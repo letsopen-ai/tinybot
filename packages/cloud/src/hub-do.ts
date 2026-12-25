@@ -60,7 +60,14 @@ import type {
   ApiUnknownDecision,
 } from "@tinybots/protocol";
 import { toApiBot, toApiMachine } from "./api-shapes";
-import { type DeckResult, DeckStore, type UnknownResultInput } from "./deck/store";
+import {
+  callOutcomeOf,
+  type DeckResult,
+  DeckStore,
+  type SoulChange,
+  type UnknownResultInput,
+  unknownResultId,
+} from "./deck/store";
 import { PushService } from "./push/service";
 import { ConnectorService } from "./connectors/service";
 import { ConnectorStore } from "./connectors/store";
@@ -742,11 +749,59 @@ export class HubDO extends DurableObject<Env> {
   }
 
   async recordUnknownResult(input: UnknownResultInput): Promise<void> {
-    if (this.deck.recordUnknown(input)) this.broadcastInbox(input.botId);
+    if (!this.deck.recordUnknown(input)) return;
+    // The computer may have answered between the timeout and this call.
+    const outcome =
+      input.target.kind === "computer" ? this.deck.callOutcome(input.runId, input.callId) : null;
+    const id = unknownResultId(input.runId, input.callId);
+    if (outcome && this.deck.settleUnknown(id, outcome)) this.tellBotSettled(input.botId, id);
+    else this.broadcastInbox(input.botId);
+  }
+
+  /** A real result settles the question, so the owner is not asked and nothing is repeated. */
+  private settleFromResult(botId: string, machineCallId: string): void {
+    const id = this.deck.pendingUnknownForCall(botId, machineCallId);
+    const item = id ? this.deck.getUnknown(id) : null;
+    if (!id || !item) return;
+    const outcome = this.deck.callOutcome(item.runId, this.deck.unknownCallId(id) ?? "");
+    if (!outcome || !this.deck.settleUnknown(id, outcome)) return;
+    this.broadcastInbox(botId);
+    this.tellBotSettled(botId, id);
+  }
+
+  private tellBotSettled(botId: string, id: string): void {
+    const bot = this.env.BOT.get(this.env.BOT.idFromName(botId)) as unknown as {
+      applyUnknownResolution(botId: string, id: string): Promise<unknown>;
+    };
+    this.ctx.waitUntil(
+      (async () => {
+        for (const wait of [0, 1_000, 5_000]) {
+          if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+          try {
+            await bot.applyUnknownResolution(botId, id);
+            return;
+          } catch {
+            // Without the note the bot still believes the result is unknown, and
+            // the item is settled, so nothing can ask it to repeat the step.
+          }
+        }
+      })(),
+    );
   }
 
   async getUnknownResult(id: string): Promise<ApiInboxUnknown | null> {
     return this.deck.getUnknown(id);
+  }
+
+  /** For the bot only: which call in its transcript an item is about. */
+  async getUnknownCall(id: string): Promise<{ item: ApiInboxUnknown; callId: string } | null> {
+    const item = this.deck.getUnknown(id);
+    const callId = this.deck.unknownCallId(id);
+    return item && callId !== null ? { item, callId } : null;
+  }
+
+  async currentSoulChange(botId: string): Promise<SoulChange | null> {
+    return this.deck.currentSoulChange(botId);
   }
 
   async resolveUnknownResult(
@@ -3779,14 +3834,23 @@ export class HubDO extends DurableObject<Env> {
             frame.id,
           )
           .toArray()[0];
-        if (
-          !row ||
-          row.machine_id !== boundMachineId ||
-          row.connection_id !== updatedAtt.connectionId ||
-          row.status !== "dispatching"
-        ) {
+        if (!row || row.machine_id !== boundMachineId) return;
+        const outcome = callOutcomeOf(frame);
+        const settle = () => {
+          if (!outcome) return;
+          this.ctx.storage.sql.exec(
+            "UPDATE machine_calls SET outcome = ? WHERE call_id = ? AND outcome IS NULL",
+            outcome,
+            frame.id,
+          );
+          this.settleFromResult(row.bot_id, frame.id);
+        };
+        if (row.status === "timeout" || row.status === "unknown") {
+          // Too late for the run, but it still says whether the step happened.
+          settle();
           return;
         }
+        if (row.connection_id !== updatedAtt.connectionId || row.status !== "dispatching") return;
         const resultFrame: ResultFrame = frame;
         const result: MachineCallResult = {
           ok: true,
@@ -3816,6 +3880,8 @@ export class HubDO extends DurableObject<Env> {
             frame.id,
           );
         }
+        // The bot may have restarted or stopped waiting before this arrived.
+        settle();
         const pending = this.pendingCalls.get(frame.id);
         if (pending) {
           if (pending.timer) {

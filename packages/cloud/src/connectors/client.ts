@@ -30,6 +30,8 @@ export type ConnectorClientErrorCode =
   | "token_refused"
   | "unreachable"
   | "connection_lost"
+  /** The request was sent, but no usable answer came back: it may have run. */
+  | "no_answer"
   | "redirect_blocked"
   | "http_error"
   | "protocol_error"
@@ -53,6 +55,17 @@ export class ConnectorClientError extends Error {
     this.status = details.status;
     this.challenge = details.challenge;
   }
+}
+
+/** A gateway that gave up, and an answer nobody can read, do not say that a tool did not run. */
+const GATEWAY_STATUSES = new Set([502, 503, 504, 520, 521, 522, 523, 524]);
+
+function noAnswer(error: unknown): ConnectorClientError | null {
+  if (!(error instanceof ConnectorClientError)) return null;
+  const unclear =
+    error.code === "protocol_error" ||
+    (error.code === "http_error" && GATEWAY_STATUSES.has(error.status ?? 0));
+  return unclear ? new ConnectorClientError("no_answer", error.message) : null;
 }
 
 class SessionExpiredError extends Error {
@@ -484,6 +497,7 @@ export class StreamableHttpMcpClient {
         throw new ConnectorClientError(
           "http_error",
           `Connector server returned HTTP ${response.status}.`,
+          { status: response.status },
         );
       }
       const declaredBytes = Number(response.headers.get("content-length") ?? "");
@@ -704,9 +718,11 @@ export class StreamableHttpMcpClient {
             "tools/call",
             { name, arguments: args },
             { signal },
-          );
-          if (!message) {
-            throw new ConnectorClientError("protocol_error", "Connector returned no tools/call response.");
+          ).catch((error: unknown) => {
+            throw noAnswer(error) ?? error;
+          });
+          if (!message || (!message.error && message.result === undefined)) {
+            throw new ConnectorClientError("no_answer", "Connector returned no tools/call response.");
           }
           if (message.error) {
             throw new ConnectorClientError(

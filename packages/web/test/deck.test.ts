@@ -331,6 +331,22 @@ describe("Inbox in the live store", () => {
     expect(selectInboxCount(store.getState(), "bot_1")).toBe(0);
     expect(await store.resolveUnknown("bot_1", "u_1", "happened")).toMatch(/already answered/);
   });
+
+  it("reads what was sent only on request, and says so when it is gone", async () => {
+    const { server, store, reads } = await setup();
+    server.inbox = [unknownItem("u_1")];
+    await store.loadDeck("bot_1");
+    expect(reads("getInboxCallDetails")).toBe(0);
+    expect(await store.inboxCallDetails("bot_1", "u_1")).toEqual({
+      ok: true,
+      arguments: { to: "anna@example.com" },
+    });
+    expect(JSON.stringify(store.getState())).not.toContain("anna@example.com");
+    server.config.callsAreGone = true;
+    expect(await store.inboxCallDetails("bot_1", "u_1")).toMatchObject({ ok: false });
+    expect(await store.resolveUnknown("bot_1", "u_1", "retry")).toBeNull();
+    expect(store.getState().toast).toMatch(/Tell me in the chat/);
+  });
 });
 
 describe("Learned in the live store", () => {
@@ -377,6 +393,42 @@ describe("Learned in the live store", () => {
     expect(store.getState().toast).toMatch(/Could not forget/);
   });
 
+  it("keeps the owner's newer soul when an older change is replayed", async () => {
+    const { server, store } = await setup();
+    const soul = () => store.getState().bots.find((bot) => bot.id === "bot_1")!.soul;
+    server.simulateDisconnect("bot_1");
+    // While this page is away the bot learns, then the owner writes a new soul elsewhere.
+    server.emit("bot_1", {
+      type: "soul.changed",
+      action: "learned",
+      sessionId: "bot_1_a",
+      runId: "r",
+      soul: "Bot version",
+      soulVersion: 2,
+      change: {
+        type: "soul",
+        id: "s1",
+        botId: "bot_1",
+        text: "x",
+        at: 1,
+        sessionId: "bot_1_a",
+        sessionTitle: "",
+        previousSoul: SOUL,
+        soul: "Bot version",
+        undoneAt: null,
+        canUndo: true,
+      },
+    });
+    Object.assign(server.bots.find((bot) => bot.id === "bot_1")!, {
+      soul: "Owner version",
+      soulVersion: 3,
+    });
+    server.simulateReconnect("bot_1");
+    await waitFor(() => soul() === "Owner version");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(soul()).toBe("Owner version");
+  });
+
   it("applies soul changes and only lets the newest one be undone", async () => {
     const { server, store, learned } = await setup();
     const change = (id: string, previousSoul: string, soul: string, at: number): ApiLearnedSoul => ({
@@ -404,8 +456,10 @@ describe("Learned in the live store", () => {
         runId: "r",
         change: item,
         soul: item.soul,
+        soulVersion: item.at + 1,
       });
     }
+    server.bots.find((bot) => bot.id === "bot_1")!.soulVersion = 3;
     const undoable = () =>
       learned().items.map((item) => [item.id, item.type === "soul" && item.canUndo]);
     const soul = () => store.getState().bots.find((bot) => bot.id === "bot_1")!.soul;

@@ -83,24 +83,46 @@ function IdentityPage({ bot }: { bot: Bot }) {
   const [name, setName] = useState(bot.name);
   const [personality, setPersonality] = useState(bot.personality);
   const [soul, setSoul] = useState(bot.soul);
+  /** The soul this draft started from. */
+  const [base, setBase] = useState({ botId: bot.id, soul: bot.soul, version: bot.soulVersion });
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     setName(bot.name);
     setPersonality(bot.personality);
-    setSoul(bot.soul);
     setMessage("");
-  }, [bot.id, bot.name, bot.personality, bot.soul]);
+  }, [bot.id, bot.name, bot.personality]);
+
+  const stale =
+    base.botId === bot.id &&
+    base.soul !== bot.soul &&
+    soul !== base.soul &&
+    soul.trim() !== bot.soul;
+
+  function loadSoul(): void {
+    setSoul(bot.soul);
+    setBase({ botId: bot.id, soul: bot.soul, version: bot.soulVersion });
+  }
+
+  // A newer soul replaces the text here, unless the owner is in the middle of an edit.
+  useEffect(() => {
+    if (!stale) loadSoul();
+  }, [bot.id, bot.soul, bot.soulVersion]);
 
   async function save(): Promise<void> {
     if (!soul.trim()) {
       setMessage("Write a soul first.");
       return;
     }
+    if (stale) return;
     setBusy(true);
     const nextName = name.trim();
-    if (nextName && nextName !== bot.name) {
+    // The soul goes first: renaming can change a default soul, and so its version.
+    const saved = await Promise.resolve(
+      store.saveSoul(bot.id, { personality, soul, soulVersion: base.version }),
+    );
+    if (saved && nextName && nextName !== bot.name) {
       const renamed = await Promise.resolve(store.renameBot(bot.id, nextName));
       if (!renamed) {
         setBusy(false);
@@ -108,7 +130,6 @@ function IdentityPage({ bot }: { bot: Bot }) {
         return;
       }
     }
-    const saved = await Promise.resolve(store.saveSoul(bot.id, { personality, soul }));
     setBusy(false);
     setMessage(saved ? "Identity saved." : "Could not save the soul. Check the length limits.");
   }
@@ -119,6 +140,7 @@ function IdentityPage({ bot }: { bot: Bot }) {
       store.saveSoul(bot.id, {
         personality: DEFAULT_BOT_PERSONALITY,
         soul: defaultBotSoul(bot.name),
+        soulVersion: bot.soulVersion,
       }),
     );
     setBusy(false);
@@ -127,7 +149,6 @@ function IdentityPage({ bot }: { bot: Bot }) {
       return;
     }
     setPersonality(DEFAULT_BOT_PERSONALITY);
-    setSoul(defaultBotSoul(bot.name));
     setMessage("Default soul restored.");
   }
 
@@ -198,6 +219,15 @@ function IdentityPage({ bot }: { bot: Bot }) {
         </small>
       </label>
 
+      {stale ? (
+        <div className="botPageStatus" role="status">
+          The soul changed while you were writing. Your text is still here, but saving it would undo
+          that change.{" "}
+          <Button className="pill" onPress={loadSoul}>
+            Show the new soul
+          </Button>
+        </div>
+      ) : null}
       {message ? (
         <p className="botPageStatus" role="status">
           {message}
@@ -207,7 +237,7 @@ function IdentityPage({ bot }: { bot: Bot }) {
         <Button
           className="pill primary"
           onPress={() => void save()}
-          isDisabled={busy || !soul.trim()}
+          isDisabled={busy || stale || !soul.trim()}
         >
           Save changes
         </Button>

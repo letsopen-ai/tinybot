@@ -45,6 +45,7 @@ import type {
   ApiUsageSettings,
   ApiUsageSettingsPatch,
   ApiUsageSummary,
+  ApiInboxCallDetails,
   ApiInboxPage,
   ApiLearnedPage,
   ApiLearnedSoul,
@@ -154,6 +155,8 @@ export interface LiveTransport {
       avatar?: string;
       personality?: string;
       soul?: string;
+      /** The version this soul was written from. */
+      soulVersion?: number;
       modelConnectionId?: string | null;
       modelId?: string | null;
       autoMemory?: boolean;
@@ -316,6 +319,7 @@ export interface LiveTransport {
   getWork(botId: string, query?: LivePageQuery): Promise<ApiWorkPage>;
   getInbox(botId: string, query?: LivePageQuery): Promise<ApiInboxPage>;
   getLearned(botId: string, query?: LivePageQuery): Promise<ApiLearnedPage>;
+  getInboxCallDetails(botId: string, itemId: string): Promise<ApiInboxCallDetails>;
   resolveInboxItem(
     botId: string,
     itemId: string,
@@ -324,7 +328,7 @@ export interface LiveTransport {
   undoSoulChange(
     botId: string,
     changeId: string,
-  ): Promise<{ change: ApiLearnedSoul; soul: string }>;
+  ): Promise<{ change: ApiLearnedSoul; soul: string; soulVersion: number }>;
   getUsage(timeZone?: string): Promise<{ usage: ApiUsageSummary }>;
   saveUsageSettings(
     patch: ApiUsageSettingsPatch,
@@ -443,6 +447,8 @@ export class LiveClient implements LiveTransport {
       avatar?: string;
       personality?: string;
       soul?: string;
+      /** The version this soul was written from. */
+      soulVersion?: number;
       modelConnectionId?: string | null;
       modelId?: string | null;
       autoMemory?: boolean;
@@ -978,6 +984,12 @@ export class LiveClient implements LiveTransport {
     return this.deckPage(botId, "learned", query);
   }
 
+  getInboxCallDetails(botId: string, itemId: string): Promise<ApiInboxCallDetails> {
+    return this.request(
+      `/api/bots/${encodeURIComponent(botId)}/inbox/${encodeURIComponent(itemId)}`,
+    );
+  }
+
   resolveInboxItem(
     botId: string,
     itemId: string,
@@ -992,7 +1004,7 @@ export class LiveClient implements LiveTransport {
   undoSoulChange(
     botId: string,
     changeId: string,
-  ): Promise<{ change: ApiLearnedSoul; soul: string }> {
+  ): Promise<{ change: ApiLearnedSoul; soul: string; soulVersion: number }> {
     return this.request(
       `/api/bots/${encodeURIComponent(botId)}/soul-changes/${encodeURIComponent(changeId)}/undo`,
       { method: "POST" },

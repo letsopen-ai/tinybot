@@ -6,6 +6,12 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
 /** Deck data for the demo bots, matching the chats in the demo snapshot. */
+/** What the demo's unknown result was about to send. */
+export const DEMO_CALL_ARGUMENTS = {
+  to: "passport-office@example.com",
+  subject: "Renewal appointment",
+};
+
 export function createDemoDecks(
   snapshot: AppSnapshot,
   now: number,

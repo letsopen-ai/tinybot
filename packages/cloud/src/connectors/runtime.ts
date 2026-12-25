@@ -1101,7 +1101,7 @@ export class ConnectorRuntime {
           output: text,
           machineName: audit.machineName,
         });
-        if (result.code === "connection_lost") lost = "disconnected";
+        if (result.code === "connection_lost" || result.code === "no_answer") lost = "disconnected";
         else if (result.code === "timeout") lost = "timed_out";
         if (lost && !liveReadonly && !control.aborted) {
           this.#recordUnknown(run.id, api.callId, spec, lost);
@@ -1228,6 +1228,9 @@ export class ConnectorRuntime {
       return readonly
         ? `The connection to connector '${connectorName}' was lost during the read-only call; no result was returned.`
         : `The connection to connector '${connectorName}' was lost during the call. The action may or may not have run and was not repeated automatically.`;
+    }
+    if (code === "no_answer" && !readonly) {
+      return `Connector '${connectorName}' gave no usable answer: ${error} The action may or may not have run and was not repeated automatically.`;
     }
     if (code === "unreachable") {
       return `Could not reach connector '${connectorName}'. The run continues without its result.`;

@@ -84,6 +84,8 @@ export interface Bot {
   role: string;
   personality: string;
   soul: string;
+  /** Server version of `soul`; absent from an older Worker and in the demo. */
+  soulVersion?: number;
   glyph: BotGlyph;
   theme: ThemeId;
   model: CloudConnectionId;

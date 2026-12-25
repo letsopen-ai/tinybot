@@ -98,6 +98,8 @@ export interface ApiBot {
   personality: string;
   /** Free-form instructions (a SOUL.md): who this bot is, how it works, what it never does. */
   soul: string;
+  /** Goes up with every change of `soul`. Absent from an older Worker. */
+  soulVersion?: number;
   modelConnectionId: string | null;
   modelId: string | null;
   autoMemory: boolean;
@@ -589,6 +591,8 @@ export type ApiEvent =
       change: ApiLearnedSoul;
       /** The bot's soul after this event. */
       soul: string;
+      /** `ApiBot.soulVersion` after this event; an older one must not replace a newer soul. */
+      soulVersion: number;
     });
 
 /** Body for `POST /api/bots/:botId/sessions/:sessionId/messages`. */

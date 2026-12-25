@@ -14,7 +14,15 @@ import type {
   PasskeyRemovalResult,
   SecretSaveResult,
 } from "./store";
-import { markForgotten, pauseClock, putLearnedMemory, putRoutine, resumeClock, serverNow } from "./deck";
+import {
+  markForgotten,
+  pauseClock,
+  putLearnedMemory,
+  putRoutine,
+  putSoul,
+  resumeClock,
+  serverNow,
+} from "./deck";
 import { createLiveDeck } from "./live-deck";
 import type { FormSubmitResult } from "@/components/reply-ui/context";
 import { passkeyDeviceLabel } from "./passkey-label";
@@ -309,7 +317,10 @@ function mapApiBot(
     name: bot.name,
     role: bot.personality || "Assistant",
     personality: bot.personality ?? "",
-    soul: bot.soul ?? "",
+    // A list read before the last change must not bring the older soul back.
+    ...((existing?.soulVersion ?? 0) > (bot.soulVersion ?? Infinity)
+      ? { soul: existing!.soul, soulVersion: existing!.soulVersion }
+      : { soul: bot.soul ?? "", soulVersion: bot.soulVersion }),
     glyph: existing?.glyph ?? (index % 2 === 0 ? "sun" : "cube"),
     theme,
     model: model ?? "gateway",
@@ -1393,7 +1404,6 @@ export function createLiveStore(
     }
 
     setState((draft) => {
-      const bot = draft.bots.find((candidate) => candidate.id === botId);
       switch (event.type) {
         case "session.message": {
           const session = ensureSession(draft, botId, event.sessionId);
@@ -1581,10 +1591,6 @@ export function createLiveStore(
         case "approval.resolved": {
           const session = ensureSession(draft, botId, event.sessionId);
           upsertApproval(session, event.approval);
-          if (event.approval.kind === "soul" && event.approval.status === "approved") {
-            const proposed = event.approval.arguments?.soul;
-            if (bot && typeof proposed === "string") bot.soul = proposed;
-          }
           void closeApprovalNotification(event.approval.id);
           if (session.run?.id === event.runId) {
             session.run = {
@@ -3717,6 +3723,10 @@ export function createLiveStore(
       return deck.resolveUnknown(botId, itemId, decision);
     },
 
+    inboxCallDetails(botId, itemId) {
+      return deck.callDetails(botId, itemId);
+    },
+
     undoSoulChange(botId, changeId) {
       return deck.undoSoulChange(botId, changeId);
     },
@@ -4137,7 +4147,10 @@ export function createLiveStore(
         if (!updated) return false;
         setState((draft) => {
           const bot = draft.bots.find((candidate) => candidate.id === botId);
-          if (bot) bot.name = updated.name;
+          if (!bot) return;
+          bot.name = updated.name;
+          // A default soul names the bot, so it changes along.
+          putSoul(bot, updated.soul, updated.soulVersion);
         });
         return true;
       });
@@ -4147,13 +4160,22 @@ export function createLiveStore(
       const personality = input.personality.trim();
       const soul = input.soul.trim();
       if (!soul) return Promise.resolve(false);
-      return updateBotPatch(botId, { personality, soul }).then((updated) => {
-        if (!updated) return false;
+      const base = input.soulVersion;
+      return updateBotPatch(botId, {
+        personality,
+        soul,
+        ...(base === undefined ? {} : { soulVersion: base }),
+      }).then((updated) => {
+        if (!updated) {
+          // It may be refused because of a newer soul that this page has not seen.
+          if (base !== undefined) void refresh();
+          return false;
+        }
         setState((draft) => {
           const bot = draft.bots.find((candidate) => candidate.id === botId);
           if (bot) {
             bot.personality = updated.personality;
-            bot.soul = updated.soul;
+            putSoul(bot, updated.soul, updated.soulVersion);
             bot.role = updated.personality || "Assistant";
           }
         });

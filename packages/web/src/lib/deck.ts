@@ -11,7 +11,7 @@ import {
   type ApiWorkPage,
   isActiveWork,
 } from "@tinybots/protocol";
-import type { AppState, TaskRun } from "./api";
+import type { AppState, Bot, TaskRun } from "./api";
 import { sessionsAwaitingApproval } from "./approvals";
 
 /** A learned item. `forgotten` hides it here while Undo can still bring it back. */
@@ -42,6 +42,13 @@ export function emptyDeck(): DeckData {
     loaded: { work: false, inbox: false, learned: false },
     cursor: { work: null, inbox: null, learned: null },
   };
+}
+
+/** Sets a soul from the server, unless this device already has a newer one. */
+export function putSoul(bot: Bot, soul: string, version: number | undefined): void {
+  if (version !== undefined && (bot.soulVersion ?? 0) > version) return;
+  bot.soul = soul;
+  bot.soulVersion = version;
 }
 
 export function deckFor(draft: AppState, botId: string): DeckData {

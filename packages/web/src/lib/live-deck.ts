@@ -9,12 +9,19 @@ import {
   markForgotten,
   putLearned,
   putLearnedMemory,
+  putSoul,
   putWork,
 } from "./deck";
 import { LiveApiError, type LiveTransport } from "./live";
 
 const LISTS: readonly DeckList[] = ["work", "inbox", "learned"];
+const REPEAT_IN_CHAT =
+  "I can't find exactly what was sent any more, so I left it. Tell me in the chat what to do.";
 const RETRY_ANSWER_MS = [500, 1500];
+
+export type InboxCallDetails =
+  | { ok: true; arguments: Record<string, unknown> }
+  | { ok: false; message: string };
 
 export interface LiveDeckDeps {
   transport: LiveTransport;
@@ -172,7 +179,8 @@ export function createLiveDeck(deps: LiveDeckDeps) {
         setState((draft) => {
           if (event.type === "soul.changed") {
             const bot = draft.bots.find((candidate) => candidate.id === botId);
-            if (bot) bot.soul = event.soul;
+            // After a reconnect an event from before the owner's last edit is replayed.
+            if (bot) putSoul(bot, event.soul, event.soulVersion);
             const deck = draft.decks?.[botId];
             if (deck) putLearned(deck, event.change);
             return;
@@ -186,6 +194,22 @@ export function createLiveDeck(deps: LiveDeckDeps) {
       }
     },
 
+    /** Read on request and never stored: it holds what the bot was about to send. */
+    async callDetails(botId: string, itemId: string): Promise<InboxCallDetails> {
+      try {
+        const { arguments: args } = await transport.getInboxCallDetails(botId, itemId);
+        return args
+          ? { ok: true, arguments: args }
+          : { ok: false, message: "I can't find exactly what was sent any more." };
+      } catch (error) {
+        if (deps.handleAuthError(error)) return { ok: false, message: "Signed out." };
+        return {
+          ok: false,
+          message: error instanceof Error ? error.message : "Could not load the details.",
+        };
+      }
+    },
+
     async resolveUnknown(
       botId: string,
       itemId: string,
@@ -193,11 +217,12 @@ export function createLiveDeck(deps: LiveDeckDeps) {
     ): Promise<string | null> {
       for (let attempt = 0; ; attempt += 1) {
         try {
-          const { pending } = await transport.resolveInboxItem(botId, itemId, decision);
+          const { pending, repeatInChat } = await transport.resolveInboxItem(botId, itemId, decision);
           setState((draft) => {
             const deck = deckFor(draft, botId);
             deck.inbox = deck.inbox.filter((item) => item.id !== itemId);
             setCount(draft, botId, pending);
+            if (repeatInChat) draft.toast = REPEAT_IN_CHAT;
           });
           return null;
         } catch (error) {
@@ -216,10 +241,10 @@ export function createLiveDeck(deps: LiveDeckDeps) {
 
     async undoSoulChange(botId: string, changeId: string): Promise<string | null> {
       try {
-        const { change, soul } = await transport.undoSoulChange(botId, changeId);
+        const { change, soul, soulVersion } = await transport.undoSoulChange(botId, changeId);
         setState((draft) => {
           const bot = draft.bots.find((candidate) => candidate.id === botId);
-          if (bot) bot.soul = soul;
+          if (bot) putSoul(bot, soul, soulVersion);
           putLearned(deckFor(draft, botId), change);
         });
         return null;

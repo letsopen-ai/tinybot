@@ -1144,6 +1144,10 @@ export function initializeSchema(
           ON memories (author_bot_id, created_at);
         ALTER TABLE routines ADD COLUMN cancelled_at INTEGER;
         ALTER TABLE routines ADD COLUMN missed_at INTEGER;
+        ALTER TABLE routines ADD COLUMN cancelled_enabled INTEGER;
+        ALTER TABLE routines ADD COLUMN prompt_author TEXT CHECK (prompt_author IN ('bot', 'owner'));
+        ALTER TABLE bots ADD COLUMN soul_version INTEGER NOT NULL DEFAULT 1;
+        ALTER TABLE machine_calls ADD COLUMN outcome TEXT CHECK (outcome IN ('ran', 'not_run'));
         CREATE TABLE IF NOT EXISTS unknown_results (
           id           TEXT PRIMARY KEY,
           bot_id       TEXT NOT NULL,
@@ -1157,7 +1161,7 @@ export function initializeSchema(
           summary      TEXT NOT NULL,
           reason       TEXT NOT NULL,
           status       TEXT NOT NULL DEFAULT 'pending'
-                       CHECK (status IN ('pending', 'happened', 'retry')),
+                       CHECK (status IN ('pending', 'happened', 'retry', 'ran', 'not_run')),
           created_at   INTEGER NOT NULL,
           resolved_at  INTEGER
         );
@@ -1171,10 +1175,13 @@ export function initializeSchema(
           call_id       TEXT NOT NULL,
           previous_soul TEXT NOT NULL,
           soul          TEXT NOT NULL,
+          soul_version  INTEGER NOT NULL,
           created_at    INTEGER NOT NULL,
           undone_at     INTEGER,
-          UNIQUE (run_id, call_id)
+          undone_version INTEGER
         );
+        CREATE INDEX IF NOT EXISTS idx_soul_changes_call
+          ON soul_changes (run_id, call_id);
         CREATE INDEX IF NOT EXISTS idx_soul_changes_bot
           ON soul_changes (bot_id, created_at);
       `);
@@ -1201,6 +1208,13 @@ export function initializeSchema(
           source_session_id = source_msg_id
         WHERE author IS NULL
           AND source_msg_id IN (SELECT id FROM sessions);
+      `);
+      // A routine a bot's tool created or changed may hold the bot's own words.
+      // Older tool calls are pruned, so the rest stays unknown and vouches for nothing.
+      sql.exec(`
+        UPDATE routines SET prompt_author = 'bot'
+        WHERE id IN (SELECT routine_id FROM routine_tool_calls
+          WHERE action IN ('created', 'updated'));
       `);
       // A bot's own soul change no longer waits for approval, so nothing may keep
       // asking for one. The old proposals are closed, never applied.

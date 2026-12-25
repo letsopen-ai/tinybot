@@ -1,147 +1,34 @@
 import { describe, expect, it } from "vitest";
-import { createExecutionContext, env, evictDurableObject, runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import type {
   ApiAppEvent,
   ApiEvent,
   ApiInboxPage,
   ApiLearnedPage,
-  ApiWorkItem,
   ApiWorkPage,
 } from "@tinybots/protocol";
 import { DECK_PAGE_MAX, workElapsedMs } from "@tinybots/protocol";
-import type { BotDO } from "../src/bot-do";
-import { handleApi } from "../src/api/index";
 import { toolAction, unknownSummary } from "../src/deck/action";
 import { decodeCursor, encodeCursor } from "../src/deck/cursor";
 import { addedLines, isCopiedText } from "../src/deck/provenance";
 import { resultLine } from "../src/deck/result";
-import { DeckStore, type UnknownResultInput } from "../src/deck/store";
+import { DeckStore } from "../src/deck/store";
 import { soulChangeText, soulHash } from "../src/deck/soul";
 import type { HubDO } from "../src/hub-do";
 import { initializeSchema } from "../src/hub/schema";
 import { HubStore } from "../src/hub/store";
+import {
+  api,
+  elapsed,
+  get,
+  inBot,
+  rewind,
+  setupBot,
+  startHeld,
+  unknown,
+  waitUntil,
+} from "./deck-helpers";
 import { hubStub } from "./helpers";
-
-type Raw = ReturnType<typeof env.BOT.get>;
-
-async function waitUntil(predicate: () => Promise<boolean>, timeoutMs = 8000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await predicate()) return;
-    await new Promise((resolve) => setTimeout(resolve, 15));
-  }
-  throw new Error(`condition not met within ${timeoutMs}ms`);
-}
-
-function api(path: string, body?: unknown): Promise<Response> {
-  const request = new Request(`https://tinybot.test${path}`, {
-    method: body === undefined ? "GET" : "POST",
-    headers: { "content-type": "application/json" },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  return handleApi(request, env, createExecutionContext(), { deviceId: "dev_deck" });
-}
-
-const get = async <T>(path: string): Promise<T> => {
-  const response = await api(path);
-  expect(response.status).toBe(200);
-  return (await response.json()) as T;
-};
-
-async function setupBot(name: string, sessions = ["main"]) {
-  const hub = hubStub("hub");
-  const botId = `bot_deck_${name}`;
-  await hub.upsertModelConnection({
-    id: "ai_gateway",
-    kind: "ai_gateway",
-    label: "Cloudflare AI Gateway",
-    configJson: JSON.stringify({ gatewayId: "test-gateway", modelId: "fake-model" }),
-    status: "ready",
-  });
-  await hub.createBot({
-    id: botId,
-    name: `Deck ${name}`,
-    modelConnectionId: "ai_gateway",
-    modelId: "fake-model",
-  });
-  const raw = env.BOT.get(env.BOT.idFromName(botId));
-  const ids: Record<string, string> = {};
-  for (const title of sessions) {
-    ids[title] = `sess_${name}_${title}`;
-    await hub.createSession({ id: ids[title]!, botId, title });
-  }
-  await inBot(raw, async (bot) => {
-    await bot.configureTestModel({ turns: [] });
-    for (const title of sessions) await bot.ensureSession(botId, ids[title]!, title);
-  });
-  const send = async (title: string, text = "Go") => {
-    const result = (await inBot(raw, (bot) =>
-      bot.sendMessage({ botId, sessionId: ids[title]!, sessionTitle: title, text }),
-    )) as { accepted: boolean; run: { id: string } };
-    expect(result.accepted).toBe(true);
-    return result.run.id;
-  };
-  const work = (query = "") => get<ApiWorkPage>(`/api/bots/${botId}/work${query}`);
-  const find = async (runId: string): Promise<ApiWorkItem | undefined> => {
-    const page = await work();
-    return [...page.active, ...page.finished].find((item) => item.runId === runId);
-  };
-  const events = async (after = 0) =>
-    (await inBot(raw, (bot) => bot.listEvents(botId, after))) as ApiEvent[];
-  const inbox = (query = "") => get<ApiInboxPage>(`/api/bots/${botId}/inbox${query}`);
-  return { hub, botId, raw, ids, send, work, find, events, inbox };
-}
-
-type Setup = Awaited<ReturnType<typeof setupBot>>;
-
-function inBot<T>(raw: Raw, fn: (bot: BotDO, state: DurableObjectState) => Promise<T> | T): Promise<T> {
-  return runInDurableObject(raw as never, async (bot: BotDO, state: DurableObjectState) =>
-    fn(bot, state),
-  ) as Promise<T>;
-}
-
-/** Moves the running clock back, as if `ms` had passed. */
-const rewind = (s: Setup, runId: string, ms: number) =>
-  inBot(s.raw, (_bot, state) => {
-    state.storage.sql.exec(
-      "UPDATE bot_runs SET clock_started_at = clock_started_at - ? WHERE id = ?",
-      ms,
-      runId,
-    );
-  });
-
-const elapsed = (item: ApiWorkItem) => workElapsedMs(item, Date.now())!;
-
-/** One run per chat, each parked on a held tool so it stays active. */
-async function startHeld(s: Setup, title: string): Promise<string> {
-  await inBot(s.raw, async (bot) => {
-    await bot.setHoldTool(null, true);
-    await bot.scriptTurns([
-      { kind: "toolCall", name: "current_time", args: {}, id: `call_${title}` },
-      { kind: "text", text: `**${title}** is done.\nMore detail.` },
-    ]);
-  });
-  const runId = await s.send(title);
-  await waitUntil(async () => {
-    const parked = await inBot(s.raw, (bot) => bot.getDebugState(s.botId));
-    return parked.parkedTools.some((tool: { runId: string }) => tool.runId === runId);
-  });
-  return runId;
-}
-
-const unknown = (s: Setup, n: number, extra: Partial<UnknownResultInput> = {}) => ({
-  // Run ids are unique across bots, and these tests share one Hub.
-  runId: `run_${s.botId}_${n}`,
-  callId: `call|${n}`,
-  botId: s.botId,
-  sessionId: Object.values(s.ids)[0]!,
-  toolName: "send_email",
-  target: { kind: "connector" as const, id: "con_mail", name: "Mail" },
-  summary: "Send email in Mail",
-  reason: "disconnected" as const,
-  createdAt: 1_000 + n,
-  ...extra,
-});
 
 describe("Deck work", () => {
   it("shows parallel chats separately, and pausing one leaves the other running", async () => {
@@ -380,7 +267,12 @@ describe("Deck inbox", () => {
   it("lets the owner settle an unknown result once: same answer repeats, another is refused", async () => {
     const s = await setupBot("resolve");
     // The run the step belonged to, so the bot knows the chat it came from.
-    await inBot(s.raw, (bot) => bot.scriptTurns([{ kind: "text", text: "Sent, I think." }]));
+    await inBot(s.raw, (bot) =>
+      bot.scriptTurns([
+        { kind: "toolCall", name: "current_time", args: {}, id: "call|1" },
+        { kind: "text", text: "Sent, I think." },
+      ]),
+    );
     const runId = await s.send("main", "Send it");
     await waitUntil(async () => (await s.find(runId))?.state === "done");
     await s.hub.recordUnknownResult(unknown(s, 1, { runId }));
@@ -425,8 +317,8 @@ describe("Deck inbox", () => {
   it("waits for the chat to be idle before trying again, and survives a restart", async () => {
     const s = await setupBot("retry-busy");
     const runId = await startHeld(s, "main");
-    await s.hub.recordUnknownResult(unknown(s, 1, { runId }));
-    const path = `/api/bots/${s.botId}/inbox/${encodeURIComponent(`${runId}:call|1`)}`;
+    await s.hub.recordUnknownResult(unknown(s, 1, { runId, callId: "call_main" }));
+    const path = `/api/bots/${s.botId}/inbox/${encodeURIComponent(`${runId}:call_main`)}`;
     expect((await api(path, { decision: "retry" })).status).toBe(200);
     expect((await s.work()).active).toHaveLength(1);
     await evictDurableObject(s.raw as never);
@@ -604,9 +496,10 @@ describe("Deck learned", () => {
       baseHash: soulHash(before.soul),
     });
     expect(result.ok).toBe(true);
-    const { soul, updatedAt, ...rest } = (await s.hub.getBot(s.botId))!;
-    const { soul: oldSoul, updatedAt: oldUpdatedAt, ...oldRest } = before;
+    const { soul, updatedAt, soulVersion, ...rest } = (await s.hub.getBot(s.botId))!;
+    const { soul: oldSoul, updatedAt: oldUpdatedAt, soulVersion: oldVersion, ...oldRest } = before;
     void [soul, updatedAt, oldSoul, oldUpdatedAt];
+    expect(soulVersion).toBe(oldVersion + 1);
     expect(rest).toEqual(oldRest);
   });
 });
@@ -625,6 +518,10 @@ describe("Deck upgrade", () => {
         ALTER TABLE memories DROP COLUMN author_bot_id;
         ALTER TABLE routines DROP COLUMN cancelled_at;
         ALTER TABLE routines DROP COLUMN missed_at;
+        ALTER TABLE routines DROP COLUMN cancelled_enabled;
+        ALTER TABLE routines DROP COLUMN prompt_author;
+        ALTER TABLE bots DROP COLUMN soul_version;
+        ALTER TABLE machine_calls DROP COLUMN outcome;
         DELETE FROM schema_migrations WHERE version = 23;
         INSERT INTO bots (id, name, theme_color, auto_memory, soul, created_at, updated_at)
           VALUES ('b', 'B', 'mint-deep', 1, 'Old soul', 1, 1);
@@ -650,6 +547,17 @@ describe("Deck upgrade", () => {
         `INSERT INTO memory_tool_calls (call_id, run_id, bot_id, session_id, request_key, action, memory_id, replaced_id, outcome_text, created_at)
          VALUES ('c', 'r', 'b', 's_gone', 'k', 'saved', 'from_tool', NULL, '', 1)`,
       );
+      for (const id of ["by_tool", "before_records"]) {
+        sql.exec(
+          `INSERT INTO routines (id, bot_id, name, schedule_cron, prompt, enabled, created_at)
+           VALUES (?, 'b', 'R', '* * * * *', 'P', 1, 1)`,
+          id,
+        );
+      }
+      sql.exec(
+        `INSERT INTO routine_tool_calls (call_id, run_id, bot_id, session_id, request_key, action, routine_id, outcome_text, created_at)
+         VALUES ('c', 'r', 'b', 's', 'k', 'created', 'by_tool', '', 1)`,
+      );
       for (const [id, kind] of [["a_soul", "soul"], ["a_tool", "connector"]]) {
         sql.exec(
           `INSERT INTO approvals (id, run_id, bot_id, machine_id, tool_name, args_summary, status, created_at, kind, session_id, arguments_json, expires_at)
@@ -673,7 +581,9 @@ describe("Deck upgrade", () => {
       // The old proposal is closed, not applied. Other approvals are untouched.
       expect(store.getApproval("a_soul")!.status).toBe("cancelled");
       expect(store.getApproval("a_tool")!.status).toBe("pending");
-      expect(store.getBot("b")!.soul).toBe("Old soul");
+      expect(store.getBot("b")).toMatchObject({ soul: "Old soul", soulVersion: 1 });
+      expect(store.getRoutine("by_tool")!.promptAuthor).toBe("bot");
+      expect(store.getRoutine("before_records")!.promptAuthor).toBeNull();
     });
   });
 });

@@ -56,7 +56,7 @@ export function formatFormNote(title: string | undefined): string {
 }
 
 export type FormSubmission =
-  | { ok: true; title?: string | undefined; text: string; values: FormValues }
+  | { ok: true; title?: string | undefined; text: string; values: FormValues; ownWords: string[] }
   | { ok: false; reason: string };
 
 /** Check submitted values against the stored form, and write the owner's message. */
@@ -78,7 +78,17 @@ export function validateFormSubmission(
     title: form.title,
     text: formSummaryText(form, checked.values),
     values: checked.values,
+    ownWords: ownWords(form.fields, checked.values),
   };
+}
+
+/** What the owner typed or picked. Labels, and defaults left as they were, are the bot's words. */
+function ownWords(fields: readonly FormField[], values: FormValues): string[] {
+  return fields.flatMap((field) => {
+    const value = values[field.name];
+    if (value === undefined || JSON.stringify(value) === JSON.stringify(field.defaultValue)) return [];
+    return (Array.isArray(value) ? value : [value]).filter((entry) => typeof entry === "string");
+  });
 }
 
 export interface ReplyClick {

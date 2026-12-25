@@ -1,6 +1,7 @@
-import type { ApiLearnedSoul, ApiWorkPage } from "@tinybots/protocol";
+import type { ApiInboxCallDetails, ApiWorkPage } from "@tinybots/protocol";
 import type { getHub } from "../auth/session";
 import type { Env } from "../env";
+import type { SoulChange } from "./store";
 import { type DeckCursor, decodeCursor } from "./cursor";
 
 function json(body: unknown, status = 200): Response {
@@ -21,8 +22,9 @@ interface BotDeckRpc {
     botId: string,
     input: { cursor: DeckCursor | null; limit?: number },
   ): Promise<ApiWorkPage>;
-  applyUnknownResolution(botId: string, id: string): Promise<void>;
-  recordSoulUndo(botId: string, runId: string, change: ApiLearnedSoul): Promise<void>;
+  applyUnknownResolution(botId: string, id: string): Promise<{ repeatInChat: boolean }>;
+  getUnknownCallDetails(botId: string, id: string): Promise<ApiInboxCallDetails>;
+  recordSoulUndo(botId: string, undone: SoulChange): Promise<void>;
 }
 
 /**
@@ -60,6 +62,14 @@ export async function handleDeckApi(
     return fail(404, "not_found", "not found");
   }
 
+  if (section === "inbox" && parts.length === 5 && request.method === "GET") {
+    // Only for the signed-in owner who asks: this is the one place with arguments.
+    if ((await hub.getUnknownResult(id))?.botId !== botId) {
+      return fail(404, "unknown_result_not_found", "That item no longer exists.");
+    }
+    return json(await bot.getUnknownCallDetails(botId, id));
+  }
+
   if (section === "inbox" && parts.length === 5) {
     if (request.method !== "POST") return fail(405, "method_not_allowed", "method not allowed");
     const body = (await request.json().catch(() => null)) as { decision?: unknown } | null;
@@ -69,23 +79,24 @@ export async function handleDeckApi(
     }
     const result = await hub.resolveUnknownResult(botId, id, decision);
     if (!result.ok) return deckFailure(result);
+    let repeatInChat: boolean;
     try {
-      await bot.applyUnknownResolution(botId, id);
+      ({ repeatInChat } = await bot.applyUnknownResolution(botId, id));
     } catch {
       // The answer is saved. Sending the same answer again finishes the job.
       return fail(503, "bot_unreachable", "Saved, but the bot did not hear it yet. Try again.");
     }
-    return json(result.value);
+    return json({ ...result.value, ...(repeatInChat ? { repeatInChat } : {}) });
   }
 
   if (section === "soul-changes" && parts.length === 6 && action === "undo") {
     if (request.method !== "POST") return fail(405, "method_not_allowed", "method not allowed");
     const result = await hub.undoSoulChange(botId, id);
     if (!result.ok) return deckFailure(result);
-    const { change, runId } = result.value;
+    const { change, soulVersion } = result.value;
     // Other open pages learn it from this event; the soul itself is already back.
-    await bot.recordSoulUndo(botId, runId, change).catch(() => undefined);
-    return json({ change, soul: change.previousSoul });
+    await bot.recordSoulUndo(botId, result.value).catch(() => undefined);
+    return json({ change, soul: change.previousSoul, soulVersion });
   }
   return fail(404, "not_found", "not found");
 }

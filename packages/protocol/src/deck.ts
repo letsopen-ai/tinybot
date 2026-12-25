@@ -114,7 +114,10 @@ export type ApiUnknownReason = (typeof API_UNKNOWN_REASONS)[number];
 export const API_UNKNOWN_DECISIONS = ["happened", "retry"] as const;
 export type ApiUnknownDecision = (typeof API_UNKNOWN_DECISIONS)[number];
 
-/** An action that may or may not have happened. Only the owner can settle it. */
+/**
+ * An action that may or may not have happened. The owner settles it, or a result
+ * that arrives late does: "ran" and "not_run" come from the computer itself.
+ */
 export interface ApiInboxUnknown extends ApiInboxBase {
   type: "unknown";
   toolName: string;
@@ -122,7 +125,7 @@ export interface ApiInboxUnknown extends ApiInboxBase {
   /** Fixed wording built from the tool name. Never tool arguments. */
   summary: string;
   reason: ApiUnknownReason;
-  status: "pending" | ApiUnknownDecision;
+  status: "pending" | ApiUnknownDecision | "ran" | "not_run";
   resolvedAt: number | null;
 }
 
@@ -141,8 +144,19 @@ export interface ApiResolveUnknownRequest {
   decision: ApiUnknownDecision;
 }
 
+/** What exactly was sent, read from the chat on request. Never in events, push or logs. */
+export interface ApiInboxCallDetails {
+  /** Null when the exact call can no longer be found. */
+  arguments: Record<string, unknown> | null;
+}
+
 export interface ApiResolveUnknownResult {
   item: ApiInboxUnknown;
+  /**
+   * Set after "retry" when the exact call can no longer be found. Nothing was
+   * started; the owner has to ask for the step again in the chat.
+   */
+  repeatInChat?: true;
   /** Everything still pending for this bot. */
   pending: number;
 }

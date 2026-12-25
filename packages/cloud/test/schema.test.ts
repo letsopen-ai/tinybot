@@ -566,6 +566,8 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
       });
       expect(result.appliedVersions).toEqual([19, 20]);
       expect(result.version).toBe(23);
+      // The real order adds this in version 23, after the table was rebuilt.
+      sql.exec("ALTER TABLE bots ADD COLUMN soul_version INTEGER NOT NULL DEFAULT 1");
       const store = new HubStore(sql, {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });

@@ -31,7 +31,7 @@ import type {
   ApiMessageOutcome,
   ApiApproval,
   ApiApprovalDecision,
-  ApiLearnedSoul,
+  ApiInboxCallDetails,
   ApiRun,
   ApiSecretRequest,
   ApiUsageDailyLimit,
@@ -124,9 +124,9 @@ import {
 } from "./deck/action";
 import { clampPageSize, pageOf, type DeckCursor } from "./deck/cursor";
 import { addedLines, isCopiedText } from "./deck/provenance";
-import { resultLine, unknownNote } from "./deck/result";
+import { resultLine, type TranscriptCall, unknownNote } from "./deck/result";
 import { soulHash } from "./deck/soul";
-import type { UnknownResultInput } from "./deck/store";
+import type { SoulChange, UnknownResultInput } from "./deck/store";
 import { memoryReceiptFromEvent, toApiMemory } from "./memory";
 import { MAX_BOT_SOUL_CHARS } from "./bot/soul";
 import {
@@ -135,6 +135,12 @@ import {
   isBrokerExtensionName,
   type BrokerHub,
 } from "./broker";
+import {
+  CONNECTOR_CALL_TOOL,
+  CONNECTOR_READ_TOOL,
+  CUA_ACT_TOOL,
+  CUA_OBSERVE_TOOL,
+} from "./tools/catalog";
 import { toApiRoutine, routineToolText } from "./routines/api";
 import type { RoutineStartInput, RoutineStartResult } from "./routines/scheduler";
 import {
@@ -169,6 +175,13 @@ import {
   type ProviderErrorEvent,
 } from "./models/provider-errors";
 
+/** Tools that carry another tool's arguments under `args`. */
+const DISPATCHERS: ReadonlySet<string> = new Set([
+  CONNECTOR_CALL_TOOL,
+  CONNECTOR_READ_TOOL,
+  CUA_ACT_TOOL,
+  CUA_OBSERVE_TOOL,
+]);
 const ACTIVE_STATUSES = "('running', 'paused', 'stopping')";
 
 function isActiveRunStatus(status: string): boolean {
@@ -614,6 +627,9 @@ export class BotDO extends DurableObject<Env> {
   /** Last Deck row sent per active run, so nothing is sent twice. */
   readonly #lastWork = new Map<string, string>();
   #unknownRetry: ReturnType<typeof setTimeout> | null = null;
+  #unknownRetryAttempts = 0;
+  /** Settles when the constructor's gate opens. No turn may start before that. */
+  readonly #gate: Promise<void>;
   #hubPendingEvents: ApiEvent[] = [];
   #hubRetryTimer: ReturnType<typeof setTimeout> | null = null;
   #hubRetryAttempts = 0;
@@ -831,7 +847,7 @@ export class BotDO extends DurableObject<Env> {
     });
     this.lifecycle = Lifecycle.install(this).use(this.pi);
 
-    ctx.blockConcurrencyWhile(async () => {
+    this.#gate = ctx.blockConcurrencyWhile(async () => {
       await this.#prepareActiveRunModels();
       const activeRuns = this.#activeRunRows();
       this.#pruneStaleRunRows(activeRuns.map((run) => run.id));
@@ -860,9 +876,13 @@ export class BotDO extends DurableObject<Env> {
         .clearStaleUsage(activeRuns.map((run) => run.id))
         .catch(() => undefined);
     });
-    // Deliver what a restart interrupted. Runs after the constructor is done.
+    // Deliver what a restart interrupted, once the gate is open: a turn started
+    // while it is held would wait for the gate, and the gate for the turn.
     ctx.waitUntil(
-      this.#flushUnknownResults().then(() => this.#continueAfterUnknown().catch(() => undefined)),
+      this.#gate
+        .then(() => this.#flushUnknownResults())
+        .then(() => this.#continueAfterUnknown())
+        .catch(() => undefined),
     );
   }
 
@@ -894,6 +914,7 @@ export class BotDO extends DurableObject<Env> {
         blocks_json TEXT,
         via TEXT,
         interaction_json TEXT,
+        own_words_json TEXT,
         run_id TEXT,
         created_at INTEGER NOT NULL
       );
@@ -1060,6 +1081,7 @@ export class BotDO extends DurableObject<Env> {
       "ALTER TABLE bot_messages ADD COLUMN blocks_json TEXT",
       "ALTER TABLE bot_messages ADD COLUMN via TEXT",
       "ALTER TABLE bot_messages ADD COLUMN interaction_json TEXT",
+      "ALTER TABLE bot_messages ADD COLUMN own_words_json TEXT",
       "ALTER TABLE bot_runs ADD COLUMN connection_id TEXT NOT NULL DEFAULT ''",
       "ALTER TABLE bot_runs ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'",
       "ALTER TABLE bot_events ADD COLUMN call_id TEXT",
@@ -1710,12 +1732,14 @@ export class BotDO extends DurableObject<Env> {
     blocks?: ReplyBlock[];
     via?: "button" | "form";
     formRef?: ApiFormRef;
+    /** The owner's own words in `text`, when that is not simply all of it. */
+    ownWords?: readonly string[];
     runId?: string;
   }): ApiMessage {
     const id = input.id ?? `msg_${crypto.randomUUID()}`;
     const createdAt = this.#now();
     this.ctx.storage.sql.exec(
-      "INSERT INTO bot_messages (id, session_id, role, text, blocks_json, via, interaction_json, outcome_json, run_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
+      "INSERT INTO bot_messages (id, session_id, role, text, blocks_json, via, interaction_json, own_words_json, outcome_json, run_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
       id,
       input.sessionId,
       input.role,
@@ -1723,6 +1747,7 @@ export class BotDO extends DurableObject<Env> {
       input.blocks === undefined ? null : JSON.stringify(input.blocks),
       input.via ?? null,
       input.formRef ? JSON.stringify(input.formRef) : null,
+      input.ownWords ? JSON.stringify(input.ownWords) : null,
       input.runId ?? null,
       createdAt,
     );
@@ -2924,22 +2949,75 @@ export class BotDO extends DurableObject<Env> {
       try {
         await this.#hub().recordUnknownResult(JSON.parse(row.payload_json) as UnknownResultInput);
       } catch {
-        this.#unknownRetry ??= setTimeout(() => {
+        if (this.#unknownRetry !== null) return;
+        const delay = Math.min(60_000, this.#hubRetryDelayMs() * 2 ** this.#unknownRetryAttempts);
+        this.#unknownRetryAttempts = Math.min(10, this.#unknownRetryAttempts + 1);
+        this.#unknownRetry = setTimeout(() => {
           this.#unknownRetry = null;
           this.ctx.waitUntil(this.#flushUnknownResults());
-        }, this.#hubRetryDelayMs());
+        }, delay);
         return;
       }
+      this.#unknownRetryAttempts = 0;
       this.ctx.storage.sql.exec("DELETE FROM bot_unknown_outbox WHERE call_key = ?", row.call_key);
     }
   }
 
-  /** Called by the Worker after the owner settled an unknown result. Safe to repeat. */
-  async applyUnknownResolution(botId: string, id: string): Promise<void> {
+  /**
+   * The one call an unknown result is about, from this chat's own transcript.
+   * Null when it is gone, or when the run has different calls under the same id.
+   */
+  async #findCall(sessionId: string, runId: string, callId: string): Promise<TranscriptCall | null> {
+    const run = this.#runRow(runId);
+    if (!run) return null;
+    const entries = (await this.#piSession(sessionId)?.messages()) ?? [];
+    const found = new Map<string, TranscriptCall>();
+    for (const message of entries.flatMap((entry) => entry.model ?? [])) {
+      if (message.role !== "assistant" || message.timestamp < run.started_at) continue;
+      if (run.finished_at !== null && message.timestamp > run.finished_at) continue;
+      for (const block of message.content) {
+        if (block.type !== "toolCall" || block.id !== callId) continue;
+        const call = {
+          id: block.id,
+          name: block.name,
+          arguments: (block.arguments ?? {}) as Record<string, unknown>,
+          at: message.timestamp,
+        };
+        found.set(`${call.name}${JSON.stringify(call.arguments)}`, call);
+      }
+    }
+    return found.size === 1 ? [...found.values()][0]! : null;
+  }
+
+  /** For the signed-in owner who opens an item: the arguments, as approval cards show them. */
+  async getUnknownCallDetails(botId: string, id: string): Promise<ApiInboxCallDetails> {
     void botId;
     await this.#ensureReady();
-    const item = await this.#hub().getUnknownResult(id);
-    if (!item || item.botId !== this.botId || item.status === "pending") return;
+    const known = await this.#hub().getUnknownCall(id);
+    if (!known || known.item.botId !== this.botId) return { arguments: null };
+    const call = await this.#findCall(known.item.sessionId, known.item.runId, known.callId);
+    // A tool reached through a dispatcher holds its own arguments one level down.
+    const inner = call && DISPATCHERS.has(call.name) ? call.arguments.args : null;
+    const nested = typeof inner === "object" && inner !== null && !Array.isArray(inner);
+    return {
+      arguments: nested ? (inner as Record<string, unknown>) : (call?.arguments ?? null),
+    };
+  }
+
+  /**
+   * Called after an unknown result was settled, by the owner or by a late result.
+   * Safe to repeat. "Try again" needs the exact call; without it nothing starts
+   * and the owner is asked to say it again in the chat.
+   */
+  async applyUnknownResolution(botId: string, id: string): Promise<{ repeatInChat: boolean }> {
+    void botId;
+    await this.#ensureReady();
+    const known = await this.#hub().getUnknownCall(id);
+    const item = known?.item;
+    if (!known || !item || item.botId !== this.botId || item.status === "pending") {
+      return { repeatInChat: false };
+    }
+    const call = await this.#findCall(item.sessionId, item.runId, known.callId);
     this.ctx.storage.sql.exec(
       `INSERT OR IGNORE INTO bot_unknown_notes
          (unknown_id, session_id, run_id, decision, note, created_at)
@@ -2947,12 +3025,19 @@ export class BotDO extends DurableObject<Env> {
       item.id,
       item.sessionId,
       item.runId,
-      item.status,
-      unknownNote(item),
+      item.status === "retry" && !call ? "repeat_in_chat" : item.status,
+      unknownNote(item, call),
       this.#now(),
     );
     // The note is safe now; starting its turn must not hold up the owner.
     this.ctx.waitUntil(this.#continueAfterUnknown().catch(() => undefined));
+    const saved = this.ctx.storage.sql
+      .exec<{ decision: string }>(
+        "SELECT decision FROM bot_unknown_notes WHERE unknown_id = ?",
+        item.id,
+      )
+      .toArray()[0];
+    return { repeatInChat: saved?.decision === "repeat_in_chat" };
   }
 
   #pendingUnknownNotes(sessionId?: string): UnknownNoteRow[] {
@@ -2982,6 +3067,7 @@ export class BotDO extends DurableObject<Env> {
    * note waits for the next message. Either way a note is delivered once.
    */
   async #continueAfterUnknown(): Promise<void> {
+    await this.#gate;
     const sessions = new Set(
       this.#pendingUnknownNotes()
         .filter((note) => note.decision === "retry")
@@ -3003,7 +3089,8 @@ export class BotDO extends DurableObject<Env> {
           },
           { origin: "chat", continuation: true },
         );
-      });
+        // One chat that can not start must not hold up the others.
+      }).catch(() => undefined);
     }
   }
 
@@ -3273,8 +3360,9 @@ export class BotDO extends DurableObject<Env> {
   }
 
   /**
-   * Refuses text the bot copied out of a tool result in this chat, unless the
-   * owner wrote the same words. A read failure refuses too: learning can wait.
+   * Refuses text the bot copied out of a tool result in this chat, or out of a
+   * routine prompt that is not the owner's, unless the owner wrote the same
+   * words. A read failure refuses too: learning can wait.
    */
   async #isCopiedFromTools(sessionId: string, texts: readonly string[]): Promise<boolean> {
     const entries = (await this.#piSession(sessionId)?.messages()) ?? [];
@@ -3287,16 +3375,22 @@ export class BotDO extends DurableObject<Env> {
         if (block.type === "text") untrusted.push(block.text);
       }
     }
-    if (untrusted.length === 0) return false;
-    // A tapped button holds text the bot wrote, so it does not vouch for anything.
-    const owner = this.ctx.storage.sql
-      .exec<{ text: string }>(
-        `SELECT text FROM bot_messages
-         WHERE session_id = ? AND role = 'user' AND (via IS NULL OR via <> 'button')`,
+    const owner: string[] = [];
+    const written = this.ctx.storage.sql
+      .exec<{ text: string; via: string | null; own: string | null; origin: string | null }>(
+        `SELECT m.text, m.via, m.own_words_json AS own, r.origin
+         FROM bot_messages m LEFT JOIN bot_runs r ON r.id = m.run_id
+         WHERE m.session_id = ? AND m.role = 'user'`,
         sessionId,
       )
-      .toArray()
-      .map((row) => row.text);
+      .toArray();
+    for (const row of written) {
+      // The words of a tapped button and the labels of a form are the bot's.
+      if (row.own !== null) owner.push(...(JSON.parse(row.own) as string[]));
+      else if (row.via === null && row.origin !== "routine") owner.push(row.text);
+      if (row.origin === "routine" && row.own === null) untrusted.push(row.text);
+    }
+    if (untrusted.length === 0) return false;
     return texts.some((text) => isCopiedText(text, untrusted, owner));
   }
 
@@ -3324,6 +3418,9 @@ export class BotDO extends DurableObject<Env> {
       return { ok: false, text: "Soul text must not contain <soul> tags." };
     }
     if (text === bot.soul) {
+      // A restart may have come between saving a change and telling open pages.
+      const current = await hub.currentSoulChange(this.botId);
+      if (current) this.#emitSoulChanged("learned", current);
       return { ok: true, text: "That is already my soul; nothing changed." };
     }
     if (await this.#isCopiedFromTools(input.sessionId, addedLines(bot.soul, text))) {
@@ -3347,7 +3444,7 @@ export class BotDO extends DurableObject<Env> {
       };
     }
     this.#setRunSoul(run.id, result.value.change.soul);
-    this.#emitSoulChanged("learned", input.runId, result.value.change, result.value.change.soul);
+    this.#emitSoulChanged("learned", result.value);
     return { ok: true, text: "My soul is updated. The owner can see this change and undo it." };
   }
 
@@ -3361,9 +3458,7 @@ export class BotDO extends DurableObject<Env> {
 
   #emitSoulChanged(
     action: "learned" | "undone",
-    runId: string,
-    change: ApiLearnedSoul,
-    soul: string,
+    { change, runId, soulVersion }: SoulChange,
   ): void {
     const key = `${action}:${change.id}`;
     const sent = this.ctx.storage.sql
@@ -3371,14 +3466,15 @@ export class BotDO extends DurableObject<Env> {
       .toArray();
     if (sent.length > 0) return;
     const sessionId = change.sessionId ?? "";
-    this.#appendEvent("soul.changed", { action, sessionId, runId, change, soul }, key);
+    const soul = action === "learned" ? change.soul : change.previousSoul;
+    this.#appendEvent("soul.changed", { action, sessionId, runId, change, soul, soulVersion }, key);
   }
 
   /** Called by the Worker after the owner undid a soul change. Safe to repeat. */
-  async recordSoulUndo(botId: string, runId: string, change: ApiLearnedSoul): Promise<void> {
+  async recordSoulUndo(botId: string, undone: SoulChange): Promise<void> {
     void botId;
     await this.#ensureReady();
-    this.#emitSoulChanged("undone", runId, change, change.previousSoul);
+    this.#emitSoulChanged("undone", undone);
   }
 
   // -------------------------------------------------------------------------
@@ -3457,6 +3553,7 @@ export class BotDO extends DurableObject<Env> {
    * the owner has not written since. Otherwise the note waits for the next turn.
    */
   async #continueAfterSecret(sessionId: string): Promise<void> {
+    await this.#gate;
     if (this.#pendingSecretNotes(sessionId).length === 0) return;
     await this.#withSendLock(async () => {
       const saved = this.#pendingSecretNotes(sessionId)
@@ -4876,6 +4973,7 @@ export class BotDO extends DurableObject<Env> {
           name: input.routineName,
           occurrenceKey: input.occurrenceKey,
           scheduledFor: input.scheduledFor,
+          promptAuthor: input.promptAuthor,
         },
       },
     );
@@ -4923,11 +5021,12 @@ export class BotDO extends DurableObject<Env> {
         name: string;
         occurrenceKey: string;
         scheduledFor: number;
+        promptAuthor?: "bot" | "owner" | null | undefined;
       };
       /** Set when the text comes from tapping a button the bot wrote. */
       button?: { label: string };
       /** Set when the text summarises a submitted reply form. */
-      form?: { title?: string | undefined; ref: ApiFormRef };
+      form?: { title?: string | undefined; ref: ApiFormRef; ownWords: string[] };
       /** A turn the app starts after a secret was saved. The owner wrote nothing, so no message is stored. */
       continuation?: true;
     } = { origin: "chat" },
@@ -5050,7 +5149,11 @@ export class BotDO extends DurableObject<Env> {
             role: "user",
             text,
             ...(meta.button ? { via: "button" as const } : {}),
-            ...(meta.form ? { via: "form" as const, formRef: meta.form.ref } : {}),
+            ...(meta.form
+              ? { via: "form" as const, formRef: meta.form.ref, ownWords: meta.form.ownWords }
+              : {}),
+            // Any other routine prompt may hold words the bot copied from somewhere.
+            ...(meta.routine?.promptAuthor === "owner" ? { ownWords: [text] } : {}),
             runId,
           });
       if (userMessage) {
@@ -5989,6 +6092,7 @@ export class BotDO extends DurableObject<Env> {
           origin: "chat",
           form: {
             title: form.title,
+            ownWords: form.ownWords,
             ref: { messageId, blockId, elementId, submissionId, values: form.values },
           },
         },
