@@ -681,6 +681,7 @@ header {
   object-position: 50% 16%;
   vertical-align: -3px;
 }
+.replyBlocks,
 .replyContent,
 .replyCard,
 .replyStack {
@@ -691,6 +692,17 @@ header {
 .replyCard {
   gap: 12px;
 }
+.replyBlocks,
+.replyContent {
+  min-width: 0;
+  white-space: normal;
+}
+.markdown + .replyContent {
+  margin-top: 10px;
+}
+.replyBlocks .markdown + .replyContent {
+  margin-top: 0;
+}
 .replyCardTitle {
   font-weight: 800;
   font-size: 15px;
@@ -699,6 +711,12 @@ header {
   margin: 0;
   font-size: 14px;
   line-height: 1.55;
+  white-space: pre-wrap;
+}
+.replyTextMissing {
+  color: var(--chat-bot-muted);
+  font-size: 12px;
+  font-style: italic;
 }
 .replyBadge {
   align-self: flex-start;
@@ -719,22 +737,27 @@ header {
 }
 .replyKeyValue span {
   color: var(--chat-bot-muted);
+  min-width: 0;
 }
-.replyList {
+.replyKeyValue b {
+  min-width: 0;
+  text-align: right;
+}
+/* Tailwind preflight resets list markers. */
+ul.replyList {
+  list-style: disc outside;
   margin: 0;
   padding-left: 18px;
   font-size: 13px;
+}
+.replyList li {
+  display: list-item;
 }
 .replyDivider {
   border: none;
   border-top: 1px solid var(--chat-bot-rule);
   width: 100%;
   margin: 2px 0;
-}
-.replyProse {
-  margin: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 .replyFallback {
   display: flex;
@@ -790,6 +813,28 @@ header {
   border-radius: 100px;
   font-size: 14px;
   font-weight: 700;
+}
+.replyAction.replyActionDetailed {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  height: auto;
+  min-height: 38px;
+  max-width: 100%;
+  padding: 8px 15px;
+  border-radius: 18px;
+  text-align: left;
+  white-space: normal;
+}
+.replyActionMessage {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  unicode-bidi: isolate;
 }
 .replyAction.replyActionPrimary {
   background: var(--accent);

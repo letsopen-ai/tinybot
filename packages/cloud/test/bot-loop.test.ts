@@ -847,9 +847,14 @@ describe("Bot DO Pi loop", () => {
     );
     let history = (await s.stub.getHistory(s.botId, (await s.hub.getSession(s.sessionId))!)) as ApiHistory;
     expect(history.messages[1]?.text).toBe("Here is the card.");
-    expect(history.messages[1]?.rich).toBeUndefined();
-    expect(history.messages[1]?.richFallback?.raw).toContain('"path":"/elements/root"');
-    expect(history.messages[1]?.richFallback?.reason).toContain("not allowed");
+    expect(history.messages[1]?.blocks).toMatchObject([
+      { type: "text", markdown: "Here is the card." },
+      {
+        type: "broken",
+        raw: expect.stringContaining('"path":"/elements/root"'),
+        reason: expect.stringContaining("not allowed"),
+      },
+    ]);
 
     const valid = [
       "Choose one:",
@@ -866,12 +871,23 @@ describe("Bot DO Pi loop", () => {
     );
     history = (await s.stub.getHistory(s.botId, (await s.hub.getSession(s.sessionId))!)) as ApiHistory;
     const reply = history.messages.at(-1)!;
-    expect(reply.rich).toBeDefined();
+    expect(reply.blocks?.map((block: { type: string }) => block.type)).toEqual(["text", "ui"]);
+    for (const blockId of [undefined, "b1", "b9"]) {
+      const refused = await s.stub.clickReply({
+        botId: s.botId,
+        session: (await s.hub.getSession(s.sessionId))!,
+        messageId: reply.id,
+        elementId: "pick",
+        ...(blockId ? { blockId } : {}),
+      });
+      expect(refused.accepted, String(blockId)).toBe(false);
+    }
     await s.stub.scriptTurns([{ kind: "text", text: "Opened it." }]);
     const click = await s.stub.clickReply({
       botId: s.botId,
       session: (await s.hub.getSession(s.sessionId))!,
       messageId: reply.id,
+      blockId: "b2",
       elementId: "pick",
     });
     expect(click.accepted).toBe(true);
@@ -879,7 +895,62 @@ describe("Bot DO Pi loop", () => {
       (await events(s)).filter((event) => event.type === "run.finished").length === 3,
     );
     history = (await s.stub.getHistory(s.botId, (await s.hub.getSession(s.sessionId))!)) as ApiHistory;
-    expect(history.messages.some((message: { text: string }) => message.text === "Open my project folder")).toBe(true);
+    const tapped = history.messages.find(
+      (message: { text: string }) => message.text === "Open my project folder",
+    );
+    expect(tapped?.via).toBe("button");
+    expect(history.messages[0]?.via).toBeUndefined();
+    // The model is told it was a tap on its own button; the chat bubble is not.
+    const entries = await runInDurableObject(s.stub as never, async (bot: BotDO, state) => {
+      const row = state.storage.sql
+        .exec<{ pi_id: string }>("SELECT pi_id FROM bot_sessions LIMIT 1")
+        .toArray()[0]!;
+      return JSON.stringify(await bot.pi.session(row.pi_id).messages());
+    });
+    expect(entries.match(/by tapping your button labelled/g)).toHaveLength(1);
+    expect(entries).toContain("never approval");
+  });
+
+  it("still accepts a click on a single-card message stored before blocks", async () => {
+    const s = await setup("legacy-click");
+    await s.stub.scriptTurns([{ kind: "text", text: "Hello." }]);
+    expect((await send(s, "Hi")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    const session = (await s.hub.getSession(s.sessionId))!;
+    const before = (await s.stub.getHistory(s.botId, session)) as ApiHistory;
+    const messageId = before.messages.at(-1)!.id;
+    const spec = {
+      root: "card",
+      elements: {
+        card: { type: "Card", props: {}, children: ["go"] },
+        go: {
+          type: "ActionButton",
+          props: { label: "Go" },
+          children: [],
+          on: { press: { action: "REPLY_ACTION", params: { message: "Go on" } } },
+        },
+      },
+    };
+    await runInDurableObject(s.stub as never, async (_bot, state) => {
+      state.storage.sql.exec("UPDATE bot_messages SET rich_json = ? WHERE id = ?", JSON.stringify(spec), messageId);
+      state.storage.sql.exec(
+        "INSERT INTO bot_replies (message_id, spec_json, text, created_at) VALUES (?, ?, ?, ?)",
+        messageId,
+        JSON.stringify(spec),
+        "Hello.",
+        1,
+      );
+    });
+    const after = (await s.stub.getHistory(s.botId, session)) as ApiHistory;
+    expect(after.messages.at(-1)?.rich).toEqual(spec);
+    await s.stub.scriptTurns([{ kind: "text", text: "Gone." }]);
+    const click = await s.stub.clickReply({ botId: s.botId, session, messageId, elementId: "go" });
+    expect(click.accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).filter((event) => event.type === "run.finished").length === 2,
+    );
   });
 
   it("repairs the real reply whose card children omitted later elements", async () => {
@@ -891,12 +962,11 @@ describe("Bot DO Pi loop", () => {
     );
     const history = (await s.stub.getHistory(s.botId, (await s.hub.getSession(s.sessionId))!)) as ApiHistory;
     const reply = history.messages.at(-1)!;
-    expect(reply.rich).toBeDefined();
-    expect(reply.richFallback).toBeUndefined();
+    expect(reply.blocks?.some((block: { type: string }) => block.type === "broken")).toBe(false);
     expect(reply.text).toContain("Here is the card:");
     expect(reply.text).toContain("Note: I did not list every child id");
     expect(reply.text).not.toContain("```spec");
-    const spec = reply.rich as {
+    const spec = (reply.blocks?.find((block: { type: string }) => block.type === "ui") as { spec: unknown }).spec as {
       elements: Record<string, { type: string; props?: Record<string, unknown>; children?: string[] }>;
     };
     expect(spec.elements.card?.children).toContain("time2");
@@ -927,11 +997,13 @@ describe("Bot DO Pi loop", () => {
     );
     const history = (await s.stub.getHistory(s.botId, (await s.hub.getSession(s.sessionId))!)) as ApiHistory;
     const reply = history.messages.at(-1)!;
-    expect(reply.rich).toBeUndefined();
     expect(reply.text).toContain("Here is the card.");
     expect(reply.text).toContain("Note after the card.");
-    expect(reply.richFallback?.raw).toContain('"action":"APPROVE"');
-    expect(reply.richFallback?.reason).toBeTruthy();
+    expect(reply.blocks).toMatchObject([
+      { type: "text" },
+      { type: "broken", raw: expect.stringContaining('"action":"APPROVE"') },
+      { type: "text", markdown: "Note after the card." },
+    ]);
   });
 
   it("reconnects the event stream from the last sequence without duplicates", async () => {

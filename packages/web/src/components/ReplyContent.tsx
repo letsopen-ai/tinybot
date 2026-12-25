@@ -1,6 +1,7 @@
 import { Component, type ReactNode, useMemo, useState } from "react";
 import { JSONUIProvider, Renderer } from "@json-render/react";
-import { INTERACTIVE_FALLBACK_TEXT } from "@tinybots/protocol";
+import { INTERACTIVE_FALLBACK_TEXT, type ReplyBlock } from "@tinybots/protocol";
+import { Markdown } from "@/components/Markdown";
 import {
   REPLY_ACTION,
   ReplyActionContext,
@@ -11,7 +12,7 @@ import {
 export interface ReplyContentProps {
   /** Untrusted presentational json-render payload from a bot reply. */
   payload?: unknown;
-  /** Plain prose shown when there is no rich payload or it fails validation. */
+  /** Markdown prose shown with the card, or alone with a fallback. */
   prose: string;
   /** Raw spec text kept when a ```spec block could not be rendered. */
   fallback?: { raw?: string; reason?: string };
@@ -49,10 +50,13 @@ function ReplyFallback({
   prose,
   raw,
   reason,
+  inReply,
 }: {
   prose: string;
   raw?: string;
   reason?: string;
+  /** True when other blocks of the same reply carry the content. */
+  inReply?: boolean;
 }) {
   const [showRaw, setShowRaw] = useState(false);
   const trimmed = prose.trim();
@@ -61,9 +65,9 @@ function ReplyFallback({
   const hasRaw = raw !== undefined && raw.trim().length > 0;
   return (
     <div className="replyFallback">
-      {customProse ? <p className="replyProse">{trimmed}</p> : null}
+      {customProse ? <Markdown text={trimmed} /> : null}
       <p className="replyFallbackTitle" role="status">
-        {trimmed.length === 0 || defaultProse
+        {(trimmed.length === 0 && !inReply) || defaultProse
           ? "Interactive view unavailable — couldn't draw this card."
           : "Couldn't draw this card."}
       </p>
@@ -96,7 +100,8 @@ export function ReplyContent({
   fallback,
   onReplyAction,
   onReplyClick,
-}: ReplyContentProps) {
+  inReply,
+}: ReplyContentProps & { inReply?: boolean }) {
   const validation = useMemo(
     () => (payload === undefined ? null : validateReplyPayload(payload, { repair: true })),
     [payload],
@@ -106,6 +111,7 @@ export function ReplyContent({
   const fallbackNode = (
     <ReplyFallback
       prose={prose}
+      {...(inReply ? { inReply } : {})}
       raw={fallback?.raw ?? rawFromPayload}
       reason={fallback?.reason ?? (validation && !validation.ok ? validation.reason : undefined)}
     />
@@ -160,8 +166,11 @@ export function ReplyContent({
     />
   );
 
+  const lead = prose.trim() === INTERACTIVE_FALLBACK_TEXT ? "" : prose.trim();
+
   return (
     <ReplyErrorBoundary fallback={errorFallback}>
+      {lead ? <Markdown text={lead} /> : null}
       <ReplyActionContext.Provider value={{ pressElement }}>
         <div className="replyContent">
           <JSONUIProvider registry={tinybotsReplyRegistry} handlers={handlers}>
@@ -170,5 +179,51 @@ export function ReplyContent({
         </div>
       </ReplyActionContext.Provider>
     </ReplyErrorBoundary>
+  );
+}
+
+function isBlock(value: unknown): value is ReplyBlock {
+  if (!value || typeof value !== "object") return false;
+  const block = value as Record<string, unknown>;
+  if (typeof block.id !== "string") return false;
+  if (block.type === "text") return typeof block.markdown === "string";
+  if (block.type === "ui") return typeof block.spec === "object" && block.spec !== null;
+  return block.type === "broken" && typeof block.raw === "string" && typeof block.reason === "string";
+}
+
+/** The ordered prose and cards of one reply. Each card fails on its own. */
+export function ReplyBlocks({
+  blocks,
+  onReplyAction,
+  onReplyClick,
+}: {
+  blocks: readonly unknown[];
+  onReplyAction?: (message: string) => void;
+  /** Live path: receives the stored block and element ids. */
+  onReplyClick?: (blockId: string, elementId: string, message: string) => void;
+}) {
+  return (
+    <div className="replyBlocks">
+      {blocks.filter(isBlock).map((block) => {
+        if (block.type === "text") return <Markdown key={block.id} text={block.markdown} />;
+        return (
+          <ReplyContent
+            key={block.id}
+            inReply={blocks.length > 1}
+            prose=""
+            {...(block.type === "ui"
+              ? { payload: block.spec }
+              : { fallback: { raw: block.raw, reason: block.reason } })}
+            {...(onReplyAction ? { onReplyAction } : {})}
+            {...(onReplyClick
+              ? {
+                  onReplyClick: (elementId: string, message: string) =>
+                    onReplyClick(block.id, elementId, message),
+                }
+              : {})}
+          />
+        );
+      })}
+    </div>
   );
 }

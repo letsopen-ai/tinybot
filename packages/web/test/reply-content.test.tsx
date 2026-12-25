@@ -223,7 +223,7 @@ describe("ReplyContent", () => {
     expect(screen.getByText("Placeholder phase two")).toBeTruthy();
     expect(screen.getByText("Placeholder phase five")).toBeTruthy();
     expect(screen.getByText("Placeholder band four")).toBeTruthy();
-    expect(screen.queryByText("Intro prose.")).toBeNull();
+    expect(screen.getByText("Intro prose.")).toBeTruthy();
     expect(screen.queryByText(/Couldn't draw this card/)).toBeNull();
   });
 
@@ -285,8 +285,8 @@ describe("ReplyContent", () => {
     const onReplyAction = vi.fn();
     render(<ReplyContent payload={validSpec()} prose="Fallback prose" onReplyAction={onReplyAction} />);
     expect(screen.getByText("Ready to check in.")).toBeTruthy();
-    expect(screen.queryByText("Fallback prose")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Check me in" }));
+    expect(screen.getByText("Fallback prose")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /^Check me in/ }));
     expect(onReplyAction).toHaveBeenCalledTimes(1);
     expect(onReplyAction).toHaveBeenCalledWith(
       "Check me in. I prefer window seats on evening flights.",
@@ -341,7 +341,7 @@ describe("ReplyContent", () => {
       expect(screen.getByText("https://api.githubcopilot.com/mcp/")).toBeTruthy();
       expect(screen.getByText("Access token · Bearer")).toBeTruthy();
       expect(screen.getByLabelText("GitHub access token")).toBeTruthy();
-      expect(screen.queryByText("Fallback prose")).toBeNull();
+      expect(screen.getByText("Fallback prose")).toBeTruthy();
     } finally {
       store.destroy();
     }
@@ -421,7 +421,7 @@ describe("ReplyContent", () => {
         onReplyAction={(message) => store.sendMessage(message)}
       />,
     );
-    await user.click(screen.getByRole("button", { name: "Check me in" }));
+    await user.click(screen.getByRole("button", { name: /^Check me in/ }));
     const session = store.getState().sessions.find((candidate) => candidate.id === "tokyo");
     expect(session?.messages.at(-2)).toMatchObject({ role: "user", text: "Hello there" });
     store.destroy();

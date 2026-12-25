@@ -501,7 +501,7 @@ describe("chat, activity, receipts and blocked sends", () => {
     const { container, user, store } = setup();
     await user.click(within(card(container, "Pip")).getByRole("button", { name: "Open Project notes with Pip" }));
     expect(screen.getByText("The latest drafts and design assets live in the shared Projects folder.")).toBeTruthy();
-    const action = screen.getByRole("button", { name: "Open shared folder" });
+    const action = screen.getByRole("button", { name: /^Open shared folder/ });
     await user.click(action);
     const tokyo = store.getState().sessions.find((session) => session.id === "project-notes")!;
     expect(tokyo.messages.at(-2)).toMatchObject({

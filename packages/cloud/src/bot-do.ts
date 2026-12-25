@@ -34,10 +34,10 @@ import type {
   ApiUsageDailyLimit,
   ApiUsagePrices,
   Origin,
+  ReplyBlock,
 } from "@tinybots/protocol";
 import {
   extractStreamingSpec,
-  INTERACTIVE_FALLBACK_TEXT,
   stripSpecFences,
   type StreamingSpec,
 } from "@tinybots/protocol";
@@ -83,7 +83,7 @@ import {
   type RegisterRunImageInput,
   type RegisterRunImageResult,
 } from "./bot/images";
-import { validateReply, validateReplyClick } from "./bot/reply";
+import { formatButtonNote, validateReply, validateReplyClick } from "./bot/reply";
 import {
   AsyncJobSignal,
   createToolRegistry,
@@ -244,6 +244,8 @@ interface MessageRow extends Record<string, SqlStorageValue> {
   rich_json: string | null;
   rich_fallback_json: string | null;
   outcome_json: string | null;
+  blocks_json: string | null;
+  via: string | null;
   run_id: string | null;
   created_at: number;
 }
@@ -407,7 +409,7 @@ function liveAssistantText(live: unknown): string {
   return text;
 }
 
-function assistantTextFromEntries(entries: readonly EntryRecord[], since: number): string {
+function assistantTurnTexts(entries: readonly EntryRecord[], since: number): string[] {
   const parts: string[] = [];
   for (const entry of entries) {
     if (!entry.model) continue;
@@ -429,7 +431,7 @@ function assistantTextFromEntries(entries: readonly EntryRecord[], since: number
       if (trimmed.length > 0) parts.push(trimmed);
     }
   }
-  return parts.join("\n\n");
+  return parts;
 }
 
 function joinAssistantText(completed: string, live: string): string {
@@ -807,6 +809,8 @@ export class BotDO extends DurableObject<Env> {
         rich_json TEXT,
         rich_fallback_json TEXT,
         outcome_json TEXT,
+        blocks_json TEXT,
+        via TEXT,
         run_id TEXT,
         created_at INTEGER NOT NULL
       );
@@ -939,6 +943,8 @@ export class BotDO extends DurableObject<Env> {
     for (const statement of [
       "ALTER TABLE bot_messages ADD COLUMN outcome_json TEXT",
       "ALTER TABLE bot_messages ADD COLUMN rich_fallback_json TEXT",
+      "ALTER TABLE bot_messages ADD COLUMN blocks_json TEXT",
+      "ALTER TABLE bot_messages ADD COLUMN via TEXT",
       "ALTER TABLE bot_runs ADD COLUMN connection_id TEXT NOT NULL DEFAULT ''",
       "ALTER TABLE bot_runs ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'",
       "ALTER TABLE bot_events ADD COLUMN call_id TEXT",
@@ -1546,20 +1552,20 @@ export class BotDO extends DurableObject<Env> {
     sessionId: string;
     role: "user" | "assistant";
     text: string;
-    rich?: unknown;
-    richFallback?: { raw: string; reason?: string };
+    blocks?: ReplyBlock[];
+    via?: "button";
     runId?: string;
   }): ApiMessage {
     const id = input.id ?? `msg_${crypto.randomUUID()}`;
     const createdAt = this.#now();
     this.ctx.storage.sql.exec(
-      "INSERT INTO bot_messages (id, session_id, role, text, rich_json, rich_fallback_json, outcome_json, run_id, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)",
+      "INSERT INTO bot_messages (id, session_id, role, text, blocks_json, via, outcome_json, run_id, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)",
       id,
       input.sessionId,
       input.role,
       input.text,
-      input.rich === undefined ? null : JSON.stringify(input.rich),
-      input.richFallback === undefined ? null : JSON.stringify(input.richFallback),
+      input.blocks === undefined ? null : JSON.stringify(input.blocks),
+      input.via ?? null,
       input.runId ?? null,
       createdAt,
     );
@@ -1568,8 +1574,8 @@ export class BotDO extends DurableObject<Env> {
       sessionId: input.sessionId,
       role: input.role,
       text: input.text,
-      ...(input.rich === undefined ? {} : { rich: input.rich }),
-      ...(input.richFallback === undefined ? {} : { richFallback: input.richFallback }),
+      ...(input.blocks === undefined ? {} : { blocks: input.blocks }),
+      ...(input.via ? { via: input.via } : {}),
       ...(input.runId ? { runId: input.runId } : {}),
       createdAt,
     };
@@ -1583,6 +1589,8 @@ export class BotDO extends DurableObject<Env> {
       role: row.role as "user" | "assistant",
       text: row.text,
       ...(images.length > 0 ? { images } : {}),
+      ...(row.blocks_json ? { blocks: JSON.parse(row.blocks_json) as ReplyBlock[] } : {}),
+      ...(row.via === "button" ? { via: "button" as const } : {}),
       ...(row.rich_json ? { rich: JSON.parse(row.rich_json) as unknown } : {}),
       ...(row.rich_fallback_json
         ? { richFallback: JSON.parse(row.rich_fallback_json) as { raw: string; reason?: string } }
@@ -4276,6 +4284,8 @@ export class BotDO extends DurableObject<Env> {
         occurrenceKey: string;
         scheduledFor: number;
       };
+      /** Set when the text comes from tapping a button the bot wrote. */
+      button?: { label: string };
     } = { origin: "chat" },
   ): Promise<any> {
     await this.#ensureReady();
@@ -4393,6 +4403,7 @@ export class BotDO extends DurableObject<Env> {
         sessionId: input.sessionId,
         role: "user",
         text,
+        ...(meta.button ? { via: "button" as const } : {}),
         runId,
       });
       this.#appendEvent("session.message", { sessionId: input.sessionId, message: userMessage });
@@ -4449,9 +4460,13 @@ export class BotDO extends DurableObject<Env> {
       this.#appendEvent("run.started", { sessionId: input.sessionId, run: runRecord });
 
       try {
-        const submitText = configured.contextNote
-          ? `${text}\n\n${configured.contextNote}`
-          : text;
+        const submitText = [
+          text,
+          meta.button ? formatButtonNote(meta.button.label) : null,
+          configured.contextNote,
+        ]
+          .filter(Boolean)
+          .join("\n\n");
         await piSession.submit(submitText, { operationId: runId, whenBusy: "reject" });
       } catch {
         const reason = "The run could not start.";
@@ -4601,7 +4616,7 @@ export class BotDO extends DurableObject<Env> {
             }
           }
           this.#scheduleCeilingCheck(run.id);
-          const completed = assistantTextFromEntries(call.value.entries, run.started_at);
+          const completed = assistantTurnTexts(call.value.entries, run.started_at).join("\n\n");
           const combined = joinAssistantText(
             completed,
             retryingNow ? "" : liveAssistantText(live),
@@ -4954,42 +4969,26 @@ export class BotDO extends DurableObject<Env> {
       try {
         const piSession = this.#piSession(run.session_id);
         const entries = piSession ? await piSession.messages() : [];
-        const accumulated = assistantTextFromEntries(entries, run.started_at);
-        const rawText = accumulated || result.text || "";
-        const validated = validateReply(rawText);
-        if (
-          validated.text.trim().length === 0 &&
-          validated.rich === undefined &&
-          validated.fallback !== undefined
-        ) {
-          validated.text = INTERACTIVE_FALLBACK_TEXT;
-        }
-        if (validated.text.length > 0 && !this.#storedStream("run.delta", runId)?.text) {
+        const turns = assistantTurnTexts(entries, run.started_at);
+        const validated = validateReply(turns.length > 0 ? turns : (result.text ?? ""));
+        // Card text is left out of the live stream; a card-only reply streams nothing.
+        const streamed = validated.prose || (validated.blocks ? "" : validated.text);
+        if (streamed.length > 0 && !this.#storedStream("run.delta", runId)?.text) {
           this.#appendEvent("run.delta", {
             sessionId: run.session_id,
             runId,
-            text: validated.text,
+            text: streamed,
           });
         }
         const message = this.#insertMessage({
           sessionId: run.session_id,
           role: "assistant",
           text: validated.text,
-          rich: validated.rich,
-          richFallback: validated.fallback,
+          blocks: validated.blocks,
           runId,
         });
         const images = this.#claimRunImages(runId, message.id);
         if (images.length > 0) message.images = images;
-        if (validated.rich !== undefined) {
-          this.ctx.storage.sql.exec(
-            "INSERT OR REPLACE INTO bot_replies (message_id, spec_json, text, created_at) VALUES (?, ?, ?, ?)",
-            message.id,
-            JSON.stringify(validated.rich),
-            validated.text,
-            message.createdAt,
-          );
-        }
         this.#deleteRunDeltas(runId);
         this.#appendEvent("session.message", { sessionId: run.session_id, message });
         this.#appendEvent("run.finished", {
@@ -5213,30 +5212,50 @@ export class BotDO extends DurableObject<Env> {
     session: SessionRecord;
     messageId: string;
     elementId: string;
+    blockId?: string;
   }): Promise<any> {
     await this.#ensureReady();
-    const row = this.ctx.storage.sql
-      .exec<{ spec_json: string }>("SELECT spec_json FROM bot_replies WHERE message_id = ?", input.messageId)
-      .toArray()[0];
-    if (!row) {
-      return { accepted: false, blocked: blockedResult("invalid_request"), draft: "" };
-    }
-    let spec: unknown;
+    const rejected = { accepted: false, blocked: blockedResult("invalid_request"), draft: "" };
+    const spec = this.#clickedSpec(input.session.id, input.messageId, input.blockId);
+    const click = spec === undefined ? null : validateReplyClick(spec, input.elementId);
+    if (!click) return rejected;
+    return this.#withSendLock(() =>
+      this.#sendMessage(
+        {
+          botId: input.botId,
+          sessionId: input.session.id,
+          sessionTitle: input.session.title,
+          text: click.message,
+        },
+        { origin: "chat", button: { label: click.label } },
+      ),
+    );
+  }
+
+  /** The stored card a click refers to: a block of this message, or an older single card. */
+  #clickedSpec(sessionId: string, messageId: string, blockId: string | undefined): unknown {
     try {
-      spec = JSON.parse(row.spec_json);
+      const stored = this.ctx.storage.sql
+        .exec<{ blocks_json: string | null }>(
+          "SELECT blocks_json FROM bot_messages WHERE id = ? AND session_id = ?",
+          messageId,
+          sessionId,
+        )
+        .toArray()[0];
+      if (stored?.blocks_json) {
+        const block = (JSON.parse(stored.blocks_json) as ReplyBlock[]).find(
+          (candidate) => candidate.id === blockId,
+        );
+        return block?.type === "ui" ? block.spec : undefined;
+      }
+      if (blockId !== undefined) return undefined;
+      const legacy = this.ctx.storage.sql
+        .exec<{ spec_json: string }>("SELECT spec_json FROM bot_replies WHERE message_id = ?", messageId)
+        .toArray()[0];
+      return legacy ? (JSON.parse(legacy.spec_json) as unknown) : undefined;
     } catch {
-      return { accepted: false, blocked: blockedResult("invalid_request"), draft: "" };
+      return undefined;
     }
-    const click = validateReplyClick(spec, input.elementId);
-    if (!click) {
-      return { accepted: false, blocked: blockedResult("invalid_request"), draft: "" };
-    }
-    return this.sendMessage({
-      botId: input.botId,
-      sessionId: input.session.id,
-      sessionTitle: input.session.title,
-      text: click.message,
-    });
   }
 
   // -------------------------------------------------------------------------

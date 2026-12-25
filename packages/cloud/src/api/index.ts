@@ -120,6 +120,7 @@ interface BotRpc {
     session: SessionRecord;
     messageId: string;
     elementId: string;
+    blockId?: string;
   }): Promise<ApiSendResult>;
   stop(botId: string, sessionId: string): Promise<{ stopped: boolean; runId?: string }>;
   pause(botId: string, sessionId: string): Promise<{ paused: boolean; runId?: string }>;
@@ -1090,6 +1091,7 @@ export async function handleApi(
           session,
           messageId: parts[6]!,
           elementId,
+          ...(typeof body.blockId === "string" ? { blockId: body.blockId } : {}),
         });
         return json(result, result.accepted ? 202 : 400);
       }

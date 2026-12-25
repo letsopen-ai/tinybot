@@ -14,7 +14,7 @@ import {
 import { getActiveBot, getActiveSession, getPinnedMachine, memoryById } from "@/lib/store";
 import { ActivityPanel } from "./ActivityPanel";
 import { Markdown } from "./Markdown";
-import { ReplyContent } from "./ReplyContent";
+import { ReplyBlocks, ReplyContent } from "./ReplyContent";
 import { SpecPreview } from "./SpecPreview";
 import { BotActor } from "./BotActor";
 import { StateMascot } from "./BotBits";
@@ -104,7 +104,7 @@ function MessageEntry({
   isLast: boolean;
   sessionId: string;
   onReplyAction: (message: string) => void;
-  onReplyClick?: ((elementId: string, message: string) => void) | undefined;
+  onReplyClick?: ((elementId: string, blockId?: string) => void) | undefined;
   receipts: MemoryReceipt[];
 }) {
   const store = useAppStore();
@@ -113,6 +113,7 @@ function MessageEntry({
     !mine &&
     (message.images?.length ?? 0) > 0 &&
     message.text.length === 0 &&
+    message.blocks === undefined &&
     message.rich === undefined &&
     message.richFallback === undefined;
   return (
@@ -123,13 +124,26 @@ function MessageEntry({
             {message.images?.length ? (
               <ImageGallery botId={botId} images={message.images} />
             ) : null}
-            {message.rich !== undefined || message.richFallback !== undefined ? (
+            {message.blocks !== undefined ? (
+              <ReplyBlocks
+                blocks={message.blocks}
+                onReplyAction={onReplyAction}
+                {...(onReplyClick
+                  ? {
+                      onReplyClick: (blockId: string, elementId: string) =>
+                        onReplyClick(elementId, blockId),
+                    }
+                  : {})}
+              />
+            ) : message.rich !== undefined || message.richFallback !== undefined ? (
               <ReplyContent
                 payload={message.rich}
                 prose={message.text}
                 fallback={message.richFallback}
                 onReplyAction={onReplyAction}
-                onReplyClick={onReplyClick}
+                {...(onReplyClick
+                  ? { onReplyClick: (elementId: string) => onReplyClick(elementId) }
+                  : {})}
               />
             ) : message.text ? (
               <Markdown text={message.text} />
@@ -410,7 +424,8 @@ export function Thread() {
               onReplyAction={(text) => store.sendMessage(text, session.id)}
               onReplyClick={
                 state.mode === "live"
-                  ? (elementId) => store.clickReply(session.id, message.id, elementId)
+                  ? (elementId, blockId) =>
+                      store.clickReply(session.id, message.id, elementId, blockId)
                   : undefined
               }
               receipts={receipts}

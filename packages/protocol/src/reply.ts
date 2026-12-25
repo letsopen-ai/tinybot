@@ -88,8 +88,27 @@ export const REPLY_CATALOG_COMPONENTS = {
 /** Labels that would impersonate an authority control. */
 export const RESERVED_AUTHORITY_LABELS = new Set([
   "approve",
+  "approved",
   "approval",
+  "approve now",
+  "approve all",
+  "approve once",
+  "approve always",
+  "always approve",
+  "allow",
+  "allow once",
+  "allow always",
+  "always allow",
+  "allow all",
+  "allow now",
+  "allow access",
+  "grant",
+  "grant access",
+  "grant permission",
+  "authorize",
+  "authorise",
   "deny",
+  "reject",
   "pause",
   "resume",
   "stop",
@@ -101,7 +120,56 @@ export const RESERVED_AUTHORITY_LABELS = new Set([
   "reconnect",
   "receipt",
   "watch",
+  "批准",
+  "批準",
+  "同意",
+  "允许",
+  "允許",
+  "拒绝",
+  "拒絕",
+  "授权",
+  "授權",
+  "允许一次",
+  "始终允许",
+  "总是允许",
+  "允許一次",
+  "始終允許",
+  "總是允許",
 ]);
+
+/** Cyrillic, Greek and Latin look-alikes, applied after NFKD and lower-casing. */
+const HOMOGLYPHS: Readonly<Record<string, string>> = {
+  а: "a", в: "b", с: "c", ԁ: "d", е: "e", һ: "h", н: "h", і: "i", ј: "j", к: "k",
+  ӏ: "l", м: "m", о: "o", р: "p", ԛ: "q", ѕ: "s", т: "t", ѵ: "v", ԝ: "w", х: "x",
+  у: "y", α: "a", ε: "e", ι: "i", κ: "k", ν: "v", ο: "o", ρ: "p", τ: "t", υ: "u",
+  χ: "x", ɑ: "a", ɡ: "g", ı: "i", ȷ: "j",
+};
+
+/**
+ * Comparison key for a button label: compatibility forms folded, invisible
+ * characters, accents, emoji, punctuation and spaces removed, case and common
+ * homoglyphs folded. Only used to compare against the reserved list.
+ */
+function authorityKey(label: string): string {
+  const folded = label
+    .normalize("NFKD")
+    .replace(/[\p{Default_Ignorable_Code_Point}\p{M}]/gu, "")
+    .toLowerCase();
+  return Array.from(folded, (char) => HOMOGLYPHS[char] ?? char)
+    .join("")
+    .replace(/[^\p{L}\p{N}]/gu, "");
+}
+
+const RESERVED_AUTHORITY_KEYS: ReadonlySet<string> = new Set(
+  Array.from(RESERVED_AUTHORITY_LABELS, authorityKey),
+);
+
+export function isReservedAuthorityLabel(label: string): boolean {
+  return RESERVED_AUTHORITY_KEYS.has(authorityKey(label));
+}
+
+/** Shown in place of a presentational element whose props could not be read. */
+export const UNAVAILABLE_ITEM_TEXT = "Part of this card couldn't be shown.";
 
 const FORBIDDEN_KEYS = new Set(["watch", "onSuccess", "onError"]);
 const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -116,6 +184,11 @@ const MAX_PATCH_LINE_CHARS = 32_768;
 const MAX_PATCH_PATH_CHARS = 256;
 const MAX_PATCH_TOTAL_CHARS = MAX_PATCH_LINES * (MAX_PATCH_LINE_CHARS + 2);
 const CONTAINER_COMPONENTS = new Set<string>(["Card", "Stack"]);
+/** Components that act or hold a credential field: never repaired or degraded. */
+const STRICT_COMPONENTS = new Set<string>(["ActionButton", "ConnectorSecret"]);
+/** A dropped prop with one of these names would be a misplaced action binding. */
+const ACTION_PROP_KEYS = new Set(["on", "action", "params"]);
+const MAX_APPENDED_BRACES = 3;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -369,6 +442,64 @@ export interface ReplyValidationOptions {
   repair?: boolean;
   /** Element ids that appeared in a children list in earlier patch operations. */
   previouslyListed?: ReadonlySet<string>;
+  /** With `repair`, set false to keep element props strict. */
+  degrade?: boolean;
+}
+
+function asText(value: unknown): unknown {
+  return (typeof value === "number" && Number.isFinite(value)) || typeof value === "boolean"
+    ? String(value)
+    : value;
+}
+
+type SalvagedProps =
+  | { props: Record<string, unknown>; notes: string[] }
+  | { unreadable: true }
+  | { error: string };
+
+/**
+ * Forgiving prop reading for presentational components: unknown props are
+ * dropped, numbers and booleans become strings, and a bad optional container
+ * prop is removed. Length and count limits stay fatal.
+ */
+function salvageProps(type: ReplyComponentName, id: string, raw: unknown): SalvagedProps {
+  const schemaForType = REPLY_COMPONENT_SCHEMAS[type];
+  const shape = schemaForType.shape as Record<string, z.ZodType>;
+  const isContainer = CONTAINER_COMPONENTS.has(type);
+  const notes: string[] = [];
+  const props: Record<string, unknown> = {};
+  if (!isPlainObject(raw)) {
+    if (!isContainer && type !== "Divider") return { unreadable: true };
+    notes.push(`read missing props on "${id}" as empty`);
+  } else {
+    for (const [key, value] of Object.entries(raw)) {
+      if (!own(shape, key)) {
+        if (ACTION_PROP_KEYS.has(key)) return { error: `invalid props for ${type}` };
+        notes.push(`dropped unknown prop "${key}" from "${id}"`);
+        continue;
+      }
+      const next = Array.isArray(value) ? value.map(asText) : asText(value);
+      const changed = Array.isArray(value)
+        ? value.some((entry, index) => entry !== (next as unknown[])[index])
+        : next !== value;
+      if (changed) notes.push(`read "${key}" on "${id}" as text`);
+      props[key] = next;
+    }
+  }
+  let result = schemaForType.safeParse(props);
+  if (!result.success && result.error.issues.some((issue) => issue.code === "too_big")) {
+    return { error: `invalid props for ${type}` };
+  }
+  if (!result.success && isContainer) {
+    for (const issue of result.error.issues) {
+      const key = String(issue.path[0]);
+      delete props[key];
+      notes.push(`dropped unreadable prop "${key}" from "${id}"`);
+    }
+    result = schemaForType.safeParse(props);
+  }
+  if (!result.success) return isContainer ? { error: `invalid props for ${type}` } : { unreadable: true };
+  return { props: result.data as Record<string, unknown>, notes };
 }
 
 function validateReplyPayloadUnsafe(
@@ -417,6 +548,12 @@ function validateReplyPayloadUnsafe(
   const allowedMessages = new Set<string>();
   const validatedElements = Object.create(null) as Record<string, UIElement>;
   const parentByChild = new Map<string, string>();
+  const degrade = options.repair === true && options.degrade !== false;
+  let leafCount = 0;
+  let unreadableCount = 0;
+  const addNote = (note: string): void => {
+    if (repairNotes.length < MAX_REPAIR_NOTES) repairNotes.push(note);
+  };
 
   for (const [key, candidate] of elementEntries) {
     if (DANGEROUS_KEYS.has(key)) return invalid("disallowed element key");
@@ -426,7 +563,7 @@ function validateReplyPayloadUnsafe(
         return invalid(`element ${key} has disallowed field ${field}`);
       }
     }
-    const type = candidate.type;
+    let type = candidate.type;
     if (
       typeof type !== "string" ||
       DANGEROUS_KEYS.has(type) ||
@@ -442,16 +579,31 @@ function validateReplyPayloadUnsafe(
     if (key === rootId && !isContainer) {
       return invalid("root must be a Card or Stack");
     }
-    if (!isPlainObject(candidate.props)) return invalid(`element ${key} props must be an object`);
-    const propsResult = schemaForType.safeParse(candidate.props);
-    if (!propsResult.success) return invalid(`invalid props for ${type}`);
-    const props = propsResult.data as Record<string, unknown>;
+    let props: Record<string, unknown>;
+    let unreadable = false;
+    if (degrade && !STRICT_COMPONENTS.has(type)) {
+      const salvaged = salvageProps(type as ReplyComponentName, key, candidate.props);
+      if ("error" in salvaged) return invalid(salvaged.error);
+      if ("unreadable" in salvaged) {
+        unreadable = true;
+        props = { text: UNAVAILABLE_ITEM_TEXT };
+      } else {
+        props = salvaged.props;
+        salvaged.notes.forEach(addNote);
+      }
+    } else {
+      if (!isPlainObject(candidate.props)) return invalid(`element ${key} props must be an object`);
+      const propsResult = schemaForType.safeParse(candidate.props);
+      if (!propsResult.success) return invalid(`invalid props for ${type}`);
+      props = propsResult.data as Record<string, unknown>;
+    }
     if (type === "ActionButton") {
       const label = props.label;
-      if (typeof label === "string" && RESERVED_AUTHORITY_LABELS.has(label.trim().toLowerCase())) {
+      if (typeof label === "string" && isReservedAuthorityLabel(label)) {
         return invalid(`reserved authority label: ${label}`);
       }
     }
+    if (!isContainer) leafCount += 1;
 
     let children: string[] | undefined;
     if (candidate.children !== undefined) {
@@ -502,13 +654,22 @@ function validateReplyPayloadUnsafe(
       return invalid("ActionButton requires a REPLY_ACTION binding");
     }
 
+    if (unreadable) {
+      unreadableCount += 1;
+      addNote(`replaced unreadable ${type} "${key}" with a placeholder`);
+      type = "Text";
+    }
     const element: UIElement = {
-      type,
+      type: type as string,
       props,
       children: children ?? [],
     };
     if (on) element.on = on;
     validatedElements[key] = element;
+  }
+
+  if (unreadableCount > 0 && unreadableCount === leafCount) {
+    return invalid("no readable content in the card");
   }
 
   // Require a real rooted tree: every non-root element has exactly one parent,
@@ -566,14 +727,29 @@ export function validateReplyPayload(
 export const INTERACTIVE_FALLBACK_TEXT =
   "Interactive view unavailable — the card did not render. Ask me again and I will show it in plain text.";
 
+/** One ordered piece of a bot reply. */
+export type ReplyBlock =
+  | { id: string; type: "text"; markdown: string }
+  | { id: string; type: "ui"; spec: Spec; repaired?: boolean }
+  | { id: string; type: "broken"; raw: string; reason: string };
+
+export const MAX_REPLY_BLOCKS = 6;
+/** Stored raw text of one block that could not be rendered. */
+export const MAX_BROKEN_RAW_CHARS = 64_000;
+
 export interface ParsedReply {
+  /** True when no ```spec fence had to be rejected. */
   valid: boolean;
   fenceCount: number;
   errors: string[];
+  /** Prose only, with every ```spec fence removed. */
   text: string;
+  blocks: ReplyBlock[];
+  /** The first card that validated. */
   spec?: Spec;
+  /** Messages any card in this reply may send. */
   allowedMessages?: ReadonlySet<string>;
-  /** Raw inner text of the ```spec fence(s), kept for a visible fallback. */
+  /** Raw inner text of the ```spec fence(s). */
   rawSpec?: string;
   repaired?: boolean;
   repairNotes?: readonly string[];
@@ -848,22 +1024,38 @@ function normalizeElementPatch(entry: SpecStreamLine): SpecStreamLine | null {
 }
 
 type ParsedSpecPatchLine =
-  | { patch: SpecStreamLine; repaired: boolean }
+  | { patch: SpecStreamLine; repaired: boolean; appendedBraces?: boolean }
   | { error: string };
+
+/** True when a patch carries something that acts, so its line is never completed by guessing. */
+function patchActs(patch: unknown): boolean {
+  if (!isPlainObject(patch)) return true;
+  const value = patch.value;
+  if (!isPlainObject(value)) return false;
+  return (
+    own(patch, "on") ||
+    own(value, "on") ||
+    (typeof value.type === "string" && STRICT_COMPONENTS.has(value.type))
+  );
+}
 
 function parseSpecPatchLine(line: string): ParsedSpecPatchLine {
   let parsed = parseSpecStreamLine(line);
   let repaired = false;
-  if (!parsed) {
-    if (!line.startsWith("{") || !line.endsWith("}")) {
-      return { error: "malformed JSON Patch line" };
-    }
+  let appendedBraces = false;
+  if (!parsed && line.startsWith("{")) {
     // A common small-model mistake is one extra closing brace after a value
     // that already closed itself, often with `children` placed next to value.
-    parsed = parseSpecStreamLine(line.slice(0, -1).trimEnd());
-    if (!parsed) return { error: "malformed JSON Patch line" };
-    repaired = true;
+    if (line.endsWith("}")) parsed = parseSpecStreamLine(line.slice(0, -1).trimEnd());
+    // The other one is a missing closing brace or three.
+    for (let count = 1; !parsed && count <= MAX_APPENDED_BRACES; count += 1) {
+      parsed = parseSpecStreamLine(line + "}".repeat(count));
+      if (parsed && patchActs(parsed)) return { error: "malformed JSON Patch line" };
+      appendedBraces = parsed !== null;
+    }
+    repaired = parsed !== null;
   }
+  if (!parsed) return { error: "malformed JSON Patch line" };
   if (!isPlainObject(parsed)) return { error: "malformed JSON Patch line" };
   const raw = parsed as unknown as Record<string, unknown>;
   for (const key of Object.keys(raw)) {
@@ -913,7 +1105,7 @@ function parseSpecPatchLine(line: string): ParsedSpecPatchLine {
       return { error: "control-plane keys are not allowed" };
     }
   }
-  return { patch: normalized, repaired };
+  return { patch: normalized, repaired, ...(appendedBraces ? { appendedBraces } : {}) };
 }
 
 interface ParsedSpecPatchLines {
@@ -921,6 +1113,8 @@ interface ParsedSpecPatchLines {
   invalidLines: string[];
   errors: string[];
   repairs: string[];
+  /** Lines accepted only after appending closing braces. */
+  completedLines?: number;
 }
 
 function parseSpecPatchLines(text: string): ParsedSpecPatchLines {
@@ -969,6 +1163,7 @@ function parseSpecPatchLines(text: string): ParsedSpecPatchLines {
   const repairs: string[] = [];
   let lineNumber = 0;
   let elementPatchCount = 0;
+  let completedLines = 0;
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
@@ -997,6 +1192,7 @@ function parseSpecPatchLines(text: string): ParsedSpecPatchLines {
       }
     }
     patches.push(parsed.patch);
+    if (parsed.appendedBraces) completedLines += 1;
     if (parsed.repaired) {
       repairs.push(
         `repaired malformed JSON Patch line for ${String(
@@ -1005,7 +1201,7 @@ function parseSpecPatchLines(text: string): ParsedSpecPatchLines {
       );
     }
   }
-  return { patches, invalidLines, errors, repairs };
+  return { patches, invalidLines, errors, repairs, completedLines };
 }
 
 function collectPreviouslyListed(patches: readonly SpecStreamLine[]): Set<string> {
@@ -1020,89 +1216,217 @@ function collectPreviouslyListed(patches: readonly SpecStreamLine[]): Set<string
   return listed;
 }
 
+type ParsedSpecBlock =
+  | {
+      ok: true;
+      spec: Spec;
+      allowedMessages: ReadonlySet<string>;
+      repairNotes: string[];
+      repaired: boolean;
+    }
+  | { ok: false; errors: string[] };
+
 /**
- * Parse a model reply with at most one real ```spec fence. Inside the fence
- * every non-blank line must be one JSON Patch `add` operation (json-render's
- * JSONL streaming format), bounded by line count, line size and path length.
- * A valid block is applied, validated against the catalog (with safe
- * structural repair), and removed from the prose. Any failure falls back to
- * the prose around the block while preserving the actual spec text for the
- * visible fallback panel.
+ * One fence: every non-blank line must be one JSON Patch `add` operation
+ * (json-render's JSONL format). The patches are applied and the tree is
+ * validated against the catalog.
  */
-export function parseReplyText(replyText: string): ParsedReply {
-  if (replyText.length > MAX_PATCH_TOTAL_CHARS) {
+function parseSpecBlock(fenceText: string): ParsedSpecBlock {
+  const {
+    patches,
+    invalidLines,
+    errors: patchErrors,
+    repairs,
+    completedLines = 0,
+  } = parseSpecPatchLines(fenceText);
+  const errors: string[] = [];
+  if (invalidLines.length > 0) errors.push(`${invalidLines.length} invalid spec patch lines`);
+  errors.push(...patchErrors);
+  if (patches.length === 0 && errors.length === 0) {
+    errors.push("no JSON Patch lines inside the spec fence");
+  }
+  if (errors.length > 0) return { ok: false, errors };
+
+  const spec: Spec = { root: "", elements: {} };
+  try {
+    for (const patch of patches) applySpecPatch(spec, patch);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { ok: false, errors: [`spec patch failed: ${message}`] };
+  }
+  const validation = validateReplyPayload(spec, {
+    repair: true,
+    previouslyListed: collectPreviouslyListed(patches),
+    // A completed line is a guess, so the result has to be valid as it stands.
+    degrade: completedLines === 0,
+  });
+  if (!validation.ok) {
+    return {
+      ok: false,
+      errors: [completedLines > 0 ? `${completedLines} invalid spec patch lines` : validation.reason],
+    };
+  }
+  return {
+    ok: true,
+    spec: validation.spec,
+    allowedMessages: validation.allowedMessages,
+    repairNotes: [...repairs, ...(validation.repairNotes ?? [])],
+    repaired: validation.repaired === true || repairs.length > 0,
+  };
+}
+
+function tidyProse(text: string): string {
+  return text.replace(/\r\n?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/** Readable plain text of a validated card, for search, previews and notifications. */
+export function replySpecToText(spec: Spec): string {
+  const lines: string[] = [];
+  const visit = (id: string, depth: number): void => {
+    const element = spec.elements[id];
+    if (!element || depth > MAX_DEPTH) return;
+    const props = (element.props ?? {}) as Record<string, unknown>;
+    switch (element.type) {
+      case "Card":
+        if (props.title) lines.push(String(props.title));
+        break;
+      case "Text":
+        if (props.text !== UNAVAILABLE_ITEM_TEXT) lines.push(String(props.text ?? ""));
+        break;
+      case "Badge":
+        lines.push(String(props.label ?? ""));
+        break;
+      case "KeyValue":
+        lines.push(`${String(props.label)}: ${String(props.value)}`);
+        break;
+      case "List":
+        for (const item of (props.items as string[] | undefined) ?? []) lines.push(`- ${item}`);
+        break;
+      case "ActionButton":
+        lines.push(`[${String(props.label)}]`);
+        break;
+      case "ConnectorSecret":
+        lines.push("Connector setup card");
+        break;
+    }
+    for (const child of element.children ?? []) visit(child, depth + 1);
+  };
+  visit(spec.root, 1);
+  return lines.filter((line) => line.trim().length > 0).join("\n");
+}
+
+/** Plain-text projection of a whole reply. Blocks that could not be drawn add nothing. */
+export function replyBlocksToText(blocks: readonly ReplyBlock[]): string {
+  return blocks
+    .map((block) =>
+      block.type === "text"
+        ? block.markdown
+        : block.type === "ui"
+          ? replySpecToText(block.spec)
+          : "",
+    )
+    .filter((part) => part.length > 0)
+    .join("\n\n");
+}
+
+type NewBlock =
+  | { type: "text"; markdown: string }
+  | { type: "ui"; spec: Spec; repaired?: boolean }
+  | { type: "broken"; raw: string; reason: string };
+
+/** Past the block cap, the rest of the reply is kept as one plain text block. */
+function capBlocks(blocks: NewBlock[]): ReplyBlock[] {
+  let capped = blocks;
+  if (blocks.length > MAX_REPLY_BLOCKS) {
+    const rest = blocks
+      .slice(MAX_REPLY_BLOCKS - 1)
+      .map((block) =>
+        block.type === "text"
+          ? block.markdown
+          : block.type === "ui"
+            ? replySpecToText(block.spec)
+            : "(A card couldn't be shown.)",
+      )
+      .join("\n\n");
+    capped = [...blocks.slice(0, MAX_REPLY_BLOCKS - 1), { type: "text", markdown: rest }];
+  }
+  return capped.map((block, index) => ({ id: `b${index + 1}`, ...block }));
+}
+
+/**
+ * Split a model reply into ordered blocks. Every real ```spec fence is parsed
+ * on its own, so a bad one never takes another card or the prose with it. Pass
+ * one string per assistant turn: a fence left open in one turn then cannot
+ * swallow the next.
+ */
+export function parseReplyText(reply: string | readonly string[]): ParsedReply {
+  const parts = typeof reply === "string" ? [reply] : reply;
+  const total = parts.reduce((sum, part) => sum + part.length, 0);
+  if (total > MAX_PATCH_TOTAL_CHARS) {
+    const text = parts.join("\n\n").slice(0, MAX_PATCH_LINE_CHARS);
     return {
       valid: false,
       fenceCount: 0,
       errors: [`spec patch text too large (max ${MAX_PATCH_TOTAL_CHARS} characters)`],
-      text: replyText.slice(0, MAX_PATCH_LINE_CHARS),
+      text,
+      blocks: [{ id: "b1", type: "text", markdown: text }],
     };
   }
-  const fences = findSpecFences(replyText);
-  const fenceCount = fences.length;
-  if (fenceCount === 0) {
-    return { valid: true, fenceCount, errors: [], text: replyText.trim() };
-  }
-  const rawSpec = fences.map((fence) => fence.text).join("\n\n");
-  const prose = stripSpecFences(replyText);
 
+  const blocks: NewBlock[] = [];
+  const prose: string[] = [];
+  const raw: string[] = [];
   const errors: string[] = [];
-  if (fenceCount > 1) errors.push(`multiple spec fences (${fenceCount})`);
+  const repairNotes: string[] = [];
+  const allowedMessages = new Set<string>();
+  let spec: Spec | undefined;
+  let repaired = false;
+  let fenceCount = 0;
 
-  if (fenceCount === 1) {
-    const {
-      patches,
-      invalidLines,
-      errors: patchErrors,
-      repairs,
-    } = parseSpecPatchLines(fences[0]!.text);
-    if (invalidLines.length > 0) {
-      errors.push(`${invalidLines.length} invalid spec patch lines`);
-    }
-    errors.push(...patchErrors);
-    if (patches.length === 0 && invalidLines.length === 0 && patchErrors.length === 0) {
-      errors.push("no JSON Patch lines inside the spec fence");
-    }
+  const addProse = (slice: string): void => {
+    const markdown = tidyProse(slice);
+    if (!markdown) return;
+    prose.push(markdown);
+    const last = blocks.at(-1);
+    if (last?.type === "text") last.markdown = `${last.markdown}\n\n${markdown}`;
+    else blocks.push({ type: "text", markdown });
+  };
 
-    const spec: Spec = { root: "", elements: {} };
-    if (errors.length === 0) {
-      try {
-        for (const patch of patches) {
-          applySpecPatch(spec, patch);
-        }
-      } catch (error) {
-        errors.push(`spec patch failed: ${error instanceof Error ? error.message : String(error)}`);
+  for (const part of parts) {
+    let cursor = 0;
+    for (const fence of findSpecFences(part)) {
+      addProse(part.slice(cursor, fence.start));
+      cursor = fence.end;
+      fenceCount += 1;
+      raw.push(fence.text);
+      const parsed = parseSpecBlock(fence.text);
+      if (!parsed.ok) {
+        errors.push(...parsed.errors);
+        blocks.push({
+          type: "broken",
+          raw: fence.text.slice(0, MAX_BROKEN_RAW_CHARS),
+          reason: parsed.errors[0] ?? "The card spec could not be rendered.",
+        });
+        continue;
       }
+      spec ??= parsed.spec;
+      for (const message of parsed.allowedMessages) allowedMessages.add(message);
+      repairNotes.push(...parsed.repairNotes);
+      repaired ||= parsed.repaired;
+      blocks.push({ type: "ui", spec: parsed.spec, ...(parsed.repaired ? { repaired: true } : {}) });
     }
-
-    if (errors.length === 0) {
-      const previouslyListed = collectPreviouslyListed(patches);
-      const validation = validateReplyPayload(spec, { repair: true, previouslyListed });
-      if (validation.ok) {
-        const repairNotes = [...repairs, ...(validation.repairNotes ?? [])];
-        return {
-          valid: true,
-          fenceCount,
-          errors: [],
-          text: prose,
-          spec: validation.spec,
-          allowedMessages: validation.allowedMessages,
-          rawSpec,
-          ...(validation.repaired || repairs.length > 0
-            ? { repaired: true, repairNotes }
-            : {}),
-        };
-      }
-      errors.push(validation.reason);
-    }
+    addProse(part.slice(cursor));
   }
 
   return {
-    valid: false,
+    valid: errors.length === 0,
     fenceCount,
     errors,
-    text: prose,
-    rawSpec,
+    text: prose.join("\n\n"),
+    blocks: capBlocks(blocks),
+    ...(spec ? { spec, allowedMessages } : {}),
+    ...(raw.length > 0 ? { rawSpec: raw.join("\n\n") } : {}),
+    ...(repaired ? { repaired: true, repairNotes } : {}),
   };
 }
 

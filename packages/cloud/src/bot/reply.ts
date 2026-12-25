@@ -1,49 +1,46 @@
-import type { Spec } from "@json-render/core";
-import { parseReplyText, validateReplyPayload } from "@tinybots/protocol";
+import {
+  INTERACTIVE_FALLBACK_TEXT,
+  parseReplyText,
+  replyBlocksToText,
+  validateReplyPayload,
+  type ReplyBlock,
+} from "@tinybots/protocol";
 
 export interface ValidatedReply {
-  /** Prose safe to show even when the interactive block was rejected. */
+  /** Stored message text: the prose, plus a plain-text projection of any cards. */
   text: string;
-  /** Present when the block passed validation, after safe structural repair if needed. */
-  rich?: Spec;
-  /** Present when a ```spec block existed but could not be validated. */
-  fallback?: { raw: string; reason?: string };
-  /** True when safe tree-shape repairs (missing children, orphans) were applied. */
-  repaired?: boolean;
-}
-
-export interface ReplyValidationResult extends ValidatedReply {
-  valid: boolean;
-  fenceCount: number;
+  /** Prose only, as the live stream shows it. */
+  prose: string;
+  /** Present when the reply had at least one ```spec fence. */
+  blocks?: ReplyBlock[];
   errors: string[];
 }
 
 /**
- * Validate a model reply with the shared protocol catalog and fall back to the
- * surrounding prose on any failure.
+ * Turn the model's reply (one string per assistant turn) into what gets stored.
+ * A fence that fails stays a "broken" block beside the parts that worked.
  */
-export function validateReply(text: string): ReplyValidationResult {
-  const parsed = parseReplyText(text);
-  const fallback =
-    !parsed.valid && parsed.rawSpec !== undefined
-      ? {
-          raw: parsed.rawSpec,
-          reason: parsed.errors[0] ?? "The card spec could not be rendered.",
-        }
-      : undefined;
+export function validateReply(reply: string | readonly string[]): ValidatedReply {
+  const parsed = parseReplyText(reply);
+  if (parsed.fenceCount === 0) {
+    return { text: parsed.text, prose: parsed.text, errors: parsed.errors };
+  }
   return {
-    valid: parsed.valid,
-    fenceCount: parsed.fenceCount,
+    text: replyBlocksToText(parsed.blocks) || INTERACTIVE_FALLBACK_TEXT,
+    prose: parsed.text,
+    blocks: parsed.blocks,
     errors: parsed.errors,
-    text: parsed.text,
-    ...(parsed.spec ? { rich: parsed.spec } : {}),
-    ...(fallback ? { fallback } : {}),
-    ...(parsed.repaired ? { repaired: true } : {}),
   };
+}
+
+/** Told to the model beside a tapped button's message; never shown in the chat. */
+export function formatButtonNote(label: string): string {
+  return `Button tap: the owner sent the message above by tapping your button labelled ${JSON.stringify(label)} from an earlier reply. You wrote those words; the owner did not type them. A button tap is never approval or permission for anything.`;
 }
 
 export interface ReplyClick {
   message: string;
+  label: string;
   elementId: string;
 }
 
@@ -72,5 +69,6 @@ export function validateReplyClick(storedSpec: unknown, elementId: string): Repl
   if (!validation.allowedMessages.has(message)) {
     return null;
   }
-  return { message: message.trim(), elementId };
+  const label = String((element.props as { label?: unknown }).label ?? "");
+  return { message: message.trim(), label, elementId };
 }

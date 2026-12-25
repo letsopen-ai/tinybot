@@ -162,7 +162,7 @@ export interface AppActions {
   renameSession(sessionId: string, title: string): string | null | Promise<string | null>;
   deleteSession(sessionId: string): boolean | Promise<boolean>;
   retryMessage(sessionId: string, messageId: string): void;
-  clickReply(sessionId: string, messageId: string, elementId: string): void;
+  clickReply(sessionId: string, messageId: string, elementId: string, blockId?: string): void;
   loadDevices(): Promise<boolean>;
   createInvite(): void;
   revokeDevice(

@@ -321,6 +321,8 @@ function mapApiMessage(message: ApiMessage): Message {
     id: message.id,
     role: message.role,
     text: message.text,
+    ...(message.blocks !== undefined ? { blocks: message.blocks } : {}),
+    ...(message.via ? { via: message.via } : {}),
     ...(message.rich !== undefined ? { rich: message.rich } : {}),
     ...(message.richFallback !== undefined ? { richFallback: message.richFallback } : {}),
     ...(message.images !== undefined ? { images: message.images } : {}),
@@ -2992,13 +2994,14 @@ export function createLiveStore(
     sessionId: string,
     messageId: string,
     elementId: string,
+    blockId?: string,
   ): Promise<void> {
     setState((draft) => {
       const session = ensureSession(draft, botId, sessionId);
       session.sending = true;
     });
     try {
-      const result = await transport.clickReply(botId, sessionId, messageId, elementId);
+      const result = await transport.clickReply(botId, sessionId, messageId, elementId, blockId);
       setState((draft) => {
         const session = ensureSession(draft, botId, sessionId);
         session.sending = false;
@@ -3154,10 +3157,10 @@ export function createLiveStore(
       void sendToSession(session.botId, session.id, message.text);
     },
 
-    clickReply(sessionId, messageId, elementId) {
+    clickReply(sessionId, messageId, elementId, blockId) {
       const session = state.sessions.find((candidate) => candidate.id === sessionId);
       if (!session) return;
-      void clickReplyInSession(session.botId, session.id, messageId, elementId);
+      void clickReplyInSession(session.botId, session.id, messageId, elementId, blockId);
     },
 
     pauseRun(target) {

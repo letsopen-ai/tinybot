@@ -474,15 +474,47 @@ describe("custom OpenAI-compatible connection", () => {
     logSpy.mockRestore();
     socket.close();
     const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
-    expect(history.messages.at(-1)?.text).toBe(
-      "Here is the card (a real ```spec block, not a bare ``` one).\n\nDone.",
+    const stored_reply = history.messages.at(-1);
+    expect(stored_reply?.blocks?.map((block: { type: string }) => block.type)).toEqual(["text", "ui", "text"]);
+    expect(stored_reply?.text).toMatch(
+      /^Here is the card \(a real ```spec block, not a bare ``` one\)\.\n\n[\s\S]+\n\nDone\.$/,
     );
-    expect(history.messages.at(-1)?.rich).toBeDefined();
     expect(history.lastSeq).toBeGreaterThan(0);
     const stored = await events(s);
     expect(stored.some((event) => event.type === "run.delta" || event.type === "run.spec")).toBe(
       false,
     );
+  });
+
+  it("keeps both cards and all prose when a tool call splits the run", async () => {
+    setModelFetchForTests(mockFetch);
+    const card = (title: string) =>
+      [
+        "```spec",
+        '{"op":"add","path":"/root","value":"card"}',
+        `{"op":"add","path":"/elements/card","value":{"type":"Card","props":{"title":"${title}"},"children":[]}}`,
+        "```",
+      ].join("\n");
+    scenario = {
+      kind: "tool",
+      prefix: `Before.\n${card("First")}`,
+      afterTool: `Between.\n${card("Second")}\nAfter.`,
+    };
+    const s = await setupCustom("two-cards");
+    expect((await send(s, "Two cards")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    const reply = history.messages.at(-1);
+    expect(reply?.blocks?.map((block: { type: string }) => block.type)).toEqual([
+      "text",
+      "ui",
+      "text",
+      "ui",
+      "text",
+    ]);
+    expect(reply?.text).toBe("Before.\n\nFirst\n\nBetween.\n\nSecond\n\nAfter.");
   });
 
   it("returns the original result for a duplicate clientId without a second run", async () => {
@@ -981,8 +1013,7 @@ describe("custom OpenAI-compatible connection", () => {
     const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
     const reply = history.messages.at(-1);
     expect(reply?.text).toContain("Interactive view unavailable");
-    expect(reply?.rich).toBeUndefined();
-    expect(reply?.richFallback?.raw).toBe("not-json");
+    expect(reply?.blocks).toMatchObject([{ type: "broken", raw: "not-json" }]);
   });
 
   it("shows a fallback for an unclosed spec-only reply", async () => {
@@ -999,8 +1030,9 @@ describe("custom OpenAI-compatible connection", () => {
     const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
     const reply = history.messages.at(-1);
     expect(reply?.text).toContain("Interactive view unavailable");
-    expect(reply?.rich).toBeUndefined();
-    expect(reply?.richFallback?.raw).toContain('"path":"/root"');
+    expect(reply?.blocks).toMatchObject([
+      { type: "broken", raw: expect.stringContaining('"path":"/root"') },
+    ]);
   });
 
 });

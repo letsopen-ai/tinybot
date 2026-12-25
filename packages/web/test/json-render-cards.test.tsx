@@ -1,9 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { parseReplyText } from "@tinybots/protocol";
 import { CARD_FIXTURES, cardFixture, renderCardReply } from "../../protocol/test/fixtures/cards";
-import { ReplyContent } from "../src/components/ReplyContent";
+import { ReplyBlocks, ReplyContent } from "../src/components/ReplyContent";
 import { AppStoreContext } from "../src/lib/AppContext";
 import { createAppStore } from "../src/lib/store";
 
@@ -32,12 +34,13 @@ describe("golden reply cards render end to end", () => {
       expect(container.querySelector(".replyContent")).toBeTruthy();
       expect(container.querySelector(".replyFallback")).toBeNull();
       expect(screen.queryByText("Couldn't draw this card.")).toBeNull();
-      expect(container.textContent).not.toContain("Here is your card:");
+      expect(container.textContent).toContain("Here is your card:");
+      expect(container.textContent).toContain("Hope this helps.");
       for (const text of fixture.contains) {
         expect(container.textContent).toContain(text);
       }
       for (const label of fixture.buttons ?? []) {
-        expect(screen.getByRole("button", { name: label })).toBeTruthy();
+        expect(screen.getByRole("button", { name: new RegExp(`^${label}`) })).toBeTruthy();
       }
       expect(container.querySelectorAll(".replyContent *").length).toBeGreaterThan(0);
     } finally {
@@ -65,7 +68,7 @@ describe("golden reply cards render end to end", () => {
       expect(container.querySelector(".replyContent")).toBeTruthy();
       expect(screen.getByText("Groceries")).toBeTruthy();
       expect(screen.getByText("Milk")).toBeTruthy();
-      expect(container.textContent).not.toContain("Inline `code`");
+      expect(container.textContent).toContain("Inline code and");
     } finally {
       store.destroy();
     }
@@ -115,39 +118,92 @@ describe("fallback shows the actual spec text", () => {
     }
   });
 
-  it("shows both real cards in the raw panel for a multiple-fences failure", async () => {
-    const user = userEvent.setup();
+  it("renders two cards from one reply with the prose around them", () => {
     const first = renderCardReply(cardFixture("card_basic").spec);
     const second = renderCardReply(cardFixture("list_card").spec);
-    const reply = ["First:", first, "Second:", second, "End prose."].join("\n");
-    const parsed = parseReplyText(reply);
-    expect(parsed.valid).toBe(false);
-    expect(parsed.errors).toContain("multiple spec fences (2)");
-    const raw = parsed.rawSpec!;
-    expect(raw).toContain('"path":"/elements/summary"');
-    expect(raw).toContain('"path":"/elements/items"');
-    expect(raw).not.toContain("First:");
+    const parsed = parseReplyText(["First:", first, "Second:", second, "End prose."].join("\n"));
 
     const store = createAppStore();
     try {
-      const { container } = renderParsed(
-        <ReplyContent
-          payload={undefined}
-          prose={parsed.text}
-          fallback={{ raw, reason: parsed.errors[0] }}
-        />,
-        store,
-      );
-      expect(container.querySelector(".replyFallback")).toBeTruthy();
-      expect(container.textContent).toContain("First:");
-      expect(container.textContent).toContain("End prose.");
-      await user.click(screen.getByRole("button", { name: "Show raw JSON" }));
-      expect(container.querySelector(".replyFallbackJson")?.textContent).toBe(raw);
+      const { container } = renderParsed(<ReplyBlocks blocks={parsed.blocks} />, store);
+      expect(container.querySelectorAll(".replyContent")).toHaveLength(2);
+      expect(container.querySelector(".replyFallback")).toBeNull();
+      expect(container.textContent).toMatch(/First:.*Trip overview.*Second:.*Groceries.*End prose\./);
     } finally {
       store.destroy();
     }
   });
 
+  it("keeps a good card and Markdown prose beside a broken one", () => {
+    const good = renderCardReply(cardFixture("card_basic").spec);
+    const parsed = parseReplyText(`**Bold intro**\n${good}\n\`\`\`spec\nnot-json\n\`\`\`\nTail.`);
+    const { container } = renderParsed(<ReplyBlocks blocks={parsed.blocks} />);
+    expect(container.querySelector("strong")?.textContent).toBe("Bold intro");
+    expect(container.querySelector(".replyContent")).toBeTruthy();
+    expect(screen.getByText("Couldn't draw this card.")).toBeTruthy();
+    expect(container.textContent).toContain("Tail.");
+  });
+
+  it("ignores stored blocks it does not understand", () => {
+    const { container } = renderParsed(
+      <ReplyBlocks
+        blocks={[
+          null,
+          { id: "b1", type: "html", html: "<b>x</b>" },
+          { id: "b2", type: "text", markdown: "Kept." },
+          { id: "b3", type: "ui", spec: { root: "a", elements: { a: { type: "Nope", props: {} } } } },
+        ]}
+      />,
+    );
+    expect(container.textContent).toContain("Kept.");
+    expect(container.textContent).not.toContain("<b>");
+    expect(screen.getByText("Couldn't draw this card.")).toBeTruthy();
+  });
+
+  it("renders legacy fallback prose as Markdown", () => {
+    const { container } = renderParsed(
+      <ReplyContent prose="**Bold** note" fallback={{ raw: "x", reason: "bad" }} />,
+    );
+    expect(container.querySelector("strong")?.textContent).toBe("Bold");
+    expect(container.textContent).not.toContain("**");
+  });
+
+  it("shows what a button sends only when it differs from its label", async () => {
+    const user = userEvent.setup();
+    const onReplyClick = vi.fn();
+    const press = (message: string) => ({ press: { action: "REPLY_ACTION", params: { message } } });
+    const button = (label: string, message: string) => ({
+      type: "ActionButton",
+      props: { label },
+      children: [],
+      on: press(message),
+    });
+    const spec = {
+      root: "card",
+      elements: {
+        card: { type: "Card", props: {}, children: ["same", "other"] },
+        same: button("Check in", "  check IN "),
+        other: button("See details", "Yes, delete everything"),
+      },
+    };
+    renderParsed(
+      <ReplyBlocks blocks={[{ id: "b1", type: "ui", spec }]} onReplyClick={onReplyClick} />,
+    );
+    expect(screen.getByRole("button", { name: "Check in" }).textContent).toBe("Check in");
+    const other = screen.getByRole("button", { name: /^See details/ });
+    expect(other.textContent).toBe("See detailsSends “Yes, delete everything”");
+    await user.click(other);
+    expect(onReplyClick).toHaveBeenCalledWith("b1", "other", "Yes, delete everything");
+  });
+
+  it("restores bullets on card lists", () => {
+    const css = readFileSync(resolve(__dirname, "../src/index.css"), "utf8");
+    expect(css).toMatch(/ul\.replyList \{[^}]*list-style: disc outside;/);
+    expect(css).toMatch(/\.replyList li \{[^}]*display: list-item;/);
+  });
+});
+
+describe("fallback shows the actual spec text, mid-stream", () => {
   it("shows the partial spec raw text for an unclosed mid-stream card", async () => {
     const user = userEvent.setup();
     const raw = [
