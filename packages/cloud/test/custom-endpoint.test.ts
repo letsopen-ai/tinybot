@@ -147,6 +147,81 @@ const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise
   return textResponse(scenario.chunks, model ?? "bot-model");
 }) as typeof fetch;
 
+/**
+ * An SSE reply that streams `chunks`, then stays open until `release()` so a
+ * test can inspect the run mid-generation. `finish` picks the final reason.
+ */
+function gatedResponse(chunks: readonly string[], signal: AbortSignal, finish = "stop") {
+  let released = false;
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      controller.enqueue(encoder.encode(sseChunk({ role: "assistant" })));
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(sseChunk({ content: chunk })));
+      }
+      const deadline = Date.now() + 8000;
+      while (!released && !signal.aborted && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      controller.enqueue(encoder.encode(sseChunk({}, finish)));
+      controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+      controller.close();
+    },
+  });
+  return {
+    response: new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } }),
+    release: () => {
+      released = true;
+    },
+  };
+}
+
+/** Serve each model call with the next gated reply. */
+function gatedFetch(replies: Array<{ chunks: string[]; finish?: string }>) {
+  const gates: Array<() => void> = [];
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(input, init);
+    if (request.method === "GET") return Response.json({ data: [{ id: "conn-model" }] });
+    const reply = replies[Math.min(gates.length, replies.length - 1)]!;
+    const gated = gatedResponse(reply.chunks, request.signal, reply.finish);
+    gates.push(gated.release);
+    return gated.response;
+  }) as typeof fetch;
+  return { fetchImpl, gates };
+}
+
+async function watchStream(setup: Setup): Promise<{ streamed: ApiEvent[]; close(): void }> {
+  const response = await setup.stub.fetch(
+    new Request("https://bot.test/api/bots/x/events", { headers: { upgrade: "websocket" } }),
+  );
+  const socket = response.webSocket!;
+  socket.accept();
+  const streamed: ApiEvent[] = [];
+  socket.addEventListener("message", (event) => {
+    streamed.push(JSON.parse(String(event.data)) as ApiEvent);
+  });
+  return { streamed, close: () => socket.close() };
+}
+
+type SpecEvent = Extract<ApiEvent, { type: "run.spec" }>;
+
+/** Apply run.spec events the way a client does. */
+function foldSpec(list: readonly ApiEvent[]): { text: string; done: boolean } | null {
+  let state: { text: string; done: boolean } | null = null;
+  for (const event of list) {
+    if (event.type !== "run.spec") continue;
+    const previous: string = state?.text ?? "";
+    state =
+      event.replace && !event.text && !event.done
+        ? null
+        : { text: event.replace ? event.text : previous + event.text, done: event.done === true };
+  }
+  return state;
+}
+
+const PARTIAL_SPEC = 'Intro.\n```spec\n{"op":"add","path":"/root","value":"card"}\n';
+const PARTIAL_LINES = '{"op":"add","path":"/root","value":"card"}\n';
+
 async function waitUntil(predicate: () => Promise<boolean>, timeoutMs = 10000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -365,6 +440,7 @@ describe("custom OpenAI-compatible connection", () => {
     ].join("\n");
     scenario = { kind: "text", chunks: [spec.slice(0, 20), spec.slice(20, 60), spec.slice(60)] };
     const s = await setupCustom("stream");
+    const logSpy = vi.spyOn(console, "log");
     const streamResponse = await s.stub.fetch(
       new Request("https://bot.test/api/bots/x/events", { headers: { upgrade: "websocket" } }),
     );
@@ -384,6 +460,18 @@ describe("custom OpenAI-compatible connection", () => {
     expect(deltaText).toContain("Done.");
     expect(deltaText).not.toContain('{"op":"add","path":"/root"');
     expect(deltaText).not.toMatch(/```spec\n/);
+    const specEvents = streamed.filter((event): event is SpecEvent => event.type === "run.spec");
+    expect(specEvents.length).toBeGreaterThan(0);
+    const preview = foldSpec(streamed);
+    expect(preview?.done).toBe(true);
+    expect(preview?.text).toBe(`${spec.split("\n").slice(2, 5).join("\n")}\n`);
+    const timing = logSpy.mock.calls
+      .map((call) => call[0] as Record<string, unknown>)
+      .find((entry) => entry?.event === "run_timing");
+    expect(timing).toMatchObject({ status: "done", model: "bot-model", provider: "custom_openai" });
+    expect(timing?.ttftMs).toEqual(expect.any(Number));
+    expect(timing?.generationMs).toEqual(expect.any(Number));
+    logSpy.mockRestore();
     socket.close();
     const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
     expect(history.messages.at(-1)?.text).toBe(
@@ -392,7 +480,9 @@ describe("custom OpenAI-compatible connection", () => {
     expect(history.messages.at(-1)?.rich).toBeDefined();
     expect(history.lastSeq).toBeGreaterThan(0);
     const stored = await events(s);
-    expect(stored.some((event) => event.type === "run.delta")).toBe(false);
+    expect(stored.some((event) => event.type === "run.delta" || event.type === "run.spec")).toBe(
+      false,
+    );
   });
 
   it("returns the original result for a duplicate clientId without a second run", async () => {
@@ -820,6 +910,61 @@ describe("custom OpenAI-compatible connection", () => {
     } finally {
       errorSpy.mockRestore();
     }
+  });
+
+  it("restores the spec preview from history while the block is still streaming", async () => {
+    const { fetchImpl, gates } = gatedFetch([{ chunks: [PARTIAL_SPEC, "``"] }]);
+    setModelFetchForTests(fetchImpl);
+    const s = await setupCustom("spec-reload");
+    expect((await send(s, "Draw a card")).accepted).toBe(true);
+    await waitUntil(async () => foldSpec(await events(s))?.text === PARTIAL_LINES);
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.activeRun?.streamText).toBe("Intro.");
+    expect(history.activeRun?.streamSpec).toEqual({ text: PARTIAL_LINES, done: false });
+    gates[0]!();
+    await waitUntil(async () => (await events(s)).some((event) => event.type === "run.finished"));
+  });
+
+  it("discards the failed attempt's spec preview on retry", async () => {
+    const second = '{"op":"add","path":"/root","value":"second"}\n';
+    const { fetchImpl, gates } = gatedFetch([
+      { chunks: [PARTIAL_SPEC], finish: "overloaded_error" },
+      { chunks: [`\`\`\`spec\n${second}`] },
+    ]);
+    setModelFetchForTests(fetchImpl);
+    const s = await setupCustom("spec-retry");
+    const stream = await watchStream(s);
+    expect((await send(s, "Draw a card")).accepted).toBe(true);
+    await waitUntil(async () => foldSpec(stream.streamed)?.text === PARTIAL_LINES);
+    gates[0]!();
+    await waitUntil(async () => foldSpec(stream.streamed)?.text === second);
+    expect(
+      stream.streamed.some((event) => event.type === "run.spec" && event.replace && !event.text),
+    ).toBe(true);
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.activeRun?.streamSpec).toEqual({ text: second, done: false });
+    gates[1]!();
+    await waitUntil(async () => stream.streamed.some((event) => event.type === "run.finished"));
+    stream.close();
+  });
+
+  it("drops the spec preview when stopped mid-fence", async () => {
+    const { fetchImpl, gates } = gatedFetch([{ chunks: [PARTIAL_SPEC] }]);
+    setModelFetchForTests(fetchImpl);
+    const s = await setupCustom("spec-stop");
+    expect((await send(s, "Draw a card")).accepted).toBe(true);
+    await waitUntil(async () => foldSpec(await events(s))?.text === PARTIAL_LINES);
+    await s.stub.stop(s.botId, s.sessionId);
+    gates[0]!();
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "stopped"),
+    );
+    expect(
+      (await events(s)).some((event) => event.type === "run.spec" || event.type === "run.delta"),
+    ).toBe(false);
+    const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
+    expect(history.activeRun).toBeNull();
+    expect(history.messages.filter((message) => message.role === "assistant")).toHaveLength(0);
   });
 
   it("shows a fallback when a spec-only reply fails to render", async () => {

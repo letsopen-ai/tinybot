@@ -15,6 +15,7 @@ import { getActiveBot, getActiveSession, getPinnedMachine, memoryById } from "@/
 import { ActivityPanel } from "./ActivityPanel";
 import { Markdown } from "./Markdown";
 import { ReplyContent } from "./ReplyContent";
+import { SpecPreview } from "./SpecPreview";
 import { BotActor } from "./BotActor";
 import { StateMascot } from "./BotBits";
 import { Icon } from "./Icon";
@@ -202,6 +203,7 @@ export function Thread() {
   const lastSessionRef = useRef<string | null>(null);
   const lastMessageCountRef = useRef(0);
   const lastStreamTextRef = useRef<string | undefined>(undefined);
+  const lastStreamSpecRef = useRef<string | undefined>(undefined);
   const lastPendingApprovalRef = useRef<string | null>(null);
   const lastFocusApprovalRef = useRef<string | null>(null);
   const pendingApprovalId =
@@ -228,6 +230,7 @@ export function Thread() {
       followRef.current = true;
       lastMessageCountRef.current = session.messages.length;
       lastStreamTextRef.current = session.streamText;
+      lastStreamSpecRef.current = session.streamSpec?.text;
       lastPendingApprovalRef.current = pendingApprovalId;
       // Opening a session that waits for the owner lands on the approval, so
       // the card is never left above the activity panel or off screen.
@@ -239,10 +242,13 @@ export function Thread() {
     const countIncreased = session.messages.length > lastMessageCountRef.current;
     const lastMessage = session.messages.at(-1);
     const sentByUser = countIncreased && lastMessage?.role === "user";
-    const streamChanged = session.streamText !== lastStreamTextRef.current;
+    const streamChanged =
+      session.streamText !== lastStreamTextRef.current ||
+      session.streamSpec?.text !== lastStreamSpecRef.current;
     const pendingChanged = pendingApprovalId !== lastPendingApprovalRef.current;
     lastMessageCountRef.current = session.messages.length;
     lastStreamTextRef.current = session.streamText;
+    lastStreamSpecRef.current = session.streamSpec?.text;
     lastPendingApprovalRef.current = pendingApprovalId;
     if (sentByUser || (pendingChanged && pendingApprovalId)) followRef.current = true;
     if (
@@ -261,7 +267,14 @@ export function Thread() {
       }
       element.scrollTop = element.scrollHeight;
     }
-  }, [session.id, session.messages, session.streamText, session.loaded, pendingApprovalId]);
+  }, [
+    session.id,
+    session.messages,
+    session.streamText,
+    session.streamSpec,
+    session.loaded,
+    pendingApprovalId,
+  ]);
 
   const handleThreadScroll = () => {
     const element = threadRef.current;
@@ -344,6 +357,7 @@ export function Thread() {
     (session.approvals?.length ?? 0) === 0 &&
     (session.liveImages?.length ?? 0) === 0 &&
     !session.streamText &&
+    !session.streamSpec &&
     !session.sending &&
     session.loaded !== false &&
     !run &&
@@ -397,17 +411,24 @@ export function Thread() {
         );
       })}
 
-      {session.streamText || session.liveImages?.length ? (
+      {session.streamText || session.streamSpec || session.liveImages?.length ? (
         <div className="entry streamingEntry" aria-live="polite">
           <div
-            className={`bubble streamingBubble${session.streamText ? " withText" : ""}${
-              session.liveImages?.length && !session.streamText ? " imageOnlyBubble" : ""
+            className={`bubble streamingBubble${
+              session.streamText && !session.streamSpec ? " withText" : ""
+            }${
+              session.liveImages?.length && !session.streamText && !session.streamSpec
+                ? " imageOnlyBubble"
+                : ""
             }`}
           >
             {session.liveImages?.length ? (
               <ImageGallery botId={bot.id} images={session.liveImages} />
             ) : null}
             {session.streamText ? <Markdown text={session.streamText} /> : null}
+            {session.streamSpec ? (
+              <SpecPreview key={session.streamRunId} {...session.streamSpec} />
+            ) : null}
           </div>
         </div>
       ) : null}

@@ -169,6 +169,8 @@ export interface Session {
   approvals?: ApiApproval[];
   liveImages?: Array<ApiImage & { runId: string }>;
   streamText?: string;
+  /** Raw ```spec block of the reply still being written. */
+  streamSpec?: { text: string; done: boolean };
   streamRunId?: string;
   /** The run owned by this chat. Other chats of the same bot keep their own. */
   run?: TaskRun | null;

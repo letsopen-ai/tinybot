@@ -752,6 +752,51 @@ function partialSpecFenceStart(text: string): number | null {
   return lineStart;
 }
 
+export interface StreamingSpec {
+  /** Raw inner text of the spec fence(s), untrimmed, capped. */
+  text: string;
+  /** True once every fence opened so far has closed. */
+  done: boolean;
+}
+
+/** Upper bound on the live spec preview. The final parser has its own limits. */
+export const MAX_STREAM_SPEC_CHARS = 64_000;
+
+/**
+ * Raw ```spec fence text for a reply that is still streaming, or null when no
+ * fence has opened. As reply text grows, the returned text only grows: an
+ * unfinished line that could still become the closing fence is held back.
+ * Multiple fences are joined with a newline.
+ */
+export function extractStreamingSpec(text: string): StreamingSpec | null {
+  const blocks: string[] = [];
+  let done = true;
+  let active: (OpeningFence & { inner: string }) | null = null;
+  for (const line of lineSlices(text)) {
+    const complete = text[line.end - 1] === "\n";
+    if (active) {
+      if (closesFence(line.content, active)) {
+        if (active.spec) {
+          blocks.push(active.inner);
+          done = true;
+        }
+        active = null;
+      } else if (active.spec && (complete || !/^[ \t]*`*$/.test(line.content))) {
+        active.inner += stripOpeningIndent(line.content, active.indent) + (complete ? "\n" : "");
+      }
+      continue;
+    }
+    const open = openingFence(line.content);
+    // An opening line without its newline could still turn into another tag.
+    if (!open || !complete) continue;
+    active = { ...open, inner: "" };
+    if (open.spec) done = false;
+  }
+  if (active?.spec) blocks.push(active.inner);
+  if (blocks.length === 0) return null;
+  return { text: blocks.join("\n").slice(0, MAX_STREAM_SPEC_CHARS), done };
+}
+
 /**
  * Remove real ```spec fences from model reply text, leaving ordinary prose
  * (including other code fences and inline backticks) untouched. With

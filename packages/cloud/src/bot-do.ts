@@ -35,7 +35,12 @@ import type {
   ApiUsagePrices,
   Origin,
 } from "@tinybots/protocol";
-import { INTERACTIVE_FALLBACK_TEXT, stripSpecFences } from "@tinybots/protocol";
+import {
+  extractStreamingSpec,
+  INTERACTIVE_FALLBACK_TEXT,
+  stripSpecFences,
+  type StreamingSpec,
+} from "@tinybots/protocol";
 import type { Env } from "./env";
 import { getHub } from "./auth/session";
 import {
@@ -439,6 +444,33 @@ function visibleStreamText(text: string): string {
   return stripSpecFences(text, { holdPartialFence: true });
 }
 
+type StreamType = "run.delta" | "run.spec";
+
+interface DeltaBuffer {
+  type: StreamType;
+  runId: string;
+  sessionId: string;
+  text: string;
+  done?: boolean;
+}
+
+interface RunTiming {
+  firstOutputAt?: number;
+  lastOutputAt?: number;
+  outputChars: number;
+  specOpenedAt?: number;
+  specClosedAt?: number;
+}
+
+/** Size of the in-flight assistant message, counting every block the model writes. */
+function liveOutputChars(live: unknown): number {
+  const generation = live && typeof live === "object" ? own(live, "generation") : null;
+  const message = generation && typeof generation === "object" ? own(generation, "message") : null;
+  const content = message && typeof message === "object" ? own(message, "content") : null;
+  if (!Array.isArray(content) || content.length === 0) return 0;
+  return JSON.stringify(content).length;
+}
+
 function defaultMaxTurns(origin: string, bot: Pick<BotRecord, "routineCaps">): number {
   if (origin === "routine" && bot.routineCaps !== false) return DEFAULT_ROUTINE_MAX_TURNS;
   return DEFAULT_CHAT_MAX_TURNS;
@@ -496,7 +528,10 @@ export class BotDO extends DurableObject<Env> {
   readonly #ceilingTimers = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #ceilingChecks = new Map<string, Promise<void>>();
   readonly #ceilingRerun = new Set<string>();
-  readonly #deltaBuffers = new Map<string, { sessionId: string; text: string }>();
+  /** Unflushed run.delta / run.spec text, keyed by `${type}:${runId}`. */
+  readonly #deltaBuffers = new Map<string, DeltaBuffer>();
+  /** Timing of each tracked run's model output, for the run_timing log. */
+  readonly #runTimings = new Map<string, RunTiming>();
   readonly #deltaTimers = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #recoveryBlockedReasons = new Map<string, string>();
   #sendLock: Promise<void> = Promise.resolve();
@@ -4495,12 +4530,8 @@ export class BotDO extends DurableObject<Env> {
       clearTimeout(ceilingTimer);
       this.#ceilingTimers.delete(runId);
     }
-    const deltaTimer = this.#deltaTimers.get(runId);
-    if (deltaTimer !== undefined) {
-      clearTimeout(deltaTimer);
-      this.#deltaTimers.delete(runId);
-    }
-    this.#deltaBuffers.delete(runId);
+    this.#dropBuffered(runId);
+    this.#runTimings.delete(runId);
     this.#runTokens.delete(runId);
     this.#runFailures.delete(runId);
     this.#providerErrors.delete(runId);
@@ -4525,7 +4556,14 @@ export class BotDO extends DurableObject<Env> {
       let watch: Awaited<ReturnType<PiSession["watch"]>> | undefined;
       // After recovery, continue from the deltas already stored so a restart
       // does not repeat text that was streamed before eviction.
-      let emitted = this.#deltaTextForRun(run.id);
+      let emitted = this.#storedStream("run.delta", run.id)?.text ?? "";
+      let emittedSpec = this.#storedStream("run.spec", run.id);
+      const timing: RunTiming = { outputChars: 0 };
+      this.#runTimings.set(run.id, timing);
+      const syncSpec = (next: StreamingSpec | null) => {
+        this.#emitSpec(run.id, run.session_id, emittedSpec, next);
+        emittedSpec = next;
+      };
       try {
         watch = await piSession.watch({ min: 20, max: 50 }, BACKGROUND_CONTEXT);
         watch.start(async (call) => {
@@ -4559,6 +4597,7 @@ export class BotDO extends DurableObject<Env> {
               // attempt replaces the streamed answer from the start.
               emitted = "";
               this.#replaceRunDelta(run.id, run.session_id, "");
+              syncSpec(null);
             }
           }
           this.#scheduleCeilingCheck(run.id);
@@ -4567,6 +4606,16 @@ export class BotDO extends DurableObject<Env> {
             completed,
             retryingNow ? "" : liveAssistantText(live),
           );
+          const spec = extractStreamingSpec(combined);
+          const outputChars = liveOutputChars(live);
+          if (outputChars !== timing.outputChars || (completed && !timing.firstOutputAt)) {
+            const at = this.#now();
+            timing.outputChars = outputChars;
+            timing.firstOutputAt ??= at;
+            timing.lastOutputAt = at;
+          }
+          if (spec) timing.specOpenedAt ??= this.#now();
+          if (spec?.done) timing.specClosedAt ??= this.#now();
           const visible = visibleStreamText(combined);
           if (visible !== emitted) {
             if (visible.startsWith(emitted)) {
@@ -4578,6 +4627,7 @@ export class BotDO extends DurableObject<Env> {
               this.#replaceRunDelta(run.id, run.session_id, visible);
             }
           }
+          syncSpec(spec);
         });
         const result = await piSession.wait(run.id);
         this.#flushDelta(run.id);
@@ -4601,6 +4651,7 @@ export class BotDO extends DurableObject<Env> {
               finishedAt,
               run.id,
             );
+            this.#deleteRunDeltas(run.id);
             this.#setRunOutcome(run.id, { status: "failed", text: reason });
             this.#appendEvent("run.finished", {
               sessionId: run.session_id,
@@ -4616,6 +4667,7 @@ export class BotDO extends DurableObject<Env> {
                 finishedAt,
               );
             }
+            this.#logRunTiming(run.id, "failed", finishedAt);
             await this.#reportRoutineOutcome(run, "failed", reason);
             await this.#notifyOutcomeForRun(run, "failed", reason);
           }
@@ -4643,11 +4695,23 @@ export class BotDO extends DurableObject<Env> {
   }
 
   #queueDelta(runId: string, sessionId: string, text: string): void {
-    const existing = this.#deltaBuffers.get(runId);
-    if (existing) existing.text += text;
-    else this.#deltaBuffers.set(runId, { sessionId, text });
-    const combined = this.#deltaBuffers.get(runId)?.text.length ?? 0;
-    if (combined >= 80) {
+    this.#queueStream("run.delta", runId, sessionId, text);
+  }
+
+  /** Batch stream text: flush at 80 characters or after 80 ms. */
+  #queueStream(
+    type: StreamType,
+    runId: string,
+    sessionId: string,
+    text: string,
+    done?: boolean,
+  ): void {
+    const key = `${type}:${runId}`;
+    const buffer = this.#deltaBuffers.get(key) ?? { type, runId, sessionId, text: "" };
+    buffer.text += text;
+    if (done !== undefined) buffer.done = done;
+    this.#deltaBuffers.set(key, buffer);
+    if (buffer.text.length >= 80) {
       this.#flushDelta(runId);
       return;
     }
@@ -4663,66 +4727,158 @@ export class BotDO extends DurableObject<Env> {
   }
 
   #replaceRunDelta(runId: string, sessionId: string, text: string): void {
-    const timer = this.#deltaTimers.get(runId);
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      this.#deltaTimers.delete(runId);
-    }
-    this.#deltaBuffers.delete(runId);
-    this.#deleteRunDeltas(runId);
-    this.#appendEvent("run.delta", {
+    this.#replaceStream("run.delta", runId, sessionId, text);
+  }
+
+  #replaceStream(
+    type: StreamType,
+    runId: string,
+    sessionId: string,
+    text: string,
+    done?: boolean,
+  ): void {
+    this.#deltaBuffers.delete(`${type}:${runId}`);
+    this.#deleteRunStream(type, runId);
+    this.#appendEvent(type, {
       sessionId,
       runId,
       text,
       replace: true,
+      ...(done ? { done } : {}),
     });
   }
 
-  #flushDelta(runId: string): void {
+  /** Publish the change from the last emitted spec preview to the next one. */
+  #emitSpec(
+    runId: string,
+    sessionId: string,
+    previous: StreamingSpec | null,
+    next: StreamingSpec | null,
+  ): void {
+    if (!next) {
+      if (previous) this.#replaceStream("run.spec", runId, sessionId, "");
+      return;
+    }
+    const open = (text: string) => {
+      this.#appendEvent("run.spec", { sessionId, runId, text, ...(next.done ? { done: true } : {}) });
+    };
+    if (!previous) {
+      // Announce the block at once, even before it has any content.
+      open(next.text);
+    } else if (!next.text.startsWith(previous.text)) {
+      this.#replaceStream("run.spec", runId, sessionId, next.text, next.done);
+      // An empty replacement means "removed", so reopen the preview.
+      if (!next.text && !next.done) open("");
+    } else if (next.done !== previous.done) {
+      this.#flushDelta(runId);
+      open(next.text.slice(previous.text.length));
+    } else if (next.text.length > previous.text.length) {
+      this.#queueStream("run.spec", runId, sessionId, next.text.slice(previous.text.length), next.done);
+    }
+  }
+
+  #dropBuffered(runId: string): void {
     const timer = this.#deltaTimers.get(runId);
     if (timer !== undefined) {
       clearTimeout(timer);
       this.#deltaTimers.delete(runId);
     }
-    const buffered = this.#deltaBuffers.get(runId);
-    if (!buffered || buffered.text.length === 0) return;
-    this.#deltaBuffers.delete(runId);
-    this.#appendEvent("run.delta", {
-      sessionId: buffered.sessionId,
-      runId,
-      text: buffered.text,
-    });
+    this.#deltaBuffers.delete(`run.delta:${runId}`);
+    this.#deltaBuffers.delete(`run.spec:${runId}`);
+  }
+
+  /** Flush the run's buffered prose first, then its spec text. */
+  #flushDelta(runId: string): void {
+    const buffers = [
+      this.#deltaBuffers.get(`run.delta:${runId}`),
+      this.#deltaBuffers.get(`run.spec:${runId}`),
+    ];
+    this.#dropBuffered(runId);
+    for (const buffer of buffers) {
+      if (!buffer || buffer.text.length === 0) continue;
+      this.#appendEvent(buffer.type, {
+        sessionId: buffer.sessionId,
+        runId,
+        text: buffer.text,
+        ...(buffer.done ? { done: true } : {}),
+      });
+    }
   }
 
   #flushAllDeltas(): void {
-    for (const runId of [...this.#deltaBuffers.keys()]) {
+    for (const { runId } of [...this.#deltaBuffers.values()]) {
       this.#flushDelta(runId);
     }
   }
 
-  #deleteRunDeltas(runId: string): void {
+  #deleteRunStream(type: StreamType, runId: string): void {
     this.ctx.storage.sql.exec(
-      "DELETE FROM bot_events WHERE event_type = 'run.delta' AND run_id = ?",
+      "DELETE FROM bot_events WHERE event_type = ? AND run_id = ?",
+      type,
       runId,
     );
   }
 
-  #deltaTextForRun(runId: string): string {
+  /** Remove every stored live-stream row (prose and spec preview) of a run. */
+  #deleteRunDeltas(runId: string): void {
+    this.#deleteRunStream("run.delta", runId);
+    this.#deleteRunStream("run.spec", runId);
+  }
+
+  /** Rebuild what clients have been sent for one stream, or null if nothing. */
+  #storedStream(type: StreamType, runId: string): StreamingSpec | null {
+    let exists = false;
     let text = "";
+    let done = false;
     for (const row of this.ctx.storage.sql
       .exec<{ data_json: string }>(
-        "SELECT data_json FROM bot_events WHERE event_type = 'run.delta' AND run_id = ? ORDER BY seq ASC",
+        "SELECT data_json FROM bot_events WHERE event_type = ? AND run_id = ? ORDER BY seq ASC",
+        type,
         runId,
       )
       .toArray()) {
       try {
-        const data = JSON.parse(row.data_json) as { text?: unknown };
-        if (typeof data.text === "string") text += data.text;
+        const data = JSON.parse(row.data_json) as {
+          text?: unknown;
+          replace?: unknown;
+          done?: unknown;
+        };
+        if (typeof data.text !== "string") continue;
+        done = data.done === true;
+        exists = !(data.replace === true && !data.text && !done);
+        text = exists ? text + data.text : "";
       } catch {
-        // Ignore a corrupt historical delta row.
+        // Ignore a corrupt historical stream row.
       }
     }
-    return text;
+    return exists ? { text, done } : null;
+  }
+
+  /** One structured line per finished run, to diagnose slow replies. */
+  #logRunTiming(runId: string, status: string, finishedAt: number): void {
+    const run = this.#runRow(runId);
+    if (!run) return;
+    const timing = this.#runTimings.get(runId);
+    const usage = parseUsageSnapshot(run.usage_record_json);
+    const since = (from?: number, to?: number) =>
+      from !== undefined && to !== undefined ? Math.max(0, to - from) : null;
+    console.log({
+      event: "run_timing",
+      botId: safeProviderIdentifier(run.bot_id),
+      runId: safeProviderIdentifier(run.id),
+      sessionId: safeProviderIdentifier(run.session_id),
+      status,
+      provider: safeProviderIdentifier(run.connection_kind),
+      model: safeProviderIdentifier(run.model_id),
+      // Null after an eviction: timings are only held in memory.
+      ttftMs: since(run.started_at, timing?.firstOutputAt),
+      generationMs: since(timing?.firstOutputAt, timing?.lastOutputAt),
+      specMs: since(timing?.specOpenedAt, timing?.specClosedAt),
+      totalMs: since(run.started_at, finishedAt),
+      inputTokens: usage?.inputTokens ?? null,
+      outputTokens: usage?.outputTokens ?? null,
+      cachedTokens: usage?.cachedTokens ?? null,
+    });
   }
 
   #lastSeq(): number {
@@ -4739,23 +4895,6 @@ export class BotDO extends DurableObject<Env> {
       JSON.stringify(outcome),
       runId,
     );
-  }
-
-  #hasRunDelta(runId: string): boolean {
-    for (const row of this.ctx.storage.sql
-      .exec<{ data_json: string }>(
-        "SELECT data_json FROM bot_events WHERE event_type = 'run.delta' AND run_id = ? ORDER BY seq ASC",
-        runId,
-      )
-      .toArray()) {
-      try {
-        const data = JSON.parse(row.data_json) as { text?: unknown };
-        if (typeof data.text === "string" && data.text.length > 0) return true;
-      } catch {
-        // Ignore a corrupt delta row.
-      }
-    }
-    return false;
   }
 
   async #finalizeRun(
@@ -4809,6 +4948,7 @@ export class BotDO extends DurableObject<Env> {
 
     const before = parseUsageTotals(run.usage_before_json);
     await this.#captureUsage(run, before, finishedAt);
+    this.#logRunTiming(runId, status, finishedAt);
 
     if (status === "done") {
       try {
@@ -4824,7 +4964,7 @@ export class BotDO extends DurableObject<Env> {
         ) {
           validated.text = INTERACTIVE_FALLBACK_TEXT;
         }
-        if (validated.text.length > 0 && !this.#hasRunDelta(runId)) {
+        if (validated.text.length > 0 && !this.#storedStream("run.delta", runId)?.text) {
           this.#appendEvent("run.delta", {
             sessionId: run.session_id,
             runId,
@@ -5018,8 +5158,13 @@ export class BotDO extends DurableObject<Env> {
     const activeRun = activeRow
       ? (() => {
           const run = this.#runRecord(activeRow);
-          const streamText = this.#deltaTextForRun(activeRow.id);
-          return streamText.length > 0 ? { ...run, streamText } : run;
+          const streamText = this.#storedStream("run.delta", activeRow.id)?.text;
+          const streamSpec = this.#storedStream("run.spec", activeRow.id);
+          return {
+            ...run,
+            ...(streamText ? { streamText } : {}),
+            ...(streamSpec ? { streamSpec } : {}),
+          };
         })()
       : null;
     const approvals = await this.#hub()

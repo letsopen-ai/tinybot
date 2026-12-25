@@ -2620,6 +2620,70 @@ body {
   opacity: 0.55;
   margin-left: 2px;
 }
+.specPreview {
+  min-width: 0;
+  border: 1px solid var(--chat-bot-rule);
+  border-radius: 12px;
+  background: var(--chat-bot-code-block-surface);
+  color: var(--chat-bot-text);
+  padding: 8px 10px;
+  font-size: 12px;
+}
+.markdown + .specPreview,
+.botImageGallery + .specPreview {
+  margin-top: 8px;
+}
+.specPreviewToggle {
+  appearance: none;
+  border: none;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  font: inherit;
+  font-weight: 650;
+  color: var(--chat-bot-text);
+  text-align: left;
+}
+.specPreviewDot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--chat-bot-text);
+  animation: statusDotBlink 1.2s ease-in-out infinite;
+}
+.specPreviewDot.done {
+  animation: none;
+}
+.specPreviewCount,
+.specPreviewHint {
+  color: var(--chat-bot-muted);
+  font-weight: 500;
+}
+.specPreviewHint {
+  margin-left: auto;
+  padding-left: 8px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.specPreviewJson {
+  margin: 8px 0 0;
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+  line-height: 1.45;
+}
+@media (prefers-reduced-motion: reduce) {
+  .specPreviewDot {
+    animation: none;
+  }
+}
 .markdown {
   display: flex;
   flex-direction: column;
