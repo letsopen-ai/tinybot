@@ -16,12 +16,50 @@ It lists the required production dependency graph for `packages/web` in `pnpm-lo
 - `@internationalized/string 3.2.10` — `Apache-2.0`
 - `@json-render/core 0.24.0` — `Apache-2.0`
 - `@json-render/react 0.24.0` — `Apache-2.0`
+- `@mermaid-js/core 13.0.0` — `MIT`
+- `@mermaid-js/diagram-agentflow 13.0.0` — `MIT`
+- `@mermaid-js/diagram-architecture 13.0.0` — `MIT`
+- `@mermaid-js/diagram-block 13.0.0` — `MIT`
+- `@mermaid-js/diagram-c4 13.0.0` — `MIT`
+- `@mermaid-js/diagram-class 13.0.0` — `MIT`
+- `@mermaid-js/diagram-cynefin 13.0.0` — `MIT`
+- `@mermaid-js/diagram-er 13.0.0` — `MIT`
+- `@mermaid-js/diagram-eventmodeling 13.0.0` — `MIT`
+- `@mermaid-js/diagram-flowchart 13.0.0` — `MIT`
+- `@mermaid-js/diagram-gantt 13.0.0` — `MIT`
+- `@mermaid-js/diagram-gitgraph 13.0.0` — `MIT`
+- `@mermaid-js/diagram-info 13.0.0` — `MIT`
+- `@mermaid-js/diagram-ishikawa 13.0.0` — `MIT`
+- `@mermaid-js/diagram-journey 13.0.0` — `MIT`
+- `@mermaid-js/diagram-json 13.0.0` — `MIT`
+- `@mermaid-js/diagram-kanban 13.0.0` — `MIT`
+- `@mermaid-js/diagram-mindmap 13.0.0` — `MIT`
+- `@mermaid-js/diagram-packet 13.0.0` — `MIT`
+- `@mermaid-js/diagram-pie 13.0.0` — `MIT`
+- `@mermaid-js/diagram-quadrant 13.0.0` — `MIT`
+- `@mermaid-js/diagram-radar 13.0.0` — `MIT`
+- `@mermaid-js/diagram-railroad 13.0.0` — `MIT`
+- `@mermaid-js/diagram-requirement 13.0.0` — `MIT`
+- `@mermaid-js/diagram-sankey 13.0.0` — `MIT`
+- `@mermaid-js/diagram-sequence 13.0.0` — `MIT`
+- `@mermaid-js/diagram-state 13.0.0` — `MIT`
+- `@mermaid-js/diagram-timeline 13.0.0` — `MIT`
+- `@mermaid-js/diagram-treemap 13.0.0` — `MIT`
+- `@mermaid-js/diagram-treeview 13.0.0` — `MIT`
+- `@mermaid-js/diagram-usecase 13.0.0` — `MIT`
+- `@mermaid-js/diagram-venn 13.0.0` — `MIT`
+- `@mermaid-js/diagram-wardley 13.0.0` — `MIT`
+- `@mermaid-js/diagram-xychart 13.0.0` — `MIT`
+- `@mermaid-js/diagram-zenuml 13.0.0` — `MIT`
+- `@mermaid-js/mermaid-base 13.0.0` — `MIT`
+- `@mermaid-js/shared 13.0.0` — `MIT`
 - `@react-types/shared 3.37.1` — `Apache-2.0`
 - `@simplewebauthn/browser 14.2.0` — `MIT`
 - `@swc/helpers 0.5.24` — `Apache-2.0`
 - `aria-hidden 1.2.6` — `MIT`
 - `client-only 0.0.1` — `MIT`
 - `clsx 2.1.1` — `MIT`
+- `mermaid 13.0.0` — `MIT`
 - `react 19.3.1` — `MIT`
 - `react-aria 3.54.0` — `Apache-2.0`
 - `react-aria-components 1.23.0` — `Apache-2.0`
@@ -478,6 +516,72 @@ limitations under the License.
 ### License text 3
 
 Used by:
+- `@mermaid-js/core 13.0.0`
+- `@mermaid-js/diagram-agentflow 13.0.0`
+- `@mermaid-js/diagram-architecture 13.0.0`
+- `@mermaid-js/diagram-block 13.0.0`
+- `@mermaid-js/diagram-c4 13.0.0`
+- `@mermaid-js/diagram-class 13.0.0`
+- `@mermaid-js/diagram-cynefin 13.0.0`
+- `@mermaid-js/diagram-er 13.0.0`
+- `@mermaid-js/diagram-eventmodeling 13.0.0`
+- `@mermaid-js/diagram-flowchart 13.0.0`
+- `@mermaid-js/diagram-gantt 13.0.0`
+- `@mermaid-js/diagram-gitgraph 13.0.0`
+- `@mermaid-js/diagram-info 13.0.0`
+- `@mermaid-js/diagram-ishikawa 13.0.0`
+- `@mermaid-js/diagram-journey 13.0.0`
+- `@mermaid-js/diagram-json 13.0.0`
+- `@mermaid-js/diagram-kanban 13.0.0`
+- `@mermaid-js/diagram-mindmap 13.0.0`
+- `@mermaid-js/diagram-packet 13.0.0`
+- `@mermaid-js/diagram-pie 13.0.0`
+- `@mermaid-js/diagram-quadrant 13.0.0`
+- `@mermaid-js/diagram-radar 13.0.0`
+- `@mermaid-js/diagram-railroad 13.0.0`
+- `@mermaid-js/diagram-requirement 13.0.0`
+- `@mermaid-js/diagram-sankey 13.0.0`
+- `@mermaid-js/diagram-sequence 13.0.0`
+- `@mermaid-js/diagram-state 13.0.0`
+- `@mermaid-js/diagram-timeline 13.0.0`
+- `@mermaid-js/diagram-treemap 13.0.0`
+- `@mermaid-js/diagram-treeview 13.0.0`
+- `@mermaid-js/diagram-usecase 13.0.0`
+- `@mermaid-js/diagram-venn 13.0.0`
+- `@mermaid-js/diagram-wardley 13.0.0`
+- `@mermaid-js/diagram-xychart 13.0.0`
+- `@mermaid-js/diagram-zenuml 13.0.0`
+- `@mermaid-js/mermaid-base 13.0.0`
+- `@mermaid-js/shared 13.0.0`
+- `mermaid 13.0.0`
+
+```text
+The MIT License (MIT)
+
+Copyright (c) 2014 - 2026 Knut Sveidqvist
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### License text 4
+
+Used by:
 - `@simplewebauthn/browser 14.2.0`
 
 ```text
@@ -501,7 +605,7 @@ OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License text 4
+### License text 5
 
 Used by:
 - `@swc/helpers 0.5.24`
@@ -710,7 +814,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### License text 5
+### License text 6
 
 Used by:
 - `aria-hidden 1.2.6`
@@ -739,7 +843,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 6
+### License text 7
 
 Used by:
 - `client-only 0.0.1`
@@ -768,7 +872,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 7
+### License text 8
 
 Used by:
 - `clsx 2.1.1`
@@ -785,7 +889,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License text 8
+### License text 9
 
 Used by:
 - `react 19.3.1`
@@ -817,7 +921,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 9
+### License text 10
 
 Used by:
 - `tailwind-merge 3.7.3`
@@ -846,7 +950,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 10
+### License text 11
 
 Used by:
 - `tslib 2.9.1`
@@ -866,7 +970,7 @@ OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### License text 11
+### License text 12
 
 Used by:
 - `zod 4.6.7`
@@ -895,7 +999,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License text 12
+### License text 13
 
 Used by:
 - Plus Jakarta Sans font

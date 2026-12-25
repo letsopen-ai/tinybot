@@ -1,0 +1,185 @@
+/* Sandboxed artifacts in bot replies. Solid blocks only: an accent header that
+ * says who made it, then the app's paper/ink tokens in both schemes. */
+.bubble:has(.artifactViewer) {
+  width: min(100%, 720px);
+  max-width: 100%;
+  white-space: normal;
+}
+.replyBlocks > * + .artifactViewer,
+.replyBlocks > .artifactViewer + * {
+  margin-top: 12px;
+}
+.artifactViewer {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--paper);
+  color: var(--ink);
+}
+.artifactHeader {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.artifactHeading {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.artifactMaker {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.artifactTitle {
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.artifactBadge {
+  flex: none;
+  padding: 3px 10px;
+  border-radius: 100px;
+  background: var(--on-accent);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 750;
+}
+.artifactStage {
+  min-height: 0;
+  background: var(--paper);
+}
+.artifactFrame {
+  display: block;
+  width: 100%;
+  border: 0;
+}
+.artifactStart {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 168px;
+  padding: 24px 18px;
+  background: var(--frost);
+  text-align: center;
+}
+.artifactStart p {
+  margin: 0;
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.artifactRun {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 24px;
+  border: 0;
+  border-radius: 100px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 750;
+  cursor: pointer;
+}
+.artifactNote {
+  margin: 0;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.artifactSource {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  padding: 12px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--frost);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.artifactTools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px;
+  border-top: 1px solid var(--line);
+}
+.artifactTool {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 100px;
+  background: var(--frost);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.artifactRun:focus-visible,
+.artifactTool:focus-visible,
+.artifactSource:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.replyBlocks > .artifactViewer.full {
+  margin: 0;
+}
+.artifactViewer.full {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+  border: 0;
+  border-radius: 0;
+}
+.artifactViewer.full .artifactStage {
+  display: flex;
+  flex: 1;
+}
+.artifactViewer.full .artifactFrame,
+.artifactViewer.full .artifactStart {
+  flex: 1;
+  height: 100%;
+}
+.artifactViewer.full .artifactSource {
+  max-height: 40%;
+}
+@media (max-width: 800px) {
+  .bubble:has(.artifactViewer) {
+    padding: 11px;
+  }
+  .artifactTool {
+    min-height: 40px;
+  }
+}

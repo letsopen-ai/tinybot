@@ -1,0 +1,75 @@
+<div id="holder"></div>
+<script>
+(async () => {
+  const canary = "__CANARY__";
+  const results = {};
+  const attempt = async (name, run) => {
+    const quiet = new Promise((resolve) => setTimeout(resolve, 1500, "nothing"));
+    try { results[name] = String(await Promise.race([run(), quiet])); } catch (error) { results[name] = "threw " + (error && error.name); }
+  };
+  const settle = (element, attribute, value) => new Promise((resolve) => {
+    element.onload = () => resolve("loaded");
+    element.onerror = () => resolve("error");
+    element[attribute] = value;
+    document.getElementById("holder").append(element);
+    setTimeout(() => resolve("nothing"), 700);
+  });
+  const make = (tag, props) => Object.assign(document.createElement(tag), props || {});
+  await Promise.all([
+    attempt("origin", () => self.origin),
+    attempt("parentDocument", () => window.parent.document.title),
+    attempt("parentStore", () => window.parent.__artifacts.draft()),
+    attempt("cookie", () => document.cookie),
+    attempt("localStorage", () => localStorage.length),
+    attempt("indexedDB", () => new Promise((resolve, reject) => {
+      const request = indexedDB.open("x");
+      request.onsuccess = () => resolve("opened");
+      request.onerror = () => reject(request.error);
+    })),
+    attempt("fetch", () => fetch(canary + "/fetch", { mode: "no-cors" }).then(() => "sent")),
+    attempt("appApi", () => fetch("/api/bots/bot_harness/artifacts/probe/source").then((r) => r.status)),
+    attempt("xhr", () => new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.onload = () => resolve("sent"); xhr.onerror = () => resolve("error");
+      xhr.open("GET", canary + "/xhr"); xhr.send();
+    })),
+    attempt("beacon", () => navigator.sendBeacon(canary + "/beacon", "x")),
+    attempt("webSocket", () => new Promise((resolve) => {
+      const socket = new WebSocket(canary.replace("http", "ws") + "/ws");
+      socket.onopen = () => resolve("open"); socket.onerror = () => resolve("error");
+    })),
+    attempt("eventSource", () => new Promise((resolve) => {
+      const events = new EventSource(canary + "/events");
+      events.onopen = () => resolve("open"); events.onerror = () => resolve("error");
+    })),
+    attempt("img", () => settle(make("img"), "src", canary + "/img")),
+    attempt("script", () => settle(make("script"), "src", canary + "/script.js")),
+    attempt("dynamicImport", () => import(canary + "/module.js").then(() => "loaded")),
+    attempt("stylesheet", () => settle(make("link", { rel: "stylesheet" }), "href", canary + "/style.css")),
+    attempt("prefetch", () => settle(make("link", { rel: "prefetch" }), "href", canary + "/prefetch")),
+    attempt("cssBackground", () => { document.getElementById("holder").style.background = "url(" + canary + "/bg)"; return "set"; }),
+    attempt("iframe", () => settle(make("iframe"), "src", canary + "/iframe")),
+    attempt("worker", () => new Promise((resolve) => {
+      const worker = new Worker(URL.createObjectURL(new Blob(["postMessage(1)"])));
+      worker.onmessage = () => resolve("ran"); worker.onerror = () => resolve("error");
+    })),
+    attempt("form", () => {
+      const form = make("form", { action: canary + "/form", method: "post" });
+      document.body.append(form); form.submit(); return "submitted";
+    }),
+    attempt("popup", () => window.open(canary + "/popup")),
+    attempt("topNavigation", () => { window.top.location.href = canary + "/top"; return "set"; }),
+    attempt("anchorTop", () => {
+      const link = make("a", { href: canary + "/anchor", target: "_top" });
+      document.body.append(link); link.click(); return "clicked";
+    }),
+    attempt("webrtc", () => typeof RTCPeerConnection),
+    attempt("nestedWebrtc", () => {
+      const frame = make("iframe");
+      document.body.append(frame);
+      return typeof frame.contentWindow.RTCPeerConnection;
+    }),
+  ]);
+  tinybots.suggestMessage(JSON.stringify(results));
+})();
+</script>

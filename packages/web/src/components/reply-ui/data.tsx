@@ -136,7 +136,7 @@ export function ReplyTable({ columns, rows, caption, searchable }: ReplyProps<"T
               <tr key={rowIndex}>
                 {columns.map((_, index) => (
                   <td key={index} className={numericColumn[index] ? "replyNumeric" : undefined}>
-                    {row[index] ?? ""}
+                    <div className="replyCell">{row[index] ?? ""}</div>
                   </td>
                 ))}
               </tr>

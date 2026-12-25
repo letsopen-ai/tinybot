@@ -1,0 +1,26 @@
+<!-- title: Tip calculator -->
+<style>
+  h1 { font-size: 20px; margin: 0 0 14px; }
+  label { display: block; font-weight: 650; margin: 0 0 14px; }
+  input { display: block; width: 100%; margin-top: 6px; accent-color: #05ca47; }
+  output { display: block; font-size: 34px; font-weight: 800; margin: 4px 0 14px; }
+  button { font: inherit; font-weight: 700; padding: 10px 16px; border: 0; border-radius: 99px; background: #05ca47; color: #0a110c; }
+</style>
+<h1>Split the bill</h1>
+<label>Bill: $<span id="b">84</span><input id="bill" type="range" min="10" max="300" value="84"></label>
+<label>Tip: <span id="t">18</span>%<input id="tip" type="range" min="0" max="30" value="18"></label>
+<label>People: <span id="p">3</span><input id="people" type="range" min="1" max="10" value="3"></label>
+<output id="each"></output>
+<button id="ask">Ask Sunny about this</button>
+<script>
+  const el = (id) => document.getElementById(id);
+  const update = () => {
+    el("b").textContent = el("bill").value;
+    el("t").textContent = el("tip").value;
+    el("p").textContent = el("people").value;
+    el("each").textContent = "$" + (el("bill").value * (1 + el("tip").value / 100) / el("people").value).toFixed(2) + " each";
+  };
+  document.querySelectorAll("input").forEach((input) => input.addEventListener("input", update));
+  el("ask").addEventListener("click", () => tinybots.suggestMessage("Split it: " + el("each").textContent));
+  update();
+</script>

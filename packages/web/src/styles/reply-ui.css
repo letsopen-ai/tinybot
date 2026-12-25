@@ -141,8 +141,8 @@
   cursor: pointer;
 }
 .replyChip[aria-pressed="true"] {
-  background: var(--chat-bot-text);
-  color: var(--chat-bot-surface);
+  border-color: var(--reply-info);
+  background: color-mix(in srgb, var(--reply-info) 30%, var(--chat-bot-surface));
 }
 
 /* Code and diff blocks. */
@@ -358,10 +358,17 @@
   padding: 6px 10px;
   text-align: left;
   vertical-align: top;
-  min-width: 72px;
   overflow-wrap: normal;
   word-break: normal;
 }
+/* A cell is as wide as its text up to a readable measure, so a narrow screen
+ * scrolls the table instead of squeezing a column to a few letters. */
+.replyCell {
+  width: max-content;
+  max-width: min(18em, 60vw);
+  overflow-wrap: break-word;
+}
+.replyNumeric > .replyCell { margin-left: auto; }
 .replyTableScroll thead th {
   position: sticky;
   top: 0;

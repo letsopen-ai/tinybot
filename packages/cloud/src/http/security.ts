@@ -66,6 +66,9 @@ export function buildCsp(scriptNonce?: string): string {
     "connect-src 'self' ws: wss:",
     "media-src 'self' blob:",
     "worker-src 'self'",
+    // Only artifact frames. This also stops an artifact from navigating its own
+    // frame to an outside site with data in the address.
+    "frame-src 'self'",
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",
@@ -79,7 +82,7 @@ export function buildCsp(scriptNonce?: string): string {
  */
 export function withSecurityHeaders(
   response: Response,
-  options: { scriptNonce?: string } = {},
+  options: { scriptNonce?: string; artifactFrame?: boolean } = {},
 ): Response {
   if (response.webSocket) {
     return response;
@@ -90,11 +93,14 @@ export function withSecurityHeaders(
   }
   headers.set("x-content-type-options", "nosniff");
   headers.set("referrer-policy", "no-referrer");
-  headers.set("x-frame-options", "DENY");
-  headers.set(
-    "permissions-policy",
-    "camera=(), microphone=(), geolocation=(), publickey-credentials-get=(self), publickey-credentials-create=(self)",
-  );
+  // An artifact frame carries its own stricter policies; see artifact-frame.ts.
+  headers.set("x-frame-options", options.artifactFrame ? "SAMEORIGIN" : "DENY");
+  if (!options.artifactFrame) {
+    headers.set(
+      "permissions-policy",
+      "camera=(), microphone=(), geolocation=(), publickey-credentials-get=(self), publickey-credentials-create=(self)",
+    );
+  }
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,

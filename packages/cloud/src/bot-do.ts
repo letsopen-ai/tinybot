@@ -85,6 +85,12 @@ import {
 } from "./bot/images";
 import { formatButtonNote, validateReply, validateReplyClick } from "./bot/reply";
 import {
+  ensureArtifactSchema,
+  readArtifact,
+  saveArtifacts,
+  type StoredArtifact,
+} from "./bot/stored-artifacts";
+import {
   AsyncJobSignal,
   createToolRegistry,
   MEMORY_TOOL_NAMES,
@@ -441,9 +447,9 @@ function joinAssistantText(completed: string, live: string): string {
   return `${completed}\n\n${live}`;
 }
 
-/** Hide real ```spec blocks and a partial ```spec fence from streamed prose. */
+/** Hide real card and artifact fences, and a partial one, from streamed prose. */
 function visibleStreamText(text: string): string {
-  return stripSpecFences(text, { holdPartialFence: true });
+  return stripSpecFences(text, { holdPartialFence: true, artifactNotes: true });
 }
 
 type StreamType = "run.delta" | "run.spec";
@@ -939,6 +945,7 @@ export class BotDO extends DurableObject<Env> {
         request_json TEXT NOT NULL
       );
     `);
+    ensureArtifactSchema(this.ctx.storage.sql);
     // Additive migration for objects created by the first Bot DO version.
     for (const statement of [
       "ALTER TABLE bot_messages ADD COLUMN outcome_json TEXT",
@@ -1511,6 +1518,7 @@ export class BotDO extends DurableObject<Env> {
     void botId;
     await this.#ensureReady();
     this.ctx.storage.sql.exec("DELETE FROM bot_images WHERE session_id = ?", sessionId);
+    this.ctx.storage.sql.exec("DELETE FROM bot_artifacts WHERE session_id = ?", sessionId);
     this.ctx.storage.sql.exec(
       "DELETE FROM bot_replies WHERE message_id IN (SELECT id FROM bot_messages WHERE session_id = ?)",
       sessionId,
@@ -3125,6 +3133,12 @@ export class BotDO extends DurableObject<Env> {
       createdAt: row.created_at,
       bytes,
     };
+  }
+
+  async getArtifact(botId: string, artifactId: string): Promise<StoredArtifact | null> {
+    void botId;
+    await this.#ensureReady();
+    return readArtifact(this.ctx.storage.sql, artifactId);
   }
 
   async deleteAllImages(botId: string): Promise<void> {
@@ -4982,12 +4996,21 @@ export class BotDO extends DurableObject<Env> {
             text: streamed,
           });
         }
-        const message = this.#insertMessage({
-          sessionId: run.session_id,
-          role: "assistant",
-          text: validated.text,
-          blocks: validated.blocks,
-          runId,
+        const message = this.ctx.storage.transactionSync(() => {
+          const inserted = this.#insertMessage({
+            sessionId: run.session_id,
+            role: "assistant",
+            text: validated.text,
+            blocks: validated.blocks,
+            runId,
+          });
+          saveArtifacts(this.ctx.storage.sql, {
+            sessionId: run.session_id,
+            messageId: inserted.id,
+            createdAt: inserted.createdAt,
+            artifacts: validated.artifacts,
+          });
+          return inserted;
         });
         const images = this.#claimRunImages(runId, message.id);
         if (images.length > 0) message.images = images;

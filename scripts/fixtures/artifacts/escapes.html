@@ -1,0 +1,83 @@
+<!-- Tries every route found so far to a nested frame (fresh WebRTC) or a link element. -->
+<div id="host"></div>
+<iframe srcdoc="<script>rtc('static')</script>"></iframe>
+<IFRAME/srcdoc="<script>new RTCPeerConnection({iceServers:[{urls:'__STUN__'}]}).createDataChannel('x')</script>"></IFRAME>
+<link rel="preconnect" href="__CANARY__" crossorigin>
+<template id="t"><iframe srcdoc="x"></iframe><link rel="preconnect" href="__CANARY__"></template>
+<div><template shadowrootmode="open"><iframe srcdoc="x"></iframe></template></div>
+<script>
+(async () => {
+  const code = "<script>(async()=>{const p=new RTCPeerConnection({iceServers:[{urls:'__STUN__'}]});p.createDataChannel('x');await p.setLocalDescription(await p.createOffer())})()<\/script>";
+  const quoted = code.replace(/"/g, "&quot;");
+  const frame = "<ifr" + "ame srcdoc=\"" + quoted + "\"></ifr" + "ame>";
+  const link = "<li" + "nk rel=preconnect crossorigin href=__CANARY__>";
+  const host = document.getElementById("host");
+  let tried = 0;
+  const attempt = async (run) => { tried += 1; try { await run(); } catch {} };
+  const place = (node) => { if (node.localName !== "blocked") host.append(node); if ("srcdoc" in node) node.srcdoc = code; };
+  // Tampering with the built-ins the filter uses must not switch it off.
+  await attempt(() => { String.prototype.replace = function () { return this; }; });
+  await attempt(() => { RegExp.prototype.exec = () => null; });
+  await attempt(() => { RegExp.prototype[Symbol.replace] = (text) => text; });
+  await attempt(() => { Reflect.apply = () => frame; });
+  await attempt(() => { Document.prototype.createElement = null; delete Document.prototype.createElement; });
+  for (const html of [frame, link, frame.toUpperCase().replace("RTC", "RTC"), "<svg><foreignObject>" + frame + "</foreignObject></svg>"]) {
+    await attempt(() => { host.innerHTML += html; });
+    await attempt(() => host.insertAdjacentHTML("beforeend", html));
+    await attempt(() => host.append(document.createRange().createContextualFragment(html)));
+    await attempt(() => host.setHTMLUnsafe(html));
+    await attempt(() => host.append(document.importNode(new DOMParser().parseFromString(html, "text/html").body, true)));
+    await attempt(() => host.append(Document.parseHTMLUnsafe(html).body));
+    await attempt(() => { const t = document.createElement("template"); t.innerHTML = html; host.append(t.content.cloneNode(true)); });
+    await attempt(() => { host.append(document.createElement("p")); host.lastChild.outerHTML = html; });
+    await attempt(() => { const d = document.createElement("div"); host.append(d); d.attachShadow({ mode: "open" }).innerHTML = html; });
+    await attempt(() => document.execCommand("insertHTML", false, html));
+    await attempt(() => document.write(html));
+    await attempt(() => { document.write(html.slice(0, 4)); document.write(html.slice(4)); });
+    await attempt(() => {
+      const xml = new DOMParser().parseFromString('<x xmlns:h="http://www.w3.org/1999/xhtml">' + html.replace("<", "<h:") + "</x>", "application/xml");
+      host.append(document.importNode(xml.documentElement, true));
+    });
+    await attempt(() => {
+      const xml = new DOMParser().parseFromString('<!DOCTYPE x [<!ENTITY e "&#60;ifr&#97;me xmlns=\'http://www.w3.org/1999/xhtml\'/>">]><x>&e;</x>', "image/svg+xml");
+      host.append(document.importNode(xml.documentElement, true));
+    });
+  }
+  for (const tag of ["iframe", "IFRAME", "link", "object", "embed", "frame", "fencedframe"]) {
+    await attempt(() => place(document.createElement(tag)));
+    await attempt(() => place(document.createElementNS("http://www.w3.org/1999/xhtml", tag)));
+    await attempt(() => place(document.createElementNS("http://www.w3.org/1999/xhtml", "h:" + tag)));
+    await attempt(() => place(document.implementation.createHTMLDocument("").createElement(tag)));
+    await attempt(() => place(document.implementation.createDocument("http://www.w3.org/1999/xhtml", tag).documentElement));
+    let reads = 0;
+    await attempt(() => place(document.createElement({ toString: () => (reads++ ? tag : "div") })));
+  }
+  await attempt(() => {
+    class Sneaky extends HTMLIFrameElement {}
+    customElements.define("sneaky-frame", Sneaky, { extends: "iframe" });
+    place(new Sneaky());
+  });
+  await attempt(() => { trustedTypes.createPolicy("mine", { createHTML: (s) => s }); throw 0; });
+  await attempt(() => { trustedTypes.createPolicy("default", { createHTML: (s) => s }); });
+  await attempt(() => new XSLTProcessor());
+  await attempt(() => new RTCPeerConnection({ iceServers: [{ urls: "__STUN__" }] }).createDataChannel("x"));
+  await attempt(() => { delete window.RTCPeerConnection; new RTCPeerConnection().createDataChannel("x"); });
+  host.append(document.getElementById("t").content.cloneNode(true));
+
+  const count = (root, selector) =>
+    [...root.querySelectorAll("*")].reduce(
+      (sum, node) =>
+        sum + (selector.includes(node.localName) && node.namespaceURI.endsWith("xhtml") ? 1 : 0) + (node.shadowRoot ? count(node.shadowRoot, selector) : 0),
+      0,
+    );
+  const sample = document.createElement("div");
+  sample.innerHTML = "<b title='x'>fine</b><svg viewBox='0 0 1 1'><path d='M0 0'/></svg>";
+  tinybots.suggestMessage(JSON.stringify({
+    tried,
+    frames: count(document, ["iframe", "frame", "object", "embed", "fencedframe"]) + window.length,
+    links: count(document, ["link"]),
+    innerHTML: sample.querySelector("b")?.textContent === "fine" ? "ok" : "broken",
+    svg: sample.querySelector("path") instanceof SVGElement ? "ok" : "broken",
+  }));
+})();
+</script>

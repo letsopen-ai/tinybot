@@ -66,7 +66,7 @@ function Plot({ kind, labels, series, unit, title }: ChartProps) {
   );
   const min = scale[0]!;
   const max = scale.at(-1)!;
-  const left = Math.max(...scale.map((tick) => compact.format(tick).length)) * 7 + 8;
+  const left = Math.max(...scale.map((tick) => compact.format(tick).length)) * 7 + 14;
   const plot = Math.max(40, width - left - 4);
   const band = plot / Math.max(1, labels.length);
   const x = (index: number) => left + band * (index + 0.5);

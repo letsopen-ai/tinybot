@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { env, createExecutionContext, runInDurableObject } from "cloudflare:test";
 import { handleApi } from "../src/api/index";
 import type { BotDO } from "../src/bot-do";
+import { saveArtifacts } from "../src/bot/stored-artifacts";
 import worker from "../src/index";
 import type { Env } from "../src/env";
 import { safeFileName } from "../src/export/index";
@@ -144,6 +145,20 @@ describe("owner data export", () => {
          VALUES ('msg_export_2', ?, 'assistant', 'Export assistant marker', NULL, NULL, 'run_x', 2000)`,
         session.id,
       );
+      const page = { id: "artifact_1", kind: "html" as const, title: "../My/page", content: "<p>Export artifact marker</p>" };
+      saveArtifacts(state.storage.sql, {
+        sessionId: session.id,
+        messageId: "msg_export_2",
+        createdAt: 2000,
+        artifacts: [page],
+      });
+      state.storage.sql.exec(
+        "UPDATE bot_messages SET blocks_json = ? WHERE id = 'msg_export_2'",
+        JSON.stringify([
+          { id: "b1", type: "artifact", artifactId: page.id, title: page.title, kind: page.kind },
+          { id: "b2", type: "artifact", artifactId: "artifact_gone", title: "Gone", kind: "html" },
+        ]),
+      );
     });
 
     const response = await api("/api/export");
@@ -162,6 +177,12 @@ describe("owner data export", () => {
         expect(segment === "." || segment === "..").toBe(false);
       }
     }
+
+    // Kept as text, so opening it does not run it outside the sandbox.
+    const artifactNames = names.filter((name) => name.includes("-artifacts/"));
+    expect(artifactNames).toHaveLength(1);
+    expect(artifactNames[0]).toMatch(/\.html\.txt$/);
+    expect(files.get(artifactNames[0]!)).toBe("<p>Export artifact marker</p>");
 
     expect(names).toContain("README.txt");
     expect(names).toContain("bots.json");
