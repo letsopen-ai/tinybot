@@ -1075,6 +1075,13 @@ export function createLiveStore(
     now,
     handleAuthError,
     isDestroyed: () => destroyed,
+    addApprovals: (draft, approvals) => {
+      for (const approval of approvals) {
+        const session = ensureSession(draft, approval.botId, approval.sessionId);
+        // An answer that arrived meanwhile is newer than this list.
+        if (!session.approvals?.some(({ id }) => id === approval.id)) upsertApproval(session, approval);
+      }
+    },
   });
 
   function ensureSession(draft: AppState, botId: string, sessionId: string, title?: string): Session {

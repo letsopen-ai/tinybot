@@ -228,9 +228,35 @@ export function demoWorkItem(
   };
 }
 
+/** The card of the approval in the demo's Inbox. */
+export function addDemoApproval(state: AppState): void {
+  const kyoto = state.sessions.find((session) => session.id === "kyoto");
+  const item = state.decks?.sunny?.inbox.find((candidate) => candidate.type === "approval");
+  if (!kyoto || item?.type !== "approval") return;
+  kyoto.approvals = [
+    {
+      id: item.id,
+      runId: item.runId,
+      botId: item.botId,
+      sessionId: item.sessionId,
+      connectorId: "demo-calendar",
+      connectorName: item.connectorName,
+      connectorHost: "calendar.example.com",
+      toolName: item.toolName,
+      arguments: { title: "Hotel check-in", day: "Friday", start: "3:00 PM", place: "Kyoto" },
+      argsSummary: "Hotel check-in",
+      status: "pending",
+      decision: null,
+      createdAt: item.createdAt,
+      expiresAt: item.expiresAt,
+      resolvedAt: null,
+    },
+  ];
+}
+
 /**
  * A busy moment for `?demo=1&bots=4`: runs on two computers, one of them
- * waiting, and an approval with its card. The other bots stay idle or empty.
+ * waiting. The other bots stay idle or empty.
  */
 export function addBusyDemo(state: AppState, now: number): void {
   const start = (
@@ -275,29 +301,6 @@ export function addBusyDemo(state: AppState, now: number): void {
   start("sunny", "tokyo", 134, "Comparing flights in Safari", "mbp");
   start("pip", "weekly-report", 372, "Filling in the report", "office");
 
-  const kyoto = state.sessions.find((session) => session.id === "kyoto");
-  const item = state.decks?.sunny?.inbox.find((candidate) => candidate.type === "approval");
-  if (kyoto && item?.type === "approval") {
-    kyoto.approvals = [
-      {
-        id: item.id,
-        runId: item.runId,
-        botId: item.botId,
-        sessionId: item.sessionId,
-        connectorId: "demo-calendar",
-        connectorName: item.connectorName,
-        connectorHost: "calendar.example.com",
-        toolName: item.toolName,
-        arguments: { title: "Hotel check-in", day: "Friday", start: "3:00 PM", place: "Kyoto" },
-        argsSummary: "Hotel check-in",
-        status: "pending",
-        decision: null,
-        createdAt: item.createdAt,
-        expiresAt: item.expiresAt,
-        resolvedAt: null,
-      },
-    ];
-  }
   const memories = [
     "Late check-in emails go out in English and Japanese",
     "Keep hotels under $220 a night",

@@ -1,4 +1,4 @@
-import type { ApiEvent, ApiInboxPage, ApiUnknownDecision, ApiWorkItem } from "@tinybots/protocol";
+import type { ApiApproval, ApiEvent, ApiInboxPage, ApiUnknownDecision, ApiWorkItem } from "@tinybots/protocol";
 import { DECK_PAGE_DEFAULT, DECK_PAGE_MAX } from "@tinybots/protocol";
 import type { AppState, TaskRun } from "./api";
 import {
@@ -33,6 +33,8 @@ export interface LiveDeckDeps {
   /** True when the error signed the owner out, so nothing else should be said. */
   handleAuthError(error: unknown): boolean;
   isDestroyed(): boolean;
+  /** Adds approvals this device has not heard of. Known ones stay as they are. */
+  addApprovals(draft: AppState, approvals: readonly ApiApproval[]): void;
 }
 
 /** Loads the Deck lists of the live store and keeps them current from events. */
@@ -45,8 +47,32 @@ export function createLiveDeck(deps: LiveDeckDeps) {
     draft.inboxCounts = { ...draft.inboxCounts, [botId]: pending };
   }
 
-  function applyInbox(botId: string, page: ApiInboxPage, more: boolean): void {
+  /** An approval's details come by another way, and can be missing when an event was missed. */
+  async function missingApprovals(botId: string, page: ApiInboxPage): Promise<ApiApproval[]> {
+    const known = new Set(
+      getState().sessions.flatMap((session) => session.approvals ?? []).map(({ id }) => id),
+    );
+    const missing = new Set(
+      page.items.filter((item) => item.type === "approval" && !known.has(item.id)).map(({ id }) => id),
+    );
+    if (missing.size === 0) return [];
+    try {
+      const { approvals } = await transport.listApprovals(botId, "pending");
+      return approvals.filter((approval) => missing.has(approval.id));
+    } catch {
+      // The Inbox still lists the item, and says that its details are missing.
+      return [];
+    }
+  }
+
+  function applyInbox(
+    botId: string,
+    page: ApiInboxPage,
+    approvals: readonly ApiApproval[],
+    more: boolean,
+  ): void {
     setState((draft) => {
+      deps.addApprovals(draft, approvals);
       const deck = deckFor(draft, botId);
       const kept = more ? deck.inbox : [];
       const known = new Set(kept.map((item) => item.id));
@@ -74,7 +100,8 @@ export function createLiveDeck(deps: LiveDeckDeps) {
       if (!gone()) setState((draft) => applyWorkPage(deckFor(draft, botId), page, more));
     } else if (list === "inbox") {
       const page = await transport.getInbox(botId, query);
-      if (!gone()) applyInbox(botId, page, more);
+      const approvals = await missingApprovals(botId, page);
+      if (!gone()) applyInbox(botId, page, approvals, more);
     } else {
       const page = await transport.getLearned(botId, query);
       if (!gone()) setState((draft) => applyLearnedPage(deckFor(draft, botId), page, more));

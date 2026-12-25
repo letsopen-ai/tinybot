@@ -21,12 +21,19 @@ function inWords(name: string): string {
 }
 
 function rowTitle(row: InboxRow, botName: string): string {
+  if (row.type === "unknown" && row.status === "already_ran") return `${row.summary}: already done`;
   if (row.type === "unknown") return `${row.summary}: did it happen?`;
   if (row.approval?.kind === "soul") return `Change how ${botName} works?`;
   return `${inWords(row.toolName)} in ${row.connectorName}?`;
 }
 
 function whyUnknown(row: ApiInboxUnknown, botName: string): string {
+  if (row.status === "already_ran") {
+    return `You asked to try again, but ${row.target.name} says this step had already run. ${botName} didn’t repeat it.`;
+  }
+  if (row.reportedError) {
+    return `The computer reported an error, so part of it may have happened. ${botName} hasn’t tried again.`;
+  }
   const happened =
     row.reason === "disconnected"
       ? `${row.target.name} disconnected before it could answer.`
@@ -182,6 +189,7 @@ export function DeckInbox({ bot, announce }: { bot: Bot; announce: (text: string
     const result = await store.resolveUnknown(bot.id, row.id, decision);
     setBusyId(null);
     if (!result.ok) setProblem({ id: row.id, text: result.message });
+    else if (row.type === "unknown" && row.status === "already_ran") settle(row, "Not repeated");
     else if (decision === "happened") settle(row, "Marked as done");
     else if (!result.repeatInChat) settle(row, `${bot.name} will try again`);
     else settle(row, `${bot.name} can’t find exactly what was sent. Say it again in the chat`);
@@ -208,8 +216,22 @@ export function DeckInbox({ bot, announce }: { bot: Bot; announce: (text: string
           <Details args={approval.arguments} label="What it wants to send" />
         ) : row.type === "unknown" ? (
           <SentDetails key={row.id} botId={bot.id} itemId={row.id} />
-        ) : null}
-        {row.type === "unknown" ? (
+        ) : (
+          <p className="dkWhy">The details didn’t load. Open the chat to answer.</p>
+        )}
+        {row.type === "unknown" && row.status === "already_ran" ? (
+          <div className="approvalActions">
+            <button
+              type="button"
+              className="pill primary"
+              disabled={busyId === row.id || offline}
+              onClick={() => void answerUnknown(row, "happened")}
+            >
+              Got it
+            </button>
+            {openChat}
+          </div>
+        ) : row.type === "unknown" ? (
           <div className="approvalActions">
             <button
               type="button"

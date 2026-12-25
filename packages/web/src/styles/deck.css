@@ -4,6 +4,7 @@
   --dk-sunk: #e9edf0;
   --dk-ok: #007a29;
   --dk-screen: #dfe5ea;
+  --dk-tower: #5a6068;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -14,6 +15,7 @@
   --dk-sunk: #2b2c31;
   --dk-ok: var(--tinybots-green-bright);
   --dk-screen: #5b626b;
+  --dk-tower: #454a51;
 }
 .dk [tabindex="-1"]:focus,
 .dk h1:focus-visible {
@@ -547,7 +549,19 @@
   width: 64%;
   height: 62%;
 }
-.dkPc.isOff .dkScreen {
+/* The front of the tower, seen through its frame. */
+.dkPc[data-art="tower"]::before {
+  content: "";
+  position: absolute;
+  top: 17%;
+  left: 79.2%;
+  width: 16.6%;
+  height: 77%;
+  border-radius: 5px;
+  background: var(--dk-tower);
+}
+.dkPc.isOff .dkScreen,
+.dkPc.isOff::before {
   background: #050506;
 }
 .dkScreen > span {

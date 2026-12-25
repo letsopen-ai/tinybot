@@ -266,6 +266,83 @@ describe("Deck inbox", () => {
     expect(screen.queryByText("Sunny will try again")).toBeNull();
   });
 
+  it("says when the computer reported an error, and still asks", async () => {
+    const server = liveServer();
+    const target = { kind: "computer", id: "m", name: "MacBook" };
+    server.inbox = [lost("one", 1, { target, reportedError: true })];
+    await openLive(server);
+    expect(await screen.findByText(/The computer reported an error/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "It happened" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "It didn’t, try again" })).toBeTruthy();
+  });
+
+  it("brings an item back when the step had already run, with nothing to repeat", async () => {
+    const server = liveServer();
+    server.inbox = [lost("one", 1)];
+    const { user } = await openLive(server);
+    const inbox = section("Inbox");
+    await user.click(await within(inbox).findByRole("button", { name: "It didn’t, try again" }));
+    await within(inbox).findByText("Sunny will try again");
+    const target = { kind: "computer", id: "m", name: "MacBook" };
+    server.inbox = [lost("one", 1, { target, status: "already_ran" })];
+    act(() => server.emitApp({ type: "inbox.changed", botId: "bot_1", pending: 1 } as never));
+    expect(await within(inbox).findByText(/MacBook says this step had already run/)).toBeTruthy();
+    expect(within(inbox).queryByText("Sunny will try again")).toBeNull();
+    expect(within(inbox).queryByRole("button", { name: /try again/ })).toBeNull();
+    await user.click(within(inbox).getByRole("button", { name: "Got it" }));
+    expect(await within(inbox).findByText("Not repeated")).toBeTruthy();
+  });
+
+  const pendingApproval = () => {
+    const base = {
+      id: "apr_1",
+      runId: "run_1",
+      botId: "bot_1",
+      sessionId: "s_b",
+      connectorName: "Notion",
+      toolName: "create_page",
+      createdAt: 5,
+      expiresAt: Date.now() + MINUTE,
+    };
+    return {
+      item: { ...base, type: "approval", sessionTitle: "Chat b" } as ApiInboxItem,
+      approval: {
+        ...base,
+        connectorId: "con_1",
+        connectorHost: "notion.example",
+        arguments: { title: "Trip plan" },
+        status: "pending",
+        decision: null,
+        resolvedAt: null,
+      } as ApiApproval,
+    };
+  };
+
+  it("loads an approval's details when this device missed them", async () => {
+    const server = liveServer();
+    await openLive(server);
+    const { item, approval } = pendingApproval();
+    server.approvals.set(approval.id, approval);
+    server.inbox = [item];
+    act(() => server.emitApp({ type: "inbox.changed", botId: "bot_1", pending: 1 } as never));
+    expect(await screen.findByText("Trip plan")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Allow once" })).toBeTruthy();
+  });
+
+  it("says why the buttons are missing when the details can not be loaded", async () => {
+    const server = liveServer();
+    server.config.failListApprovals = true;
+    const { item, approval } = pendingApproval();
+    server.approvals.set(approval.id, approval);
+    server.inbox = [item];
+    const { user } = await openLive(server);
+    expect(await screen.findByText("The details didn’t load. Open the chat to answer.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
+    await user.click(within(section("Inbox")).getByRole("button", { name: "Open chat" }));
+    await screen.findByRole("log", { name: "Chat b with Sunny" });
+    expect(await screen.findByRole("button", { name: "Allow once" })).toBeTruthy();
+  });
+
   it("answers an approval through the shared path, and keeps it when that fails", async () => {
     const server = liveServer();
     const approval: ApiApproval = {

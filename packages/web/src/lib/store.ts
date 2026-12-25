@@ -25,7 +25,7 @@ import {
   putWork,
   resumeClock,
 } from "./deck";
-import { DEMO_CALL_ARGUMENTS, addBusyDemo, createDemoDecks, demoWorkItem } from "./demo-deck";
+import { DEMO_CALL_ARGUMENTS, addBusyDemo, addDemoApproval, createDemoDecks, demoWorkItem } from "./demo-deck";
 import type { InboxCallDetails, UnknownAnswer } from "./live-deck";
 import { createLiveStore } from "./live-store";
 import {
@@ -623,6 +623,7 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
     devices: [],
     invite: null,
   };
+  addDemoApproval(state);
   if (fourBots) addBusyDemo(state, now());
   const listeners = new Set<() => void>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();

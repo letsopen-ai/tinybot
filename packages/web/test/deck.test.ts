@@ -343,7 +343,7 @@ describe("Inbox in the live store", () => {
     server.inbox = [unknownItem("u_1", { status: "already_ran" })];
     await store.loadDeck("bot_1");
     expect(inbox().items).toMatchObject([{ id: "u_1", status: "already_ran" }]);
-    expect(await store.resolveUnknown("bot_1", "u_1", "happened")).toBeNull();
+    expect(await store.resolveUnknown("bot_1", "u_1", "happened")).toMatchObject({ ok: true });
     expect(inbox().items).toEqual([]);
   });
 

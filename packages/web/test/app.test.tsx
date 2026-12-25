@@ -77,7 +77,7 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
       within(sunny).getByRole("button", { name: "Open Tokyo flight with Sunny" }).getAttribute("aria-current"),
     ).toBe("true");
     expect(
-      within(sunny).getByRole("button", { name: "Open Hotel in Kyoto with Sunny" }),
+      within(sunny).getByRole("button", { name: /^Open Hotel in Kyoto with Sunny/ }),
     ).toBeTruthy();
 
     // Only the selected bot's open session is checked/current.
@@ -95,10 +95,11 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
     const sunny = card(container, "Sunny");
     const titles = () =>
       [...sunny.querySelectorAll(".sessionTitle")].map((element) => element.textContent);
-    expect(titles()).toEqual(["Train times", "Packing list", "Tokyo flight"]);
+    // The Kyoto chat waits for an approval, so it is never hidden either.
+    expect(titles()).toEqual(["Train times", "Packing list", "Tokyo flight", "Hotel in Kyoto"]);
     const expand = within(sunny).getByRole("button", { name: "Show all sessions for Sunny" });
     expect(expand.getAttribute("aria-expanded")).toBe("false");
-    expect(expand.textContent).toBe("2 more");
+    expect(expand.textContent).toBe("1 more");
 
     await user.click(expand);
     const collapse = within(sunny).getByRole("button", { name: "Show fewer sessions for Sunny" });
@@ -107,7 +108,7 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
     expect(titles()).toHaveLength(5);
     expect(screen.getByRole("log", { name: "Train times with Sunny" })).toBeTruthy();
     await user.click(collapse);
-    expect(titles()).toHaveLength(3);
+    expect(titles()).toHaveLength(4);
   });
 
   it("puts working chats first and leaves a bot with few chats without a button", async () => {
@@ -146,19 +147,19 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
     const input = screen.getByLabelText("Message") as HTMLInputElement;
 
     await user.type(input, "draft for Tokyo");
-    await user.click(within(sunny).getByRole("button", { name: "Open Hotel in Kyoto with Sunny" }));
+    await user.click(within(sunny).getByRole("button", { name: /^Open Hotel in Kyoto with Sunny/ }));
     expect((screen.getByLabelText("Message") as HTMLInputElement).value).toBe("");
     await user.type(screen.getByLabelText("Message"), "draft for Kyoto");
     expect(screen.getByRole("log", { name: "Hotel in Kyoto with Sunny" })).toBeTruthy();
 
     // Choosing a session moves it to the top of that bot's sessions.
     expect(
-      within(sunny).getByRole("button", { name: "Open Hotel in Kyoto with Sunny" }).getAttribute("aria-current"),
+      within(sunny).getByRole("button", { name: /^Open Hotel in Kyoto with Sunny/ }).getAttribute("aria-current"),
     ).toBe("true");
 
     await user.click(within(sunny).getByRole("button", { name: "Open Tokyo flight with Sunny" }));
     expect((screen.getByLabelText("Message") as HTMLInputElement).value).toBe("draft for Tokyo");
-    await user.click(within(sunny).getByRole("button", { name: "Open Hotel in Kyoto with Sunny" }));
+    await user.click(within(sunny).getByRole("button", { name: /^Open Hotel in Kyoto with Sunny/ }));
     expect((screen.getByLabelText("Message") as HTMLInputElement).value).toBe("draft for Kyoto");
 
     // Switch to Pip's Weekly report, then verify Sunny still shows Hotel in Kyoto.
@@ -166,7 +167,7 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
     await user.click(within(pip).getByRole("button", { name: "Open Project notes with Pip" }));
     await user.click(within(pip).getByRole("button", { name: "Open Weekly report with Pip" }));
     expect(screen.getByRole("log", { name: "Weekly report with Pip" })).toBeTruthy();
-    expect(within(sunny).getByRole("button", { name: "Open Hotel in Kyoto with Sunny" })).toBeTruthy();
+    expect(within(sunny).getByRole("button", { name: /^Open Hotel in Kyoto with Sunny/ })).toBeTruthy();
     expect((screen.getByLabelText("Message") as HTMLInputElement).value).toBe("");
 
     // Open the mobile Bots and sessions sheet from the header and choose a session; it closes.
@@ -202,7 +203,7 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
     expect(screen.getByRole("button", { name: "Computer, MacBook Pro" })).toBeTruthy();
     let sheet: HTMLElement;
 
-    await user.click(within(card(container, "Sunny")).getByRole("button", { name: "Open Hotel in Kyoto with Sunny" }));
+    await user.click(within(card(container, "Sunny")).getByRole("button", { name: /^Open Hotel in Kyoto with Sunny/ }));
     expect(screen.getByRole("button", { name: "Computer, MacBook Pro" })).toBeTruthy();
 
     // Theme updates live and is bot-scoped.
