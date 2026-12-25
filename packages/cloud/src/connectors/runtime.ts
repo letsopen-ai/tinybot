@@ -163,6 +163,7 @@ export interface ConnectorHub {
     expiresAt?: number | null;
   }): Promise<ApprovalRecord>;
   getApproval(id: string): Promise<ApprovalRecord | null>;
+  closeUnprovenApproval(id: string): Promise<ApprovalRecord | null>;
   listApprovals(filter: {
     runId?: string;
     status?: ApiApprovalStatus;
@@ -172,7 +173,7 @@ export interface ConnectorHub {
   resolveApproval(
     id: string,
     input: {
-      status: Exclude<ApiApprovalStatus, "pending">;
+      status: Exclude<ApiApprovalStatus, "pending" | "approved">;
       decisionBy?: string | null;
       decision?: ApiApprovalDecision | null;
       resolvedAt?: number;
@@ -268,7 +269,14 @@ function summarizeForHistory(output: readonly (TextContent | ImageContent)[]): s
     : `${joined.slice(0, MAX_HISTORY_OUTPUT_CHARS)}…`;
 }
 
-function approvalErrorMessage(toolName: string, status: ApiApprovalStatus | null): string {
+function approvalErrorMessage(
+  toolName: string,
+  status: ApiApprovalStatus | null,
+  closedReason: ApprovalRecord["closedReason"],
+): string {
+  if (closedReason === "before-passkeys") {
+    return `The owner allowed connector tool '${toolName}' before an update that made every allow need their passkey, so that answer no longer counts. The tool was not run. Tell the owner, then call the tool again to ask again.`;
+  }
   if (status === "denied") {
     return `The owner denied permission to run connector tool '${toolName}'. The tool was not run.`;
   }
@@ -1150,20 +1158,10 @@ export class ConnectorRuntime {
     const runId = this.deps.currentRun(api.conversationId)?.id ?? "";
     const state = await api.readSignal(ApprovalSignal, approvalId, context);
     let approval = await this.hub.getApproval(approvalId).catch(() => null);
-    if (state?.kind === "value" && (!approval || approval.status === "pending")) {
-      const decision = state.value.decision;
-      const resolved = await this.hub
-        .resolveApproval(approvalId, {
-          status: decision === "deny" ? "denied" : "approved",
-          decision,
-        })
-        .catch(() => null);
-      if (resolved) {
-        approval = resolved;
-        this.deps.appendApprovalEvent("resolved", toApiApproval(resolved));
-      } else {
-        approval = await this.hub.getApproval(approvalId).catch(() => null);
-      }
+    // The wake only says "look again". The Hub alone knows whether the owner
+    // proved an allow, so a signal never changes an approval by itself.
+    if (state?.kind === "value" && !approval) {
+      approval = await this.hub.getApproval(approvalId).catch(() => null);
     }
     const expiresAt = approval?.expiresAt ?? approval?.createdAt ??
       0;
@@ -1198,6 +1196,11 @@ export class ConnectorRuntime {
         };
       }
     }
+    if (approval?.status === "approved" && approval.proofType === null) {
+      // Allowed before passkeys. The Hub would refuse the call anyway.
+      approval = await this.hub.closeUnprovenApproval(approvalId);
+      if (approval) this.deps.appendApprovalEvent("resolved", toApiApproval(approval));
+    }
     this.#forgetParkedApproval(approvalId);
     this.deps.clearParkedTool(runId, api.callId);
     void expiresAt;
@@ -1208,7 +1211,13 @@ export class ConnectorRuntime {
     ) {
       return { approvalId };
     }
-    return { error: approvalErrorMessage(spec.catalogName, approval?.status ?? null) };
+    return {
+      error: approvalErrorMessage(
+        spec.catalogName,
+        approval?.status ?? null,
+        approval?.closedReason ?? null,
+      ),
+    };
   }
 
   #formatCallError(
@@ -1391,6 +1400,9 @@ export class ConnectorRuntime {
         retry = true;
         continue;
       }
+      if (approval?.status === "approved" && approval.proofType === null) {
+        approval = await this.hub.closeUnprovenApproval(row.approval_id);
+      }
       if (!approval) {
         this.#forgetParkedApproval(row.approval_id);
         this.deps.clearParkedTool(row.run_id, row.call_id);
@@ -1406,6 +1418,13 @@ export class ConnectorRuntime {
         } else {
           this.deps.appendApprovalEvent("resolved", toApiApproval(approval));
         }
+        continue;
+      }
+      if (approval.closedReason !== null) {
+        // Nobody else will wake this call, and the bot should hear why. The
+        // signal only says "look again"; the Hub's record decides.
+        if ((await this.wakeApproval(row.approval_id, "deny")) !== "signaled") retry = true;
+        else this.deps.appendApprovalEvent("resolved", toApiApproval(approval));
         continue;
       }
       if (approval.status === "cancelled" || approval.status === "expired") {

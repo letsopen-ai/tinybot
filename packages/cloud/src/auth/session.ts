@@ -95,14 +95,20 @@ export function cleanDeviceLabel(value: unknown): string {
   return cleaned || "Device";
 }
 
+export type SignInMethod =
+  | { kind: "setup" }
+  | { kind: "invite" }
+  | { kind: "passkey"; passkeyId: string; counter: number };
+
 /**
  * Creates a normal device row and signed device cookie. Passkey sign-in uses
- * this same path as the setup link and invites.
+ * this same path as the setup link and invites. How the device got in decides
+ * what it still has to do: only a setup link may add a passkey without one.
  */
 export async function issueDevice(
   env: Env,
   label: string,
-  passkey?: { id: string; counter: number },
+  method: SignInMethod,
 ): Promise<{ device: DeviceRecord; setCookie: string } | null> {
   const token = newDeviceToken();
   const tokenHash = await hashDeviceToken(token);
@@ -110,8 +116,9 @@ export async function issueDevice(
   const device = await hub.createDevice({
     label,
     tokenHash,
-    signInPasskeyId: passkey?.id ?? null,
-    signInPasskeyCounter: passkey?.counter,
+    signInPasskeyId: method.kind === "passkey" ? method.passkeyId : null,
+    signInPasskeyCounter: method.kind === "passkey" ? method.counter : undefined,
+    passkeyStep: method.kind === "passkey" ? null : method.kind,
   });
   const setCookie = await createSessionCookie(env, token);
   if (!setCookie) {
@@ -149,4 +156,38 @@ export async function authenticateRequest(
     return null;
   }
   return { device, token };
+}
+
+interface EventStreamBotRpc {
+  closeEventStreamsForDevice(deviceId: string): Promise<number>;
+}
+
+/**
+ * A signed-in browser's event WebSockets are authenticated only at upgrade.
+ * Revocation must also close any already-open streams for that device so it
+ * stops receiving new messages, approvals and tool output immediately. The
+ * Hub owns the single app stream; the per-bot loop below is kept only for the
+ * deprecated legacy event endpoint until it is removed.
+ */
+export async function closeDeviceEventStreams(env: Env, deviceId: string): Promise<void> {
+  try {
+    const hub = getHub(env);
+    const closeHub = hub.closeAppEventStreamsForDevice(deviceId).catch(() => 0);
+    const closeLegacy = (async () => {
+      const bots = await hub.listBots();
+      await Promise.all(
+        bots.map(async (bot) => {
+          try {
+            const stub = env.BOT.get(env.BOT.idFromName(bot.id)) as unknown as EventStreamBotRpc;
+            await stub.closeEventStreamsForDevice(deviceId);
+          } catch {
+            // Best effort: failing to reach one bot must not undo the revocation.
+          }
+        }),
+      );
+    })();
+    await Promise.all([closeHub, closeLegacy]);
+  } catch {
+    // The device row is already revoked, so every new request fails closed.
+  }
 }

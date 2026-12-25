@@ -72,12 +72,13 @@ import { PushService } from "./push/service";
 import { ConnectorService } from "./connectors/service";
 import { ConnectorStore } from "./connectors/store";
 import type {
-  ApiApprovalDecision,
+  ApiPasskeyStep,
   ApiSecretFulfilRequest,
   ApiSecretList,
   ApiSecretRequest,
   Origin,
 } from "@tinybots/protocol";
+import { PasskeyProofService } from "./approvals/proofs";
 import {
   SecretService,
   type CreateSecretRequestResult,
@@ -95,8 +96,8 @@ import {
   type BotRecord,
   type DeviceInviteRecord,
   type DeviceRecord,
-  type DeviceRemovalResult,
   type PasskeyRecord,
+  type PasskeyChangeResult,
   type WebAuthnChallengePurpose,
   type WebAuthnChallengeRecord,
   type MachineForBot,
@@ -253,6 +254,11 @@ export type RequestMachineUpdateResult =
   | { ok: true }
   | { ok: false; status: number; code: string; error: string };
 
+/** An expected failure travels as a value, so its code survives RPC. */
+export type HubOutcome<T> =
+  | { ok: true; result: T }
+  | { ok: false; code: string; error: string };
+
 /**
  * Singleton Hub Durable Object (v7 §3, addendum 2026-12-16).
  *
@@ -263,6 +269,7 @@ export type RequestMachineUpdateResult =
  */
 export class HubDO extends DurableObject<Env> {
   private readonly store: HubStore;
+  private readonly proofs: PasskeyProofService;
   private readonly routines: RoutineScheduler;
   private readonly chatGptDevice: ChatGptDeviceLoginService;
   private readonly connectors: ConnectorService;
@@ -293,6 +300,7 @@ export class HubDO extends DurableObject<Env> {
       transactionSync,
       now: () => this.now(),
     });
+    this.proofs = new PasskeyProofService(this.store, () => this.now());
     const connectorStore = new ConnectorStore(ctx.storage.sql, { transactionSync });
     this.connectors = new ConnectorService(connectorStore, env, {
       getApproval: (id) => this.store.getApproval(id),
@@ -1138,26 +1146,18 @@ export class HubDO extends DurableObject<Env> {
     return this.store.touchDevice(deviceId, at);
   }
 
-  async revokeDevice(deviceId: string, at?: number): Promise<DeviceRecord> {
-    return this.store.removeDevice(deviceId, { at }).device;
+  /** Signs out the device that asks. Others need applyPasskeyChange. */
+  async signOutThisDevice(
+    deviceId: string,
+    input?: Parameters<HubStore["signOutThisDevice"]>[1],
+  ): Promise<HubOutcome<DeviceRecord>> {
+    return this.outcome(() => this.store.signOutThisDevice(deviceId, input));
   }
 
-  async removeDevice(
-    deviceId: string,
-    input: Parameters<HubStore["removeDevice"]>[1],
-  ): Promise<DeviceRemovalResult> {
-    return this.store.removeDevice(deviceId, input);
-  }
-
-  async tryRemoveDevice(
-    deviceId: string,
-    input: Parameters<HubStore["removeDevice"]>[1],
-  ): Promise<
-    | { ok: true; result: DeviceRemovalResult }
-    | { ok: false; code: string; error: string }
-  > {
+  /** Expected failures as values: a thrown error loses its class over RPC. */
+  private async outcome<T>(run: () => Promise<T> | T): Promise<HubOutcome<T>> {
     try {
-      return { ok: true, result: this.store.removeDevice(deviceId, input) };
+      return { ok: true, result: await run() };
     } catch (error) {
       if (error instanceof HubError) {
         return { ok: false, code: error.code, error: error.message };
@@ -1195,12 +1195,6 @@ export class HubDO extends DurableObject<Env> {
   // Passkeys and WebAuthn challenges
   // -------------------------------------------------------------------------
 
-  async createPasskey(
-    input: Parameters<HubStore["createPasskey"]>[0],
-  ): Promise<PasskeyRecord> {
-    return this.store.createPasskey(input);
-  }
-
   async getPasskey(passkeyId: string): Promise<PasskeyRecord | null> {
     return this.store.getPasskey(passkeyId);
   }
@@ -1217,32 +1211,36 @@ export class HubDO extends DurableObject<Env> {
     return this.store.countPasskeys();
   }
 
-  async touchPasskey(passkeyId: string, counter: number, at?: number): Promise<PasskeyRecord> {
-    return this.store.touchPasskey(passkeyId, counter, at);
+  async usableDelegationIds(deviceId: string): Promise<string[]> {
+    return this.store.usableDelegationIds(deviceId);
   }
 
-  async deletePasskey(
-    passkeyId: string,
-    expectedUsedBy?: readonly string[],
-  ): Promise<PasskeyRecord | null> {
-    return this.store.deletePasskey(passkeyId, expectedUsedBy);
+  async passkeyStep(deviceId: string): Promise<ApiPasskeyStep | null> {
+    return this.store.passkeyStepFor(deviceId);
   }
 
-  async tryDeletePasskey(
-    passkeyId: string,
-    expectedUsedBy?: readonly string[],
-  ): Promise<
-    | { ok: true; passkey: PasskeyRecord | null }
-    | { ok: false; code: string; error: string }
-  > {
-    try {
-      return { ok: true, passkey: this.store.deletePasskey(passkeyId, expectedUsedBy) };
-    } catch (error) {
-      if (error instanceof HubError) {
-        return { ok: false, code: error.code, error: error.message };
-      }
-      throw error;
-    }
+  /** Saves the passkey, or returns the check an existing passkey must pass. */
+  async addPasskey(input: Parameters<PasskeyProofService["addPasskey"]>[0]) {
+    return this.outcome(() => this.proofs.addPasskey(input));
+  }
+
+  async beginPasskeyChange(input: Parameters<PasskeyProofService["beginChange"]>[0]) {
+    return this.outcome(() => this.proofs.beginChange(input));
+  }
+
+  /** The one way to change passkeys or their settings once one exists. */
+  async applyPasskeyChange(
+    input: Parameters<PasskeyProofService["applyChange"]>[0],
+  ): Promise<HubOutcome<PasskeyChangeResult>> {
+    return this.outcome(() => this.proofs.applyChange(input));
+  }
+
+  async beginApprovalDelegation(input: Parameters<PasskeyProofService["beginDelegation"]>[0]) {
+    return this.outcome(() => this.proofs.beginDelegation(input));
+  }
+
+  async finishApprovalDelegation(input: Parameters<PasskeyProofService["finishDelegation"]>[0]) {
+    return this.outcome(() => this.proofs.finishDelegation(input));
   }
 
   async createWebAuthnChallenge(input: {
@@ -1620,36 +1618,28 @@ export class HubDO extends DurableObject<Env> {
     return resolved;
   }
 
+  /** An allow from before passkeys never runs; this records that it is closed. */
+  async closeUnprovenApproval(id: string): Promise<ApprovalRecord | null> {
+    return this.store.closeUnprovenApproval(id);
+  }
+
+  async beginApproval(input: Parameters<PasskeyProofService["beginApproval"]>[0]) {
+    return this.outcome(() => this.proofs.beginApproval(input));
+  }
+
+  /** The one way to answer an approval. An allow needs a valid proof. */
   async decideApproval(
-    id: string,
-    input: { decision: ApiApprovalDecision; decisionBy?: string | null; resolvedAt?: number },
+    input: Parameters<PasskeyProofService["decide"]>[0],
+  ): Promise<HubOutcome<ApprovalRecord>> {
+    return this.outcome(() => this.#decideApproval(input));
+  }
+
+  async #decideApproval(
+    input: Parameters<PasskeyProofService["decide"]>[0],
   ): Promise<ApprovalRecord> {
-    const before = this.store.getApproval(id);
-    const soulSiblings =
-      before?.kind === "soul" && before.status === "pending" && input.decision !== "deny"
-        ? this.store
-            .listApprovals({ botId: before.botId, status: "pending" })
-            .filter((approval) => approval.kind === "soul" && approval.id !== id)
-        : [];
-    const resolved = this.store.decideApproval(id, input);
-    this.push.dropApproval(id);
+    const resolved = await this.proofs.decide(input);
+    this.push.dropApproval(resolved.id);
     this.broadcastInbox(resolved.botId);
-    // Confirming a soul proposal cancels any other pending soul proposals for
-    // the same bot. Drop their pushes and emit resolved events so their cards
-    // do not stay stale in open chats.
-    for (const sibling of soulSiblings) {
-      const updated = this.store.getApproval(sibling.id);
-      if (!updated || updated.status !== "cancelled") continue;
-      this.push.dropApproval(updated.id);
-      try {
-        const bot = this.env.BOT.get(this.env.BOT.idFromName(updated.botId)) as unknown as {
-          applyApprovalDecision(botId: string, approvalId: string): Promise<void>;
-        };
-        await bot.applyApprovalDecision(updated.botId, updated.id);
-      } catch {
-        // The decision is saved; a missing Bot DO must not undo it.
-      }
-    }
     return resolved;
   }
 

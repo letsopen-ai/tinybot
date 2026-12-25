@@ -344,7 +344,7 @@ describe("Web Push keys and subscriptions", () => {
     expect(removed.deviceSubscriptions).toBe(0);
     expect(removed.subscriptions).toBe(1);
 
-    await stub.revokeDevice(laptop.id);
+    await stub.signOutThisDevice(laptop.id);
     const afterRevoke = await stub.getPushConfig(laptop.id, ORIGIN);
     expect(afterRevoke.subscriptions).toBe(0);
   });

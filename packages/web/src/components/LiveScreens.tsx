@@ -1,10 +1,11 @@
 import { useEffect, useId, useState } from "react";
-import { Dialog, Modal, ModalOverlay } from "react-aria-components";
+import { Dialog, Modal, ModalOverlay, Radio, RadioGroup } from "react-aria-components";
 import { browserSupportsWebAuthn } from "@simplewebauthn/browser";
 import { Button } from "@/components/ui/button";
 import type {
   ApiChatGptDeviceLogin,
   ApiCodexModelCatalog,
+  ApprovalWindowMinutes,
 } from "@tinybots/protocol";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import {
@@ -18,6 +19,7 @@ import {
 import { getActiveBot, getActiveSession } from "@/lib/store";
 import type { BotThemeToken } from "@/lib/theme";
 import { readLastBotId } from "@/lib/last-bot";
+import { deviceNoun } from "@/lib/passkey-label";
 import { BotActor } from "./BotActor";
 import { LineupBotPicker } from "./LineupBotPicker";
 import { ChromeIcon } from "./Art";
@@ -28,51 +30,6 @@ import { CodexModelPicker } from "./CodexModelPicker";
 import { codeForClipboard, formatCountdown } from "@/lib/clipboard";
 import { ProviderKeyBody } from "./ProviderConnectionForm";
 import { GatewayCatalogFields } from "./GatewayConnectionForm";
-
-export function PasskeyOffer() {
-  const state = useAppState();
-  const store = useAppStore();
-  const [hidden, setHidden] = useState(false);
-  if (typeof window === "undefined") return null;
-  const offer =
-    !hidden &&
-    new URLSearchParams(window.location.search).get("passkey") === "offer" &&
-    state.passkeys !== undefined &&
-    state.passkeys.length === 0;
-  if (!offer) return null;
-
-  function removeOfferParam(): void {
-    try {
-      const url = new URL(window.location.href);
-      url.searchParams.delete("passkey");
-      window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
-    } catch {
-      // The banner still hides for this visit.
-    }
-    setHidden(true);
-  }
-
-  return (
-    <div className="passkeyOffer" role="status">
-      <span>
-        <b>Sign in faster next time.</b> Add a passkey to sign in with your screen lock or passkey
-        manager on your other devices.
-      </span>
-      <button
-        type="button"
-        onClick={() => {
-          removeOfferParam();
-          store.openScreen({ name: "devices" });
-        }}
-      >
-        Add passkey
-      </button>
-      <button type="button" onClick={removeOfferParam}>
-        Not now
-      </button>
-    </div>
-  );
-}
 
 export function SignInPage() {
   const state = useAppState();
@@ -138,8 +95,8 @@ export function SignInPage() {
         ) : null}
         {showNoPasskey ? (
           <p className="passkeyHint">
-            No passkey has been added yet. Sign in with your setup or invite link below, then add
-            one in <b>App settings → Sign-in &amp; security</b>.
+            No passkey has been added yet. Sign in with your setup or invite link below. Adding a
+            passkey is the next step.
           </p>
         ) : null}
         {checkFailed ? (
@@ -307,7 +264,6 @@ export function OnboardingScreen() {
     <div className="signInPage onboarding">
       <main className="signInCard onboardingCard">
         <Identity />
-        <PasskeyOffer />
         <h1>Name your first bot</h1>
         <CreateBotForm />
       </main>
@@ -474,25 +430,70 @@ function SyncNote() {
   );
 }
 
-function LastPasskeyNote({
-  count,
-  conditional = false,
-}: {
-  count: number;
-  conditional?: boolean;
-}) {
-  const singular = count === 1;
-  const opening = conditional
-    ? singular
-      ? "If you also remove this passkey, you will have none left."
-      : "If you also remove these passkeys, you will have none left."
-    : singular
-      ? "This removes your last passkey."
-      : "This removes your last passkeys.";
+/** The last passkey can only be replaced, never just removed. */
+function LastPasskeyNote({ count }: { count: number }) {
   return (
     <p className="confirmWarning">
-      {opening} You can still sign in with a setup link or an invite link from a signed-in device.
+      {count === 1
+        ? "This is your only passkey, so it stays. Add another one first, then remove this one."
+        : "These are your only passkeys, so they stay. Add another one first, then remove these."}
     </p>
+  );
+}
+
+const APPROVAL_WINDOW_LABELS: ReadonlyArray<[ApprovalWindowMinutes, string]> = [
+  [0, "Every time"],
+  [5, "Once every 5 minutes"],
+  [15, "Once every 15 minutes"],
+];
+
+/** How often approving asks for the passkey, for this device only. */
+function ApprovalWindowSetting() {
+  const state = useAppState();
+  const store = useAppStore();
+  const [saving, setSaving] = useState<ApprovalWindowMinutes | null>(null);
+  const [error, setError] = useState("");
+  const current = state.approvalDevice?.approvalWindowMinutes;
+  if (current === undefined || (state.passkeys?.length ?? 0) === 0) return null;
+  const title = `Ask for my passkey on this ${deviceNoun()}`;
+
+  async function choose(minutes: ApprovalWindowMinutes): Promise<void> {
+    if (saving !== null || minutes === current) return;
+    setSaving(minutes);
+    setError("");
+    const failure = await store.setApprovalWindow(minutes);
+    setSaving(null);
+    if (failure) setError(failure);
+  }
+
+  return (
+    <>
+      <h3>{title}</h3>
+      <RadioGroup
+        className="radioRows"
+        aria-label={title}
+        value={String(saving ?? current)}
+        isDisabled={saving !== null}
+        onChange={(value) => void choose(Number(value) as ApprovalWindowMinutes)}
+      >
+        {APPROVAL_WINDOW_LABELS.map(([minutes, label]) => (
+          <Radio key={minutes} value={String(minutes)} className="radioRow">
+            <span className="radioDot" aria-hidden="true" />
+            <b>{label}</b>
+          </Radio>
+        ))}
+      </RadioGroup>
+      <p>
+        {saving !== null
+          ? "Waiting for your passkey…"
+          : "This is about saying yes to your bots. Saying no never needs a passkey. Changing it does."}
+      </p>
+      {error ? (
+        <p className="passkeyError" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </>
   );
 }
 
@@ -502,6 +503,7 @@ export function DevicesScreen() {
   const [copied, setCopied] = useState(false);
   const [passkeyName, setPasskeyName] = useState("");
   const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [passkeyMessage, setPasskeyMessage] = useState("");
   const [passkeyError, setPasskeyError] = useState("");
   const [passkeyLoadStatus, setPasskeyLoadStatus] = useState<
@@ -547,26 +549,18 @@ export function DevicesScreen() {
     setPasskeyBusy(true);
     setPasskeyError("");
     setPasskeyMessage("");
-    try {
-      const failure = await store.addPasskey(passkeyName.trim() || "Passkey");
-      if (failure) {
-        setPasskeyError(failure);
-        return;
-      }
-      setPasskeyName("");
-      setPasskeyLoadStatus("ready");
-      setPasskeyMessage(
-        "Passkey added. It also works on devices that share your passkey manager.",
-      );
-    } catch (failure) {
-      setPasskeyError(
-        failure instanceof Error
-          ? `Could not add that passkey. ${failure.name}: ${failure.message}`
-          : "Could not add that passkey. Try again.",
-      );
-    } finally {
-      setPasskeyBusy(false);
+    const result = confirming
+      ? await store.confirmPasskey()
+      : await store.addPasskey(passkeyName.trim() || "Passkey");
+    setPasskeyBusy(false);
+    setConfirming(result.status === "confirm");
+    if (result.status !== "added") {
+      setPasskeyError(result.message ?? "");
+      return;
     }
+    setPasskeyName("");
+    setPasskeyLoadStatus("ready");
+    setPasskeyMessage("Passkey added. It also works on devices that share your passkey manager.");
   }
 
   async function startDeviceRemoval(
@@ -640,6 +634,10 @@ export function DevicesScreen() {
     setRemovalBusy(false);
     if (result.ok) {
       setRemoval(null);
+      return;
+    }
+    if (result.message) {
+      setRemovalError(result.message);
       return;
     }
     if (result.conflict) {
@@ -740,7 +738,9 @@ export function DevicesScreen() {
       }
       return;
     }
-    setRemovalError("Could not remove that passkey. Nothing changed. Try again.");
+    setRemovalError(
+      result.message ?? "Could not remove that passkey. Nothing changed. Try again.",
+    );
   }
 
   const removalDevicePasskeys =
@@ -787,9 +787,9 @@ export function DevicesScreen() {
         ))}
       <h3>Passkeys</h3>
       <p>
-        Sign in on your other devices with your passkey or screen lock. Removing a passkey does not
-        sign out devices that used it; it only stops passkey sign-in with that passkey. Removing a
-        device can remove the passkeys it added.
+        Your passkey signs you in and says yes to your bots. Adding or removing one asks for a
+        passkey you already have. Removing a passkey does not sign out devices that used it.
+        Removing another device asks for a passkey too, and can remove the passkeys it added.
       </p>
       {passkeyLoadStatus === "loading" ? <p>Loading passkeys…</p> : null}
       {passkeyLoadStatus === "failed" ? (
@@ -801,7 +801,7 @@ export function DevicesScreen() {
         </div>
       ) : null}
       {passkeyLoadStatus === "ready" && passkeys.length === 0 ? (
-        <p>No passkey yet. Add one to sign in without a setup or invite link.</p>
+        <p>No passkey yet. Add one to approve what your bots ask for.</p>
       ) : null}
       {passkeyLoadStatus === "ready"
         ? passkeys.map((passkey) => (
@@ -827,7 +827,22 @@ export function DevicesScreen() {
           This browser can’t add a passkey. Use a browser that supports passkeys or a security key.
         </p>
       ) : null}
-      {supported ? (
+      {supported && confirming ? (
+        <div className="passkeyConfirm">
+          <p>
+            <b>One more tap.</b> Say yes with a passkey you already have, so nobody else can add
+            one.
+          </p>
+          <Button
+            className="pill primary wide"
+            onPress={() => void addPasskey()}
+            isDisabled={passkeyBusy}
+          >
+            <Icon name="lock" size={17} />
+            {passkeyBusy ? "Waiting for your passkey…" : "Confirm with a passkey you have"}
+          </Button>
+        </div>
+      ) : supported ? (
         <>
           <label htmlFor="passkey-name">Name this passkey</label>
           <input
@@ -858,6 +873,7 @@ export function DevicesScreen() {
           {passkeyError}
         </p>
       ) : null}
+      <ApprovalWindowSetting />
       <h3>Invite another device</h3>
       <p>Create a one-time link valid for ten minutes. Open it on the phone or computer you want to add.</p>
       <Button className="pill wide" onPress={() => store.createInvite()}>
@@ -920,15 +936,21 @@ export function DevicesScreen() {
                       </p>
                     ) : null}
                     <SyncNote />
-                    {passkeys.length === 1 ? <LastPasskeyNote count={1} /> : null}
+                    {passkeys.length === 1 ? (
+                      <LastPasskeyNote count={1} />
+                    ) : (
+                      <p className="confirmNote">You’ll confirm this with a passkey.</p>
+                    )}
                     <div className="confirmActions">
-                      <Button
-                        className="pill danger"
-                        onPress={() => void confirmRemovePasskey()}
-                        isDisabled={removalBusy}
-                      >
-                        Remove passkey
-                      </Button>
+                      {passkeys.length === 1 ? null : (
+                        <Button
+                          className="pill danger"
+                          onPress={() => void confirmRemovePasskey()}
+                          isDisabled={removalBusy}
+                        >
+                          Remove passkey
+                        </Button>
+                      )}
                       <Button
                         className="pill"
                         onPress={closeRemoval}
@@ -947,7 +969,7 @@ export function DevicesScreen() {
                     <p>
                       {removal.signOut
                         ? "Signing out removes this device’s session and notifications."
-                        : "Removing this device signs it out and deletes its notifications."}
+                        : "Removing this device signs it out and deletes its notifications. You’ll confirm this with a passkey."}
                     </p>
                     {!removal.passkeysChecked ? (
                       <>
@@ -1007,21 +1029,20 @@ export function DevicesScreen() {
                             : "Removing only the device keeps its passkeys able to sign in."}
                         </p>
                         {removalRemovesLastPasskey ? (
-                          <LastPasskeyNote
-                            count={removalDevicePasskeys.length}
-                            conditional
-                          />
+                          <LastPasskeyNote count={removalDevicePasskeys.length} />
                         ) : null}
                         <div className="confirmActions">
-                          <Button
-                            className="pill danger"
-                            onPress={chooseRemovePasskeys}
-                            isDisabled={removalBusy}
-                          >
-                            {removal.signOut
-                              ? "Sign out and remove passkeys"
-                              : "Remove device and passkeys"}
-                          </Button>
+                          {removalRemovesLastPasskey ? null : (
+                            <Button
+                              className="pill danger"
+                              onPress={chooseRemovePasskeys}
+                              isDisabled={removalBusy}
+                            >
+                              {removal.signOut
+                                ? "Sign out and remove passkeys"
+                                : "Remove device and passkeys"}
+                            </Button>
+                          )}
                           <Button
                             className="pill"
                             onPress={() => void finishDeviceRemoval({ passkeys: "keep" })}
@@ -1045,7 +1066,14 @@ export function DevicesScreen() {
                         <div className="confirmActions">
                           <Button
                             className="pill danger"
-                            onPress={() => void finishDeviceRemoval({ passkeys: "keep" })}
+                            // An empty list, so a passkey it adds meanwhile is not missed.
+                            onPress={() =>
+                              void finishDeviceRemoval({
+                                passkeys: "remove",
+                                passkeyIds: [],
+                                knownUse: [],
+                              })
+                            }
                             isDisabled={removalBusy}
                           >
                             {removal.signOut ? "Sign out" : "Remove device"}
@@ -1092,9 +1120,7 @@ export function DevicesScreen() {
                       })}
                     </ul>
                     <SyncNote />
-                    {removalRemovesLastPasskey ? (
-                      <LastPasskeyNote count={removal.passkeys.length} />
-                    ) : null}
+                    <p className="confirmNote">You’ll confirm this with a passkey.</p>
                     <div className="confirmActions">
                       <Button
                         className="pill danger"

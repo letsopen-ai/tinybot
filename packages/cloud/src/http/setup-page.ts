@@ -174,7 +174,7 @@ export function renderSetupPage(): { html: string; nonce: string } {
               return;
             }
             status.textContent = "Signed in. Opening tinybots…";
-            location.replace("/?passkey=offer");
+            location.replace("/");
           } catch (error) {
             status.textContent = "Network error. Try again.";
             submit.disabled = false;

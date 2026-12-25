@@ -98,12 +98,15 @@ legacy Cloudflare CLI against this account.
 
    Open it on your phone or computer, give the device a name, and sign in. The
    page posts the code once and sets an `__Host-` device cookie (`Secure`,
-   `HttpOnly`, `SameSite=Strict`). The link works once.
+   `HttpOnly`, `SameSite=Strict`). The link works once. The next screen asks for
+   a **passkey**, which every approval needs. When passkeys already exist, a new
+   setup link lets that one device add one more within 15 minutes, without
+   checking an old one. That is the recovery path.
 
 ## Add or remove devices
 
-An already signed-in browser can also add a **passkey** in
-**Settings → Devices**. Passkeys use WebAuthn (screen lock, passkey manager or a security
+Add more **passkeys** in **Settings → Sign-in & security**; each one needs a
+check with a passkey you already have. Passkeys use WebAuthn (screen lock, passkey manager or a security
 key) and create a normal device row and cookie. They are bound to this hostname:
 changing the domain makes existing passkeys unusable, and the setup link is the
 way back in. tinybots still has one owner; there are no accounts, usernames or

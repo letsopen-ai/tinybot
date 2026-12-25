@@ -144,6 +144,10 @@ Do not change the hostname during an upgrade. Passkeys are bound to the
 hostname, so existing passkeys stop working on a new domain. The one-time setup
 link is the way back in; see [self-hosting.md](self-hosting.md#changing-the-domain).
 
+When you upgrade to the first version that asks for a passkey, answer or deny
+waiting approvals first. An allow that has not run by then is closed, and the
+bot asks again.
+
 ### What happens to the database during an upgrade
 
 You do not run a migration command. The Durable Objects migrate their own

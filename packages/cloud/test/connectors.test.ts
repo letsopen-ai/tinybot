@@ -16,6 +16,13 @@ import {
 import { MAX_CONNECTOR_RESPONSE_BYTES, setConnectorFetchForTests } from "../src/connectors/client";
 import { decryptSecret } from "../src/models/crypto";
 import { computeBoundaryFingerprint } from "../src/bot/prefix";
+import {
+  decideWithPasskey,
+  envWithHost,
+  passkeyProof,
+  seedOwner,
+  type Owner,
+} from "./approval-helpers";
 import { hubStub } from "./helpers";
 
 interface BotRpc {
@@ -356,8 +363,12 @@ async function api(path: string, init: RequestInit = {}): Promise<Response> {
       ...(init.headers ?? {}),
     },
   });
-  return handleApi(request, env, createExecutionContext(), { deviceId: "dev_test" });
+  return handleApi(request, envWithHost("tinybot.test"), createExecutionContext(), {
+    deviceId: "dev_test",
+  });
 }
+
+let owner: Owner;
 
 async function json<T>(response: Response): Promise<T> {
   return (await response.json()) as T;
@@ -472,13 +483,11 @@ async function decide(
   approvalId: string,
   decision: "allow_once" | "always_allow" | "deny",
 ): Promise<Response> {
-  return api(
-    `/api/bots/${encodeURIComponent(botId)}/approvals/${encodeURIComponent(approvalId)}`,
-    { method: "POST", body: JSON.stringify({ decision }) },
-  );
+  return decideWithPasskey(api, owner, botId, approvalId, decision);
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  owner = await seedOwner("tinybot.test", "dev_test");
   setConnectorFetchForTests(undefined);
 });
 
@@ -1500,6 +1509,61 @@ describe("connector tool execution and approvals", () => {
     expect(resolved).toHaveLength(1);
   });
 
+  // Both ways an allow from before passkeys can be found after the upgrade:
+  // the migration already closed it, or the bot is the first to come back.
+  it.each(["migration", "bot"])("never runs an old allow without a proof (%s)", async (closedBy) => {
+    const server = new FakeMcpServer();
+    const s = await setupBot(`old-allow-${closedBy}`);
+    server.token = "old-allow-token";
+    server.tools = [{ name: "echo", description: "Echo" }];
+    setConnectorFetchForTests(server.fetch);
+    const connector = await createConnector(server, { token: "old-allow-token" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "echo", args: {}, id: `call_old_allow_${closedBy}` },
+      { kind: "text", text: "I will ask again." },
+    ]);
+    expect((await send(s, "ask")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "approval.requested"),
+    );
+    const { approval } = (await events(s)).find(
+      (event): event is Extract<ApiEvent, { type: "approval.requested" }> =>
+        event.type === "approval.requested",
+    )!;
+    await runInDurableObject(s.hub as never, async (_hub, state) => {
+      state.storage.sql.exec(
+        "UPDATE approvals SET status = 'approved', decision = 'allow_once', resolved_at = 1 WHERE id = ?",
+        approval.id,
+      );
+    });
+    if (closedBy === "migration") await s.hub.closeUnprovenApproval(approval.id);
+
+    const freshRaw = await restartBotDo(s.rawStub, s.botId);
+    const fresh = freshRaw as unknown as BotRpc;
+    await fresh.getDebugState(s.botId);
+    await waitUntil(async () =>
+      (await fresh.listEvents(s.botId, 0)).some(
+        (event) => event.type === "run.finished" && event.status === "done",
+      ),
+    );
+    expect(server.toolCalls).toHaveLength(0);
+    const log = await fresh.listEvents(s.botId, 0);
+    const [refused] = await runInDurableObject(freshRaw as never, async (_bot, state) =>
+      state.storage.sql.exec<{ output: string }>("SELECT output FROM bot_tool_calls").toArray(),
+    );
+    expect(refused!.output).toContain("call the tool again to ask again");
+    const closed = log.filter(
+      (event): event is Extract<ApiEvent, { type: "approval.resolved" }> =>
+        event.type === "approval.resolved",
+    );
+    expect(closed.at(-1)!.approval).toMatchObject({
+      status: "cancelled",
+      closedReason: "before-passkeys",
+    });
+  });
+
   it("keeps parked approval rows when a startup approval read fails transiently", async () => {
     const server = new FakeMcpServer();
     const s = await setupBot("approval-read-retry");
@@ -1522,11 +1586,15 @@ describe("connector tool execution and approvals", () => {
         event.type === "approval.requested",
     )!;
     // The approval is already decided in the Hub while the Bot DO is down.
-    const decided = await s.hub.decideApproval(requested.approval.id, {
+    const decided = await s.hub.decideApproval({
+      approvalId: requested.approval.id,
+      botId: s.botId,
+      deviceId: owner.deviceId,
       decision: "allow_once",
-      decisionBy: "owner",
+      proof: await passkeyProof(api, owner, requested.approval, "allow_once"),
+      site: { rpID: "tinybot.test", origin: owner.origin },
     });
-    expect(decided.status).toBe("approved");
+    expect(decided).toMatchObject({ ok: true, result: { status: "approved" } });
     await s.hub.failNextApprovalReadsForTests(1);
 
     const freshRaw = await restartBotDo(s.rawStub, s.botId);

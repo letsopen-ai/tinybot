@@ -1,7 +1,8 @@
 import type { ApiApprovalDecision } from "@tinybots/protocol";
 import type { Env } from "../env";
 import { getHub } from "../auth/session";
-import { HubError } from "../hub/store";
+import { resolveWebAuthnConfig } from "../auth/webauthn";
+import { HubError, type ApprovalRecord } from "../hub/store";
 import { isApprovalDecision, toApiApproval } from "./approval";
 
 function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
@@ -12,27 +13,24 @@ function errorBody(code: string, message: string): { error: { code: string; mess
   return { error: { code, message } };
 }
 
+function statusForCode(code: string): number {
+  if (code.endsWith("_not_found")) return 404;
+  if (code === "approval_already_resolved" || code === "approval_changed") return 409;
+  if (code.startsWith("approval_proof_") || code === "approval_delegation_invalid") return 403;
+  return 400;
+}
+
 function statusForError(error: unknown): { code: string; message: string; status: number } | null {
   if (error instanceof HubError) {
-    const status = error.code.endsWith("_not_found")
-      ? 404
-      : error.code === "approval_already_resolved"
-        ? 409
-        : 400;
-    return { code: error.code, message: error.message, status };
+    return { code: error.code, message: error.message, status: statusForCode(error.code) };
   }
   const raw = error as { code?: unknown; message?: unknown } | null;
   if (raw && typeof raw.code === "string") {
     const code = raw.code;
-    const status = code.endsWith("_not_found")
-      ? 404
-      : code === "approval_already_resolved"
-        ? 409
-        : 400;
     return {
       code,
       message: typeof raw.message === "string" ? raw.message : code,
-      status,
+      status: statusForCode(code),
     };
   }
   return null;
@@ -252,10 +250,14 @@ export async function handleConnectorApi(
         });
         return json({ approvals: approvals.map(toApiApproval) });
       }
-      if (parts.length === 5) {
+      const beginning = parts.length === 6 && parts[5] === "challenge";
+      if (parts.length === 5 || beginning) {
         if (method !== "POST") {
           return json(errorBody("method_not_allowed", "method not allowed"), 405);
         }
+        // Every answer is tied to the signed-in device that sent it.
+        if (!auth) return json(errorBody("unauthorized", "unauthorized"), 401);
+        const { deviceId } = auth;
         const approvalId = parts[4]!;
         const body = await readBody(request);
         const decision = normalizeDecision(body.decision ?? body.action);
@@ -265,6 +267,27 @@ export async function handleConnectorApi(
             400,
           );
         }
+        const site = resolveWebAuthnConfig(request, env);
+        if (beginning) {
+          if (decision === "deny") {
+            return json(errorBody("approval_invalid_decision", "saying no needs no passkey"), 400);
+          }
+          if (!site) {
+            return json(errorBody("passkey_unavailable", "passkeys do not work on this address"), 503);
+          }
+          const begun = await hub.beginApproval({
+            approvalId,
+            botId,
+            deviceId,
+            decision,
+            argumentsDigest: body.argumentsDigest,
+            site,
+          });
+          if (!begun.ok) {
+            return json(errorBody(begun.code, begun.error), statusForCode(begun.code));
+          }
+          return json({ options: begun.result });
+        }
         const existing = await hub.getApproval(approvalId);
         if (!existing || existing.botId !== botId) {
           return json(errorBody("approval_not_found", `approval ${approvalId} does not exist`), 404);
@@ -272,34 +295,35 @@ export async function handleConnectorApi(
         const botStub = env.BOT.get(env.BOT.idFromName(botId)) as unknown as {
           applyApprovalDecision(botId: string, approvalId: string): Promise<void>;
         };
-        const wakeAndReturn = async (approval: typeof existing) => {
+        const wakeAndReturn = async (approval: ApprovalRecord) => {
           await botStub.applyApprovalDecision(botId, approvalId);
           return json({ approval: toApiApproval(approval) });
         };
-        if (existing.status !== "pending") {
-          if (existing.decision === decision) return wakeAndReturn(existing);
+        // Repeating an answer the Hub already recorded allows nothing new. It
+        // only wakes a bot that missed the first wake, so it needs no proof.
+        if (existing.status !== "pending" && existing.decision === decision) {
+          return wakeAndReturn(existing);
+        }
+        const decided = await hub.decideApproval({
+          approvalId,
+          botId,
+          deviceId,
+          decision,
+          proof: body.proof,
+          site,
+        });
+        if (decided.ok) return wakeAndReturn(decided.result);
+        // A concurrent answer may have won between the read and the update. It
+        // can also have used up this proof, so look at the approval first.
+        const latest = await hub.getApproval(approvalId).catch(() => null);
+        if (latest && latest.status !== "pending") {
+          if (latest.decision === decision) return wakeAndReturn(latest);
           return json(
             errorBody("approval_already_resolved", `approval ${approvalId} is already resolved`),
             409,
           );
         }
-        let approval;
-        try {
-          approval = await hub.decideApproval(approvalId, {
-            decision,
-            decisionBy: "owner",
-          });
-        } catch (error) {
-          // A concurrent answer may have won between the read and the update.
-          const latest = await hub.getApproval(approvalId).catch(() => null);
-          if (latest && latest.status !== "pending" && latest.decision === decision) {
-            return wakeAndReturn(latest);
-          }
-          const known = statusForError(error);
-          if (known) return json(errorBody(known.code, known.message), known.status);
-          throw error;
-        }
-        return wakeAndReturn(approval);
+        return json(errorBody(decided.code, decided.error), statusForCode(decided.code));
       }
     }
 

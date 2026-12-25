@@ -13,6 +13,9 @@ import type {
   ApiAppEvent,
   ApiApproval,
   ApiApprovalDecision,
+  ApiApprovalDevice,
+  ApiApprovalProof,
+  ApiPasskeyStep,
   ApiBot,
   ApiBlocked,
   ApiChatGptDeviceLogin,
@@ -70,6 +73,8 @@ import {
   type LiveInvite,
   type LivePageQuery,
   type LivePasskey,
+  type LivePasskeyChange,
+  type LivePasskeyList,
   type LiveTransport,
 } from "../src/lib/live";
 
@@ -404,6 +409,11 @@ export class FakeLiveServer implements LiveTransport {
   usage: ApiUsageSummary | null = null;
   devices: LiveDevice[] = [];
   passkeys: LivePasskey[] = [];
+  passkeyStep: ApiPasskeyStep | null = null;
+  approvalDevice: ApiApprovalDevice | null = null;
+  /** Adding needs an existing passkey to say yes, as the Hub does. */
+  passkeyConfirm = false;
+  private waitingPasskey: LivePasskey | null = null;
   invites: LiveInvite[] = [];
   calls: Array<{ method: string; args: unknown[] }> = [];
   activeRuns = new Map<string, ApiRun>();
@@ -442,6 +452,8 @@ export class FakeLiveServer implements LiveTransport {
     /** The bot can no longer find the exact call of an unknown result. */
     callsAreGone: false,
     failPasskey: false,
+    /** What the Hub answers a passkey check with, by its stable code. */
+    passkeyProofError: null as { status: number; code: string } | null,
     passkeyAvailableError: null as number | null,
     failListPasskeys: false,
     listPasskeysWait: null as Promise<void> | null,
@@ -1310,6 +1322,7 @@ export class FakeLiveServer implements LiveTransport {
     const device = this.devices.find((item) => item.id === deviceId);
     if (!device) throw new LiveApiError(404, "device_not_found", "device not found");
     let removedPasskeys = 0;
+    if (!device.current) this.requireProof(choice?.response);
     if (choice?.passkeys === "remove") {
       const ids = new Set(choice.passkeyIds ?? []);
       const before = this.passkeys.length;
@@ -1331,6 +1344,7 @@ export class FakeLiveServer implements LiveTransport {
       throw new LiveApiError(500, "remove_failed", "could not remove device");
     }
     if (choice?.passkeys === "remove") {
+      this.requireProof(choice.response);
       const ids = new Set(choice.passkeyIds ?? []);
       this.passkeys = this.passkeys.filter((passkey) => !ids.has(passkey.id));
     }
@@ -1381,14 +1395,88 @@ export class FakeLiveServer implements LiveTransport {
     return { device };
   }
 
-  async listPasskeys(): Promise<{ passkeys: LivePasskey[] }> {
+  private requireProof(response: unknown): void {
+    if (this.config.passkeyProofError) {
+      const { status, code } = this.config.passkeyProofError;
+      throw new LiveApiError(status, code, code);
+    }
+    if (!response) throw new LiveApiError(403, "passkey_proof_required", "needs a passkey");
+  }
+
+  private promptOptions(challenge: string): PublicKeyCredentialRequestOptionsJSON {
+    return { challenge, rpId: "hub.example.test", timeout: 60_000, userVerification: "required" };
+  }
+
+  async beginPasskeyChange(
+    change: LivePasskeyChange,
+  ): Promise<{ options: PublicKeyCredentialRequestOptionsJSON }> {
+    this.record("beginPasskeyChange", change);
+    this.requireAuth();
+    return { options: this.promptOptions("change-challenge") };
+  }
+
+  async applyPasskeyChange(
+    change: LivePasskeyChange,
+    response: AuthenticationResponseJSON,
+  ): Promise<{ device: ApiApprovalDevice; passkey?: LivePasskey }> {
+    this.record("applyPasskeyChange", change, response);
+    this.requireAuth();
+    this.requireProof(response);
+    this.approvalDevice ??= { id: "dev_self", approvalWindowMinutes: 5 };
+    if (change.kind === "approval-window") {
+      this.approvalDevice = { ...this.approvalDevice, approvalWindowMinutes: change.minutes };
+    }
+    this.passkeyStep = null;
+    const passkey = change.kind === "add" ? this.waitingPasskey : null;
+    if (passkey) this.passkeys.push(passkey);
+    return { device: this.approvalDevice, ...(passkey ? { passkey } : {}) };
+  }
+
+  async beginApprovalWindow(
+    publicKey: string,
+    windowMinutes: number,
+  ): Promise<{ options: PublicKeyCredentialRequestOptionsJSON }> {
+    this.record("beginApprovalWindow", publicKey, windowMinutes);
+    this.requireAuth();
+    return { options: this.promptOptions("window-challenge") };
+  }
+
+  async finishApprovalWindow(
+    response: AuthenticationResponseJSON,
+  ): Promise<{ delegation: { id: string; expiresInMs: number } }> {
+    this.record("finishApprovalWindow", response);
+    this.requireAuth();
+    this.requireProof(response);
+    const minutes = this.approvalDevice?.approvalWindowMinutes ?? 5;
+    return { delegation: { id: this.id("adl"), expiresInMs: minutes * 60_000 } };
+  }
+
+  async beginApproval(
+    botId: string,
+    approvalId: string,
+    decision: ApiApprovalDecision,
+    argumentsDigest: string,
+  ): Promise<{ options: PublicKeyCredentialRequestOptionsJSON }> {
+    this.record("beginApproval", botId, approvalId, decision, argumentsDigest);
+    this.requireAuth();
+    if (this.approvals.get(approvalId)?.status !== "pending") {
+      throw new LiveApiError(409, "approval_already_resolved", "approval already resolved");
+    }
+    return { options: this.promptOptions("approval-challenge") };
+  }
+
+  async listPasskeys(): Promise<LivePasskeyList> {
     this.record("listPasskeys");
     this.requireAuth();
     if (this.config.listPasskeysWait) await this.config.listPasskeysWait;
     if (this.config.failListPasskeys) {
       throw new LiveApiError(500, "passkeys_unavailable", "could not load passkeys");
     }
-    return { passkeys: this.passkeys.map((passkey) => ({ ...passkey })) };
+    return {
+      passkeys: this.passkeys.map((passkey) => ({ ...passkey })),
+      step: this.passkeyStep,
+      device: this.approvalDevice,
+    };
   }
 
   async beginPasskeyRegistration(
@@ -1418,7 +1506,7 @@ export class FakeLiveServer implements LiveTransport {
   async finishPasskeyRegistration(
     response: RegistrationResponseJSON,
     name?: string,
-  ): Promise<{ passkey: LivePasskey }> {
+  ): Promise<{ passkey: LivePasskey } | { confirm: PublicKeyCredentialRequestOptionsJSON }> {
     this.record("finishPasskeyRegistration", response, name);
     this.requireAuth();
     if (this.config.failPasskey) throw new LiveApiError(400, "invalid_passkey", "invalid_passkey");
@@ -1431,13 +1519,23 @@ export class FakeLiveServer implements LiveTransport {
       usedBy: [],
       unknownUse: false,
     };
+    if (this.passkeyConfirm) {
+      this.waitingPasskey = passkey;
+      return { confirm: this.promptOptions("confirm-challenge") };
+    }
     this.passkeys.push(passkey);
+    this.passkeyStep = null;
     return { passkey };
   }
 
-  async deletePasskey(passkeyId: string, knownUsedBy?: string[]): Promise<{ deleted: boolean }> {
-    this.record("deletePasskey", passkeyId, knownUsedBy);
+  async deletePasskey(
+    passkeyId: string,
+    knownUsedBy: string[] | undefined,
+    response: AuthenticationResponseJSON,
+  ): Promise<{ deleted: boolean }> {
+    this.record("deletePasskey", passkeyId, knownUsedBy, response);
     this.requireAuth();
+    this.requireProof(response);
     if (this.config.passkeyRemovalConflict) {
       throw new LiveApiError(409, "device_passkeys_changed", "passkeys changed");
     }
@@ -1892,16 +1990,19 @@ export class FakeLiveServer implements LiveTransport {
     botId: string,
     approvalId: string,
     decision: ApiApprovalDecision,
+    proof?: ApiApprovalProof,
   ): Promise<{ approval: ApiApproval }> {
-    this.record("decideApproval", botId, approvalId, decision);
+    this.record("decideApproval", botId, approvalId, decision, proof);
     this.requireAuth();
     const approval = this.approvals.get(approvalId);
     if (!approval || approval.botId !== botId) {
       throw new LiveApiError(404, "approval_not_found", "approval not found");
     }
     if (approval.status !== "pending") {
+      if (approval.decision === decision) return { approval: { ...approval } };
       throw new LiveApiError(409, "approval_already_resolved", "approval already resolved");
     }
+    if (decision !== "deny") this.requireProof(proof);
     approval.status = decision === "deny" ? "denied" : "approved";
     approval.decision = decision;
     approval.resolvedAt = Date.now();

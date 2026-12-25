@@ -47,10 +47,14 @@ All bodies are JSON. Errors are `{ "error": { "code", "message" } }`.
 | `GET /api/auth/passkey/available` | `{ "available": boolean }`; no credential IDs or count |
 | `POST /api/auth/passkey/signin/options` | Create a single-use sign-in challenge and discovery options |
 | `POST /api/auth/passkey/signin/verify` | Verify an assertion and issue a normal device cookie |
-| `GET /api/auth/passkeys` | List passkey names, creation and last-used times (signed in) |
+| `GET /api/auth/passkeys` | Passkey names and times, this device's passkey `step`, its approval window setting and the windows still open (signed in) |
 | `POST /api/auth/passkeys/register/options` | Create a device-bound registration challenge (signed in) |
-| `POST /api/auth/passkeys/register/verify` | Verify attestation and store the public key (signed in) |
-| `DELETE /api/auth/passkeys/:id` | Remove one passkey without signing out devices (signed in) |
+| `POST /api/auth/passkeys/register/verify` | Verify attestation. `201` stores the very first passkey or a setup-link recovery; `202 { confirm }` means an existing passkey must answer that challenge first |
+| `POST /api/auth/passkey-changes/options` | Challenge for one exact `{ change }`: `check`, `approval-window`, `remove` or `sign-out` |
+| `POST /api/auth/passkey-changes` | Apply `{ change, response }`; also finishes `{ kind: "add" }`. Refused without a fresh passkey check |
+| `DELETE /api/auth/passkeys/:id` | Remove one passkey (`{ response }`) without signing out devices. The last one cannot be removed |
+| `POST /api/auth/approval-delegations/options` | Challenge for a temporary approval key (`{ publicKey, windowMinutes }`) |
+| `POST /api/auth/approval-delegations` | Accept that key for 5 or 15 minutes after a passkey check |
 | `GET /api/bots` | List bots |
 | `POST /api/bots` | Create a bot (`name`, optional `themeColor`, `modelConnectionId`, `modelId`, `autoMemory`) |
 | `GET /api/bots/:botId` | One bot, including `activeRuns` (one per running chat) |
@@ -192,8 +196,10 @@ separate Lax binding cookie, never the Strict device cookie.
   including read-only tools.
 - `GET /api/bots/:botId/approvals` and
   `POST /api/bots/:botId/approvals/:approvalId` — list or decide
-  (`{ "decision": "allow_once"|"always_allow"|"deny" }`). Always allow updates
-  that bot's tool policy to `Allow`.
+  (`{ "decision": "allow_once"|"always_allow"|"deny", "proof" }`). Always allow
+  updates that bot's tool policy to `Allow`. Allowing needs a `proof`; denying
+  does not. `POST …/:approvalId/challenge` (`{ decision, argumentsDigest }`)
+  starts a proof for that one approval.
 
 ## Passkeys
 
@@ -214,6 +220,14 @@ allow-list. A stored counter of 0 accepts synced passkeys that report 0 again.
 Unknown credentials and bad signatures return the same generic error. Removing a
 passkey does not revoke devices or close their event streams; removing a device
 still does.
+
+Schema v24 makes passkeys the proof behind approvals. `HubStore.decideApproval`
+is the only way to allow, and `HubStore.applyPasskeyChange` the only way to
+change passkeys, a device's approval window, or another device's sign-in once
+one exists. `HubStore.signOutThisDevice` is the only free sign-out. Add a new
+signed-in passkey route to `PASSKEY_ROUTES`; `test/passkey-guard.test.ts` walks
+that table. The protocol and its limits are in
+[docs/decisions/passkey-approvals.md](../../docs/decisions/passkey-approvals.md).
 
 The Hub's Streamable HTTP MCP client handles JSON and event-stream responses,
 cursor paging, `mcp-session-id`, reinitializing an expired session once, a 60 s

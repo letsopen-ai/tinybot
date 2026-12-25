@@ -277,7 +277,8 @@ describe("Pure Graphite dark surfaces and fixed contrast rules", () => {
       [".routineConfirm", "routine delete confirmation"],
       [".routineState.paused", "paused routine badge"],
       [".routineState.done", "done routine badge"],
-      [".passkeyOffer button", "passkey offer button"],
+      [".passkeyStepButton.ink", "passkey step button"],
+      [".passkeyStepLink code", "passkey step link"],
       [".replyFallbackRaw", "reply fallback raw panel"],
     ];
     for (const [selector, label] of pairs) {
@@ -298,7 +299,7 @@ describe("Pure Graphite dark surfaces and fixed contrast rules", () => {
       ".inviteItem code",
       ".usageBotGrid > div",
       ".routineConfirm",
-      ".passkeyOffer button",
+      ".passkeyStepButton.ink",
     ]) {
       expect(prop(selector, "background"), selector).not.toMatch(/(^|\s)(white|#fff)/i);
     }

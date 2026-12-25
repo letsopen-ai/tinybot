@@ -1,11 +1,15 @@
 import {
   API_BOT_AVATARS,
   API_COMPUTER_MODES,
+  MAX_APPROVAL_WINDOW_MS,
+  isApprovalWindowMinutes,
   type ApiApprovalDecision,
   type ApiBotAvatar,
   type ApiComputerMode,
+  type ApiPasskeyStep,
   type ApiRoutineOutcome,
   type ApiRoutineSchedule,
+  type ApprovalWindowMinutes,
   type Origin,
   type Platform,
   type ToolDescriptor,
@@ -21,6 +25,7 @@ import {
   type ThemeColor,
 } from "./capabilities";
 import { RUN_TOKEN_SETTING_KEY } from "./rpc-auth";
+import type { VerifiedAssertion } from "../auth/assertion";
 import { hasMemoriesFts, type SqlDatabase } from "./schema";
 import { knownPasskeyUse, sameDeviceIds } from "./passkey-usage";
 import { filterMemoryText } from "../memory/filter";
@@ -100,6 +105,11 @@ export type HubErrorCode =
   | "approval_already_resolved"
   | "approval_invalid_status"
   | "approval_invalid"
+  | "approval_changed"
+  | "approval_proof_required"
+  | "approval_proof_invalid"
+  | "approval_delegation_invalid"
+  | "approval_window_invalid"
   | "action_not_found"
   | "action_invalid"
   | "device_not_found"
@@ -111,6 +121,10 @@ export type HubErrorCode =
   | "passkey_exists"
   | "passkey_not_found"
   | "device_passkeys_changed"
+  | "passkey_proof_required"
+  | "passkey_proof_invalid"
+  | "last_passkey"
+  | "no_passkey"
   | "invalid_webauthn_challenge"
   | "invalid_usage_record"
   | "invalid_setting"
@@ -144,6 +158,11 @@ export const MAX_NOTE_TEXT_CHARS = 2000;
 export const MAX_SIGNIN_WEBAUTHN_CHALLENGES = 1000;
 /** Each signed-in device can have only a few registration ceremonies in flight. */
 export const MAX_REGISTRATION_WEBAUTHN_CHALLENGES_PER_DEVICE = 5;
+export const MAX_PASSKEY_CHALLENGES_PER_DEVICE = 10;
+/** Open tabs on one device each hold their own key. */
+export const MAX_DELEGATIONS_PER_DEVICE = 10;
+/** How long a setup-link sign-in may add a passkey without an existing one. */
+export const PASSKEY_RECOVERY_TTL_MS = 15 * 60 * 1000;
 export const MAX_ROUTINES_PER_BOT = 50;
 /** The owner can keep push subscriptions on a small number of devices. */
 export const MAX_PUSH_SUBSCRIPTIONS = 10;
@@ -306,6 +325,12 @@ export interface DeviceRecord {
   signInPasskeyId: string | null;
   /** True for devices created before sign-in passkeys were recorded. */
   passkeySignInUnknown: boolean;
+  /** Minutes one passkey check lasts for approvals on this device. */
+  approvalWindowMinutes: ApprovalWindowMinutes;
+  /** How a link signed this device in, until its passkey step is done. */
+  passkeyStep: "setup" | "invite" | null;
+  /** Setup-link right to add one passkey without an existing one. */
+  passkeyRecoveryUntil: number | null;
 }
 
 export interface PasskeyRemovalChoice {
@@ -315,9 +340,35 @@ export interface PasskeyRemovalChoice {
   knownUsedBy: Readonly<Record<string, readonly string[]>>;
 }
 
-export interface DeviceRemovalResult {
+/**
+ * Everything that touches passkeys. Each one needs a fresh passkey check bound
+ * to exactly this value; see HubStore.applyPasskeyChange for the one guard.
+ * Adding the very first passkey and setup-link recovery are the only ways
+ * around it, in HubStore.addPasskeyWithoutCheck.
+ */
+export type PasskeyChange =
+  | { kind: "add"; passkey: NewPasskey }
+  /** `targetDeviceId` is set when a whole device is removed or signs out. */
+  | { kind: "remove"; passkeyIds: string[]; targetDeviceId: string | null }
+  /** Signs out exactly these devices and keeps the passkeys they added. */
+  | { kind: "sign-out"; deviceIds: string[] }
+  | { kind: "approval-window"; minutes: ApprovalWindowMinutes }
+  /** Changes nothing by itself: one of the passkeys works on this device. */
+  | { kind: "check" };
+
+export interface PasskeyChangeProof {
+  deviceId: string;
+  /** What the owner's passkey answered for, read back from the challenge. */
+  change: PasskeyChange;
+  assertion: VerifiedAssertion;
+}
+
+export interface PasskeyChangeResult {
+  added: PasskeyRecord | null;
+  removed: PasskeyRecord[];
+  /** Devices this change signed out; their open streams must close. */
+  signedOut: string[];
   device: DeviceRecord;
-  removedPasskeyIds: string[];
 }
 
 export interface DeviceInviteRecord {
@@ -365,6 +416,40 @@ export interface PasskeyRecord {
 }
 
 export type WebAuthnChallengePurpose = "register" | "signin";
+
+/** Actions a signed-in device proves with a passkey, one challenge each. */
+export type PasskeyChallengePurpose =
+  | "approval"
+  | "approval-delegation"
+  | "passkey-change";
+
+export interface NewPasskey {
+  credentialId: string;
+  publicKey: string;
+  name: string;
+  counter: number;
+  transports: string[];
+}
+
+export interface ApprovalDelegationRecord {
+  id: string;
+  deviceId: string;
+  passkeyId: string;
+  credentialId: string;
+  /** Raw P-256 public key, base64url. */
+  publicKey: string;
+  issuedAt: number;
+  expiresAt: number;
+}
+
+/**
+ * A proof whose cryptography already passed. Only PasskeyProofService builds
+ * one. The store re-checks every row it depends on in the deciding
+ * transaction, because crypto is async and rows can change meanwhile.
+ */
+export type VerifiedApprovalProof =
+  | { type: "passkey"; assertion: VerifiedAssertion; argumentsJson: string | null }
+  | { type: "delegation"; delegation: ApprovalDelegationRecord; argumentsJson: string | null };
 
 export interface WebAuthnChallengeRecord {
   id: string;
@@ -492,6 +577,13 @@ export interface ApprovalRecord {
   argumentsJson: string | null;
   decision: ApiApprovalDecision | null;
   expiresAt: number | null;
+  /** The device that answered, and how an allow was proven. */
+  decisionDeviceId: string | null;
+  decisionDeviceLabel: string | null;
+  proofType: "passkey" | "delegation" | null;
+  proofCredentialId: string | null;
+  /** Set when an upgrade, not a person, closed it. */
+  closedReason: "before-passkeys" | null;
 }
 
 export interface ActionRecord {
@@ -677,6 +769,9 @@ type DeviceRow = {
   revoked_at: number | null;
   sign_in_passkey_id: string | null;
   passkey_signin_unknown: number;
+  approval_window_minutes: number;
+  passkey_step: string | null;
+  passkey_recovery_until: number | null;
 } & Record<string, SqlStorageValue>;
 
 type PasskeyRow = {
@@ -698,6 +793,26 @@ type WebAuthnChallengeRow = {
   device_id: string | null;
   expires_at: number;
   created_at: number;
+} & Record<string, SqlStorageValue>;
+
+type PasskeyChallengeRow = {
+  id: string;
+  challenge: string;
+  purpose: string;
+  device_id: string;
+  subject_json: string;
+  expires_at: number;
+  created_at: number;
+} & Record<string, SqlStorageValue>;
+
+type ApprovalDelegationRow = {
+  id: string;
+  device_id: string;
+  passkey_id: string;
+  credential_id: string;
+  public_key: string;
+  issued_at: number;
+  expires_at: number;
 } & Record<string, SqlStorageValue>;
 
 type DeviceInviteRow = {
@@ -808,6 +923,10 @@ type ApprovalRow = {
   arguments_json: string | null;
   decision: string | null;
   expires_at: number | null;
+  decision_device_id: string | null;
+  proof_type: string | null;
+  proof_credential_id: string | null;
+  closed_reason: string | null;
 } & Record<string, SqlStorageValue>;
 
 type ActionRow = {
@@ -1043,6 +1162,13 @@ function rowToDevice(row: DeviceRow): DeviceRecord {
     revokedAt: row.revoked_at,
     signInPasskeyId: row.sign_in_passkey_id,
     passkeySignInUnknown: row.passkey_signin_unknown === 1,
+    // An unexpected value falls back to the strictest choice.
+    approvalWindowMinutes: isApprovalWindowMinutes(row.approval_window_minutes)
+      ? row.approval_window_minutes
+      : 0,
+    passkeyStep:
+      row.passkey_step === "setup" || row.passkey_step === "invite" ? row.passkey_step : null,
+    passkeyRecoveryUntil: row.passkey_recovery_until ?? null,
   };
 }
 
@@ -1092,6 +1218,18 @@ function rowToPasskey(row: PasskeyRow): PasskeyRecord {
     transports,
     createdAt: row.created_at,
     lastUsedAt: row.last_used_at,
+  };
+}
+
+function rowToDelegation(row: ApprovalDelegationRow): ApprovalDelegationRecord {
+  return {
+    id: row.id,
+    deviceId: row.device_id,
+    passkeyId: row.passkey_id,
+    credentialId: row.credential_id,
+    publicKey: row.public_key,
+    issuedAt: row.issued_at,
+    expiresAt: row.expires_at,
   };
 }
 
@@ -1216,6 +1354,12 @@ function rowToApproval(row: ApprovalRow): ApprovalRecord {
         ? row.decision
         : null,
     expiresAt: row.expires_at ?? null,
+    decisionDeviceId: row.decision_device_id ?? null,
+    decisionDeviceLabel: null,
+    proofType:
+      row.proof_type === "passkey" || row.proof_type === "delegation" ? row.proof_type : null,
+    proofCredentialId: row.proof_credential_id ?? null,
+    closedReason: row.closed_reason === "before-passkeys" ? row.closed_reason : null,
   };
 }
 
@@ -2362,6 +2506,8 @@ export class HubStore {
     /** Set by passkey sign-in; the device and passkey use commit together. */
     signInPasskeyId?: string | null;
     signInPasskeyCounter?: number;
+    /** Set by link sign-ins, which still have a passkey step to do. */
+    passkeyStep?: "setup" | "invite" | null;
   }): DeviceRecord {
     const label = input.label.trim();
     if (!label || !input.tokenHash) {
@@ -2375,33 +2521,30 @@ export class HubStore {
         if (!passkey) {
           throw new HubError("passkey_not_found", "passkey no longer exists");
         }
+        // Another sign-in may have finished since this signature was checked.
+        this.saveCounter(passkey, Math.max(0, Math.trunc(input.signInPasskeyCounter ?? 0)), timestamp);
       }
       try {
         this.sql.exec(
           `INSERT INTO devices
              (id, label, token_hash, created_at, last_seen_at, revoked_at,
-              sign_in_passkey_id, passkey_signin_unknown)
-           VALUES (?, ?, ?, ?, ?, NULL, ?, 0)`,
+              sign_in_passkey_id, passkey_signin_unknown, passkey_step,
+              passkey_recovery_until)
+           VALUES (?, ?, ?, ?, ?, NULL, ?, 0, ?, ?)`,
           id,
           label,
           input.tokenHash,
           timestamp,
           timestamp,
           input.signInPasskeyId ?? null,
+          input.passkeyStep ?? null,
+          input.passkeyStep === "setup" ? timestamp + PASSKEY_RECOVERY_TTL_MS : null,
         );
       } catch (error) {
         if (isUniqueConstraintError(error)) {
           throw new HubError("device_token_exists", "device token hash already exists");
         }
         throw error;
-      }
-      if (input.signInPasskeyId) {
-        this.sql.exec(
-          "UPDATE passkeys SET counter = ?, last_used_at = ? WHERE id = ?",
-          Math.max(0, Math.trunc(input.signInPasskeyCounter ?? 0)),
-          timestamp,
-          input.signInPasskeyId,
-        );
       }
       return this.getDevice(id)!;
     });
@@ -2473,73 +2616,45 @@ export class HubStore {
     return this.getDevice(deviceId)!;
   }
 
-  revokeDevice(deviceId: string, at?: number): DeviceRecord {
-    return this.removeDevice(deviceId, { at }).device;
+  /**
+   * Signs out the device that asks. This is the only sign-out without a
+   * passkey check: every other device goes through applyPasskeyChange.
+   * `noPasskeys` means the owner chose to take its passkeys along and saw none.
+   */
+  signOutThisDevice(deviceId: string, input: { noPasskeys?: boolean } = {}): DeviceRecord {
+    return this.tx(() => {
+      if (input.noPasskeys && this.listPasskeys().some((key) => key.deviceId === deviceId)) {
+        throw new HubError(
+          "device_passkeys_changed",
+          "this device added a passkey since the dialog opened",
+        );
+      }
+      return this.revokeDevice(deviceId);
+    });
   }
 
-  /**
-   * Revokes the device, deletes its push subscriptions, and optionally deletes
-   * the passkeys that belonged to it, in one transaction. The passkey choice
-   * is checked against current rows first so a stale dialog changes nothing.
-   */
-  removeDevice(
-    deviceId: string,
-    input: { at?: number; passkeys?: PasskeyRemovalChoice } = {},
-  ): DeviceRemovalResult {
-    const timestamp = input.at ?? this.now();
+  /** Ends a session: its cookie, push subscriptions and approval keys. */
+  private revokeDevice(deviceId: string): DeviceRecord {
+    const timestamp = this.now();
     return this.tx(() => {
       if (!this.getDevice(deviceId)) {
         throw new HubError("device_not_found", `device ${deviceId} does not exist`);
       }
-      const removedPasskeyIds: string[] = [];
-      if (input.passkeys) {
-        const devicePasskeys = this.listPasskeys().filter(
-          (passkey) => passkey.deviceId === deviceId,
-        );
-        if (
-          !sameDeviceIds(
-            devicePasskeys.map((passkey) => passkey.id),
-            input.passkeys.passkeyIds,
-          )
-        ) {
-          throw new HubError(
-            "device_passkeys_changed",
-            "the passkeys for this device changed since the dialog opened",
-          );
-        }
-        const devices = this.listDevices();
-        for (const passkey of devicePasskeys) {
-          const expected = input.passkeys.knownUsedBy[passkey.id];
-          if (!expected) {
-            throw new HubError(
-              "device_passkeys_changed",
-              "the selected passkeys changed since the dialog opened",
-            );
-          }
-          const usage = knownPasskeyUse(passkey, devices, deviceId);
-          if (!sameDeviceIds(expected, usage.usedBy.map((device) => device.deviceId))) {
-            throw new HubError(
-              "device_passkeys_changed",
-              "passkey use changed since the dialog opened",
-            );
-          }
-        }
-        for (const passkey of devicePasskeys) {
-          this.sql.exec("DELETE FROM passkeys WHERE id = ? AND device_id = ?", passkey.id, deviceId);
-          removedPasskeyIds.push(passkey.id);
-        }
-      }
+      this.sql.exec("DELETE FROM approval_delegations WHERE device_id = ?", deviceId);
+      this.sql.exec("DELETE FROM passkey_challenges WHERE device_id = ?", deviceId);
       this.sql.exec(
         "DELETE FROM push_deliveries WHERE subscription_id IN (SELECT id FROM push_subscriptions WHERE device_id = ?)",
         deviceId,
       );
       this.sql.exec("DELETE FROM push_subscriptions WHERE device_id = ?", deviceId);
       this.sql.exec(
-        "UPDATE devices SET revoked_at = ? WHERE id = ?",
+        `UPDATE devices
+           SET revoked_at = ?, passkey_step = NULL, passkey_recovery_until = NULL
+         WHERE id = ?`,
         timestamp,
         deviceId,
       );
-      return { device: this.getDevice(deviceId)!, removedPasskeyIds };
+      return this.getDevice(deviceId)!;
     });
   }
 
@@ -2912,54 +3027,206 @@ export class HubStore {
   // Passkeys and WebAuthn challenges
   // -------------------------------------------------------------------------
 
-  createPasskey(input: {
-    id?: string;
-    credentialId: string;
-    publicKey: string;
-    deviceId: string;
-    name: string;
-    counter?: number;
-    transports?: readonly string[];
-    createdAt?: number;
-  }): PasskeyRecord {
-    const credentialId = input.credentialId.trim();
-    const publicKey = input.publicKey.trim();
-    const name = input.name.trim();
-    if (!credentialId || !publicKey || !name || !input.deviceId) {
-      throw new HubError(
-        "invalid_passkey",
-        "a passkey needs a credential id, public key, device and name",
-      );
-    }
-    if (name.length > 128) {
-      throw new HubError("invalid_passkey", "passkey name is too long");
-    }
-    if (!this.getDevice(input.deviceId)) {
-      throw new HubError("device_not_found", `device ${input.deviceId} does not exist`);
-    }
-    const id = input.id ?? newId("pk_");
-    const createdAt = input.createdAt ?? this.now();
-    try {
-      this.sql.exec(
-        `INSERT INTO passkeys
-           (id, credential_id, public_key, device_id, name, counter, transports, created_at, last_used_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
-        id,
-        credentialId,
-        publicKey,
-        input.deviceId,
-        name,
-        input.counter ?? 0,
-        JSON.stringify(input.transports ?? []),
-        createdAt,
-      );
-    } catch (error) {
-      if (isUniqueConstraintError(error)) {
-        throw new HubError("passkey_exists", "this passkey is already registered");
+  /**
+   * The one guard for passkey changes. It accepts the owner's fresh passkey
+   * check and applies exactly the change that check was for, in one
+   * transaction. A new kind of change gets the guard by being added here.
+   */
+  applyPasskeyChange(
+    proof: PasskeyChangeProof,
+    options: { removal?: Pick<PasskeyRemovalChoice, "knownUsedBy"> } = {},
+  ): PasskeyChangeResult {
+    const now = this.now();
+    return this.tx(() => {
+      this.claimAssertion(proof.deviceId, proof.assertion, now);
+      const { change, deviceId } = proof;
+      let added: PasskeyRecord | null = null;
+      let removed: PasskeyRecord[] = [];
+      let signedOut: string[] = [];
+      switch (change.kind) {
+        case "add":
+          added = this.insertPasskey(deviceId, change.passkey, now);
+          break;
+        case "remove":
+          removed = this.removePasskeys(change, options.removal?.knownUsedBy);
+          if (change.targetDeviceId !== null) signedOut = [change.targetDeviceId];
+          break;
+        case "sign-out":
+          signedOut = change.deviceIds.map((id) => this.revokeDevice(id).id);
+          break;
+        case "approval-window":
+          this.saveApprovalWindow(deviceId, change.minutes);
+          break;
+        case "check":
+          this.finishPasskeyStep(deviceId);
+          break;
+        default:
+          change satisfies never;
+          throw new HubError("passkey_proof_invalid", "unknown passkey change");
       }
-      throw error;
+      return { added, removed, signedOut, device: this.getDevice(deviceId)! };
+    });
+  }
+
+  /**
+   * The two ways to add a passkey with nothing to check against: the very
+   * first one, and a fresh setup-link sign-in. Counting and inserting share a
+   * transaction, so two "first" passkeys cannot both get in. Returns null when
+   * an existing passkey has to vouch for this one.
+   */
+  addPasskeyWithoutCheck(deviceId: string, passkey: NewPasskey): PasskeyRecord | null {
+    const now = this.now();
+    return this.tx(() => {
+      const device = this.requireActiveDevice(deviceId);
+      const recovering = device.passkeyRecoveryUntil !== null && device.passkeyRecoveryUntil > now;
+      if (this.countPasskeys() > 0 && !recovering) return null;
+      return this.insertPasskey(deviceId, passkey, now);
+    });
+  }
+
+  private insertPasskey(deviceId: string, passkey: NewPasskey, now: number): PasskeyRecord {
+    const credentialId = passkey.credentialId.trim();
+    const publicKey = passkey.publicKey.trim();
+    const name = passkey.name.trim();
+    if (!credentialId || !publicKey || !name || name.length > 128) {
+      throw new HubError("invalid_passkey", "a passkey needs a credential id, public key and name");
     }
+    if (this.getPasskeyByCredentialId(credentialId)) {
+      throw new HubError("passkey_exists", "this passkey is already registered");
+    }
+    const id = newId("pk_");
+    this.sql.exec(
+      `INSERT INTO passkeys
+         (id, credential_id, public_key, device_id, name, counter, transports, created_at, last_used_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+      id,
+      credentialId,
+      publicKey,
+      deviceId,
+      name,
+      passkey.counter,
+      JSON.stringify(passkey.transports),
+      now,
+    );
+    this.finishPasskeyStep(deviceId);
     return this.getPasskey(id)!;
+  }
+
+  /**
+   * Removes passkeys, and with `targetDeviceId` the device that added them.
+   * `knownUsedBy` is what the owner saw; a stale dialog changes nothing.
+   */
+  private removePasskeys(
+    change: Extract<PasskeyChange, { kind: "remove" }>,
+    knownUsedBy: PasskeyRemovalChoice["knownUsedBy"] | undefined,
+  ): PasskeyRecord[] {
+    const { passkeyIds, targetDeviceId } = change;
+    const all = this.listPasskeys();
+    if (targetDeviceId !== null) {
+      if (!this.getDevice(targetDeviceId)) {
+        throw new HubError("device_not_found", `device ${targetDeviceId} does not exist`);
+      }
+      const deviceIds = all
+        .filter((passkey) => passkey.deviceId === targetDeviceId)
+        .map((passkey) => passkey.id);
+      if (!sameDeviceIds(deviceIds, passkeyIds)) {
+        throw new HubError(
+          "device_passkeys_changed",
+          "the passkeys for this device changed since the dialog opened",
+        );
+      }
+    }
+    const devices = this.listDevices();
+    const removed = passkeyIds.map((id) => {
+      const passkey = all.find((candidate) => candidate.id === id);
+      if (!passkey) throw new HubError("passkey_not_found", `passkey ${id} does not exist`);
+      if (knownUsedBy) {
+        const expected = knownUsedBy[id];
+        const usage = knownPasskeyUse(passkey, devices, targetDeviceId ?? undefined);
+        if (!expected || !sameDeviceIds(expected, usage.usedBy.map((device) => device.deviceId))) {
+          throw new HubError(
+            "device_passkeys_changed",
+            "passkey use changed since the dialog opened",
+          );
+        }
+      }
+      return passkey;
+    });
+    // An empty list would let any signed-in browser add the "first" one again.
+    if (removed.length > 0 && all.length === removed.length) {
+      throw new HubError("last_passkey", "add another passkey before removing the last one");
+    }
+    for (const passkey of removed) {
+      // No approval key outlives the passkey that authorized it.
+      this.sql.exec("DELETE FROM approval_delegations WHERE passkey_id = ?", passkey.id);
+      this.sql.exec("DELETE FROM passkeys WHERE id = ?", passkey.id);
+    }
+    if (targetDeviceId !== null) this.revokeDevice(targetDeviceId);
+    return removed;
+  }
+
+  /** What this device still has to do before the app opens, if anything. */
+  passkeyStepFor(deviceId: string, at?: number): ApiPasskeyStep | null {
+    const device = this.getDevice(deviceId);
+    if (!device || device.revokedAt !== null) return null;
+    if (this.countPasskeys() === 0) return "add";
+    if (device.passkeyStep === null) return null;
+    const recovering =
+      device.passkeyStep === "setup" &&
+      device.passkeyRecoveryUntil !== null &&
+      device.passkeyRecoveryUntil > (at ?? this.now());
+    return recovering ? "recover" : "check";
+  }
+
+  private finishPasskeyStep(deviceId: string): void {
+    this.sql.exec(
+      "UPDATE devices SET passkey_step = NULL, passkey_recovery_until = NULL WHERE id = ?",
+      deviceId,
+    );
+  }
+
+  private requireActiveDevice(deviceId: string): DeviceRecord {
+    const device = this.getDevice(deviceId);
+    if (!device || device.revokedAt !== null) {
+      throw new HubError("device_not_found", "this device is not signed in");
+    }
+    return device;
+  }
+
+  /**
+   * Accepts a verified assertion inside the caller's transaction. Between the
+   * signature check and here the passkey may have been removed or used again,
+   * so check the row and its counter once more before saving the new counter.
+   */
+  private claimAssertion(
+    deviceId: string,
+    assertion: VerifiedAssertion,
+    at: number,
+  ): PasskeyRecord {
+    this.requireActiveDevice(deviceId);
+    const passkey = this.getPasskey(assertion.passkeyId);
+    if (
+      !passkey ||
+      passkey.credentialId !== assertion.credentialId ||
+      passkey.publicKey !== assertion.publicKey
+    ) {
+      throw new HubError("passkey_proof_invalid", "that passkey was removed");
+    }
+    this.saveCounter(passkey, assertion.newCounter, at);
+    return passkey;
+  }
+
+  /** A counter only goes up. Synced passkeys always send zero. */
+  private saveCounter(passkey: PasskeyRecord, counter: number, at: number): void {
+    if ((counter > 0 || passkey.counter > 0) && counter <= passkey.counter) {
+      throw new HubError("passkey_proof_invalid", "that passkey answer was already used");
+    }
+    this.sql.exec(
+      "UPDATE passkeys SET counter = ?, last_used_at = ? WHERE id = ?",
+      counter,
+      at,
+      passkey.id,
+    );
   }
 
   getPasskey(passkeyId: string): PasskeyRecord | null {
@@ -2990,39 +3257,156 @@ export class HubStore {
     );
   }
 
-  touchPasskey(passkeyId: string, counter: number, at?: number): PasskeyRecord {
-    const existing = this.getPasskey(passkeyId);
-    if (!existing) {
-      throw new HubError("passkey_not_found", `passkey ${passkeyId} does not exist`);
-    }
-    this.sql.exec(
-      "UPDATE passkeys SET counter = ?, last_used_at = ? WHERE id = ?",
-      Math.max(0, Math.trunc(counter)),
-      at ?? this.now(),
-      passkeyId,
-    );
-    return this.getPasskey(passkeyId)!;
+  /**
+   * Stores a challenge for one exact action by one signed-in device. Each
+   * device keeps only its newest few, so none can fill Hub storage.
+   */
+  createPasskeyChallenge(input: {
+    challenge: string;
+    purpose: PasskeyChallengePurpose;
+    deviceId: string;
+    subject: object;
+    ttlMs: number;
+  }): void {
+    const now = this.now();
+    this.tx(() => {
+      this.requireActiveDevice(input.deviceId);
+      this.sql.exec("DELETE FROM passkey_challenges WHERE expires_at <= ?", now);
+      this.sql.exec(
+        `DELETE FROM passkey_challenges WHERE device_id = ? AND id NOT IN (
+           SELECT id FROM passkey_challenges WHERE device_id = ?
+            ORDER BY created_at DESC, rowid DESC LIMIT ?)`,
+        input.deviceId,
+        input.deviceId,
+        MAX_PASSKEY_CHALLENGES_PER_DEVICE - 1,
+      );
+      this.sql.exec(
+        `INSERT INTO passkey_challenges
+           (id, challenge, purpose, device_id, subject_json, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        newId("pch_"),
+        input.challenge,
+        input.purpose,
+        input.deviceId,
+        JSON.stringify(input.subject),
+        now + input.ttlMs,
+        now,
+      );
+    });
   }
 
-  deletePasskey(
-    passkeyId: string,
-    expectedUsedBy?: readonly string[],
-  ): PasskeyRecord | null {
+  /**
+   * Deletes the challenge and returns what it was issued for, or null. It is
+   * single use even when the caller got the purpose or device wrong.
+   */
+  consumePasskeyChallenge(input: {
+    challenge: string;
+    purpose: PasskeyChallengePurpose;
+    deviceId: string;
+  }): Record<string, unknown> | null {
+    const now = this.now();
     return this.tx(() => {
-      const existing = this.getPasskey(passkeyId);
-      if (!existing) return null;
-      if (expectedUsedBy) {
-        const usage = knownPasskeyUse(existing, this.listDevices());
-        if (!sameDeviceIds(expectedUsedBy, usage.usedBy.map((device) => device.deviceId))) {
-          throw new HubError(
-            "device_passkeys_changed",
-            "passkey use changed since the dialog opened",
-          );
-        }
+      const row = this.sql
+        .exec<PasskeyChallengeRow>(
+          "SELECT * FROM passkey_challenges WHERE challenge = ?",
+          input.challenge,
+        )
+        .toArray()[0];
+      if (!row) return null;
+      this.sql.exec("DELETE FROM passkey_challenges WHERE id = ?", row.id);
+      if (
+        row.expires_at <= now ||
+        row.purpose !== input.purpose ||
+        row.device_id !== input.deviceId
+      ) {
+        return null;
       }
-      this.sql.exec("DELETE FROM passkeys WHERE id = ?", passkeyId);
-      return existing;
+      return JSON.parse(row.subject_json) as Record<string, unknown>;
     });
+  }
+
+  // -------------------------------------------------------------------------
+  // Approval window and delegated approval keys
+  // -------------------------------------------------------------------------
+
+  /** Ends the current window too, so the new choice starts clean. */
+  private saveApprovalWindow(deviceId: string, minutes: ApprovalWindowMinutes): void {
+    if (!isApprovalWindowMinutes(minutes)) {
+      throw new HubError("approval_window_invalid", "choose every time, 5 minutes or 15 minutes");
+    }
+    this.sql.exec("DELETE FROM approval_delegations WHERE device_id = ?", deviceId);
+    this.sql.exec("UPDATE devices SET approval_window_minutes = ? WHERE id = ?", minutes, deviceId);
+  }
+
+  createDelegation(input: {
+    deviceId: string;
+    assertion: VerifiedAssertion;
+    publicKey: string;
+    windowMinutes: ApprovalWindowMinutes;
+  }): ApprovalDelegationRecord {
+    const now = this.now();
+    return this.tx(() => {
+      const passkey = this.claimAssertion(input.deviceId, input.assertion, now);
+      const device = this.requireActiveDevice(input.deviceId);
+      // The setting may have changed while the passkey prompt was open.
+      const windowMs = Math.min(input.windowMinutes * 60_000, MAX_APPROVAL_WINDOW_MS);
+      if (windowMs <= 0 || device.approvalWindowMinutes !== input.windowMinutes) {
+        throw new HubError("approval_window_invalid", "the passkey setting for this device changed");
+      }
+      this.sql.exec("DELETE FROM approval_delegations WHERE expires_at <= ?", now);
+      this.sql.exec(
+        `DELETE FROM approval_delegations WHERE device_id = ? AND id NOT IN (
+           SELECT id FROM approval_delegations WHERE device_id = ?
+            ORDER BY issued_at DESC, rowid DESC LIMIT ?)`,
+        device.id,
+        device.id,
+        MAX_DELEGATIONS_PER_DEVICE - 1,
+      );
+      const id = newId("adl_");
+      this.sql.exec(
+        `INSERT INTO approval_delegations
+           (id, device_id, passkey_id, credential_id, public_key, issued_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        id,
+        device.id,
+        passkey.id,
+        passkey.credentialId,
+        input.publicKey,
+        now,
+        now + windowMs,
+      );
+      return this.getDelegation(id)!;
+    });
+  }
+
+  getDelegation(id: string): ApprovalDelegationRecord | null {
+    const row = this.sql
+      .exec<ApprovalDelegationRow>("SELECT * FROM approval_delegations WHERE id = ?", id)
+      .toArray()[0];
+    return row ? rowToDelegation(row) : null;
+  }
+
+  /** The windows this device can still approve with, so a page can drop its own. */
+  usableDelegationIds(deviceId: string): string[] {
+    return this.sql
+      .exec<{ id: string }>("SELECT id FROM approval_delegations WHERE device_id = ?", deviceId)
+      .toArray()
+      .map(({ id }) => id)
+      .filter((id) => this.usableDelegation(id, deviceId) !== null);
+  }
+
+  /** The delegation, only if this device may still approve with it now. */
+  usableDelegation(id: string, deviceId: string, at?: number): ApprovalDelegationRecord | null {
+    const now = at ?? this.now();
+    const delegation = this.getDelegation(id);
+    const device = this.getDevice(deviceId);
+    if (!delegation || !device || device.revokedAt !== null) return null;
+    if (delegation.deviceId !== deviceId || device.approvalWindowMinutes === 0) return null;
+    if (delegation.issuedAt > now || delegation.expiresAt <= now) return null;
+    if (delegation.expiresAt - delegation.issuedAt > MAX_APPROVAL_WINDOW_MS) return null;
+    const passkey = this.getPasskey(delegation.passkeyId);
+    if (!passkey || passkey.credentialId !== delegation.credentialId) return null;
+    return delegation;
   }
 
   /**
@@ -4867,7 +5251,14 @@ export class HubStore {
     return this.getApproval(id)!;
   }
 
-  #withConnectorHost(record: ApprovalRecord): ApprovalRecord {
+  /** Adds names that live on other rows: the connector host and the device. */
+  #withNames(record: ApprovalRecord): ApprovalRecord {
+    if (record.decisionDeviceId) {
+      record = {
+        ...record,
+        decisionDeviceLabel: this.getDevice(record.decisionDeviceId)?.label ?? null,
+      };
+    }
     if (!record.connectorId) return record;
     const connector = this.sql
       .exec<{ url: string }>("SELECT url FROM connectors WHERE id = ?", record.connectorId)
@@ -4877,7 +5268,7 @@ export class HubStore {
 
   getApproval(id: string): ApprovalRecord | null {
     const row = this.sql.exec<ApprovalRow>("SELECT * FROM approvals WHERE id = ?", id).toArray()[0];
-    return row ? this.#withConnectorHost(rowToApproval(row)) : null;
+    return row ? this.#withNames(rowToApproval(row)) : null;
   }
 
   listApprovals(
@@ -4919,29 +5310,25 @@ export class HubStore {
         ...params,
       )
       .toArray()
-      .map((row) => this.#withConnectorHost(rowToApproval(row)));
+      .map((row) => this.#withNames(rowToApproval(row)));
   }
 
+  /** Ends an approval without an owner's allow. Allowing needs decideApproval. */
   resolveApproval(
     id: string,
     input: {
-      status: Exclude<ApprovalStatus, "pending">;
+      status: Exclude<ApprovalStatus, "pending" | "approved">;
       decisionBy?: string | null;
       decision?: ApiApprovalDecision | null;
       resolvedAt?: number;
     },
   ): ApprovalRecord {
-    if (!["approved", "denied", "expired", "cancelled"].includes(input.status)) {
-      throw new HubError("approval_invalid_status", `invalid approval status ${input.status}`);
+    // Checked at runtime too: this is reachable over RPC.
+    if (String(input.status) === "approved" || (input.decision ?? "deny") !== "deny") {
+      throw new HubError("approval_proof_required", "allowing an action needs a passkey proof");
     }
-    if (
-      input.decision !== undefined &&
-      input.decision !== null &&
-      input.decision !== "allow_once" &&
-      input.decision !== "always_allow" &&
-      input.decision !== "deny"
-    ) {
-      throw new HubError("approval_invalid_decision", "invalid approval decision");
+    if (!["denied", "expired", "cancelled"].includes(input.status)) {
+      throw new HubError("approval_invalid_status", `invalid approval status ${input.status}`);
     }
     return this.tx(() => {
       const current = this.getApproval(id);
@@ -4966,12 +5353,31 @@ export class HubStore {
     });
   }
 
-  /** Resolves a connector approval once and, for Always allow, updates that bot's tool policy. */
+  /**
+   * Closes an allow from before passkeys that its bot was still going to use.
+   * It never runs; the bot has to ask again.
+   */
+  closeUnprovenApproval(id: string): ApprovalRecord | null {
+    this.sql.exec(
+      `UPDATE approvals SET status = 'cancelled', closed_reason = 'before-passkeys'
+        WHERE id = ? AND status = 'approved' AND proof_type IS NULL AND kind = 'connector'`,
+      id,
+    );
+    return this.getApproval(id);
+  }
+
+  /**
+   * Records the owner's answer once. This is the only way an approval becomes
+   * approved: an allow must carry a proof, and every row behind that proof is
+   * checked again here, in the same transaction as the decision. Always allow
+   * also updates that bot's tool policy.
+   */
   decideApproval(
     id: string,
     input: {
       decision: ApiApprovalDecision;
-      decisionBy?: string | null;
+      deviceId: string;
+      proof?: VerifiedApprovalProof;
       resolvedAt?: number;
     },
   ): ApprovalRecord {
@@ -5000,67 +5406,31 @@ export class HubStore {
         );
         return this.getApproval(id)!;
       }
-      const status: ApprovalStatus = decision === "deny" ? "denied" : "approved";
-      if (current.kind === "soul") {
-        let proposedSoul = "";
-        try {
-          const parsed = JSON.parse(current.argumentsJson ?? "{}") as Record<string, unknown>;
-          if (typeof parsed.soul === "string") proposedSoul = parsed.soul;
-        } catch {
-          proposedSoul = "";
-        }
-        if (status === "approved") {
-          const soul = this.validateSoul(proposedSoul);
-          this.sql.exec(
-            `UPDATE approvals
-               SET status = ?, decision = ?, decision_by = ?, resolved_at = ?
-             WHERE id = ? AND status = 'pending'`,
-            status,
-            decision,
-            input.decisionBy ?? null,
-            timestamp,
-            id,
-          );
-          this.sql.exec(
-            "UPDATE bots SET soul = ?, soul_version = soul_version + 1, updated_at = ? WHERE id = ?",
-            soul,
-            timestamp,
-            current.botId,
-          );
-          // A newer proposal supersedes any older pending soul proposal.
-          this.sql.exec(
-            `UPDATE approvals
-               SET status = 'cancelled', resolved_at = ?
-             WHERE bot_id = ? AND kind = 'soul' AND status = 'pending' AND id <> ?`,
-            timestamp,
-            current.botId,
-            id,
-          );
-        } else {
-          this.sql.exec(
-            `UPDATE approvals
-               SET status = ?, decision = ?, decision_by = ?, resolved_at = ?
-             WHERE id = ? AND status = 'pending'`,
-            status,
-            decision,
-            input.decisionBy ?? null,
-            timestamp,
-            id,
-          );
-        }
-        return this.getApproval(id)!;
-      }
       if (current.kind !== "connector" || !current.connectorId) {
         throw new HubError("approval_invalid", "approval is not a connector approval");
       }
+      const status: ApprovalStatus = decision === "deny" ? "denied" : "approved";
+      if (decision === "deny") {
+        this.requireActiveDevice(input.deviceId);
+      } else {
+        this.#claimApprovalProof(current, input.deviceId, input.proof, timestamp);
+      }
+      const proof = decision === "deny" ? undefined : input.proof;
       this.sql.exec(
         `UPDATE approvals
-           SET status = ?, decision = ?, decision_by = ?, resolved_at = ?
+           SET status = ?, decision = ?, decision_by = 'owner', resolved_at = ?,
+               decision_device_id = ?, proof_type = ?, proof_credential_id = ?
          WHERE id = ? AND status = 'pending'`,
         status,
         decision,
-        input.decisionBy ?? null,
         timestamp,
+        input.deviceId,
+        proof?.type ?? null,
+        proof
+          ? proof.type === "passkey"
+            ? proof.assertion.credentialId
+            : proof.delegation.credentialId
+          : null,
         id,
       );
       if (decision === "always_allow") {
@@ -5076,6 +5446,30 @@ export class HubStore {
       }
       return this.getApproval(id)!;
     });
+  }
+
+  /** Throws unless every row behind a verified proof still holds. */
+  #claimApprovalProof(
+    current: ApprovalRecord,
+    deviceId: string,
+    proof: VerifiedApprovalProof | undefined,
+    at: number,
+  ): void {
+    if (!proof) {
+      throw new HubError("approval_proof_required", "allowing an action needs a passkey proof");
+    }
+    // The digest was checked against this exact text before the transaction.
+    if (proof.argumentsJson !== current.argumentsJson) {
+      throw new HubError("approval_changed", "the action changed after you looked at it");
+    }
+    if (proof.type === "passkey") {
+      this.claimAssertion(deviceId, proof.assertion, at);
+      return;
+    }
+    const delegation = this.usableDelegation(proof.delegation.id, deviceId, at);
+    if (!delegation || delegation.publicKey !== proof.delegation.publicKey) {
+      throw new HubError("approval_delegation_invalid", "the passkey window ended");
+    }
   }
 
   // -------------------------------------------------------------------------

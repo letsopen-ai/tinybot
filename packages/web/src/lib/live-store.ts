@@ -11,6 +11,7 @@ import type {
   AppStore,
   DeviceRemovalResult,
   LogoutResult,
+  PasskeyAddResult,
   PasskeyRemovalResult,
   SecretSaveResult,
 } from "./store";
@@ -26,6 +27,7 @@ import {
 } from "./deck";
 import { createLiveDeck } from "./live-deck";
 import type { FormSubmitResult } from "@/components/reply-ui/context";
+import { answerApproval, dropApprovalKey, matchApprovalKey } from "./approve";
 import { passkeyDeviceLabel } from "./passkey-label";
 import {
   PasskeyCeremonyTimeoutError,
@@ -66,6 +68,7 @@ import {
   connectorMatchesMcpProvider,
   isMcpSetupProviderId,
   type ApiFormSubmitRequest,
+  type ApprovalWindowMinutes,
 } from "@tinybots/protocol";
 import {
   LiveApiError,
@@ -73,8 +76,10 @@ import {
   type LiveDeviceRemovalChoice,
   type LiveInvite,
   type LivePasskey,
+  type LivePasskeyChange,
   type LiveSecretRefusal,
   type LiveTransport,
+  type PasskeyPromptOptions,
 } from "./live";
 import {
   closeApprovalNotification,
@@ -631,6 +636,48 @@ function passkeyRegistrationMessage(error: unknown): string {
   return withPasskeyDetail("Could not add that passkey. Try again.", error);
 }
 
+function wasCancelled(error: unknown): boolean {
+  return (
+    error instanceof PasskeyCeremonyTimeoutError ||
+    (error instanceof Error && error.name === "TimeoutError") ||
+    isPasskeyCancellation(error)
+  );
+}
+
+/**
+ * Why a passkey check did not go through. `kept` says what stayed the same, so
+ * a closed prompt is never mistaken for a yes.
+ */
+function passkeyCheckMessage(error: unknown, kept: string): string {
+  if (wasCancelled(error)) return `The passkey check was closed or timed out. ${kept}`;
+  if (error instanceof LiveApiError) {
+    switch (error.code) {
+      case "last_passkey":
+        return "That’s your only passkey. Add another one first, then remove this one.";
+      case "no_passkey":
+        return `This needs a passkey, and there isn’t one yet. Add one first. ${kept}`;
+      case "approval_changed":
+        return `This changed while you were looking. Check it and answer again. ${kept}`;
+      case "passkey_unavailable":
+        return `Passkeys don’t work on this address. Open tinybots on its usual one. ${kept}`;
+      case "approval_proof_invalid":
+      case "approval_proof_required":
+      case "approval_delegation_invalid":
+      case "passkey_proof_invalid":
+      case "passkey_proof_required":
+        return `That passkey check didn’t work. ${kept} Try again.`;
+      default:
+        if (error.status === 0) return `No connection. ${kept} Try again.`;
+    }
+  }
+  if (error instanceof WebAuthnError) {
+    if (error.code === "ERROR_INVALID_DOMAIN" || error.code === "ERROR_INVALID_RP_ID") {
+      return `Passkeys don’t work on this address. Open tinybots on its usual one. ${kept}`;
+    }
+  }
+  return `Something went wrong. ${kept} Try again.`;
+}
+
 async function authenticateWithPasskey(options: PublicKeyCredentialRequestOptionsJSON) {
   let dispose = () => {};
   try {
@@ -933,6 +980,8 @@ export function createLiveStore(
     push: null,
     focusApprovalId: null,
     passkeys: undefined,
+    passkeyStep: null,
+    approvalDevice: null,
     passkeyAvailable: null,
     passkeyCheckFailed: false,
     invite: null,
@@ -1044,9 +1093,20 @@ export function createLiveStore(
     });
   }
 
+  /** Nothing that can approve outlives the sign-in it belongs to. */
+  function forgetPasskeyState(): void {
+    dropApprovalKey();
+    pendingPasskeyConfirm = null;
+    setState((draft) => {
+      draft.passkeyStep = null;
+      draft.approvalDevice = null;
+    });
+  }
+
   function handleAuthError(error: unknown): boolean {
     if (error instanceof LiveApiError && error.status === 401) {
       closeStreams();
+      forgetPasskeyState();
       setState((draft) => {
         draft.auth = "signin";
         draft.bots = [];
@@ -2209,6 +2269,7 @@ export function createLiveStore(
     });
     try {
       const { bots: apiBots } = await transport.getBots();
+      const passkeysLoaded = loadPasskeys();
       const machinesRequestId = ++machineRequestCounter;
       const [connectionsResult, machinesResult] = await Promise.allSettled([
         loadConnectionsIntoState(),
@@ -2246,6 +2307,10 @@ export function createLiveStore(
         return;
       }
 
+      // Before anything opens: this device may have to add or check a passkey.
+      await passkeysLoaded;
+      if (state.auth === "signin") return;
+
       if (apiBots.length === 0) {
         closeStreams();
         cursorByBot.clear();
@@ -2264,7 +2329,6 @@ export function createLiveStore(
           draft.pairing = null;
         });
         connectAppStream();
-        void loadPasskeys();
         return;
       }
 
@@ -2376,7 +2440,6 @@ export function createLiveStore(
       applyPendingPushNavigation();
       void loadRoutines();
       void loadUsage({ silent: true });
-      void loadPasskeys();
     } catch (error) {
       if (handleAuthError(error)) return;
       const message =
@@ -2545,10 +2608,17 @@ export function createLiveStore(
   }
 
   async function loadPasskeys(): Promise<boolean> {
+    const askedAt = Date.now();
     try {
       const result = await transport.listPasskeys();
+      matchApprovalKey(result.device ?? null, askedAt);
       setState((draft) => {
         draft.passkeys = result.passkeys.map(mapLivePasskey);
+        draft.approvalDevice = result.device ?? null;
+        // Keep "Passkey added" on screen until the owner moves on.
+        if (draft.passkeyStep !== "added" && draft.passkeyStep !== "checked") {
+          draft.passkeyStep = result.step ?? null;
+        }
       });
       return true;
     } catch (error) {
@@ -2577,23 +2647,94 @@ export function createLiveStore(
     }
   }
 
-  async function addPasskey(name: string): Promise<string | null> {
+  /** A made passkey waiting for one the owner already has to say yes. */
+  let pendingPasskeyConfirm: PasskeyPromptOptions | null = null;
+
+  function passkeyAdded(passkey: LivePasskey): void {
+    pendingPasskeyConfirm = null;
+    setState((draft) => {
+      const existing = draft.passkeys ?? [];
+      draft.passkeys = [
+        ...existing.filter((candidate) => candidate.id !== passkey.id),
+        mapLivePasskey(passkey),
+      ];
+      if (draft.passkeyStep) draft.passkeyStep = "added";
+    });
+  }
+
+  async function addPasskey(name: string): Promise<PasskeyAddResult> {
+    pendingPasskeyConfirm = null;
     if (!browserSupportsWebAuthn()) {
-      return "This browser can’t add a passkey. Use a browser that supports passkeys or a security key.";
+      return {
+        status: "failed",
+        message:
+          "This browser can’t add a passkey. Use a browser that supports passkeys or a security key.",
+      };
     }
     try {
       const { options } = await transport.beginPasskeyRegistration(name);
       const response = await registerWithPasskey(options);
       const result = await transport.finishPasskeyRegistration(response, name);
-      const passkey = mapLivePasskey(result.passkey);
+      if ("confirm" in result) {
+        // A browser wants one tap per prompt, so the second one waits for it.
+        pendingPasskeyConfirm = result.confirm;
+        return { status: "confirm" };
+      }
+      passkeyAdded(result.passkey);
+      return { status: "added" };
+    } catch (error) {
+      handleAuthError(error);
+      return { status: "failed", message: passkeyRegistrationMessage(error) };
+    }
+  }
+
+  async function confirmPasskey(): Promise<PasskeyAddResult> {
+    const options = pendingPasskeyConfirm;
+    if (!options) {
+      return { status: "failed", message: "That took too long. Add the passkey again." };
+    }
+    try {
+      const response = await authenticateWithPasskey(options);
+      // The Hub takes each answer once, so a refused one means starting over.
+      pendingPasskeyConfirm = null;
+      const result = await transport.applyPasskeyChange({ kind: "add" }, response);
+      if (result.passkey) passkeyAdded(result.passkey);
+      return { status: "added" };
+    } catch (error) {
+      handleAuthError(error);
+      if (pendingPasskeyConfirm) {
+        return {
+          status: "confirm",
+          message: passkeyCheckMessage(error, "The new passkey is not saved yet."),
+        };
+      }
+      return {
+        status: "failed",
+        message: "That passkey check didn’t work or took too long. Add the passkey again.",
+      };
+    }
+  }
+
+  /** A fresh passkey answer for exactly this change. */
+  async function answerFor(change: Exclude<LivePasskeyChange, { kind: "add" }>) {
+    const { options } = await transport.beginPasskeyChange(change);
+    return authenticateWithPasskey(options);
+  }
+
+  async function changePasskeySetting(
+    change: { kind: "check" } | { kind: "approval-window"; minutes: ApprovalWindowMinutes },
+  ): Promise<string | null> {
+    try {
+      const result = await transport.applyPasskeyChange(change, await answerFor(change));
+      if (change.kind === "approval-window") dropApprovalKey();
       setState((draft) => {
-        const existing = draft.passkeys ?? [];
-        draft.passkeys = [...existing.filter((candidate) => candidate.id !== passkey.id), passkey];
+        draft.approvalDevice = result.device;
+        if (change.kind === "check" && draft.passkeyStep) draft.passkeyStep = "checked";
       });
       return null;
     } catch (error) {
-      if (handleAuthError(error)) return passkeyRegistrationMessage(error);
-      return passkeyRegistrationMessage(error);
+      handleAuthError(error);
+      return passkeyCheckMessage(error, "Nothing changed.");
     }
   }
 
@@ -2602,31 +2743,69 @@ export function createLiveStore(
     knownUsedBy?: string[],
   ): Promise<PasskeyRemovalResult> {
     try {
-      await transport.deletePasskey(passkeyId, knownUsedBy);
+      const response = await answerFor({
+        kind: "remove",
+        passkeyIds: [passkeyId],
+        targetDeviceId: null,
+      });
+      await transport.deletePasskey(passkeyId, knownUsedBy, response);
+      dropApprovalKey();
       setState((draft) => {
         draft.passkeys = (draft.passkeys ?? []).filter((passkey) => passkey.id !== passkeyId);
       });
       return { ok: true, conflict: false };
     } catch (error) {
-      if (error instanceof LiveApiError && error.status === 409) {
-        return { ok: false, conflict: true };
-      }
-      if (handleAuthError(error)) return { ok: false, conflict: false };
-      updateToast("Could not remove that passkey.");
-      return { ok: false, conflict: false };
+      return removalFailure(error);
     }
+  }
+
+  function removalFailure(error: unknown): PasskeyRemovalResult {
+    if (error instanceof LiveApiError && error.code === "device_passkeys_changed") {
+      return { ok: false, conflict: true };
+    }
+    if (handleAuthError(error)) return { ok: false, conflict: false };
+    const passkeyProblem = !(error instanceof LiveApiError) || error.code.includes("passkey");
+    return {
+      ok: false,
+      conflict: false,
+      ...(passkeyProblem ? { message: passkeyCheckMessage(error, "Nothing was removed.") } : {}),
+    };
+  }
+
+  /**
+   * Adds the passkey check a sign-out needs. Leaving on your own needs none,
+   * unless passkeys go too; signing out another device always needs one.
+   */
+  async function withRemovalAnswer(
+    deviceId: string | undefined,
+    current: boolean,
+    choice?: LiveDeviceRemovalChoice,
+  ): Promise<LiveDeviceRemovalChoice | undefined> {
+    const passkeyIds = choice?.passkeys === "remove" ? (choice.passkeyIds ?? []) : [];
+    if (!deviceId || (current && passkeyIds.length === 0)) return choice;
+    const response = await answerFor(
+      choice?.passkeys === "remove"
+        ? { kind: "remove", passkeyIds, targetDeviceId: deviceId }
+        : { kind: "sign-out", deviceIds: [deviceId] },
+    );
+    return { ...choice, response };
   }
 
   async function removeDevice(
     deviceId: string,
     choice?: LiveDeviceRemovalChoice,
   ): Promise<DeviceRemovalResult> {
+    const current = state.devices?.find((device) => device.id === deviceId)?.current === true;
     try {
-      const result = await transport.revokeDevice(deviceId, choice);
-      const current = state.devices?.find((device) => device.id === deviceId)?.current === true;
+      const result = await transport.revokeDevice(
+        deviceId,
+        await withRemovalAnswer(deviceId, current, choice),
+      );
       const removed = new Set(choice?.passkeys === "remove" ? (choice.passkeyIds ?? []) : []);
+      if (current || removed.size > 0) dropApprovalKey();
       if (current) {
         closeStreams();
+        forgetPasskeyState();
         setState((draft) => {
           draft.auth = "signin";
           draft.bots = [];
@@ -2647,27 +2826,21 @@ export function createLiveStore(
       });
       return { ok: true, conflict: false, signedOut: false };
     } catch (error) {
-      if (error instanceof LiveApiError && error.status === 409) {
-        return { ok: false, conflict: true, signedOut: false };
-      }
-      if (handleAuthError(error)) return { ok: false, conflict: false, signedOut: false };
-      updateToast("Could not remove that device.");
-      return { ok: false, conflict: false, signedOut: false };
+      return { ...removalFailure(error), signedOut: false };
     }
   }
 
   async function logout(choice?: LiveDeviceRemovalChoice): Promise<LogoutResult> {
     try {
-      await transport.logout(choice);
+      const self = state.devices?.find((device) => device.current)?.id;
+      await transport.logout(await withRemovalAnswer(self, true, choice));
     } catch (error) {
-      if (error instanceof LiveApiError && error.status === 409) {
-        return { ok: false, conflict: true };
-      }
-      if (handleAuthError(error)) return { ok: false, conflict: false };
-      updateToast("Could not sign out.");
-      return { ok: false, conflict: false };
+      const failure = removalFailure(error);
+      if (!failure.conflict && !failure.message) updateToast("Could not sign out.");
+      return failure;
     }
     closeStreams();
+    forgetPasskeyState();
     cursorByBot.clear();
     includedSeqBySession.clear();
     finishedRunIds.clear();
@@ -4143,6 +4316,7 @@ export function createLiveStore(
 
     destroy() {
       destroyed = true;
+      dropApprovalKey();
       closeStreams();
       if (machineReloadTimer !== null) {
         clearTimeout(machineReloadTimer);
@@ -4349,6 +4523,25 @@ export function createLiveStore(
 
     addPasskey(name) {
       return addPasskey(name);
+    },
+
+    confirmPasskey() {
+      return confirmPasskey();
+    },
+
+    checkPasskey() {
+      return changePasskeySetting({ kind: "check" });
+    },
+
+    closePasskeyStep() {
+      pendingPasskeyConfirm = null;
+      setState((draft) => {
+        draft.passkeyStep = null;
+      });
+    },
+
+    setApprovalWindow(minutes) {
+      return changePasskeySetting({ kind: "approval-window", minutes });
     },
 
     removePasskey(passkeyId, knownUsedBy) {
@@ -4779,27 +4972,37 @@ export function createLiveStore(
     },
 
     async decideApproval(botId, approvalId, decision: ApiApprovalDecision) {
+      // The proof covers what is on screen right now, not what the Hub holds.
+      const shown = state.sessions
+        .filter((session) => session.botId === botId)
+        .flatMap((session) => session.approvals ?? [])
+        .find((candidate) => candidate.id === approvalId);
+      if (!shown) return "This is no longer waiting for you.";
       try {
-        const result = await transport.decideApproval(botId, approvalId, decision);
+        const approval = await answerApproval({
+          transport,
+          approval: shown,
+          decision,
+          device: () => state.approvalDevice ?? null,
+          reloadDevice: loadPasskeys,
+          prompt: authenticateWithPasskey,
+        });
         setState((draft) => {
           for (const session of draft.sessions) {
             if (session.botId !== botId) continue;
-            const approval = session.approvals?.find((candidate) => candidate.id === approvalId);
-            if (approval) upsertApproval(session, result.approval);
-          }
-          if (result.approval.kind === "soul" && result.approval.status === "approved") {
-            const proposed = result.approval.arguments?.soul;
-            const bot = draft.bots.find((candidate) => candidate.id === botId);
-            if (bot && typeof proposed === "string") bot.soul = proposed;
+            if (session.approvals?.some((candidate) => candidate.id === approvalId)) {
+              upsertApproval(session, approval);
+            }
           }
         });
+        return null;
       } catch (error) {
-        if (handleAuthError(error)) return;
+        if (handleAuthError(error)) return null;
         if (error instanceof LiveApiError && error.status === 409) {
-          void loadHistory(botId, state.openSessionByBot[botId] ?? "");
-          return;
+          void loadHistory(botId, shown.sessionId);
+          if (error.code === "approval_already_resolved") return null;
         }
-        updateToast(error instanceof Error ? error.message : "Could not record the approval.");
+        return passkeyCheckMessage(error, "Nothing was allowed; this still waits for you.");
       }
     },
 

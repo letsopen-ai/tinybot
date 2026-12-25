@@ -26,7 +26,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
     };
     expect(body.ok).toBe(true);
     expect(body.object).toBe("HubDO");
-    expect(body.schemaVersion).toBe(23);
+    expect(body.schemaVersion).toBe(24);
     expect(typeof body.fts5).toBe("boolean");
     expect(body.cachedToolSets).toBe(0);
   });
@@ -43,7 +43,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
       for (const table of SCHEMA_TABLES) {
         expect(tableNames, `missing table ${table}`).toContain(table);
       }
-      expect(getSchemaVersion(sql)).toBe(23);
+      expect(getSchemaVersion(sql)).toBe(24);
 
       const migrations = sql
         .exec<{
@@ -51,7 +51,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
           name: string;
         }>("SELECT version, name FROM schema_migrations ORDER BY version")
         .toArray();
-      expect(migrations.map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]);
+      expect(migrations.map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]);
       expect(["memories_fts5", "memories_fts5_skipped"]).toContain(migrations[1]!.name);
       expect(migrations[2]!.name).toBe("machine_connection_state");
       expect(["memories_fts5_trigram", "memories_fts5_trigram_skipped"]).toContain(
@@ -103,7 +103,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
       expect(result.appliedVersions).toEqual([]);
-      expect(result.version).toBe(23);
+      expect(result.version).toBe(24);
     });
 
     expect((await stub.getBot(bot.id))?.name).toBe("Sunny");
@@ -221,7 +221,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         forceFtsFallback: true,
       });
       expect(result.fts5).toBe(false);
-      expect(result.appliedVersions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]);
+      expect(result.appliedVersions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]);
       expect(hasMemoriesFts(sql)).toBe(false);
 
       const skipped = sql
@@ -259,7 +259,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
       expect(result.appliedVersions).toEqual([18]);
-      expect(result.version).toBe(23);
+      expect(result.version).toBe(24);
       const machineColumns = sql
         .exec<{ name: string }>("PRAGMA table_info(machines)")
         .toArray()
@@ -293,7 +293,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
       expect(result.appliedVersions).toEqual([7]);
-      expect(result.version).toBe(23);
+      expect(result.version).toBe(24);
       const columns = sql
         .exec<{ name: string }>("PRAGMA table_info(usage_records)")
         .toArray()
@@ -339,7 +339,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
       expect(result.appliedVersions).toEqual([11]);
-      expect(result.version).toBe(23);
+      expect(result.version).toBe(24);
       const tables = sql
         .exec<{ name: string }>(
           "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('push_subscriptions', 'push_deliveries') ORDER BY name",
@@ -352,6 +352,83 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
           .exec<{ name: string }>("SELECT name FROM bots WHERE id = 'bot_push_keep'")
           .toArray()[0]?.name,
       ).toBe("Keep me");
+    });
+  });
+
+  it("closes only the approvals from before passkeys that surely never ran", async () => {
+    const stub = hubStub("schema-upgrade-v23-approvals");
+    await runInDurableObject(stub, (_instance, state) => {
+      const sql = state.storage.sql;
+      const connector = (id: string, usedAt: number | null) =>
+        sql.exec(
+          `INSERT INTO connectors (id, name, url, status, created_at, updated_at, last_used_at)
+           VALUES (?, ?, 'https://mcp.example/mcp', 'ready', 1, 1, ?)`,
+          id,
+          id,
+          usedAt,
+        );
+      // An empty last use says nothing about the time before v22 recorded it.
+      sql.exec("UPDATE schema_migrations SET applied_at = 200 WHERE version = 22");
+      connector("idle", null);
+      connector("used", 500);
+      const approval = (id: string, on: string, status: string, decision: string | null, at: number) =>
+        sql.exec(
+          `INSERT INTO approvals (id, run_id, bot_id, machine_id, tool_name, args_summary, status,
+             decision, created_at, resolved_at, kind, connector_id, arguments_json, expires_at)
+           VALUES (?, 'run', 'bot', ?, 'send', '', ?, ?, 1, ?, 'connector', ?, '{}', 9000000000000)`,
+          id,
+          on,
+          status,
+          decision,
+          at,
+          on,
+        );
+      approval("never-ran", "idle", "approved", "allow_once", 300);
+      approval("older-than-v22", "idle", "approved", "allow_once", 100);
+      approval("not-yet", "used", "approved", "allow_once", 900);
+      approval("may-have-run", "used", "approved", "allow_once", 300);
+      approval("tool-allowed", "idle", "approved", "always_allow", 300);
+      approval("denied", "idle", "denied", "deny", 100);
+      approval("waiting", "idle", "pending", null, 0);
+      sql.exec("DROP TABLE passkey_challenges");
+      sql.exec("DROP TABLE approval_delegations");
+      for (const [table, column] of [
+        ["devices", "approval_window_minutes"],
+        ["devices", "passkey_step"],
+        ["devices", "passkey_recovery_until"],
+        ["approvals", "decision_device_id"],
+        ["approvals", "proof_type"],
+        ["approvals", "proof_credential_id"],
+        ["approvals", "closed_reason"],
+      ]) {
+        sql.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
+      }
+      sql.exec("DELETE FROM schema_migrations WHERE version = 24");
+
+      const transactionSync = <T>(fn: () => T) => state.storage.transactionSync(fn);
+      expect(initializeSchema(sql, { transactionSync }).appliedVersions).toEqual([24]);
+      const rows = sql
+        .exec<{ id: string; status: string; closed_reason: string | null }>(
+          "SELECT id, status, closed_reason FROM approvals",
+        )
+        .toArray();
+      expect(Object.fromEntries(rows.map((row) => [row.id, [row.status, row.closed_reason]]))).toEqual({
+        "never-ran": ["cancelled", "before-passkeys"],
+        "not-yet": ["cancelled", "before-passkeys"],
+        "may-have-run": ["approved", null],
+        "older-than-v22": ["approved", null],
+        "tool-allowed": ["approved", null],
+        denied: ["denied", null],
+        waiting: ["pending", null],
+      });
+      // One a bot still comes back for is closed then, with the same reason.
+      const store = new HubStore(sql, { transactionSync });
+      expect(store.closeUnprovenApproval("may-have-run")).toMatchObject({
+        status: "cancelled",
+        closedReason: "before-passkeys",
+      });
+      expect(store.closeUnprovenApproval("denied")!.status).toBe("denied");
+      expect(store.closeUnprovenApproval("waiting")!.status).toBe("pending");
     });
   });
 
@@ -371,7 +448,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
       expect(result.appliedVersions).toEqual([13]);
-      expect(result.version).toBe(23);
+      expect(result.version).toBe(24);
       const legacy = sql
         .exec<{
           sign_in_passkey_id: string | null;
@@ -418,7 +495,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
       expect(result.appliedVersions).toEqual([14]);
-      expect(result.version).toBe(23);
+      expect(result.version).toBe(24);
 
       const store = new HubStore(sql, {
         transactionSync: (fn) => state.storage.transactionSync(fn),
@@ -460,7 +537,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
       expect(result.appliedVersions).toEqual([15]);
-      expect(result.version).toBe(23);
+      expect(result.version).toBe(24);
       const store = new HubStore(sql, {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
@@ -565,7 +642,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
       expect(result.appliedVersions).toEqual([19, 20]);
-      expect(result.version).toBe(23);
+      expect(result.version).toBe(24);
       // The real order adds this in version 23, after the table was rebuilt.
       sql.exec("ALTER TABLE bots ADD COLUMN soul_version INTEGER NOT NULL DEFAULT 1");
       const store = new HubStore(sql, {
@@ -644,7 +721,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
       expect(result.appliedVersions).toEqual([4]);
-      expect(result.version).toBe(23);
+      expect(result.version).toBe(24);
       expect(result.fts5).toBe(true);
       const migrations = sql
         .exec<{ version: number; name: string }>(
@@ -675,6 +752,7 @@ describe("Hub DO SQLite schema & versioned migrations", () => {
         [21, "machine_remote_updates"],
         [22, "secret_requests"],
         [23, "deck_data"],
+        [24, "passkey_approvals"],
       ]);
       const ftsSql = sql
         .exec<{ sql: string }>(

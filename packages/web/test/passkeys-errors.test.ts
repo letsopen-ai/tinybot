@@ -86,7 +86,8 @@ describe("passkey cancellation from the real browser library", () => {
     stores.push(store);
     await waitFor(() => store.getState().auth === "ready");
 
-    const message = await store.addPasskey("Test passkey");
+    const result = await store.addPasskey("Test passkey");
+    const message = result.status === "failed" ? result.message : "";
     expect(message).toContain(
       "Passkey setup was cancelled or timed out. Try again when you are ready.",
     );

@@ -47,6 +47,8 @@ async function resetHub(): Promise<void> {
     const sql = state.storage.sql;
     sql.exec("DELETE FROM passkeys");
     sql.exec("DELETE FROM webauthn_challenges");
+    sql.exec("DELETE FROM passkey_challenges");
+    sql.exec("DELETE FROM approval_delegations");
     sql.exec("DELETE FROM devices");
     sql.exec("DELETE FROM device_invites");
     sql.exec("DELETE FROM hub_settings WHERE key = '__bootstrap_code_claimed'");
@@ -128,6 +130,8 @@ async function registerPasskey(
   cookie: string,
   authenticator: TestAuthenticator,
   name = "Phone passkey",
+  /** An existing passkey that vouches for the new one. */
+  existing?: { authenticator: TestAuthenticator; counter: number },
 ): Promise<{ id: string; name: string }> {
   const options = await registrationOptions(testEnv, cookie);
   const response = await authenticator.registrationResponse({
@@ -141,8 +145,61 @@ async function registerPasskey(
       body: { name, response },
     }),
   );
-  expect(verified.status).toBe(201);
-  return ((await verified.json()) as { passkey: { id: string; name: string } }).passkey;
+  if (!existing) {
+    expect(verified.status).toBe(201);
+    return ((await verified.json()) as { passkey: { id: string; name: string } }).passkey;
+  }
+  expect(verified.status).toBe(202);
+  const { confirm } = (await verified.json()) as { confirm: { challenge: string } };
+  const confirmed = await call(
+    testEnv,
+    makeRequest("/api/auth/passkey-changes", {
+      cookie,
+      body: {
+        change: { kind: "add" },
+        response: await existing.authenticator.authenticationResponse({
+          challenge: confirm.challenge,
+          origin: ORIGIN,
+          counter: existing.counter,
+        }),
+      },
+    }),
+  );
+  expect(confirmed.status).toBe(200);
+  return ((await confirmed.json()) as { passkey: { id: string; name: string } }).passkey;
+}
+
+/** A passkey check for removing exactly these passkeys (and that device). */
+async function removalAnswer(
+  testEnv: Env,
+  cookie: string,
+  by: { authenticator: TestAuthenticator; counter: number },
+  passkeyIds: string[],
+  deviceId: string | null = null,
+): Promise<unknown> {
+  return changeAnswer(testEnv, cookie, by, { kind: "remove", passkeyIds, targetDeviceId: deviceId });
+}
+
+async function changeAnswer(
+  testEnv: Env,
+  cookie: string,
+  by: { authenticator: TestAuthenticator; counter: number },
+  change: unknown,
+): Promise<unknown> {
+  const begun = await call(
+    testEnv,
+    makeRequest("/api/auth/passkey-changes/options", {
+      cookie,
+      body: { change },
+    }),
+  );
+  expect(begun.status).toBe(200);
+  const { options } = (await begun.json()) as { options: { challenge: string } };
+  return by.authenticator.authenticationResponse({
+    challenge: options.challenge,
+    origin: ORIGIN,
+    counter: by.counter,
+  });
 }
 
 async function signInOptions(
@@ -284,12 +341,25 @@ describe("passkey registration and sign-in", () => {
     };
     expect(afterUseBody.passkeys[0]!.lastUsedAt).not.toBeNull();
 
-    // Removing the passkey leaves both signed-in devices working.
+    // Removing a passkey leaves both signed-in devices working.
+    const replacement = await TestAuthenticator.create({ rpID: RP_ID });
+    await registerPasskey(testEnv, deviceA.cookie, replacement, "Replacement", {
+      authenticator,
+      counter: 2,
+    });
     const removed = await call(
       testEnv,
       makeRequest(`/api/auth/passkeys/${created.passkey.id}`, {
         method: "DELETE",
         cookie: deviceA.cookie,
+        body: {
+          response: await removalAnswer(
+            testEnv,
+            deviceA.cookie,
+            { authenticator: replacement, counter: 1 },
+            [created.passkey.id],
+          ),
+        },
       }),
     );
     expect(removed.status).toBe(200);
@@ -301,8 +371,6 @@ describe("passkey registration and sign-in", () => {
       );
       expect(stillSignedIn.status).toBe(200);
     }
-    const unavailable = await call(testEnv, makeRequest("/api/auth/passkey/available"));
-    await expect(unavailable.json()).resolves.toEqual({ available: false });
   });
 
   it("removes a device with exactly the chosen passkeys and leaves other passkeys alone", async () => {
@@ -329,6 +397,7 @@ describe("passkey registration and sign-in", () => {
       cookieB,
       laptopPasskey,
       "Laptop Windows Hello",
+      { authenticator: phonePasskey, counter: 2 },
     );
 
     const listed = await call(
@@ -362,6 +431,13 @@ describe("passkey registration and sign-in", () => {
           passkeys: "remove",
           passkeyIds: [first.id],
           knownUse: [{ passkeyId: first.id, deviceIds: [deviceB.device.id] }],
+          response: await removalAnswer(
+            testEnv,
+            cookieB,
+            { authenticator: laptopPasskey, counter: 1 },
+            [first.id],
+            deviceA.deviceId,
+          ),
         },
       }),
     );
@@ -392,7 +468,7 @@ describe("passkey registration and sign-in", () => {
     const staleAssertion = await phonePasskey.authenticationResponse({
       challenge: String(staleOptions.challenge),
       origin: ORIGIN,
-      counter: 2,
+      counter: 3,
     });
     expect((await verifySignIn(testEnv, staleAssertion)).status).toBe(401);
 
@@ -400,7 +476,7 @@ describe("passkey registration and sign-in", () => {
     const keptAssertion = await laptopPasskey.authenticationResponse({
       challenge: String(keptOptions.challenge),
       origin: ORIGIN,
-      counter: 1,
+      counter: 2,
     });
     expect((await verifySignIn(testEnv, keptAssertion)).status).toBe(200);
 
@@ -414,6 +490,13 @@ describe("passkey registration and sign-in", () => {
           passkeys: "remove",
           passkeyIds: [first.id],
           knownUse: [{ passkeyId: first.id, deviceIds: [deviceB.device.id] }],
+          response: await removalAnswer(
+            testEnv,
+            cookieB,
+            { authenticator: laptopPasskey, counter: 3 },
+            [first.id],
+            deviceA.deviceId,
+          ),
         },
       }),
     );
@@ -464,7 +547,13 @@ describe("passkey registration and sign-in", () => {
       makeRequest("/api/auth/devices/dev_other", {
         method: "DELETE",
         cookie,
-        body: { passkeys: "keep" },
+        body: {
+          passkeys: "keep",
+          response: await changeAnswer(testEnv, cookie, { authenticator, counter: 2 }, {
+            kind: "sign-out",
+            deviceIds: ["dev_other"],
+          }),
+        },
       }),
     );
     expect(explicitKeep.status).toBe(200);
@@ -498,6 +587,7 @@ describe("passkey registration and sign-in", () => {
       cookieB,
       secondAuthenticator,
       "Sign-out passkey",
+      { authenticator, counter: 2 },
     );
 
     const logout = await call(
@@ -509,6 +599,13 @@ describe("passkey registration and sign-in", () => {
           passkeys: "remove",
           passkeyIds: [second.id],
           knownUse: [{ passkeyId: second.id, deviceIds: [] }],
+          response: await removalAnswer(
+            testEnv,
+            cookieB,
+            { authenticator, counter: 3 },
+            [second.id],
+            deviceB.device.id,
+          ),
         },
       }),
     );
@@ -535,13 +632,42 @@ describe("passkey registration and sign-in", () => {
     const deviceA = await bootstrapSignedIn(testEnv, code);
     const authenticator = await TestAuthenticator.create({ rpID: RP_ID });
     const passkey = await registerPasskey(testEnv, deviceA.cookie, authenticator, "Shared passkey");
+    const spare = await TestAuthenticator.create({ rpID: RP_ID });
+    const spareRow = await registerPasskey(testEnv, deviceA.cookie, spare, "Spare", {
+      authenticator,
+      counter: 1,
+    });
+    // The spare came from another device, so removing this one leaves it.
+    await env.HUB.get(env.HUB.idFromName(HUB_INSTANCE_NAME)).createDevice({
+      id: "dev_spare",
+      label: "Spare",
+      tokenHash: "spare-token",
+    });
+    await runInDurableObject(
+      env.HUB.get(env.HUB.idFromName(HUB_INSTANCE_NAME)),
+      (_instance, state) => {
+        state.storage.sql.exec(
+          "UPDATE passkeys SET device_id = 'dev_spare' WHERE id = ?",
+          spareRow.id,
+        );
+      },
+    );
+    let spareCounter = 0;
+    const answer = (cookie: string) =>
+      removalAnswer(
+        testEnv,
+        cookie,
+        { authenticator: spare, counter: (spareCounter += 1) },
+        [passkey.id],
+        deviceA.deviceId,
+      );
 
     // The dialog opened before any other device signed in with this passkey.
     const options = await signInOptions(testEnv);
     const assertion = await authenticator.authenticationResponse({
       challenge: String(options.challenge),
       origin: ORIGIN,
-      counter: 1,
+      counter: 2,
     });
     const signedIn = await verifySignIn(testEnv, assertion);
     expect(signedIn.status).toBe(200);
@@ -557,6 +683,7 @@ describe("passkey registration and sign-in", () => {
           passkeys: "remove",
           passkeyIds: [passkey.id],
           knownUse: [{ passkeyId: passkey.id, deviceIds: [] }],
+          response: await answer(cookieB),
         },
       }),
     );
@@ -570,7 +697,7 @@ describe("passkey registration and sign-in", () => {
       devices: Array<{ id: string; revokedAt: number | null }>;
     }).devices;
     expect(listed.find((device) => device.id === deviceA.deviceId)?.revokedAt).toBeNull();
-    expect((await env.HUB.get(env.HUB.idFromName(HUB_INSTANCE_NAME)).listPasskeys()).length).toBe(1);
+    expect((await env.HUB.get(env.HUB.idFromName(HUB_INSTANCE_NAME)).listPasskeys()).length).toBe(2);
 
     const fresh = await call(
       testEnv,
@@ -581,6 +708,7 @@ describe("passkey registration and sign-in", () => {
           passkeys: "remove",
           passkeyIds: [passkey.id],
           knownUse: [{ passkeyId: passkey.id, deviceIds: [deviceB.device.id] }],
+          response: await answer(cookieB),
         },
       }),
     );
@@ -593,6 +721,8 @@ describe("passkey registration and sign-in", () => {
     const deviceA = await bootstrapSignedIn(testEnv, code);
     const authenticator = await TestAuthenticator.create({ rpID: RP_ID });
     const passkey = await registerPasskey(testEnv, deviceA.cookie, authenticator, "Old passkey");
+    const spare = await TestAuthenticator.create({ rpID: RP_ID });
+    await registerPasskey(testEnv, deviceA.cookie, spare, "Spare", { authenticator, counter: 1 });
 
     const hub = env.HUB.get(env.HUB.idFromName(HUB_INSTANCE_NAME));
     const legacy = await hub.createDevice({
@@ -632,7 +762,7 @@ describe("passkey registration and sign-in", () => {
     const assertion = await authenticator.authenticationResponse({
       challenge: String(options.challenge),
       origin: ORIGIN,
-      counter: 1,
+      counter: 2,
     });
     const signedIn = await verifySignIn(testEnv, assertion);
     const cookieB = cookieFrom(signedIn)!;
@@ -643,18 +773,34 @@ describe("passkey registration and sign-in", () => {
       makeRequest(`/api/auth/passkeys/${passkey.id}`, {
         method: "DELETE",
         cookie: cookieB,
-        body: { knownUsedBy: [deviceA.deviceId] },
+        body: {
+          knownUsedBy: [deviceA.deviceId],
+          response: await removalAnswer(
+            testEnv,
+            cookieB,
+            { authenticator: spare, counter: 1 },
+            [passkey.id],
+          ),
+        },
       }),
     );
     expect(conflict.status).toBe(409);
-    expect((await hub.listPasskeys()).length).toBe(1);
+    expect((await hub.listPasskeys()).length).toBe(2);
 
     const removed = await call(
       testEnv,
       makeRequest(`/api/auth/passkeys/${passkey.id}`, {
         method: "DELETE",
         cookie: cookieB,
-        body: { knownUsedBy: [deviceA.deviceId, deviceB.device.id] },
+        body: {
+          knownUsedBy: [deviceA.deviceId, deviceB.device.id],
+          response: await removalAnswer(
+            testEnv,
+            cookieB,
+            { authenticator: spare, counter: 2 },
+            [passkey.id],
+          ),
+        },
       }),
     );
     expect(removed.status).toBe(200);
@@ -684,7 +830,9 @@ describe("passkey registration and sign-in", () => {
       getPasskeyByCredentialId: (credentialId: string) =>
         realHub.getPasskeyByCredentialId(credentialId),
       createDevice: async (input: never) => {
-        await realHub.deletePasskey(passkey.id);
+        await runInDurableObject(realHub, (_hub, state) => {
+          state.storage.sql.exec("DELETE FROM passkeys WHERE id = ?", passkey.id);
+        });
         return realHub.createDevice(input);
       },
     };
@@ -840,7 +988,10 @@ describe("passkey registration and sign-in", () => {
 
     // Synced passkeys report zero. A credential stored at zero accepts zero.
     const synced = await TestAuthenticator.create({ rpID: RP_ID });
-    await registerPasskey(testEnv, device.cookie, synced, "Synced passkey");
+    await registerPasskey(testEnv, device.cookie, synced, "Synced passkey", {
+      authenticator,
+      counter: 2,
+    });
     const syncOptions = await signInOptions(testEnv);
     const syncAssertion = await synced.authenticationResponse({
       challenge: String(syncOptions.challenge),
@@ -881,27 +1032,38 @@ describe("passkey registration and sign-in", () => {
     expect(badResult.headers.get("set-cookie")).toBeNull();
 
     // Removing a credential makes sign-in with it fail, without revealing why.
+    const spare = await TestAuthenticator.create({ rpID: RP_ID });
+    await registerPasskey(testEnv, device.cookie, spare, "Spare", { authenticator, counter: 1 });
+    const hub = env.HUB.get(env.HUB.idFromName(HUB_INSTANCE_NAME));
+    const { id } = (await hub.getPasskeyByCredentialId(authenticator.id))!;
     const removed = await call(
       testEnv,
-      makeRequest(`/api/auth/passkeys/${(await (async () => {
-        const list = await call(
-          testEnv,
-          makeRequest("/api/auth/passkeys", { cookie: device.cookie }),
-        );
-        return ((await list.json()) as { passkeys: Array<{ id: string }> }).passkeys[0]!;
-      })()).id}`, {
+      makeRequest(`/api/auth/passkeys/${id}`, {
         method: "DELETE",
         cookie: device.cookie,
+        body: {
+          response: await removalAnswer(
+            testEnv,
+            device.cookie,
+            { authenticator: spare, counter: 1 },
+            [id],
+          ),
+        },
       }),
     );
     expect(removed.status).toBe(200);
 
-    const afterRemoveOptions = await call(
+    const afterRemoveOptions = await signInOptions(testEnv);
+    const afterRemove = await verifySignIn(
       testEnv,
-      makeRequest("/api/auth/passkey/signin/options", { method: "POST" }),
+      await authenticator.authenticationResponse({
+        challenge: String(afterRemoveOptions.challenge),
+        origin: ORIGIN,
+        counter: 2,
+      }),
     );
-    expect(afterRemoveOptions.status).toBe(404);
-    await expect(afterRemoveOptions.json()).resolves.toEqual({ error: "passkey_unavailable" });
+    expect(afterRemove.status).toBe(401);
+    expect(await afterRemove.json()).toEqual(unknownBody);
   });
 
   it("requires a signed-in device to register, list and remove passkeys", async () => {
@@ -910,6 +1072,10 @@ describe("passkey registration and sign-in", () => {
       ["/api/auth/passkeys", "GET"],
       ["/api/auth/passkeys/register/options", "POST"],
       ["/api/auth/passkeys/register/verify", "POST"],
+      ["/api/auth/passkey-changes/options", "POST"],
+      ["/api/auth/passkey-changes", "POST"],
+      ["/api/auth/approval-delegations/options", "POST"],
+      ["/api/auth/approval-delegations", "POST"],
       ["/api/auth/passkeys/pk_missing", "DELETE"],
     ] as const) {
       const response = await call(testEnv, makeRequest(path, { method }));
@@ -1020,7 +1186,8 @@ describe("passkey registration and sign-in", () => {
         body: { name: "Second passkey", response: registration },
       }),
     );
-    expect(registered.status).toBe(201);
+    // The challenge survived. An existing passkey still has to vouch for it.
+    expect(registered.status).toBe(202);
   });
 
   it("caps sign-in and per-device registration challenges separately", async () => {

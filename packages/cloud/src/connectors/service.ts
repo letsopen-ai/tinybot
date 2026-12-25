@@ -1367,7 +1367,8 @@ export class ConnectorService {
         approval.runId !== input.runId ||
         approval.toolName !== input.toolName ||
         approval.status !== "approved" ||
-        (approval.decision !== "allow_once" && approval.decision !== "always_allow")
+        (approval.decision !== "allow_once" && approval.decision !== "always_allow") ||
+        approval.proofType === null
       ) {
         return {
           ok: false,

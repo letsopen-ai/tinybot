@@ -18,6 +18,8 @@ export const SCHEMA_TABLES = [
   "device_invites",
   "passkeys",
   "webauthn_challenges",
+  "passkey_challenges",
+  "approval_delegations",
   "bots",
   "sessions",
   "memories",
@@ -1225,6 +1227,66 @@ export function initializeSchema(
         Date.now(),
       );
       recordMigration(23, "deck_data");
+    });
+  }
+
+  // v24: passkey-verified approvals. `passkey_challenges` holds single-use
+  // challenges bound to one exact action (the subject); it is separate from
+  // `webauthn_challenges` so a sign-in answer can never stand in for one.
+  // A delegation row is the public half of a key that lives only in one open
+  // page. Existing devices get the default window and no pending passkey step.
+  if (!applied.has(24)) {
+    transaction(() => {
+      sql.exec(`
+        CREATE TABLE IF NOT EXISTS passkey_challenges (
+          id           TEXT PRIMARY KEY,
+          challenge    TEXT NOT NULL UNIQUE,
+          purpose      TEXT NOT NULL,
+          device_id    TEXT NOT NULL,
+          subject_json TEXT NOT NULL,
+          expires_at   INTEGER NOT NULL,
+          created_at   INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_passkey_challenges_device
+          ON passkey_challenges (device_id, created_at);
+        CREATE TABLE IF NOT EXISTS approval_delegations (
+          id            TEXT PRIMARY KEY,
+          device_id     TEXT NOT NULL,
+          passkey_id    TEXT NOT NULL,
+          credential_id TEXT NOT NULL,
+          public_key    TEXT NOT NULL,
+          issued_at     INTEGER NOT NULL,
+          expires_at    INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_approval_delegations_device
+          ON approval_delegations (device_id, issued_at);
+        ALTER TABLE devices ADD COLUMN approval_window_minutes INTEGER NOT NULL DEFAULT 5
+          CHECK (approval_window_minutes IN (0, 5, 15));
+        ALTER TABLE devices ADD COLUMN passkey_step TEXT;
+        ALTER TABLE devices ADD COLUMN passkey_recovery_until INTEGER;
+        ALTER TABLE approvals ADD COLUMN decision_device_id TEXT;
+        ALTER TABLE approvals ADD COLUMN proof_type TEXT;
+        ALTER TABLE approvals ADD COLUMN proof_credential_id TEXT;
+        ALTER TABLE approvals ADD COLUMN closed_reason TEXT;
+      `);
+      // An allow from before passkeys has no proof, so it can never run. Close
+      // the ones that surely did not run yet: allowed after v22 began to record
+      // when a connector is used, and that connector not used since. Older ones
+      // may have run, so they keep their record; closeUnprovenApproval catches
+      // any that a bot still comes back for. Allow once only: always allow
+      // changed the tool's own setting, which stays.
+      sql.exec(`
+        UPDATE approvals SET status = 'cancelled', closed_reason = 'before-passkeys'
+         WHERE status = 'approved' AND kind = 'connector' AND decision = 'allow_once'
+           AND resolved_at > (SELECT applied_at FROM schema_migrations WHERE version = 22)
+           AND EXISTS (
+             SELECT 1 FROM connectors
+              WHERE connectors.id = approvals.connector_id
+                AND (connectors.last_used_at IS NULL
+                     OR connectors.last_used_at < approvals.resolved_at)
+           )
+      `);
+      recordMigration(24, "passkey_approvals");
     });
   }
 

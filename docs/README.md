@@ -49,6 +49,10 @@ The owner authorized four locked decision groups in [Phase 0 decisions](decision
 
 After trying the Mac app, the owner chose [simple deny-list local permissions for v1](decisions/v1-local-permissions.md): everything the user has not explicitly forbidden is allowed. Files and Commands are separate switches on by default; folders bots can't open start with the credential paths as visible removable entries, and commands bots can't run start empty. tinybots' own data folder is always closed to the file tools. Screen, Codex and Claude keep their separate switches and off-by-default setting. A broken or missing `settings.toml` turns everything off, and an old-format file is backed up and converted once with a notice in the window. On macOS, first launch shows a Full Disk Access first step before pairing, with a persistent row at the top of the Files detail.
 
+### Passkey-verified approvals (25 December 2026)
+
+Every approval needs a passkey, checked by the Hub: each time, or once per 5 or 15 minutes on that device. Every change to passkeys needs a fresh check too. [The decision record](decisions/passkey-approvals.md) has the protocol, the threat model and its limits.
+
 ### Other decisions in the addendum
 
 - **Main model.** DeepSeek 4.1 Flash 1214, including interactive replies. The three connections stay.

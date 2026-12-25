@@ -2,6 +2,8 @@ import type {
   ApiFormRef,
   ApiApproval,
   ApiApprovalDecision,
+  ApiApprovalDevice,
+  ApiPasskeyStep,
   ApiSecretList,
   ApiSecretRequest,
   ApiBlocked,
@@ -405,6 +407,13 @@ export interface AppState {
   push?: ApiPushConfig | null;
   focusApprovalId?: string | null;
   passkeys?: PasskeyInfo[];
+  /**
+   * The full-screen passkey step. "added" and "checked" show its last page
+   * until the owner continues; null or missing opens the app.
+   */
+  passkeyStep?: ApiPasskeyStep | "added" | "checked" | null;
+  /** This browser's device id and how often approving asks for a passkey. */
+  approvalDevice?: ApiApprovalDevice | null;
   passkeyAvailable?: boolean | null;
   passkeyCheckFailed?: boolean;
   invite?: DeviceInvite | null;

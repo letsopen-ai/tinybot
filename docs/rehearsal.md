@@ -92,10 +92,10 @@ pnpm run rehearse -- --skip-build --live-connectors
 Add `--live-screenshots <dir>` to save desktop and phone-width screenshots of
 the real approval card and result.
 
-The eleventh step uses Chrome's virtual WebAuthn authenticator (CDP
-`WebAuthn`) to add a passkey in **Settings → Devices**, sign out, and sign back
-in with that passkey. It also checks that a browser without WebAuthn gets an
-explanation. This is not a test of real Face ID or Touch ID hardware.
+Chrome's virtual WebAuthn authenticator (CDP `WebAuthn`) answers every passkey
+prompt: the first passkey after the setup link, approvals, a second passkey, the
+approval setting and signing back in. This is not a test of real Face ID or
+Touch ID hardware.
 
 To refresh the committed desktop and phone-size screenshots from headless
 Chrome:
@@ -110,11 +110,12 @@ servers, and the temporary localhost port).
 
 ## What it walks through
 
-1. Open the one-time setup link and sign in; reload and stay signed in.
+1. Open the one-time setup link, sign in, and add the first passkey. Check that
+   the step cannot be skipped and returns after a reload; then stay signed in.
 2. Set up the custom model connection and this bot's soul, send a message and
    see a streamed answer; save a bot memory and a shared memory, start a new
-   chat and verify both are in the model prompt; then have the bot propose a
-   soul edit and confirm it in the approval card.
+   chat and verify both are in the model prompt; then have the bot change its
+   own soul, find the change in Learned, and undo it.
 3. Create a pairing code in the web app, pair the node and see the computer
    online.
 4. Confirm Files and Commands work under the deny-list defaults: read and write
@@ -127,17 +128,19 @@ servers, and the temporary localhost port).
    the node and verify it reconnects by itself without pairing again.
 7. Create a routine, run it, see the result in its chat and see its tokens on
    the Usage screen.
-8. Add a connector to the fake local MCP server, enable it with Ask, approve
-   one call once and deny another.
+8. Add a connector to the fake local MCP server and enable it with Ask. Check
+   that the cookie alone cannot allow a call, approve one with the passkey and
+   deny another. A reload asks for the passkey again, and the
+   next card counts down the time without one. Then allow one from the Inbox on
+   the Deck, which asks for the passkey too.
 9. Download the export from the web app, open the zip and check its contents
    and that secrets and device data are absent.
 10. Remove the computer in the web app; verify the node is revoked and deletes
     its local key and credentials.
-11. Add a passkey in **Settings → Devices**, sign out, and sign in with a
-    passkey in Chrome's virtual authenticator. Check the new device row and
-    cookie with a short browser label, the keychain-sync message, the one-time
-    offer after a link sign-in, and the explanation shown in a browser without
-    WebAuthn.
+11. Add a second passkey in **Settings → Sign-in & security**, confirmed with
+    the first, and change how often approving asks. Sign out and sign in with a
+    passkey. Check the new device row and cookie with a short browser label, the
+    sync message, and the explanation shown in a browser without WebAuthn.
 12. Add a connector to the fake sign-in endpoint. Check the one **Sign in to
     <host>** button and the separate sign-in-host line, the same-tab service
     page, and the returned connector Ready with its tools. Revoke access at the
