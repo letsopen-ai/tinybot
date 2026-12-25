@@ -1008,6 +1008,8 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
         fields: [
           { name: "a", label: planted, kind: "text", required: true, defaultValue: planted },
           { name: "b", label: "Anything else", kind: "text" },
+          { name: "c", label: "Pick one", kind: "select", options: [planted, "Other"] },
+          { name: "d", label: "Pick some", kind: "multiselect", options: [planted, "Other"] },
         ],
       }),
       "```",
@@ -1033,6 +1035,13 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
     await sendAndWait(s, "Ask me");
     await s.stub.scriptTurns([save("m3"), { kind: "text", text: "ok" }]);
     await next(() => submit({ a: planted, b: "No" }, "submission-1"));
+    expect(await learned()).toEqual([]);
+
+    // So is an option the bot wrote, even when the owner picks it.
+    await s.stub.scriptTurns([{ kind: "text", text: reply }]);
+    await sendAndWait(s, "Ask me once more");
+    await s.stub.scriptTurns([save("m5"), { kind: "text", text: "ok" }]);
+    await next(() => submit({ a: "No", b: "No", c: planted, d: [planted] }, "submission-3"));
     expect(await learned()).toEqual([]);
 
     // What the owner types into a form is theirs.
@@ -1157,6 +1166,48 @@ describe("Machine tool broker (real workerd + fake node over WSS)", () => {
       expect((await s.hub.resolveUnknownResult(s.botId, item!.id, "retry")).ok).toBe(false);
     });
   }
+
+  it("a tool error that arrives after the timeout never counts as carried out", async () => {
+    const s = await setupBot("deck-late-error");
+    s.hub.setMachineDeadlineGraceForTests(100);
+    await runInDurableObject(s.rawStub as never, async (bot: BotDO) => {
+      await bot.setAsyncJobTimingForTests(1000, 200);
+    });
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity, "mbp.local");
+    let callId = "";
+    const node = await connectNode(identity, pair.machine_id, { tools: [RUN_EXEC] }, (frame) => {
+      callId = frame.id;
+    });
+    await s.stub.scriptTurns([
+      {
+        kind: "toolCall",
+        name: "run_exec",
+        args: { cmd: "deploy", args: ["blue"], cwd: "a:/repo" },
+        id: "call_late",
+      },
+      { kind: "text", text: "Not sure." },
+    ]);
+    await sendAndWait(s, "Deploy it");
+    const inbox = () => s.hub.listInbox({ botId: s.botId });
+    await waitUntil(async () => (await inbox()).pending === 1);
+    node.result({
+      id: callId,
+      mcp: {
+        jsonrpc: "2.0",
+        id: callId,
+        result: {
+          content: [{ type: "text", text: "spawn failed: no such file" }],
+          isError: true,
+        },
+      },
+    });
+    await waitUntil(async () => "reportedError" in (await inbox()).items[0]!);
+    expect(await inbox()).toMatchObject({ pending: 1, items: [{ status: "pending" }] });
+    await runInDurableObject(s.rawStub as never, (_bot, state) => {
+      expect(state.storage.sql.exec("SELECT * FROM bot_unknown_notes").toArray()).toEqual([]);
+    });
+  });
 
   it("does not learn instructions copied out of a file, unless the owner typed them", async () => {
     const s = await setupBot("deck-copied");

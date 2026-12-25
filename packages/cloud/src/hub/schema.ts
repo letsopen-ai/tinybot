@@ -1147,7 +1147,7 @@ export function initializeSchema(
         ALTER TABLE routines ADD COLUMN cancelled_enabled INTEGER;
         ALTER TABLE routines ADD COLUMN prompt_author TEXT CHECK (prompt_author IN ('bot', 'owner'));
         ALTER TABLE bots ADD COLUMN soul_version INTEGER NOT NULL DEFAULT 1;
-        ALTER TABLE machine_calls ADD COLUMN outcome TEXT CHECK (outcome IN ('ran', 'not_run'));
+        ALTER TABLE machine_calls ADD COLUMN outcome TEXT CHECK (outcome IN ('ran', 'not_run', 'error'));
         CREATE TABLE IF NOT EXISTS unknown_results (
           id           TEXT PRIMARY KEY,
           bot_id       TEXT NOT NULL,
@@ -1161,9 +1161,10 @@ export function initializeSchema(
           summary      TEXT NOT NULL,
           reason       TEXT NOT NULL,
           status       TEXT NOT NULL DEFAULT 'pending'
-                       CHECK (status IN ('pending', 'happened', 'retry', 'ran', 'not_run')),
+                       CHECK (status IN ('pending', 'happened', 'retry', 'ran', 'not_run', 'already_ran')),
           created_at   INTEGER NOT NULL,
-          resolved_at  INTEGER
+          resolved_at  INTEGER,
+          reported_error INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_unknown_results_bot
           ON unknown_results (bot_id, status, created_at);

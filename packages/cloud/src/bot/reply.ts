@@ -82,12 +82,15 @@ export function validateFormSubmission(
   };
 }
 
-/** What the owner typed or picked. Labels, and defaults left as they were, are the bot's words. */
+/**
+ * What the owner typed. Labels, options (picked or not) and defaults left as they
+ * were are the bot's words.
+ */
 function ownWords(fields: readonly FormField[], values: FormValues): string[] {
   return fields.flatMap((field) => {
+    if (field.kind !== "text" && field.kind !== "textarea") return [];
     const value = values[field.name];
-    if (value === undefined || JSON.stringify(value) === JSON.stringify(field.defaultValue)) return [];
-    return (Array.isArray(value) ? value : [value]).filter((entry) => typeof entry === "string");
+    return typeof value === "string" && value !== field.defaultValue ? [value] : [];
   });
 }
 

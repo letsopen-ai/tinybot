@@ -332,6 +332,15 @@ describe("Inbox in the live store", () => {
     expect(await store.resolveUnknown("bot_1", "u_1", "happened")).toMatch(/already answered/);
   });
 
+  it("shows an item again when the step had already run, until the owner closes it", async () => {
+    const { server, store, inbox } = await setup();
+    server.inbox = [unknownItem("u_1", { status: "already_ran" })];
+    await store.loadDeck("bot_1");
+    expect(inbox().items).toMatchObject([{ id: "u_1", status: "already_ran" }]);
+    expect(await store.resolveUnknown("bot_1", "u_1", "happened")).toBeNull();
+    expect(inbox().items).toEqual([]);
+  });
+
   it("reads what was sent only on request, and says so when it is gone", async () => {
     const { server, store, reads } = await setup();
     server.inbox = [unknownItem("u_1")];

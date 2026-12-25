@@ -374,6 +374,7 @@ interface SecretNoteRow extends Record<string, SqlStorageValue> {
 }
 
 interface UnknownNoteRow extends Record<string, SqlStorageValue> {
+  blocked_at: number | null;
   unknown_id: string;
   session_id: string;
   run_id: string;
@@ -1082,6 +1083,7 @@ export class BotDO extends DurableObject<Env> {
       "ALTER TABLE bot_messages ADD COLUMN via TEXT",
       "ALTER TABLE bot_messages ADD COLUMN interaction_json TEXT",
       "ALTER TABLE bot_messages ADD COLUMN own_words_json TEXT",
+      "ALTER TABLE bot_unknown_notes ADD COLUMN blocked_at INTEGER",
       "ALTER TABLE bot_runs ADD COLUMN connection_id TEXT NOT NULL DEFAULT ''",
       "ALTER TABLE bot_runs ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'",
       "ALTER TABLE bot_events ADD COLUMN call_id TEXT",
@@ -3025,7 +3027,11 @@ export class BotDO extends DurableObject<Env> {
       item.id,
       item.sessionId,
       item.runId,
-      item.status === "retry" && !call ? "repeat_in_chat" : item.status,
+      item.status === "retry" && !call
+        ? "repeat_in_chat"
+        : item.status === "already_ran"
+          ? "ran"
+          : item.status,
       unknownNote(item, call),
       this.#now(),
     );
@@ -3038,6 +3044,57 @@ export class BotDO extends DurableObject<Env> {
       )
       .toArray()[0];
     return { repeatInChat: saved?.decision === "repeat_in_chat" };
+  }
+
+  /**
+   * Called when a computer reports late that a step ran which the owner asked to
+   * try again. Under the send lock the note is either delivered or it is not; an
+   * undelivered one is replaced, so the step is not repeated.
+   */
+  async cancelUndeliveredRetry(botId: string, id: string): Promise<void> {
+    void botId;
+    await this.#ensureReady();
+    await this.#withSendLock(async () => {
+      const saved = this.ctx.storage.sql
+        .exec<UnknownNoteRow>(
+          "SELECT * FROM bot_unknown_notes WHERE unknown_id = ? AND (delivered_at IS NOT NULL OR decision = 'ran')",
+          id,
+        )
+        .toArray()[0];
+      if (!saved) await this.#replaceRetryThatRan(id);
+    });
+  }
+
+  /** Needs the send lock. The owner's answer may not have reached this bot yet. */
+  async #replaceRetryThatRan(id: string): Promise<void> {
+    const known = await this.#hub().retryAlreadyRan(this.botId, id);
+    if (!known) return;
+    const { item, callId } = known;
+    const note = unknownNote(item, await this.#findCall(item.sessionId, item.runId, callId));
+    this.ctx.storage.sql.exec(
+      `INSERT INTO bot_unknown_notes (unknown_id, session_id, run_id, decision, note, created_at)
+       VALUES (?, ?, ?, 'ran', ?, ?)
+       ON CONFLICT (unknown_id) DO UPDATE SET decision = 'ran', note = excluded.note
+         WHERE delivered_at IS NULL`,
+      item.id,
+      item.sessionId,
+      item.runId,
+      note,
+      this.#now(),
+    );
+  }
+
+  /** Needs the send lock. Asked right before delivery, as a restart may come before the Hub's call. */
+  async #dropRetriesThatRan(sessionId: string): Promise<void> {
+    for (const note of this.#pendingUnknownNotes(sessionId)) {
+      if (note.decision === "retry" || note.decision === "repeat_in_chat") {
+        await this.#replaceRetryThatRan(note.unknown_id);
+      }
+    }
+  }
+
+  #pendingRetries(sessionId?: string): UnknownNoteRow[] {
+    return this.#pendingUnknownNotes(sessionId).filter((note) => note.decision === "retry");
   }
 
   #pendingUnknownNotes(sessionId?: string): UnknownNoteRow[] {
@@ -3068,14 +3125,11 @@ export class BotDO extends DurableObject<Env> {
    */
   async #continueAfterUnknown(): Promise<void> {
     await this.#gate;
-    const sessions = new Set(
-      this.#pendingUnknownNotes()
-        .filter((note) => note.decision === "retry")
-        .map((note) => note.session_id),
-    );
+    const sessions = new Set(this.#pendingRetries().map((note) => note.session_id));
     for (const sessionId of sessions) {
       await this.#withSendLock(async () => {
-        const retry = this.#pendingUnknownNotes(sessionId).find((n) => n.decision === "retry");
+        await this.#dropRetriesThatRan(sessionId);
+        const retry = this.#pendingRetries(sessionId)[0];
         const run = retry ? this.#runRow(retry.run_id) : null;
         if (!retry || !run || this.#activeRunRowForSession(sessionId)) return;
         if (this.#activeRunRows().length >= this.#maxConcurrentRuns()) return;
@@ -3087,7 +3141,7 @@ export class BotDO extends DurableObject<Env> {
             text: retry.note,
             timeZone: run.timezone,
           },
-          { origin: "chat", continuation: true },
+          { origin: "chat", continuation: true, tryAgain: true },
         );
         // One chat that can not start must not hold up the others.
       }).catch(() => undefined);
@@ -5029,6 +5083,8 @@ export class BotDO extends DurableObject<Env> {
       form?: { title?: string | undefined; ref: ApiFormRef; ownWords: string[] };
       /** A turn the app starts after a secret was saved. The owner wrote nothing, so no message is stored. */
       continuation?: true;
+      /** That turn delivers "try again" notes. */
+      tryAgain?: true;
     } = { origin: "chat" },
   ): Promise<any> {
     await this.#ensureReady();
@@ -5083,13 +5139,31 @@ export class BotDO extends DurableObject<Env> {
       return { accepted: false, blocked: blockedResult("invalid_request"), draft: input.text };
     }
 
+    if (!meta.tryAgain) await this.#dropRetriesThatRan(input.sessionId);
+
+    const reportBlocked = (blocked: ReturnType<typeof blockedResult>) => {
+      if (meta.tryAgain) {
+        // The same note is tried again on every start; the owner hears of it once.
+        const unreported = this.#pendingRetries(input.sessionId).filter((n) => n.blocked_at === null);
+        if (unreported.length === 0) return;
+        for (const note of unreported) {
+          this.ctx.storage.sql.exec(
+            "UPDATE bot_unknown_notes SET blocked_at = ? WHERE unknown_id = ?",
+            this.#now(),
+            note.unknown_id,
+          );
+        }
+      }
+      this.#appendEvent("run.blocked", { sessionId: input.sessionId, blocked });
+    };
+
     const runId = `run_${crypto.randomUUID()}`;
     const admission = await hub
       .admitDailyUsage({ runId, botId: input.botId, now: this.#now() })
       .catch(() => null);
     if (admission?.hardStop && !admission.allowed) {
       const blocked = blockedResult("daily_limit");
-      this.#appendEvent("run.blocked", { sessionId: input.sessionId, blocked });
+      reportBlocked(blocked);
       return { accepted: false, blocked, draft: input.text };
     }
 
@@ -5097,7 +5171,7 @@ export class BotDO extends DurableObject<Env> {
     try {
       const checked = await this.#checkAndConfigure(bot);
       if (!checked.ok) {
-        this.#appendEvent("run.blocked", { sessionId: input.sessionId, blocked: checked.blocked });
+        reportBlocked(checked.blocked);
         return { accepted: false, blocked: checked.blocked, draft: input.text };
       }
 

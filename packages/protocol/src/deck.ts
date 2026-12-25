@@ -117,6 +117,9 @@ export type ApiUnknownDecision = (typeof API_UNKNOWN_DECISIONS)[number];
 /**
  * An action that may or may not have happened. The owner settles it, or a result
  * that arrives late does: "ran" and "not_run" come from the computer itself.
+ * "already_ran" is open again: the owner chose "retry", but the computer reported
+ * that the step had run before the bot was told, so nothing was repeated. The
+ * owner closes it with "happened".
  */
 export interface ApiInboxUnknown extends ApiInboxBase {
   type: "unknown";
@@ -125,7 +128,9 @@ export interface ApiInboxUnknown extends ApiInboxBase {
   /** Fixed wording built from the tool name. Never tool arguments. */
   summary: string;
   reason: ApiUnknownReason;
-  status: "pending" | ApiUnknownDecision | "ran" | "not_run";
+  status: "pending" | ApiUnknownDecision | "ran" | "not_run" | "already_ran";
+  /** The computer reported an error for this call. It may still have done something. */
+  reportedError?: true;
   resolvedAt: number | null;
 }
 

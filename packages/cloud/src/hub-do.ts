@@ -754,31 +754,64 @@ export class HubDO extends DurableObject<Env> {
     const outcome =
       input.target.kind === "computer" ? this.deck.callOutcome(input.runId, input.callId) : null;
     const id = unknownResultId(input.runId, input.callId);
-    if (outcome && this.deck.settleUnknown(id, outcome)) this.tellBotSettled(input.botId, id);
-    else this.broadcastInbox(input.botId);
+    if (outcome === "error") this.deck.noteReportedError(id);
+    if (outcome && outcome !== "error" && this.deck.settleUnknown(id, outcome)) {
+      this.tellBot(input.botId, id, "applyUnknownResolution");
+    } else this.broadcastInbox(input.botId);
   }
 
-  /** A real result settles the question, so the owner is not asked and nothing is repeated. */
+  /**
+   * A real result settles the question, so the owner is not asked and nothing is
+   * repeated. An error settles nothing; the owner only sees that it was reported.
+   */
   private settleFromResult(botId: string, machineCallId: string): void {
-    const id = this.deck.pendingUnknownForCall(botId, machineCallId);
+    const id = this.deck.unsettledUnknownForCall(botId, machineCallId);
     const item = id ? this.deck.getUnknown(id) : null;
     if (!id || !item) return;
     const outcome = this.deck.callOutcome(item.runId, this.deck.unknownCallId(id) ?? "");
+    if (item.status === "retry") {
+      // Only the bot knows whether it was already told to try again.
+      if (outcome === "ran") this.tellBot(botId, id, "cancelUndeliveredRetry");
+      return;
+    }
+    if (outcome === "error") {
+      this.deck.noteReportedError(id);
+      this.broadcastInbox(botId);
+      return;
+    }
     if (!outcome || !this.deck.settleUnknown(id, outcome)) return;
     this.broadcastInbox(botId);
-    this.tellBotSettled(botId, id);
+    this.tellBot(botId, id, "applyUnknownResolution");
   }
 
-  private tellBotSettled(botId: string, id: string): void {
-    const bot = this.env.BOT.get(this.env.BOT.idFromName(botId)) as unknown as {
-      applyUnknownResolution(botId: string, id: string): Promise<unknown>;
-    };
+  /**
+   * Asked by the bot before it delivers a "try again", while nothing else can.
+   * Returns the call when the computer has reported that the step already ran.
+   */
+  async retryAlreadyRan(
+    botId: string,
+    id: string,
+  ): Promise<{ item: ApiInboxUnknown; callId: string } | null> {
+    const { known, changed } = this.deck.retryAlreadyRan(botId, id);
+    if (changed) this.broadcastInbox(botId);
+    return known ? this.getUnknownCall(id) : null;
+  }
+
+  private tellBot(
+    botId: string,
+    id: string,
+    method: "applyUnknownResolution" | "cancelUndeliveredRetry",
+  ): void {
+    const bot = this.env.BOT.get(this.env.BOT.idFromName(botId)) as unknown as Record<
+      typeof method,
+      (botId: string, id: string) => Promise<unknown>
+    >;
     this.ctx.waitUntil(
       (async () => {
         for (const wait of [0, 1_000, 5_000]) {
           if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
           try {
-            await bot.applyUnknownResolution(botId, id);
+            await bot[method](botId, id);
             return;
           } catch {
             // Without the note the bot still believes the result is unknown, and

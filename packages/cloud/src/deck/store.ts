@@ -9,7 +9,7 @@ import type {
   ApiMemoryScope,
   ApiUnknownDecision,
   ApiUnknownReason,
-  ResultStatus,
+  ResultFrame,
 } from "@tinybots/protocol";
 import { filterMemoryText } from "@tinybots/protocol";
 import type { SqlDatabase } from "../hub/schema";
@@ -31,11 +31,22 @@ export interface UnknownResultInput {
   createdAt: number;
 }
 
-/** What a computer's answer says about whether the call was carried out. */
-export type CallOutcome = "ran" | "not_run";
+/**
+ * What a computer's answer says about whether the call was carried out. An
+ * "error" does not say: the tool may have failed before, during or after the step.
+ */
+export type CallOutcome = "ran" | "not_run" | "error";
 
-export function callOutcomeOf(frame: { status: ResultStatus; error?: string }): CallOutcome | null {
-  if (frame.status === "ok" || frame.status === "too_large") return "ran";
+export function callOutcomeOf(
+  frame: Pick<ResultFrame, "status" | "error" | "mcp">,
+): CallOutcome | null {
+  if (frame.status === "ok" || frame.status === "too_large") {
+    const { mcp } = frame;
+    if (!mcp) return "ran";
+    if ("error" in mcp && mcp.error) return "error";
+    const result = "result" in mcp ? (mcp.result as { isError?: unknown } | null) : null;
+    return result?.isError === true ? "error" : "ran";
+  }
   if (frame.status === "busy") return "not_run";
   // A duplicate is refused because the first one may have run.
   if (frame.status === "rejected_local") {
@@ -63,6 +74,7 @@ type UnknownRow = {
   status: string;
   created_at: number;
   resolved_at: number | null;
+  reported_error: number;
   session_title: string | null;
 };
 
@@ -91,6 +103,8 @@ export interface SoulChange {
 
 const UNKNOWN_SELECT = `SELECT u.*, s.title AS session_title
   FROM unknown_results u LEFT JOIN sessions s ON s.id = u.session_id`;
+/** Items the owner still has to look at. */
+const OPEN_UNKNOWN = "status IN ('pending', 'already_ran')";
 const SOUL_SELECT = `SELECT c.*, s.title AS session_title
   FROM soul_changes c LEFT JOIN sessions s ON s.id = c.session_id`;
 
@@ -120,6 +134,7 @@ function toUnknown(row: UnknownRow): ApiInboxUnknown {
     summary: row.summary,
     reason: row.reason as ApiUnknownReason,
     status: row.status as ApiInboxUnknown["status"],
+    ...(row.reported_error ? { reportedError: true as const } : {}),
     createdAt: row.created_at,
     resolvedAt: row.resolved_at,
   };
@@ -174,8 +189,39 @@ export class DeckStore {
     );
   }
 
+  /** The computer answered with an error, so the owner still has to say what happened. */
+  noteReportedError(id: string): void {
+    this.sql.exec(
+      "UPDATE unknown_results SET reported_error = 1 WHERE id = ? AND status = 'pending'",
+      id,
+    );
+  }
+
+  /**
+   * For an item the owner answered with "retry" and the bot was not told about yet.
+   * True when the computer has since reported that the step ran; the item then
+   * goes back to the owner, who sees why nothing was repeated.
+   */
+  retryAlreadyRan(botId: string, id: string): { known: boolean; changed: boolean } {
+    const item = this.getUnknown(id);
+    if (!item || item.botId !== botId) return { known: false, changed: false };
+    if (item.status === "already_ran" || item.status === "ran") return { known: true, changed: false };
+    if (
+      item.status !== "retry" ||
+      item.target.kind !== "computer" ||
+      this.callOutcome(item.runId, this.unknownCallId(id) ?? "") !== "ran"
+    ) {
+      return { known: false, changed: false };
+    }
+    this.sql.exec(
+      "UPDATE unknown_results SET status = 'already_ran', resolved_at = NULL WHERE id = ?",
+      id,
+    );
+    return { known: true, changed: true };
+  }
+
   /** The computer said what happened. Never changes what the owner already answered. */
-  settleUnknown(id: string, outcome: CallOutcome): boolean {
+  settleUnknown(id: string, outcome: "ran" | "not_run"): boolean {
     return (
       this.sql.exec(
         `UPDATE unknown_results SET status = ?, resolved_at = ?
@@ -205,13 +251,13 @@ export class DeckStore {
     return last?.outcome ?? null;
   }
 
-  /** Pending items about one machine call, by the id the call was sent with. */
-  pendingUnknownForCall(botId: string, machineCallId: string): string | null {
+  /** The item about one machine call that a late result can still change. */
+  unsettledUnknownForCall(botId: string, machineCallId: string): string | null {
     const base = machineCallId.replace(/:\d+$/, "");
     const row = this.sql
       .exec<{ id: string; run_id: string; call_id: string }>(
         `SELECT id, run_id, call_id FROM unknown_results
-         WHERE bot_id = ? AND status = 'pending' AND target_kind = 'computer'
+         WHERE bot_id = ? AND status IN ('pending', 'retry') AND target_kind = 'computer'
            AND run_id || ':' || call_id IN (?, ?)`,
         botId,
         machineCallId,
@@ -247,6 +293,11 @@ export class DeckStore {
           message: "That item no longer exists.",
         };
       }
+      if (decision === "happened" && ["already_ran", "ran"].includes(current.status)) {
+        // The owner agrees with the computer. It also closes an "already_ran" item.
+        if (current.status === "already_ran") this.settleAlreadyRan(id);
+        return { ok: true as const, value: this.getUnknown(id)! };
+      }
       if (current.status !== "pending") {
         return current.status === decision
           ? { ok: true as const, value: current }
@@ -254,9 +305,11 @@ export class DeckStore {
               ok: false as const,
               code: "unknown_result_already_resolved",
               message:
-                current.status === "ran" || current.status === "not_run"
-                  ? "The computer has reported back, so that is settled."
-                  : "That was already answered.",
+                current.status === "already_ran"
+                  ? "That step had already run, so it was not repeated."
+                  : current.status === "ran" || current.status === "not_run"
+                    ? "The computer has reported back, so that is settled."
+                    : "That was already answered.",
             };
       }
       this.sql.exec(
@@ -270,6 +323,15 @@ export class DeckStore {
     });
   }
 
+  /** The owner has seen that the step had already run. */
+  private settleAlreadyRan(id: string): void {
+    this.sql.exec(
+      "UPDATE unknown_results SET status = 'ran', resolved_at = ? WHERE id = ?",
+      this.now(),
+      id,
+    );
+  }
+
   /** Pending items for every bot, including bots with none. */
   inboxCounts(): Record<string, number> {
     const counts: Record<string, number> = {};
@@ -279,7 +341,7 @@ export class DeckStore {
         `SELECT bot_id, COUNT(*) AS n FROM (
            SELECT a.bot_id AS bot_id ${OPEN_APPROVALS}
            UNION ALL
-           SELECT bot_id FROM unknown_results WHERE status = 'pending'
+           SELECT bot_id FROM unknown_results WHERE ${OPEN_UNKNOWN}
          ) GROUP BY bot_id`,
         this.now(),
       )
@@ -342,7 +404,7 @@ export class DeckStore {
       );
     const unknown = this.sql
       .exec<UnknownRow>(
-        `${UNKNOWN_SELECT} WHERE u.bot_id = ? AND u.status = 'pending'
+        `${UNKNOWN_SELECT} WHERE u.bot_id = ? AND u.${OPEN_UNKNOWN}
            AND (u.created_at < ? OR (u.created_at = ? AND u.id < ?))
          ORDER BY u.created_at DESC, u.id DESC LIMIT ?`,
         input.botId,

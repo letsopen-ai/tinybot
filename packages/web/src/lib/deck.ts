@@ -237,7 +237,7 @@ export function selectInbox(state: AppState, botId: string, now = Date.now()): I
     const session = state.sessions.find((candidate) => candidate.id === item.sessionId);
     const row = { ...item, sessionTitle: session?.title ?? item.sessionTitle };
     if (row.type === "unknown") {
-      if (row.status === "pending") items.push(row);
+      if (row.status === "pending" || row.status === "already_ran") items.push(row);
       continue;
     }
     const approval = session?.approvals?.find((candidate) => candidate.id === row.id) ?? null;
