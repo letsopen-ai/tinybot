@@ -730,8 +730,7 @@ export function validateReplyPayload(
   }
 }
 
-export const INTERACTIVE_FALLBACK_TEXT =
-  "Interactive view unavailable — the card did not render. Ask me again and I will show it in plain text.";
+export const INTERACTIVE_FALLBACK_TEXT = "Couldn't draw this card.";
 
 /** One ordered piece of a bot reply. */
 export type ReplyBlock =
@@ -964,7 +963,11 @@ function partialSpecFenceStart(text: string): number | null {
 }
 
 export interface StreamingSpec {
-  /** Raw inner text of the spec fence(s), untrimmed, capped. */
+  /**
+   * Raw inner text of the spec fence(s), untrimmed, capped. Each fence starts
+   * with a header line: `STREAM_FENCE_MARK` plus the number of prose characters
+   * that come before it in the streamed (visible) text.
+   */
   text: string;
   /** True once every fence opened so far has closed. */
   done: boolean;
@@ -972,12 +975,13 @@ export interface StreamingSpec {
 
 /** Upper bound on the live spec preview. The final parser has its own limits. */
 export const MAX_STREAM_SPEC_CHARS = 64_000;
+/** Starts a fence header line. A JSON Patch line can never contain it raw. */
+export const STREAM_FENCE_MARK = "\u001e";
 
 /**
  * Raw ```spec fence text for a reply that is still streaming, or null when no
  * fence has opened. As reply text grows, the returned text only grows: an
  * unfinished line that could still become the closing fence is held back.
- * Multiple fences are joined with a newline.
  */
 export function extractStreamingSpec(text: string): StreamingSpec | null {
   const blocks: string[] = [];
@@ -1001,11 +1005,130 @@ export function extractStreamingSpec(text: string): StreamingSpec | null {
     // An opening line without its newline could still turn into another tag.
     if (!open || !complete) continue;
     active = { ...open, inner: "" };
-    if (open.spec) done = false;
+    if (open.spec) {
+      done = false;
+      // Measured in the prose the stream shows, artifact notes included.
+      const proseBefore = stripSpecFences(text.slice(0, line.start), { artifactNotes: true }).length;
+      active.inner = `${STREAM_FENCE_MARK}${proseBefore}\n`;
+    }
   }
   if (active?.spec) blocks.push(active.inner);
   if (blocks.length === 0) return null;
-  return { text: blocks.join("\n").slice(0, MAX_STREAM_SPEC_CHARS), done };
+  return { text: blocks.join("").slice(0, MAX_STREAM_SPEC_CHARS), done };
+}
+
+/** The preview text without its fence headers, for a "View source" panel. */
+export function streamingSpecSource(text: string): string {
+  return text
+    .split(new RegExp(`${STREAM_FENCE_MARK}\\d*\n?`))
+    .filter((part) => part.length > 0)
+    .join("\n");
+}
+
+/** Element type of a listed child that has not arrived yet. Never a catalog type. */
+export const STREAMING_PENDING_TYPE = "ReplyPending";
+
+/**
+ * One element checked on its own by the same rules as a finished card, or null
+ * when it cannot be shown. Children are resolved by the caller.
+ */
+function streamingElement(raw: unknown): UIElement | null {
+  if (!isPlainObject(raw)) return null;
+  const result = validateReplyPayload(
+    {
+      root: "wrap",
+      elements: {
+        wrap: { type: "Card", props: {}, children: ["item", "filler"] },
+        item: { ...raw, children: [] },
+        // Lets an unreadable element degrade instead of failing "no content".
+        filler: { type: "Divider", props: {}, children: [] },
+      },
+    },
+    { repair: true },
+  );
+  return result.ok ? (result.spec.elements.item ?? null) : null;
+}
+
+/**
+ * The tree that can be drawn from the complete lines of one unfinished fence.
+ * Bad lines and elements are skipped; the final parser decides what is kept.
+ */
+function streamingSpecTree(body: string, closed: boolean): Spec {
+  const complete = closed ? body : body.slice(0, body.lastIndexOf("\n") + 1);
+  const draft: Spec = { root: "", elements: {} };
+  for (const patch of parseSpecPatchLines(complete).patches) {
+    try {
+      applySpecPatch(draft, patch);
+    } catch {
+      // A patch that cannot apply is skipped.
+    }
+  }
+
+  const elements = Object.create(null) as Record<string, UIElement>;
+  const pending = (): UIElement => ({ type: STREAMING_PENDING_TYPE, props: {}, children: [] });
+  const rootId = draft.root && !DANGEROUS_KEYS.has(draft.root) ? draft.root : "pending-root";
+  const visit = (id: string, depth: number): boolean => {
+    if (depth > MAX_DEPTH || DANGEROUS_KEYS.has(id) || own(elements, id)) return false;
+    if (!own(draft.elements, id)) {
+      if (closed) return false;
+      elements[id] = pending();
+      return true;
+    }
+    const raw = draft.elements[id] as unknown;
+    const element = streamingElement(raw);
+    if (!element) return false;
+    elements[id] = element;
+    const listed = isPlainObject(raw) ? raw.children : undefined;
+    if (CONTAINER_COMPONENTS.has(element.type) && Array.isArray(listed)) {
+      element.children = listed
+        .slice(0, MAX_ELEMENTS)
+        .filter(
+          (child): child is string =>
+            typeof child === "string" && child !== rootId && visit(child, depth + 1),
+        );
+    }
+    return true;
+  };
+
+  const root = own(draft.elements, rootId) ? streamingElement(draft.elements[rootId]) : null;
+  if (root && CONTAINER_COMPONENTS.has(root.type)) {
+    visit(rootId, 1);
+  } else {
+    let childId = "pending-child";
+    if (childId === rootId) childId = "pending-child-2";
+    elements[rootId] = { type: "Card", props: {}, children: [childId] };
+    elements[childId] = pending();
+  }
+  return { root: rootId, elements };
+}
+
+/**
+ * The ordered blocks of a reply that is still streaming, with the same block
+ * ids the finished reply will have. Cards here are for display only: nothing in
+ * them may act until the server has stored the reply.
+ */
+export function parseStreamingReply(prose: string, spec: StreamingSpec): ReplyBlock[] {
+  const header = new RegExp(`${STREAM_FENCE_MARK}(\\d+)\n`, "g");
+  const marks = [...spec.text.matchAll(header)];
+  const blocks: NewBlock[] = [];
+  let cursor = 0;
+  const addProse = (slice: string): void => {
+    const markdown = tidyProse(slice);
+    if (!markdown) return;
+    const last = blocks.at(-1);
+    if (last?.type === "text") last.markdown = `${last.markdown}\n\n${markdown}`;
+    else blocks.push({ type: "text", markdown });
+  };
+  marks.forEach((mark, index) => {
+    const offset = Math.max(cursor, Number(mark[1]));
+    addProse(prose.slice(cursor, offset));
+    cursor = offset;
+    const next = marks[index + 1];
+    const body = spec.text.slice(mark.index + mark[0].length, next?.index ?? spec.text.length);
+    blocks.push({ type: "ui", spec: streamingSpecTree(body, next !== undefined || spec.done) });
+  });
+  addProse(prose.slice(cursor));
+  return capBlocks(blocks);
 }
 
 /** What the live stream shows where an artifact is being written. */
@@ -1400,7 +1523,10 @@ function artifactAsCode(
 }
 
 /** Past the block cap, the rest of the reply is kept as one plain text block. */
-function capBlocks(blocks: NewBlock[], artifacts: readonly ReplyArtifact[]): ReplyBlock[] {
+function capBlocks(
+  blocks: NewBlock[],
+  artifacts: readonly ReplyArtifact[] = [],
+): ReplyBlock[] {
   let capped = blocks;
   if (blocks.length > MAX_REPLY_BLOCKS) {
     const rest = blocks

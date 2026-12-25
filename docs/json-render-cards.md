@@ -41,7 +41,7 @@ Rules:
   fence are ordinary prose. They never become a card and never become the
   fallback's raw JSON.
 - A reply may hold several `spec` fences. Each is parsed on its own (see
-  [Reply blocks](#reply-blocks)). The model prompt still asks for at most one.
+  [Reply blocks](#reply-blocks)). The model prompt allows up to 6.
 - Every non-blank line inside the fence must be one JSON Patch operation with
   `op: "add"` and a path of exactly `/root` or `/elements/<id>`. `replace`,
   `remove`, `move`, `copy`, `test`, unknown ops, nested paths and unsupported
@@ -67,12 +67,37 @@ Rules:
   kept (up to 64,000 characters) behind a "Show raw JSON" panel, and the prose
   and other cards around it are unaffected.
 - During streaming the server hides real spec fences (including an unclosed
-  fence) and holds a trailing partial opening fence, so raw JSON never
-  flickers into the chat. Prose mentions/inline backticks are never hidden.
-  The hidden fence text is streamed separately as `run.spec` events (and
-  `activeRun.streamSpec` in history), which the web client shows in a
-  collapsed live preview until the finished card replaces it. `run.delta`
-  stays prose-only, so clients that ignore `run.spec` never show raw JSON.
+  fence) and holds a trailing partial opening fence, so raw JSON never appears
+  as prose. See [Live rendering](#live-rendering).
+
+## When a bot uses a card
+
+The model instructions are UI first: options, comparisons, steps, plans, status,
+numbers, dates and questions for the owner are drawn as cards; greetings, quick
+facts, yes/no answers and short opinions stay plain text. A reply leads with one
+short sentence, has at most one primary button and never imitates a component,
+approval or secret field with text. `node scripts/eval-reply-cards.mjs --suite
+ui-choice` measures this with prompts that never name a component; results are
+in `docs/validation/ui-first-eval.md`.
+
+## Live rendering
+
+- The fence text is streamed separately as `run.spec` events (and
+  `activeRun.streamSpec` in history). `run.delta` stays prose-only, so clients
+  that ignore `run.spec` never show raw JSON.
+- In that stream each fence starts with a header line: U+001E followed by the
+  number of prose characters before the fence. The stream stays append-only, and
+  the client uses the headers to draw prose and cards in the finished order with
+  the finished block ids (`parseStreamingReply`).
+- Each complete line is drawn as it arrives. An element is shown only if it
+  passes the finished card's per-element rules; a listed child that has not
+  arrived is a placeholder; bad lines are skipped. The stored reply is still
+  decided by the full parser.
+- Nothing can act while streaming: buttons are disabled and the connector token
+  field is a placeholder.
+- The raw JSON is behind a collapsed "View source" toggle.
+- The stored message takes over the streaming bubble's element (keyed by run
+  id), so cards are updated in place.
 
 ## Repair and degradation
 
@@ -217,7 +242,8 @@ from its label.
 - Block, repair, degradation and label rules:
   `packages/protocol/test/reply-blocks.test.ts`.
 - Headless Chrome light/dark checks at 900px and 390px, and screenshots:
-  `pnpm run test:cards` (add `-- --screenshots <dir>` to write PNGs).
+  `pnpm run test:cards` (add `-- --screenshots <dir>` to write PNGs). It
+  includes a mid-stream card (`streaming_card`).
 - Real-model eval (on demand, not CI): `node scripts/eval-reply-cards.mjs`.
   See `node scripts/eval-reply-cards.mjs --help` for provider environment
   variables for the ChatGPT/Codex connection and the AI Gateway default. The

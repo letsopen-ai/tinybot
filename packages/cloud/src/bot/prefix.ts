@@ -11,8 +11,9 @@ import {
  * Bumped to 3 for Stage 1 (unified ToolCatalog + deferred tail): the frozen
  * prefix now records which tools are eager and which are deferred, so older
  * snapshots rebuild once at a deliberate cache boundary.
+ * Bumped to 5 for the UI-first reply rules, so existing chats get them.
  */
-export const CONVERSATION_PREFIX_VERSION = 4;
+export const CONVERSATION_PREFIX_VERSION = 5;
 
 /**
  * Persisted immutable prefix for one Hub session/conversation. Built on the

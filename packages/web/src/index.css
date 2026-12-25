@@ -840,10 +840,28 @@ ul.replyList {
   background: var(--accent);
   color: var(--on-accent);
 }
+/* Replies sit on a dark surface in both colour schemes, so the quiet button
+ * uses the bubble's own colours rather than the app's paper/ink. */
 .replyAction.replyActionSubtle {
-  background: var(--paper);
-  color: var(--ink);
-  border: 1px solid var(--line);
+  background: var(--chat-bot-code-block-surface);
+  color: var(--chat-bot-text);
+  border: 1px solid var(--chat-bot-rule);
+}
+.replyAction.replyActionSubtle[data-hovered] {
+  background: var(--chat-bot-code-surface);
+}
+.replyAction[data-focus-visible] {
+  --tw-ring-color: var(--chat-bot-text);
+  --tw-ring-offset-color: var(--chat-bot-surface);
+}
+
+/* A listed part of a streaming card that has not arrived yet. */
+.replyPending {
+  height: 12px;
+  min-width: 180px;
+  border-radius: 6px;
+  background: var(--chat-bot-code-surface);
+  animation: statusDotBlink 1.2s ease-in-out infinite;
 }
 
 /* Typed, allowlisted connector setup card inside a bot reply. Uses the app's
@@ -2896,31 +2914,32 @@ body {
 }
 .specPreview {
   min-width: 0;
-  border: 1px solid var(--chat-bot-rule);
-  border-radius: 12px;
-  background: var(--chat-bot-code-block-surface);
-  color: var(--chat-bot-text);
-  padding: 8px 10px;
+  color: var(--chat-bot-muted);
   font-size: 12px;
+  white-space: normal;
 }
 .markdown + .specPreview,
+.replyBlocks + .specPreview,
 .botImageGallery + .specPreview {
-  margin-top: 8px;
+  margin-top: 10px;
+}
+.specPreviewBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 .specPreviewToggle {
   appearance: none;
   border: none;
   background: none;
-  padding: 0;
+  margin-left: auto;
+  padding: 0 0 0 8px;
   cursor: pointer;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
   font: inherit;
-  font-weight: 650;
-  color: var(--chat-bot-text);
-  text-align: left;
+  color: var(--chat-bot-muted);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .specPreviewDot {
   flex: none;
@@ -2933,28 +2952,23 @@ body {
 .specPreviewDot.done {
   animation: none;
 }
-.specPreviewCount,
-.specPreviewHint {
-  color: var(--chat-bot-muted);
-  font-weight: 500;
-}
-.specPreviewHint {
-  margin-left: auto;
-  padding-left: 8px;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
 .specPreviewJson {
   margin: 8px 0 0;
   max-height: 320px;
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  border: 1px solid var(--chat-bot-rule);
+  border-radius: 12px;
+  background: var(--chat-bot-code-block-surface);
+  color: var(--chat-bot-text);
+  padding: 8px 10px;
   font-size: 11px;
   line-height: 1.45;
 }
 @media (prefers-reduced-motion: reduce) {
-  .specPreviewDot {
+  .specPreviewDot,
+  .replyPending {
     animation: none;
   }
 }

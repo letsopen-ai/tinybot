@@ -2,12 +2,14 @@ import { Component, type ReactNode, useMemo, useState } from "react";
 import { JSONUIProvider, Renderer } from "@json-render/react";
 import { INTERACTIVE_FALLBACK_TEXT, type ReplyBlock } from "@tinybots/protocol";
 import { ArtifactViewer, type ArtifactHost } from "@/components/ArtifactViewer";
+import type { Spec } from "@json-render/core";
 import { Markdown } from "@/components/Markdown";
 import {
   REPLY_ACTION,
   ReplyActionContext,
   tinybotsReplyRegistry,
   validateReplyPayload,
+  type ReplyValidation,
 } from "@/lib/json-render";
 
 export interface ReplyContentProps {
@@ -38,6 +40,14 @@ class ReplyErrorBoundary extends Component<
   }
 }
 
+/** Replies stored before the wording changed carry this as their text. */
+const LEGACY_FALLBACK_TEXT =
+  "Interactive view unavailable — the card did not render. Ask me again and I will show it in plain text.";
+
+function isFallbackText(text: string): boolean {
+  return text === INTERACTIVE_FALLBACK_TEXT || text === LEGACY_FALLBACK_TEXT;
+}
+
 function stringifyRaw(value: unknown): string | undefined {
   if (typeof value === "string") return value;
   try {
@@ -52,30 +62,22 @@ function ReplyFallback({
   raw,
   reason,
   source,
-  inReply,
 }: {
   prose: string;
   raw?: string;
   reason?: string;
   /** Set when an interactive page or diagram failed, not a card. */
   source?: "artifact";
-  /** True when other blocks of the same reply carry the content. */
-  inReply?: boolean;
 }) {
   const [showRaw, setShowRaw] = useState(false);
   const trimmed = prose.trim();
-  const defaultProse = trimmed === INTERACTIVE_FALLBACK_TEXT;
-  const customProse = trimmed.length > 0 && !defaultProse;
+  const customProse = trimmed.length > 0 && !isFallbackText(trimmed);
   const hasRaw = raw !== undefined && raw.trim().length > 0;
   return (
     <div className="replyFallback">
       {customProse ? <Markdown text={trimmed} /> : null}
       <p className="replyFallbackTitle" role="status">
-        {source === "artifact"
-          ? "Couldn't show this artifact."
-          : (trimmed.length === 0 && !inReply) || defaultProse
-          ? "Interactive view unavailable — couldn't draw this card."
-          : "Couldn't draw this card."}
+        {source === "artifact" ? "Couldn't show this artifact." : INTERACTIVE_FALLBACK_TEXT}
       </p>
       {reason ? <p className="replyFallbackReason">{reason}</p> : null}
       {hasRaw ? (
@@ -106,18 +108,21 @@ export function ReplyContent({
   fallback,
   onReplyAction,
   onReplyClick,
-  inReply,
-}: ReplyContentProps & { inReply?: boolean }) {
-  const validation = useMemo(
-    () => (payload === undefined ? null : validateReplyPayload(payload, { repair: true })),
-    [payload],
-  );
+  live,
+}: ReplyContentProps & {
+  /** A card still being written: already checked element by element, and inert. */
+  live?: boolean;
+}) {
+  const validation = useMemo<ReplyValidation | null>(() => {
+    if (payload === undefined) return null;
+    if (live) return { ok: true, spec: payload as Spec, allowedMessages: new Set<string>() };
+    return validateReplyPayload(payload, { repair: true });
+  }, [payload, live]);
 
   const rawFromPayload = payload === undefined ? undefined : stringifyRaw(payload);
   const fallbackNode = (
     <ReplyFallback
       prose={prose}
-      {...(inReply ? { inReply } : {})}
       raw={fallback?.raw ?? rawFromPayload}
       source={fallback?.source}
       reason={fallback?.reason ?? (validation && !validation.ok ? validation.reason : undefined)}
@@ -173,15 +178,19 @@ export function ReplyContent({
     />
   );
 
-  const lead = prose.trim() === INTERACTIVE_FALLBACK_TEXT ? "" : prose.trim();
+  const lead = isFallbackText(prose.trim()) ? "" : prose.trim();
 
   return (
     <ReplyErrorBoundary fallback={errorFallback}>
       {lead ? <Markdown text={lead} /> : null}
-      <ReplyActionContext.Provider value={{ pressElement }}>
+      <ReplyActionContext.Provider value={{ pressElement, ...(live ? { live } : {}) }}>
         <div className="replyContent">
           <JSONUIProvider registry={tinybotsReplyRegistry} handlers={handlers}>
-            <Renderer spec={validation.spec} registry={tinybotsReplyRegistry} />
+            <Renderer
+              spec={validation.spec}
+              registry={tinybotsReplyRegistry}
+              loading={live === true}
+            />
           </JSONUIProvider>
         </div>
       </ReplyActionContext.Provider>
@@ -211,10 +220,13 @@ export function ReplyBlocks({
   artifactHost,
   onReplyAction,
   onReplyClick,
+  live,
 }: {
   blocks: readonly unknown[];
   /** The bot these artifacts belong to. Without it only their titles show. */
   artifactHost?: ArtifactHost;
+  /** The reply is still streaming; see `parseStreamingReply`. */
+  live?: boolean;
   onReplyAction?: (message: string) => void;
   /** Live path: receives the stored block and element ids. */
   onReplyClick?: (blockId: string, elementId: string, message: string) => void;
@@ -233,7 +245,7 @@ export function ReplyBlocks({
         return (
           <ReplyContent
             key={block.id}
-            inReply={blocks.length > 1}
+            {...(live ? { live } : {})}
             prose=""
             {...(block.type === "ui"
               ? { payload: block.spec }

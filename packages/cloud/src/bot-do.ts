@@ -4792,7 +4792,9 @@ export class BotDO extends DurableObject<Env> {
       this.#appendEvent("run.spec", { sessionId, runId, text, ...(next.done ? { done: true } : {}) });
     };
     if (!previous) {
-      // Announce the block at once, even before it has any content.
+      // Announce the block at once, even before it has any content. Buffered
+      // prose goes first: the card's position is measured against it.
+      this.#flushDelta(runId);
       open(next.text);
     } else if (!next.text.startsWith(previous.text)) {
       this.#replaceStream("run.spec", runId, sessionId, next.text, next.done);

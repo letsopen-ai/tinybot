@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { parseStreamingReply, type ReplyBlock } from "@tinybots/protocol";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import {
@@ -100,6 +101,7 @@ function MessageEntry({
   onReplyAction,
   onReplyClick,
   receipts,
+  streaming,
 }: {
   message: Message;
   botId: string;
@@ -109,6 +111,13 @@ function MessageEntry({
   onReplyAction: (message: string) => void;
   onReplyClick?: ((elementId: string, blockId?: string) => void) | undefined;
   receipts: MemoryReceipt[];
+  /**
+   * Set while the reply is still being written. The finished message takes over
+   * this same element, so its cards are updated in place instead of remounted.
+   */
+  streaming?:
+    | { blocks?: ReplyBlock[]; spec?: { text: string; done: boolean } }
+    | undefined;
 }) {
   const store = useAppStore();
   const [suggestDraft] = useState(createDraftSuggester);
@@ -117,20 +126,29 @@ function MessageEntry({
     !mine &&
     (message.images?.length ?? 0) > 0 &&
     message.text.length === 0 &&
+    streaming?.spec === undefined &&
     message.blocks === undefined &&
     message.rich === undefined &&
     message.richFallback === undefined;
   return (
-    <div className={`entry${mine ? " mine" : ""}`}>
-      <div className={`bubble${imageOnly ? " imageOnlyBubble" : ""}`}>
+    <div
+      className={`entry${mine ? " mine" : ""}${streaming ? " streamingEntry" : ""}`}
+      aria-live={streaming ? "polite" : undefined}
+    >
+      <div
+        className={`bubble${imageOnly ? " imageOnlyBubble" : ""}${
+          streaming ? " streamingBubble" : ""
+        }${streaming && message.text && !streaming.spec ? " withText" : ""}`}
+      >
         {message.role === "assistant" ? (
           <>
             {message.images?.length ? (
               <ImageGallery botId={botId} images={message.images} />
             ) : null}
-            {message.blocks !== undefined ? (
+            {streaming?.blocks !== undefined || message.blocks !== undefined ? (
               <ReplyBlocks
-                blocks={message.blocks}
+                blocks={streaming?.blocks ?? message.blocks ?? []}
+                {...(streaming ? { live: true } : {})}
                 artifactHost={{
                   botId,
                   botName,
@@ -162,6 +180,7 @@ function MessageEntry({
             ) : message.text ? (
               <Markdown text={message.text} />
             ) : null}
+            {streaming?.spec ? <SpecPreview key={message.runId} {...streaming.spec} /> : null}
           </>
         ) : (
           message.text
@@ -236,6 +255,13 @@ export function Thread() {
   const noCloud = noneConnected(state.cloud);
   const lastMessageIndex = session.messages.length - 1;
   const blocked = session.blockedResult;
+  const liveBlocks = useMemo(
+    () =>
+      session.streamSpec
+        ? parseStreamingReply(session.streamText ?? "", session.streamSpec)
+        : undefined,
+    [session.streamText, session.streamSpec],
+  );
   const threadRef = useRef<HTMLDivElement>(null);
   const followRef = useRef(true);
   const lastSessionRef = useRef<string | null>(null);
@@ -386,6 +412,19 @@ export function Thread() {
     if (connection) store.openScreen({ name: "cloud", connectionId: connection });
   }
 
+  // A run's stored reply takes the key its stream was drawn under, so React
+  // keeps the same cards on screen instead of building them again.
+  const replyKeys = new Map<string, string>();
+  const storedRunIds = new Set<string>();
+  for (const message of session.messages) {
+    if (message.role !== "assistant" || !message.runId || storedRunIds.has(message.runId)) continue;
+    storedRunIds.add(message.runId);
+    replyKeys.set(message.id, replyKey(message.runId));
+  }
+  const showStream =
+    Boolean(session.streamText || session.streamSpec || session.liveImages?.length) &&
+    !(session.streamRunId && storedRunIds.has(session.streamRunId));
+
   // Nothing to show yet: no history, receipts, live reply or run.
   const blank =
     session.messages.length === 0 &&
@@ -422,59 +461,62 @@ export function Thread() {
           {state.online === false ? "Offline — reconnecting when your connection returns." : "Reconnecting to the live stream…"}
         </div>
       ) : null}
-      {orderedEntries.map((entry) => {
-        if (entry.kind === "message") {
-          const { message, index } = entry;
-          const receipts = showMemoryReceipts
-            ? session.memoryReceipts.filter((receipt) => receipt.afterMessageId === message.id)
-            : [];
+      {[
+        ...orderedEntries.map((entry) => {
+          if (entry.kind === "message") {
+            const { message, index } = entry;
+            const receipts = showMemoryReceipts
+              ? session.memoryReceipts.filter((receipt) => receipt.afterMessageId === message.id)
+              : [];
+            return (
+              <MessageEntry
+                key={replyKeys.get(message.id) ?? message.id}
+                message={message}
+                botId={bot.id}
+                botName={bot.name}
+                isLast={index === lastMessageIndex}
+                sessionId={session.id}
+                onReplyAction={(text) => store.sendMessage(text, session.id)}
+                onReplyClick={
+                  state.mode === "live"
+                    ? (elementId, blockId) =>
+                        store.clickReply(session.id, message.id, elementId, blockId)
+                    : undefined
+                }
+                receipts={receipts}
+              />
+            );
+          }
           return (
-            <MessageEntry
-              key={message.id}
-              message={message}
-              botId={bot.id}
-              botName={bot.name}
-              isLast={index === lastMessageIndex}
-              sessionId={session.id}
-              onReplyAction={(text) => store.sendMessage(text, session.id)}
-              onReplyClick={
-                state.mode === "live"
-                  ? (elementId, blockId) =>
-                      store.clickReply(session.id, message.id, elementId, blockId)
-                  : undefined
-              }
-              receipts={receipts}
-            />
+            <div className="entry approvalEntry" key={approvalKey(entry.approval.id)}>
+              <ApprovalCard approval={entry.approval} />
+            </div>
           );
-        }
-        return (
-          <div className="entry approvalEntry" key={approvalKey(entry.approval.id)}>
-            <ApprovalCard approval={entry.approval} />
-          </div>
-        );
-      })}
-
-      {session.streamText || session.streamSpec || session.liveImages?.length ? (
-        <div className="entry streamingEntry" aria-live="polite">
-          <div
-            className={`bubble streamingBubble${
-              session.streamText && !session.streamSpec ? " withText" : ""
-            }${
-              session.liveImages?.length && !session.streamText && !session.streamSpec
-                ? " imageOnlyBubble"
-                : ""
-            }`}
-          >
-            {session.liveImages?.length ? (
-              <ImageGallery botId={bot.id} images={session.liveImages} />
-            ) : null}
-            {session.streamText ? <Markdown text={session.streamText} /> : null}
-            {session.streamSpec ? (
-              <SpecPreview key={session.streamRunId} {...session.streamSpec} />
-            ) : null}
-          </div>
-        </div>
-      ) : null}
+        }),
+        showStream ? (
+          <MessageEntry
+            key={replyKey(session.streamRunId)}
+            message={{
+              id: "streaming",
+              role: "assistant",
+              text: session.streamText ?? "",
+              createdAt: 0,
+              ...(session.streamRunId ? { runId: session.streamRunId } : {}),
+              ...(session.liveImages?.length ? { images: session.liveImages } : {}),
+            }}
+            botId={bot.id}
+            botName={bot.name}
+            isLast={false}
+            sessionId={session.id}
+            onReplyAction={ignoreReplyAction}
+            receipts={[]}
+            streaming={{
+              ...(liveBlocks ? { blocks: liveBlocks } : {}),
+              ...(session.streamSpec ? { spec: session.streamSpec } : {}),
+            }}
+          />
+        ) : null,
+      ]}
 
       {showMemoryReceipts
         ? orphanReceipts.map((receipt) => (
@@ -550,6 +592,13 @@ export function Thread() {
     </ImageLightboxProvider>
   );
 }
+
+function replyKey(runId: string | undefined): string {
+  return `reply-${runId ?? "streaming"}`;
+}
+
+/** A streaming card's buttons are disabled; nothing is sent from one. */
+function ignoreReplyAction(): void {}
 
 function approvalKey(id: string): string {
   return `approval-${id}`;

@@ -275,7 +275,7 @@ describe("ReplyContent", () => {
       />,
     );
     expect(container.textContent).toContain(
-      "Interactive view unavailable — couldn't draw this card.",
+      "Couldn't draw this card.",
     );
     expect(screen.getByRole("button", { name: "Show raw JSON" })).toBeTruthy();
   });
@@ -313,7 +313,7 @@ describe("ReplyContent", () => {
         prose=""
       />,
     );
-    expect(container.textContent).toContain("Interactive view unavailable");
+    expect(container.textContent).toContain("Couldn't draw this card.");
     expect(container.textContent).not.toBe("");
   });
 

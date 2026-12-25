@@ -220,7 +220,8 @@ function foldSpec(list: readonly ApiEvent[]): { text: string; done: boolean } | 
 }
 
 const PARTIAL_SPEC = 'Intro.\n```spec\n{"op":"add","path":"/root","value":"card"}\n';
-const PARTIAL_LINES = '{"op":"add","path":"/root","value":"card"}\n';
+// Each fence starts with a header: the prose characters before it ("Intro.").
+const PARTIAL_LINES = '\u001e6\n{"op":"add","path":"/root","value":"card"}\n';
 
 async function waitUntil(predicate: () => Promise<boolean>, timeoutMs = 10000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -464,7 +465,10 @@ describe("custom OpenAI-compatible connection", () => {
     expect(specEvents.length).toBeGreaterThan(0);
     const preview = foldSpec(streamed);
     expect(preview?.done).toBe(true);
-    expect(preview?.text).toBe(`${spec.split("\n").slice(2, 5).join("\n")}\n`);
+    expect(preview?.text).toMatch(/^\u001e\d+\n/);
+    expect(preview?.text.replace(/^\u001e\d+\n/, "")).toBe(
+      `${spec.split("\n").slice(2, 5).join("\n")}\n`,
+    );
     const timing = logSpy.mock.calls
       .map((call) => call[0] as Record<string, unknown>)
       .find((entry) => entry?.event === "run_timing");
@@ -958,10 +962,11 @@ describe("custom OpenAI-compatible connection", () => {
   });
 
   it("discards the failed attempt's spec preview on retry", async () => {
-    const second = '{"op":"add","path":"/root","value":"second"}\n';
+    const secondLine = '{"op":"add","path":"/root","value":"second"}\n';
+    const second = `\u001e0\n${secondLine}`;
     const { fetchImpl, gates } = gatedFetch([
       { chunks: [PARTIAL_SPEC], finish: "overloaded_error" },
-      { chunks: [`\`\`\`spec\n${second}`] },
+      { chunks: [`\`\`\`spec\n${secondLine}`] },
     ]);
     setModelFetchForTests(fetchImpl);
     const s = await setupCustom("spec-retry");
@@ -1012,7 +1017,7 @@ describe("custom OpenAI-compatible connection", () => {
     );
     const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
     const reply = history.messages.at(-1);
-    expect(reply?.text).toContain("Interactive view unavailable");
+    expect(reply?.text).toContain("Couldn't draw this card.");
     expect(reply?.blocks).toMatchObject([{ type: "broken", raw: "not-json" }]);
   });
 
@@ -1029,7 +1034,7 @@ describe("custom OpenAI-compatible connection", () => {
     );
     const history = await s.stub.getHistory(s.botId, await s.hub.getSession(s.sessionId));
     const reply = history.messages.at(-1);
-    expect(reply?.text).toContain("Interactive view unavailable");
+    expect(reply?.text).toContain("Couldn't draw this card.");
     expect(reply?.blocks).toMatchObject([
       { type: "broken", raw: expect.stringContaining('"path":"/root"') },
     ]);

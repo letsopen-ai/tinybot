@@ -5,6 +5,7 @@ import {
   MAX_REPLY_BLOCKS,
   extractStreamingSpec,
   parseReplyText,
+  parseStreamingReply,
   replyBlocksToText,
   stripSpecFences,
 } from "../src";
@@ -109,5 +110,15 @@ describe("artifact fences", () => {
       `Before.\n\n${ARTIFACT_STREAM_NOTES.html}\n\nMiddle.\n\n${ARTIFACT_STREAM_NOTES.mermaid}\n\nAfter.`,
     );
     expect(extractStreamingSpec(reply)).toBeNull();
+  });
+
+  it("places a live card after an artifact that is standing in as a note", () => {
+    const reply = `Before.\n\n${fence("artifact Game", "<p>x</p>")}\n\nMiddle.\n\n${CARD}\n\nAfter.`;
+    const prose = stripSpecFences(reply, { holdPartialFence: true, artifactNotes: true });
+    expect(parseStreamingReply(prose, extractStreamingSpec(reply)!)).toMatchObject([
+      { type: "text", markdown: `Before.\n\n${ARTIFACT_STREAM_NOTES.html}\n\nMiddle.` },
+      { type: "ui" },
+      { type: "text", markdown: "After." },
+    ]);
   });
 });

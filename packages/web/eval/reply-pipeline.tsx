@@ -16,6 +16,13 @@ export interface PipelineResult {
   renderedFallback: boolean;
   hasRawSpec: boolean;
   html: string;
+  /** Totals over every block of the reply, not only the first card. */
+  cardCount: number;
+  brokenCount: number;
+  allComponentTypes: string[];
+  /** ActionButtons that are not "subtle". */
+  primaryButtons: number;
+  prose: string;
 }
 
 /**
@@ -52,7 +59,18 @@ export function evaluateReplyPipeline(replyText: string): PipelineResult {
               : 0,
           )
       : [];
+    const cards = parsed.blocks.flatMap((block) => (block.type === "ui" ? [block.spec] : []));
+    const elements = cards.flatMap((spec) => Object.values(spec.elements));
     return {
+      cardCount: cards.length,
+      brokenCount: parsed.blocks.filter((block) => block.type === "broken").length,
+      allComponentTypes: elements.map((element) => element.type),
+      primaryButtons: elements.filter(
+        (element) =>
+          element.type === "ActionButton" &&
+          (element.props as { variant?: unknown }).variant !== "subtle",
+      ).length,
+      prose: parsed.text,
       valid: parsed.valid,
       fenceCount: parsed.fenceCount,
       errors: parsed.errors,

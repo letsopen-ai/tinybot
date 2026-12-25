@@ -44,6 +44,7 @@ const FIXTURES = [
   "two_cards",
   "broken_card",
   "differing_button",
+  "streaming_card",
 ];
 const VIEWPORTS = [
   { suffix: "", width: 900, height: 1000, mobile: false },
@@ -144,7 +145,15 @@ async function main() {
           const bodyStyle = getComputedStyle(document.body);
           const rect = card ? card.getBoundingClientRect() : { width: 0 };
           const bubbleRect = bubble ? bubble.getBoundingClientRect() : { right: 0, left: 0 };
+          const buttons = Array.from(document.querySelectorAll('.replyAction'));
+          const subtle = document.querySelector('.replyActionSubtle');
           return {
+            pending: document.querySelectorAll('.replyPending').length,
+            disabledButtons: buttons.filter((button) => button.disabled).length,
+            buttons: buttons.length,
+            subtleBackground: subtle ? getComputedStyle(subtle).backgroundColor : null,
+            subtleColor: subtle ? getComputedStyle(subtle).color : null,
+            bubbleColor: bubbleStyle?.color ?? null,
             id: window.__cardInfo?.id ?? null,
             scheme: window.__cardInfo?.scheme ?? null,
             hasContent: Boolean(content),
@@ -169,6 +178,17 @@ async function main() {
         assert(snapshot.listStyle === null || snapshot.listStyle === "disc", `${key}: list has no bullets`);
         assert(fixture !== "two_cards" || snapshot.cards === 2, `${key}: expected two cards`);
         assert(snapshot.text.length > 0, `${fixture} ${scheme}: empty text`);
+        const live = fixture === "streaming_card";
+        assert((snapshot.pending > 0) === live, `${key}: unexpected placeholder state`);
+        assert(
+          snapshot.disabledButtons === (live ? snapshot.buttons : 0),
+          `${key}: buttons must be disabled only while streaming`,
+        );
+        // The quiet button uses the bot bubble's own text colour in both schemes.
+        assert(
+          snapshot.subtleColor === null || snapshot.subtleColor === snapshot.bubbleColor,
+          `${key}: subtle button text does not match its bubble`,
+        );
         assert(!snapshot.horizontalOverflow, `${fixture} ${scheme}: horizontal overflow`);
         assert(snapshot.bubbleWithinViewport, `${fixture} ${scheme}: bubble exceeds viewport`);
         snapshots[key] = snapshot;

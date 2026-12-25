@@ -100,12 +100,77 @@ export const CARD_EVAL_CASES = [
   },
 ];
 
-const CASES = CARD_EVAL_CASES.filter((entry) => TYPE_FILTER.length === 0 || TYPE_FILTER.includes(entry.id));
+// UI-choice cases never name a component. They ask whether the model picks UI
+// for structured answers and plain text for conversation.
+export const UI_CHOICE_EVAL_CASES = [
+  {
+    id: "compare_options",
+    want: "ui",
+    en: "I'm choosing between a train, a flight and driving for a 600 km trip. Compare them for me.",
+    zh: "我要走 600 公里，高铁、飞机和自驾怎么选？帮我比较一下。",
+  },
+  {
+    id: "how_to_steps",
+    want: "ui",
+    en: "How do I repot a root-bound houseplant?",
+    zh: "盆栽根系长满了，怎么换盆？",
+  },
+  {
+    id: "status_report",
+    want: "ui",
+    en: "Summarise where my move stands: lease signed, movers booked for Friday, internet not set up yet, 3 of 10 boxes packed.",
+    zh: "总结一下我搬家的进度：租约已签，搬家公司约在周五，网络还没装，10 个箱子打包了 3 个。",
+  },
+  {
+    id: "budget_numbers",
+    want: "ui",
+    en: "I spend 1800 on rent, 420 on food, 130 on transport and 90 on subscriptions each month. Break it down.",
+    zh: "我每月房租 1800、吃饭 420、交通 130、订阅 90，帮我算一下明细。",
+  },
+  {
+    id: "schedule_dates",
+    want: "ui",
+    en: "Plan a three-day weekend in Kyoto from March 6.",
+    zh: "帮我安排 3 月 6 日开始的京都三日游。",
+  },
+  {
+    id: "question_for_owner",
+    want: "ui",
+    en: "I want to start exercising but I don't know which kind. Ask me what you need to know.",
+    zh: "我想开始锻炼但不知道练什么，你需要知道什么就问我。",
+  },
+  {
+    id: "recommendation",
+    want: "ui",
+    en: "Which of SQLite, Postgres or a JSON file should I use for a small personal expense tracker, and why not the others?",
+    zh: "做个个人记账小工具，SQLite、Postgres、JSON 文件该用哪个？另外两个为什么不选？",
+  },
+  { id: "greeting", want: "text", en: "Hi there!", zh: "你好呀！" },
+  { id: "quick_fact", want: "text", en: "What's the capital of Australia?", zh: "澳大利亚的首都是哪里？" },
+  { id: "yes_no", want: "text", en: "Is 97 a prime number?", zh: "97 是质数吗？" },
+  {
+    id: "short_opinion",
+    want: "text",
+    en: "Do you think tabs or spaces are nicer? One line.",
+    zh: "你觉得缩进用 Tab 好还是空格好？一句话就行。",
+  },
+  { id: "thanks", want: "text", en: "Thanks, that's all for now.", zh: "谢谢，先这样吧。" },
+];
+
+const SUITE = argValue("--suite", "cards");
+if (SUITE !== "cards" && SUITE !== "ui-choice") {
+  console.error(`[eval] unknown suite: ${SUITE}`);
+  process.exit(1);
+}
+const CASES = (SUITE === "ui-choice" ? UI_CHOICE_EVAL_CASES : CARD_EVAL_CASES)
+  .map((entry) => ({ label: entry.id, ...entry }))
+  .filter((entry) => TYPE_FILTER.length === 0 || TYPE_FILTER.includes(entry.id));
 
 function usage() {
   console.log(`Usage: node scripts/eval-reply-cards.mjs [options]
 
 Options:
+  --suite <name>        cards (default) or ui-choice
   --models <list>       chatgpt,gateway (default both)
   --types <list>        Comma-separated card type ids (default all)
   --concurrency <n>     Parallel model requests per HTTP provider (default 2)
@@ -393,6 +458,20 @@ function checkExpectations(result, expect) {
   return errors;
 }
 
+/** Did the model choose UI for structure and text for conversation? */
+function checkUiChoice(result, want) {
+  const errors = [];
+  if (result.brokenCount > 0) errors.push(result.errors[0] ?? "broken card");
+  if (want === "text") {
+    if (result.fenceCount > 0) errors.push("drew a card for a conversational ask");
+    return errors;
+  }
+  if (result.fenceCount === 0) errors.push("answered a structured ask in text only");
+  if (result.fenceCount > 6) errors.push(`${result.fenceCount} spec blocks (max 6)`);
+  if (result.primaryButtons > 1) errors.push(`${result.primaryButtons} primary buttons`);
+  return errors;
+}
+
 async function pool(items, limit, worker) {
   const results = new Array(items.length);
   let next = 0;
@@ -430,8 +509,8 @@ async function main() {
         continue;
       }
       const runs = CASES.flatMap((entry) => [
-        { type: entry.id, expect: entry.expect, lang: "en", prompt: entry.en },
-        { type: entry.id, expect: entry.expect, lang: "zh", prompt: entry.zh },
+        { type: entry.id, expect: entry.expect, want: entry.want, lang: "en", prompt: entry.en },
+        { type: entry.id, expect: entry.expect, want: entry.want, lang: "zh", prompt: entry.zh },
       ]);
       // Authenticated codex exec shares local ChatGPT session state, so run
       // those turns serially; OpenAI-compatible HTTP providers can parallelize.
@@ -458,7 +537,9 @@ async function main() {
           if (lastError) throw lastError;
           const pipeline = runtime.evaluateReplyPipeline(reply);
           const errors = [];
-          if (!pipeline.valid) {
+          if (SUITE === "ui-choice") {
+            errors.push(...checkUiChoice(pipeline, item.want));
+          } else if (!pipeline.valid) {
             errors.push(pipeline.errors[0] ?? "parser rejected reply");
           } else {
             if (!pipeline.renderedContent) errors.push("renderer produced no card content");
@@ -472,7 +553,11 @@ async function main() {
             pass,
             errors,
             fenceCount: pipeline.fenceCount,
-            componentTypes: pipeline.componentTypes,
+            componentTypes: SUITE === "ui-choice" ? pipeline.allComponentTypes : pipeline.componentTypes,
+            want: item.want,
+            cardCount: pipeline.cardCount,
+            primaryButtons: pipeline.primaryButtons,
+            proseChars: pipeline.prose.length,
             listItemCounts: pipeline.listItemCounts,
             repaired: pipeline.repaired,
             renderedContent: pipeline.renderedContent,
@@ -495,6 +580,19 @@ async function main() {
           };
         }
       });
+      const uiChoice = {};
+      if (SUITE === "ui-choice") {
+        for (const want of ["ui", "text"]) {
+          const rows = results.filter(
+            (row) => !row.providerError && CASES.find((entry) => entry.id === row.type).want === want,
+          );
+          uiChoice[want] = {
+            answered: rows.length,
+            passed: rows.filter((row) => row.pass).length,
+            drewCards: rows.filter((row) => row.fenceCount > 0).length,
+          };
+        }
+      }
       const passCount = results.filter((entry) => entry.pass).length;
       const providerErrors = results.filter((entry) => entry.providerError).length;
       report.models[modelId] = {
@@ -502,6 +600,7 @@ async function main() {
         model: modelId === "chatgpt"
           ? process.env.TINYBOTS_EVAL_CHATGPT_MODEL || CHATGPT_DEFAULT_MODEL
           : process.env.TINYBOTS_EVAL_GATEWAY_MODEL || GATEWAY_DEFAULT_MODEL,
+        ...(SUITE === "ui-choice" ? { uiChoice } : {}),
         passed: passCount,
         total: results.length,
         providerErrors,
@@ -546,7 +645,7 @@ async function main() {
 
 function renderMarkdownReport(report) {
   const lines = [
-    "# Reply card real-model eval",
+    SUITE === "ui-choice" ? "# UI-choice real-model eval" : "# Reply card real-model eval",
     "",
     `Generated: ${report.generatedAt}`,
     `System prompt chars: ${report.systemPromptChars}`,
@@ -568,7 +667,14 @@ function renderMarkdownReport(report) {
     if (model.model) lines.push(`Model id: \`${model.model}\``, "");
     lines.push(`Overall: **${model.passed}/${model.total}** passed (${pct(model.passed, model.total)})`);
     lines.push("");
-    lines.push("| Card type | EN | ZH | Pass rate | Errors |");
+    if (model.uiChoice) {
+      const { ui, text } = model.uiChoice;
+      lines.push(
+        `Structured asks: ${ui.drewCards}/${ui.answered} drew a card (${ui.passed} passed every check). Conversational asks: ${text.answered - text.drewCards}/${text.answered} stayed plain text.`,
+        "",
+      );
+    }
+    lines.push("| Case | EN | ZH | Pass rate | Errors |");
     lines.push("| --- | --- | --- | --- | --- |");
     for (const [type, row] of Object.entries(model.perType)) {
       const errors = [...new Set(row.errors)].join("; ").replace(/\|/g, "\\|");
