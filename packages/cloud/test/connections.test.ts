@@ -1647,7 +1647,19 @@ describe("model connections", () => {
     }
     expect(RESERVED_AUTHORITY_LABELS.has("approval")).toBe(true);
     expect(RESERVED_AUTHORITY_LABELS.has("watch")).toBe(true);
-    expect(example.spec?.elements.setup?.type).toBe("ConnectorSecret");
+    // UI first: the worked example answers in one sentence, then draws it.
+    expect(example.text).toContain("Take the train");
+    expect(example.spec?.elements.train?.type).toBe("KeyValue");
+    expect(
+      Object.values(example.spec?.elements ?? {}).filter(
+        (element) => (element.props as { variant?: string }).variant === "primary",
+      ),
+    ).toHaveLength(1);
+    expect(prompt).toContain("UI first. Show, don't tell");
+    expect(prompt).toContain("Plain text, with no spec block, is for greetings");
+    expect(prompt).toContain("up to 6");
+    expect(prompt).toContain("Never imitate a component, an approval or a secret field");
+    expect(prompt).not.toContain("at most one fenced spec block");
   });
 
   it("accepts an allowlisted ConnectorSecret reply and rejects tampered specs", () => {

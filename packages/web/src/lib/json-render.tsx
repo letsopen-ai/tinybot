@@ -6,6 +6,7 @@ import {
   REPLY_ACTION_PARAMS_SCHEMA,
   REPLY_CATALOG_COMPONENTS,
   SAMPLE_REPLY_SPEC,
+  STREAMING_PENDING_TYPE,
   UNAVAILABLE_ITEM_TEXT,
   validateReplyPayload,
   type InvalidReply,
@@ -42,9 +43,21 @@ export const tinybotsReplyCatalog = defineCatalog(schema, {
 
 export interface ReplyActionContextValue {
   pressElement?: (element: unknown) => void;
+  /** The card is still streaming, so nothing in it may act yet. */
+  live?: boolean;
 }
 
 export const ReplyActionContext = createContext<ReplyActionContextValue | null>(null);
+
+function ReplyPending() {
+  return <div className="replyPending" aria-hidden="true" />;
+}
+
+/** The token field only appears once the finished reply is stored. */
+function ReplySecretSetup({ provider }: { provider: "github" }) {
+  const context = useContext(ReplyActionContext);
+  return context?.live ? <ReplyPending /> : <SecretSetupCard provider={provider} />;
+}
 
 const { registry: baseReplyRegistry } = defineRegistry(tinybotsReplyCatalog, {
   components: {
@@ -86,7 +99,7 @@ const { registry: baseReplyRegistry } = defineRegistry(tinybotsReplyCatalog, {
     ),
     Divider: () => <hr className="replyDivider" />,
     ActionButton: () => null,
-    ConnectorSecret: ({ props }) => <SecretSetupCard provider={props.provider} />,
+    ConnectorSecret: ({ props }) => <ReplySecretSetup provider={props.provider} />,
   },
   actions: {
     REPLY_ACTION: async () => {
@@ -110,6 +123,7 @@ function ReplyActionButton({ element, emit }: ComponentRenderProps<ReplyActionBu
     <Button
       size="sm"
       variant={subtle ? "surface" : "solid"}
+      isDisabled={context?.live === true}
       className={`replyAction ${subtle ? "replyActionSubtle" : "replyActionPrimary"} ${differs ? "replyActionDetailed" : ""} self-start rounded-full`}
       onPress={() => {
         if (context?.pressElement) context.pressElement(element);
@@ -131,6 +145,7 @@ function ReplyActionButton({ element, emit }: ComponentRenderProps<ReplyActionBu
 export const tinybotsReplyRegistry = {
   ...baseReplyRegistry,
   ActionButton: ReplyActionButton,
+  [STREAMING_PENDING_TYPE]: ReplyPending,
 };
 
 export type ReplySpec = Spec;

@@ -70,7 +70,9 @@ async function startRun() {
   return { server, store, user, view, runId, spec, session };
 }
 
-const toggle = () => screen.getByRole("button", { name: /Drawing your card|Card ready/ });
+const toggle = () => screen.getByRole("button", { name: /View source|Hide source/ });
+const status = (container: HTMLElement) =>
+  container.querySelector(".specPreviewBar")?.textContent ?? "";
 
 describe("live spec preview", () => {
   it("appends, replaces and removes the streamed spec, apart from the prose", async () => {
@@ -83,14 +85,14 @@ describe("live spec preview", () => {
     await waitFor(() => expect(session().streamSpec).toEqual({ text: LINE_2, done: true }));
     spec("", { replace: true });
     await waitFor(() => expect(session().streamSpec).toBeUndefined());
-    expect(screen.queryByRole("button", { name: /Drawing your card/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /View source/ })).toBeNull();
   });
 
-  it("starts collapsed, expands, counts lines and says when the card is ready", async () => {
+  it("keeps the source collapsed until asked and says when the card is ready", async () => {
     const { server, runId, user, view, spec } = await startRun();
     server.emit("bot_1", { type: "run.delta", sessionId: "sess_1", runId, text: "Here it comes." });
     spec(LINE_1);
-    await waitFor(() => expect(toggle().textContent).toContain("1 line"));
+    await waitFor(() => expect(status(view.container)).toContain("Drawing your card"));
     expect(toggle().getAttribute("aria-expanded")).toBe("false");
     expect(view.container.querySelector("pre.specPreviewJson")).toBeNull();
     // The text cursor gives way to the preview's own live dot.
@@ -101,13 +103,62 @@ describe("live spec preview", () => {
     expect(pre.getAttribute("aria-live")).toBe("off");
     spec(LINE_2);
     await waitFor(() => expect(pre.textContent).toBe(LINE_1 + LINE_2));
-    expect(toggle().textContent).toContain("2 lines");
 
     spec("", { done: true });
-    await waitFor(() => expect(toggle().textContent).toContain("Card ready — wrapping up"));
+    await waitFor(() => expect(status(view.container)).toContain("Card ready — wrapping up"));
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
     await user.click(toggle());
     expect(view.container.querySelector("pre.specPreviewJson")).toBeNull();
+  });
+
+  it("draws the card while it streams, then keeps it in place when stored", async () => {
+    const { server, runId, view, spec } = await startRun();
+    const elements = {
+      card: { type: "Card", props: { title: "Trip" }, children: ["seat", "go"] },
+      seat: { type: "KeyValue", props: { label: "Seat", value: "14A" }, children: [] },
+      go: {
+        type: "ActionButton",
+        props: { label: "Check in" },
+        children: [],
+        on: { press: { action: "REPLY_ACTION", params: { message: "Check in" } } },
+      },
+    };
+    const line = (id: keyof typeof elements) =>
+      `${JSON.stringify({ op: "add", path: `/elements/${id}`, value: elements[id] })}\n`;
+
+    spec(`\u001e0\n${LINE_1}${line("card")}`);
+    await screen.findByText("Trip");
+    expect(view.container.querySelectorAll(".replyPending")).toHaveLength(2);
+    expect(view.container.textContent).not.toContain('"op"');
+
+    spec(line("seat"));
+    spec(line("go"));
+    const button = await screen.findByRole("button", { name: "Check in" });
+    expect(button.hasAttribute("disabled")).toBe(true);
+    expect(view.container.querySelectorAll(".replyPending")).toHaveLength(0);
+    const cardNode = view.container.querySelector(".replyCard")!;
+
+    server.emit("bot_1", {
+      type: "run.finished",
+      sessionId: "sess_1",
+      runId,
+      status: "done",
+      message: {
+        id: "msg_card",
+        sessionId: "sess_1",
+        role: "assistant",
+        text: "Trip",
+        blocks: [{ id: "b1", type: "ui", spec: { root: "card", elements } }],
+        runId,
+        createdAt: Date.now(),
+      },
+    });
+    await waitFor(() => expect(view.container.querySelector(".specPreview")).toBeNull());
+    expect(view.container.querySelector(".replyCard")).toBe(cardNode);
+    expect(
+      screen.getByRole("button", { name: "Check in" }).hasAttribute("disabled"),
+    ).toBe(false);
+    expect(view.container.querySelector(".streamingEntry")).toBeNull();
   });
 
   it("swaps to the finished card", async () => {
@@ -163,6 +214,6 @@ describe("live spec preview", () => {
     });
     stores.push(store);
     render(<App store={store} />);
-    await screen.findByRole("button", { name: /Drawing your card/ });
+    await screen.findByText("Drawing your card…");
   });
 });

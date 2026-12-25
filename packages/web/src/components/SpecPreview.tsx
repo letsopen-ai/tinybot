@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from "react";
+import { streamingSpecSource } from "@tinybots/protocol";
 
 /**
- * Live view of the card JSON a bot is still writing. Collapsed by default; the
- * finished card replaces it, so the open state is never carried over.
+ * Status line under a card a bot is still writing. The raw JSON stays behind a
+ * collapsed "View source" toggle and goes away with the finished reply.
  */
 export function SpecPreview({ text, done }: { text: string; done: boolean }) {
   const [open, setOpen] = useState(false);
   const preRef = useRef<HTMLPreElement>(null);
   const followRef = useRef(true);
-  const lines = text.split("\n").filter((line) => line.trim()).length;
+  const source = streamingSpecSource(text);
 
   useEffect(() => {
     const element = preRef.current;
@@ -17,27 +18,21 @@ export function SpecPreview({ text, done }: { text: string; done: boolean }) {
 
   return (
     <div className="specPreview">
-      <button
-        type="button"
-        className="specPreviewToggle"
-        aria-expanded={open}
-        onClick={() => {
-          followRef.current = true;
-          setOpen((value) => !value);
-        }}
-      >
+      <div className="specPreviewBar">
         <span className={`specPreviewDot${done ? " done" : ""}`} aria-hidden="true" />
         <span>{done ? "Card ready — wrapping up" : "Drawing your card…"}</span>
-        {/* Hidden from the polite live region so each new line is not announced. */}
-        {!done && lines > 0 ? (
-          <span className="specPreviewCount" aria-hidden="true">
-            · {lines} {lines === 1 ? "line" : "lines"}
-          </span>
-        ) : null}
-        <span className="specPreviewHint" aria-hidden="true">
-          {open ? "Hide" : "Peek"}
-        </span>
-      </button>
+        <button
+          type="button"
+          className="specPreviewToggle"
+          aria-expanded={open}
+          onClick={() => {
+            followRef.current = true;
+            setOpen((value) => !value);
+          }}
+        >
+          {open ? "Hide source" : "View source"}
+        </button>
+      </div>
       {open ? (
         <pre
           ref={preRef}
@@ -50,7 +45,7 @@ export function SpecPreview({ text, done }: { text: string; done: boolean }) {
               element.scrollHeight - element.scrollTop - element.clientHeight <= 24;
           }}
         >
-          {text}
+          {source}
         </pre>
       ) : null}
     </div>
