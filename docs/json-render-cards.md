@@ -7,9 +7,9 @@ the parser/validator (`packages/protocol/src/reply.ts`), the web renderer
 the golden fixtures (`packages/protocol/test/fixtures/cards.ts`) and the eval
 script all use the same catalog and format below.
 
-## Supported format: one ```spec fence with JSONL JSON Patch
+## Supported format: ```spec fences with JSONL JSON Patch
 
-A card is sent as **one** fenced code block whose opening line is exactly
+Each card is sent as its own fenced code block whose opening line is exactly
 ```` ```spec ```` (case-insensitive tag). The simplified fence rule is:
 
 - a spec fence may be indented by any amount of whitespace, but is never
@@ -40,9 +40,8 @@ Rules:
   (```` ``` ````), ```` ```json ```` and a ```spec line inside another code
   fence are ordinary prose. They never become a card and never become the
   fallback's raw JSON.
-- At most one `spec` fence per reply. Every real spec block is found
-  independently; two real fences always fail with `multiple spec fences (2)`
-  and show the fallback with both specs.
+- A reply may hold several `spec` fences. Each is parsed on its own (see
+  [Reply blocks](#reply-blocks)). The model prompt still asks for at most one.
 - Every non-blank line inside the fence must be one JSON Patch operation with
   `op: "add"` and a path of exactly `/root` or `/elements/<id>`. `replace`,
   `remove`, `move`, `copy`, `test`, unknown ops, nested paths and unsupported
@@ -64,10 +63,9 @@ Rules:
   inferred unambiguously from its declared neighbours; removed/unlinked
   elements, containers next to a sibling and empty-container cases are left for
   strict validation and show the fallback.
-- On any failure the parser removes the real spec fence from the prose, keeps
-  the **actual inner spec text** as `rawSpec`, and the web client shows the
-  fallback with a "Show raw JSON" panel containing that text. A reply with one
-  valid card renders the card and removes only the spec fence from the prose.
+- A failed fence becomes a "broken" block: the **actual inner spec text** is
+  kept (up to 64,000 characters) behind a "Show raw JSON" panel, and the prose
+  and other cards around it are unaffected.
 - During streaming the server hides real spec fences (including an unclosed
   fence) and holds a trailing partial opening fence, so raw JSON never
   flickers into the chat. Prose mentions/inline backticks are never hidden.
@@ -75,6 +73,63 @@ Rules:
   `activeRun.streamSpec` in history), which the web client shows in a
   collapsed live preview until the finished card replaces it. `run.delta`
   stays prose-only, so clients that ignore `run.spec` never show raw JSON.
+
+## Repair and degradation
+
+Line repairs (a line that does not parse as JSON):
+
+- one extra closing brace is removed;
+- otherwise up to three closing braces are appended. The completed line is
+  accepted only if the whole card then validates with no element degraded.
+  Lines carrying an `ActionButton`, a `ConnectorSecret` or an `on` binding are
+  never completed this way.
+
+Per element, for the presentational components (`Card`, `Stack`, `Text`,
+`Badge`, `KeyValue`, `List`, `Divider`):
+
+- unknown props are dropped;
+- numbers and booleans become strings where a string is expected (including
+  `List` items);
+- an unreadable optional prop on a container is dropped;
+- a leaf that still cannot be read becomes a muted "Part of this card couldn't
+  be shown." line. A card with no readable leaf at all fails.
+
+These stay strict and fail the whole card: `ActionButton` and
+`ConnectorSecret` props, `on` bindings (including `on`, `action` or `params`
+misplaced in props), dangerous keys, unknown component types or element fields,
+leaf children, cycles, multiple parents, and every length, count, line, path and
+depth limit.
+
+## Reply blocks
+
+A reply with at least one fence is stored as ordered `blocks` on the message:
+
+| Block | Fields |
+| --- | --- |
+| `text` | `markdown`: prose between fences, rendered as Markdown |
+| `ui` | `spec`, `repaired?` |
+| `broken` | `raw`, `reason` |
+
+- Each assistant turn of a run is split separately, so a fence left open before
+  a tool call cannot swallow the text after it.
+- At most 6 blocks per run. From the sixth block on, the rest is kept as one
+  `text` block (cards become plain text there, with no live buttons).
+- `message.text` holds the prose plus a plain-text projection of each card, so
+  a card-only reply still has text for previews and notifications.
+- A click posts `{blockId, elementId}` and is validated against that stored
+  block of that message.
+- Older messages have `rich` / `richFallback` instead of `blocks`. They are
+  still read as stored (no migration), and their clicks post only `elementId`.
+
+## Button clicks
+
+- The button shows its label. When `message` differs from the label (ignoring
+  case and surrounding space), the exact message is shown under it.
+- A tap is stored as an ordinary user message with `via: "button"`, and the
+  model is told it came from its own button and is never approval. The chat
+  bubble shows only the message. Retrying a failed run re-sends the text
+  without this mark.
+- Approvals come only from their own controls, never from chat text.
 
 ### Why JSONL JSON Patch (and not a whole JSON spec object)
 
@@ -91,7 +146,7 @@ model never asks whether it is enabled or tells the owner to turn it on.
 
 ## Components and props
 
-Components are presentational only. The root element must be `Card` or `Stack`,
+Components are presentational only (except `ActionButton` and `ConnectorSecret`). The root element must be `Card` or `Stack`,
 and only `Card`/`Stack` may have children; every other component is a leaf that
 rejects non-empty children in both the parser/validator and renderer.
 
@@ -104,14 +159,23 @@ rejects non-empty children in both the parser/validator and renderer.
 | `KeyValue` | `label: string` (max 120), `value: string` (max 500) | no | Labelled value / metric row. |
 | `List` | `items: string[]` (max 20 items, each max 500 chars) | no | Bulleted list. |
 | `Divider` | `{}` (no props) | no | Visual separator. |
-| `ActionButton` | `label: string` (1–80), `variant?: "primary" \| "subtle"` | no | Requires `on.press = {action:"REPLY_ACTION", params:{message: string (1–1500)}}`. The click sends `message` as an ordinary user message. Reserved authority labels (approve, deny, pause, resume, stop, undo, restore, retry, pin, unpin, reconnect, receipt) are rejected. |
+| `ActionButton` | `label: string` (1–80), `variant?: "primary" \| "subtle"` | no | Requires `on.press = {action:"REPLY_ACTION", params:{message: string (1–1500)}}`. The click sends `message` as an ordinary user message. Reserved authority labels are rejected (see below). |
 | `ConnectorSecret` | `provider: "github"` | no | Typed allowlisted setup card; masked token field saves directly to the Hub, never through chat. No token, URL, connector id, field name, header, state or action binding is allowed. |
+
+Reserved authority labels (`RESERVED_AUTHORITY_LABELS`: approve, allow once,
+always allow, grant access, authorize, deny, reject, stop, undo, 批准, 同意,
+允许, 拒绝 and others) are compared after folding compatibility forms (NFKD),
+removing invisible characters, accents, emoji, punctuation and spaces, and
+folding case and common Cyrillic/Greek look-alikes. The whole label must match,
+so "Stop the timer" is allowed. This is a second layer: real approvals are
+separate controls that replies cannot draw.
 
 Every element object is `{"type": ..., "props": {...}, "children": [...]}`;
 only `ActionButton` may add `"on"`. Forbidden keys (`watch`, `onSuccess`,
 `onError`, `__proto__`, `constructor`, `prototype`, arbitrary spec state) are
 rejected. Limits: 80 elements, depth 12, 160 patch lines, 32,768 characters per
-patch line, 256 characters per patch path.
+patch line, 256 characters per patch path (element and depth limits are per
+card).
 
 ### Supported card set / golden fixtures
 
@@ -130,6 +194,10 @@ component and the common card combinations:
 - `chinese_report`: Chinese text, list, badge, divider and metric row.
 - `long_content`: long Text and a large List that must wrap safely.
 
+`REPLY_SCENARIOS` in the same file adds whole replies: prose with a card, two
+cards, a broken card between Markdown prose, and a button whose message differs
+from its label.
+
 ## Tests and evals
 
 - Protocol parser/validator tests: `pnpm --filter @tinybots/protocol test`
@@ -145,7 +213,9 @@ component and the common card combinations:
 - Web render tests: `pnpm --filter @tinybots/web test`
   (`packages/web/test/json-render-cards.test.tsx` renders every golden fixture
   and fallback cases against the real `ReplyContent`).
-- Headless Chrome light/dark checks and screenshots:
+- Block, repair, degradation and label rules:
+  `packages/protocol/test/reply-blocks.test.ts`.
+- Headless Chrome light/dark checks at 900px and 390px, and screenshots:
   `pnpm run test:cards` (add `-- --screenshots <dir>` to write PNGs).
 - Real-model eval (on demand, not CI): `node scripts/eval-reply-cards.mjs`.
   See `node scripts/eval-reply-cards.mjs --help` for provider environment

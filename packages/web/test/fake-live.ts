@@ -857,11 +857,13 @@ export class FakeLiveServer implements LiveTransport {
     sessionId: string,
     messageId: string,
     elementId: string,
+    blockId?: string,
   ): Promise<ApiSendResult> {
-    this.record("clickReply", botId, sessionId, messageId, elementId);
+    this.record("clickReply", botId, sessionId, messageId, elementId, ...(blockId ? [blockId] : []));
     this.requireAuth();
     const message = (this.messages.get(sessionId) ?? []).find((item) => item.id === messageId);
-    const spec = message?.rich as { elements?: Record<string, { on?: { press?: { params?: { message?: string } } } }> } | undefined;
+    const block = message?.blocks?.find((item) => item.id === blockId);
+    const spec = (block?.type === "ui" ? block.spec : message?.rich) as { elements?: Record<string, { on?: { press?: { params?: { message?: string } } } }> } | undefined;
     const text = spec?.elements?.[elementId]?.on?.press?.params?.message ?? "clicked";
     return this.sendMessage(botId, sessionId, { text });
   }

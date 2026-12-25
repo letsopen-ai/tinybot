@@ -186,7 +186,7 @@ describe("spec fence detection", () => {
 });
 
 describe("parser edge cases and fallback", () => {
-  it("rejects two real spec fences but preserves both actual specs as raw", () => {
+  it("parses two real spec fences independently and keeps the prose", () => {
     const first = specToPatchLines(cardFixture("card_basic").spec).join("\n");
     const second = specToPatchLines(cardFixture("list_card").spec).join("\n");
     const reply = [
@@ -201,9 +201,9 @@ describe("parser edge cases and fallback", () => {
       "Trailing prose with `inline` backticks.",
     ].join("\n");
     const parsed = parseReplyText(reply);
-    expect(parsed.valid).toBe(false);
+    expect(parsed.valid).toBe(true);
     expect(parsed.fenceCount).toBe(2);
-    expect(parsed.errors).toContain("multiple spec fences (2)");
+    expect(parsed.blocks.map((block) => block.type)).toEqual(["text", "ui", "text", "ui", "text"]);
     expect(parsed.rawSpec).toBe(`${first}\n\n${second}`);
     expect(parsed.rawSpec).not.toContain("First card");
     expect(parsed.rawSpec).not.toContain("Trailing prose");
@@ -574,9 +574,9 @@ describe("list-indented, blockquoted and CRLF fences", () => {
     ].join("\n");
     expect(findSpecFences(reply)).toHaveLength(2);
     const parsed = parseReplyText(reply);
-    expect(parsed.valid).toBe(false);
+    expect(parsed.valid).toBe(true);
     expect(parsed.fenceCount).toBe(2);
-    expect(parsed.errors).toContain("multiple spec fences (2)");
+    expect(parsed.blocks.filter((block) => block.type === "ui")).toHaveLength(2);
     expect(parsed.rawSpec).toContain('"title":"Trip overview"');
     expect(parsed.rawSpec).toContain('"title":"Groceries"');
   });

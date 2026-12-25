@@ -374,3 +374,43 @@ export function renderCardReply(spec: Spec, options: ReplyTextOptions = {}): str
     ...(options.after ? ["", options.after] : []),
   ].join("\n");
 }
+
+const patchFence = (spec: Spec) => ["```spec", ...specToPatchLines(spec), "```"].join("\n");
+
+const buttonsSpec: Spec = {
+  root: "card",
+  elements: {
+    card: { type: "Card", props: { title: "Next step" }, children: ["seat", "same", "other"] },
+    seat: {
+      type: "KeyValue",
+      props: {
+        label: "Booking reference",
+        value: "A deliberately long value that has to wrap onto more than one line",
+      },
+      children: [],
+    },
+    same: {
+      type: "ActionButton",
+      props: { label: "Check me in", variant: "primary" },
+      children: [],
+      on: action("Check me in"),
+    },
+    other: {
+      type: "ActionButton",
+      props: { label: "See details", variant: "subtle" },
+      children: [],
+      on: action("Show me every detail of the booking, including the baggage rules"),
+    },
+  },
+};
+
+/** Whole replies (prose plus one or more fences) for the visual check. */
+export const REPLY_SCENARIOS: Readonly<Record<string, () => string>> = {
+  prose_and_card: () =>
+    `Your trip is **confirmed**. Details below.\n\n${patchFence(cardFixture("card_basic").spec)}\n\nTell me if anything looks wrong.`,
+  two_cards: () =>
+    `Here are both.\n\n${patchFence(cardFixture("metrics_rows").spec)}\n\nAnd the shopping list:\n\n${patchFence(cardFixture("list_card").spec)}`,
+  broken_card: () =>
+    `**Before** the card, with a list:\n\n- one\n- two\n\n\`\`\`spec\nnot-json\n\`\`\`\n\n_After_ the card.`,
+  differing_button: () => patchFence(buttonsSpec),
+};

@@ -1,7 +1,12 @@
 import { createRoot } from "react-dom/client";
 import { parseReplyText } from "@tinybots/protocol";
-import { CARD_FIXTURES, cardFixture, renderCardReply } from "../../protocol/test/fixtures/cards";
-import { ReplyContent } from "@/components/ReplyContent";
+import {
+  CARD_FIXTURES,
+  REPLY_SCENARIOS,
+  cardFixture,
+  renderCardReply,
+} from "../../protocol/test/fixtures/cards";
+import { ReplyBlocks } from "@/components/ReplyContent";
 import { AppStoreContext } from "@/lib/AppContext";
 import { applyAppearance } from "@/lib/appearance";
 import { createAppStore } from "@/lib/store";
@@ -21,11 +26,11 @@ if (requestedScheme === "light" || requestedScheme === "dark") {
 applyAppearance();
 const cardId = params.get("card") ?? CARD_FIXTURES[0]!.id;
 const store = createAppStore();
-const fixture = cardFixture(cardId);
+const scenario = REPLY_SCENARIOS[cardId];
 const parsed = parseReplyText(
-  renderCardReply(fixture.spec, {
-    prose: "Here is your card.",
-  }),
+  scenario
+    ? scenario()
+    : renderCardReply(cardFixture(cardId).spec, { prose: "Here is your card." }),
 );
 
 declare global {
@@ -51,7 +56,7 @@ function App() {
             className="bubble"
             style={{ maxWidth: "520px", margin: "0 auto", whiteSpace: "normal" }}
           >
-            <ReplyContent payload={parsed.spec} prose={parsed.text} />
+            <ReplyBlocks blocks={parsed.blocks} />
           </div>
         </main>
       </div>
@@ -61,4 +66,4 @@ function App() {
 
 createRoot(document.getElementById("root")!).render(<App />);
 window.__cardsReady = true;
-window.__cardInfo = { id: fixture.id, scheme: params.get("scheme") ?? "light" };
+window.__cardInfo = { id: cardId, scheme: params.get("scheme") ?? "light" };

@@ -207,8 +207,8 @@ describe("live app: sign-in, onboarding and chat", () => {
     server.config.autoReply = false;
     const { user } = renderLive(server);
     await waitReady();
-    await screen.findByRole("button", { name: "Open folder" });
-    await user.click(screen.getByRole("button", { name: "Open folder" }));
+    await screen.findByRole("button", { name: /^Open folder/ });
+    await user.click(screen.getByRole("button", { name: /^Open folder/ }));
     await waitFor(() =>
       expect(server.calls.some((call) => call.method === "clickReply")).toBe(true),
     );

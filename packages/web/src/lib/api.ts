@@ -20,6 +20,7 @@ import type {
   ApiMachineUpdate,
   McpSetupProviderId,
 } from "@tinybots/protocol";
+import type { ReplyBlock } from "@tinybots/protocol";
 import type { BotThemeToken } from "./theme";
 
 export type ThemeId = BotThemeToken["id"];
@@ -147,6 +148,9 @@ export interface Message {
   text: string;
   rich?: unknown;
   richFallback?: ApiReplyFallback;
+  /** Ordered prose and cards; replaces `rich` and `richFallback` on newer replies. */
+  blocks?: ReplyBlock[];
+  via?: "button";
   images?: ApiImage[];
   ticket?: boolean;
   createdAt: number;

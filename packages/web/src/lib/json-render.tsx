@@ -6,6 +6,7 @@ import {
   REPLY_ACTION_PARAMS_SCHEMA,
   REPLY_CATALOG_COMPONENTS,
   SAMPLE_REPLY_SPEC,
+  UNAVAILABLE_ITEM_TEXT,
   validateReplyPayload,
   type InvalidReply,
   type ReplyValidation,
@@ -64,7 +65,11 @@ const { registry: baseReplyRegistry } = defineRegistry(tinybotsReplyCatalog, {
         {children}
       </div>
     ),
-    Text: ({ props }) => <p className="replyText">{props.text}</p>,
+    Text: ({ props }) => (
+      <p className={cn("replyText", props.text === UNAVAILABLE_ITEM_TEXT && "replyTextMissing")}>
+        {props.text}
+      </p>
+    ),
     Badge: ({ props }) => <span className="replyBadge">{props.label}</span>,
     KeyValue: ({ props }) => (
       <div className="replyKeyValue">
@@ -96,17 +101,29 @@ function ReplyActionButton({ element, emit }: ComponentRenderProps<ReplyActionBu
   const context = useContext(ReplyActionContext);
   const props = element.props;
   const subtle = props.variant === "subtle";
+  const binding = element.on?.press;
+  const params = (Array.isArray(binding) ? binding[0] : binding)?.params;
+  const message = typeof params?.message === "string" ? params.message.trim() : "";
+  // The owner must always see what a tap will send as them.
+  const differs = message.length > 0 && message.toLowerCase() !== props.label.trim().toLowerCase();
   return (
     <Button
       size="sm"
       variant={subtle ? "surface" : "solid"}
-      className={`replyAction ${subtle ? "replyActionSubtle" : "replyActionPrimary"} self-start rounded-full`}
+      className={`replyAction ${subtle ? "replyActionSubtle" : "replyActionPrimary"} ${differs ? "replyActionDetailed" : ""} self-start rounded-full`}
       onPress={() => {
         if (context?.pressElement) context.pressElement(element);
         else emit("press");
       }}
     >
-      {props.label}
+      {differs ? (
+        <>
+          <span>{props.label}</span>
+          <span className="replyActionMessage">Sends “{message}”</span>
+        </>
+      ) : (
+        props.label
+      )}
     </Button>
   );
 }

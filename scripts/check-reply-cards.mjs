@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Headless Chrome DOM/color snapshot checks and optional screenshots for the
-// golden reply cards in both light and dark themes.
+// golden reply cards and whole-reply scenarios, at desktop and phone widths, in
+// both light and dark themes.
 //
 // Usage:
 //   node scripts/check-reply-cards.mjs [--screenshots <dir>] [--update-snapshots]
@@ -39,6 +40,14 @@ const FIXTURES = [
   "plan_report",
   "chinese_report",
   "long_content",
+  "prose_and_card",
+  "two_cards",
+  "broken_card",
+  "differing_button",
+];
+const VIEWPORTS = [
+  { suffix: "", width: 900, height: 1000, mobile: false },
+  { suffix: "-mobile", width: 390, height: 844, mobile: true },
 ];
 const SCHEMES = ["light", "dark"];
 
@@ -93,15 +102,18 @@ async function main() {
     chrome = await launchChrome({
       port: await freePort(),
       userDataDir,
-      width: 700,
+      width: 900,
       height: 1000,
       disableProxy: true,
     });
-    const page = await chrome.newPage({ width: 700, height: 1000 });
+    const page = await chrome.newPage({ width: 900, height: 1000 });
     const snapshots = {};
 
     for (const fixture of FIXTURES) {
-      for (const scheme of SCHEMES) {
+      for (const { scheme, viewport } of SCHEMES.flatMap((scheme) =>
+        VIEWPORTS.map((viewport) => ({ scheme, viewport })),
+      )) {
+        await page.setViewport(viewport.width, viewport.height, viewport.mobile);
         await page.send(
           "Emulation.setEmulatedMedia",
           { features: [{ name: "prefers-color-scheme", value: scheme }] },
@@ -118,6 +130,7 @@ async function main() {
         const snapshot = await page.evaluate(`(() => {
           const root = document.getElementById('root');
           const content = document.querySelector('.replyContent');
+          const list = document.querySelector('.replyList, .mdList');
           const fallback = document.querySelector('.replyFallback');
           const card = document.querySelector('.replyCard, .replyStack');
           const bubble = document.querySelector('.bubble');
@@ -136,6 +149,8 @@ async function main() {
             scheme: window.__cardInfo?.scheme ?? null,
             hasContent: Boolean(content),
             hasFallback: Boolean(fallback),
+            cards: document.querySelectorAll('.replyContent').length,
+            listStyle: list ? getComputedStyle(list).listStyleType : null,
             text,
             structure,
             bodyBackground: bodyStyle.backgroundColor,
@@ -147,28 +162,35 @@ async function main() {
             bubbleWithinViewport: bubbleRect.left >= 0 && bubbleRect.right <= window.innerWidth + 1,
           };
         })()`);
-        assert(snapshot.hasContent, `${fixture} ${scheme}: card content did not render`);
-        assert(!snapshot.hasFallback, `${fixture} ${scheme}: unexpected fallback`);
+        const key = `${fixture}-${scheme}${viewport.suffix}`;
+        const broken = fixture === "broken_card";
+        assert(snapshot.hasContent !== broken, `${key}: card content did not render`);
+        assert(snapshot.hasFallback === broken, `${key}: unexpected fallback state`);
+        assert(snapshot.listStyle === null || snapshot.listStyle === "disc", `${key}: list has no bullets`);
+        assert(fixture !== "two_cards" || snapshot.cards === 2, `${key}: expected two cards`);
         assert(snapshot.text.length > 0, `${fixture} ${scheme}: empty text`);
         assert(!snapshot.horizontalOverflow, `${fixture} ${scheme}: horizontal overflow`);
         assert(snapshot.bubbleWithinViewport, `${fixture} ${scheme}: bubble exceeds viewport`);
-        const key = `${fixture}-${scheme}`;
         snapshots[key] = snapshot;
 
         if (SCREENSHOTS_DIR) {
           const file = path.join(SCREENSHOTS_DIR, `${key}.png`);
+          // Grow the viewport so a tall reply is captured whole.
+          const full = await page.evaluate("document.documentElement.scrollHeight");
+          const height = Math.max(viewport.height, full);
+          await page.setViewport(viewport.width, height, viewport.mobile);
           await page.screenshot(file);
           const info = pngInfo(fs.readFileSync(file));
-          assert(info.width === 700 && info.height === 1000, `${key}: unexpected PNG size`);
+          assert(info.width === viewport.width && info.height === height, `${key}: unexpected PNG size`);
           assert(info.bytes > 4000, `${key}: screenshot looks blank`);
         }
       }
     }
 
     // Verify light and dark actually produce different theme colors.
-    for (const fixture of FIXTURES) {
-      const light = snapshots[`${fixture}-light`];
-      const dark = snapshots[`${fixture}-dark`];
+    for (const [fixture, suffix] of FIXTURES.flatMap((id) => VIEWPORTS.map((v) => [id, v.suffix]))) {
+      const light = snapshots[`${fixture}-light${suffix}`];
+      const dark = snapshots[`${fixture}-dark${suffix}`];
       assert(
         light.bodyBackground !== dark.bodyBackground,
         `${fixture}: light and dark body backgrounds are identical`,

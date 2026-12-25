@@ -168,6 +168,7 @@ export interface LiveTransport {
     sessionId: string,
     messageId: string,
     elementId: string,
+    blockId?: string,
   ): Promise<ApiSendResult>;
   stop(botId: string, sessionId: string): Promise<{ stopped: boolean; runId?: string }>;
   pause(botId: string, sessionId: string): Promise<{ paused: boolean; runId?: string }>;
@@ -455,10 +456,11 @@ export class LiveClient implements LiveTransport {
     sessionId: string,
     messageId: string,
     elementId: string,
+    blockId?: string,
   ): Promise<ApiSendResult> {
     return this.request(
       `/api/bots/${encodeURIComponent(botId)}/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/click`,
-      { method: "POST", body: this.jsonBody({ elementId }) },
+      { method: "POST", body: this.jsonBody({ elementId, ...(blockId ? { blockId } : {}) }) },
       [400, 409],
     );
   }

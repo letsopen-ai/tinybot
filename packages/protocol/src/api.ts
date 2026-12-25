@@ -5,6 +5,7 @@
  * it, so it contains only serializable types and small constants.
  */
 
+import type { ReplyBlock } from "./reply";
 import type { ApiApproval } from "./connectors";
 import type { ApiMemoryReceipt } from "./memory";
 import type { ApiModelConnectionsCapabilities } from "./model-catalog";
@@ -163,9 +164,16 @@ export interface ApiMessage {
   sessionId: string;
   role: "user" | "assistant";
   text: string;
-  /** Validated, presentational-only json-render spec. Never an authority control. */
+  /**
+   * Ordered prose and cards of a reply that has cards. `text` then holds their
+   * plain-text projection.
+   */
+  blocks?: ReplyBlock[];
+  /** Set on a user message sent by tapping a button in a bot reply. */
+  via?: "button";
+  /** Older messages only: the single validated card. Never an authority control. */
   rich?: unknown;
-  /** Present when the reply contained a ```spec block that could not be rendered. */
+  /** Older messages only: a ```spec block that could not be rendered. */
   richFallback?: ApiReplyFallback;
   /** Images this reply showed with show_image. Metadata only, never bytes. */
   images?: ApiImage[];
@@ -523,6 +531,8 @@ export interface ApiSendRequest {
 /** Body for clicking a validated REPLY_ACTION in a stored reply. */
 export interface ApiReplyClickRequest {
   elementId: string;
+  /** Which block of the message; omitted for older single-card messages. */
+  blockId?: string;
 }
 
 export interface ApiErrorBody {
