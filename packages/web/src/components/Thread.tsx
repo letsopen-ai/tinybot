@@ -169,9 +169,19 @@ function welcomeLine(bot: Bot): string {
 function WelcomeThread({ bot }: { bot: Bot }) {
   return (
     <div className="emptyThread">
-      <BotActor botId={bot.theme} mode="idle" size={192} className="emptyThreadActor" />
+      <BotActor botId={bot.theme} mode="idle" className="emptyThreadActor" />
       <h2>Hi, I’m {bot.name}.</h2>
       <p>{welcomeLine(bot)}</p>
+    </div>
+  );
+}
+
+/** Shown while an opened chat's history is still on its way. */
+function LoadingThread({ bot }: { bot: Bot }) {
+  return (
+    <div className="emptyThread chatLoading">
+      <BotActor botId={bot.theme} mode="working" className="chatLoadingActor" />
+      <p role="status">Loading chat…</p>
     </div>
   );
 }
@@ -348,9 +358,8 @@ export function Thread() {
     if (connection) store.openScreen({ name: "cloud", connectionId: connection });
   }
 
-  // The welcome is for a genuinely empty thread only. A loading or sending
-  // session keeps it hidden so no timer, request or stream ever waits on it.
-  const welcome =
+  // Nothing to show yet: no history, receipts, live reply or run.
+  const blank =
     session.messages.length === 0 &&
     session.memoryReceipts.length === 0 &&
     session.taskReceipts.length === 0 &&
@@ -359,9 +368,12 @@ export function Thread() {
     !session.streamText &&
     !session.streamSpec &&
     !session.sending &&
-    session.loaded !== false &&
     !run &&
     !blocked;
+  // The welcome is for a genuinely empty thread only. A loading session shows
+  // the loading character instead, so no request ever waits on the welcome.
+  const loading = blank && session.loaded === false;
+  const welcome = blank && !loading;
 
   return (
     <ImageLightboxProvider>
@@ -372,10 +384,11 @@ export function Thread() {
       ref={threadRef}
       onScroll={handleThreadScroll}
     >
-      <div className="today" hidden={welcome}>
+      <div className="today" hidden={blank}>
         Today
       </div>
       {welcome ? <WelcomeThread bot={bot} /> : null}
+      {loading ? <LoadingThread bot={bot} /> : null}
       {state.mode === "live" && (state.online === false || state.reconnecting) ? (
         <div className="offlineNotice" role="status">
           {state.online === false ? "Offline — reconnecting when your connection returns." : "Reconnecting to the live stream…"}

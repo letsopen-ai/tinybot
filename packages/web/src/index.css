@@ -1268,7 +1268,13 @@ header {
   width: 100%;
 }
 .emptyThreadActor {
+  width: 260px;
+  height: 260px;
   margin: 0 auto;
+}
+.chatLoadingActor {
+  width: 176px;
+  height: 176px;
 }
 /* Sits straight on the dark activity card. */
 .stateMascotActor {
@@ -1447,7 +1453,8 @@ header {
 .activity {
   position: relative;
   margin-top: 4px;
-  padding-top: 52px;
+  /* Room for the mascot above the shortest bar (148 + 2 - 66, plus air). */
+  padding-top: 88px;
   color: #FFFFFF;
   background: transparent;
   --activity-bg: #1D2228;
@@ -1460,16 +1467,19 @@ header {
   --activity-stop-bg: #FFFFFF;
   --activity-stop-fg: #1D2228;
   --activity-stop-hover: #E9ECEF;
-  --activity-mascot-size: 112px;
+  --activity-mascot-size: 148px;
   --activity-mascot-left: 8px;
   --activity-mascot-bottom: 2px;
-  --activity-bar-pad-left: 124px;
+  --activity-bar-pad-left: 160px;
 }
 .activityBar {
   position: relative;
   display: flex;
+  /* Narrow windows drop the controls to a second row, never the status text. */
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  align-content: center;
+  gap: 8px 12px;
   min-height: 66px;
   padding: 10px 14px 10px var(--activity-bar-pad-left);
   border-radius: 20px;
@@ -1492,7 +1502,7 @@ header {
   padding: 0;
 }
 .activityBody {
-  flex: 1;
+  flex: 1 1 180px;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -1598,6 +1608,7 @@ header {
 }
 .activityActions {
   flex: none;
+  margin-left: auto;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2395,25 +2406,22 @@ input[type="checkbox"] {
   }
   .activity {
     margin-top: 2px;
-    padding-top: 36px;
-    --activity-mascot-size: 84px;
+    /* The mobile bar is two rows (at least 96px), so the mascot rises less. */
+    padding-top: 22px;
+    --activity-mascot-size: 112px;
     --activity-mascot-left: 2px;
     --activity-mascot-bottom: 2px;
-    --activity-bar-pad-left: 84px;
+    --activity-bar-pad-left: 114px;
   }
   .activityBar {
     gap: 8px;
-    min-height: 62px;
+    min-height: 96px;
     padding: 9px 10px 9px var(--activity-bar-pad-left);
     border-radius: 18px;
   }
-  .activityBar.hasApprovalAction {
-    flex-wrap: wrap;
-    row-gap: 8px;
-  }
-  .activityBar.hasApprovalAction .activityActions {
-    width: 100%;
-    justify-content: flex-end;
+  /* Controls sit under the status so the large mascot never squeezes it. */
+  .activityBody {
+    flex-basis: 100%;
   }
   .activityStatusLine h2 {
     font-size: 14px;
@@ -2425,9 +2433,13 @@ input[type="checkbox"] {
     font-size: 12px;
   }
   .activityActions {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: 6px;
   }
   .activityActions .pill {
+    flex: none;
     height: 36px;
     padding: 0 11px;
     font-size: 12.5px;
@@ -2797,6 +2809,48 @@ body {
 }
 .signInCard .identity {
   margin: 0 0 22px;
+}
+/* The character on the loading and sign-in pages. */
+.gateActor {
+  margin: 0 auto 16px;
+}
+.bootActor {
+  width: 210px;
+  height: 210px;
+}
+.signInActor {
+  width: 180px;
+  height: 180px;
+}
+.signInCard.bootCard {
+  padding-block: 36px;
+  text-align: center;
+}
+.bootCard .bootWord {
+  display: block;
+  margin-bottom: 16px;
+  font-size: 26px;
+}
+.bootCard h1:last-child {
+  margin-bottom: 0;
+}
+@media (max-width: 800px) {
+  .bootActor {
+    width: 168px;
+    height: 168px;
+  }
+  .signInActor {
+    width: 150px;
+    height: 150px;
+  }
+  .emptyThreadActor {
+    width: 220px;
+    height: 220px;
+  }
+  .chatLoadingActor {
+    width: 152px;
+    height: 152px;
+  }
 }
 .signInCard h1 {
   margin: 0 0 12px;
@@ -6502,18 +6556,28 @@ html:where([data-scheme="dark"]),
 }
 .deckArt {
   flex: none;
-  width: 132px;
-  height: 132px;
+  width: min(160px, 44vw);
+  height: min(160px, 44vw);
   border-radius: 28px;
   background: var(--paper);
   box-shadow: inset 0 0 0 3px var(--on-accent);
   overflow: hidden;
 }
+.deckName {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .deckName b {
   display: block;
-  font-size: 44px;
+  font-size: 40px;
   line-height: 1;
   letter-spacing: -1.6px;
+}
+/* Longer names step down so they are not broken mid-word beside the hero. */
+.deckName[data-long] b {
+  font-size: clamp(19px, 6vw, 26px);
+  line-height: 1.1;
+  letter-spacing: -0.8px;
 }
 .deckName small {
   display: block;

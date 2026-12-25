@@ -17,9 +17,11 @@ import {
 } from "@/lib/api";
 import { getActiveBot, getActiveSession } from "@/lib/store";
 import type { BotThemeToken } from "@/lib/theme";
+import { readLastBotId } from "@/lib/last-bot";
+import { BotActor } from "./BotActor";
 import { LineupBotPicker } from "./LineupBotPicker";
 import { ChromeIcon } from "./Art";
-import { Identity } from "./Brand";
+import { Identity, Wordmark } from "./Brand";
 import { Icon } from "./Icon";
 import { CopyButton } from "./CopyButton";
 import { CodexModelPicker } from "./CodexModelPicker";
@@ -113,6 +115,7 @@ export function SignInPage() {
     <div className="signInPage">
       <main className="signInCard">
         <Identity />
+        <BotActor botId={readLastBotId()} mode="idle" className="gateActor signInActor" />
         <h1>Sign in to tinybots</h1>
         {canUsePasskey ? (
           <>
@@ -177,25 +180,27 @@ export function SignInPage() {
 export function BootScreen() {
   const state = useAppState();
   const store = useAppStore();
-  if (state.auth === "error") {
-    return (
-      <div className="signInPage">
-        <main className="signInCard">
-          <Identity />
-          <h1>Can’t reach tinybots</h1>
-          <p>{state.bootError ?? "Check your connection and try again."}</p>
-          <Button className="pill primary wide" onPress={() => store.refresh()}>
-            Try again
-          </Button>
-        </main>
-      </div>
-    );
-  }
+  const failed = state.auth === "error";
   return (
     <div className="signInPage">
-      <main className="signInCard">
-        <Identity />
-        <h1>Loading tinybots…</h1>
+      <main className="signInCard bootCard">
+        <Wordmark className="bootWord" />
+        <BotActor
+          botId={readLastBotId()}
+          mode={failed ? "idle" : "working"}
+          className="gateActor bootActor"
+        />
+        {failed ? (
+          <>
+            <h1>Can’t reach tinybots</h1>
+            <p>{state.bootError ?? "Check your connection and try again."}</p>
+            <Button className="pill primary wide" onPress={() => store.refresh()}>
+              Try again
+            </Button>
+          </>
+        ) : (
+          <h1>Loading tinybots…</h1>
+        )}
       </main>
     </div>
   );

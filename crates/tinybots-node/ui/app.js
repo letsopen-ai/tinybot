@@ -436,17 +436,32 @@ export function createApp(options = {}) {
 
   // Idle motion rests when the window is in the background. A working bot is
   // usually watched while another app has focus, so it only rests when hidden.
+  // A panel asking for help holds the character still.
   function updateActorPause() {
-    const paused = doc.hidden || (!focused && scene.mode === "idle");
+    const { mode, still } = heroPose();
+    const paused = still || doc.hidden || (!focused && mode === "idle");
     $("panelHero").dataset.actorPaused = String(paused);
   }
 
+  // Only the mint pane follows the bots. Every other pane has the default
+  // character: busy while connecting, calm otherwise.
+  function heroPose() {
+    const panel = panelState(state, { busy, stopping });
+    if (panel.tone === "mint") return { mode: scene.mode, live: true, still: false };
+    if (panel.key === "loading" || panel.key === "offline") {
+      return { mode: "working", live: false, still: false };
+    }
+    const still = panel.tone === "apricot" || panel.tone === "honey";
+    return { mode: "idle", live: false, still };
+  }
+
   function renderActor() {
-    const working = scene.mode === "working";
+    const { mode, live } = heroPose();
+    const working = live && mode === "working";
     const botId = working ? scene.avatar || "obsidian" : DEFAULT_BOT_ID;
-    const signature = `${scene.mode}:${botId}:${scene.botId || ""}`;
+    const signature = `${mode}:${botId}:${live ? scene.botId || "" : ""}`;
     if (signature !== actorSignature) {
-      const actor = buildBotActor(doc, { botId, mode: scene.mode });
+      const actor = buildBotActor(doc, { botId, mode });
       if (actorSignature) actor.classList.add("pop");
       actorSignature = signature;
       $("actorFrame").replaceChildren(actor);
@@ -454,7 +469,7 @@ export function createApp(options = {}) {
     $("actorPill").hidden = !working;
     setText($("actorPillText"), working ? `Working · ${scene.name}` : "");
     $("actorPlus").hidden = !(working && scene.extra > 0);
-    setText($("actorPlus"), scene.extra > 0 ? `+${scene.extra}` : "");
+    setText($("actorPlus"), working && scene.extra > 0 ? `+${scene.extra}` : "");
     updateActorPause();
   }
 
@@ -479,9 +494,7 @@ export function createApp(options = {}) {
     $("panel").dataset.tone = panel.tone;
     setText($("panelHeadline"), panel.headline);
     setText($("panelBody"), panel.body);
-    // The character belongs to the mint pane only, so it never sits beside a
-    // warning that bots cannot use this computer.
-    $("panelHero").hidden = panel.tone !== "mint";
+    renderActor();
 
     const signature = JSON.stringify({ actions: panel.actions, hint, showReopen });
     if (signature !== panelActionsSignature) {
@@ -1697,6 +1710,7 @@ export function createApp(options = {}) {
     putIcon($("settingsBackBtn"), "back", 20);
     bindEvents();
     showViews();
+    renderPanel();
     renderMain();
     void loadVersion();
     void refreshAll();
