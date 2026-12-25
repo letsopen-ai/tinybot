@@ -8,7 +8,9 @@ import {
   type ApiProviderModelCatalog,
   type ApiUpdateRoutineRequest,
   type ApiUsageSettingsPatch,
+  type ApiFormSubmitRequest,
 } from "@tinybots/protocol";
+import type { FormSubmitResult } from "@/components/reply-ui/context";
 import { createLiveStore } from "./live-store";
 import {
   LiveClient,
@@ -162,7 +164,18 @@ export interface AppActions {
   renameSession(sessionId: string, title: string): string | null | Promise<string | null>;
   deleteSession(sessionId: string): boolean | Promise<boolean>;
   retryMessage(sessionId: string, messageId: string): void;
-  clickReply(sessionId: string, messageId: string, elementId: string, blockId?: string): void;
+  clickReply(
+    sessionId: string,
+    messageId: string,
+    elementId: string,
+    blockId?: string,
+    option?: number,
+  ): void;
+  submitForm(
+    sessionId: string,
+    messageId: string,
+    body: ApiFormSubmitRequest,
+  ): Promise<FormSubmitResult>;
   loadDevices(): Promise<boolean>;
   createInvite(): void;
   revokeDevice(
@@ -1447,6 +1460,10 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
 
     clickReply(sessionId, _messageId, _elementId) {
       void sessionId;
+    },
+
+    submitForm() {
+      return Promise.resolve({ ok: false as const, message: "Forms are sent in the live app." });
     },
 
     loadDevices() {

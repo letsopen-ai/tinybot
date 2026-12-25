@@ -65,16 +65,31 @@ function streamingReply(): string {
   ].join("\n");
 }
 
+/** A form the owner has already sent. */
+const answered =
+  cardId === "form_answered"
+    ? {
+        city: "Kyoto",
+        people: 2,
+        seat: "Window",
+        likes: ["Food", "Hiking"],
+        hotel: true,
+        nights: 3,
+        budget: 1400,
+        day: "2026-06-12",
+      }
+    : undefined;
 const streaming = cardId === "streaming_card" ? streamingReply() : null;
 const streamSpec = streaming ? extractStreamingSpec(streaming) : null;
 const scenario = REPLY_SCENARIOS[cardId];
+const fixtureId = answered ? "form_card" : cardId;
 const blocks =
   streaming && streamSpec
     ? parseStreamingReply(stripSpecFences(streaming, { holdPartialFence: true }), streamSpec)
     : parseReplyText(
         scenario
           ? scenario()
-          : renderCardReply(cardFixture(cardId).spec, { prose: "Here is your card." }),
+          : renderCardReply(cardFixture(fixtureId).spec, { prose: "Here is your card." }),
       ).blocks;
 
 declare global {
@@ -102,7 +117,11 @@ function App() {
             className="bubble"
             style={{ whiteSpace: "normal" }}
           >
-            <ReplyBlocks blocks={blocks} {...(streamSpec ? { live: true } : {})} />
+            <ReplyBlocks
+              blocks={blocks}
+              forms={{ answer: () => answered, submit: async () => ({ ok: true }) }}
+              {...(streamSpec ? { live: true } : {})}
+            />
             {streamSpec ? <SpecPreview {...streamSpec} /> : null}
           </div>
           </div>

@@ -10,6 +10,7 @@ import {
   API_EVENT_STREAM_PONG,
   type ApiAppEvent,
   type ApiAppStreamSync,
+  type ApiFormSubmitRequest,
 } from "@tinybots/protocol";
 import type {
   ApiApproval,
@@ -169,6 +170,13 @@ export interface LiveTransport {
     messageId: string,
     elementId: string,
     blockId?: string,
+    option?: number,
+  ): Promise<ApiSendResult>;
+  submitForm(
+    botId: string,
+    sessionId: string,
+    messageId: string,
+    body: ApiFormSubmitRequest,
   ): Promise<ApiSendResult>;
   stop(botId: string, sessionId: string): Promise<{ stopped: boolean; runId?: string }>;
   pause(botId: string, sessionId: string): Promise<{ paused: boolean; runId?: string }>;
@@ -457,10 +465,31 @@ export class LiveClient implements LiveTransport {
     messageId: string,
     elementId: string,
     blockId?: string,
+    option?: number,
   ): Promise<ApiSendResult> {
     return this.request(
       `/api/bots/${encodeURIComponent(botId)}/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/click`,
-      { method: "POST", body: this.jsonBody({ elementId, ...(blockId ? { blockId } : {}) }) },
+      {
+        method: "POST",
+        body: this.jsonBody({
+          elementId,
+          ...(blockId ? { blockId } : {}),
+          ...(option === undefined ? {} : { option }),
+        }),
+      },
+      [400, 409],
+    );
+  }
+
+  submitForm(
+    botId: string,
+    sessionId: string,
+    messageId: string,
+    body: ApiFormSubmitRequest,
+  ): Promise<ApiSendResult> {
+    return this.request(
+      `/api/bots/${encodeURIComponent(botId)}/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/submit`,
+      { method: "POST", body: this.jsonBody(body) },
       [400, 409],
     );
   }

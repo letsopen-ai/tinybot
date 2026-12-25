@@ -1,4 +1,5 @@
 import type {
+  ApiFormSubmitRequest,
   ApiAppEvent,
   ApiApproval,
   ApiApprovalDecision,
@@ -866,6 +867,37 @@ export class FakeLiveServer implements LiveTransport {
     const spec = (block?.type === "ui" ? block.spec : message?.rich) as { elements?: Record<string, { on?: { press?: { params?: { message?: string } } } }> } | undefined;
     const text = spec?.elements?.[elementId]?.on?.press?.params?.message ?? "clicked";
     return this.sendMessage(botId, sessionId, { text });
+  }
+
+  /** Set to refuse the next form as a busy bot would. */
+  refuseForms = false;
+
+  async submitForm(
+    botId: string,
+    sessionId: string,
+    messageId: string,
+    body: ApiFormSubmitRequest,
+  ): Promise<ApiSendResult> {
+    this.record("submitForm", botId, sessionId, messageId, body);
+    this.requireAuth();
+    if (this.refuseForms) {
+      return {
+        accepted: false,
+        blocked: {
+          reason: "bot_busy",
+          message: "This chat is still working.",
+          recovery: "Wait for it to finish.",
+          nothingRan: true,
+        },
+        draft: "",
+      };
+    }
+    const result = await this.sendMessage(botId, sessionId, { text: Object.values(body.values).join(", ") });
+    if (result.accepted) {
+      result.message.via = "form";
+      result.message.formRef = { messageId, ...body };
+    }
+    return result;
   }
 
   async stop(botId: string, sessionId: string): Promise<{ stopped: boolean; runId?: string }> {

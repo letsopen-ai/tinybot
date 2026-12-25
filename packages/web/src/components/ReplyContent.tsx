@@ -1,6 +1,13 @@
 import { Component, type ReactNode, useMemo, useState } from "react";
 import { JSONUIProvider, Renderer } from "@json-render/react";
-import { INTERACTIVE_FALLBACK_TEXT, type ReplyBlock } from "@tinybots/protocol";
+import {
+  INTERACTIVE_FALLBACK_TEXT,
+  choiceMessage,
+  formSummaryText,
+  type FormValues,
+  type ReplyBlock,
+} from "@tinybots/protocol";
+import type { FormSubmitResult, ReplyFormsContext } from "@/components/reply-ui/context";
 import { ArtifactViewer, type ArtifactHost } from "@/components/ArtifactViewer";
 import type { Spec, UIElement } from "@json-render/core";
 import { Markdown } from "@/components/Markdown";
@@ -22,7 +29,9 @@ export interface ReplyContentProps {
   /** Receives a validated REPLY_ACTION message to send as the user. */
   onReplyAction?: (message: string) => void;
   /** Live path: receives the stored element id and its validated message. */
-  onReplyClick?: (elementId: string, message: string) => void;
+  onReplyClick?: (elementId: string, message: string, option?: number) => void;
+  /** Live path for `Form`. Without it a submission is sent like a reply button. */
+  forms?: ReplyFormsContext;
 }
 
 class ReplyErrorBoundary extends Component<
@@ -97,8 +106,15 @@ function ReplyFallback({
   );
 }
 
+/** Whether an element draws a primary button. */
 function isPrimaryButton(element: UIElement | undefined): boolean {
-  return element?.type === "ActionButton" && element.props?.variant !== "subtle";
+  if (element?.type === "ActionButton") return element.props?.variant !== "subtle";
+  if (element?.type === "Choices") {
+    return (element.props as { options?: Array<{ primary?: boolean }> }).options?.some(
+      (option) => option.primary,
+    ) === true;
+  }
+  return element?.type === "Form";
 }
 
 /** Primary button ids in the order they are drawn. */
@@ -116,18 +132,35 @@ function primaryButtons(spec: Spec): string[] {
   return found;
 }
 
+/** The element with at most `keep` of its buttons primary (0 or 1). */
+function demoted(element: UIElement, keep: boolean): UIElement {
+  const props = element.props as Record<string, unknown>;
+  if (element.type === "Choices") {
+    let left = keep ? 1 : 0;
+    const options = (props.options as Array<{ primary?: boolean }>).map((option) =>
+      option.primary && left-- <= 0 ? { ...option, primary: false } : option,
+    );
+    return { ...element, props: { ...props, options } };
+  }
+  if (keep) return element;
+  // `subtle` is not a Form prop models can set; it is only added here, to draw.
+  return {
+    ...element,
+    props: { ...props, ...(element.type === "Form" ? { subtle: true } : { variant: "subtle" }) },
+  };
+}
+
 /**
  * One primary button per reply, however many the model asked for: the rest are
  * drawn as subtle. Labels, messages and element ids are untouched.
  */
 function demoteExtraPrimaries(spec: Spec, allowPrimary: boolean): Spec {
-  const extra = primaryButtons(spec).slice(allowPrimary ? 1 : 0);
-  if (extra.length === 0) return spec;
+  const primaries = primaryButtons(spec);
+  if (primaries.length === 0) return spec;
   const elements = { ...spec.elements };
-  for (const id of extra) {
-    const element = elements[id]!;
-    elements[id] = { ...element, props: { ...element.props, variant: "subtle" } };
-  }
+  primaries.forEach((id, index) => {
+    elements[id] = demoted(elements[id]!, allowPrimary && index === 0);
+  });
   return { ...spec, elements };
 }
 
@@ -142,6 +175,7 @@ export function ReplyContent({
   fallback,
   onReplyAction,
   onReplyClick,
+  forms,
   live,
   allowPrimary = true,
 }: ReplyContentProps & {
@@ -182,30 +216,50 @@ export function ReplyContent({
   for (const [id, element] of Object.entries(spec.elements)) {
     elementIds.set(element, id);
   }
-  const pressElement = (element: unknown) => {
-    if (!element || typeof element !== "object") return;
-    let elementId = elementIds.get(element);
-    if (!elementId) {
-      const candidate = element as { props?: unknown };
-      const propsKey = JSON.stringify(candidate.props ?? null);
-      elementId = Object.entries(spec.elements).find(
-        ([, stored]) =>
-          stored.type === "ActionButton" && JSON.stringify(stored.props ?? null) === propsKey,
-      )?.[0];
-    }
+  const findElementId = (element: unknown): string | undefined => {
+    if (!element || typeof element !== "object") return undefined;
+    const known = elementIds.get(element);
+    if (known) return known;
+    const { type, props } = element as { type?: unknown; props?: unknown };
+    const propsKey = JSON.stringify(props ?? null);
+    return Object.entries(spec.elements).find(
+      ([, stored]) =>
+        (type === undefined || stored.type === type) &&
+        JSON.stringify(stored.props ?? null) === propsKey,
+    )?.[0];
+  };
+  const pressElement = (element: unknown, option?: number) => {
+    const elementId = findElementId(element);
     if (!elementId) return;
     const stored = spec.elements[elementId];
-    const rawBinding = stored?.on?.press;
-    const binding = Array.isArray(rawBinding) ? rawBinding[0] : rawBinding;
-    if (!binding || binding.action !== REPLY_ACTION) return;
-    const params = binding.params;
-    const message =
-      typeof params === "object" && params !== null && typeof (params as { message?: unknown }).message === "string"
-        ? (params as { message: string }).message
-        : "";
+    let message = "";
+    if (stored?.type === "Choices") {
+      const options = (stored.props as { options: Array<{ label: string; message?: string }> })
+        .options;
+      const chosen = option === undefined ? undefined : options[option];
+      message = chosen ? choiceMessage(chosen) : "";
+    } else {
+      const rawBinding = stored?.on?.press;
+      const binding = Array.isArray(rawBinding) ? rawBinding[0] : rawBinding;
+      if (!binding || binding.action !== REPLY_ACTION) return;
+      const value = (binding.params as { message?: unknown } | undefined)?.message;
+      message = typeof value === "string" ? value : "";
+    }
     if (!validation.allowedMessages.has(message)) return;
-    if (onReplyClick) onReplyClick(elementId, message);
-    else onReplyAction?.(message);
+    if (!onReplyClick) onReplyAction?.(message);
+    else if (option === undefined) onReplyClick(elementId, message);
+    else onReplyClick(elementId, message, option);
+  };
+  const formsContext: ReplyFormsContext = forms ?? {
+    answer: () => undefined,
+    submit: async (elementId, values) => {
+      const stored = spec.elements[elementId];
+      if (stored?.type !== "Form" || !onReplyAction) {
+        return { ok: false, message: "This form can't be sent from here." };
+      }
+      onReplyAction(formSummaryText(stored.props as Parameters<typeof formSummaryText>[0], values));
+      return { ok: true };
+    },
   };
 
   const errorFallback = (
@@ -221,7 +275,14 @@ export function ReplyContent({
   return (
     <ReplyErrorBoundary fallback={errorFallback}>
       {lead ? <Markdown text={lead} /> : null}
-      <ReplyActionContext.Provider value={{ pressElement, ...(live ? { live } : {}) }}>
+      <ReplyActionContext.Provider
+        value={{
+          pressElement,
+          elementId: findElementId,
+          forms: formsContext,
+          ...(live ? { live } : {}),
+        }}
+      >
         <div className="replyContent">
           <JSONUIProvider registry={tinybotsReplyRegistry} handlers={handlers}>
             <Renderer
@@ -258,6 +319,7 @@ export function ReplyBlocks({
   artifactHost,
   onReplyAction,
   onReplyClick,
+  forms,
   live,
 }: {
   blocks: readonly unknown[];
@@ -267,7 +329,17 @@ export function ReplyBlocks({
   live?: boolean;
   onReplyAction?: (message: string) => void;
   /** Live path: receives the stored block and element ids. */
-  onReplyClick?: (blockId: string, elementId: string, message: string) => void;
+  onReplyClick?: (blockId: string, elementId: string, message: string, option?: number) => void;
+  /** Live path for `Form`, by stored block and element ids. */
+  forms?: {
+    answer: (blockId: string, elementId: string) => FormValues | undefined;
+    submit: (
+      blockId: string,
+      elementId: string,
+      values: FormValues,
+      submissionId: string,
+    ) => Promise<FormSubmitResult>;
+  };
 }) {
   const primaryBlock = blocks
     .filter(isBlock)
@@ -295,8 +367,19 @@ export function ReplyBlocks({
             {...(onReplyAction ? { onReplyAction } : {})}
             {...(onReplyClick
               ? {
-                  onReplyClick: (elementId: string, message: string) =>
-                    onReplyClick(block.id, elementId, message),
+                  onReplyClick: (elementId: string, message: string, option?: number) =>
+                    option === undefined
+                      ? onReplyClick(block.id, elementId, message)
+                      : onReplyClick(block.id, elementId, message, option),
+                }
+              : {})}
+            {...(forms
+              ? {
+                  forms: {
+                    answer: (elementId: string) => forms.answer(block.id, elementId),
+                    submit: (elementId: string, values: FormValues, submissionId: string) =>
+                      forms.submit(block.id, elementId, values, submissionId),
+                  },
                 }
               : {})}
           />

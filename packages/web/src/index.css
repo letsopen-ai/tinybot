@@ -856,6 +856,154 @@ ul.replyList {
   --tw-ring-offset-color: var(--chat-bot-surface);
 }
 
+/* Choices and forms sit on the same dark bubble as other reply parts. */
+.replyChoices,
+.replyForm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  white-space: normal;
+}
+.replyChoices {
+  gap: 8px;
+}
+.replyAction.replyActionDetailed.replyChoice {
+  align-items: flex-start;
+  width: 100%;
+  min-height: 44px;
+}
+.replyField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: 13px;
+  font-weight: 650;
+}
+.replyField legend {
+  padding: 0;
+  margin-bottom: 4px;
+}
+.replyInput {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--chat-bot-rule);
+  border-radius: 12px;
+  background: var(--chat-bot-code-block-surface);
+  color: var(--chat-bot-text);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+}
+.replyInput::placeholder {
+  color: var(--chat-bot-muted);
+}
+.replyForm input,
+.replyForm select,
+.replyForm textarea {
+  color-scheme: dark;
+  accent-color: var(--accent);
+}
+.replyInput[aria-invalid="true"] {
+  border-color: var(--chat-bot-text);
+  border-width: 2px;
+}
+.replyForm :is(input, select, textarea):focus-visible {
+  outline: 2px solid var(--chat-bot-text);
+  outline-offset: 2px;
+}
+.replyForm :disabled {
+  opacity: 0.6;
+}
+.replyCheck {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.replyForm > .replyCheck {
+  font-weight: 650;
+}
+.replyCheck input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+}
+.replyCheck input[role="switch"] {
+  appearance: none;
+  position: relative;
+  width: 36px;
+  height: 20px;
+  border-radius: 20px;
+  border: 1px solid var(--chat-bot-rule);
+  background: var(--chat-bot-code-surface);
+}
+.replyCheck input[role="switch"]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--chat-bot-text);
+}
+.replyCheck input[role="switch"]:checked {
+  background: var(--accent);
+}
+.replyCheck input[role="switch"]:checked::after {
+  left: 18px;
+  background: var(--on-accent);
+}
+.replySlider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 32px;
+}
+.replySlider input {
+  flex: 1;
+  min-width: 0;
+}
+.replySlider output {
+  min-width: 3ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.replyFormError {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+}
+.replyFormActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.replyFormAnswered > .replyBadge {
+  align-self: flex-start;
+}
+.bubble:has(.replyForm) {
+  width: min(100%, 520px);
+}
+@media (max-width: 800px) {
+  /* Smaller text in a field makes iOS zoom the page on focus. */
+  .replyInput {
+    font-size: 16px;
+    min-height: 44px;
+  }
+}
+
 /* A listed part of a streaming card that has not arrived yet. */
 .replyPending {
   height: 12px;

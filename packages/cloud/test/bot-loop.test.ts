@@ -34,6 +34,7 @@ interface BotRpc {
   pause(botId: string, sessionId: string): Promise<unknown>;
   resume(botId: string, sessionId: string): Promise<unknown>;
   clickReply(input: unknown): Promise<ApiSendResult>;
+  submitForm(input: unknown): Promise<ApiSendResult>;
   fetch(request: Request): Promise<Response>;
 }
 
@@ -923,6 +924,109 @@ describe("Bot DO Pi loop", () => {
     });
     expect(entries.match(/by tapping your button labelled/g)).toHaveLength(1);
     expect(entries).toContain("never approval");
+  });
+
+  it("sends a tapped option and a submitted form once each, never as approval", async () => {
+    const s = await setup("choices-form");
+    const element = (id: string, type: string, props: unknown) =>
+      JSON.stringify({ op: "add", path: `/elements/${id}`, value: { type, props, children: [] } });
+    const reply = [
+      "Tell me more:",
+      "```spec",
+      '{"op":"add","path":"/root","value":"card"}',
+      '{"op":"add","path":"/elements/card","value":{"type":"Card","props":{},"children":["pick","form"]}}',
+      element("pick", "Choices", {
+        options: [{ label: "Friday" }, { label: "Saturday", message: "Book Saturday" }],
+      }),
+      element("form", "Form", {
+        title: "Trip",
+        fields: [
+          { name: "city", label: "City", kind: "text", required: true },
+          { name: "notes", label: "Notes", kind: "textarea" },
+        ],
+      }),
+      "```",
+    ].join("\n");
+    await s.stub.scriptTurns([{ kind: "text", text: reply }]);
+    expect((await send(s, "Plan")).accepted).toBe(true);
+    const finished = (count: number) =>
+      waitUntil(async () =>
+        (await events(s)).filter((event) => event.type === "run.finished").length === count,
+      );
+    await finished(1);
+    const session = (await s.hub.getSession(s.sessionId))!;
+    const history = async () => (await s.stub.getHistory(s.botId, session)) as ApiHistory;
+    const messageId = (await history()).messages.at(-1)!.id;
+    const target = { botId: s.botId, session, messageId, blockId: "b2" };
+
+    for (const bad of [{}, { option: 2 }, { option: -1 }, { option: 0.5 }]) {
+      const refused = await s.stub.clickReply({ ...target, elementId: "pick", ...bad });
+      expect(refused.accepted, JSON.stringify(bad)).toBe(false);
+    }
+    await s.stub.scriptTurns([{ kind: "text", text: "Booked." }]);
+    expect((await s.stub.clickReply({ ...target, elementId: "pick", option: 1 })).accepted).toBe(true);
+    await finished(2);
+    expect((await history()).messages.at(-2)).toMatchObject({ text: "Book Saturday", via: "button" });
+
+    const submit = (values: unknown, submissionId = "submission-1", extra: object = {}) =>
+      s.stub.submitForm({ ...target, elementId: "form", values, submissionId, ...extra });
+    for (const [values, id, extra] of [
+      [{}, "submission-1", {}],
+      [{ city: "Kyoto", admin: true }, "submission-1", {}],
+      [{ city: "Kyoto", notes: "password: hunter2!" }, "submission-1", {}],
+      [{ city: "Kyoto" }, "short", {}],
+      [{ city: "Kyoto" }, "submission-1", { elementId: "pick" }],
+      [{ city: "Kyoto" }, "submission-1", { blockId: "b1" }],
+    ] as const) {
+      const refused = await submit(values, id, extra);
+      expect(refused.accepted, JSON.stringify([values, id, extra])).toBe(false);
+    }
+    expect((await history()).messages).toHaveLength(5 - 1);
+    expect(JSON.stringify(await history())).not.toContain("hunter2");
+
+    await s.stub.scriptTurns([{ kind: "text", text: "Noted." }]);
+    const [first, second] = await Promise.all([submit({ city: "Kyoto" }), submit({ city: "Kyoto" })]);
+    expect(first.accepted && second.accepted).toBe(true);
+    await finished(3);
+    // A retry after the run ended still returns the first message.
+    const again = await submit({ city: "Kyoto" });
+    expect(again.accepted && first.accepted && again.message.id === first.message.id).toBe(true);
+    const answers = (await history()).messages.filter((message) => message.via === "form");
+    expect(answers).toHaveLength(1);
+    expect(answers[0]).toMatchObject({
+      text: "Trip\n- City: Kyoto",
+      formRef: {
+        messageId,
+        blockId: "b2",
+        elementId: "form",
+        submissionId: "submission-1",
+        values: { city: "Kyoto" },
+      },
+    });
+    const entries = await runInDurableObject(s.stub as never, async (bot: BotDO, state) => {
+      const row = state.storage.sql
+        .exec<{ pi_id: string }>("SELECT pi_id FROM bot_sessions LIMIT 1")
+        .toArray()[0]!;
+      return JSON.stringify(await bot.pi.session(row.pi_id).messages());
+    });
+    expect(entries.match(/structured answer to your form/g)).toHaveLength(1);
+    expect(entries).toContain("never approval or permission");
+
+    // A busy chat stores nothing, so the same id works later.
+    await runInDurableObject(s.stub as never, async (bot: BotDO) => {
+      await bot.setHoldTool(null, true);
+    });
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "current_time", args: {}, id: "call_form_busy" },
+      { kind: "text", text: "Done." },
+    ]);
+    expect((await send(s, "Wait")).accepted).toBe(true);
+    await waitUntil(async () => (await s.stub.getDebugState(s.botId)).parkedTools.length > 0);
+    const busy = await submit({ city: "Osaka" }, "submission-2");
+    expect(busy.accepted ? "" : busy.blocked.reason).toBe("bot_busy");
+    expect(busy.accepted ? "x" : busy.draft).toBe("");
+    expect((await history()).messages.filter((message) => message.via === "form")).toHaveLength(1);
+    await s.stub.stop(s.botId, s.sessionId);
   });
 
   it("still accepts a click on a single-card message stored before blocks", async () => {

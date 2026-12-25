@@ -20,6 +20,24 @@ const action = (message: string) => ({
   press: { action: REPLY_ACTION, params: { message } },
 });
 
+/** One field of each kind, with `showWhen` already met. */
+export const TRIP_FORM = {
+  title: "Trip details",
+  description: "I'll plan around your answers.",
+  submitLabel: "Plan my trip",
+  fields: [
+    { name: "city", label: "Destination", kind: "text", required: true, placeholder: "Kyoto" },
+    { name: "people", label: "Travellers", kind: "number", min: 1, max: 9, defaultValue: 2 },
+    { name: "seat", label: "Seat", kind: "select", options: ["Window", "Aisle"] },
+    { name: "likes", label: "Interests", kind: "multiselect", options: ["Food", "Museums", "Hiking"], defaultValue: ["Food"] },
+    { name: "hotel", label: "Need a hotel", kind: "toggle", defaultValue: true },
+    { name: "nights", label: "Hotel nights", kind: "number", min: 1, showWhen: { field: "hotel", equals: true } },
+    { name: "budget", label: "Budget", kind: "slider", min: 100, max: 3000, step: 100, defaultValue: 1200 },
+    { name: "day", label: "Departure", kind: "date", defaultValue: "2026-06-12" },
+    { name: "notes", label: "Anything else", kind: "textarea" },
+  ],
+};
+
 const longText =
   "This is a deliberately long paragraph used to verify that a card wraps long content without overflowing its bubble or dropping trailing text. ".repeat(
     8,
@@ -643,6 +661,37 @@ function displayFixtures(): CardFixture[] {
       },
       ["Pick one"],
       { buttons: ["Train", "Flight", "Drive"], messages: ["Take the train", "Take the flight", "Drive there"] },
+    ),
+    fixture(
+      "choices_card",
+      {
+        root: "card",
+        elements: {
+          card: box("Card", { title: "Weekend" }, ["pick", "more"]),
+          pick: leaf("Choices", {
+            title: "Which day works?",
+            options: [
+              { label: "Friday", description: "Quieter, rain likely", primary: true },
+              { label: "Saturday", message: "Book Saturday at 10:00 for two", primary: true },
+              { label: "Sunday" },
+            ],
+          }),
+          more: {
+            ...leaf("ActionButton", { label: "Show the forecast", variant: "primary" }),
+            on: action("Show the forecast"),
+          },
+        },
+      },
+      ["Weekend", "Which day works?", "Friday", "Quieter, rain likely", "Sends “Book Saturday at 10:00 for two”"],
+      { messages: ["Friday", "Book Saturday at 10:00 for two", "Sunday", "Show the forecast"] },
+    ),
+    fixture(
+      "form_card",
+      {
+        root: "form",
+        elements: { form: leaf("Form", TRIP_FORM) },
+      },
+      ["Trip details", "Destination", "Travellers", "Seat", "Interests", "Need a hotel", "Hotel nights", "Budget", "Departure", "Plan my trip"],
     ),
   ];
 }

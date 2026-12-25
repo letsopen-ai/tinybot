@@ -22,6 +22,7 @@ import type {
   ApiBlocked,
   ApiConnectionKind,
   ApiEvent,
+  ApiFormRef,
   ApiMemory,
   ApiMemoryAction,
   ApiMemoryReceipt,
@@ -83,7 +84,13 @@ import {
   type RegisterRunImageInput,
   type RegisterRunImageResult,
 } from "./bot/images";
-import { formatButtonNote, validateReply, validateReplyClick } from "./bot/reply";
+import {
+  formatButtonNote,
+  formatFormNote,
+  validateFormSubmission,
+  validateReply,
+  validateReplyClick,
+} from "./bot/reply";
 import {
   ensureArtifactSchema,
   readArtifact,
@@ -252,6 +259,7 @@ interface MessageRow extends Record<string, SqlStorageValue> {
   outcome_json: string | null;
   blocks_json: string | null;
   via: string | null;
+  interaction_json: string | null;
   run_id: string | null;
   created_at: number;
 }
@@ -817,6 +825,7 @@ export class BotDO extends DurableObject<Env> {
         outcome_json TEXT,
         blocks_json TEXT,
         via TEXT,
+        interaction_json TEXT,
         run_id TEXT,
         created_at INTEGER NOT NULL
       );
@@ -952,6 +961,7 @@ export class BotDO extends DurableObject<Env> {
       "ALTER TABLE bot_messages ADD COLUMN rich_fallback_json TEXT",
       "ALTER TABLE bot_messages ADD COLUMN blocks_json TEXT",
       "ALTER TABLE bot_messages ADD COLUMN via TEXT",
+      "ALTER TABLE bot_messages ADD COLUMN interaction_json TEXT",
       "ALTER TABLE bot_runs ADD COLUMN connection_id TEXT NOT NULL DEFAULT ''",
       "ALTER TABLE bot_runs ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'",
       "ALTER TABLE bot_events ADD COLUMN call_id TEXT",
@@ -1561,19 +1571,21 @@ export class BotDO extends DurableObject<Env> {
     role: "user" | "assistant";
     text: string;
     blocks?: ReplyBlock[];
-    via?: "button";
+    via?: "button" | "form";
+    formRef?: ApiFormRef;
     runId?: string;
   }): ApiMessage {
     const id = input.id ?? `msg_${crypto.randomUUID()}`;
     const createdAt = this.#now();
     this.ctx.storage.sql.exec(
-      "INSERT INTO bot_messages (id, session_id, role, text, blocks_json, via, outcome_json, run_id, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)",
+      "INSERT INTO bot_messages (id, session_id, role, text, blocks_json, via, interaction_json, outcome_json, run_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
       id,
       input.sessionId,
       input.role,
       input.text,
       input.blocks === undefined ? null : JSON.stringify(input.blocks),
       input.via ?? null,
+      input.formRef ? JSON.stringify(input.formRef) : null,
       input.runId ?? null,
       createdAt,
     );
@@ -1584,6 +1596,7 @@ export class BotDO extends DurableObject<Env> {
       text: input.text,
       ...(input.blocks === undefined ? {} : { blocks: input.blocks }),
       ...(input.via ? { via: input.via } : {}),
+      ...(input.formRef ? { formRef: input.formRef } : {}),
       ...(input.runId ? { runId: input.runId } : {}),
       createdAt,
     };
@@ -1598,7 +1611,10 @@ export class BotDO extends DurableObject<Env> {
       text: row.text,
       ...(images.length > 0 ? { images } : {}),
       ...(row.blocks_json ? { blocks: JSON.parse(row.blocks_json) as ReplyBlock[] } : {}),
-      ...(row.via === "button" ? { via: "button" as const } : {}),
+      ...(row.via === "button" || row.via === "form" ? { via: row.via } : {}),
+      ...(row.interaction_json
+        ? { formRef: JSON.parse(row.interaction_json) as ApiFormRef }
+        : {}),
       ...(row.rich_json ? { rich: JSON.parse(row.rich_json) as unknown } : {}),
       ...(row.rich_fallback_json
         ? { richFallback: JSON.parse(row.rich_fallback_json) as { raw: string; reason?: string } }
@@ -4300,6 +4316,8 @@ export class BotDO extends DurableObject<Env> {
       };
       /** Set when the text comes from tapping a button the bot wrote. */
       button?: { label: string };
+      /** Set when the text summarises a submitted reply form. */
+      form?: { title?: string | undefined; ref: ApiFormRef };
     } = { origin: "chat" },
   ): Promise<any> {
     await this.#ensureReady();
@@ -4418,6 +4436,7 @@ export class BotDO extends DurableObject<Env> {
         role: "user",
         text,
         ...(meta.button ? { via: "button" as const } : {}),
+        ...(meta.form ? { via: "form" as const, formRef: meta.form.ref } : {}),
         runId,
       });
       this.#appendEvent("session.message", { sessionId: input.sessionId, message: userMessage });
@@ -4477,6 +4496,7 @@ export class BotDO extends DurableObject<Env> {
         const submitText = [
           text,
           meta.button ? formatButtonNote(meta.button.label) : null,
+          meta.form ? formatFormNote(meta.form.title) : null,
           configured.contextNote,
         ]
           .filter(Boolean)
@@ -5238,11 +5258,12 @@ export class BotDO extends DurableObject<Env> {
     messageId: string;
     elementId: string;
     blockId?: string;
+    option?: number;
   }): Promise<any> {
     await this.#ensureReady();
     const rejected = { accepted: false, blocked: blockedResult("invalid_request"), draft: "" };
     const spec = this.#clickedSpec(input.session.id, input.messageId, input.blockId);
-    const click = spec === undefined ? null : validateReplyClick(spec, input.elementId);
+    const click = spec === undefined ? null : validateReplyClick(spec, input.elementId, input.option);
     if (!click) return rejected;
     return this.#withSendLock(() =>
       this.#sendMessage(
@@ -5255,6 +5276,68 @@ export class BotDO extends DurableObject<Env> {
         { origin: "chat", button: { label: click.label } },
       ),
     );
+  }
+
+  /** The owner's answer to a `Form` in a stored reply. */
+  async submitForm(input: {
+    botId: string;
+    session: SessionRecord;
+    messageId: string;
+    blockId: string;
+    elementId: string;
+    submissionId: string;
+    values: unknown;
+  }): Promise<any> {
+    await this.#ensureReady();
+    const refused = (reason: string) => ({
+      accepted: false,
+      blocked: { ...blockedResult("invalid_request"), message: reason, recovery: "" },
+      draft: "",
+    });
+    const { messageId, blockId, elementId, submissionId } = input;
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(submissionId)) return refused("Invalid submission id.");
+    const form = validateFormSubmission(
+      this.#clickedSpec(input.session.id, messageId, blockId),
+      elementId,
+      input.values,
+    );
+    if (!form.ok) return refused(form.reason);
+    // The stored message's id is the idempotency key, so a resend never repeats.
+    const clientId = `form_${submissionId}`;
+    return this.#withSendLock(async () => {
+      const earlier = this.ctx.storage.sql
+        .exec<MessageRow>("SELECT * FROM bot_messages WHERE id = ?", clientId)
+        .toArray()[0];
+      if (earlier) {
+        const ref = this.#messageRow(earlier).formRef;
+        if (
+          earlier.session_id !== input.session.id ||
+          ref?.messageId !== messageId ||
+          ref.blockId !== blockId ||
+          ref.elementId !== elementId
+        ) {
+          return refused("Invalid submission id.");
+        }
+      }
+      const result = await this.#sendMessage(
+        {
+          botId: input.botId,
+          sessionId: input.session.id,
+          sessionTitle: input.session.title,
+          text: form.text,
+          clientId,
+        },
+        {
+          origin: "chat",
+          form: {
+            title: form.title,
+            ref: { messageId, blockId, elementId, submissionId, values: form.values },
+          },
+        },
+      );
+      // The form keeps its own values, so nothing goes back to the composer.
+      return result.accepted ? result : { ...result, draft: "" };
+    });
   }
 
   /** The stored card a click refers to: a block of this message, or an older single card. */

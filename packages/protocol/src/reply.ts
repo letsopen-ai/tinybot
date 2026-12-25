@@ -146,7 +146,7 @@ const MAX_PATCH_LINE_CHARS = 32_768;
 const MAX_PATCH_PATH_CHARS = 256;
 const MAX_PATCH_TOTAL_CHARS = MAX_PATCH_LINES * (MAX_PATCH_LINE_CHARS + 2);
 /** Components that act or hold a credential field: never repaired or degraded. */
-const STRICT_COMPONENTS = new Set<string>(["ActionButton", "ConnectorSecret"]);
+const STRICT_COMPONENTS = new Set<string>(["ActionButton", "ConnectorSecret", "Choices", "Form"]);
 /** A dropped prop with one of these names would be a misplaced action binding. */
 const ACTION_PROP_KEYS = new Set(["on", "action", "params"]);
 const MAX_APPENDED_BRACES = 3;
@@ -619,13 +619,31 @@ function validateReplyPayloadUnsafe(
     } else {
       if (!isPlainObject(candidate.props)) return invalid(`element ${key} props must be an object`);
       const propsResult = schemaForType.safeParse(candidate.props);
-      if (!propsResult.success) return invalid(`invalid props for ${type}`);
+      if (!propsResult.success) {
+        // A form's own rules say what to do instead, so keep that reason.
+        const rule =
+          type === "Form" ? propsResult.error.issues.find((issue) => issue.code === "custom") : null;
+        return invalid(`invalid props for ${type}${rule ? `: ${rule.message}` : ""}`);
+      }
       props = propsResult.data as Record<string, unknown>;
     }
-    if (type === "ActionButton") {
-      const label = props.label;
+    // Every label the owner can press.
+    const pressable: unknown[] =
+      type === "ActionButton"
+        ? [props.label]
+        : type === "Choices"
+          ? (props as Props<"Choices">).options.map((option) => option.label)
+          : type === "Form"
+            ? [(props as Props<"Form">).submitLabel]
+            : [];
+    for (const label of pressable) {
       if (typeof label === "string" && isReservedAuthorityLabel(label)) {
         return invalid(`reserved authority label: ${label}`);
+      }
+    }
+    if (type === "Choices") {
+      for (const option of (props as Props<"Choices">).options) {
+        allowedMessages.add(choiceMessage(option));
       }
     }
     if (!isContainer) leafCount += 1;
@@ -747,6 +765,11 @@ export function validateReplyPayload(
   } catch {
     return invalid("reply payload validation failed");
   }
+}
+
+/** What tapping one `Choices` option sends as the owner. */
+export function choiceMessage(option: { label: string; message?: string | undefined }): string {
+  return (option.message ?? option.label).trim();
 }
 
 export const INTERACTIVE_FALLBACK_TEXT = "Couldn't draw this card.";
@@ -1619,6 +1642,21 @@ function elementText(element: UIElement): string[] {
       return [`[${(raw as Props<"ActionButton">).label}]`];
     case "ConnectorSecret":
       return ["Connector setup card"];
+    case "Choices": {
+      const props = raw as Props<"Choices">;
+      return [
+        props.title ?? "",
+        ...props.options.map((option) => `- ${joined([option.label, option.description], " — ")}`),
+      ];
+    }
+    case "Form": {
+      const props = raw as Props<"Form">;
+      return [
+        props.title ?? "",
+        props.description ?? "",
+        `Form: ${props.fields.map((field) => field.label).join(", ")}`,
+      ];
+    }
     case "Stack":
     case "Grid":
     case "Divider":

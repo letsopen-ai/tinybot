@@ -1,4 +1,5 @@
 import type {
+  ApiFormRef,
   ApiApproval,
   ApiApprovalDecision,
   ApiBlocked,
@@ -150,7 +151,9 @@ export interface Message {
   richFallback?: ApiReplyFallback;
   /** Ordered prose and cards; replaces `rich` and `richFallback` on newer replies. */
   blocks?: ReplyBlock[];
-  via?: "button";
+  via?: "button" | "form";
+  /** Which reply form this message answers. */
+  formRef?: ApiFormRef;
   images?: ApiImage[];
   ticket?: boolean;
   createdAt: number;

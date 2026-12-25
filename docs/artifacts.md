@@ -4,7 +4,8 @@ A reply can carry two things the [card catalog](json-render-cards.md) cannot
 draw: a small interactive HTML/JS page, and a Mermaid diagram. Both hold
 model-written content, so both run in a sandbox with no access to the app.
 
-The system prompt does not advertise this format yet.
+The system prompt tells bots to use these only when no
+[card component](json-render-cards.md) fits.
 
 ## Format
 

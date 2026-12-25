@@ -78,7 +78,8 @@ facts, yes/no answers and short opinions stay plain text. A reply leads with one
 short sentence, has at most one primary button and never imitates a component,
 approval or secret field with text. The renderer also enforces the button rule:
 the first primary button of a reply stays primary and later ones are drawn as
-subtle (a button with no `variant` counts as primary). `node scripts/eval-reply-cards.mjs --suite
+subtle. An `ActionButton` with no `variant`, a `Form` submit button and a
+`Choices` option with `primary: true` all count. `node scripts/eval-reply-cards.mjs --suite
 ui-choice` measures this with prompts that never name a component; results are
 in `docs/validation/ui-first-eval.md`.
 
@@ -146,7 +147,7 @@ A reply with at least one fence is stored as ordered `blocks` on the message:
   `text` block (cards become plain text there, with no live buttons).
 - `message.text` holds the prose plus a plain-text projection of each card, so
   a card-only reply still has text for previews and notifications.
-- A click posts `{blockId, elementId}` and is validated against that stored
+- A click posts `{blockId, elementId}` (plus `option` for `Choices`) and is validated against that stored
   block of that message.
 - Older messages have `rich` / `richFallback` instead of `blocks`. They are
   still read as stored (no migration), and their clicks post only `elementId`.
@@ -202,6 +203,8 @@ are only named there; the bot reads their props with the `ui_help` tool.
 | `Steps {items: [{title, detail?, status?: todo\|active\|done\|error}]}` | Numbered how-to or plan with status. |
 | `Code {code, language?, title?}` | Code or command with a Copy button. |
 | `ActionButton {label, variant?: primary\|subtle}` | Sends its message as the owner's next chat message. |
+| `Choices {title?, options: [{label, description?, message?, primary?: bool}]}` | Single-tap answers; a tap sends the option's message (or label). |
+| `Form {title?, description?, submitLabel?, fields: [{name, label, kind: text\|textarea\|number\|select\|multiselect\|toggle\|slider\|date, placeholder?, required?: bool, options?: [string], min?: number, max?: number, step?: number, defaultValue?: string\|number\|bool\|[string], showWhen?: {field, equals: string\|number\|bool}}]}` | Several answers submitted at once. Never for passwords, keys or tokens. |
 | `List {items: [string]}` | Short bulleted list. |
 | `ConnectorSecret {provider: github}` | Secure token setup card for a supported provider. |
 
@@ -221,6 +224,41 @@ are only named there; the bot reads their props with the `ui_help` tool.
 | `Links {items: [{label, url, note?}]}` | Links; https: and mailto: only, the real host is shown. |
 | `KeyValue {label, value}` | One labelled value; prefer KeyValues. |
 | `Divider {}` | Separator line. |
+
+## Choices and forms
+
+`Choices`, `Form`, `ActionButton` and `ConnectorSecret` are strict: they are
+never repaired or degraded, and nothing in them works while a reply streams.
+
+`Choices` holds 1-8 options. A tap sends `message`, or the label without one; a
+differing message is always shown. The click posts `{blockId, elementId,
+option}` to the same endpoint as a button, is stored with `via: "button"`, and
+the model is told it is never approval.
+
+`Form` holds 1-16 fields of eight kinds: `text` (500 characters), `textarea`
+(4,000), `number`, `select`, `multiselect` (up to 30 options), `toggle`,
+`slider` (defaults to 0-100) and `date`. `showWhen: {field, equals}` shows a
+field only when an earlier field has that value (for `multiselect`, contains
+it). Hidden values are ignored. A required `toggle` must be on.
+
+- Names are letters, digits and `_`; `on`, `action`, `params`, `__proto__`,
+  `constructor` and `prototype` are refused.
+- A form whose field name, label or placeholder asks for a password, key, token,
+  secret or code is invalid. This is a word list, a second layer behind the
+  prompt, not a guarantee.
+- Typed text that the shared secret filter
+  (`packages/protocol/src/secret-filter.ts`) recognises is refused on submit,
+  and is neither stored nor sent to the model.
+- `POST /api/bots/:botId/sessions/:sessionId/messages/:messageId/submit` takes
+  `{blockId, elementId, values, submissionId}`. The Bot DO checks the values
+  against the stored form, then stores an ordinary user message with a readable
+  summary, `via: "form"` and `formRef: {messageId, blockId, elementId,
+  submissionId, values}`. The same `submissionId` never sends twice. Invalid
+  input is 400 and a busy bot 409; the form keeps what was typed.
+- An answered form shows the summary and **Edit**; editing sends a new message.
+
+A bot can also reply with a small interactive page or a diagram: see
+[Sandboxed artifacts](artifacts.md).
 
 All display components are presentational and hold only local state, which
 resets on reload: `Table` search and sort, `Tabs`, `Accordion`, `Checklist`

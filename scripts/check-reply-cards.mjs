@@ -54,6 +54,9 @@ const FIXTURES = [
   "checklist_links",
   "grid_nested",
   "multi_primary",
+  "choices_card",
+  "form_card",
+  "form_answered",
 ];
 /** Local interactions applied before the snapshot, so their states are checked too. */
 const INTERACTIONS = {
@@ -180,6 +183,7 @@ async function main() {
             disabledButtons: buttons.filter((button) => button.disabled).length,
             buttons: buttons.length,
             primaryButtons: document.querySelectorAll('.replyActionPrimary').length,
+            fields: document.querySelectorAll('.replyForm input, .replyForm select, .replyForm textarea').length,
             nestedCards: document.querySelectorAll('.replyCard .replyCard').length,
             charts: document.querySelectorAll('.replyChartPlot svg, .replyDonut svg').length,
             tables: document.querySelectorAll('.replyContent table').length,
@@ -223,6 +227,11 @@ async function main() {
         );
         assert(!snapshot.horizontalOverflow, `${fixture} ${scheme}: horizontal overflow`);
         assert(snapshot.bubbleWithinViewport, `${fixture} ${scheme}: bubble exceeds viewport`);
+        assert(fixture !== "form_card" || snapshot.fields >= 11, `${key}: expected every field kind`);
+        assert(
+          fixture !== "form_answered" || (snapshot.fields === 0 && snapshot.text.includes("Answered")),
+          `${key}: expected the answered state`,
+        );
         assert(snapshot.primaryButtons <= 1, `${key}: more than one primary button`);
         assert(snapshot.nestedCards === 0, `${key}: a card is nested inside a card`);
         assert(fixture !== "charts" || snapshot.charts === 3, `${key}: expected three charts and one table`);
@@ -232,7 +241,10 @@ async function main() {
         if (SCREENSHOTS_DIR) {
           const file = path.join(SCREENSHOTS_DIR, `${key}.png`);
           // Grow the viewport so a tall reply is captured whole.
-          const full = await page.evaluate("document.documentElement.scrollHeight");
+          // The app shell scrolls inside itself, so measure the bubble too.
+          const full = await page.evaluate(
+            "Math.ceil(Math.max(document.documentElement.scrollHeight, document.querySelector('.bubble').getBoundingClientRect().bottom + 24))",
+          );
           const height = Math.max(viewport.height, full);
           await page.setViewport(viewport.width, height, viewport.mobile);
           await page.screenshot(file);
