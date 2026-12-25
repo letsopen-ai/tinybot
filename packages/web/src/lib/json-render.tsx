@@ -1,4 +1,4 @@
-import { createContext, useContext } from "react";
+import { createContext, useContext, type ReactNode } from "react";
 import { defineCatalog, type Spec } from "@json-render/core";
 import { defineRegistry, schema, type ComponentRenderProps } from "@json-render/react";
 import {
@@ -16,6 +16,29 @@ import {
 import { Button } from "@/components/ui/button";
 import { SecretSetupCard } from "@/components/SecretSetupCard";
 import { cn } from "@/lib/utils";
+import { ReplyChart } from "@/components/reply-ui/chart";
+import {
+  ReplyKeyValues,
+  ReplyMetrics,
+  ReplyProgress,
+  ReplyTable,
+} from "@/components/reply-ui/data";
+import {
+  ReplyAccordion,
+  ReplyChecklist,
+  ReplyLinks,
+  ReplySteps,
+  ReplyTabs,
+  ReplyTimeline,
+} from "@/components/reply-ui/panels";
+import {
+  ReplyCallout,
+  ReplyCode,
+  ReplyDiff,
+  ReplyHeading,
+  ReplyQuote,
+  type ReplyProps,
+} from "@/components/reply-ui/text";
 
 /**
  * Restricted presentational catalog for Vercel json-render reply blocks.
@@ -59,18 +82,34 @@ function ReplySecretSetup({ provider }: { provider: "github" }) {
   return context?.live ? <ReplyPending /> : <SecretSetupCard provider={provider} />;
 }
 
+/** A card inside a card is drawn flat, so borders never double up. */
+const InsideCardContext = createContext(false);
+
+function ReplyCard({ title, children }: { title?: string | undefined; children?: ReactNode }) {
+  const nested = useContext(InsideCardContext);
+  return (
+    <div className={nested ? "replyCardFlat" : "replyCard"}>
+      {title ? <div className="replyCardTitle">{title}</div> : null}
+      <InsideCardContext.Provider value={true}>
+        <div className="replyStack">{children}</div>
+      </InsideCardContext.Provider>
+    </div>
+  );
+}
+
+function ReplyLinksElement(props: ReplyProps<"Links">) {
+  const context = useContext(ReplyActionContext);
+  return <ReplyLinks {...props} live={context?.live === true} />;
+}
+
 const { registry: baseReplyRegistry } = defineRegistry(tinybotsReplyCatalog, {
   components: {
-    Card: ({ props, children }) => (
-      <div className="replyCard">
-        {props.title ? <div className="replyCardTitle">{props.title}</div> : null}
-        <div className="replyStack">{children}</div>
-      </div>
-    ),
+    Card: ({ props, children }) => <ReplyCard title={props.title}>{children}</ReplyCard>,
     Stack: ({ props, children }) => (
       <div
         className={cn(
           "replyStack",
+          props.direction === "horizontal" && "replyStackRow",
           props.gap === "sm" && "gap-1.5",
           props.gap === "lg" && "gap-4",
         )}
@@ -83,7 +122,37 @@ const { registry: baseReplyRegistry } = defineRegistry(tinybotsReplyCatalog, {
         {props.text}
       </p>
     ),
-    Badge: ({ props }) => <span className="replyBadge">{props.label}</span>,
+    Grid: ({ props, children }) => (
+      <div className={`replyGrid replyGrid${props.columns ?? 2} replyWide`}>{children}</div>
+    ),
+    Section: ({ props, children }) => (
+      <section className="replySection">
+        {props.title ? <h4>{props.title}</h4> : null}
+        {props.subtitle ? <p>{props.subtitle}</p> : null}
+        <div className="replyStack">{children}</div>
+      </section>
+    ),
+    Heading: ({ props }) => <ReplyHeading {...props} />,
+    Callout: ({ props }) => <ReplyCallout {...props} />,
+    Code: ({ props }) => <ReplyCode {...props} />,
+    Diff: ({ props }) => <ReplyDiff {...props} />,
+    Quote: ({ props }) => <ReplyQuote {...props} />,
+    Tabs: ({ props }) => <ReplyTabs {...props} />,
+    Accordion: ({ props }) => <ReplyAccordion {...props} />,
+    KeyValues: ({ props }) => <ReplyKeyValues {...props} />,
+    Table: ({ props }) => <ReplyTable {...props} />,
+    Metrics: ({ props }) => <ReplyMetrics {...props} />,
+    Chart: ({ props }) => <ReplyChart {...props} />,
+    Progress: ({ props }) => <ReplyProgress {...props} />,
+    Steps: ({ props }) => <ReplySteps {...props} />,
+    Timeline: ({ props }) => <ReplyTimeline {...props} />,
+    Checklist: ({ props }) => <ReplyChecklist {...props} />,
+    Links: ({ props }) => <ReplyLinksElement {...props} />,
+    Badge: ({ props }) => (
+      <span className={cn("replyBadge", props.tone && `replyBadgeTone replyTone-${props.tone}`)}>
+        {props.label}
+      </span>
+    ),
     KeyValue: ({ props }) => (
       <div className="replyKeyValue">
         <span>{props.label}</span>

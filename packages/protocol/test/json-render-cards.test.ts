@@ -301,7 +301,7 @@ describe("parser edge cases and fallback", () => {
       ],
       [
         "invalid props",
-        '{"op":"add","path":"/root","value":"root"}\n{"op":"add","path":"/elements/root","value":{"type":"Text","props":{"text":1},"children":[]}}',
+        '{"op":"add","path":"/root","value":"root"}\n{"op":"add","path":"/elements/root","value":{"type":"Text","props":{"text":{}},"children":[]}}',
       ],
       [
         "orphan under leaf root",
@@ -691,16 +691,14 @@ describe("strict patch format, limits, roots and leaves", () => {
     expect(huge.errors.join(" ")).toContain("spec patch text too large");
   });
 
-  it("allows only Card or Stack as root and rejects leaf children with fallback", () => {
+  it("allows any component as root and rejects leaf children with fallback", () => {
     const rootCases = [
       ['{"op":"add","path":"/root","value":"text"}', '{"op":"add","path":"/elements/text","value":{"type":"Text","props":{"text":"Root"},"children":[]}}'],
       ['{"op":"add","path":"/root","value":"badge"}', '{"op":"add","path":"/elements/badge","value":{"type":"Badge","props":{"label":"Root"},"children":[]}}'],
-      ['{"op":"add","path":"/root","value":"div"}', '{"op":"add","path":"/elements/div","value":{"type":"Divider","props":{},"children":[]}}'],
     ] as const;
     for (const [rootLine, elementLine] of rootCases) {
       const parsed = parseReplyText(`Before.\n\`\`\`spec\n${rootLine}\n${elementLine}\n\`\`\`\nAfter.`);
-      expect(parsed.valid).toBe(false);
-      expect(parsed.errors.join(" ")).toContain("root must be a Card or Stack");
+      expect(parsed.valid).toBe(true);
     }
     const leafChild = [
       '{"op":"add","path":"/root","value":"card"}',

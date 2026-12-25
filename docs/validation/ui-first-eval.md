@@ -67,3 +67,30 @@ TINYBOTS_EVAL_GATEWAY_BASE_URL=http://127.0.0.1:3425/v1 \
 TINYBOTS_EVAL_GATEWAY_MODEL=auto/deepseek-v4.1-flash \
 node scripts/eval-reply-cards.mjs --suite ui-choice --models gateway
 ```
+
+## Phase 2a: display catalog and schema-generated prompt — 2026-12-25
+
+Same two suites on the Phase 2a prompt, DeepSeek V4.1 Flash and GLM-5.3 through
+the local OpenAI-compatible route, one sample per cell. The eval now offers the
+`ui_help` tool, as the bot does. ChatGPT/Codex and the AI Gateway were not run.
+
+| Model | `ui-choice` (structured as UI / conversational plain / passed) | `cards` |
+| --- | --- | --- |
+| DeepSeek | 14/14 drew UI (13 passed) / 10/10 / 23/24 | 12/14 |
+| GLM | 14/14 drew UI (14 passed) / 10/10 / 24/24 | 11/14 |
+
+- The one `ui-choice` failure is a malformed patch line (DeepSeek, Chinese
+  `recommendation`).
+- All five `cards` failures are "missing KeyValue": the case asks for `KeyValue`
+  rows by name and the model drew one `KeyValues` (or another data element),
+  which the prompt prefers. The cards rendered.
+- Models did pick the new components unprompted: `Table`, `Callout`, `Steps`,
+  `Metrics`, `Chart`, `Progress` and `Timeline` all appear in `ui-choice`.
+
+A first run, before two prompt changes, scored 22/24 and 8/14 (DeepSeek) and
+19/24 and 8/14 (GLM). It showed models omitting `variant` (which means primary;
+up to 14 primary buttons in one reply), GLM putting an element object at
+`/root`, and replies that were only a tool call because the eval offered no
+`ui_help`. The renderer now allows one primary button per reply regardless.
+
+Static UI guide size (o200k tokens): 1,394 before, 1,269 after.

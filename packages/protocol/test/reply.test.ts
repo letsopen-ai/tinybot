@@ -313,8 +313,8 @@ describe("lenient reply tree repair", () => {
     expect(validateReplyPayload(payload).ok).toBe(false);
     const repaired = validateReplyPayload(payload, { repair: true });
     expect(repaired.ok).toBe(false);
-    if (!repaired.ok) expect(repaired.reason).toContain("root must be a Card or Stack");
-    // Leaf roots are not valid containers; the orphan must never be attached.
+    // A leaf root has nowhere to put it; the orphan must never be attached.
+    if (!repaired.ok) expect(repaired.reason).toContain("not reachable");
   });
 
   it("rejects children on leaf components even under a valid Card root", () => {

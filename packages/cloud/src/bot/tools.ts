@@ -8,8 +8,8 @@ import {
   type ToolPark,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
-import { bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import type { ApiImage, Origin } from "@tinybots/protocol";
+import { arr, bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { uiHelpText, type ApiImage, type Origin } from "@tinybots/protocol";
 import type { MemoryKind, MemoryScope } from "../hub/store";
 import type {
   CachedRunImage,
@@ -163,6 +163,7 @@ export type BotToolName =
   | "memory_forget"
   | "soul_propose"
   | "show_image"
+  | "ui_help"
   | RoutineToolName;
 
 export const MEMORY_TOOL_NAMES: readonly BotToolName[] = ["memory_save", "memory_forget"];
@@ -465,6 +466,43 @@ const memoryForgetTool = (deps: ToolDeps): ToolRegistration =>
         runId: deps.currentRun(api.conversationId)?.id ?? null,
         callId: api.callId,
         toolName: "memory_forget",
+        status: "error",
+        output: "cancelled",
+      });
+    },
+  });
+
+/** Deferred half of the reply catalog. Pure lookup: it reads no bot data. */
+const uiHelpTool = (deps: ToolDeps): ToolRegistration =>
+  defineTool({
+    name: "ui_help",
+    description:
+      "Get the exact props and a tiny example for reply card components that the reply rules only name. Pass their names, e.g. [\"Tabs\",\"Links\"].",
+    replay: "safe",
+    parameters: obj({
+      names: arr(str()),
+    }),
+    execute: async (args, api): Promise<ToolExecutionResult> => {
+      const run = deps.currentRun(api.conversationId);
+      if (run) {
+        const ceiling = await ceilingBlock(deps, run, "ui_help", api.callId);
+        if (ceiling) return ceiling;
+      }
+      const text = uiHelpText(args.names.slice(0, 40));
+      deps.recordToolCall({
+        runId: run?.id ?? null,
+        callId: api.callId,
+        toolName: "ui_help",
+        status: "finished",
+        output: text.slice(0, 2000),
+      });
+      return { output: [{ type: "text", text }] };
+    },
+    cancel: async (_args, api) => {
+      deps.recordToolCall({
+        runId: deps.currentRun(api.conversationId)?.id ?? null,
+        callId: api.callId,
+        toolName: "ui_help",
         status: "error",
         output: "cancelled",
       });
@@ -814,6 +852,7 @@ export function createToolRegistry(deps: ToolDeps): BotToolRegistry {
     memory_forget: memoryForgetTool(deps),
     soul_propose: soulProposeTool(deps),
     show_image: showImageTool(deps),
+    ui_help: uiHelpTool(deps),
     ...createRoutineTools(deps),
   } as const;
   return {

@@ -218,7 +218,10 @@ async function loadRuntime() {
     machines: [],
     botName: "tinybots",
   });
-  return { server, evaluateReplyPipeline: pipeline.evaluateReplyPipeline, systemPrompt };
+  const { uiHelpText } = await server.ssrLoadModule(
+    `/@fs${path.join(ROOT, "packages", "protocol", "src", "index.ts")}`,
+  );
+  return { server, evaluateReplyPipeline: pipeline.evaluateReplyPipeline, systemPrompt, uiHelpText };
 }
 
 function providerLabel(id) {
@@ -238,40 +241,68 @@ function responseText(content) {
   return "";
 }
 
-async function callChatCompletions({ baseUrl, apiKey, model, systemPrompt, userPrompt }) {
+/** The one bot tool a reply may need while being written. */
+const UI_HELP_TOOL = {
+  type: "function",
+  function: {
+    name: "ui_help",
+    description:
+      "Get the exact props and a tiny example for reply card components that the reply rules only name.",
+    parameters: {
+      type: "object",
+      properties: { names: { type: "array", items: { type: "string" } } },
+      required: ["names"],
+    },
+  },
+};
+const MAX_TOOL_ROUNDS = 3;
+
+async function callChatCompletions({ baseUrl, apiKey, model, systemPrompt, userPrompt, uiHelpText }) {
   const url = `${baseUrl.replace(/\/+$/, "")}/chat/completions`;
   const headers = { "content-type": "application/json" };
   if (apiKey) headers.authorization = `Bearer ${apiKey}`;
-  const response = await fetch(url, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      model,
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userPrompt },
-      ],
-    }),
-    signal: AbortSignal.timeout(120_000),
-  });
-  const text = await response.text();
-  let parsed;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    parsed = undefined;
+  const messages = [
+    { role: "system", content: systemPrompt },
+    { role: "user", content: userPrompt },
+  ];
+  let prose = "";
+  for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
+    const response = await fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ model, messages, tools: [UI_HELP_TOOL] }),
+      signal: AbortSignal.timeout(120_000),
+    });
+    const text = await response.text();
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = undefined;
+    }
+    if (!response.ok) {
+      const detail =
+        parsed?.error?.message ??
+        parsed?.error?.code ??
+        (text || "").replace(/\s+/g, " ").slice(0, 300);
+      throw new Error(`HTTP ${response.status}: ${detail}`);
+    }
+    const message = parsed?.choices?.[0]?.message;
+    prose = `${prose}\n${responseText(message?.content)}`.trim();
+    if (!message?.tool_calls?.length) break;
+    messages.push(message);
+    for (const toolCall of message.tool_calls) {
+      let names = [];
+      try {
+        names = JSON.parse(toolCall.function.arguments).names ?? [];
+      } catch {
+        // An unreadable call gets the component list back.
+      }
+      messages.push({ role: "tool", tool_call_id: toolCall.id, content: uiHelpText(names) });
+    }
   }
-  if (!response.ok) {
-    const detail =
-      parsed?.error?.message ??
-      parsed?.error?.code ??
-      (text || "").replace(/\s+/g, " ").slice(0, 300);
-    throw new Error(`HTTP ${response.status}: ${detail}`);
-  }
-  const content = parsed?.choices?.[0]?.message?.content;
-  const reply = responseText(content).trim();
-  if (!reply) throw new Error("empty model reply");
-  return reply;
+  if (!prose) throw new Error("empty model reply");
+  return prose;
 }
 
 async function callWorkersAi({ accountId, apiToken, model, systemPrompt, userPrompt }) {
@@ -392,7 +423,7 @@ function runCodexExec({ model, systemPrompt, userPrompt }) {
   });
 }
 
-function providerCaller(id, systemPrompt) {
+function providerCaller(id, systemPrompt, uiHelpText) {
   if (id === "chatgpt") {
     const baseUrl = process.env.TINYBOTS_EVAL_CHATGPT_BASE_URL?.trim();
     const model = process.env.TINYBOTS_EVAL_CHATGPT_MODEL?.trim() || CHATGPT_DEFAULT_MODEL;
@@ -404,6 +435,7 @@ function providerCaller(id, systemPrompt) {
           model,
           systemPrompt,
           userPrompt,
+          uiHelpText,
         });
     }
     return (userPrompt) => runCodexExec({ model, systemPrompt, userPrompt });
@@ -419,6 +451,7 @@ function providerCaller(id, systemPrompt) {
           model,
           systemPrompt,
           userPrompt,
+          uiHelpText,
         });
     }
     const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
@@ -499,7 +532,7 @@ async function main() {
     for (const modelId of MODELS) {
       let call;
       try {
-        call = providerCaller(modelId, runtime.systemPrompt);
+        call = providerCaller(modelId, runtime.systemPrompt, runtime.uiHelpText);
       } catch (error) {
         report.models[modelId] = {
           label: providerLabel(modelId),

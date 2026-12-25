@@ -122,6 +122,20 @@ describe("Bot DO Pi loop", () => {
     expect(calls.map((call) => call.status)).toEqual(["started", "finished"]);
   });
 
+  it("serves deferred component props through ui_help", async () => {
+    const s = await setup("ui-help");
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "ui_help", args: { names: ["Tabs", "Links"] }, id: "call_help_1" },
+      { kind: "text", text: "Got it." },
+    ]);
+    expect((await send(s, "Show me tabs")).accepted).toBe(true);
+    await waitUntil(async () =>
+      (await events(s)).some((event) => event.type === "run.finished" && event.status === "done"),
+    );
+    const calls = await s.stub.getToolCalls(s.botId);
+    expect(calls.map((call) => [call.tool_name, call.status])).toEqual([["ui_help", "finished"]]);
+  });
+
   it("isolates two sessions of one bot", async () => {
     const s = await setup("isolation");
     const second = await s.hub.createSession({ id: "sess_isolation_2", botId: s.botId, title: "Other" });

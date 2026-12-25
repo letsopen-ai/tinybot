@@ -12,8 +12,9 @@ import {
  * prefix now records which tools are eager and which are deferred, so older
  * snapshots rebuild once at a deliberate cache boundary.
  * Bumped to 5 for the UI-first reply rules, so existing chats get them.
+ * Bumped to 6 for the display component catalog and the `ui_help` tool.
  */
-export const CONVERSATION_PREFIX_VERSION = 5;
+export const CONVERSATION_PREFIX_VERSION = 6;
 
 /**
  * Persisted immutable prefix for one Hub session/conversation. Built on the

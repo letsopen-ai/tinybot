@@ -2,7 +2,7 @@ import { Component, type ReactNode, useMemo, useState } from "react";
 import { JSONUIProvider, Renderer } from "@json-render/react";
 import { INTERACTIVE_FALLBACK_TEXT, type ReplyBlock } from "@tinybots/protocol";
 import { ArtifactViewer, type ArtifactHost } from "@/components/ArtifactViewer";
-import type { Spec } from "@json-render/core";
+import type { Spec, UIElement } from "@json-render/core";
 import { Markdown } from "@/components/Markdown";
 import {
   REPLY_ACTION,
@@ -97,6 +97,40 @@ function ReplyFallback({
   );
 }
 
+function isPrimaryButton(element: UIElement | undefined): boolean {
+  return element?.type === "ActionButton" && element.props?.variant !== "subtle";
+}
+
+/** Primary button ids in the order they are drawn. */
+function primaryButtons(spec: Spec): string[] {
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const visit = (id: string): void => {
+    const element = spec.elements?.[id];
+    if (!element || seen.has(id)) return;
+    seen.add(id);
+    if (isPrimaryButton(element)) found.push(id);
+    if (Array.isArray(element.children)) element.children.forEach(visit);
+  };
+  visit(spec.root);
+  return found;
+}
+
+/**
+ * One primary button per reply, however many the model asked for: the rest are
+ * drawn as subtle. Labels, messages and element ids are untouched.
+ */
+function demoteExtraPrimaries(spec: Spec, allowPrimary: boolean): Spec {
+  const extra = primaryButtons(spec).slice(allowPrimary ? 1 : 0);
+  if (extra.length === 0) return spec;
+  const elements = { ...spec.elements };
+  for (const id of extra) {
+    const element = elements[id]!;
+    elements[id] = { ...element, props: { ...element.props, variant: "subtle" } };
+  }
+  return { ...spec, elements };
+}
+
 /**
  * Renders a bot reply using the restricted json-render catalog when the
  * payload is valid after safe structural repair; malformed or disallowed
@@ -109,7 +143,10 @@ export function ReplyContent({
   onReplyAction,
   onReplyClick,
   live,
+  allowPrimary = true,
 }: ReplyContentProps & {
+  /** False when an earlier card of the same reply already has the primary button. */
+  allowPrimary?: boolean;
   /** A card still being written: already checked element by element, and inert. */
   live?: boolean;
 }) {
@@ -130,6 +167,7 @@ export function ReplyContent({
   );
 
   if (!validation || !validation.ok) return fallbackNode;
+  const spec = demoteExtraPrimaries(validation.spec, allowPrimary);
 
   const handlers = {
     [REPLY_ACTION]: (params: Record<string, unknown>) => {
@@ -141,7 +179,7 @@ export function ReplyContent({
   };
 
   const elementIds = new Map<object, string>();
-  for (const [id, element] of Object.entries(validation.spec.elements)) {
+  for (const [id, element] of Object.entries(spec.elements)) {
     elementIds.set(element, id);
   }
   const pressElement = (element: unknown) => {
@@ -150,13 +188,13 @@ export function ReplyContent({
     if (!elementId) {
       const candidate = element as { props?: unknown };
       const propsKey = JSON.stringify(candidate.props ?? null);
-      elementId = Object.entries(validation.spec.elements).find(
+      elementId = Object.entries(spec.elements).find(
         ([, stored]) =>
           stored.type === "ActionButton" && JSON.stringify(stored.props ?? null) === propsKey,
       )?.[0];
     }
     if (!elementId) return;
-    const stored = validation.spec.elements[elementId];
+    const stored = spec.elements[elementId];
     const rawBinding = stored?.on?.press;
     const binding = Array.isArray(rawBinding) ? rawBinding[0] : rawBinding;
     if (!binding || binding.action !== REPLY_ACTION) return;
@@ -187,7 +225,7 @@ export function ReplyContent({
         <div className="replyContent">
           <JSONUIProvider registry={tinybotsReplyRegistry} handlers={handlers}>
             <Renderer
-              spec={validation.spec}
+              spec={spec}
               registry={tinybotsReplyRegistry}
               loading={live === true}
             />
@@ -231,6 +269,9 @@ export function ReplyBlocks({
   /** Live path: receives the stored block and element ids. */
   onReplyClick?: (blockId: string, elementId: string, message: string) => void;
 }) {
+  const primaryBlock = blocks
+    .filter(isBlock)
+    .find((block) => block.type === "ui" && primaryButtons(block.spec).length > 0)?.id;
   return (
     <div className="replyBlocks">
       {blocks.filter(isBlock).map((block) => {
@@ -245,6 +286,7 @@ export function ReplyBlocks({
         return (
           <ReplyContent
             key={block.id}
+            allowPrimary={block.id === primaryBlock}
             {...(live ? { live } : {})}
             prose=""
             {...(block.type === "ui"

@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "./styles/tokens.css";
+@import "./styles/reply-ui.css";
 
 @font-face {
   font-family: "Plus Jakarta Sans";

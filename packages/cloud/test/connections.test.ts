@@ -14,7 +14,15 @@ import {
 import { decryptSecret, encryptSecret } from "../src/models/crypto";
 import { providerFailureText } from "../src/models/provider-errors";
 import { buildSystemPrompt } from "../src/bot/system-prompt";
-import { parseReplyText, REPLY_ACTION, RESERVED_AUTHORITY_LABELS, validateReplyPayload } from "@tinybots/protocol";
+import {
+  REPLY_COMPONENT_INFO,
+  REPLY_COMPONENT_NAMES,
+  componentSignature,
+  parseReplyText,
+  REPLY_ACTION,
+  RESERVED_AUTHORITY_LABELS,
+  validateReplyPayload,
+} from "@tinybots/protocol";
 import { hubStub } from "./helpers";
 
 const NOW = 1_800_000_000_000;
@@ -1628,20 +1636,19 @@ describe("model connections", () => {
     expect(prompt).toContain("Interactive cards are ON in this chat");
     expect(prompt).toContain("Never say the renderer might be off");
     expect(prompt).toContain("whose opening line is exactly ```spec");
-    expect(prompt).toContain('Card: {"title"?: string}');
-    expect(prompt).toContain('Stack: {"gap"?: "sm" | "md" | "lg"}');
-    expect(prompt).toContain('Text: {"text": string}');
-    expect(prompt).toContain('Badge: {"label": string}');
-    expect(prompt).toContain('KeyValue: {"label": string, "value": string}');
-    expect(prompt).toContain('List: {"items": string[]}');
-    expect(prompt).toContain('Divider: {}');
-    expect(prompt).toContain('ActionButton: {"label": string');
-    expect(prompt).toContain('ConnectorSecret: {"provider": "github"}');
+    // Signatures are generated from the validator's own schemas.
+    for (const name of REPLY_COMPONENT_NAMES) {
+      if (name === "ConnectorSecret") continue;
+      const core = REPLY_COMPONENT_INFO[name].tier === "core";
+      expect(prompt.includes(componentSignature(name)), name).toBe(core);
+      expect(prompt).toContain(name);
+    }
+    expect(prompt).toContain("call the ui_help tool for their props first: Section, Tabs");
     expect(prompt).toContain("never use ``` or ```json");
-    expect(prompt).toContain("The root must be a Card or Stack");
-    expect(prompt).toContain("Only Card and Stack may have child ids");
+    expect(prompt).toContain("it may name any component");
+    expect(prompt).toContain("Only Card, Stack, Grid, Section have child ids");
     expect(prompt).toContain("never use replace, remove, move, copy, test or unknown ops");
-    expect(prompt).toContain("never use reserved authority labels:");
+    expect(prompt).toContain("Never use reserved authority labels:");
     for (const label of RESERVED_AUTHORITY_LABELS) {
       expect(prompt).toContain(label);
     }
@@ -1649,16 +1656,19 @@ describe("model connections", () => {
     expect(RESERVED_AUTHORITY_LABELS.has("watch")).toBe(true);
     // UI first: the worked example answers in one sentence, then draws it.
     expect(example.text).toContain("Take the train");
-    expect(example.spec?.elements.train?.type).toBe("KeyValue");
+    expect(example.spec?.elements.table?.type).toBe("Table");
+    // The static UI guide stays small (about four characters per token).
+    const guide = prompt.slice(prompt.indexOf("Interactive cards are ON"));
+    expect(guide.length).toBeLessThanOrEqual(6_000);
     expect(
       Object.values(example.spec?.elements ?? {}).filter(
         (element) => (element.props as { variant?: string }).variant === "primary",
       ),
     ).toHaveLength(1);
-    expect(prompt).toContain("UI first. Show, don't tell");
-    expect(prompt).toContain("Plain text, with no spec block, is for greetings");
-    expect(prompt).toContain("up to 6");
-    expect(prompt).toContain("Never imitate a component, an approval or a secret field");
+    expect(prompt).toContain("UI first: when an answer has structure");
+    expect(prompt).toContain("short opinions stay plain text");
+    expect(prompt).toContain("Up to 6 blocks");
+    expect(prompt).toContain("Never imitate a component, approval or secret field");
     expect(prompt).not.toContain("at most one fenced spec block");
   });
 
