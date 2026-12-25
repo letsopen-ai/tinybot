@@ -1,5 +1,10 @@
 import { createRoot } from "react-dom/client";
-import { parseReplyText } from "@tinybots/protocol";
+import {
+  extractStreamingSpec,
+  parseReplyText,
+  parseStreamingReply,
+  stripSpecFences,
+} from "@tinybots/protocol";
 import {
   CARD_FIXTURES,
   REPLY_SCENARIOS,
@@ -7,6 +12,7 @@ import {
   renderCardReply,
 } from "../../protocol/test/fixtures/cards";
 import { ReplyBlocks } from "@/components/ReplyContent";
+import { SpecPreview } from "@/components/SpecPreview";
 import { AppStoreContext } from "@/lib/AppContext";
 import { applyAppearance } from "@/lib/appearance";
 import { createAppStore } from "@/lib/store";
@@ -26,12 +32,50 @@ if (requestedScheme === "light" || requestedScheme === "dark") {
 applyAppearance();
 const cardId = params.get("card") ?? CARD_FIXTURES[0]!.id;
 const store = createAppStore();
+/** A reply caught mid-stream: buttons drawn, one listed row not arrived yet. */
+function streamingReply(): string {
+  const add = (id: string, value: object) =>
+    JSON.stringify({ op: "add", path: `/elements/${id}`, value });
+  const row = (label: string, value: string) => ({
+    type: "KeyValue",
+    props: { label, value },
+    children: [],
+  });
+  const button = (label: string, variant: "primary" | "subtle", message: string) => ({
+    type: "ActionButton",
+    props: { label, variant },
+    children: [],
+    on: { press: { action: "REPLY_ACTION", params: { message } } },
+  });
+  return [
+    "Take the train: it is about as fast and far less hassle.",
+    "",
+    "```spec",
+    '{"op":"add","path":"/root","value":"card"}',
+    add("card", {
+      type: "Card",
+      props: { title: "Train vs flight" },
+      children: ["train", "flight", "book", "more", "note"],
+    }),
+    add("train", row("Train", "4 h 30 min")),
+    add("flight", row("Flight", "4 h with airport")),
+    add("book", button("Find train times", "primary", "Find train times")),
+    add("more", button("Compare prices", "subtle", "Compare the ticket prices for both")),
+    "",
+  ].join("\n");
+}
+
+const streaming = cardId === "streaming_card" ? streamingReply() : null;
+const streamSpec = streaming ? extractStreamingSpec(streaming) : null;
 const scenario = REPLY_SCENARIOS[cardId];
-const parsed = parseReplyText(
-  scenario
-    ? scenario()
-    : renderCardReply(cardFixture(cardId).spec, { prose: "Here is your card." }),
-);
+const blocks =
+  streaming && streamSpec
+    ? parseStreamingReply(stripSpecFences(streaming, { holdPartialFence: true }), streamSpec)
+    : parseReplyText(
+        scenario
+          ? scenario()
+          : renderCardReply(cardFixture(cardId).spec, { prose: "Here is your card." }),
+      ).blocks;
 
 declare global {
   interface Window {
@@ -56,7 +100,8 @@ function App() {
             className="bubble"
             style={{ maxWidth: "520px", margin: "0 auto", whiteSpace: "normal" }}
           >
-            <ReplyBlocks blocks={parsed.blocks} />
+            <ReplyBlocks blocks={blocks} {...(streamSpec ? { live: true } : {})} />
+            {streamSpec ? <SpecPreview {...streamSpec} /> : null}
           </div>
         </main>
       </div>
