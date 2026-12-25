@@ -1263,10 +1263,53 @@ async function main() {
       botsAfterProposal[0]?.soul === PROPOSED_SOUL_TEXT,
       "confirming the soul proposal should update the bot soul",
     );
+    // Artifacts through the real Worker, cookie, storage and static assets.
+    modelServer.queue([
+      {
+        kind: "text",
+        text: [
+          "Here is a page and a diagram.",
+          "```artifact Rehearsal page",
+          "<p>hi</p><script>tinybots.suggestMessage('origin ' + self.origin)</script>",
+          "```",
+          "```mermaid Rehearsal diagram",
+          "flowchart TD\n  A[One] --> B[Two] --> C[Three] --> D[Four] --> E[Five]",
+          "```",
+        ].join("\n"),
+      },
+    ]);
+    await sendMessage("Show me an artifact.");
+    await page.waitFor("document.querySelectorAll('.artifactViewer').length === 2", {
+      label: "artifact viewers",
+    });
+    assert(
+      !(await page.evaluate("!!document.querySelector('[data-kind=html] iframe')")),
+      "an HTML artifact must wait for Run",
+    );
+    const userMessages = await page.evaluate("document.querySelectorAll('.entry.mine').length");
+    await page.clickByText("Run", { exact: true });
+    await page.waitFor("document.getElementById('message').value === 'origin null'", {
+      label: "suggestion from the sandboxed page",
+    });
+    assert(
+      (await page.evaluate("document.querySelectorAll('.entry.mine').length")) === userMessages,
+      "an artifact suggestion must never be sent",
+    );
+    await page.waitFor(
+      "(document.querySelector('[data-kind=mermaid] iframe')?.getBoundingClientRect().height ?? 0) > 300",
+      { label: "drawn diagram" },
+    );
+    await shot("02e-artifacts", { dark: true });
+    await page.clickByAria("Stop Rehearsal page");
+    assert(
+      !(await page.evaluate("!!document.querySelector('[data-kind=html] iframe')")),
+      "Stop must remove the running artifact",
+    );
+    await page.fill("#message", "");
     record(
       "2",
       "pass",
-      "custom connection accepted, reply streamed, bot soul used in the prompt, bot and shared memories saved and labelled separately, and a bot soul proposal required owner confirmation before it applied",
+      "custom connection accepted, reply streamed, artifacts ran sandboxed after Run without sending, bot soul used in the prompt, bot and shared memories saved and labelled separately, and a bot soul proposal required owner confirmation before it applied",
     );
 
     // ---- Step 3: pairing code in web app, pair node, see computer online ----

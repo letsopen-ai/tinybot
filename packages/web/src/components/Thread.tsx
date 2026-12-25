@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { parseStreamingReply, type ReplyBlock } from "@tinybots/protocol";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
@@ -12,6 +12,7 @@ import {
   type MemoryReceipt,
   type Message,
 } from "@/lib/api";
+import { createDraftSuggester } from "@/lib/artifact-bridge";
 import { getActiveBot, getActiveSession, getPinnedMachine, memoryById } from "@/lib/store";
 import { ActivityPanel } from "./ActivityPanel";
 import { Markdown } from "./Markdown";
@@ -94,6 +95,7 @@ function FlightTicket() {
 function MessageEntry({
   message,
   botId,
+  botName,
   isLast,
   sessionId,
   onReplyAction,
@@ -103,6 +105,7 @@ function MessageEntry({
 }: {
   message: Message;
   botId: string;
+  botName: string;
   isLast: boolean;
   sessionId: string;
   onReplyAction: (message: string) => void;
@@ -117,6 +120,7 @@ function MessageEntry({
     | undefined;
 }) {
   const store = useAppStore();
+  const [suggestDraft] = useState(createDraftSuggester);
   const mine = message.role === "user";
   const imageOnly =
     !mine &&
@@ -145,6 +149,16 @@ function MessageEntry({
               <ReplyBlocks
                 blocks={streaming?.blocks ?? message.blocks ?? []}
                 {...(streaming ? { live: true } : {})}
+                artifactHost={{
+                  botId,
+                  botName,
+                  onSuggest: (text) => {
+                    const session = store
+                      .getState()
+                      .sessions.find((candidate) => candidate.id === sessionId);
+                    if (session) store.setDraft(sessionId, suggestDraft(session.draft, text));
+                  },
+                }}
                 onReplyAction={onReplyAction}
                 {...(onReplyClick
                   ? {
@@ -459,6 +473,7 @@ export function Thread() {
                 key={replyKeys.get(message.id) ?? message.id}
                 message={message}
                 botId={bot.id}
+                botName={bot.name}
                 isLast={index === lastMessageIndex}
                 sessionId={session.id}
                 onReplyAction={(text) => store.sendMessage(text, session.id)}
@@ -490,6 +505,7 @@ export function Thread() {
               ...(session.liveImages?.length ? { images: session.liveImages } : {}),
             }}
             botId={bot.id}
+            botName={bot.name}
             isLast={false}
             sessionId={session.id}
             onReplyAction={ignoreReplyAction}

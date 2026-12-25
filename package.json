@@ -30,6 +30,7 @@
     "test:scripts": "node --test scripts/test/*.test.mjs",
     "cua-followup": "node scripts/cua-driver-followup.mjs",
     "rehearse": "node scripts/rehearse.mjs",
+    "test:artifacts": "node scripts/check-artifacts.mjs",
     "test:cards": "node scripts/check-reply-cards.mjs",
     "eval:cards": "node scripts/eval-reply-cards.mjs"
   },

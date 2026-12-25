@@ -8,6 +8,7 @@ import type {
   SessionRecord,
 } from "../hub/store";
 import { toApiRoutine } from "../routines/api";
+import type { StoredArtifact } from "../bot/stored-artifacts";
 import { ZipWriter } from "./zip";
 
 export function safeFileName(raw: string, fallback = "untitled"): string {
@@ -31,6 +32,7 @@ interface BotExportMessageRpc {
     offset: number,
     limit: number,
   ): Promise<ApiMessage[]>;
+  getArtifact(botId: string, artifactId: string): Promise<StoredArtifact | null>;
 }
 
 interface ExportContext {
@@ -225,6 +227,7 @@ export function createExportResponse(
           "Contents:",
           "- bots.json: bot settings (no connection secrets or keys)",
           "- chats/<bot>/<chat>.md and .json: chat transcripts",
+          "- chats/<bot>/<chat>-artifacts/: source of interactive pages and diagrams, as text",
           "- memories.json: saved memories",
           "- connectors.json: connector names, addresses and tool counts (no secrets or tokens)",
           "- routines.json: routines and schedules",
@@ -374,6 +377,19 @@ export function createExportResponse(
             2,
           );
           await zip.addFile(jsonName, json);
+          for (const block of messages.flatMap((message) => message.blocks ?? [])) {
+            if (block.type !== "artifact") continue;
+            const artifact = await botStub.getArtifact(session.botId, block.artifactId);
+            if (!artifact) continue;
+            // Saved as text: opened as a web page, it would run outside the sandbox.
+            const name = reservePath(
+              ctx,
+              `${mdName.slice(0, -3)}-artifacts/`,
+              safeFileName(artifact.title, "artifact"),
+              artifact.kind === "html" ? ".html.txt" : ".mmd.txt",
+            );
+            await zip.addFile(name, artifact.content);
+          }
         },
         Math.min(100, 25),
       );

@@ -1,0 +1,8 @@
+%% title: How a request is handled
+flowchart TD
+  A[Message from you] --> B{Needs a computer?}
+  B -- No --> C[Answer in chat]
+  B -- Yes --> D[Ask the paired computer]
+  D --> E{Approved?}
+  E -- Yes --> F[Run it and reply]
+  E -- No --> C

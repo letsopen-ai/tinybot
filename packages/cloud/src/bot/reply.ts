@@ -3,6 +3,7 @@ import {
   parseReplyText,
   replyBlocksToText,
   validateReplyPayload,
+  type ReplyArtifact,
   type ReplyBlock,
 } from "@tinybots/protocol";
 
@@ -11,8 +12,10 @@ export interface ValidatedReply {
   text: string;
   /** Prose only, as the live stream shows it. */
   prose: string;
-  /** Present when the reply had at least one ```spec fence. */
+  /** Present when the reply had at least one card or artifact fence. */
   blocks?: ReplyBlock[];
+  /** Content of the artifact blocks, stored in its own table. */
+  artifacts: ReplyArtifact[];
   errors: string[];
 }
 
@@ -21,14 +24,17 @@ export interface ValidatedReply {
  * A fence that fails stays a "broken" block beside the parts that worked.
  */
 export function validateReply(reply: string | readonly string[]): ValidatedReply {
-  const parsed = parseReplyText(reply);
+  const parsed = parseReplyText(reply, {
+    newArtifactId: () => `artifact_${crypto.randomUUID()}`,
+  });
   if (parsed.fenceCount === 0) {
-    return { text: parsed.text, prose: parsed.text, errors: parsed.errors };
+    return { text: parsed.text, prose: parsed.text, artifacts: [], errors: parsed.errors };
   }
   return {
     text: replyBlocksToText(parsed.blocks) || INTERACTIVE_FALLBACK_TEXT,
     prose: parsed.text,
     blocks: parsed.blocks,
+    artifacts: parsed.artifacts,
     errors: parsed.errors,
   };
 }
