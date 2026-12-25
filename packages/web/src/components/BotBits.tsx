@@ -13,10 +13,6 @@ import { cn } from "@/lib/utils";
 import { BotActor } from "./BotActor";
 import { Icon } from "./Icon";
 
-export function computerGlyph(machine: Machine): "laptop" | "screen" {
-  return machine.os === "macOS" ? "laptop" : "screen";
-}
-
 export function Stamp({ bot }: { bot: Bot; size?: number }) {
   const style = { "--bot-accent": getBotTheme(bot.theme).hex } as CSSProperties;
   return (

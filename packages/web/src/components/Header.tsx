@@ -3,6 +3,7 @@ import { botHasNoComputer } from "@/lib/api";
 import { getActiveRunComputer } from "@/lib/selectors";
 import { getActiveBot, getActiveSession, getPinnedMachine } from "@/lib/store";
 import { sessionsAwaitingApproval } from "@/lib/approvals";
+import { ChromeIcon } from "./Art";
 import { Icon } from "./Icon";
 import { ActiveComputerBadge, Stamp } from "./BotBits";
 import { MachinePicker } from "./MachinePicker";
@@ -45,6 +46,15 @@ export function Header() {
         {activeComputer && !activeMatchesPin ? (
           <ActiveComputerBadge computer={activeComputer} />
         ) : null}
+        <button
+          type="button"
+          className="pill headerDeck"
+          aria-label={`${bot.name}’s Deck`}
+          onClick={() => store.openDeck(bot.id)}
+        >
+          <ChromeIcon name="deck" size={28} />
+          <span>{bot.name}’s Deck</span>
+        </button>
         <MachinePicker activeComputer={activeMatchesPin ? activeComputer : null} />
       </div>
     </header>

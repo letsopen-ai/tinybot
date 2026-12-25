@@ -322,9 +322,7 @@ export type Screen =
   | { name: "session" }
   | { name: "devices" }
   | { name: "routineEdit"; botId: string; routineId?: string }
-  | { name: "usage" }
-  /** Mobile bot home: status, inbox, computer choice and chats. */
-  | { name: "deck" };
+  | { name: "usage" };
 
 export interface PairingMachineSummary {
   id: string;
@@ -388,6 +386,10 @@ export interface AppState {
   aiGateway?: { available: boolean; notice?: string; defaultGatewayId?: string };
   activeBotId: string;
   openSessionByBot: Record<string, string>;
+  /** The main view shows the active bot's Deck instead of a chat. */
+  deckOpen?: boolean;
+  /** Unsent text in each Deck's composer. */
+  deckDrafts?: Record<string, string>;
   modalStack: Screen[];
   modalNotice: string;
   toast: string | null;

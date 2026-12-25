@@ -18,6 +18,8 @@ import { sessionsAwaitingApproval } from "./approvals";
 export type DeckLearnedItem = ApiLearnedItem & { forgotten?: boolean };
 
 export type DeckList = "work" | "inbox" | "learned";
+/** Everything a Deck loads. Scheduled rows live in `AppState.routines`. */
+export type DeckSection = DeckList | "scheduled";
 
 /** What this device has loaded for one bot's Deck. */
 export interface DeckData {
@@ -28,7 +30,9 @@ export interface DeckData {
   workSeqByRun: Record<string, number>;
   inbox: ApiInboxItem[];
   learned: DeckLearnedItem[];
-  loaded: Record<DeckList, boolean>;
+  loaded: Record<DeckSection, boolean>;
+  /** The last read failed. What was loaded before is kept. */
+  failed: Record<DeckSection, boolean>;
   cursor: Record<DeckList, string | null>;
 }
 
@@ -39,7 +43,8 @@ export function emptyDeck(): DeckData {
     workSeqByRun: {},
     inbox: [],
     learned: [],
-    loaded: { work: false, inbox: false, learned: false },
+    loaded: { work: false, inbox: false, learned: false, scheduled: false },
+    failed: { work: false, inbox: false, learned: false, scheduled: false },
     cursor: { work: null, inbox: null, learned: null },
   };
 }
@@ -182,9 +187,25 @@ export function putRoutine(draft: AppState, routine: ApiRoutine): void {
   draft.routines = list;
 }
 
+export function setDeckRead(draft: AppState, botId: string, section: DeckSection, ok: boolean): void {
+  const deck = deckFor(draft, botId);
+  deck.failed[section] = !ok;
+  if (ok) deck.loaded[section] = true;
+}
+
 // ---------------------------------------------------------------------------
 // Selectors
 // ---------------------------------------------------------------------------
+
+export interface DeckReadState {
+  loaded: boolean;
+  failed: boolean;
+}
+
+export function selectDeckRead(state: AppState, botId: string, section: DeckSection): DeckReadState {
+  const deck = state.decks?.[botId];
+  return { loaded: deck?.loaded[section] ?? false, failed: deck?.failed[section] ?? false };
+}
 
 function sessionTitle(state: AppState, sessionId: string | null, fallback: string | null) {
   // Renames reach the chat list first.

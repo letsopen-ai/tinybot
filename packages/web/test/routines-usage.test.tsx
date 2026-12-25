@@ -295,7 +295,6 @@ describe("live routines screen", () => {
     const { user, store } = renderLive(server);
     await waitReady();
 
-    await user.click(screen.getByRole("button", { name: "Show all sessions for Sunny" }));
     const routineSessionButton = screen.getByRole("button", {
       name: "Open Morning brief with Sunny",
     });

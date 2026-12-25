@@ -346,18 +346,14 @@ describe("Milestone 1 PR 2 real bot pages", () => {
 });
 
 describe("Milestone 1 bot card header", () => {
-  it("keeps the bot name and avatar static while sessions stay the chat rows", async () => {
+  it("opens the Deck from the bot name, with no settings or menu on the card", async () => {
     const { store, user } = setup();
     const card = screen.getByRole("region", { name: "Sunny" });
-    const name = within(card).getByText("Sunny");
-    expect(name.closest("button")).toBeNull();
     expect(within(card).queryByRole("button", { name: /settings|menu/i })).toBeNull();
+    expect(within(card).getAllByRole("button", { name: /^Open / }).length).toBeGreaterThan(0);
 
-    const sessions = within(card).getAllByRole("button", { name: /^Open / });
-    expect(sessions.length).toBeGreaterThan(0);
-
-    await user.click(name);
-    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.click(within(card).getByText("Sunny"));
+    expect(store.getState().deckOpen).toBe(true);
     expect(store.getState().modalStack).toEqual([]);
   });
 });

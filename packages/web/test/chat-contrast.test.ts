@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { BOT_THEMES, darkSurfaceAccent, onAccentForTheme } from "../src/lib/theme";
+import { BOT_THEMES, darkSurfaceAccent, deckAccent, onAccentForTheme } from "../src/lib/theme";
 
 function relativeLuminance(hex: string): number {
   const channels = [1, 3, 5].map((offset) => {
@@ -337,14 +337,6 @@ describe("Pure Graphite dark surfaces and fixed contrast rules", () => {
     }
   });
 
-  it("keeps selected bot run badges readable in dark mode", () => {
-    const selector = ':where([data-scheme="dark"]) .botCard.selected .botRunStatus';
-    const fg = resolveHex(prop(selector, "color"), darkPalette);
-    const bg = resolveHex(prop(selector, "background"), darkPalette);
-    expect(contrastRatio(fg, bg)).toBeGreaterThanOrEqual(4.5);
-    expect(prop(':where([data-scheme="dark"]) .botCard.selected .botRunStatus.working', "background")).toBe("var(--paper)");
-  });
-
   it("scopes legacy nav, active and hover inversion rules away from the rails", () => {
     expect(indexCss).not.toMatch(/^nav button\s*\{/m);
     expect(indexCss).not.toMatch(/^\.active\s*,/m);
@@ -393,24 +385,102 @@ describe("Pure Graphite dark surfaces and fixed contrast rules", () => {
     expect(media).toContain("grid-template-columns: repeat(2, minmax(0, 1fr));");
   });
 
-  it("uses on-accent ink for selected active-computer icons and wider model lists", () => {
-    const selector = '.selected .computerIcon[data-use]:not([data-use=""])';
-    const block = blockOf(selector);
-    expect(block).toContain("var(--on-accent, var(--ink))");
-    expect(styleProps(block)["color"]).toBe("var(--on-accent, var(--ink))");
-    expect(styleProps(block)["box-shadow"]).toBe("0 0 0 2px var(--on-accent, var(--ink))");
-    expect(prop('.selected .computerIcon[data-use]:not([data-use=""])::after', "background")).toBe(
-      "var(--on-accent, var(--ink))",
-    );
+  it("keeps model lists wide", () => {
     expect(prop(".providerModelList", "max-height")).toBe("360px");
   });
 
-  it("softens dark mobile Deck/Bots outlines and buttons", () => {
+  it("softens dark mobile Bots outlines and buttons", () => {
     expect(prop(':where([data-scheme="dark"]) .mSharedRow', "box-shadow")).not.toContain("var(--ink)");
     expect(prop(':where([data-scheme="dark"]) .mSharedRow', "box-shadow")).toContain("var(--mint-surface-ink)");
-    expect(prop(':where([data-scheme="dark"]) .deckCard', "box-shadow")).toContain("var(--line)");
-    expect(prop(':where([data-scheme="dark"]) .deckBtn', "background")).toBe("var(--accent)");
-    expect(prop(':where([data-scheme="dark"]) .deckOption.is-on', "background")).toBe("var(--paper)");
     expect(prop(':where([data-scheme="dark"]) .switch', "background")).toBe("var(--line)");
+  });
+});
+
+describe("Deck contrast", () => {
+  const deckCss = readFileSync(resolve(import.meta.dirname, "../src/styles/deck.css"), "utf8");
+  const block = (selector: string): string => {
+    const start = deckCss.indexOf(`${selector} {`);
+    if (start < 0) throw new Error(`Missing ${selector}`);
+    return deckCss.slice(start, deckCss.indexOf("}", start));
+  };
+  const base = declarations(/:root\s*\{([^}]*--secondary:[^}]*)\}/.exec(indexCss)?.[1] ?? "");
+  const light = { ...base, ...lightPalette, ...declarations(block(".dk")) };
+  const dark = { ...base, ...darkPalette, ...declarations(block(':root[data-scheme="dark"] .dk')) };
+  const error = {
+    light: styleProps(block(".dkRow small.dkError")).color!,
+    dark: styleProps(block(':root[data-scheme="dark"] .dkRow small.dkError')).color!,
+  };
+
+  for (const [scheme, map] of [["light", light], ["dark", dark]] as const) {
+    it(`keeps every text colour at 4.5:1 or more in ${scheme}`, () => {
+      const pairs = [
+        ["--ink", "--paper"],
+        ["--ink", "--frost"],
+        ["--ink", "--dk-sunk"],
+        ["--paper", "--ink"],
+        ["--secondary", "--paper"],
+        ["--secondary", "--frost"],
+        ["--secondary", "--dk-sunk"],
+        ["--dk-ok", "--frost"],
+        ["--dk-ok", "--dk-sunk"],
+      ] as const;
+      for (const [text, surface] of pairs) {
+        const ratio = contrastRatio(
+          resolveHex(`var(${text})`, map),
+          resolveHex(`var(${surface})`, map),
+        );
+        expect(ratio, `${text} on ${surface}`).toBeGreaterThanOrEqual(4.5);
+      }
+      for (const surface of ["--paper", "--frost"]) {
+        expect(
+          contrastRatio(error[scheme], resolveHex(`var(${surface})`, map)),
+          `error on ${surface}`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+      for (const theme of BOT_THEMES) {
+        const { fill, on } = deckAccent(theme.id, scheme);
+        expect(contrastRatio(on, fill), `status on ${theme.id}`).toBeGreaterThanOrEqual(4.5);
+      }
+    });
+  }
+
+  it("has a rule for every Deck class, so no control can be invisible", () => {
+    const used = new Set<string>();
+    for (const file of ["Deck", "DeckInbox", "DeckWork", "DeckComputers", "DeckLearned", "DeckScheduled", "parts"]) {
+      const source = readFileSync(
+        resolve(import.meta.dirname, `../src/components/deck/${file}.tsx`),
+        "utf8",
+      );
+      for (const match of source.matchAll(/["\s](dk[A-Z][A-Za-z]*)(?=["\s])/g)) used.add(match[1]!);
+    }
+    expect([...used].filter((name) => !new RegExp(`\\.${name}\\b`).test(deckCss))).toEqual([]);
+  });
+
+  it("shows the waiting count and the stage of a black bot readably", () => {
+    for (const theme of BOT_THEMES) {
+      const on = onAccentForTheme(theme.id);
+      expect(contrastRatio(theme.hex, on), theme.id).toBeGreaterThanOrEqual(4.5);
+    }
+    const role = styleProps(
+      block(':root[data-scheme="dark"] .dk[data-bot-theme="obsidian"] .dkStageText p'),
+    ).color!;
+    expect(contrastRatio(role, resolveHex("var(--obsidian-backing)", dark))).toBeGreaterThanOrEqual(4.5);
+  });
+});
+
+describe("Deck pictures", () => {
+  it("has every section icon in both tones, and the three computers", () => {
+    const file = (name: string) =>
+      readFileSync(resolve(import.meta.dirname, `../public/assets/${name}.webp`));
+    for (const icon of ["deck", "inbox", "work", "computers", "learned", "routines", "chat"]) {
+      for (const tone of ["light", "dark"]) {
+        const bytes = file(`icons/chrome-${tone}/${icon}`);
+        expect(bytes.subarray(8, 12).toString("latin1"), icon).toBe("WEBP");
+        expect(bytes.length, icon).toBeLessThan(40_000);
+      }
+    }
+    for (const art of ["laptop", "desktop", "tower"]) {
+      expect(file(`computers/${art}`).length, art).toBeLessThan(60_000);
+    }
   });
 });

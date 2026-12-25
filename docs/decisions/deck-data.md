@@ -1,6 +1,6 @@
 # Deck data
 
-The Deck is one bot's home page: Work, Inbox, Learned and Scheduled. This is the data behind it. The page itself comes later.
+The Deck is one bot's home page: Work, Inbox, Learned and Scheduled. This is the data behind it. The page is in `packages/web/src/components/deck`.
 
 ## Where each list lives
 

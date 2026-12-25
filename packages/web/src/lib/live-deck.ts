@@ -11,13 +11,15 @@ import {
   putLearnedMemory,
   putSoul,
   putWork,
+  setDeckRead,
 } from "./deck";
 import { LiveApiError, type LiveTransport } from "./live";
 
 const LISTS: readonly DeckList[] = ["work", "inbox", "learned"];
-const REPEAT_IN_CHAT =
-  "I can't find exactly what was sent any more, so I left it. Tell me in the chat what to do.";
 const RETRY_ANSWER_MS = [500, 1500];
+
+/** `repeatInChat`: nothing was tried again, because the exact call is gone. */
+export type UnknownAnswer = { ok: true; repeatInChat: boolean } | { ok: false; message: string };
 
 export type InboxCallDetails =
   | { ok: true; arguments: Record<string, unknown> }
@@ -91,9 +93,15 @@ export function createLiveDeck(deps: LiveDeckDeps) {
     reads.set(key, current);
     try {
       await read(botId, list, more);
+      if (getState().decks?.[botId]?.failed[list]) {
+        setState((draft) => setDeckRead(draft, botId, list, true));
+      }
     } catch (error) {
       // The list keeps what it has; `loaded` stays false when it never loaded.
       if (deps.handleAuthError(error)) current.again = false;
+      else if (!deps.isDestroyed() && getState().bots.some((bot) => bot.id === botId)) {
+        setState((draft) => setDeckRead(draft, botId, list, false));
+      }
     } finally {
       reads.delete(key);
     }
@@ -102,7 +110,7 @@ export function createLiveDeck(deps: LiveDeckDeps) {
 
   function reload(lists: readonly DeckList[]): void {
     for (const [botId, deck] of Object.entries(getState().decks ?? {})) {
-      for (const list of lists) if (deck.loaded[list]) void load(botId, list);
+      for (const list of lists) if (deck.loaded[list] || deck.failed[list]) void load(botId, list);
     }
   }
 
@@ -214,7 +222,7 @@ export function createLiveDeck(deps: LiveDeckDeps) {
       botId: string,
       itemId: string,
       decision: ApiUnknownDecision,
-    ): Promise<string | null> {
+    ): Promise<UnknownAnswer> {
       for (let attempt = 0; ; attempt += 1) {
         try {
           const { pending, repeatInChat } = await transport.resolveInboxItem(botId, itemId, decision);
@@ -222,11 +230,10 @@ export function createLiveDeck(deps: LiveDeckDeps) {
             const deck = deckFor(draft, botId);
             deck.inbox = deck.inbox.filter((item) => item.id !== itemId);
             setCount(draft, botId, pending);
-            if (repeatInChat) draft.toast = REPEAT_IN_CHAT;
           });
-          return null;
+          return { ok: true, repeatInChat: repeatInChat === true };
         } catch (error) {
-          if (deps.handleAuthError(error)) return "Signed out.";
+          if (deps.handleAuthError(error)) return { ok: false, message: "Signed out." };
           const wait = RETRY_ANSWER_MS[attempt];
           // The answer is saved once; repeating it only makes sure the bot hears it.
           if (error instanceof LiveApiError && error.code === "bot_unreachable" && wait) {
@@ -234,7 +241,10 @@ export function createLiveDeck(deps: LiveDeckDeps) {
             continue;
           }
           void load(botId, "inbox");
-          return error instanceof Error ? error.message : "Could not save that answer.";
+          return {
+            ok: false,
+            message: error instanceof Error ? error.message : "Could not save that answer.",
+          };
         }
       }
     },

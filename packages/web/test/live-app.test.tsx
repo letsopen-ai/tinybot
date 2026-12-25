@@ -132,7 +132,6 @@ describe("live app: sign-in, onboarding and chat", () => {
     await first.user.click(screen.getByRole("button", { name: "Create bot" }));
 
     await screen.findByRole("log", { name: "New chat with Sunny" });
-    expect(screen.getByText("No computers yet")).toBeTruthy();
     const input = screen.getByLabelText("Message") as HTMLInputElement;
     await first.user.type(input, "Hello from the browser");
     await first.user.click(screen.getByRole("button", { name: "Send message" }));
@@ -818,7 +817,6 @@ describe("live app: memory, model, devices and computers", () => {
     );
 
     const botCard = screen.getByRole("region", { name: "Sunny" });
-    await user.click(within(botCard).getByRole("button", { name: "Show all sessions for Sunny" }));
     await user.click(within(botCard).getByRole("button", { name: /Open Second chat with Sunny/ }));
 
     // Chat B is idle and usable while chat A is running.

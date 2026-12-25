@@ -1,0 +1,714 @@
+/* The Deck: one bot's home. Solid colours only. `--accent` and `--on-accent`
+ * are set on `.dk` to the bot's own fill and text. */
+.dk {
+  --dk-sunk: #e9edf0;
+  --dk-ok: #007a29;
+  --dk-screen: #dfe5ea;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+:root[data-scheme="dark"] .dk {
+  --dk-sunk: #2b2c31;
+  --dk-ok: var(--tinybots-green-bright);
+  --dk-screen: #5b626b;
+}
+.dk [tabindex="-1"]:focus,
+.dk h1:focus-visible {
+  outline: none;
+}
+.dk :is(h2, h3):focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: 3px;
+  border-radius: 8px;
+}
+.dkScroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  padding: 0 38px 28px;
+}
+
+/* Stage */
+.dkStage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 206px;
+  margin-top: 62px;
+  border-radius: 28px;
+  background: var(--frost);
+}
+.dkStageText {
+  flex: 1;
+  min-width: 0;
+  padding: 18px 470px 0 30px;
+}
+.dkStageText h1 {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 54px;
+  font-weight: 800;
+  line-height: 1.25;
+  letter-spacing: -2.4px;
+}
+.dkStageText p {
+  margin-top: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--secondary);
+  font-size: 17px;
+  font-weight: 650;
+}
+.dkFloor {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 62px;
+  padding: 0 460px 0 30px;
+  border-radius: 0 0 28px 28px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 16px;
+  font-weight: 750;
+  letter-spacing: -0.3px;
+  line-height: 1.3;
+}
+.dkFloor span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+.dk .dkFloor .workingDot {
+  background: currentColor;
+}
+.dkActor {
+  position: absolute;
+  right: 196px;
+  bottom: 4px;
+  width: 260px;
+  height: 260px;
+  pointer-events: none;
+}
+.dkActor .botActorHost {
+  width: 100%;
+  height: 100%;
+}
+.dkGear {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 210px;
+  height: 40px;
+  padding: 0 14px 0 9px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: 20px;
+  background: var(--paper);
+  font-size: 14px;
+  font-weight: 750;
+}
+/* Black fur needs a lighter stage on the dark page, and no disc behind it. */
+:root[data-scheme="dark"] .dk[data-bot-theme="obsidian"] .dkStage {
+  background: var(--obsidian-backing);
+}
+:root[data-scheme="dark"] .dk[data-bot-theme="obsidian"] .dkStageText p {
+  color: #dddde4;
+}
+:root[data-scheme="dark"] .dk .dkActor .botActor[data-bot]::before {
+  content: none;
+}
+
+/* Sections */
+.dkGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.42fr) minmax(0, 1fr);
+  gap: 34px 38px;
+  align-items: start;
+  margin-top: 30px;
+}
+.dkSection {
+  min-width: 0;
+}
+.dkComputers {
+  grid-column: 1 / -1;
+}
+.dkHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 2px 12px;
+}
+.dkHead h2 {
+  font-size: 20px;
+  font-weight: 750;
+  letter-spacing: -0.7px;
+  line-height: 1.2;
+}
+.dkHead small {
+  font-size: 14px;
+  font-weight: 600;
+}
+.dkHead .dkText {
+  margin-left: auto;
+}
+.dkText {
+  min-height: 40px;
+  padding: 0 10px;
+  border-radius: 20px;
+  font-size: 14px;
+  font-weight: 750;
+}
+.dkRows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dkRows + .dkRows {
+  margin-top: 8px;
+}
+.dkRows.isPlain {
+  gap: 0;
+}
+.dkRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 58px;
+  padding: 9px 10px 9px 16px;
+  border-radius: 16px;
+  background: var(--frost);
+  text-align: left;
+  letter-spacing: normal;
+}
+.isPlain .dkRow {
+  min-height: 52px;
+  padding: 7px 4px;
+  background: none;
+}
+.dkRow b {
+  display: block;
+  font-size: 15px;
+  letter-spacing: -0.25px;
+  line-height: 1.35;
+}
+.dkRow small {
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+.dkOpen {
+  text-align: left;
+}
+.dkClamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+.dkWhen {
+  flex: none;
+}
+.dkWhen,
+.dkNum {
+  font-variant-numeric: tabular-nums;
+}
+.dk .workingDot {
+  background: var(--dk-ok);
+}
+.dk .workingDot.isStill {
+  animation: none;
+}
+.dkRow .workingDot.isStill {
+  background: var(--secondary);
+}
+.dkTick {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  color: var(--dk-ok);
+}
+.dkTick.isOff {
+  color: var(--secondary);
+}
+.dkDone b {
+  color: var(--secondary);
+}
+.isGone b {
+  color: var(--secondary);
+}
+.dkIcon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+}
+.dkRow .pill {
+  flex: none;
+  background: var(--dk-sunk);
+  color: var(--ink);
+}
+.dkSwitch {
+  display: grid;
+  place-items: center;
+  flex: none;
+  min-width: 44px;
+  height: 44px;
+  border-radius: 22px;
+}
+.dkSwitch:disabled {
+  opacity: 0.5;
+}
+.dkTag {
+  display: inline-block;
+  margin-right: 7px;
+  padding: 0 8px;
+  border-radius: 9px;
+  background: var(--dk-sunk);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 20px;
+}
+.dkEmpty {
+  padding: 2px 2px 0;
+  color: var(--secondary);
+  font-size: 15px;
+  font-weight: 550;
+}
+.dkEmpty + .pill {
+  display: inline-flex;
+  margin-top: 12px;
+}
+.dkProblem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 6px;
+  padding-left: 2px;
+  color: var(--secondary);
+  font-size: 15px;
+  font-weight: 550;
+}
+.dkProblem .dkText {
+  color: var(--ink);
+}
+.dkError,
+.dkRow small.dkError {
+  color: #a5301c;
+  font-size: 13.5px;
+  font-weight: 650;
+}
+:root[data-scheme="dark"] .dkError,
+:root[data-scheme="dark"] .dkRow small.dkError {
+  color: #ffb4a4;
+}
+.dkMore {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  height: 40px;
+  border-radius: 14px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.dkFlip {
+  transform: rotate(180deg);
+}
+
+/* Inbox card */
+.dkAsk {
+  padding: 18px 18px 16px;
+  border-radius: 22px;
+  background: var(--frost);
+  animation: dkPop 0.24s cubic-bezier(0.2, 0.85, 0.25, 1);
+}
+@keyframes dkPop {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+.dkAsk h3 {
+  font-size: 20px;
+  font-weight: 750;
+  letter-spacing: -0.7px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.dkWhy {
+  margin-top: 4px;
+  color: var(--secondary);
+  font-size: 14.5px;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.dkFacts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px 16px;
+  margin: 14px 0 0;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: var(--paper);
+}
+.dkFacts .isWide {
+  grid-column: 1 / -1;
+}
+.dkFacts dt {
+  color: var(--secondary);
+  font-size: 13px;
+  font-weight: 550;
+}
+.dkFacts dd {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 750;
+  overflow-wrap: anywhere;
+}
+.dkArgs {
+  max-height: 240px;
+  margin: 14px 0 0;
+  padding: 13px 16px;
+  overflow: auto;
+  border-radius: 16px;
+  background: var(--paper);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.dkSent {
+  margin-top: 6px;
+}
+.dkSent > .dkText {
+  margin-left: -10px;
+}
+.dkSent > div > :is(.dkFacts, .dkArgs) {
+  margin-top: 4px;
+}
+.dkAsk .approvalActions {
+  align-items: center;
+  margin-top: 16px;
+}
+.dkAsk .pill:not(.primary) {
+  background: var(--dk-sunk);
+  color: var(--ink);
+}
+.dkAsk .dkError {
+  margin-top: 10px;
+}
+
+/* Computers */
+.dkTiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+  gap: 10px;
+}
+.dkTile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  padding: 18px 8px 15px;
+  border-radius: 22px;
+  background: var(--frost);
+  color: var(--ink);
+  text-align: center;
+  cursor: pointer;
+}
+.dkTile[data-hovered] {
+  background: var(--dk-sunk);
+}
+.dkTile[data-selected] {
+  box-shadow: inset 0 0 0 3px var(--ink);
+}
+.dkTile[data-focus-visible] {
+  outline: 3px solid var(--ink);
+  outline-offset: 3px;
+}
+.dkTile[data-disabled] {
+  cursor: default;
+}
+.dkTile b {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  max-width: 100%;
+  margin-top: 12px;
+  overflow: hidden;
+  font-size: 14.5px;
+  letter-spacing: -0.3px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.dkStat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  color: var(--secondary);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+.dkStat.isOn {
+  color: var(--dk-ok);
+}
+.dkStat:not(.isOn) .workingDot {
+  background: var(--secondary);
+}
+.dkPick {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: none;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--ink);
+  color: var(--paper);
+}
+.dkTile[data-selected] .dkPick {
+  display: grid;
+}
+.dkPair,
+.dkPc {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 116px;
+  height: 85px;
+}
+.dkPair .dkPc {
+  position: absolute;
+  width: 84px;
+  height: 62px;
+}
+.dkPair .dkPc:first-child {
+  top: 0;
+  left: -4px;
+}
+.dkPair .dkPc:last-child {
+  right: -6px;
+  bottom: 0;
+}
+.dkPc[data-art] > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.dkPc.isOff {
+  opacity: 0.5;
+}
+.dkScreen {
+  position: absolute;
+  top: 8%;
+  left: 12.5%;
+  display: flex;
+  width: 72%;
+  height: 66%;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--dk-screen);
+}
+.dkPc[data-art="desktop"] .dkScreen {
+  left: 10.5%;
+  width: 68%;
+  height: 62%;
+}
+.dkPc[data-art="tower"] .dkScreen {
+  left: 5.5%;
+  width: 64%;
+  height: 62%;
+}
+.dkPc.isOff .dkScreen {
+  background: #050506;
+}
+.dkScreen > span {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+.dkScreen img {
+  position: absolute;
+  top: -10%;
+  left: 50%;
+  width: auto;
+  max-width: none;
+  height: 195%;
+  transform: translateX(-50%);
+}
+
+/* Composer */
+main .dkFooter {
+  padding: 12px 38px 20px;
+  border-top: 0;
+}
+.dkFooter .dkError {
+  padding: 0 12px 8px;
+}
+.dk #composer:focus-within {
+  box-shadow: 0 0 0 2.5px var(--ink);
+}
+.dk #message::placeholder {
+  color: var(--secondary);
+}
+.dk .send {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+/* Between the phone and a wide window the stage needs its room back. */
+@media (max-width: 1180px) {
+  .dkScroll {
+    padding: 0 24px 24px;
+  }
+  main .dkFooter {
+    padding: 12px 24px 18px;
+  }
+  .dkStageText,
+  .dkFloor {
+    padding-right: 270px;
+  }
+  .dkStageText h1 {
+    font-size: 44px;
+  }
+  .dkActor {
+    right: 8px;
+    width: 230px;
+    height: 230px;
+  }
+  .dkGear {
+    top: -50px;
+    right: 0;
+    background: var(--frost);
+  }
+  .dkGrid {
+    gap: 30px 24px;
+  }
+}
+@media (max-width: 1020px) {
+  .dkGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.dkBar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 11px;
+  height: 64px;
+  padding: 0 14px;
+}
+.dkBar b {
+  font-size: 20px;
+  letter-spacing: -0.6px;
+}
+.dkBar .round {
+  width: 44px;
+  height: 44px;
+}
+@media (max-width: 800px) {
+  .dkScroll {
+    padding: 0 16px 20px;
+  }
+  main .dkFooter {
+    padding: 10px 14px max(14px, env(safe-area-inset-bottom));
+  }
+  .dkStage {
+    height: 196px;
+    margin-top: 14px;
+    border-radius: 26px;
+  }
+  .dkStageText {
+    padding: 18px 170px 0 20px;
+  }
+  .dkStageText h1 {
+    font-size: 40px;
+    letter-spacing: -1.7px;
+  }
+  .dkStageText h1[data-long] {
+    font-size: 31px;
+    letter-spacing: -1.3px;
+  }
+  .dkStageText p {
+    font-size: 15px;
+  }
+  .dkFloor {
+    padding: 0 166px 0 20px;
+    border-radius: 0 0 26px 26px;
+    font-size: 14.5px;
+    line-height: 1.25;
+  }
+  .dkActor {
+    right: -8px;
+    bottom: 10px;
+    width: 200px;
+    height: 200px;
+  }
+  .dkGrid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 30px;
+    margin-top: 26px;
+  }
+  .dkTiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .dkTile:first-child {
+    grid-column: 1 / -1;
+  }
+  .dkFacts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .dkIcon {
+    width: 44px;
+    height: 44px;
+  }
+  .dkRow {
+    min-height: 62px;
+  }
+  .dkMore,
+  .dkText {
+    min-height: 44px;
+  }
+  .dkAsk .approvalActions .pill {
+    height: 46px;
+  }
+  .dkAsk .approvalActions .dkText {
+    flex: 0 0 100%;
+    margin-bottom: -6px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dkAsk {
+    animation: none;
+  }
+}

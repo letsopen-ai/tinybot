@@ -4,7 +4,7 @@
  *
  * The chrome set is alpha-transparent WebP in two tones. Set 1–3 cover the app
  * sections; Set 4 adds theme, model, chat and plus for settings rows, chat
- * cards and add buttons. Only use these icons from 24px up, where the liquid
+ * cards and add buttons, and Set 5 the Deck and its sections. Only use these icons from 24px up, where the liquid
  * chrome detail reads; every smaller inline glyph (chevrons, close, check,
  * send, pause/stop/play, more) stays a crisp monochrome SVG.
  */
@@ -28,7 +28,11 @@ export type ChromeIconName =
   | "model"
   | "chat"
   | "plus"
-  | "bots";
+  | "bots"
+  | "deck"
+  | "inbox"
+  | "work"
+  | "learned";
 
 export function ChromeIcon({
   name,
@@ -91,38 +95,5 @@ export function Pose({
       loading="lazy"
       decoding="async"
     />
-  );
-}
-
-/** The Deck liquid-chrome icon; follows the appearance setting unless a tone is pinned. */
-export function DeckIcon({
-  size = 34,
-  className,
-  tone,
-}: {
-  size?: number;
-  className?: string;
-  tone?: "light" | "dark";
-}) {
-  const scheme = useResolvedScheme();
-  const selectedTone = tone ?? scheme;
-  const src = `/assets/icons/deck${selectedTone === "dark" ? "-dark" : ""}.webp`;
-  const image = (
-    <img
-      className={cn("chromeIcon", className)}
-      src={src}
-      width={size}
-      height={size}
-      alt=""
-      aria-hidden="true"
-      decoding="async"
-    />
-  );
-  if (tone) return image;
-  return (
-    <picture>
-      <source srcSet={src} />
-      {image}
-    </picture>
   );
 }

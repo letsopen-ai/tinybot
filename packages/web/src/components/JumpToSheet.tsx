@@ -1,7 +1,9 @@
 import { useRef } from "react";
 import { useAppState, useAppStore } from "@/lib/AppContext";
+import { useResolvedScheme } from "@/lib/appearance";
+import { selectInboxCount } from "@/lib/deck";
 import { getActiveBot } from "@/lib/store";
-import { ChromeIcon, DeckIcon, type ChromeIconName } from "./Art";
+import { ChromeIcon, type ChromeIconName } from "./Art";
 import { cn } from "@/lib/utils";
 import { Icon } from "./Icon";
 import { Sheet } from "./ui/sheet";
@@ -23,6 +25,8 @@ export function JumpToSheet({
   const state = useAppState();
   const store = useAppStore();
   const bot = getActiveBot(state);
+  const scheme = useResolvedScheme();
+  const waiting = selectInboxCount(state, bot.id);
   const dragStart = useRef<number | null>(null);
 
   function go(action: () => void): void {
@@ -32,7 +36,7 @@ export function JumpToSheet({
 
   const rows: ReadonlyArray<{
     key: string;
-    icon: ChromeIconName | "deck";
+    icon: ChromeIconName;
     title: string;
     hint?: string;
     action: () => void;
@@ -40,9 +44,9 @@ export function JumpToSheet({
     {
       key: "deck",
       icon: "deck",
-      title: "Deck",
-      hint: `${bot.name}’s home`,
-      action: () => store.openRoot({ name: "deck" }),
+      title: `${bot.name}’s Deck`,
+      hint: waiting ? `${waiting} waiting for you` : "All caught up",
+      action: () => store.openDeck(bot.id),
     },
     {
       key: "bots",
@@ -116,11 +120,12 @@ export function JumpToSheet({
             className={cn("mh-sheet-row", row.key === "deck" && "is-hot")}
             onClick={() => go(row.action)}
           >
-            {row.icon === "deck" ? (
-              <DeckIcon size={40} />
-            ) : (
-              <ChromeIcon name={row.icon} size={40} />
-            )}
+            {/* The Deck row is filled with ink, so its icon takes the other tone. */}
+            <ChromeIcon
+              name={row.icon}
+              size={40}
+              tone={row.key === "deck" ? (scheme === "dark" ? "light" : "dark") : undefined}
+            />
             <span className="grow">
               <b>{row.title}</b>
               {row.hint ? <small>{row.hint}</small> : null}

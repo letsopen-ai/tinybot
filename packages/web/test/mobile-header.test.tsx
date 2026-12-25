@@ -281,7 +281,7 @@ describe("mobile chat header", () => {
       .map((button) => button.textContent);
     expect(labels).toEqual([
       "",
-      "DeckSunny’s home",
+      "Sunny’s Deck2 waiting for you",
       "BotsShared memory & settings",
       "SettingsProviders & devices",
       "RoutinesSunny’s routines",
