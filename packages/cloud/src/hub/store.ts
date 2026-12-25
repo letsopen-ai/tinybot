@@ -54,6 +54,7 @@ export type HubErrorCode =
   | "invalid_bot_name"
   | "invalid_bot_personality"
   | "invalid_bot_soul"
+  | "soul_stale"
   | "invalid_theme_color"
   | "invalid_bot_avatar"
   | "invalid_session_title"
@@ -191,6 +192,8 @@ export interface BotRecord {
   avatar: ApiBotAvatar;
   personality: string;
   soul: string;
+  /** Goes up with every change of `soul`. */
+  soulVersion: number;
   modelConnectionId: string | null;
   modelId: string | null;
   autoMemory: boolean;
@@ -276,6 +279,10 @@ export interface MemoryRecord {
   text: string;
   canonicalText: string;
   sourceMsgId: string | null;
+  sourceSessionId: string | null;
+  sourceRunId: string | null;
+  author: "bot" | "owner" | null;
+  authorBotId: string | null;
   createdAt: number;
   updatedAt: number;
   deletedAt: number | null;
@@ -413,6 +420,10 @@ export interface RoutineRecord {
   lastOutcome: ApiRoutineOutcome | null;
   lastReason: string | null;
   createdAt: number;
+  cancelledAt: number | null;
+  missedAt: number | null;
+  /** Who wrote the current prompt. Null when it is from before this was recorded. */
+  promptAuthor: "bot" | "owner" | null;
 }
 
 export type RoutineOccurrenceStatus =
@@ -559,6 +570,7 @@ type BotRow = {
   avatar: string;
   personality: string;
   soul: string;
+  soul_version: number;
   model_connection_id: string | null;
   model_id: string | null;
   auto_memory: number;
@@ -634,6 +646,10 @@ type MemoryRow = {
   text: string;
   canonical_text: string;
   source_msg_id: string | null;
+  source_session_id: string | null;
+  source_run_id: string | null;
+  author: string | null;
+  author_bot_id: string | null;
   created_at: number;
   updated_at: number;
   deleted_at: number | null;
@@ -753,6 +769,10 @@ type RoutineRow = {
   last_outcome: string | null;
   last_reason: string | null;
   created_at: number;
+  cancelled_at: number | null;
+  cancelled_enabled: number | null;
+  missed_at: number | null;
+  prompt_author: string | null;
 } & Record<string, SqlStorageValue>;
 
 type RoutineOccurrenceRow = {
@@ -833,7 +853,7 @@ type UsageNoticeRow = {
   acknowledged_at: number | null;
 } & Record<string, SqlStorageValue>;
 
-function newId(prefix: string): string {
+export function newId(prefix: string): string {
   return `${prefix}${crypto.randomUUID().replace(/-/g, "")}`;
 }
 
@@ -902,6 +922,7 @@ function rowToBot(row: BotRow): BotRecord {
     avatar: isBotAvatar(row.avatar) ? row.avatar : "auto",
     personality: row.personality ?? DEFAULT_BOT_PERSONALITY,
     soul: row.soul || defaultBotSoul(row.name),
+    soulVersion: row.soul_version,
     modelConnectionId: row.model_connection_id,
     modelId: row.model_id,
     autoMemory: row.auto_memory === 1,
@@ -1002,6 +1023,10 @@ function rowToMemory(row: MemoryRow): MemoryRecord {
     text: row.text,
     canonicalText: row.canonical_text,
     sourceMsgId: row.source_msg_id,
+    sourceSessionId: row.source_session_id ?? null,
+    sourceRunId: row.source_run_id ?? null,
+    author: row.author === "bot" || row.author === "owner" ? row.author : null,
+    authorBotId: row.author_bot_id ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     deletedAt: row.deleted_at,
@@ -1143,6 +1168,10 @@ function rowToRoutine(row: RoutineRow): RoutineRecord {
     lastOutcome,
     lastReason: row.last_reason ?? null,
     createdAt: row.created_at,
+    cancelledAt: row.cancelled_at ?? null,
+    missedAt: row.missed_at ?? null,
+    promptAuthor:
+      row.prompt_author === "bot" || row.prompt_author === "owner" ? row.prompt_author : null,
   };
 }
 
@@ -1308,7 +1337,7 @@ export class HubStore {
     return personality;
   }
 
-  private validateSoul(value: string): string {
+  validateSoul(value: string): string {
     const soul = value.trim();
     if (soul.length === 0 || [...soul].length > MAX_BOT_SOUL_CHARS) {
       throw new HubError(
@@ -1407,6 +1436,8 @@ export class HubStore {
       avatar?: ApiBotAvatar | string;
       personality?: string;
       soul?: string;
+      /** The version the new soul was written from; refused when it is not current. */
+      baseSoulVersion?: number;
       modelConnectionId?: string | null;
       modelId?: string | null;
       autoMemory?: boolean;
@@ -1442,6 +1473,14 @@ export class HubStore {
         : patch.name !== undefined && current.soul === defaultBotSoul(current.name)
           ? defaultBotSoul(name)
           : current.soul;
+    if (
+      patch.soul !== undefined &&
+      patch.baseSoulVersion !== undefined &&
+      patch.baseSoulVersion !== current.soulVersion &&
+      soul !== current.soul
+    ) {
+      throw new HubError("soul_stale", "The soul changed since you opened it. Nothing was saved.");
+    }
     const modelConnectionId =
       patch.modelConnectionId === undefined ? current.modelConnectionId : patch.modelConnectionId;
     if (modelConnectionId) {
@@ -1492,7 +1531,7 @@ export class HubStore {
     const updatedAt = this.now();
     this.sql.exec(
       `UPDATE bots
-         SET name = ?, theme_color = ?, avatar = ?, personality = ?, soul = ?,
+         SET name = ?, theme_color = ?, avatar = ?, personality = ?, soul = ?, soul_version = ?,
              model_connection_id = ?, model_id = ?, auto_memory = ?, computer_mode = ?,
              pinned_machine_id = ?, max_turns = ?, run_token_limit = ?, run_money_limit_usd = ?,
              routine_caps = ?, updated_at = ?
@@ -1502,6 +1541,7 @@ export class HubStore {
       avatar,
       personality,
       soul,
+      current.soulVersion + (soul === current.soul ? 0 : 1),
       modelConnectionId,
       modelId,
       autoMemory ? 1 : 0,
@@ -1604,6 +1644,7 @@ export class HubStore {
       throw new HubError("session_not_found", `session ${sessionId} does not exist`);
     }
     this.sql.exec("DELETE FROM credential_requests WHERE session_id = ?", sessionId);
+    this.sql.exec("DELETE FROM unknown_results WHERE session_id = ?", sessionId);
     this.sql.exec("DELETE FROM sessions WHERE id = ?", sessionId);
     return true;
   }
@@ -3171,6 +3212,10 @@ export class HubStore {
     text: string;
     canonicalText?: string;
     sourceMsgId?: string | null;
+    sourceSessionId?: string | null;
+    sourceRunId?: string | null;
+    author?: "bot" | "owner" | null;
+    authorBotId?: string | null;
     createdAt?: number;
   }): MemoryRecord {
     return this.tx(() => this.createMemoryInTx(input));
@@ -3184,6 +3229,10 @@ export class HubStore {
     text: string;
     canonicalText?: string;
     sourceMsgId?: string | null;
+    sourceSessionId?: string | null;
+    sourceRunId?: string | null;
+    author?: "bot" | "owner" | null;
+    authorBotId?: string | null;
     createdAt?: number;
   }): MemoryRecord {
     if (!(MEMORY_SCOPES as readonly string[]).includes(input.scope)) {
@@ -3239,8 +3288,9 @@ export class HubStore {
     this.sql.exec(
       `INSERT INTO memories
          (id, scope, bot_id, kind, text, canonical_text, source_msg_id,
+          source_session_id, source_run_id, author, author_bot_id,
           created_at, updated_at, deleted_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
       id,
       input.scope,
       botId,
@@ -3248,6 +3298,10 @@ export class HubStore {
       normalizedText,
       canonicalText,
       input.sourceMsgId ?? null,
+      input.sourceSessionId ?? null,
+      input.sourceRunId ?? null,
+      input.author ?? null,
+      input.authorBotId ?? null,
       timestamp,
       timestamp,
     );
@@ -3492,7 +3546,10 @@ export class HubStore {
         botId: input.scope === "bot" ? input.botId : null,
         kind: input.kind,
         text: input.text,
-        sourceMsgId: input.sessionId,
+        sourceSessionId: input.sessionId,
+        sourceRunId: input.runId,
+        author: "bot",
+        authorBotId: input.botId,
       });
       const outcomeText =
         action === "replaced"
@@ -3590,6 +3647,7 @@ export class HubStore {
           olderThan,
         )
         .toArray()[0]?.count ?? 0;
+    this.sql.exec("DELETE FROM routines WHERE cancelled_at < ?", olderThan);
     if (occurrenceCount > 0) {
       this.sql.exec("DELETE FROM routine_occurrences WHERE updated_at < ?", olderThan);
     }
@@ -4100,6 +4158,7 @@ export class HubStore {
     schedule?: unknown;
     timezone?: string;
     prompt: string;
+    promptAuthor?: "bot" | "owner";
     enabled?: boolean;
     nextRunAt?: number | null;
     createdAt?: number;
@@ -4107,7 +4166,7 @@ export class HubStore {
     this.assertBotExists(input.botId);
     const count = this.sql
       .exec<{ count: number }>(
-        "SELECT COUNT(*) AS count FROM routines WHERE bot_id = ? AND (next_run_at IS NOT NULL OR enabled = 0)",
+        "SELECT COUNT(*) AS count FROM routines WHERE bot_id = ? AND cancelled_at IS NULL AND (next_run_at IS NOT NULL OR enabled = 0)",
         input.botId,
       )
       .toArray()[0]?.count ?? 0;
@@ -4158,8 +4217,8 @@ export class HubStore {
       `INSERT INTO routines
          (id, bot_id, session_id, name, schedule_cron, schedule_json, timezone,
           prompt, enabled, next_run_at, last_run_at, last_status, last_outcome,
-          last_reason, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?)`,
+          last_reason, created_at, prompt_author)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?)`,
       id,
       input.botId,
       input.sessionId ?? null,
@@ -4171,6 +4230,7 @@ export class HubStore {
       enabled ? 1 : 0,
       nextRunAt,
       createdAt,
+      input.promptAuthor ?? "owner",
     );
     return this.getRoutine(id)!;
   }
@@ -4180,18 +4240,19 @@ export class HubStore {
     return row ? rowToRoutine(row) : null;
   }
 
+  /** Cancelled one-time tasks are left out; they are only reachable to undo. */
   listRoutines(botId?: string): RoutineRecord[] {
     if (botId !== undefined) {
       return this.sql
         .exec<RoutineRow>(
-          "SELECT * FROM routines WHERE bot_id = ? ORDER BY created_at ASC, rowid ASC",
+          "SELECT * FROM routines WHERE bot_id = ? AND cancelled_at IS NULL ORDER BY created_at ASC, rowid ASC",
           botId,
         )
         .toArray()
         .map(rowToRoutine);
     }
     return this.sql
-      .exec<RoutineRow>("SELECT * FROM routines ORDER BY created_at ASC, rowid ASC")
+      .exec<RoutineRow>("SELECT * FROM routines WHERE cancelled_at IS NULL ORDER BY created_at ASC, rowid ASC")
       .toArray()
       .map(rowToRoutine);
   }
@@ -4204,6 +4265,8 @@ export class HubStore {
       schedule?: unknown;
       timezone?: string;
       prompt?: string;
+      /** Who is changing it. Only a different prompt changes who wrote it. */
+      promptAuthor?: "bot" | "owner";
       enabled?: boolean;
       nextRunAt?: number | null;
       sessionId?: string | null;
@@ -4214,6 +4277,9 @@ export class HubStore {
     const current = this.getRoutine(id);
     if (!current) {
       throw new HubError("routine_not_found", `routine ${id} does not exist`);
+    }
+    if (current.cancelledAt !== null) {
+      throw new HubError("routine_invalid", "this task is cancelled; bring it back first");
     }
     const name = patch.name === undefined ? current.name : patch.name.trim();
     const timezone =
@@ -4248,6 +4314,10 @@ export class HubStore {
     const scheduleChanged = patch.schedule !== undefined;
     const timezoneChanged = patch.timezone !== undefined && timezone !== current.timezone;
     const resumed = patch.enabled === true && !current.enabled;
+    if (resumed && schedule?.kind === "once" && patch.nextRunAt === undefined && schedule.at <= now) {
+      // Switching it on again would leave a task that never runs and says nothing.
+      throw new HubError("routine_invalid", "the time for this task has passed; pick a new time");
+    }
     let nextRunAt: number | null;
     if (patch.nextRunAt !== undefined) {
       nextRunAt = patch.nextRunAt;
@@ -4264,7 +4334,8 @@ export class HubStore {
     this.sql.exec(
       `UPDATE routines
          SET name = ?, schedule_cron = ?, schedule_json = ?, timezone = ?, prompt = ?,
-             enabled = ?, next_run_at = ?, session_id = ?, last_outcome = ?, last_reason = ?
+             enabled = ?, next_run_at = ?, session_id = ?, last_outcome = ?, last_reason = ?,
+             missed_at = CASE WHEN ? THEN NULL ELSE missed_at END, prompt_author = ?
        WHERE id = ?`,
       name,
       scheduleCron,
@@ -4276,6 +4347,9 @@ export class HubStore {
       sessionId,
       lastOutcome,
       lastReason,
+      // A new time gives a missed task another chance.
+      nextRunAt !== null ? 1 : 0,
+      prompt === current.prompt ? current.promptAuthor : (patch.promptAuthor ?? "owner"),
       id,
     );
     return this.getRoutine(id)!;
@@ -4289,6 +4363,8 @@ export class HubStore {
       nextRunAt?: number | null;
       lastOutcome?: ApiRoutineOutcome | null;
       lastReason?: string | null;
+      /** A one-time task that never started, or null once it did. */
+      missedAt?: number | null;
     },
   ): RoutineRecord {
     const current = this.getRoutine(id);
@@ -4300,13 +4376,14 @@ export class HubStore {
     const lastReason = input.lastReason === undefined ? current.lastReason : input.lastReason;
     this.sql.exec(
       `UPDATE routines
-         SET last_run_at = ?, last_status = ?, last_outcome = ?, last_reason = ?, next_run_at = ?
+         SET last_run_at = ?, last_status = ?, last_outcome = ?, last_reason = ?, next_run_at = ?, missed_at = ?
        WHERE id = ?`,
       input.lastRunAt,
       input.lastStatus,
       lastOutcome,
       lastReason,
       input.nextRunAt === undefined ? current.nextRunAt : input.nextRunAt,
+      input.missedAt === undefined ? current.missedAt : input.missedAt,
       id,
     );
     return this.getRoutine(id)!;
@@ -4321,6 +4398,72 @@ export class HubStore {
     return true;
   }
 
+  /**
+   * Cancels a one-time task so that it can be brought back. Refused once the
+   * task has started: a run in progress is stopped from its chat instead.
+   */
+  cancelRoutine(id: string): RoutineRecord {
+    return this.tx(() => {
+      const current = this.getRoutine(id);
+      if (!current) {
+        throw new HubError("routine_not_found", `routine ${id} does not exist`);
+      }
+      if (current.schedule?.kind !== "once") {
+        throw new HubError("routine_invalid", "only a one-time task can be cancelled");
+      }
+      if (current.cancelledAt !== null) return current;
+      if (current.missedAt === null) {
+        const starting =
+          current.nextRunAt !== null &&
+          this.getRoutineOccurrence(`${id}:${current.nextRunAt}`)?.status === "pending";
+        // A paused task has no next run either, but it never started.
+        if ((current.nextRunAt === null && current.enabled) || starting) {
+          throw new HubError("routine_invalid", "this task has already started");
+        }
+      }
+      this.sql.exec(
+        `UPDATE routines
+           SET cancelled_at = ?, cancelled_enabled = enabled, enabled = 0, next_run_at = NULL
+         WHERE id = ?`,
+        this.now(),
+        id,
+      );
+      return this.getRoutine(id)!;
+    });
+  }
+
+  /** Brings a cancelled one-time task back as it was: same time, and still paused if it was. */
+  uncancelRoutine(id: string): RoutineRecord {
+    return this.tx(() => {
+      const current = this.getRoutine(id);
+      if (!current) {
+        throw new HubError("routine_not_found", `routine ${id} does not exist`);
+      }
+      if (current.cancelledAt === null) return current;
+      const at = current.schedule?.kind === "once" ? current.schedule.at : null;
+      const enabled =
+        this.sql
+          .exec<{ cancelled_enabled: number | null }>(
+            "SELECT cancelled_enabled FROM routines WHERE id = ?",
+            id,
+          )
+          .toArray()[0]?.cancelled_enabled !== 0;
+      const waiting = enabled && current.missedAt === null;
+      if (waiting && (at === null || at <= this.now())) {
+        throw new HubError("routine_invalid", "the time for this task has passed");
+      }
+      this.sql.exec(
+        `UPDATE routines
+           SET cancelled_at = NULL, cancelled_enabled = NULL, enabled = ?, next_run_at = ?
+         WHERE id = ?`,
+        enabled ? 1 : 0,
+        waiting ? at : null,
+        id,
+      );
+      return this.getRoutine(id)!;
+    });
+  }
+
   deleteBot(botId: string): boolean {
     const bot = this.getBot(botId);
     if (!bot) return false;
@@ -4328,6 +4471,8 @@ export class HubStore {
       this.sql.exec("DELETE FROM routine_occurrences WHERE bot_id = ?", botId);
       this.sql.exec("DELETE FROM routines WHERE bot_id = ?", botId);
       this.sql.exec("DELETE FROM credential_requests WHERE bot_id = ?", botId);
+      this.sql.exec("DELETE FROM unknown_results WHERE bot_id = ?", botId);
+      this.sql.exec("DELETE FROM soul_changes WHERE bot_id = ?", botId);
       this.sql.exec("DELETE FROM sessions WHERE bot_id = ?", botId);
       this.sql.exec("DELETE FROM machine_usage_marks WHERE bot_id = ?", botId);
       this.sql.exec("DELETE FROM machine_notes WHERE author_bot_id = ?", botId);
@@ -4369,6 +4514,10 @@ export class HubStore {
       now,
     );
     return this.getRoutineOccurrence(input.occurrenceKey)!;
+  }
+
+  deleteRoutineOccurrence(occurrenceKey: string): void {
+    this.sql.exec("DELETE FROM routine_occurrences WHERE occurrence_key = ?", occurrenceKey);
   }
 
   updateRoutineOccurrence(
@@ -4516,10 +4665,11 @@ export class HubStore {
         botId: input.botId,
         name: input.name,
         prompt: input.prompt,
+        promptAuthor: "bot",
         schedule,
         timezone,
       });
-      const outcomeText = `Created routine "${routine.name}" (id ${routine.id}). ${describeRoutineSchedule(routine.schedule, routine.timezone)}. Next run: ${describeNextRun(routine.nextRunAt, routine.timezone)}.`;
+      const outcomeText = `Created ${schedule.kind === "once" ? "one-time task" : "routine"} "${routine.name}" (id ${routine.id}). ${describeRoutineSchedule(routine.schedule, routine.timezone)}. Next run: ${describeNextRun(routine.nextRunAt, routine.timezone)}.`;
       this.insertRoutineToolCall({
         callId: input.callId,
         runId: input.runId,
@@ -4570,7 +4720,7 @@ export class HubStore {
       );
       if (existing) return existing;
       const current = this.getRoutine(input.id);
-      if (!current || current.botId !== input.botId) {
+      if (!current || current.botId !== input.botId || current.cancelledAt !== null) {
         throw new HubError("routine_not_found", `routine ${input.id} does not exist`);
       }
       const effectiveTimezone =
@@ -4589,6 +4739,7 @@ export class HubStore {
         }
       }
       const updated = this.updateRoutine(input.id, {
+        promptAuthor: "bot",
         ...(input.name !== undefined ? { name: input.name } : {}),
         ...(input.schedule !== undefined ? { schedule: input.schedule } : {}),
         ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
@@ -4633,11 +4784,12 @@ export class HubStore {
       );
       if (existing) return existing;
       const current = this.getRoutine(input.id);
-      if (!current || current.botId !== input.botId) {
+      if (!current || current.botId !== input.botId || current.cancelledAt !== null) {
         throw new HubError("routine_not_found", `routine ${input.id} does not exist`);
       }
+      const once = current.schedule?.kind === "once";
       this.deleteRoutine(input.id);
-      const outcomeText = `Deleted routine "${current.name}" (id ${current.id}).`;
+      const outcomeText = `${once ? "Cancelled one-time task" : "Deleted routine"} "${current.name}" (id ${current.id}).`;
       this.insertRoutineToolCall({
         callId: input.callId,
         runId: input.runId,
@@ -4870,7 +5022,7 @@ export class HubStore {
             id,
           );
           this.sql.exec(
-            "UPDATE bots SET soul = ?, updated_at = ? WHERE id = ?",
+            "UPDATE bots SET soul = ?, soul_version = soul_version + 1, updated_at = ? WHERE id = ?",
             soul,
             timestamp,
             current.botId,

@@ -17,6 +17,8 @@ export interface RoutineStartInput {
   occurrenceKey: string;
   scheduledFor: number;
   prompt: string;
+  /** Who wrote the prompt; null when that was never recorded. */
+  promptAuthor?: "bot" | "owner" | null;
   timeZone: string;
   sessionId: string;
   sessionTitle: string;
@@ -121,6 +123,15 @@ export class RoutineScheduler {
     );
   }
 
+  /**
+   * The next time after `used` was used up. The owner may have picked another
+   * time, or paused it, while the start was in flight; that stays.
+   */
+  #advance(id: string, used: number | null, next: number | null): number | null {
+    const current = this.#store.getRoutine(id)?.nextRunAt ?? null;
+    return current === used ? next : current;
+  }
+
   async #settle(
     routine: RoutineRecord,
     occurrenceKey: string,
@@ -147,9 +158,19 @@ export class RoutineScheduler {
       updated = this.#store.markRoutineRun(routine.id, {
         lastRunAt: scheduledFor,
         lastStatus: status,
-        nextRunAt: advance ? this.#nextRunAt(routine, scheduledFor, now) : routine.nextRunAt,
+        nextRunAt: this.#advance(
+          routine.id,
+          scheduledFor,
+          advance ? this.#nextRunAt(routine, scheduledFor, now) : scheduledFor,
+        ),
         lastOutcome: status,
         lastReason: reason,
+        // A one-time task that never started stays listed, with this reason,
+        // unless the owner has just given it another time.
+        ...(routine.schedule?.kind === "once" &&
+        this.#store.getRoutine(routine.id)?.nextRunAt === scheduledFor
+          ? { missedAt: now }
+          : {}),
       });
       this.#store.finishRoutineOccurrence({
         occurrenceKey,
@@ -270,6 +291,11 @@ export class RoutineScheduler {
       });
     }
 
+    // Marks the start as in flight, so a cancel can not race it.
+    if (occurrence.status !== "pending") {
+      occurrence = this.#store.updateRoutineOccurrence(occurrenceKey, { status: "pending" });
+    }
+
     let result: RoutineStartResult;
     try {
       routine = this.#ensureSession(routine);
@@ -293,6 +319,7 @@ export class RoutineScheduler {
         occurrenceKey,
         scheduledFor,
         prompt: routine.prompt,
+        promptAuthor: routine.promptAuthor,
         timeZone: routine.timezone,
         sessionId: session.id,
         sessionTitle: session.title,
@@ -317,7 +344,11 @@ export class RoutineScheduler {
     }
 
     if (result.status === "started") {
-      const nextRunAt = this.#nextRunAt(routine, scheduledFor, now);
+      const nextRunAt = this.#advance(
+        routine.id,
+        scheduledFor,
+        this.#nextRunAt(routine, scheduledFor, now),
+      );
       const updatedOccurrence = this.#store.updateRoutineOccurrence(occurrenceKey, {
         status: "started",
         attempts: occurrence.attempts + 1,
@@ -461,11 +492,18 @@ export class RoutineScheduler {
     if (!routine) {
       throw new HubError("routine_not_found", `routine ${routineId} does not exist`);
     }
+    if (routine.cancelledAt !== null) {
+      throw new HubError("routine_invalid", "this task is cancelled; bring it back first");
+    }
     if (!this.#store.getBot(routine.botId)) {
       this.#store.deleteRoutine(routine.id);
       throw new HubError("routine_not_found", `routine ${routineId} does not exist`);
     }
-    const occurrenceKey = routineOccurrenceKey(routine.id, now);
+    // Running a waiting one-time task early uses up its one occurrence: the bot
+    // accepts an occurrence key once, so the scheduled time can not run it again.
+    const early = routine.schedule?.kind === "once" && routine.nextRunAt !== null;
+    const usedAt = routine.nextRunAt;
+    const occurrenceKey = routineOccurrenceKey(routine.id, early ? usedAt! : now);
     let previous = this.#store.getRoutineOccurrence(occurrenceKey);
     if (previous && previous.status === "started" && previous.runId) {
       return {
@@ -475,6 +513,7 @@ export class RoutineScheduler {
         sessionId: routine.sessionId ?? undefined,
       };
     }
+    const before = previous;
     if (!previous) {
       previous = this.#store.createRoutineOccurrence({
         occurrenceKey,
@@ -484,7 +523,17 @@ export class RoutineScheduler {
         status: "pending",
         firstAttemptAt: now,
       });
+    } else if (previous.status === "waiting_busy" || previous.status === "retrying") {
+      // Marks the start as in flight, so a cancel can not race it.
+      this.#store.updateRoutineOccurrence(occurrenceKey, { status: "pending" });
     }
+    // Not started: the task keeps its time, and its place in the queue.
+    const putBack = () => {
+      if (!before) this.#store.deleteRoutineOccurrence(occurrenceKey);
+      else if (this.#store.getRoutineOccurrence(occurrenceKey)?.status === "pending") {
+        this.#store.updateRoutineOccurrence(occurrenceKey, { status: before.status });
+      }
+    };
     try {
       routine = this.#ensureSession(routine);
       const session = routine.sessionId ? this.#store.getSession(routine.sessionId) : null;
@@ -496,6 +545,7 @@ export class RoutineScheduler {
         occurrenceKey,
         scheduledFor: now,
         prompt: routine.prompt,
+        promptAuthor: routine.promptAuthor,
         timeZone: routine.timezone,
         sessionId: session.id,
         sessionTitle: session.title,
@@ -509,7 +559,8 @@ export class RoutineScheduler {
         this.#store.markRoutineRun(routine.id, {
           lastRunAt: now,
           lastStatus: "started",
-          nextRunAt: routine.nextRunAt,
+          nextRunAt: this.#advance(routine.id, usedAt, early ? null : usedAt),
+          missedAt: null,
         });
         await this.#emit(routine.botId, {
           type: "routine.fired",
@@ -526,6 +577,17 @@ export class RoutineScheduler {
           sessionId: result.sessionId,
         };
       }
+      if (early) {
+        putBack();
+        return {
+          started: false,
+          routine,
+          reason:
+            result.status === "busy"
+              ? "bot_busy"
+              : shortReason(result.reason, "could not start the run"),
+        };
+      }
       if (result.status === "busy") {
         this.#store.updateRoutineOccurrence(occurrenceKey, {
           status: "skipped",
@@ -539,7 +601,6 @@ export class RoutineScheduler {
         this.#store.markRoutineRun(routine.id, {
           lastRunAt: now,
           lastStatus: "failed",
-          nextRunAt: routine.nextRunAt,
           lastOutcome: "failed",
           lastReason: reason,
         });
@@ -580,11 +641,14 @@ export class RoutineScheduler {
         "could not start the run",
       );
       if (!this.#store.getRoutine(routine.id)) throw error;
+      if (early) {
+        putBack();
+        return { started: false, routine, reason };
+      }
       try {
         this.#store.markRoutineRun(routine.id, {
           lastRunAt: now,
           lastStatus: "failed",
-          nextRunAt: routine.nextRunAt,
           lastOutcome: "failed",
           lastReason: reason,
         });

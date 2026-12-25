@@ -10,6 +10,7 @@ import {
 } from "@earendil-works/pi-durable";
 import type { TextContent, ImageContent } from "@earendil-works/pi-ai";
 import type {
+  ApiUnknownReason,
   MachineCallInput,
   MachineCallResult,
   MachineCancelResult,
@@ -132,6 +133,8 @@ const MAX_NOTE_LINE_CHARS = 240;
 const BUSY_MAX_WAIT_MS = 5_000;
 const BUSY_INITIAL_DELAY_MS = 150;
 const BUSY_MAX_DELAY_MS = 750;
+/** A computer says "busy" at once, so a retry still open after this was taken. */
+const BUSY_REPLY_MS = 1_000;
 const READONLY_RETRY_WAIT_MS = 1_500;
 const READONLY_RETRY_ATTEMPTS = 2;
 const LOCAL_DEADLINE_GRACE_MS = 15_000;
@@ -356,6 +359,15 @@ function deadlineForTool(spec: AssembledMachineTool): number {
 }
 
 /** Commands and agent CLIs can run for minutes, so they park instead of holding the tool call. */
+/** Set when a call may have run although no result came back. */
+function lostResultReason(result: MachineCallResult): ApiUnknownReason | null {
+  if (!result.ok) {
+    if (result.code === "unknown") return "disconnected";
+    return result.code === "timeout" ? "timed_out" : null;
+  }
+  return result.status === "timeout" ? "timed_out" : null;
+}
+
 function isLongJob(spec: AssembledMachineTool): boolean {
   return deadlineForTool(spec) > 60_000;
 }
@@ -1130,6 +1142,10 @@ export class MachineBroker {
               output: text,
               ...(machineName ? { machineName } : {}),
             });
+            const machine = prepared.machines.find((item) => item.name === machineName);
+            if (!targetSpec.readonly && machine) {
+              this.#recordUnknown(prepared.runId, call.id, targetSpec, machine, "restarted");
+            }
             return {
               ...result,
               isError: true,
@@ -1809,6 +1825,10 @@ export class MachineBroker {
       }
 
       const formatted = await this.#formatResult(prepared, target, result, deadlineMs, control.aborted);
+      const lost = lostResultReason(result);
+      if (lost && !spec.readonly && !control.aborted) {
+        this.#recordUnknown(runId, api.callId, spec, target, lost);
+      }
       const skippedOffline =
         !result.ok && result.code === "machine_offline" && run?.origin === "routine";
       if (skippedOffline) {
@@ -1872,6 +1892,13 @@ export class MachineBroker {
               ? `Call to computer '${machineName}' timed out after ${Math.round(deadlineMs / 1000)}s. The action may or may not have completed; it was not retried.`
               : `The result for the job on '${machineName}' was not available. The action may or may not have completed; it was not retried.`;
           this.#recordFinished(runId, api.callId, toolName, target.name, "error", text);
+          this.#recordUnknown(
+            runId,
+            api.callId,
+            spec,
+            target,
+            api.wake?.reason === "expired" ? "timed_out" : "disconnected",
+          );
           this.#deps.clearAsyncJob(callId);
           await this.#hub.ackMachineCallResult(callId).catch(() => undefined);
           return { isError: true, output: [{ type: "text", text }] };
@@ -2005,6 +2032,8 @@ export class MachineBroker {
       if (!dispatched.ok) {
         this.#deps.clearAsyncJob(toolKey);
         const formatted = await this.#formatResult(prepared, target, dispatched, deadlineMs, false);
+        const lost = lostResultReason(dispatched);
+        if (lost) this.#recordUnknown(runId, api.callId, spec, target, lost);
         const skippedOffline =
           dispatched.code === "machine_offline" && run?.origin === "routine";
         if (skippedOffline) {
@@ -2087,6 +2116,23 @@ export class MachineBroker {
       // The tool call record above still names the computer if the Hub cannot
       // write the action row.
     }
+  }
+
+  /** Leaves the question "did it happen?" to the owner. Never retries. */
+  #recordUnknown(
+    runId: string,
+    callId: string,
+    spec: AssembledMachineTool,
+    machine: { id: string; name: string },
+    reason: ApiUnknownReason,
+  ): void {
+    this.#deps.recordUnknownResult?.({
+      runId,
+      callId,
+      toolName: spec.wireName,
+      target: { kind: "computer", id: machine.id, name: machine.name },
+      reason,
+    });
   }
 
   #recordFinished(
@@ -2342,6 +2388,7 @@ export class MachineBroker {
     if (!(first.ok && first.status === "busy")) {
       return first;
     }
+    this.#deps.setComputerBusy?.(callId, true);
     const waiting = makeQueued(true);
     this.#drainDispatcher(machineId, dispatcher);
     return waiting;
@@ -2369,9 +2416,14 @@ export class MachineBroker {
           }
           item.initialBusy = false;
           item.attempts += 1;
-          const result = await item.attempt();
+          const taken = setTimeout(
+            () => this.#deps.setComputerBusy?.(item.callId, false),
+            BUSY_REPLY_MS,
+          );
+          const result = await item.attempt().finally(() => clearTimeout(taken));
           const cancelled = item.controller.signal.aborted;
           const busy = result.ok && result.status === "busy";
+          this.#deps.setComputerBusy?.(item.callId, busy && !cancelled);
           if (busy && !cancelled && Date.now() - item.startedAt < BUSY_MAX_WAIT_MS) {
             item.delay = Math.min(
               BUSY_MAX_DELAY_MS,
@@ -2734,6 +2786,8 @@ export class MachineBroker {
     const toolName = spec.name;
     const run = this.#deps.currentRunById(runId);
     const formatted = await this.#formatResult(prepared, target, result, deadlineMs, false);
+    const lost = lostResultReason(result);
+    if (lost) this.#recordUnknown(runId, toolCallId, spec, target, lost);
     const skippedOffline =
       !result.ok && result.code === "machine_offline" && run?.origin === "routine";
     if (skippedOffline) {

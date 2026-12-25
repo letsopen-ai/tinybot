@@ -367,7 +367,9 @@ describe("chat, activity, receipts and blocked sends", () => {
 
     expect(screen.getByLabelText("Task progress")).toBeTruthy();
     expect(screen.getByText("Checking in")).toBeTruthy();
-    expect(screen.getByText("1/3")).toBeTruthy();
+    expect(screen.getByText("Opening your booking")).toBeTruthy();
+    expect(screen.getByText("0:00")).toBeTruthy();
+    expect(screen.queryByText("1/3")).toBeNull();
     expect(screen.getByText((_content, element) => element?.classList.contains("live") && (element.textContent ?? "").includes("Safari"))).toBeTruthy();
     expect(screen.getByText(/Remembered:/)).toBeTruthy();
     expect(store.getState().memories.some((memory) => memory.text === "Prefers window seats on evening flights")).toBe(true);

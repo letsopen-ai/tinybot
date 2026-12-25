@@ -23,7 +23,14 @@ export interface ApiMemory {
   scope: ApiMemoryScope;
   kind: ApiMemoryKind;
   text: string;
+  /** The chat it was learned in, when known. */
   sourceSessionId: string | null;
+  /** The run that saved it, when known. */
+  sourceRunId?: string | null;
+  /** Who wrote it. Null for older notes where that was never recorded. */
+  author?: "bot" | "owner" | null;
+  /** The bot that saved it, when `author` is "bot". */
+  authorBotId?: string | null;
   createdAt: number;
   updatedAt: number;
 }

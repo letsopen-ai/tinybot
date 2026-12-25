@@ -13,10 +13,11 @@ import type {
   ApiApproval,
   ApiApprovalDecision,
   ApiApprovalStatus,
+  ApiUnknownReason,
 } from "@tinybots/protocol";
 import type { SqlDatabase } from "../hub/schema";
 import type { ApprovalRecord } from "../hub/store";
-import { PauseSignal } from "../bot/tools";
+import { PauseSignal, type UnknownResultReport } from "../bot/tools";
 import type {
   CachedRunImage,
   RegisterRunImageInput,
@@ -113,6 +114,8 @@ export interface ConnectorRuntimeDeps {
     /** The connector/server name for connector audit rows. */
     machineName?: string;
   }): void;
+  /** Keeps a call whose result is unknown until the owner says what happened. */
+  recordUnknownResult?(input: UnknownResultReport): void;
   registerRunImage(input: RegisterRunImageInput): RegisterRunImageResult;
   getRunImage(runId: string, id: string): CachedRunImage | null;
   registerRunArtifact(input: RegisterRunArtifactInput): RegisterRunArtifactResult;
@@ -531,6 +534,7 @@ export class ConnectorRuntime {
               output: text,
               machineName: audit.machineName,
             });
+            if (!spec.readonly) this.#recordUnknown(prepared.runId, call.id, spec, "restarted");
             return {
               ...result,
               isError: true,
@@ -1061,6 +1065,7 @@ export class ConnectorRuntime {
         machineName: audit.machineName,
       });
       let result: ConnectorCallResult;
+      let lost: ApiUnknownReason | null = null;
       try {
         result = await this.hub.callConnectorTool({
           connectorId: spec.connectorId,
@@ -1073,6 +1078,7 @@ export class ConnectorRuntime {
           deadlineMs: this.deps.connectorDeadlineMs?.() ?? DEFAULT_DEADLINE_MS,
         });
       } catch {
+        lost = "disconnected";
         result = {
           ok: false,
           code: "connector_error",
@@ -1095,6 +1101,11 @@ export class ConnectorRuntime {
           output: text,
           machineName: audit.machineName,
         });
+        if (result.code === "connection_lost" || result.code === "no_answer") lost = "disconnected";
+        else if (result.code === "timeout") lost = "timed_out";
+        if (lost && !liveReadonly && !control.aborted) {
+          this.#recordUnknown(run.id, api.callId, spec, lost);
+        }
         return { isError: true, output: [{ type: "text", text }] };
       }
       const formatted = this.#formatResult(prepared, connectorName, result);
@@ -1111,6 +1122,22 @@ export class ConnectorRuntime {
       control.removeEventListener("abort", onRunAbort);
       this.#activeCalls.delete(callKey);
     }
+  }
+
+  /** Leaves the question "did it happen?" to the owner. Never retries. */
+  #recordUnknown(
+    runId: string,
+    callId: string,
+    spec: AssembledConnectorTool,
+    reason: ApiUnknownReason,
+  ): void {
+    this.deps.recordUnknownResult?.({
+      runId,
+      callId,
+      toolName: spec.wireName,
+      target: { kind: "connector", id: spec.connectorId, name: spec.connectorName },
+      reason,
+    });
   }
 
   async #resolveParkedApproval(
@@ -1201,6 +1228,9 @@ export class ConnectorRuntime {
       return readonly
         ? `The connection to connector '${connectorName}' was lost during the read-only call; no result was returned.`
         : `The connection to connector '${connectorName}' was lost during the call. The action may or may not have run and was not repeated automatically.`;
+    }
+    if (code === "no_answer" && !readonly) {
+      return `Connector '${connectorName}' gave no usable answer: ${error} The action may or may not have run and was not repeated automatically.`;
     }
     if (code === "unreachable") {
       return `Could not reach connector '${connectorName}'. The run continues without its result.`;

@@ -1,5 +1,15 @@
 import type {
   ApiFormSubmitRequest,
+  ApiInboxItem,
+  ApiInboxCallDetails,
+  ApiInboxPage,
+  ApiLearnedItem,
+  ApiLearnedPage,
+  ApiLearnedSoul,
+  ApiResolveUnknownResult,
+  ApiUnknownDecision,
+  ApiWorkItem,
+  ApiWorkPage,
   ApiAppEvent,
   ApiApproval,
   ApiApprovalDecision,
@@ -58,6 +68,7 @@ import {
   type LiveDeviceRemovalResult,
   type LiveStreamHandlers,
   type LiveInvite,
+  type LivePageQuery,
   type LivePasskey,
   type LiveTransport,
 } from "../src/lib/live";
@@ -387,6 +398,9 @@ export class FakeLiveServer implements LiveTransport {
   approvals = new Map<string, ApiApproval>();
   machines: ApiMachine[] = [];
   routines: ApiRoutine[] = [];
+  work: ApiWorkItem[] = [];
+  inbox: ApiInboxItem[] = [];
+  learned: ApiLearnedItem[] = [];
   usage: ApiUsageSummary | null = null;
   devices: LiveDevice[] = [];
   passkeys: LivePasskey[] = [];
@@ -424,6 +438,9 @@ export class FakeLiveServer implements LiveTransport {
     connectorOAuth: null as null | "sign_in" | "reauth" | "unsupported",
     connectorSignInUrl: "https://auth.example.test/authorize",
     failRunRoutine: null as string | null,
+    unreachableAnswers: 0,
+    /** The bot can no longer find the exact call of an unknown result. */
+    callsAreGone: false,
     failPasskey: false,
     passkeyAvailableError: null as number | null,
     failListPasskeys: false,
@@ -543,6 +560,7 @@ export class FakeLiveServer implements LiveTransport {
       avatar?: string;
       personality?: string;
       soul?: string;
+      soulVersion?: number;
       modelConnectionId?: string | null;
       modelId?: string | null;
       autoMemory?: boolean;
@@ -565,7 +583,14 @@ export class FakeLiveServer implements LiveTransport {
     if (patch.themeColor !== undefined) bot.themeColor = patch.themeColor as ApiBot["themeColor"];
     if (patch.avatar !== undefined) bot.avatar = patch.avatar as ApiBot["avatar"];
     if (patch.personality !== undefined) bot.personality = patch.personality;
-    if (patch.soul !== undefined) bot.soul = patch.soul;
+    if (patch.soul !== undefined && patch.soul !== bot.soul) {
+      const version = bot.soulVersion ?? 1;
+      if (patch.soulVersion !== undefined && patch.soulVersion !== version) {
+        throw new LiveApiError(409, "soul_stale", "The soul changed since you opened it. Nothing was saved.");
+      }
+      bot.soul = patch.soul;
+      bot.soulVersion = version + 1;
+    }
     if (patch.modelConnectionId !== undefined) bot.modelConnectionId = patch.modelConnectionId;
     if (patch.modelId !== undefined) bot.modelId = patch.modelId;
     if (patch.autoMemory !== undefined) bot.autoMemory = patch.autoMemory;
@@ -732,6 +757,9 @@ export class FakeLiveServer implements LiveTransport {
       at: Date.now(),
       bots: this.bots.map((bot) => ({ ...bot })),
       machines: this.machines.map((machine) => ({ ...machine })),
+      inboxCounts: Object.fromEntries(
+        this.bots.map((bot) => [bot.id, this.inbox.filter((item) => item.botId === bot.id).length]),
+      ),
     };
   }
 
@@ -2025,6 +2053,132 @@ export class FakeLiveServer implements LiveTransport {
     this.record("resumeRoutine", id);
     this.requireAuth();
     return this.updateRoutine(id, { enabled: true });
+  }
+
+  private async setTaskCancelled(id: string, cancelled: boolean): Promise<{ routine: ApiRoutine }> {
+    this.requireAuth();
+    const routine = this.routines.find((item) => item.id === id);
+    if (!routine) throw new LiveApiError(404, "routine_not_found", "routine not found");
+    const at = routine.schedule?.kind === "once" ? routine.schedule.at : null;
+    if (cancelled && routine.nextRunAt === null && routine.missedAt == null) {
+      throw new LiveApiError(409, "task_conflict", "this task has already started");
+    }
+    routine.cancelledAt = cancelled ? Date.now() : null;
+    routine.enabled = !cancelled;
+    routine.nextRunAt = cancelled ? null : at;
+    this.emit(routine.botId, {
+      type: "routine.changed",
+      action: "updated",
+      routineId: id,
+      routine: { ...routine },
+    });
+    return { routine: { ...routine } };
+  }
+
+  async cancelTask(id: string): Promise<{ routine: ApiRoutine }> {
+    this.record("cancelTask", id);
+    return this.setTaskCancelled(id, true);
+  }
+
+  async restoreTask(id: string): Promise<{ routine: ApiRoutine }> {
+    this.record("restoreTask", id);
+    return this.setTaskCancelled(id, false);
+  }
+
+  private deckPage<T>(rows: T[], query: LivePageQuery = {}): { rows: T[]; nextCursor: string | null } {
+    const start = Number(query.cursor ?? 0);
+    const end = start + (query.limit ?? 20);
+    return { rows: structuredClone(rows.slice(start, end)), nextCursor: end < rows.length ? String(end) : null };
+  }
+
+  /** Lets a test change things while a read is on its way back. */
+  holdDeckReads: Promise<void> | null = null;
+
+  async getWork(botId: string, query?: LivePageQuery): Promise<ApiWorkPage> {
+    this.record("getWork", botId, query);
+    this.requireAuth();
+    const rows = this.work.filter((item) => item.botId === botId);
+    const { rows: finished, nextCursor } = this.deckPage(
+      rows.filter((item) => item.finishedAt !== null),
+      query,
+    );
+    const page: ApiWorkPage = {
+      seq: this.events.get(botId)?.at(-1)?.seq ?? 0,
+      at: Date.now(),
+      active: query?.cursor ? [] : structuredClone(rows.filter((item) => item.finishedAt === null)),
+      finished,
+      nextCursor,
+    };
+    await this.holdDeckReads;
+    return page;
+  }
+
+  async getInbox(botId: string, query?: LivePageQuery): Promise<ApiInboxPage> {
+    this.record("getInbox", botId, query);
+    this.requireAuth();
+    const all = this.inbox.filter((item) => item.botId === botId);
+    const { rows: items, nextCursor } = this.deckPage(all, query);
+    await this.holdDeckReads;
+    return { items, nextCursor, pending: all.length };
+  }
+
+  async getLearned(botId: string, query?: LivePageQuery): Promise<ApiLearnedPage> {
+    this.record("getLearned", botId, query);
+    this.requireAuth();
+    const { rows: items, nextCursor } = this.deckPage(
+      this.learned.filter((item) => item.botId === botId),
+      query,
+    );
+    await this.holdDeckReads;
+    return { items, nextCursor };
+  }
+
+  async resolveInboxItem(
+    botId: string,
+    itemId: string,
+    decision: ApiUnknownDecision,
+  ): Promise<ApiResolveUnknownResult> {
+    this.record("resolveInboxItem", botId, itemId, decision);
+    this.requireAuth();
+    if (this.config.unreachableAnswers > 0) {
+      this.config.unreachableAnswers -= 1;
+      throw new LiveApiError(503, "bot_unreachable", "Saved, but the bot did not hear it yet. Try again.");
+    }
+    const item = this.inbox.find((candidate) => candidate.id === itemId);
+    if (item?.type !== "unknown") {
+      throw new LiveApiError(409, "unknown_result_already_resolved", "That was already answered.");
+    }
+    this.inbox = this.inbox.filter((candidate) => candidate.id !== itemId);
+    return {
+      item: { ...item, status: decision, resolvedAt: Date.now() },
+      pending: this.inbox.filter((candidate) => candidate.botId === botId).length,
+      ...(this.config.callsAreGone ? { repeatInChat: true as const } : {}),
+    };
+  }
+
+  async getInboxCallDetails(botId: string, itemId: string): Promise<ApiInboxCallDetails> {
+    this.record("getInboxCallDetails", botId, itemId);
+    this.requireAuth();
+    return { arguments: this.config.callsAreGone ? null : { to: "anna@example.com" } };
+  }
+
+  async undoSoulChange(
+    botId: string,
+    changeId: string,
+  ): Promise<{ change: ApiLearnedSoul; soul: string; soulVersion: number }> {
+    this.record("undoSoulChange", botId, changeId);
+    this.requireAuth();
+    const change = this.learned.find((item) => item.id === changeId);
+    if (change?.type !== "soul") throw new LiveApiError(404, "soul_change_not_found", "gone");
+    this.learned = this.learned.filter((item) => item !== change);
+    const bot = this.bots.find((candidate) => candidate.id === botId)!;
+    bot.soul = change.previousSoul;
+    bot.soulVersion = (bot.soulVersion ?? 1) + 1;
+    return {
+      change: { ...change, undoneAt: Date.now(), canUndo: false },
+      soul: bot.soul,
+      soulVersion: bot.soulVersion,
+    };
   }
 
   async runRoutine(id: string): Promise<ApiRunRoutineResult> {

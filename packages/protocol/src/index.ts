@@ -2,6 +2,7 @@ export * from "./frames";
 export * from "./api";
 export * from "./artifact";
 export * from "./connectors";
+export * from "./deck";
 export * from "./memory";
 export * from "./reply";
 export * from "./secret-filter";

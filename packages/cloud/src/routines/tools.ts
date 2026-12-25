@@ -162,7 +162,7 @@ export function createRoutineTools(
   const routineCreate = defineTool({
     name: "routine_create",
     description:
-      "Create a scheduled routine for this bot. The bot runs the prompt on schedule without the owner present. For relative times like 'in 10 minutes', call current_time first to get the current time before computing the schedule. Schedule kinds: once {kind:'once',at:'YYYY-MM-DDTHH:MM'} in the routine's time zone or with an offset, daily {kind:'daily',time:'HH:MM'}, weekdays {kind:'weekdays',days:[0..6],time:'HH:MM'} (0=Sunday), monthly {kind:'monthly',day:1..31,time:'HH:MM'}, or every {kind:'every',minutes:>=15} (or hours). timeZone defaults to the owner's time zone.",
+      "Schedule work for this bot. The bot runs the prompt at that time without the owner present. For something to do one time ('do this at 4 PM', 'remind me tomorrow') use kind once: it runs a single time and then leaves the schedule. Use the repeating kinds only when the owner asks for a repeat ('every morning'). For relative times like 'in 10 minutes', call current_time first to get the current time before computing the schedule. Schedule kinds: once {kind:'once',at:'YYYY-MM-DDTHH:MM'} in the routine's time zone or with an offset, daily {kind:'daily',time:'HH:MM'}, weekdays {kind:'weekdays',days:[0..6],time:'HH:MM'} (0=Sunday), monthly {kind:'monthly',day:1..31,time:'HH:MM'}, or every {kind:'every',minutes:>=15} (or hours). timeZone defaults to the owner's time zone.",
     replay: "safe",
     parameters: obj({
       name: str(),
@@ -189,7 +189,7 @@ export function createRoutineTools(
   const routineList = defineTool({
     name: "routine_list",
     description:
-      "List this bot's routines with each schedule in plain words, the next run time in the owner's time zone, and the last outcome.",
+      "List this bot's one-time tasks and routines with each schedule in plain words, the next run time in the owner's time zone, and the last outcome.",
     replay: "safe",
     parameters: obj({}),
     execute: async (_args, api): Promise<ToolOutcome> =>
@@ -237,7 +237,7 @@ export function createRoutineTools(
 
   const routineDelete = defineTool({
     name: "routine_delete",
-    description: "Delete one of this bot's routines by id.",
+    description: "Cancel a one-time task or delete a routine by id.",
     replay: "safe",
     parameters: obj({
       id: str(),

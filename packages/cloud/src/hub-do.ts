@@ -48,8 +48,26 @@ import {
   ChatGptDeviceLoginService,
   type ChatGptDeviceStatusResult,
 } from "./models/chatgpt-device";
-import type { ApiAppEvent, ApiChatGptDeviceLogin, ApiEvent, ApiMachine } from "@tinybots/protocol";
+import type {
+  ApiAppEvent,
+  ApiChatGptDeviceLogin,
+  ApiEvent,
+  ApiInboxPage,
+  ApiInboxUnknown,
+  ApiLearnedPage,
+  ApiMachine,
+  ApiResolveUnknownResult,
+  ApiUnknownDecision,
+} from "@tinybots/protocol";
 import { toApiBot, toApiMachine } from "./api-shapes";
+import {
+  callOutcomeOf,
+  type DeckResult,
+  DeckStore,
+  type SoulChange,
+  type UnknownResultInput,
+  unknownResultId,
+} from "./deck/store";
 import { PushService } from "./push/service";
 import { ConnectorService } from "./connectors/service";
 import { ConnectorStore } from "./connectors/store";
@@ -250,6 +268,7 @@ export class HubDO extends DurableObject<Env> {
   private readonly connectors: ConnectorService;
   private readonly secretRequests: SecretStore;
   private readonly secrets: SecretService;
+  private readonly deck: DeckStore;
   private readonly push: PushService;
   private readonly runTokens: RunTokenService;
   private readonly updates: RemoteUpdateStore;
@@ -288,6 +307,7 @@ export class HubDO extends DurableObject<Env> {
       now: () => this.now(),
       transactionSync,
     });
+    this.deck = new DeckStore(ctx.storage.sql, this.store, () => this.now(), transactionSync);
     this.push = new PushService({
       store: this.store,
       env,
@@ -323,6 +343,7 @@ export class HubDO extends DurableObject<Env> {
       (task) => ctx.waitUntil(task),
     );
     ctx.blockConcurrencyWhile(async () => {
+      const oldSoulApprovals = this.pendingSoulApprovals();
       this.schemaInfo = initializeSchema(ctx.storage.sql, { transactionSync });
       await this.releases.load();
       this.store.purgeDeletedMemories(this.now() - MEMORY_RETENTION_MS);
@@ -331,6 +352,7 @@ export class HubDO extends DurableObject<Env> {
       this.restorePendingCalls();
       this.push.resumePending();
       await this.refreshAlarm();
+      if (oldSoulApprovals.length > 0) ctx.waitUntil(this.closeSoulApprovals(oldSoulApprovals));
     });
     ctx.setWebSocketAutoResponse(
       new WebSocketRequestResponsePair(AUTO_PING_REQUEST, AUTO_PONG_RESPONSE),
@@ -338,6 +360,33 @@ export class HubDO extends DurableObject<Env> {
     // Hibernation preserves accepted sockets and attachments, not sync state.
     // An unsynced socket has no catch-up snapshot to resume; force a reconnect.
     this.closeUnsyncedAppSockets();
+  }
+
+  /** Soul proposals the v23 migration is about to cancel; empty ever after. */
+  private pendingSoulApprovals(): Array<{ id: string; botId: string }> {
+    try {
+      return this.ctx.storage.sql
+        .exec<{ id: string; bot_id: string }>(
+          "SELECT id, bot_id FROM approvals WHERE kind = 'soul' AND status = 'pending'",
+        )
+        .toArray()
+        .map((row) => ({ id: row.id, botId: row.bot_id }));
+    } catch {
+      return []; // A new or very old database has no such column yet.
+    }
+  }
+
+  /** Tells open chats that those cards are closed. Reloading shows the same. */
+  private async closeSoulApprovals(
+    approvals: ReadonlyArray<{ id: string; botId: string }>,
+  ): Promise<void> {
+    for (const { id, botId } of approvals) {
+      this.push.dropApproval(id);
+      const bot = this.env.BOT.get(this.env.BOT.idFromName(botId)) as unknown as {
+        applyApprovalDecision(botId: string, approvalId: string): Promise<void>;
+      };
+      await bot.applyApprovalDecision(botId, id).catch(() => undefined);
+    }
   }
 
   private get hubId(): string {
@@ -680,7 +729,147 @@ export class HubDO extends DurableObject<Env> {
   }
 
   async deleteSession(sessionId: string): Promise<boolean> {
-    return this.store.deleteSession(sessionId);
+    const botId = this.store.getSession(sessionId)?.botId;
+    const deleted = this.store.deleteSession(sessionId);
+    if (botId) this.broadcastInbox(botId);
+    return deleted;
+  }
+
+  // -------------------------------------------------------------------------
+  // Deck: Inbox and Learned
+  // -------------------------------------------------------------------------
+
+  private broadcastInbox(botId: string): void {
+    this.broadcastAppEvent({
+      type: "inbox.changed",
+      at: this.now(),
+      botId,
+      pending: this.deck.inboxCount(botId),
+    });
+  }
+
+  async recordUnknownResult(input: UnknownResultInput): Promise<void> {
+    if (!this.deck.recordUnknown(input)) return;
+    // The computer may have answered between the timeout and this call.
+    const outcome =
+      input.target.kind === "computer" ? this.deck.callOutcome(input.runId, input.callId) : null;
+    const id = unknownResultId(input.runId, input.callId);
+    if (outcome === "error") this.deck.noteReportedError(id);
+    if (outcome && outcome !== "error" && this.deck.settleUnknown(id, outcome)) {
+      this.tellBot(input.botId, id, "applyUnknownResolution");
+    } else this.broadcastInbox(input.botId);
+  }
+
+  /**
+   * A real result settles the question, so the owner is not asked and nothing is
+   * repeated. An error settles nothing; the owner only sees that it was reported.
+   */
+  private settleFromResult(botId: string, machineCallId: string): void {
+    const id = this.deck.unsettledUnknownForCall(botId, machineCallId);
+    const item = id ? this.deck.getUnknown(id) : null;
+    if (!id || !item) return;
+    const outcome = this.deck.callOutcome(item.runId, this.deck.unknownCallId(id) ?? "");
+    if (item.status === "retry") {
+      // Only the bot knows whether it was already told to try again.
+      if (outcome === "ran") this.tellBot(botId, id, "cancelUndeliveredRetry");
+      return;
+    }
+    if (outcome === "error") {
+      this.deck.noteReportedError(id);
+      this.broadcastInbox(botId);
+      return;
+    }
+    if (!outcome || !this.deck.settleUnknown(id, outcome)) return;
+    this.broadcastInbox(botId);
+    this.tellBot(botId, id, "applyUnknownResolution");
+  }
+
+  /**
+   * Asked by the bot before it delivers a "try again", while nothing else can.
+   * Returns the call when the computer has reported that the step already ran.
+   */
+  async retryAlreadyRan(
+    botId: string,
+    id: string,
+  ): Promise<{ item: ApiInboxUnknown; callId: string } | null> {
+    const { known, changed } = this.deck.retryAlreadyRan(botId, id);
+    if (changed) this.broadcastInbox(botId);
+    return known ? this.getUnknownCall(id) : null;
+  }
+
+  private tellBot(
+    botId: string,
+    id: string,
+    method: "applyUnknownResolution" | "cancelUndeliveredRetry",
+  ): void {
+    const bot = this.env.BOT.get(this.env.BOT.idFromName(botId)) as unknown as Record<
+      typeof method,
+      (botId: string, id: string) => Promise<unknown>
+    >;
+    this.ctx.waitUntil(
+      (async () => {
+        for (const wait of [0, 1_000, 5_000]) {
+          if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+          try {
+            await bot[method](botId, id);
+            return;
+          } catch {
+            // Without the note the bot still believes the result is unknown, and
+            // the item is settled, so nothing can ask it to repeat the step.
+          }
+        }
+      })(),
+    );
+  }
+
+  async getUnknownResult(id: string): Promise<ApiInboxUnknown | null> {
+    return this.deck.getUnknown(id);
+  }
+
+  /** For the bot only: which call in its transcript an item is about. */
+  async getUnknownCall(id: string): Promise<{ item: ApiInboxUnknown; callId: string } | null> {
+    const item = this.deck.getUnknown(id);
+    const callId = this.deck.unknownCallId(id);
+    return item && callId !== null ? { item, callId } : null;
+  }
+
+  async currentSoulChange(botId: string): Promise<SoulChange | null> {
+    return this.deck.currentSoulChange(botId);
+  }
+
+  async resolveUnknownResult(
+    botId: string,
+    id: string,
+    decision: ApiUnknownDecision,
+  ): Promise<DeckResult<ApiResolveUnknownResult>> {
+    const result = this.deck.resolveUnknown(botId, id, decision);
+    if (!result.ok) return result;
+    this.broadcastInbox(botId);
+    return {
+      ok: true,
+      value: { item: result.value, pending: this.deck.inboxCount(botId) },
+    };
+  }
+
+  async listInbox(input: Parameters<DeckStore["listInbox"]>[0]): Promise<ApiInboxPage> {
+    return this.deck.listInbox(input);
+  }
+
+  async listLearned(input: Parameters<DeckStore["listLearned"]>[0]): Promise<ApiLearnedPage> {
+    return this.deck.listLearned(input);
+  }
+
+  async applySoulChange(
+    input: Parameters<DeckStore["applySoulChange"]>[0],
+  ): Promise<ReturnType<DeckStore["applySoulChange"]>> {
+    return this.deck.applySoulChange(input);
+  }
+
+  async undoSoulChange(
+    botId: string,
+    id: string,
+  ): Promise<ReturnType<DeckStore["undoSoulChange"]>> {
+    return this.deck.undoSoulChange(botId, id);
   }
 
   // -------------------------------------------------------------------------
@@ -1087,6 +1276,7 @@ export class HubDO extends DurableObject<Env> {
     text: string;
     canonicalText?: string;
     sourceMsgId?: string | null;
+    author?: "bot" | "owner" | null;
     createdAt?: number;
   }): Promise<MemoryRecord> {
     return this.store.createMemory(input);
@@ -1274,6 +1464,22 @@ export class HubDO extends DurableObject<Env> {
     return deleted;
   }
 
+  /** Cancels or brings back a one-time task. */
+  async setTaskCancelled(id: string, cancelled: boolean): Promise<DeckResult<RoutineRecord>> {
+    try {
+      const value = cancelled ? this.store.cancelRoutine(id) : this.store.uncancelRoutine(id);
+      await this.refreshAlarm();
+      return { ok: true, value };
+    } catch (error) {
+      if (!(error instanceof HubError)) throw error;
+      return {
+        ok: false,
+        code: error.code === "routine_invalid" ? "task_conflict" : error.code,
+        message: error.message,
+      };
+    }
+  }
+
   async recordRoutineOutcome(input: {
     occurrenceKey: string;
     routineId?: string;
@@ -1375,6 +1581,7 @@ export class HubDO extends DurableObject<Env> {
   async createApproval(input: Parameters<HubStore["createApproval"]>[0]): Promise<ApprovalRecord> {
     const approval = this.store.createApproval(input);
     this.push.scheduleApproval(approval);
+    this.broadcastInbox(approval.botId);
     return approval;
   }
 
@@ -1409,6 +1616,7 @@ export class HubDO extends DurableObject<Env> {
   ): Promise<ApprovalRecord> {
     const resolved = this.store.resolveApproval(id, input);
     this.push.dropApproval(id);
+    this.broadcastInbox(resolved.botId);
     return resolved;
   }
 
@@ -1425,6 +1633,7 @@ export class HubDO extends DurableObject<Env> {
         : [];
     const resolved = this.store.decideApproval(id, input);
     this.push.dropApproval(id);
+    this.broadcastInbox(resolved.botId);
     // Confirming a soul proposal cancels any other pending soul proposals for
     // the same bot. Drop their pushes and emit resolved events so their cards
     // do not stay stale in open chats.
@@ -3371,6 +3580,7 @@ export class HubDO extends DurableObject<Env> {
       at: this.now(),
       bots: bots.map((bot) => toApiBot(bot)),
       machines: this.machineApiSnapshot(),
+      inboxCounts: this.deck.inboxCounts(),
     };
     this.sendJson(ws, appState);
     const run = this.runAppSync(state, botIds);
@@ -3657,14 +3867,23 @@ export class HubDO extends DurableObject<Env> {
             frame.id,
           )
           .toArray()[0];
-        if (
-          !row ||
-          row.machine_id !== boundMachineId ||
-          row.connection_id !== updatedAtt.connectionId ||
-          row.status !== "dispatching"
-        ) {
+        if (!row || row.machine_id !== boundMachineId) return;
+        const outcome = callOutcomeOf(frame);
+        const settle = () => {
+          if (!outcome) return;
+          this.ctx.storage.sql.exec(
+            "UPDATE machine_calls SET outcome = ? WHERE call_id = ? AND outcome IS NULL",
+            outcome,
+            frame.id,
+          );
+          this.settleFromResult(row.bot_id, frame.id);
+        };
+        if (row.status === "timeout" || row.status === "unknown") {
+          // Too late for the run, but it still says whether the step happened.
+          settle();
           return;
         }
+        if (row.connection_id !== updatedAtt.connectionId || row.status !== "dispatching") return;
         const resultFrame: ResultFrame = frame;
         const result: MachineCallResult = {
           ok: true,
@@ -3694,6 +3913,8 @@ export class HubDO extends DurableObject<Env> {
             frame.id,
           );
         }
+        // The bot may have restarted or stopped waiting before this arrived.
+        settle();
         const pending = this.pendingCalls.get(frame.id);
         if (pending) {
           if (pending.timer) {

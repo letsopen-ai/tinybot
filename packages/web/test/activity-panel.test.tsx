@@ -47,13 +47,8 @@ function makeRun(overrides: Partial<TaskRun> = {}): TaskRun {
     mode: "desktop",
     title: "Working",
     toolLabel: "browser",
-    steps: ["Opening app", "Checking flight", "Finishing"],
-    step: 1,
-    totalSteps: 3,
     paused: false,
     startedAt: 1_000_000,
-    dueAt: 1_010_000,
-    remainingMs: 10_000,
     live: true,
     status: "running",
     currentTool: "web_search",
@@ -107,10 +102,10 @@ function renderPanel({
 
 describe("formatElapsed", () => {
   it("formats m:ss and h:mm:ss without negative values", () => {
-    expect(formatElapsed(10_000, 5_000)).toBe("0:00");
-    expect(formatElapsed(10_000, 15_000)).toBe("0:05");
-    expect(formatElapsed(10_000, 75_000)).toBe("1:05");
-    expect(formatElapsed(0, 3_661_000)).toBe("1:01:01");
+    expect(formatElapsed(-5_000)).toBe("0:00");
+    expect(formatElapsed(5_000)).toBe("0:05");
+    expect(formatElapsed(65_000)).toBe("1:05");
+    expect(formatElapsed(3_661_000)).toBe("1:01:01");
   });
 });
 
@@ -249,7 +244,7 @@ describe("ActivityPanel pop-out bar", () => {
     expect(store.selectSession).toHaveBeenCalledWith("sess_source");
   });
 
-  it("keeps the pop-out bar silhouette for non-live step runs with bars and source tag", () => {
+  it("keeps the pop-out bar silhouette for non-live step runs with elapsed time, action and source tag", () => {
     const sourceSession = makeSession({ id: "sess_src", title: "Flight chat" });
     const activeSession = makeSession({ id: "sess_active", title: "Other" });
     const stepRun = makeRun({
@@ -259,9 +254,9 @@ describe("ActivityPanel pop-out bar", () => {
       mode: "flight",
       title: "Checking in",
       toolLabel: "Safari",
-      step: 2,
-      totalSteps: 3,
-      steps: ["Open Safari", "Find booking", "Select seat"],
+      activeMs: 65_000,
+      clockStartedAt: null,
+      action: "Selecting window seat 14A",
     });
 
     const { view } = renderPanel({
@@ -272,8 +267,39 @@ describe("ActivityPanel pop-out bar", () => {
 
     expect(screen.getByText("Task from Flight chat")).toBeTruthy();
     expect(screen.getByText("Checking in")).toBeTruthy();
-    expect(screen.getByText("2/3")).toBeTruthy();
-    expect(view.container.querySelectorAll(".bars i.filled")).toHaveLength(2);
+    expect(screen.getByText("1:05")).toBeTruthy();
+    expect(screen.getByText("Selecting window seat 14A")).toBeTruthy();
+    expect(screen.queryByText(/^\d\/\d$/)).toBeNull();
     expect(view.container.querySelector(".activityMascot .botActor")).toBeTruthy();
+  });
+
+  it("shows active time and the backend's action, and stops the clock while paused", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(2_000_000);
+    const session = makeSession();
+    const working = makeRun({
+      activeMs: 60_000,
+      clockStartedAt: 1_995_000,
+      action: "Clicking",
+      computer: { id: "mbp", name: "MacBook Pro" },
+    });
+    const first = renderPanel({ run: working, activeSession: session });
+    const meta = () => document.querySelector(".activityMeta")?.textContent;
+    // Not the 16 minutes since the run started: it was paused for most of them.
+    expect(meta()).toBe("Sunny · 1:05 · Clicking · MacBook Pro");
+    first.view.unmount();
+
+    const paused = makeRun({
+      paused: true,
+      status: "paused",
+      activeMs: 65_000,
+      clockStartedAt: null,
+      action: "Thinking",
+    });
+    renderPanel({ run: paused, activeSession: session });
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(meta()).toBe("Sunny · 1:05 · Thinking");
   });
 });

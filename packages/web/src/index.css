@@ -1741,9 +1741,6 @@ ul.replyList {
 .paused .activityStepCount {
   color: var(--activity-text);
 }
-.activitySteps .bars {
-  margin: 4px 0 3px;
-}
 .activityActions {
   flex: none;
   margin-left: auto;
@@ -1835,19 +1832,9 @@ ul.replyList {
   font-weight: 800;
   color: var(--accent);
 }
-.bars,
 .actions {
   display: flex;
   gap: 10px;
-}
-.bars i {
-  height: 5px;
-  background: #ffffff30;
-  flex: 1;
-  border-radius: 15px;
-}
-.bars .filled {
-  background: var(--accent);
 }
 .doing {
   gap: 12px;
@@ -2606,12 +2593,6 @@ input[type="checkbox"] {
   .doing .tile {
     width: 36px;
     height: 36px;
-  }
-  .bars {
-    gap: 6px;
-  }
-  .bars i {
-    height: 4px;
   }
   .actions .pill {
     height: 45px;

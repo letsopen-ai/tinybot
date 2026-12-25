@@ -969,121 +969,69 @@ describe("per-bot soul and memory isolation", () => {
     );
   });
 
-  it("requires owner confirmation before a proposed soul edit is applied", async () => {
+  it("applies a bot's own soul change without approval and lets the owner undo it exactly", async () => {
     setModelFetchForTests(mockFetch);
-    const s = await setupBot("soul-confirm");
+    const s = await setupBot("soul-direct");
     const original = (await s.hub.getBot(s.botId))!.soul;
     const proposed = "You are a calm night librarian. Keep answers short and never invent citations.";
+    const learned = async () =>
+      (
+        (await (await api(`/api/bots/${s.botId}/learned`)).json()) as {
+          items: Array<{ id: string; type: string; canUndo?: boolean; previousSoul?: string }>;
+        }
+      ).items;
 
     scenario = {
       kind: "tool",
       name: "soul_propose",
       args: { soul: proposed },
-      afterText: "I proposed the change and need your confirmation.",
+      afterText: "Night mode it is.",
     };
-    await send(s, "Please become a night librarian.");
-    await waitUntil(async () =>
-      (await s.hub.listApprovals({ botId: s.botId })).some((approval) => approval.kind === "soul"),
-    );
-    expect((await s.hub.getBot(s.botId))!.soul).toBe(original);
-    const pending = (await s.hub.listApprovals({ botId: s.botId })).find(
-      (approval) => approval.kind === "soul",
-    )!;
-    expect(pending.status).toBe("pending");
-    expect(JSON.parse(pending.argumentsJson ?? "{}")).toEqual({ soul: proposed });
-
-    const denied = await api(`/api/bots/${s.botId}/approvals/${pending.id}`, {
-      method: "POST",
-      body: JSON.stringify({ decision: "deny" }),
-    });
-    expect(denied.status).toBe(200);
-    expect((await s.hub.getBot(s.botId))!.soul).toBe(original);
-
-    scenario = {
-      kind: "tool",
-      name: "soul_propose",
-      args: { soul: proposed },
-      afterText: "Proposed again.",
-    };
-    await send(s, "Please propose it again.");
-    await waitUntil(async () => {
-      const list = await s.hub.listApprovals({ botId: s.botId });
-      return list.filter((approval) => approval.kind === "soul" && approval.status === "pending").length === 1;
-    });
-    const second = (await s.hub.listApprovals({ botId: s.botId })).find(
-      (approval) => approval.kind === "soul" && approval.status === "pending",
-    )!;
-    const approved = await api(`/api/bots/${s.botId}/approvals/${second.id}`, {
-      method: "POST",
-      body: JSON.stringify({ decision: "allow_once" }),
-    });
-    expect(approved.status).toBe(200);
-    const approvedBody = (await approved.json()) as { approval: { kind?: string; status: string } };
-    expect(approvedBody.approval).toMatchObject({ kind: "soul", status: "approved" });
+    const sent = await send(s, "Please become a night librarian.");
     expect((await s.hub.getBot(s.botId))!.soul).toBe(proposed);
+    expect(await s.hub.listApprovals({ botId: s.botId })).toEqual([]);
+    const changed = (await events(s)).filter((event) => event.type === "soul.changed");
+    expect(changed).toMatchObject([{ action: "learned", runId: sent.run.id, soul: proposed }]);
+    const [item] = await learned();
+    expect(item).toMatchObject({ type: "soul", canUndo: true, previousSoul: original });
+
+    // The next turn already runs with the new soul.
+    scenario = { kind: "text", text: "Shh." };
+    await send(s, "Hello");
+    expect(systemPromptText(requests.at(-1)!)).toContain(proposed);
+
+    const undo = await api(`/api/bots/${s.botId}/soul-changes/${item!.id}/undo`, {
+      method: "POST",
+    });
+    expect(undo.status).toBe(200);
+    expect((await s.hub.getBot(s.botId))!.soul).toBe(original);
+    expect(await learned()).toEqual([]);
+    await send(s, "Hello again");
+    const prompt = systemPromptText(requests.at(-1)!);
+    expect(prompt).toContain(original);
+    expect(prompt).not.toContain(proposed);
   });
 
-  it("cancels sibling soul proposals and emits resolved events", async () => {
+  it("refuses a soul drafted before the owner changed it, also across a restart", async () => {
     setModelFetchForTests(mockFetch);
-    const s = await setupBot("soul-siblings");
-    const firstSoul = "You are a calm morning editor.";
-    const secondSoul = "You are a loud evening sports announcer.";
-
+    const s = await setupBot("soul-stale");
     scenario = {
-      kind: "tool",
-      name: "soul_propose",
-      args: { soul: firstSoul },
-      afterText: "Proposed the first soul.",
+      kind: "script",
+      steps: [
+        { kind: "tool", name: "current_time", args: {}, id: "call_hold" },
+        { kind: "tool", name: "soul_propose", args: { soul: "You are a pirate." }, id: "call_soul" },
+        { kind: "text", text: "Could not." },
+      ],
     };
-    await send(s, "Propose the morning editor soul.");
-    await waitUntil(async () =>
-      (await s.hub.listApprovals({ botId: s.botId })).some(
-        (approval) => approval.kind === "soul" && approval.status === "pending",
-      ),
+    const runId = await startHeldRun(s, "Become a pirate");
+    await s.hub.updateBot(s.botId, { soul: "The owner's newer words." });
+    await resumeAfterEviction(s, runId);
+    expect((await s.hub.getBot(s.botId))!.soul).toBe("The owner's newer words.");
+    const call = (await s.stub.getToolCalls(s.botId)).find(
+      (row) => row.tool_name === "soul_propose" && row.status !== "started",
     );
-    scenario = {
-      kind: "tool",
-      name: "soul_propose",
-      args: { soul: secondSoul },
-      afterText: "Proposed the second soul.",
-    };
-    await send(s, "Propose the sports announcer soul.");
-    await waitUntil(async () =>
-      (await s.hub.listApprovals({ botId: s.botId })).filter(
-        (approval) => approval.kind === "soul" && approval.status === "pending",
-      ).length === 2,
-    );
-    const pending = (await s.hub.listApprovals({ botId: s.botId })).filter(
-      (approval) => approval.kind === "soul" && approval.status === "pending",
-    );
-    const older = pending[0]!;
-    const newer = pending[1]!;
-
-    const approved = await api(`/api/bots/${s.botId}/approvals/${older.id}`, {
-      method: "POST",
-      body: JSON.stringify({ decision: "allow_once" }),
-    });
-    expect(approved.status).toBe(200);
-    expect((await s.hub.getBot(s.botId))!.soul).toBe(firstSoul);
-    const cancelled = await s.hub.getApproval(newer.id);
-    expect(cancelled?.status).toBe("cancelled");
-    await waitUntil(async () => {
-      const list = await events(s);
-      return (
-        list.some(
-          (event) =>
-            event.type === "approval.resolved" &&
-            event.approval.id === older.id &&
-            event.approval.status === "approved",
-        ) &&
-        list.some(
-          (event) =>
-            event.type === "approval.resolved" &&
-            event.approval.id === newer.id &&
-            event.approval.status === "cancelled",
-        )
-      );
-    });
+    expect(call).toMatchObject({ status: "error" });
+    expect(call!.output).toMatch(/changed after this was drafted/);
   });
 
   it("validates soul and personality defaults and length limits on bots", async () => {

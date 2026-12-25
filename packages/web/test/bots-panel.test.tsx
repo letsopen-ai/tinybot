@@ -361,3 +361,34 @@ describe("Milestone 1 bot card header", () => {
     expect(store.getState().modalStack).toEqual([]);
   });
 });
+
+describe("The soul editor", () => {
+  it("keeps the owner's draft and refuses to save it over a newer soul", async () => {
+    const { store, user } = setup();
+    const panel = openBots(store);
+    await user.click(within(panel).getByRole("button", { name: "Sunny settings" }));
+    const field = () => within(panel).getByLabelText<HTMLTextAreaElement>("Soul instructions");
+    const save = () => within(panel).getByRole<HTMLButtonElement>("button", { name: "Save changes" });
+    const learn = (soul: string) =>
+      act(() => {
+        const { personality } = store.getState().bots.find((bot) => bot.id === "sunny")!;
+        void store.saveSoul("sunny", { personality, soul });
+      });
+    // Without a draft the new soul simply appears.
+    learn("Learned one.");
+    expect(field().value).toBe("Learned one.");
+    await user.clear(field());
+    await user.type(field(), "My draft.");
+    learn("Learned two.");
+    expect(field().value).toBe("My draft.");
+    expect(save().disabled).toBe(true);
+    expect(within(panel).getByText(/changed while you were writing/)).toBeTruthy();
+    await user.click(within(panel).getByRole("button", { name: "Show the new soul" }));
+    expect(field().value).toBe("Learned two.");
+    await user.type(field(), " And mine.");
+    await user.click(save());
+    expect(store.getState().bots.find((bot) => bot.id === "sunny")!.soul).toBe(
+      "Learned two. And mine.",
+    );
+  });
+});

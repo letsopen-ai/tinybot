@@ -45,6 +45,13 @@ import type {
   ApiUsageSettings,
   ApiUsageSettingsPatch,
   ApiUsageSummary,
+  ApiInboxCallDetails,
+  ApiInboxPage,
+  ApiLearnedPage,
+  ApiLearnedSoul,
+  ApiResolveUnknownResult,
+  ApiUnknownDecision,
+  ApiWorkPage,
   MachineDeleteResponse,
   MachineListResponse,
   MachineResponse,
@@ -116,6 +123,11 @@ export interface LiveStreamHandlers {
   onStatus(status: "connecting" | "open" | "closed"): void;
 }
 
+export interface LivePageQuery {
+  cursor?: string;
+  limit?: number;
+}
+
 export interface LiveTransport {
   readonly baseUrl?: string;
   getBots(): Promise<{ bots: ApiBot[] }>;
@@ -143,6 +155,8 @@ export interface LiveTransport {
       avatar?: string;
       personality?: string;
       soul?: string;
+      /** The version this soul was written from. */
+      soulVersion?: number;
       modelConnectionId?: string | null;
       modelId?: string | null;
       autoMemory?: boolean;
@@ -299,6 +313,22 @@ export interface LiveTransport {
   pauseRoutine(id: string): Promise<{ routine: ApiRoutine }>;
   resumeRoutine(id: string): Promise<{ routine: ApiRoutine }>;
   runRoutine(id: string): Promise<ApiRunRoutineResult>;
+  /** Cancels a one-time task that has not started; `restoreTask` undoes it. */
+  cancelTask(id: string): Promise<{ routine: ApiRoutine }>;
+  restoreTask(id: string): Promise<{ routine: ApiRoutine }>;
+  getWork(botId: string, query?: LivePageQuery): Promise<ApiWorkPage>;
+  getInbox(botId: string, query?: LivePageQuery): Promise<ApiInboxPage>;
+  getLearned(botId: string, query?: LivePageQuery): Promise<ApiLearnedPage>;
+  getInboxCallDetails(botId: string, itemId: string): Promise<ApiInboxCallDetails>;
+  resolveInboxItem(
+    botId: string,
+    itemId: string,
+    decision: ApiUnknownDecision,
+  ): Promise<ApiResolveUnknownResult>;
+  undoSoulChange(
+    botId: string,
+    changeId: string,
+  ): Promise<{ change: ApiLearnedSoul; soul: string; soulVersion: number }>;
   getUsage(timeZone?: string): Promise<{ usage: ApiUsageSummary }>;
   saveUsageSettings(
     patch: ApiUsageSettingsPatch,
@@ -417,6 +447,8 @@ export class LiveClient implements LiveTransport {
       avatar?: string;
       personality?: string;
       soul?: string;
+      /** The version this soul was written from. */
+      soulVersion?: number;
       modelConnectionId?: string | null;
       modelId?: string | null;
       autoMemory?: boolean;
@@ -921,6 +953,61 @@ export class LiveClient implements LiveTransport {
       `/api/routines/${encodeURIComponent(id)}/run`,
       { method: "POST" },
       [409],
+    );
+  }
+
+  cancelTask(id: string): Promise<{ routine: ApiRoutine }> {
+    return this.request(`/api/routines/${encodeURIComponent(id)}/cancel`, { method: "POST" });
+  }
+
+  restoreTask(id: string): Promise<{ routine: ApiRoutine }> {
+    return this.request(`/api/routines/${encodeURIComponent(id)}/restore`, { method: "POST" });
+  }
+
+  private deckPage<T>(botId: string, list: string, query: LivePageQuery = {}): Promise<T> {
+    const params = new URLSearchParams();
+    if (query.cursor) params.set("cursor", query.cursor);
+    if (query.limit) params.set("limit", String(query.limit));
+    const suffix = params.size > 0 ? `?${params}` : "";
+    return this.request(`/api/bots/${encodeURIComponent(botId)}/${list}${suffix}`);
+  }
+
+  getWork(botId: string, query?: LivePageQuery): Promise<ApiWorkPage> {
+    return this.deckPage(botId, "work", query);
+  }
+
+  getInbox(botId: string, query?: LivePageQuery): Promise<ApiInboxPage> {
+    return this.deckPage(botId, "inbox", query);
+  }
+
+  getLearned(botId: string, query?: LivePageQuery): Promise<ApiLearnedPage> {
+    return this.deckPage(botId, "learned", query);
+  }
+
+  getInboxCallDetails(botId: string, itemId: string): Promise<ApiInboxCallDetails> {
+    return this.request(
+      `/api/bots/${encodeURIComponent(botId)}/inbox/${encodeURIComponent(itemId)}`,
+    );
+  }
+
+  resolveInboxItem(
+    botId: string,
+    itemId: string,
+    decision: ApiUnknownDecision,
+  ): Promise<ApiResolveUnknownResult> {
+    return this.request(
+      `/api/bots/${encodeURIComponent(botId)}/inbox/${encodeURIComponent(itemId)}`,
+      { method: "POST", body: this.jsonBody({ decision }) },
+    );
+  }
+
+  undoSoulChange(
+    botId: string,
+    changeId: string,
+  ): Promise<{ change: ApiLearnedSoul; soul: string; soulVersion: number }> {
+    return this.request(
+      `/api/bots/${encodeURIComponent(botId)}/soul-changes/${encodeURIComponent(changeId)}/undo`,
+      { method: "POST" },
     );
   }
 

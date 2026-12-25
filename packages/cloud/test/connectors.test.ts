@@ -1340,6 +1340,62 @@ describe("connector tool execution and approvals", () => {
     expect(server.toolCalls).toHaveLength(1);
   });
 
+  it("keeps a write whose answer was lost as unknown, and calls only clear refusals failed", async () => {
+    const server = new FakeMcpServer();
+    const s = await setupBot("lost-answer");
+    server.token = "lost-answer-token";
+    server.tools = [
+      { name: "write_page", description: "Write a page" },
+      { name: "read_page", description: "Read a page", annotations: { readOnlyHint: true } },
+    ];
+    let answer: (() => Response) | null = null;
+    setConnectorFetchForTests((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await server.fetch(input, init);
+      const isCall = typeof init?.body === "string" && init.body.includes('"tools/call"');
+      return isCall && answer ? answer() : response;
+    }) as typeof fetch);
+    const connector = await createConnector(server, { token: "lost-answer-token" });
+    await testConnector(connector.id);
+    await enableBot(connector.id, s.botId);
+    await setPolicy(connector.id, s.botId, "write_page", "allow");
+    await setPolicy(connector.id, s.botId, "read_page", "allow");
+    const status = (code: number) => () => new Response("upstream", { status: code });
+    const body = (text: string) => () =>
+      new Response(text, { headers: { "content-type": "application/json" } });
+    let runs = 0;
+    const call = async (name: string, reply: () => Response) => {
+      runs += 1;
+      const id = `call_lost_${runs}`;
+      answer = reply;
+      await s.stub.scriptTurns([
+        { kind: "toolCall", name, args: { path: "x" }, id },
+        { kind: "text", text: "Ok." },
+      ]);
+      expect((await send(s, "go")).accepted).toBe(true);
+      await waitUntil(async () =>
+        (await events(s)).filter((event) => event.type === "run.finished").length === runs,
+      );
+      const error = (await s.stub.getToolCalls(s.botId)).filter((c) => c.status === "error").at(-1);
+      return { output: String(error?.output), pending: (await s.hub.listInbox({ botId: s.botId })).pending };
+    };
+    let pending = 0;
+    for (const reply of [status(502), status(503), status(504), body("<html>oops"), body("")]) {
+      pending += 1;
+      const result = await call("write_page", reply);
+      expect(result.output).toContain("may or may not have run");
+      expect(result.pending).toBe(pending);
+    }
+    // The server clearly said no, or nothing could have changed.
+    for (const [name, reply] of [
+      ["write_page", status(400)],
+      ["read_page", status(504)],
+    ] as const) {
+      const result = await call(name, reply);
+      expect(result.output).not.toContain("may or may not have run");
+      expect(result.pending).toBe(pending);
+    }
+  });
+
   it("reports a dropped tools/call connection as maybe run and not repeated", async () => {
     const server = new FakeMcpServer();
     const s = await setupBot("dropped-call");
@@ -1367,6 +1423,35 @@ describe("connector tool execution and approvals", () => {
     expect(error?.output).toContain("not repeated");
     expect(error?.output).not.toContain("Could not reach");
     expect(server.toolCalls).toHaveLength(1);
+    const inbox = await s.hub.listInbox({ botId: s.botId });
+    expect(inbox.items).toMatchObject([
+      { type: "unknown", toolName: "write_page", target: { kind: "connector", id: connector.id } },
+    ]);
+
+    // "Try again" is a new call, and the tool's rule is applied to it afresh.
+    server.callOverride = null;
+    await setPolicy(connector.id, s.botId, "write_page", "ask");
+    await s.stub.scriptTurns([
+      { kind: "toolCall", name: "write_page", args: { path: "x" }, id: "call_drop_2" },
+      { kind: "text", text: "Written now." },
+    ]);
+    const retry = () =>
+      api(`/api/bots/${s.botId}/inbox/${encodeURIComponent(inbox.items[0]!.id)}`, {
+        method: "POST",
+        body: JSON.stringify({ decision: "retry" }),
+      });
+    expect((await retry()).status).toBe(200);
+    await waitUntil(async () => (await s.hub.listInbox({ botId: s.botId })).pending === 1);
+    expect((await retry()).status).toBe(200);
+    const [asked] = (await s.hub.listInbox({ botId: s.botId })).items;
+    expect(asked).toMatchObject({ type: "approval", toolName: "write_page" });
+    expect(server.toolCalls).toHaveLength(1);
+    const work = await runInDurableObject(s.rawStub as never, (bot: BotDO) =>
+      bot.listWork(s.botId),
+    );
+    expect(work.active).toMatchObject([{ state: "waiting", waitingOn: { kind: "approval" } }]);
+    expect((await decide(s.botId, asked!.id, "allow_once")).status).toBe(200);
+    await waitUntil(async () => server.toolCalls.length === 2);
   });
 
   it("recovers an approval whose wake failed by restarting the Bot DO", async () => {

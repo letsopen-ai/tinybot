@@ -49,6 +49,8 @@ export const SCHEMA_TABLES = [
   "machine_updates",
   "credential_requests",
   "credential_events",
+  "unknown_results",
+  "soul_changes",
   "schema_migrations",
 ] as const;
 
@@ -1125,6 +1127,104 @@ export function initializeSchema(
         ALTER TABLE connectors ADD COLUMN last_used_at INTEGER;
       `);
       recordMigration(22, "secret_requests");
+    });
+  }
+
+  // v23: Deck data. Real memory provenance (source_msg_id used to hold a session
+  // id), the bot's own soul changes, actions with an unknown result, and
+  // cancel/missed marks for one-time tasks. Additive only.
+  if (!applied.has(23)) {
+    transaction(() => {
+      sql.exec(`
+        ALTER TABLE memories ADD COLUMN source_session_id TEXT;
+        ALTER TABLE memories ADD COLUMN source_run_id TEXT;
+        ALTER TABLE memories ADD COLUMN author TEXT CHECK (author IN ('bot', 'owner'));
+        ALTER TABLE memories ADD COLUMN author_bot_id TEXT;
+        CREATE INDEX IF NOT EXISTS idx_memories_author_bot
+          ON memories (author_bot_id, created_at);
+        ALTER TABLE routines ADD COLUMN cancelled_at INTEGER;
+        ALTER TABLE routines ADD COLUMN missed_at INTEGER;
+        ALTER TABLE routines ADD COLUMN cancelled_enabled INTEGER;
+        ALTER TABLE routines ADD COLUMN prompt_author TEXT CHECK (prompt_author IN ('bot', 'owner'));
+        ALTER TABLE bots ADD COLUMN soul_version INTEGER NOT NULL DEFAULT 1;
+        ALTER TABLE machine_calls ADD COLUMN outcome TEXT CHECK (outcome IN ('ran', 'not_run', 'error'));
+        CREATE TABLE IF NOT EXISTS unknown_results (
+          id           TEXT PRIMARY KEY,
+          bot_id       TEXT NOT NULL,
+          session_id   TEXT NOT NULL,
+          run_id       TEXT NOT NULL,
+          call_id      TEXT NOT NULL,
+          tool_name    TEXT NOT NULL,
+          target_kind  TEXT NOT NULL CHECK (target_kind IN ('computer', 'connector')),
+          target_id    TEXT NOT NULL,
+          target_name  TEXT NOT NULL,
+          summary      TEXT NOT NULL,
+          reason       TEXT NOT NULL,
+          status       TEXT NOT NULL DEFAULT 'pending'
+                       CHECK (status IN ('pending', 'happened', 'retry', 'ran', 'not_run', 'already_ran')),
+          created_at   INTEGER NOT NULL,
+          resolved_at  INTEGER,
+          reported_error INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_unknown_results_bot
+          ON unknown_results (bot_id, status, created_at);
+        CREATE TABLE IF NOT EXISTS soul_changes (
+          id            TEXT PRIMARY KEY,
+          bot_id        TEXT NOT NULL,
+          session_id    TEXT NOT NULL,
+          run_id        TEXT NOT NULL,
+          call_id       TEXT NOT NULL,
+          previous_soul TEXT NOT NULL,
+          soul          TEXT NOT NULL,
+          soul_version  INTEGER NOT NULL,
+          created_at    INTEGER NOT NULL,
+          undone_at     INTEGER,
+          undone_version INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_soul_changes_call
+          ON soul_changes (run_id, call_id);
+        CREATE INDEX IF NOT EXISTS idx_soul_changes_bot
+          ON soul_changes (bot_id, created_at);
+      `);
+      // Backfill only what is known. A recorded tool call names the bot, run and
+      // chat; otherwise a source that matches a chat was written by that chat's bot (only
+      // the memory tool ever stored one). The rest stays empty, never guessed.
+      sql.exec(`
+        UPDATE memories SET
+          author = 'bot',
+          author_bot_id = (SELECT c.bot_id FROM memory_tool_calls c
+            WHERE c.memory_id = memories.id AND c.action IN ('saved', 'replaced')
+            ORDER BY c.created_at ASC LIMIT 1),
+          source_run_id = (SELECT c.run_id FROM memory_tool_calls c
+            WHERE c.memory_id = memories.id AND c.action IN ('saved', 'replaced')
+            ORDER BY c.created_at ASC LIMIT 1),
+          source_session_id = (SELECT c.session_id FROM memory_tool_calls c
+            WHERE c.memory_id = memories.id AND c.action IN ('saved', 'replaced')
+            ORDER BY c.created_at ASC LIMIT 1)
+        WHERE EXISTS (SELECT 1 FROM memory_tool_calls c
+          WHERE c.memory_id = memories.id AND c.action IN ('saved', 'replaced'));
+        UPDATE memories SET
+          author = 'bot',
+          author_bot_id = (SELECT s.bot_id FROM sessions s WHERE s.id = memories.source_msg_id),
+          source_session_id = source_msg_id
+        WHERE author IS NULL
+          AND source_msg_id IN (SELECT id FROM sessions);
+      `);
+      // A routine a bot's tool created or changed may hold the bot's own words.
+      // Older tool calls are pruned, so the rest stays unknown and vouches for nothing.
+      sql.exec(`
+        UPDATE routines SET prompt_author = 'bot'
+        WHERE id IN (SELECT routine_id FROM routine_tool_calls
+          WHERE action IN ('created', 'updated'));
+      `);
+      // A bot's own soul change no longer waits for approval, so nothing may keep
+      // asking for one. The old proposals are closed, never applied.
+      sql.exec(
+        `UPDATE approvals SET status = 'cancelled', resolved_at = ?
+         WHERE kind = 'soul' AND status = 'pending'`,
+        Date.now(),
+      );
+      recordMigration(23, "deck_data");
     });
   }
 

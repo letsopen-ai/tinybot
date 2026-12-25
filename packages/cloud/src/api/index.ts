@@ -63,6 +63,7 @@ import {
 import { decryptSecret, secretOrigin } from "../models/crypto";
 import { handleSecretsApi } from "../secrets/api";
 import { validateRemoteUrl } from "../connectors/address";
+import { deckFailure, handleDeckApi } from "../deck/api";
 import { handleConnectorApi } from "../connectors/api";
 import { handleUsageApi } from "../usage/api";
 import { handlePushApi } from "../push/api";
@@ -253,7 +254,7 @@ function memoryRouteInput(input: {
   replaced?: ApiMemory;
 } {
   return {
-    sessionId: input.memory.sourceMsgId ?? "",
+    sessionId: input.memory.sourceSessionId ?? "",
     runId: "",
     action: input.action,
     memory: toApiMemory(input.memory),
@@ -345,7 +346,7 @@ interface HubErrorLike {
 
 function codeStatus(code: string): number {
   if (code.endsWith("_not_found")) return 404;
-  if (code === "memory_duplicate") return 409;
+  if (code === "memory_duplicate" || code === "soul_stale") return 409;
   return 400;
 }
 
@@ -374,6 +375,9 @@ export function hubErrorFrom(error: unknown): HubErrorLike | null {
   }
   if (/bot personality must/i.test(message)) {
     return { code: "invalid_bot_personality", message, status: 400 };
+  }
+  if (/soul changed since you opened it/i.test(message)) {
+    return { code: "soul_stale", message, status: 409 };
   }
   if (/bot soul must/i.test(message)) {
     return { code: "invalid_bot_soul", message, status: 400 };
@@ -809,6 +813,7 @@ export async function handleApi(
           avatar,
           ...(typeof body.personality === "string" ? { personality: body.personality } : {}),
           ...(typeof body.soul === "string" ? { soul: body.soul } : {}),
+          ...(typeof body.soulVersion === "number" ? { baseSoulVersion: body.soulVersion } : {}),
           modelConnectionId:
             body.modelConnectionId === null
               ? null
@@ -938,6 +943,17 @@ export async function handleApi(
         return json(body, result.started ? 202 : 409);
       }
 
+      // Cancel a one-time task, or bring it back while its time is still ahead.
+      if (action === "cancel" || action === "restore") {
+        if (method !== "POST") {
+          return json(errorBody("method_not_allowed", "method not allowed"), 405);
+        }
+        const result = await hub.setTaskCancelled(routineId, action === "cancel");
+        if (!result.ok) return deckFailure(result);
+        await emitRoutineChanged(env, existing.botId, "updated", result.value);
+        return json({ routine: toApiRoutine(result.value) });
+      }
+
       if (action !== undefined) {
         return json(errorBody("not_found", "not found"), 404);
       }
@@ -963,6 +979,12 @@ export async function handleApi(
         return json({ deleted: true, routine: toApiRoutine(existing) });
       }
       return json(errorBody("method_not_allowed", "method not allowed"), 405);
+    }
+
+    // /api/bots/:botId/{work,inbox,learned,soul-changes}
+    if (parts[1] === "bots" && parts.length >= 4) {
+      const deckResponse = await handleDeckApi(request, env, hub, parts);
+      if (deckResponse) return deckResponse;
     }
 
     // /api/bots/:botId/memories
@@ -995,6 +1017,7 @@ export async function handleApi(
           botId: scope === "bot" ? botId : null,
           kind: kind as ApiMemoryKind,
           text,
+          author: "owner",
         });
         await emitMemoryChanged(env, [botId], memoryRouteInput({ action: "saved", memory: created }));
         return json({ memory: toApiMemory(created) }, 201);

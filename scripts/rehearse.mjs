@@ -1229,8 +1229,8 @@ async function main() {
     );
     await shot("03-memory-new-session");
 
-    // A bot can propose an edit to its own soul, but only the owner's
-    // confirmation applies it.
+    // A bot changes its own soul without approval. The Deck lists the change,
+    // and undo puts back the exact earlier text.
     const PROPOSED_SOUL_TEXT =
       "You are Sunny, a concise travel planner. Always confirm details before booking.";
     modelServer.reset();
@@ -1241,27 +1241,25 @@ async function main() {
         args: { soul: PROPOSED_SOUL_TEXT },
         id: "call_soul_propose_1",
       },
-      { kind: "text", text: "I proposed a shorter soul. Please confirm it in the card." },
+      { kind: "text", text: "My soul is shorter now." },
     ]);
-    await sendMessage("Propose a shorter soul for yourself.");
-    await waitReply("I proposed a shorter soul.");
-    await page.waitFor("document.body.innerText.includes('Soul edit needs your confirmation')", {
-      label: "soul proposal card",
-    });
-    let botsAfterProposal = (await api("/api/bots")).data.bots;
+    await sendMessage("Give yourself a shorter soul.");
+    await waitReply("My soul is shorter now.");
+    const soulBot = (await api("/api/bots")).data.bots[0];
+    assert(soulBot?.soul === PROPOSED_SOUL_TEXT, "a bot's own soul change should apply at once");
+    const learned = (await api(`/api/bots/${soulBot.id}/learned`)).data.items;
+    const soulChange = learned.find((item) => item.type === "soul");
     assert(
-      botsAfterProposal[0]?.soul === SOUL_TEXT,
-      "a soul proposal must not write until the owner confirms it",
+      soulChange?.canUndo === true && soulChange.previousSoul === SOUL_TEXT,
+      "Learned should list the soul change with the earlier text",
     );
-    await shot("02d-soul-approval", { dark: true });
-    await page.clickByText("Save soul", { exact: true });
-    await page.waitFor("document.body.innerText.includes('Soul updated')", {
-      label: "soul approved",
+    const undone = await api(`/api/bots/${soulBot.id}/soul-changes/${soulChange.id}/undo`, {
+      method: "POST",
     });
-    botsAfterProposal = (await api("/api/bots")).data.bots;
+    assert(undone.status === 200, `soul undo returned ${undone.status}`);
     assert(
-      botsAfterProposal[0]?.soul === PROPOSED_SOUL_TEXT,
-      "confirming the soul proposal should update the bot soul",
+      (await api("/api/bots")).data.bots[0]?.soul === SOUL_TEXT,
+      "undo should put back the exact earlier soul",
     );
     // Artifacts through the real Worker, cookie, storage and static assets.
     modelServer.queue([
@@ -1309,7 +1307,7 @@ async function main() {
     record(
       "2",
       "pass",
-      "custom connection accepted, reply streamed, artifacts ran sandboxed after Run without sending, bot soul used in the prompt, bot and shared memories saved and labelled separately, and a bot soul proposal required owner confirmation before it applied",
+      "custom connection accepted, reply streamed, artifacts ran sandboxed after Run without sending, bot soul used in the prompt, bot and shared memories saved and labelled separately, and a bot's own soul change applied at once, was listed in Learned and was undone exactly",
     );
 
     // ---- Step 3: pairing code in web app, pair node, see computer online ----
