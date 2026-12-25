@@ -1006,7 +1006,7 @@ describe("v17 migration preserves existing connections and usage", () => {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
       expect(result.appliedVersions).toEqual([17]);
-      expect(result.version).toBe(25);
+      expect(result.version).toBe(26);
       const store = new HubStore(sql, {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
@@ -1041,7 +1041,7 @@ describe("v17 migration preserves existing connections and usage", () => {
       });
       expect(store.getUsageRecord("usg_keep")?.connectionKind).toBe("custom_openai");
       expect(store.listUsage({ botId: "bot_keep" })).toHaveLength(2);
-      expect(getSchemaVersion(sql)).toBe(25);
+      expect(getSchemaVersion(sql)).toBe(26);
     });
   });
 });

@@ -4681,6 +4681,11 @@ describe("deferred screen catalog (Stage 1)", () => {
     expect(nodeCalls).toHaveLength(1);
 
     // 6. cua_act dispatches with machine targeting and the real args.
+    // A new run after another run held the screen must look first; reset the
+    // prior holder marker so this step checks deferred dispatch directly.
+    await runInDurableObject(s.hub as never, (_instance, state) => {
+      state.storage.sql.exec("DELETE FROM screen_lease_fences");
+    });
     await sendCustomTurn(s, "Quit Finder.");
     expect(toolTextOf(bodies.at(-1)!)).toContain("ran kill_app");
     expect(nodeCalls).toHaveLength(2);

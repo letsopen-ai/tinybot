@@ -110,11 +110,14 @@ import {
   createToolRegistry,
   LEARNING_TOOL_NAMES,
   PauseSignal,
+  ScreenLeaseSignal,
   type BotToolRegistry,
   type MemoryToolOutcome,
+  type ScreenWaitRecord,
   type ToolRun,
   type UnknownResultReport,
 } from "./bot/tools";
+import type { ScreenWakeupRecord } from "./hub/screen-lease";
 import {
   THINKING_ACTION,
   plainLabel,
@@ -318,6 +321,20 @@ interface SessionRow extends Record<string, SqlStorageValue> {
 interface EventRow extends Record<string, SqlStorageValue> {
   seq: number;
   data_json: string;
+}
+
+interface ScreenWaitRow extends Record<string, SqlStorageValue> {
+  run_id: string;
+  machine_id: string;
+  machine_name: string;
+  call_id: string;
+  task_id: number;
+  holder_bot_id: string;
+  holder_bot_name: string;
+  holder_session_id: string;
+  holder_session_title: string;
+  expires_at: number;
+  created_at: number;
 }
 
 interface ToolCallRow extends Record<string, SqlStorageValue> {
@@ -705,6 +722,17 @@ export class BotDO extends DurableObject<Env> {
       }) => this.#recordToolCall(input),
       recordUnknownResult: (input: UnknownResultReport) => this.#recordUnknownResult(input),
       setComputerBusy: (callKey: string, busy: boolean) => this.#setComputerBusy(callKey, busy),
+      recordScreenWait: (input: ScreenWaitRecord) => this.#recordScreenWait(input),
+      clearScreenWait: (runId: string, callId?: string, machineId?: string) =>
+        this.#clearScreenWait(runId, callId, machineId),
+      onRunParked: (runId: string) => {
+        const run = this.#runRow(runId);
+        if (run) {
+          this.ctx.waitUntil(
+            this.#broker.releaseScreenForRun(run.id, run.session_id, false).catch(() => undefined),
+          );
+        }
+      },
       saveMemory: (input: {
         callId: string;
         text: string;
@@ -876,6 +904,10 @@ export class BotDO extends DurableObject<Env> {
       await this.#broker
         .clearStaleUsage(activeRuns.map((run) => run.id))
         .catch(() => undefined);
+      await this.#broker
+        .clearStaleScreenLeases(activeRuns.map((run) => run.id))
+        .catch(() => undefined);
+      this.#pruneStaleScreenWaits(activeRuns.map((run) => run.id));
     });
     // Deliver what a restart interrupted, once the gate is open: a turn started
     // while it is held would wait for the gate, and the gate for the turn.
@@ -1049,6 +1081,22 @@ export class BotDO extends DurableObject<Env> {
         tool_name TEXT NOT NULL,
         PRIMARY KEY (run_id, call_id)
       );
+      CREATE TABLE IF NOT EXISTS bot_screen_waits (
+        run_id               TEXT NOT NULL,
+        machine_id           TEXT NOT NULL,
+        machine_name         TEXT NOT NULL,
+        call_id              TEXT NOT NULL,
+        task_id              INTEGER NOT NULL,
+        holder_bot_id        TEXT NOT NULL,
+        holder_bot_name      TEXT NOT NULL,
+        holder_session_id    TEXT NOT NULL,
+        holder_session_title TEXT NOT NULL,
+        expires_at           INTEGER NOT NULL,
+        created_at           INTEGER NOT NULL,
+        PRIMARY KEY (run_id, call_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_bot_screen_waits_run_machine
+        ON bot_screen_waits (run_id, machine_id);
       CREATE TABLE IF NOT EXISTS bot_async_jobs (
         call_id TEXT PRIMARY KEY,
         run_id TEXT NOT NULL,
@@ -2145,7 +2193,12 @@ export class BotDO extends DurableObject<Env> {
           }
         : {}),
       ...(work && work.finishedAt === null && work.activeMs !== null
-        ? { activeMs: work.activeMs, clockStartedAt: work.clockStartedAt, action: work.action }
+        ? {
+            activeMs: work.activeMs,
+            clockStartedAt: work.clockStartedAt,
+            action: work.action,
+            waitingOn: work.waitingOn,
+          }
         : {}),
     };
   }
@@ -2781,6 +2834,199 @@ export class BotDO extends DurableObject<Env> {
     this.#emitWork(callKey.slice(0, callKey.indexOf(":")));
   }
 
+  #screenWaitForRun(runId: string): ScreenWaitRow | null {
+    return (
+      this.ctx.storage.sql
+        .exec<ScreenWaitRow>(
+          "SELECT * FROM bot_screen_waits WHERE run_id = ? ORDER BY created_at ASC LIMIT 1",
+          runId,
+        )
+        .toArray()[0] ?? null
+    );
+  }
+
+  #screenWaitsForRunMachine(runId: string, machineId: string): ScreenWaitRow[] {
+    return this.ctx.storage.sql
+      .exec<ScreenWaitRow>(
+        "SELECT * FROM bot_screen_waits WHERE run_id = ? AND machine_id = ?",
+        runId,
+        machineId,
+      )
+      .toArray();
+  }
+
+  #pruneStaleScreenWaits(activeRunIds: readonly string[]): void {
+    if (activeRunIds.length === 0) {
+      this.ctx.storage.sql.exec("DELETE FROM bot_screen_waits");
+      return;
+    }
+    const placeholders = activeRunIds.map(() => "?").join(", ");
+    this.ctx.storage.sql.exec(
+      `DELETE FROM bot_screen_waits WHERE run_id NOT IN (${placeholders})`,
+      ...activeRunIds,
+    );
+  }
+
+  #recordScreenWait(input: ScreenWaitRecord): void {
+    const now = this.#now();
+    this.ctx.storage.sql.exec(
+      `INSERT INTO bot_screen_waits
+         (run_id, machine_id, machine_name, call_id, task_id,
+          holder_bot_id, holder_bot_name, holder_session_id, holder_session_title,
+          expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(run_id, call_id) DO UPDATE SET
+         machine_id = excluded.machine_id,
+         machine_name = excluded.machine_name,
+         task_id = excluded.task_id,
+         holder_bot_id = excluded.holder_bot_id,
+         holder_bot_name = excluded.holder_bot_name,
+         holder_session_id = excluded.holder_session_id,
+         holder_session_title = excluded.holder_session_title,
+         expires_at = excluded.expires_at`,
+      input.runId,
+      input.machineId,
+      input.machineName,
+      input.callId,
+      input.taskId as number,
+      input.holderBotId,
+      input.holderBotName,
+      input.holderSessionId,
+      input.holderSessionTitle,
+      input.expiresAt,
+      now,
+    );
+    // Rule 6: waiting time is not active time; pause the run clock while waiting.
+    this.ctx.storage.sql.exec(
+      `UPDATE bot_runs
+          SET active_ms = CASE WHEN clock_started_at IS NULL THEN active_ms
+                ELSE active_ms + MAX(0, ? - clock_started_at) END,
+              clock_started_at = NULL,
+              updated_at = ?
+        WHERE id = ? AND status = 'running'`,
+      now,
+      now,
+      input.runId,
+    );
+    this.#emitWork(input.runId);
+  }
+
+  #clearScreenWait(runId: string, callId?: string, machineId?: string): void {
+    if (callId !== undefined) {
+      this.ctx.storage.sql.exec(
+        "DELETE FROM bot_screen_waits WHERE run_id = ? AND call_id = ?",
+        runId,
+        callId,
+      );
+    } else if (machineId !== undefined) {
+      this.ctx.storage.sql.exec(
+        "DELETE FROM bot_screen_waits WHERE run_id = ? AND machine_id = ?",
+        runId,
+        machineId,
+      );
+    } else {
+      this.ctx.storage.sql.exec("DELETE FROM bot_screen_waits WHERE run_id = ?", runId);
+    }
+    const remaining = this.ctx.storage.sql
+      .exec<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM bot_screen_waits WHERE run_id = ?",
+        runId,
+      )
+      .toArray()[0]?.count ?? 0;
+    if (remaining === 0) {
+      const now = this.#now();
+      this.ctx.storage.sql.exec(
+        `UPDATE bot_runs
+            SET clock_started_at = COALESCE(clock_started_at, ?),
+                updated_at = ?
+          WHERE id = ? AND status = 'running' AND paused = 0`,
+        now,
+        now,
+        runId,
+      );
+    }
+    this.#emitWork(runId);
+  }
+
+  async #signalScreenWaitersForRun(
+    runId: string,
+    payload: { kind: "granted" | "timeout" | "offline" | "reacquire"; fence?: number; needsLook?: boolean; reason?: string; holderName?: string },
+    machineId?: string,
+  ): Promise<void> {
+    const waits = machineId
+      ? this.#screenWaitsForRunMachine(runId, machineId)
+      : this.ctx.storage.sql
+          .exec<ScreenWaitRow>("SELECT * FROM bot_screen_waits WHERE run_id = ?", runId)
+          .toArray();
+    for (const row of waits) {
+      await this.pi
+        .signal(
+          row.task_id as never,
+          ScreenLeaseSignal,
+          `${runId}:${row.machine_id}`,
+          payload,
+        )
+        .catch(() => undefined);
+    }
+  }
+
+  /** Called by the Hub outbox when a screen lease wakeup is ready for this bot. */
+  async onScreenLeaseWake(wakeup: ScreenWakeupRecord): Promise<{ delivered: boolean; gone?: boolean }> {
+    await this.#ensureReady();
+    const run = this.#runRow(wakeup.runId);
+    const active = run !== null && ["running", "paused", "stopping"].includes(run.status);
+    if (!run || run.status !== "running") {
+      // A grant arriving just as the owner pressed Stop (or Pause) must not leave a lease behind.
+      if (wakeup.kind === "granted") {
+        await this.#hub()
+          .releaseScreenForRun({
+            botId: this.botId,
+            sessionId: wakeup.sessionId,
+            runId: wakeup.runId,
+            ended: !active,
+          })
+          .catch(() => undefined);
+      }
+      return { delivered: true, gone: !active };
+    }
+    const waits = this.#screenWaitsForRunMachine(wakeup.runId, wakeup.machineId);
+    if (waits.length === 0) {
+      // Duplicate or late wakeup: do nothing.
+      return { delivered: true };
+    }
+    if (wakeup.kind === "holder_changed") {
+      if (wakeup.holder) {
+        this.ctx.storage.sql.exec(
+          `UPDATE bot_screen_waits
+              SET holder_bot_id = ?, holder_bot_name = ?,
+                  holder_session_id = ?, holder_session_title = ?
+            WHERE run_id = ? AND machine_id = ?`,
+          wakeup.holder.botId,
+          wakeup.holder.botName,
+          wakeup.holder.sessionId,
+          wakeup.holder.sessionTitle,
+          wakeup.runId,
+          wakeup.machineId,
+        );
+        this.#emitWork(wakeup.runId);
+      }
+      return { delivered: true };
+    }
+    const holderName =
+      wakeup.holder && wakeup.holder.botId === this.botId
+        ? wakeup.holder.sessionTitle
+        : wakeup.holder?.botName;
+    const payload = {
+      kind: wakeup.kind,
+      ...(wakeup.fence !== null ? { fence: wakeup.fence } : {}),
+      ...(wakeup.kind === "granted" ? { needsLook: wakeup.needsLook } : {}),
+      ...(wakeup.reason ? { reason: wakeup.reason } : {}),
+      ...(holderName ? { holderName } : {}),
+    };
+    await this.#signalScreenWaitersForRun(wakeup.runId, payload, wakeup.machineId);
+    return { delivered: true };
+  }
+
   /** One Deck row, or null when the run's chat was deleted. */
   #workItem(row: RunRow): ApiWorkItem | null {
     const session = this.ctx.storage.sql
@@ -2790,15 +3036,27 @@ export class BotDO extends DurableObject<Env> {
     const active = ["running", "paused", "stopping"].includes(row.status);
     const open = active ? this.#openToolCalls(row.id) : [];
     const busy = open.filter((call) => this.#busyCalls.has(`${row.id}:${call.call_id}`));
+    const screenWait = row.status === "running" ? this.#screenWaitForRun(row.id) : null;
     // Waiting only when nothing else in this run is moving.
     const waitingOn: ApiWorkWaiting | null =
       row.status !== "running" || busy.length !== open.length
         ? null
         : this.#hasParkedApproval(row.id)
           ? { kind: "approval" }
-          : busy.length > 0
-            ? { kind: "computer", name: plainLabel(busy[0]!.machine_name ?? "") }
-            : null;
+          : screenWait
+            ? {
+                kind: "screen",
+                machineId: screenWait.machine_id,
+                machineName: plainLabel(screenWait.machine_name),
+                holderBotId: screenWait.holder_bot_id,
+                holderBotName: plainLabel(screenWait.holder_bot_name),
+                holderSessionId: screenWait.holder_session_id,
+                holderSessionTitle: plainLabel(screenWait.holder_session_title),
+                sameBot: screenWait.holder_bot_id === row.bot_id,
+              }
+            : busy.length > 0
+              ? { kind: "computer", name: plainLabel(busy[0]!.machine_name ?? "") }
+              : null;
     const call = open[0];
     const target = call?.target as ToolTarget | undefined;
     return {
@@ -2820,9 +3078,11 @@ export class BotDO extends DurableObject<Env> {
             ? null
             : THINKING_ACTION,
       computer:
-        target === "computer" && row.active_machine_id
-          ? { id: row.active_machine_id, name: plainLabel(row.active_machine_name ?? "") }
-          : null,
+        screenWait
+          ? { id: screenWait.machine_id, name: plainLabel(screenWait.machine_name) }
+          : target === "computer" && row.active_machine_id
+            ? { id: row.active_machine_id, name: plainLabel(row.active_machine_name ?? "") }
+            : null,
       finishedAt: active ? null : row.finished_at,
       result: active ? null : (row.result_text ?? this.#legacyResult(row.id)),
       offlineComputers:
@@ -3536,6 +3796,7 @@ export class BotDO extends DurableObject<Env> {
   // -------------------------------------------------------------------------
 
   async #requestSecretFromTool(input: SecretToolInput): Promise<MemoryToolOutcome> {
+    await this.#broker.releaseScreenForRun(input.runId, input.sessionId, false).catch(() => undefined);
     const created = await this.#hub().createSecretRequest({
       ...input,
       botId: this.botId,
@@ -5954,6 +6215,7 @@ export class BotDO extends DurableObject<Env> {
     this.#emitWork(run.id);
     await this.#broker.cancelRun(run.id).catch(() => undefined);
     await this.#connectors.cancelRun(run.id).catch(() => undefined);
+    await this.#broker.releaseScreenForRun(run.id, run.session_id, true).catch(() => undefined);
     await this.#broker.clearUsage(run.id).catch(() => undefined);
     const piSession = this.#piSession(run.session_id);
     if (piSession) {
@@ -5978,6 +6240,8 @@ export class BotDO extends DurableObject<Env> {
       this.#now(),
       run.id,
     );
+    await this.#signalScreenWaitersForRun(run.id, { kind: "reacquire" });
+    await this.#broker.releaseScreenForRun(run.id, run.session_id, false).catch(() => undefined);
     await this.#broker.setUsageState(run.id, "paused").catch(() => undefined);
     this.#appendEvent("run.paused", { sessionId: run.session_id, runId: run.id });
     this.#emitWork(run.id);

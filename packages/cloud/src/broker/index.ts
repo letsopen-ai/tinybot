@@ -10,21 +10,24 @@ import {
 } from "@earendil-works/pi-durable";
 import type { TextContent, ImageContent } from "@earendil-works/pi-ai";
 import type {
+  ApiScreenLeaseHolder,
   ApiUnknownReason,
   MachineCallInput,
   MachineCallResult,
+  MachineCallScreenLease,
   MachineCancelResult,
   MachineDispatchResult,
   MachineJsonRpcResponse,
 } from "@tinybots/protocol";
-import type { RpcMachineInfo } from "../hub-do";
+import type { HubAcquireScreenLeaseResult, RpcMachineInfo } from "../hub-do";
+import type { ScreenWaitStatus } from "../hub/screen-lease";
 import type {
   BotRecord,
   MachineForBot,
   MachineNoteRecord,
   UsageMarkRecord,
 } from "../hub/store";
-import { AsyncJobSignal, PauseSignal, type ToolDeps } from "../bot/tools";
+import { AsyncJobSignal, PauseSignal, ScreenLeaseSignal, type ToolDeps } from "../bot/tools";
 import {
   SCREEN_TOOL_PREFIX,
   assembleMachineTools,
@@ -96,6 +99,27 @@ export interface BrokerHub {
     updatedAt?: number;
   }): Promise<UsageMarkRecord>;
   clearUsageMark(machineId: string, botId: string, runId?: string): Promise<boolean>;
+  acquireScreenLease?(input: {
+    machineId: string;
+    botId: string;
+    sessionId: string;
+    runId: string;
+    toolName: string;
+  }): Promise<HubAcquireScreenLeaseResult>;
+  releaseScreenForRun?(input: {
+    botId: string;
+    sessionId: string;
+    runId: string;
+    ended?: boolean;
+  }): Promise<void>;
+  clearStaleScreenLeases?(botId: string, activeRunIds: readonly string[]): Promise<void>;
+  getScreenWaitStatus?(input: {
+    machineId: string;
+    botId: string;
+    sessionId: string;
+    runId: string;
+  }): Promise<ScreenWaitStatus>;
+  getScreenLease?(machineId: string): Promise<ApiScreenLeaseHolder | null>;
   createAction(input: {
     callId: string;
     runId: string;
@@ -1582,7 +1606,17 @@ export class MachineBroker {
       if (key !== "machine") wireArgs[key] = value;
     }
     const checkpoint = api.checkpoint as
-      | { stage?: string; callId?: string; machineId?: string }
+      | {
+          stage?: string;
+          callId?: string;
+          machineId?: string;
+          machineName?: string;
+          holderBotId?: string;
+          holderBotName?: string;
+          holderSessionId?: string;
+          holderSessionTitle?: string;
+          expiresAt?: number;
+        }
       | undefined;
     const persistedLongJob =
       isLongJob(spec) &&
@@ -1633,6 +1667,123 @@ export class MachineBroker {
       return this.#executeLongJob(prepared, spec, api, context, order, target, wireArgs, runId);
     }
 
+    if (spec.kind === "screen" && checkpoint?.stage === "screen_wait") {
+      const waitKey = `${runId}:${checkpoint.machineId ?? ""}`;
+      const signalResult = await api.readSignal(ScreenLeaseSignal, waitKey, context);
+      const wake = signalResult?.kind === "value" ? signalResult.value : undefined;
+      this.#deps.clearScreenWait?.(runId, api.callId);
+      const targetName = checkpoint.machineName ?? "the computer";
+      const holderLabel =
+        checkpoint.holderBotId && checkpoint.holderBotId === prepared.botId
+          ? (checkpoint.holderSessionTitle || "another chat")
+          : (wake?.holderName || checkpoint.holderBotName || "another bot");
+      const waitTimeoutText = (who: string) =>
+        `I waited 10 minutes for the screen on '${targetName}' and did not get it because ${who} is still using it. Do something else or tell the owner.`;
+
+      if (wake?.kind === "reacquire") {
+        // Released because the run paused or stopped; let #maybePark handle pause,
+        // otherwise loop back and acquire a fresh lease.
+        const pausedAfterWait = await this.#maybePark(toolName, api, context);
+        if (pausedAfterWait) return pausedAfterWait;
+      } else if (wake?.kind === "timeout") {
+        const text = waitTimeoutText(holderLabel);
+        this.#recordFinished(runId, api.callId, toolName, targetName, "finished", text);
+        return { isError: false, output: [{ type: "text", text }] };
+      } else if (wake?.kind === "offline") {
+        const text =
+          wake.reason === "access_denied"
+            ? `Access denied: this bot is no longer allowed to use computer '${targetName}'. Nothing was sent.`
+            : wake.reason === "revoked"
+              ? `Computer '${targetName}' was removed while waiting for its screen. Nothing was sent.`
+              : `Computer '${targetName}' went offline while waiting for its screen. Nothing was sent.`;
+        this.#recordFinished(runId, api.callId, toolName, targetName, "error", text);
+        return { isError: true, output: [{ type: "text", text }] };
+      } else if (!wake && api.wake?.reason === "expired") {
+        if (checkpoint.machineId && this.#hub.getScreenWaitStatus) {
+          const status = await this.#hub
+            .getScreenWaitStatus({
+              machineId: checkpoint.machineId,
+              botId: prepared.botId,
+              sessionId: prepared.sessionId,
+              runId,
+            })
+            .catch(() => null);
+          if (status?.status === "holding") {
+            // Wake raced expiry; fall through and renew below.
+          } else if (status?.status === "waiting") {
+            const holder = status.holder;
+            const holderBotId = holder?.botId ?? checkpoint.holderBotId ?? "";
+            const holderBotName = holder?.botName ?? checkpoint.holderBotName ?? "another bot";
+            const holderSessionId = holder?.sessionId ?? checkpoint.holderSessionId ?? "";
+            const holderSessionTitle =
+              holder?.sessionTitle ?? checkpoint.holderSessionTitle ?? "another chat";
+            this.#deps.recordScreenWait?.({
+              runId,
+              machineId: checkpoint.machineId,
+              machineName: targetName,
+              callId: api.callId,
+              taskId: api.taskId as never,
+              holderBotId,
+              holderBotName,
+              holderSessionId,
+              holderSessionTitle,
+              expiresAt: status.expiresAt,
+            });
+            return {
+              kind: "sleep",
+              checkpoint: {
+                stage: "screen_wait",
+                machineId: checkpoint.machineId,
+                machineName: targetName,
+                holderBotId,
+                holderBotName,
+                holderSessionId,
+                holderSessionTitle,
+                expiresAt: status.expiresAt,
+              },
+              signals: [ScreenLeaseSignal.key(waitKey)],
+              until: status.expiresAt,
+            };
+          } else {
+            const info = await this.#hub.getMachineInfo(checkpoint.machineId).catch(() => null);
+            const text =
+              info && !info.online
+                ? `Computer '${targetName}' went offline while waiting for its screen. Nothing was sent.`
+                : waitTimeoutText(holderLabel);
+            this.#recordFinished(
+              runId,
+              api.callId,
+              toolName,
+              targetName,
+              info && !info.online ? "error" : "finished",
+              text,
+            );
+            return { isError: Boolean(info && !info.online), output: [{ type: "text", text }] };
+          }
+        } else {
+          const text = waitTimeoutText(holderLabel);
+          this.#recordFinished(runId, api.callId, toolName, targetName, "finished", text);
+          return { isError: false, output: [{ type: "text", text }] };
+        }
+      }
+      // If granted while stopping/paused, release immediately and never leave a lease behind.
+      if (this.#controlFor(runId).aborted || run?.paused || this.#deps.isPaused(runId)) {
+        await this.#hub
+          .releaseScreenForRun?.({
+            botId: prepared.botId,
+            sessionId: prepared.sessionId,
+            runId,
+            ended: this.#controlFor(runId).aborted,
+          })
+          .catch(() => undefined);
+        const text = this.#controlFor(runId).aborted
+          ? "Run was stopped before the call was sent; the call was not run."
+          : "Run is paused; the screen was released before the call was sent.";
+        this.#recordFinished(runId, api.callId, toolName, targetName, "error", text);
+        return { isError: true, output: [{ type: "text", text }] };
+      }
+    }
+
     const park = await this.#maybePark(toolName, api, context);
     if (park) return park;
 
@@ -1676,6 +1827,104 @@ export class MachineBroker {
 
     if (isLongJob(spec)) {
       return this.#executeLongJob(prepared, spec, api, context, order, target, wireArgs, runId);
+    }
+
+    let screenLease: MachineCallScreenLease | undefined;
+    if (spec.kind === "screen") {
+      if (!this.#hub.acquireScreenLease) {
+        const text = `Could not reach the Hub to lock the screen on '${target.name}'. Nothing was sent.`;
+        this.#recordFinished(runId, api.callId, toolName, target.name, "error", text);
+        return { isError: true, output: [{ type: "text", text }] };
+      }
+      let acquired: HubAcquireScreenLeaseResult;
+      try {
+        acquired = await this.#hub.acquireScreenLease({
+          machineId: target.id,
+          botId: prepared.botId,
+          sessionId: prepared.sessionId,
+          runId,
+          toolName: spec.wireName,
+        });
+      } catch {
+        const text = `Could not reach the Hub to lock the screen on '${target.name}'. Nothing was sent.`;
+        this.#recordFinished(runId, api.callId, toolName, target.name, "error", text);
+        return { isError: true, output: [{ type: "text", text }] };
+      }
+      if (acquired.status === "unavailable") {
+        let text: string;
+        let callStatus: "error" | "skipped_machine_offline" = "error";
+        if (acquired.code === "machine_offline") {
+          text = await this.#offlineMessage(prepared, target.name, acquired.lastSeen ?? target.lastSeen);
+          if (run?.origin === "routine") {
+            await this.#recordSkippedAction(prepared, runId, toolKey, toolName, target.id, target.name);
+            callStatus = "skipped_machine_offline";
+          }
+        } else if (acquired.code === "machine_paused") {
+          text = `Computer '${target.name}' is paused by its user; nothing was sent.`;
+        } else if (acquired.code === "machine_access_denied") {
+          text = `Access denied: this bot is not allowed to use computer '${target.name}'. Nothing was sent.`;
+        } else {
+          text = `Computer '${target.name}' is no longer available (it was removed or revoked). Nothing was sent.`;
+        }
+        this.#recordFinished(runId, api.callId, toolName, target.name, callStatus, text);
+        return { isError: true, output: [{ type: "text", text }] };
+      }
+      if (acquired.status === "waiting") {
+        if (control.aborted || run?.paused || this.#deps.isPaused(runId)) {
+          await this.#hub
+            .releaseScreenForRun?.({
+              botId: prepared.botId,
+              sessionId: prepared.sessionId,
+              runId,
+              ended: control.aborted,
+            })
+            .catch(() => undefined);
+          const text = control.aborted
+            ? "Run was stopped before the call was sent; the call was not run."
+            : "Run is paused; left the screen queue before the call was sent.";
+          this.#recordFinished(runId, api.callId, toolName, target.name, "error", text);
+          return { isError: true, output: [{ type: "text", text }] };
+        }
+        this.#deps.recordScreenWait?.({
+          runId,
+          machineId: target.id,
+          machineName: target.name,
+          callId: api.callId,
+          taskId: api.taskId as never,
+          holderBotId: acquired.holder.botId,
+          holderBotName: acquired.holder.botName,
+          holderSessionId: acquired.holder.sessionId,
+          holderSessionTitle: acquired.holder.sessionTitle,
+          expiresAt: acquired.expiresAt,
+        });
+        return {
+          kind: "sleep",
+          checkpoint: {
+            stage: "screen_wait",
+            machineId: target.id,
+            machineName: target.name,
+            holderBotId: acquired.holder.botId,
+            holderBotName: acquired.holder.botName,
+            holderSessionId: acquired.holder.sessionId,
+            holderSessionTitle: acquired.holder.sessionTitle,
+            expiresAt: acquired.expiresAt,
+          },
+          signals: [ScreenLeaseSignal.key(`${runId}:${target.id}`)],
+          until: acquired.expiresAt,
+        };
+      }
+      // Rule 7 (look first): if another run used the screen, refuse mutating calls until a fresh read-only look succeeds.
+      if (!spec.readonly && acquired.needsLook) {
+        const text = `Another run used the screen on '${target.name}' since you last had it. Take a fresh look with a read-only screen call first; nothing was sent.`;
+        this.#recordFinished(runId, api.callId, toolName, target.name, "error", text);
+        return { isError: true, output: [{ type: "text", text }] };
+      }
+      screenLease = {
+        sessionId: prepared.sessionId,
+        runId,
+        fence: acquired.fence,
+        readonly: spec.readonly,
+      };
     }
 
     const controller = new AbortController();
@@ -1783,6 +2032,7 @@ export class MachineBroker {
           arguments: wireArgs,
           deadlineMs,
           controller,
+          screenLease,
         });
       };
 
@@ -1877,7 +2127,17 @@ export class MachineBroker {
         ? overrideDeadline
         : deadlineForTool(spec);
     const checkpoint = api.checkpoint as
-      | { stage?: string; callId?: string; machineId?: string }
+      | {
+          stage?: string;
+          callId?: string;
+          machineId?: string;
+          machineName?: string;
+          holderBotId?: string;
+          holderBotName?: string;
+          holderSessionId?: string;
+          holderSessionTitle?: string;
+          expiresAt?: number;
+        }
       | undefined;
 
     if (checkpoint?.stage === "async_job" && typeof checkpoint.callId === "string") {
@@ -2287,6 +2547,7 @@ export class MachineBroker {
     arguments: Record<string, unknown>;
     deadlineMs: number;
     controller: AbortController;
+    screenLease?: MachineCallScreenLease;
   }): Promise<MachineCallResult> {
     const { machine, callId, deadlineMs, controller } = input;
     if (controller.signal.aborted) {
@@ -2327,6 +2588,7 @@ export class MachineBroker {
         tool: input.spec.wireName,
         arguments: input.arguments,
         deadlineMs,
+        ...(input.screenLease ? { screenLease: input.screenLease } : {}),
       });
       callPromise.then(
         (value) => finish(value),
@@ -2469,6 +2731,13 @@ export class MachineBroker {
           return fail(`Computer '${target.name}' was revoked; nothing was sent.`);
         case "machine_not_found":
           return fail(`Computer '${target.name}' does not exist.`);
+        case "screen_lease_lost":
+          return fail(result.error || `Screen lease on '${target.name}' was lost; nothing was sent.`);
+        case "screen_needs_look":
+          return fail(
+            result.error ||
+              `Another run used the screen on '${target.name}' since you last had it. Take a fresh look with a read-only screen call first; nothing was sent.`,
+          );
         case "timeout":
           return fail(
             `Call to computer '${target.name}' timed out after ${Math.round(deadlineMs / 1000)}s. The action may or may not have completed; it was not retried.`,
@@ -2839,6 +3108,7 @@ export class MachineBroker {
     prepared?: PreparedRun,
     spec?: AssembledMachineTool,
   ): Promise<void> {
+    this.#deps.clearScreenWait?.(runId, toolCallId);
     const toolKey = `${runId}:${toolCallId}`;
     const active = this.#activeCalls.get(toolKey);
     if (active) {
@@ -2952,6 +3222,22 @@ export class MachineBroker {
     }
   }
 
+  async releaseScreenForRun(runId: string, sessionId: string, ended = false): Promise<void> {
+    this.#deps.clearScreenWait?.(runId);
+    await this.#hub
+      .releaseScreenForRun?.({
+        botId: this.#botId,
+        sessionId,
+        runId,
+        ended,
+      })
+      .catch(() => undefined);
+  }
+
+  async clearStaleScreenLeases(activeRunIds: readonly string[]): Promise<void> {
+    await this.#hub.clearStaleScreenLeases?.(this.#botId, activeRunIds).catch(() => undefined);
+  }
+
   async endRun(runId: string): Promise<void> {
     await this.#flushCompletedAsyncJobs(runId).catch(() => undefined);
     for (const [callId, reservation] of [...this.#asyncReservations.entries()]) {
@@ -2959,6 +3245,13 @@ export class MachineBroker {
     }
     for (const [callId, jobRunId] of [...this.#completedAsyncJobs.entries()]) {
       if (jobRunId === runId) this.#completedAsyncJobs.delete(callId);
+    }
+    const sessionId =
+      this.#prepared.get(runId)?.sessionId ??
+      this.#usage.get(runId)?.sessionId ??
+      this.#deps.currentRunById(runId)?.sessionId;
+    if (sessionId) {
+      await this.releaseScreenForRun(runId, sessionId, true);
     }
     await this.clearUsage(runId);
     this.#prepared.delete(runId);

@@ -287,7 +287,12 @@ function mapApiRun(run: ApiRun, existing?: TaskRun | null): TaskRun {
             action: existing?.action,
           }
         : {}),
-    ...(sameRun ? { waitingOn: existing?.waitingOn, computer: existing?.computer } : {}),
+    ...(run.waitingOn !== undefined
+      ? { waitingOn: run.waitingOn }
+      : sameRun
+        ? { waitingOn: existing?.waitingOn }
+        : {}),
+    ...(sameRun ? { computer: existing?.computer } : {}),
     live: true,
     status: run.status,
     sourceSessionTitle: run.sourceSessionTitle ?? run.sessionTitle,
@@ -483,6 +488,7 @@ function mapApiMachine(machine: ApiMachine, now: number): Machine {
     state: machine.state,
     version: machine.nodeVersion,
     ...(machine.update ? { update: machine.update } : {}),
+    ...(machine.screenLease !== undefined ? { screenLease: machine.screenLease } : {}),
   };
 }
 
@@ -1962,6 +1968,12 @@ export function createLiveStore(
       case "machine.status":
       case "machines.changed":
         scheduleMachinesReload();
+        return;
+      case "screen.lease":
+        setState((draft) => {
+          const machine = draft.machines.find((candidate) => candidate.id === event.machineId);
+          if (machine) machine.screenLease = event.holder;
+        });
         return;
       case "bot.created":
         upsertBotFromEvent(event.bot);

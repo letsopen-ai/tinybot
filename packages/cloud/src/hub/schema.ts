@@ -53,6 +53,11 @@ export const SCHEMA_TABLES = [
   "credential_events",
   "unknown_results",
   "soul_changes",
+  "screen_lease_fences",
+  "screen_leases",
+  "screen_lease_queue",
+  "screen_lease_inflight",
+  "screen_lease_wakeups",
   "schema_migrations",
 ] as const;
 
@@ -1366,6 +1371,81 @@ export function initializeSchema(
         now(),
       );
       recordMigration(25, "passkey_notices");
+    });
+  }
+
+  // v26: per-computer screen lease, per-run FIFO wait queue, fencing counter,
+  // in-flight call guards, short-disconnect grace timer, and bounded wake outbox.
+  if (!applied.has(26)) {
+    transaction(() => {
+      sql.exec(`
+        CREATE TABLE IF NOT EXISTS screen_lease_fences (
+          machine_id       TEXT PRIMARY KEY,
+          fence            INTEGER NOT NULL DEFAULT 0,
+          last_run_id      TEXT,
+          offline_clear_at INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS screen_leases (
+          machine_id        TEXT PRIMARY KEY,
+          bot_id            TEXT NOT NULL,
+          session_id        TEXT NOT NULL,
+          run_id            TEXT NOT NULL,
+          fence             INTEGER NOT NULL,
+          needs_look        INTEGER NOT NULL DEFAULT 0 CHECK (needs_look IN (0, 1)),
+          release_requested INTEGER NOT NULL DEFAULT 0 CHECK (release_requested IN (0, 1)),
+          acquired_at       INTEGER NOT NULL,
+          last_activity_at  INTEGER NOT NULL,
+          idle_expires_at   INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_screen_leases_run
+          ON screen_leases (bot_id, session_id, run_id);
+        CREATE INDEX IF NOT EXISTS idx_screen_leases_idle
+          ON screen_leases (idle_expires_at);
+        CREATE TABLE IF NOT EXISTS screen_lease_queue (
+          seq         INTEGER PRIMARY KEY AUTOINCREMENT,
+          machine_id  TEXT NOT NULL,
+          bot_id      TEXT NOT NULL,
+          session_id  TEXT NOT NULL,
+          run_id      TEXT NOT NULL,
+          tool_name   TEXT NOT NULL,
+          enqueued_at INTEGER NOT NULL,
+          expires_at  INTEGER NOT NULL,
+          UNIQUE (machine_id, run_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_screen_lease_queue_machine
+          ON screen_lease_queue (machine_id, seq);
+        CREATE INDEX IF NOT EXISTS idx_screen_lease_queue_run
+          ON screen_lease_queue (bot_id, session_id, run_id);
+        CREATE INDEX IF NOT EXISTS idx_screen_lease_queue_expires
+          ON screen_lease_queue (expires_at);
+        CREATE TABLE IF NOT EXISTS screen_lease_inflight (
+          call_id     TEXT PRIMARY KEY,
+          machine_id  TEXT NOT NULL,
+          fence       INTEGER NOT NULL,
+          deadline_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_screen_lease_inflight_machine
+          ON screen_lease_inflight (machine_id, fence);
+        CREATE INDEX IF NOT EXISTS idx_screen_lease_inflight_deadline
+          ON screen_lease_inflight (deadline_at);
+        CREATE TABLE IF NOT EXISTS screen_lease_wakeups (
+          id          TEXT PRIMARY KEY,
+          machine_id  TEXT NOT NULL,
+          bot_id      TEXT NOT NULL,
+          session_id  TEXT NOT NULL,
+          run_id      TEXT NOT NULL,
+          kind        TEXT NOT NULL CHECK (kind IN ('granted', 'timeout', 'offline', 'holder_changed')),
+          fence       INTEGER,
+          needs_look  INTEGER NOT NULL DEFAULT 0 CHECK (needs_look IN (0, 1)),
+          reason      TEXT,
+          holder_json TEXT,
+          created_at  INTEGER NOT NULL,
+          UNIQUE (machine_id, run_id, kind)
+        );
+        CREATE INDEX IF NOT EXISTS idx_screen_lease_wakeups_bot
+          ON screen_lease_wakeups (bot_id, created_at);
+      `);
+      recordMigration(26, "screen_leases");
     });
   }
 

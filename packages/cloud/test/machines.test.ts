@@ -51,6 +51,11 @@ async function resetHub(): Promise<void> {
     const sql = state.storage.sql;
     for (const table of [
       "machine_calls",
+      "screen_lease_wakeups",
+      "screen_lease_inflight",
+      "screen_lease_queue",
+      "screen_leases",
+      "screen_lease_fences",
       "machine_usage_marks",
       "machine_notes",
       "machines",
@@ -65,6 +70,33 @@ async function resetHub(): Promise<void> {
     }
     sql.exec("DELETE FROM hub_settings WHERE key = '__pairing_attempts'");
   });
+}
+
+async function seedScreenLease(
+  machineId: string,
+  botId: string,
+  runId: string,
+  fence = 1,
+): Promise<{ sessionId: string; runId: string; fence: number; readonly: boolean }> {
+  const sessionId = `sess_${runId}`;
+  await runInDurableObject(hubStub(), (_instance, state) => {
+    const now = Date.now();
+    state.storage.sql.exec(
+      `INSERT OR REPLACE INTO screen_leases
+         (machine_id, bot_id, session_id, run_id, fence, needs_look, release_requested,
+          acquired_at, last_activity_at, idle_expires_at)
+       VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?)`,
+      machineId,
+      botId,
+      sessionId,
+      runId,
+      fence,
+      now,
+      now,
+      now + 60_000,
+    );
+  });
+  return { sessionId, runId, fence, readonly: false };
 }
 
 async function generateIdentity(): Promise<{ privateKey: CryptoKey; pubkey: string }> {
@@ -428,6 +460,7 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
     expect(info.toolsHash).toBe(computeToolSetHash([SAMPLE_TOOL]));
     expect(info.lastSeen).not.toBeNull();
 
+    const screenLease = await seedScreenLease(pair.machine_id, "bot_1", "run_1");
     const callPromise = stub.callMachine({
       machineId: pair.machine_id,
       botId: "bot_1",
@@ -436,6 +469,7 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
       tool: "click",
       arguments: { x: 10, y: 20 },
       deadlineMs: 5000,
+      screenLease,
     });
     const callFrame = await client.nextFrame();
     expect(callFrame).toEqual({
@@ -497,6 +531,7 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
       const pair = await pairMachine(identity, avatar ? "new-mac" : "old-mac");
       const client = await openNodeSocket(headers);
       await authenticateNode(client, identity, pair.machine_id);
+      const screenLease = await seedScreenLease(pair.machine_id, bot.id, `run_${pair.machine_id}`);
       void stub.callMachine({
         machineId: pair.machine_id,
         botId: bot.id,
@@ -505,6 +540,7 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
         tool: "click",
         arguments: {},
         deadlineMs: 500,
+        screenLease,
       });
       const frame = await client.nextFrame();
       expect(frame).toMatchObject({ t: "call", bot_name: "Sunny" });
@@ -970,6 +1006,7 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
       return info?.nodeVersion === "2.0.0" && info.online === true;
     });
 
+    const screenLease = await seedScreenLease(pair.machine_id, "bot_1", "run_2");
     const callPromise = hubStub().callMachine({
       machineId: pair.machine_id,
       botId: "bot_1",
@@ -977,6 +1014,7 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
       callId: "run_2:tc_2",
       tool: "click",
       arguments: { x: 1, y: 2 },
+      screenLease,
     });
     const callFrame = await second.nextFrame();
     expect(callFrame.t).toBe("call");
@@ -1040,6 +1078,7 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
     await authenticateNode(client, identity, pair.machine_id, { tools: [SAMPLE_TOOL] });
     await waitUntil(async () => (await hubStub().getMachineInfo(pair.machine_id))?.online === true);
 
+    const screenLease = await seedScreenLease(pair.machine_id, "bot_1", "run_4");
     const callPromise = hubStub().callMachine({
       machineId: pair.machine_id,
       botId: "bot_1",
@@ -1047,6 +1086,7 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
       callId: "run_4:tc_1",
       tool: "click",
       arguments: { x: 3, y: 4 },
+      screenLease,
     });
     const callFrame = await client.nextFrame();
     expect(callFrame.t).toBe("call");
@@ -1072,6 +1112,7 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
     await waitUntil(async () => (await hubStub().getMachineInfo(pair.machine_id))?.online === true);
 
     const callId = "run_5:tc_1";
+    const screenLease = await seedScreenLease(pair.machine_id, "bot_1", "run_5");
     const callPromise = hubStub().callMachine({
       machineId: pair.machine_id,
       botId: "bot_1",
@@ -1079,6 +1120,7 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
       callId,
       tool: "click",
       arguments: {},
+      screenLease,
     });
     const callFrame = await client.nextFrame();
     expect(callFrame.t).toBe("call");
@@ -1340,6 +1382,7 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
     });
     await waitUntil(async () => (await hubStub().getMachineInfo(pair.machine_id))?.online === true);
 
+    const screenLease = await seedScreenLease(pair.machine_id, "bot_1", "run_7");
     const callPromise = hubStub().callMachine({
       machineId: pair.machine_id,
       botId: "bot_1",
@@ -1347,6 +1390,7 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
       callId: "run_7:tc_1",
       tool: "click",
       arguments: { x: 5, y: 6 },
+      screenLease,
     });
     const callFrame = await reconnect.nextFrame();
     expect(callFrame.t).toBe("call");

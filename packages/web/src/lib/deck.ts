@@ -9,6 +9,7 @@ import {
   type ApiRoutine,
   type ApiWorkItem,
   type ApiWorkPage,
+  type ApiWorkWaiting,
   isActiveWork,
 } from "@tinybots/protocol";
 import type { AppState, Bot, TaskRun } from "./api";
@@ -87,10 +88,18 @@ export function resumeClock(run: RunClock, at: number): Pick<TaskRun, "activeMs"
   return { activeMs: runElapsedMs(run, at), clockStartedAt: run.clockStartedAt ?? at };
 }
 
+/** Who the UI names when another run holds a computer's screen. */
+export function screenWaitHolder(waiting: Extract<ApiWorkWaiting, { kind: "screen" }>): string {
+  return waiting.sameBot ? waiting.holderSessionTitle : waiting.holderBotName;
+}
+
 /** The current step in a few words, or null when there is nothing to say. */
 export function workActionText(
   work: Pick<TaskRun, "action" | "waitingOn"> & { computer?: { name: string } | null },
 ): string | null {
+  if (work.waitingOn?.kind === "screen") {
+    return `Waiting for the screen. ${screenWaitHolder(work.waitingOn)} is using it.`;
+  }
   if (work.waitingOn?.kind === "computer") return `Waiting for ${work.waitingOn.name}`;
   if (work.waitingOn?.kind === "approval") return "Waiting for you";
   if (!work.action) return null;

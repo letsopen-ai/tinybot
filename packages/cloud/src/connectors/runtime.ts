@@ -105,6 +105,8 @@ export interface ConnectorRuntimeDeps {
   checkCeiling?(runId: string): Promise<string | null>;
   parkTool(input: { runId: string; taskId: number; callId: string; toolName: string }): void;
   clearParkedTool(runId: string, callId: string): void;
+  /** Called when a run parks for an approval so held screen leases release. */
+  onRunParked?(runId: string): void;
   recordToolCall(input: {
     runId: string | null;
     callId: string;
@@ -1036,6 +1038,7 @@ export class ConnectorRuntime {
           callId: api.callId,
           toolName,
         });
+        this.deps.onRunParked?.(run.id);
         return {
           kind: "sleep",
           checkpoint: { stage: "approval", approvalId: record.id },

@@ -97,7 +97,11 @@ export { canUseMachine };
  * first, so its own Deck shows it even on a shared computer.
  */
 export function botsUsingMachine(state: AppState, machineId: string, firstBotId?: string): Bot[] {
+  const machine = state.machines.find((candidate) => candidate.id === machineId);
   const using = new Set<string>();
+  if (machine?.screenLease && machine.online !== false) {
+    using.add(machine.screenLease.botId);
+  }
   for (const session of state.sessions) {
     const run = session.run;
     if (!run || run.waitingOn) continue;
