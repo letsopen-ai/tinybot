@@ -213,6 +213,7 @@ describe("Milestone 1 App settings skeleton", () => {
     ).toEqual([
       "AI providers",
       "Connectors",
+      "Secrets",
       "Computers",
       "Sign-in & security",
       "Notifications",

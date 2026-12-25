@@ -1539,6 +1539,16 @@ function CustomBodyLive({ connection }: { connection: ModelConnection }) {
           onChange={(event) => setModelId(event.target.value)}
         />
       </label>
+      {connection.config?.keySource === "hub" ? (
+        <div className="item customApiKeyCard">
+          <small>API key</small>
+          <b>Key stored in your Hub · hidden</b>
+          <small>
+            It is sent only to this address. Replace or delete it in App settings → Secrets. To use
+            another address, delete the key first.
+          </small>
+        </div>
+      ) : (
       <div className="item customApiKeyCard">
         <small>CUSTOM_API_KEY is a Worker secret</small>
         <b>
@@ -1553,11 +1563,12 @@ function CustomBodyLive({ connection }: { connection: ModelConnection }) {
           It is never shown or entered here.
         </small>
       </div>
+      )}
       {connection.apiStatus === "unreachable" ? (
         <div className="notice">The endpoint is unreachable from Cloudflare. Check the URL.</div>
       ) : null}
       {connection.apiStatus === "key_rejected" ? (
-        <div className="notice">The endpoint rejected CUSTOM_API_KEY. Replace the Worker secret.</div>
+        <div className="notice">The endpoint rejected the saved key. Replace it.</div>
       ) : null}
       {result ? (
         <div className="notice" role="status">

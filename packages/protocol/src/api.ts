@@ -8,6 +8,7 @@
 import type { ReplyBlock } from "./reply";
 import type { FormValues } from "./ui/form";
 import type { ApiApproval } from "./connectors";
+import type { ApiSecretRequest, ApiSecretResolution } from "./secrets";
 import type { ApiMemoryReceipt } from "./memory";
 import type { ApiModelConnectionsCapabilities } from "./model-catalog";
 import type { ApiRoutine, ApiRoutineAction } from "./routines";
@@ -231,6 +232,8 @@ export interface ApiHistory {
   memoryReceipts: ApiMemoryReceipt[];
   /** Trusted connector approvals for this session, surviving reloads. */
   approvals?: ApiApproval[];
+  /** Trusted secret requests for this session, surviving reloads. */
+  secretRequests?: ApiSecretRequest[];
 }
 
 export interface ApiSendAccepted {
@@ -260,6 +263,8 @@ export interface ApiConnection {
     baseUrl?: string;
     accountId?: string;
     expiresAt?: number;
+    /** The custom endpoint's key is stored in the Hub, not in CUSTOM_API_KEY. */
+    keySource?: "hub";
   };
   hasSecret: boolean;
   updatedAt: number;
@@ -396,6 +401,8 @@ export const API_EVENT_TYPES = [
   "routine.fired",
   "approval.requested",
   "approval.resolved",
+  "secret.requested",
+  "secret.resolved",
 ] as const;
 export type ApiEventType = (typeof API_EVENT_TYPES)[number];
 
@@ -528,6 +535,18 @@ export type ApiEvent =
       sessionId: string;
       runId: string;
       approval: ApiApproval;
+    })
+  | (ApiEventBase & {
+      type: "secret.requested";
+      sessionId: string;
+      runId: string;
+      request: ApiSecretRequest;
+    })
+  | (ApiEventBase & {
+      type: "secret.resolved";
+      sessionId: string;
+      runId: string;
+      resolution: ApiSecretResolution;
     });
 
 /** Body for `POST /api/bots/:botId/sessions/:sessionId/messages`. */

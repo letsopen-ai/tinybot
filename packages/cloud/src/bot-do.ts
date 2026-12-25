@@ -32,6 +32,7 @@ import type {
   ApiApproval,
   ApiApprovalDecision,
   ApiRun,
+  ApiSecretRequest,
   ApiUsageDailyLimit,
   ApiUsagePrices,
   Origin,
@@ -91,6 +92,8 @@ import {
   validateReply,
   validateReplyClick,
 } from "./bot/reply";
+import { secretResolution } from "./secrets/service";
+import { secretNote, type SecretToolInput } from "./secrets/tool";
 import {
   ensureArtifactSchema,
   readArtifact,
@@ -318,6 +321,14 @@ interface StoredShownImage {
 interface ImagePolicy {
   maxPerReply: number;
   maxTotalBytes: number;
+}
+
+interface SecretNoteRow extends Record<string, SqlStorageValue> {
+  request_id: string;
+  run_id: string;
+  status: string;
+  note: string;
+  requested_at: number;
 }
 
 interface ParkedToolRow extends Record<string, SqlStorageValue> {
@@ -643,6 +654,7 @@ export class BotDO extends DurableObject<Env> {
         runId: string;
         sessionId: string;
       }) => this.#proposeSoulFromTool(input),
+      requestSecret: (input: SecretToolInput) => this.#requestSecretFromTool(input),
       registerRunImage: (input: RegisterRunImageInput) => this.#runImages.add(input),
       getRunImage: (runId: string, id: string) => this.#runImages.get(runId, id),
       registerRunArtifact: (input: RegisterRunArtifactInput) =>
@@ -921,6 +933,15 @@ export class BotDO extends DurableObject<Env> {
         prefix_json TEXT NOT NULL,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS bot_secret_notes (
+        request_id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        note TEXT NOT NULL,
+        requested_at INTEGER NOT NULL,
+        delivered_at INTEGER
       );
       CREATE TABLE IF NOT EXISTS bot_parked_tools (
         run_id TEXT NOT NULL,
@@ -1537,6 +1558,7 @@ export class BotDO extends DurableObject<Env> {
     this.ctx.storage.sql.exec("DELETE FROM bot_sessions WHERE hub_id = ?", sessionId);
     this.ctx.storage.sql.exec("DELETE FROM bot_session_prefix WHERE session_id = ?", sessionId);
     this.ctx.storage.sql.exec("DELETE FROM bot_viewers WHERE session_id = ?", sessionId);
+    this.ctx.storage.sql.exec("DELETE FROM bot_secret_notes WHERE session_id = ?", sessionId);
     const sessionRuns = this.ctx.storage.sql
       .exec<{ id: string }>("SELECT id FROM bot_runs WHERE session_id = ?", sessionId)
       .toArray();
@@ -2884,6 +2906,120 @@ export class BotDO extends DurableObject<Env> {
       ok: true,
       text: `Proposed an update to my soul (approval ${record.id}). It will only apply after the owner confirms it.`,
     };
+  }
+
+  // -------------------------------------------------------------------------
+  // Secret requests
+  // -------------------------------------------------------------------------
+
+  async #requestSecretFromTool(input: SecretToolInput): Promise<MemoryToolOutcome> {
+    const created = await this.#hub().createSecretRequest({
+      ...input,
+      botId: this.botId,
+      routine: this.#runRow(input.runId)?.origin === "routine",
+    });
+    if (!created.ok) return { ok: false, text: created.error };
+    if (created.superseded) this.#emitSecretEvent(created.superseded);
+    this.#emitSecretEvent(created.request);
+    return {
+      ok: true,
+      text: JSON.stringify({ requestId: created.request.id, status: created.request.status }),
+    };
+  }
+
+  /** Cards are drawn only from these events and the Hub's records, never from model text. */
+  #emitSecretEvent(request: ApiSecretRequest): void {
+    const resolution = secretResolution(request);
+    const type = resolution ? "secret.resolved" : "secret.requested";
+    const existing = this.ctx.storage.sql
+      .exec<{ seq: number }>(
+        "SELECT seq FROM bot_events WHERE event_type = ? AND call_id = ? LIMIT 1",
+        type,
+        request.id,
+      )
+      .toArray();
+    if (existing.length > 0) return;
+    const { sessionId, runId } = request;
+    this.#appendEvent(
+      type,
+      { sessionId, runId, ...(resolution ? { resolution } : { request }) },
+      request.id,
+    );
+  }
+
+  /** Called by the Worker after the owner saved or cancelled a request. Safe to repeat. */
+  async applySecretResolution(botId: string, requestId: string): Promise<void> {
+    void botId;
+    await this.#ensureReady();
+    const request = await this.#hub().getSecretRequest(requestId);
+    if (!request || request.botId !== this.botId || request.status === "pending") return;
+    this.#emitSecretEvent(request);
+    this.ctx.storage.sql.exec(
+      `INSERT OR IGNORE INTO bot_secret_notes
+         (request_id, session_id, run_id, status, note, requested_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      request.id,
+      request.sessionId,
+      request.runId,
+      request.status,
+      secretNote(request),
+      request.createdAt,
+    );
+    await this.#continueAfterSecret(request.sessionId);
+  }
+
+  #pendingSecretNotes(sessionId: string): SecretNoteRow[] {
+    return this.ctx.storage.sql
+      .exec<SecretNoteRow>(
+        `SELECT request_id, run_id, status, note, requested_at FROM bot_secret_notes
+         WHERE session_id = ? AND delivered_at IS NULL ORDER BY requested_at ASC`,
+        sessionId,
+      )
+      .toArray();
+  }
+
+  /**
+   * Starts one follow-up turn after a save, only when nothing is in the way: the
+   * turn that asked ended normally, this chat is idle, a run slot is free, and
+   * the owner has not written since. Otherwise the note waits for the next turn.
+   */
+  async #continueAfterSecret(sessionId: string): Promise<void> {
+    if (this.#pendingSecretNotes(sessionId).length === 0) return;
+    await this.#withSendLock(async () => {
+      const saved = this.#pendingSecretNotes(sessionId)
+        .filter((note) => note.status === "saved")
+        .at(-1);
+      const asked = saved ? this.#runRow(saved.run_id) : null;
+      if (!saved || !asked || asked.origin === "routine" || asked.status !== "done") return;
+      if (
+        this.#activeRunRowForSession(sessionId) ||
+        this.#activeRunRows().length >= this.#maxConcurrentRuns()
+      ) {
+        return;
+      }
+      const movedOn = this.ctx.storage.sql
+        .exec<{ id: string }>(
+          `SELECT id FROM bot_messages
+           WHERE session_id = ? AND role = 'user' AND created_at >= ? AND run_id IS NOT ?
+           LIMIT 1`,
+          sessionId,
+          saved.requested_at,
+          asked.id,
+        )
+        .toArray();
+      if (movedOn.length > 0) return;
+      if (!(await this.#hub().claimSecretAutoContinue(saved.request_id))) return;
+      await this.#sendMessage(
+        {
+          botId: this.botId,
+          sessionId,
+          sessionTitle: asked.session_title,
+          text: saved.note,
+          timeZone: asked.timezone,
+        },
+        { origin: "chat", continuation: true },
+      );
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -4318,6 +4454,8 @@ export class BotDO extends DurableObject<Env> {
       button?: { label: string };
       /** Set when the text summarises a submitted reply form. */
       form?: { title?: string | undefined; ref: ApiFormRef };
+      /** A turn the app starts after a secret was saved. The owner wrote nothing, so no message is stored. */
+      continuation?: true;
     } = { origin: "chat" },
   ): Promise<any> {
     await this.#ensureReady();
@@ -4391,7 +4529,7 @@ export class BotDO extends DurableObject<Env> {
       }
 
       let sessionTitle = session.title;
-      if (sessionTitle === "New chat") {
+      if (sessionTitle === "New chat" && !meta.continuation) {
         const title = text.replace(/\s+/g, " ").trim().slice(0, 60);
         if (title) {
           await hub.updateSessionTitle(input.sessionId, title);
@@ -4430,16 +4568,20 @@ export class BotDO extends DurableObject<Env> {
           this.#now(),
         );
       }
-      const userMessage = this.#insertMessage({
-        id: input.clientId,
-        sessionId: input.sessionId,
-        role: "user",
-        text,
-        ...(meta.button ? { via: "button" as const } : {}),
-        ...(meta.form ? { via: "form" as const, formRef: meta.form.ref } : {}),
-        runId,
-      });
-      this.#appendEvent("session.message", { sessionId: input.sessionId, message: userMessage });
+      const userMessage = meta.continuation
+        ? null
+        : this.#insertMessage({
+            id: input.clientId,
+            sessionId: input.sessionId,
+            role: "user",
+            text,
+            ...(meta.button ? { via: "button" as const } : {}),
+            ...(meta.form ? { via: "form" as const, formRef: meta.form.ref } : {}),
+            runId,
+          });
+      if (userMessage) {
+        this.#appendEvent("session.message", { sessionId: input.sessionId, message: userMessage });
+      }
 
       const usageBefore = await this.#sumUsage(piSession.id);
       const startedAt = this.#now();
@@ -4493,15 +4635,24 @@ export class BotDO extends DurableObject<Env> {
       this.#appendEvent("run.started", { sessionId: input.sessionId, run: runRecord });
 
       try {
+        const notes = this.#pendingSecretNotes(input.sessionId);
         const submitText = [
-          text,
+          meta.continuation ? null : text,
           meta.button ? formatButtonNote(meta.button.label) : null,
           meta.form ? formatFormNote(meta.form.title) : null,
+          ...notes.map((note) => note.note),
           configured.contextNote,
         ]
           .filter(Boolean)
           .join("\n\n");
         await piSession.submit(submitText, { operationId: runId, whenBusy: "reject" });
+        for (const note of notes) {
+          this.ctx.storage.sql.exec(
+            "UPDATE bot_secret_notes SET delivered_at = ? WHERE request_id = ?",
+            this.#now(),
+            note.request_id,
+          );
+        }
       } catch {
         const reason = "The run could not start.";
         const finishedAt = this.#now();
@@ -4736,6 +4887,8 @@ export class BotDO extends DurableObject<Env> {
         this.#uninstallRunExtensions(run.id);
         this.#forgetRunCaches(run.id);
       }
+      // The owner may have saved the secret while the bot was still replying.
+      await this.#continueAfterSecret(run.session_id).catch(() => undefined);
     })();
     this.#loops.set(run.id, loop);
     // The Pi lifecycle alarm keeps the object alive while work is active. If
@@ -5211,9 +5364,10 @@ export class BotDO extends DurableObject<Env> {
           };
         })()
       : null;
-    const approvals = await this.#hub()
-      .listApprovals({ sessionId: session.id })
-      .catch(() => []);
+    const [approvals, secretRequests] = await Promise.all([
+      this.#hub().listApprovals({ sessionId: session.id }).catch(() => []),
+      this.#hub().listSecretRequests({ sessionId: session.id }).catch(() => []),
+    ]);
     return {
       session,
       messages,
@@ -5221,6 +5375,7 @@ export class BotDO extends DurableObject<Env> {
       lastSeq: this.#lastSeq(),
       memoryReceipts: this.#memoryReceiptsForSession(session.id),
       approvals: approvals.map(toApiApproval),
+      secretRequests,
     };
   }
 

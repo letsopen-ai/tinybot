@@ -28,6 +28,7 @@ export interface ConnectorRecord {
   toolsSyncedAt: number | null;
   createdAt: number;
   updatedAt: number;
+  lastUsedAt: number | null;
 }
 
 export interface ConnectorRow extends Record<string, SqlStorageValue> {
@@ -45,6 +46,7 @@ export interface ConnectorRow extends Record<string, SqlStorageValue> {
   tools_synced_at: number | null;
   created_at: number;
   updated_at: number;
+  last_used_at: number | null;
 }
 
 interface ConnectorToolRow extends Record<string, SqlStorageValue> {
@@ -83,7 +85,7 @@ export interface ConnectorToolAccess {
   policy: ConnectorToolPolicy;
 }
 
-function newId(): string {
+export function newConnectorId(): string {
   return `conn_${crypto.randomUUID()}`;
 }
 
@@ -126,6 +128,7 @@ function rowToConnector(row: ConnectorRow): ConnectorRecord {
     toolsSyncedAt: row.tools_synced_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    lastUsedAt: row.last_used_at ?? null,
   };
 }
 
@@ -161,7 +164,7 @@ export class ConnectorStore {
     if (!name || name.length > 80) {
       throw new Error("connector name must be 1-80 characters");
     }
-    const id = input.id ?? newId();
+    const id = input.id ?? newConnectorId();
     const now = this.#now();
     this.sql.exec(
       `INSERT INTO connectors
@@ -261,6 +264,10 @@ export class ConnectorStore {
       id,
     );
     return this.getConnector(id)!;
+  }
+
+  markConnectorUsed(id: string): void {
+    this.sql.exec("UPDATE connectors SET last_used_at = ? WHERE id = ?", this.#now(), id);
   }
 
   deleteConnector(id: string): boolean {

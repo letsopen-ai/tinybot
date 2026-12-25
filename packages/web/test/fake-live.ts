@@ -29,6 +29,11 @@ import type {
   ApiRoutine,
   ApiRun,
   ApiRunRoutineResult,
+  ApiSecretEntry,
+  ApiSecretFulfilRequest,
+  ApiSecretList,
+  ApiSecretRequest,
+  ApiSecretWarning,
   ApiSendResult,
   ApiSession,
   ApiUpdateRoutineRequest,
@@ -36,7 +41,9 @@ import type {
   ApiUsageSettingsPatch,
   ApiUsageSummary,
   ApiUsageTotals,
+  SecretConsumerKind,
 } from "@tinybots/protocol";
+import { mismatchedKeyProvider } from "@tinybots/protocol";
 import type {
   AuthenticationResponseJSON,
   PublicKeyCredentialCreationOptionsJSON,
@@ -670,6 +677,9 @@ export class FakeLiveServer implements LiveTransport {
       approvals: [...this.approvals.values()]
         .filter((approval) => approval.sessionId === sessionId && approval.botId === botId)
         .sort((a, b) => a.createdAt - b.createdAt),
+      secretRequests: structuredClone(
+        this.secretRequests.filter((request) => request.sessionId === sessionId),
+      ),
     };
     return history;
   }
@@ -1724,6 +1734,111 @@ export class FakeLiveServer implements LiveTransport {
     setting.tools[toolName] = policy as "off" | "ask" | "allow";
     connector.updatedAt = Date.now();
     return { connector: structuredClone(connector) };
+  }
+
+  secretRequests: ApiSecretRequest[] = [];
+  secrets: ApiSecretEntry[] = [];
+  secretTestedOk: boolean | null = true;
+
+  async getSecrets(): Promise<ApiSecretList> {
+    this.record("getSecrets");
+    this.requireAuth();
+    return structuredClone({
+      secrets: this.secrets,
+      requests: this.secretRequests.filter((request) => request.status === "pending"),
+    });
+  }
+
+  /** The same rules as the Hub. Records what was asked, never the value itself. */
+  async fulfilSecretRequest(requestId: string, input: ApiSecretFulfilRequest) {
+    this.record("fulfilSecretRequest", requestId, {
+      hasSecret: Boolean(input.values.secret),
+      modelId: input.values.modelId,
+      confirmDomain: input.confirmDomain,
+      confirmOverwrite: input.confirmOverwrite,
+    });
+    this.requireAuth();
+    const request = this.secretRequests.find((item) => item.id === requestId);
+    if (!request) throw new LiveApiError(404, "secret_request_not_found", "This request no longer exists.");
+    const provider = mismatchedKeyProvider(input.values.secret ?? "", request.target.hostname);
+    const warnings: ApiSecretWarning[] = [
+      ...(request.target.verified ? [] : [{ kind: "unverified" as const }]),
+      ...(provider ? [{ kind: "key_shape" as const, provider }] : []),
+    ];
+    if (warnings.length > 0 && input.confirmDomain !== request.target.hostname) {
+      return {
+        error: { code: "secret_confirm_domain" as const, message: "Confirm the address." },
+        hostname: request.target.hostname,
+        warnings,
+      };
+    }
+    return { request: this.resolveSecret(request, "saved") };
+  }
+
+  async cancelSecretRequest(requestId: string) {
+    this.record("cancelSecretRequest", requestId);
+    this.requireAuth();
+    const request = this.secretRequests.find((item) => item.id === requestId);
+    if (!request) throw new LiveApiError(404, "secret_request_not_found", "This request no longer exists.");
+    return { request: this.resolveSecret(request, "cancelled") };
+  }
+
+  requestSecret(request: ApiSecretRequest): void {
+    this.secretRequests.push(request);
+    this.emit(request.botId, {
+      type: "secret.requested",
+      sessionId: request.sessionId,
+      runId: request.runId,
+      request: structuredClone(request),
+    });
+  }
+
+  resolveSecret(request: ApiSecretRequest, status: "saved" | "cancelled"): ApiSecretRequest {
+    request.status = status;
+    request.resolvedAt = Date.now();
+    request.testedOk = status === "saved" ? this.secretTestedOk : null;
+    this.emit(request.botId, {
+      type: "secret.resolved",
+      sessionId: request.sessionId,
+      runId: request.runId,
+      resolution: {
+        requestId: request.id,
+        targetLabel: request.target.label,
+        targetOrigin: request.target.origin,
+        status,
+        testedOk: request.testedOk,
+      },
+    });
+    return structuredClone(request);
+  }
+
+  async replaceSecret(
+    kind: SecretConsumerKind,
+    id: string,
+    input: { value: string; confirmDomain?: string },
+  ) {
+    this.record("replaceSecret", kind, id, { hasSecret: Boolean(input.value), confirmDomain: input.confirmDomain });
+    this.requireAuth();
+    const entry = this.secrets.find((item) => item.kind === kind && item.id === id);
+    if (!entry) throw new LiveApiError(404, "secret_not_found", "This secret no longer exists.");
+    const hostname = new URL(entry.origin).hostname;
+    const provider = mismatchedKeyProvider(input.value, hostname);
+    if (provider && input.confirmDomain !== hostname) {
+      return {
+        error: { code: "secret_confirm_domain" as const, message: "Confirm the address." },
+        hostname,
+        warnings: [{ kind: "key_shape" as const, provider }],
+      };
+    }
+    entry.updatedAt = Date.now();
+    return { testedOk: this.secretTestedOk };
+  }
+
+  async deleteSecret(kind: SecretConsumerKind, id: string): Promise<{ deleted: boolean }> {
+    this.record("deleteSecret", kind, id);
+    this.requireAuth();
+    this.secrets = this.secrets.filter((item) => item.kind !== kind || item.id !== id);
+    return { deleted: true };
   }
 
   async listApprovals(

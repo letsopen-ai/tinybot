@@ -31,6 +31,7 @@ import {
   type RoutineToolDeps,
   type RoutineToolName,
 } from "../routines/tools";
+import { requestSecretTool, type SecretToolInput } from "../secrets/tool";
 
 /** Delivered when a paused run resumes, or a test releases a held tool call. */
 // The signal name is a persisted workflow identifier; it stays unchanged so
@@ -137,6 +138,8 @@ export interface ToolDeps extends RoutineToolDeps {
     runId: string;
     sessionId: string;
   }): Promise<MemoryToolOutcome>;
+  /** Shows the owner a trusted card that asks for a secret. Never waits for the answer. */
+  requestSecret(input: SecretToolInput): Promise<MemoryToolOutcome>;
   /** Caches a screenshot or connector image for this run without storing it. */
   registerRunImage(input: RegisterRunImageInput): RegisterRunImageResult;
   getRunImage(runId: string, id: string): CachedRunImage | null;
@@ -164,6 +167,7 @@ export type BotToolName =
   | "soul_propose"
   | "show_image"
   | "ui_help"
+  | "request_secret"
   | RoutineToolName;
 
 export const MEMORY_TOOL_NAMES: readonly BotToolName[] = ["memory_save", "memory_forget"];
@@ -853,6 +857,7 @@ export function createToolRegistry(deps: ToolDeps): BotToolRegistry {
     soul_propose: soulProposeTool(deps),
     show_image: showImageTool(deps),
     ui_help: uiHelpTool(deps),
+    request_secret: requestSecretTool(deps),
     ...createRoutineTools(deps),
   } as const;
   return {

@@ -23,6 +23,18 @@ const POLICIES: ReadonlyArray<{ value: ConnectorToolPolicy; label: string }> = [
   { value: "allow", label: "Allow" },
 ];
 
+function urlOrigin(url: string): string {
+  try {
+    return new URL(url.trim()).origin;
+  } catch {
+    return url.trim();
+  }
+}
+
+function hostOf(url: string): string {
+  return urlOrigin(url).replace(/^https?:\/\//, "");
+}
+
 function statusLabel(status: string): string {
   return status === "ready" ? "Ready" : status === "error" ? "Error" : "Not tested";
 }
@@ -351,7 +363,15 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
   const current = connector;
   const oauth = current.oauth;
   const isOauth = current.authKind === "oauth";
+  // A saved secret belongs to one address. The Hub refuses to move it.
+  const originChanged =
+    current.hasSecret &&
+    authKind !== "none" &&
+    authKind === current.authKind &&
+    !isOauth &&
+    urlOrigin(url) !== urlOrigin(current.url);
   const secretMissing =
+    (originChanged && !(authKind === "token" ? token.trim() : headerValue)) ||
     (authKind === "token" && !token.trim() && (!current.hasSecret || current.authKind !== "token")) ||
     (authKind === "header" &&
       (!headerName.trim() ||
@@ -380,7 +400,11 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
 
   async function save(): Promise<void> {
     if (secretMissing) {
-      setError("Enter the connector's secret for this authentication type.");
+      setError(
+        originChanged
+          ? "This is a new address. Enter a secret for it, or switch to No auth."
+          : "Enter the connector's secret for this authentication type.",
+      );
       return;
     }
     const addressOrAuthChanged =
@@ -520,7 +544,7 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
             token={token}
             headerName={headerName}
             headerValue={headerValue}
-            hasSecret={current.hasSecret}
+            hasSecret={current.hasSecret && !originChanged}
             showSignInOption
             onName={setName}
             onUrl={setUrl}
@@ -529,6 +553,13 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
             onHeaderName={setHeaderName}
             onHeaderValue={setHeaderValue}
           />
+          {originChanged ? (
+            <div className="notice" role="status">
+              New address. The saved {authKind === "token" ? "token" : "value"} stays with{" "}
+              <b>{hostOf(current.url)}</b> and is never sent anywhere else. Enter one for{" "}
+              <b>{hostOf(url)}</b>.
+            </div>
+          ) : null}
           {error ? (
             <p id="error" role="alert">
               {error}

@@ -13,6 +13,7 @@ export * from "./machines";
 export * from "./mcp-setup";
 export * from "./model-catalog";
 export * from "./routines";
+export * from "./secrets";
 export * from "./usage";
 export * from "./push";
 export * from "./soul";

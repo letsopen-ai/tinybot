@@ -93,6 +93,7 @@ export type HubErrorCode =
   | "connector_secret_missing"
   | "connector_sign_in_unavailable"
   | "connector_sign_in_changed"
+  | "connector_origin_changed"
   | "approval_invalid_decision"
   | "approval_not_found"
   | "approval_already_resolved"
@@ -1602,6 +1603,7 @@ export class HubStore {
     if (!current) {
       throw new HubError("session_not_found", `session ${sessionId} does not exist`);
     }
+    this.sql.exec("DELETE FROM credential_requests WHERE session_id = ?", sessionId);
     this.sql.exec("DELETE FROM sessions WHERE id = ?", sessionId);
     return true;
   }
@@ -4010,6 +4012,18 @@ export class HubStore {
     return row?.encrypted_secret ?? null;
   }
 
+  /** When a run last used this kind of model connection. */
+  lastModelUse(kind: ModelConnectionKind): number | null {
+    return (
+      this.sql
+        .exec<{ at: number | null }>(
+          "SELECT MAX(created_at) AS at FROM usage_records WHERE connection_kind = ?",
+          kind,
+        )
+        .toArray()[0]?.at ?? null
+    );
+  }
+
   listModelConnections(): ModelConnectionRecord[] {
     return this.sql
       .exec<ModelConnectionRow>("SELECT * FROM model_connections ORDER BY rowid ASC")
@@ -4313,6 +4327,7 @@ export class HubStore {
     this.tx(() => {
       this.sql.exec("DELETE FROM routine_occurrences WHERE bot_id = ?", botId);
       this.sql.exec("DELETE FROM routines WHERE bot_id = ?", botId);
+      this.sql.exec("DELETE FROM credential_requests WHERE bot_id = ?", botId);
       this.sql.exec("DELETE FROM sessions WHERE bot_id = ?", botId);
       this.sql.exec("DELETE FROM machine_usage_marks WHERE bot_id = ?", botId);
       this.sql.exec("DELETE FROM machine_notes WHERE author_bot_id = ?", botId);

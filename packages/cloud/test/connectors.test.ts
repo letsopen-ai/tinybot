@@ -540,8 +540,11 @@ describe("remote connectors in the Hub", () => {
     });
     expect(db).toBeTruthy();
     expect(db).not.toBe(secret);
-    expect(db!.startsWith("v1.")).toBe(true);
-    const decrypted = JSON.parse(await decryptSecret(db!, MASTER)) as { token: string };
+    expect(db!.startsWith("v2.")).toBe(true);
+    const decrypted = JSON.parse(await decryptSecret(db!, MASTER, {
+      id: created.id,
+      origin: new URL(created.url).origin,
+    })) as { token: string };
     expect(decrypted.token).toBe(secret);
 
     const patched = await api(`/api/connectors/${created.id}`, {

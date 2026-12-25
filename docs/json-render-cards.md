@@ -278,6 +278,8 @@ copy button. No `$state`, `watch` or expression language is exposed to models.
 - `ConnectorSecret` saves a masked token straight to the Hub, never through
   chat. No token, URL, connector id, field name, header, state or action binding
   is allowed.
+- Any other secret goes through the `request_secret` tool. The Hub creates that
+  card outside the reply, so no reply block can create or change it.
 
 `replySpecToText` gives every component a plain-text form for search, previews
 and notifications.

@@ -12,6 +12,7 @@ import type {
   DeviceRemovalResult,
   LogoutResult,
   PasskeyRemovalResult,
+  SecretSaveResult,
 } from "./store";
 import type { FormSubmitResult } from "@/components/reply-ui/context";
 import { passkeyDeviceLabel } from "./passkey-label";
@@ -61,6 +62,7 @@ import {
   type LiveDeviceRemovalChoice,
   type LiveInvite,
   type LivePasskey,
+  type LiveSecretRefusal,
   type LiveTransport,
 } from "./live";
 import {
@@ -76,6 +78,7 @@ import type {
   ApiAppEvent,
   ApiApproval,
   ApiApprovalDecision,
+  ApiSecretRequest,
   ApiBot,
   ApiChatGptDeviceLogin,
   ApiConnection,
@@ -749,6 +752,14 @@ function upsertApproval(session: Session, approval: ApiApproval): void {
   else list[index] = { ...list[index], ...approval };
 }
 
+function upsertSecretRequest(session: Session, request: ApiSecretRequest): void {
+  const list = session.secretRequests ?? (session.secretRequests = []);
+  const index = list.findIndex((candidate) => candidate.id === request.id);
+  if (index === -1) list.push(request);
+  // An answered request never becomes pending again, whatever arrives late.
+  else if (request.status !== "pending" || list[index]!.status === "pending") list[index] = request;
+}
+
 /**
  * Applies one bot's successful pending list to every session of that bot.
  * The list is authoritative for approvals that were still pending, so a local
@@ -1121,6 +1132,7 @@ export function createLiveStore(
     );
     session.memoryReceipts = receipts;
     session.approvals = (history.approvals ?? []).slice();
+    session.secretRequests = (history.secretRequests ?? []).slice();
     const activeRun = history.activeRun;
     if (activeRun && activeRun.sourceSessionId === session.id) {
       session.streamRunId = activeRun.id;
@@ -1549,10 +1561,26 @@ export function createLiveStore(
           }
           break;
         }
+        case "secret.requested": {
+          upsertSecretRequest(ensureSession(draft, botId, event.sessionId), event.request);
+          break;
+        }
+        case "secret.resolved": {
+          const session = ensureSession(draft, botId, event.sessionId);
+          const { requestId, status, testedOk } = event.resolution;
+          const known = session.secretRequests?.find((request) => request.id === requestId);
+          if (known) {
+            upsertSecretRequest(session, { ...known, status, testedOk, resolvedAt: event.at });
+          }
+          break;
+        }
         default:
           break;
       }
     });
+    if (event.type === "secret.resolved" && event.resolution.status === "saved") {
+      void refreshSecretConsumers();
+    }
     settlePendingPushTarget();
     if (event.type === "run.finished") void loadUsage({ silent: true });
   }
@@ -2632,6 +2660,71 @@ export function createLiveStore(
     }
   }
 
+  async function loadSecrets(): Promise<void> {
+    try {
+      const secrets = await transport.getSecrets();
+      setState((draft) => {
+        draft.secrets = secrets;
+      });
+    } catch (error) {
+      if (handleAuthError(error)) return;
+      if (error instanceof LiveApiError && error.status === 404) {
+        setState((draft) => {
+          draft.secrets = { secrets: [], requests: [] };
+        });
+        return;
+      }
+      updateToast(error instanceof Error ? error.message : "Could not load secrets.");
+    }
+  }
+
+  /** A saved secret changes a connector or a model connection; show it everywhere. */
+  async function refreshSecretConsumers(): Promise<void> {
+    if (state.secrets) void loadSecrets();
+    try {
+      const [{ connectors }, connections] = await Promise.all([
+        transport.getConnectors(),
+        loadConnectionsIntoState(),
+      ]);
+      setState((draft) => {
+        draft.connectors = connectors;
+        draft.cloud = connections.cloud;
+        draft.aiGateway = connections.aiGateway;
+      });
+    } catch (error) {
+      // The secret is saved; the next refresh shows the rest.
+      handleAuthError(error);
+    }
+  }
+
+  function applySecretRequest(request: ApiSecretRequest): void {
+    setState((draft) => {
+      const session = draft.sessions.find((candidate) => candidate.id === request.sessionId);
+      if (session) upsertSecretRequest(session, request);
+      if (draft.secrets && request.status !== "pending") {
+        draft.secrets.requests = draft.secrets.requests.filter((item) => item.id !== request.id);
+      }
+    });
+  }
+
+  function secretRefusal(refusal: LiveSecretRefusal): Extract<SecretSaveResult, { ok: false }> {
+    if ("request" in refusal && refusal.request) applySecretRequest(refusal.request);
+    return {
+      ok: false,
+      message: refusal.error.message,
+      ...("warnings" in refusal
+        ? { confirm: { hostname: refusal.hostname, warnings: refusal.warnings } }
+        : {}),
+      ...(refusal.error.code === "secret_confirm_overwrite" ? { overwrite: true as const } : {}),
+    };
+  }
+
+  /** Never repeats what was sent: messages come from the Hub or are fixed. */
+  function secretFailure(error: unknown): string {
+    if (handleAuthError(error)) return "Sign in again, then save the secret.";
+    return error instanceof LiveApiError ? error.message : "Could not reach your Hub. Nothing was saved.";
+  }
+
   function applySignInReturn(): void {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
@@ -3587,6 +3680,7 @@ export function createLiveStore(
       if (screen.name === "connector") void loadConnectors();
       if (screen.name === "appSettings") {
         if (screen.page === "connectors") void loadConnectors();
+        if (screen.page === "secrets") void loadSecrets();
         if (screen.page === "computers") void loadMachines();
         if (screen.page === "security") void loadDevices();
         if (screen.page === "usage") void loadUsage();
@@ -3606,6 +3700,7 @@ export function createLiveStore(
       if (screen.name === "connector") void loadConnectors();
       if (screen.name === "appSettings") {
         if (screen.page === "connectors") void loadConnectors();
+        if (screen.page === "secrets") void loadSecrets();
         if (screen.page === "computers") void loadMachines();
         if (screen.page === "security") void loadDevices();
         if (screen.page === "usage") void loadUsage();
@@ -3662,6 +3757,7 @@ export function createLiveStore(
         draft.modalNotice = "";
       });
       if (page === "connectors") void loadConnectors();
+      if (page === "secrets") void loadSecrets();
       if (page === "computers") void loadMachines();
       if (page === "security") void loadDevices();
       if (page === "usage") void loadUsage();
@@ -4432,6 +4528,54 @@ export function createLiveStore(
     },
 
     connectProvider,
+
+    async fulfilSecretRequest(requestId, input) {
+      try {
+        const result = await transport.fulfilSecretRequest(requestId, input);
+        if ("error" in result) return secretRefusal(result);
+        applySecretRequest(result.request);
+        await refreshSecretConsumers();
+        return { ok: true, testedOk: result.request.testedOk };
+      } catch (error) {
+        return { ok: false, message: secretFailure(error) };
+      }
+    },
+
+    async cancelSecretRequest(requestId) {
+      try {
+        const result = await transport.cancelSecretRequest(requestId);
+        if ("error" in result) return secretRefusal(result).message;
+        applySecretRequest(result.request);
+        return null;
+      } catch (error) {
+        return secretFailure(error);
+      }
+    },
+
+    loadSecrets() {
+      void loadSecrets();
+    },
+
+    async replaceSecret(kind, id, input) {
+      try {
+        const result = await transport.replaceSecret(kind, id, input);
+        if ("error" in result) return secretRefusal(result);
+        await refreshSecretConsumers();
+        return { ok: true, testedOk: result.testedOk };
+      } catch (error) {
+        return { ok: false, message: secretFailure(error) };
+      }
+    },
+
+    async deleteSecret(kind, id) {
+      try {
+        await transport.deleteSecret(kind, id);
+        await refreshSecretConsumers();
+        return null;
+      } catch (error) {
+        return secretFailure(error);
+      }
+    },
 
     async decideApproval(botId, approvalId, decision: ApiApprovalDecision) {
       try {

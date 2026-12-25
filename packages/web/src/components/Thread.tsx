@@ -22,6 +22,7 @@ import { BotActor } from "./BotActor";
 import { StateMascot } from "./BotBits";
 import { Icon } from "./Icon";
 import { ApprovalCard } from "./ApprovalCard";
+import { SecretCard } from "./SecretCard";
 import { ImageGallery, ImageLightboxProvider } from "./BotImages";
 
 function MemoryReceiptStrip({ receipt }: { receipt: MemoryReceipt }) {
@@ -378,7 +379,14 @@ export function Thread() {
     tie: session.messages.length + index,
     approval,
   }));
-  const orderedEntries = [...messageEntries, ...approvalEntries].sort(
+  // Built only from the Hub's own requests, never from anything a bot wrote.
+  const secretEntries = (session.secretRequests ?? []).map((request, index) => ({
+    kind: "secret" as const,
+    at: request.createdAt,
+    tie: session.messages.length + approvalEntries.length + index,
+    request,
+  }));
+  const orderedEntries = [...messageEntries, ...approvalEntries, ...secretEntries].sort(
     (a, b) => a.at - b.at || a.tie - b.tie,
   );
 
@@ -438,6 +446,7 @@ export function Thread() {
     session.memoryReceipts.length === 0 &&
     session.taskReceipts.length === 0 &&
     (session.approvals?.length ?? 0) === 0 &&
+    (session.secretRequests?.length ?? 0) === 0 &&
     (session.liveImages?.length ?? 0) === 0 &&
     !session.streamText &&
     !session.streamSpec &&
@@ -512,6 +521,13 @@ export function Thread() {
                 }
                 receipts={receipts}
               />
+            );
+          }
+          if (entry.kind === "secret") {
+            return (
+              <div className="entry approvalEntry" key={entry.request.id}>
+                <SecretCard request={entry.request} />
+              </div>
             );
           }
           return (

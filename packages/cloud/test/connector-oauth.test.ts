@@ -377,17 +377,21 @@ async function json<T>(response: Response): Promise<T> {
   return (await response.json()) as T;
 }
 
+function binding(row: { id: string; url: string }): { id: string; origin: string } {
+  return { id: row.id, origin: new URL(row.url).origin };
+}
+
 async function expireStoredAccess(
   hub: ReturnType<typeof hubStub>,
   id: string,
 ): Promise<void> {
   const row = await connectorRow(hub, id);
   if (!row?.encrypted_secret) throw new Error("missing encrypted secret");
-  const blob = JSON.parse(await decryptSecret(row.encrypted_secret, MASTER)) as {
+  const blob = JSON.parse(await decryptSecret(row.encrypted_secret, MASTER, binding(row))) as {
     expiresAt?: number;
   };
   blob.expiresAt = Date.now() - 1000;
-  const ciphertext = await encryptSecret(JSON.stringify(blob), MASTER);
+  const ciphertext = await encryptSecret(JSON.stringify(blob), MASTER, binding(row));
   await runInDurableObject(hub, (_instance, state) => {
     state.storage.sql.exec(
       "UPDATE connectors SET encrypted_secret = ? WHERE id = ?",
@@ -448,7 +452,7 @@ async function storedBlob(
 ): Promise<Record<string, unknown> | null> {
   const row = await connectorRow(hub, id);
   if (!row?.encrypted_secret) return null;
-  return JSON.parse(await decryptSecret(row.encrypted_secret, MASTER)) as Record<string, unknown>;
+  return JSON.parse(await decryptSecret(row.encrypted_secret, MASTER, binding(row))) as Record<string, unknown>;
 }
 
 async function oauthStateCount(
@@ -487,12 +491,12 @@ async function updateStoredOAuthJson(
 async function connectorRow(
   hub: ReturnType<typeof hubStub>,
   id: string,
-): Promise<{ encrypted_secret: string | null; oauth_json: string | null } | null> {
+): Promise<{ id: string; url: string; encrypted_secret: string | null; oauth_json: string | null } | null> {
   return runInDurableObject(hub, (_instance, state) => {
     return (
       state.storage.sql
-        .exec<{ encrypted_secret: string | null; oauth_json: string | null }>(
-          "SELECT encrypted_secret, oauth_json FROM connectors WHERE id = ?",
+        .exec<{ id: string; url: string; encrypted_secret: string | null; oauth_json: string | null }>(
+          "SELECT id, url, encrypted_secret, oauth_json FROM connectors WHERE id = ?",
           id,
         )
         .toArray()[0] ?? null

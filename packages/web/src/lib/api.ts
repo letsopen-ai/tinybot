@@ -2,6 +2,8 @@ import type {
   ApiFormRef,
   ApiApproval,
   ApiApprovalDecision,
+  ApiSecretList,
+  ApiSecretRequest,
   ApiBlocked,
   ApiConnection,
   ApiConnectionKind,
@@ -174,6 +176,8 @@ export interface Session {
   memoryReceipts: MemoryReceipt[];
   taskReceipts: TaskReceipt[];
   approvals?: ApiApproval[];
+  /** Trusted secret requests from the Hub. Cards are drawn only from these. */
+  secretRequests?: ApiSecretRequest[];
   liveImages?: Array<ApiImage & { runId: string }>;
   streamText?: string;
   /** Raw ```spec block of the reply still being written. */
@@ -281,6 +285,7 @@ export type BotSettingsPage =
 export type AppSettingsPage =
   | "providers"
   | "connectors"
+  | "secrets"
   | "computers"
   | "security"
   | "notifications"
@@ -394,6 +399,8 @@ export interface AppState {
   passkeyCheckFailed?: boolean;
   invite?: DeviceInvite | null;
   connectors?: ApiConnector[];
+  /** Configured secrets without values; null until loaded. */
+  secrets?: ApiSecretList | null;
   routines?: ApiRoutine[];
   routinesAvailable?: boolean;
   usage?: ApiUsageSummary | null;
@@ -404,6 +411,8 @@ export interface AppState {
 export type {
   ApiApproval,
   ApiApprovalDecision,
+  ApiSecretList,
+  ApiSecretRequest,
   ApiConnector,
   ApiPushConfig,
   ConnectorAuthKind,
