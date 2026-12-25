@@ -25,6 +25,7 @@ import {
 import { avatarForTheme, getBotTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { ChromeIcon, type ChromeIconName } from "../Art";
+import { BotActor } from "../BotActor";
 import { MachineStatus } from "../BotBits";
 import { Icon } from "../Icon";
 import { LineupBotPicker } from "../LineupBotPicker";
@@ -136,12 +137,16 @@ function IdentityPage({ bot }: { bot: Bot }) {
   return (
     <div className="botPage">
       <div className="botPagePreview">
-        <img src={avatarForTheme(bot.theme)} alt="" />
+        <BotActor
+          botId={getBotTheme(bot.theme).id}
+          mode="idle"
+          className="botPagePreviewActor"
+        />
         <div className="grow">
           <b>{name.trim() || bot.name}</b>
           <small>{personality.trim() || "Assistant"}</small>
+          <span className="botPageChip">{getBotTheme(bot.theme).label}</span>
         </div>
-        <span className="botPageChip">{getBotTheme(bot.theme).label}</span>
       </div>
 
       <label className="botPageField">

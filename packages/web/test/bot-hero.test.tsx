@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import App from "../src/App";
 import { readLastBotId } from "../src/lib/last-bot";
@@ -85,5 +85,21 @@ describe("large bot character on gate and loading states", () => {
     expect(loading?.getAttribute("data-bot")).toBe("honey");
     expect(loading?.getAttribute("data-mode")).toBe("working");
     expect(view.container.querySelector(".emptyThreadActor")).toBeNull();
+  });
+});
+
+describe("bot character on empty states and settings", () => {
+  it("animates the bot on an empty routines page and follows a theme change", async () => {
+    const view = renderLive(serverWithBot());
+    await screen.findByRole("button", { name: "App settings" });
+    act(() => view.store.openBots("bot", "bot_1", "routines"));
+    await screen.findByText("No routines for Sunny yet.");
+    expect(actor(document.body, ".mascotMomentActor")?.getAttribute("data-mode")).toBe("idle");
+
+    act(() => view.store.openBots("bot", "bot_1", "identity"));
+    const preview = () => actor(document.body, ".botPagePreviewActor")?.getAttribute("data-bot");
+    await waitFor(() => expect(preview()).toBe("honey"));
+    act(() => view.store.setTheme("bot_1", "obsidian"));
+    expect(preview()).toBe("obsidian");
   });
 });

@@ -212,6 +212,13 @@ select:focus-visible,
   width: 100%;
 }
 
+/* Obsidian's black fur vanishes into the dark frame, so lift the frame. */
+@media (prefers-color-scheme: dark) {
+  .actorFrame:has(.botActor[data-bot="obsidian"]) {
+    background: #3a424b;
+  }
+}
+
 /* Off the mint pane the character shares the space with more copy and buttons:
    cap it, and drop it when the leftover room is too small to read. */
 .now:not([data-tone="mint"]) .actorFrame {

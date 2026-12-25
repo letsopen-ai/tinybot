@@ -42,6 +42,7 @@
 
 :root {
   --secondary: #545e68;
+  --obsidian-backing: #3a424b;
   --pad: clamp(23px, 2.65vw, 48px);
   font: 500 15px/1.5 "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
     sans-serif;
@@ -1280,33 +1281,42 @@ header {
 .stateMascotActor {
   padding: 2px;
 }
-
-.heroPortrait {
-  display: block;
-  flex: none;
-  overflow: hidden;
-  border-radius: 26%;
-  background: var(--frost);
+.approvalActor,
+.receiptActor {
+  width: 104px;
+  height: 104px;
 }
-.heroPortrait img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: 50% 16%;
+.mascotMomentActor {
+  width: 176px;
+  height: 176px;
 }
-.heroPortraitPose {
-  background: transparent;
+.botPagePreviewActor {
+  width: 120px;
+  height: 120px;
 }
-.heroPortraitSolo {
-  background: transparent;
-  border-radius: 0;
-  overflow: visible;
+/* Obsidian's black fur vanishes into a dark surface, so dark scheme gives it a
+ * solid disc. The Deck art box is a frame of its own and takes the colour. */
+:root[data-scheme="dark"] .botActor[data-bot="obsidian"]::before {
+  content: "";
+  position: absolute;
+  inset: 4%;
+  border-radius: 50%;
+  background: var(--obsidian-backing);
 }
-.heroPortraitPose img,
-.heroPortraitSolo img {
-  object-fit: contain;
-  object-position: 50% 50%;
+/* The working bar is dark in light scheme too. There the backing stays inside
+ * the bar, so the half of the character above it keeps the crisp white page. */
+:root:not([data-scheme="dark"]) .activityMascot .botActor[data-bot="obsidian"]::before {
+  content: "";
+  position: absolute;
+  inset: calc(100% - 58px) 4px 4px;
+  border-radius: 16px;
+  background: var(--obsidian-backing);
+}
+:root[data-scheme="dark"] .deckArt:has([data-bot="obsidian"]) {
+  background: var(--obsidian-backing);
+}
+:root[data-scheme="dark"] .deckArt .botActor::before {
+  content: none;
 }
 
 /* Friendly empty states: a big plush moment instead of a bare line of text. */
@@ -1332,94 +1342,9 @@ header {
 }
 .mascotMomentFamily {
   display: block;
-  width: min(100%, 320px);
+  width: min(100%, 460px);
   height: auto;
   border-radius: 18px;
-}
-.mascotMoment .heroPortrait {
-  border-radius: 24px;
-  box-shadow:
-    0 0 0 1px #1015121f,
-    0 8px 20px #10151226;
-}
-.mascotMoment .heroPortraitPose {
-  border-radius: 20px;
-  box-shadow: none;
-}
-.mascotMoment .heroPortraitSolo {
-  border-radius: 0;
-  box-shadow: none;
-  overflow: visible;
-}
-.mascotMoment .heroPortraitPose img,
-.mascotMoment .heroPortraitSolo img {
-  filter: drop-shadow(0 10px 16px #1015122e);
-}
-.stateMascot {
-  position: relative;
-  display: block;
-  flex: none;
-  border-radius: 17px;
-  overflow: hidden;
-  background: var(--frost);
-  box-shadow:
-    inset 0 0 0 1px #1015121f,
-    0 0 0 2px #ffffffb8,
-    0 10px 22px #10151226;
-}
-.stateMascot img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: 50% 16%;
-}
-.stateMascotPose {
-  background: #1a1a1a;
-}
-.stateMascotPose img {
-  object-fit: contain;
-  object-position: 50% 50%;
-}
-/* A theme portrait is a square frame with the state pill underneath, so the
- * whole head, ears, goggles and headphones stay visible and the pill never
- * covers the face or clips Done, Wait and Active. */
-.stateMascotAvatar {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  overflow: visible;
-  background: transparent;
-  box-shadow: none;
-}
-.stateMascotAvatar img {
-  height: auto;
-  aspect-ratio: 1;
-  border-radius: 16px;
-  background: var(--frost);
-  box-shadow:
-    inset 0 0 0 1px #1015121f,
-    0 0 0 2px #ffffffb8,
-    0 10px 22px #10151226;
-}
-.stateMascotAvatar .stateMascotBadge {
-  position: static;
-  width: 100%;
-  margin: 0;
-  padding: 2px 5px;
-  border-radius: 999px;
-  background: #ffffff;
-  color: #1d2228;
-  font-size: 10px;
-  font-weight: 750;
-  letter-spacing: -0.01em;
-  line-height: 1.35;
-  text-align: center;
-  white-space: nowrap;
-  box-shadow:
-    0 0 0 1px #1015121f,
-    0 1px 3px #1015122e;
 }
 .primary,
 .send,
@@ -2850,6 +2775,15 @@ body {
   .chatLoadingActor {
     width: 152px;
     height: 152px;
+  }
+  .mascotMomentActor {
+    width: 148px;
+    height: 148px;
+  }
+  .approvalActor,
+  .receiptActor {
+    width: 96px;
+    height: 96px;
   }
 }
 .signInCard h1 {
@@ -5201,9 +5135,9 @@ html:where([data-scheme="dark"]),
   background: var(--line);
 }
 .botsPickAvatar {
-  width: 48px;
-  height: 48px;
-  border-radius: 15px;
+  width: 64px;
+  height: 64px;
+  border-radius: 20px;
   object-fit: cover;
   flex: none;
 }
@@ -5245,9 +5179,9 @@ html:where([data-scheme="dark"]),
   gap: 10px;
 }
 .botsPageHead img {
-  width: 42px;
-  height: 42px;
-  border-radius: 13px;
+  width: 72px;
+  height: 72px;
+  border-radius: 22px;
   object-fit: cover;
 }
 .botsPageHead b {
@@ -5377,13 +5311,6 @@ html:where([data-scheme="dark"]),
   border-radius: 16px;
   padding: 10px 12px;
 }
-.botPagePreview img {
-  width: 42px;
-  height: 42px;
-  border-radius: 13px;
-  object-fit: cover;
-  flex: none;
-}
 .botPagePreview b {
   display: block;
   font-size: 15px;
@@ -5396,7 +5323,8 @@ html:where([data-scheme="dark"]),
   color: var(--secondary);
 }
 .botPageChip {
-  flex: none;
+  display: inline-block;
+  margin-top: 8px;
   font-size: 10px;
   font-weight: 800;
   color: var(--secondary);

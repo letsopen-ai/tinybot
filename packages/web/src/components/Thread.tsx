@@ -458,7 +458,7 @@ export function Thread() {
         <div className="entry receiptEntry" key={receipt.id}>
           <div className={`bubble taskReceipt${receipt.kind === "completed" ? " completed" : ""}`}>
             {receipt.kind === "completed" ? (
-              <StateMascot bot={bot} state="done" width={76} />
+              <StateMascot bot={bot} state="done" className="receiptActor" />
             ) : null}
             <span>
               {receipt.kind === "completed" ? <small className="receiptKind">Completed</small> : null}
