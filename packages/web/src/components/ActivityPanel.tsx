@@ -101,7 +101,6 @@ export function ActivityPanel({
             <StateMascot
               bot={bot}
               state={mascotState}
-              variant="actor"
               className="activityMascotActor"
             />
           </div>
@@ -188,7 +187,6 @@ export function ActivityPanel({
           <StateMascot
             bot={bot}
             state={mascotState}
-            variant="actor"
             className="activityMascotActor"
           />
         </div>

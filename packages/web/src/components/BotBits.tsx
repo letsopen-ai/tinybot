@@ -8,11 +8,10 @@ import {
   type Bot,
   type Machine,
 } from "@/lib/api";
-import { avatarForTheme, getBotTheme, usesBlossomSolo, usesEmeraldPoses } from "@/lib/theme";
+import { avatarForTheme, getBotTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { BotActor } from "./BotActor";
 import { Icon } from "./Icon";
-import type { PoseName } from "./Art";
 
 export function computerGlyph(machine: Machine): "laptop" | "screen" {
   return machine.os === "macOS" ? "laptop" : "screen";
@@ -35,72 +34,9 @@ export function Stamp({ bot }: { bot: Bot; size?: number }) {
 
 export type MascotState = "idle" | "searching" | "working" | "waiting" | "done";
 
-const MASCOT_LABEL: Record<MascotState, string> = {
-  idle: "Ready",
-  searching: "Search",
-  working: "Active",
-  waiting: "Wait",
-  done: "Done",
-};
-
 /**
- * Large, badge-free plush portrait for hero moments such as the empty-chat
- * welcome. Mint Deep keeps its emerald pose set; every other theme shows its
- * own portrait so a green character never appears on the wrong bot.
- */
-export function HeroPortrait({
-  bot,
-  width = 128,
-  pose = "idle",
-  className,
-}: {
-  bot: Bot;
-  width?: number;
-  pose?: PoseName;
-  className?: string;
-}) {
-  const theme = getBotTheme(bot.theme);
-  const emerald = usesEmeraldPoses(theme.id);
-  const blossom = usesBlossomSolo(theme.id);
-  return (
-    <span
-      className={cn(
-        "heroPortrait",
-        emerald && "heroPortraitPose",
-        blossom && "heroPortraitSolo",
-        className,
-      )}
-      style={
-        {
-          "--bot-accent": theme.hex,
-          width,
-          height: emerald
-            ? Math.round(width * 1.25)
-            : blossom
-              ? Math.round((width * 1448) / 1086)
-              : width,
-        } as CSSProperties
-      }
-    >
-      <img
-        src={
-          emerald
-            ? `/assets/poses/${pose}-card.webp`
-            : blossom
-              ? "/assets/poses/blossom-solo.webp"
-              : theme.avatar
-        }
-        alt=""
-        aria-hidden="true"
-        decoding="async"
-      />
-    </span>
-  );
-}
-
-/**
- * Friendly empty-state block. It is static DOM: no API request, timer or
- * observer, so it can never delay a live chat.
+ * Friendly empty-state block. No API request, timer or observer, so it can
+ * never delay a live chat.
  */
 export function MascotMoment({
   bot,
@@ -126,7 +62,7 @@ export function MascotMoment({
           decoding="async"
         />
       ) : bot ? (
-        <HeroPortrait bot={bot} width={96} />
+        <BotActor botId={getBotTheme(bot.theme).id} mode="idle" className="mascotMomentActor" />
       ) : null}
       <b>{title}</b>
       <small>{body}</small>
@@ -134,70 +70,22 @@ export function MascotMoment({
   );
 }
 
-/**
- * State art for a bot. Only Mint Deep uses the emerald hero pose set; every
- * other theme shows its own plush portrait so a green character can never
- * appear on the wrong bot.
- */
+/** The animated character for a bot's state. Waiting and done rest in idle. */
 export function StateMascot({
   bot,
   state,
-  width,
   className,
-  variant = "default",
 }: {
   bot: Bot;
   state: MascotState;
-  width?: number;
   className?: string;
-  variant?: "default" | "actor";
 }) {
-  const theme = getBotTheme(bot.theme);
-  const emerald = usesEmeraldPoses(theme.id);
-  if (variant === "actor") {
-    return (
-      <BotActor
-        botId={theme.id}
-        mode={state === "waiting" || state === "idle" ? "idle" : "working"}
-        size={width}
-        className={cn("stateMascotActor", className)}
-      />
-    );
-  }
-  const resolvedWidth = width ?? 72;
-  if (state === "working") {
-    return (
-      <BotActor
-        botId={theme.id}
-        mode="working"
-        size={resolvedWidth + 24}
-        className={cn("stateMascotActor", className)}
-      />
-    );
-  }
   return (
-    <span
-      className={cn("stateMascot", emerald ? "stateMascotPose" : "stateMascotAvatar", className)}
-      style={
-        {
-          "--bot-accent": theme.hex,
-          width: resolvedWidth,
-          // Emerald poses keep the tall card ratio. Every other theme uses a
-          // square portrait with its state pill below it, so ears, goggles and
-          // headphones are never cropped and the face stays uncovered.
-          height: emerald ? Math.round(resolvedWidth * 1.25) : resolvedWidth + 22,
-        } as CSSProperties
-      }
-    >
-      <img
-        src={emerald ? `/assets/poses/${state}-card.webp` : theme.avatar}
-        alt=""
-        aria-hidden="true"
-        loading="lazy"
-        decoding="async"
-      />
-      {emerald ? null : <small className="stateMascotBadge">{MASCOT_LABEL[state]}</small>}
-    </span>
+    <BotActor
+      botId={getBotTheme(bot.theme).id}
+      mode={state === "idle" || state === "waiting" || state === "done" ? "idle" : "working"}
+      className={cn("stateMascotActor", className)}
+    />
   );
 }
 

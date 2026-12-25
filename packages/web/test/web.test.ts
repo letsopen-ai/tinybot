@@ -12,7 +12,6 @@ import {
   getBotTheme,
   lightSurfaceAccent,
   onAccentForTheme,
-  usesBlossomSolo,
 } from "../src/lib/theme";
 
 function relativeLuminance(hex: string): number {
@@ -60,14 +59,12 @@ describe("@tinybots/web Card Studio & json-render configuration", () => {
     ]);
   });
 
-  it("adds Blossom's helpers, solo pose and accessible accent tokens", () => {
+  it("adds Blossom's helpers and accessible accent tokens", () => {
     expect(avatarForTheme("blossom")).toBe("/assets/avatars/blossom-pink.webp");
     expect(getBotTheme("blossom")).toMatchObject({ id: "blossom", hex: "#FF5FA2" });
     expect(onAccentForTheme("blossom")).toBe(BLOSSOM_TOKENS.onAccent);
     expect(lightSurfaceAccent("blossom")).toBe(BLOSSOM_TOKENS.lightInk);
     expect(darkSurfaceAccent("blossom")).toBe(BLOSSOM_TOKENS.darkAccent);
-    expect(usesBlossomSolo("blossom")).toBe(true);
-    expect(usesBlossomSolo("mint-deep")).toBe(false);
     // Existing themes keep their tokens unchanged.
     expect(onAccentForTheme("obsidian")).toBe("#FFFFFF");
     expect(onAccentForTheme("mint-deep")).toBe("#0A110C");

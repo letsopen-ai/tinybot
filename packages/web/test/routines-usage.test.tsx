@@ -392,7 +392,7 @@ describe("live routines screen", () => {
     // Editing a finished one-off to a future time makes it scheduled again, not Done.
     await user.click(within(sheet).getByRole("button", { name: "Edit Call Anna" }));
     form = dialog("Edit routine");
-    fireEvent.change(within(form).getByLabelText("Run date"), { target: { value: "2026-12-25" } });
+    fireEvent.change(within(form).getByLabelText("Run date"), { target: { value: "2099-12-25" } });
     fireEvent.change(within(form).getByLabelText("Run time"), { target: { value: "10:00" } });
     await user.click(within(form).getByRole("button", { name: "Save routine" }));
     await waitFor(() =>

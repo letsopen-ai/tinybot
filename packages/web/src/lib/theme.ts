@@ -91,16 +91,6 @@ export function avatarForTheme(id: BotThemeToken["id"] | undefined): string {
   return BOT_THEMES.find((theme) => theme.id === id)?.avatar ?? DEFAULT_BOT_AVATAR;
 }
 
-/** The emerald hero pose set belongs to Mint Deep only. */
-export function usesEmeraldPoses(id: BotThemeToken["id"]): boolean {
-  return id === "mint-deep";
-}
-
-/** Blossom uses her full-body alpha cutout for large, vivid hero moments. */
-export function usesBlossomSolo(id: BotThemeToken["id"]): boolean {
-  return id === "blossom";
-}
-
 /** Text and icon colour that reads crisply on a filled bot accent. */
 export function onAccentForTheme(id: BotThemeToken["id"]): string {
   if (id === "obsidian") return "#FFFFFF";

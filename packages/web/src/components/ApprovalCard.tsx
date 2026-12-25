@@ -116,7 +116,7 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
       {pending ? (
         <div className="approvalHead">
           {bot ? (
-            <StateMascot bot={bot} state="waiting" width={76} />
+            <StateMascot bot={bot} state="waiting" className="approvalActor" />
           ) : (
             <ChromeIcon name={soul ? "chat" : "connectors"} size={36} />
           )}
