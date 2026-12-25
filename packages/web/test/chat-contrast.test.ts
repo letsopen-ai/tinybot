@@ -244,7 +244,27 @@ describe("Pure Graphite dark surfaces and fixed contrast rules", () => {
     expect(token(darkChatTokens, "--chat-bot-quote")).toBe("#dddde4");
     expect(indexCss).toContain("background: #0b0b0d;");
     expect(indexCss).not.toContain("#0f1418");
-    expect(indexCss).toMatch(/background:\s*#0e0e11;\s*color:\s*var\(--ink\);/);
+    const lightActivity = styleProps(blockOf(".activity"));
+    expect(lightActivity["--activity-bg"]).toBe("#1D2228");
+    expect(lightActivity["--activity-border"]).toBe("#343A42");
+    expect(lightActivity["--activity-text"]).toBe("#FFFFFF");
+    expect(lightActivity["--activity-muted"]).toBe("#C9CFD6");
+    expect(contrastRatio("#FFFFFF", "#1D2228")).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio("#C9CFD6", "#1D2228")).toBeGreaterThanOrEqual(4.5);
+
+    const darkActivity = styleProps(blockOf(':where([data-scheme="dark"]) .activity'));
+    expect(darkActivity["--activity-bg"]).toBe("#202026");
+    expect(darkActivity["--activity-border"]).toBe("#35353E");
+    expect(darkActivity["--activity-text"]).toBe("#F4F4F6");
+    expect(darkActivity["--activity-muted"]).toBe("#B6B6C0");
+    expect(contrastRatio("#F4F4F6", "#202026")).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio("#B6B6C0", "#202026")).toBeGreaterThanOrEqual(4.5);
+    for (const theme of BOT_THEMES) {
+      expect(
+        contrastRatio(darkSurfaceAccent(theme.id), "#202026"),
+        `${theme.id} accent on dark activity bar`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
   });
 
   it.each([
