@@ -100,6 +100,7 @@ function MessageEntry({
   sessionId,
   onReplyAction,
   onReplyClick,
+  forms,
   receipts,
   streaming,
 }: {
@@ -109,7 +110,8 @@ function MessageEntry({
   isLast: boolean;
   sessionId: string;
   onReplyAction: (message: string) => void;
-  onReplyClick?: ((elementId: string, blockId?: string) => void) | undefined;
+  onReplyClick?: ((elementId: string, blockId?: string, option?: number) => void) | undefined;
+  forms?: Parameters<typeof ReplyBlocks>[0]["forms"];
   receipts: MemoryReceipt[];
   /**
    * Set while the reply is still being written. The finished message takes over
@@ -162,10 +164,15 @@ function MessageEntry({
                 onReplyAction={onReplyAction}
                 {...(onReplyClick
                   ? {
-                      onReplyClick: (blockId: string, elementId: string) =>
-                        onReplyClick(elementId, blockId),
+                      onReplyClick: (
+                        blockId: string,
+                        elementId: string,
+                        _message: string,
+                        option?: number,
+                      ) => onReplyClick(elementId, blockId, option),
                     }
                   : {})}
+                {...(forms ? { forms } : {})}
               />
             ) : message.rich !== undefined || message.richFallback !== undefined ? (
               <ReplyContent
@@ -479,8 +486,28 @@ export function Thread() {
                 onReplyAction={(text) => store.sendMessage(text, session.id)}
                 onReplyClick={
                   state.mode === "live"
-                    ? (elementId, blockId) =>
-                        store.clickReply(session.id, message.id, elementId, blockId)
+                    ? (elementId, blockId, option) =>
+                        store.clickReply(session.id, message.id, elementId, blockId, option)
+                    : undefined
+                }
+                forms={
+                  state.mode === "live"
+                    ? {
+                        answer: (blockId, elementId) =>
+                          session.messages.findLast(
+                            (candidate) =>
+                              candidate.formRef?.messageId === message.id &&
+                              candidate.formRef.blockId === blockId &&
+                              candidate.formRef.elementId === elementId,
+                          )?.formRef?.values,
+                        submit: (blockId, elementId, values, submissionId) =>
+                          store.submitForm(session.id, message.id, {
+                            blockId,
+                            elementId,
+                            values,
+                            submissionId,
+                          }),
+                      }
                     : undefined
                 }
                 receipts={receipts}

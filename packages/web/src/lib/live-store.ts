@@ -13,6 +13,7 @@ import type {
   LogoutResult,
   PasskeyRemovalResult,
 } from "./store";
+import type { FormSubmitResult } from "@/components/reply-ui/context";
 import { passkeyDeviceLabel } from "./passkey-label";
 import {
   PasskeyCeremonyTimeoutError,
@@ -52,6 +53,7 @@ import {
   PAIRING_CODE_TTL_MS,
   connectorMatchesMcpProvider,
   isMcpSetupProviderId,
+  type ApiFormSubmitRequest,
 } from "@tinybots/protocol";
 import {
   LiveApiError,
@@ -323,6 +325,7 @@ function mapApiMessage(message: ApiMessage): Message {
     text: message.text,
     ...(message.blocks !== undefined ? { blocks: message.blocks } : {}),
     ...(message.via ? { via: message.via } : {}),
+    ...(message.formRef ? { formRef: message.formRef } : {}),
     ...(message.rich !== undefined ? { rich: message.rich } : {}),
     ...(message.richFallback !== undefined ? { richFallback: message.richFallback } : {}),
     ...(message.images !== undefined ? { images: message.images } : {}),
@@ -2995,13 +2998,21 @@ export function createLiveStore(
     messageId: string,
     elementId: string,
     blockId?: string,
+    option?: number,
   ): Promise<void> {
     setState((draft) => {
       const session = ensureSession(draft, botId, sessionId);
       session.sending = true;
     });
     try {
-      const result = await transport.clickReply(botId, sessionId, messageId, elementId, blockId);
+      const result = await transport.clickReply(
+        botId,
+        sessionId,
+        messageId,
+        elementId,
+        blockId,
+        option,
+      );
       setState((draft) => {
         const session = ensureSession(draft, botId, sessionId);
         session.sending = false;
@@ -3020,6 +3031,30 @@ export function createLiveStore(
         session.sending = false;
       });
       updateToast(error instanceof Error ? error.message : "Could not send that reply.");
+    }
+  }
+
+  /** A refused form is reported to the form itself, which keeps its values. */
+  async function submitFormInSession(
+    botId: string,
+    sessionId: string,
+    messageId: string,
+    body: ApiFormSubmitRequest,
+  ): Promise<FormSubmitResult> {
+    try {
+      const result = await transport.submitForm(botId, sessionId, messageId, body);
+      if (!result.accepted) {
+        const { message, recovery } = result.blocked;
+        return { ok: false, message: [message, recovery].filter(Boolean).join(" ") };
+      }
+      handleSendResult(botId, sessionId, result, result.message.text, result.message.id);
+      return { ok: true };
+    } catch (error) {
+      if (handleAuthError(error)) return { ok: false, message: "Sign in again to send this." };
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : "Could not send the form.",
+      };
     }
   }
 
@@ -3157,10 +3192,16 @@ export function createLiveStore(
       void sendToSession(session.botId, session.id, message.text);
     },
 
-    clickReply(sessionId, messageId, elementId, blockId) {
+    clickReply(sessionId, messageId, elementId, blockId, option) {
       const session = state.sessions.find((candidate) => candidate.id === sessionId);
       if (!session) return;
-      void clickReplyInSession(session.botId, session.id, messageId, elementId, blockId);
+      void clickReplyInSession(session.botId, session.id, messageId, elementId, blockId, option);
+    },
+
+    async submitForm(sessionId, messageId, body) {
+      const session = state.sessions.find((candidate) => candidate.id === sessionId);
+      if (!session) return { ok: false, message: "This chat is no longer open." };
+      return submitFormInSession(session.botId, session.id, messageId, body);
     },
 
     pauseRun(target) {

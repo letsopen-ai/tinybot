@@ -1,4 +1,6 @@
 import { createContext, useContext, type ReactNode } from "react";
+import { ReplyActionContext } from "@/components/reply-ui/context";
+import { ReplyChoices, ReplyForm } from "@/components/reply-ui/forms";
 import { defineCatalog, type Spec } from "@json-render/core";
 import { defineRegistry, schema, type ComponentRenderProps } from "@json-render/react";
 import {
@@ -64,13 +66,8 @@ export const tinybotsReplyCatalog = defineCatalog(schema, {
   },
 });
 
-export interface ReplyActionContextValue {
-  pressElement?: (element: unknown) => void;
-  /** The card is still streaming, so nothing in it may act yet. */
-  live?: boolean;
-}
-
-export const ReplyActionContext = createContext<ReplyActionContextValue | null>(null);
+export { ReplyActionContext };
+export type { ReplyActionContextValue } from "@/components/reply-ui/context";
 
 function ReplyPending() {
   return <div className="replyPending" aria-hidden="true" />;
@@ -168,6 +165,8 @@ const { registry: baseReplyRegistry } = defineRegistry(tinybotsReplyCatalog, {
     ),
     Divider: () => <hr className="replyDivider" />,
     ActionButton: () => null,
+    Choices: () => null,
+    Form: () => null,
     ConnectorSecret: ({ props }) => <ReplySecretSetup provider={props.provider} />,
   },
   actions: {
@@ -214,6 +213,8 @@ function ReplyActionButton({ element, emit }: ComponentRenderProps<ReplyActionBu
 export const tinybotsReplyRegistry = {
   ...baseReplyRegistry,
   ActionButton: ReplyActionButton,
+  Choices: ReplyChoices,
+  Form: ReplyForm,
   [STREAMING_PENDING_TYPE]: ReplyPending,
 };
 

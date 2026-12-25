@@ -124,6 +124,16 @@ interface BotRpc {
     messageId: string;
     elementId: string;
     blockId?: string;
+    option?: number;
+  }): Promise<ApiSendResult>;
+  submitForm(input: {
+    botId: string;
+    session: SessionRecord;
+    messageId: string;
+    blockId: string;
+    elementId: string;
+    submissionId: string;
+    values: unknown;
   }): Promise<ApiSendResult>;
   stop(botId: string, sessionId: string): Promise<{ stopped: boolean; runId?: string }>;
   pause(botId: string, sessionId: string): Promise<{ paused: boolean; runId?: string }>;
@@ -1129,8 +1139,39 @@ export async function handleApi(
           messageId: parts[6]!,
           elementId,
           ...(typeof body.blockId === "string" ? { blockId: body.blockId } : {}),
+          ...(typeof body.option === "number" ? { option: body.option } : {}),
         });
         return json(result, result.accepted ? 202 : 400);
+      }
+
+      // Submission of a stored `Form`.
+      if (parts[5] === "messages" && parts.length === 8 && parts[7] === "submit") {
+        if (method !== "POST") {
+          return json(errorBody("method_not_allowed", "method not allowed"), 405);
+        }
+        const body = await readJson<Record<string, unknown>>(request);
+        const blockId = stringField(body.blockId);
+        const elementId = stringField(body.elementId);
+        const submissionId = stringField(body.submissionId);
+        if (!blockId || !elementId || !submissionId) {
+          return json(
+            errorBody("invalid_request", "blockId, elementId and submissionId are required"),
+            400,
+          );
+        }
+        const result = await stub.submitForm({
+          botId,
+          session,
+          messageId: parts[6]!,
+          blockId,
+          elementId,
+          submissionId,
+          values: body.values,
+        });
+        if (!result.accepted) {
+          return json(result, result.blocked.reason === "invalid_request" ? 400 : 409);
+        }
+        return json(result, 202);
       }
 
       if (parts[5] === "stop" && parts.length === 6) {

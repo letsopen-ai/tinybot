@@ -65,11 +65,13 @@ export function evaluateReplyPipeline(replyText: string): PipelineResult {
       cardCount: cards.length,
       brokenCount: parsed.blocks.filter((block) => block.type === "broken").length,
       allComponentTypes: elements.map((element) => element.type),
-      primaryButtons: elements.filter(
-        (element) =>
-          element.type === "ActionButton" &&
-          (element.props as { variant?: unknown }).variant !== "subtle",
-      ).length,
+      // A Form's submit is primary; a Choices element is when an option is.
+      primaryButtons: elements.filter((element) => {
+        const props = element.props as { variant?: unknown; options?: Array<{ primary?: boolean }> };
+        if (element.type === "ActionButton") return props.variant !== "subtle";
+        if (element.type === "Choices") return props.options?.some((option) => option.primary) === true;
+        return element.type === "Form";
+      }).length,
       prose: parsed.text,
       valid: parsed.valid,
       fenceCount: parsed.fenceCount,

@@ -6,6 +6,7 @@
  */
 
 import type { ReplyBlock } from "./reply";
+import type { FormValues } from "./ui/form";
 import type { ApiApproval } from "./connectors";
 import type { ApiMemoryReceipt } from "./memory";
 import type { ApiModelConnectionsCapabilities } from "./model-catalog";
@@ -159,6 +160,14 @@ export interface ApiReplyFallback {
   reason?: string;
 }
 
+export interface ApiFormRef {
+  messageId: string;
+  blockId: string;
+  elementId: string;
+  submissionId: string;
+  values: FormValues;
+}
+
 export interface ApiMessage {
   id: string;
   sessionId: string;
@@ -169,8 +178,10 @@ export interface ApiMessage {
    * plain-text projection.
    */
   blocks?: ReplyBlock[];
-  /** Set on a user message sent by tapping a button in a bot reply. */
-  via?: "button";
+  /** Set on a user message sent from a bot reply: a tapped button or a form. */
+  via?: "button" | "form";
+  /** Set with `via: "form"`: which form this answers, and with what. */
+  formRef?: ApiFormRef;
   /** Older messages only: the single validated card. Never an authority control. */
   rich?: unknown;
   /** Older messages only: a ```spec block that could not be rendered. */
@@ -533,6 +544,17 @@ export interface ApiReplyClickRequest {
   elementId: string;
   /** Which block of the message; omitted for older single-card messages. */
   blockId?: string;
+  /** Index of the tapped option, for a `Choices` element. */
+  option?: number;
+}
+
+/** Body for `POST .../messages/:messageId/submit`, the answer to a reply form. */
+export interface ApiFormSubmitRequest {
+  blockId: string;
+  elementId: string;
+  values: FormValues;
+  /** Client idempotency key: the same id never sends twice. */
+  submissionId: string;
 }
 
 export interface ApiErrorBody {

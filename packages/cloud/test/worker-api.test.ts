@@ -178,6 +178,22 @@ describe("Worker-authenticated Bot API", () => {
     ).toBe(true);
     socket.close();
 
+    const submitPath = `/api/bots/${botId}/sessions/${sessionId}/messages/msg_missing/submit`;
+    const form = { blockId: "b1", elementId: "f", values: {}, submissionId: "submission-1" };
+    const unsigned = await call(testEnvironment, request(submitPath, { method: "POST", body: form }));
+    expect(unsigned.status).toBe(401);
+    const unknownForm = await call(
+      testEnvironment,
+      request(submitPath, { method: "POST", cookie, body: form }),
+    );
+    expect(unknownForm.status).toBe(400);
+    const missing = await call(
+      testEnvironment,
+      request(submitPath, { method: "POST", cookie, body: { values: {} } }),
+    );
+    expect(missing.status).toBe(400);
+    expect((await call(testEnvironment, request(submitPath, { cookie }))).status).toBe(405);
+
     const noCookie = await call(
       testEnvironment,
       request(`/api/bots/${botId}/sessions/${sessionId}/messages`, {
