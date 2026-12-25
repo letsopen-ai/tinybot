@@ -1,24 +1,27 @@
 import {
   generateAuthenticationOptions,
   generateRegistrationOptions,
-  verifyAuthenticationResponse,
   verifyRegistrationResponse,
-  type AuthenticationResponseJSON,
   type RegistrationResponseJSON,
 } from "@simplewebauthn/server";
+import type { ApiApprovalDelegation, ApiApprovalDevice } from "@tinybots/protocol";
 import type { Env } from "../env";
 import {
-  HubError,
+  PASSKEY_RECOVERY_HOLD_MS,
   type DeviceRecord,
   type PasskeyRecord,
 } from "../hub/store";
 import { knownPasskeyUse } from "../hub/passkey-usage";
 import { readOptionalJsonBody } from "../http/optional-json";
 import { jsonError, jsonResponse } from "../http/security";
-import { base64UrlDecode, base64UrlEncode } from "./crypto";
+import { parsePasskeyChange } from "../approvals/proofs";
+import { isCrossOrigin, verifyOwnerAssertion } from "./assertion";
+import { base64UrlEncode } from "./crypto";
 import { checkSignInRateLimit } from "./rate-limit";
 import {
   cleanDeviceLabel,
+  clearDeviceCookie,
+  closeDeviceEventStreams,
   getHub,
   issueDevice,
   publicDevice,
@@ -34,9 +37,12 @@ import {
   cleanPasskeyName,
   credentialIdFromResponse,
   resolveWebAuthnConfig,
+  type WebAuthnConfig,
 } from "./webauthn";
 
 const textEncoder = new TextEncoder();
+
+type CeremonyArgs = [request: Request, env: Env, deviceId: string, site: WebAuthnConfig];
 
 function methodNotAllowed(allow: string): Response {
   return jsonError(405, "method_not_allowed", { headers: { allow } });
@@ -46,19 +52,6 @@ function rateLimited(retryAfterSeconds: number): Response {
   return jsonError(429, "rate_limited", {
     headers: { "retry-after": String(retryAfterSeconds) },
   });
-}
-
-/**
- * Durable Object RPC can rebuild a HubError without preserving its class. The
- * code survives, so check both the local class and the serialized shape.
- */
-function hubErrorCode(error: unknown): string | null {
-  if (error instanceof HubError) return error.code;
-  if (error && typeof error === "object" && "code" in error) {
-    const code = (error as { code?: unknown }).code;
-    if (typeof code === "string") return code;
-  }
-  return null;
 }
 
 async function readJsonBody(request: Request): Promise<Record<string, unknown> | null> {
@@ -89,8 +82,14 @@ function publicPasskey(
   deviceId: string;
   usedBy: Array<{ deviceId: string; label: string }>;
   unknownUse: boolean;
+  /** Until then it cannot remove passkeys from before its setup link. */
+  holdUntil: number | null;
 } {
   const usage = knownPasskeyUse(passkey, devices);
+  const holdUntil =
+    passkey.recoveryHoldFrom === null
+      ? null
+      : passkey.recoveryHoldFrom + PASSKEY_RECOVERY_HOLD_MS;
   return {
     id: passkey.id,
     name: passkey.name,
@@ -99,6 +98,7 @@ function publicPasskey(
     deviceId: passkey.deviceId,
     usedBy: usage.usedBy,
     unknownUse: usage.unknownUse,
+    holdUntil: holdUntil !== null && holdUntil > Date.now() ? holdUntil : null,
   };
 }
 
@@ -191,48 +191,25 @@ async function handleSignInVerify(request: Request, env: Env): Promise<Response>
   if (!passkey) {
     return jsonError(401, "invalid_passkey");
   }
-  const publicKey = base64UrlDecode(passkey.publicKey);
-  if (!publicKey) {
-    return jsonError(401, "invalid_passkey");
-  }
-  let newCounter: number;
-  try {
-    const verification = await verifyAuthenticationResponse({
-      response: body.response as AuthenticationResponseJSON,
-      expectedChallenge: challenge,
-      expectedOrigin: config.origin,
-      expectedRPID: config.rpID,
-      credential: {
-        id: passkey.credentialId,
-        publicKey: publicKey as Uint8Array<ArrayBuffer>,
-        counter: passkey.counter,
-      },
-      requireUserVerification: true,
-    });
-    if (!verification.verified) {
-      return jsonError(401, "invalid_passkey");
-    }
-    newCounter = verification.authenticationInfo.newCounter;
-  } catch {
-    // Unknown credential, wrong origin/rpID/challenge, missing UV and a bad
-    // signature all look the same to a signed-out caller.
+  // Unknown credential, wrong origin/rpID/challenge, missing UV and a bad
+  // signature all look the same to a signed-out caller.
+  const assertion = await verifyOwnerAssertion({
+    response: body.response,
+    challenge,
+    passkey,
+    site: config,
+  });
+  if (!assertion) {
     return jsonError(401, "invalid_passkey");
   }
 
-  let issued: Awaited<ReturnType<typeof issueDevice>>;
-  try {
-    issued = await issueDevice(env, cleanDeviceLabel(body.label), {
-      id: passkey.id,
-      counter: newCounter,
-    });
-  } catch (error) {
-    if (hubErrorCode(error) === "passkey_not_found") {
-      return jsonError(401, "invalid_passkey");
-    }
-    throw error;
-  }
+  const issued = await issueDevice(env, cleanDeviceLabel(body.label), {
+    kind: "passkey",
+    passkeyId: passkey.id,
+    counter: assertion.newCounter,
+  });
   if (!issued) {
-    return jsonError(500, "auth_not_configured");
+    return jsonError(401, "invalid_passkey");
   }
   return jsonResponse(
     { device: publicDevice(issued.device) },
@@ -240,23 +217,134 @@ async function handleSignInVerify(request: Request, env: Env): Promise<Response>
   );
 }
 
-async function handleListPasskeys(env: Env): Promise<Response> {
+async function handleListPasskeys(env: Env, deviceId: string): Promise<Response> {
   const hub = getHub(env);
-  const [passkeys, devices] = await Promise.all([hub.listPasskeys(), hub.listDevices()]);
+  const [passkeys, devices, step, windowIds, notices] = await Promise.all([
+    hub.listPasskeys(),
+    hub.listDevices(),
+    hub.passkeyStep(deviceId),
+    hub.usableDelegationIds(deviceId),
+    hub.listPasskeyNotices(deviceId),
+  ]);
+  const device = devices.find((candidate) => candidate.id === deviceId);
   return jsonResponse({
     passkeys: passkeys.map((passkey) => publicPasskey(passkey, devices)),
+    // What this device must do before the app opens, if anything.
+    step,
+    device: device ? { ...approvalDevice(device), windowIds } : null,
+    notices,
   });
 }
 
-async function handleRegistrationOptions(
+function approvalDevice(device: DeviceRecord): ApiApprovalDevice {
+  return { id: device.id, approvalWindowMinutes: device.approvalWindowMinutes };
+}
+
+const CONFLICTS = new Set([
+  "last_passkey",
+  "no_passkey",
+  "device_passkeys_changed",
+  "passkey_exists",
+  "passkey_removed",
+  "passkey_recovery_hold",
+  "passkey_undo_done",
+  "passkey_undo_expired",
+  "passkey_undo_same",
+  "passkey_undo_changed",
+  "no_other_passkey",
+]);
+
+/** Plain codes for the settings and onboarding screens. */
+function hubFailure(code: string): Response {
+  const status = code.endsWith("_not_found")
+    ? 404
+    : CONFLICTS.has(code)
+      ? 409
+      : code.includes("_proof_")
+        ? 403
+        : 400;
+  return jsonError(status, code);
+}
+
+/** The passkey prompt for one change, bound to exactly that change. */
+async function handleChangeOptions(
   request: Request,
   env: Env,
   deviceId: string,
+  site: WebAuthnConfig,
 ): Promise<Response> {
-  const config = resolveWebAuthnConfig(request, env);
-  if (!config || !env.SESSION_SIGNING_KEY) {
-    return jsonError(503, "passkey_unavailable");
+  const change = parsePasskeyChange((await readJsonBody(request))?.change);
+  // A new passkey gets its prompt from register/verify, which has its key.
+  if (!change || change.kind === "add") return jsonError(400, "invalid_request");
+  const begun = await getHub(env).beginPasskeyChange({ deviceId, change, site });
+  return begun.ok ? jsonResponse({ options: begun.result }) : hubFailure(begun.code);
+}
+
+/** Applies a change. The Hub refuses it without a check for exactly it. */
+async function handleChange(
+  request: Request,
+  env: Env,
+  deviceId: string,
+  site: WebAuthnConfig,
+): Promise<Response> {
+  const body = await readJsonBody(request);
+  const change = parsePasskeyChange(body?.change);
+  if (!body || !change) return jsonError(400, "invalid_request");
+  const hub = getHub(env);
+  const applied = await hub.applyPasskeyChange({
+    deviceId,
+    change,
+    response: body.response,
+    site,
+  });
+  if (!applied.ok) return hubFailure(applied.code);
+  const { added, device, signedOut } = applied.result;
+  await Promise.all(signedOut.map((id) => closeDeviceEventStreams(env, id)));
+  const signedOutHere = signedOut.includes(deviceId);
+  return jsonResponse(
+    {
+      device: approvalDevice(device),
+      ...(added ? { passkey: publicPasskey(added, await hub.listDevices()) } : {}),
+      ...(signedOutHere ? { signedOut: true } : {}),
+    },
+    signedOutHere ? { headers: { "set-cookie": clearDeviceCookie() } } : {},
+  );
+}
+
+async function handleApprovalDelegation(
+  request: Request,
+  env: Env,
+  deviceId: string,
+  site: WebAuthnConfig,
+  verifying: boolean,
+): Promise<Response> {
+  const hub = getHub(env);
+  const body = await readJsonBody(request);
+  if (!body) return jsonError(400, "invalid_request");
+  if (!verifying) {
+    const begun = await hub.beginApprovalDelegation({
+      deviceId,
+      publicKey: body.publicKey,
+      windowMinutes: body.windowMinutes,
+      site,
+    });
+    return begun.ok ? jsonResponse({ options: begun.result }) : hubFailure(begun.code);
   }
+  const finished = await hub.finishApprovalDelegation({ deviceId, response: body.response, site });
+  if (!finished.ok) return hubFailure(finished.code);
+  const delegation: ApiApprovalDelegation = {
+    id: finished.result.delegation.id,
+    expiresInMs: finished.result.expiresInMs,
+  };
+  return jsonResponse({ delegation }, { status: 201 });
+}
+
+async function handleRegistrationOptions(
+  _request: Request,
+  env: Env,
+  deviceId: string,
+  config: WebAuthnConfig,
+): Promise<Response> {
   const hub = getHub(env);
   const existing = await hub.listPasskeys();
   const options = await generateRegistrationOptions({
@@ -290,11 +378,8 @@ async function handleRegistrationVerify(
   request: Request,
   env: Env,
   deviceId: string,
+  config: WebAuthnConfig,
 ): Promise<Response> {
-  const config = resolveWebAuthnConfig(request, env);
-  if (!config || !env.SESSION_SIGNING_KEY) {
-    return jsonError(503, "passkey_unavailable");
-  }
   const body = await readJsonBody(request);
   if (!body || !body.response) {
     return jsonError(400, "invalid_request");
@@ -313,6 +398,7 @@ async function handleRegistrationVerify(
     return jsonError(400, "invalid_passkey");
   }
   try {
+    if (isCrossOrigin(body.response)) return jsonError(400, "invalid_passkey");
     const verification = await verifyRegistrationResponse({
       response: body.response as RegistrationResponseJSON,
       expectedChallenge: challenge,
@@ -328,18 +414,29 @@ async function handleRegistrationVerify(
       return jsonError(400, "invalid_passkey");
     }
     const credential = verification.registrationInfo.credential;
-    const passkey = await hub.createPasskey({
-      credentialId: credential.id,
-      publicKey: base64UrlEncode(credential.publicKey),
+    const saved = await hub.addPasskey({
       deviceId,
-      name: cleanPasskeyName(body.name),
-      counter: credential.counter,
-      transports: (credential.transports ?? []).filter(
-        (transport): transport is string => typeof transport === "string",
-      ),
+      passkey: {
+        credentialId: credential.id,
+        publicKey: base64UrlEncode(credential.publicKey),
+        name: cleanPasskeyName(body.name),
+        counter: credential.counter,
+        transports: (credential.transports ?? []).filter(
+          (transport): transport is string => typeof transport === "string",
+        ),
+      },
+      site: config,
     });
+    if (!saved.ok) {
+      return CONFLICTS.has(saved.code) ? hubFailure(saved.code) : jsonError(400, "invalid_passkey");
+    }
+    // Not saved yet: attestation cannot tell a real authenticator from a
+    // software key, so an existing passkey has to vouch for this one.
+    if ("confirm" in saved.result) {
+      return jsonResponse({ confirm: saved.result.confirm }, { status: 202 });
+    }
     const devices = await hub.listDevices();
-    return jsonResponse({ passkey: publicPasskey(passkey, devices) }, { status: 201 });
+    return jsonResponse({ passkey: publicPasskey(saved.result.added, devices) }, { status: 201 });
   } catch {
     return jsonError(400, "invalid_passkey");
   }
@@ -348,6 +445,7 @@ async function handleRegistrationVerify(
 async function handleDeletePasskey(
   request: Request,
   env: Env,
+  deviceId: string,
   passkeyId: string,
 ): Promise<Response> {
   if (!passkeyId || passkeyId.length > 128) {
@@ -361,17 +459,15 @@ async function handleDeletePasskey(
   if (expectedUsedBy === null) {
     return jsonError(400, "invalid_request");
   }
-  const result = await getHub(env).tryDeletePasskey(passkeyId, expectedUsedBy);
-  if (!result.ok) {
-    if (result.code === "device_passkeys_changed") {
-      return jsonError(409, "device_passkeys_changed");
-    }
-    return jsonError(404, "passkey_not_found");
-  }
-  if (!result.passkey) {
-    return jsonError(404, "passkey_not_found");
-  }
-  // Removing a passkey only stops passkey sign-in with it. Device cookies and
+  const removed = await getHub(env).applyPasskeyChange({
+    deviceId,
+    change: { kind: "remove", passkeyIds: [passkeyId], targetDeviceId: null },
+    response: optional.body.response,
+    site: resolveWebAuthnConfig(request, env),
+    ...(expectedUsedBy ? { removal: { knownUsedBy: { [passkeyId]: expectedUsedBy } } } : {}),
+  });
+  if (!removed.ok) return hubFailure(removed.code);
+  // Removing a passkey stops sign-in and approvals with it. Device cookies and
   // their open event streams stay valid until the device itself is removed.
   return jsonResponse({ deleted: true });
 }
@@ -406,6 +502,67 @@ export async function handlePasskeyPublicRequest(
   return null;
 }
 
+/**
+ * How a signed-in passkey route may be used.
+ * - `read`: changes nothing.
+ * - `begin`: only hands out a challenge.
+ * - `first`: saves the very first passkey or a setup-link recovery; the Hub
+ *   turns anything else into a challenge for an existing passkey.
+ * - `checked`: refused unless the body carries a fresh passkey check.
+ */
+export type PasskeyRouteAccess = "read" | "begin" | "first" | "checked";
+
+interface PasskeyRoute {
+  method: "GET" | "POST" | "DELETE";
+  path: string;
+  access: PasskeyRouteAccess;
+  handle(...args: CeremonyArgs): Promise<Response>;
+}
+
+/**
+ * Every signed-in passkey route. The dispatcher turns away a `checked` route
+ * without an answer before its handler runs, and the Hub checks the answer.
+ * passkey-guard.test.ts walks this table, so a new route is covered by default.
+ */
+export const PASSKEY_ROUTES: readonly PasskeyRoute[] = [
+  {
+    method: "POST",
+    path: "/api/auth/passkeys/register/options",
+    access: "begin",
+    handle: handleRegistrationOptions,
+  },
+  {
+    method: "POST",
+    path: "/api/auth/passkeys/register/verify",
+    access: "first",
+    handle: handleRegistrationVerify,
+  },
+  {
+    method: "POST",
+    path: "/api/auth/passkey-changes/options",
+    access: "begin",
+    handle: handleChangeOptions,
+  },
+  {
+    method: "POST",
+    path: "/api/auth/passkey-changes",
+    access: "checked",
+    handle: handleChange,
+  },
+  {
+    method: "POST",
+    path: "/api/auth/approval-delegations/options",
+    access: "begin",
+    handle: (...args) => handleApprovalDelegation(...args, false),
+  },
+  {
+    method: "POST",
+    path: "/api/auth/approval-delegations",
+    access: "checked",
+    handle: (...args) => handleApprovalDelegation(...args, true),
+  },
+];
+
 /** Routes that require a valid signed device cookie. */
 export async function handlePasskeyAuthenticatedRequest(
   request: Request,
@@ -420,19 +577,32 @@ export async function handlePasskeyAuthenticatedRequest(
     if (method !== "GET") {
       return methodNotAllowed("GET");
     }
-    return handleListPasskeys(env);
+    return handleListPasskeys(env, deviceId);
   }
-  if (path === "/api/auth/passkeys/register/options") {
+
+  const route = PASSKEY_ROUTES.find((candidate) => candidate.path === path);
+  if (route) {
+    if (method !== route.method) {
+      return methodNotAllowed(route.method);
+    }
+    const site = resolveWebAuthnConfig(request, env);
+    if (!site || !env.SESSION_SIGNING_KEY) {
+      return jsonError(503, "passkey_unavailable");
+    }
+    if (route.access === "checked" && !(await carriesAnswer(request))) {
+      return jsonError(403, "passkey_proof_required");
+    }
+    return route.handle(request, env, deviceId, site);
+  }
+
+  // Free on purpose: it hides a notice on this device and changes nothing else.
+  const dismissal = /^\/api\/auth\/passkey-notices\/([\w-]{1,128})\/dismiss$/.exec(path);
+  if (dismissal) {
     if (method !== "POST") {
       return methodNotAllowed("POST");
     }
-    return handleRegistrationOptions(request, env, deviceId);
-  }
-  if (path === "/api/auth/passkeys/register/verify") {
-    if (method !== "POST") {
-      return methodNotAllowed("POST");
-    }
-    return handleRegistrationVerify(request, env, deviceId);
+    const dismissed = await getHub(env).dismissPasskeyNotice(dismissal[1]!, deviceId);
+    return dismissed.ok ? jsonResponse({ dismissed: true }) : hubFailure(dismissed.code);
   }
 
   const match = /^\/api\/auth\/passkeys\/([^/]+)$/.exec(path);
@@ -446,7 +616,13 @@ export async function handlePasskeyAuthenticatedRequest(
     } catch {
       return jsonError(400, "invalid_request");
     }
-    return handleDeletePasskey(request, env, passkeyId);
+    return handleDeletePasskey(request, env, deviceId, passkeyId);
   }
   return null;
+}
+
+/** Reads a copy, so the handler still gets the body. */
+async function carriesAnswer(request: Request): Promise<boolean> {
+  const body = await readJsonBody(request.clone() as Request);
+  return Boolean(body?.response && typeof body.response === "object");
 }

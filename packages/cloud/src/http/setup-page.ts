@@ -4,7 +4,13 @@ function escapeAttribute(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 }
 
-export function renderSetupPage(): { html: string; nonce: string } {
+interface Page {
+  html: string;
+  nonce: string;
+}
+
+/** The signed-out pages: one card, no app bundle, scripts only by nonce. */
+function renderPage(title: string, content: string, script: string): Page {
   const nonce = randomBase64Url(18);
   const safeNonce = escapeAttribute(nonce);
   const html = `<!doctype html>
@@ -14,7 +20,7 @@ export function renderSetupPage(): { html: string; nonce: string } {
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#05CA47" />
     <meta name="referrer" content="no-referrer" />
-    <title>tinybots — Sign in</title>
+    <title>tinybots — ${title}</title>
     <style>
       @font-face {
         font-family: "Plus Jakarta Sans";
@@ -84,6 +90,7 @@ export function renderSetupPage(): { html: string; nonce: string } {
         font-size: 15px;
         font-weight: 600;
       }
+      input, button { font-family: inherit; }
       input::placeholder { color: #5A655F; opacity: 1; }
       input:focus {
         outline: 2px solid var(--brand-text);
@@ -113,6 +120,9 @@ export function renderSetupPage(): { html: string; nonce: string } {
         background: #A6E8BD;
         color: var(--brand-ink);
       }
+      p.lead b { color: var(--ink); }
+      ul { margin: 0 0 16px; padding-left: 20px; font-size: 14px; line-height: 1.5; color: var(--ink); }
+      li { margin: 6px 0; }
       #status { min-height: 20px; margin: 14px 0 0; font-size: 13px; font-weight: 600; color: var(--muted); }
     </style>
   </head>
@@ -125,7 +135,20 @@ export function renderSetupPage(): { html: string; nonce: string } {
           <p class="tag">Your bots. Your machines.</p>
         </div>
       </header>
-      <p class="lead">One-time sign-in for this device. The code stays in this page until you submit it.</p>
+${content}      <p id="status" role="status" aria-live="polite"></p>
+    </main>
+    <script nonce="${safeNonce}">
+${script}    </script>
+  </body>
+</html>`;
+  return { html, nonce };
+}
+
+/** /setup and /invite. */
+export function renderSetupPage(): Page {
+  return renderPage(
+    "Sign in",
+    `      <p class="lead">One-time sign-in for this device. The code stays in this page until you submit it.</p>
       <form id="sign-in-form">
         <label for="label">Device name</label>
         <input id="label" name="label" autocomplete="off" placeholder="e.g. My phone" maxlength="64" />
@@ -133,10 +156,8 @@ export function renderSetupPage(): { html: string; nonce: string } {
         <input id="code" name="code" autocomplete="off" spellcheck="false" placeholder="Paste code if missing" />
         <button id="submit" type="submit">Sign in this device</button>
       </form>
-      <p id="status" role="status" aria-live="polite"></p>
-    </main>
-    <script nonce="${safeNonce}">
-      (() => {
+`,
+    `      (() => {
         const isInvite = location.pathname.startsWith("/invite");
         const endpoint = isInvite ? "/api/auth/invite" : "/api/auth/bootstrap";
         const codeInput = document.getElementById("code");
@@ -174,15 +195,84 @@ export function renderSetupPage(): { html: string; nonce: string } {
               return;
             }
             status.textContent = "Signed in. Opening tinybots…";
-            location.replace("/?passkey=offer");
+            location.replace("/");
           } catch (error) {
             status.textContent = "Network error. Try again.";
             submit.disabled = false;
           }
         });
       })();
-    </script>
-  </body>
-</html>`;
-  return { html, nonce };
+`,
+  );
+}
+
+/**
+ * /reset-passkeys. Loading it only explains; the code stays in the address
+ * until the owner presses the button.
+ */
+export function renderPasskeyResetPage(): Page {
+  return renderPage(
+    "Reset passkeys",
+    `      <p class="lead"><b>Reset your passkeys?</b> Use this when someone else may have one, or you lost them all.</p>
+      <ul>
+        <li>Every passkey is removed.</li>
+        <li>Every device is signed out. Open invites and setup links stop working.</li>
+        <li>This device is signed in, and you add a new passkey.</li>
+        <li>Your bots, chats, settings, memories and computers stay.</li>
+      </ul>
+      <form id="reset-form">
+        <label for="label">Device name</label>
+        <input id="label" name="label" autocomplete="off" placeholder="e.g. My phone" maxlength="64" />
+        <button id="submit" type="submit">Reset passkeys and sign in here</button>
+        <button id="reload" type="button" hidden>Reload</button>
+      </form>
+`,
+    `      (() => {
+        const status = document.getElementById("status");
+        const submit = document.getElementById("submit");
+        const reload = document.getElementById("reload");
+        reload.addEventListener("click", () => location.reload());
+        const code = decodeURIComponent(location.hash.slice(1)).trim();
+        if (!code) {
+          submit.disabled = true;
+          status.textContent = "Open the whole link from your terminal.";
+        }
+        document.getElementById("reset-form").addEventListener("submit", async (event) => {
+          event.preventDefault();
+          if (!code) return;
+          submit.disabled = true;
+          status.textContent = "Resetting…";
+          try {
+            const label = document.getElementById("label").value.trim() || "Device";
+            const response = await fetch("/api/auth/passkey-reset", {
+              method: "POST",
+              credentials: "same-origin",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ code, label }),
+            });
+            if (response.ok) {
+              status.textContent = "Done. Now add your passkey…";
+              location.replace("/");
+              return;
+            }
+            if (response.status === 401) {
+              // A new link needs a few seconds to reach every server.
+              status.textContent =
+                "This link was not accepted. A new one can take a few seconds to work, so reload and try again. It works once, for 15 minutes.";
+              submit.hidden = true;
+              reload.hidden = false;
+              return;
+            }
+            status.textContent =
+              response.status === 429
+                ? "Too many attempts. Try again shortly."
+                : "That didn’t work. Try again.";
+          } catch (error) {
+            status.textContent = "Network error. Try again.";
+          }
+          submit.disabled = false;
+        });
+      })();
+`,
+  );
 }

@@ -14,6 +14,12 @@ import {
 } from "@tinybots/protocol";
 import type {
   ApiApproval,
+  ApiApprovalDelegation,
+  ApiApprovalDevice,
+  ApiApprovalProof,
+  ApiPasskeyNotice,
+  ApiPasskeyStep,
+  ApprovalWindowMinutes,
   ApiApprovalDecision,
   ApiSecretConfirmBody,
   ApiSecretFulfilRequest,
@@ -70,6 +76,34 @@ export class LiveApiError extends Error {
   }
 }
 
+/** What the Hub sends for a passkey check; the browser library reads it as is. */
+export type PasskeyPromptOptions = PublicKeyCredentialRequestOptionsJSON;
+
+/** A change the Hub makes only with a fresh passkey check for exactly it. */
+export type LivePasskeyChange =
+  | { kind: "add" }
+  | { kind: "check" }
+  | { kind: "approval-window"; minutes: ApprovalWindowMinutes }
+  | { kind: "remove"; passkeyIds: string[]; targetDeviceId: string | null }
+  | { kind: "sign-out"; deviceIds: string[] }
+  | { kind: "undo"; noticeId: string; passkeyIds: string[]; deviceIds: string[] };
+
+export interface LivePasskeyChangeResult {
+  device: ApiApprovalDevice;
+  passkey?: LivePasskey;
+  /** This change signed out the device that asked for it. */
+  signedOut?: boolean;
+}
+
+export interface LivePasskeyList {
+  passkeys: LivePasskey[];
+  /** What this device must do before the app opens, if anything. */
+  step?: ApiPasskeyStep | null;
+  device?: ApiApprovalDevice | null;
+  /** Passkey changes this device has not dismissed yet, newest first. */
+  notices?: ApiPasskeyNotice[];
+}
+
 export interface LiveDevice {
   id: string;
   label: string;
@@ -92,6 +126,7 @@ export interface LivePasskey {
   deviceId?: string;
   usedBy?: LivePasskeyUse[];
   unknownUse?: boolean;
+  holdUntil?: number | null;
 }
 
 export interface LivePasskeyChoice {
@@ -104,6 +139,8 @@ export interface LiveDeviceRemovalChoice {
   passkeys?: "keep" | "remove";
   passkeyIds?: string[];
   knownUse?: Array<{ passkeyId: string; deviceIds: string[] }>;
+  /** The passkey check. Only signing out this device on its own needs none. */
+  response?: AuthenticationResponseJSON;
 }
 
 export interface LiveDeviceRemovalResult {
@@ -225,15 +262,34 @@ export interface LiveTransport {
     response: AuthenticationResponseJSON,
     label?: string,
   ): Promise<{ device: LiveDevice }>;
-  listPasskeys(): Promise<{ passkeys: LivePasskey[] }>;
+  listPasskeys(): Promise<LivePasskeyList>;
   beginPasskeyRegistration(
     name?: string,
   ): Promise<{ options: PublicKeyCredentialCreationOptionsJSON }>;
   finishPasskeyRegistration(
     response: RegistrationResponseJSON,
     name?: string,
-  ): Promise<{ passkey: LivePasskey }>;
-  deletePasskey(passkeyId: string, knownUsedBy?: string[]): Promise<{ deleted: boolean }>;
+  ): Promise<{ passkey: LivePasskey } | { confirm: PasskeyPromptOptions }>;
+  beginPasskeyChange(
+    change: Exclude<LivePasskeyChange, { kind: "add" }>,
+  ): Promise<{ options: PasskeyPromptOptions }>;
+  applyPasskeyChange(
+    change: LivePasskeyChange,
+    response: AuthenticationResponseJSON,
+  ): Promise<LivePasskeyChangeResult>;
+  dismissPasskeyNotice(noticeId: string): Promise<{ dismissed: true }>;
+  deletePasskey(
+    passkeyId: string,
+    knownUsedBy: string[] | undefined,
+    response: AuthenticationResponseJSON,
+  ): Promise<{ deleted: boolean }>;
+  beginApprovalWindow(
+    publicKey: string,
+    windowMinutes: ApprovalWindowMinutes,
+  ): Promise<{ options: PasskeyPromptOptions }>;
+  finishApprovalWindow(
+    response: AuthenticationResponseJSON,
+  ): Promise<{ delegation: ApiApprovalDelegation }>;
   getMachines(): Promise<MachineListResponse>;
   createPairingCode(): Promise<PairingCodeResponse>;
   renameMachine(machineId: string, name: string): Promise<MachineResponse>;
@@ -275,10 +331,17 @@ export interface LiveTransport {
     toolName: string,
     policy: string,
   ): Promise<{ connector: ApiConnector }>;
+  beginApproval(
+    botId: string,
+    approvalId: string,
+    decision: ApiApprovalDecision,
+    argumentsDigest: string,
+  ): Promise<{ options: PasskeyPromptOptions }>;
   decideApproval(
     botId: string,
     approvalId: string,
     decision: ApiApprovalDecision,
+    proof?: ApiApprovalProof,
   ): Promise<{ approval: ApiApproval }>;
   listApprovals(
     botId: string,
@@ -684,7 +747,7 @@ export class LiveClient implements LiveTransport {
     });
   }
 
-  listPasskeys(): Promise<{ passkeys: LivePasskey[] }> {
+  listPasskeys(): Promise<LivePasskeyList> {
     return this.request("/api/auth/passkeys");
   }
 
@@ -700,17 +763,65 @@ export class LiveClient implements LiveTransport {
   finishPasskeyRegistration(
     response: RegistrationResponseJSON,
     name?: string,
-  ): Promise<{ passkey: LivePasskey }> {
+  ): Promise<{ passkey: LivePasskey } | { confirm: PasskeyPromptOptions }> {
     return this.request("/api/auth/passkeys/register/verify", {
       method: "POST",
       body: this.jsonBody({ response, name }),
     });
   }
 
-  deletePasskey(passkeyId: string, knownUsedBy?: string[]): Promise<{ deleted: boolean }> {
+  beginPasskeyChange(
+    change: Exclude<LivePasskeyChange, { kind: "add" }>,
+  ): Promise<{ options: PasskeyPromptOptions }> {
+    return this.request("/api/auth/passkey-changes/options", {
+      method: "POST",
+      body: this.jsonBody({ change }),
+    });
+  }
+
+  applyPasskeyChange(
+    change: LivePasskeyChange,
+    response: AuthenticationResponseJSON,
+  ): Promise<LivePasskeyChangeResult> {
+    return this.request("/api/auth/passkey-changes", {
+      method: "POST",
+      body: this.jsonBody({ change, response }),
+    });
+  }
+
+  dismissPasskeyNotice(noticeId: string): Promise<{ dismissed: true }> {
+    return this.request(`/api/auth/passkey-notices/${encodeURIComponent(noticeId)}/dismiss`, {
+      method: "POST",
+    });
+  }
+
+  deletePasskey(
+    passkeyId: string,
+    knownUsedBy: string[] | undefined,
+    response: AuthenticationResponseJSON,
+  ): Promise<{ deleted: boolean }> {
     return this.request(`/api/auth/passkeys/${encodeURIComponent(passkeyId)}`, {
       method: "DELETE",
-      body: knownUsedBy ? this.jsonBody({ knownUsedBy }) : undefined,
+      body: this.jsonBody({ knownUsedBy, response }),
+    });
+  }
+
+  beginApprovalWindow(
+    publicKey: string,
+    windowMinutes: ApprovalWindowMinutes,
+  ): Promise<{ options: PasskeyPromptOptions }> {
+    return this.request("/api/auth/approval-delegations/options", {
+      method: "POST",
+      body: this.jsonBody({ publicKey, windowMinutes }),
+    });
+  }
+
+  finishApprovalWindow(
+    response: AuthenticationResponseJSON,
+  ): Promise<{ delegation: ApiApprovalDelegation }> {
+    return this.request("/api/auth/approval-delegations", {
+      method: "POST",
+      body: this.jsonBody({ response }),
     });
   }
 
@@ -857,14 +968,27 @@ export class LiveClient implements LiveTransport {
     );
   }
 
+  beginApproval(
+    botId: string,
+    approvalId: string,
+    decision: ApiApprovalDecision,
+    argumentsDigest: string,
+  ): Promise<{ options: PasskeyPromptOptions }> {
+    return this.request(
+      `/api/bots/${encodeURIComponent(botId)}/approvals/${encodeURIComponent(approvalId)}/challenge`,
+      { method: "POST", body: this.jsonBody({ decision, argumentsDigest }) },
+    );
+  }
+
   decideApproval(
     botId: string,
     approvalId: string,
     decision: ApiApprovalDecision,
+    proof?: ApiApprovalProof,
   ): Promise<{ approval: ApiApproval }> {
     return this.request(
       `/api/bots/${encodeURIComponent(botId)}/approvals/${encodeURIComponent(approvalId)}`,
-      { method: "POST", body: this.jsonBody({ decision }) },
+      { method: "POST", body: this.jsonBody({ decision, proof }) },
     );
   }
 

@@ -12,7 +12,9 @@ import {
   type ApiUpdateRoutineRequest,
   type ApiUsageSettingsPatch,
   type ApiFormSubmitRequest,
+  type ApiPasskeyNotice,
   type SecretConsumerKind,
+  type ApprovalWindowMinutes,
 } from "@tinybots/protocol";
 import type { FormSubmitResult } from "@/components/reply-ui/context";
 import {
@@ -73,16 +75,21 @@ import {
 export interface PasskeyRemovalResult {
   ok: boolean;
   conflict: boolean;
+  /** Says why nothing changed when a passkey check did not go through. */
+  message?: string;
 }
+
+export type PasskeyAddResult =
+  | { status: "added" }
+  /** Made, but not saved until a passkey the owner already has says yes. */
+  | { status: "confirm"; message?: string }
+  | { status: "failed"; message: string };
 
 export interface DeviceRemovalResult extends PasskeyRemovalResult {
   signedOut: boolean;
 }
 
-export interface LogoutResult {
-  ok: boolean;
-  conflict: boolean;
-}
+export type LogoutResult = PasskeyRemovalResult;
 
 export interface TaskTiming {
   step1: number;
@@ -205,8 +212,22 @@ export interface AppActions {
   logout(choice?: LiveDeviceRemovalChoice): Promise<LogoutResult>;
   loadPasskeys(): Promise<boolean>;
   loadPasskeyStatus(): void;
-  addPasskey(name: string): Promise<string | null>;
+  addPasskey(name: string): Promise<PasskeyAddResult>;
+  /**
+   * Second half of adding when passkeys exist. "confirm" means try this half
+   * again; "failed" means start over.
+   */
+  confirmPasskey(): Promise<PasskeyAddResult>;
+  /** Proves on a newly signed-in device that one of the passkeys works. */
+  checkPasskey(): Promise<string | null>;
+  /** Leaves the full-screen passkey step. The Hub still guards approvals. */
+  closePasskeyStep(): void;
+  setApprovalWindow(minutes: ApprovalWindowMinutes): Promise<string | null>;
   removePasskey(passkeyId: string, knownUsedBy?: string[]): Promise<PasskeyRemovalResult>;
+  /** Reverses a passkey change, with a check by another passkey. */
+  undoPasskeyNotice(notice: ApiPasskeyNotice): Promise<string | null>;
+  /** Hides a passkey notice on this device. */
+  dismissPasskeyNotice(noticeId: string): Promise<void>;
   signInWithPasskey(): Promise<string | null>;
   loadMachines(): void | Promise<void>;
   renameMachine(machineId: string, name: string): string | null | Promise<string | null>;
@@ -286,7 +307,7 @@ export interface AppActions {
     botId: string,
     approvalId: string,
     decision: ApiApprovalDecision,
-  ): Promise<void>;
+  ): Promise<string | null>;
   /** Sends the value straight to the Hub. It is never kept in app state. */
   fulfilSecretRequest(
     requestId: string,
@@ -1622,7 +1643,37 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
     },
 
     addPasskey() {
+      return Promise.resolve({
+        status: "failed" as const,
+        message: "Passkeys are available in the live app.",
+      });
+    },
+
+    confirmPasskey() {
+      return Promise.resolve({
+        status: "failed" as const,
+        message: "Passkeys are available in the live app.",
+      });
+    },
+
+    checkPasskey() {
       return Promise.resolve("Passkeys are available in the live app.");
+    },
+
+    closePasskeyStep() {
+      // The passkey step is available in the live app.
+    },
+
+    setApprovalWindow() {
+      return Promise.resolve("Passkeys are available in the live app.");
+    },
+
+    undoPasskeyNotice() {
+      return Promise.resolve("Passkeys are available in the live app.");
+    },
+
+    dismissPasskeyNotice() {
+      return Promise.resolve();
     },
 
     removePasskey() {
@@ -1868,7 +1919,7 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
           approval.resolvedAt = now();
         }
       });
-      return Promise.resolve();
+      return Promise.resolve(null);
     },
 
     fulfilSecretRequest() {

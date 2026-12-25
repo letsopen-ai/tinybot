@@ -2,6 +2,9 @@ import type {
   ApiFormRef,
   ApiApproval,
   ApiApprovalDecision,
+  ApiApprovalDevice,
+  ApiPasskeyNotice,
+  ApiPasskeyStep,
   ApiSecretList,
   ApiSecretRequest,
   ApiBlocked,
@@ -364,6 +367,8 @@ export interface PasskeyInfo {
   deviceId: string;
   usedBy: PasskeyUseInfo[];
   unknownUse: boolean;
+  /** Until then it cannot remove passkeys from before its setup link. */
+  holdUntil: number | null;
 }
 
 export interface DeviceInvite {
@@ -405,6 +410,15 @@ export interface AppState {
   push?: ApiPushConfig | null;
   focusApprovalId?: string | null;
   passkeys?: PasskeyInfo[];
+  /**
+   * The full-screen passkey step. "added" and "checked" show its last page
+   * until the owner continues; null or missing opens the app.
+   */
+  passkeyStep?: ApiPasskeyStep | "added" | "checked" | null;
+  /** This browser's device id and how often approving asks for a passkey. */
+  approvalDevice?: ApiApprovalDevice | null;
+  /** Passkey changes to tell the owner about on this device, newest first. */
+  passkeyNotices?: ApiPasskeyNotice[];
   passkeyAvailable?: boolean | null;
   passkeyCheckFailed?: boolean;
   invite?: DeviceInvite | null;

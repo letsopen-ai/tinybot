@@ -20,10 +20,9 @@ function inWords(name: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-function rowTitle(row: InboxRow, botName: string): string {
+function rowTitle(row: InboxRow): string {
   if (row.type === "unknown" && row.status === "already_ran") return `${row.summary}: already done`;
   if (row.type === "unknown") return `${row.summary}: did it happen?`;
-  if (row.approval?.kind === "soul") return `Change how ${botName} works?`;
   return `${inWords(row.toolName)} in ${row.connectorName}?`;
 }
 
@@ -162,7 +161,7 @@ export function DeckInbox({ bot, announce }: { bot: Bot; announce: (text: string
   );
 
   function settle(row: InboxRow, answer: string): void {
-    const title = rowTitle(row, bot.name);
+    const title = rowTitle(row);
     setReceipts((list) => [
       ...list.filter((receipt) => receipt.id !== row.id),
       { id: row.id, createdAt: row.createdAt, title, answer },
@@ -175,7 +174,7 @@ export function DeckInbox({ bot, announce }: { bot: Bot; announce: (text: string
 
   function approvalAnswered(row: InboxRow): void {
     const after = store.getState();
-    // A failed answer leaves the item waiting; the shared path said why.
+    // A failed answer leaves the item waiting; ApprovalActions says why.
     if (selectInbox(after, bot.id).items.some((item) => item.id === row.id)) return;
     const approval = after.sessions
       .find((session) => session.id === row.sessionId)
@@ -205,7 +204,7 @@ export function DeckInbox({ bot, announce }: { bot: Bot; announce: (text: string
     return (
       <article className="dkAsk" key={row.id} data-inbox-id={row.id}>
         <h3 tabIndex={-1} data-focus={`ask:${row.id}`}>
-          {rowTitle(row, bot.name)}
+          {rowTitle(row)}
         </h3>
         <p className="dkWhy">
           {row.type === "unknown"
@@ -310,7 +309,7 @@ export function DeckInbox({ bot, announce }: { bot: Bot; announce: (text: string
                 }}
               >
                 <span className="grow">
-                  <b>{rowTitle(item, bot.name)}</b>
+                  <b>{rowTitle(item)}</b>
                   {item.type === "unknown" ? <small>{agoLabel(item.createdAt, now)}</small> : null}
                 </span>
                 <Icon name="down" size={18} />

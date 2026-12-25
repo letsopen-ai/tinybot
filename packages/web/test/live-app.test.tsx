@@ -7,6 +7,11 @@ import type { BotSettingsPage } from "../src/lib/api";
 import { createAppStore, type AppStore } from "../src/lib/store";
 import { FakeLiveServer } from "./fake-live";
 
+vi.mock("@simplewebauthn/browser", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@simplewebauthn/browser")>()),
+  startAuthentication: vi.fn(async () => ({ id: "credential-id" })),
+}));
+
 const stores: AppStore[] = [];
 
 afterEach(() => {

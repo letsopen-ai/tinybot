@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { _browserSupportsWebAuthnInternals } from "@simplewebauthn/browser";
+import { LiveApiError } from "../src/lib/live";
 import { createAppStore, type AppStore } from "../src/lib/store";
 import { FakeLiveServer } from "./fake-live";
 
@@ -86,13 +87,53 @@ describe("passkey cancellation from the real browser library", () => {
     stores.push(store);
     await waitFor(() => store.getState().auth === "ready");
 
-    const message = await store.addPasskey("Test passkey");
+    const result = await store.addPasskey("Test passkey");
+    const message = result.status === "failed" ? result.message : "";
     expect(message).toContain(
       "Passkey setup was cancelled or timed out. Try again when you are ready.",
     );
     expect(message).toContain("NotAllowedError: The operation either timed out or was not allowed.");
     expect(server.calls.some((call) => call.method === "beginPasskeyRegistration")).toBe(true);
     expect(server.calls.some((call) => call.method === "finishPasskeyRegistration")).toBe(false);
+  });
+});
+
+describe("a passkey id that cannot be used", () => {
+  it.each([
+    ["passkey_removed", "That passkey was removed less than 7 days ago. Bring it back with Undo"],
+    ["passkey_exists", "That passkey is already in your list."],
+  ])("says why when adding one: %s", async (code, text) => {
+    _browserSupportsWebAuthnInternals.stubThis = () => true;
+    const server = new FakeLiveServer();
+    server.beginPasskeyRegistration = async () => {
+      throw new LiveApiError(409, code, code);
+    };
+    const store = createAppStore({ transport: server, storage: memoryStorage() });
+    stores.push(store);
+    await waitFor(() => store.getState().auth === "ready");
+    const result = await store.addPasskey("Mine");
+    expect(result.status === "failed" ? result.message : "").toContain(text);
+  });
+
+  it("has its own words when Undo cannot bring one back", async () => {
+    const server = new FakeLiveServer();
+    server.beginPasskeyChange = async () => {
+      throw new LiveApiError(409, "passkey_exists", "passkey_exists");
+    };
+    const store = createAppStore({ transport: server, storage: memoryStorage() });
+    stores.push(store);
+    await waitFor(() => store.getState().auth === "ready");
+    expect(await store.undoPasskeyNotice({
+        id: "pke_1",
+        kind: "removed",
+        at: 1,
+        device: { id: "d", label: "Mac", current: true },
+        passkeyName: "Mine",
+        recovery: false,
+        undo: "ready",
+      })).toMatch(
+      /can’t come back while another passkey uses the same id/,
+    );
   });
 });
 

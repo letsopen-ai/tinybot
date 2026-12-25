@@ -60,8 +60,9 @@ describe("HubStore: devices, invites, model connections and settings", () => {
       /expired/,
     );
 
-    const revoked = await stub.revokeDevice("dev_1", 4_000);
-    expect(revoked.revokedAt).toBe(4_000);
+    const left = await stub.signOutThisDevice("dev_1");
+    expect(left).toMatchObject({ ok: true, result: { id: "dev_1" } });
+    expect((await stub.getDevice("dev_1"))!.revokedAt).not.toBeNull();
   });
 
   it("seeds three cloud model connections, preserves omitted fields and protects secrets", async () => {
@@ -262,12 +263,23 @@ describe("HubStore: routines, approvals, actions and usage records", () => {
     expect(approval.status).toBe("pending");
     expect((await stub.listApprovals({ runId: "run_1", status: "pending" })).length).toBe(1);
 
+    // Only an owner's proven answer can allow; this path can only end one.
+    await expectHubError(
+      stub,
+      (hub) => hub.resolveApproval("apr_1", { status: "approved" as never }),
+      /needs a passkey proof/,
+    );
+    await expectHubError(
+      stub,
+      (hub) => hub.resolveApproval("apr_1", { status: "denied", decision: "allow_once" }),
+      /needs a passkey proof/,
+    );
     const resolved = await stub.resolveApproval("apr_1", {
-      status: "approved",
+      status: "denied",
       decisionBy: "device_1",
       resolvedAt: 2_000,
     });
-    expect(resolved.status).toBe("approved");
+    expect(resolved.status).toBe("denied");
     expect(resolved.decisionBy).toBe("device_1");
     expect(resolved.resolvedAt).toBe(2_000);
     expect((await stub.listApprovals({ status: "pending" })).length).toBe(0);

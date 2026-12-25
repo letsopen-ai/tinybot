@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "../src/App";
@@ -6,6 +6,12 @@ import { createAppStore, type AppStore } from "../src/lib/store";
 import { sessionsAwaitingApproval } from "../src/lib/approvals";
 import type { ApiApproval, ApiRun } from "@tinybots/protocol";
 import { FakeLiveServer } from "./fake-live";
+
+// Allowing asks for the passkey; passkey-approvals.test.tsx covers how.
+vi.mock("@simplewebauthn/browser", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@simplewebauthn/browser")>()),
+  startAuthentication: vi.fn(async () => ({ id: "credential-id" })),
+}));
 
 const stores: AppStore[] = [];
 
@@ -424,47 +430,38 @@ describe("live web approval card", () => {
     ).toBeTruthy();
   });
 
-  it("renders a soul proposal with Save soul / Keep current soul and a neutral cancelled label", async () => {
+  it("still shows soul proposals answered in older chats, with nothing to press", async () => {
     const { server } = serverWithBot();
-    const { store, user } = renderLive(server);
+    const { store } = renderLive(server);
     await waitReady(store);
-    const soul = approval({
-      id: "apr_soul",
-      kind: "soul",
-      connectorId: "",
-      connectorName: "Soul",
-      connectorHost: "",
-      toolName: "soul_propose",
-      arguments: { soul: "You are Sunny, a calm travel planner." },
-      argsSummary: "Proposed soul update",
-    });
-    requestApproval(server, soul);
-    const card = await screen.findByLabelText("Soul update for Sunny");
-    expect(within(card).getByText("Soul edit needs your confirmation")).toBeTruthy();
-    expect(card.textContent).toContain("You are Sunny, a calm travel planner.");
-    expect(within(card).getByRole("button", { name: "Save soul" })).toBeTruthy();
-    expect(within(card).getByRole("button", { name: "Keep current soul" })).toBeTruthy();
-    expect(within(card).queryByRole("button", { name: "Always allow" })).toBeNull();
-    await user.click(within(card).getByRole("button", { name: "Keep current soul" }));
-    await waitFor(() => expect(within(card).getByText("Kept current soul")).toBeTruthy());
-
-    const cancelled = { ...soul, id: "apr_soul_old", status: "cancelled" as const, resolvedAt: 2 };
-    server.approvals.set(cancelled.id, cancelled);
-    server.emit("bot_1", {
-      type: "approval.resolved",
-      sessionId: "sess_1",
-      runId: "run_1",
-      approval: { ...cancelled },
-    });
-    await waitFor(() => {
-      const oldCard = screen
-        .getAllByLabelText("Soul update for Sunny")
-        .find((element) => element.getAttribute("data-approval-id") === "apr_soul_old");
-      expect(oldCard).toBeTruthy();
-      expect(
-        within(oldCard!).getByText("Cancelled after another soul proposal was confirmed"),
-      ).toBeTruthy();
-    });
+    for (const [status, label] of [
+      ["approved", "Soul updated"],
+      ["denied", "Kept current soul"],
+      ["cancelled", "Cancelled"],
+    ] as const) {
+      const old = approval({
+        id: `apr_soul_${status}`,
+        kind: "soul",
+        connectorId: "",
+        connectorName: "Soul",
+        connectorHost: "",
+        toolName: "soul_propose",
+        arguments: { soul: "You are Sunny, a calm travel planner." },
+        status,
+        resolvedAt: 2,
+      });
+      server.approvals.set(old.id, old);
+      server.emit("bot_1", {
+        type: "approval.resolved",
+        sessionId: "sess_1",
+        runId: "run_1",
+        approval: old,
+      });
+      const text = await screen.findByText(label);
+      const card = text.closest("section")!;
+      expect(card.getAttribute("aria-label")).toBe("Soul update for Sunny");
+      expect(within(card).getAllByRole("button")).toHaveLength(1);
+    }
   });
 
   it("places answered approvals in time order among messages as short openable lines and keeps pending cards visible", async () => {

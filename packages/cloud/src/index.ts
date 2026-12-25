@@ -11,7 +11,7 @@ import {
   withSecurityHeaders,
 } from "./http/security";
 import { isArtifactFramePath } from "./http/artifact-frame";
-import { renderSetupPage } from "./http/setup-page";
+import { renderPasskeyResetPage, renderSetupPage } from "./http/setup-page";
 import { handleMachineApi, handleMachinePublic } from "./machines";
 import { handleOAuthPublic } from "./connectors/oauth";
 
@@ -24,6 +24,8 @@ export function createHealthResponse(): Response {
     // Matches the live Worker name; see cloudflare.config.ts for why it is not renamed here.
     service: "tinybots-cloud",
     protocolFrames: FRAME_TYPES.length,
+    // `deploy --reset-passkeys` checks this before it stores a code.
+    passkeyReset: true,
   });
 }
 
@@ -32,8 +34,13 @@ function isSetupPagePath(pathname: string): boolean {
     pathname === "/setup" ||
     pathname === "/setup/" ||
     pathname === "/invite" ||
-    pathname === "/invite/"
+    pathname === "/invite/" ||
+    isPasskeyResetPath(pathname)
   );
+}
+
+function isPasskeyResetPath(pathname: string): boolean {
+  return pathname === "/reset-passkeys" || pathname === "/reset-passkeys/";
 }
 
 function isApiPath(pathname: string): boolean {
@@ -100,7 +107,9 @@ const worker: ExportedHandler<Env> = {
           }),
         );
       }
-      const page = renderSetupPage();
+      const page = isPasskeyResetPath(url.pathname)
+        ? renderPasskeyResetPage()
+        : renderSetupPage();
       return withSecurityHeaders(
         new Response(request.method === "HEAD" ? null : page.html, {
           status: 200,

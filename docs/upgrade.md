@@ -144,6 +144,11 @@ Do not change the hostname during an upgrade. Passkeys are bound to the
 hostname, so existing passkeys stop working on a new domain. The one-time setup
 link is the way back in; see [self-hosting.md](self-hosting.md#changing-the-domain).
 
+When you upgrade to the first version that asks for a passkey, answer or deny
+waiting approvals first. An allow that has not run by then is closed, and the
+bot asks again. If you already had passkeys, a notice lists them, because each
+one can now approve. Remove any you do not recognise.
+
 ### What happens to the database during an upgrade
 
 You do not run a migration command. The Durable Objects migrate their own
@@ -178,6 +183,8 @@ Use these only when you mean to (see [deploy.md](deploy.md)):
 
 - `--new-bootstrap` prints a new one-time setup link and replaces the stored
   bootstrap hash.
+- `--reset-passkeys` prints a 15-minute link that removes every passkey and signs
+  every device out. It does not deploy.
 - `--rotate-session-key` replaces `SESSION_SIGNING_KEY`, signing every browser
   device out.
 - `--rotate-connector-key` replaces `CONNECTOR_MASTER_KEY`. Stored ChatGPT

@@ -6,14 +6,21 @@ import {
   sha256Hex,
   timingSafeEqual,
 } from "./crypto";
+import { parsePasskeyResetCode } from "./passkey-reset";
 import { checkSignInRateLimit } from "./rate-limit";
-import type { PasskeyRemovalChoice } from "../hub/store";
+import type { DeviceRecord, PasskeyRemovalChoice } from "../hub/store";
+import type { HubOutcome } from "../hub-do";
+import { resolveWebAuthnConfig } from "./webauthn";
 import {
   authenticateRequest,
   cleanDeviceLabel,
   clearDeviceCookie,
+  closeDeviceEventStreams,
+  createSessionCookie,
   getHub,
+  hashDeviceToken,
   issueDevice,
+  newDeviceToken,
   publicDevice,
 } from "./session";
 import {
@@ -60,14 +67,9 @@ async function handleBootstrap(request: Request, env: Env): Promise<Response> {
   if (!timingSafeEqual(codeHash, configuredHash)) {
     return jsonError(401, "invalid_code");
   }
-  const hub = getHub(env);
-  const claimed = await hub.claimBootstrapCode(codeHash, Date.now());
-  if (!claimed) {
-    return jsonError(401, "invalid_code");
-  }
-  const issued = await issueDevice(env, body.label);
+  const issued = await issueDevice(env, body.label, { kind: "setup", codeHash });
   if (!issued) {
-    return jsonError(500, "auth_not_configured");
+    return jsonError(401, "invalid_code");
   }
   return jsonResponse(
     { device: publicDevice(issued.device) },
@@ -84,18 +86,49 @@ async function handleInviteSignIn(request: Request, env: Env): Promise<Response>
     return jsonError(400, "invalid_request");
   }
   const codeHash = await sha256Hex(body.code);
-  const hub = getHub(env);
-  const invite = await hub.redeemDeviceInvite(codeHash, Date.now());
-  if (!invite) {
-    return jsonError(401, "invalid_invite");
-  }
-  const issued = await issueDevice(env, body.label);
+  const issued = await issueDevice(env, body.label, { kind: "invite", codeHash });
   if (!issued) {
-    return jsonError(500, "auth_not_configured");
+    return jsonError(401, "invalid_invite");
   }
   return jsonResponse(
     { device: publicDevice(issued.device) },
     { status: 200, headers: { "set-cookie": issued.setCookie } },
+  );
+}
+
+/**
+ * Takes tinybots back with the link from `pnpm run deploy -- --reset-passkeys`.
+ * Wrong, used and expired codes all get the same answer. Only this POST
+ * changes anything; loading the page does not send the code.
+ */
+async function handlePasskeyReset(request: Request, env: Env): Promise<Response> {
+  if (!env.SESSION_SIGNING_KEY) {
+    return jsonError(500, "auth_not_configured");
+  }
+  const body = await readCodeBody(request);
+  if (!body) {
+    return jsonError(400, "invalid_request");
+  }
+  const codeHash = await sha256Hex(body.code);
+  const configured = parsePasskeyResetCode(env.PASSKEY_RESET_CODE);
+  if (!configured || !timingSafeEqual(codeHash, configured.codeHash)) {
+    return jsonError(401, "invalid_reset_code");
+  }
+  const token = newDeviceToken();
+  const setCookie = (await createSessionCookie(env, token))!;
+  const reset = await getHub(env).resetPasskeys({
+    ...configured,
+    setupCodeHash: env.BOOTSTRAP_CODE_HASH?.trim().toLowerCase() || null,
+    label: body.label,
+    tokenHash: await hashDeviceToken(token),
+  });
+  if (!reset) {
+    return jsonError(401, "invalid_reset_code");
+  }
+  await Promise.all(reset.signedOut.map((id) => closeDeviceEventStreams(env, id)));
+  return jsonResponse(
+    { device: publicDevice(reset.device) },
+    { status: 200, headers: { "set-cookie": setCookie } },
   );
 }
 
@@ -140,42 +173,10 @@ async function handleListDevices(env: Env, currentDeviceId: string): Promise<Res
   });
 }
 
-interface EventStreamBotRpc {
-  closeEventStreamsForDevice(deviceId: string): Promise<number>;
-}
-
-/**
- * A signed-in browser's event WebSockets are authenticated only at upgrade.
- * Revocation must also close any already-open streams for that device so it
- * stops receiving new messages, approvals and tool output immediately. The
- * Hub owns the single app stream; the per-bot loop below is kept only for the
- * deprecated legacy event endpoint until it is removed.
- */
-async function closeDeviceEventStreams(env: Env, deviceId: string): Promise<void> {
-  try {
-    const hub = getHub(env);
-    const closeHub = hub.closeAppEventStreamsForDevice(deviceId).catch(() => 0);
-    const closeLegacy = (async () => {
-      const bots = await hub.listBots();
-      await Promise.all(
-        bots.map(async (bot) => {
-          try {
-            const stub = env.BOT.get(env.BOT.idFromName(bot.id)) as unknown as EventStreamBotRpc;
-            await stub.closeEventStreamsForDevice(deviceId);
-          } catch {
-            // Best effort: failing to reach one bot must not undo the revocation.
-          }
-        }),
-      );
-    })();
-    await Promise.all([closeHub, closeLegacy]);
-  } catch {
-    // The device row is already revoked, so every new request fails closed.
-  }
-}
-
 interface ParsedDeviceRemoval {
   passkeys?: PasskeyRemovalChoice;
+  /** The passkey check for this removal; the Hub rejects it when missing. */
+  response?: unknown;
 }
 
 function validId(value: unknown): value is string {
@@ -187,9 +188,10 @@ function validId(value: unknown): value is string {
  * passkey choice keeps the passkeys, which is how older clients behave.
  */
 function parseDeviceRemoval(body: Record<string, unknown>): ParsedDeviceRemoval | null {
-  if (!("passkeys" in body)) return {};
+  const { response } = body;
+  if (!("passkeys" in body)) return { response };
   if (body.passkeys === "keep") {
-    return "passkeyIds" in body || "knownUse" in body ? null : {};
+    return "passkeyIds" in body || "knownUse" in body ? null : { response };
   }
   if (body.passkeys !== "remove") return null;
   const passkeyIds = body.passkeyIds;
@@ -215,7 +217,59 @@ function parseDeviceRemoval(body: Record<string, unknown>): ParsedDeviceRemoval 
     }
     knownUsedBy[record.passkeyId] = [...deviceIds];
   }
-  return { passkeys: { passkeyIds: [...passkeyIds], knownUsedBy } };
+  return { passkeys: { passkeyIds: [...passkeyIds], knownUsedBy }, response };
+}
+
+/**
+ * Signs a device out. Only leaving on your own is free. Signing out another
+ * device, or taking passkeys along, needs a passkey check for exactly that:
+ * otherwise one stolen session could keep every other device out.
+ */
+async function removeDevice(
+  request: Request,
+  env: Env,
+  actorDeviceId: string,
+  deviceId: string,
+  removal: ParsedDeviceRemoval,
+): Promise<HubOutcome<{ device: DeviceRecord; removedPasskeys: number }>> {
+  const hub = getHub(env);
+  const { passkeys } = removal;
+  if (deviceId === actorDeviceId && !passkeys?.passkeyIds.length) {
+    const left = await hub.signOutThisDevice(deviceId, { noPasskeys: passkeys !== undefined });
+    return left.ok ? { ok: true, result: { device: left.result, removedPasskeys: 0 } } : left;
+  }
+  const applied = await hub.applyPasskeyChange({
+    deviceId: actorDeviceId,
+    change: passkeys
+      ? {
+          kind: "remove",
+          passkeyIds: [...passkeys.passkeyIds].sort(),
+          targetDeviceId: deviceId,
+        }
+      : { kind: "sign-out", deviceIds: [deviceId] },
+    response: removal.response,
+    site: resolveWebAuthnConfig(request, env),
+    ...(passkeys ? { removal: { knownUsedBy: passkeys.knownUsedBy } } : {}),
+  });
+  if (!applied.ok) return applied;
+  const device = await hub.getDevice(deviceId);
+  return device
+    ? { ok: true, result: { device, removedPasskeys: applied.result.removed.length } }
+    : { ok: false, code: "device_not_found", error: "that device is gone" };
+}
+
+function removalFailure(code: string): Response {
+  if (
+    code === "device_passkeys_changed" ||
+    code === "last_passkey" ||
+    code === "passkey_recovery_hold"
+  ) {
+    return jsonError(409, code);
+  }
+  if (code === "passkey_proof_required" || code === "passkey_proof_invalid") {
+    return jsonError(403, code);
+  }
+  return jsonError(400, "invalid_request");
 }
 
 async function handleRevokeDevice(
@@ -235,19 +289,12 @@ async function handleRevokeDevice(
   if (!parsed) {
     return jsonError(400, "invalid_request");
   }
-  const hub = getHub(env);
-  const result = await hub.tryRemoveDevice(deviceId, {
-    at: Date.now(),
-    passkeys: parsed.passkeys,
-  });
+  const result = await removeDevice(request, env, currentDeviceId, deviceId, parsed);
   if (!result.ok) {
     if (result.code === "device_not_found") {
       return jsonError(404, "device_not_found");
     }
-    if (result.code === "device_passkeys_changed") {
-      return jsonError(409, "device_passkeys_changed");
-    }
-    return jsonError(400, "invalid_request");
+    return removalFailure(result.code);
   }
   await closeDeviceEventStreams(env, deviceId);
   const headers: Record<string, string> = {};
@@ -257,7 +304,7 @@ async function handleRevokeDevice(
   return jsonResponse(
     {
       device: publicDevice(result.result.device),
-      removedPasskeys: result.result.removedPasskeyIds.length,
+      removedPasskeys: result.result.removedPasskeys,
     },
     { headers },
   );
@@ -279,16 +326,11 @@ async function handleLogout(request: Request, env: Env): Promise<Response> {
   if (!parsed) {
     return jsonError(400, "invalid_request");
   }
-  const result = await getHub(env).tryRemoveDevice(authenticated.device.id, {
-    at: Date.now(),
-    passkeys: parsed.passkeys,
-  });
+  const { id } = authenticated.device;
+  const result = await removeDevice(request, env, id, id, parsed);
   if (!result.ok) {
-    if (result.code === "device_passkeys_changed") {
-      return jsonError(409, "device_passkeys_changed");
-    }
     if (result.code !== "device_not_found") {
-      return jsonError(400, "invalid_request");
+      return removalFailure(result.code);
     }
   }
   await closeDeviceEventStreams(env, authenticated.device.id);
@@ -338,6 +380,19 @@ export async function handleAuthRequest(
       });
     }
     return handleInviteSignIn(request, env);
+  }
+
+  if (path === "/api/auth/passkey-reset") {
+    if (method !== "POST") {
+      return methodNotAllowed("POST");
+    }
+    const rate = checkSignInRateLimit(request, "passkey-reset");
+    if (!rate.allowed) {
+      return jsonError(429, "rate_limited", {
+        headers: { "retry-after": String(rate.retryAfterSeconds) },
+      });
+    }
+    return handlePasskeyReset(request, env);
   }
 
   const publicPasskeyResponse = await handlePasskeyPublicRequest(request, env, url);

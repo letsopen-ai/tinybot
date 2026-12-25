@@ -18,6 +18,8 @@ export const SCHEMA_TABLES = [
   "device_invites",
   "passkeys",
   "webauthn_challenges",
+  "passkey_challenges",
+  "approval_delegations",
   "bots",
   "sessions",
   "memories",
@@ -1225,6 +1227,145 @@ export function initializeSchema(
         Date.now(),
       );
       recordMigration(23, "deck_data");
+    });
+  }
+
+  // v24: passkey-verified approvals. `passkey_challenges` holds single-use
+  // challenges bound to one exact action (the subject); it is separate from
+  // `webauthn_challenges` so a sign-in answer can never stand in for one.
+  // A delegation row is the public half of a key that lives only in one open
+  // page. Existing devices get the default window and no pending passkey step.
+  if (!applied.has(24)) {
+    transaction(() => {
+      sql.exec(`
+        CREATE TABLE IF NOT EXISTS passkey_challenges (
+          id           TEXT PRIMARY KEY,
+          challenge    TEXT NOT NULL UNIQUE,
+          purpose      TEXT NOT NULL,
+          device_id    TEXT NOT NULL,
+          subject_json TEXT NOT NULL,
+          expires_at   INTEGER NOT NULL,
+          created_at   INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_passkey_challenges_device
+          ON passkey_challenges (device_id, created_at);
+        CREATE TABLE IF NOT EXISTS approval_delegations (
+          id            TEXT PRIMARY KEY,
+          device_id     TEXT NOT NULL,
+          passkey_id    TEXT NOT NULL,
+          credential_id TEXT NOT NULL,
+          public_key    TEXT NOT NULL,
+          issued_at     INTEGER NOT NULL,
+          expires_at    INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_approval_delegations_device
+          ON approval_delegations (device_id, issued_at);
+        ALTER TABLE devices ADD COLUMN approval_window_minutes INTEGER NOT NULL DEFAULT 5
+          CHECK (approval_window_minutes IN (0, 5, 15));
+        ALTER TABLE devices ADD COLUMN passkey_step TEXT;
+        ALTER TABLE devices ADD COLUMN passkey_recovery_until INTEGER;
+        ALTER TABLE approvals ADD COLUMN decision_device_id TEXT;
+        ALTER TABLE approvals ADD COLUMN proof_type TEXT;
+        ALTER TABLE approvals ADD COLUMN proof_credential_id TEXT;
+        ALTER TABLE approvals ADD COLUMN closed_reason TEXT;
+      `);
+      // An allow from before passkeys has no proof, so it can never run. Close
+      // the ones that surely did not run yet: allowed after v22 began to record
+      // when a connector is used, and that connector not used since. Older ones
+      // may have run, so they keep their record; closeUnprovenApproval catches
+      // any that a bot still comes back for. Allow once only: always allow
+      // changed the tool's own setting, which stays.
+      sql.exec(`
+        UPDATE approvals SET status = 'cancelled', closed_reason = 'before-passkeys'
+         WHERE status = 'approved' AND kind = 'connector' AND decision = 'allow_once'
+           AND resolved_at > (SELECT applied_at FROM schema_migrations WHERE version = 22)
+           AND EXISTS (
+             SELECT 1 FROM connectors
+              WHERE connectors.id = approvals.connector_id
+                AND (connectors.last_used_at IS NULL
+                     OR connectors.last_used_at < approvals.resolved_at)
+           )
+      `);
+      recordMigration(24, "passkey_approvals");
+    });
+  }
+
+  // v25: notices about passkey changes, with undo. A removed passkey moves to
+  // its own table, so nothing that looks up passkeys can use it by mistake.
+  // `announced_at` is an outbox mark: a restart still tells the devices.
+  // `recovery_hold_from` is when the setup-link recovery behind a passkey
+  // happened; for a day it cannot remove passkeys from before that.
+  // `invited_by_device_id` and `vouched_by_passkey_id` let an undo reach
+  // everything a stolen device or passkey let in. `approvals.used_at` is when
+  // an allow was used, so a reset can close the ones that did not run yet.
+  if (!applied.has(25)) {
+    transaction(() => {
+      sql.exec(`
+        CREATE TABLE IF NOT EXISTS passkey_events (
+          seq           INTEGER PRIMARY KEY AUTOINCREMENT,
+          id            TEXT NOT NULL UNIQUE,
+          kind          TEXT NOT NULL
+                        CHECK (kind IN ('added', 'removed', 'restored', 'setup-signin',
+                                        'invite-signin', 'upgrade')),
+          passkey_id    TEXT,
+          passkey_name  TEXT,
+          device_id     TEXT NOT NULL,
+          device_label  TEXT NOT NULL,
+          recovery      INTEGER NOT NULL DEFAULT 0,
+          quiet         INTEGER NOT NULL DEFAULT 0,
+          created_at    INTEGER NOT NULL,
+          announced_at  INTEGER,
+          undone_at     INTEGER,
+          undone_by_device_id TEXT,
+          vouched_by_passkey_id TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_passkey_events_vouched
+          ON passkey_events (vouched_by_passkey_id);
+        CREATE TABLE IF NOT EXISTS passkey_event_dismissals (
+          event_id   TEXT NOT NULL,
+          device_id  TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          PRIMARY KEY (event_id, device_id)
+        );
+        CREATE TABLE IF NOT EXISTS removed_passkeys (
+          id                 TEXT PRIMARY KEY,
+          credential_id      TEXT NOT NULL,
+          public_key         TEXT NOT NULL,
+          device_id          TEXT NOT NULL,
+          name               TEXT NOT NULL,
+          counter            INTEGER NOT NULL,
+          transports         TEXT NOT NULL,
+          created_at         INTEGER NOT NULL,
+          last_used_at       INTEGER,
+          recovery_hold_from INTEGER,
+          removed_at         INTEGER NOT NULL
+        );
+        ALTER TABLE passkeys ADD COLUMN recovery_hold_from INTEGER;
+        ALTER TABLE devices ADD COLUMN invited_by_device_id TEXT;
+        ALTER TABLE approvals ADD COLUMN used_at INTEGER;
+      `);
+      // An older allow may have run without a mark. Only one whose connector was
+      // not used since surely did not.
+      sql.exec(
+        `UPDATE approvals SET used_at = resolved_at
+          WHERE status = 'approved'
+            AND NOT EXISTS (
+              SELECT 1 FROM connectors
+               WHERE connectors.id = approvals.connector_id
+                 AND (connectors.last_used_at IS NULL
+                      OR connectors.last_used_at < approvals.resolved_at))`,
+      );
+      // Until now a signed-in device was enough to add a passkey, and none of
+      // them could approve. Ask the owner once to look at the list. It is
+      // marked as announced, because an upgrade is no reason for a push.
+      sql.exec(
+        `INSERT INTO passkey_events (id, kind, device_id, device_label, created_at, announced_at)
+         SELECT 'pke_upgrade', 'upgrade', '', '', ?, ?
+          WHERE EXISTS (SELECT 1 FROM passkeys)`,
+        now(),
+        now(),
+      );
+      recordMigration(25, "passkey_notices");
     });
   }
 

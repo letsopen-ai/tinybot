@@ -85,7 +85,24 @@ that setup link. It works once.
 3. Click **Sign in this device**. The browser is signed in and opens tinybots.
    A device invite can be made later from **Settings → Devices**.
 
-The browser now shows **Create your first bot**.
+### Add your passkey
+
+The next screen is **Add your passkey**. Your bots ask before they spend, send
+or delete, and your passkey is how you say yes. This step cannot be skipped.
+
+1. Click **Add passkey** and approve the screen lock, passkey manager or
+   security key prompt.
+2. When it says **Passkey added**, click **Create your first bot**.
+
+If you already used tinybots before this step existed and have no passkey, you
+see it the next time you open the app.
+
+If the browser cannot use passkeys, the screen says so. Click **Get a link for
+another device** and open the link on your phone or in another browser. A
+security key works there too. When you have added the passkey, click **I added
+it, check again**.
+
+### Create your first bot
 
 1. Enter a **Bot name**, for example `Sunny`.
 2. Choose a **Colour**: Mint Deep, Apricot, Citron or Honey.
@@ -93,56 +110,118 @@ The browser now shows **Create your first bot**.
    can change it later.
 4. Click **Create bot**.
 
-### Add a passkey (optional)
+### How approving works
 
-A passkey lets a phone or computer sign in with the screen lock or passkey
-manager, so you do not need a new setup or invite link every time. tinybots
-has one owner; a passkey is not an account, username or email.
+- **Allow once** and **Always allow** need your passkey. Saying
+  no never does.
+- After one passkey check, this device can approve for five minutes without
+  asking again. The card counts it down: **No passkey needed on this Mac for
+  4:32**. Reloading the page ends it early.
+- Change this for each device under **Settings → Sign-in & security → Ask for
+  my passkey on this Mac**: **Every time**, **Once every 5 minutes** or **Once
+  every 15 minutes**. Changing it asks for your passkey.
+- During those minutes, anyone using that unlocked page can approve. Choose
+  **Every time** on a shared computer.
+- If you close the passkey prompt, nothing is allowed and the card keeps
+  waiting.
 
-1. Open **Settings → Devices**.
-2. Under **Passkeys**, click **Add passkey**, give it a name such as `My phone`,
-   and approve the screen lock or passkey prompt.
-3. The passkey appears in the list with when it was added and last used. Click
-   **Remove** to delete it. The confirmation names the other devices known to
-   use the passkey and says that they stay signed in but cannot use it to sign
-   in again. A passkey can also work on devices that share your passkey manager.
+### Manage your passkeys
 
-On the signed-out screen, **Sign in with passkey** is the main button. The setup
-and invite links stay below it as the way in for a new browser and as recovery.
-After a link sign-in, tinybots offers once to add a passkey; choose **Not now**
-to dismiss it.
+A passkey also signs you in, so you do not need a new setup or invite link every
+time. tinybots has one owner; a passkey is not an account, username or email.
+On the signed-out screen, **Sign in with passkey** is the main button.
 
-Removing a passkey stops it signing in anywhere; it does not sign out devices
-that used it. When you remove a device that added passkeys, tinybots asks
-whether to remove those passkeys too. **Remove device only** leaves them able
-to sign in, so choose **Remove device and passkeys** for a lost device. The
-second confirmation lists the passkeys and the other devices known to use
-them. It also says when a passkey may be on devices that never signed in here,
-or on older devices whose sign-ins were not recorded.
+Open **Settings → Sign-in & security**.
 
-If this removes your last passkey, sign in later with a setup link
-(`pnpm run deploy -- --new-bootstrap`) or an invite link from a signed-in
-device.
+- **Add another passkey:** name it, click **Add passkey**, then click **Confirm
+  with a passkey you have**. Nobody can add one with only a signed-in browser.
+- **Remove a passkey:** click **Remove** and check with a passkey. The
+  confirmation names the other devices known to use it. They stay signed in but
+  cannot sign in or approve with it again.
+- **Your only passkey cannot be removed.** Add another one first.
+- **Remove a device:** this needs your passkey. tinybots asks whether to remove
+  the passkeys it added too. **Remove device only** leaves them able to sign in
+  and approve, so choose **Remove device and passkeys** for a lost device. It
+  also says when a passkey may be on devices that never signed in here. Signing
+  out the device you are holding needs no passkey.
 
-### If you lose every signed-in device
+A device you invite asks you to check a passkey you already have, for example
+from your passkey manager or by scanning the QR code with your phone. After that
+you can add one on that device too.
 
-The private part of a passkey is stored on your devices and in the system
-keychain. tinybots stores only its public key. If you lose all of them, run:
+### When a passkey changes
+
+Every signed-in device tells you when a passkey is added, removed or restored,
+and when someone signs in with a setup link or an invite. A device that was off shows it the
+next time you open tinybots. With notifications on, you get one of those too.
+
+- **Undo** reverses it, after a check with a different passkey than the one in
+  the notice. Undoing an added passkey also removes every passkey it let in, and
+  signs out the devices behind them. You see the full list first. The passkey you
+  use to confirm stays. A removed passkey can come back for seven days.
+- **Check devices and passkeys** opens the list, for a device you do not know.
+- **Sign out this Mac** signs out only the device you are holding.
+- **Dismiss** hides the notice on this device.
+
+If Undo has no other passkey to ask, [reset your passkeys](#if-someone-else-may-have-a-passkey).
+
+### If you lose every passkey
+
+The private part of a passkey is stored on your devices or in your passkey
+manager. tinybots stores only its public key. If you lose all of them, or every
+signed-in device, run:
 
 ```sh
 pnpm run deploy -- --new-bootstrap
 ```
 
-That prints a fresh one-time setup link. Open it on a new browser, then add a
-new passkey in **Settings → Devices**. A setup link works once.
+That prints a fresh one-time setup link. Open it on the device you want to use
+and click **Add passkey**. The link works once, and gives only that device 15
+minutes to add one passkey without checking an old one. If the time runs out,
+print another link. Your other devices are told about it.
+
+Your old passkeys stay in the list. For the first 24 hours the new passkey
+cannot remove them or sign out other devices, so a stolen link cannot lock you
+out. After that, remove the ones you lost under **Settings → Sign-in &
+security**. If you cannot wait, or are not sure who has them, reset instead.
+
+Treat the setup link like a master key: whoever opens it first can add a passkey
+and approve things. Someone who can deploy to your Cloudflare account can make
+one.
+
+### If someone else may have a passkey
+
+You see a passkey you do not know, or someone used a setup link before you. On
+the computer you deploy from, run:
+
+```sh
+pnpm run deploy -- --reset-passkeys
+```
+
+1. Type `reset passkeys` when it asks.
+2. Open the link it prints within 15 minutes, on the device you want to use. The
+   page says what will happen. Nothing changes until you press **Reset passkeys
+   and sign in here**.
+3. Add your new passkey. Then invite your other devices again.
+
+If the page says the link was not accepted, wait a few seconds and reload. A new
+link can take a moment to work.
+
+This removes every passkey, signs out every device and cancels open invites,
+setup links, computer pairing codes and unfinished sign-ins. Anything you allowed
+that did not run yet is cancelled too, and the bot asks again. Your bots, chats, settings, memories and computers stay, so also
+look through **Computers** and your connectors for anything you did not add.
+
+The command does not change the version you are running. It needs a version that
+knows this command; if yours is older, it says so and changes nothing.
 
 ### Changing the domain
 
 Passkeys are bound to the hostname, for example `hub.example.com`. If you move
-tinybots to a different domain, existing passkeys stop working and must be added
-again. The setup link is the way back in: run `pnpm run deploy -- --new-bootstrap`
-after the move and open the new link on each browser. Device cookies also do
-not carry across domains.
+tinybots to a different domain, existing passkeys stop working, and so does
+approving. Run `pnpm run deploy -- --new-bootstrap` after the move, open the new
+link and add a passkey for the new address. Then remove the old ones. Device
+cookies also do not carry across domains, so invite your other devices again.
 
 ## 4. Choose a model connection and send a message
 
@@ -610,16 +689,29 @@ named in the message first.
 
 - **That setup code is invalid or already used.** The setup link is one-time.
   Run `pnpm run deploy -- --new-bootstrap` to print a fresh one-time link.
+- **This link was used or is more than 15 minutes old.** Run
+  `pnpm run deploy -- --reset-passkeys` again.
 - **That invite is invalid, expired or already used.** Invites last 10 minutes
   and work once. Create a new one in **Settings → Devices → Create invite
   link**.
-- **No passkey has been added yet.** Sign in with your setup or invite link,
-  then add a passkey in **Settings → Devices**.
+- **No passkey has been added yet.** Sign in with your setup or invite link.
+  Adding a passkey is the next step.
 - **Could not check for passkeys. Check your connection and try again.** The
   sign-in screen could not reach the Hub. Check your connection, then click
   **Retry**.
 - **This browser can’t use passkeys.** Use your setup or invite link, or open
   tinybots in a browser that supports passkeys or a security key.
+- **The passkey check was closed or timed out.** Nothing was allowed or changed.
+  Press the button again.
+- **This changed while you were looking.** The action is not the one you were
+  shown any more. Read the card again before you answer.
+- **That’s your only passkey.** Add another one first, then remove this one.
+- **A passkey from a setup link can’t remove older ones or sign out other devices
+  on its first day.** Use an older passkey, or wait. If the older ones are not
+  yours, [reset your passkeys](#if-someone-else-may-have-a-passkey).
+- **That passkey was removed less than 7 days ago.** Bring it back with **Undo**
+  in the notice, or add a different one.
+- **Passkeys don’t work on this address.** Open tinybots on your own domain.
 - **That passkey didn’t work.** Try again. If it still fails, the passkey may
   have been removed or the domain may have changed. Use the setup or invite
   link and add a new passkey.
@@ -634,8 +726,8 @@ named in the message first.
   using another service**, select your provider, and restart Chrome. A passkey
   is also bound to the exact hostname it was created for: if tinybots moved
   from an old domain (for example `tinybot.example.com` to
-  `tinybots.example.com`), add a new passkey for the current address in
-  **Settings → Devices**.
+  `tinybots.example.com`), follow
+  [Changing the domain](#changing-the-domain).
 - **Too many attempts. Try again shortly.** Wait a minute, then try the sign-in
   again.
 - **Open this page on the tinybots address.** Open the page on your custom

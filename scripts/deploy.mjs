@@ -30,6 +30,10 @@ const SECRETS = {
   customApi: "CUSTOM_API_KEY",
   bootstrap: "BOOTSTRAP_CODE_HASH",
 };
+/** Only --reset-passkeys writes this one; a normal deploy leaves it alone. */
+const PASSKEY_RESET_SECRET = "PASSKEY_RESET_CODE";
+const PASSKEY_RESET_MINUTES = 15;
+const PASSKEY_RESET_PHRASE = "reset passkeys";
 
 function usage() {
   process.stdout.write(`Usage: pnpm run deploy -- [options]
@@ -39,6 +43,9 @@ Options:
   --custom-api-key <key>       Optional API key (prefer the CUSTOM_API_KEY env)
   --dry-run                    Check and print the plan without changing anything
   --new-bootstrap              Generate and store a new one-time bootstrap code
+  --reset-passkeys             Take tinybots back: print a link that removes every
+                               passkey and signs every device out. Does not build
+                               or deploy anything
   --rotate-session-key         Replace SESSION_SIGNING_KEY (signs devices out)
   --rotate-connector-key       Replace CONNECTOR_MASTER_KEY
   --replace-custom-api-key     Replace an existing CUSTOM_API_KEY
@@ -52,6 +59,7 @@ function parseArgs(argv) {
     customApiKey: undefined,
     dryRun: false,
     newBootstrap: false,
+    resetPasskeys: false,
     rotateSessionKey: false,
     rotateConnectorKey: false,
     replaceCustomApiKey: false,
@@ -72,6 +80,8 @@ function parseArgs(argv) {
       options.dryRun = true;
     } else if (arg === "--new-bootstrap") {
       options.newBootstrap = true;
+    } else if (arg === "--reset-passkeys") {
+      options.resetPasskeys = true;
     } else if (arg === "--rotate-session-key") {
       options.rotateSessionKey = true;
     } else if (arg === "--rotate-connector-key") {
@@ -93,6 +103,10 @@ function parseArgs(argv) {
     } else {
       throw new Error(`Unknown option: ${arg}`);
     }
+  }
+  const alone = ["newBootstrap", "rotateSessionKey", "rotateConnectorKey", "replaceCustomApiKey"];
+  if (options.resetPasskeys && alone.some((name) => options[name])) {
+    throw new Error("--reset-passkeys deploys nothing, so use it without the other options.");
   }
   return options;
 }
@@ -363,6 +377,67 @@ function printLink(host, code) {
   console.log("Only the code's hash was stored in Workers Secrets. Keep this link private; it works once.");
 }
 
+/**
+ * Asks the running version whether it knows the reset page. Its clock sets the
+ * expiry, because this computer's may be wrong.
+ */
+async function checkResetSupport(host) {
+  const base = process.env.TINYBOTS_HEALTH_ORIGIN || `https://${host}`;
+  let response;
+  let health;
+  try {
+    response = await fetch(`${base}/healthz`, { signal: AbortSignal.timeout(15_000) });
+    health = await response.json();
+  } catch {
+    console.error(`Could not reach https://${host}. Nothing was changed.`);
+    process.exit(1);
+  }
+  if (health?.passkeyReset !== true) {
+    console.error(
+      `The version running on https://${host} is too old for this. Nothing was changed. Run \`pnpm run deploy\` first, then this command again.`,
+    );
+    process.exit(1);
+  }
+  const serverNow = Date.parse(response.headers.get("date") ?? "");
+  return Number.isFinite(serverNow) ? serverNow : Date.now();
+}
+
+/** Changes one secret on the version that is already running. No build, no deploy. */
+async function resetPasskeys(host, dryRun) {
+  await checkResetSupport(host);
+  console.log("");
+  console.log(`This makes a link that takes back https://${host}. Whoever opens it and confirms:`);
+  console.log("- removes every passkey and signs out every device");
+  console.log("- cancels open invites and setup links");
+  console.log("- is signed in, and adds a new passkey");
+  console.log("Bots, chats, settings, memories and computers stay. The running version stays too.");
+  if (dryRun) {
+    console.log("");
+    console.log(`Dry run: ${PASSKEY_RESET_SECRET} was not stored and no link was made.`);
+    return;
+  }
+  const typed = await askLine(`Type "${PASSKEY_RESET_PHRASE}" to make the link: `);
+  if (typed.toLowerCase() !== PASSKEY_RESET_PHRASE) {
+    console.error("That did not match. Nothing was changed.");
+    process.exit(1);
+  }
+  // Read the clock again: the owner may have taken a while to type.
+  const expiresAt = (await checkResetSupport(host)) + PASSKEY_RESET_MINUTES * 60 * 1000;
+  const code = randomBase64Url(32);
+  putSecret(
+    PASSKEY_RESET_SECRET,
+    `v1.${expiresAt}.${sha256Hex(code)}`,
+    "No link was made. Run the command again.",
+  );
+  console.log("");
+  console.log(`Open this link within ${PASSKEY_RESET_MINUTES} minutes, on the device you want to use:`);
+  console.log(`  https://${host}/reset-passkeys#${code}`);
+  console.log("");
+  console.log(
+    "It shows what it will do, and nothing changes until you confirm there. It works once. Only the code's hash was stored. Keep the link private.",
+  );
+}
+
 async function main() {
   let options;
   try {
@@ -390,6 +465,15 @@ async function main() {
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);
+  }
+
+  if (options.resetPasskeys) {
+    if (!listExistingSecrets().exists) {
+      console.error("tinybots is not deployed on this Cloudflare account yet. Nothing was changed.");
+      process.exit(1);
+    }
+    await resetPasskeys(host, options.dryRun);
+    return;
   }
 
   if (options.dryRun) {

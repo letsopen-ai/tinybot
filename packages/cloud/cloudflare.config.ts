@@ -61,6 +61,7 @@ export default defineConfig(({ mode }) => {
 					? {
 							CUSTOM_API_KEY: bindings.secret(),
 							BOOTSTRAP_CODE_HASH: bindings.secret(),
+							PASSKEY_RESET_CODE: bindings.secret(),
 							// Optional local .dev.vars value for AI Gateway name discovery.
 							CLOUDFLARE_API_TOKEN: bindings.secret(),
 						}

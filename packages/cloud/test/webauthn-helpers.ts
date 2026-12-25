@@ -196,13 +196,15 @@ export class TestAuthenticator {
     rpID?: string;
     userVerified?: boolean;
     counter?: number;
+    /** True as if the prompt was opened inside another site's frame. */
+    crossOrigin?: boolean;
   }): Promise<Record<string, unknown>> {
     const clientDataJSON = encoder.encode(
       JSON.stringify({
         type: "webauthn.create",
         challenge: options.challenge,
         origin: options.origin,
-        crossOrigin: false,
+        crossOrigin: options.crossOrigin ?? false,
       }),
     );
     const authData = await this.authData({

@@ -6,6 +6,8 @@
  * these shapes.
  */
 
+import type { ApiApprovalProof } from "./approval-proof";
+
 export const CONNECTOR_AUTH_KINDS = ["none", "token", "header", "oauth"] as const;
 export type ConnectorAuthKind = (typeof CONNECTOR_AUTH_KINDS)[number];
 
@@ -99,8 +101,21 @@ export interface ApiApproval {
   createdAt: number;
   expiresAt: number;
   resolvedAt: number | null;
+  /** The device that answered; absent until answered or on older approvals. */
+  decidedBy?: ApiApprovalDecider;
+  /** Allowed before passkeys were required, and closed without running. */
+  closedReason?: "before-passkeys" | "passkey-reset";
+}
+
+export interface ApiApprovalDecider {
+  deviceId: string;
+  label: string;
+  /** How an allow was proven. Null for a deny, which needs no proof. */
+  proof: "passkey" | "delegation" | null;
 }
 
 export interface ApiApprovalDecisionRequest {
   decision: ApiApprovalDecision;
+  /** Required to allow; ignored for deny. */
+  proof?: ApiApprovalProof;
 }

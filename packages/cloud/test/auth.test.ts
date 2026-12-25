@@ -282,7 +282,7 @@ describe("Worker authentication", () => {
       testEnv,
       makeRequest(`/api/auth/devices/${deviceA.deviceId}/revoke`, {
         method: "POST",
-        cookie: deviceB.cookie,
+        cookie: deviceA.cookie,
       }),
     );
     expect(revokeResponse.status).toBe(200);
@@ -298,14 +298,15 @@ describe("Worker authentication", () => {
     );
     expect(revokedAccess.status).toBe(401);
 
-    const missingRevoke = await call(
+    // Signing out any other device needs a passkey; see passkey-guard.test.ts.
+    const otherRevoke = await call(
       testEnv,
       makeRequest("/api/auth/devices/dev_missing/revoke", {
         method: "POST",
         cookie: deviceB.cookie,
       }),
     );
-    expect(missingRevoke.status).toBe(404);
+    expect(otherRevoke.status).toBe(403);
 
     const logoutResponse = await call(
       testEnv,

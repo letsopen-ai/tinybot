@@ -12,7 +12,9 @@ import { Thread } from "@/components/Thread";
 import { Deck } from "@/components/deck/Deck";
 import { Composer } from "@/components/Composer";
 import { ModalHost } from "@/components/ModalHost";
-import { BootScreen, OnboardingScreen, PasskeyOffer, SignInPage } from "@/components/LiveScreens";
+import { BootScreen, OnboardingScreen, SignInPage } from "@/components/LiveScreens";
+import { PasskeyNotices } from "@/components/PasskeyNotices";
+import { PasskeyStepScreen } from "@/components/PasskeyStepScreen";
 
 let defaultStore: AppStore | null = null;
 function getDefaultStore(): AppStore {
@@ -142,8 +144,8 @@ function AppView() {
         <Sidebar />
         <main>
           {deckOpen ? null : isMobile ? <MobileChatHeader /> : <Header />}
+          <PasskeyNotices />
           <UsageNotices />
-          <PasskeyOffer />
           {deckOpen ? (
             <Deck key={bot.id} bot={bot} />
           ) : (
@@ -166,9 +168,11 @@ function AppGate() {
   if (state.mode === "live") {
     if (state.auth === "loading" || state.auth === "error") return <BootScreen />;
     if (state.auth === "signin") return <SignInPage />;
+    if (state.passkeyStep) return <PasskeyStepScreen step={state.passkeyStep} />;
     if (state.bots.length === 0) {
       return (
         <>
+          <PasskeyNotices />
           <OnboardingScreen />
           <ModalHost />
         </>

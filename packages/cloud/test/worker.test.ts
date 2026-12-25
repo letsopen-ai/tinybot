@@ -16,6 +16,7 @@ describe("@tinybots/cloud Worker skeleton", () => {
       ok: true,
       service: "tinybots-cloud",
       protocolFrames: 14,
+      passkeyReset: true,
     });
   });
 

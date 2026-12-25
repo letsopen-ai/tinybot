@@ -5,7 +5,12 @@
  * CONNECTOR_MASTER_KEY. Sending happens in waitUntil after the approval is
  * stored, so a slow or broken push service never delays or fails the run.
  */
-import type { ApiPushConfig, ApiPushSubscription, ApiPushTestResult } from "@tinybots/protocol";
+import type {
+  ApiPasskeyNoticeKind,
+  ApiPushConfig,
+  ApiPushSubscription,
+  ApiPushTestResult,
+} from "@tinybots/protocol";
 import { decryptSecret, encryptSecret } from "../models/crypto";
 import {
   MAX_PUSH_SUBSCRIPTIONS,
@@ -14,6 +19,7 @@ import {
   type ApprovalRecord,
   type BotRecord,
   type HubStore,
+  type PasskeyEventRecord,
   type PushSubscriptionRecord,
 } from "../hub/store";
 import type { Env } from "../env";
@@ -167,6 +173,31 @@ export function runOutcomePushPayload(
       botId: bot.id,
       sessionId: input.sessionId,
     },
+  };
+}
+
+const PASSKEY_PUSH_TITLES: Record<ApiPasskeyNoticeKind, string> = {
+  added: "A passkey was added",
+  removed: "A passkey was removed",
+  restored: "A passkey was restored",
+  "setup-signin": "Someone signed in with a setup link",
+  "invite-signin": "A new device signed in with an invite",
+  upgrade: "Your passkeys can approve now",
+};
+
+/**
+ * Names nothing and links nowhere by itself: the details, Undo and its passkey
+ * check are in the app.
+ */
+export function passkeyPushPayload(event: PasskeyEventRecord): Record<string, unknown> {
+  return {
+    title: PASSKEY_PUSH_TITLES[event.kind],
+    body:
+      event.kind === "invite-signin"
+        ? "Not you? Open tinybots to check your devices."
+        : "Not you? Open tinybots to undo it.",
+    tag: `passkey-${event.id}`,
+    data: { type: "passkey" },
   };
 }
 
@@ -413,15 +444,35 @@ export class PushService {
         return;
       }
       const payload = JSON.stringify(runOutcomePushPayload(bot, input));
-      this.deps.waitUntil(this.dispatchRunOutcome(subscriptions, payload).catch(() => undefined));
+      this.deps.waitUntil(this.dispatchToAll(subscriptions, payload).catch(() => undefined));
     } catch {
       // Run notifications are best effort and never affect the run itself.
     }
   }
 
-  private async dispatchRunOutcome(
+  /**
+   * Tells every subscribed device about a passkey change. The run-notification
+   * switch does not apply. The notice in the app is the durable record.
+   */
+  schedulePasskeyEvents(events: readonly PasskeyEventRecord[]): void {
+    try {
+      const subscriptions = this.deps.store.listPushSubscriptions();
+      if (subscriptions.length === 0) return;
+      for (const event of events) {
+        const payload = JSON.stringify(passkeyPushPayload(event));
+        this.deps.waitUntil(
+          this.dispatchToAll(subscriptions, payload, "high").catch(() => undefined),
+        );
+      }
+    } catch {
+      // Web Push is best effort; the notice still shows in the app.
+    }
+  }
+
+  private async dispatchToAll(
     subscriptions: readonly PushSubscriptionRecord[],
     payload: string,
+    urgency: "high" | "normal" = "normal",
   ): Promise<void> {
     let vapid: StoredVapid;
     try {
@@ -433,7 +484,7 @@ export class PushService {
       subscriptions.map(async (subscription) => {
         for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
           const result = await this.#send(vapid, subscription, payload, {
-            urgency: "normal",
+            urgency,
             ttlSeconds: TTL_SECONDS,
           });
           if (result.status === "sent") {

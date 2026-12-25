@@ -920,6 +920,32 @@ describe("connector sign-in safety and refresh", () => {
     expect(await oauthStateCount(hub, created.id)).toBe(0);
   });
 
+  it("discards a code exchange that lands after a passkey reset", async () => {
+    const hub = hubStub("hub");
+    const created = await createNoneConnector(oauthServer);
+    await api(`/api/connectors/${created.id}/test`, { method: "POST" });
+    oauthServer.tokenDelayMs = 120;
+    oauthServer.revokeCalls = [];
+    const { begin, code } = await beginFor(hub, created.id);
+    const completion = callback(begin.authorizationUrl, code, {
+      cookie: begin.setCookie.split(";")[0]!,
+    });
+    await delay(25);
+    // The code is already being exchanged, so there is no open state left.
+    expect(await oauthStateCount(hub, created.id)).toBe(0);
+    const reset = await hub.resetPasskeys({
+      expiresAt: Date.now() + 60_000,
+      setupCodeHash: null,
+      label: "Owner",
+      tokenHash: "oauth-reset",
+    });
+    expect(reset).not.toBeNull();
+    const response = await completion;
+    expect(response.headers.get("location")).toContain("signin=expired");
+    expect((await connectorRow(hub, created.id))?.encrypted_secret).toBeNull();
+    expect(oauthServer.revokeCalls.some((call) => call.token.startsWith("access-"))).toBe(true);
+  });
+
   it("discards a code exchange that lands after the address changes", async () => {
     const hub = hubStub("hub");
     const created = await createNoneConnector(oauthServer);

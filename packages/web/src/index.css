@@ -2792,32 +2792,204 @@ body {
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
-.passkeyOffer {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin: 12px var(--pad) 0;
-  padding: 10px 13px;
-  border-radius: 16px;
-  background: var(--tint);
-  color: var(--ink);
-  font-size: 13px;
-  line-height: 1.4;
-}
-.passkeyOffer span,
 .passkeyHint {
   flex: 1;
   min-width: 180px;
 }
-.passkeyOffer button {
+/* The full-screen step between signing in and the app. */
+.passkeyStep {
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+  padding: max(24px, env(safe-area-inset-top)) 30px max(24px, env(safe-area-inset-bottom));
   background: var(--paper);
   color: var(--ink);
-  border-radius: 100px;
-  padding: 6px 13px;
-  font-size: 12px;
-  font-weight: 750;
+}
+.passkeyStepBrand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.passkeyStepBody {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding-bottom: 70px;
+  text-align: center;
+}
+.passkeyStepBody h1 {
+  margin: 22px 0 0;
+  font-size: 50px;
+  font-weight: 800;
+  letter-spacing: -2.2px;
+  line-height: 1.05;
+  text-wrap: balance;
+}
+.passkeyStepBody p {
+  max-width: 430px;
+  margin: 12px 0 28px;
+  color: var(--secondary);
+  font-size: 18px;
+  line-height: 1.45;
+  text-wrap: balance;
+}
+.passkeyStepActions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.passkeyStepActions p {
+  margin: 0;
+  font-size: 15px;
+}
+.passkeyStepButton {
+  height: 54px;
+  padding: 0 28px;
+  border-radius: 27px;
+  font-size: 16px;
+}
+.passkeyStepButton.ink {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+}
+.passkeyStepLink {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  max-width: 430px;
+}
+.passkeyStepLink code {
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--frost);
+  color: var(--ink);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.passkeyNotices {
+  flex: none;
+  padding: 12px var(--pad) 0;
+}
+.passkeyNotice {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 14px 16px;
+  border: 1.5px solid var(--ink);
+  border-radius: 19px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.passkeyNotice p {
+  margin: 4px 0 0;
+}
+.passkeyNoticeText b {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.passkeyNoticeText small {
+  margin-left: auto;
+  color: var(--secondary);
+}
+.passkeyNoticeText p:not(:first-of-type) {
+  color: var(--secondary);
+}
+.passkeyNoticeText ul {
+  margin: 4px 0 0;
+  padding-left: 20px;
+  max-height: 140px;
+  overflow-y: auto;
+}
+.resetPasskeysHelp code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--frost);
+  color: var(--ink);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.passkeyNoticeActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.passkeyConfirm {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.radioRows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+/* Two classes, because a plain settings label is a block with a top margin. */
+.radioRows .radioRow {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding: 7px 12px;
+  border-radius: 16px;
+  color: var(--ink);
+  font-size: 14px;
+  cursor: pointer;
+}
+.radioRow[data-hovered],
+.radioRow[data-selected] {
+  background: var(--frost);
+}
+.radioRow[data-focus-visible] {
+  outline: 3px solid var(--ink);
+  outline-offset: 2px;
+}
+.radioRow[data-disabled] {
+  cursor: default;
+  opacity: 0.6;
+}
+.radioDot {
+  position: relative;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border: 2.5px solid var(--secondary);
+  border-radius: 50%;
+}
+.radioRow[data-selected] .radioDot {
+  border-color: var(--ink);
+}
+.radioRow[data-selected] .radioDot::after {
+  content: "";
+  position: absolute;
+  inset: 3.5px;
+  border-radius: 50%;
+  background: var(--ink);
+}
+@media (max-width: 800px) {
+  .passkeyNoticeActions .pill {
+    padding-inline: 12px;
+  }
+  .passkeyStepBody h1 {
+    font-size: 38px;
+    letter-spacing: -1.6px;
+  }
+  .passkeyStepActions,
+  .passkeyStepButton {
+    width: 100%;
+  }
 }
 .signInCard .passkeyHint {
   margin: 12px 0;
@@ -2831,9 +3003,6 @@ body {
 }
 .passkeyCheck p {
   margin: 0;
-}
-.signInCard .passkeyOffer {
-  margin: 0 0 18px;
 }
 .passkeyError {
   color: #a63b2f !important;
@@ -3433,6 +3602,25 @@ ol.mdList {
   flex-wrap: wrap;
   gap: 8px;
 }
+.approvalKey {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  color: var(--secondary);
+  font-size: 13px;
+  font-weight: 600;
+}
+.approvalKeyTime {
+  font-variant-numeric: tabular-nums;
+}
+.approvalProblem {
+  margin: 0;
+  color: #a63b2f;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.4;
+}
 .approvalFinal {
   display: inline-flex;
   align-items: center;
@@ -3964,15 +4152,6 @@ ol.mdList {
 }
 .content .row:disabled {
   opacity: 0.62;
-}
-.approvalArgs.soulProposal {
-  background: var(--tint);
-  font-family: inherit;
-  font-size: 13px;
-  line-height: 1.5;
-}
-.approvalCard.soulCard {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
 }
 
 /* Copy controls, device-code sign-in and Codex model picker */
@@ -4868,6 +5047,7 @@ html:where([data-scheme="dark"]),
   color: #ff9b93;
 }
 
+:where([data-scheme="dark"]) .approvalProblem,
 :where([data-scheme="dark"]) .passkeyError {
   color: #ff9b93 !important;
 }

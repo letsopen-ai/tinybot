@@ -413,6 +413,9 @@
   align-items: center;
   margin-top: 16px;
 }
+.dkAsk :is(.approvalKey, .approvalProblem) {
+  margin-top: 12px;
+}
 .dkAsk .pill:not(.primary) {
   background: var(--dk-sunk);
   color: var(--ink);
