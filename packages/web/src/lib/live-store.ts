@@ -1975,6 +1975,7 @@ export function createLiveStore(
         return;
       case "passkeys.changed":
         void loadPasskeys();
+        if (devicesLoaded) void loadDevices();
         return;
       case "machine.status":
       case "machines.changed":
@@ -2643,9 +2644,11 @@ export function createLiveStore(
     }
   }
 
+  let devicesLoaded = false;
   async function loadDevices(): Promise<boolean> {
     try {
       const result = await transport.getDevices();
+      devicesLoaded = true;
       setState((draft) => {
         draft.devices = result.devices.map(mapLiveDevice);
       });
