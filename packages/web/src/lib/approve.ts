@@ -207,11 +207,13 @@ async function proofFor(input: AnswerApprovalInput): Promise<ApiApprovalProof | 
   return { type: "passkey", response: await input.prompt(options) };
 }
 
-/** Answers one approval. Allowing always carries a proof; denying never does. */
+/** Answers one approval. Allowing always carries a proof or digest; denying never does. */
 export async function answerApproval(input: AnswerApprovalInput): Promise<ApiApproval> {
   const { transport, approval, decision } = input;
+  const argumentsDigest =
+    decision === "deny" ? undefined : await approvalArgumentsDigest(approval.arguments ?? {});
   const send = (proof?: ApiApprovalProof) =>
-    transport.decideApproval(approval.botId, approval.id, decision, proof);
+    transport.decideApproval(approval.botId, approval.id, decision, proof, argumentsDigest);
   try {
     return (await send(await proofFor(input))).approval;
   } catch (error) {
@@ -325,7 +327,8 @@ export async function runAccessChange<T>(input: RunAccessChangeInput<T>): Promis
     if (
       error.code === "approval_delegation_invalid" ||
       error.code === "approval_window_invalid" ||
-      error.code === "approval_proof_required"
+      error.code === "approval_proof_required" ||
+      error.code === "passkey_proof_required"
     ) {
       dropApprovalKey();
       await input.reloadDevice();

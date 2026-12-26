@@ -323,7 +323,9 @@ function hubFailure(code: string): Response {
       ? 409
       : code === "passkey_unavailable"
         ? 503
-        : code.includes("_proof_") || code === "approval_delegation_invalid"
+        : code.includes("_proof_") ||
+            code === "approval_delegation_invalid" ||
+            code === "passkey_step_required"
           ? 403
           : 400;
   return jsonError(status, code);

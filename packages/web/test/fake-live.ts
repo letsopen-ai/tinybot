@@ -2086,8 +2086,9 @@ export class FakeLiveServer implements LiveTransport {
     approvalId: string,
     decision: ApiApprovalDecision,
     proof?: ApiApprovalProof,
+    argumentsDigest?: string,
   ): Promise<{ approval: ApiApproval }> {
-    this.record("decideApproval", botId, approvalId, decision, proof);
+    this.record("decideApproval", botId, approvalId, decision, proof, argumentsDigest);
     this.requireAuth();
     const approval = this.approvals.get(approvalId);
     if (!approval || approval.botId !== botId) {

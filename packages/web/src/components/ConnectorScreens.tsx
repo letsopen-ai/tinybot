@@ -167,6 +167,7 @@ function ConnectorFields({
 
 function AddConnectorForm() {
   const store = useAppStore();
+  const promptOpen = usePasskeyPromptOpen();
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
   const [authKind, setAuthKind] = useState<ConnectorAuthKind>("none");
@@ -258,7 +259,7 @@ function AddConnectorForm() {
       ) : null}
       {message ? <p role="status">{message}</p> : null}
       <Button type="submit" className="pill primary wide" isDisabled={busy}>
-        {busy ? "Waiting for your passkey…" : "Add connector"}
+        {busy ? (promptOpen ? "Waiting for your passkey…" : "Adding…") : "Add connector"}
       </Button>
     </form>
   );
@@ -568,7 +569,7 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
             </small>
           </span>
           <Button className="pill primary" onPress={() => void signIn()} isDisabled={busy}>
-            {busy ? "Waiting for your passkey…" : signInLabel}
+            {busy ? (promptOpen ? "Waiting for your passkey…" : "Starting…") : signInLabel}
           </Button>
         </div>
       ) : null}

@@ -257,6 +257,7 @@ export class PasskeyProofService {
     botId: string;
     deviceId: string;
     decision: ApiApprovalDecision;
+    argumentsDigest?: unknown;
     proof?: unknown;
     site: WebAuthnConfig | null;
   }): Promise<ApprovalRecord> {
@@ -274,6 +275,10 @@ export class PasskeyProofService {
       return this.store.decideApproval(approval.id, { decision, deviceId });
     }
     if (!this.store.isPasskeyRequired()) {
+      const digest = await storedArgumentsDigest(approval.argumentsJson);
+      if (typeof input.argumentsDigest !== "string" || input.argumentsDigest !== digest) {
+        throw new HubError("approval_changed", "the action changed after you looked at it");
+      }
       return this.store.decideApproval(approval.id, {
         decision,
         deviceId,

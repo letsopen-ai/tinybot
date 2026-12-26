@@ -463,7 +463,7 @@ function RequirePasskeySetting() {
   const [error, setError] = useState("");
   const promptOpen = usePasskeyPromptOpen();
   const enabled = state.requirePasskey !== false;
-  if ((state.passkeys?.length ?? 0) === 0 && state.auth !== undefined) return null;
+  if (state.mode === "live" && (state.passkeys?.length ?? 0) === 0) return null;
 
   async function apply(next: boolean): Promise<void> {
     if (busy) return;
@@ -508,33 +508,36 @@ function RequirePasskeySetting() {
             <span>{enabled ? "On" : "Off"}</span>
           </button>
         </div>
-      </div>
-      {confirmingOff ? (
-        <div className="passkeyConfirm">
-          <p>
-            Anyone using a signed-in device can approve requests and give bots more access.
-          </p>
-          <div className="links">
-            <Button
-              className="pill primary"
-              isDisabled={busy}
-              onPress={() => void apply(false)}
-            >
-              {busy && promptOpen ? "Waiting for your passkey…" : "Turn off"}
-            </Button>
-            <Button
-              className="pill"
-              isDisabled={busy}
-              onPress={() => {
-                setConfirmingOff(false);
-                setError("");
-              }}
-            >
-              Keep on
-            </Button>
+        {confirmingOff ? (
+          <div className="passkeyConfirm">
+            <p>
+              When this is off, anyone using a signed-in device can approve requests and give bots
+              more access.
+            </p>
+            <div className="passkeyRequireActions">
+              <Button
+                className="pill primary"
+                variant="solid"
+                isDisabled={busy}
+                onPress={() => void apply(false)}
+              >
+                {busy && promptOpen ? "Waiting for your passkey…" : "Turn off"}
+              </Button>
+              <Button
+                className="pill"
+                variant="surface"
+                isDisabled={busy}
+                onPress={() => {
+                  setConfirmingOff(false);
+                  setError("");
+                }}
+              >
+                Keep on
+              </Button>
+            </div>
           </div>
-        </div>
-      ) : null}
+        ) : null}
+      </div>
       {error ? (
         <p className="passkeyError" role="alert">
           {error}

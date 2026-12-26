@@ -685,6 +685,8 @@ function passkeyCheckMessage(error: unknown, kept: string): string {
         return "That’s already undone.";
       case "no_passkey":
         return `This needs a passkey, and there isn’t one yet. Add one first. ${kept}`;
+      case "passkey_step_required":
+        return "Check your passkey on this device first.";
       case "approval_changed":
         return `This changed while you were looking. Check it and answer again. ${kept}`;
       case "passkey_unavailable":
@@ -2756,6 +2758,9 @@ export function createLiveStore(
   function accessChangeErrorMessage(error: unknown, fallback: string): string {
     if (error instanceof LiveApiError && error.code === "no_passkey") {
       return "Add your passkey first to change this setting.";
+    }
+    if (error instanceof LiveApiError && error.code === "passkey_step_required") {
+      return "Check your passkey on this device first.";
     }
     if (error instanceof LiveApiError) {
       if (

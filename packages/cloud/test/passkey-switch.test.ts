@@ -3,6 +3,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  approvalArgumentsDigest,
   type ApiPasskeyNotice,
 } from "@tinybots/protocol";
 import { getSchemaVersion, initializeSchema } from "../src/hub/schema";
@@ -152,10 +153,12 @@ describe("Require passkey setting", () => {
     expect(listedOff.requirePasskey).toBe(false);
     expect(listedOff.notices.some((n) => n.kind === "require-passkey-off")).toBe(true);
 
-    // Approval works without proof and records proof_type = "not_required"
+    // Approval works without proof when argumentsDigest matches and records proof_type = "not_required"
     const approval = await newApproval();
+    const digest = await approvalArgumentsDigest(JSON.parse(approval.argumentsJson ?? "{}"));
     const approved = await post(owner, approvalPath(botId, approval.id), {
       decision: "allow_once",
+      argumentsDigest: digest,
     });
     expect(approved.status).toBe(200);
     const stored = await rawHub().getApproval(approval.id);
@@ -239,6 +242,100 @@ describe("Require passkey setting", () => {
       });
       expect(() => store.setRequirePasskey(true, "dev_any")).toThrow();
     });
+  });
+
+  it("refuses devices with unfinished setup or invite passkey step while OFF, allows after finish, and keeps turning ON free", async () => {
+    expect((await turnOff(owner)).status).toBe(200);
+
+    for (const step of ["setup", "invite"] as const) {
+      const unfin = await ownerSession(HOST, `Unfinished ${step}`, null, step);
+      const deviceId = unfin.deviceId;
+
+      const approval = await newApproval();
+      const digest = await approvalArgumentsDigest(JSON.parse(approval.argumentsJson ?? "{}"));
+
+      // Refused on approval while passkey step is unfinished.
+      const apprRes = await post(unfin, approvalPath(botId, approval.id), {
+        decision: "allow_once",
+        argumentsDigest: digest,
+      });
+      expect(apprRes.status).toBe(403);
+      expect(await apprRes.json()).toMatchObject({
+        error: {
+          code: "passkey_step_required",
+          message: "Check your passkey on this device first.",
+        },
+      });
+      expect((await rawHub().getApproval(approval.id))?.status).toBe("pending");
+
+      // Refused on widening access (pairing code) while passkey step is unfinished.
+      const pairRes = await post(unfin, "/api/machines/pairing-codes", {});
+      expect(pairRes.status).toBe(403);
+      expect(await pairRes.json()).toMatchObject({
+        code: "passkey_step_required",
+        error: "Check your passkey on this device first.",
+      });
+
+      // Turning ON stays free even for a device with an unfinished passkey step.
+      const onRes = await post(unfin, "/api/auth/require-passkey", { enabled: true });
+      expect(onRes.status).toBe(200);
+      expect((await turnOff(owner)).status).toBe(200);
+
+      // Once the passkey step is finished, both work immediately while OFF.
+      await runInDurableObject(rawHub(), (_hub, state) => {
+        state.storage.sql.exec(
+          "UPDATE devices SET passkey_step = NULL, passkey_recovery_until = NULL WHERE id = ?",
+          deviceId,
+        );
+      });
+      expect(
+        (
+          await post(unfin, approvalPath(botId, approval.id), {
+            decision: "allow_once",
+            argumentsDigest: digest,
+          })
+        ).status,
+      ).toBe(200);
+      expect((await post(unfin, "/api/machines/pairing-codes", {})).status).toBe(201);
+    }
+  });
+
+  it("refuses missing or mismatched argumentsDigest with approval_changed while OFF", async () => {
+    expect((await turnOff(owner)).status).toBe(200);
+
+    const approval = await newApproval();
+    const missing = await post(owner, approvalPath(botId, approval.id), {
+      decision: "allow_once",
+    });
+    expect(missing.status).toBe(409);
+    expect(((await missing.json()) as { error: { code: string } }).error.code).toBe("approval_changed");
+    expect((await rawHub().getApproval(approval.id))?.status).toBe("pending");
+
+    const staleDigest = await approvalArgumentsDigest({ to: "eve@example.test" });
+    const mismatched = await post(owner, approvalPath(botId, approval.id), {
+      decision: "allow_once",
+      argumentsDigest: staleDigest,
+    });
+    expect(mismatched.status).toBe(409);
+    expect(((await mismatched.json()) as { error: { code: string } }).error.code).toBe("approval_changed");
+    expect((await rawHub().getApproval(approval.id))?.status).toBe("pending");
+
+    // Mutating arguments directly before commit is also caught inside the deciding tx.
+    const realDigest = await approvalArgumentsDigest(JSON.parse(approval.argumentsJson ?? "{}"));
+    await runInDurableObject(rawHub(), (_hub, state) => {
+      state.storage.sql.exec(
+        "UPDATE approvals SET arguments_json = ? WHERE id = ?",
+        JSON.stringify({ to: "mallory@example.test" }),
+        approval.id,
+      );
+    });
+    const changed = await post(owner, approvalPath(botId, approval.id), {
+      decision: "allow_once",
+      argumentsDigest: realDigest,
+    });
+    expect(changed.status).toBe(409);
+    expect(((await changed.json()) as { error: { code: string } }).error.code).toBe("approval_changed");
+    expect((await rawHub().getApproval(approval.id))?.status).toBe("pending");
   });
 
   it("upgrades passkey_events cleanly from v29 to v30 preserving rows", async () => {

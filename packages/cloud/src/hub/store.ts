@@ -148,6 +148,7 @@ export type HubErrorCode =
   | "passkey_undo_changed"
   | "no_other_passkey"
   | "no_passkey"
+  | "passkey_step_required"
   | "passkey_unavailable"
   | "invalid_webauthn_challenge"
   | "invalid_usage_record"
@@ -188,7 +189,6 @@ export const MAX_DELEGATIONS_PER_DEVICE = 10;
 /** How long a setup-link sign-in may add a passkey without an existing one. */
 export const PASSKEY_RECOVERY_TTL_MS = 15 * 60 * 1000;
 /** How long a passkey from a setup link cannot remove the ones before it. */
-export const REQUIRE_PASSKEY_SETTING_KEY = "require_passkey";
 export const PASSKEY_RECOVERY_HOLD_MS = 24 * 60 * 60 * 1000;
 /** How long the link from `deploy --reset-passkeys` works after it was made. */
 export const PASSKEY_RESET_TTL_MS = 15 * 60 * 1000;
@@ -203,6 +203,8 @@ const MAX_PASSKEY_EVENTS_READ = 2000;
 export const MAX_ROUTINES_PER_BOT = 50;
 /** The owner can keep push subscriptions on a small number of devices. */
 export const MAX_PUSH_SUBSCRIPTIONS = 10;
+/** Account-wide hub_settings key for requiring passkeys on approvals and access changes. */
+export const REQUIRE_PASSKEY_SETTING_KEY = "require_passkey";
 /** One device may re-register its browser subscription a few times. */
 export const MAX_PUSH_SUBSCRIPTIONS_PER_DEVICE = 5;
 export const BUSY_RETRY_MS = 30_000;
@@ -4145,6 +4147,18 @@ export class HubStore {
   }
 
   /**
+   * Used when Require passkey is OFF: a device signed in by setup or invite link
+   * must still finish its passkey step before approving or widening access.
+   */
+  private requireDeviceWithFinishedPasskeyStep(deviceId: string): DeviceRecord {
+    const device = this.requireActiveDevice(deviceId);
+    if (this.passkeyStepFor(deviceId) !== null) {
+      throw new HubError("passkey_step_required", "Check your passkey on this device first.");
+    }
+    return device;
+  }
+
+  /**
    * Accepts a verified assertion inside the caller's transaction. Between the
    * signature check and here the passkey may have been removed or used again,
    * so check the row and its counter once more before saving the new counter.
@@ -6596,8 +6610,8 @@ export class HubStore {
     at: number,
   ): void {
     if (!this.isPasskeyRequired()) {
-      this.requireActiveDevice(deviceId);
-      if (proof && proof.argumentsJson !== current.argumentsJson) {
+      this.requireDeviceWithFinishedPasskeyStep(deviceId);
+      if (!proof || proof.argumentsJson !== current.argumentsJson) {
         throw new HubError("approval_changed", "the action changed after you looked at it");
       }
       return;
@@ -6632,7 +6646,7 @@ export class HubStore {
       if (!proof?.deviceId) {
         throw new HubError("device_not_found", "sign in to make this change");
       }
-      this.requireActiveDevice(proof.deviceId);
+      this.requireDeviceWithFinishedPasskeyStep(proof.deviceId);
       return;
     }
     if (this.countPasskeys() === 0) {

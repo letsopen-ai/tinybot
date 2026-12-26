@@ -5,7 +5,8 @@ import { WebAuthnError, browserSupportsWebAuthn, startAuthentication } from "@si
 import App from "../src/App";
 import { PasskeyLine } from "../src/components/ApprovalCard";
 import { AppStoreContext } from "../src/lib/AppContext";
-import { dropApprovalKey } from "../src/lib/approve";
+import { LiveApiError } from "../src/lib/live";
+import { dropApprovalKey, runAccessChange } from "../src/lib/approve";
 import { createAppStore, type AppStore } from "../src/lib/store";
 import { FakeLiveServer } from "./fake-live";
 
@@ -92,7 +93,9 @@ describe("Require passkey switch UI", () => {
     // Clicking switch opens confirm; Keep on leaves it ON without prompting.
     await user.click(sw);
     expect(
-      screen.getByText("Anyone using a signed-in device can approve requests and give bots more access."),
+      screen.getByText(
+        "When this is off, anyone using a signed-in device can approve requests and give bots more access.",
+      ),
     ).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Keep on" }));
     expect(sw.getAttribute("aria-checked")).toBe("true");
@@ -140,5 +143,127 @@ describe("Require passkey switch UI", () => {
     });
     await waitFor(() => expect(screen.queryByText("Needs your passkey")).toBeNull());
     line.unmount();
+  });
+
+  it("retries runAccessChange once on passkey_proof_required when a page is behind", async () => {
+    const { server, store } = setup(false);
+    server.approvalDevice = { id: "dev_self", approvalWindowMinutes: 0, approvalWindow: 0 };
+    let sends = 0;
+    const result = await runAccessChange({
+      transport: server,
+      change: { kind: "pairing-code" },
+      device: () => store.getState().approvalDevice ?? null,
+      reloadDevice: async () => {
+        server.requirePasskey = true;
+      },
+      prompt: async () => ({ id: "credential-id" } as never),
+      send: async (proof) => {
+        sends += 1;
+        if (sends === 1) {
+          throw new LiveApiError(403, "passkey_proof_required", "This change needs your passkey.");
+        }
+        return proof;
+      },
+    });
+    expect(sends).toBe(2);
+    expect(result?.type).toBe("passkey");
+  });
+
+  it("shows confirm and turns off in demo mode without a passkey prompt", async () => {
+    const user = userEvent.setup();
+    const demoStore = createAppStore();
+    stores.push(demoStore);
+    render(<App store={demoStore} />);
+    await user.click(await screen.findByRole("button", { name: "App settings" }));
+    await user.click(await screen.findByRole("button", { name: /Sign-in & security/ }));
+
+    const sw = await screen.findByRole("switch", { name: "Require passkey" });
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+    await user.click(sw);
+    expect(
+      screen.getByText(
+        "When this is off, anyone using a signed-in device can approve requests and give bots more access.",
+      ),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Turn off" }));
+    await waitFor(() => expect(sw.getAttribute("aria-checked")).toBe("false"));
+    expect(startAuthentication).not.toHaveBeenCalled();
+  });
+
+  it("never shows Waiting for your passkey… on AddConnectorForm, sign-in, or PairScreen when OFF", async () => {
+    const user = userEvent.setup();
+    const { server, store } = setup(false);
+    server.connectors.push({
+      id: "conn_oauth",
+      name: "Notion",
+      url: "https://mcp.notion.com/mcp",
+      authKind: "oauth",
+      headerName: null,
+      hasSecret: false,
+      status: "idle",
+      statusMessage: null,
+      tools: [],
+      bots: [],
+      oauth: {
+        host: "mcp.notion.com",
+        signInNeeded: true,
+        needsMoreAccess: false,
+        reauthNeeded: false,
+        authHost: null,
+      },
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    let resolveCreate: () => void = () => {};
+    let resolveSignIn: () => void = () => {};
+    let resolvePair: () => void = () => {};
+    const origCreate = server.createConnector.bind(server);
+    server.createConnector = async (...args) => {
+      await new Promise<void>((resolve) => {
+        resolveCreate = resolve;
+      });
+      return origCreate(...args);
+    };
+    server.beginConnectorSignIn = async () => {
+      await new Promise<void>((resolve) => {
+        resolveSignIn = resolve;
+      });
+      return { url: "https://auth.notion.com/authorize" };
+    };
+    const origPair = server.createPairingCode.bind(server);
+    server.createPairingCode = async (...args) => {
+      await new Promise<void>((resolve) => {
+        resolvePair = resolve;
+      });
+      return origPair(...args);
+    };
+
+    render(<App store={store} />);
+    await waitFor(() => expect(store.getState().auth).toBe("ready"));
+
+    // 1. AddConnectorForm
+    act(() => store.openAppSettings("connectors"));
+    await user.type(await screen.findByLabelText("Connector name"), "Linear");
+    await user.type(screen.getByLabelText("Connector address"), "https://mcp.linear.app/mcp");
+    await user.click(screen.getByRole("button", { name: "Add connector" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Adding…" })).toBeTruthy());
+    expect(screen.queryByText(/Waiting for your passkey/)).toBeNull();
+    resolveCreate();
+    await waitFor(() => expect(server.connectors.some((c) => c.name === "Linear")).toBe(true));
+
+    // 2. Connector sign-in
+    act(() => store.openScreen({ name: "connector", connectorId: "conn_oauth" }));
+    await user.click(await screen.findByRole("button", { name: "Sign in to mcp.notion.com" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Starting…" })).toBeTruthy());
+    expect(screen.queryByText(/Waiting for your passkey/)).toBeNull();
+    resolveSignIn();
+
+    // 3. PairScreen
+    act(() => store.openScreen({ name: "pair" }));
+    await user.click(await screen.findByRole("button", { name: "Show pairing code" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Creating code…" })).toBeTruthy());
+    expect(screen.queryByText(/Waiting for your passkey/)).toBeNull();
+    resolvePair();
+    expect(startAuthentication).not.toHaveBeenCalled();
   });
 });

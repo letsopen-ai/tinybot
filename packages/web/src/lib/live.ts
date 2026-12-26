@@ -373,6 +373,7 @@ export interface LiveTransport {
     approvalId: string,
     decision: ApiApprovalDecision,
     proof?: ApiApprovalProof,
+    argumentsDigest?: string,
   ): Promise<{ approval: ApiApproval }>;
   listApprovals(
     botId: string,
@@ -1071,10 +1072,18 @@ export class LiveClient implements LiveTransport {
     approvalId: string,
     decision: ApiApprovalDecision,
     proof?: ApiApprovalProof,
+    argumentsDigest?: string,
   ): Promise<{ approval: ApiApproval }> {
     return this.request(
       `/api/bots/${encodeURIComponent(botId)}/approvals/${encodeURIComponent(approvalId)}`,
-      { method: "POST", body: this.jsonBody({ decision, proof }) },
+      {
+        method: "POST",
+        body: this.jsonBody({
+          decision,
+          proof,
+          ...(argumentsDigest !== undefined ? { argumentsDigest } : {}),
+        }),
+      },
     );
   }
 
