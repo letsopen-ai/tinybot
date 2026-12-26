@@ -498,16 +498,29 @@ function AccessPage({ bot }: { bot: Bot }) {
   const pinned = state.machines.find((machine) => machine.id === bot.pin);
   const noComputer = botHasNoComputer(bot);
   const connectors = state.connectors ?? [];
-  const [waitingKey, setWaitingKey] = useState<string | null>(null);
+  const [pendingKeys, setPendingKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [passkeyKeys, setPasskeyKeys] = useState<ReadonlySet<string>>(() => new Set());
 
   async function toggleConnector(connectorId: string, enabled: boolean): Promise<void> {
     const key = `conn:${connectorId}`;
-    if (waitingKey === key) return;
-    setWaitingKey(key);
+    if (pendingKeys.has(key)) return;
+    setPendingKeys((prev) => new Set(prev).add(key));
+    if (enabled) setPasskeyKeys((prev) => new Set(prev).add(key));
     try {
       await store.setConnectorBotEnabled(connectorId, bot.id, enabled);
     } finally {
-      setWaitingKey((prev) => (prev === key ? null : prev));
+      setPendingKeys((prev) => {
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
+      if (enabled) {
+        setPasskeyKeys((prev) => {
+          const next = new Set(prev);
+          next.delete(key);
+          return next;
+        });
+      }
     }
   }
 
@@ -517,12 +530,25 @@ function AccessPage({ bot }: { bot: Bot }) {
     policy: string,
   ): Promise<void> {
     const key = `tool:${connectorId}:${toolName}`;
-    if (waitingKey === key) return;
-    setWaitingKey(key);
+    if (pendingKeys.has(key)) return;
+    const widens = policy === "allow";
+    setPendingKeys((prev) => new Set(prev).add(key));
+    if (widens) setPasskeyKeys((prev) => new Set(prev).add(key));
     try {
       await store.setConnectorToolPolicy(connectorId, bot.id, toolName, policy);
     } finally {
-      setWaitingKey((prev) => (prev === key ? null : prev));
+      setPendingKeys((prev) => {
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
+      if (widens) {
+        setPasskeyKeys((prev) => {
+          const next = new Set(prev);
+          next.delete(key);
+          return next;
+        });
+      }
     }
   }
 
@@ -610,7 +636,9 @@ function AccessPage({ bot }: { bot: Bot }) {
         connectors.map((connector) => {
           const setting = connector.bots.find((entry) => entry.botId === bot.id);
           const enabled = setting?.enabled ?? false;
-          const connectorWaiting = waitingKey === `conn:${connector.id}`;
+          const connectorKey = `conn:${connector.id}`;
+          const connectorWaiting = pendingKeys.has(connectorKey);
+          const connectorWaitingPasskey = passkeyKeys.has(connectorKey);
           return (
             <div
               className="botPageCard"
@@ -622,7 +650,7 @@ function AccessPage({ bot }: { bot: Bot }) {
                 <div className="grow">
                   <b>{connector.name}</b>
                   <small>
-                    {connectorWaiting
+                    {connectorWaitingPasskey
                       ? "Waiting for your passkey…"
                       : `${enabled ? "On" : "Off"} · ${connector.tools.length} tools`}
                   </small>
@@ -642,13 +670,15 @@ function AccessPage({ bot }: { bot: Bot }) {
               {enabled
                 ? connector.tools.map((tool) => {
                     const policy = setting?.tools[tool.name] ?? "ask";
-                    const toolWaiting = waitingKey === `tool:${connector.id}:${tool.name}`;
+                    const toolKey = `tool:${connector.id}:${tool.name}`;
+                    const toolWaiting = pendingKeys.has(toolKey);
+                    const toolWaitingPasskey = passkeyKeys.has(toolKey);
                     return (
                       <div className="botPageTool" key={tool.name}>
                         <span className="grow">
                           <b>{tool.name}</b>
                           <small>
-                            {toolWaiting
+                            {toolWaitingPasskey
                               ? "Waiting for your passkey…"
                               : tool.readonly
                                 ? "Read-only"
