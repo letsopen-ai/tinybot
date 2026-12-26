@@ -15,6 +15,7 @@ export const DEFAULT_APPROVAL_WINDOW_MINUTES: ApprovalWindowMinutes = 5;
 export const MAX_APPROVAL_WINDOW_MS = 15 * 60 * 1000;
 
 export const APPROVAL_SIGNATURE_DOMAIN = "tinybots/approval-decision/v1";
+export const ACCESS_CHANGE_SIGNATURE_DOMAIN = "tinybots/access-change/v1";
 
 export function isApprovalWindowMinutes(value: unknown): value is ApprovalWindowMinutes {
   return (APPROVAL_WINDOW_MINUTES as readonly unknown[]).includes(value);
@@ -83,6 +84,48 @@ export type ApiApprovalProof =
   | {
       type: "delegation";
       delegationId: string;
+      /** base64url ECDSA P-256 / SHA-256 signature (raw r||s). */
+      signature: string;
+    };
+
+export interface AccessChangeSignatureInput {
+  changeDigest: string;
+  challenge: string;
+  delegationId: string;
+  deviceId: string;
+}
+
+/**
+ * The exact bytes a delegated key signs for a setting change that widens access.
+ * Uses its own domain and a single-use Hub challenge so neither an approval
+ * signature nor a replayed access-change signature can be accepted.
+ */
+export function accessChangeSignaturePayload(
+  input: AccessChangeSignatureInput,
+): Uint8Array<ArrayBuffer> {
+  return new TextEncoder().encode(
+    JSON.stringify([
+      ACCESS_CHANGE_SIGNATURE_DOMAIN,
+      input.changeDigest,
+      input.challenge,
+      input.delegationId,
+      input.deviceId,
+    ]),
+  );
+}
+
+/** Proof sent with a setting change that widens access. */
+export type ApiAccessChangeProof =
+  | {
+      type: "passkey";
+      /** WebAuthn assertion over the challenge issued for this exact change. */
+      response: unknown;
+    }
+  | {
+      type: "delegation";
+      delegationId: string;
+      /** Single-use challenge returned by the Hub for this exact change. */
+      challenge: string;
       /** base64url ECDSA P-256 / SHA-256 signature (raw r||s). */
       signature: string;
     };
