@@ -2924,6 +2924,46 @@ body {
   flex-wrap: wrap;
   gap: 8px;
 }
+.passkeyRequire {
+  margin-top: 18px;
+}
+.passkeyRequire .passkeyConfirm {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  gap: 12px;
+}
+.passkeyRequire .passkeyConfirm p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink);
+}
+.passkeyRequireActions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.passkeyRequireActions .pill {
+  flex: 0 0 auto;
+  min-width: 112px;
+  height: 40px;
+  padding: 0 18px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 700;
+}
+.passkeyRequireActions .pill:not(.primary) {
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+@media (max-width: 680px) {
+  .passkeyRequireActions .pill {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+}
 .passkeyConfirm {
   display: flex;
   flex-direction: column;

@@ -183,6 +183,8 @@ const PASSKEY_PUSH_TITLES: Record<ApiPasskeyNoticeKind, string> = {
   "setup-signin": "Someone signed in with a setup link",
   "invite-signin": "A new device signed in with an invite",
   upgrade: "Your passkeys can approve now",
+  "require-passkey-off": "Require passkey was turned off",
+  "require-passkey-on": "Require passkey was turned on",
 };
 
 /**
@@ -193,7 +195,9 @@ export function passkeyPushPayload(event: PasskeyEventRecord): Record<string, un
   return {
     title: PASSKEY_PUSH_TITLES[event.kind],
     body:
-      event.kind === "invite-signin"
+      event.kind === "invite-signin" ||
+      event.kind === "require-passkey-off" ||
+      event.kind === "require-passkey-on"
         ? "Not you? Open tinybots to check your devices."
         : "Not you? Open tinybots to undo it.",
     tag: `passkey-${event.id}`,

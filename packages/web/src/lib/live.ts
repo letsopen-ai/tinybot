@@ -106,6 +106,8 @@ export interface LivePasskeyList {
   device?: ApiApprovalDevice | null;
   /** Passkey changes this device has not dismissed yet, newest first. */
   notices?: ApiPasskeyNotice[];
+  /** Account-wide "Require passkey" setting. Missing defaults to true (ON). */
+  requirePasskey?: boolean;
 }
 
 export interface LiveDevice {
@@ -288,6 +290,11 @@ export interface LiveTransport {
     knownUsedBy: string[] | undefined,
     response: AuthenticationResponseJSON,
   ): Promise<{ deleted: boolean }>;
+  beginRequirePasskeyOff(): Promise<{ options: PasskeyPromptOptions }>;
+  setRequirePasskey(
+    enabled: boolean,
+    response?: AuthenticationResponseJSON,
+  ): Promise<{ requirePasskey: boolean }>;
   beginApprovalWindow(
     publicKey: string,
     window: ApprovalWindowChoice,
@@ -366,6 +373,7 @@ export interface LiveTransport {
     approvalId: string,
     decision: ApiApprovalDecision,
     proof?: ApiApprovalProof,
+    argumentsDigest?: string,
   ): Promise<{ approval: ApiApproval }>;
   listApprovals(
     botId: string,
@@ -832,6 +840,23 @@ export class LiveClient implements LiveTransport {
     });
   }
 
+  beginRequirePasskeyOff(): Promise<{ options: PasskeyPromptOptions }> {
+    return this.request("/api/auth/require-passkey/options", {
+      method: "POST",
+      body: this.jsonBody({}),
+    });
+  }
+
+  setRequirePasskey(
+    enabled: boolean,
+    response?: AuthenticationResponseJSON,
+  ): Promise<{ requirePasskey: boolean }> {
+    return this.request("/api/auth/require-passkey", {
+      method: "POST",
+      body: this.jsonBody(response ? { enabled, response } : { enabled }),
+    });
+  }
+
   beginApprovalWindow(
     publicKey: string,
     window: ApprovalWindowChoice,
@@ -1047,10 +1072,18 @@ export class LiveClient implements LiveTransport {
     approvalId: string,
     decision: ApiApprovalDecision,
     proof?: ApiApprovalProof,
+    argumentsDigest?: string,
   ): Promise<{ approval: ApiApproval }> {
     return this.request(
       `/api/bots/${encodeURIComponent(botId)}/approvals/${encodeURIComponent(approvalId)}`,
-      { method: "POST", body: this.jsonBody({ decision, proof }) },
+      {
+        method: "POST",
+        body: this.jsonBody({
+          decision,
+          proof,
+          ...(argumentsDigest !== undefined ? { argumentsDigest } : {}),
+        }),
+      },
     );
   }
 

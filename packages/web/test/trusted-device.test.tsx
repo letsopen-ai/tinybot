@@ -5,6 +5,7 @@ import { browserSupportsWebAuthn, startAuthentication } from "@simplewebauthn/br
 import { APPROVAL_WINDOW_SESSION, type ApiApproval } from "@tinybots/protocol";
 import App from "../src/App";
 import { PasskeyLine } from "../src/components/ApprovalCard";
+import { AppStoreContext } from "../src/lib/AppContext";
 import {
   approvalWindowEndsAt,
   approvalWindowOpen,
@@ -204,6 +205,23 @@ describe("trusted device UI", () => {
     expect(approvalWindowOpen()).toBe(false);
   });
 
+  it("reloads the devices list on passkeys.changed so Trusted updates live", async () => {
+    const user = userEvent.setup();
+    const { server, store } = setup(5);
+    render(<App store={store} />);
+    await user.click(await screen.findByRole("button", { name: "App settings" }));
+    await user.click(await screen.findByRole("button", { name: /Sign-in & security/ }));
+    await waitFor(() => expect(screen.getByText("Device · Trusted")).toBeTruthy());
+
+    // Simulate the other device switching away from "Until restart or sign-out".
+    const other = server.devices.find((d) => d.id === "dev_other")!;
+    other.trusted = false;
+    act(() => {
+      server.emitApp({ type: "passkeys.changed", at: Date.now() });
+    });
+    await waitFor(() => expect(screen.queryByText("Device · Trusted")).toBeNull());
+  });
+
   it("shows no countdown on the lock line when trusted window is open and hides it on pairing", async () => {
     const { store } = setup(APPROVAL_WINDOW_SESSION);
     const app = render(<App store={store} />);
@@ -213,11 +231,19 @@ describe("trusted device UI", () => {
     });
     app.unmount();
 
-    const { container, rerender } = render(<PasskeyLine />);
+    const { container, rerender } = render(
+      <AppStoreContext.Provider value={store}>
+        <PasskeyLine />
+      </AppStoreContext.Provider>,
+    );
     expect(within(container).getByText("No passkey needed on this Mac")).toBeTruthy();
     expect(container.querySelector(".approvalKeyTime")).toBeNull();
 
-    rerender(<PasskeyLine hideWhenOpen />);
+    rerender(
+      <AppStoreContext.Provider value={store}>
+        <PasskeyLine hideWhenOpen />
+      </AppStoreContext.Provider>,
+    );
     expect(within(container).queryByText(/No passkey needed/)).toBeNull();
   });
 });

@@ -164,6 +164,7 @@ function hubErrorStatus(code: string): number {
       return 503;
     case "passkey_proof_required":
     case "passkey_proof_invalid":
+    case "passkey_step_required":
     case "approval_delegation_invalid":
     case "approval_window_invalid":
       return 403;

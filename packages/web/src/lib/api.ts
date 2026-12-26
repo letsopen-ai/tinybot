@@ -424,6 +424,8 @@ export interface AppState {
   passkeyStep?: ApiPasskeyStep | "added" | "checked" | null;
   /** This browser's device id and how often approving asks for a passkey. */
   approvalDevice?: ApiApprovalDevice | null;
+  /** Account-wide "Require passkey" setting. Missing defaults to true (ON). */
+  requirePasskey?: boolean;
   /** Passkey changes to tell the owner about on this device, newest first. */
   passkeyNotices?: ApiPasskeyNotice[];
   passkeyAvailable?: boolean | null;

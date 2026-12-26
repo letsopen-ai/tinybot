@@ -266,7 +266,11 @@ function removalFailure(code: string): Response {
   ) {
     return jsonError(409, code);
   }
-  if (code === "passkey_proof_required" || code === "passkey_proof_invalid") {
+  if (
+    code === "passkey_proof_required" ||
+    code === "passkey_proof_invalid" ||
+    code === "passkey_step_required"
+  ) {
     return jsonError(403, code);
   }
   return jsonError(400, "invalid_request");

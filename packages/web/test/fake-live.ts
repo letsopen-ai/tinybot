@@ -1497,6 +1497,25 @@ export class FakeLiveServer implements LiveTransport {
     return { options: this.promptOptions("approval-challenge") };
   }
 
+  requirePasskey = true;
+
+  async beginRequirePasskeyOff(): Promise<{ options: PublicKeyCredentialRequestOptionsJSON }> {
+    this.record("beginRequirePasskeyOff");
+    this.requireAuth();
+    return { options: this.promptOptions("require-passkey-off-challenge") };
+  }
+
+  async setRequirePasskey(
+    enabled: boolean,
+    response?: AuthenticationResponseJSON,
+  ): Promise<{ requirePasskey: boolean }> {
+    this.record("setRequirePasskey", enabled, response);
+    this.requireAuth();
+    if (!enabled) this.requireProof(response);
+    this.requirePasskey = enabled;
+    return { requirePasskey: enabled };
+  }
+
   async listPasskeys(): Promise<LivePasskeyList> {
     this.record("listPasskeys");
     this.requireAuth();
@@ -1509,6 +1528,7 @@ export class FakeLiveServer implements LiveTransport {
       step: this.passkeyStep,
       device: this.approvalDevice,
       notices: this.passkeyNotices.map((notice) => ({ ...notice })),
+      requirePasskey: this.requirePasskey,
     };
   }
 
@@ -2066,8 +2086,13 @@ export class FakeLiveServer implements LiveTransport {
     approvalId: string,
     decision: ApiApprovalDecision,
     proof?: ApiApprovalProof,
+    argumentsDigest?: string,
   ): Promise<{ approval: ApiApproval }> {
-    this.record("decideApproval", botId, approvalId, decision, proof);
+    if (argumentsDigest !== undefined) {
+      this.record("decideApproval", botId, approvalId, decision, proof, argumentsDigest);
+    } else {
+      this.record("decideApproval", botId, approvalId, decision, proof);
+    }
     this.requireAuth();
     const approval = this.approvals.get(approvalId);
     if (!approval || approval.botId !== botId) {

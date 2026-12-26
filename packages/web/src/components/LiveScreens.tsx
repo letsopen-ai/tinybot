@@ -9,6 +9,7 @@ import {
   type ApprovalWindowChoice,
 } from "@tinybots/protocol";
 import { useAppState, useAppStore } from "@/lib/AppContext";
+import { usePasskeyPromptOpen } from "@/lib/passkey-prompt";
 import {
   CLOUD_CONNECTION_IDS,
   statusOf,
@@ -453,6 +454,106 @@ function parseApprovalWindowChoice(value: string): ApprovalWindowChoice {
   return value === APPROVAL_WINDOW_SESSION ? APPROVAL_WINDOW_SESSION : (Number(value) as ApprovalWindowChoice);
 }
 
+/** Account-wide switch for requiring a passkey on approvals and widening changes. */
+function RequirePasskeySetting() {
+  const state = useAppState();
+  const store = useAppStore();
+  const [confirmingOff, setConfirmingOff] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const promptOpen = usePasskeyPromptOpen();
+  const enabled = state.requirePasskey !== false;
+  useEffect(() => {
+    if (!enabled) setConfirmingOff(false);
+  }, [enabled]);
+  if (state.mode === "live" && (state.passkeys?.length ?? 0) === 0) return null;
+
+  async function apply(next: boolean): Promise<void> {
+    if (busy) return;
+    if (!next && !enabled) {
+      setConfirmingOff(false);
+      return;
+    }
+    setBusy(true);
+    setError("");
+    const result = await store.setRequirePasskey(next);
+    setBusy(false);
+    setConfirmingOff(false);
+    if (!result.cancelled && result.failure) setError(result.failure);
+  }
+
+  function toggle(): void {
+    if (busy) return;
+    setError("");
+    if (enabled) {
+      setConfirmingOff(true);
+    } else {
+      void apply(true);
+    }
+  }
+
+  return (
+    <div className="passkeyRequire">
+      <div className="item">
+        <div className="connectorBotHead">
+          <span className="grow">
+            <b>Require passkey</b>
+            <small>
+              Ask for your passkey before approving requests or giving bots more access.
+            </small>
+          </span>
+          <button
+            type="button"
+            className="connectionSwitch"
+            role="switch"
+            aria-checked={enabled}
+            aria-label="Require passkey"
+            disabled={busy}
+            onClick={toggle}
+          >
+            <span className="switch" aria-hidden="true" />
+            <span>{enabled ? "On" : "Off"}</span>
+          </button>
+        </div>
+        {confirmingOff ? (
+          <div className="passkeyConfirm">
+            <p>
+              When this is off, anyone using a signed-in device can approve requests and give bots
+              more access.
+            </p>
+            <div className="passkeyRequireActions">
+              <Button
+                className="pill primary"
+                variant="solid"
+                isDisabled={busy}
+                onPress={() => void apply(false)}
+              >
+                {busy && promptOpen ? "Waiting for your passkey…" : "Turn off"}
+              </Button>
+              <Button
+                className="pill"
+                variant="surface"
+                isDisabled={busy}
+                onPress={() => {
+                  setConfirmingOff(false);
+                  setError("");
+                }}
+              >
+                Keep on
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </div>
+      {error ? (
+        <p className="passkeyError" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 /** How often approving asks for the passkey, for this device only. */
 function ApprovalWindowSetting() {
   const state = useAppState();
@@ -460,7 +561,9 @@ function ApprovalWindowSetting() {
   const [saving, setSaving] = useState<ApprovalWindowChoice | null>(null);
   const [error, setError] = useState("");
   const current = state.approvalDevice?.approvalWindow ?? state.approvalDevice?.approvalWindowMinutes;
-  if (current === undefined || (state.passkeys?.length ?? 0) === 0) return null;
+  if (state.requirePasskey === false || current === undefined || (state.passkeys?.length ?? 0) === 0) {
+    return null;
+  }
   const title = `Ask for my passkey on this ${deviceNoun()}`;
   const selected = saving ?? current;
 
@@ -899,6 +1002,7 @@ export function DevicesScreen() {
           {passkeyError}
         </p>
       ) : null}
+      <RequirePasskeySetting />
       <ApprovalWindowSetting />
       <h3>Invite another device</h3>
       <p>Create a one-time link valid for ten minutes. Open it on the phone or computer you want to add.</p>

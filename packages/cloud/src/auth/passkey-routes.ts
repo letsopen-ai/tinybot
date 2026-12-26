@@ -219,12 +219,13 @@ async function handleSignInVerify(request: Request, env: Env): Promise<Response>
 
 async function handleListPasskeys(env: Env, deviceId: string): Promise<Response> {
   const hub = getHub(env);
-  const [passkeys, devices, step, windowIds, notices] = await Promise.all([
+  const [passkeys, devices, step, windowIds, notices, requirePasskey] = await Promise.all([
     hub.listPasskeys(),
     hub.listDevices(),
     hub.passkeyStep(deviceId),
     hub.usableDelegationIds(deviceId),
     hub.listPasskeyNotices(deviceId),
+    hub.isPasskeyRequired(),
   ]);
   const device = devices.find((candidate) => candidate.id === deviceId);
   return jsonResponse({
@@ -233,6 +234,7 @@ async function handleListPasskeys(env: Env, deviceId: string): Promise<Response>
     step,
     device: device ? { ...approvalDevice(device), windowIds } : null,
     notices,
+    requirePasskey,
   });
 }
 
@@ -242,6 +244,35 @@ function approvalDevice(device: DeviceRecord): ApiApprovalDevice {
     approvalWindowMinutes: device.approvalWindowMinutes,
     approvalWindow: device.approvalWindow,
   };
+}
+
+async function handleRequirePasskeyOptions(
+  _request: Request,
+  env: Env,
+  deviceId: string,
+  site: WebAuthnConfig,
+): Promise<Response> {
+  const begun = await getHub(env).beginRequirePasskeyOff({ deviceId, site });
+  return begun.ok ? jsonResponse({ options: begun.result }) : hubFailure(begun.code);
+}
+
+async function handleRequirePasskey(
+  request: Request,
+  env: Env,
+  deviceId: string,
+  site: WebAuthnConfig,
+): Promise<Response> {
+  const body = await readJsonBody(request);
+  if (!body || typeof body.enabled !== "boolean") {
+    return jsonError(400, "invalid_request");
+  }
+  const result = await getHub(env).setRequirePasskey({
+    deviceId,
+    enabled: body.enabled,
+    response: body.response,
+    site,
+  });
+  return result.ok ? jsonResponse(result.result) : hubFailure(result.code);
 }
 
 /** The passkey prompt or single-use window nonce for one access-widening change. */
@@ -292,7 +323,9 @@ function hubFailure(code: string): Response {
       ? 409
       : code === "passkey_unavailable"
         ? 503
-        : code.includes("_proof_") || code === "approval_delegation_invalid"
+        : code.includes("_proof_") ||
+            code === "approval_delegation_invalid" ||
+            code === "passkey_step_required"
           ? 403
           : 400;
   return jsonError(status, code);
@@ -543,7 +576,7 @@ export async function handlePasskeyPublicRequest(
  *   turns anything else into a challenge for an existing passkey.
  * - `checked`: refused unless the body carries a fresh passkey check.
  */
-export type PasskeyRouteAccess = "read" | "begin" | "first" | "checked";
+export type PasskeyRouteAccess = "read" | "begin" | "first" | "checked" | "setting";
 
 interface PasskeyRoute {
   method: "GET" | "POST" | "DELETE";
@@ -599,6 +632,18 @@ export const PASSKEY_ROUTES: readonly PasskeyRoute[] = [
     path: "/api/auth/access-changes/options",
     access: "begin",
     handle: handleAccessChangeOptions,
+  },
+  {
+    method: "POST",
+    path: "/api/auth/require-passkey/options",
+    access: "begin",
+    handle: handleRequirePasskeyOptions,
+  },
+  {
+    method: "POST",
+    path: "/api/auth/require-passkey",
+    access: "setting",
+    handle: handleRequirePasskey,
   },
 ];
 

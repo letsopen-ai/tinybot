@@ -685,6 +685,8 @@ function passkeyCheckMessage(error: unknown, kept: string): string {
         return "That’s already undone.";
       case "no_passkey":
         return `This needs a passkey, and there isn’t one yet. Add one first. ${kept}`;
+      case "passkey_step_required":
+        return "Check your passkey on this device first.";
       case "approval_changed":
         return `This changed while you were looking. Check it and answer again. ${kept}`;
       case "passkey_unavailable":
@@ -1016,6 +1018,7 @@ export function createLiveStore(
     passkeys: undefined,
     passkeyStep: null,
     approvalDevice: null,
+    requirePasskey: true,
     passkeyAvailable: null,
     passkeyCheckFailed: false,
     invite: null,
@@ -1972,6 +1975,7 @@ export function createLiveStore(
         return;
       case "passkeys.changed":
         void loadPasskeys();
+        if (devicesLoaded) void loadDevices();
         return;
       case "machine.status":
       case "machines.changed":
@@ -2640,9 +2644,11 @@ export function createLiveStore(
     }
   }
 
+  let devicesLoaded = false;
   async function loadDevices(): Promise<boolean> {
     try {
       const result = await transport.getDevices();
+      devicesLoaded = true;
       setState((draft) => {
         draft.devices = result.devices.map(mapLiveDevice);
       });
@@ -2665,10 +2671,12 @@ export function createLiveStore(
       const result = await transport.listPasskeys();
       // A newer read is on its way, and this one may miss the latest change.
       if (requestId !== passkeyRequestCounter) return true;
-      matchApprovalKey(result.device ?? null, askedAt);
+      if (result.requirePasskey === false) dropApprovalKey();
+      else matchApprovalKey(result.device ?? null, askedAt);
       setState((draft) => {
         draft.passkeys = result.passkeys.map(mapLivePasskey);
         draft.approvalDevice = result.device ?? null;
+        draft.requirePasskey = result.requirePasskey ?? true;
         draft.passkeyNotices = result.notices ?? [];
         // Keep "Passkey added" on screen until the owner moves on.
         if (draft.passkeyStep !== "added" && draft.passkeyStep !== "checked") {
@@ -2738,6 +2746,7 @@ export function createLiveStore(
         transport,
         change,
         device: () => state.approvalDevice ?? null,
+        requirePasskey: () => state.requirePasskey !== false,
         reloadDevice: loadPasskeys,
         prompt: authenticateWithPasskey,
         send,
@@ -2753,6 +2762,9 @@ export function createLiveStore(
   function accessChangeErrorMessage(error: unknown, fallback: string): string {
     if (error instanceof LiveApiError && error.code === "no_passkey") {
       return "Add your passkey first to change this setting.";
+    }
+    if (error instanceof LiveApiError && error.code === "passkey_step_required") {
+      return "Check your passkey on this device first.";
     }
     if (error instanceof LiveApiError) {
       if (
@@ -4801,6 +4813,34 @@ export function createLiveStore(
       );
     },
 
+    async setRequirePasskey(enabled: boolean) {
+      try {
+        if (enabled) {
+          const result = await transport.setRequirePasskey(true);
+          setState((draft) => {
+            draft.requirePasskey = result.requirePasskey;
+          });
+          void loadPasskeys();
+          return { cancelled: false, failure: null };
+        }
+        const { options } = await transport.beginRequirePasskeyOff();
+        const response = await authenticateWithPasskey(options);
+        const result = await transport.setRequirePasskey(false, response);
+        dropApprovalKey();
+        setState((draft) => {
+          draft.requirePasskey = result.requirePasskey;
+        });
+        void loadPasskeys();
+        return { cancelled: false, failure: null };
+      } catch (error) {
+        if (isPasskeyCancellation(error)) {
+          return { cancelled: true, failure: null };
+        }
+        handleAuthError(error);
+        return { cancelled: false, failure: passkeyCheckMessage(error, "Nothing changed.") };
+      }
+    },
+
     removePasskey(passkeyId, knownUsedBy) {
       return removePasskey(passkeyId, knownUsedBy);
     },
@@ -5288,6 +5328,7 @@ export function createLiveStore(
           approval: shown,
           decision,
           device: () => state.approvalDevice ?? null,
+          requirePasskey: () => state.requirePasskey !== false,
           reloadDevice: loadPasskeys,
           prompt: authenticateWithPasskey,
         });

@@ -116,6 +116,8 @@ export interface AnswerApprovalInput {
   decision: ApiApprovalDecision;
   /** This device and its setting. Null asks for the passkey every time. */
   device(): ApiApprovalDevice | null;
+  /** Account-wide "Require passkey" setting. Defaults to true when omitted. */
+  requirePasskey?(): boolean;
   /** Reads the setting again after the Hub says it changed. */
   reloadDevice(): Promise<unknown>;
   prompt: PasskeyPrompt;
@@ -190,6 +192,7 @@ async function windowProof(
 async function proofFor(input: AnswerApprovalInput): Promise<ApiApprovalProof | undefined> {
   const { transport, approval, decision } = input;
   if (decision === "deny") return undefined;
+  if (input.requirePasskey && !input.requirePasskey()) return undefined;
   const argumentsDigest = await approvalArgumentsDigest(approval.arguments ?? {});
   const device = input.device();
   if (device && approvalWindowOf(device) !== 0) {
@@ -204,11 +207,13 @@ async function proofFor(input: AnswerApprovalInput): Promise<ApiApprovalProof | 
   return { type: "passkey", response: await input.prompt(options) };
 }
 
-/** Answers one approval. Allowing always carries a proof; denying never does. */
+/** Answers one approval. Allowing always carries a proof or digest; denying never does. */
 export async function answerApproval(input: AnswerApprovalInput): Promise<ApiApproval> {
   const { transport, approval, decision } = input;
+  const argumentsDigest =
+    decision === "deny" ? undefined : await approvalArgumentsDigest(approval.arguments ?? {});
   const send = (proof?: ApiApprovalProof) =>
-    transport.decideApproval(approval.botId, approval.id, decision, proof);
+    transport.decideApproval(approval.botId, approval.id, decision, proof, argumentsDigest);
   try {
     return (await send(await proofFor(input))).approval;
   } catch (error) {
@@ -218,7 +223,11 @@ export async function answerApproval(input: AnswerApprovalInput): Promise<ApiApp
     if (error.code === "approval_already_resolved") return (await send()).approval;
     // The window ended early: the passkey was removed, or the setting changed
     // in another tab. Ask once more with what holds now.
-    if (error.code === "approval_delegation_invalid" || error.code === "approval_window_invalid") {
+    if (
+      error.code === "approval_delegation_invalid" ||
+      error.code === "approval_window_invalid" ||
+      error.code === "approval_proof_required"
+    ) {
       dropApprovalKey();
       await input.reloadDevice();
       return (await send(await proofFor(input))).approval;
@@ -231,6 +240,8 @@ export interface RunAccessChangeInput<T> {
   transport: LiveTransport;
   change: Record<string, unknown>;
   device(): ApiApprovalDevice | null;
+  /** Account-wide "Require passkey" setting. Defaults to true when omitted. */
+  requirePasskey?(): boolean;
   reloadDevice(): Promise<unknown>;
   prompt: PasskeyPrompt;
   send(proof?: ApiAccessChangeProof): Promise<T>;
@@ -270,11 +281,17 @@ async function accessChangeProofFor<T>(
   input: RunAccessChangeInput<T>,
 ): Promise<ApiAccessChangeProof | undefined> {
   const { transport, change } = input;
+  if (input.requirePasskey && !input.requirePasskey()) return undefined;
   const device = input.device();
   if (device && approvalWindowOf(device) !== 0) {
-    // Wait until a window key is open (or already open), then ask the Hub for
-    // a single-use challenge bound to this exact change.
-    const key = await ensureWindowKey(input, device);
+    // If no key is open yet, check whether the Hub even wants a proof before
+    // opening a window (avoids prompting when the page is stale and Hub is OFF).
+    let key = usableKey(device);
+    if (!key) {
+      const check = await transport.beginAccessChange(change);
+      if (check.mode === "free") return undefined;
+      key = await ensureWindowKey(input, device);
+    }
     const begun = await transport.beginAccessChange(change, key.delegationId);
     if (begun.mode === "free") return undefined;
     if (begun.mode === "passkey") {
@@ -315,7 +332,12 @@ export async function runAccessChange<T>(input: RunAccessChangeInput<T>): Promis
     return await input.send(await accessChangeProofFor(input));
   } catch (error) {
     if (!(error instanceof LiveApiError)) throw error;
-    if (error.code === "approval_delegation_invalid" || error.code === "approval_window_invalid") {
+    if (
+      error.code === "approval_delegation_invalid" ||
+      error.code === "approval_window_invalid" ||
+      error.code === "approval_proof_required" ||
+      error.code === "passkey_proof_required"
+    ) {
       dropApprovalKey();
       await input.reloadDevice();
       return input.send(await accessChangeProofFor(input));

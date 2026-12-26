@@ -279,6 +279,7 @@ function statusForCode(code: string): number {
     code.startsWith("approval_proof_") ||
     code === "approval_delegation_invalid" ||
     code === "approval_window_invalid" ||
+    code === "passkey_step_required" ||
     code.startsWith("passkey_proof_")
   ) {
     return 403;
@@ -443,6 +444,7 @@ async function handleApprovalApi(
       botId,
       deviceId,
       decision,
+      argumentsDigest: body.argumentsDigest,
       proof: body.proof,
       site,
     });

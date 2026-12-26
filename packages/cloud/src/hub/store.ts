@@ -148,6 +148,7 @@ export type HubErrorCode =
   | "passkey_undo_changed"
   | "no_other_passkey"
   | "no_passkey"
+  | "passkey_step_required"
   | "passkey_unavailable"
   | "invalid_webauthn_challenge"
   | "invalid_usage_record"
@@ -170,7 +171,11 @@ export class HubError extends Error {
 export const RESERVED_SETTING_PREFIX = "__";
 
 export function isReservedSettingKey(key: string): boolean {
-  return key === RUN_TOKEN_SETTING_KEY || key.startsWith(RESERVED_SETTING_PREFIX);
+  return (
+    key === RUN_TOKEN_SETTING_KEY ||
+    key === REQUIRE_PASSKEY_SETTING_KEY ||
+    key.startsWith(RESERVED_SETTING_PREFIX)
+  );
 }
 
 export const MACHINE_NAME_PATTERN = /^[a-z][a-z0-9-]{0,15}$/;
@@ -202,6 +207,8 @@ const MAX_PASSKEY_EVENTS_READ = 2000;
 export const MAX_ROUTINES_PER_BOT = 50;
 /** The owner can keep push subscriptions on a small number of devices. */
 export const MAX_PUSH_SUBSCRIPTIONS = 10;
+/** Account-wide hub_settings key for requiring passkeys on approvals and access changes. */
+export const REQUIRE_PASSKEY_SETTING_KEY = "require_passkey";
 /** One device may re-register its browser subscription a few times. */
 export const MAX_PUSH_SUBSCRIPTIONS_PER_DEVICE = 5;
 export const BUSY_RETRY_MS = 30_000;
@@ -497,6 +504,7 @@ export type PasskeyChallengePurpose =
   | "approval"
   | "approval-delegation"
   | "passkey-change"
+  | "passkey-setting"
   | "access-change"
   | "access-change-nonce";
 
@@ -527,7 +535,8 @@ export interface ApprovalDelegationRecord {
  */
 export type VerifiedApprovalProof =
   | { type: "passkey"; assertion: VerifiedAssertion; argumentsJson: string | null }
-  | { type: "delegation"; delegation: ApprovalDelegationRecord; argumentsJson: string | null };
+  | { type: "delegation"; delegation: ApprovalDelegationRecord; argumentsJson: string | null }
+  | { type: "not_required"; argumentsJson: string | null };
 
 /**
  * A proof whose cryptography already passed for one exact access-widening
@@ -546,6 +555,11 @@ export type VerifiedAccessProof =
       deviceId: string;
       changeDigest: string;
       delegation: ApprovalDelegationRecord;
+    }
+  | {
+      type: "not_required";
+      deviceId: string;
+      changeDigest: string;
     };
 
 export interface WebAuthnChallengeRecord {
@@ -678,7 +692,7 @@ export interface ApprovalRecord {
   /** The device that answered, and how an allow was proven. */
   decisionDeviceId: string | null;
   decisionDeviceLabel: string | null;
-  proofType: "passkey" | "delegation" | null;
+  proofType: "passkey" | "delegation" | "not_required" | null;
   proofCredentialId: string | null;
   /** Set when an upgrade, not a person, closed it. */
   closedReason: ApprovalClosedReason | null;
@@ -1536,7 +1550,11 @@ function rowToApproval(row: ApprovalRow): ApprovalRecord {
     decisionDeviceId: row.decision_device_id ?? null,
     decisionDeviceLabel: null,
     proofType:
-      row.proof_type === "passkey" || row.proof_type === "delegation" ? row.proof_type : null,
+      row.proof_type === "passkey" ||
+      row.proof_type === "delegation" ||
+      row.proof_type === "not_required"
+        ? row.proof_type
+        : null,
     proofCredentialId: row.proof_credential_id ?? null,
     closedReason:
       row.closed_reason === "before-passkeys" || row.closed_reason === "passkey-reset"
@@ -2843,6 +2861,7 @@ export class HubStore {
       this.sql.exec("DELETE FROM device_invites WHERE used_at IS NULL");
       this.sql.exec("DELETE FROM pairing_codes WHERE used_at IS NULL");
       this.sql.exec("DELETE FROM connector_oauth_states");
+      this.writeRequirePasskeySetting(true);
       // One that is exchanging its code right now finds a newer generation.
       this.sql.exec(
         "UPDATE connectors SET oauth_generation = oauth_generation + 1 WHERE oauth = 1",
@@ -3722,9 +3741,9 @@ export class HubStore {
       covers,
       count,
     });
-    const first = read("AND (recovery = 1 OR kind = 'upgrade') ORDER BY recovery DESC, seq DESC").map(
-      (event) => line(event),
-    );
+    const first = read(
+      "AND (recovery = 1 OR kind IN ('upgrade', 'require-passkey-off', 'require-passkey-on')) ORDER BY recovery DESC, seq DESC",
+    ).map((event) => line(event));
     // A passkey that its own device removed within a day of adding it is a
     // throwaway. A script can make any number of those, so they may fold.
     const kept = read(
@@ -3740,7 +3759,7 @@ export class HubStore {
       [
         ...kept,
         ...read(
-          "AND recovery = 0 AND kind <> 'upgrade' ORDER BY seq DESC LIMIT ?",
+          "AND recovery = 0 AND kind NOT IN ('upgrade', 'require-passkey-off', 'require-passkey-on') ORDER BY seq DESC LIMIT ?",
           MAX_PASSKEY_EVENTS_READ,
         ),
       ].map((event) => [event.id, event]),
@@ -3950,7 +3969,12 @@ export class HubStore {
    */
   passkeyUndoState(event: PasskeyEventRecord, viewerId: string | null = null): ApiPasskeyUndo {
     const now = this.now();
-    if (event.kind === "invite-signin" || event.kind === "upgrade") return "none";
+    if (
+      event.kind === "invite-signin" ||
+      event.kind === "upgrade" ||
+      event.kind === "require-passkey-off" ||
+      event.kind === "require-passkey-on"
+    ) return "none";
     if (event.undoneAt !== null) return "done";
     const passkey = event.passkeyId === null ? null : this.getPasskey(event.passkeyId);
     const reach = this.undoReach(event);
@@ -4018,7 +4042,12 @@ export class HubStore {
       removed: [],
       signedOut: [],
     };
-    if (event.kind === "invite-signin" || event.kind === "upgrade") {
+    if (
+      event.kind === "invite-signin" ||
+      event.kind === "upgrade" ||
+      event.kind === "require-passkey-off" ||
+      event.kind === "require-passkey-on"
+    ) {
       throw new HubError("passkey_undo_done", "there is nothing to undo here");
     }
     if (event.undoneAt !== null) return result;
@@ -4117,6 +4146,18 @@ export class HubStore {
     const device = this.getDevice(deviceId);
     if (!device || device.revokedAt !== null) {
       throw new HubError("device_not_found", "this device is not signed in");
+    }
+    return device;
+  }
+
+  /**
+   * Used when Require passkey is OFF: a device signed in by setup or invite link
+   * must still finish its passkey step before approving or widening access.
+   */
+  private requireDeviceWithFinishedPasskeyStep(deviceId: string): DeviceRecord {
+    const device = this.requireActiveDevice(deviceId);
+    if (this.passkeyStepFor(deviceId) !== null) {
+      throw new HubError("passkey_step_required", "Check your passkey on this device first.");
     }
     return device;
   }
@@ -4250,6 +4291,78 @@ export class HubStore {
         return null;
       }
       return JSON.parse(row.subject_json) as Record<string, unknown>;
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Account-wide "Require passkey" switch
+  // -------------------------------------------------------------------------
+
+  private writeRequirePasskeySetting(enabled: boolean): void {
+    this.sql.exec(
+      `INSERT INTO hub_settings (key, value_json, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         value_json = excluded.value_json,
+         updated_at = excluded.updated_at`,
+      REQUIRE_PASSKEY_SETTING_KEY,
+      JSON.stringify(enabled),
+      this.now(),
+    );
+  }
+
+  /**
+   * The single shared answer to "is a passkey proof required for approvals and
+   * access-widening changes?". Missing value defaults to ON (true).
+   */
+  isPasskeyRequired(): boolean {
+    const row = this.sql
+      .exec<{ value_json: string }>(
+        "SELECT value_json FROM hub_settings WHERE key = ?",
+        REQUIRE_PASSKEY_SETTING_KEY,
+      )
+      .toArray()[0];
+    if (!row) return true;
+    try {
+      return JSON.parse(row.value_json) !== false;
+    } catch {
+      return true;
+    }
+  }
+
+  /**
+   * Changes the account-wide "Require passkey" setting inside one transaction.
+   * Turning ON is free for any signed-in device (refused if no passkey exists).
+   * Turning OFF always needs a fresh WebAuthn assertion and ends open windows.
+   */
+  setRequirePasskey(
+    enabled: boolean,
+    deviceId: string,
+    assertion?: VerifiedAssertion,
+  ): void {
+    const now = this.now();
+    this.tx(() => {
+      const device = this.requireActiveDevice(deviceId);
+      if (enabled) {
+        if (this.countPasskeys() === 0) {
+          throw new HubError("no_passkey", "add a passkey first");
+        }
+        const wasRequired = this.isPasskeyRequired();
+        this.writeRequirePasskeySetting(true);
+        if (!wasRequired) {
+          this.recordPasskeyEvent("require-passkey-on", device, null);
+        }
+        return;
+      }
+      if (!assertion) {
+        throw new HubError("passkey_proof_required", "turning this off needs your passkey");
+      }
+      this.claimAssertion(deviceId, assertion, now);
+      const wasRequired = this.isPasskeyRequired();
+      this.writeRequirePasskeySetting(false);
+      this.sql.exec("DELETE FROM approval_delegations");
+      if (wasRequired) {
+        this.recordPasskeyEvent("require-passkey-off", device, null);
+      }
     });
   }
 
@@ -6463,7 +6576,9 @@ export class HubStore {
           proof
             ? proof.type === "passkey"
               ? proof.assertion.credentialId
-              : proof.delegation.credentialId
+              : proof.type === "delegation"
+                ? proof.delegation.credentialId
+                : null
             : null,
           decision === "deny" ? "denied" : null,
           id,
@@ -6493,7 +6608,9 @@ export class HubStore {
         proof
           ? proof.type === "passkey"
             ? proof.assertion.credentialId
-            : proof.delegation.credentialId
+            : proof.type === "delegation"
+              ? proof.delegation.credentialId
+              : null
           : null,
         id,
       );
@@ -6519,7 +6636,14 @@ export class HubStore {
     proof: VerifiedApprovalProof | undefined,
     at: number,
   ): void {
-    if (!proof) {
+    if (!this.isPasskeyRequired()) {
+      this.requireDeviceWithFinishedPasskeyStep(deviceId);
+      if (!proof || proof.argumentsJson !== current.argumentsJson) {
+        throw new HubError("approval_changed", "the action changed after you looked at it");
+      }
+      return;
+    }
+    if (!proof || proof.type === "not_required") {
       throw new HubError("approval_proof_required", "allowing an action needs a passkey proof");
     }
     // The digest was checked against this exact text before the transaction.
@@ -6545,10 +6669,17 @@ export class HubStore {
     expectedChangeDigest: string,
     at?: number,
   ): void {
+    if (!this.isPasskeyRequired()) {
+      if (!proof?.deviceId) {
+        throw new HubError("device_not_found", "sign in to make this change");
+      }
+      this.requireDeviceWithFinishedPasskeyStep(proof.deviceId);
+      return;
+    }
     if (this.countPasskeys() === 0) {
       throw new HubError("no_passkey", "add a passkey first");
     }
-    if (!proof) {
+    if (!proof || proof.type === "not_required") {
       throw new HubError("passkey_proof_required", "this change needs your passkey");
     }
     if (proof.changeDigest !== expectedChangeDigest) {

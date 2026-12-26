@@ -257,6 +257,7 @@ export class PasskeyProofService {
     botId: string;
     deviceId: string;
     decision: ApiApprovalDecision;
+    argumentsDigest?: unknown;
     proof?: unknown;
     site: WebAuthnConfig | null;
   }): Promise<ApprovalRecord> {
@@ -272,6 +273,17 @@ export class PasskeyProofService {
     // An expired approval is recorded as expired whatever the proof says.
     if (decision === "deny" || expired) {
       return this.store.decideApproval(approval.id, { decision, deviceId });
+    }
+    if (!this.store.isPasskeyRequired()) {
+      const digest = await storedArgumentsDigest(approval.argumentsJson);
+      if (typeof input.argumentsDigest !== "string" || input.argumentsDigest !== digest) {
+        throw new HubError("approval_changed", "the action changed after you looked at it");
+      }
+      return this.store.decideApproval(approval.id, {
+        decision,
+        deviceId,
+        proof: { type: "not_required", argumentsJson: approval.argumentsJson },
+      });
     }
     const proof = await this.#verifyProof(approval, decision, deviceId, input.proof, input.site);
     return this.store.decideApproval(approval.id, { decision, deviceId, proof });
@@ -500,6 +512,59 @@ export class PasskeyProofService {
     );
   }
 
+  // ---- Account-wide "Require passkey" switch ------------------------------
+
+  /** Issues a single-use challenge dedicated solely to turning Require passkey OFF. */
+  async beginRequirePasskeyOff(input: {
+    deviceId: string;
+    site: WebAuthnConfig;
+  }): Promise<RequestOptions> {
+    if (this.store.countPasskeys() === 0) {
+      throw new HubError("no_passkey", "add a passkey first");
+    }
+    return this.#challenge(
+      "passkey-setting",
+      input.deviceId,
+      { setting: "require-passkey", newValue: false },
+      input.site,
+    );
+  }
+
+  /**
+   * Turning ON is free from any signed-in device (refused if no passkey exists).
+   * Turning OFF always requires a fresh `passkey-setting` WebAuthn assertion,
+   * never a window/delegation key or a proof issued for another purpose.
+   */
+  async setRequirePasskey(input: {
+    deviceId: string;
+    enabled: boolean;
+    response?: unknown;
+    site: WebAuthnConfig | null;
+  }): Promise<{ requirePasskey: boolean }> {
+    if (input.enabled) {
+      this.store.setRequirePasskey(true, input.deviceId);
+      return { requirePasskey: true };
+    }
+    if (!input.response || !input.site) {
+      throw new HubError("passkey_proof_required", "turning this off needs your passkey");
+    }
+    const answer = await this.#answer(
+      "passkey-setting",
+      input.deviceId,
+      input.response,
+      input.site,
+    );
+    if (
+      !answer ||
+      answer.subject.setting !== "require-passkey" ||
+      answer.subject.newValue !== false
+    ) {
+      throw new HubError("passkey_proof_invalid", "that passkey answer does not fit this change");
+    }
+    this.store.setRequirePasskey(false, input.deviceId, answer.assertion);
+    return { requirePasskey: false };
+  }
+
   // ---- Access-widening setting changes ------------------------------------
 
   /**
@@ -514,9 +579,13 @@ export class PasskeyProofService {
     delegationId?: string;
     site: WebAuthnConfig;
   }): Promise<
+    | { mode: "free" }
     | { mode: "passkey"; options: RequestOptions }
     | { mode: "delegation"; challenge: string; changeDigest: string }
   > {
+    if (!this.store.isPasskeyRequired()) {
+      return { mode: "free" };
+    }
     if (this.store.countPasskeys() === 0) {
       throw new HubError("no_passkey", "add a passkey first");
     }
@@ -555,6 +624,13 @@ export class PasskeyProofService {
     proof: unknown;
     site: WebAuthnConfig | null;
   }): Promise<VerifiedAccessProof> {
+    if (!this.store.isPasskeyRequired()) {
+      return {
+        type: "not_required",
+        deviceId: input.deviceId,
+        changeDigest: input.changeDigest,
+      };
+    }
     if (this.store.countPasskeys() === 0) {
       throw new HubError("no_passkey", "add a passkey first");
     }

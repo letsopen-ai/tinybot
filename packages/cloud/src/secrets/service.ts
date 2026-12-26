@@ -126,6 +126,7 @@ function statusForAccessError(code: string): number {
   if (code === "passkey_unavailable") return 503;
   if (
     code.startsWith("passkey_proof_") ||
+    code === "passkey_step_required" ||
     code === "approval_delegation_invalid" ||
     code === "approval_window_invalid"
   ) {

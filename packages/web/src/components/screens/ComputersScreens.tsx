@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
+import { usePasskeyPromptOpen } from "@/lib/passkey-prompt";
 import {
   accessHint,
   accessSummary,
@@ -507,6 +508,7 @@ export function ManageAccessScreen({ machineId }: { machineId: string }) {
 export function PairScreen() {
   const state = useAppState();
   const store = useAppStore();
+  const promptOpen = usePasskeyPromptOpen();
   const pairing = state.pairing;
   const live = state.mode === "live";
   const [currentTime, setCurrentTime] = useState(() => Date.now());
@@ -609,7 +611,9 @@ export function PairScreen() {
               isDisabled={busy}
             >
               {busy
-                ? "Waiting for your passkey…"
+                ? promptOpen
+                  ? "Waiting for your passkey…"
+                  : "Creating code…"
                 : expired
                   ? "Get a new code"
                   : "Show pairing code"}

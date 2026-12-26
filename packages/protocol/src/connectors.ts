@@ -114,7 +114,7 @@ export interface ApiApprovalDecider {
   deviceId: string;
   label: string;
   /** How an allow was proven. Null for a deny, which needs no proof. */
-  proof: "passkey" | "delegation" | null;
+  proof: "passkey" | "delegation" | "not_required" | null;
 }
 
 export interface ApiApprovalDecisionRequest {

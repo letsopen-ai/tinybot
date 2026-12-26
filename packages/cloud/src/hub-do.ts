@@ -1643,6 +1643,26 @@ export class HubDO extends DurableObject<Env> {
     });
   }
 
+  async isPasskeyRequired(): Promise<boolean> {
+    return this.store.isPasskeyRequired();
+  }
+
+  async beginRequirePasskeyOff(
+    input: Parameters<PasskeyProofService["beginRequirePasskeyOff"]>[0],
+  ) {
+    return this.outcome(() => this.proofs.beginRequirePasskeyOff(input));
+  }
+
+  async setRequirePasskey(
+    input: Parameters<PasskeyProofService["setRequirePasskey"]>[0],
+  ) {
+    const result = await this.outcome(() => this.proofs.setRequirePasskey(input));
+    if (result.ok) {
+      this.announcePasskeyEvents();
+    }
+    return result;
+  }
+
   async beginApprovalDelegation(input: Parameters<PasskeyProofService["beginDelegation"]>[0]) {
     return this.outcome(() => this.proofs.beginDelegation(input));
   }
