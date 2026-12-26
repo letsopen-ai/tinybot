@@ -2,10 +2,11 @@ import { useEffect, useId, useState } from "react";
 import { Dialog, Modal, ModalOverlay, Radio, RadioGroup } from "react-aria-components";
 import { browserSupportsWebAuthn } from "@simplewebauthn/browser";
 import { Button } from "@/components/ui/button";
-import type {
-  ApiChatGptDeviceLogin,
-  ApiCodexModelCatalog,
-  ApprovalWindowMinutes,
+import {
+  APPROVAL_WINDOW_SESSION,
+  type ApiChatGptDeviceLogin,
+  type ApiCodexModelCatalog,
+  type ApprovalWindowChoice,
 } from "@tinybots/protocol";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import {
@@ -441,27 +442,33 @@ function LastPasskeyNote({ count }: { count: number }) {
   );
 }
 
-const APPROVAL_WINDOW_LABELS: ReadonlyArray<[ApprovalWindowMinutes, string]> = [
+const APPROVAL_WINDOW_LABELS: ReadonlyArray<[ApprovalWindowChoice, string]> = [
   [0, "Every time"],
   [5, "Once every 5 minutes"],
   [15, "Once every 15 minutes"],
+  [APPROVAL_WINDOW_SESSION, "Until restart or sign-out"],
 ];
+
+function parseApprovalWindowChoice(value: string): ApprovalWindowChoice {
+  return value === APPROVAL_WINDOW_SESSION ? APPROVAL_WINDOW_SESSION : (Number(value) as ApprovalWindowChoice);
+}
 
 /** How often approving asks for the passkey, for this device only. */
 function ApprovalWindowSetting() {
   const state = useAppState();
   const store = useAppStore();
-  const [saving, setSaving] = useState<ApprovalWindowMinutes | null>(null);
+  const [saving, setSaving] = useState<ApprovalWindowChoice | null>(null);
   const [error, setError] = useState("");
-  const current = state.approvalDevice?.approvalWindowMinutes;
+  const current = state.approvalDevice?.approvalWindow ?? state.approvalDevice?.approvalWindowMinutes;
   if (current === undefined || (state.passkeys?.length ?? 0) === 0) return null;
   const title = `Ask for my passkey on this ${deviceNoun()}`;
+  const selected = saving ?? current;
 
-  async function choose(minutes: ApprovalWindowMinutes): Promise<void> {
-    if (saving !== null || minutes === current) return;
-    setSaving(minutes);
+  async function choose(choice: ApprovalWindowChoice): Promise<void> {
+    if (saving !== null || choice === current) return;
+    setSaving(choice);
     setError("");
-    const failure = await store.setApprovalWindow(minutes);
+    const failure = await store.setApprovalWindow(choice);
     setSaving(null);
     if (failure) setError(failure);
   }
@@ -472,17 +479,20 @@ function ApprovalWindowSetting() {
       <RadioGroup
         className="radioRows"
         aria-label={title}
-        value={String(saving ?? current)}
+        value={String(selected)}
         isDisabled={saving !== null}
-        onChange={(value) => void choose(Number(value) as ApprovalWindowMinutes)}
+        onChange={(value) => void choose(parseApprovalWindowChoice(value))}
       >
-        {APPROVAL_WINDOW_LABELS.map(([minutes, label]) => (
-          <Radio key={minutes} value={String(minutes)} className="radioRow">
+        {APPROVAL_WINDOW_LABELS.map(([choice, label]) => (
+          <Radio key={String(choice)} value={String(choice)} className="radioRow">
             <span className="radioDot" aria-hidden="true" />
             <b>{label}</b>
           </Radio>
         ))}
       </RadioGroup>
+      {selected === APPROVAL_WINDOW_SESSION ? (
+        <p>Anyone using this unlocked device can approve.</p>
+      ) : null}
       <p>
         {saving !== null
           ? "Waiting for your passkey…"
@@ -768,7 +778,10 @@ export function DevicesScreen() {
         .filter((device) => device.revokedAt === null)
         .map((device) => (
           <div className="item" key={device.id}>
-            <small>{device.current ? "This device" : "Device"}</small>
+            <small>
+              {device.current ? "This device" : "Device"}
+              {device.trusted ? " · Trusted" : ""}
+            </small>
             <b>{device.label}</b>
             {!device.current ? (
               <div className="links">

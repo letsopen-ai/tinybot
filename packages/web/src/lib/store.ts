@@ -14,7 +14,7 @@ import {
   type ApiFormSubmitRequest,
   type ApiPasskeyNotice,
   type SecretConsumerKind,
-  type ApprovalWindowMinutes,
+  type ApprovalWindowChoice,
 } from "@tinybots/protocol";
 import type { FormSubmitResult } from "@/components/reply-ui/context";
 import {
@@ -222,7 +222,7 @@ export interface AppActions {
   checkPasskey(): Promise<string | null>;
   /** Leaves the full-screen passkey step. The Hub still guards approvals. */
   closePasskeyStep(): void;
-  setApprovalWindow(minutes: ApprovalWindowMinutes): Promise<string | null>;
+  setApprovalWindow(choice: ApprovalWindowChoice): Promise<string | null>;
   removePasskey(passkeyId: string, knownUsedBy?: string[]): Promise<PasskeyRemovalResult>;
   /** Reverses a passkey change, with a check by another passkey. */
   undoPasskeyNotice(notice: ApiPasskeyNotice): Promise<string | null>;
