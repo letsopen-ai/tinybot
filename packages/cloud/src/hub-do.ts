@@ -25,6 +25,19 @@ import {
   type RevokedFrame,
   type ToolDescriptor,
 } from "@tinybots/protocol";
+import {
+  extractCreatedDir,
+  inspectCommandForRecursiveDelete,
+} from "./ask-first/command-net";
+import {
+  formatStepRefusalMessage,
+  inspectScreenCall,
+  isChangingScreenTool,
+  isLookTool,
+  parseScreenLook,
+  type MatchedScreenElement,
+  type ParsedScreenLook,
+} from "./ask-first/screen-net";
 import { countToolSets, type MachineCapabilities, type RpcStoredToolSet } from "./hub/capabilities";
 import { generateChallengeNonce, verifyEd25519Challenge } from "./machines/crypto";
 import {
@@ -248,6 +261,8 @@ interface PendingCall {
   deadlineAt?: number;
   timer?: ReturnType<typeof setTimeout>;
   screenReadonly?: boolean;
+  runId?: string;
+  createdDir?: string;
 }
 
 interface AuthenticatedSocket {
@@ -1313,11 +1328,27 @@ export class HubDO extends DurableObject<Env> {
     return result;
   }
 
-  async releaseScreenForRun(input: ScreenLeaseRun & { ended?: boolean }): Promise<void> {
+  async releaseScreenForRun(
+    input: ScreenLeaseRun & { ended?: boolean; reason?: "finished" | "stopped" | "expired" },
+  ): Promise<void> {
+    if (input.ended) {
+      this.store.endStepGrantsForRun(input.runId, input.reason ?? "finished");
+    }
     const changed = this.screenLeases.releaseForRun(input);
     this.broadcastScreenLeaseChanges(changed);
     this.scheduleScreenWakeups();
     await this.refreshAlarm().catch(() => undefined);
+  }
+
+  async activateStepGrant(approvalId: string): Promise<ApprovalRecord | null> {
+    return this.store.activateStepGrant(approvalId);
+  }
+
+  async endStepGrantsForRun(
+    runId: string,
+    reason: "finished" | "stopped" | "expired" = "finished",
+  ): Promise<void> {
+    this.store.endStepGrantsForRun(runId, reason);
   }
 
   async releaseScreenHeldForRun(input: ScreenLeaseRun): Promise<void> {
@@ -3478,6 +3509,140 @@ export class HubDO extends DurableObject<Env> {
       screenInflight = true;
     }
 
+    const effectiveRunId = input.runId ?? screenLease?.runId ?? null;
+    const effectiveSessionId = input.sessionId ?? screenLease?.sessionId ?? null;
+
+    // Ask-first safety net:
+    // 1. Recursive delete check on parsed `run_exec` argument lists.
+    if (tool === "run_exec") {
+      const cmd = typeof args.cmd === "string" ? args.cmd : "";
+      const cmdArgs = Array.isArray(args.args)
+        ? args.args.filter((entry): entry is string => typeof entry === "string")
+        : [];
+      const cwd = typeof args.cwd === "string" ? args.cwd : null;
+      const runCreatedDirs = effectiveRunId
+        ? this.store.listRunCreatedDirs(effectiveRunId, machineId)
+        : [];
+      const deleteCheck = inspectCommandForRecursiveDelete(
+        { cmd, args: cmdArgs, cwd },
+        { runCreatedDirs },
+      );
+      if (deleteCheck.needsDeleteGrant) {
+        const targetLabel = deleteCheck.target ?? "rm -r";
+        const granted = this.store.consumeStepGrant({
+          botId,
+          sessionId: effectiveSessionId,
+          runId: effectiveRunId,
+          machineId,
+          kinds: ["delete"],
+          callId,
+        });
+        if (!granted) {
+          if (screenInflight) this.completeScreenInflight(callId, false);
+          const refusalCount = effectiveRunId
+            ? this.store.recordStepRefusal(effectiveRunId, machineId, `cmd:${targetLabel.toLowerCase()}`)
+            : 1;
+          return {
+            ok: false,
+            machineId,
+            callId,
+            code: "step_approval_required",
+            error: formatStepRefusalMessage({
+              label: targetLabel,
+              kinds: ["delete"],
+              machineName: machine.name,
+              refusalCount,
+            }),
+          };
+        }
+        if (effectiveRunId) {
+          this.store.clearStepRefusal(effectiveRunId, machineId, `cmd:${targetLabel.toLowerCase()}`);
+        }
+      }
+    }
+
+    // 2. Changing screen calls checked against the last parsed look.
+    if (isChangingScreenTool(tool) && !screenReadonly) {
+      let parsedLook: ParsedScreenLook | null = null;
+      if (effectiveRunId) {
+        const storedLook = this.store.getScreenLook(machineId, effectiveRunId);
+        if (storedLook) {
+          let matched: MatchedScreenElement[] = [];
+          try {
+            const parsed = JSON.parse(storedLook.matchedJson) as unknown;
+            if (Array.isArray(parsed)) matched = parsed as MatchedScreenElement[];
+          } catch {
+            matched = [];
+          }
+          parsedLook = {
+            snapshotId: storedLook.snapshotId,
+            windowId: storedLook.windowId,
+            pid: storedLook.pid,
+            appName: storedLook.appName,
+            windowTitle: storedLook.windowTitle,
+            sourceTool: storedLook.sourceTool,
+            matched,
+            truncated: storedLook.truncated,
+          };
+        }
+      }
+      const inspection = inspectScreenCall(tool, args, parsedLook);
+      if (inspection.action === "batch_multiple") {
+        if (screenInflight) this.completeScreenInflight(callId, false);
+        const refusalCount = effectiveRunId
+          ? this.store.recordStepRefusal(effectiveRunId, machineId, inspection.targetKey)
+          : 1;
+        return {
+          ok: false,
+          machineId,
+          callId,
+          code: "step_approval_required",
+          error: formatStepRefusalMessage({
+            label: inspection.labels.join(", "),
+            kinds: inspection.kinds,
+            machineName: machine.name,
+            refusalCount,
+            splitBatch: true,
+          }),
+        };
+      }
+      if (inspection.action === "match") {
+        const granted = this.store.consumeStepGrant({
+          botId,
+          sessionId: effectiveSessionId,
+          runId: effectiveRunId,
+          machineId,
+          kinds: inspection.kinds,
+          callId,
+        });
+        if (!granted) {
+          if (screenInflight) this.completeScreenInflight(callId, false);
+          const refusalCount = effectiveRunId
+            ? this.store.recordStepRefusal(effectiveRunId, machineId, inspection.targetKey)
+            : 1;
+          return {
+            ok: false,
+            machineId,
+            callId,
+            code: "step_approval_required",
+            error: formatStepRefusalMessage({
+              label: inspection.label,
+              kinds: inspection.kinds,
+              machineName: machine.name,
+              refusalCount,
+            }),
+          };
+        }
+        if (effectiveRunId) {
+          this.store.clearStepRefusal(effectiveRunId, machineId, inspection.targetKey);
+        }
+      } else if (inspection.action === "unknown" && effectiveRunId) {
+        this.store.noteUnknownScreenCallForActiveGrants(effectiveRunId, machineId);
+      }
+    }
+
+    const createdDir = effectiveRunId ? extractCreatedDir(tool, args) : null;
+
     const bot = this.store.getBot(botId);
     const botName = bot?.name;
     const botAvatar =
@@ -3543,6 +3708,8 @@ export class HubDO extends DurableObject<Env> {
       async: asyncJob,
       deadlineAt: deadlineAt ?? undefined,
       screenReadonly: screenInflight ? screenReadonly : undefined,
+      runId: effectiveRunId ?? undefined,
+      createdDir: createdDir ?? undefined,
       resolve: resolveCall,
     };
     this.pendingCalls.set(callId, pending);
@@ -4325,6 +4492,32 @@ export class HubDO extends DurableObject<Env> {
         }
         // The bot may have restarted or stopped waiting before this arrived.
         this.completeScreenInflight(frame.id, readonlyOk);
+        // Save minimal look data (matched button/menu rows only) and run-created
+        // directories while the run is active.
+        if (pendingForResult?.runId && frame.status === "ok" && !mcpHasError) {
+          if (isLookTool(row.tool_name) && mcpObj?.result !== undefined) {
+            const parsedLook = parseScreenLook(row.tool_name, mcpObj.result);
+            this.store.saveScreenLook({
+              machineId: boundMachineId,
+              runId: pendingForResult.runId,
+              snapshotId: parsedLook.snapshotId,
+              windowId: parsedLook.windowId,
+              pid: parsedLook.pid,
+              appName: parsedLook.appName,
+              windowTitle: parsedLook.windowTitle,
+              sourceTool: parsedLook.sourceTool,
+              matchedJson: JSON.stringify(parsedLook.matched),
+              truncated: parsedLook.truncated,
+            });
+          }
+          if (pendingForResult.createdDir) {
+            this.store.recordRunCreatedDir(
+              pendingForResult.runId,
+              boundMachineId,
+              pendingForResult.createdDir,
+            );
+          }
+        }
         settle();
         const pending = this.pendingCalls.get(frame.id);
         if (pending) {

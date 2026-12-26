@@ -754,6 +754,120 @@ export class BotDO extends DurableObject<Env> {
         sessionId: string;
       }) => this.#proposeSoulFromTool(input),
       requestSecret: (input: SecretToolInput) => this.#requestSecretFromTool(input),
+      stepApprovals: {
+        resolveStepMachine: async (
+          _run: ToolRun,
+          machineHint?: string,
+        ): Promise<{ ok: true; id: string; name: string } | { ok: false; error: string }> => {
+          const machines = await this.#hub().listMachinesForBot(this.botId);
+          const active = machines.filter((m) => m.state === "active");
+          if (active.length === 0) {
+            return { ok: false, error: "No computer is available for this bot." };
+          }
+          if (machineHint && machineHint.trim()) {
+            const needle = machineHint.trim().toLowerCase();
+            const found = active.find(
+              (m) => m.id.toLowerCase() === needle || m.name.toLowerCase() === needle,
+            );
+            if (!found) {
+              return {
+                ok: false,
+                error: `Computer "${machineHint}" is not available. Choose one of: ${active.map((m) => m.name).join(", ")}.`,
+              };
+            }
+            return { ok: true, id: found.id, name: found.name };
+          }
+          const bot = await this.#hub().getBot(this.botId).catch(() => null);
+          if (bot?.pinnedMachineId) {
+            const pinned = active.find((m) => m.id === bot.pinnedMachineId);
+            if (pinned) return { ok: true, id: pinned.id, name: pinned.name };
+          }
+          if (active.length === 1) {
+            return { ok: true, id: active[0]!.id, name: active[0]!.name };
+          }
+          return {
+            ok: false,
+            error: `Specify which computer this step is on. Available: ${active.map((m) => m.name).join(", ")}.`,
+          };
+        },
+        createStepApproval: (input: {
+          runId: string;
+          sessionId: string;
+          callId: string;
+          machineId: string;
+          machineName: string;
+          stepKind: "pay" | "send" | "delete" | "account";
+          question: string;
+          target: string;
+          argsSummary: string;
+          argumentsJson: string;
+          createdAt: number;
+          expiresAt: number;
+        }) =>
+          this.#hub().createApproval({
+            runId: input.runId,
+            botId: this.botId,
+            machineId: input.machineId,
+            toolName: "ask_owner_first",
+            argsSummary: input.argsSummary,
+            createdAt: input.createdAt,
+            expiresAt: input.expiresAt,
+            kind: "step",
+            stepKind: input.stepKind,
+            connectorName: input.machineName,
+            sessionId: input.sessionId,
+            callId: input.callId,
+            argumentsJson: input.argumentsJson,
+          }),
+        getApproval: (approvalId: string) => this.#hub().getApproval(approvalId),
+        expireApproval: (approvalId: string, resolvedAt: number) =>
+          this.#hub()
+            .resolveApproval(approvalId, { status: "expired", resolvedAt })
+            .catch(() => null),
+        cancelApproval: (approvalId: string, resolvedAt: number) =>
+          this.#hub()
+            .resolveApproval(approvalId, { status: "cancelled", resolvedAt })
+            .catch(() => null),
+        activateStepGrant: (approvalId: string) => this.#hub().activateStepGrant(approvalId),
+        rememberStepApproval: (input: {
+          approvalId: string;
+          taskId: number;
+          runId: string;
+          callId: string;
+        }) => {
+          this.ctx.storage.sql.exec(
+            `INSERT OR REPLACE INTO bot_step_approvals
+               (approval_id, task_id, run_id, call_id, created_at)
+             VALUES (?, ?, ?, ?, ?)`,
+            input.approvalId,
+            input.taskId as unknown as number,
+            input.runId,
+            input.callId,
+            this.#now(),
+          );
+          this.#syncRunClock(input.runId);
+          this.#emitWork(input.runId);
+        },
+        forgetStepApproval: (approvalId: string) => {
+          const row = this.ctx.storage.sql
+            .exec<{ run_id: string }>(
+              "SELECT run_id FROM bot_step_approvals WHERE approval_id = ?",
+              approvalId,
+            )
+            .toArray()[0];
+          this.ctx.storage.sql.exec(
+            "DELETE FROM bot_step_approvals WHERE approval_id = ?",
+            approvalId,
+          );
+          if (row) {
+            this.#syncRunClock(row.run_id);
+            this.#emitWork(row.run_id);
+          }
+        },
+        appendApprovalEvent: (kind: "requested" | "resolved", approval: ApiApproval) =>
+          this.#emitApprovalEvent(kind, approval),
+        approvalTtlMs: () => this.#approvalTtlMs(),
+      },
       registerRunImage: (input: RegisterRunImageInput) => this.#runImages.add(input),
       getRunImage: (runId: string, id: string) => this.#runImages.get(runId, id),
       registerRunArtifact: (input: RegisterRunArtifactInput) =>
@@ -891,7 +1005,8 @@ export class BotDO extends DurableObject<Env> {
       const reconcileRetry = await this.#connectors
         .reconcileParkedApprovals()
         .catch(() => true);
-      if (reconcileRetry) this.#scheduleApprovalReconcile();
+      const stepReconcileRetry = await this.#reconcileParkedStepApprovals().catch(() => true);
+      if (reconcileRetry || stepReconcileRetry) this.#scheduleApprovalReconcile();
       await this.#sweepUnrecordedUsage();
       const keepReservations = this.ctx.storage.sql
         .exec<{ id: string }>(
@@ -1084,6 +1199,15 @@ export class BotDO extends DurableObject<Env> {
         tool_name TEXT NOT NULL,
         PRIMARY KEY (run_id, call_id)
       );
+      CREATE TABLE IF NOT EXISTS bot_step_approvals (
+        approval_id TEXT PRIMARY KEY,
+        task_id INTEGER NOT NULL,
+        run_id TEXT NOT NULL,
+        call_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_bot_step_approvals_run
+        ON bot_step_approvals (run_id);
       CREATE TABLE IF NOT EXISTS bot_screen_waits (
         run_id               TEXT NOT NULL,
         machine_id           TEXT NOT NULL,
@@ -1486,7 +1610,8 @@ export class BotDO extends DurableObject<Env> {
         const retry = await this.#connectors
           .reconcileParkedApprovals()
           .catch(() => true);
-        if (retry) this.#scheduleApprovalReconcile(attempt + 1);
+        const stepRetry = await this.#reconcileParkedStepApprovals().catch(() => true);
+        if (retry || stepRetry) this.#scheduleApprovalReconcile(attempt + 1);
       })();
     }, delays[attempt]!);
   }
@@ -2334,6 +2459,7 @@ export class BotDO extends DurableObject<Env> {
       runId,
       callId,
     );
+    this.#syncRunClock(runId);
     this.#emitWork(runId);
   }
 
@@ -2824,11 +2950,91 @@ export class BotDO extends DurableObject<Env> {
   }
 
   #hasParkedApproval(runId: string): boolean {
+    const connector = this.ctx.storage.sql
+      .exec("SELECT 1 FROM connector_parked_approvals WHERE run_id = ? LIMIT 1", runId)
+      .toArray();
+    if (connector.length > 0) return true;
     return (
       this.ctx.storage.sql
-        .exec("SELECT 1 FROM connector_parked_approvals WHERE run_id = ? LIMIT 1", runId)
+        .exec("SELECT 1 FROM bot_step_approvals WHERE run_id = ? LIMIT 1", runId)
         .toArray().length > 0
     );
+  }
+
+  async #wakeStepApproval(approvalId: string, decision: ApiApprovalDecision): Promise<"signaled" | "missing" | "failed"> {
+    const row = this.ctx.storage.sql
+      .exec<{ task_id: number; run_id: string; call_id: string }>(
+        "SELECT task_id, run_id, call_id FROM bot_step_approvals WHERE approval_id = ?",
+        approvalId,
+      )
+      .toArray()[0];
+    if (!row) return "missing";
+    const run = this.#runRow(row.run_id);
+    if (!run || (run.status !== "running" && run.status !== "paused" && run.status !== "stopping")) {
+      this.ctx.storage.sql.exec("DELETE FROM bot_step_approvals WHERE approval_id = ?", approvalId);
+      this.#clearParkedTool(row.run_id, row.call_id);
+      return "missing";
+    }
+    try {
+      const result = await this.pi.signal(
+        row.task_id as never,
+        ApprovalSignal,
+        approvalId,
+        { decision },
+      );
+      return result === "delivered" || result === "duplicate" ? "signaled" : "missing";
+    } catch {
+      return "failed";
+    }
+  }
+
+  async #reconcileParkedStepApprovals(): Promise<boolean> {
+    const rows = this.ctx.storage.sql
+      .exec<{ approval_id: string; task_id: number; run_id: string; call_id: string }>(
+        "SELECT approval_id, task_id, run_id, call_id FROM bot_step_approvals",
+      )
+      .toArray();
+    if (rows.length === 0) return false;
+    const hub = this.#hub();
+    let retry = false;
+    const now = this.#now();
+    for (const row of rows) {
+      const run = this.#runRow(row.run_id);
+      if (!run || (run.status !== "running" && run.status !== "paused" && run.status !== "stopping")) {
+        this.ctx.storage.sql.exec("DELETE FROM bot_step_approvals WHERE approval_id = ?", row.approval_id);
+        this.#clearParkedTool(row.run_id, row.call_id);
+        continue;
+      }
+      const approval = await hub.getApproval(row.approval_id).catch(() => undefined);
+      if (approval === undefined) {
+        retry = true;
+        continue;
+      }
+      if (!approval) {
+        this.ctx.storage.sql.exec("DELETE FROM bot_step_approvals WHERE approval_id = ?", row.approval_id);
+        this.#clearParkedTool(row.run_id, row.call_id);
+        continue;
+      }
+      if (approval.status === "pending") {
+        if (approval.expiresAt !== null && approval.expiresAt <= now) {
+          const expired = await hub
+            .resolveApproval(row.approval_id, { status: "expired", resolvedAt: now })
+            .catch(() => undefined);
+          if (!expired) {
+            retry = true;
+            continue;
+          }
+          const outcome = await this.#wakeStepApproval(row.approval_id, "deny");
+          if (outcome === "failed") retry = true;
+        }
+        continue;
+      }
+      const decision: ApiApprovalDecision =
+        approval.decision === "allow_once" ? "allow_once" : "deny";
+      const outcome = await this.#wakeStepApproval(row.approval_id, decision);
+      if (outcome === "failed") retry = true;
+    }
+    return retry;
   }
 
   #setComputerBusy(callKey: string, busy: boolean): void {
@@ -6335,6 +6541,8 @@ export class BotDO extends DurableObject<Env> {
     this.#emitWork(run.id);
     await this.#broker.cancelRun(run.id).catch(() => undefined);
     await this.#connectors.cancelRun(run.id).catch(() => undefined);
+    await this.#hub().endStepGrantsForRun(run.id, "stopped").catch(() => undefined);
+    this.ctx.storage.sql.exec("DELETE FROM bot_step_approvals WHERE run_id = ?", run.id);
     await this.#broker.releaseScreenForRun(run.id, run.session_id, true).catch(() => undefined);
     await this.#broker.clearUsage(run.id).catch(() => undefined);
     const piSession = this.#piSession(run.session_id);
@@ -6682,6 +6890,18 @@ export class BotDO extends DurableObject<Env> {
     const approval = await hub.getApproval(approvalId).catch(() => null);
     if (!approval || approval.botId !== this.botId) return;
     if (approval.kind === "soul") {
+      this.#emitApprovalEvent("resolved", toApiApproval(approval));
+      return;
+    }
+    if (approval.kind === "step") {
+      if (approval.decision) {
+        const decision: ApiApprovalDecision =
+          approval.decision === "allow_once" ? "allow_once" : "deny";
+        const outcome = await this.#wakeStepApproval(approvalId, decision);
+        if (outcome === "failed") {
+          throw new Error("The approval was saved but the waiting step could not be woken.");
+        }
+      }
       this.#emitApprovalEvent("resolved", toApiApproval(approval));
       return;
     }

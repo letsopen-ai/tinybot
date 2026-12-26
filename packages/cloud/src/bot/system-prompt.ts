@@ -54,6 +54,12 @@ const IMAGE_GUIDE = [
   "Never say an image was sent or shown unless show_image succeeded. If an image id is no longer available, take a new screenshot instead of using an old id.",
 ].join(" ");
 
+const ASK_FIRST_GUIDE = [
+  "Ask before spending, sending or deleting: right before the last step of paying or booking, sending or posting to other people, deleting something that cannot be restored, or changing an account or its security, call ask_owner_first.",
+  "Even when the owner just told you in exact words to pay, send, delete or change an account, still ask first with one question covering all key facts (amount, recipient, item, computer and button/command).",
+  "Do not ask for reading, looking things up, drafting, saving, or working on your own files. After an allow, look at the screen again before acting. If the owner says no, do not try another way; say plainly what was not done.",
+].join(" ");
+
 /** Short usage notes that a signature alone does not say. */
 const SIGNATURE_HINTS: Partial<Record<ReplyComponentName, string>> = {
   Chart: "one value per label",
@@ -250,7 +256,7 @@ function buildPrompt(input: PromptParts, volatile: {
   if (volatile?.routineLine) {
     lines.push(volatile.routineLine, "");
   }
-  lines.push(IMAGE_GUIDE, "", REPLY_GUIDE);
+  lines.push(ASK_FIRST_GUIDE, "", IMAGE_GUIDE, "", REPLY_GUIDE);
   return lines.join("\n");
 }
 

@@ -2535,6 +2535,8 @@ export class MachineBroker {
         arguments: wireArgs,
         deadlineMs,
         kind: spec.kind,
+        runId,
+        sessionId: prepared.sessionId,
       });
       await this.#deps.afterAsyncDispatch?.();
       if (!dispatched.ok) {
@@ -2872,6 +2874,8 @@ export class MachineBroker {
         arguments: input.arguments,
         deadlineMs,
         kind: input.spec.kind,
+        runId: input.prepared.runId,
+        sessionId: input.prepared.sessionId,
         ...(input.screenLease ? { screenLease: input.screenLease } : {}),
       });
       callPromise.then(
@@ -3021,6 +3025,11 @@ export class MachineBroker {
           return fail(
             result.error ||
               `Another run used the screen on '${target.name}' since you last had it. Take a fresh look with a read-only screen call first; nothing was sent.`,
+          );
+        case "step_approval_required":
+          return fail(
+            result.error ||
+              `Nothing ran on '${target.name}'. This step needs the owner's okay first. Call ask_owner_first with the facts.`,
           );
         case "timeout":
           return fail(
