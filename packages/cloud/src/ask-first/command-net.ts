@@ -897,35 +897,83 @@ function stripShellPrefixes(raw: string): string {
   return s;
 }
 
+const MAX_POSSIBLE_CWDS = 8;
+const MAX_SHELL_DEPTH = 8;
+const MAX_SHELL_WORK = 256;
+const MAX_SHELL_SCRIPT_BYTES = 64 * 1024;
+
+interface ShellBudget {
+  remaining: number;
+}
+
+const RECURSIVE_DELETE_CMD_RE = /\b(?:rm|find|rmdir|rd|remove-item)\b/i;
+const RECURSIVE_DELETE_FLAG_RE =
+  /(?:^|\s)(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive|-delete|-exec(?:dir)?|\/[sS]|-recurse)(?=\s|$|['";)&|])/;
+
+function looksLikeRecursiveDelete(script: string): boolean {
+  return RECURSIVE_DELETE_CMD_RE.test(script) && RECURSIVE_DELETE_FLAG_RE.test(script);
+}
+
+function isScriptOverLimit(script: string): boolean {
+  if (script.length > MAX_SHELL_SCRIPT_BYTES) return true;
+  if (script.length <= Math.floor(MAX_SHELL_SCRIPT_BYTES / 3)) return false;
+  return new TextEncoder().encode(script).byteLength > MAX_SHELL_SCRIPT_BYTES;
+}
+
 function checkShellScript(
   script: string,
   cwd: string | null,
   options: CommandDeleteOptions,
+  depth = 0,
+  budget: ShellBudget = { remaining: MAX_SHELL_WORK },
 ): CommandDeleteCheck {
+  // Scripts over 64 KB are not parsed; ask if they contain a recursive delete.
+  if (isScriptOverLimit(script)) {
+    return looksLikeRecursiveDelete(script)
+      ? { needsDeleteGrant: true, target: "oversized script with recursive delete" }
+      : { needsDeleteGrant: false };
+  }
+  // Bound nesting depth and total work across $(...), backticks, eval, and sh -c.
+  if (depth > MAX_SHELL_DEPTH || budget.remaining <= 0) {
+    return looksLikeRecursiveDelete(script)
+      ? { needsDeleteGrant: true, target: "nested shell script with recursive delete" }
+      : { needsDeleteGrant: false };
+  }
+  budget.remaining -= 1;
+
   // First inspect any nested command substitutions $(...) and backticks `...`.
   for (const sub of extractCommandSubstitutions(script)) {
-    const subCheck = checkShellScript(sub, cwd, options);
+    const subCheck = checkShellScript(sub, cwd, options, depth + 1, budget);
     if (subCheck.needsDeleteGrant) return subCheck;
   }
 
-  // Track ALL possible working directories so `cd /tmp/x; rm -rf src` and
-  // `cd /tmp/x & rm -rf src` must be safe from BOTH the original and new cwd.
+  // Track possible working directories up to MAX_POSSIBLE_CWDS (8); above that,
+  // collapse to unknown ([null]) so relative recursive deletes ask while
+  // absolute ones are still judged normally.
   let possibleCwds: Array<string | null> = [cwd];
   let pendingCdTarget: { target: string | null; prevCwds: Array<string | null> } | null = null;
-  const dedupeCwds = (list: Array<string | null>): Array<string | null> => {
+  const capCwds = (list: Array<string | null>): Array<string | null> => {
     const seen = new Set<string>();
     const out: Array<string | null> = [];
     for (const item of list) {
-      const key = item === null ? "\0NULL" : item;
-      if (!seen.has(key)) {
-        seen.add(key);
+      if (item === null) return [null];
+      if (!seen.has(item)) {
+        seen.add(item);
         out.push(item);
+        if (out.length > MAX_POSSIBLE_CWDS) return [null];
       }
     }
-    return out;
+    return out.length > 0 ? out : [null];
   };
 
   for (const seg of splitShellSegments(script)) {
+    if (budget.remaining <= 0) {
+      return looksLikeRecursiveDelete(script)
+        ? { needsDeleteGrant: true, target: "complex shell script with recursive delete" }
+        : { needsDeleteGrant: false };
+    }
+    budget.remaining -= 1;
+
     // Finalize any pending `cd` using the separator BEFORE this segment!
     if (pendingCdTarget) {
       const nextCwds =
@@ -936,10 +984,10 @@ function checkShellScript(
             );
       if (seg.sepBefore === "&&") {
         // Only `&&` guarantees `cd` succeeded before this command runs.
-        possibleCwds = dedupeCwds(nextCwds);
+        possibleCwds = capCwds(nextCwds);
       } else {
         // `;`, `||`, `&`, `|`, `\n` do NOT guarantee `cd` succeeded in this shell.
-        possibleCwds = dedupeCwds([...pendingCdTarget.prevCwds, ...nextCwds]);
+        possibleCwds = capCwds([...pendingCdTarget.prevCwds, ...nextCwds]);
       }
       pendingCdTarget = null;
     }
@@ -954,7 +1002,13 @@ function checkShellScript(
       cleaned.length > 0 &&
       /[;&|\n]/.test(cleaned)
     ) {
-      const inner = checkShellScript(cleaned, possibleCwds.length === 1 ? possibleCwds[0]! : null, options);
+      const inner = checkShellScript(
+        cleaned,
+        possibleCwds.length === 1 ? possibleCwds[0]! : null,
+        options,
+        depth + 1,
+        budget,
+      );
       if (inner.needsDeleteGrant) return inner;
       continue;
     }
@@ -995,6 +1049,8 @@ function checkShellScript(
         evalScript,
         possibleCwds.length === 1 ? possibleCwds[0]! : null,
         options,
+        depth + 1,
+        budget,
       );
       if (evalCheck.needsDeleteGrant) return evalCheck;
       continue;
@@ -1018,7 +1074,7 @@ function checkShellScript(
           if (
             hasOpaqueNonRegen ||
             targets.length === 0 ||
-            (!unwrapped.cwd && !targets.some((a) => a.startsWith("/") || a.startsWith("~")))
+            (!unwrapped.cwd && !targets.every((a) => a.startsWith("/") || a.startsWith("~")))
           ) {
             return { needsDeleteGrant: true, target: `rm -r (${cleaned.slice(0, 60)})` };
           }
@@ -1042,9 +1098,11 @@ function checkShellScript(
       ) {
         return { needsDeleteGrant: true, target: `find (${cleaned.slice(0, 60)})` };
       }
-      const res = inspectCommandForRecursiveDelete(
+      const res = inspectCommandInternal(
         { cmd: unwrapped.cmd, args: unwrapped.args, cwd: unwrapped.cwd },
         options,
+        depth + 1,
+        budget,
       );
       if (res.needsDeleteGrant) return res;
     }
@@ -1139,6 +1197,26 @@ export function inspectCommandForRecursiveDelete(
   },
   options: CommandDeleteOptions = {},
 ): CommandDeleteCheck {
+  return inspectCommandInternal(input, options, 0, { remaining: MAX_SHELL_WORK });
+}
+
+function inspectCommandInternal(
+  input: {
+    cmd: string;
+    args: readonly string[];
+    cwd?: string | null;
+  },
+  options: CommandDeleteOptions,
+  depth: number,
+  budget: ShellBudget,
+): CommandDeleteCheck {
+  if (depth > MAX_SHELL_DEPTH || budget.remaining <= 0) {
+    const joined = `${input.cmd} ${input.args.join(" ")}`;
+    return looksLikeRecursiveDelete(joined)
+      ? { needsDeleteGrant: true, target: "nested shell command with recursive delete" }
+      : { needsDeleteGrant: false };
+  }
+  budget.remaining -= 1;
   const unwrapped = unwrapCommand(input.cmd, input.args, input.cwd ?? null);
   const base = basename(unwrapped.cmd);
   const cwd = unwrapped.cwd;
@@ -1153,11 +1231,18 @@ export function inspectCommandForRecursiveDelete(
   if (base === "cmd" || base === "cmd.exe") {
     const script = cmdExeScriptArg(unwrapped.args);
     if (script !== null) {
+      if (isScriptOverLimit(script)) {
+        return looksLikeRecursiveDelete(script)
+          ? { needsDeleteGrant: true, target: "oversized script with recursive delete" }
+          : { needsDeleteGrant: false };
+      }
       const tokens = splitSimpleTokens(script);
       if (tokens.length > 0) {
-        return inspectCommandForRecursiveDelete(
+        return inspectCommandInternal(
           { cmd: tokens[0]!, args: tokens.slice(1), cwd },
           options,
+          depth + 1,
+          budget,
         );
       }
     }
@@ -1165,14 +1250,21 @@ export function inspectCommandForRecursiveDelete(
   }
   if (base === "powershell" || base === "powershell.exe" || base === "pwsh" || base === "pwsh.exe") {
     const script = powershellScriptArg(unwrapped.args);
-    if (script !== null) return checkPowerShellScript(script, cwd, options);
+    if (script !== null) {
+      if (isScriptOverLimit(script)) {
+        return looksLikeRecursiveDelete(script)
+          ? { needsDeleteGrant: true, target: "oversized script with recursive delete" }
+          : { needsDeleteGrant: false };
+      }
+      return checkPowerShellScript(script, cwd, options);
+    }
     return { needsDeleteGrant: false };
   }
   if (base === "find") return checkFind(unwrapped.args, cwd, options);
   if (base === "git") return checkGitClean(unwrapped.args, cwd, options);
   if (SHELL_NAMES.has(base)) {
     const script = shellScriptArg(unwrapped.args);
-    if (script !== null) return checkShellScript(script, cwd, options);
+    if (script !== null) return checkShellScript(script, cwd, options, depth, budget);
   }
   return { needsDeleteGrant: false };
 }

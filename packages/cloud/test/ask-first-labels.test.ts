@@ -953,4 +953,57 @@ describe("Round 2 regressions (items 1-4)", () => {
     expect(classifyActionLabel("Add comment")).toContain("send");
     expect(classifyActionLabel("Submit comment")).toContain("send");
   });
+
+  it("bounds shell cd explosion, nesting depth, work budget, and 64 KB scripts", () => {
+    const checkTimed = (script: string, cwd: string | null = "/Users/alice/repo") => {
+      const start = performance.now();
+      const res = inspectCommandForRecursiveDelete({ cmd: "sh", args: ["-c", script], cwd });
+      const elapsed = performance.now() - start;
+      expect(elapsed, `took ${elapsed.toFixed(1)}ms for ${script.slice(0, 60)}`).toBeLessThan(200);
+      return res;
+    };
+
+    // 200 cds joined by `;`, `||`, and `\n` with relative recursive delete -> ask quickly
+    for (const sep of ["; ", " || ", "\n"]) {
+      const chain = Array.from({ length: 200 }, (_, i) => `cd d${i}`).join(sep);
+      expect(checkTimed(`${chain}${sep}rm -rf x`).needsDeleteGrant).toBe(true);
+    }
+
+    // Small chain with absolute /tmp target stays free
+    expect(checkTimed("cd a; cd b; rm -rf /tmp/x").needsDeleteGrant).toBe(false);
+    // Large chain with absolute /tmp target also stays free
+    const absChain = Array.from({ length: 200 }, (_, i) => `cd d${i}`).join("; ");
+    expect(checkTimed(`${absChain}; rm -rf /tmp/x`).needsDeleteGrant).toBe(false);
+
+    // 200 nested $(...) with recursive rm -> ask quickly; harmless -> allow quickly
+    let nestedSubRm = "rm -rf /Users/alice/Documents";
+    let nestedSubOk = "echo ok";
+    for (let i = 0; i < 200; i += 1) {
+      nestedSubRm = `$(${nestedSubRm})`;
+      nestedSubOk = `$(${nestedSubOk})`;
+    }
+    expect(checkTimed(nestedSubRm).needsDeleteGrant).toBe(true);
+    expect(checkTimed(nestedSubOk).needsDeleteGrant).toBe(false);
+
+    // 200 nested evals (compact) and 12 nested sh -c (valid quoting > MAX_SHELL_DEPTH) -> bounded and fast
+    const nestedEvalRm = `${"eval ".repeat(200)}rm -rf /Users/alice/Documents`;
+    const nestedEvalOk = `${"eval ".repeat(200)}echo ok`;
+    expect(checkTimed(nestedEvalRm).needsDeleteGrant).toBe(true);
+    expect(checkTimed(nestedEvalOk).needsDeleteGrant).toBe(false);
+
+    let nestedShRm = "rm -rf /Users/alice/Documents";
+    let nestedShOk = "echo ok";
+    for (let i = 0; i < 12; i += 1) {
+      nestedShRm = `sh -c ${JSON.stringify(nestedShRm)}`;
+      nestedShOk = `sh -c ${JSON.stringify(nestedShOk)}`;
+    }
+    expect(checkTimed(nestedShRm).needsDeleteGrant).toBe(true);
+    expect(checkTimed(nestedShOk).needsDeleteGrant).toBe(false);
+
+    // 1 MB script with recursive rm -> ask quickly; without -> allow quickly
+    const pad = "echo hello; ".repeat(90_000); // > 1 MB
+    expect(pad.length).toBeGreaterThan(1_000_000);
+    expect(checkTimed(`${pad}rm -rf /Users/alice/Documents`).needsDeleteGrant).toBe(true);
+    expect(checkTimed(pad).needsDeleteGrant).toBe(false);
+  });
 });
