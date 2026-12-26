@@ -7,6 +7,7 @@ import {
   type ApiApprovalDecision,
   type ApiApprovalDevice,
   type ApiApprovalProof,
+  type ApprovalWindowChoice,
 } from "@tinybots/protocol";
 import type { AuthenticationResponseJSON } from "@simplewebauthn/browser";
 import { LiveApiError, type LiveTransport, type PasskeyPromptOptions } from "./live";
@@ -22,10 +23,15 @@ interface ApprovalKey {
   privateKey: CryptoKey;
   delegationId: string;
   deviceId: string;
-  windowMinutes: number;
-  endsAt: number;
+  windowChoice: ApprovalWindowChoice;
+  /** Epoch ms expiry for timed windows, or null for "session" (no time limit). */
+  endsAt: number | null;
   savedAt: number;
-  timer: ReturnType<typeof setTimeout>;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+function approvalWindowOf(device: ApiApprovalDevice): ApprovalWindowChoice {
+  return device.approvalWindow ?? device.approvalWindowMinutes;
 }
 
 /**
@@ -49,9 +55,14 @@ export function subscribeApprovalWindow(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-/** When this page next needs a passkey to approve, or null when it does now. */
+/** When this page next needs a passkey to approve, or null when it does now or has no time limit. */
 export function approvalWindowEndsAt(): number | null {
   return held?.endsAt ?? null;
+}
+
+/** True when this page holds an active approval key (timed or trusted session). */
+export function approvalWindowOpen(): boolean {
+  return held !== null && (held.endsAt === null || held.endsAt > Date.now());
 }
 
 /** Forgets the key. Call it on sign-out and whenever passkeys change. */
@@ -59,7 +70,7 @@ export function dropApprovalKey(): void {
   generation += 1;
   opening = null;
   if (!held) return;
-  clearTimeout(held.timer);
+  if (held.timer !== null) clearTimeout(held.timer);
   held = null;
   notify();
 }
@@ -83,8 +94,8 @@ function usableKey(device: ApiApprovalDevice | null): ApprovalKey | null {
   return held &&
     device &&
     held.deviceId === device.id &&
-    held.windowMinutes === device.approvalWindowMinutes &&
-    held.endsAt > Date.now()
+    held.windowChoice === approvalWindowOf(device) &&
+    (held.endsAt === null || held.endsAt > Date.now())
     ? held
     : null;
 }
@@ -117,8 +128,8 @@ async function openWindow(input: AnswerApprovalInput, device: ApiApprovalDevice)
     "verify",
   ]);
   const publicKey = base64Url(await crypto.subtle.exportKey("raw", pair.publicKey));
-  const windowMinutes = device.approvalWindowMinutes;
-  const { options } = await input.transport.beginApprovalWindow(publicKey, windowMinutes);
+  const windowChoice = approvalWindowOf(device);
+  const { options } = await input.transport.beginApprovalWindow(publicKey, windowChoice);
   const response = await input.prompt(options);
   // Counting from before the request keeps this clock ahead of the Hub's.
   const sentAt = Date.now();
@@ -126,15 +137,15 @@ async function openWindow(input: AnswerApprovalInput, device: ApiApprovalDevice)
   if (started !== generation) {
     throw new LiveApiError(403, "approval_delegation_invalid", "The passkey window was closed.");
   }
-  const endsAt = sentAt + delegation.expiresInMs;
+  const endsAt = delegation.expiresInMs === null ? null : sentAt + delegation.expiresInMs;
   held = {
     privateKey: pair.privateKey,
     delegationId: delegation.id,
     deviceId: device.id,
-    windowMinutes,
+    windowChoice,
     endsAt,
     savedAt: Date.now(),
-    timer: setTimeout(dropApprovalKey, Math.max(0, endsAt - Date.now())),
+    timer: endsAt === null ? null : setTimeout(dropApprovalKey, Math.max(0, endsAt - Date.now())),
   };
   notify();
 }
@@ -181,7 +192,7 @@ async function proofFor(input: AnswerApprovalInput): Promise<ApiApprovalProof | 
   if (decision === "deny") return undefined;
   const argumentsDigest = await approvalArgumentsDigest(approval.arguments ?? {});
   const device = input.device();
-  if (device && device.approvalWindowMinutes !== 0) {
+  if (device && approvalWindowOf(device) !== 0) {
     return windowProof(input, device, argumentsDigest);
   }
   const { options } = await transport.beginApproval(
@@ -260,7 +271,7 @@ async function accessChangeProofFor<T>(
 ): Promise<ApiAccessChangeProof | undefined> {
   const { transport, change } = input;
   const device = input.device();
-  if (device && device.approvalWindowMinutes !== 0) {
+  if (device && approvalWindowOf(device) !== 0) {
     // Wait until a window key is open (or already open), then ask the Hub for
     // a single-use challenge bound to this exact change.
     const key = await ensureWindowKey(input, device);

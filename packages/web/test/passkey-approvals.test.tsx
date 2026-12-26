@@ -611,10 +611,10 @@ describe("the setting for this device", () => {
     return { store, user, group };
   }
 
-  it("offers three choices and changes only after a passkey check", async () => {
+  it("offers four choices and changes only after a passkey check", async () => {
     const server = setup(5, []);
     const { store, user, group } = await openSettings(server);
-    expect(within(group).getAllByRole("radio")).toHaveLength(3);
+    expect(within(group).getAllByRole("radio")).toHaveLength(4);
     const choice = (name: string) => within(group).getByRole<HTMLInputElement>("radio", { name });
     expect(choice("Once every 5 minutes").checked).toBe(true);
 

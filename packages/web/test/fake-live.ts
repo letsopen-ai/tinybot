@@ -1420,16 +1420,33 @@ export class FakeLiveServer implements LiveTransport {
     return { options: this.promptOptions("change-challenge") };
   }
 
-  async applyPasskeyChange(
+  applyPasskeyChange(
+    change: LivePasskeyChange,
+    response: AuthenticationResponseJSON,
+  ): Promise<LivePasskeyChangeResult> {
+    return this.#applyPasskeyChange(change, response);
+  }
+
+  async #applyPasskeyChange(
     change: LivePasskeyChange,
     response: AuthenticationResponseJSON,
   ): Promise<LivePasskeyChangeResult> {
     this.record("applyPasskeyChange", change, response);
     this.requireAuth();
     this.requireProof(response);
-    this.approvalDevice ??= { id: "dev_self", approvalWindowMinutes: 5 };
+    this.approvalDevice ??= { id: "dev_self", approvalWindowMinutes: 5, approvalWindow: 5 };
     if (change.kind === "approval-window") {
-      this.approvalDevice = { ...this.approvalDevice, approvalWindowMinutes: change.minutes };
+      const next = "window" in change ? change.window : change.minutes;
+      this.approvalDevice = {
+        ...this.approvalDevice,
+        approvalWindowMinutes: next === "session" ? 0 : next,
+        approvalWindow: next,
+      };
+      this.devices = this.devices.map((device) =>
+        device.id === this.approvalDevice!.id
+          ? { ...device, trusted: next === "session" }
+          : device,
+      );
     }
     if (change.kind === "undo") {
       this.passkeyNotices = this.passkeyNotices.filter(({ id }) => id !== change.noticeId);
@@ -1443,21 +1460,27 @@ export class FakeLiveServer implements LiveTransport {
 
   async beginApprovalWindow(
     publicKey: string,
-    windowMinutes: number,
+    window: number | "session",
   ): Promise<{ options: PublicKeyCredentialRequestOptionsJSON }> {
-    this.record("beginApprovalWindow", publicKey, windowMinutes);
+    this.record("beginApprovalWindow", publicKey, window);
     this.requireAuth();
     return { options: this.promptOptions("window-challenge") };
   }
 
   async finishApprovalWindow(
     response: AuthenticationResponseJSON,
-  ): Promise<{ delegation: { id: string; expiresInMs: number } }> {
+  ): Promise<{ delegation: { id: string; expiresInMs: number | null } }> {
     this.record("finishApprovalWindow", response);
     this.requireAuth();
     this.requireProof(response);
-    const minutes = this.approvalDevice?.approvalWindowMinutes ?? 5;
-    return { delegation: { id: this.id("adl"), expiresInMs: minutes * 60_000 } };
+    const choice =
+      this.approvalDevice?.approvalWindow ?? this.approvalDevice?.approvalWindowMinutes ?? 5;
+    return {
+      delegation: {
+        id: this.id("adl"),
+        expiresInMs: choice === "session" ? null : choice * 60_000,
+      },
+    };
   }
 
   async beginApproval(

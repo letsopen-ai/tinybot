@@ -11,7 +11,7 @@ approval.
 
 - A passkey is part of onboarding. There is no skip.
 - Each device chooses how often approving asks: every time, once per 5 minutes
-  (default) or once per 15 minutes.
+  (default), once per 15 minutes, or until restart or sign-out (trusted device).
 - Allowing needs proof: allow once and always allow, from a chat card, the
   Deck's Inbox or anywhere else. Denying never does.
 - Settings that widen access need the same proof (using the same per-device
@@ -49,15 +49,19 @@ read back from that row, never from the answer.
 
 No temporary key exists in this mode.
 
-### Once per 5 or 15 minutes
+### Once per 5 or 15 minutes, or until restart or sign-out
 
 1. The page makes a P-256 key pair in WebCrypto. The private key is not
-   extractable and lives in one variable in page memory.
-2. The Hub creates a challenge for {public key, window length} with the purpose
-   `approval-delegation`, for this device. It refuses a length that is not the
+   extractable and lives in one variable in page memory. It is never stored, so
+   a reload, closed tab or app restart ends it.
+2. The Hub creates a challenge for {public key, window} with the purpose
+   `approval-delegation`, for this device. It refuses a window that is not the
    device's saved setting.
 3. The passkey answers. The Hub stores a delegation: public key, device,
-   passkey, issue time and expiry by the Hub's clock, never above 15 minutes.
+   passkey, issue time, and expiry by the Hub's clock (at most 15 minutes for
+   timed windows, or `NULL` for `"session"` / until restart or sign-out). To
+   keep dead rows from reloads from piling up, each device keeps only its 10
+   newest delegations.
 4. Each approval in the window is signed with ECDSA P-256 and SHA-256 over this
    JSON array:
 
@@ -77,10 +81,23 @@ No temporary key exists in this mode.
    hash in the challenge row or logs; they are bound into `changeDigest` with
    an HMAC-SHA256 under a derived server key.
 
-The page forgets the key when the window ends, on sign-out, when a passkey is
-removed and when the setting changes. The Hub tells each page which of its
+The setting is stored as `approval_window_mode` (`'timed'` or `'session'`)
+alongside the numeric `approval_window_minutes`. When a device is set to
+`"session"`, the legacy numeric column stays `0` so older clients that only read
+minutes fail closed and ask every time. Old clients sending only numeric values
+keep working.
+
+A delegation ends at once on: sign-out or removal of the device, removal or undo
+of the passkey that made it, changing the setting (including moving from
+`"session"` to a timed choice), or a passkey reset. The Hub checks every one of
+those in the deciding transaction, not only in the page. A Hub restart does
+not end a trusted-device delegation.
+
+The page forgets the key when a timed window ends, on sign-out, when a passkey
+is removed and when the setting changes. The Hub tells each page which of its
 windows are still open, so another tab drops its key too. A reload loses it as
-well. Nothing breaks: the next approval asks for the passkey.
+well. Nothing breaks: the next approval asks for the passkey. Devices shows
+**Trusted** on any device currently set to until restart or sign-out.
 
 ### The decision
 
@@ -126,7 +143,7 @@ never counts as this check.
 | Another passkey | An existing passkey answers a challenge that names the new credential |
 | Remove, alone or with a device | An existing passkey; at least one must remain |
 | Sign out other devices | An existing passkey, not in its first day after a setup link, answers for exactly that list of devices |
-| Change how often this device asks | An existing passkey, in either direction |
+| Change how often this device asks | An existing passkey, in either direction (including to or from until restart or sign-out) |
 | Undo a change, which includes restoring a removed passkey | Another passkey than the one in question |
 | Setup-link recovery | The one-time link. That device session may add one passkey within 15 minutes |
 | Reset from the deploy computer | The one-time reset link, within 15 minutes of making it |
@@ -290,14 +307,16 @@ which the Hub has tied to that key.
 | Stolen reset link | Useful for 15 minutes and once. Whoever confirms it is the only one signed in. The owner notices, being signed out, and makes another |
 | Notices buried under many changes | Setup-link notices, the upgrade notice and removals that can be undone stay first, and changes with nothing left to undo fold into one line |
 | Passkey added or removed behind the owner's back | Shown on every signed-in device, with Undo |
-| Tampered page settings | No effect. The window length is saved in the Hub and tied to the passkey challenge |
+| Tampered page settings | No effect. The window setting is saved in the Hub and tied to the passkey challenge |
 
 ### What this does not stop
 
 - **An open window is trust in that page.** Until it ends, someone using that
-  unlocked page, or a script injected into it, can approve. A non-extractable
-  key cannot be copied, but it can be used where it is. "Every time" removes the
-  window.
+  unlocked page, or a script injected into it, can approve and make access
+  changes. With **Until restart or sign-out**, that trust has no time limit until
+  the tab reloads, closes, signs out or the setting/passkey changes. A
+  non-extractable key cannot be copied, but it can be used where it is. "Every
+  time" removes the window.
 - **An injected script can also lie.** It could show one action and ask for the
   passkey on another. The system prompt names only the site. The content
   security policy and the sandbox for artifacts are the defence here.

@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import { isWaitingApproval } from "@/lib/approvals";
 import { deviceNoun } from "@/lib/passkey-label";
-import { useApprovalWindowLeft } from "@/lib/useApprovalWindow";
+import { useApprovalWindow } from "@/lib/useApprovalWindow";
 import { formatCountdown } from "@/lib/clipboard";
 import { ChromeIcon } from "./Art";
 import { StateMascot } from "./BotBits";
@@ -30,17 +30,21 @@ function withDecider(label: string, approval: ApiApproval, ownDeviceId?: string)
 
 /** Says before the tap whether allowing will ask for the passkey. */
 export function PasskeyLine({ hideWhenOpen = false }: { hideWhenOpen?: boolean }) {
-  const left = useApprovalWindowLeft();
-  if (hideWhenOpen && left > 0) return null;
+  const { active, leftMs } = useApprovalWindow();
+  if (hideWhenOpen && active) return null;
   return (
     <p className="approvalKey">
       <Icon name="lock" size={16} />
       <span>
-        {left > 0 ? (
-          <>
-            No passkey needed on this {deviceNoun()} for{" "}
-            <span className="approvalKeyTime">{formatCountdown(left)}</span>
-          </>
+        {active ? (
+          leftMs !== null ? (
+            <>
+              No passkey needed on this {deviceNoun()} for{" "}
+              <span className="approvalKeyTime">{formatCountdown(leftMs)}</span>
+            </>
+          ) : (
+            <>No passkey needed on this {deviceNoun()}</>
+          )
         ) : (
           "Needs your passkey"
         )}

@@ -63,6 +63,7 @@ import {
   type ThemeId,
 } from "./api";
 import {
+  APPROVAL_WINDOW_SESSION,
   API_THEME_COLORS,
   MCP_SETUP_PROVIDERS,
   PAIRING_CODE_TTL_MS,
@@ -70,6 +71,7 @@ import {
   isMcpSetupProviderId,
   type ApiFormSubmitRequest,
   type ApiPasskeyNotice,
+  type ApprovalWindowChoice,
   type ApprovalWindowMinutes,
 } from "@tinybots/protocol";
 import {
@@ -761,6 +763,7 @@ function mapLiveDevice(device: LiveDevice): DeviceInfo {
     lastSeenAt: device.lastSeenAt,
     revokedAt: device.revokedAt,
     current: device.current,
+    trusted: device.trusted,
   };
 }
 
@@ -2859,7 +2862,10 @@ export function createLiveStore(
   }
 
   async function changePasskeySetting(
-    change: { kind: "check" } | { kind: "approval-window"; minutes: ApprovalWindowMinutes },
+    change:
+      | { kind: "check" }
+      | { kind: "approval-window"; minutes: ApprovalWindowMinutes }
+      | { kind: "approval-window"; window: typeof APPROVAL_WINDOW_SESSION },
   ): Promise<string | null> {
     try {
       const result = await transport.applyPasskeyChange(change, await answerFor(change));
@@ -2868,6 +2874,7 @@ export function createLiveStore(
         draft.approvalDevice = result.device;
         if (change.kind === "check" && draft.passkeyStep) draft.passkeyStep = "checked";
       });
+      if (change.kind === "approval-window") void loadDevices();
       return null;
     } catch (error) {
       handleAuthError(error);
@@ -4786,8 +4793,12 @@ export function createLiveStore(
       return dismissPasskeyNotice(noticeId);
     },
 
-    setApprovalWindow(minutes) {
-      return changePasskeySetting({ kind: "approval-window", minutes });
+    setApprovalWindow(choice: ApprovalWindowChoice) {
+      return changePasskeySetting(
+        choice === APPROVAL_WINDOW_SESSION
+          ? { kind: "approval-window", window: APPROVAL_WINDOW_SESSION }
+          : { kind: "approval-window", minutes: choice },
+      );
     },
 
     removePasskey(passkeyId, knownUsedBy) {

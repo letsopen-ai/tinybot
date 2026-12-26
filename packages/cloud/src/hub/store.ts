@@ -1,8 +1,10 @@
 import {
   API_BOT_AVATARS,
   API_COMPUTER_MODES,
+  APPROVAL_WINDOW_SESSION,
   MAX_APPROVAL_WINDOW_MS,
   STEP_GRANT_TTL_MS,
+  isApprovalWindowChoice,
   isApprovalWindowMinutes,
   isStepKind,
   type ApiApproval,
@@ -15,6 +17,7 @@ import {
   type ApiPasskeyUndo,
   type ApiRoutineOutcome,
   type ApiRoutineSchedule,
+  type ApprovalWindowChoice,
   type ApprovalWindowMinutes,
   type Origin,
   type Platform,
@@ -358,8 +361,10 @@ export interface DeviceRecord {
   signInPasskeyId: string | null;
   /** True for devices created before sign-in passkeys were recorded. */
   passkeySignInUnknown: boolean;
-  /** Minutes one passkey check lasts for approvals on this device. */
+  /** Numeric window length for older clients. 0 when set to "session". */
   approvalWindowMinutes: ApprovalWindowMinutes;
+  /** Full approval-window choice: 0, 5, 15, or "session" (trusted until restart or sign-out). */
+  approvalWindow: ApprovalWindowChoice;
   /** How a link signed this device in, until its passkey step is done. */
   passkeyStep: "setup" | "invite" | null;
   /** Setup-link right to add one passkey without an existing one. */
@@ -394,6 +399,7 @@ export type PasskeyChange =
   /** Signs out exactly these devices and keeps the passkeys they added. */
   | { kind: "sign-out"; deviceIds: string[] }
   | { kind: "approval-window"; minutes: ApprovalWindowMinutes }
+  | { kind: "approval-window"; window: typeof APPROVAL_WINDOW_SESSION }
   /** Reverses one recorded change; see HubStore.undoPasskeyEvent. */
   | ({ kind: "undo"; noticeId: string } & PasskeyUndoScope)
   /** Changes nothing by itself: one of the passkeys works on this device. */
@@ -510,7 +516,8 @@ export interface ApprovalDelegationRecord {
   /** Raw P-256 public key, base64url. */
   publicKey: string;
   issuedAt: number;
-  expiresAt: number;
+  /** Epoch ms expiry for timed windows, or null for "session" (no time limit). */
+  expiresAt: number | null;
 }
 
 /**
@@ -868,6 +875,7 @@ type DeviceRow = {
   sign_in_passkey_id: string | null;
   passkey_signin_unknown: number;
   approval_window_minutes: number;
+  approval_window_mode: string;
   passkey_step: string | null;
   passkey_recovery_until: number | null;
   invited_by_device_id: string | null;
@@ -929,7 +937,7 @@ type ApprovalDelegationRow = {
   credential_id: string;
   public_key: string;
   issued_at: number;
-  expires_at: number;
+  expires_at: number | null;
 } & Record<string, SqlStorageValue>;
 
 type DeviceInviteRow = {
@@ -1286,9 +1294,18 @@ function rowToDevice(row: DeviceRow): DeviceRecord {
     signInPasskeyId: row.sign_in_passkey_id,
     passkeySignInUnknown: row.passkey_signin_unknown === 1,
     // An unexpected value falls back to the strictest choice.
-    approvalWindowMinutes: isApprovalWindowMinutes(row.approval_window_minutes)
-      ? row.approval_window_minutes
-      : 0,
+    approvalWindowMinutes:
+      row.approval_window_mode === "session"
+        ? 0
+        : isApprovalWindowMinutes(row.approval_window_minutes)
+          ? row.approval_window_minutes
+          : 0,
+    approvalWindow:
+      row.approval_window_mode === "session"
+        ? APPROVAL_WINDOW_SESSION
+        : row.approval_window_mode === "timed" && isApprovalWindowMinutes(row.approval_window_minutes)
+          ? row.approval_window_minutes
+          : 0,
     passkeyStep:
       row.passkey_step === "setup" || row.passkey_step === "invite" ? row.passkey_step : null,
     passkeyRecoveryUntil: row.passkey_recovery_until ?? null,
@@ -3400,7 +3417,7 @@ export class HubStore {
           signedOut = change.deviceIds.map((id) => this.revokeDevice(id).id);
           break;
         case "approval-window":
-          this.saveApprovalWindow(deviceId, change.minutes);
+          this.saveApprovalWindow(deviceId, "window" in change ? change.window : change.minutes);
           break;
         case "check":
           this.finishPasskeyStep(deviceId);
@@ -4241,30 +4258,55 @@ export class HubStore {
   // -------------------------------------------------------------------------
 
   /** Ends the current window too, so the new choice starts clean. */
-  private saveApprovalWindow(deviceId: string, minutes: ApprovalWindowMinutes): void {
-    if (!isApprovalWindowMinutes(minutes)) {
-      throw new HubError("approval_window_invalid", "choose every time, 5 minutes or 15 minutes");
+  private saveApprovalWindow(deviceId: string, choice: ApprovalWindowChoice): void {
+    if (!isApprovalWindowChoice(choice)) {
+      throw new HubError(
+        "approval_window_invalid",
+        "choose every time, 5 minutes, 15 minutes or until restart or sign-out",
+      );
     }
     this.sql.exec("DELETE FROM approval_delegations WHERE device_id = ?", deviceId);
-    this.sql.exec("UPDATE devices SET approval_window_minutes = ? WHERE id = ?", minutes, deviceId);
+    if (choice === APPROVAL_WINDOW_SESSION) {
+      // Keep the numeric column at 0 so older clients fail closed to "every time".
+      this.sql.exec(
+        "UPDATE devices SET approval_window_mode = 'session', approval_window_minutes = 0 WHERE id = ?",
+        deviceId,
+      );
+    } else {
+      this.sql.exec(
+        "UPDATE devices SET approval_window_mode = 'timed', approval_window_minutes = ? WHERE id = ?",
+        choice,
+        deviceId,
+      );
+    }
   }
 
   createDelegation(input: {
     deviceId: string;
     assertion: VerifiedAssertion;
     publicKey: string;
-    windowMinutes: ApprovalWindowMinutes;
+    window: ApprovalWindowChoice;
   }): ApprovalDelegationRecord {
     const now = this.now();
     return this.tx(() => {
       const passkey = this.claimAssertion(input.deviceId, input.assertion, now);
       const device = this.requireActiveDevice(input.deviceId);
       // The setting may have changed while the passkey prompt was open.
-      const windowMs = Math.min(input.windowMinutes * 60_000, MAX_APPROVAL_WINDOW_MS);
-      if (windowMs <= 0 || device.approvalWindowMinutes !== input.windowMinutes) {
+      if (input.window === 0 || device.approvalWindow !== input.window) {
         throw new HubError("approval_window_invalid", "the passkey setting for this device changed");
       }
-      this.sql.exec("DELETE FROM approval_delegations WHERE expires_at <= ?", now);
+      let expiresAt: number | null = null;
+      if (input.window !== APPROVAL_WINDOW_SESSION) {
+        const windowMs = Math.min(input.window * 60_000, MAX_APPROVAL_WINDOW_MS);
+        if (windowMs <= 0) {
+          throw new HubError("approval_window_invalid", "the passkey setting for this device changed");
+        }
+        expiresAt = now + windowMs;
+      }
+      this.sql.exec(
+        "DELETE FROM approval_delegations WHERE expires_at IS NOT NULL AND expires_at <= ?",
+        now,
+      );
       this.sql.exec(
         `DELETE FROM approval_delegations WHERE device_id = ? AND id NOT IN (
            SELECT id FROM approval_delegations WHERE device_id = ?
@@ -4284,7 +4326,7 @@ export class HubStore {
         passkey.credentialId,
         input.publicKey,
         now,
-        now + windowMs,
+        expiresAt,
       );
       return this.getDelegation(id)!;
     });
@@ -4312,9 +4354,15 @@ export class HubStore {
     const delegation = this.getDelegation(id);
     const device = this.getDevice(deviceId);
     if (!delegation || !device || device.revokedAt !== null) return null;
-    if (delegation.deviceId !== deviceId || device.approvalWindowMinutes === 0) return null;
-    if (delegation.issuedAt > now || delegation.expiresAt <= now) return null;
-    if (delegation.expiresAt - delegation.issuedAt > MAX_APPROVAL_WINDOW_MS) return null;
+    if (delegation.deviceId !== deviceId || device.approvalWindow === 0) return null;
+    if (delegation.issuedAt > now) return null;
+    if (delegation.expiresAt === null) {
+      if (device.approvalWindow !== APPROVAL_WINDOW_SESSION) return null;
+    } else {
+      if (device.approvalWindow === APPROVAL_WINDOW_SESSION) return null;
+      if (delegation.expiresAt <= now) return null;
+      if (delegation.expiresAt - delegation.issuedAt > MAX_APPROVAL_WINDOW_MS) return null;
+    }
     const passkey = this.getPasskey(delegation.passkeyId);
     if (!passkey || passkey.credentialId !== delegation.credentialId) return null;
     return delegation;

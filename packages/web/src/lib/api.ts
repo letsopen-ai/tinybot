@@ -357,6 +357,7 @@ export interface DeviceInfo {
   lastSeenAt: number | null;
   revokedAt: number | null;
   current?: boolean;
+  trusted?: boolean;
 }
 
 export interface PasskeyUseInfo {

@@ -1,13 +1,15 @@
 import { generateAuthenticationOptions } from "@simplewebauthn/server";
 import {
+  APPROVAL_WINDOW_SESSION,
   accessChangeSignaturePayload,
   approvalArgumentsDigest,
   approvalSignaturePayload,
   canonicalJson,
+  isApprovalWindowChoice,
   isApprovalWindowMinutes,
   type ApiApprovalDecision,
   type ApiPasskeyUndo,
-  type ApprovalWindowMinutes,
+  type ApprovalWindowChoice,
 } from "@tinybots/protocol";
 import { verifyOwnerAssertion, type VerifiedAssertion } from "../auth/assertion";
 import { base64UrlDecode } from "../auth/crypto";
@@ -99,6 +101,14 @@ export function parsePasskeyChange(value: unknown): RequestedChange | null {
     case "check":
       return { kind: raw.kind };
     case "approval-window":
+      if ("window" in raw) {
+        if (raw.window === APPROVAL_WINDOW_SESSION) {
+          return { kind: "approval-window", window: APPROVAL_WINDOW_SESSION };
+        }
+        return isApprovalWindowMinutes(raw.window)
+          ? { kind: "approval-window", minutes: raw.window }
+          : null;
+      }
       return isApprovalWindowMinutes(raw.minutes)
         ? { kind: "approval-window", minutes: raw.minutes }
         : null;
@@ -333,27 +343,28 @@ export class PasskeyProofService {
   async beginDelegation(input: {
     deviceId: string;
     publicKey: unknown;
-    windowMinutes: unknown;
+    window?: unknown;
+    windowMinutes?: unknown;
     site: WebAuthnConfig;
   }): Promise<RequestOptions> {
-    const { publicKey, windowMinutes } = input;
-    if (!(await importApprovalKey(publicKey))) {
+    const requested = input.window !== undefined ? input.window : input.windowMinutes;
+    if (!(await importApprovalKey(input.publicKey))) {
       throw new HubError("approval_proof_invalid", "that approval key cannot be used");
     }
     // Reading the device's own setting here means a longer window than the
     // owner chose, or any window at all for "every time", never gets a challenge.
     const device = this.store.getDevice(input.deviceId);
     if (
-      !isApprovalWindowMinutes(windowMinutes) ||
-      windowMinutes === 0 ||
-      device?.approvalWindowMinutes !== windowMinutes
+      !isApprovalWindowChoice(requested) ||
+      requested === 0 ||
+      device?.approvalWindow !== requested
     ) {
       throw new HubError("approval_window_invalid", "the passkey setting for this device changed");
     }
     return this.#challenge(
       "approval-delegation",
       input.deviceId,
-      { publicKey, windowMinutes },
+      { publicKey: input.publicKey, window: requested },
       input.site,
     );
   }
@@ -362,7 +373,7 @@ export class PasskeyProofService {
     deviceId: string;
     response: unknown;
     site: WebAuthnConfig;
-  }): Promise<{ delegation: ApprovalDelegationRecord; expiresInMs: number }> {
+  }): Promise<{ delegation: ApprovalDelegationRecord; expiresInMs: number | null }> {
     const answer = await this.#answer(
       "approval-delegation",
       input.deviceId,
@@ -373,13 +384,19 @@ export class PasskeyProofService {
       throw new HubError("approval_proof_invalid", "that passkey answer was not accepted");
     }
     // The key and the window come from the challenge row, never the answer.
+    const window = (
+      answer.subject.window !== undefined ? answer.subject.window : answer.subject.windowMinutes
+    ) as ApprovalWindowChoice;
     const delegation = this.store.createDelegation({
       deviceId: input.deviceId,
       assertion: answer.assertion,
       publicKey: answer.subject.publicKey as string,
-      windowMinutes: answer.subject.windowMinutes as ApprovalWindowMinutes,
+      window,
     });
-    return { delegation, expiresInMs: delegation.expiresAt - this.now() };
+    return {
+      delegation,
+      expiresInMs: delegation.expiresAt === null ? null : delegation.expiresAt - this.now(),
+    };
   }
 
   // ---- Changing passkeys --------------------------------------------------

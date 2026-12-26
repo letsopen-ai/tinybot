@@ -5,6 +5,7 @@ import type {
   RegistrationResponseJSON,
 } from "@simplewebauthn/browser";
 import {
+  APPROVAL_WINDOW_SESSION,
   API_APP_EVENT_TYPES,
   API_EVENT_STREAM_PING,
   API_EVENT_STREAM_PONG,
@@ -20,6 +21,7 @@ import type {
   ApiApprovalProof,
   ApiPasskeyNotice,
   ApiPasskeyStep,
+  ApprovalWindowChoice,
   ApprovalWindowMinutes,
   ApiApprovalDecision,
   ApiSecretConfirmBody,
@@ -85,6 +87,7 @@ export type LivePasskeyChange =
   | { kind: "add" }
   | { kind: "check" }
   | { kind: "approval-window"; minutes: ApprovalWindowMinutes }
+  | { kind: "approval-window"; window: typeof APPROVAL_WINDOW_SESSION }
   | { kind: "remove"; passkeyIds: string[]; targetDeviceId: string | null }
   | { kind: "sign-out"; deviceIds: string[] }
   | { kind: "undo"; noticeId: string; passkeyIds: string[]; deviceIds: string[] };
@@ -112,6 +115,7 @@ export interface LiveDevice {
   lastSeenAt: number | null;
   revokedAt: number | null;
   current?: boolean;
+  trusted?: boolean;
 }
 
 export interface LivePasskeyUse {
@@ -286,7 +290,7 @@ export interface LiveTransport {
   ): Promise<{ deleted: boolean }>;
   beginApprovalWindow(
     publicKey: string,
-    windowMinutes: ApprovalWindowMinutes,
+    window: ApprovalWindowChoice,
   ): Promise<{ options: PasskeyPromptOptions }>;
   finishApprovalWindow(
     response: AuthenticationResponseJSON,
@@ -830,11 +834,15 @@ export class LiveClient implements LiveTransport {
 
   beginApprovalWindow(
     publicKey: string,
-    windowMinutes: ApprovalWindowMinutes,
+    window: ApprovalWindowChoice,
   ): Promise<{ options: PasskeyPromptOptions }> {
     return this.request("/api/auth/approval-delegations/options", {
       method: "POST",
-      body: this.jsonBody({ publicKey, windowMinutes }),
+      body: this.jsonBody(
+        window === APPROVAL_WINDOW_SESSION
+          ? { publicKey, window }
+          : { publicKey, window, windowMinutes: window },
+      ),
     });
   }
 
