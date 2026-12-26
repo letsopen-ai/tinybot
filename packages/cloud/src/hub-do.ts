@@ -3428,8 +3428,13 @@ export class HubDO extends DurableObject<Env> {
     //   Known non-screen tools (files, commands, agents) stay free.
     const toolMeta = this.screenToolMeta(machine, tool);
     const screenLease = input.screenLease;
+    // N2: an explicit non-screen kind (fs, run, agent) stated by the broker stays
+    // free even when the Hub does not know the tool. Only a call with no stated
+    // kind and an unknown tool requires a lease while the screen is active.
     const unknownWhileActive =
-      !toolMeta.known && this.screenLeases.hasActiveScreenOrInflight(machineId);
+      !toolMeta.known &&
+      input.kind === undefined &&
+      this.screenLeases.hasActiveScreenOrInflight(machineId);
     const enforceScreenLease =
       toolMeta.isScreen ||
       input.kind === "screen" ||
@@ -4183,8 +4188,9 @@ export class HubDO extends DurableObject<Env> {
       const reconnectedChanged = this.screenLeases.markMachineOnline(machine.id);
       if (reconnectedChanged.length > 0) {
         this.broadcastScreenLeaseChanges(reconnectedChanged);
-        this.scheduleScreenWakeups();
       }
+      // N1: markMachineOnline may have expired waiters (timeout/offline) or promoted one.
+      this.scheduleScreenWakeups();
       // Older apps ignore this frame; newer ones answer with `update_info`.
       const features: HubFeaturesFrame = { t: "hub_features", remote_update: true };
       ws.send(serializeFrame(features));

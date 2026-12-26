@@ -556,8 +556,9 @@ export class ScreenLeaseStore {
 
     const next = this.sql
       .exec<QueueRow>(
-        "SELECT * FROM screen_lease_queue WHERE machine_id = ? ORDER BY seq ASC LIMIT 1",
+        "SELECT * FROM screen_lease_queue WHERE machine_id = ? AND expires_at > ? ORDER BY seq ASC LIMIT 1",
         machineId,
+        now,
       )
       .toArray()[0];
     if (!next) return;
@@ -751,6 +752,10 @@ export class ScreenLeaseStore {
   markMachineOnline(machineId: string): string[] {
     return this.tx(() => {
       const now = this.now();
+      const changed = new Set<string>();
+      // N1: expire in-flight calls, offline-grace windows, and timed-out waiters
+      // BEFORE clearing offline_clear_at or promoting the next waiter.
+      this.processExpiriesLocked(now, changed);
       this.sql.exec(
         "UPDATE screen_lease_fences SET offline_clear_at = NULL WHERE machine_id = ?",
         machineId,
@@ -758,7 +763,8 @@ export class ScreenLeaseStore {
       const before = this.getLeaseRow(machineId)?.run_id ?? null;
       this.promoteNextLocked(machineId, now);
       const after = this.getLeaseRow(machineId)?.run_id ?? null;
-      return before !== after ? [machineId] : [];
+      if (before !== after) changed.add(machineId);
+      return [...changed];
     });
   }
 

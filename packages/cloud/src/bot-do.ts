@@ -2835,7 +2835,10 @@ export class BotDO extends DurableObject<Env> {
     if (this.#busyCalls.has(callKey) === busy) return;
     if (busy) this.#busyCalls.add(callKey);
     else this.#busyCalls.delete(callKey);
-    this.#emitWork(callKey.slice(0, callKey.indexOf(":")));
+    const runId = callKey.slice(0, callKey.indexOf(":"));
+    // N3: keep run clock aligned when a computer flips busy/unbusy.
+    this.#syncRunClock(runId);
+    this.#emitWork(runId);
   }
 
   #screenWaitForRun(runId: string): ScreenWaitRow | null {
@@ -3061,6 +3064,35 @@ export class BotDO extends DurableObject<Env> {
           return { delivered: false };
         }
       }
+      return { delivered: true };
+    }
+    // Round-1 #5: if a run is parked waiting for an approval and another
+    // computer promotes its waiting call, never hold the lease or act while
+    // approval is pending. Release that exact fence and wake the waiter cleanly.
+    if (wakeup.kind === "granted" && this.#hasParkedApproval(wakeup.runId)) {
+      if (wakeup.fence !== null) {
+        try {
+          await this.#hub().releaseScreenIfMatch({
+            machineId: wakeup.machineId,
+            botId: this.botId,
+            sessionId: wakeup.sessionId,
+            runId: wakeup.runId,
+            fence: wakeup.fence,
+          });
+        } catch {
+          return { delivered: false };
+        }
+      }
+      try {
+        await this.#signalScreenWaitersForRun(
+          wakeup.runId,
+          { kind: "reacquire", reason: "approval_parked" },
+          wakeup.machineId,
+        );
+      } catch {
+        return { delivered: false };
+      }
+      this.#clearScreenWait(wakeup.runId, undefined, wakeup.machineId);
       return { delivered: true };
     }
     if (wakeup.kind === "holder_changed") {

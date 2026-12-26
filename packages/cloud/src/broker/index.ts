@@ -1730,6 +1730,11 @@ export class MachineBroker {
         `I waited 10 minutes for the screen on '${targetName}' and did not get it because ${who} is still using it. Do something else or tell the owner.`;
 
       if (wake?.kind === "reacquire") {
+        if (wake.reason === "approval_parked") {
+          const text = `Paused waiting for an owner approval, so I released my place in line for the screen on '${targetName}'. Try again after the approval is handled. Nothing was sent.`;
+          this.#recordFinished(runId, api.callId, toolName, targetName, "finished", text);
+          return { isError: false, output: [{ type: "text", text }] };
+        }
         // Released because the run paused or stopped; let #maybePark handle pause,
         // otherwise loop back and acquire a fresh lease.
         const pausedAfterWait = await this.#maybePark(toolName, api, context);
@@ -1946,21 +1951,15 @@ export class MachineBroker {
         return { isError: true, output: [{ type: "text", text }] };
       }
       if (acquired.status === "unavailable") {
-        let text: string;
-        let callStatus: "error" | "skipped_machine_offline" = "error";
-        if (acquired.code === "machine_offline") {
-          text = await this.#offlineMessage(prepared, target.name, acquired.lastSeen ?? target.lastSeen);
-          if (run?.origin === "routine") {
-            await this.#recordSkippedAction(prepared, runId, toolKey, toolName, target.id, target.name);
-            callStatus = "skipped_machine_offline";
-          }
-        } else if (acquired.code === "machine_paused") {
-          text = `Computer '${target.name}' is paused by its user; nothing was sent.`;
-        } else if (acquired.code === "machine_access_denied") {
-          text = `Access denied: this bot is not allowed to use computer '${target.name}'. Nothing was sent.`;
-        } else {
-          text = `Computer '${target.name}' is no longer available (it was removed or revoked). Nothing was sent.`;
-        }
+        const { text, callStatus } = await this.#unavailableScreenResult(
+          prepared,
+          run,
+          toolKey,
+          toolName,
+          target,
+          acquired.code,
+          acquired.lastSeen,
+        );
         this.#recordFinished(runId, api.callId, toolName, target.name, callStatus, text);
         return { isError: true, output: [{ type: "text", text }] };
       }
@@ -2059,8 +2058,17 @@ export class MachineBroker {
                   expiresAt: waitExpiresAt,
                 });
               } else {
-                const text = `Computer '${target.name}' is no longer available (it was removed or revoked). Nothing was sent.`;
-                this.#recordFinished(runId, api.callId, toolName, target.name, "error", text);
+                // N4: report the real unavailable reason (offline, paused, access denied, or removed).
+                const { text, callStatus } = await this.#unavailableScreenResult(
+                  prepared,
+                  run,
+                  toolKey,
+                  toolName,
+                  target,
+                  retried.code,
+                  retried.lastSeen,
+                );
+                this.#recordFinished(runId, api.callId, toolName, target.name, callStatus, text);
                 return { isError: true, output: [{ type: "text", text }] };
               }
             } else {
@@ -2323,8 +2331,17 @@ export class MachineBroker {
       this.#activeCalls.delete(toolKey);
       releasePermit?.();
       releaseWrite?.();
-      // Finding 10: release a newly acquired screen lease on any early exit before dispatch.
-      if (heldScreenFence !== null && !dispatchedToHub) {
+      // Finding 10 & N5: release a newly acquired screen lease on any early exit
+      // before dispatch, without disturbing an active sibling call of the same
+      // run sharing this computer's fence unless the whole run is aborted.
+      const hasActiveSiblingOnMachine = [...this.#activeCalls.values()].some(
+        (other) => other.runId === runId && other.machineId === target.id,
+      );
+      if (
+        heldScreenFence !== null &&
+        !dispatchedToHub &&
+        (control.aborted || !hasActiveSiblingOnMachine)
+      ) {
         await this.#hub
           .releaseScreenIfMatch?.({
             machineId: target.id,
@@ -2737,6 +2754,41 @@ export class MachineBroker {
       }
     }
     return { machine: target, wireName: spec.wireName };
+  }
+
+  async #unavailableScreenResult(
+    prepared: PreparedRun,
+    run: { id: string; origin?: string } | null,
+    toolKey: string,
+    toolName: string,
+    target: { id: string; name: string; lastSeen: number | null },
+    code: Extract<HubAcquireScreenLeaseResult, { status: "unavailable" }>["code"],
+    lastSeen: number | null | undefined,
+  ): Promise<{ text: string; callStatus: "error" | "skipped_machine_offline" }> {
+    if (code === "machine_offline") {
+      const text = await this.#offlineMessage(prepared, target.name, lastSeen ?? target.lastSeen);
+      if (run?.origin === "routine") {
+        await this.#recordSkippedAction(prepared, run.id, toolKey, toolName, target.id, target.name);
+        return { text, callStatus: "skipped_machine_offline" };
+      }
+      return { text, callStatus: "error" };
+    }
+    if (code === "machine_paused") {
+      return {
+        text: `Computer '${target.name}' is paused by its user; nothing was sent.`,
+        callStatus: "error",
+      };
+    }
+    if (code === "machine_access_denied") {
+      return {
+        text: `Access denied: this bot is not allowed to use computer '${target.name}'. Nothing was sent.`,
+        callStatus: "error",
+      };
+    }
+    return {
+      text: `Computer '${target.name}' is no longer available (it was removed or revoked). Nothing was sent.`,
+      callStatus: "error",
+    };
   }
 
   async #offlineMessage(
