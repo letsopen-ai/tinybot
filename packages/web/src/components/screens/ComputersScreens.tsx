@@ -17,6 +17,7 @@ import { ChromeIcon, type ChromeIconName } from "../Art";
 import { MachineStatus, MascotMoment, Stamp, UsageMarks } from "../BotBits";
 import { Icon } from "../Icon";
 import { buildPairingLink, formatPairingCode } from "@tinybots/protocol";
+import { PasskeyLine } from "../ApprovalCard";
 import { CopyButton } from "../CopyButton";
 import { MachineUpdateLine, MachineUpdateSection } from "../MachineUpdate";
 
@@ -563,7 +564,9 @@ export function PairScreen() {
     const remaining = Math.min(600, Math.max(0, Math.ceil(remainingMs / 1000)));
     const minutes = Math.floor(remaining / 60);
     const seconds = String(remaining % 60).padStart(2, "0");
-    const expired = !pairing || remaining <= 0;
+    const hasCode = pairing !== null;
+    const expired = hasCode && remaining <= 0;
+    const busy = state.pairingBusy === true;
 
     return (
       <>
@@ -571,34 +574,48 @@ export function PairScreen() {
           Install tinybots on the new computer. Open its tray menu, choose Pair, and paste this
           pairing link. It carries the Hub address and a one-time code valid for 10 minutes.
         </p>
-        <div className="item inviteItem pairLinkItem">
-          <small>Pairing link</small>
-          <div className="hubAddressField">
-            <code>{pairingLink || "Creating a pairing link…"}</code>
-            {pairing && pairingLink ? (
+        {hasCode && !expired ? (
+          <div className="item inviteItem pairLinkItem">
+            <small>Pairing link</small>
+            <div className="hubAddressField">
+              <code>{pairingLink}</code>
               <CopyButton
                 text={pairingLink}
                 label="Copy pairing link"
                 iconOnly
                 className="copyIconButton"
               />
-            ) : null}
+            </div>
+            <small className="pairLinkExpiry">
+              {`Valid for ${minutes}:${seconds} · Code ${formatPairingCode(pairing.code)}`}
+            </small>
           </div>
-          <small className="pairLinkExpiry">
-            {expired
-              ? "Code expired"
-              : `Valid for ${minutes}:${seconds} · Code ${pairing ? formatPairingCode(pairing.code) : ""}`}
-          </small>
-        </div>
+        ) : null}
+        {expired ? (
+          <div className="item inviteItem pairLinkItem">
+            <small className="pairLinkExpiry">Code expired</small>
+          </div>
+        ) : null}
         {pairing?.pendingMachine ? (
           <p className="pairWaiting" role="status">
             Paired with {pairing.pendingMachine.name}. Waiting for it to connect…
           </p>
         ) : null}
-        {expired ? (
-          <Button className="pill primary wide" onPress={() => store.startPairing()}>
-            Create a new code
-          </Button>
+        {!hasCode || expired ? (
+          <>
+            <Button
+              className="pill primary wide"
+              onPress={() => store.startPairing()}
+              isDisabled={busy}
+            >
+              {busy
+                ? "Waiting for your passkey…"
+                : expired
+                  ? "Get a new code"
+                  : "Show pairing code"}
+            </Button>
+            <PasskeyLine hideWhenOpen />
+          </>
         ) : null}
         <p>The new computer appears in Computers after it connects.</p>
       </>

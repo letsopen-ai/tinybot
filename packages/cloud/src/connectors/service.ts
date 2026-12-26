@@ -12,7 +12,7 @@ import {
   secretOrigin,
   type SecretBinding,
 } from "../models/crypto";
-import { HubError, type ApprovalRecord } from "../hub/store";
+import { HubError, type ApprovalRecord, type VerifiedAccessProof } from "../hub/store";
 import {
   validateHeaderName,
   validateHeaderValue,
@@ -172,6 +172,12 @@ export class ConnectorService {
     private readonly approvals: {
       getApproval(id: string): ApprovalRecord | null;
       claimApprovalUse(id: string): boolean;
+      claimAccessProof(
+        proof: VerifiedAccessProof | null | undefined,
+        expectedChangeDigest: string,
+        at?: number,
+      ): void;
+      transactionSync<T>(fn: () => T): T;
     },
   ) {}
 
@@ -623,14 +629,19 @@ export class ConnectorService {
     return this.#describeConnector(record, this.store.listBotIds());
   }
 
-  async createConnector(input: {
-    name: string;
-    url: string;
-    authKind: unknown;
-    token?: string;
-    headerName?: string;
-    headerValue?: string;
-  }): Promise<ApiConnector> {
+  async createConnector(
+    input: {
+      name: string;
+      url: string;
+      authKind: unknown;
+      token?: string;
+      headerName?: string;
+      headerValue?: string;
+      enableBotId?: string;
+    },
+    proof: VerifiedAccessProof,
+    expectedChangeDigest: string,
+  ): Promise<ApiConnector> {
     const name = connectorName(input.name);
     const checkedUrl = validateRemoteUrl(input.url);
     if (!checkedUrl.ok) {
@@ -663,16 +674,64 @@ export class ConnectorService {
       headerName = checkedHeader.name;
       encryptedSecret = await this.#encrypt("header", checkedValue.value, binding);
     }
-    const record = this.store.createConnector({
-      id,
-      name,
-      url: checkedUrl.url,
-      authKind,
-      oauth,
-      headerName,
-      encryptedSecret,
+    if (input.enableBotId !== undefined && !this.store.botExists(input.enableBotId)) {
+      throw new HubError("bot_not_found", `bot ${input.enableBotId} does not exist`);
+    }
+    const record = this.approvals.transactionSync(() => {
+      if (input.enableBotId !== undefined && !this.store.botExists(input.enableBotId)) {
+        throw new HubError("bot_not_found", `bot ${input.enableBotId} does not exist`);
+      }
+      this.approvals.claimAccessProof(proof, expectedChangeDigest);
+      const created = this.store.createConnector({
+        id,
+        name,
+        url: checkedUrl.url,
+        authKind,
+        oauth,
+        headerName,
+        encryptedSecret,
+      });
+      if (input.enableBotId !== undefined) {
+        this.store.setBotConnectorEnabled(created.id, input.enableBotId, true);
+      }
+      return created;
     });
     return this.getConnector(record.id);
+  }
+
+  /**
+   * Used by SecretService to atomically encrypt and write a connector secret
+   * (and optionally enable the connector for the requesting bot) under a
+   * single verified `secret-fulfil` or `secret-replace` proof.
+   */
+  async prepareSecretWrite(input: {
+    connectorId: string | null;
+    url: string;
+    auth:
+      | { authKind: "token"; token: string }
+      | { authKind: "header"; headerName: string; headerValue: string };
+  }): Promise<{
+    id: string;
+    authKind: "token" | "header";
+    headerName: string | null;
+    encryptedSecret: string;
+  }> {
+    const id = input.connectorId ?? newConnectorId();
+    const binding = { id, origin: input.url };
+    if (input.auth.authKind === "token") {
+      return {
+        id,
+        authKind: "token",
+        headerName: null,
+        encryptedSecret: await this.#encrypt("token", input.auth.token, binding),
+      };
+    }
+    return {
+      id,
+      authKind: "header",
+      headerName: input.auth.headerName,
+      encryptedSecret: await this.#encrypt("header", input.auth.headerValue, binding),
+    };
   }
 
   async updateConnector(
@@ -684,12 +743,16 @@ export class ConnectorService {
       token?: string;
       headerName?: string;
       headerValue?: string;
+      enableBotId?: string;
     },
+    proof: VerifiedAccessProof | null,
+    expectedChangeDigest: string | null,
   ): Promise<ApiConnector> {
     const current = this.store.getConnector(id);
     if (!current) {
       throw new HubError("connector_not_found", `connector ${id} does not exist`);
     }
+    const originalSecret = this.store.getConnectorSecret(id);
     const name = patch.name === undefined ? current.name : connectorName(patch.name);
     let url = current.url;
     let urlChanged = false;
@@ -711,6 +774,7 @@ export class ConnectorService {
     let encryptedSecret: string | null | undefined = undefined;
     let secretChanged = false;
     let headerNameChanged = false;
+    let secretSupplied = false;
 
     if (wantOauth) {
       headerName = null;
@@ -735,6 +799,7 @@ export class ConnectorService {
         }
         encryptedSecret = await this.#encrypt("token", patch.token, { id, origin: url });
         secretChanged = true;
+        secretSupplied = true;
       } else if (authKindChanged) {
         throw new HubError("connector_invalid", "a new access token is required");
       }
@@ -756,6 +821,7 @@ export class ConnectorService {
         }
         encryptedSecret = await this.#encrypt("header", checkedValue.value, { id, origin: url });
         secretChanged = true;
+        secretSupplied = true;
       } else if (authKindChanged) {
         throw new HubError("connector_invalid", "a new header value is required");
       }
@@ -766,6 +832,10 @@ export class ConnectorService {
       !secretChanged
     ) {
       throw new HubError("connector_invalid", "a new secret is required when changing auth");
+    }
+
+    if (patch.enableBotId !== undefined && !this.store.botExists(patch.enableBotId)) {
+      throw new HubError("bot_not_found", `bot ${patch.enableBotId} does not exist`);
     }
 
     // A saved secret belongs to the origin it was entered for. Never carry it to
@@ -782,31 +852,98 @@ export class ConnectorService {
       );
     }
 
-    const authChanged = authKindChanged || secretChanged || headerNameChanged;
+    const enablesBot =
+      patch.enableBotId !== undefined &&
+      !this.store.isBotConnectorEnabled(id, patch.enableBotId);
+    const widensBeforeRevoke =
+      urlChanged || authKindChanged || headerNameChanged || secretSupplied || enablesBot;
+    if (widensBeforeRevoke && (!proof || !expectedChangeDigest)) {
+      throw new HubError("passkey_proof_required", "this change needs your passkey");
+    }
+    if (widensBeforeRevoke && proof && proof.changeDigest !== expectedChangeDigest) {
+      throw new HubError("passkey_proof_invalid", "that passkey answer was for another change");
+    }
+
     const mustRevokeStored = current.oauth && (urlChanged || authKindChanged);
-    if (mustRevokeStored) {
-      await this.#revokeStoredTokens(current);
-    }
-    const invalidateSignIn = mustRevokeStored || (wantOauth && !current.oauth);
-    if (invalidateSignIn) {
-      this.store.bumpOAuthGeneration(id);
-    }
-    this.store.updateConnector(id, {
-      name,
-      url,
-      authKind: oauth ? "oauth" : authKind,
-      oauth,
-      oauthJson,
-      headerName,
-      ...(encryptedSecret !== undefined ? { encryptedSecret } : {}),
-      status: urlChanged || authChanged ? "untested" : current.status,
-      ...(urlChanged || authChanged ? { lastError: null, toolsSyncedAt: null } : {}),
+    const oldOAuthConfig = mustRevokeStored ? parseOAuthConfig(current.oauthJson) : null;
+    const oldOAuthBlob = mustRevokeStored ? await this.#oauthBlob(current) : null;
+
+    this.approvals.transactionSync(() => {
+      const live = this.store.getConnector(id);
+      if (!live) {
+        throw new HubError("connector_not_found", `connector ${id} does not exist`);
+      }
+      if (
+        live.url !== current.url ||
+        live.authKind !== current.authKind ||
+        live.headerName !== current.headerName ||
+        this.store.getConnectorSecret(id) !== originalSecret
+      ) {
+        throw new HubError("connector_changed", "This connector changed. Try again.");
+      }
+      if (patch.enableBotId !== undefined && !this.store.botExists(patch.enableBotId)) {
+        throw new HubError("bot_not_found", `bot ${patch.enableBotId} does not exist`);
+      }
+      const liveUrlChanged = patch.url !== undefined && url !== live.url;
+      const liveAuthKindChanged = authKind !== live.authKind;
+      const liveHeaderNameChanged =
+        authKind === "header" && live.authKind === "header" && headerName !== live.headerName;
+      const liveEnablesBot =
+        patch.enableBotId !== undefined &&
+        !this.store.isBotConnectorEnabled(id, patch.enableBotId);
+      const liveWidens =
+        liveUrlChanged ||
+        liveAuthKindChanged ||
+        liveHeaderNameChanged ||
+        secretSupplied ||
+        liveEnablesBot;
+      if (liveWidens) {
+        this.approvals.claimAccessProof(proof, expectedChangeDigest ?? "");
+      }
+      if (
+        live.hasSecret &&
+        !secretChanged &&
+        (authKind === "token" || authKind === "header") &&
+        secretOrigin(url) !== secretOrigin(live.url)
+      ) {
+        throw new HubError(
+          "connector_origin_changed",
+          `The saved ${authKind === "token" ? "access token" : "header value"} belongs to ${connectorHostOnly(live.url)} and is not sent to another address. Enter it again to use ${connectorHostOnly(url)}.`,
+        );
+      }
+      const liveAuthChanged = liveAuthKindChanged || secretChanged || liveHeaderNameChanged;
+      const invalidateSignIn =
+        (live.oauth && (liveUrlChanged || liveAuthKindChanged)) || (wantOauth && !live.oauth);
+      if (invalidateSignIn) {
+        this.store.bumpOAuthGeneration(id);
+      }
+      this.store.updateConnector(id, {
+        name: patch.name === undefined ? live.name : name,
+        url,
+        authKind: oauth ? "oauth" : authKind,
+        oauth,
+        oauthJson: oauth && live.oauth && !liveUrlChanged ? live.oauthJson : oauthJson,
+        headerName,
+        ...(encryptedSecret !== undefined ? { encryptedSecret } : {}),
+        status: liveUrlChanged || liveAuthChanged ? "untested" : live.status,
+        ...(liveUrlChanged || liveAuthChanged ? { lastError: null, toolsSyncedAt: null } : {}),
+      });
+      if (invalidateSignIn) {
+        this.store.deleteOAuthStates(id);
+      }
+      if (liveUrlChanged || liveAuthChanged) {
+        this.store.clearConnectorTools(id, "untested");
+      }
+      if (patch.enableBotId !== undefined) {
+        this.store.setBotConnectorEnabled(id, patch.enableBotId, true);
+      }
     });
-    if (invalidateSignIn) {
-      this.store.deleteOAuthStates(id);
-    }
-    if (urlChanged || authChanged) {
-      this.store.clearConnectorTools(id, "untested");
+    if (mustRevokeStored) {
+      try {
+        await this.#revokeOAuthTokens(oldOAuthConfig, oldOAuthBlob);
+      } catch {
+        // Best effort: the saved update already committed and must not fail.
+      }
     }
     return this.getConnector(id);
   }
@@ -828,6 +965,13 @@ export class ConnectorService {
   async #revokeStoredTokens(record: ConnectorRecord): Promise<void> {
     const config = parseOAuthConfig(record.oauthJson);
     const blob = await this.#oauthBlob(record);
+    await this.#revokeOAuthTokens(config, blob);
+  }
+
+  async #revokeOAuthTokens(
+    config: OAuthConfig | null,
+    blob: OAuthSecretBlob | null,
+  ): Promise<void> {
     if (!config || !blob) return;
     const tokens = tokenSet(blob);
     if (tokens?.refreshToken) {
@@ -1044,11 +1188,17 @@ export class ConnectorService {
   async beginSignIn(
     id: string,
     deviceId: string,
-    baseUrlInput?: string,
+    baseUrlInput: string | undefined,
+    proof: VerifiedAccessProof,
+    expectedChangeDigest: string,
+    expectedUrl: string,
   ): Promise<{ authorizationUrl: string; setCookie: string }> {
     const record = this.store.getConnector(id);
     if (!record) {
       throw new HubError("connector_not_found", `connector ${id} does not exist`);
+    }
+    if (record.url !== expectedUrl) {
+      throw new HubError("connector_sign_in_changed", "The connector changed. Try again.");
     }
     const baseUrl = this.#baseUrl(baseUrlInput);
     if (!baseUrl) {
@@ -1056,6 +1206,9 @@ export class ConnectorService {
         "connector_sign_in_unavailable",
         "Sign-in needs the tinybots HTTPS address.",
       );
+    }
+    if (proof.changeDigest !== expectedChangeDigest) {
+      throw new HubError("passkey_proof_invalid", "that passkey answer was for another change");
     }
     const redirectUri = callbackUrl(baseUrl);
     const existingConfig = parseOAuthConfig(record.oauthJson);
@@ -1142,38 +1295,42 @@ export class ConnectorService {
     const encryptedBlob = nextBlob
       ? await this.#seal(record, nextBlob)
       : null;
-    const live = this.store.getConnector(record.id);
-    if (
-      !live ||
-      !live.oauth ||
-      live.oauthGeneration !== record.oauthGeneration ||
-      live.url !== record.url ||
-      live.authKind !== record.authKind ||
-      this.store.getConnectorSecret(record.id) !== originalSecret
-    ) {
-      throw new HubError("connector_sign_in_changed", "The connector changed. Try again.");
-    }
-    this.store.setConnectorOAuth(record.id, {
-      oauthJson: serializeOAuthConfig(nextConfig),
-      encryptedSecret: encryptedBlob,
-      status: live.status,
-      lastError: live.lastError,
+    this.approvals.transactionSync(() => {
+      const live = this.store.getConnector(record.id);
+      if (
+        !live ||
+        !live.oauth ||
+        live.oauthGeneration !== record.oauthGeneration ||
+        live.url !== expectedUrl ||
+        live.url !== record.url ||
+        live.authKind !== record.authKind ||
+        this.store.getConnectorSecret(record.id) !== originalSecret
+      ) {
+        throw new HubError("connector_sign_in_changed", "The connector changed. Try again.");
+      }
+      this.approvals.claimAccessProof(proof, expectedChangeDigest);
+      this.store.setConnectorOAuth(record.id, {
+        oauthJson: serializeOAuthConfig(nextConfig),
+        encryptedSecret: encryptedBlob,
+        status: live.status,
+        lastError: live.lastError,
+      });
+      this.store.createOAuthState({
+        stateHash: begin.stateHash,
+        bindingHash: begin.bindingHash,
+        deviceId,
+        connectorId: record.id,
+        issuer: begin.issuer,
+        generation: live.oauthGeneration,
+        resource: nextConfig.resource,
+        encryptedVerifier,
+        redirectUri: begin.redirectUri,
+        scope: begin.scope,
+        createdAt: Date.now(),
+        expiresAt: Date.now() + 10 * 60 * 1000,
+      });
+      this.store.deleteExpiredOAuthStates(Date.now());
     });
-    this.store.createOAuthState({
-      stateHash: begin.stateHash,
-      bindingHash: begin.bindingHash,
-      deviceId,
-      connectorId: record.id,
-      issuer: begin.issuer,
-      generation: live.oauthGeneration,
-      resource: nextConfig.resource,
-      encryptedVerifier,
-      redirectUri: begin.redirectUri,
-      scope: begin.scope,
-      createdAt: Date.now(),
-      expiresAt: Date.now() + 10 * 60 * 1000,
-    });
-    this.store.deleteExpiredOAuthStates(Date.now());
     return { authorizationUrl: begin.authorizationUrl, setCookie: stateCookie(begin.binding) };
   }
 
@@ -1297,14 +1454,26 @@ export class ConnectorService {
     return this.getConnector(id);
   }
 
-  setBotEnabled(connectorId: string, botId: string, enabled: boolean): ApiConnector {
-    if (!this.store.getConnector(connectorId)) {
-      throw new HubError("connector_not_found", `connector ${connectorId} does not exist`);
-    }
-    if (!this.store.botExists(botId)) {
-      throw new HubError("bot_not_found", `bot ${botId} does not exist`);
-    }
-    this.store.setBotConnectorEnabled(connectorId, botId, enabled);
+  setBotEnabled(
+    connectorId: string,
+    botId: string,
+    enabled: boolean,
+    proof: VerifiedAccessProof | null,
+    expectedChangeDigest: string | null,
+  ): ApiConnector {
+    this.approvals.transactionSync(() => {
+      if (!this.store.getConnector(connectorId)) {
+        throw new HubError("connector_not_found", `connector ${connectorId} does not exist`);
+      }
+      if (!this.store.botExists(botId)) {
+        throw new HubError("bot_not_found", `bot ${botId} does not exist`);
+      }
+      const wasEnabled = this.store.isBotConnectorEnabled(connectorId, botId);
+      if (enabled && !wasEnabled) {
+        this.approvals.claimAccessProof(proof, expectedChangeDigest ?? "");
+      }
+      this.store.setBotConnectorEnabled(connectorId, botId, enabled);
+    });
     return this.getConnector(connectorId);
   }
 
@@ -1313,24 +1482,31 @@ export class ConnectorService {
     botId: string,
     toolName: string,
     policy: unknown,
+    proof: VerifiedAccessProof | null,
+    expectedChangeDigest: string | null,
   ): ApiConnector {
     if (policy !== "off" && policy !== "ask" && policy !== "allow") {
       throw new HubError("connector_invalid", "tool policy must be off, ask, or allow");
     }
-    if (!this.store.getConnector(connectorId)) {
-      throw new HubError("connector_not_found", `connector ${connectorId} does not exist`);
-    }
-    if (!this.store.botExists(botId)) {
-      throw new HubError("bot_not_found", `bot ${botId} does not exist`);
-    }
-    try {
+    this.approvals.transactionSync(() => {
+      if (!this.store.getConnector(connectorId)) {
+        throw new HubError("connector_not_found", `connector ${connectorId} does not exist`);
+      }
+      if (!this.store.botExists(botId)) {
+        throw new HubError("bot_not_found", `bot ${botId} does not exist`);
+      }
+      if (!this.store.getConnectorTool(connectorId, toolName)) {
+        throw new HubError(
+          "connector_tool_not_found",
+          `connector tool '${toolName}' does not exist`,
+        );
+      }
+      const currentPolicy = this.store.getBotConnectorToolPolicy(connectorId, botId, toolName);
+      if (policy === "allow" && currentPolicy !== "allow") {
+        this.approvals.claimAccessProof(proof, expectedChangeDigest ?? "");
+      }
       this.store.setBotConnectorToolPolicy(connectorId, botId, toolName, policy);
-    } catch (error) {
-      throw new HubError(
-        "connector_tool_not_found",
-        error instanceof Error ? error.message : `connector tool '${toolName}' does not exist`,
-      );
-    }
+    });
     return this.getConnector(connectorId);
   }
 

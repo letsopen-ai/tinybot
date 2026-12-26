@@ -29,8 +29,9 @@ function withDecider(label: string, approval: ApiApproval, ownDeviceId?: string)
 }
 
 /** Says before the tap whether allowing will ask for the passkey. */
-function PasskeyLine() {
+export function PasskeyLine({ hideWhenOpen = false }: { hideWhenOpen?: boolean }) {
   const left = useApprovalWindowLeft();
+  if (hideWhenOpen && left > 0) return null;
   return (
     <p className="approvalKey">
       <Icon name="lock" size={16} />

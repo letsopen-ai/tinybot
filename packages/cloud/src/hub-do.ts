@@ -103,7 +103,21 @@ import type {
   ApiSecretRequest,
   Origin,
 } from "@tinybots/protocol";
-import { PasskeyProofService } from "./approvals/proofs";
+import {
+  accessChangeDigest,
+  connectorBotEnableSpec,
+  connectorCreateChangeSpec,
+  connectorSignInSpec,
+  connectorToolPolicySpec,
+  evaluateConnectorUpdate,
+  normalizeConnectorToken,
+  normalizeTrimmedField,
+  pairingCodeSpec,
+  type ConnectorCreateInput,
+  type ConnectorUpdatePatch,
+} from "./approvals/access-change";
+import { PasskeyProofService, type RequestOptions } from "./approvals/proofs";
+import type { WebAuthnConfig } from "./auth/webauthn";
 import {
   SecretService,
   type CreateSecretRequestResult,
@@ -304,6 +318,18 @@ export type HubOutcome<T> =
   | { ok: true; result: T }
   | { ok: false; code: string; error: string };
 
+/** Proof context required by every Hub RPC method that can widen access. */
+export interface AccessProofInput {
+  deviceId: string;
+  proof?: unknown;
+  site: WebAuthnConfig | null;
+}
+
+export type AccessChangeOptionsResult =
+  | { mode: "free" }
+  | { mode: "passkey"; options: RequestOptions }
+  | { mode: "delegation"; challenge: string; changeDigest: string };
+
 /**
  * Singleton Hub Durable Object (v7 §3, addendum 2026-12-16).
  *
@@ -317,6 +343,7 @@ export class HubDO extends DurableObject<Env> {
   private readonly proofs: PasskeyProofService;
   private readonly routines: RoutineScheduler;
   private readonly chatGptDevice: ChatGptDeviceLoginService;
+  private readonly connectorStore: ConnectorStore;
   private readonly connectors: ConnectorService;
   private readonly secretRequests: SecretStore;
   private readonly secrets: SecretService;
@@ -349,9 +376,13 @@ export class HubDO extends DurableObject<Env> {
     });
     this.proofs = new PasskeyProofService(this.store, () => this.now());
     const connectorStore = new ConnectorStore(ctx.storage.sql, { transactionSync });
+    this.connectorStore = connectorStore;
     this.connectors = new ConnectorService(connectorStore, env, {
       getApproval: (id) => this.store.getApproval(id),
       claimApprovalUse: (id) => this.store.claimApprovalUse(id),
+      claimAccessProof: (proof, expectedChangeDigest, at) =>
+        this.store.claimAccessProof(proof, expectedChangeDigest, at),
+      transactionSync,
     });
     this.secretRequests = new SecretStore(ctx.storage.sql, () => this.now());
     this.secrets = new SecretService({
@@ -960,8 +991,18 @@ export class HubDO extends DurableObject<Env> {
 
   async createPairingCode(
     input: Parameters<HubStore["createPairingCode"]>[0],
-  ): Promise<PairingCodeRecord> {
-    return this.store.createPairingCode(input);
+    auth: AccessProofInput,
+  ): Promise<HubOutcome<PairingCodeRecord>> {
+    return this.outcome(async () => {
+      const expectedDigest = await accessChangeDigest(pairingCodeSpec());
+      const proof = await this.proofs.verifyAccessChange({
+        deviceId: auth.deviceId,
+        changeDigest: expectedDigest,
+        proof: auth.proof,
+        site: auth.site,
+      });
+      return this.store.createPairingCode(input, proof, expectedDigest);
+    });
   }
 
   async consumePairingCode(codeHash: string, at?: number): Promise<PairingCodeRecord> {
@@ -2072,17 +2113,225 @@ export class HubDO extends DurableObject<Env> {
     return this.connectors.getConnector(id);
   }
 
+  private connectorUpdateState(id: string) {
+    const current = this.connectorStore.getConnector(id);
+    if (!current) {
+      throw new HubError("connector_not_found", `connector ${id} does not exist`);
+    }
+    return {
+      id: current.id,
+      name: current.name,
+      url: current.url,
+      authKind: current.authKind,
+      headerName: current.headerName,
+      isBotEnabled: (botId: string) => this.connectorStore.isBotConnectorEnabled(id, botId),
+    };
+  }
+
+  /**
+   * Computes the exact change digest for an access-change challenge request.
+   * Returns `{ widens: false }` if the change matches current Hub state or
+   * only tightens access (so no passkey prompt is issued).
+   */
+  private async digestForAccessChange(
+    change: unknown,
+  ): Promise<{ widens: false } | { widens: true; digest: string }> {
+    const raw = (change && typeof change === "object" ? change : {}) as Record<string, unknown>;
+    const serverKey = this.env.SESSION_SIGNING_KEY;
+    switch (raw.kind) {
+      case "pairing-code":
+        return { widens: true, digest: await accessChangeDigest(pairingCodeSpec()) };
+      case "connector-create": {
+        const token = normalizeConnectorToken(raw);
+        const enableBotId = normalizeTrimmedField(raw.enableBotId);
+        const spec = await connectorCreateChangeSpec(
+          {
+            name: typeof raw.name === "string" ? raw.name : "",
+            url: typeof raw.url === "string" ? raw.url : "",
+            authKind: raw.authKind ?? "none",
+            ...(token !== undefined ? { token } : {}),
+            ...(typeof raw.headerName === "string" ? { headerName: raw.headerName } : {}),
+            ...(typeof raw.headerValue === "string" ? { headerValue: raw.headerValue } : {}),
+            ...(enableBotId !== undefined ? { enableBotId } : {}),
+          },
+          serverKey,
+        );
+        return { widens: true, digest: await accessChangeDigest(spec) };
+      }
+      case "connector-update": {
+        const id = typeof raw.connectorId === "string" ? raw.connectorId : "";
+        if (!id) throw new HubError("connector_invalid", "invalid connector id");
+        const patch: ConnectorUpdatePatch = {};
+        if (Object.hasOwn(raw, "name") && typeof raw.name === "string") patch.name = raw.name;
+        if (Object.hasOwn(raw, "url") && typeof raw.url === "string") patch.url = raw.url;
+        if (Object.hasOwn(raw, "authKind")) patch.authKind = raw.authKind;
+        const token = normalizeConnectorToken(raw);
+        if (token !== undefined) {
+          patch.token = token;
+        }
+        if (Object.hasOwn(raw, "headerName") && typeof raw.headerName === "string") {
+          patch.headerName = raw.headerName;
+        }
+        if (
+          Object.hasOwn(raw, "headerValue") &&
+          typeof raw.headerValue === "string" &&
+          raw.headerValue !== ""
+        ) {
+          patch.headerValue = raw.headerValue;
+        }
+        const enableBotId = normalizeTrimmedField(raw.enableBotId);
+        if (enableBotId !== undefined) {
+          patch.enableBotId = enableBotId;
+        }
+        const evaluated = await evaluateConnectorUpdate(
+          this.connectorUpdateState(id),
+          patch,
+          serverKey,
+        );
+        if (!evaluated.widens) return { widens: false };
+        return { widens: true, digest: await accessChangeDigest(evaluated.spec) };
+      }
+      case "connector-bot-enable": {
+        const connectorId = typeof raw.connectorId === "string" ? raw.connectorId : "";
+        const botId = typeof raw.botId === "string" ? raw.botId : "";
+        if (!connectorId || !botId) {
+          throw new HubError("connector_invalid", "invalid connector or bot id");
+        }
+        if (!this.connectorStore.getConnector(connectorId)) {
+          throw new HubError("connector_not_found", `connector ${connectorId} does not exist`);
+        }
+        if (!this.connectorStore.botExists(botId)) {
+          throw new HubError("bot_not_found", `bot ${botId} does not exist`);
+        }
+        if (this.connectorStore.isBotConnectorEnabled(connectorId, botId)) {
+          return { widens: false };
+        }
+        return {
+          widens: true,
+          digest: await accessChangeDigest(connectorBotEnableSpec(connectorId, botId)),
+        };
+      }
+      case "connector-tool-policy": {
+        const connectorId = typeof raw.connectorId === "string" ? raw.connectorId : "";
+        const botId = typeof raw.botId === "string" ? raw.botId : "";
+        const toolName = typeof raw.toolName === "string" ? raw.toolName : "";
+        if (!connectorId || !botId || !toolName) {
+          throw new HubError("connector_invalid", "invalid connector, bot or tool name");
+        }
+        if (!this.connectorStore.getConnector(connectorId)) {
+          throw new HubError("connector_not_found", `connector ${connectorId} does not exist`);
+        }
+        if (!this.connectorStore.botExists(botId)) {
+          throw new HubError("bot_not_found", `bot ${botId} does not exist`);
+        }
+        if (!this.connectorStore.getConnectorTool(connectorId, toolName)) {
+          throw new HubError(
+            "connector_tool_not_found",
+            `connector tool '${toolName}' does not exist`,
+          );
+        }
+        if (this.connectorStore.getBotConnectorToolPolicy(connectorId, botId, toolName) === "allow") {
+          return { widens: false };
+        }
+        return {
+          widens: true,
+          digest: await accessChangeDigest(connectorToolPolicySpec(connectorId, botId, toolName)),
+        };
+      }
+      case "connector-sign-in": {
+        const connectorId = typeof raw.connectorId === "string" ? raw.connectorId : "";
+        if (!connectorId) throw new HubError("connector_invalid", "invalid connector id");
+        const connector = this.connectorStore.getConnector(connectorId);
+        if (!connector) {
+          throw new HubError("connector_not_found", `connector ${connectorId} does not exist`);
+        }
+        return {
+          widens: true,
+          digest: await accessChangeDigest(connectorSignInSpec(connectorId, connector.url)),
+        };
+      }
+      case "secret-fulfil": {
+        const requestId = typeof raw.requestId === "string" ? raw.requestId : "";
+        const values = (raw.values && typeof raw.values === "object" ? raw.values : {}) as Record<
+          string,
+          unknown
+        >;
+        return this.secrets.accessChangeDigestForFulfil(requestId, {
+          values: {
+            ...(typeof values.secret === "string" ? { secret: values.secret } : {}),
+            ...(typeof values.modelId === "string" ? { modelId: values.modelId } : {}),
+          },
+          confirmOverwrite: false,
+        });
+      }
+      case "secret-replace": {
+        const kind = typeof raw.secretKind === "string" ? raw.secretKind : "";
+        const id = typeof raw.secretId === "string" ? raw.secretId : "";
+        return this.secrets.accessChangeDigestForReplace(kind, id, { value: raw.value });
+      }
+      default:
+        throw new HubError("connector_invalid", "unknown access change");
+    }
+  }
+
+  async beginAccessChange(input: {
+    deviceId: string;
+    change: unknown;
+    delegationId?: string;
+    site: WebAuthnConfig;
+  }): Promise<HubOutcome<AccessChangeOptionsResult>> {
+    return this.outcome(async () => {
+      const evaluated = await this.digestForAccessChange(input.change);
+      if (!evaluated.widens) return { mode: "free" as const };
+      return this.proofs.beginAccessChange({
+        deviceId: input.deviceId,
+        changeDigest: evaluated.digest,
+        ...(input.delegationId ? { delegationId: input.delegationId } : {}),
+        site: input.site,
+      });
+    });
+  }
+
   async createConnector(
-    input: Parameters<ConnectorService["createConnector"]>[0],
-  ): Promise<Awaited<ReturnType<ConnectorService["createConnector"]>>> {
-    return this.connectors.createConnector(input);
+    input: ConnectorCreateInput,
+    auth: AccessProofInput,
+  ): Promise<HubOutcome<Awaited<ReturnType<ConnectorService["createConnector"]>>>> {
+    return this.outcome(async () => {
+      const spec = await connectorCreateChangeSpec(input, this.env.SESSION_SIGNING_KEY);
+      const expectedDigest = await accessChangeDigest(spec);
+      const proof = await this.proofs.verifyAccessChange({
+        deviceId: auth.deviceId,
+        changeDigest: expectedDigest,
+        proof: auth.proof,
+        site: auth.site,
+      });
+      return this.connectors.createConnector(input, proof, expectedDigest);
+    });
   }
 
   async updateConnector(
     id: string,
-    patch: Parameters<ConnectorService["updateConnector"]>[1],
-  ): Promise<Awaited<ReturnType<ConnectorService["updateConnector"]>>> {
-    return this.connectors.updateConnector(id, patch);
+    patch: ConnectorUpdatePatch,
+    auth: AccessProofInput,
+  ): Promise<HubOutcome<Awaited<ReturnType<ConnectorService["updateConnector"]>>>> {
+    return this.outcome(async () => {
+      const evaluated = await evaluateConnectorUpdate(
+        this.connectorUpdateState(id),
+        patch,
+        this.env.SESSION_SIGNING_KEY,
+      );
+      if (!evaluated.widens) {
+        return this.connectors.updateConnector(id, patch, null, null);
+      }
+      const expectedDigest = await accessChangeDigest(evaluated.spec);
+      const proof = await this.proofs.verifyAccessChange({
+        deviceId: auth.deviceId,
+        changeDigest: expectedDigest,
+        proof: auth.proof,
+        site: auth.site,
+      });
+      return this.connectors.updateConnector(id, patch, proof, expectedDigest);
+    });
   }
 
   async deleteConnector(id: string): Promise<boolean> {
@@ -2098,10 +2347,41 @@ export class HubDO extends DurableObject<Env> {
 
   async beginConnectorSignIn(
     id: string,
-    deviceId: string,
+    auth: AccessProofInput,
     baseUrl?: string,
-  ): Promise<Awaited<ReturnType<ConnectorService["beginSignIn"]>>> {
-    return this.connectors.beginSignIn(id, deviceId, baseUrl);
+  ): Promise<HubOutcome<Awaited<ReturnType<ConnectorService["beginSignIn"]>>>> {
+    return this.outcome(async () => {
+      if (!this.connectorStore.getConnector(id)) {
+        throw new HubError("connector_not_found", `connector ${id} does not exist`);
+      }
+      const resolvedBase = baseUrl?.replace(/\/+$/, "") ||
+        (this.env.PUBLIC_HOST?.trim() ? `https://${this.env.PUBLIC_HOST.trim()}` : null);
+      if (!resolvedBase) {
+        throw new HubError(
+          "connector_sign_in_unavailable",
+          "Sign-in needs the tinybots HTTPS address.",
+        );
+      }
+      const connector = this.connectorStore.getConnector(id);
+      if (!connector) {
+        throw new HubError("connector_not_found", `connector ${id} does not exist`);
+      }
+      const expectedDigest = await accessChangeDigest(connectorSignInSpec(id, connector.url));
+      const proof = await this.proofs.verifyAccessChange({
+        deviceId: auth.deviceId,
+        changeDigest: expectedDigest,
+        proof: auth.proof,
+        site: auth.site,
+      });
+      return this.connectors.beginSignIn(
+        id,
+        auth.deviceId,
+        baseUrl,
+        proof,
+        expectedDigest,
+        connector.url,
+      );
+    });
   }
 
   async completeConnectorSignIn(
@@ -2118,8 +2398,30 @@ export class HubDO extends DurableObject<Env> {
     connectorId: string,
     botId: string,
     enabled: boolean,
-  ): Promise<ReturnType<ConnectorService["setBotEnabled"]>> {
-    return this.connectors.setBotEnabled(connectorId, botId, enabled);
+    auth: AccessProofInput,
+  ): Promise<HubOutcome<ReturnType<ConnectorService["setBotEnabled"]>>> {
+    return this.outcome(async () => {
+      if (!this.connectorStore.getConnector(connectorId)) {
+        throw new HubError("connector_not_found", `connector ${connectorId} does not exist`);
+      }
+      if (!this.connectorStore.botExists(botId)) {
+        throw new HubError("bot_not_found", `bot ${botId} does not exist`);
+      }
+      const wasEnabled = this.connectorStore.isBotConnectorEnabled(connectorId, botId);
+      if (!enabled || wasEnabled) {
+        return this.connectors.setBotEnabled(connectorId, botId, enabled, null, null);
+      }
+      const expectedDigest = await accessChangeDigest(
+        connectorBotEnableSpec(connectorId, botId),
+      );
+      const proof = await this.proofs.verifyAccessChange({
+        deviceId: auth.deviceId,
+        changeDigest: expectedDigest,
+        proof: auth.proof,
+        site: auth.site,
+      });
+      return this.connectors.setBotEnabled(connectorId, botId, enabled, proof, expectedDigest);
+    });
   }
 
   async setConnectorToolPolicy(
@@ -2127,8 +2429,50 @@ export class HubDO extends DurableObject<Env> {
     botId: string,
     toolName: string,
     policy: unknown,
-  ): Promise<ReturnType<ConnectorService["setToolPolicy"]>> {
-    return this.connectors.setToolPolicy(connectorId, botId, toolName, policy);
+    auth: AccessProofInput,
+  ): Promise<HubOutcome<ReturnType<ConnectorService["setToolPolicy"]>>> {
+    return this.outcome(async () => {
+      if (policy !== "off" && policy !== "ask" && policy !== "allow") {
+        throw new HubError("connector_invalid", "tool policy must be off, ask, or allow");
+      }
+      if (!this.connectorStore.getConnector(connectorId)) {
+        throw new HubError("connector_not_found", `connector ${connectorId} does not exist`);
+      }
+      if (!this.connectorStore.botExists(botId)) {
+        throw new HubError("bot_not_found", `bot ${botId} does not exist`);
+      }
+      if (!this.connectorStore.getConnectorTool(connectorId, toolName)) {
+        throw new HubError(
+          "connector_tool_not_found",
+          `connector tool '${toolName}' does not exist`,
+        );
+      }
+      const currentPolicy = this.connectorStore.getBotConnectorToolPolicy(
+        connectorId,
+        botId,
+        toolName,
+      );
+      if (policy !== "allow" || currentPolicy === "allow") {
+        return this.connectors.setToolPolicy(connectorId, botId, toolName, policy, null, null);
+      }
+      const expectedDigest = await accessChangeDigest(
+        connectorToolPolicySpec(connectorId, botId, toolName),
+      );
+      const proof = await this.proofs.verifyAccessChange({
+        deviceId: auth.deviceId,
+        changeDigest: expectedDigest,
+        proof: auth.proof,
+        site: auth.site,
+      });
+      return this.connectors.setToolPolicy(
+        connectorId,
+        botId,
+        toolName,
+        policy,
+        proof,
+        expectedDigest,
+      );
+    });
   }
 
   async listConnectorToolsForBot(
@@ -2174,10 +2518,17 @@ export class HubDO extends DurableObject<Env> {
   async fulfilSecretRequest(
     id: string,
     input: ApiSecretFulfilRequest,
-    deviceId: string,
+    auth: AccessProofInput,
     baseUrl?: string,
   ): Promise<SecretWriteResult> {
-    return this.secrets.fulfil(id, input, deviceId, baseUrl);
+    return this.secrets.fulfil(id, input, auth.deviceId, baseUrl, (changeDigest) =>
+      this.proofs.verifyAccessChange({
+        deviceId: auth.deviceId,
+        changeDigest,
+        proof: auth.proof,
+        site: auth.site,
+      }),
+    );
   }
 
   async cancelSecretRequest(id: string): Promise<SecretWriteResult> {
@@ -2199,10 +2550,17 @@ export class HubDO extends DurableObject<Env> {
     kind: string,
     id: string,
     input: Parameters<SecretService["replaceSecret"]>[2],
-    deviceId: string,
+    auth: AccessProofInput,
     baseUrl?: string,
   ): Promise<Awaited<ReturnType<SecretService["replaceSecret"]>>> {
-    return this.secrets.replaceSecret(kind, id, input, deviceId, baseUrl);
+    return this.secrets.replaceSecret(kind, id, input, auth.deviceId, baseUrl, (changeDigest) =>
+      this.proofs.verifyAccessChange({
+        deviceId: auth.deviceId,
+        changeDigest,
+        proof: auth.proof,
+        site: auth.site,
+      }),
+    );
   }
 
   async deleteSecret(kind: string, id: string, deviceId: string): Promise<boolean> {

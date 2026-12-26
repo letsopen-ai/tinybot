@@ -7,6 +7,12 @@ import { LiveClient } from "../src/lib/live";
 import { createAppStore, type AppStore } from "../src/lib/store";
 import { CANARY, PLAIN, UNVERIFIED, secretEntry, secretRequest, serverWithBots } from "./secret-fixtures";
 
+vi.mock("@simplewebauthn/browser", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@simplewebauthn/browser")>()),
+  browserSupportsWebAuthn: vi.fn(() => true),
+  startAuthentication: vi.fn(async () => ({ id: "credential-id" })),
+}));
+
 const stores: AppStore[] = [];
 const stored = new Map<string, string>();
 

@@ -14,6 +14,13 @@ approval.
   (default) or once per 15 minutes.
 - Allowing needs proof: allow once and always allow, from a chat card, the
   Deck's Inbox or anywhere else. Denying never does.
+- Settings that widen access need the same proof (using the same per-device
+  setting): setting a connector tool to Allow, adding a connector, turning a
+  connector on for a bot, changing its address, sign-in kind, token or header,
+  beginning OAuth sign-in, and making a computer pairing code. Tightening,
+  renaming, testing, refreshing, signing out, deleting and model provider keys
+  stay free. Secret cards that create, update or enable a connector prove the
+  whole action in one prompt.
 - A bot's change to its own soul is not an approval. It applies at once and the
   owner can undo it. See [deck-data.md](deck-data.md).
 - Everything that touches passkeys needs a fresh passkey check, except creating
@@ -58,6 +65,18 @@ No temporary key exists in this mode.
    ["tinybots/approval-decision/v1", approvalId, decision, argumentsDigest, delegationId, deviceId]
    ```
 
+   Access-widening setting changes in the same window use their own domain and
+   a single-use Hub challenge (nonce), so neither signature can stand in for the
+   other and each works once:
+
+   ```json
+   ["tinybots/access-change/v1", changeDigest, challenge, delegationId, deviceId]
+   ```
+
+   Secrets (tokens and header values) are never stored in clear or as a plain
+   hash in the challenge row or logs; they are bound into `changeDigest` with
+   an HMAC-SHA256 under a derived server key.
+
 The page forgets the key when the window ends, on sign-out, when a passkey is
 removed and when the setting changes. The Hub tells each page which of its
 windows are still open, so another tab drops its key too. A reload loses it as
@@ -73,6 +92,26 @@ once, so a repeated request cannot allow a second thing.
 
 The Hub records the device, the type of proof and the credential id.
 Receipts say "Allowed once, from this Mac".
+
+### Settings that widen access
+
+The Hub guards every widening action inside the committing transaction,
+comparing against its own stored state. Setting a value it already has needs no
+proof; a PATCH that mixes a rename with a widening field needs proof as a whole.
+Supplying a token or header value always needs proof so the endpoint cannot be
+used as a secret-guessing oracle.
+
+| Needs proof | Stays free |
+| --- | --- |
+| Set a connector tool to Allow | Set to Ask or Off |
+| Add a connector | Delete it, rename it, test/refresh it (a free refresh can discover OAuth on a `none`-auth connector, but acquires no tokens and grants nothing) |
+| Turn a connector on for a bot | Turn it off |
+| Change its address, sign-in kind, token or header; begin OAuth sign-in | Sign out |
+| Make a computer pairing code | Remove or rename a computer |
+| Save or replace a connector secret via a secret card or Settings | Model provider keys, cancelling a request, deleting a secret |
+
+Routines, soul, model providers and their keys, memory and a bot's computer
+choice stay unchanged.
 
 ### Passkey changes
 
@@ -193,11 +232,12 @@ pnpm run deploy -- --reset-passkeys
    unused invites and open challenges, spends the current setup link, and signs
    in this device. The next screen is **Add your passkey**, with no hold.
 4. The same transaction ends what a thief may have left half done: unused
-   computer pairing codes, unfinished connector and ChatGPT sign-ins, and actions
-   that were allowed but did not run yet. The card says **Passkeys were reset, so
-   it didn’t run**, and the bot is told to ask again. An "Always allow" among
-   them goes back to Ask, unless the tool was turned off since. A connector that
-   was renewing its sign-in at that moment may ask to sign in again.
+   computer pairing codes (which now also need a passkey to create), unfinished
+   connector and ChatGPT sign-ins, and actions that were allowed but did not run
+   yet. The card says **Passkeys were reset, so it didn’t run**, and the bot is
+   told to ask again. An "Always allow" among them goes back to Ask, unless the
+   tool was turned off since. A connector that was renewing its sign-in at that
+   moment may ask to sign in again.
 
 Bots, chats, settings, memories, connectors and paired computers stay. So do
 approvals that still wait: they need a new passkey anyway.
@@ -238,7 +278,7 @@ which the Hub has tied to that key.
 
 | Threat | Result |
 | --- | --- |
-| Stolen device cookie | Can read, chat and deny. Cannot answer a card with Allow, change passkeys or sign out other devices. It can still widen access in settings; see below. If the owner has no passkey yet, it can add the first one |
+| Stolen device cookie | Can read, chat, deny and tighten settings. Cannot answer a card with Allow, widen access in settings (connectors, tool Allow, OAuth sign-in, pairing codes), change passkeys or sign out other devices. If the owner has no passkey yet, it can add the first one |
 | Replayed or altered request | Refused: single-use challenges, one decision per approval, and signatures tied to the approval, decision and arguments |
 | Arguments changed after the owner looked | Refused with "This changed while you were looking" |
 | Browser storage copied from disk | Holds no approval key |
@@ -284,6 +324,3 @@ which the Hub has tied to that key.
   ten open passkey prompts. A thief using the same cookie can ask for ten more,
   so the owner's prompt on that one device fails. Other devices are not
   affected. Sign that device out from another one.
-- **Settings that widen access** still need only a signed-in device. Setting a
-  connector tool to Allow has the same effect as "Always allow" on a card, but
-  asks for no passkey. This is a known gap, left for a separate decision.

@@ -15,6 +15,7 @@ import worker from "../src/index";
 import { base64UrlEncode, sha256Hex } from "../src/machines/crypto";
 import { RELEASE_FRESH_MS, RELEASE_RETRY_MS } from "../src/machines/release-feed";
 import { UPDATE_PHASE_TIMEOUT_MS } from "../src/machines/remote-update";
+import { realAccessProof } from "./helpers";
 
 const ORIGIN = "https://hub.example.test";
 const testEnv = {
@@ -187,12 +188,15 @@ async function paired(): Promise<{ id: string; key: CryptoKey }> {
     new Uint8Array((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer),
   );
   const code = "K7M9Q2X48RTV";
-  await hub().createPairingCode({
-    codeHash: await sha256Hex(code),
-    pairingId: "pair_update",
-    expiresAt: now + 60_000,
-    createdAt: now,
-  });
+  await hub().createPairingCode(
+    {
+      codeHash: await sha256Hex(code),
+      pairingId: "pair_update",
+      expiresAt: now + 60_000,
+      createdAt: now,
+    },
+    await realAccessProof(hub(), { kind: "pairing-code" }),
+  );
   const response = await api("/api/machines/pair", {
     method: "POST",
     cookie: null,

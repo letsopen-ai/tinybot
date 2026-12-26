@@ -13,6 +13,7 @@ import {
   type ApiFormSubmitRequest,
 } from "@tinybots/protocol";
 import type {
+  ApiAccessChangeProof,
   ApiApproval,
   ApiApprovalDelegation,
   ApiApprovalDevice,
@@ -290,21 +291,33 @@ export interface LiveTransport {
   finishApprovalWindow(
     response: AuthenticationResponseJSON,
   ): Promise<{ delegation: ApiApprovalDelegation }>;
+  beginAccessChange(
+    change: Record<string, unknown>,
+    delegationId?: string,
+  ): Promise<
+    | { mode: "free" }
+    | { mode: "passkey"; options: PasskeyPromptOptions }
+    | { mode: "delegation"; challenge: string; changeDigest: string }
+  >;
   getMachines(): Promise<MachineListResponse>;
-  createPairingCode(): Promise<PairingCodeResponse>;
+  createPairingCode(proof?: ApiAccessChangeProof): Promise<PairingCodeResponse>;
   renameMachine(machineId: string, name: string): Promise<MachineResponse>;
   deleteMachine(machineId: string): Promise<MachineDeleteResponse>;
   updateMachine(machineId: string, version: string): Promise<MachineResponse>;
   getMemories(botId: string): Promise<{ memories: ApiMemory[] }>;
   getConnectors(): Promise<{ connectors: ApiConnector[] }>;
-  createConnector(input: {
-    name: string;
-    url: string;
-    authKind: string;
-    token?: string;
-    headerName?: string;
-    headerValue?: string;
-  }): Promise<{ connector: ApiConnector }>;
+  createConnector(
+    input: {
+      name: string;
+      url: string;
+      authKind: string;
+      token?: string;
+      headerName?: string;
+      headerValue?: string;
+      enableBotId?: string;
+    },
+    proof?: ApiAccessChangeProof,
+  ): Promise<{ connector: ApiConnector }>;
   updateConnector(
     connectorId: string,
     patch: {
@@ -314,22 +327,29 @@ export interface LiveTransport {
       token?: string;
       headerName?: string;
       headerValue?: string;
+      enableBotId?: string;
     },
+    proof?: ApiAccessChangeProof,
   ): Promise<{ connector: ApiConnector }>;
   deleteConnector(connectorId: string): Promise<{ deleted: boolean }>;
   testConnector(connectorId: string): Promise<{ connector: ApiConnector }>;
-  beginConnectorSignIn(connectorId: string): Promise<{ authorizationUrl: string }>;
+  beginConnectorSignIn(
+    connectorId: string,
+    proof?: ApiAccessChangeProof,
+  ): Promise<{ authorizationUrl: string }>;
   signOutConnector(connectorId: string): Promise<{ connector: ApiConnector }>;
   setConnectorBotEnabled(
     connectorId: string,
     botId: string,
     enabled: boolean,
+    proof?: ApiAccessChangeProof,
   ): Promise<{ connector: ApiConnector }>;
   setConnectorToolPolicy(
     connectorId: string,
     botId: string,
     toolName: string,
     policy: string,
+    proof?: ApiAccessChangeProof,
   ): Promise<{ connector: ApiConnector }>;
   beginApproval(
     botId: string,
@@ -352,6 +372,7 @@ export interface LiveTransport {
   fulfilSecretRequest(
     requestId: string,
     input: ApiSecretFulfilRequest,
+    proof?: ApiAccessChangeProof,
   ): Promise<{ request: ApiSecretRequest } | LiveSecretRefusal>;
   cancelSecretRequest(
     requestId: string,
@@ -360,6 +381,7 @@ export interface LiveTransport {
     kind: SecretConsumerKind,
     id: string,
     input: { value: string; confirmDomain?: string },
+    proof?: ApiAccessChangeProof,
   ): Promise<{ testedOk: boolean | null } | LiveSecretRefusal>;
   deleteSecret(kind: SecretConsumerKind, id: string): Promise<{ deleted: boolean }>;
   createMemory(
@@ -829,8 +851,25 @@ export class LiveClient implements LiveTransport {
     return this.request("/api/machines");
   }
 
-  createPairingCode(): Promise<PairingCodeResponse> {
-    return this.request("/api/machines/pairing-codes", { method: "POST" });
+  beginAccessChange(
+    change: Record<string, unknown>,
+    delegationId?: string,
+  ): Promise<
+    | { mode: "free" }
+    | { mode: "passkey"; options: PasskeyPromptOptions }
+    | { mode: "delegation"; challenge: string; changeDigest: string }
+  > {
+    return this.request("/api/auth/access-changes/options", {
+      method: "POST",
+      body: this.jsonBody({ change, ...(delegationId ? { delegationId } : {}) }),
+    });
+  }
+
+  createPairingCode(proof?: ApiAccessChangeProof): Promise<PairingCodeResponse> {
+    return this.request("/api/machines/pairing-codes", {
+      method: "POST",
+      ...(proof ? { body: this.jsonBody({ proof }) } : {}),
+    });
   }
 
   renameMachine(machineId: string, name: string): Promise<MachineResponse> {
@@ -893,15 +932,22 @@ export class LiveClient implements LiveTransport {
     return this.request("/api/connectors");
   }
 
-  createConnector(input: {
-    name: string;
-    url: string;
-    authKind: string;
-    token?: string;
-    headerName?: string;
-    headerValue?: string;
-  }): Promise<{ connector: ApiConnector }> {
-    return this.request("/api/connectors", { method: "POST", body: this.jsonBody(input) });
+  createConnector(
+    input: {
+      name: string;
+      url: string;
+      authKind: string;
+      token?: string;
+      headerName?: string;
+      headerValue?: string;
+      enableBotId?: string;
+    },
+    proof?: ApiAccessChangeProof,
+  ): Promise<{ connector: ApiConnector }> {
+    return this.request("/api/connectors", {
+      method: "POST",
+      body: this.jsonBody({ ...input, ...(proof ? { proof } : {}) }),
+    });
   }
 
   updateConnector(
@@ -913,11 +959,13 @@ export class LiveClient implements LiveTransport {
       token?: string;
       headerName?: string;
       headerValue?: string;
+      enableBotId?: string;
     },
+    proof?: ApiAccessChangeProof,
   ): Promise<{ connector: ApiConnector }> {
     return this.request(`/api/connectors/${encodeURIComponent(connectorId)}`, {
       method: "PATCH",
-      body: this.jsonBody(patch),
+      body: this.jsonBody({ ...patch, ...(proof ? { proof } : {}) }),
     });
   }
 
@@ -933,9 +981,13 @@ export class LiveClient implements LiveTransport {
     });
   }
 
-  beginConnectorSignIn(connectorId: string): Promise<{ authorizationUrl: string }> {
+  beginConnectorSignIn(
+    connectorId: string,
+    proof?: ApiAccessChangeProof,
+  ): Promise<{ authorizationUrl: string }> {
     return this.request(`/api/connectors/${encodeURIComponent(connectorId)}/sign-in`, {
       method: "POST",
+      ...(proof ? { body: this.jsonBody({ proof }) } : {}),
     });
   }
 
@@ -949,10 +1001,11 @@ export class LiveClient implements LiveTransport {
     connectorId: string,
     botId: string,
     enabled: boolean,
+    proof?: ApiAccessChangeProof,
   ): Promise<{ connector: ApiConnector }> {
     return this.request(
       `/api/connectors/${encodeURIComponent(connectorId)}/bots/${encodeURIComponent(botId)}`,
-      { method: "PUT", body: this.jsonBody({ enabled }) },
+      { method: "PUT", body: this.jsonBody({ enabled, ...(proof ? { proof } : {}) }) },
     );
   }
 
@@ -961,10 +1014,11 @@ export class LiveClient implements LiveTransport {
     botId: string,
     toolName: string,
     policy: string,
+    proof?: ApiAccessChangeProof,
   ): Promise<{ connector: ApiConnector }> {
     return this.request(
       `/api/connectors/${encodeURIComponent(connectorId)}/bots/${encodeURIComponent(botId)}/tools/${encodeURIComponent(toolName)}`,
-      { method: "PUT", body: this.jsonBody({ policy }) },
+      { method: "PUT", body: this.jsonBody({ policy, ...(proof ? { proof } : {}) }) },
     );
   }
 
@@ -1007,10 +1061,11 @@ export class LiveClient implements LiveTransport {
   fulfilSecretRequest(
     requestId: string,
     input: ApiSecretFulfilRequest,
+    proof?: ApiAccessChangeProof,
   ): Promise<{ request: ApiSecretRequest } | LiveSecretRefusal> {
     return this.request(
       `/api/secret-requests/${encodeURIComponent(requestId)}/fulfil`,
-      { method: "POST", body: this.jsonBody(input) },
+      { method: "POST", body: this.jsonBody({ ...input, ...(proof ? { proof } : {}) }) },
       [400, 409],
     );
   }
@@ -1029,10 +1084,11 @@ export class LiveClient implements LiveTransport {
     kind: SecretConsumerKind,
     id: string,
     input: { value: string; confirmDomain?: string },
+    proof?: ApiAccessChangeProof,
   ): Promise<{ testedOk: boolean | null } | LiveSecretRefusal> {
     return this.request(
       `/api/secrets/${kind}/${encodeURIComponent(id)}/replace`,
-      { method: "POST", body: this.jsonBody(input) },
+      { method: "POST", body: this.jsonBody({ ...input, ...(proof ? { proof } : {}) }) },
       [400, 409],
     );
   }

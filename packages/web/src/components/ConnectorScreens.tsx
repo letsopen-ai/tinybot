@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { ConnectorAuthKind, ConnectorToolPolicy } from "@tinybots/protocol";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
+import { usePasskeyPromptOpen } from "@/lib/passkey-prompt";
 import { ChromeIcon } from "./Art";
 import { MascotMoment } from "./BotBits";
 import { Icon } from "./Icon";
@@ -196,9 +197,13 @@ function AddConnectorForm() {
       name: name.trim(),
       url: url.trim(),
       authKind,
-      ...(authKind === "token" ? { token } : {}),
+      ...(authKind === "token" ? { token: token.trim() } : {}),
       ...(authKind === "header" ? { headerName: headerName.trim(), headerValue } : {}),
     });
+    if (result.cancelled) {
+      setBusy(false);
+      return;
+    }
     if (result.failure || !result.connector) {
       setBusy(false);
       setError(result.failure ?? "Could not add the connector.");
@@ -253,7 +258,7 @@ function AddConnectorForm() {
       ) : null}
       {message ? <p role="status">{message}</p> : null}
       <Button type="submit" className="pill primary wide" isDisabled={busy}>
-        Add connector
+        {busy ? "Waiting for your passkey…" : "Add connector"}
       </Button>
     </form>
   );
@@ -342,6 +347,8 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const [pendingKeys, setPendingKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const promptOpen = usePasskeyPromptOpen();
   const [editingConnection, setEditingConnection] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
 
@@ -412,15 +419,21 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
     setBusy(true);
     setError("");
     setMessage("");
-    const failure = await store.updateConnector(current.id, {
+    const outcome = await store.updateConnector(current.id, {
       name: name.trim(),
       url: url.trim(),
       authKind,
-      ...(authKind === "token" && token.trim() ? { token } : {}),
+      ...(authKind === "token" && token.trim() ? { token: token.trim() } : {}),
       ...(authKind === "header"
         ? { headerName: headerName.trim(), ...(headerValue ? { headerValue } : {}) }
         : {}),
     });
+    const cancelled = typeof outcome === "object" && outcome !== null && outcome.cancelled === true;
+    const failure = typeof outcome === "string" ? outcome : outcome?.failure ?? null;
+    if (cancelled) {
+      setBusy(false);
+      return;
+    }
     if (failure) {
       setBusy(false);
       setError(failure);
@@ -457,10 +470,50 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
   async function signIn(): Promise<void> {
     setBusy(true);
     setError("");
-    const failure = await store.beginConnectorSignIn(current.id);
+    const outcome = await store.beginConnectorSignIn(current.id);
+    const cancelled = typeof outcome === "object" && outcome !== null && outcome.cancelled === true;
+    const failure = typeof outcome === "string" ? outcome : outcome?.failure ?? null;
+    if (cancelled) {
+      setBusy(false);
+      return;
+    }
     if (failure) {
       setBusy(false);
       setError(failure);
+    }
+  }
+
+  async function toggleBot(botId: string, enabled: boolean): Promise<void> {
+    const key = `bot:${botId}`;
+    if (pendingKeys.has(key)) return;
+    setPendingKeys((prev) => new Set(prev).add(key));
+    try {
+      await store.setConnectorBotEnabled(current.id, botId, enabled);
+    } finally {
+      setPendingKeys((prev) => {
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
+    }
+  }
+
+  async function changePolicy(
+    botId: string,
+    toolName: string,
+    policy: ConnectorToolPolicy,
+  ): Promise<void> {
+    const key = `tool:${botId}:${toolName}`;
+    if (pendingKeys.has(key)) return;
+    setPendingKeys((prev) => new Set(prev).add(key));
+    try {
+      await store.setConnectorToolPolicy(current.id, botId, toolName, policy);
+    } finally {
+      setPendingKeys((prev) => {
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
     }
   }
 
@@ -515,7 +568,7 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
             </small>
           </span>
           <Button className="pill primary" onPress={() => void signIn()} isDisabled={busy}>
-            {signInLabel}
+            {busy ? "Waiting for your passkey…" : signInLabel}
           </Button>
         </div>
       ) : null}
@@ -567,7 +620,7 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
           ) : null}
           {message ? <p role="status">{message}</p> : null}
           <Button className="pill wide" onPress={() => void save()} isDisabled={busy}>
-            Save changes
+            {busy ? (promptOpen ? "Waiting for your passkey…" : "Saving…") : "Save changes"}
           </Button>
           <Button className="pill wide" onPress={() => void test()} isDisabled={busy}>
             <Icon name="link" size={17} />
@@ -630,12 +683,21 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
       {state.bots.map((bot) => {
         const setting = current.bots.find((entry) => entry.botId === bot.id);
         const enabled = setting?.enabled ?? false;
+        const botKey = `bot:${bot.id}`;
+        const botPending = pendingKeys.has(botKey);
+        const botWaitingPasskey = botPending && promptOpen;
         return (
           <div className="item connectorBot" key={bot.id}>
             <div className="connectorBotHead">
               <span className="grow">
                 <b>{bot.name}</b>
-                <small>{enabled ? "Connector on for this bot" : "Connector off for this bot"}</small>
+                <small>
+                  {botWaitingPasskey
+                    ? "Waiting for your passkey…"
+                    : enabled
+                      ? "Connector on for this bot"
+                      : "Connector off for this bot"}
+                </small>
               </span>
               <button
                 type="button"
@@ -643,7 +705,8 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
                 role="switch"
                 aria-checked={enabled}
                 aria-label={`Enable ${current.name} for ${bot.name}`}
-                onClick={() => void store.setConnectorBotEnabled(current.id, bot.id, !enabled)}
+                disabled={botPending}
+                onClick={() => void toggleBot(bot.id, !enabled)}
               >
                 <span className="switch" aria-hidden="true" />
                 <span>{enabled ? "On" : "Off"}</span>
@@ -652,11 +715,18 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
             {enabled && showTools ? (
               current.tools.map((tool) => {
                 const policy = setting?.tools[tool.name] ?? "ask";
+                const toolKey = `tool:${bot.id}:${tool.name}`;
+                const toolPending = pendingKeys.has(toolKey);
+                const toolWaitingPasskey = toolPending && promptOpen;
                 return (
                   <div className="toolPolicy" key={tool.name}>
                     <span className="grow">
                       <b>{tool.name}</b>
-                      <small>{tool.description || "Connector tool"}</small>
+                      <small>
+                        {toolWaitingPasskey
+                          ? "Waiting for your passkey…"
+                          : tool.description || "Connector tool"}
+                      </small>
                     </span>
                     <div
                       className="choices toolChoices"
@@ -669,14 +739,8 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
                           key={option.value}
                           className={`pill${policy === option.value ? " primary" : ""}`}
                           aria-pressed={policy === option.value}
-                          onClick={() =>
-                            void store.setConnectorToolPolicy(
-                              current.id,
-                              bot.id,
-                              tool.name,
-                              option.value,
-                            )
-                          }
+                          disabled={toolPending}
+                          onClick={() => void changePolicy(bot.id, tool.name, option.value)}
                         >
                           {option.label}
                         </button>

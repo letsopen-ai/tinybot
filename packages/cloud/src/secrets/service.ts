@@ -18,10 +18,20 @@ import {
   type SecretTemplate,
 } from "@tinybots/protocol";
 import type { Env } from "../env";
+import {
+  accessChangeDigest,
+  secretFulfilSpec,
+  secretReplaceSpec,
+} from "../approvals/access-change";
 import { validateHeaderName, validateRemoteUrl } from "../connectors/address";
 import type { ConnectorService } from "../connectors/service";
 import type { ConnectorStore } from "../connectors/store";
-import type { HubStore, ModelConnectionRecord } from "../hub/store";
+import {
+  HubError,
+  type HubStore,
+  type ModelConnectionRecord,
+  type VerifiedAccessProof,
+} from "../hub/store";
 import {
   encryptProviderApiKey,
   modelSecretBinding,
@@ -110,6 +120,21 @@ function refuse(
     body: { error: { code, message }, ...(request ? { request } : {}) },
   };
 }
+
+function statusForAccessError(code: string): number {
+  if (code === "no_passkey") return 409;
+  if (code === "passkey_unavailable") return 503;
+  if (
+    code.startsWith("passkey_proof_") ||
+    code === "approval_delegation_invalid" ||
+    code === "approval_window_invalid"
+  ) {
+    return 403;
+  }
+  return 400;
+}
+
+export type VerifyAccessChangeFn = (changeDigest: string) => Promise<VerifiedAccessProof>;
 
 export function secretResolution(request: ApiSecretRequest): ApiSecretResolution | null {
   if (request.status === "pending") return null;
@@ -610,6 +635,85 @@ export class SecretService {
   // Owner side
   // -------------------------------------------------------------------------
 
+  /** Computes the exact access-change digest for a secret request fulfilment. */
+  async accessChangeDigestForFulfil(
+    id: string,
+    input: ApiSecretFulfilRequest,
+  ): Promise<{ widens: false } | { widens: true; digest: string }> {
+    const record = this.deps.requests.get(id);
+    if (!record) {
+      throw new HubError("secret_request_not_found", "This request no longer exists.");
+    }
+    if (record.status !== "pending") {
+      throw new HubError("connector_invalid", "This request is already closed.");
+    }
+    if (record.target.kind !== "connector") {
+      return { widens: false };
+    }
+    const checked = this.#checkValue(input.values?.secret, record.target.header !== null);
+    if (!checked.ok) {
+      throw new HubError("connector_invalid", checked.message);
+    }
+    const auth = this.#connectorAuth(record.target, checked.value);
+    const spec = await secretFulfilSpec(
+      {
+        requestId: record.id,
+        connectorId: record.target.consumerId,
+        botId: record.botId,
+        name: record.target.label,
+        url: record.target.url,
+        auth,
+      },
+      this.deps.env.SESSION_SIGNING_KEY,
+    );
+    return { widens: true, digest: await accessChangeDigest(spec) };
+  }
+
+  /** Computes the exact access-change digest for replacing a saved secret. */
+  async accessChangeDigestForReplace(
+    kind: string,
+    id: string,
+    input: { value?: unknown },
+  ): Promise<{ widens: false } | { widens: true; digest: string }> {
+    if (kind !== "connector") {
+      return { widens: false };
+    }
+    const connector = this.deps.connectorStore.getConnector(id);
+    if (!connector) {
+      throw new HubError("connector_not_found", "This secret no longer exists.");
+    }
+    if (connector.oauth) {
+      throw new HubError("connector_invalid", "This connection does not use a key saved here.");
+    }
+    const template = secretTemplateForUrl(connector.url, "connector");
+    const target: StoredSecretTarget = {
+      ...this.#build({
+        kind: "connector",
+        label: connector.name,
+        url: connector.url,
+        consumerId: id,
+        header:
+          template?.header ??
+          (connector.authKind === "header"
+            ? { name: connector.headerName ?? "", valuePrefix: "" }
+            : null),
+        template,
+        hint: "",
+      }).target,
+      verified: true,
+    };
+    const checked = this.#checkValue(input.value, target.header !== null);
+    if (!checked.ok) {
+      throw new HubError("connector_invalid", checked.message);
+    }
+    const auth = this.#connectorAuth(target, checked.value);
+    const spec = await secretReplaceSpec(
+      { connectorId: id, url: connector.url, auth },
+      this.deps.env.SESSION_SIGNING_KEY,
+    );
+    return { widens: true, digest: await accessChangeDigest(spec) };
+  }
+
   cancel(id: string): SecretWriteResult {
     const record = this.deps.requests.get(id);
     if (!record) return refuse(404, "secret_request_not_found", "This request no longer exists.");
@@ -627,7 +731,8 @@ export class SecretService {
     id: string,
     input: ApiSecretFulfilRequest,
     deviceId: string,
-    baseUrl?: string,
+    baseUrl: string | undefined,
+    verifyAccessProof: VerifyAccessChangeFn,
   ): Promise<SecretWriteResult> {
     const { requests } = this.deps;
     const record = requests.get(id);
@@ -679,20 +784,29 @@ export class SecretService {
     this.#saving.add(id);
     let consumerId: string;
     try {
-      const saved =
-        target.kind === "connector"
-          ? await this.#saveConnector(record, checked.value)
-          : await this.#saveModel(target, checked.value, modelId);
-      if (typeof saved !== "string") return saved;
-      consumerId = saved;
-      requests.resolve(id, "saved");
-      requests.audit(target.consumerId === null ? "saved" : "replaced", {
-        request: record,
-        consumerId,
-        deviceId,
-      });
-      if (input.confirmDomain) {
-        requests.audit("domain_confirmed", { request: record, consumerId, deviceId });
+      if (target.kind === "connector") {
+        const saved = await this.#saveConnectorWithProof(
+          record,
+          checked.value,
+          deviceId,
+          input.confirmDomain,
+          verifyAccessProof,
+        );
+        if (typeof saved !== "string") return saved;
+        consumerId = saved;
+      } else {
+        const saved = await this.#saveModel(target, checked.value, modelId);
+        if (typeof saved !== "string") return saved;
+        consumerId = saved;
+        requests.resolve(id, "saved");
+        requests.audit(target.consumerId === null ? "saved" : "replaced", {
+          request: record,
+          consumerId,
+          deviceId,
+        });
+        if (input.confirmDomain) {
+          requests.audit("domain_confirmed", { request: record, consumerId, deviceId });
+        }
       }
     } finally {
       this.#saving.delete(id);
@@ -708,7 +822,8 @@ export class SecretService {
     id: string,
     input: { value?: unknown; confirmDomain?: unknown },
     deviceId: string,
-    baseUrl?: string,
+    baseUrl: string | undefined,
+    verifyAccessProof: VerifyAccessChangeFn,
   ): Promise<{ ok: true; testedOk: boolean | null } | Extract<SecretWriteResult, { ok: false }>> {
     const failed = (status: number, code: string, message: string) =>
       refuse(status, code, message) as Extract<SecretWriteResult, { ok: false }>;
@@ -741,17 +856,72 @@ export class SecretService {
     if (!checked.ok) return failed(400, "secret_invalid", checked.message);
     const confirm = this.#confirmation(target, checked.value, input.confirmDomain);
     if (confirm) return confirm;
-    if (connector) await this.#updateConnector(target, checked.value);
-    else {
+    if (connector) {
+      const auth = this.#connectorAuth(target, checked.value);
+      let changeDigest: string;
+      let proof: VerifiedAccessProof;
+      try {
+        const spec = await secretReplaceSpec(
+          { connectorId: id, url: connector.url, auth },
+          this.deps.env.SESSION_SIGNING_KEY,
+        );
+        changeDigest = await accessChangeDigest(spec);
+        proof = await verifyAccessProof(changeDigest);
+      } catch (error) {
+        if (error instanceof HubError) {
+          return failed(statusForAccessError(error.code), error.code, error.message);
+        }
+        throw error;
+      }
+      const prepared = await this.deps.connectors.prepareSecretWrite({
+        connectorId: id,
+        url: connector.url,
+        auth,
+      });
+      try {
+        this.deps.transactionSync(() => {
+          const live = this.deps.connectorStore.getConnector(id);
+          if (!live || live.oauth || live.url !== connector.url) {
+            throw new HubError(
+              "connector_invalid",
+              "This connector changed. Nothing was saved.",
+            );
+          }
+          this.deps.hub.claimAccessProof(proof, changeDigest);
+          this.deps.connectorStore.updateConnector(id, {
+            authKind: prepared.authKind,
+            oauth: false,
+            oauthJson: null,
+            headerName: prepared.headerName,
+            encryptedSecret: prepared.encryptedSecret,
+            status: "untested",
+            lastError: null,
+            toolsSyncedAt: null,
+          });
+          this.deps.connectorStore.clearConnectorTools(id, "untested");
+          this.deps.requests.audit("replaced", {
+            consumerKind: entry.kind,
+            consumerId: id,
+            origin: entry.origin,
+            deviceId,
+          });
+        });
+      } catch (error) {
+        if (error instanceof HubError) {
+          return failed(statusForAccessError(error.code), error.code, error.message);
+        }
+        throw error;
+      }
+    } else {
       const saved = await this.#saveModel(target, checked.value, "");
       if (typeof saved !== "string") return saved;
+      this.deps.requests.audit("replaced", {
+        consumerKind: entry.kind,
+        consumerId: id,
+        origin: entry.origin,
+        deviceId,
+      });
     }
-    this.deps.requests.audit("replaced", {
-      consumerKind: entry.kind,
-      consumerId: id,
-      origin: entry.origin,
-      deviceId,
-    });
     return { ok: true, testedOk: await this.#test(target, id, checked.value, baseUrl) };
   }
 
@@ -835,22 +1005,21 @@ export class SecretService {
     };
   }
 
-  async #saveConnector(
+  /**
+   * Creates or updates the connector AND enables it for the requesting bot in
+   * one atomic transaction under a single verified passkey/delegation proof.
+   */
+  async #saveConnectorWithProof(
     record: SecretRequestRecord,
     value: string,
+    deviceId: string,
+    confirmDomain: unknown,
+    verifyAccessProof: VerifyAccessChangeFn,
   ): Promise<string | SecretWriteResult> {
     const { target } = record;
-    const { connectors, connectorStore } = this.deps;
-    let id = target.consumerId;
-    if (id === null) {
-      const created = await connectors.createConnector({
-        name: target.label,
-        url: target.url,
-        ...this.#connectorAuth(target, value),
-      });
-      id = created.id;
-    } else {
-      const current = connectorStore.getConnector(id);
+    const { connectors, connectorStore, requests, hub } = this.deps;
+    if (target.consumerId !== null) {
+      const current = connectorStore.getConnector(target.consumerId);
       if (!current || current.oauth || current.url !== target.url) {
         return refuse(
           409,
@@ -858,18 +1027,100 @@ export class SecretService {
           "This connector changed after the bot asked. Nothing was saved. Ask the bot to request it again.",
         );
       }
-      await this.#updateConnector(target, value);
     }
-    // Only the bot that asked gets access; its tools still start at Ask.
-    connectors.setBotEnabled(id, record.botId, true);
-    return id;
-  }
-
-  async #updateConnector(target: StoredSecretTarget, value: string): Promise<void> {
-    await this.deps.connectors.updateConnector(
-      target.consumerId!,
-      this.#connectorAuth(target, value),
-    );
+    const auth = this.#connectorAuth(target, value);
+    let changeDigest: string;
+    let proof: VerifiedAccessProof;
+    try {
+      const spec = await secretFulfilSpec(
+        {
+          requestId: record.id,
+          connectorId: target.consumerId,
+          botId: record.botId,
+          name: target.label,
+          url: target.url,
+          auth,
+        },
+        this.deps.env.SESSION_SIGNING_KEY,
+      );
+      changeDigest = await accessChangeDigest(spec);
+      proof = await verifyAccessProof(changeDigest);
+    } catch (error) {
+      if (error instanceof HubError) {
+        return refuse(statusForAccessError(error.code), error.code, error.message);
+      }
+      throw error;
+    }
+    const prepared = await connectors.prepareSecretWrite({
+      connectorId: target.consumerId,
+      url: target.url,
+      auth,
+    });
+    try {
+      return this.deps.transactionSync(() => {
+        const liveReq = requests.get(record.id);
+        if (!liveReq || liveReq.status !== "pending") {
+          return refuse(
+            409,
+            "secret_request_closed",
+            "This request is already closed. Nothing was saved.",
+            liveReq ? this.toApi(liveReq) : undefined,
+          );
+        }
+        let id = target.consumerId;
+        if (id === null) {
+          hub.claimAccessProof(proof, changeDigest);
+          const created = connectorStore.createConnector({
+            id: prepared.id,
+            name: target.label,
+            url: target.url,
+            authKind: prepared.authKind,
+            oauth: false,
+            headerName: prepared.headerName,
+            encryptedSecret: prepared.encryptedSecret,
+          });
+          id = created.id;
+        } else {
+          const current = connectorStore.getConnector(id);
+          if (!current || current.oauth || current.url !== target.url) {
+            return refuse(
+              409,
+              "secret_target_changed",
+              "This connector changed after the bot asked. Nothing was saved. Ask the bot to request it again.",
+            );
+          }
+          hub.claimAccessProof(proof, changeDigest);
+          connectorStore.updateConnector(id, {
+            authKind: prepared.authKind,
+            oauth: false,
+            oauthJson: null,
+            headerName: prepared.headerName,
+            encryptedSecret: prepared.encryptedSecret,
+            status: "untested",
+            lastError: null,
+            toolsSyncedAt: null,
+          });
+          connectorStore.clearConnectorTools(id, "untested");
+        }
+        // Only the bot that asked gets access; its tools still start at Ask.
+        connectorStore.setBotConnectorEnabled(id, record.botId, true);
+        requests.resolve(record.id, "saved");
+        requests.audit(target.consumerId === null ? "saved" : "replaced", {
+          request: record,
+          consumerId: id,
+          deviceId,
+        });
+        if (confirmDomain) {
+          requests.audit("domain_confirmed", { request: record, consumerId: id, deviceId });
+        }
+        return id;
+      });
+    } catch (error) {
+      if (error instanceof HubError) {
+        return refuse(statusForAccessError(error.code), error.code, error.message);
+      }
+      throw error;
+    }
   }
 
   #connectorAuth(

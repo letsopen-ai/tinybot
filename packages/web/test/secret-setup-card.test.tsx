@@ -7,6 +7,12 @@ import App from "../src/App";
 import { createAppStore, type AppStore } from "../src/lib/store";
 import { FakeLiveServer } from "./fake-live";
 
+vi.mock("@simplewebauthn/browser", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@simplewebauthn/browser")>()),
+  browserSupportsWebAuthn: vi.fn(() => true),
+  startAuthentication: vi.fn(async () => ({ id: "credential-id" })),
+}));
+
 const stores: AppStore[] = [];
 
 afterEach(() => {
@@ -209,11 +215,20 @@ describe("in-chat GitHub ConnectorSecret setup card", () => {
       url: MCP_SETUP_PROVIDERS.github.url,
       authKind: "token",
       token,
+      enableBotId: "bot_1",
     });
+    expect(server.calls.filter((call) => call.method === "beginAccessChange")).toHaveLength(1);
+    expect(server.calls.some((call) => call.method === "setConnectorBotEnabled")).toBe(false);
     expect(server.calls.some((call) => call.method === "updateConnector")).toBe(false);
     expect(server.calls.some((call) => call.method === "sendMessage")).toBe(false);
     for (const call of server.calls) {
-      if (call.method === "createConnector" || call.method === "updateConnector") continue;
+      if (
+        call.method === "createConnector" ||
+        call.method === "updateConnector" ||
+        call.method === "beginAccessChange"
+      ) {
+        continue;
+      }
       expect(JSON.stringify(call.args)).not.toContain(token);
     }
     for (const spy of [logSpy, warnSpy, errorSpy]) {
@@ -227,15 +242,7 @@ describe("in-chat GitHub ConnectorSecret setup card", () => {
     expect(connector?.bots.find((entry) => entry.botId === "bot_1")?.enabled).toBe(true);
     expect(connector?.tools.length).toBe(3);
     expect(server.calls.some((call) => call.method === "setConnectorToolPolicy")).toBe(false);
-    expect(
-      server.calls.filter(
-        (call) =>
-          call.method === "setConnectorBotEnabled" &&
-          call.args[0] === connector?.id &&
-          call.args[1] === "bot_1" &&
-          call.args[2] === true,
-      ),
-    ).toHaveLength(1);
+    expect(server.calls.some((call) => call.method === "setConnectorBotEnabled")).toBe(false);
     const setting = connector?.bots.find((entry) => entry.botId === "bot_1");
     for (const tool of connector?.tools ?? []) {
       expect(setting?.tools[tool.name] ?? "ask").toBe("ask");
@@ -287,7 +294,10 @@ describe("in-chat GitHub ConnectorSecret setup card", () => {
       url: MCP_SETUP_PROVIDERS.github.url,
       authKind: "token",
       token,
+      enableBotId: "bot_1",
     });
+    expect(server.calls.filter((call) => call.method === "beginAccessChange")).toHaveLength(1);
+    expect(server.calls.some((call) => call.method === "setConnectorBotEnabled")).toBe(false);
     expect(server.calls.some((call) => call.method === "createConnector")).toBe(false);
     expect(document.body.textContent).not.toContain(token);
     expectNoSecretInStoreOrChat(store, token);

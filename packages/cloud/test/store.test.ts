@@ -10,7 +10,7 @@ import {
   utf8ByteLength,
 } from "../src/hub/capabilities";
 import { HubStore } from "../src/hub/store";
-import { addActiveMachine, expectHubError, hubStub } from "./helpers";
+import { addActiveMachine, expectHubError, hubStub, realAccessProof } from "./helpers";
 
 function screenTool(name: string, description = "screen tool"): ToolDescriptor {
   return {
@@ -190,11 +190,14 @@ describe("HubStore: machines, pairing and access", () => {
     await stub.createBot({ id: "bot_a", name: "A" });
     await stub.createBot({ id: "bot_b", name: "B" });
 
-    await stub.createPairingCode({
-      codeHash: "code_1",
-      expiresAt: 10_000,
-      createdAt: 1_000,
-    });
+    await stub.createPairingCode(
+      {
+        codeHash: "code_1",
+        expiresAt: 10_000,
+        createdAt: 1_000,
+      },
+      await realAccessProof(stub, { kind: "pairing-code" }),
+    );
     await expectHubError(
       stub,
       (hub) =>
@@ -248,7 +251,10 @@ describe("HubStore: machines, pairing and access", () => {
     expect(pending.pubkey).toBe("pk_mbp");
 
     // Duplicate names and reused pairing codes are rejected.
-    await stub.createPairingCode({ codeHash: "code_2", expiresAt: 10_000 });
+    await stub.createPairingCode(
+      { codeHash: "code_2", expiresAt: 10_000 },
+      await realAccessProof(stub, { kind: "pairing-code" }),
+    );
     await expectHubError(
       stub,
       (hub) =>
@@ -286,7 +292,10 @@ describe("HubStore: machines, pairing and access", () => {
       /already used/,
     );
 
-    await stub.createPairingCode({ codeHash: "code_expired", expiresAt: 4_000 });
+    await stub.createPairingCode(
+      { codeHash: "code_expired", expiresAt: 4_000 },
+      await realAccessProof(stub, { kind: "pairing-code" }),
+    );
     await expectHubError(
       stub,
       (hub) =>
@@ -306,7 +315,10 @@ describe("HubStore: machines, pairing and access", () => {
     expect(active.name).toBe("macbook-pro");
     await expectHubError(stub, (hub) => hub.approveMachine("m_mbp"), /not pending/);
 
-    await stub.createPairingCode({ codeHash: "code_3", expiresAt: 10_000 });
+    await stub.createPairingCode(
+      { codeHash: "code_3", expiresAt: 10_000 },
+      await realAccessProof(stub, { kind: "pairing-code" }),
+    );
     await stub.pairMachine({
       pairingCodeHash: "code_3",
       id: "m_win",

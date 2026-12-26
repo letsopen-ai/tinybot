@@ -1,6 +1,8 @@
 import {
+  accessChangeSignaturePayload,
   approvalArgumentsDigest,
   approvalSignaturePayload,
+  type ApiAccessChangeProof,
   type ApiApproval,
   type ApiApprovalDecision,
   type ApiApprovalDevice,
@@ -209,6 +211,103 @@ export async function answerApproval(input: AnswerApprovalInput): Promise<ApiApp
       dropApprovalKey();
       await input.reloadDevice();
       return (await send(await proofFor(input))).approval;
+    }
+    throw error;
+  }
+}
+
+export interface RunAccessChangeInput<T> {
+  transport: LiveTransport;
+  change: Record<string, unknown>;
+  device(): ApiApprovalDevice | null;
+  reloadDevice(): Promise<unknown>;
+  prompt: PasskeyPrompt;
+  send(proof?: ApiAccessChangeProof): Promise<T>;
+}
+
+async function ensureWindowKey(
+  input: Pick<AnswerApprovalInput, "transport" | "prompt">,
+  device: ApiApprovalDevice,
+): Promise<ApprovalKey> {
+  if (!usableKey(device)) {
+    if (held) dropApprovalKey();
+    if (!opening) {
+      const attempt: Promise<void> = openWindow(
+        {
+          ...input,
+          approval: {} as ApiApproval,
+          decision: "allow_once",
+          device: () => device,
+          reloadDevice: async () => undefined,
+        },
+        device,
+      ).finally(() => {
+        if (opening === attempt) opening = null;
+      });
+      opening = attempt;
+    }
+    await opening;
+  }
+  const key = usableKey(device);
+  if (!key) {
+    throw new LiveApiError(403, "approval_delegation_invalid", "The passkey window ended.");
+  }
+  return key;
+}
+
+async function accessChangeProofFor<T>(
+  input: RunAccessChangeInput<T>,
+): Promise<ApiAccessChangeProof | undefined> {
+  const { transport, change } = input;
+  const device = input.device();
+  if (device && device.approvalWindowMinutes !== 0) {
+    // Wait until a window key is open (or already open), then ask the Hub for
+    // a single-use challenge bound to this exact change.
+    const key = await ensureWindowKey(input, device);
+    const begun = await transport.beginAccessChange(change, key.delegationId);
+    if (begun.mode === "free") return undefined;
+    if (begun.mode === "passkey") {
+      return { type: "passkey", response: await input.prompt(begun.options) };
+    }
+    const signature = await crypto.subtle.sign(
+      { name: "ECDSA", hash: "SHA-256" },
+      key.privateKey,
+      accessChangeSignaturePayload({
+        changeDigest: begun.changeDigest,
+        challenge: begun.challenge,
+        delegationId: key.delegationId,
+        deviceId: key.deviceId,
+      }),
+    );
+    return {
+      type: "delegation",
+      delegationId: key.delegationId,
+      challenge: begun.challenge,
+      signature: base64Url(signature),
+    };
+  }
+  const begun = await transport.beginAccessChange(change);
+  if (begun.mode === "free") return undefined;
+  if (begun.mode === "delegation") {
+    throw new LiveApiError(403, "approval_delegation_invalid", "The passkey window ended.");
+  }
+  return { type: "passkey", response: await input.prompt(begun.options) };
+}
+
+/**
+ * Runs one access-widening change with a passkey answer ("every time") or a
+ * single-use delegation signature (`tinybots/access-change/v1`). Free / no-op
+ * changes run without prompting.
+ */
+export async function runAccessChange<T>(input: RunAccessChangeInput<T>): Promise<T> {
+  try {
+    return await input.send(await accessChangeProofFor(input));
+  } catch (error) {
+    if (!(error instanceof LiveApiError)) throw error;
+    if (error.code === "approval_delegation_invalid" || error.code === "approval_window_invalid") {
+      dropApprovalKey();
+      await input.reloadDevice();
+      return input.send(await accessChangeProofFor(input));
     }
     throw error;
   }

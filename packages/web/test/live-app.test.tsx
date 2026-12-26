@@ -553,6 +553,9 @@ describe("live app: memory, model, devices and computers", () => {
     expect(within(sheet).getByText(/Screen/)).toBeTruthy();
     await user.click(within(sheet).getByRole("button", { name: "Add computer" }));
     sheet = dialog("Add computer");
+    expect(server.pairingCodeCalls).toBe(0);
+    expect(within(sheet).getByText("Needs your passkey")).toBeTruthy();
+    await user.click(within(sheet).getByRole("button", { name: "Show pairing code" }));
     const link = await within(sheet).findByText(/#pair=/);
     expect(link.textContent).toBe(`${window.location.origin}/#pair=K7M9-Q2X4-8RTV`);
     expect(within(sheet).getByText(/Valid for 10:00 · Code/)).toBeTruthy();
@@ -588,6 +591,9 @@ describe("live app: memory, model, devices and computers", () => {
     let sheet = await openAppPage(user, "Computers");
     await user.click(within(sheet).getByRole("button", { name: "Add computer" }));
     sheet = dialog("Add computer");
+    expect(server.pairingCodeCalls).toBe(0);
+    expect(within(sheet).getByText("Needs your passkey")).toBeTruthy();
+    await user.click(within(sheet).getByRole("button", { name: "Show pairing code" }));
     const link = await within(sheet).findByText(/#pair=/);
     const writeText = stubClipboard();
 
@@ -616,6 +622,7 @@ describe("live app: memory, model, devices and computers", () => {
     let sheet = await openAppPage(user, "Computers");
     await user.click(within(sheet).getByRole("button", { name: "Add computer" }));
     sheet = dialog("Add computer");
+    await user.click(within(sheet).getByRole("button", { name: "Show pairing code" }));
     await within(sheet).findByText(/#pair=/);
 
     // The node POST /pair creates the machine first, then the Hub reports it
@@ -658,6 +665,8 @@ describe("live app: memory, model, devices and computers", () => {
     let sheet = await openAppPage(user, "Computers");
     await user.click(within(sheet).getByRole("button", { name: "Add computer" }));
     sheet = dialog("Add computer");
+    expect(server.pairingCodeCalls).toBe(0);
+    await user.click(within(sheet).getByRole("button", { name: "Show pairing code" }));
     await within(sheet).findByText(/#pair=/);
     expect(server.pairingCodeCalls).toBe(1);
 
@@ -687,6 +696,8 @@ describe("live app: memory, model, devices and computers", () => {
     sheet = await openAppPage(user, "Computers");
     await user.click(within(sheet).getByRole("button", { name: "Add computer" }));
     sheet = dialog("Add computer");
+    expect(server.pairingCodeCalls).toBe(1);
+    await user.click(within(sheet).getByRole("button", { name: "Show pairing code" }));
     await within(sheet).findByText(/#pair=/);
     expect(within(sheet).queryByText(/is connected/)).toBeNull();
     expect(store.getState().pairing?.pairingId).toBe("pair_2");

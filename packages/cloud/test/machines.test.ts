@@ -20,6 +20,7 @@ import {
 import worker from "../src/index";
 import { base64UrlEncode, sha256Hex } from "../src/machines/crypto";
 import { handleMachineApi, handleMachinePublic } from "../src/machines";
+import { realAccessProof } from "./helpers";
 
 const ctx = {
   waitUntil() {},
@@ -231,11 +232,20 @@ async function createPairingCode(): Promise<{
   expiresAt: number;
   pairingId: string;
 }> {
+  const { deviceId, proof } = await realAccessProof(
+    hubStub(),
+    { kind: "pairing-code" },
+    { deviceId: "dev_test", host: "hub.example.test" },
+  );
   const response = await handleMachineApi(
-    new Request("https://hub.example.test/api/machines/pairing-codes", { method: "POST" }),
+    new Request("https://hub.example.test/api/machines/pairing-codes", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "https://hub.example.test" },
+      body: JSON.stringify({ proof }),
+    }),
     testEnv,
     ctx,
-    { deviceId: "dev_test" },
+    { deviceId },
   );
   expect(response?.status).toBe(201);
   const body = (await response!.json()) as {
@@ -824,11 +834,18 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
     expect(Object.keys(wrongBody).sort()).toEqual(["code", "error"]);
 
     const expiredCode = "1234-5678-9ABC";
-    await hubStub().createPairingCode({
-      codeHash: await sha256Hex(expiredCode.replace(/-/g, "")),
-      expiresAt: Date.now() - 1,
-      createdAt: Date.now() - 1000,
-    });
+    await hubStub().createPairingCode(
+      {
+        codeHash: await sha256Hex(expiredCode.replace(/-/g, "")),
+        expiresAt: Date.now() - 1,
+        createdAt: Date.now() - 1000,
+      },
+      await realAccessProof(
+        hubStub(),
+        { kind: "pairing-code" },
+        { deviceId: "dev_test", host: "hub.example.test" },
+      ),
+    );
     const expired = await handleMachinePublic(
       new Request("https://hub.example.test/api/machines/pair", {
         method: "POST",
@@ -882,11 +899,18 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
   it("redeems a legacy six-digit code during the rollout window", async () => {
     const identity = await generateIdentity();
     const legacyCode = "123456";
-    await hubStub().createPairingCode({
-      codeHash: await sha256Hex(legacyCode),
-      expiresAt: Date.now() + 60_000,
-      createdAt: Date.now(),
-    });
+    await hubStub().createPairingCode(
+      {
+        codeHash: await sha256Hex(legacyCode),
+        expiresAt: Date.now() + 60_000,
+        createdAt: Date.now(),
+      },
+      await realAccessProof(
+        hubStub(),
+        { kind: "pairing-code" },
+        { deviceId: "dev_test", host: "hub.example.test" },
+      ),
+    );
     const response = await handleMachinePublic(
       new Request("https://hub.example.test/api/machines/pair", {
         method: "POST",

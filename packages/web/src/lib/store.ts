@@ -276,7 +276,7 @@ export interface AppActions {
     token?: string;
     headerName?: string;
     headerValue?: string;
-  }): Promise<{ failure: string | null; connector: ApiConnector | null }>;
+  }): Promise<{ failure: string | null; connector: ApiConnector | null; cancelled?: boolean }>;
   updateConnector(
     connectorId: string,
     patch: {
@@ -287,10 +287,12 @@ export interface AppActions {
       headerName?: string;
       headerValue?: string;
     },
-  ): Promise<string | null>;
+  ): Promise<{ failure: string | null; cancelled?: boolean } | string | null>;
   deleteConnector(connectorId: string): Promise<string | null>;
   testConnector(connectorId: string): Promise<string | null>;
-  beginConnectorSignIn(connectorId: string): Promise<string | null>;
+  beginConnectorSignIn(
+    connectorId: string,
+  ): Promise<{ failure: string | null; cancelled?: boolean } | string | null>;
   signOutConnector(connectorId: string): Promise<string | null>;
   setConnectorBotEnabled(connectorId: string, botId: string, enabled: boolean): Promise<void>;
   setConnectorToolPolicy(
@@ -376,6 +378,8 @@ export type SecretSaveResult =
       confirm?: { hostname: string; warnings: ApiSecretWarning[] };
       /** Something is already saved there. */
       overwrite?: true;
+      /** Owner closed the passkey prompt; show no error banner. */
+      cancelled?: boolean;
     };
 
 export interface AppStore extends AppActions {

@@ -16,7 +16,7 @@ import type { BotDO } from "../src/bot-do";
 import { computeToolSetHash } from "../src/hub/capabilities";
 import { initializeSchema } from "../src/hub/schema";
 import { base64UrlEncode } from "../src/machines/crypto";
-import { hubStub } from "./helpers";
+import { hubStub, realAccessProof } from "./helpers";
 
 interface BotRpc {
   configureTestModel(input?: unknown): Promise<void>;
@@ -102,7 +102,10 @@ async function connectMachine(hub: ReturnType<typeof hubStub>, machineId: string
   const id = await generateIdentity();
   const codeHash = `code_${machineId}_${crypto.randomUUID()}`;
   const now = Date.now();
-  await hub.createPairingCode({ codeHash, expiresAt: now + 60_000, createdAt: now });
+  await hub.createPairingCode(
+    { codeHash, expiresAt: now + 60_000, createdAt: now },
+    await realAccessProof(hub, { kind: "pairing-code" }),
+  );
   await hub.pairMachine({
     pairingCodeHash: codeHash,
     id: machineId,

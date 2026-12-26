@@ -23,7 +23,7 @@ import {
   seedOwner,
   type Owner,
 } from "./approval-helpers";
-import { hubStub } from "./helpers";
+import { hubStub, realAccessProof } from "./helpers";
 
 interface BotRpc {
   configureTestModel(input?: unknown): Promise<void>;
@@ -355,9 +355,66 @@ class FakeMcpServer {
   }
 }
 
+function accessChangeForConnectorApi(
+  path: string,
+  method: string,
+  body: Record<string, unknown>,
+): Record<string, unknown> | null {
+  if ("proof" in body) return null;
+  const m = method.toUpperCase();
+  if (path === "/api/connectors" && m === "POST") {
+    return { kind: "connector-create", ...body };
+  }
+  const update = /^\/api\/connectors\/([^/]+)$/.exec(path);
+  if (update && (m === "PATCH" || m === "PUT")) {
+    return { kind: "connector-update", connectorId: decodeURIComponent(update[1]!), ...body };
+  }
+  const signIn = /^\/api\/connectors\/([^/]+)\/sign-in$/.exec(path);
+  if (signIn && m === "POST") {
+    return { kind: "connector-sign-in", connectorId: decodeURIComponent(signIn[1]!) };
+  }
+  const bot = /^\/api\/connectors\/([^/]+)\/bots\/([^/]+)$/.exec(path);
+  if (bot && (m === "PUT" || m === "PATCH") && body.enabled === true) {
+    return {
+      kind: "connector-bot-enable",
+      connectorId: decodeURIComponent(bot[1]!),
+      botId: decodeURIComponent(bot[2]!),
+    };
+  }
+  const tool = /^\/api\/connectors\/([^/]+)\/bots\/([^/]+)\/tools\/([^/]+)$/.exec(path);
+  if (tool && (m === "PUT" || m === "PATCH") && body.policy === "allow") {
+    return {
+      kind: "connector-tool-policy",
+      connectorId: decodeURIComponent(tool[1]!),
+      botId: decodeURIComponent(tool[2]!),
+      toolName: decodeURIComponent(tool[3]!),
+    };
+  }
+  return null;
+}
+
 async function api(path: string, init: RequestInit = {}): Promise<Response> {
+  const method = (init.method ?? "GET").toUpperCase();
+  let body = init.body;
+  if (typeof body === "string") {
+    try {
+      const parsed = JSON.parse(body) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const change = accessChangeForConnectorApi(path, method, parsed as Record<string, unknown>);
+        if (change) {
+          const { proof } = await realAccessProof(hubStub("hub"), change, {
+            deviceId: "dev_test",
+          });
+          if (proof) body = JSON.stringify({ ...(parsed as Record<string, unknown>), proof });
+        }
+      }
+    } catch {
+      // Leave invalid JSON or invalid change inputs to be rejected by the route.
+    }
+  }
   const request = new Request(`https://tinybot.test${path}`, {
     ...init,
+    ...(body !== undefined ? { body } : {}),
     headers: {
       "content-type": "application/json",
       ...(init.headers ?? {}),

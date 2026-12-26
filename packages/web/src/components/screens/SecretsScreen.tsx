@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from "react";
 import type { ApiSecretEntry, ApiSecretWarning } from "@tinybots/protocol";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
+import { usePasskeyPromptOpen } from "@/lib/passkey-prompt";
 import { ChromeIcon } from "../Art";
 import { MascotMoment } from "../BotBits";
 import { Icon } from "../Icon";
@@ -23,6 +24,7 @@ function ReplaceForm({ entry, onDone }: { entry: ApiSecretEntry; onDone: (tested
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<{ hostname: string; warnings: ApiSecretWarning[] } | null>(null);
+  const promptOpen = usePasskeyPromptOpen();
 
   async function save(confirmDomain?: string): Promise<void> {
     if (busy) return;
@@ -42,6 +44,7 @@ function ReplaceForm({ entry, onDone }: { entry: ApiSecretEntry; onDone: (tested
       onDone(result.testedOk);
       return;
     }
+    if (result.cancelled) return;
     setConfirm(result.confirm ?? null);
     if (!result.confirm) setError(result.message);
   }
@@ -87,7 +90,7 @@ function ReplaceForm({ entry, onDone }: { entry: ApiSecretEntry; onDone: (tested
         </p>
       ) : null}
       <Button type="submit" className="pill primary" isDisabled={busy}>
-        {busy ? "Saving…" : "Replace secret"}
+        {busy ? (promptOpen ? "Waiting for your passkey…" : "Saving…") : "Replace secret"}
       </Button>
     </form>
   );
@@ -107,11 +110,19 @@ function SecretEntry({ entry }: { entry: ApiSecretEntry }) {
     setTested(undefined);
   };
 
+  const [sharing, setSharing] = useState(false);
+  const promptOpen = usePasskeyPromptOpen();
+
   async function share(botId: string, enabled: boolean): Promise<void> {
     setBusy(true);
-    await store.setConnectorBotEnabled(entry.id, botId, enabled);
-    store.loadSecrets();
-    setBusy(false);
+    setSharing(true);
+    try {
+      await store.setConnectorBotEnabled(entry.id, botId, enabled);
+      store.loadSecrets();
+    } finally {
+      setSharing(false);
+      setBusy(false);
+    }
   }
 
   async function remove(): Promise<void> {
@@ -190,6 +201,7 @@ function SecretEntry({ entry }: { entry: ApiSecretEntry }) {
                 </label>
               );
             })}
+            {sharing && promptOpen ? <small role="status">Waiting for your passkey…</small> : null}
             <small>Each bot's tools start at Off or Ask. Set them in Connectors.</small>
           </div>
         ) : (

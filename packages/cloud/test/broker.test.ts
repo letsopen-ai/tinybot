@@ -16,6 +16,7 @@ import { AsyncJobSignal } from "../src/bot/tools";
 import { handleApi } from "../src/api";
 import worker from "../src/index";
 import { handleMachineApi, handleMachinePublic } from "../src/machines";
+import { realAccessProof } from "./helpers";
 import { assembleMachineTools, sanitizeToolsForBroker, type BrokerMachine } from "../src/broker/model";
 import { computeBoundaryFingerprint } from "../src/bot/prefix";
 import { setModelFetchForTests } from "../src/models/connections";
@@ -65,6 +66,8 @@ async function resetHub(): Promise<void> {
       "bots",
       "devices",
       "device_invites",
+      "passkeys",
+      "passkey_challenges",
     ]) {
       sql.exec(`DELETE FROM ${table}`);
     }
@@ -279,11 +282,20 @@ async function pairMachine(
   hostname: string,
   platform: "macos" | "windows" | "linux" = "macos",
 ): Promise<{ machine_id: string; name: string }> {
+  const { deviceId, proof } = await realAccessProof(
+    hubStub("hub"),
+    { kind: "pairing-code" },
+    { deviceId: "dev_test", host: "hub.example.test" },
+  );
   const codeResponse = await handleMachineApi(
-    new Request("https://hub.example.test/api/machines/pairing-codes", { method: "POST" }),
+    new Request("https://hub.example.test/api/machines/pairing-codes", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "https://hub.example.test" },
+      body: JSON.stringify({ proof }),
+    }),
     testEnv,
     ctx,
-    { deviceId: "dev_test" },
+    { deviceId },
   );
   const { code } = (await codeResponse!.json()) as { code: string };
   const response = await handleMachinePublic(
