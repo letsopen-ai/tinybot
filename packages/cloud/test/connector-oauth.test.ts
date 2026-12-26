@@ -10,7 +10,8 @@ import {
 import { createExportResponse } from "../src/export/index";
 import { decryptSecret, encryptSecret } from "../src/models/crypto";
 import type { HubDO } from "../src/hub-do";
-import { hubStub } from "./helpers";
+import { hubStub, realAccessProof } from "./helpers";
+import { envWithHost } from "./approval-helpers";
 
 const MASTER = ["test", "connector", "master", "key"].join("-");
 
@@ -365,12 +366,85 @@ function nextId(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+async function signInWithPasskey(
+  hub: ReturnType<typeof hubStub>,
+  id: string,
+  baseUrl: string,
+  deviceId = "dev_oauth",
+): Promise<{ authorizationUrl: string; setCookie: string }> {
+  const auth = await realAccessProof(
+    hub,
+    { kind: "connector-sign-in", connectorId: id },
+    { deviceId },
+  );
+  const outcome = await hub.beginConnectorSignIn(id, auth, baseUrl);
+  if (!outcome.ok) throw new Error(`beginConnectorSignIn failed: ${outcome.code} ${outcome.error}`);
+  return outcome.result;
+}
+
+async function enableBotWithPasskey(
+  hub: ReturnType<typeof hubStub>,
+  connectorId: string,
+  botId: string,
+): Promise<void> {
+  const auth = await realAccessProof(
+    hub,
+    { kind: "connector-bot-enable", connectorId, botId },
+    { deviceId: "dev_oauth" },
+  );
+  const outcome = await hub.setConnectorBotEnabled(connectorId, botId, true, auth);
+  if (!outcome.ok) throw new Error(`setConnectorBotEnabled failed: ${outcome.code} ${outcome.error}`);
+}
+
+async function allowToolWithPasskey(
+  hub: ReturnType<typeof hubStub>,
+  connectorId: string,
+  botId: string,
+  toolName: string,
+): Promise<void> {
+  const auth = await realAccessProof(
+    hub,
+    { kind: "connector-tool-policy", connectorId, botId, toolName },
+    { deviceId: "dev_oauth" },
+  );
+  const outcome = await hub.setConnectorToolPolicy(connectorId, botId, toolName, "allow", auth);
+  if (!outcome.ok) throw new Error(`setConnectorToolPolicy failed: ${outcome.code} ${outcome.error}`);
+}
+
 async function api(path: string, init: RequestInit = {}): Promise<Response> {
+  const method = (init.method ?? "GET").toUpperCase();
+  let body = init.body;
+  if (typeof body === "string") {
+    try {
+      const parsed = JSON.parse(body) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && !("proof" in parsed)) {
+        const obj = parsed as Record<string, unknown>;
+        let change: Record<string, unknown> | null = null;
+        if (path === "/api/connectors" && method === "POST") {
+          change = { kind: "connector-create", ...obj };
+        } else {
+          const update = /^\/api\/connectors\/([^/]+)$/.exec(path);
+          if (update && (method === "PATCH" || method === "PUT")) {
+            change = { kind: "connector-update", connectorId: decodeURIComponent(update[1]!), ...obj };
+          }
+        }
+        if (change) {
+          const { proof } = await realAccessProof(hubStub("hub"), change, { deviceId: "dev_oauth" });
+          if (proof) body = JSON.stringify({ ...obj, proof });
+        }
+      }
+    } catch {
+      // Let the route reject invalid requests itself.
+    }
+  }
   const request = new Request(`https://tinybot.test${path}`, {
     ...init,
+    ...(body !== undefined ? { body } : {}),
     headers: { "content-type": "application/json", ...(init.headers ?? {}) },
   });
-  return handleApi(request, env, createExecutionContext(), { deviceId: "dev_oauth" });
+  return handleApi(request, envWithHost("tinybot.test"), createExecutionContext(), {
+    deviceId: "dev_oauth",
+  });
 }
 
 async function json<T>(response: Response): Promise<T> {
@@ -423,7 +497,7 @@ async function beginFor(
   authorize: URL;
   code: string;
 }> {
-  const begin = await hub.beginConnectorSignIn(id, "dev_oauth", baseUrl);
+  const begin = await signInWithPasskey(hub, id, baseUrl);
   const authorize = new URL(begin.authorizationUrl);
   const code = oauthServer.issueCode({
     challenge: authorize.searchParams.get("code_challenge") ?? "",
@@ -441,8 +515,8 @@ async function botWithTool(
   toolName: string,
 ): Promise<{ id: string }> {
   const bot = await hub.createBot({ id: nextId("bot"), name: "Sunny" });
-  await hub.setConnectorBotEnabled(connectorId, bot.id, true);
-  await hub.setConnectorToolPolicy(connectorId, bot.id, toolName, "allow");
+  await enableBotWithPasskey(hub, connectorId, bot.id);
+  await allowToolWithPasskey(hub, connectorId, bot.id, toolName);
   return bot;
 }
 
@@ -591,7 +665,7 @@ describe("connector browser sign-in", () => {
     expect(document.redirect_uris).toEqual(["https://tinybot.test/oauth/callback"]);
     expect(document.client_name).toBe("tinybots");
 
-    const begin = await hub.beginConnectorSignIn(created.id, "dev_oauth", "https://tinybot.test");
+    const begin = await signInWithPasskey(hub, created.id, "https://tinybot.test");
     const authorize = new URL(begin.authorizationUrl);
     expect(authorize.origin).toBe(oauthServer.issuer);
     expect(authorize.searchParams.get("client_id")).toBe(
@@ -636,7 +710,7 @@ describe("connector browser sign-in", () => {
     const hub = hubStub("hub");
     const created = await createNoneConnector(oauthServer);
     await api(`/api/connectors/${created.id}/test`, { method: "POST" });
-    const begin = await hub.beginConnectorSignIn(created.id, "dev_oauth", "https://tinybot.test");
+    const begin = await signInWithPasskey(hub, created.id, "https://tinybot.test");
     expect(oauthServer.registrationCalls).toBe(1);
     const authorize = new URL(begin.authorizationUrl);
     expect(authorize.searchParams.get("client_id")).toBe("dynamic-client");
@@ -708,7 +782,7 @@ describe("connector sign-in safety and refresh", () => {
     if (expiresIn !== undefined) oauthServer.expiresIn = expiresIn;
     const created = await createNoneConnector(oauthServer);
     await api(`/api/connectors/${created.id}/test`, { method: "POST" });
-    const begin = await hub.beginConnectorSignIn(created.id, "dev_oauth", "https://tinybot.test");
+    const begin = await signInWithPasskey(hub, created.id, "https://tinybot.test");
     const authorize = new URL(begin.authorizationUrl);
     const code = oauthServer.issueCode({
       challenge: authorize.searchParams.get("code_challenge") ?? "",
@@ -739,7 +813,7 @@ describe("connector sign-in safety and refresh", () => {
     });
     expect(replay.headers.get("location")).toContain("signin=expired");
 
-    const fresh = await hub.beginConnectorSignIn(id, "dev_oauth", "https://tinybot.test");
+    const fresh = await signInWithPasskey(hub, id, "https://tinybot.test");
     const freshCode = oauthServer.issueCode({
       challenge: new URL(fresh.authorizationUrl).searchParams.get("code_challenge") ?? "",
       redirectUri: "https://tinybot.test/oauth/callback",
@@ -752,7 +826,7 @@ describe("connector sign-in safety and refresh", () => {
     });
     expect(wrongCookie.headers.get("location")).toContain("signin=expired");
 
-    const other = await hub.beginConnectorSignIn(id, "other_device", "https://tinybot.test");
+    const other = await signInWithPasskey(hub, id, "https://tinybot.test", "other_device");
     const otherCode = oauthServer.issueCode({
       challenge: new URL(other.authorizationUrl).searchParams.get("code_challenge") ?? "",
       redirectUri: "https://tinybot.test/oauth/callback",
@@ -768,7 +842,7 @@ describe("connector sign-in safety and refresh", () => {
     const hub = hubStub("hub");
     const created = await createNoneConnector(oauthServer);
     await api(`/api/connectors/${created.id}/test`, { method: "POST" });
-    const begin = await hub.beginConnectorSignIn(created.id, "dev_oauth", "https://tinybot.test");
+    const begin = await signInWithPasskey(hub, created.id, "https://tinybot.test");
     const authorize = new URL(begin.authorizationUrl);
     const code = oauthServer.issueCode({
       challenge: authorize.searchParams.get("code_challenge") ?? "",
@@ -788,7 +862,7 @@ describe("connector sign-in safety and refresh", () => {
     expect(after.connector.hasSecret).toBe(false);
     expect(after.connector.oauth?.signInNeeded).toBe(true);
 
-    const cancelled = await hub.beginConnectorSignIn(created.id, "dev_oauth", "https://tinybot.test");
+    const cancelled = await signInWithPasskey(hub, created.id, "https://tinybot.test");
     const response = await callback(cancelled.authorizationUrl, "", {
       cookie: cancelled.setCookie.split(";")[0]!,
       error: "access_denied",
@@ -803,8 +877,8 @@ describe("connector sign-in safety and refresh", () => {
   it("shares one refresh between concurrent calls and uses a rotated refresh token once", async () => {
     const { id, hub } = await signedIn();
     const bot = await hub.createBot({ id: nextId("bot"), name: "Sunny" });
-    await hub.setConnectorBotEnabled(id, bot.id, true);
-    await hub.setConnectorToolPolicy(id, bot.id, "write_note", "allow");
+    await enableBotWithPasskey(hub, id, bot.id);
+    await allowToolWithPasskey(hub, id, bot.id, "write_note");
     await expireStoredAccess(hub, id);
     oauthServer.resetCounters();
     const [a, b] = await Promise.all([
@@ -835,8 +909,8 @@ describe("connector sign-in safety and refresh", () => {
   it("marks the connector for sign-in again when the refresh token is revoked", async () => {
     const { id, hub } = await signedIn();
     const bot = await hub.createBot({ id: nextId("bot"), name: "Sunny" });
-    await hub.setConnectorBotEnabled(id, bot.id, true);
-    await hub.setConnectorToolPolicy(id, bot.id, "search", "allow");
+    await enableBotWithPasskey(hub, id, bot.id);
+    await allowToolWithPasskey(hub, id, bot.id, "search");
     oauthServer.rejectAccess = true;
     oauthServer.rejectGrant = true;
     const result = await hub.callConnectorTool({
@@ -1162,7 +1236,7 @@ describe("connector sign-in safety and refresh", () => {
     const first = await beginFor(hub, id);
     expect(first.authorize.origin).toBe("https://login.example.net");
     expect(oauthServer.registrationCalls).toBe(1);
-    await hub.beginConnectorSignIn(id, "dev_oauth", "https://other.tinybot.test");
+    await signInWithPasskey(hub, id, "https://other.tinybot.test");
     expect(oauthServer.registrationCalls).toBe(2);
 
     const bot = await botWithTool(hub, id, "write_note");
@@ -1260,7 +1334,7 @@ describe("connector sign-in safety and refresh", () => {
   it("keeps working tokens on a 403 and offers sign-in for that tool", async () => {
     const { id, hub } = await signedIn();
     const bot = await botWithTool(hub, id, "search");
-    await hub.setConnectorToolPolicy(id, bot.id, "write_note", "allow");
+    await allowToolWithPasskey(hub, id, bot.id, "write_note");
     oauthServer.forbidTool = "write_note";
     const forbidden = await hub.callConnectorTool({
       connectorId: id,
@@ -1323,11 +1397,15 @@ describe("connector sign-in safety and refresh", () => {
 
   it("strips query strings from exported connector addresses", async () => {
     const hub = hubStub("hub");
-    await hub.createConnector({
+    const queryConnector = {
       name: "Query key connector",
       url: "https://mcp-query.example.test/mcp?api_key=export-query-secret",
       authKind: "none",
-    });
+    };
+    await hub.createConnector(
+      queryConnector,
+      await realAccessProof(hub, { kind: "connector-create", ...queryConnector }, { deviceId: "dev_oauth" }),
+    );
     const response = await createExportResponse(env, createExecutionContext());
     const text = new TextDecoder().decode(new Uint8Array(await response.arrayBuffer()));
     expect(text).toContain("https://mcp-query.example.test/mcp");
@@ -1374,19 +1452,28 @@ describe("connector sign-in safety and refresh", () => {
   it("stops a pending sign-in if the connector changed during discovery", async () => {
     const { id, hub } = await signedIn();
     oauthServer.metadataDelayMs = 150;
+    const signInAuth = await realAccessProof(
+      hub,
+      { kind: "connector-sign-in", connectorId: id },
+      { deviceId: "dev_oauth" },
+    );
+    const updatePatch = {
+      url: "https://mcp.example.test/mcp-alt",
+      authKind: "token",
+      token: "race-winner-token",
+    };
+    const updateAuth = await realAccessProof(
+      hub,
+      { kind: "connector-update", connectorId: id, ...updatePatch },
+      { deviceId: "dev_oauth" },
+    );
     await runInDurableObject(hub, async (instance: HubDO) => {
-      const pending = instance.beginConnectorSignIn(id, "dev_oauth", "https://tinybot.test");
+      const pending = instance.beginConnectorSignIn(id, signInAuth, "https://tinybot.test");
       await delay(30);
-      await instance.updateConnector(id, {
-        url: "https://mcp.example.test/mcp-alt",
-        authKind: "token",
-        token: "race-winner-token",
-      });
-      const error = await pending.then(
-        () => null,
-        (reason: unknown) => reason,
-      );
-      expect(String(error)).toMatch(/connector changed/i);
+      await instance.updateConnector(id, updatePatch, updateAuth);
+      const outcome = await pending;
+      expect(outcome.ok).toBe(false);
+      if (!outcome.ok) expect(outcome.error).toMatch(/connector changed/i);
     });
     const changed = (
       await json<{ connector: ApiConnector }>(await api(`/api/connectors/${id}`))
@@ -1405,7 +1492,7 @@ describe("connector sign-in safety and refresh", () => {
     oauthServer.tokenDelayMs = 150;
     const refreshing = hub.refreshConnector(id, "https://tinybot.test");
     await delay(20);
-    const pending = hub.beginConnectorSignIn(id, "dev_oauth", "https://tinybot.test");
+    const pending = signInWithPasskey(hub, id, "https://tinybot.test");
     await Promise.allSettled([refreshing, pending]);
     const connector = (
       await json<{ connector: ApiConnector }>(await api(`/api/connectors/${id}`))
@@ -1426,7 +1513,7 @@ describe("connector sign-in safety and refresh", () => {
   it("keeps a needs-more-access state through a token refresh and clears it on a successful test", async () => {
     const { id, hub } = await signedIn();
     const bot = await botWithTool(hub, id, "search");
-    await hub.setConnectorToolPolicy(id, bot.id, "write_note", "allow");
+    await allowToolWithPasskey(hub, id, bot.id, "write_note");
     oauthServer.forbidTool = "write_note";
     await hub.callConnectorTool({
       connectorId: id,

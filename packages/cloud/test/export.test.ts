@@ -6,7 +6,7 @@ import { saveArtifacts } from "../src/bot/stored-artifacts";
 import worker from "../src/index";
 import type { Env } from "../src/env";
 import { safeFileName } from "../src/export/index";
-import { hubStub, addActiveMachine } from "./helpers";
+import { hubStub, addActiveMachine, realAccessProof } from "./helpers";
 
 async function api(path: string): Promise<Response> {
   const request = new Request(`https://tinybot.test${path}`, {
@@ -78,19 +78,27 @@ describe("owner data export", () => {
       label: "Device Secret Label",
       tokenHash: "known-device-token-hash",
     });
-    await hub.createConnector({
+    const tokenConnectorInput = {
       name: "Token connector",
       url: "https://mcp-token.example.test/mcp",
       authKind: "token",
       token: "known-connector-token-value",
-    });
-    await hub.createConnector({
+    };
+    await hub.createConnector(
+      tokenConnectorInput,
+      await realAccessProof(hub, { kind: "connector-create", ...tokenConnectorInput }),
+    );
+    const headerConnectorInput = {
       name: "Header connector",
       url: "https://mcp-header.example.test/mcp",
       authKind: "header",
       headerName: "X-Connector-Secret-Header",
       headerValue: "known-connector-header-value",
-    });
+    };
+    await hub.createConnector(
+      headerConnectorInput,
+      await realAccessProof(hub, { kind: "connector-create", ...headerConnectorInput }),
+    );
     const machine = await addActiveMachine(hub, {
       id: "m_export",
       name: "export-mac",

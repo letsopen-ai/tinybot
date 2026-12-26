@@ -17,6 +17,7 @@ import { storedArgumentsDigest } from "../src/approvals/proofs";
 import { HubError, type HubStore } from "../src/hub/store";
 import { handleConnectorApi } from "../src/connectors/api";
 import { initializeSchema } from "../src/hub/schema";
+import { realAccessProof } from "./helpers";
 
 function hubStub(name: string) {
   return env.HUB.get(env.HUB.idFromName(name));
@@ -95,7 +96,10 @@ async function connectMachine(
   const identity = await generateIdentity();
   const codeHash = `code_${machineId}_${crypto.randomUUID()}`;
   const now = Date.now();
-  await hub.createPairingCode({ codeHash, expiresAt: now + 60_000, createdAt: now });
+  await hub.createPairingCode(
+    { codeHash, expiresAt: now + 60_000, createdAt: now },
+    await realAccessProof(hub, { kind: "pairing-code" }),
+  );
   await hub.pairMachine({
     pairingCodeHash: codeHash,
     id: machineId,

@@ -1570,6 +1570,26 @@ export class FakeLiveServer implements LiveTransport {
     return { machines: this.machines.map((machine) => ({ ...machine })) };
   }
 
+  async beginAccessChange(
+    change: Record<string, unknown>,
+    delegationId?: string,
+  ): Promise<
+    | { mode: "free" }
+    | { mode: "passkey"; options: PublicKeyCredentialRequestOptionsJSON }
+    | { mode: "delegation"; challenge: string; changeDigest: string }
+  > {
+    this.record("beginAccessChange", change, delegationId);
+    this.requireAuth();
+    if (delegationId) {
+      return {
+        mode: "delegation",
+        challenge: `acc_chal_${++this.counter}`,
+        changeDigest: `acc_digest_${this.counter}`,
+      };
+    }
+    return { mode: "passkey", options: this.promptOptions("access-change-challenge") };
+  }
+
   async createPairingCode(): Promise<{ code: string; expiresAt: number; pairingId?: string }> {
     this.record("createPairingCode");
     this.requireAuth();
@@ -1683,6 +1703,7 @@ export class FakeLiveServer implements LiveTransport {
     token?: string;
     headerName?: string;
     headerValue?: string;
+    enableBotId?: string;
   }): Promise<{ connector: ApiConnector }> {
     this.record("createConnector", input);
     this.requireAuth();
@@ -1703,7 +1724,11 @@ export class FakeLiveServer implements LiveTransport {
       createdAt: now,
       updatedAt: now,
       tools: [],
-      bots: this.bots.map((bot) => ({ botId: bot.id, enabled: false, tools: {} })),
+      bots: this.bots.map((bot) => ({
+        botId: bot.id,
+        enabled: input.enableBotId === bot.id,
+        tools: {},
+      })),
     };
     this.connectors.push(connector);
     return { connector: structuredClone(connector) };
@@ -1718,6 +1743,7 @@ export class FakeLiveServer implements LiveTransport {
       token?: string;
       headerName?: string;
       headerValue?: string;
+      enableBotId?: string;
     },
   ): Promise<{ connector: ApiConnector }> {
     this.record("updateConnector", connectorId, patch);
@@ -1739,6 +1765,15 @@ export class FakeLiveServer implements LiveTransport {
     if (patch.authKind !== undefined) connector.authKind = patch.authKind as ApiConnector["authKind"];
     if (patch.headerName !== undefined) connector.headerName = patch.headerName || null;
     if (patch.token || patch.headerValue) connector.hasSecret = true;
+    if (patch.enableBotId) {
+      let setting = connector.bots.find((entry) => entry.botId === patch.enableBotId);
+      if (!setting) {
+        setting = { botId: patch.enableBotId, enabled: true, tools: {} };
+        connector.bots.push(setting);
+      } else {
+        setting.enabled = true;
+      }
+    }
     if (connector.authKind === "none") {
       connector.headerName = null;
       connector.hasSecret = false;

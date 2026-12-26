@@ -1330,6 +1330,11 @@ async function main() {
     await openChatRoot();
     await openComputersApp();
     await page.clickByText("Add computer", { exact: true });
+    await page.waitFor(
+      "Array.from(document.querySelectorAll('button')).some((b) => b.innerText.trim() === 'Show pairing code')",
+      { label: "show pairing code button", timeout: 10000 },
+    );
+    await page.clickByText("Show pairing code", { exact: true });
     const pairingLinkPattern = /#pair=[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/;
     await page.waitFor(
       "(() => { const text = (document.querySelector('.pairLinkItem code')?.innerText || '').trim(); return /#pair=[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}$/.test(text); })()",
@@ -2426,10 +2431,64 @@ async function main() {
       );
       const botId = bots.data.bots[0].id;
 
+      async function accessChangeProof(change) {
+        const result = await page.evaluate(`(async () => {
+          const toBuf = (b64u) => {
+            const pad = '='.repeat((4 - (b64u.length % 4)) % 4);
+            const raw = atob((b64u + pad).replace(/-/g, '+').replace(/_/g, '/'));
+            return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+          };
+          const toB64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)))
+            .replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
+          const begunRes = await fetch('/api/auth/access-changes/options', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ change: ${JSON.stringify(change)} }),
+          });
+          const begun = await begunRes.json();
+          if (!begunRes.ok) throw new Error('access-changes/options failed: ' + JSON.stringify(begun));
+          if (begun.mode === 'free') return null;
+          if (begun.mode !== 'passkey') throw new Error('unexpected mode: ' + begun.mode);
+          const opts = begun.options;
+          const cred = await navigator.credentials.get({
+            publicKey: {
+              challenge: toBuf(opts.challenge),
+              rpId: opts.rpId,
+              timeout: opts.timeout,
+              userVerification: opts.userVerification,
+              allowCredentials: (opts.allowCredentials || []).map((c) => ({
+                id: toBuf(c.id),
+                type: c.type,
+                transports: c.transports,
+              })),
+            },
+          });
+          return {
+            type: 'passkey',
+            response: {
+              id: cred.id,
+              rawId: toB64u(cred.rawId),
+              type: cred.type,
+              authenticatorAttachment: cred.authenticatorAttachment,
+              response: {
+                clientDataJSON: toB64u(cred.response.clientDataJSON),
+                authenticatorData: toB64u(cred.response.authenticatorData),
+                signature: toB64u(cred.response.signature),
+                userHandle: cred.response.userHandle ? toB64u(cred.response.userHandle) : null,
+              },
+              clientExtensionResults: cred.getClientExtensionResults(),
+            },
+          };
+        })()`);
+        return result;
+      }
+
       async function liveAddConnector(server) {
+        const body = { name: server.name, url: server.url, authKind: "none" };
+        const proof = await accessChangeProof({ kind: "connector-create", ...body });
         const response = await api("/api/connectors", {
           method: "POST",
-          body: { name: server.name, url: server.url, authKind: "none" },
+          body: proof ? { ...body, proof } : body,
         });
         assert(
           response.status === 201,
@@ -2448,9 +2507,14 @@ async function main() {
       }
 
       async function liveEnableConnector(connector) {
+        const proof = await accessChangeProof({
+          kind: "connector-bot-enable",
+          connectorId: connector.id,
+          botId,
+        });
         const response = await api(`/api/connectors/${connector.id}/bots/${botId}`, {
           method: "PUT",
-          body: { enabled: true },
+          body: proof ? { enabled: true, proof } : { enabled: true },
         });
         assert(
           response.status === 200,

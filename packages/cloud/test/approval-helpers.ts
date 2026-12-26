@@ -94,6 +94,50 @@ export async function passkeyProof(
 }
 
 /** Answers an approval the way the app does: deny plainly, allow with proof. */
+
+/** The passkey proof for one access-widening change, as "every time" makes it. */
+export async function accessChangePasskeyProof(
+  send: Send,
+  owner: Owner,
+  change: Record<string, unknown>,
+): Promise<unknown> {
+  const begun = await send("/api/auth/access-changes/options", {
+    method: "POST",
+    body: JSON.stringify({ change }),
+  });
+  if (!begun.ok) return undefined;
+  const body = (await begun.json()) as { mode: string; options?: { challenge: string } };
+  if (body.mode !== "passkey" || !body.options) return undefined;
+  return { type: "passkey", response: await assertionFor(owner, body.options) };
+}
+
+/** A real-passkey `AccessProofInput` for direct Hub RPC calls in tests. */
+export async function hubAccessProof(
+  stub: ReturnType<typeof rawHub>,
+  owner: Owner,
+  change: Record<string, unknown>,
+): Promise<{
+  deviceId: string;
+  proof: unknown;
+  site: { rpID: string; origin: string };
+}> {
+  const site = { rpID: new URL(owner.origin).hostname, origin: owner.origin };
+  const begun = await stub.beginAccessChange({ deviceId: owner.deviceId, change, site });
+  if (!begun.ok) {
+    throw new Error(`beginAccessChange failed: ${begun.code} ${begun.error}`);
+  }
+  if (begun.result.mode === "free") {
+    return { deviceId: owner.deviceId, proof: undefined, site };
+  }
+  if (begun.result.mode !== "passkey") {
+    throw new Error(`unexpected beginAccessChange mode: ${begun.result.mode}`);
+  }
+  return {
+    deviceId: owner.deviceId,
+    proof: { type: "passkey", response: await assertionFor(owner, begun.result.options) },
+    site,
+  };
+}
 export async function decideWithPasskey(
   send: Send,
   owner: Owner,

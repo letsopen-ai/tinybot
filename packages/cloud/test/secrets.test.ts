@@ -16,7 +16,8 @@ import {
   setModelFetchForTests,
 } from "../src/models/connections";
 import { decryptSecret, encryptSecret } from "../src/models/crypto";
-import { hubStub } from "./helpers";
+import { hubStub, realAccessProof } from "./helpers";
+import { envWithHost } from "./approval-helpers";
 
 // Fake on purpose. These strings must never be found outside the ciphertext.
 const CANARY = "ghp_TESTCANARYNOTREAL000000000000000000";
@@ -112,15 +113,63 @@ const connectorFetch = (async (input: RequestInfo | URL, init?: RequestInit): Pr
   return Response.json({ jsonrpc: "2.0", id: message.id, result });
 }) as typeof fetch;
 
+async function accessChangeForSecretApi(
+  path: string,
+  method: string,
+  body: unknown,
+): Promise<Record<string, unknown> | null> {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  const obj = body as Record<string, unknown>;
+  if ("proof" in obj) return null;
+  const m = method.toUpperCase();
+  if (path === "/api/connectors" && m === "POST") {
+    return { kind: "connector-create", ...obj };
+  }
+  const update = /^\/api\/connectors\/([^/]+)$/.exec(path);
+  if (update && (m === "PATCH" || m === "PUT")) {
+    return { kind: "connector-update", connectorId: decodeURIComponent(update[1]!), ...obj };
+  }
+  const fulfil = /^\/api\/secret-requests\/([^/]+)\/fulfil$/.exec(path);
+  if (fulfil && m === "POST") {
+    return { kind: "secret-fulfil", requestId: decodeURIComponent(fulfil[1]!), values: obj.values };
+  }
+  const replace = /^\/api\/secrets\/([^/]+)\/([^/]+)\/replace$/.exec(path);
+  if (replace && m === "POST") {
+    return {
+      kind: "secret-replace",
+      secretKind: decodeURIComponent(replace[1]!),
+      secretId: decodeURIComponent(replace[2]!),
+      value: obj.value,
+    };
+  }
+  return null;
+}
+
 async function api(path: string, method = "GET", body?: unknown, origin = "https://tinybot.test") {
   const ctx = createExecutionContext();
+  const testEnv = envWithHost(new URL(origin).hostname);
+  let outgoingBody = body;
+  const change = await accessChangeForSecretApi(path, method, body);
+  if (change && typeof body === "object" && body !== null && !Array.isArray(body)) {
+    try {
+      const { proof } = await realAccessProof(hubStub("hub"), change, {
+        deviceId: "dev_secrets",
+        host: new URL(origin).hostname,
+      });
+      if (proof) outgoingBody = { ...(body as Record<string, unknown>), proof };
+    } catch {
+      // Let the route reject invalid inputs with its own error code.
+    }
+  }
   const response = await handleApi(
     new Request(`${origin}${path}`, {
       method,
       headers: { "content-type": "application/json" },
-      ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }),
+      ...(outgoingBody === undefined
+        ? {}
+        : { body: typeof outgoingBody === "string" ? outgoingBody : JSON.stringify(outgoingBody) }),
     }),
-    env,
+    testEnv,
     ctx,
     { deviceId: "dev_secrets" },
   );
@@ -755,7 +804,18 @@ describe("canary", () => {
     await until(async () => (await s.finished()) > before, "follow-up");
     // The server repeats the credential in a tool result; the bot must not see it.
     const connector = ((await s.hub.listConnectors()) as ApiConnector[])[0]!;
-    await s.hub.setConnectorToolPolicy(connector.id, s.botId, "whoami", "allow");
+    const policyResult = await s.hub.setConnectorToolPolicy(
+      connector.id,
+      s.botId,
+      "whoami",
+      "allow",
+      await realAccessProof(
+        s.hub,
+        { kind: "connector-tool-policy", connectorId: connector.id, botId: s.botId, toolName: "whoami" },
+        { deviceId: "dev_secrets" },
+      ),
+    );
+    expect(policyResult.ok).toBe(true);
     const toolName = (prompts.at(-1)!.tools as Array<{ function: { name: string } }>)
       .map((tool) => tool.function.name)
       .find((name) => name.includes("whoami"))!;
