@@ -1,6 +1,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  MACHINE_ONLINE_WINDOW_MS,
   parseFrameJson,
   serializeFrame,
   type ApiAppEvent,
@@ -1502,5 +1503,252 @@ describe("Hub machines: pairing, node WSS, calls and lifecycle", () => {
     expect(signedIn.closed).toBe(false);
     signedIn.sendRaw('{"t":"ping"}');
     expect(await signedIn.nextMessage()).toBe('{"t":"pong"}');
+  });
+
+  it("leaves an idle Hub with a healthy connected node and no observers alarm-free", async () => {
+    const hub = hubStub();
+    const alarmAt = () =>
+      runInDurableObject(hub, (_instance, state) => state.storage.getAlarm());
+    const livePresenceDeadline = () =>
+      runInDurableObject(hub, (instance) =>
+        (instance as unknown as { nextNodePresenceDeadline(): number | null }).nextNodePresenceDeadline(),
+      );
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity);
+    const node = await openNodeSocket();
+    await authenticateNode(node, identity, pair.machine_id, { tools: [SAMPLE_TOOL] });
+    await waitUntil(async () => (await hub.getMachineInfo(pair.machine_id))?.online === true);
+    await waitUntil(async () => (await alarmAt()) === null);
+    expect(await livePresenceDeadline()).toBeNull();
+
+    // Pings and status messages keep the socket healthy without waking a
+    // presence alarm into existence.
+    node.sendRaw('{"t":"ping"}');
+    expect(await node.nextMessage()).toBe('{"t":"pong"}');
+    node.send({ t: "ping", ts: 42 });
+    expect(await node.nextFrame()).toEqual({ t: "pong", ts: 42 });
+    node.send({ t: "status", m: pair.machine_id, paused: false, tools_hash: "sha256:idle", tools: [SAMPLE_TOOL] });
+    node.send({ t: "update_info", m: pair.machine_id, remote: false });
+    node.send({ t: "ping", ts: 43 });
+    expect(await node.nextFrame()).toEqual({ t: "pong", ts: 43 });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    expect(await livePresenceDeadline()).toBeNull();
+    expect(await alarmAt()).toBeNull();
+  });
+
+  it("arms a presence alarm for a connected app viewer and fires the offline transition", async () => {
+    const hub = hubStub();
+    const alarmAt = () =>
+      runInDurableObject(hub, (_instance, state) => state.storage.getAlarm());
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity);
+    const node = await openNodeSocket();
+    await authenticateNode(node, identity, pair.machine_id, { tools: [SAMPLE_TOOL] });
+    await waitUntil(async () => (await hub.getMachineInfo(pair.machine_id))?.online === true);
+    await waitUntil(async () => (await alarmAt()) === null);
+
+    const stream = await openAppEventStream();
+    await waitUntil(async () => (await alarmAt()) !== null);
+    const armed = await alarmAt();
+    expect(armed).not.toBeNull();
+    expect(armed!).toBeGreaterThan(Date.now());
+    expect(armed!).toBeLessThanOrEqual(Date.now() + MACHINE_ONLINE_WINDOW_MS + 1_000);
+
+    const stale = Date.now() - MACHINE_ONLINE_WINDOW_MS - 1_000;
+    await runInDurableObject(hub, (_instance, state) => {
+      const ws = state.getWebSockets("node")[0]!;
+      const attachment = ws.deserializeAttachment() as Record<string, unknown>;
+      ws.serializeAttachment({ ...attachment, connectedAt: stale, lastHeartbeatAt: stale });
+    });
+    await runInDurableObject(hub, async (instance) => {
+      await (instance as HubDO).alarm();
+    });
+    expect(await node.waitClose()).toMatchObject({
+      code: 1001,
+      reason: "heartbeat_timeout",
+    });
+    const offline = await waitForValue(async () => {
+      const events = stream.statuses();
+      return events.at(-1)?.online === false ? events.at(-1)! : null;
+    });
+    expect(offline.machineId).toBe(pair.machine_id);
+    expect((await hub.getMachineInfo(pair.machine_id))?.online).toBe(false);
+    stream.close();
+  });
+
+  it("arms a presence alarm for a screen lease and clears it once released", async () => {
+    const hub = hubStub();
+    const alarmAt = () =>
+      runInDurableObject(hub, (_instance, state) => state.storage.getAlarm());
+    const presenceDeadline = () =>
+      runInDurableObject(hub, (instance) =>
+        (instance as unknown as { nextNodePresenceDeadline(): number | null }).nextNodePresenceDeadline(),
+      );
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity);
+    const node = await openNodeSocket();
+    await authenticateNode(node, identity, pair.machine_id, { tools: [SAMPLE_TOOL] });
+    await waitUntil(async () => (await hub.getMachineInfo(pair.machine_id))?.online === true);
+    await waitUntil(async () => (await alarmAt()) === null);
+
+    const acquired = await hub.acquireScreenLease({
+      machineId: pair.machine_id,
+      botId: "bot_1",
+      sessionId: "sess_lease",
+      runId: "run_lease",
+      toolName: "click",
+    });
+    expect(acquired.status).toBe("granted");
+    expect(await presenceDeadline()).not.toBeNull();
+    expect(await alarmAt()).not.toBeNull();
+
+    await hub.releaseScreenForRun({
+      botId: "bot_1",
+      sessionId: "sess_lease",
+      runId: "run_lease",
+      ended: true,
+    });
+    expect(await presenceDeadline()).toBeNull();
+    await waitUntil(async () => (await alarmAt()) === null);
+  });
+
+  it("arms a presence alarm for an in-flight call with a real deadline", async () => {
+    const hub = hubStub();
+    const alarmAt = () =>
+      runInDurableObject(hub, (_instance, state) => state.storage.getAlarm());
+    const presenceDeadline = () =>
+      runInDurableObject(hub, (instance) =>
+        (instance as unknown as { nextNodePresenceDeadline(): number | null }).nextNodePresenceDeadline(),
+      );
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity);
+    const node = await openNodeSocket();
+    await authenticateNode(node, identity, pair.machine_id, { tools: [SAMPLE_TOOL] });
+    await waitUntil(async () => (await hub.getMachineInfo(pair.machine_id))?.online === true);
+    await waitUntil(async () => (await alarmAt()) === null);
+
+    const callPromise = hub.callMachine({
+      machineId: pair.machine_id,
+      botId: "bot_1",
+      origin: "chat",
+      callId: "presence_call",
+      tool: "fs_read",
+      kind: "fs",
+      arguments: {},
+      deadlineMs: 10 * 60_000,
+    });
+    const frame = await node.nextFrame();
+    expect(frame).toMatchObject({ t: "call", id: "presence_call" });
+    const deadline = await presenceDeadline();
+    expect(deadline).not.toBeNull();
+    expect(await alarmAt()).toBe(deadline);
+
+    node.send({
+      t: "result",
+      m: pair.machine_id,
+      id: "presence_call",
+      status: "ok",
+      ms: 5,
+      mcp: { jsonrpc: "2.0", id: "presence_call", result: { content: [{ type: "text", text: "ok" }] } },
+    } satisfies ResultFrame);
+    await expect(callPromise).resolves.toMatchObject({ ok: true, status: "ok" });
+    await waitUntil(async () => (await presenceDeadline()) === null);
+  });
+
+  it("uses a safe fallback deadline for a dispatching call without one", async () => {
+    const hub = hubStub();
+    const alarmAt = () =>
+      runInDurableObject(hub, (_instance, state) => state.storage.getAlarm());
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity);
+    const node = await openNodeSocket();
+    await authenticateNode(node, identity, pair.machine_id, { tools: [SAMPLE_TOOL] });
+    await waitUntil(async () => (await hub.getMachineInfo(pair.machine_id))?.online === true);
+
+    const callPromise = hub.callMachine({
+      machineId: pair.machine_id,
+      botId: "bot_1",
+      origin: "chat",
+      callId: "null_deadline_call",
+      tool: "fs_read",
+      kind: "fs",
+      arguments: {},
+    });
+    expect(await node.nextFrame()).toMatchObject({ t: "call", id: "null_deadline_call" });
+    expect(await alarmAt()).not.toBeNull();
+
+    // Pretend the call has been waiting past its fallback deadline, then let
+    // the Hub alarm expire it instead of leaving it hanging forever.
+    const stale = Date.now() - 120_000;
+    await runInDurableObject(hub, (_instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE machine_calls SET created_at = ? WHERE call_id = ?",
+        stale,
+        "null_deadline_call",
+      );
+    });
+    await runInDurableObject(hub, async (instance) => {
+      await (instance as HubDO).alarm();
+    });
+    await expect(callPromise).resolves.toMatchObject({
+      ok: false,
+      code: "timeout",
+      error: "call deadline exceeded",
+    });
+  });
+
+  it("serializes concurrent refreshAlarm calls so the earliest valid deadline wins", async () => {
+    const hub = hubStub();
+    const identity = await generateIdentity();
+    const pair = await pairMachine(identity);
+    await runInDurableObject(hub, async (instance, state) => {
+      const later = Date.now() + 5_000;
+      const earlier = Date.now() - 1_000;
+      state.storage.sql.exec(
+        "INSERT INTO machine_updates (machine_id, phase, updated_at) VALUES (?, 'requested', ?)",
+        pair.machine_id,
+        later,
+      );
+      let signalFirstStarted!: () => void;
+      const firstStarted = new Promise<void>((resolve) => {
+        signalFirstStarted = resolve;
+      });
+      let releaseFirst!: () => void;
+      const firstGate = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      const originalSetAlarm = state.storage.setAlarm.bind(state.storage);
+      let writes = 0;
+      (state.storage as unknown as { setAlarm: (at: number | Date) => Promise<void> }).setAlarm =
+        async (at) => {
+          writes += 1;
+          if (writes === 1) {
+            signalFirstStarted();
+            await firstGate;
+          }
+          await originalSetAlarm(at);
+        };
+      const refresh = () =>
+        (instance as unknown as { refreshAlarm(): Promise<void> }).refreshAlarm();
+
+      const first = refresh();
+      await firstStarted;
+      // The earlier deadline appears while the first write is still blocked.
+      state.storage.sql.exec(
+        "UPDATE machine_updates SET updated_at = ? WHERE machine_id = ?",
+        earlier,
+        pair.machine_id,
+      );
+      const second = refresh();
+      releaseFirst();
+      await Promise.all([first, second]);
+
+      expect(writes).toBe(2);
+      expect(await state.storage.getAlarm()).toBe(earlier + 60_000);
+      (state.storage as unknown as { setAlarm: (at: number | Date) => Promise<void> }).setAlarm =
+        originalSetAlarm;
+      state.storage.sql.exec("DELETE FROM machine_updates WHERE machine_id = ?", pair.machine_id);
+    });
   });
 });

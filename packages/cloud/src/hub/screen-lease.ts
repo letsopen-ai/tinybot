@@ -338,6 +338,18 @@ export class ScreenLeaseStore {
     return this.getLeaseRow(machineId) !== null || this.inflightCount(machineId) > 0;
   }
 
+  /** True when a lease, in-flight call, or queued waiter needs this machine online. */
+  hasPresenceDependency(machineId: string): boolean {
+    if (this.hasActiveScreenOrInflight(machineId)) return true;
+    const row = this.sql
+      .exec<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM screen_lease_queue WHERE machine_id = ?",
+        machineId,
+      )
+      .toArray()[0];
+    return (row?.count ?? 0) > 0;
+  }
+
   /** Seeds an in-flight guard for a live dispatching call restored after upgrade. */
   seedInflightIfMissing(callId: string, machineId: string, deadlineAt: number): void {
     this.tx(() => {

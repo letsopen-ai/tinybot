@@ -1804,4 +1804,24 @@ describe("routines in workerd with the fake model and controlled time", () => {
       ),
     ).toBe(true);
   });
+
+  it("arms the Hub alarm at the routine's real next due time", async () => {
+    const s = await setupBot("alarm_due");
+    const now = Date.now();
+    const due = now + 60 * 60_000;
+    await s.hub.setTestNow(now);
+    const alarmAt = () =>
+      runInDurableObject(s.hub as never, (_instance, state) => state.storage.getAlarm());
+    const baseline = await alarmAt();
+    const routine = await createRoutine(s.hub, s.botId, {
+      name: "Alarm due",
+      prompt: "Run exactly when due.",
+      schedule: { kind: "once", at: due },
+    });
+    expect(routine.nextRunAt).toBe(due);
+    expect(await alarmAt()).toBe(baseline === null ? due : Math.min(baseline, due));
+
+    await s.hub.deleteRoutine(routine.id);
+    expect(await alarmAt()).toBe(baseline);
+  });
 });
