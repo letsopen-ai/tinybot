@@ -344,6 +344,124 @@ function normalizeDecision(value: unknown): ApiApprovalDecision | null {
   return null;
 }
 
+async function handleApprovalApi(
+  request: Request,
+  env: Env,
+  parts: string[],
+  method: string,
+  auth: { deviceId: string } | undefined,
+  hub: ReturnType<typeof getHub>,
+): Promise<Response> {
+  const botId = parts[2]!;
+  if (parts.length === 4) {
+    if (method !== "GET") {
+      return json(errorBody("method_not_allowed", "method not allowed"), 405);
+    }
+    const url = new URL(request.url);
+    const status = url.searchParams.get("status");
+    const approvals = await hub.listApprovals({
+      botId,
+      ...(status === "pending" ||
+      status === "approved" ||
+      status === "denied" ||
+      status === "expired" ||
+      status === "cancelled"
+        ? { status }
+        : {}),
+    });
+    return json({ approvals: approvals.map(toApiApproval) });
+  }
+  const beginning = parts.length === 6 && parts[5] === "challenge";
+  if (parts.length === 5 || beginning) {
+    if (method !== "POST") {
+      return json(errorBody("method_not_allowed", "method not allowed"), 405);
+    }
+    // Every answer is tied to the signed-in device that sent it.
+    if (!auth) return json(errorBody("unauthorized", "unauthorized"), 401);
+    const { deviceId } = auth;
+    const approvalId = parts[4]!;
+    const body = await readBody(request);
+    const decision = normalizeDecision(body.decision ?? body.action);
+    if (!decision || !isApprovalDecision(decision)) {
+      return json(
+        errorBody("approval_invalid_decision", "decision must be allow_once, always_allow, or deny"),
+        400,
+      );
+    }
+    const site = resolveWebAuthnConfig(request, env);
+    if (beginning) {
+      if (decision === "deny") {
+        return json(errorBody("approval_invalid_decision", "saying no needs no passkey"), 400);
+      }
+      if (!site) {
+        return json(errorBody("passkey_unavailable", "passkeys do not work on this address"), 503);
+      }
+      const existingForChallenge = await hub.getApproval(approvalId);
+      if (existingForChallenge?.kind === "step" && decision === "always_allow") {
+        return json(
+          errorBody("approval_invalid_decision", "step approvals only support allow_once or deny"),
+          400,
+        );
+      }
+      const begun = await hub.beginApproval({
+        approvalId,
+        botId,
+        deviceId,
+        decision,
+        argumentsDigest: body.argumentsDigest,
+        site,
+      });
+      if (!begun.ok) {
+        return json(errorBody(begun.code, begun.error), statusForCode(begun.code));
+      }
+      return json({ options: begun.result });
+    }
+    const existing = await hub.getApproval(approvalId);
+    if (!existing || existing.botId !== botId) {
+      return json(errorBody("approval_not_found", `approval ${approvalId} does not exist`), 404);
+    }
+    if (existing.kind === "step" && decision === "always_allow") {
+      return json(
+        errorBody("approval_invalid_decision", "step approvals only support allow_once or deny"),
+        400,
+      );
+    }
+    const botStub = env.BOT.get(env.BOT.idFromName(botId)) as unknown as {
+      applyApprovalDecision(botId: string, approvalId: string): Promise<void>;
+    };
+    const wakeAndReturn = async (approval: ApprovalRecord) => {
+      await botStub.applyApprovalDecision(botId, approvalId);
+      return json({ approval: toApiApproval(approval) });
+    };
+    // Repeating an answer the Hub already recorded allows nothing new. It
+    // only wakes a bot that missed the first wake, so it needs no proof.
+    if (existing.status !== "pending" && existing.decision === decision) {
+      return wakeAndReturn(existing);
+    }
+    const decided = await hub.decideApproval({
+      approvalId,
+      botId,
+      deviceId,
+      decision,
+      proof: body.proof,
+      site,
+    });
+    if (decided.ok) return wakeAndReturn(decided.result);
+    // A concurrent answer may have won between the read and the update. It
+    // can also have used up this proof, so look at the approval first.
+    const latest = await hub.getApproval(approvalId).catch(() => null);
+    if (latest && latest.status !== "pending") {
+      if (latest.decision === decision) return wakeAndReturn(latest);
+      return json(
+        errorBody("approval_already_resolved", `approval ${approvalId} is already resolved`),
+        409,
+      );
+    }
+    return json(errorBody(decided.code, decided.error), statusForCode(decided.code));
+  }
+  return json(errorBody("not_found", "not found"), 404);
+}
+
 /**
  * Routes for remote connectors and connector approvals. Returns null for any
  * path outside this feature so handleApi can continue its own routing.
@@ -364,141 +482,30 @@ export async function handleConnectorApi(
   const hub = getHub(env);
 
   try {
-    if (isConnectorPath) {
-      if (method === "GET") {
-        if (parts.length === 2) {
-          return json({ connectors: await hub.listConnectors() });
-        }
-        if (parts.length === 3) {
-          return json({ connector: await hub.getConnector(parts[2]!) });
-        }
-      }
-      const route = CONNECTOR_MUTATING_ROUTES.find(
-        (candidate) => candidate.method === method && candidate.match(parts),
-      );
-      if (route) {
-        return await route.handle({ request, env, parts, auth, hub });
-      }
-      if (
-        parts.length === 2 ||
-        parts.length === 3 ||
-        CONNECTOR_MUTATING_ROUTES.some((candidate) => candidate.match(parts))
-      ) {
-        return json(errorBody("method_not_allowed", "method not allowed"), 405);
-      }
-      return json(errorBody("not_found", "not found"), 404);
-    }
-
     if (isApprovalPath) {
-      const botId = parts[2]!;
-      if (parts.length === 4) {
-        if (method !== "GET") {
-          return json(errorBody("method_not_allowed", "method not allowed"), 405);
-        }
-        const url = new URL(request.url);
-        const status = url.searchParams.get("status");
-        const approvals = await hub.listApprovals({
-          botId,
-          ...(status === "pending" ||
-          status === "approved" ||
-          status === "denied" ||
-          status === "expired" ||
-          status === "cancelled"
-            ? { status }
-            : {}),
-        });
-        return json({ approvals: approvals.map(toApiApproval) });
+      return await handleApprovalApi(request, env, parts, method, auth, hub);
+    }
+    if (method === "GET") {
+      if (parts.length === 2) {
+        return json({ connectors: await hub.listConnectors() });
       }
-      const beginning = parts.length === 6 && parts[5] === "challenge";
-      if (parts.length === 5 || beginning) {
-        if (method !== "POST") {
-          return json(errorBody("method_not_allowed", "method not allowed"), 405);
-        }
-        // Every answer is tied to the signed-in device that sent it.
-        if (!auth) return json(errorBody("unauthorized", "unauthorized"), 401);
-        const { deviceId } = auth;
-        const approvalId = parts[4]!;
-        const body = await readBody(request);
-        const decision = normalizeDecision(body.decision ?? body.action);
-        if (!decision || !isApprovalDecision(decision)) {
-          return json(
-            errorBody("approval_invalid_decision", "decision must be allow_once, always_allow, or deny"),
-            400,
-          );
-        }
-        const site = resolveWebAuthnConfig(request, env);
-        if (beginning) {
-          if (decision === "deny") {
-            return json(errorBody("approval_invalid_decision", "saying no needs no passkey"), 400);
-          }
-          if (!site) {
-            return json(errorBody("passkey_unavailable", "passkeys do not work on this address"), 503);
-          }
-          const existingForChallenge = await hub.getApproval(approvalId);
-          if (existingForChallenge?.kind === "step" && decision === "always_allow") {
-            return json(
-              errorBody("approval_invalid_decision", "step approvals only support allow_once or deny"),
-              400,
-            );
-          }
-          const begun = await hub.beginApproval({
-            approvalId,
-            botId,
-            deviceId,
-            decision,
-            argumentsDigest: body.argumentsDigest,
-            site,
-          });
-          if (!begun.ok) {
-            return json(errorBody(begun.code, begun.error), statusForCode(begun.code));
-          }
-          return json({ options: begun.result });
-        }
-        const existing = await hub.getApproval(approvalId);
-        if (!existing || existing.botId !== botId) {
-          return json(errorBody("approval_not_found", `approval ${approvalId} does not exist`), 404);
-        }
-        if (existing.kind === "step" && decision === "always_allow") {
-          return json(
-            errorBody("approval_invalid_decision", "step approvals only support allow_once or deny"),
-            400,
-          );
-        }
-        const botStub = env.BOT.get(env.BOT.idFromName(botId)) as unknown as {
-          applyApprovalDecision(botId: string, approvalId: string): Promise<void>;
-        };
-        const wakeAndReturn = async (approval: ApprovalRecord) => {
-          await botStub.applyApprovalDecision(botId, approvalId);
-          return json({ approval: toApiApproval(approval) });
-        };
-        // Repeating an answer the Hub already recorded allows nothing new. It
-        // only wakes a bot that missed the first wake, so it needs no proof.
-        if (existing.status !== "pending" && existing.decision === decision) {
-          return wakeAndReturn(existing);
-        }
-        const decided = await hub.decideApproval({
-          approvalId,
-          botId,
-          deviceId,
-          decision,
-          proof: body.proof,
-          site,
-        });
-        if (decided.ok) return wakeAndReturn(decided.result);
-        // A concurrent answer may have won between the read and the update. It
-        // can also have used up this proof, so look at the approval first.
-        const latest = await hub.getApproval(approvalId).catch(() => null);
-        if (latest && latest.status !== "pending") {
-          if (latest.decision === decision) return wakeAndReturn(latest);
-          return json(
-            errorBody("approval_already_resolved", `approval ${approvalId} is already resolved`),
-            409,
-          );
-        }
-        return json(errorBody(decided.code, decided.error), statusForCode(decided.code));
+      if (parts.length === 3) {
+        return json({ connector: await hub.getConnector(parts[2]!) });
       }
     }
-
+    const route = CONNECTOR_MUTATING_ROUTES.find(
+      (candidate) => candidate.method === method && candidate.match(parts),
+    );
+    if (route) {
+      return await route.handle({ request, env, parts, auth, hub });
+    }
+    if (
+      parts.length === 2 ||
+      parts.length === 3 ||
+      CONNECTOR_MUTATING_ROUTES.some((candidate) => candidate.match(parts))
+    ) {
+      return json(errorBody("method_not_allowed", "method not allowed"), 405);
+    }
     return json(errorBody("not_found", "not found"), 404);
   } catch (error) {
     const known = statusForError(error);
