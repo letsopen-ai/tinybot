@@ -498,6 +498,33 @@ function AccessPage({ bot }: { bot: Bot }) {
   const pinned = state.machines.find((machine) => machine.id === bot.pin);
   const noComputer = botHasNoComputer(bot);
   const connectors = state.connectors ?? [];
+  const [waitingKey, setWaitingKey] = useState<string | null>(null);
+
+  async function toggleConnector(connectorId: string, enabled: boolean): Promise<void> {
+    const key = `conn:${connectorId}`;
+    if (waitingKey === key) return;
+    setWaitingKey(key);
+    try {
+      await store.setConnectorBotEnabled(connectorId, bot.id, enabled);
+    } finally {
+      setWaitingKey((prev) => (prev === key ? null : prev));
+    }
+  }
+
+  async function changeToolPolicy(
+    connectorId: string,
+    toolName: string,
+    policy: string,
+  ): Promise<void> {
+    const key = `tool:${connectorId}:${toolName}`;
+    if (waitingKey === key) return;
+    setWaitingKey(key);
+    try {
+      await store.setConnectorToolPolicy(connectorId, bot.id, toolName, policy);
+    } finally {
+      setWaitingKey((prev) => (prev === key ? null : prev));
+    }
+  }
 
   return (
     <div className="botPage">
@@ -583,6 +610,7 @@ function AccessPage({ bot }: { bot: Bot }) {
         connectors.map((connector) => {
           const setting = connector.bots.find((entry) => entry.botId === bot.id);
           const enabled = setting?.enabled ?? false;
+          const connectorWaiting = waitingKey === `conn:${connector.id}`;
           return (
             <div
               className="botPageCard"
@@ -594,7 +622,9 @@ function AccessPage({ bot }: { bot: Bot }) {
                 <div className="grow">
                   <b>{connector.name}</b>
                   <small>
-                    {enabled ? "On" : "Off"} · {connector.tools.length} tools
+                    {connectorWaiting
+                      ? "Waiting for your passkey…"
+                      : `${enabled ? "On" : "Off"} · ${connector.tools.length} tools`}
                   </small>
                 </div>
                 <button
@@ -603,9 +633,8 @@ function AccessPage({ bot }: { bot: Bot }) {
                   role="switch"
                   aria-checked={enabled}
                   aria-label={`${connector.name} for ${bot.name}`}
-                  onClick={() =>
-                    void store.setConnectorBotEnabled(connector.id, bot.id, !enabled)
-                  }
+                  disabled={connectorWaiting}
+                  onClick={() => void toggleConnector(connector.id, !enabled)}
                 >
                   <span className="switch" aria-hidden="true" />
                 </button>
@@ -613,11 +642,18 @@ function AccessPage({ bot }: { bot: Bot }) {
               {enabled
                 ? connector.tools.map((tool) => {
                     const policy = setting?.tools[tool.name] ?? "ask";
+                    const toolWaiting = waitingKey === `tool:${connector.id}:${tool.name}`;
                     return (
                       <div className="botPageTool" key={tool.name}>
                         <span className="grow">
                           <b>{tool.name}</b>
-                          <small>{tool.readonly ? "Read-only" : "Write"}</small>
+                          <small>
+                            {toolWaiting
+                              ? "Waiting for your passkey…"
+                              : tool.readonly
+                                ? "Read-only"
+                                : "Write"}
+                          </small>
                         </span>
                         <div
                           className="choices"
@@ -630,13 +666,9 @@ function AccessPage({ bot }: { bot: Bot }) {
                               key={option.value}
                               className={`pill${policy === option.value ? " primary" : ""}`}
                               aria-pressed={policy === option.value}
+                              disabled={toolWaiting}
                               onClick={() =>
-                                void store.setConnectorToolPolicy(
-                                  connector.id,
-                                  bot.id,
-                                  tool.name,
-                                  option.value,
-                                )
+                                void changeToolPolicy(connector.id, tool.name, option.value)
                               }
                             >
                               {option.label}

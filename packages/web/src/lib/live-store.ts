@@ -27,7 +27,7 @@ import {
 } from "./deck";
 import { createLiveDeck } from "./live-deck";
 import type { FormSubmitResult } from "@/components/reply-ui/context";
-import { answerApproval, dropApprovalKey, matchApprovalKey } from "./approve";
+import { answerApproval, dropApprovalKey, matchApprovalKey, runAccessChange } from "./approve";
 import { RESET_PASSKEYS_COMMAND, passkeyDeviceLabel } from "./passkey-label";
 import {
   PasskeyCeremonyTimeoutError,
@@ -2709,6 +2709,89 @@ export function createLiveStore(
       ];
       if (draft.passkeyStep) draft.passkeyStep = "added";
     });
+    // Refresh device approval settings right away so pairing/changes right
+    // after onboarding know the new passkey and window setting immediately.
+    void loadPasskeys();
+  }
+
+  let pairingInFlight = false;
+
+  /**
+   * Runs one access-widening request with a passkey answer or single-use
+   * delegation signature. If the Hub reports no passkey exists yet, reloads
+   * passkey state so the app leads straight to "Add your passkey".
+   */
+  async function withAccessProof<T>(
+    change: Record<string, unknown>,
+    send: (proof?: import("@tinybots/protocol").ApiAccessChangeProof) => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await runAccessChange({
+        transport,
+        change,
+        device: () => state.approvalDevice ?? null,
+        reloadDevice: loadPasskeys,
+        prompt: authenticateWithPasskey,
+        send,
+      });
+    } catch (error) {
+      if (error instanceof LiveApiError && error.code === "no_passkey") {
+        void loadPasskeys();
+      }
+      throw error;
+    }
+  }
+
+  function accessChangeErrorMessage(error: unknown, fallback: string): string {
+    if (error instanceof LiveApiError && error.code === "no_passkey") {
+      return "Add your passkey first to change this setting.";
+    }
+    if (error instanceof LiveApiError) {
+      if (
+        error.code === "passkey_proof_invalid" ||
+        error.code === "passkey_proof_required" ||
+        error.code === "approval_delegation_invalid" ||
+        error.code === "approval_window_invalid"
+      ) {
+        return passkeyCheckMessage(error, "Nothing changed.");
+      }
+      if (error.code === "passkey_unavailable") {
+        return "Passkeys don’t work on this address. Open tinybots on its usual one.";
+      }
+    }
+    return error instanceof Error ? error.message : fallback;
+  }
+
+  function connectorPatchMayWiden(
+    connectorId: string,
+    patch: {
+      name?: string;
+      url?: string;
+      authKind?: string;
+      token?: string;
+      headerName?: string;
+      headerValue?: string;
+      enableBotId?: string;
+    },
+  ): boolean {
+    const current = (state.connectors ?? []).find((candidate) => candidate.id === connectorId);
+    if (!current) return true;
+    if (patch.url !== undefined && patch.url.trim() !== current.url) return true;
+    if (patch.authKind !== undefined && patch.authKind !== current.authKind) return true;
+    if (
+      patch.headerName !== undefined &&
+      (patch.authKind ?? current.authKind) === "header" &&
+      patch.headerName.trim() !== (current.headerName ?? "")
+    ) {
+      return true;
+    }
+    if (patch.token !== undefined && patch.token.trim() !== "") return true;
+    if (patch.headerValue !== undefined && patch.headerValue !== "") return true;
+    if (patch.enableBotId !== undefined) {
+      const enabled = current.bots.find((entry) => entry.botId === patch.enableBotId)?.enabled;
+      if (!enabled) return true;
+    }
+    return false;
   }
 
   async function addPasskey(name: string): Promise<PasskeyAddResult> {
@@ -3214,25 +3297,48 @@ export function createLiveStore(
         return missingToken();
       }
 
+      let enabledForBot = false;
       if (secret) {
         notify("saving");
-        if (target) {
-          const result = await transport.updateConnector(target.id, {
-            url: provider.url,
-            authKind: provider.authKind,
-            token: secret,
-          });
-          replaceConnector(result.connector);
-          target = result.connector;
-        } else {
-          const result = await transport.createConnector({
-            name: provider.name,
-            url: provider.url,
-            authKind: provider.authKind,
-            token: secret,
-          });
-          replaceConnector(result.connector);
-          target = result.connector;
+        try {
+          if (target) {
+            const patch = {
+              url: provider.url,
+              authKind: provider.authKind,
+              token: secret,
+              enableBotId: input.botId,
+            };
+            const result = await withAccessProof(
+              { kind: "connector-update", connectorId: target.id, ...patch },
+              (proof) => transport.updateConnector(target!.id, patch, proof),
+            );
+            replaceConnector(result.connector);
+            target = result.connector;
+          } else {
+            const payload = {
+              name: provider.name,
+              url: provider.url,
+              authKind: provider.authKind,
+              token: secret,
+              enableBotId: input.botId,
+            };
+            const result = await withAccessProof(
+              { kind: "connector-create", ...payload },
+              (proof) => transport.createConnector(payload, proof),
+            );
+            replaceConnector(result.connector);
+            target = result.connector;
+          }
+          enabledForBot =
+            target.bots.find((entry) => entry.botId === input.botId)?.enabled ?? false;
+        } catch (error) {
+          if (wasCancelled(error)) {
+            return connectProviderResult({ failure: null, cancelled: true });
+          }
+          if (handleAuthError(error)) {
+            return failure("Signed out.");
+          }
+          return failure(redact(accessChangeErrorMessage(error, "Could not save the connector.")));
         }
         notify("saved");
       }
@@ -3268,28 +3374,41 @@ export function createLiveStore(
         );
       }
 
-      notify("enabling");
       let enabledConnector = tested;
-      try {
-        const result = await transport.setConnectorBotEnabled(connectorId, input.botId, true);
-        replaceConnector(result.connector);
-        enabledConnector = result.connector;
-      } catch (error) {
-        if (handleAuthError(error)) {
-          return connectProviderResult({ ...base, failure: "Signed out.", testError, toolCount: tested.tools.length });
+      if (!enabledForBot) {
+        notify("enabling");
+        try {
+          const result = await withAccessProof(
+            { kind: "connector-bot-enable", connectorId, botId: input.botId },
+            (proof) => transport.setConnectorBotEnabled(connectorId, input.botId, true, proof),
+          );
+          replaceConnector(result.connector);
+          enabledConnector = result.connector;
+        } catch (error) {
+          if (wasCancelled(error)) {
+            return connectProviderResult({
+              ...base,
+              failure: null,
+              cancelled: true,
+              toolCount: tested.tools.length,
+              testError,
+              enabledForBot: false,
+            });
+          }
+          if (handleAuthError(error)) {
+            return connectProviderResult({ ...base, failure: "Signed out.", testError, toolCount: tested.tools.length });
+          }
+          const message = redact(
+            accessChangeErrorMessage(error, "Could not enable GitHub for this bot."),
+          );
+          return connectProviderResult({
+            ...base,
+            failure: message,
+            toolCount: tested.tools.length,
+            testError,
+            enabledForBot: false,
+          });
         }
-        const message = redact(
-          error instanceof Error && error.message
-            ? error.message
-            : "Could not enable GitHub for this bot.",
-        );
-        return connectProviderResult({
-          ...base,
-          failure: message,
-          toolCount: tested.tools.length,
-          testError,
-          enabledForBot: false,
-        });
       }
       const toolCount =
         enabledConnector.tools.length > 0 ? enabledConnector.tools.length : tested.tools.length;
@@ -4304,8 +4423,14 @@ export function createLiveStore(
         updateToast("Computers are not available on this server yet.");
         return;
       }
-      void transport
-        .createPairingCode()
+      if (pairingInFlight) return;
+      pairingInFlight = true;
+      setState((draft) => {
+        draft.pairingBusy = true;
+      });
+      void withAccessProof({ kind: "pairing-code" }, (proof) =>
+        transport.createPairingCode(proof),
+      )
         .then((result) => {
           setState((draft) => {
             draft.pairing = {
@@ -4320,6 +4445,7 @@ export function createLiveStore(
           });
         })
         .catch((error) => {
+          if (wasCancelled(error)) return;
           if (error instanceof LiveApiError && error.status === 404) {
             setState((draft) => {
               draft.machinesAvailable = false;
@@ -4327,7 +4453,13 @@ export function createLiveStore(
             return;
           }
           if (handleAuthError(error)) return;
-          updateToast("Could not create a pairing code.");
+          updateToast(accessChangeErrorMessage(error, "Could not create a pairing code."));
+        })
+        .finally(() => {
+          pairingInFlight = false;
+          setState((draft) => {
+            draft.pairingBusy = false;
+          });
         });
     },
 
@@ -4934,13 +5066,17 @@ export function createLiveStore(
 
     async createConnector(input) {
       try {
-        const result = await transport.createConnector(input);
+        const result = await withAccessProof(
+          { kind: "connector-create", ...input },
+          (proof) => transport.createConnector(input, proof),
+        );
         replaceConnector(result.connector);
         return { failure: null, connector: result.connector };
       } catch (error) {
+        if (wasCancelled(error)) return { failure: null, connector: null, cancelled: true };
         if (handleAuthError(error)) return { failure: "Signed out.", connector: null };
         return {
-          failure: error instanceof Error ? error.message : "Could not add the connector.",
+          failure: accessChangeErrorMessage(error, "Could not add the connector."),
           connector: null,
         };
       }
@@ -4948,12 +5084,18 @@ export function createLiveStore(
 
     async updateConnector(connectorId, patch) {
       try {
-        const result = await transport.updateConnector(connectorId, patch);
+        const result = connectorPatchMayWiden(connectorId, patch)
+          ? await withAccessProof(
+              { kind: "connector-update", connectorId, ...patch },
+              (proof) => transport.updateConnector(connectorId, patch, proof),
+            )
+          : await transport.updateConnector(connectorId, patch);
         replaceConnector(result.connector);
         return null;
       } catch (error) {
+        if (wasCancelled(error)) return { failure: null, cancelled: true };
         if (handleAuthError(error)) return "Signed out.";
-        return error instanceof Error ? error.message : "Could not save the connector.";
+        return accessChangeErrorMessage(error, "Could not save the connector.");
       }
     },
 
@@ -4985,12 +5127,16 @@ export function createLiveStore(
 
     async beginConnectorSignIn(connectorId) {
       try {
-        const result = await transport.beginConnectorSignIn(connectorId);
+        const result = await withAccessProof(
+          { kind: "connector-sign-in", connectorId },
+          (proof) => transport.beginConnectorSignIn(connectorId, proof),
+        );
         window.location.assign(result.authorizationUrl);
         return null;
       } catch (error) {
+        if (wasCancelled(error)) return { failure: null, cancelled: true };
         if (handleAuthError(error)) return "Signed out.";
-        return error instanceof Error ? error.message : "Could not start sign-in.";
+        return accessChangeErrorMessage(error, "Could not start sign-in.");
       }
     },
 
@@ -5006,40 +5152,66 @@ export function createLiveStore(
     },
 
     async setConnectorBotEnabled(connectorId, botId, enabled) {
+      const current = (state.connectors ?? []).find((candidate) => candidate.id === connectorId);
+      const alreadyEnabled = current?.bots.find((entry) => entry.botId === botId)?.enabled === true;
       try {
-        const result = await transport.setConnectorBotEnabled(connectorId, botId, enabled);
+        const result =
+          enabled && !alreadyEnabled
+            ? await withAccessProof(
+                { kind: "connector-bot-enable", connectorId, botId },
+                (proof) => transport.setConnectorBotEnabled(connectorId, botId, enabled, proof),
+              )
+            : await transport.setConnectorBotEnabled(connectorId, botId, enabled);
         replaceConnector(result.connector);
       } catch (error) {
+        if (wasCancelled(error)) return;
         if (handleAuthError(error)) return;
-        updateToast(error instanceof Error ? error.message : "Could not change connector access.");
+        updateToast(accessChangeErrorMessage(error, "Could not change connector access."));
       }
     },
 
     async setConnectorToolPolicy(connectorId, botId, toolName, policy) {
+      const current = (state.connectors ?? []).find((candidate) => candidate.id === connectorId);
+      const currentPolicy = current?.bots.find((entry) => entry.botId === botId)?.tools[toolName];
       try {
-        const result = await transport.setConnectorToolPolicy(
-          connectorId,
-          botId,
-          toolName,
-          policy,
-        );
+        const result =
+          policy === "allow" && currentPolicy !== "allow"
+            ? await withAccessProof(
+                { kind: "connector-tool-policy", connectorId, botId, toolName },
+                (proof) =>
+                  transport.setConnectorToolPolicy(connectorId, botId, toolName, policy, proof),
+              )
+            : await transport.setConnectorToolPolicy(connectorId, botId, toolName, policy);
         replaceConnector(result.connector);
       } catch (error) {
+        if (wasCancelled(error)) return;
         if (handleAuthError(error)) return;
-        updateToast(error instanceof Error ? error.message : "Could not save the tool policy.");
+        updateToast(accessChangeErrorMessage(error, "Could not save the tool policy."));
       }
     },
 
     connectProvider,
 
     async fulfilSecretRequest(requestId, input) {
+      const pendingRequest =
+        state.secrets?.requests.find((candidate) => candidate.id === requestId) ??
+        state.sessions
+          .flatMap((session) => session.secretRequests ?? [])
+          .find((candidate) => candidate.id === requestId);
+      const isModel = pendingRequest?.target.kind === "model";
       try {
-        const result = await transport.fulfilSecretRequest(requestId, input);
+        const result = isModel
+          ? await transport.fulfilSecretRequest(requestId, input)
+          : await withAccessProof(
+              { kind: "secret-fulfil", requestId, values: input.values },
+              (proof) => transport.fulfilSecretRequest(requestId, input, proof),
+            );
         if ("error" in result) return secretRefusal(result);
         applySecretRequest(result.request);
         await refreshSecretConsumers();
         return { ok: true, testedOk: result.request.testedOk };
       } catch (error) {
+        if (wasCancelled(error)) return { ok: false, message: "", cancelled: true };
         return { ok: false, message: secretFailure(error) };
       }
     },
@@ -5061,11 +5233,18 @@ export function createLiveStore(
 
     async replaceSecret(kind, id, input) {
       try {
-        const result = await transport.replaceSecret(kind, id, input);
+        const result =
+          kind === "model"
+            ? await transport.replaceSecret(kind, id, input)
+            : await withAccessProof(
+                { kind: "secret-replace", secretKind: kind, secretId: id, value: input.value },
+                (proof) => transport.replaceSecret(kind, id, input, proof),
+              );
         if ("error" in result) return secretRefusal(result);
         await refreshSecretConsumers();
         return { ok: true, testedOk: result.testedOk };
       } catch (error) {
+        if (wasCancelled(error)) return { ok: false, message: "", cancelled: true };
         return { ok: false, message: secretFailure(error) };
       }
     },
@@ -5180,32 +5359,9 @@ export function createLiveStore(
     if (!draft.machinesAvailable) return;
     const current = draft.pairing;
     if (current && !current.connectedMachine && now() < current.expiresAt) return;
+    // Never create a pairing code on load or expiry: making a code needs the
+    // owner's passkey, so the pairing screen waits for the button press.
     draft.pairing = null;
-    // Pairing codes come from POST /api/machines/pairing-codes.
-    void transport
-      .createPairingCode()
-      .then((result) => {
-        setState((inner) => {
-          inner.pairing = {
-            code: result.code,
-            expiresAt: result.expiresAt,
-            pairingId: result.pairingId,
-            knownMachineIds: inner.machines.map((machine) => machine.id),
-            pendingMachine: null,
-            connectedMachine: null,
-          };
-          inner.modalNotice = "";
-        });
-      })
-      .catch((error) => {
-        if (error instanceof LiveApiError && error.status === 404) {
-          setState((inner) => {
-            inner.machinesAvailable = false;
-          });
-          return;
-        }
-        if (!handleAuthError(error)) updateToast("Could not create a pairing code.");
-      });
   }
 
   function onWindowOnline(): void {

@@ -42,6 +42,7 @@ function ReplaceForm({ entry, onDone }: { entry: ApiSecretEntry; onDone: (tested
       onDone(result.testedOk);
       return;
     }
+    if (result.cancelled) return;
     setConfirm(result.confirm ?? null);
     if (!result.confirm) setError(result.message);
   }

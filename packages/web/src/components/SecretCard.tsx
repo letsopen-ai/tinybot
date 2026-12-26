@@ -114,6 +114,7 @@ export function SecretCard({ request }: { request: ApiSecretRequest }) {
       setWarnings(null);
       return;
     }
+    if (result.cancelled) return;
     setWarnings(result.confirm?.warnings ?? null);
     setError(result.message);
   }

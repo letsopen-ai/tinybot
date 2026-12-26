@@ -281,6 +281,8 @@ export interface ConnectProviderResult {
   toolCount: number | null;
   testError: string | null;
   enabledForBot: boolean;
+  /** Owner closed the passkey prompt; keep the form as-is with no error banner. */
+  cancelled?: boolean;
 }
 
 /** Sections of the Bots panel. */
@@ -402,6 +404,7 @@ export interface AppState {
   modalNotice: string;
   toast: string | null;
   pairing: PairingState | null;
+  pairingBusy?: boolean;
   mode?: "mock" | "live";
   auth?: "loading" | "signin" | "ready" | "error";
   bootError?: string | null;

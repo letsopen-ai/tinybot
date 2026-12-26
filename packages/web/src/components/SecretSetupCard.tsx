@@ -184,7 +184,9 @@ export function SecretSetupCard({ provider: providerId }: { provider: McpSetupPr
           enabledForBot: result.enabledForBot,
         });
       }
-      if (result.ok && !result.testError) {
+      if (result.cancelled) {
+        setError(null);
+      } else if (result.ok && !result.testError) {
         setError(null);
         setConfirmOverwrite(false);
       } else {
@@ -239,7 +241,8 @@ export function SecretSetupCard({ provider: providerId }: { provider: McpSetupPr
           enabledForBot: result.enabledForBot,
         });
       }
-      if (result.ok && !result.testError) setError(null);
+      if (result.cancelled) setError(null);
+      else if (result.ok && !result.testError) setError(null);
       else setError(result.failure ?? result.testError ?? "Could not verify GitHub MCP.");
     } catch (caught) {
       if (!mountedRef.current) return;
