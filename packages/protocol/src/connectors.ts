@@ -7,6 +7,7 @@
  */
 
 import type { ApiApprovalProof } from "./approval-proof";
+import type { ApiStepApproval } from "./ask-first";
 
 export const CONNECTOR_AUTH_KINDS = ["none", "token", "header", "oauth"] as const;
 export type ConnectorAuthKind = (typeof CONNECTOR_AUTH_KINDS)[number];
@@ -83,8 +84,10 @@ export type ApiApprovalDecision = "allow_once" | "always_allow" | "deny";
 /** A trusted connector approval record; cards are built only from these. */
 export interface ApiApproval {
   id: string;
-  /** Present only for non-connector approvals, such as a proposed soul edit. */
-  kind?: "soul";
+  /** Present only for non-connector approvals, such as a proposed soul edit or step. */
+  kind?: "soul" | "step";
+  /** Structured fields for a `step` approval (ask_owner_first). */
+  step?: ApiStepApproval;
   runId: string;
   botId: string;
   sessionId: string;

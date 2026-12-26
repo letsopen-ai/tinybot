@@ -11,7 +11,7 @@ import type {
   ApiUnknownReason,
   ResultFrame,
 } from "@tinybots/protocol";
-import { filterMemoryText } from "@tinybots/protocol";
+import { filterMemoryText, isStepKind } from "@tinybots/protocol";
 import type { SqlDatabase } from "../hub/schema";
 import type { HubStore } from "../hub/store";
 import { newId } from "../hub/store";
@@ -372,11 +372,14 @@ export class DeckStore {
         session_title: string;
         tool_name: string;
         connector_name: string | null;
+        kind: string | null;
+        step_kind: string | null;
+        arguments_json: string | null;
         created_at: number;
         expires_at: number | null;
       }>(
         `SELECT a.id, a.run_id, a.session_id, s.title AS session_title, a.tool_name,
-                a.connector_name, a.created_at, a.expires_at
+                a.connector_name, a.kind, a.step_kind, a.arguments_json, a.created_at, a.expires_at
          ${OPEN_APPROVALS} AND a.bot_id = ?
            AND (a.created_at < ? OR (a.created_at = ? AND a.id < ?))
          ORDER BY a.created_at DESC, a.id DESC LIMIT ?`,
@@ -388,20 +391,37 @@ export class DeckStore {
         limit + 1,
       )
       .toArray()
-      .map(
-        (row): ApiInboxApproval => ({
+      .map((row): ApiInboxApproval => {
+        let machineName: string | undefined;
+        let question: string | undefined;
+        if (row.kind === "step" && row.arguments_json) {
+          try {
+            const parsed = JSON.parse(row.arguments_json) as Record<string, unknown>;
+            if (typeof parsed.machineName === "string") machineName = parsed.machineName;
+            if (typeof parsed.question === "string") question = parsed.question;
+          } catch {
+            // Keep Inbox resilient if legacy JSON is malformed.
+          }
+        }
+        return {
           type: "approval",
           id: row.id,
           botId: input.botId,
           sessionId: row.session_id,
           sessionTitle: row.session_title,
           runId: row.run_id,
+          ...(row.kind === "step" || row.kind === "soul" || row.kind === "connector"
+            ? { kind: row.kind }
+            : {}),
+          ...(row.kind === "step" && isStepKind(row.step_kind) ? { stepKind: row.step_kind } : {}),
+          ...(machineName ? { machineName } : {}),
+          ...(question ? { question } : {}),
           toolName: row.tool_name,
           connectorName: row.connector_name ?? "",
           createdAt: row.created_at,
           expiresAt: row.expires_at ?? row.created_at,
-        }),
-      );
+        };
+      });
     const unknown = this.sql
       .exec<UnknownRow>(
         `${UNKNOWN_SELECT} WHERE u.bot_id = ? AND u.${OPEN_UNKNOWN}

@@ -1,6 +1,11 @@
 import { defineSignal } from "@earendil-works/pi-durable";
 import { obj, oneOf } from "@earendil-works/pi-schema";
-import { canonicalJson, type ApiApproval, type ApiApprovalDecision } from "@tinybots/protocol";
+import {
+  canonicalJson,
+  parseStepApprovalArguments,
+  type ApiApproval,
+  type ApiApprovalDecision,
+} from "@tinybots/protocol";
 import type { ApprovalRecord } from "../hub/store";
 
 export const APPROVAL_TTL_MS = 24 * 60 * 60 * 1000;
@@ -27,23 +32,42 @@ export function parseApprovalArguments(json: string | null): Record<string, unkn
 
 export function toApiApproval(record: ApprovalRecord): ApiApproval {
   const soul = record.kind === "soul";
+  const step = record.kind === "step";
+  const parsedArgs = parseApprovalArguments(record.argumentsJson);
+  const stepArgs = step ? parseStepApprovalArguments(parsedArgs) : null;
   return {
     id: record.id,
     ...(soul ? { kind: "soul" as const } : {}),
+    ...(step ? { kind: "step" as const } : {}),
     runId: record.runId,
     botId: record.botId,
     sessionId: record.sessionId ?? "",
     connectorId: record.connectorId ?? record.machineId,
-    connectorName: record.connectorName ?? (soul ? "Soul" : "Connector"),
+    connectorName:
+      record.connectorName ?? (soul ? "Soul" : step ? (stepArgs?.machineName ?? "Computer") : "Connector"),
     connectorHost: record.connectorHost ?? "",
     toolName: record.toolName,
-    arguments: parseApprovalArguments(record.argumentsJson),
+    arguments: parsedArgs,
     argsSummary: record.argsSummary,
     status: record.status,
     decision: record.decision,
     createdAt: record.createdAt,
     expiresAt: record.expiresAt ?? record.createdAt + APPROVAL_TTL_MS,
     resolvedAt: record.resolvedAt,
+    ...(step && record.stepKind && stepArgs
+      ? {
+          step: {
+            kind: record.stepKind,
+            question: stepArgs.question,
+            facts: stepArgs.facts,
+            machineId: record.machineId,
+            machineName: stepArgs.machineName,
+            target: stepArgs.target,
+            grantExpiresAt: record.stepGrantExpiresAt,
+            result: record.stepGrantResult,
+          },
+        }
+      : {}),
     ...(record.decisionDeviceId
       ? {
           decidedBy: {

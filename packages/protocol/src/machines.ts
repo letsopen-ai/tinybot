@@ -290,6 +290,9 @@ export interface MachineCallInput {
   kind?: ToolKind;
   /** Required for every call of kind `screen`. */
   screenLease?: MachineCallScreenLease;
+  /** Run and session identity for ask-first step grants and run-scoped delete tracking. */
+  runId?: string;
+  sessionId?: string;
 }
 
 export type MachineCallFailureCode =
@@ -299,6 +302,7 @@ export type MachineCallFailureCode =
   | "machine_revoked"
   | "screen_lease_lost"
   | "screen_needs_look"
+  | "step_approval_required"
   | "unknown"
   | "timeout"
   | "invalid_call";
