@@ -105,7 +105,7 @@ export function createDemoDecks(
           question: "Book this flight for $842?",
           toolName: "ask_owner_first",
           connectorName: "MacBook Pro",
-          createdAt: now - 2 * MINUTE,
+          createdAt: now - 30_000,
           expiresAt: now + 24 * HOUR,
         },
         {

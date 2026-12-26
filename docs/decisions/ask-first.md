@@ -33,9 +33,13 @@ after an owner allow.
    `closeUnprovenApproval` covers both `connector` and `step` approvals. Only one
    pending step approval is allowed per run (`one question at a time; wait for the
    answer`); a second ask while one is pending is refused atomically instead of
-   orphaning the first. Any step approval ended without a decision (`cancelled`,
+   orphaning the first. `createApproval` also refuses a step approval for a run
+   already recorded in `step_ended_runs`, so a stop racing with an ask leaves no
+   orphan card. Any step approval ended without a decision (`cancelled`,
    `expired`, or run end) closes the row, drops its push notification, updates
-   Inbox, and wakes its parked tool.
+   Inbox, and wakes its parked tool. When the owner answers, `approval.resolved`
+   is emitted immediately so other devices close the card (even if paused or if
+   `activateStepGrant` fails), and updated again once `grantExpiresAt` is set.
 3. **One-step grant:** Answering **Allow once** creates a single-use grant bound
    to the exact bot, chat, run, computer, and kind. It lasts 10 minutes from when
    the bot really resumes (never while the run is paused), and resuming marks the
@@ -57,7 +61,8 @@ after an owner allow.
    across all 8 languages; curly apostrophes, trailing shortcuts (`⌘↩`, `⌘⌫`),
    counts (`(3)`), and currency tags (`(USD)`) are normalized; dialog/composer
    openers (`Reply`, `Forward`, `Share`, `Checkout`, `Book`, `Transfer`, `Tip`,
-   `Drop`, including French `transférer`) do not trigger alone; and
+   `Drop`, including French `transférer`) and bare `Comment` do not trigger alone
+   (`Post comment`, `Add comment`, and `Submit comment` do); and
    `Edit > Delete` is suppressed only when the app is known to be an exact
    text/code editor (never when `appName` is missing, never on standalone Delete
    buttons, and never on messaging apps). A label can imply more than one kind
@@ -71,10 +76,13 @@ after an owner allow.
      unmapped token as `knownSafe`.
    - `run_steps` checks all three documented forms (`{tool, args}`, `{tool, ...}`,
      and `{<tool>: args}`), inherits batch defaults (`app`, `window`, `pid`,
-     `window_id`), matches `role`/`name`/`nth` targets (including case-insensitive
-     substrings against the last look), and marks unreadable forms `unknown`. One
-     grant covers one matching step; a batch with two or more matching steps is
-     refused and told to split.
+     `window_id`), resolves the stored look per step (`token` snapshot →
+     `window_id` → batch default; never falls back to another window when a
+     snapshot or window is named and missing), matches `role`/`name`/`nth`
+     targets (including case-insensitive substrings; differing `app`/`window`
+     returns `unknown`), and marks unreadable forms `unknown`. One grant covers
+     one matching step; a batch with two or more matching steps is refused and
+     told to split.
    - Changing tools covered include `click`, `double_click`, `right_click`,
      `invoke_menu`, `set_value`, `drag`, `type_text` (any newline `/[\r\n]/`),
      `press_key`, `hotkey` (including bare `["enter"]`; known-safe focused
@@ -88,12 +96,20 @@ after an owner allow.
      reaches the second-refusal stop-and-report message instead of looping.
    - Coordinate conversion: `cua-driver` element `frame` values (`x, y, w, h` in
      screen points) are converted to window-local screenshot pixels using
-     `window_bounds` and `screenshot_scale`. When either is missing (or on
-     `from_zoom` / `scope: "desktop"` clicks), `(x, y)` is treated as `unknown`.
+     `window_bounds` and `screenshot_scale` (preferring
+     `screenshot_width / window_bounds.width` when both are present so
+     `max_image_dimension` downscaling is reflected). When `screenshot_frame_valid`
+     is `false`, bounds or scale are missing, or on `from_zoom` /
+     `scope: "desktop"` clicks, `(x, y)` is treated as `unknown`.
 5. **Recursive delete net (Hub):** For `run_exec`, the Hub parses the argument
    list (`cmd` and `args`) and also inspects simple `sh`/`bash`/`zsh`/`dash -c`
-   (including `-lc`) scripts split on `;`, `&`, `|`, `&&`, `||`, and newlines
-   (tracking leading `cd DIR`). It checks `rm -r`/`-R`/`--recursive`,
+   (including `-lc`) scripts split on `;`, `&`, `|`, `&&`, `||`, and newlines.
+   It strips leading shell keywords (`if`, `then`, `elif`, `else`, `do`, `while`,
+   `until`, `for ... in`), `!`, `{`, `(`, and `VAR=val` assignments, looks inside
+   `$(...)` and backticks, and parses `eval` arguments as scripts. `cd DIR`
+   updates the working directory only when joined by `&&`; across `;`, `||`,
+   `&`, `|`, or newlines, relative targets must be safe from both the previous
+   and new folders. It checks `rm -r`/`-R`/`--recursive`,
    `find -delete`, `find -exec`/`-execdir`/`-ok`/`-okdir rm -r`, `git clean` with
    `-f` and `-d` (properly skipping `-e` / `--exclude` patterns), Windows
    `rmdir /s`, `rd /s`, `cmd.exe /c rmdir /s`, and
@@ -105,14 +121,17 @@ after an owner allow.
    `-c` uses quotes, variables, globs, or command substitutions that hide its
    target, it asks. Free without asking: temporary folders (`/tmp`, `/var/tmp`),
    folders genuinely created by this run (`mkdir` without `-p` that exited with
-   `exit_code: 0` — never `fs_write`, never home/disk/volume tops), and
-   well-known regenerated folders (`node_modules`, `dist`, `build`, `target`,
-   `.next`, `.turbo`, `.cache`, `coverage`, `__pycache__`, `.venv`) when the path
-   has no `..`, is not a known symlink target, and is not at the top of home,
+   `exit_code: 0` — never `fs_write`, never home/disk/volume tops), well-known
+   regenerated folders (`node_modules`, `dist`, `build`, `target`, `.next`,
+   `.turbo`, `.cache`, `coverage`, `__pycache__`, `.venv`) and anything inside
+   them (including a plain trailing `/*`) when the path has no `..`, is not a
+   known symlink target, and the regenerated ancestor is not at the top of home,
    `/root`, disk, or a volume (`/Volumes/<vol>/...`, `/mnt/<vol>/...`,
-   `/media/<vol>/...`, `C:\Users\<user>\...`). Late look or `mkdir` results
-   arriving after a run ends are ignored (`step_ended_runs`). This is a narrow
-   exception to the deny-list rule in
+   `/media/<vol>/...`, `C:\Users\<user>\...`), and exact lock files
+   (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`,
+   `bun.lockb`, `Cargo.lock`) inside a project folder. Late look or `mkdir`
+   results arriving after a run ends are ignored (`step_ended_runs`). This is a
+   narrow exception to the deny-list rule in
    [v1-local-permissions.md](./v1-local-permissions.md).
 6. **Routines:** Nobody is watching a scheduled run, so `ask_owner_first` waits in
    the Inbox with a push notification and releases the screen lease while waiting

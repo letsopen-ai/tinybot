@@ -3605,7 +3605,32 @@ export class HubDO extends DurableObject<Env> {
     const isKnownNonReadonlyScreen = toolMeta.known && toolMeta.isScreen && !toolMeta.readonly;
     if (isChangingScreenTool(tool, isKnownNonReadonlyScreen) && !screenReadonly) {
       let parsedLook: ParsedScreenLook | null = null;
+      let allParsedLooks: ParsedScreenLook[] = [];
       if (effectiveRunId) {
+        const toParsed = (storedLook: ReturnType<HubStore["getScreenLook"]>): ParsedScreenLook | null => {
+          if (!storedLook) return null;
+          let matched: MatchedScreenElement[] = [];
+          try {
+            const parsed = JSON.parse(storedLook.matchedJson) as unknown;
+            if (Array.isArray(parsed)) matched = parsed as MatchedScreenElement[];
+          } catch {
+            matched = [];
+          }
+          return {
+            snapshotId: storedLook.snapshotId,
+            windowId: storedLook.windowId,
+            pid: storedLook.pid,
+            appName: storedLook.appName,
+            windowTitle: storedLook.windowTitle,
+            sourceTool: storedLook.sourceTool,
+            matched,
+            truncated: storedLook.truncated,
+          };
+        };
+        allParsedLooks = this.store
+          .listScreenLooks(machineId, effectiveRunId)
+          .map((row) => toParsed(row))
+          .filter((item): item is ParsedScreenLook => item !== null);
         const rawToken =
           typeof args.element_token === "string"
             ? args.element_token
@@ -3617,31 +3642,14 @@ export class HubDO extends DurableObject<Env> {
           tokenSnapshotId = rawToken.slice(0, rawToken.lastIndexOf(":")) || null;
         }
         const callWindowId = typeof args.window_id === "number" ? args.window_id : null;
-        const storedLook = this.store.getScreenLook(machineId, effectiveRunId, {
-          windowId: callWindowId,
-          snapshotId: tokenSnapshotId,
-        });
-        if (storedLook) {
-          let matched: MatchedScreenElement[] = [];
-          try {
-            const parsed = JSON.parse(storedLook.matchedJson) as unknown;
-            if (Array.isArray(parsed)) matched = parsed as MatchedScreenElement[];
-          } catch {
-            matched = [];
-          }
-          parsedLook = {
-            snapshotId: storedLook.snapshotId,
-            windowId: storedLook.windowId,
-            pid: storedLook.pid,
-            appName: storedLook.appName,
-            windowTitle: storedLook.windowTitle,
-            sourceTool: storedLook.sourceTool,
-            matched,
-            truncated: storedLook.truncated,
-          };
-        }
+        parsedLook = toParsed(
+          this.store.getScreenLook(machineId, effectiveRunId, {
+            windowId: callWindowId,
+            snapshotId: tokenSnapshotId,
+          }),
+        );
       }
-      const inspection = inspectScreenCall(tool, args, parsedLook);
+      const inspection = inspectScreenCall(tool, args, parsedLook, allParsedLooks);
       if (inspection.action === "batch_multiple") {
         if (screenInflight) this.completeScreenInflight(callId, false);
         const refusalKey = refusalKeyForStep(inspection.labels.join(", "), inspection.kinds);
@@ -4625,7 +4633,7 @@ export class HubDO extends DurableObject<Env> {
                     .map((b) => String(b.text))
                     .join("\n")
                 : "";
-            const exitOk = structuredExit === 0 || /^exit_code:\s*0\b/m.test(contentTexts);
+            const exitOk = structuredExit === 0 || /^exit_code:\s*0\b/.test(contentTexts);
             if (exitOk) {
               for (const dir of pendingForResult.createdDirs) {
                 this.store.recordRunCreatedDir(pendingForResult.runId, boundMachineId, dir);

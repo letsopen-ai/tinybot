@@ -21,7 +21,6 @@ import {
   classifyActionLabel,
   classifyActionLabelForRole,
   classifyShortcutContext,
-  isActionableRole,
   isInspectableRole,
   normalizeLabel,
 } from "./labels";
@@ -179,9 +178,18 @@ function frameToScreenshotPixels(
   screenshotScale: number | null,
   screenshotWidth: number | null,
   screenshotHeight: number | null,
+  screenshotFrameValid = true,
 ): Bounds | null {
+  if (!screenshotFrameValid) return null;
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  if (!windowBounds || !screenshotScale || screenshotScale <= 0) return null;
+  if (!windowBounds) return null;
+  // Prefer screenshot_width / window_bounds.width when both exist so downscaling
+  // by max_image_dimension is always reflected (R2-9).
+  const effectiveScale =
+    screenshotWidth !== null && screenshotWidth > 0 && windowBounds.width > 0
+      ? screenshotWidth / windowBounds.width
+      : screenshotScale;
+  if (!effectiveScale || effectiveScale <= 0) return null;
   const f = raw as Record<string, unknown>;
   const x = asNumber(f.x);
   const y = asNumber(f.y);
@@ -190,10 +198,10 @@ function frameToScreenshotPixels(
   if (x === null || y === null || w === null || h === null || w <= 0 || h <= 0) {
     return null;
   }
-  const px = (x - windowBounds.x) * screenshotScale;
-  const py = (y - windowBounds.y) * screenshotScale;
-  const pw = w * screenshotScale;
-  const ph = h * screenshotScale;
+  const px = (x - windowBounds.x) * effectiveScale;
+  const py = (y - windowBounds.y) * effectiveScale;
+  const pw = w * effectiveScale;
+  const ph = h * effectiveScale;
   if (
     screenshotWidth !== null &&
     screenshotHeight !== null &&
@@ -290,15 +298,23 @@ function extractMarkdownText(mcpResult: unknown, payload: Record<string, unknown
 const KNOWN_ROLE_PATTERN =
   "(?:menu\\s+item|toolbar\\s+button|push\\s+button|popup\\s+button|menu\\s+button|AXMenuItem|AXMenuButton|AXButton|AXPopUpButton|AXLink|[A-Za-z][A-Za-z0-9_-]{0,24})";
 
+const TRAILING_ATTRS_PATTERN =
+  "(?:\\s+(?:\\([^)]*\\)|\\[[^\\]]*\\]|[A-Za-z_][A-Za-z0-9_\\-]*=(?:\"[^\"]*\"|'[^']*'|\\S+)|[\u2318\u2303\u2325\u21e7\u21a9\u21b5\u232b\u2326\u23ce]+))*";
+
 const MARKDOWN_ROW_RE = new RegExp(
-  `^\\s*(?:([+~-])\\s+)?(?:[-*]\\s+)?\\[(\\d+)\\]\\s+(${KNOWN_ROLE_PATTERN})\\s+(?:"([^"]+)"|'([^']+)'|(.+?))(?:\\s+(?:\\([^)]*\\)|\\[[^\\]]*\\]|[\u2318\u2303\u2325\u21e7\u21a9\u21b5\u232b\u2326\u23ce]+))*\\s*$`,
+  `^\\s*(?:([+~-])\\s+)?(?:[-*]\\s+)?\\[(\\d+)\\]\\s+(${KNOWN_ROLE_PATTERN})\\s+(?:"([^"]+)"|'([^']+)'|([^"'=\\s][^"']*?))${TRAILING_ATTRS_PATTERN}\\s*$`,
+  "i",
+);
+
+const UNPARSED_ACTIONABLE_ROW_RE = new RegExp(
+  `^\\s*(?:([+~])\\s+)?(?:[-*]\\s+)?\\[(\\d+)\\]\\s+(${KNOWN_ROLE_PATTERN})\\b`,
   "i",
 );
 
 const DIFF_REMOVED_RE = /^\s*-\s+\[(\d+)\]/;
 
 const BROWSER_REF_RE = new RegExp(
-  `^\\s*(?:[-*]\\s+)?\\[?(p[A-Za-z0-9]+:\\d+)\\]?\\s+(${KNOWN_ROLE_PATTERN})\\s+(?:"([^"]+)"|'([^']+)'|(.+?))(?:\\s+(?:\\([^)]*\\)|\\[[^\\]]*\\]|[\u2318\u2303\u2325\u21e7\u21a9\u21b5\u232b\u2326\u23ce]+))*\\s*$`,
+  `^\\s*(?:[-*]\\s+)?\\[?(p[A-Za-z0-9]+:\\d+)\\]?\\s+(${KNOWN_ROLE_PATTERN})\\s+(?:"([^"]+)"|'([^']+)'|([^"'=\\s][^"']*?))${TRAILING_ATTRS_PATTERN}\\s*$`,
   "i",
 );
 
@@ -326,6 +342,7 @@ export function parseScreenLook(
   const screenshotScale = asNumber(payload?.screenshot_scale);
   const screenshotWidth = asNumber(payload?.screenshot_width);
   const screenshotHeight = asNumber(payload?.screenshot_height);
+  const screenshotFrameValid = payload?.screenshot_frame_valid !== false;
 
   const screenshotOnly = callArgs.include_accessibility_tree === false;
   const narrowed =
@@ -351,7 +368,7 @@ export function parseScreenLook(
     markdownHasDiffLines ||
     (Boolean(callArgs.since) && !sinceStatus.includes("full") && !sinceStatus.includes("fallback"));
 
-  const truncated =
+  let truncated =
     payload?.truncated === true ||
     payload?.elements_complete === false ||
     payload?.degraded === true ||
@@ -384,6 +401,7 @@ export function parseScreenLook(
           screenshotScale,
           screenshotWidth,
           screenshotHeight,
+          screenshotFrameValid,
         ),
       });
     }
@@ -409,7 +427,19 @@ export function parseScreenLook(
         continue;
       }
       const rowMatch = MARKDOWN_ROW_RE.exec(line);
-      if (!rowMatch) continue;
+      if (!rowMatch) {
+        // R2-1: any changed/added diff row or actionable full-read row we cannot
+        // parse cleanly makes the look partial so knownSafe can never fire.
+        const unparsed = UNPARSED_ACTIONABLE_ROW_RE.exec(line);
+        if (unparsed) {
+          const diffOp = unparsed[1] ?? null;
+          const rowRole = unparsed[3] ?? "";
+          if (diffOp === "+" || diffOp === "~" || isInspectableRole(rowRole)) {
+            truncated = true;
+          }
+        }
+        continue;
+      }
       const diffOp = rowMatch[1] ?? null;
       const row = Number.parseInt(rowMatch[2]!, 10);
       if (diffOp === "-") {
@@ -423,6 +453,10 @@ export function parseScreenLook(
       const role = rowMatch[3]!.trim();
       const label = (rowMatch[4] ?? rowMatch[5] ?? rowMatch[6] ?? "").trim();
       if (!isInspectableRole(role) || !label) continue;
+      // Unquoted label still containing an unparsed trailing quote or key=value makes look partial.
+      if (!rowMatch[4] && !rowMatch[5] && /["']/.test(label)) {
+        truncated = true;
+      }
       const kinds = classifyActionLabelForRole(label, role, { appName, windowTitle });
       if (kinds.length === 0) continue;
       matched.push({
@@ -454,15 +488,11 @@ export function parseScreenLook(
 }
 
 function sameWindow(a: ParsedScreenLook, b: ParsedScreenLook): boolean {
-  if (a.windowId !== null && b.windowId !== null) {
-    if (a.windowId !== b.windowId) return false;
-    if (a.pid !== null && b.pid !== null && a.pid !== b.pid) return false;
-    return true;
-  }
-  if (a.appName && b.appName && normalizeLabel(a.appName) === normalizeLabel(b.appName)) {
-    return true;
-  }
-  return false;
+  // R2-7: without window_id on both sides we cannot prove they are the same window.
+  if (a.windowId === null || b.windowId === null) return false;
+  if (a.windowId !== b.windowId) return false;
+  if (a.pid !== null && b.pid !== null && a.pid !== b.pid) return false;
+  return true;
 }
 
 /**
@@ -581,20 +611,43 @@ function lookupByNameTarget(
   if (!name) return null;
   const role = asString(args.role);
   const nth = asNumber(args.nth);
-  const appName = asString(args.app) ?? look?.appName ?? null;
-  const windowTitle = asString(args.window) ?? look?.windowTitle ?? null;
+  const requestedApp = asString(args.app);
+  const requestedWindow = asString(args.window);
+  const requestedWindowId = asNumber(args.window_id);
+  const appName = requestedApp ?? look?.appName ?? null;
+  const windowTitle = requestedWindow ?? look?.windowTitle ?? null;
 
-  // Non-actionable roles (e.g. textfield) do not trigger button/menu labels on fill.
-  if (role && !isActionableRole(role)) {
+  // Non-inspectable roles (e.g. textfield) do not trigger button/menu/link labels on fill.
+  // Links remain inspectable for strong pay/delete/account phrases (R2-2).
+  if (role && !isInspectableRole(role)) {
     return { action: "allow" };
   }
 
-  const kinds = classifyActionLabel(name, { appName, windowTitle });
+  const kinds = classifyActionLabelForRole(name, role ?? "button", { appName, windowTitle });
   if (kinds.length > 0) {
     return {
       action: "match",
       kinds,
       label: name,
+      targetKey: `name:${normalizeLabel(name)}`,
+    };
+  }
+
+  // If the call names a different app, window title, or window_id than the stored look,
+  // we cannot prove this target is safe from that look (item 4).
+  const lookMatchesScope = Boolean(
+    look &&
+      (!requestedApp ||
+        (look.appName && normalizeLabel(look.appName) === normalizeLabel(requestedApp))) &&
+      (!requestedWindow ||
+        (look.windowTitle &&
+          normalizeLabel(look.windowTitle).includes(normalizeLabel(requestedWindow)))) &&
+      (requestedWindowId === null || look.windowId === requestedWindowId),
+  );
+  if (!lookMatchesScope) {
+    return {
+      action: "unknown",
+      reason: "look_scope_mismatch",
       targetKey: `name:${normalizeLabel(name)}`,
     };
   }
@@ -622,7 +675,9 @@ function lookupByNameTarget(
     }
   }
 
-  return look && !look.truncated ? { action: "allow" } : { action: "unknown", reason: "unmapped_name", targetKey: `name:${normalizeLabel(name)}` };
+  return look && !look.truncated
+    ? { action: "allow" }
+    : { action: "unknown", reason: "unmapped_name", targetKey: `name:${normalizeLabel(name)}` };
 }
 
 function isEnterKey(key: string): boolean {
@@ -879,6 +934,31 @@ function parseRunStep(
 }
 
 /**
+ * Resolves the exact stored look for a single screen call or run_steps step:
+ * token snapshot -> window_id -> default look (never falls back to another
+ * window when the step explicitly names a snapshot or window_id we don't have).
+ */
+function resolveLookForStep(
+  stepArgs: Record<string, unknown>,
+  defaultLook: ParsedScreenLook | null,
+  allLooks?: readonly ParsedScreenLook[],
+): ParsedScreenLook | null {
+  const pool = allLooks && allLooks.length > 0 ? allLooks : defaultLook ? [defaultLook] : [];
+  const rawToken = asString(stepArgs.element_token ?? stepArgs.ref);
+  if (rawToken && rawToken.includes(":")) {
+    const snap = rawToken.slice(0, rawToken.lastIndexOf(":"));
+    if (snap) {
+      return pool.find((l) => l.snapshotId === snap) ?? null;
+    }
+  }
+  const winId = asNumber(stepArgs.window_id);
+  if (winId !== null) {
+    return pool.find((l) => l.windowId === winId) ?? null;
+  }
+  return defaultLook;
+}
+
+/**
  * Checks a single screen tool call or a structured `run_steps` batch.
  * One grant covers one matching step; a batch with two or more matching steps
  * is refused and told to split. Unreadable step forms return `unknown`.
@@ -887,6 +967,7 @@ export function inspectScreenCall(
   tool: string,
   args: Record<string, unknown>,
   look: ParsedScreenLook | null,
+  allLooks?: readonly ParsedScreenLook[],
 ): ScreenInspection {
   if (tool === "run_steps") {
     if (!Array.isArray(args.steps) || args.steps.length === 0) {
@@ -920,7 +1001,8 @@ export function inspectScreenCall(
       if (asNumber(stepArgs.pid) !== null) inheritedPid = asNumber(stepArgs.pid);
       if (asNumber(stepArgs.window_id) !== null) inheritedWindowId = asNumber(stepArgs.window_id);
 
-      const res = inspectSingleScreenCall(parsed.tool, stepArgs, look);
+      const stepLook = resolveLookForStep(stepArgs, look, allLooks);
+      const res = inspectSingleScreenCall(parsed.tool, stepArgs, stepLook);
       if (res.action === "match") {
         matches.push({ kinds: res.kinds, label: res.label, targetKey: res.targetKey });
       } else if (res.action === "batch_multiple") {

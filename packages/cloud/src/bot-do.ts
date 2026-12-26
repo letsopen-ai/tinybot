@@ -1513,13 +1513,21 @@ export class BotDO extends DurableObject<Env> {
   #emitApprovalEvent(kind: "requested" | "resolved", approval: ApiApproval): void {
     const type = kind === "requested" ? "approval.requested" : "approval.resolved";
     const existing = this.ctx.storage.sql
-      .exec<{ seq: number }>(
-        "SELECT seq FROM bot_events WHERE event_type = ? AND call_id = ? LIMIT 1",
+      .exec<{ seq: number; data_json: string }>(
+        "SELECT seq, data_json FROM bot_events WHERE event_type = ? AND call_id = ? ORDER BY seq DESC LIMIT 1",
         type,
         approval.id,
       )
       .toArray();
-    if (existing.length > 0) return;
+    if (existing.length > 0) {
+      // Allow a second approval.resolved for step approvals once grantExpiresAt is populated (item 6).
+      const canUpdateGrant =
+        type === "approval.resolved" &&
+        approval.kind === "step" &&
+        approval.step?.grantExpiresAt != null &&
+        !existing[0]!.data_json.includes(`"grantExpiresAt":${approval.step.grantExpiresAt}`);
+      if (!canUpdateGrant) return;
+    }
     this.#appendEvent(
       type,
       {
@@ -6920,7 +6928,6 @@ export class BotDO extends DurableObject<Env> {
       return;
     }
     if (approval.kind === "step") {
-      let signaledAllow = false;
       if (approval.status !== "pending") {
         const decision: ApiApprovalDecision =
           approval.decision === "allow_once" ? "allow_once" : "deny";
@@ -6928,16 +6935,11 @@ export class BotDO extends DurableObject<Env> {
         if (outcome === "failed") {
           throw new Error("The approval was saved but the waiting step could not be woken.");
         }
-        signaledAllow =
-          outcome === "signaled" &&
-          approval.status === "approved" &&
-          approval.decision === "allow_once";
       }
-      // For allow_once that woke the parked tool, let tool.ts emit resolved
-      // AFTER activateStepGrant succeeds so grantExpiresAt is populated (F15).
-      if (!signaledAllow) {
-        this.#emitApprovalEvent("resolved", toApiApproval(approval));
-      }
+      // Always emit resolved so other devices stop showing the card as open even
+      // while paused or if activateStepGrant later fails; tool.ts emits an updated
+      // resolved event with grantExpiresAt once activation succeeds (item 6).
+      this.#emitApprovalEvent("resolved", toApiApproval(approval));
       return;
     }
     if (approval.kind !== "connector") return;

@@ -3595,6 +3595,10 @@ ol.mdList {
   font-weight: 650;
   color: var(--ink);
 }
+.approvalCard .dkFacts {
+  margin-top: 2px;
+  background: var(--frost);
+}
 .approvalArgs {
   margin: 0;
   padding: 8px;

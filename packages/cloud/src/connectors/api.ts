@@ -15,7 +15,14 @@ function errorBody(code: string, message: string): { error: { code: string; mess
 
 function statusForCode(code: string): number {
   if (code.endsWith("_not_found")) return 404;
-  if (code === "approval_already_resolved" || code === "approval_changed" || code === "approval_pending") return 409;
+  if (
+    code === "approval_already_resolved" ||
+    code === "approval_changed" ||
+    code === "approval_pending" ||
+    code === "run_ended"
+  ) {
+    return 409;
+  }
   if (code.startsWith("approval_proof_") || code === "approval_delegation_invalid") return 403;
   return 400;
 }

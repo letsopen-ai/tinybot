@@ -336,6 +336,8 @@ export const STRONG_KIND_PHRASES: Readonly<Record<StepKind, readonly string[]>> 
     "post now",
     "post reply",
     "post comment",
+    "add comment",
+    "submit comment",
     "publish now",
     "submit form",
     "submit application",
@@ -730,7 +732,8 @@ const SOFT_KIND_PATTERNS: Readonly<Record<StepKind, readonly RegExp[]>> = {
   ],
   send: [
     // Final commit verb or verb + short object / count / recipient ("Send 3 emails", "Send note", "Send later", "发送给张三").
-    /^(send|post|publish|submit|comment|tweet|deliver|broadcast)$/iu,
+    // Per R2-10 ruling: bare "Comment" stays quiet (often opens a tab/box); "Post comment", "Add comment", "Submit comment" match above.
+    /^(send|post|publish|submit|tweet|deliver|broadcast)$/iu,
     /^(send|post|publish|submit)\s+(?:to\s+[\p{L}\p{N}@._\-'\s]{1,24}|[\p{L}\p{N}_\-'\s]{1,28})$/iu,
     /^(发送|发给|发布|发表|提交|推送|群发)(\s*[\p{L}\p{N}@._\-\s]{0,20})?$/u,
     /^(送信|投稿|公開|提出)$|^.{1,16}に送信$/u,

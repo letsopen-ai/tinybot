@@ -26,6 +26,15 @@ const REGENERATED_DIRS = new Set([
   ".venv",
 ]);
 
+const LOCK_FILES = new Set([
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
+  "Cargo.lock",
+]);
+
 const SHELL_NAMES = new Set(["sh", "bash", "zsh", "dash"]);
 
 export interface CommandDeleteCheck {
@@ -127,13 +136,46 @@ function isInsideRunDir(normalized: string, runCreatedDirs: readonly string[]): 
   return false;
 }
 
+function pathSegmentsOf(normalized: string): { prefix: string; parts: string[] } {
+  const drive = /^([A-Za-z]:)/.exec(normalized)?.[1];
+  if (drive) {
+    return {
+      prefix: drive,
+      parts: normalized.slice(drive.length).split("/").filter(Boolean),
+    };
+  }
+  if (normalized.startsWith("~/")) {
+    return { prefix: "~", parts: normalized.slice(2).split("/").filter(Boolean) };
+  }
+  if (normalized === "~") return { prefix: "~", parts: [] };
+  return { prefix: "", parts: normalized.slice(1).split("/").filter(Boolean) };
+}
+
 function isSafeRegeneratedDir(normalized: string): boolean {
   if (isTopOfHomeDiskOrVolume(normalized)) return false;
-  const parts = normalized.startsWith("~/")
-    ? normalized.slice(2).split("/").filter(Boolean)
-    : normalized.slice(1).split("/").filter(Boolean);
+  const { prefix, parts } = pathSegmentsOf(normalized);
   if (parts.length === 0) return false;
-  return REGENERATED_DIRS.has(parts[parts.length - 1]!);
+  // Allow a regenerated folder itself AND anything inside it (including a plain trailing `*`)
+  // as long as the regenerated ancestor is not at the top of home, disk, or a volume.
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]!;
+    if (!REGENERATED_DIRS.has(part)) continue;
+    const ancestorParts = parts.slice(0, i + 1);
+    const ancestor = prefix
+      ? `${prefix}/${ancestorParts.join("/")}`
+      : `/${ancestorParts.join("/")}`;
+    if (isTopOfHomeDiskOrVolume(ancestor)) continue;
+    return true;
+  }
+  return false;
+}
+
+function isSafeLockFile(normalized: string): boolean {
+  if (isTopOfHomeDiskOrVolume(normalized)) return false;
+  const { parts } = pathSegmentsOf(normalized);
+  if (parts.length === 0) return false;
+  const name = parts[parts.length - 1]!;
+  return LOCK_FILES.has(name);
 }
 
 function isPathAllowedForDelete(
@@ -157,6 +199,7 @@ function isPathAllowedForDelete(
   if (isUnderTempRoot(normalized, options.tempRoots ?? [])) return true;
   if (isInsideRunDir(normalized, options.runCreatedDirs ?? [])) return true;
   if (isSafeRegeneratedDir(normalized)) return true;
+  if (isSafeLockFile(normalized)) return true;
   return false;
 }
 
@@ -640,11 +683,71 @@ function hasOpaqueShellSyntax(segment: string): boolean {
   return /[$`*?[\]]/.test(segment) || /\$\(/.test(segment);
 }
 
-/** Splits a simple shell script on `;`, `&`, `|`, `&&`, `||`, and newlines outside quotes. */
-function splitShellSegments(script: string): string[] {
-  const segments: string[] = [];
-  let current = "";
+/** True if an rm argument is only a plain trailing `/*` inside a safe regenerated directory. */
+function isSafeRegeneratedTrailingStar(
+  rawTarget: string,
+  cwd: string | null,
+  options: CommandDeleteOptions,
+): boolean {
+  if (!rawTarget.endsWith("/*")) return false;
+  const parent = rawTarget.slice(0, -2);
+  if (!parent || /[$`*?[\]]/.test(parent)) return false;
+  const { normalized, hasDotDot } = normalizeAbsolute(parent, cwd);
+  if (hasDotDot) return false;
+  if (
+    options.knownSymlinks &&
+    options.knownSymlinks.some((link) => {
+      const { normalized: linkNorm } = normalizeAbsolute(link, cwd);
+      return normalized === linkNorm || normalized.startsWith(`${linkNorm}/`);
+    })
+  ) {
+    return false;
+  }
+  return isSafeRegeneratedDir(normalized);
+}
+
+type ShellSep = "" | "&&" | ";" | "||" | "|" | "&" | "\n";
+
+/** Strips unquoted `# ...` shell comments from a single line or segment (R2-4). */
+function stripUnquotedComment(segment: string): string {
   let quote: "'" | '"' | null = null;
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i]!;
+    if (quote) {
+      if (ch === "\\" && quote === '"' && i + 1 < segment.length) {
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "\\" && i + 1 < segment.length) {
+      i += 1;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === "#" && (i === 0 || /\s/.test(segment[i - 1]!))) {
+      return segment.slice(0, i).trim();
+    }
+  }
+  return segment.trim();
+}
+
+interface ShellSegment {
+  text: string;
+  sepBefore: ShellSep;
+}
+
+/** Splits a simple shell script on `;`, `&`, `|`, `&&`, `||`, and newlines outside quotes. */
+function splitShellSegments(script: string): ShellSegment[] {
+  const segments: ShellSegment[] = [];
+  let current = "";
+  let sepBefore: ShellSep = "";
+  let quote: "'" | '"' | null = null;
+  let parenDepth = 0;
   for (let i = 0; i < script.length; i += 1) {
     const ch = script[i]!;
     if (quote) {
@@ -667,17 +770,131 @@ function splitShellSegments(script: string): string[] {
       i += 1;
       continue;
     }
-    if (ch === ";" || ch === "\n" || ch === "\r" || ch === "|" || ch === "&") {
-      if (current.trim()) segments.push(current.trim());
+    if (ch === "(") {
+      parenDepth += 1;
+      current += ch;
+      continue;
+    }
+    if (ch === ")" && parenDepth > 0) {
+      parenDepth -= 1;
+      current += ch;
+      continue;
+    }
+    if (parenDepth === 0 && (ch === ";" || ch === "\n" || ch === "\r" || ch === "|" || ch === "&")) {
+      if (current.trim()) segments.push({ text: current.trim(), sepBefore });
       current = "";
-      // Consume doubled && or ||.
-      if ((ch === "|" || ch === "&") && script[i + 1] === ch) i += 1;
+      if ((ch === "|" || ch === "&") && script[i + 1] === ch) {
+        sepBefore = ch === "&" ? "&&" : "||";
+        i += 1;
+      } else if (ch === "\n" || ch === "\r") {
+        sepBefore = "\n";
+      } else {
+        sepBefore = ch as ShellSep;
+      }
       continue;
     }
     current += ch;
   }
-  if (current.trim()) segments.push(current.trim());
+  if (current.trim()) segments.push({ text: current.trim(), sepBefore });
   return segments;
+}
+
+/** Extracts command substitutions `$(...)` and backticks `` `...` `` outside single quotes. */
+function extractCommandSubstitutions(script: string): string[] {
+  const subs: string[] = [];
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < script.length; i += 1) {
+    const ch = script[i]!;
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < script.length) {
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      quote = quote === '"' ? null : '"';
+      continue;
+    }
+    if (ch === "'" && !quote) {
+      quote = "'";
+      continue;
+    }
+    if (ch === "$" && script[i + 1] === "(") {
+      let depth = 1;
+      let j = i + 2;
+      while (j < script.length && depth > 0) {
+        if (script[j] === "\\" && j + 1 < script.length) {
+          j += 2;
+          continue;
+        }
+        if (script[j] === "(") depth += 1;
+        else if (script[j] === ")") depth -= 1;
+        j += 1;
+      }
+      if (depth === 0) {
+        subs.push(script.slice(i + 2, j - 1));
+        i = j - 1;
+      }
+      continue;
+    }
+    if (ch === "`") {
+      const end = script.indexOf("`", i + 1);
+      if (end > i) {
+        subs.push(script.slice(i + 1, end));
+        i = end;
+      }
+    }
+  }
+  return subs;
+}
+
+const SHELL_PREFIX_KEYWORDS = new Set([
+  "if",
+  "then",
+  "elif",
+  "else",
+  "do",
+  "while",
+  "until",
+  "then",
+  "fi",
+  "done",
+  "esac",
+]);
+
+/** Strips leading shell keywords, `!`, `{`, `(`, `for ... in ...`, and `VAR=val` assignments. */
+function stripShellPrefixes(raw: string): string {
+  let s = raw.trim();
+  for (let step = 0; step < 12; step += 1) {
+    const prev = s;
+    // Trailing closing keywords/braces/parens attached to a simple command.
+    s = s.replace(/\s+(?:fi|done|esac)\s*$/i, "").replace(/[;}]+$/g, "").trim();
+    if (s.startsWith("!") || s.startsWith("{") || s.startsWith("(")) {
+      const open = s[0]!;
+      s = s.slice(1).trim();
+      if (open === "(" && s.endsWith(")")) s = s.slice(0, -1).trim();
+      if (open === "{" && s.endsWith("}")) s = s.slice(0, -1).trim();
+      continue;
+    }
+    const kw = /^([A-Za-z_][A-Za-z0-9_]*)\s+([\s\S]*)$/.exec(s);
+    if (kw && SHELL_PREFIX_KEYWORDS.has(kw[1]!.toLowerCase())) {
+      s = kw[2]!.trim();
+      continue;
+    }
+    if (/^for\s+[A-Za-z_][A-Za-z0-9_]*\s+in\b/i.test(s)) {
+      // Nothing to execute until after `; do` — strip header safely.
+      return "";
+    }
+    const assign = /^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]*)\s+([\s\S]*)$/.exec(s);
+    if (assign) {
+      s = assign[1]!.trim();
+      continue;
+    }
+    if (s === prev) break;
+  }
+  return s;
 }
 
 function checkShellScript(
@@ -685,39 +902,152 @@ function checkShellScript(
   cwd: string | null,
   options: CommandDeleteOptions,
 ): CommandDeleteCheck {
-  let effectiveCwd = cwd;
-  for (const segment of splitShellSegments(script)) {
-    const tokens = splitSimpleTokens(segment);
-    if (tokens.length === 0) continue;
-    if (tokens[0] === "cd" && tokens.length >= 2) {
-      const target = tokens[1]!;
-      if (hasOpaqueShellSyntax(segment)) {
-        effectiveCwd = null;
+  // First inspect any nested command substitutions $(...) and backticks `...`.
+  for (const sub of extractCommandSubstitutions(script)) {
+    const subCheck = checkShellScript(sub, cwd, options);
+    if (subCheck.needsDeleteGrant) return subCheck;
+  }
+
+  // Track ALL possible working directories so `cd /tmp/x; rm -rf src` and
+  // `cd /tmp/x & rm -rf src` must be safe from BOTH the original and new cwd.
+  let possibleCwds: Array<string | null> = [cwd];
+  let pendingCdTarget: { target: string | null; prevCwds: Array<string | null> } | null = null;
+  const dedupeCwds = (list: Array<string | null>): Array<string | null> => {
+    const seen = new Set<string>();
+    const out: Array<string | null> = [];
+    for (const item of list) {
+      const key = item === null ? "\0NULL" : item;
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(item);
+      }
+    }
+    return out;
+  };
+
+  for (const seg of splitShellSegments(script)) {
+    // Finalize any pending `cd` using the separator BEFORE this segment!
+    if (pendingCdTarget) {
+      const nextCwds =
+        pendingCdTarget.target === null
+          ? [null]
+          : pendingCdTarget.prevCwds.map((base) =>
+              normalizeAbsolute(pendingCdTarget!.target!, base).normalized,
+            );
+      if (seg.sepBefore === "&&") {
+        // Only `&&` guarantees `cd` succeeded before this command runs.
+        possibleCwds = dedupeCwds(nextCwds);
       } else {
-        effectiveCwd = normalizeAbsolute(target, effectiveCwd).normalized;
+        // `;`, `||`, `&`, `|`, `\n` do NOT guarantee `cd` succeeded in this shell.
+        possibleCwds = dedupeCwds([...pendingCdTarget.prevCwds, ...nextCwds]);
+      }
+      pendingCdTarget = null;
+    }
+
+    const cleaned = stripShellPrefixes(seg.text);
+    if (!cleaned) continue;
+    const rawTrimmed = seg.text.trim();
+    // If the segment itself is a grouped subshell or brace block containing nested separators, recurse.
+    if (
+      ((rawTrimmed.startsWith("(") && rawTrimmed.endsWith(")")) ||
+        (rawTrimmed.startsWith("{") && rawTrimmed.endsWith("}"))) &&
+      cleaned.length > 0 &&
+      /[;&|\n]/.test(cleaned)
+    ) {
+      const inner = checkShellScript(cleaned, possibleCwds.length === 1 ? possibleCwds[0]! : null, options);
+      if (inner.needsDeleteGrant) return inner;
+      continue;
+    }
+
+    const tokens = splitSimpleTokens(stripUnquotedComment(cleaned));
+    if (tokens.length === 0) continue;
+    // Dynamic command name from substitution like `$(echo rm) -rf x` (R2-4).
+    if (hasOpaqueShellSyntax(tokens[0]!)) {
+      const rest = tokens.slice(1);
+      if (
+        isRecursiveRmFlags(rest).recursive ||
+        rest.some((a) => /^-[a-z]*[rR]/.test(a) || a === "--recursive") ||
+        /\brm\b/.test(tokens[0]!)
+      ) {
+        return { needsDeleteGrant: true, target: `opaque cmd (${cleaned.slice(0, 60)})` };
+      }
+    }
+    if (tokens[0] === "cd") {
+      // Bare `cd` goes to `~`; `cd -` goes to an unknown previous dir; `cd $VAR` is unknown (R2-4).
+      if (tokens.length === 1) {
+        pendingCdTarget = { target: "~", prevCwds: possibleCwds };
+      } else if (tokens[1] === "-" || hasOpaqueShellSyntax(tokens[1]!)) {
+        pendingCdTarget = { target: null, prevCwds: possibleCwds };
+      } else {
+        pendingCdTarget = { target: tokens[1]!, prevCwds: possibleCwds };
       }
       continue;
     }
-    // Check if the piece looks like a recursive delete with opaque variables/globs/substitutions.
-    const unwrapped = unwrapCommand(tokens[0]!, tokens.slice(1), effectiveCwd);
-    const base = basename(unwrapped.cmd);
-    if (base === "rm") {
-      const { recursive } = isRecursiveRmFlags(unwrapped.args);
-      if (unwrapped.viaXargs && recursive) {
-        return { needsDeleteGrant: true, target: "xargs rm -r" };
+    if (tokens[0] === "eval") {
+      const evalScript = tokens.slice(1).join(" ").trim();
+      if (!evalScript || hasOpaqueShellSyntax(evalScript)) {
+        if (/\brm\b/.test(evalScript) || /\$/.test(evalScript)) {
+          return { needsDeleteGrant: true, target: `eval (${evalScript.slice(0, 60)})` };
+        }
+        continue;
       }
-      if (recursive && (hasOpaqueShellSyntax(segment) || !unwrapped.cwd && !unwrapped.args.some((a) => a.startsWith("/") || a.startsWith("~")))) {
-        return { needsDeleteGrant: true, target: `rm -r (${segment.slice(0, 60)})` };
+      const evalCheck = checkShellScript(
+        evalScript,
+        possibleCwds.length === 1 ? possibleCwds[0]! : null,
+        options,
+      );
+      if (evalCheck.needsDeleteGrant) return evalCheck;
+      continue;
+    }
+
+    // Check against EVERY possible working directory!
+    for (const candidateCwd of possibleCwds) {
+      const unwrapped = unwrapCommand(tokens[0]!, tokens.slice(1), candidateCwd);
+      const base = basename(unwrapped.cmd);
+      if (base === "rm") {
+        const { recursive, targets } = isRecursiveRmFlags(unwrapped.args);
+        if (unwrapped.viaXargs && recursive) {
+          return { needsDeleteGrant: true, target: "xargs rm -r" };
+        }
+        if (recursive) {
+          const hasOpaqueNonRegen = targets.some(
+            (t) =>
+              hasOpaqueShellSyntax(t) &&
+              !isSafeRegeneratedTrailingStar(t, unwrapped.cwd, options),
+          );
+          if (
+            hasOpaqueNonRegen ||
+            targets.length === 0 ||
+            (!unwrapped.cwd && !targets.some((a) => a.startsWith("/") || a.startsWith("~")))
+          ) {
+            return { needsDeleteGrant: true, target: `rm -r (${cleaned.slice(0, 60)})` };
+          }
+          // Verify every target (handling safe trailing `/*` inside regenerated folders).
+          const blocked = targets.filter(
+            (t) =>
+              !isSafeRegeneratedTrailingStar(t, unwrapped.cwd, options) &&
+              !isPathAllowedForDelete(t, unwrapped.cwd, options),
+          );
+          if (blocked.length > 0) {
+            return { needsDeleteGrant: true, target: `rm -r ${blocked.join(" ")}` };
+          }
+          continue;
+        }
       }
+      if (
+        base === "find" &&
+        hasOpaqueShellSyntax(cleaned) &&
+        /-delete|-exec\b/.test(cleaned) &&
+        /\brm\b/.test(cleaned)
+      ) {
+        return { needsDeleteGrant: true, target: `find (${cleaned.slice(0, 60)})` };
+      }
+      const res = inspectCommandForRecursiveDelete(
+        { cmd: unwrapped.cmd, args: unwrapped.args, cwd: unwrapped.cwd },
+        options,
+      );
+      if (res.needsDeleteGrant) return res;
     }
-    if (base === "find" && hasOpaqueShellSyntax(segment) && /-delete|-exec\b/.test(segment) && /\brm\b/.test(segment)) {
-      return { needsDeleteGrant: true, target: `find (${segment.slice(0, 60)})` };
-    }
-    const res = inspectCommandForRecursiveDelete(
-      { cmd: unwrapped.cmd, args: unwrapped.args, cwd: unwrapped.cwd },
-      options,
-    );
-    if (res.needsDeleteGrant) return res;
   }
   return { needsDeleteGrant: false };
 }
@@ -865,17 +1195,27 @@ export function extractCreatedDirsFromMkdir(
   const cwd = typeof args.cwd === "string" ? args.cwd : null;
   let endOfFlags = false;
   const targets: string[] = [];
-  for (const arg of unwrapped.args) {
+  for (let i = 0; i < unwrapped.args.length; i += 1) {
+    const arg = unwrapped.args[i]!;
     if (!endOfFlags && arg === "--") {
       endOfFlags = true;
       continue;
     }
     if (!endOfFlags && arg.startsWith("--")) {
       if (arg === "--parents") return [];
+      if (arg === "--mode") {
+        i += 1;
+        continue;
+      }
       continue;
     }
     if (!endOfFlags && arg.startsWith("-") && arg.length > 1) {
       if (arg.slice(1).includes("p")) return [];
+      // R2-5: `-m 755` takes a mode argument; do not treat `"755"` as a created directory.
+      if (arg === "-m") {
+        i += 1;
+        continue;
+      }
       continue;
     }
     targets.push(arg);

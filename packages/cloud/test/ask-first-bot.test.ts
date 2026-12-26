@@ -625,6 +625,11 @@ describe("ask_owner_first BotDO end-to-end and activation truth", () => {
     await s.stub.applyApprovalDecision(s.botId, approvalId);
     await new Promise((r) => setTimeout(r, 100));
     expect((await s.hub.getApproval(approvalId))?.stepGrantExpiresAt).toBeNull();
+    // Item 6: approval.resolved MUST already be emitted while paused so other devices close the card!
+    const evsWhilePaused = await s.stub.listEvents(s.botId, 0);
+    expect(
+      evsWhilePaused.some((e) => e.type === "approval.resolved" && e.approval.id === approvalId),
+    ).toBe(true);
 
     const resumed = await s.stub.resume(s.botId, s.sessionId);
     expect(resumed.resumed).toBe(true);
@@ -637,6 +642,15 @@ describe("ask_owner_first BotDO end-to-end and activation truth", () => {
     expect(pzFin && pzFin.type === "run.finished" ? pzFin.status : pzFin, JSON.stringify(pzEvs)).toBe("done");
     const afterResume = await s.hub.getApproval(approvalId);
     expect(afterResume?.stepGrantExpiresAt).not.toBeNull();
+    // Item 6: a second approval.resolved carrying grantExpiresAt MUST also be emitted after resume!
+    expect(
+      pzEvs.some(
+        (e) =>
+          e.type === "approval.resolved" &&
+          e.approval.id === approvalId &&
+          e.approval.step?.grantExpiresAt !== null,
+      ),
+    ).toBe(true);
   });
 
   it("survives BotDO restart while parked, cancels pending approvals on stop (M11, F18), and wakes on cancel without decision", async () => {

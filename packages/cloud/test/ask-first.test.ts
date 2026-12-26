@@ -1184,4 +1184,132 @@ describe("ask-first Hub grants, safety net, and attack matrix", () => {
     expect(item && item.type === "approval" ? item.question : "").not.toMatch(/[\n\x00\t]/);
     expect(item && item.type === "approval" ? item.machineName : "").not.toMatch(/[\n\x00\t]/);
   });
+
+  it("refuses step createApproval for an ended run and returns null on missing window/snapshot lookup (items 4 & 5)", async () => {
+    const hub = hubStub(`ask-r2-${crypto.randomUUID()}`);
+    const bot = await hub.createBot({ name: "Pip" });
+    const session = await hub.createSession({ botId: bot.id, title: "Ended" });
+    const mac = await connectMachine(hub, `r2_${crypto.randomUUID()}`, "mac-r2", [WINDOW_STATE, SCREEN_CLICK]);
+
+    // 1. Item 5: createApproval refuses a run already in step_ended_runs.
+    await hub.endStepGrantsForRun("run_already_stopped", "stopped");
+    let endedErr: unknown = null;
+    try {
+      await hub.createApproval({
+        runId: "run_already_stopped",
+        botId: bot.id,
+        machineId: mac.machineId,
+        toolName: "ask_owner_first",
+        argsSummary: "Pay?",
+        kind: "step",
+        stepKind: "pay",
+        connectorName: "mac-r2",
+        sessionId: session.id,
+        argumentsJson: canonicalJson({
+          kind: "pay",
+          question: "Pay?",
+          facts: [],
+          machineId: mac.machineId,
+          machineName: "mac-r2",
+          target: "Pay",
+        }),
+      });
+    } catch (error) {
+      endedErr = error;
+    }
+    expect(endedErr instanceof Error ? endedErr.message : "").toMatch(/already ended/i);
+
+    // 2. Item 4: calling window_id 99 with no look stored must NOT borrow window 1's full read!
+    mac.setOnCall((frame) => {
+      if (frame.mcp.params.name === "get_window_state") {
+        mac.replyOk(frame, {
+          structuredContent: {
+            snapshot_id: "s1",
+            window_id: 1,
+            app_name: "Safari",
+            window_title: "Docs",
+            truncated: false,
+            elements: [],
+          },
+        });
+        return;
+      }
+      mac.replyOk(frame, { content: [{ type: "text", text: "ok" }] });
+    });
+    const runId = "run_r2_win";
+    const lease = await hub.acquireScreenLease({
+      machineId: mac.machineId,
+      botId: bot.id,
+      sessionId: session.id,
+      runId,
+      toolName: "get_window_state",
+    });
+    if (lease.status !== "granted") throw new Error("expected lease");
+    const sl = { sessionId: session.id, runId, fence: lease.fence };
+    await hub.callMachine({
+      machineId: mac.machineId,
+      botId: bot.id,
+      origin: "chat",
+      callId: `${runId}:look1`,
+      tool: "get_window_state",
+      arguments: { window_id: 1 },
+      kind: "screen",
+      screenLease: sl,
+      runId,
+      sessionId: session.id,
+    });
+    // Create an approved unused grant and verify clicking window_id 99 marks sawUnknown (NOT knownSafe)!
+    const owner = await seedDeviceWithDelegation(hub);
+    const json = canonicalJson({
+      kind: "pay",
+      question: "Pay?",
+      facts: [],
+      machineId: mac.machineId,
+      machineName: "mac-r2",
+      target: "Pay",
+    });
+    const apr = await hub.createApproval({
+      runId,
+      botId: bot.id,
+      machineId: mac.machineId,
+      toolName: "ask_owner_first",
+      argsSummary: "Pay?",
+      kind: "step",
+      stepKind: "pay",
+      connectorName: "mac-r2",
+      sessionId: session.id,
+      argumentsJson: json,
+    });
+    const proof = await owner.signProof(apr.id, "allow_once", json);
+    expect(
+      (await hub.decideApproval({ approvalId: apr.id, botId: bot.id, deviceId: owner.deviceId, decision: "allow_once", proof, site: null })).ok,
+    ).toBe(true);
+    await hub.activateStepGrant(apr.id);
+    // Clear needs_look after allow (only window 1 is stored).
+    await hub.callMachine({
+      machineId: mac.machineId,
+      botId: bot.id,
+      origin: "chat",
+      callId: `${runId}:look_after`,
+      tool: "get_window_state",
+      arguments: { window_id: 1 },
+      kind: "screen",
+      screenLease: sl,
+      runId,
+      sessionId: session.id,
+    });
+    await hub.callMachine({
+      machineId: mac.machineId,
+      botId: bot.id,
+      origin: "chat",
+      callId: `${runId}:click_w99`,
+      tool: "click",
+      arguments: { window_id: 99, element_index: 3 },
+      kind: "screen",
+      screenLease: sl,
+      runId,
+      sessionId: session.id,
+    });
+    expect((await hub.getApproval(apr.id))?.stepGrantSawUnknown).toBe(true);
+  });
 });

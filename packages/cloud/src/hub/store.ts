@@ -112,6 +112,7 @@ export type HubErrorCode =
   | "approval_not_found"
   | "approval_already_resolved"
   | "approval_pending"
+  | "run_ended"
   | "approval_invalid_status"
   | "approval_invalid"
   | "approval_changed"
@@ -6114,6 +6115,11 @@ export class HubStore {
     const expiresAt = input.expiresAt ?? createdAt + 24 * 60 * 60 * 1000;
     return this.tx(() => {
       if (kind === "step") {
+        // Refuse a step approval for a run that already ended so a stop racing
+        // with an ask never leaves an orphan pending card (item 5).
+        if (this.isStepRunEnded(input.runId)) {
+          throw new HubError("run_ended", "this run has already ended");
+        }
         // Refuse a second ask while one is pending for this run so the first
         // parked tool is never silently orphaned/hung.
         const existingPending = this.sql
@@ -6749,6 +6755,8 @@ export class HubStore {
       updated_at: number;
     };
     let row: LookRow | undefined;
+    // Strict lookup (item 4): when caller specifies a snapshotId or windowId
+    // that we have no look for, return null instead of falling back to latest.
     if (lookup?.snapshotId) {
       row = this.sql
         .exec<LookRow>(
@@ -6760,8 +6768,8 @@ export class HubStore {
           lookup.snapshotId,
         )
         .toArray()[0];
-    }
-    if (!row && lookup?.windowId !== undefined && lookup?.windowId !== null) {
+      if (!row) return null;
+    } else if (lookup?.windowId !== undefined && lookup?.windowId !== null) {
       row = this.sql
         .exec<LookRow>(
           `SELECT * FROM step_screen_looks
@@ -6772,8 +6780,8 @@ export class HubStore {
           lookup.windowId,
         )
         .toArray()[0];
-    }
-    if (!row) {
+      if (!row) return null;
+    } else {
       row = this.sql
         .exec<LookRow>(
           `SELECT * FROM step_screen_looks
@@ -6798,6 +6806,59 @@ export class HubStore {
       truncated: row.truncated === 1,
       updatedAt: row.updated_at,
     };
+  }
+
+  listScreenLooks(
+    machineId: string,
+    runId: string,
+  ): Array<{
+    machineId: string;
+    runId: string;
+    snapshotId: string | null;
+    windowId: number | null;
+    pid: number | null;
+    appName: string | null;
+    windowTitle: string | null;
+    sourceTool: string;
+    matchedJson: string;
+    truncated: boolean;
+    updatedAt: number;
+  }> {
+    return this.sql
+      .exec<{
+        machine_id: string;
+        run_id: string;
+        window_key: number;
+        snapshot_id: string | null;
+        window_id: number | null;
+        pid: number | null;
+        app_name: string | null;
+        window_title: string | null;
+        source_tool: string;
+        matched_json: string;
+        truncated: number;
+        updated_at: number;
+      }>(
+        `SELECT * FROM step_screen_looks
+          WHERE machine_id = ? AND run_id = ?
+          ORDER BY updated_at DESC, rowid DESC`,
+        machineId,
+        runId,
+      )
+      .toArray()
+      .map((row) => ({
+        machineId: row.machine_id,
+        runId: row.run_id,
+        snapshotId: row.snapshot_id,
+        windowId: row.window_id,
+        pid: row.pid,
+        appName: row.app_name,
+        windowTitle: row.window_title,
+        sourceTool: row.source_tool,
+        matchedJson: row.matched_json,
+        truncated: row.truncated === 1,
+        updatedAt: row.updated_at,
+      }));
   }
 
   recordStepRefusal(runId: string, machineId: string, targetKey: string): number {

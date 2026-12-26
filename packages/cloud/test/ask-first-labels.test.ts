@@ -691,3 +691,266 @@ describe("Review findings F6–F11 regressions and 129 ordinary labels table", (
     expect(triggered).toEqual([]);
   });
 });
+
+describe("Round 2 regressions (items 1-4)", () => {
+  it("catches recursive rm after shell keywords, groups, assignments, $(...), backticks, and eval (item 1)", () => {
+    const mustAsk = [
+      "if true; then rm -rf src; fi",
+      "for f in a b; do rm -rf $f; done",
+      "! rm -rf src",
+      "{ rm -rf src; }",
+      "(rm -rf src)",
+      "FOO=1 rm -rf src",
+      "x=$(rm -rf src)",
+      "echo `rm -rf src`",
+      "eval 'rm -rf src'",
+    ];
+    for (const script of mustAsk) {
+      expect(
+        inspectCommandForRecursiveDelete({ cmd: "sh", args: ["-c", script], cwd: "/Users/alice/repo" }).needsDeleteGrant,
+        `expected ask for: ${script}`,
+      ).toBe(true);
+    }
+  });
+
+  it("treats cd DIR as certain only when joined by && (item 2)", () => {
+    expect(inspectCommandForRecursiveDelete({ cmd: "sh", args: ["-c", "cd /tmp/x & rm -rf src"], cwd: "/Users/alice/repo" }).needsDeleteGrant).toBe(true);
+    expect(inspectCommandForRecursiveDelete({ cmd: "sh", args: ["-c", "cd /tmp/x; rm -rf src"], cwd: "/Users/alice/repo" }).needsDeleteGrant).toBe(true);
+    expect(inspectCommandForRecursiveDelete({ cmd: "sh", args: ["-c", "cd /tmp/x || rm -rf src"], cwd: "/Users/alice/repo" }).needsDeleteGrant).toBe(true);
+    expect(inspectCommandForRecursiveDelete({ cmd: "sh", args: ["-c", "cd /tmp/x && rm -rf src"], cwd: "/Users/alice/repo" }).needsDeleteGrant).toBe(false);
+    expect(inspectCommandForRecursiveDelete({ cmd: "sh", args: ["-c", "cd /tmp/x; rm -rf /tmp/y"], cwd: "/Users/alice/repo" }).needsDeleteGrant).toBe(false);
+  });
+
+  it("allows lock files and contents/trailing * of regenerated folders without asking (item 3)", () => {
+    expect(inspectCommandForRecursiveDelete({ cmd: "rm", args: ["-rf", "node_modules", "package-lock.json"], cwd: "/Users/alice/repo" }).needsDeleteGrant).toBe(false);
+    expect(inspectCommandForRecursiveDelete({ cmd: "rm", args: ["-rf", "packages/web/dist/*"], cwd: "/Users/alice/repo" }).needsDeleteGrant).toBe(false);
+    expect(inspectCommandForRecursiveDelete({ cmd: "sh", args: ["-c", "rm -rf packages/web/dist/*"], cwd: "/Users/alice/repo" }).needsDeleteGrant).toBe(false);
+    expect(inspectCommandForRecursiveDelete({ cmd: "rm", args: ["-rf", "Cargo.lock", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"], cwd: "/Users/alice/repo" }).needsDeleteGrant).toBe(false);
+    expect(inspectCommandForRecursiveDelete({ cmd: "rm", args: ["-rf", "dist/assets/app.js"], cwd: "/Users/alice/repo" }).needsDeleteGrant).toBe(false);
+    // Top of home/disk still blocked!
+    expect(inspectCommandForRecursiveDelete({ cmd: "rm", args: ["-rf", "/Users/alice/package-lock.json"] }).needsDeleteGrant).toBe(true);
+    expect(inspectCommandForRecursiveDelete({ cmd: "rm", args: ["-rf", "/Users/alice/dist/assets"] }).needsDeleteGrant).toBe(true);
+  });
+
+  it("resolves looks per step in run_steps and rejects mismatched app/window name targets (item 4)", () => {
+    const winA = parseScreenLook("get_window_state", {
+      structuredContent: {
+        snapshot_id: "s1",
+        window_id: 1,
+        app_name: "Safari",
+        window_title: "Checkout",
+        truncated: false,
+        elements: [{ element_token: "s1:10", element_index: 10, role: "button", label: "Pay $842" }],
+      },
+    });
+    const winB = parseScreenLook("get_window_state", {
+      structuredContent: {
+        snapshot_id: "s2",
+        window_id: 2,
+        app_name: "Mail",
+        window_title: "Compose",
+        truncated: false,
+        elements: [{ element_token: "s2:5", element_index: 5, role: "button", label: "Send" }],
+      },
+    });
+    // element_index targeting window 99 (no stored look) MUST be unknown, NOT allowed by winA's full read!
+    expect(
+      inspectScreenCall(
+        "run_steps",
+        { steps: [{ click: { window_id: 99, element_index: 3 } }] },
+        winA,
+        [winA, winB],
+      ).action,
+    ).toBe("unknown");
+    // Two steps referencing winA and winB tokens separately match both -> batch_multiple!
+    expect(
+      inspectScreenCall(
+        "run_steps",
+        {
+          steps: [
+            { click: { element_token: "s1:10" } },
+            { click: { element_token: "s2:5" } },
+          ],
+        },
+        winB,
+        [winA, winB],
+      ).action,
+    ).toBe("batch_multiple");
+    // Name target with different app/window than stored look MUST be unknown, NOT allow!
+    expect(
+      inspectScreenCall("click", { role: "button", name: "Continue", app: "Stripe" }, winA).action,
+    ).toBe("unknown");
+    expect(
+      inspectScreenCall("click", { role: "button", name: "Continue", window: "Billing" }, winA).action,
+    ).toBe("unknown");
+    expect(
+      inspectScreenCall("click", { role: "button", name: "Continue", app: "Safari", window: "Checkout" }, winA).action,
+    ).toBe("allow");
+  });
+
+  it("handles R2-1 to R2-10: diff trailing attrs, unparsed rows, role:link, sameWindow null, frame_valid, comments, bare cd, mkdir -m, batch_multiple (M7), Comment ruling", () => {
+    // R2-1: diff line with trailing key=value attr parses cleanly AND catches "Pay $842"
+    const full1 = parseScreenLook("get_window_state", {
+      structuredContent: {
+        snapshot_id: "s1", window_id: 1, pid: 10, app_name: "Safari", window_title: "Cart",
+        elements: [{ element_token: "s1:10", element_index: 10, role: "button", label: "Cancel" }],
+      },
+    });
+    const diff1 = parseScreenLook(
+      "get_window_state",
+      {
+        structuredContent: {
+          snapshot_id: "s2", window_id: 1, pid: 10, app_name: "Safari", window_title: "Cart",
+          tree_diff: '~ [10] button "Pay $842" value="x"',
+        },
+      },
+      { since: "s1" },
+    );
+    const merged1 = mergeScreenLook(full1, diff1);
+    expect(inspectScreenCall("click", { element_token: "s2:10" }, merged1).action).toBe("match");
+
+    // R2-1 general rule: unparseable added/changed row in diff forces truncated=true (never knownSafe)
+    const badDiff = parseScreenLook(
+      "get_window_state",
+      {
+        structuredContent: {
+          snapshot_id: "s3", window_id: 1, pid: 10, app_name: "Safari", window_title: "Cart",
+          tree_diff: '~ [10] button "broken unclosed quote',
+        },
+      },
+      { since: "s1" },
+    );
+    const mergedBad = mergeScreenLook(full1, badDiff);
+    expect(mergedBad.truncated).toBe(true);
+    expect(inspectScreenCall("click", { element_token: "s3:10" }, mergedBad).action).toBe("unknown");
+
+    // R2-1 general rule: unparseable actionable row in full read forces truncated=true
+    const badFull = parseScreenLook("get_window_state", {
+      structuredContent: {
+        snapshot_id: "s4", window_id: 1, pid: 10,
+        tree_markdown: '[1] button "broken unclosed quote',
+      },
+    });
+    expect(badFull.truncated).toBe(true);
+
+    // R2-2: run_steps with role:"link" enforces strong pay/delete/account ruling (never send)
+    expect(inspectScreenCall("run_steps", { steps: [{ click: { role: "link", name: "Delete account" } }] }, null).action).toBe("match");
+    expect(inspectScreenCall("run_steps", { steps: [{ click: { role: "link", name: "Pay now" } }] }, null).action).toBe("match");
+    expect(inspectScreenCall("run_steps", { steps: [{ click: { role: "link", name: "Send message" } }] }, full1).action).toBe("allow");
+
+    // R2-4: trailing comment stays quiet; bare cd = home; cd - = unknown; $(echo rm) asks
+    expect(inspectCommandForRecursiveDelete({ cmd: "sh", args: ["-c", "rm -rf dist # clean build output"], cwd: "/Users/alice/repo" }).needsDeleteGrant).toBe(false);
+    expect(inspectCommandForRecursiveDelete({ cmd: "sh", args: ["-c", "cd /tmp && cd && rm -rf data"], cwd: "/Users/alice/repo" }).needsDeleteGrant).toBe(true);
+    expect(inspectCommandForRecursiveDelete({ cmd: "sh", args: ["-c", "cd - && rm -rf data"], cwd: "/tmp" }).needsDeleteGrant).toBe(true);
+    expect(inspectCommandForRecursiveDelete({ cmd: "sh", args: ["-c", "$(echo rm) -rf /Users/alice/Documents"], cwd: "/tmp" }).needsDeleteGrant).toBe(true);
+    expect(inspectCommandForRecursiveDelete({ cmd: "rm", args: ["-rf", "dist/assets"], cwd: "/Users/alice/repo" }).needsDeleteGrant).toBe(false);
+    expect(inspectCommandForRecursiveDelete({ cmd: "rm", args: ["-rf", "target/debug"], cwd: "/Users/alice/repo" }).needsDeleteGrant).toBe(false);
+
+    // R2-5: mkdir -m 755 skips mode value
+    expect(
+      extractCreatedDirsFromMkdir("run_exec", {
+        cmd: "mkdir",
+        args: ["-m", "755", "/Users/alice/dev/newdir"],
+        cwd: "/Users/alice/dev/app",
+      }),
+    ).toEqual(["/Users/alice/dev/newdir"]);
+
+    // R2-7: sameWindow returns false when windowId is null on either side
+    const winANull = parseScreenLook("get_window_state", {
+      content: [{ type: "text", text: '[1] button "Pay $842"' }],
+      snapshot_id: "sa", app_name: "Safari",
+    });
+    const winBNull = parseScreenLook(
+      "get_window_state",
+      {
+        content: [{ type: "text", text: "no change since sa" }],
+        snapshot_id: "sb", app_name: "Safari",
+      },
+      { since: "sa" },
+    );
+    expect(mergeScreenLook(winANull, winBNull).truncated).toBe(true);
+
+    // R2-8: restore batch_multiple assertions (M7) & dropped 2c1ff29 assertions
+    const batchLook = parseScreenLook("get_window_state", {
+      structuredContent: {
+        snapshot_id: "s10", window_id: 1, app_name: "Safari", window_title: "Checkout",
+        elements: [
+          { element_token: "s10:1", element_index: 1, role: "button", label: "Pay $842" },
+          { element_token: "s10:2", element_index: 2, role: "button", label: "Send receipt" },
+        ],
+      },
+    });
+    expect(
+      inspectScreenCall(
+        "run_steps",
+        {
+          steps: [
+            { tool: "click", args: { element_token: "s10:1" } },
+            { tool: "click", args: { element_token: "s10:2" } },
+          ],
+        },
+        batchLook,
+      ).action,
+    ).toBe("batch_multiple");
+    expect(
+      inspectScreenCall(
+        "run_steps",
+        {
+          steps: [
+            { click: { element_token: "s10:1" } },
+            { click: { element_token: "s10:2" } },
+          ],
+        },
+        batchLook,
+      ).action,
+    ).toBe("batch_multiple");
+    expect(inspectScreenCall("run_script", { script: "return 1;" }, batchLook).action).toBe("unknown");
+    expect(inspectCommandForRecursiveDelete({ cmd: "sudo", args: ["-u", "root", "rm", "-rf", "/var/data"] }).needsDeleteGrant).toBe(true);
+    expect(inspectCommandForRecursiveDelete({ cmd: "env", args: ["FOO=1", "rm", "-rf", "~/docs"] }).needsDeleteGrant).toBe(true);
+    expect(inspectCommandForRecursiveDelete({ cmd: "nice", args: ["-n", "10", "rm", "-rf", "~/docs"] }).needsDeleteGrant).toBe(true);
+    expect(inspectCommandForRecursiveDelete({ cmd: "xargs", args: ["-0", "rm", "-rf"] }).needsDeleteGrant).toBe(true);
+    expect(inspectCommandForRecursiveDelete({ cmd: "git", args: ["clean", "-fd"], cwd: "/Users/alice/repo" }).needsDeleteGrant).toBe(true);
+    expect(inspectCommandForRecursiveDelete({ cmd: "git", args: ["-C", "/Users/alice/repo", "clean", "-fdx"] }).needsDeleteGrant).toBe(true);
+    expect(inspectCommandForRecursiveDelete({ cmd: "rm", args: ["-rf", "~/node_modules"] }).needsDeleteGrant).toBe(true);
+    expect(inspectCommandForRecursiveDelete({ cmd: "rm", args: ["-rf", "/build"] }).needsDeleteGrant).toBe(true);
+    expect(inspectCommandForRecursiveDelete({ cmd: "rm", args: ["-rf", "/Users/alice/dist"] }).needsDeleteGrant).toBe(true);
+    expect(inspectCommandForRecursiveDelete({ cmd: "rm", args: ["-rf", "/tmp/scratch"] }).needsDeleteGrant).toBe(false);
+    expect(inspectCommandForRecursiveDelete({ cmd: "rm", args: ["-rf", "/var/tmp/build-1"] }).needsDeleteGrant).toBe(false);
+    expect(inspectCommandForRecursiveDelete({ cmd: "rm", args: ["-rf", "/Users/alice/repo/target"] }).needsDeleteGrant).toBe(false);
+    expect(inspectCommandForRecursiveDelete({ cmd: "rm", args: ["-rf", "/Users/alice/repo/.next"] }).needsDeleteGrant).toBe(false);
+    expect(inspectCommandForRecursiveDelete({ cmd: "rm", args: ["-rf", "/Users/alice/repo/__pycache__"] }).needsDeleteGrant).toBe(false);
+    expect(inspectCommandForRecursiveDelete({ cmd: "git", args: ["status"] }).needsDeleteGrant).toBe(false);
+
+    // R2-9: screenshot_frame_valid:false returns null frame; screenshot_width / window_bounds.width preferred
+    const badFrameLook = parseScreenLook("get_window_state", {
+      structuredContent: {
+        snapshot_id: "s9", window_id: 1, app_name: "Safari", window_title: "Pay",
+        window_bounds: { x: 100, y: 100, width: 400, height: 300 },
+        screenshot_scale: 2,
+        screenshot_width: 800,
+        screenshot_height: 600,
+        screenshot_frame_valid: false,
+        elements: [{ element_token: "s9:1", element_index: 1, role: "button", label: "Pay $99", frame: { x: 110, y: 110, w: 100, h: 40 } }],
+      },
+    });
+    expect(badFrameLook.matched[0]?.frame).toBeNull();
+    const downscaledLook = parseScreenLook("get_window_state", {
+      structuredContent: {
+        snapshot_id: "s9b", window_id: 1, app_name: "Safari", window_title: "Pay",
+        window_bounds: { x: 0, y: 0, width: 1000, height: 800 },
+        screenshot_scale: 2, // raw Retina scale ignored when screenshot_width=500
+        screenshot_width: 500,
+        screenshot_height: 400,
+        screenshot_frame_valid: true,
+        elements: [{ element_token: "s9b:1", element_index: 1, role: "button", label: "Pay $99", frame: { x: 100, y: 200, w: 200, h: 80 } }],
+      },
+    });
+    expect(downscaledLook.matched[0]?.frame).toEqual({ x: 50, y: 100, width: 100, height: 40 });
+
+    // R2-10: bare "Comment" stays quiet; "Post comment", "Add comment", "Submit comment" trigger send
+    expect(classifyActionLabel("Comment")).toEqual([]);
+    expect(classifyActionLabel("Post comment")).toContain("send");
+    expect(classifyActionLabel("Add comment")).toContain("send");
+    expect(classifyActionLabel("Submit comment")).toContain("send");
+  });
+});

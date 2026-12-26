@@ -243,6 +243,7 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
                 </>
               )}
             </b>
+            {step ? <small className="approvalBotTag">Bot’s words</small> : null}
           </span>
         </div>
       ) : (
@@ -250,8 +251,12 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
       )}
       {step ? (
         <div className="approvalArgsWrap">
-          <small className="approvalBotTag">Bot’s words</small>
-          {pending ? null : <p className="approvalStepQuestion">{step.question}</p>}
+          {pending ? null : (
+            <>
+              <p className="approvalStepQuestion">{step.question}</p>
+              <small className="approvalBotTag">Bot’s words</small>
+            </>
+          )}
           {step.facts.length > 0 ? (
             <dl className="dkFacts">
               {step.facts.map((fact, index) => (
