@@ -28,6 +28,7 @@ import {
 import { createLiveDeck } from "./live-deck";
 import type { FormSubmitResult } from "@/components/reply-ui/context";
 import { answerApproval, dropApprovalKey, matchApprovalKey, runAccessChange } from "./approve";
+import { withPasskeyPrompt } from "./passkey-prompt";
 import { RESET_PASSKEYS_COMMAND, passkeyDeviceLabel } from "./passkey-label";
 import {
   PasskeyCeremonyTimeoutError,
@@ -707,7 +708,8 @@ function passkeyCheckMessage(error: unknown, kept: string): string {
 async function authenticateWithPasskey(options: PublicKeyCredentialRequestOptionsJSON) {
   let dispose = () => {};
   try {
-    return await runPasskeyCeremony((timeoutSignal) =>
+    return await withPasskeyPrompt(() =>
+      runPasskeyCeremony((timeoutSignal) =>
       startAuthentication({
         optionsJSON: options,
         overrideGetOptions(getOptions) {
@@ -721,6 +723,7 @@ async function authenticateWithPasskey(options: PublicKeyCredentialRequestOption
           };
         },
       }),
+      ),
     );
   } finally {
     dispose();
@@ -730,7 +733,8 @@ async function authenticateWithPasskey(options: PublicKeyCredentialRequestOption
 async function registerWithPasskey(options: PublicKeyCredentialCreationOptionsJSON) {
   let dispose = () => {};
   try {
-    return await runPasskeyCeremony((timeoutSignal) =>
+    return await withPasskeyPrompt(() =>
+      runPasskeyCeremony((timeoutSignal) =>
       startRegistration({
         optionsJSON: options,
         overrideCreateOptions(createOptions) {
@@ -742,6 +746,7 @@ async function registerWithPasskey(options: PublicKeyCredentialCreationOptionsJS
           };
         },
       }),
+      ),
     );
   } finally {
     dispose();

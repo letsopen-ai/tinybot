@@ -7,6 +7,7 @@ import {
 } from "@tinybots/protocol";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
+import { usePasskeyPromptOpen } from "@/lib/passkey-prompt";
 import {
   botHasNoComputer,
   CLOUD_CONNECTION_IDS,
@@ -499,13 +500,12 @@ function AccessPage({ bot }: { bot: Bot }) {
   const noComputer = botHasNoComputer(bot);
   const connectors = state.connectors ?? [];
   const [pendingKeys, setPendingKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const [passkeyKeys, setPasskeyKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const promptOpen = usePasskeyPromptOpen();
 
   async function toggleConnector(connectorId: string, enabled: boolean): Promise<void> {
     const key = `conn:${connectorId}`;
     if (pendingKeys.has(key)) return;
     setPendingKeys((prev) => new Set(prev).add(key));
-    if (enabled) setPasskeyKeys((prev) => new Set(prev).add(key));
     try {
       await store.setConnectorBotEnabled(connectorId, bot.id, enabled);
     } finally {
@@ -514,13 +514,6 @@ function AccessPage({ bot }: { bot: Bot }) {
         next.delete(key);
         return next;
       });
-      if (enabled) {
-        setPasskeyKeys((prev) => {
-          const next = new Set(prev);
-          next.delete(key);
-          return next;
-        });
-      }
     }
   }
 
@@ -531,9 +524,7 @@ function AccessPage({ bot }: { bot: Bot }) {
   ): Promise<void> {
     const key = `tool:${connectorId}:${toolName}`;
     if (pendingKeys.has(key)) return;
-    const widens = policy === "allow";
     setPendingKeys((prev) => new Set(prev).add(key));
-    if (widens) setPasskeyKeys((prev) => new Set(prev).add(key));
     try {
       await store.setConnectorToolPolicy(connectorId, bot.id, toolName, policy);
     } finally {
@@ -542,13 +533,6 @@ function AccessPage({ bot }: { bot: Bot }) {
         next.delete(key);
         return next;
       });
-      if (widens) {
-        setPasskeyKeys((prev) => {
-          const next = new Set(prev);
-          next.delete(key);
-          return next;
-        });
-      }
     }
   }
 
@@ -638,7 +622,7 @@ function AccessPage({ bot }: { bot: Bot }) {
           const enabled = setting?.enabled ?? false;
           const connectorKey = `conn:${connector.id}`;
           const connectorWaiting = pendingKeys.has(connectorKey);
-          const connectorWaitingPasskey = passkeyKeys.has(connectorKey);
+          const connectorWaitingPasskey = connectorWaiting && promptOpen;
           return (
             <div
               className="botPageCard"
@@ -672,7 +656,7 @@ function AccessPage({ bot }: { bot: Bot }) {
                     const policy = setting?.tools[tool.name] ?? "ask";
                     const toolKey = `tool:${connector.id}:${tool.name}`;
                     const toolWaiting = pendingKeys.has(toolKey);
-                    const toolWaitingPasskey = passkeyKeys.has(toolKey);
+                    const toolWaitingPasskey = toolWaiting && promptOpen;
                     return (
                       <div className="botPageTool" key={tool.name}>
                         <span className="grow">
