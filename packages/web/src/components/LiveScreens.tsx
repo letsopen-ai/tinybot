@@ -463,10 +463,17 @@ function RequirePasskeySetting() {
   const [error, setError] = useState("");
   const promptOpen = usePasskeyPromptOpen();
   const enabled = state.requirePasskey !== false;
+  useEffect(() => {
+    if (!enabled) setConfirmingOff(false);
+  }, [enabled]);
   if (state.mode === "live" && (state.passkeys?.length ?? 0) === 0) return null;
 
   async function apply(next: boolean): Promise<void> {
     if (busy) return;
+    if (!next && !enabled) {
+      setConfirmingOff(false);
+      return;
+    }
     setBusy(true);
     setError("");
     const result = await store.setRequirePasskey(next);

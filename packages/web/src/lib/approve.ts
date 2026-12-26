@@ -240,6 +240,8 @@ export interface RunAccessChangeInput<T> {
   transport: LiveTransport;
   change: Record<string, unknown>;
   device(): ApiApprovalDevice | null;
+  /** Account-wide "Require passkey" setting. Defaults to true when omitted. */
+  requirePasskey?(): boolean;
   reloadDevice(): Promise<unknown>;
   prompt: PasskeyPrompt;
   send(proof?: ApiAccessChangeProof): Promise<T>;
@@ -279,11 +281,17 @@ async function accessChangeProofFor<T>(
   input: RunAccessChangeInput<T>,
 ): Promise<ApiAccessChangeProof | undefined> {
   const { transport, change } = input;
+  if (input.requirePasskey && !input.requirePasskey()) return undefined;
   const device = input.device();
   if (device && approvalWindowOf(device) !== 0) {
-    // Wait until a window key is open (or already open), then ask the Hub for
-    // a single-use challenge bound to this exact change.
-    const key = await ensureWindowKey(input, device);
+    // If no key is open yet, check whether the Hub even wants a proof before
+    // opening a window (avoids prompting when the page is stale and Hub is OFF).
+    let key = usableKey(device);
+    if (!key) {
+      const check = await transport.beginAccessChange(change);
+      if (check.mode === "free") return undefined;
+      key = await ensureWindowKey(input, device);
+    }
     const begun = await transport.beginAccessChange(change, key.delegationId);
     if (begun.mode === "free") return undefined;
     if (begun.mode === "passkey") {

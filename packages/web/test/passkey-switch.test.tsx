@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { WebAuthnError, browserSupportsWebAuthn, startAuthentication } from "@simplewebauthn/browser";
 import App from "../src/App";
 import { PasskeyLine } from "../src/components/ApprovalCard";
+import { PasskeyNotices } from "../src/components/PasskeyNotices";
 import { AppStoreContext } from "../src/lib/AppContext";
 import { LiveApiError } from "../src/lib/live";
 import { dropApprovalKey, runAccessChange } from "../src/lib/approve";
@@ -265,5 +266,132 @@ describe("Require passkey switch UI", () => {
     expect(screen.queryByText(/Waiting for your passkey/)).toBeNull();
     resolvePair();
     expect(startAuthentication).not.toHaveBeenCalled();
+  });
+
+  it("never prompts or opens delegations for widening actions while OFF with windows 5, 15, or session", async () => {
+    for (const choice of [5, 15, "session"] as const) {
+      vi.mocked(startAuthentication).mockClear();
+      const { server, store } = setup(false);
+      server.approvalDevice = {
+        id: "dev_self",
+        approvalWindowMinutes: choice === "session" ? 0 : choice,
+        approvalWindow: choice,
+      };
+      server.connectors.push({
+        id: "conn_w",
+        name: "Docs",
+        url: "https://docs.example.test/mcp",
+        authKind: "none",
+        headerName: null,
+        hasSecret: false,
+        status: "ready",
+        statusMessage: null,
+        tools: [{ name: "write", description: "Write docs" }],
+        bots: [{ botId: "bot_1", enabled: false, tools: {} }],
+        createdAt: 1,
+        updatedAt: 1,
+      });
+      const app = render(<App store={store} />);
+      await waitFor(() => expect(store.getState().auth).toBe("ready"));
+
+      await act(async () => {
+        await store.startPairing();
+        await store.createConnector({
+          name: `MCP-${choice}`,
+          url: `https://mcp-${choice}.example.test/mcp`,
+          authKind: "none",
+        });
+        await store.setConnectorBotEnabled("conn_w", "bot_1", true);
+        await store.setConnectorToolPolicy("conn_w", "bot_1", "write", "allow");
+      });
+
+      expect(startAuthentication).not.toHaveBeenCalled();
+      expect(server.calls.filter((c) => c.method === "beginApprovalWindow")).toHaveLength(0);
+      app.unmount();
+    }
+  });
+
+  it("recovers without prompting when page thinks ON (window 5) but Hub is actually OFF", async () => {
+    const { server, store } = setup(true);
+    server.approvalDevice = { id: "dev_self", approvalWindowMinutes: 5, approvalWindow: 5 };
+    const origBegin = server.beginAccessChange.bind(server);
+    server.beginAccessChange = async () => ({ mode: "free" as const });
+
+    let sends = 0;
+    const result = await runAccessChange({
+      transport: server,
+      change: { kind: "pairing-code" },
+      device: () => store.getState().approvalDevice ?? null,
+      requirePasskey: () => true,
+      reloadDevice: async () => undefined,
+      prompt: async () => {
+        throw new Error("should not prompt");
+      },
+      send: async (proof) => {
+        sends += 1;
+        return proof;
+      },
+    });
+    server.beginAccessChange = origBegin;
+    expect(sends).toBe(1);
+    expect(result).toBeUndefined();
+    expect(server.calls.filter((c) => c.method === "beginApprovalWindow")).toHaveLength(0);
+  });
+
+  it("closes confirm panel when Require passkey turns OFF from another device and uses updated notice text", async () => {
+    const user = userEvent.setup();
+    const { server, store } = setup(true);
+    render(<App store={store} />);
+    await user.click(await screen.findByRole("button", { name: "App settings" }));
+    await user.click(await screen.findByRole("button", { name: /Sign-in & security/ }));
+
+    const sw = await screen.findByRole("switch", { name: "Require passkey" });
+    await user.click(sw);
+    expect(screen.getByRole("button", { name: "Turn off" })).toBeTruthy();
+
+    // Simulate another device turning it OFF over WebSocket.
+    server.requirePasskey = false;
+    act(() => {
+      server.emitApp({ type: "passkeys.changed", at: Date.now() });
+    });
+    await waitFor(() => expect(sw.getAttribute("aria-checked")).toBe("false"));
+    expect(screen.queryByRole("button", { name: "Turn off" })).toBeNull();
+
+    // Verify notice text says "Not you? Check your devices in Sign-in & security."
+    server.passkeyNotices = [
+      {
+        id: "pkn_off",
+        kind: "require-passkey-off",
+        at: Date.now(),
+        device: { id: "dev_other", label: "Phone", current: false },
+        passkeyName: null,
+        recovery: false,
+        undo: "none",
+      },
+      {
+        id: "pkn_on",
+        kind: "require-passkey-on",
+        at: Date.now(),
+        device: { id: "dev_other", label: "Phone", current: false },
+        passkeyName: null,
+        recovery: false,
+        undo: "none",
+      },
+    ];
+    act(() => {
+      server.emitApp({ type: "passkeys.changed", at: Date.now() });
+    });
+    const noticesView = render(
+      <AppStoreContext.Provider value={store}>
+        <PasskeyNotices />
+      </AppStoreContext.Provider>,
+    );
+    await waitFor(() => {
+      expect(
+        noticesView.getAllByText("Not you? Check your devices in Sign-in & security."),
+      ).toHaveLength(2);
+    });
+    expect(noticesView.queryByText(/Remove it in Sign-in & security/)).toBeNull();
+    noticesView.unmount();
   });
 });

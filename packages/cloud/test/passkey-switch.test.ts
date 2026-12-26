@@ -219,7 +219,7 @@ describe("Require passkey setting", () => {
     expect((await rawHub().getApproval(approval.id))?.status).toBe("pending");
   });
 
-  it("refuses turning ON when no passkey exists, and resetPasskeys puts it back to ON", async () => {
+  it("refuses turning ON when no passkey exists, and resetPasskeys puts it back to ON (catches M18)", async () => {
     expect((await turnOff(owner)).status).toBe(200);
     await runInDurableObject(rawHub(), (_hub, state) => {
       const store = new HubStore(state.storage.sql, {
@@ -233,14 +233,74 @@ describe("Require passkey setting", () => {
       });
       expect(reset).not.toBeNull();
       expect(store.isPasskeyRequired()).toBe(true);
-    });
 
-    // With 0 passkeys, turning ON is refused with no_passkey (409).
+      // M18: real device ID with 0 passkeys must throw exact code "no_passkey".
+      expect(() => store.setRequirePasskey(true, reset!.device.id)).toThrow(
+        expect.objectContaining({ code: "no_passkey" }),
+      );
+    });
+  });
+
+  it("deletes open delegations on turn OFF so toggling back ON cannot revive them (catches M17)", async () => {
+    const delegation = await openDelegation(owner);
+    expect((await turnOff(owner)).status).toBe(200);
+    await runInDurableObject(rawHub(), (_hub, state) => {
+      const rows = state.storage.sql
+        .exec<{ id: string }>("SELECT id FROM approval_delegations WHERE id = ?", delegation.id)
+        .toArray();
+      expect(rows).toHaveLength(0);
+    });
+    expect((await post(owner, "/api/auth/require-passkey", { enabled: true })).status).toBe(200);
     await runInDurableObject(rawHub(), (_hub, state) => {
       const store = new HubStore(state.storage.sql, {
         transactionSync: (fn) => state.storage.transactionSync(fn),
       });
-      expect(() => store.setRequirePasskey(true, "dev_any")).toThrow();
+      expect(store.usableDelegation(delegation.id, owner.deviceId)).toBeNull();
+    });
+  });
+
+  it("rejects not_required proofs inside committing transactions when ON (catches M21, M22)", async () => {
+    const approval = await newApproval();
+    await runInDurableObject(rawHub(), (_hub, state) => {
+      const store = new HubStore(state.storage.sql, {
+        transactionSync: (fn) => state.storage.transactionSync(fn),
+      });
+      expect(store.isPasskeyRequired()).toBe(true);
+
+      // M21: #claimApprovalProof rejects not_required when ON.
+      expect(() =>
+        store.decideApproval(approval.id, {
+          decision: "allow_once",
+          deviceId: owner.deviceId,
+          proof: { type: "not_required", argumentsJson: approval.argumentsJson },
+        }),
+      ).toThrow(expect.objectContaining({ code: "approval_proof_required" }));
+      expect(store.getApproval(approval.id)?.status).toBe("pending");
+
+      // M22: claimAccessProof rejects not_required when ON.
+      expect(() =>
+        store.claimAccessProof(
+          { type: "not_required", deviceId: owner.deviceId, changeDigest: "dig_test" },
+          "dig_test",
+        ),
+      ).toThrow(expect.objectContaining({ code: "passkey_proof_required" }));
+    });
+  });
+
+  it("reserves require_passkey against generic getSetting/setSetting/deleteSetting", async () => {
+    await runInDurableObject(rawHub(), (_hub, state) => {
+      const store = new HubStore(state.storage.sql, {
+        transactionSync: (fn) => state.storage.transactionSync(fn),
+      });
+      expect(() => store.getSetting("require_passkey")).toThrow(
+        expect.objectContaining({ code: "setting_reserved" }),
+      );
+      expect(() => store.setSetting("require_passkey", false)).toThrow(
+        expect.objectContaining({ code: "setting_reserved" }),
+      );
+      expect(() => store.deleteSetting("require_passkey")).toThrow(
+        expect.objectContaining({ code: "setting_reserved" }),
+      );
     });
   });
 

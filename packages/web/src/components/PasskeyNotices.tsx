@@ -73,6 +73,9 @@ function undoNote(notice: ApiPasskeyNotice): string {
     case "done":
       return "This is already undone.";
     case "none":
+      if (notice.kind === "require-passkey-off" || notice.kind === "require-passkey-on") {
+        return "Not you? Check your devices in Sign-in & security.";
+      }
       return notice.kind === "upgrade"
         ? "Don’t recognise one? Remove it in Sign-in & security."
         : notice.count

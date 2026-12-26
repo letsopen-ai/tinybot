@@ -171,7 +171,11 @@ export class HubError extends Error {
 export const RESERVED_SETTING_PREFIX = "__";
 
 export function isReservedSettingKey(key: string): boolean {
-  return key === RUN_TOKEN_SETTING_KEY || key.startsWith(RESERVED_SETTING_PREFIX);
+  return (
+    key === RUN_TOKEN_SETTING_KEY ||
+    key === REQUIRE_PASSKEY_SETTING_KEY ||
+    key.startsWith(RESERVED_SETTING_PREFIX)
+  );
 }
 
 export const MACHINE_NAME_PATTERN = /^[a-z][a-z0-9-]{0,15}$/;
@@ -2857,7 +2861,7 @@ export class HubStore {
       this.sql.exec("DELETE FROM device_invites WHERE used_at IS NULL");
       this.sql.exec("DELETE FROM pairing_codes WHERE used_at IS NULL");
       this.sql.exec("DELETE FROM connector_oauth_states");
-      this.setSetting(REQUIRE_PASSKEY_SETTING_KEY, true);
+      this.writeRequirePasskeySetting(true);
       // One that is exchanging its code right now finds a newer generation.
       this.sql.exec(
         "UPDATE connectors SET oauth_generation = oauth_generation + 1 WHERE oauth = 1",
@@ -4294,12 +4298,35 @@ export class HubStore {
   // Account-wide "Require passkey" switch
   // -------------------------------------------------------------------------
 
+  private writeRequirePasskeySetting(enabled: boolean): void {
+    this.sql.exec(
+      `INSERT INTO hub_settings (key, value_json, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         value_json = excluded.value_json,
+         updated_at = excluded.updated_at`,
+      REQUIRE_PASSKEY_SETTING_KEY,
+      JSON.stringify(enabled),
+      this.now(),
+    );
+  }
+
   /**
    * The single shared answer to "is a passkey proof required for approvals and
    * access-widening changes?". Missing value defaults to ON (true).
    */
   isPasskeyRequired(): boolean {
-    return this.getSetting(REQUIRE_PASSKEY_SETTING_KEY) !== false;
+    const row = this.sql
+      .exec<{ value_json: string }>(
+        "SELECT value_json FROM hub_settings WHERE key = ?",
+        REQUIRE_PASSKEY_SETTING_KEY,
+      )
+      .toArray()[0];
+    if (!row) return true;
+    try {
+      return JSON.parse(row.value_json) !== false;
+    } catch {
+      return true;
+    }
   }
 
   /**
@@ -4320,7 +4347,7 @@ export class HubStore {
           throw new HubError("no_passkey", "add a passkey first");
         }
         const wasRequired = this.isPasskeyRequired();
-        this.setSetting(REQUIRE_PASSKEY_SETTING_KEY, true);
+        this.writeRequirePasskeySetting(true);
         if (!wasRequired) {
           this.recordPasskeyEvent("require-passkey-on", device, null);
         }
@@ -4331,7 +4358,7 @@ export class HubStore {
       }
       this.claimAssertion(deviceId, assertion, now);
       const wasRequired = this.isPasskeyRequired();
-      this.setSetting(REQUIRE_PASSKEY_SETTING_KEY, false);
+      this.writeRequirePasskeySetting(false);
       this.sql.exec("DELETE FROM approval_delegations");
       if (wasRequired) {
         this.recordPasskeyEvent("require-passkey-off", device, null);

@@ -2743,6 +2743,7 @@ export function createLiveStore(
         transport,
         change,
         device: () => state.approvalDevice ?? null,
+        requirePasskey: () => state.requirePasskey !== false,
         reloadDevice: loadPasskeys,
         prompt: authenticateWithPasskey,
         send,
