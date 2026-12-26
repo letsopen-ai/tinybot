@@ -11,8 +11,10 @@ import {
   type Platform,
 } from "@tinybots/protocol";
 import { getHub } from "../auth/session";
+import { resolveWebAuthnConfig } from "../auth/webauthn";
 import type { Env } from "../env";
 import { DEFAULT_HUB_ID } from "../hub-do";
+import { readOptionalJsonBody } from "../http/optional-json";
 import {
   generatePairingCode,
   isValidEd25519Pubkey,
@@ -31,6 +33,17 @@ const MACHINES_PATH = "/api/machines";
 const NODE_WS_PATH = "/ws/node";
 const MACHINE_PATH_PATTERN = /^\/api\/machines\/([^/]+)$/;
 const MACHINE_UPDATE_PATTERN = /^\/api\/machines\/([^/]+)\/update$/;
+
+/**
+ * Every mutating signed-in machine route, classified for the walk-the-table
+ * guard test. An unlisted route fails `access-passkey-guard.test.ts`.
+ */
+export const MACHINE_MUTATING_ROUTES = [
+  { method: "POST", path: "/api/machines/pairing-codes", access: "widening" },
+  { method: "PATCH", path: "/api/machines/:id", access: "free" },
+  { method: "DELETE", path: "/api/machines/:id", access: "free" },
+  { method: "POST", path: "/api/machines/:id/update", access: "free" },
+] as const;
 
 // Compatibility window: codes issued by the previous six-digit release can
 // still be redeemed until they expire (10-minute TTL). New codes are always
@@ -92,7 +105,15 @@ function hubErrorStatus(code: string): number {
       return 404;
     case "machine_name_taken":
     case "machine_revoked":
+    case "no_passkey":
       return 409;
+    case "passkey_unavailable":
+      return 503;
+    case "passkey_proof_required":
+    case "passkey_proof_invalid":
+    case "approval_delegation_invalid":
+    case "approval_window_invalid":
+      return 403;
     default:
       return 400;
   }
@@ -199,23 +220,32 @@ export async function handleMachinePublic(request: Request, env: Env): Promise<R
   return null;
 }
 
-async function handleCreatePairingCode(env: Env): Promise<Response> {
+async function handleCreatePairingCode(
+  request: Request,
+  env: Env,
+  deviceId: string,
+): Promise<Response> {
+  const optional = await readOptionalJsonBody(request);
+  if (optional.body === null) {
+    return errorResponse(400, "invalid_request", "request body must be a JSON object");
+  }
   const hub = getHub(env);
   const now = Date.now();
   const expiresAt = now + PAIRING_CODE_TTL_MS;
+  const site = resolveWebAuthnConfig(request, env);
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const code = generatePairingCode();
     const pairingId = `pair_${crypto.randomUUID()}`;
     const codeHash = await sha256Hex(normalizePairingCode(code));
-    try {
-      await hub.createPairingCode({ codeHash, pairingId, expiresAt, createdAt: now });
-      const body: PairingCodeResponse = { code, expiresAt, pairingId };
-      return json(body, 201);
-    } catch (error) {
-      if (attempt === 4) {
-        throw error;
-      }
+    const created = await hub.createPairingCode(
+      { codeHash, pairingId, expiresAt, createdAt: now },
+      { deviceId, proof: optional.body.proof, site },
+    );
+    if (!created.ok) {
+      return errorResponse(hubErrorStatus(created.code), created.code, created.error);
     }
+    const body: PairingCodeResponse = { code, expiresAt, pairingId };
+    return json(body, 201);
   }
   return errorResponse(500, "internal_error", "internal error");
 }
@@ -303,7 +333,7 @@ export async function handleMachineApi(
       if (request.method !== "POST") {
         return methodNotAllowed();
       }
-      return await handleCreatePairingCode(env);
+      return await handleCreatePairingCode(request, env, auth.deviceId);
     }
     if (url.pathname === MACHINES_PATH) {
       if (request.method !== "GET") {

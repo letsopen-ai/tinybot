@@ -1,12 +1,47 @@
-import type { ApiApprovalDecision } from "@tinybots/protocol";
+import type { ApiApprovalDecision, ApiConnector } from "@tinybots/protocol";
 import type { Env } from "../env";
+import type { HubOutcome } from "../hub-do";
 import { getHub } from "../auth/session";
 import { resolveWebAuthnConfig } from "../auth/webauthn";
+import { readOptionalJsonBody } from "../http/optional-json";
 import { HubError, type ApprovalRecord } from "../hub/store";
 import { isApprovalDecision, toApiApproval } from "./approval";
 
+/**
+ * Every mutating connector route, classified for the walk-the-table guard test.
+ * An unlisted route fails `access-passkey-guard.test.ts`.
+ */
+export const CONNECTOR_MUTATING_ROUTES = [
+  { method: "POST", path: "/api/connectors", access: "widening" },
+  { method: "PATCH", path: "/api/connectors/:id", access: "widening-if-changed" },
+  { method: "PUT", path: "/api/connectors/:id", access: "widening-if-changed" },
+  { method: "DELETE", path: "/api/connectors/:id", access: "free" },
+  { method: "POST", path: "/api/connectors/:id/test", access: "free" },
+  { method: "POST", path: "/api/connectors/:id/refresh", access: "free" },
+  { method: "POST", path: "/api/connectors/:id/sign-in", access: "widening" },
+  { method: "POST", path: "/api/connectors/:id/sign-out", access: "free" },
+  { method: "PUT", path: "/api/connectors/:id/bots/:botId", access: "widening-if-enabled" },
+  { method: "PATCH", path: "/api/connectors/:id/bots/:botId", access: "widening-if-enabled" },
+  {
+    method: "PUT",
+    path: "/api/connectors/:id/bots/:botId/tools/:toolName",
+    access: "widening-if-allow",
+  },
+  {
+    method: "PATCH",
+    path: "/api/connectors/:id/bots/:botId/tools/:toolName",
+    access: "widening-if-allow",
+  },
+] as const;
+
 function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return Response.json(body, { status, headers });
+}
+
+function outcomeResponse(outcome: HubOutcome<ApiConnector>, status = 200): Response {
+  return outcome.ok
+    ? json({ connector: outcome.result }, status)
+    : json(errorBody(outcome.code, outcome.error), statusForCode(outcome.code));
 }
 
 function errorBody(code: string, message: string): { error: { code: string; message: string } } {
@@ -19,11 +54,20 @@ function statusForCode(code: string): number {
     code === "approval_already_resolved" ||
     code === "approval_changed" ||
     code === "approval_pending" ||
-    code === "run_ended"
+    code === "run_ended" ||
+    code === "no_passkey"
   ) {
     return 409;
   }
-  if (code.startsWith("approval_proof_") || code === "approval_delegation_invalid") return 403;
+  if (code === "passkey_unavailable") return 503;
+  if (
+    code.startsWith("approval_proof_") ||
+    code === "approval_delegation_invalid" ||
+    code === "approval_window_invalid" ||
+    code.startsWith("passkey_proof_")
+  ) {
+    return 403;
+  }
   return 400;
 }
 
@@ -116,6 +160,7 @@ export async function handleConnectorApi(
           return json({ connectors });
         }
         if (method === "POST") {
+          if (!auth) return json(errorBody("unauthorized", "unauthorized"), 401);
           const body = await readBody(request);
           const name = rawString(body.name) ?? "";
           const url = rawString(body.url) ?? "";
@@ -123,15 +168,24 @@ export async function handleConnectorApi(
           const token = stringField(body.token) ?? stringField(body.accessToken);
           const headerName = rawString(body.headerName);
           const headerValue = rawString(body.headerValue);
-          const connector = await hub.createConnector({
-            name,
-            url,
-            authKind,
-            ...(token !== undefined ? { token } : {}),
-            ...(headerName !== undefined ? { headerName } : {}),
-            ...(headerValue !== undefined ? { headerValue } : {}),
-          });
-          return json({ connector }, 201);
+          const enableBotId = stringField(body.enableBotId);
+          const created = await hub.createConnector(
+            {
+              name,
+              url,
+              authKind,
+              ...(token !== undefined ? { token } : {}),
+              ...(headerName !== undefined ? { headerName } : {}),
+              ...(headerValue !== undefined ? { headerValue } : {}),
+              ...(enableBotId !== undefined ? { enableBotId } : {}),
+            },
+            {
+              deviceId: auth.deviceId,
+              proof: body.proof,
+              site: resolveWebAuthnConfig(request, env),
+            },
+          );
+          return outcomeResponse(created as HubOutcome<ApiConnector>, 201);
         }
         return json(errorBody("method_not_allowed", "method not allowed"), 405);
       }
@@ -142,6 +196,7 @@ export async function handleConnectorApi(
           return json({ connector: await hub.getConnector(id) });
         }
         if (method === "PATCH" || method === "PUT") {
+          if (!auth) return json(errorBody("unauthorized", "unauthorized"), 401);
           const body = await readBody(request);
           const patch: Parameters<typeof hub.updateConnector>[1] = {};
           if (Object.hasOwn(body, "name")) patch.name = rawString(body.name) ?? "";
@@ -158,8 +213,14 @@ export async function handleConnectorApi(
             const headerValue = rawString(body.headerValue);
             if (headerValue !== undefined && headerValue !== "") patch.headerValue = headerValue;
           }
-          const connector = await hub.updateConnector(id, patch);
-          return json({ connector });
+          const enableBotId = stringField(body.enableBotId);
+          if (enableBotId !== undefined) patch.enableBotId = enableBotId;
+          const updated = await hub.updateConnector(id, patch, {
+            deviceId: auth.deviceId,
+            proof: body.proof,
+            site: resolveWebAuthnConfig(request, env),
+          });
+          return outcomeResponse(updated as HubOutcome<ApiConnector>);
         }
         if (method === "DELETE") {
           await hub.deleteConnector(id);
@@ -186,15 +247,26 @@ export async function handleConnectorApi(
         if (!auth) {
           return json(errorBody("unauthorized", "unauthorized"), 401);
         }
+        const optional = await readOptionalJsonBody(request);
+        if (optional.body === null) {
+          return json(errorBody("invalid_setting", "request body must be valid JSON"), 400);
+        }
         const result = await hub.beginConnectorSignIn(
           parts[2]!,
-          auth.deviceId,
+          {
+            deviceId: auth.deviceId,
+            proof: optional.body.proof,
+            site: resolveWebAuthnConfig(request, env),
+          },
           new URL(request.url).origin,
         );
+        if (!result.ok) {
+          return json(errorBody(result.code, result.error), statusForCode(result.code));
+        }
         return json(
-          { authorizationUrl: result.authorizationUrl },
+          { authorizationUrl: result.result.authorizationUrl },
           200,
-          { "set-cookie": result.setCookie },
+          { "set-cookie": result.result.setCookie },
         );
       }
 
@@ -210,30 +282,37 @@ export async function handleConnectorApi(
         if (method !== "PUT" && method !== "PATCH") {
           return json(errorBody("method_not_allowed", "method not allowed"), 405);
         }
+        if (!auth) return json(errorBody("unauthorized", "unauthorized"), 401);
         const body = await readBody(request);
         if (typeof body.enabled !== "boolean") {
           return json(errorBody("invalid_setting", "enabled must be true or false"), 400);
         }
-        const connector = await hub.setConnectorBotEnabled(
-          parts[2]!,
-          parts[4]!,
-          body.enabled,
-        );
-        return json({ connector });
+        const updated = await hub.setConnectorBotEnabled(parts[2]!, parts[4]!, body.enabled, {
+          deviceId: auth.deviceId,
+          proof: body.proof,
+          site: resolveWebAuthnConfig(request, env),
+        });
+        return outcomeResponse(updated as HubOutcome<ApiConnector>);
       }
 
       if (parts.length === 7 && parts[3] === "bots" && parts[5] === "tools") {
         if (method !== "PUT" && method !== "PATCH") {
           return json(errorBody("method_not_allowed", "method not allowed"), 405);
         }
+        if (!auth) return json(errorBody("unauthorized", "unauthorized"), 401);
         const body = await readBody(request);
-        const connector = await hub.setConnectorToolPolicy(
+        const updated = await hub.setConnectorToolPolicy(
           parts[2]!,
           parts[4]!,
           decodeURIComponent(parts[6]!),
           body.policy,
+          {
+            deviceId: auth.deviceId,
+            proof: body.proof,
+            site: resolveWebAuthnConfig(request, env),
+          },
         );
-        return json({ connector });
+        return outcomeResponse(updated as HubOutcome<ApiConnector>);
       }
     }
 

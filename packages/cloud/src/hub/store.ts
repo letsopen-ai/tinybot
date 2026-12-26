@@ -108,6 +108,7 @@ export type HubErrorCode =
   | "connector_sign_in_unavailable"
   | "connector_sign_in_changed"
   | "connector_origin_changed"
+  | "secret_request_not_found"
   | "approval_invalid_decision"
   | "approval_not_found"
   | "approval_already_resolved"
@@ -143,6 +144,7 @@ export type HubErrorCode =
   | "passkey_undo_changed"
   | "no_other_passkey"
   | "no_passkey"
+  | "passkey_unavailable"
   | "invalid_webauthn_challenge"
   | "invalid_usage_record"
   | "invalid_setting"
@@ -487,7 +489,9 @@ export type WebAuthnChallengePurpose = "register" | "signin";
 export type PasskeyChallengePurpose =
   | "approval"
   | "approval-delegation"
-  | "passkey-change";
+  | "passkey-change"
+  | "access-change"
+  | "access-change-nonce";
 
 export interface NewPasskey {
   credentialId: string;
@@ -516,6 +520,25 @@ export interface ApprovalDelegationRecord {
 export type VerifiedApprovalProof =
   | { type: "passkey"; assertion: VerifiedAssertion; argumentsJson: string | null }
   | { type: "delegation"; delegation: ApprovalDelegationRecord; argumentsJson: string | null };
+
+/**
+ * A proof whose cryptography already passed for one exact access-widening
+ * change. Only PasskeyProofService builds one. The store re-checks every row
+ * it depends on in the transaction that commits the change.
+ */
+export type VerifiedAccessProof =
+  | {
+      type: "passkey";
+      deviceId: string;
+      changeDigest: string;
+      assertion: VerifiedAssertion;
+    }
+  | {
+      type: "delegation";
+      deviceId: string;
+      changeDigest: string;
+      delegation: ApprovalDelegationRecord;
+    };
 
 export interface WebAuthnChallengeRecord {
   id: string;
@@ -2061,25 +2084,32 @@ export class HubStore {
     return unique;
   }
 
-  createPairingCode(input: {
-    codeHash: string;
-    pairingId?: string;
-    expiresAt: number;
-    createdAt?: number;
-  }): PairingCodeRecord {
+  createPairingCode(
+    input: {
+      codeHash: string;
+      pairingId?: string;
+      expiresAt: number;
+      createdAt?: number;
+    },
+    proof: VerifiedAccessProof,
+    expectedChangeDigest: string,
+  ): PairingCodeRecord {
     if (!input.codeHash) {
       throw new HubError("pairing_code_not_found", "codeHash must be non-empty");
     }
     const createdAt = input.createdAt ?? this.now();
-    this.sql.exec(
-      `INSERT INTO pairing_codes (code_hash, pairing_id, expires_at, used_at, created_at)
-       VALUES (?, ?, ?, NULL, ?)`,
-      input.codeHash,
-      input.pairingId?.trim() || null,
-      input.expiresAt,
-      createdAt,
-    );
-    return this.getPairingCode(input.codeHash)!;
+    return this.tx(() => {
+      this.claimAccessProof(proof, expectedChangeDigest, createdAt);
+      this.sql.exec(
+        `INSERT INTO pairing_codes (code_hash, pairing_id, expires_at, used_at, created_at)
+         VALUES (?, ?, ?, NULL, ?)`,
+        input.codeHash,
+        input.pairingId?.trim() || null,
+        input.expiresAt,
+        createdAt,
+      );
+      return this.getPairingCode(input.codeHash)!;
+    });
   }
 
   getPairingCode(codeHash: string): PairingCodeRecord | null {
@@ -6431,7 +6461,7 @@ export class HubStore {
     });
   }
 
-  /** Throws unless every row behind a verified proof still holds. */
+  /** Throws unless every row behind a verified approval proof still holds. */
   #claimApprovalProof(
     current: ApprovalRecord,
     deviceId: string,
@@ -6450,6 +6480,35 @@ export class HubStore {
       return;
     }
     const delegation = this.usableDelegation(proof.delegation.id, deviceId, at);
+    if (!delegation || delegation.publicKey !== proof.delegation.publicKey) {
+      throw new HubError("approval_delegation_invalid", "the passkey window ended");
+    }
+  }
+
+  /**
+   * Throws unless every row behind a verified access-change proof still holds.
+   * Call inside the synchronous transaction that writes the widening change.
+   */
+  claimAccessProof(
+    proof: VerifiedAccessProof | null | undefined,
+    expectedChangeDigest: string,
+    at?: number,
+  ): void {
+    if (this.countPasskeys() === 0) {
+      throw new HubError("no_passkey", "add a passkey first");
+    }
+    if (!proof) {
+      throw new HubError("passkey_proof_required", "this change needs your passkey");
+    }
+    if (proof.changeDigest !== expectedChangeDigest) {
+      throw new HubError("passkey_proof_invalid", "that passkey answer was for another change");
+    }
+    const now = at ?? this.now();
+    if (proof.type === "passkey") {
+      this.claimAssertion(proof.deviceId, proof.assertion, now);
+      return;
+    }
+    const delegation = this.usableDelegation(proof.delegation.id, proof.deviceId, now);
     if (!delegation || delegation.publicKey !== proof.delegation.publicKey) {
       throw new HubError("approval_delegation_invalid", "the passkey window ended");
     }

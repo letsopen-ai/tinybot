@@ -1,7 +1,19 @@
 import type { ApiSecretFulfilRequest } from "@tinybots/protocol";
 import { getHub } from "../auth/session";
+import { resolveWebAuthnConfig } from "../auth/webauthn";
 import type { Env } from "../env";
 import type { SecretWriteResult } from "./service";
+
+/**
+ * Every mutating secret route, classified for the walk-the-table guard test.
+ * An unlisted route fails `access-passkey-guard.test.ts`.
+ */
+export const SECRET_MUTATING_ROUTES = [
+  { method: "DELETE", path: "/api/secrets/:kind/:id", access: "free" },
+  { method: "POST", path: "/api/secrets/:kind/:id/replace", access: "widening-if-connector" },
+  { method: "POST", path: "/api/secret-requests/:id/fulfil", access: "widening-if-connector" },
+  { method: "POST", path: "/api/secret-requests/:id/cancel", access: "free" },
+] as const;
 
 function json(body: unknown, status = 200): Response {
   return Response.json(body, { status, headers: { "cache-control": "no-store" } });
@@ -72,7 +84,11 @@ export async function handleSecretsApi(
           kind,
           id,
           { value: body.value, confirmDomain: body.confirmDomain },
-          auth.deviceId,
+          {
+            deviceId: auth.deviceId,
+            proof: body.proof,
+            site: resolveWebAuthnConfig(request, env),
+          },
           url.origin,
         );
         return result.ok ? json({ testedOk: result.testedOk }) : json(result.body, result.status);
@@ -110,7 +126,16 @@ export async function handleSecretsApi(
         ...(typeof body.confirmDomain === "string" ? { confirmDomain: body.confirmDomain } : {}),
         confirmOverwrite: body.confirmOverwrite === true,
       };
-      result = await hub.fulfilSecretRequest(id, input, auth.deviceId, url.origin);
+      result = await hub.fulfilSecretRequest(
+        id,
+        input,
+        {
+          deviceId: auth.deviceId,
+          proof: body.proof,
+          site: resolveWebAuthnConfig(request, env),
+        },
+        url.origin,
+      );
     }
     if (!result.ok) return json(result.body, result.status);
     const saved = result.request;

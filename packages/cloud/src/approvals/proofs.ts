@@ -1,5 +1,6 @@
 import { generateAuthenticationOptions } from "@simplewebauthn/server";
 import {
+  accessChangeSignaturePayload,
   approvalArgumentsDigest,
   approvalSignaturePayload,
   canonicalJson,
@@ -29,6 +30,7 @@ import {
   type PasskeyChangeResult,
   type PasskeyRecord,
   type PasskeyRemovalChoice,
+  type VerifiedAccessProof,
   type VerifiedApprovalProof,
 } from "../hub/store";
 
@@ -479,5 +481,131 @@ export class PasskeyProofService {
       { deviceId: input.deviceId, change, assertion: answer.assertion },
       { removal: input.removal },
     );
+  }
+
+  // ---- Access-widening setting changes ------------------------------------
+
+  /**
+   * Starts a proof for one exact access-widening change. With an active
+   * delegation window it issues a single-use nonce to sign under the
+   * `tinybots/access-change/v1` domain; otherwise it issues a WebAuthn prompt.
+   * Only the digest (with secrets bound via HMAC) is ever stored.
+   */
+  async beginAccessChange(input: {
+    deviceId: string;
+    changeDigest: string;
+    delegationId?: string;
+    site: WebAuthnConfig;
+  }): Promise<
+    | { mode: "passkey"; options: RequestOptions }
+    | { mode: "delegation"; challenge: string; changeDigest: string }
+  > {
+    if (this.store.countPasskeys() === 0) {
+      throw new HubError("no_passkey", "add a passkey first");
+    }
+    if (input.delegationId) {
+      const delegation = this.store.usableDelegation(input.delegationId, input.deviceId);
+      if (!delegation) {
+        throw new HubError("approval_delegation_invalid", "the passkey window ended");
+      }
+      const { challenge } = await generateAuthenticationOptions({ rpID: input.site.rpID });
+      this.store.createPasskeyChallenge({
+        challenge,
+        purpose: "access-change-nonce",
+        deviceId: input.deviceId,
+        subject: { changeDigest: input.changeDigest },
+        ttlMs: PASSKEY_CHALLENGE_TTL_MS,
+      });
+      return { mode: "delegation", challenge, changeDigest: input.changeDigest };
+    }
+    const options = await this.#challenge(
+      "access-change",
+      input.deviceId,
+      { changeDigest: input.changeDigest },
+      input.site,
+    );
+    return { mode: "passkey", options };
+  }
+
+  /**
+   * Verifies a passkey assertion or single-use delegation signature for one
+   * exact access-widening change. The challenge/nonce is consumed first so a
+   * failed, replayed, expired, altered or parallel attempt can never succeed twice.
+   */
+  async verifyAccessChange(input: {
+    deviceId: string;
+    changeDigest: string;
+    proof: unknown;
+    site: WebAuthnConfig | null;
+  }): Promise<VerifiedAccessProof> {
+    if (this.store.countPasskeys() === 0) {
+      throw new HubError("no_passkey", "add a passkey first");
+    }
+    const proof = (input.proof && typeof input.proof === "object" ? input.proof : {}) as Record<
+      string,
+      unknown
+    >;
+
+    if (proof.type === "passkey") {
+      if (!input.site) {
+        throw new HubError("passkey_unavailable", "passkeys do not work on this address");
+      }
+      const answer = await this.#answer("access-change", input.deviceId, proof.response, input.site);
+      if (!answer || answer.subject.changeDigest !== input.changeDigest) {
+        throw new HubError("passkey_proof_invalid", "that passkey answer does not fit this change");
+      }
+      return {
+        type: "passkey",
+        deviceId: input.deviceId,
+        changeDigest: input.changeDigest,
+        assertion: answer.assertion,
+      };
+    }
+
+    if (proof.type === "delegation") {
+      const delegationId = typeof proof.delegationId === "string" ? proof.delegationId : "";
+      const challenge = typeof proof.challenge === "string" ? proof.challenge : "";
+      const signatureBytes =
+        typeof proof.signature === "string" ? base64UrlDecode(proof.signature) : null;
+      if (!delegationId || !challenge || !signatureBytes || signatureBytes.byteLength !== 64) {
+        throw new HubError("passkey_proof_invalid", "that signature does not fit this change");
+      }
+      // Consume the single-use challenge first, even if verification fails later.
+      const subject = this.store.consumePasskeyChallenge({
+        challenge,
+        purpose: "access-change-nonce",
+        deviceId: input.deviceId,
+      });
+      if (!subject || subject.changeDigest !== input.changeDigest) {
+        throw new HubError("passkey_proof_invalid", "that signature does not fit this change");
+      }
+      const delegation = this.store.usableDelegation(delegationId, input.deviceId);
+      const key = delegation ? await importApprovalKey(delegation.publicKey) : null;
+      if (!delegation || !key) {
+        throw new HubError("approval_delegation_invalid", "the passkey window ended");
+      }
+      const valid = await crypto.subtle.verify(
+        { name: "ECDSA", hash: "SHA-256" },
+        key,
+        signatureBytes as Uint8Array<ArrayBuffer>,
+        accessChangeSignaturePayload({
+          changeDigest: input.changeDigest,
+          challenge,
+          delegationId: delegation.id,
+          deviceId: input.deviceId,
+        }),
+      );
+      if (!valid) {
+        throw new HubError("passkey_proof_invalid", "that signature does not fit this change");
+      }
+      return {
+        type: "delegation",
+        deviceId: input.deviceId,
+        changeDigest: input.changeDigest,
+        delegation,
+      };
+    }
+
+    throw new HubError("passkey_proof_required", "this change needs your passkey");
   }
 }
