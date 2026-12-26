@@ -863,15 +863,23 @@ export class ConnectorService {
       throw new HubError("passkey_proof_invalid", "that passkey answer was for another change");
     }
 
+    const originalSecret = this.store.getConnectorSecret(id);
     const mustRevokeStored = current.oauth && (urlChanged || authKindChanged);
-    if (mustRevokeStored) {
-      await this.#revokeStoredTokens(current);
-    }
+    const oldOAuthConfig = mustRevokeStored ? parseOAuthConfig(current.oauthJson) : null;
+    const oldOAuthBlob = mustRevokeStored ? await this.#oauthBlob(current) : null;
 
     this.approvals.transactionSync(() => {
       const live = this.store.getConnector(id);
       if (!live) {
         throw new HubError("connector_not_found", `connector ${id} does not exist`);
+      }
+      if (
+        live.url !== current.url ||
+        live.authKind !== current.authKind ||
+        live.headerName !== current.headerName ||
+        this.store.getConnectorSecret(id) !== originalSecret
+      ) {
+        throw new HubError("connector_changed", "This connector changed. Try again.");
       }
       if (patch.enableBotId !== undefined && !this.store.botExists(patch.enableBotId)) {
         throw new HubError("bot_not_found", `bot ${patch.enableBotId} does not exist`);
@@ -930,6 +938,13 @@ export class ConnectorService {
         this.store.setBotConnectorEnabled(id, patch.enableBotId, true);
       }
     });
+    if (mustRevokeStored) {
+      try {
+        await this.#revokeOAuthTokens(oldOAuthConfig, oldOAuthBlob);
+      } catch {
+        // Best effort: the saved update already committed and must not fail.
+      }
+    }
     return this.getConnector(id);
   }
 
@@ -950,6 +965,13 @@ export class ConnectorService {
   async #revokeStoredTokens(record: ConnectorRecord): Promise<void> {
     const config = parseOAuthConfig(record.oauthJson);
     const blob = await this.#oauthBlob(record);
+    await this.#revokeOAuthTokens(config, blob);
+  }
+
+  async #revokeOAuthTokens(
+    config: OAuthConfig | null,
+    blob: OAuthSecretBlob | null,
+  ): Promise<void> {
     if (!config || !blob) return;
     const tokens = tokenSet(blob);
     if (tokens?.refreshToken) {

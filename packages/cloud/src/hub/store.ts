@@ -106,6 +106,7 @@ export type HubErrorCode =
   | "connector_tool_not_found"
   | "connector_secret_missing"
   | "connector_sign_in_unavailable"
+  | "connector_changed"
   | "connector_sign_in_changed"
   | "connector_origin_changed"
   | "secret_request_not_found"
@@ -5770,6 +5771,8 @@ export class HubStore {
       this.sql.exec("DELETE FROM sessions WHERE bot_id = ?", botId);
       this.sql.exec("DELETE FROM machine_usage_marks WHERE bot_id = ?", botId);
       this.sql.exec("DELETE FROM machine_notes WHERE author_bot_id = ?", botId);
+      this.sql.exec("DELETE FROM bot_connector_tools WHERE bot_id = ?", botId);
+      this.sql.exec("DELETE FROM bot_connectors WHERE bot_id = ?", botId);
       this.sql.exec("DELETE FROM bots WHERE id = ?", botId);
     });
     return true;
