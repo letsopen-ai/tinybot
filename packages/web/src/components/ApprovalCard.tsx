@@ -155,12 +155,17 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
     state.approvalDevice?.id,
   );
   const soul = approval.kind === "soul";
-  const step = approval.kind === "step" && approval.step ? approval.step : null;
+  const isStep = approval.kind === "step";
+  const step = isStep && approval.step ? approval.step : null;
   const botName = bot?.name ?? "this bot";
-  const headline = step ? stepHeadline(step.kind, step.machineName) : null;
+  const headline = step
+    ? stepHeadline(step.kind, step.machineName)
+    : isStep
+      ? "Step approval unavailable"
+      : null;
   const cardLabel = soul
     ? `Soul update for ${botName}`
-    : step && headline
+    : isStep && headline
       ? headline
       : `Approval for ${approval.connectorName} ${approval.toolName}`;
 
@@ -172,10 +177,10 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
         aria-expanded={expandedState}
         onClick={() => setOpen((value) => !value)}
       >
-        <ChromeIcon name={soul ? "chat" : step ? "computers" : "connectors"} size={32} />
+        <ChromeIcon name={soul ? "chat" : isStep ? "computers" : "connectors"} size={32} />
         <span className="grow">
           <b>
-            {soul || step ? (
+            {soul || isStep ? (
               cardLabel
             ) : (
               <>
@@ -217,13 +222,15 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
           {bot ? (
             <StateMascot bot={bot} state="waiting" className="approvalActor" />
           ) : (
-            <ChromeIcon name={soul ? "chat" : step ? "computers" : "connectors"} size={36} />
+            <ChromeIcon name={soul ? "chat" : isStep ? "computers" : "connectors"} size={36} />
           )}
           <span className="grow">
-            <small>{step && headline ? headline : "Approval needed"}</small>
+            <small>{isStep && headline ? headline : "Approval needed"}</small>
             <b>
               {step ? (
                 step.question
+              ) : isStep ? (
+                "This request could not be shown safely."
               ) : soul ? (
                 cardLabel
               ) : (
@@ -260,6 +267,13 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
           ) : null}
           <p className="approvalTarget">
             Next step: <span>{step.target}</span>
+          </p>
+        </div>
+      ) : isStep ? (
+        <div className="approvalArgsWrap">
+          <small className="approvalBotTag">Details unavailable</small>
+          <p className="approvalStepQuestion">
+            The details for this step could not be read. Deny it and ask the bot to try again.
           </p>
         </div>
       ) : (

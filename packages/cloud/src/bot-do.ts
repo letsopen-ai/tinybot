@@ -826,7 +826,7 @@ export class BotDO extends DurableObject<Env> {
             .catch(() => null),
         cancelApproval: (approvalId: string, resolvedAt: number) =>
           this.#hub()
-            .resolveApproval(approvalId, { status: "cancelled", resolvedAt })
+            .cancelStepApproval(approvalId, resolvedAt)
             .catch(() => null),
         activateStepGrant: (approvalId: string) => this.#hub().activateStepGrant(approvalId),
         rememberStepApproval: (input: {
@@ -3084,16 +3084,33 @@ export class BotDO extends DurableObject<Env> {
    * Finding 9 & C: keeps `bot_runs` clock aligned with `#workItem`'s `waitingOn`
    * rule — only pauses while running when nothing else in the run is moving.
    */
+  #parkedApprovalCallIds(runId: string): Set<string> {
+    const ids = new Set<string>();
+    for (const row of this.ctx.storage.sql
+      .exec<{ call_id: string }>(
+        "SELECT call_id FROM bot_step_approvals WHERE run_id = ?",
+        runId,
+      )
+      .toArray()) {
+      ids.add(row.call_id);
+    }
+    return ids;
+  }
+
   #syncRunClock(runId: string): void {
     const row = this.#runRow(runId);
     if (!row || row.status !== "running" || row.paused === 1) return;
     const open = this.#openToolCalls(runId);
-    const busy = open.filter((call) => this.#busyCalls.has(`${runId}:${call.call_id}`));
+    const parkedApprovalCalls = this.#parkedApprovalCallIds(runId);
+    const movingOpen = open.filter(
+      (call) => !this.#busyCalls.has(`${runId}:${call.call_id}`) && !parkedApprovalCalls.has(call.call_id),
+    );
+    const busyCount = open.filter((call) => this.#busyCalls.has(`${runId}:${call.call_id}`)).length;
     const waiting =
-      busy.length === open.length &&
+      movingOpen.length === 0 &&
       (this.#hasParkedApproval(runId) ||
         this.#screenWaitForRun(runId) !== null ||
-        busy.length > 0);
+        busyCount > 0);
     const now = this.#now();
     if (waiting && row.clock_started_at !== null) {
       this.ctx.storage.sql.exec(
@@ -3362,9 +3379,13 @@ export class BotDO extends DurableObject<Env> {
     const open = active ? this.#openToolCalls(row.id) : [];
     const busy = open.filter((call) => this.#busyCalls.has(`${row.id}:${call.call_id}`));
     const screenWait = row.status === "running" ? this.#screenWaitForRun(row.id) : null;
+    const parkedApprovalCalls = this.#parkedApprovalCallIds(row.id);
+    const hasMovingOpen = open.some(
+      (call) => !this.#busyCalls.has(`${row.id}:${call.call_id}`) && !parkedApprovalCalls.has(call.call_id),
+    );
     // Waiting only when nothing else in this run is moving.
     const waitingOn: ApiWorkWaiting | null =
-      row.status !== "running" || busy.length !== open.length
+      row.status !== "running" || hasMovingOpen
         ? null
         : this.#hasParkedApproval(row.id)
           ? { kind: "approval" }
@@ -6364,6 +6385,11 @@ export class BotDO extends DurableObject<Env> {
     const current = run.status as ApiRun["status"] | "done" | "stopped" | "failed";
     if (current === "done" || current === "stopped" || current === "failed") return;
     this.ctx.storage.sql.exec("DELETE FROM bot_parked_tools WHERE run_id = ?", runId);
+    this.ctx.storage.sql.exec("DELETE FROM bot_step_approvals WHERE run_id = ?", runId);
+    const stoppedEarly = current === "stopping";
+    await this.#hub()
+      .endStepGrantsForRun(runId, stoppedEarly ? "stopped" : "finished")
+      .catch(() => undefined);
 
     await this.#broker.clearUsage(runId).catch(() => undefined);
     this.#flushDelta(runId);
@@ -6894,15 +6920,24 @@ export class BotDO extends DurableObject<Env> {
       return;
     }
     if (approval.kind === "step") {
-      if (approval.decision) {
+      let signaledAllow = false;
+      if (approval.status !== "pending") {
         const decision: ApiApprovalDecision =
           approval.decision === "allow_once" ? "allow_once" : "deny";
         const outcome = await this.#wakeStepApproval(approvalId, decision);
         if (outcome === "failed") {
           throw new Error("The approval was saved but the waiting step could not be woken.");
         }
+        signaledAllow =
+          outcome === "signaled" &&
+          approval.status === "approved" &&
+          approval.decision === "allow_once";
       }
-      this.#emitApprovalEvent("resolved", toApiApproval(approval));
+      // For allow_once that woke the parked tool, let tool.ts emit resolved
+      // AFTER activateStepGrant succeeds so grantExpiresAt is populated (F15).
+      if (!signaledAllow) {
+        this.#emitApprovalEvent("resolved", toApiApproval(approval));
+      }
       return;
     }
     if (approval.kind !== "connector") return;
@@ -6989,6 +7024,10 @@ export class BotDO extends DurableObject<Env> {
       this.#approvalReconcileTimer = null;
     }
     await this.pi.dispose();
+  }
+
+  clearParkedToolForTests(runId: string, callId: string): void {
+    this.#clearParkedTool(runId, callId);
   }
 
   getBotRecordForTests(botId: string): Promise<BotRecord | null> {

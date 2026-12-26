@@ -119,4 +119,23 @@ describe("ApprovalCard for ask-first step approvals", () => {
     expect(finalLabel(unknown, false)).toBe("Allowed once");
     expect(finalLabel(used, false)).toBe("Allowed once");
   });
+
+  it("renders a safe plain-text fallback when a step approval is missing its parsed step payload (F19)", () => {
+    const store = createAppStore({ demo: true });
+    render(
+      <AppStoreContext.Provider value={store}>
+        <ApprovalCard
+          approval={makeStepApproval({
+            step: undefined,
+            arguments: { raw: "secret" },
+          })}
+        />
+      </AppStoreContext.Provider>,
+    );
+    expect(screen.getByText("Step approval unavailable")).toBeTruthy();
+    expect(screen.getByText("This request could not be shown safely.")).toBeTruthy();
+    expect(screen.queryByText(/"raw"/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Always allow" })).toBeNull();
+    store.destroy();
+  });
 });

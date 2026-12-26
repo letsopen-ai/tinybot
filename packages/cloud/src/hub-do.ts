@@ -26,17 +26,20 @@ import {
   type ToolDescriptor,
 } from "@tinybots/protocol";
 import {
-  extractCreatedDir,
+  extractCreatedDirsFromMkdir,
   inspectCommandForRecursiveDelete,
 } from "./ask-first/command-net";
 import {
+  extractObserveResult,
   formatStepRefusalMessage,
   inspectScreenCall,
   isChangingScreenTool,
   isLookTool,
+  mergeScreenLook,
   parseScreenLook,
   type MatchedScreenElement,
   type ParsedScreenLook,
+  refusalKeyForStep,
 } from "./ask-first/screen-net";
 import { countToolSets, type MachineCapabilities, type RpcStoredToolSet } from "./hub/capabilities";
 import { generateChallengeNonce, verifyEd25519Challenge } from "./machines/crypto";
@@ -262,7 +265,8 @@ interface PendingCall {
   timer?: ReturnType<typeof setTimeout>;
   screenReadonly?: boolean;
   runId?: string;
-  createdDir?: string;
+  createdDirs?: string[];
+  lookArgs?: Record<string, unknown>;
 }
 
 interface AuthenticatedSocket {
@@ -441,6 +445,7 @@ export class HubDO extends DurableObject<Env> {
   ): Promise<void> {
     for (const { id, botId } of approvals) {
       this.push.dropApproval(id);
+      this.broadcastInbox(botId);
       const bot = this.env.BOT.get(this.env.BOT.idFromName(botId)) as unknown as {
         applyApprovalDecision(botId: string, approvalId: string): Promise<void>;
       };
@@ -1332,7 +1337,11 @@ export class HubDO extends DurableObject<Env> {
     input: ScreenLeaseRun & { ended?: boolean; reason?: "finished" | "stopped" | "expired" },
   ): Promise<void> {
     if (input.ended) {
-      this.store.endStepGrantsForRun(input.runId, input.reason ?? "finished");
+      const closed = this.store.endStepGrantsForRun(input.runId, input.reason ?? "finished");
+      for (const item of closed) {
+        this.push.dropApproval(item.id);
+        this.broadcastInbox(item.botId);
+      }
     }
     const changed = this.screenLeases.releaseForRun(input);
     this.broadcastScreenLeaseChanges(changed);
@@ -1348,7 +1357,11 @@ export class HubDO extends DurableObject<Env> {
     runId: string,
     reason: "finished" | "stopped" | "expired" = "finished",
   ): Promise<void> {
-    this.store.endStepGrantsForRun(runId, reason);
+    const closed = this.store.endStepGrantsForRun(runId, reason);
+    for (const item of closed) {
+      this.push.dropApproval(item.id);
+      this.broadcastInbox(item.botId);
+    }
   }
 
   async releaseScreenHeldForRun(input: ScreenLeaseRun): Promise<void> {
@@ -1963,7 +1976,33 @@ export class HubDO extends DurableObject<Env> {
     const resolved = this.store.resolveApproval(id, input);
     this.push.dropApproval(id);
     this.broadcastInbox(resolved.botId);
+    if (resolved.kind === "step") {
+      try {
+        const stub = this.env.BOT.get(this.env.BOT.idFromName(resolved.botId)) as unknown as {
+          applyApprovalDecision(botId: string, approvalId: string): Promise<void>;
+        };
+        this.ctx.waitUntil(
+          stub.applyApprovalDecision(resolved.botId, resolved.id).catch(() => undefined),
+        );
+      } catch {
+        // Bot reconciliation on next startup also wakes resolved step approvals.
+      }
+    }
     return resolved;
+  }
+
+  /** Idempotent cancel for step approvals so abort/stop never throws an RPC error. */
+  async cancelStepApproval(id: string, resolvedAt?: number): Promise<ApprovalRecord | null> {
+    const current = this.store.getApproval(id);
+    if (!current || current.status !== "pending") return null;
+    try {
+      const resolved = this.store.resolveApproval(id, { status: "cancelled", resolvedAt });
+      this.push.dropApproval(id);
+      this.broadcastInbox(resolved.botId);
+      return resolved;
+    } catch {
+      return null;
+    }
   }
 
   /** An allow from before passkeys never runs; this records that it is closed. */
@@ -3529,6 +3568,7 @@ export class HubDO extends DurableObject<Env> {
       );
       if (deleteCheck.needsDeleteGrant) {
         const targetLabel = deleteCheck.target ?? "rm -r";
+        const refusalKey = refusalKeyForStep(targetLabel, ["delete"]);
         const granted = this.store.consumeStepGrant({
           botId,
           sessionId: effectiveSessionId,
@@ -3540,7 +3580,7 @@ export class HubDO extends DurableObject<Env> {
         if (!granted) {
           if (screenInflight) this.completeScreenInflight(callId, false);
           const refusalCount = effectiveRunId
-            ? this.store.recordStepRefusal(effectiveRunId, machineId, `cmd:${targetLabel.toLowerCase()}`)
+            ? this.store.recordStepRefusal(effectiveRunId, machineId, refusalKey)
             : 1;
           return {
             ok: false,
@@ -3556,16 +3596,31 @@ export class HubDO extends DurableObject<Env> {
           };
         }
         if (effectiveRunId) {
-          this.store.clearStepRefusal(effectiveRunId, machineId, `cmd:${targetLabel.toLowerCase()}`);
+          this.store.clearStepRefusal(effectiveRunId, machineId, refusalKey);
         }
       }
     }
 
     // 2. Changing screen calls checked against the last parsed look.
-    if (isChangingScreenTool(tool) && !screenReadonly) {
+    const isKnownNonReadonlyScreen = toolMeta.known && toolMeta.isScreen && !toolMeta.readonly;
+    if (isChangingScreenTool(tool, isKnownNonReadonlyScreen) && !screenReadonly) {
       let parsedLook: ParsedScreenLook | null = null;
       if (effectiveRunId) {
-        const storedLook = this.store.getScreenLook(machineId, effectiveRunId);
+        const rawToken =
+          typeof args.element_token === "string"
+            ? args.element_token
+            : typeof args.ref === "string"
+              ? args.ref
+              : null;
+        let tokenSnapshotId: string | null = null;
+        if (rawToken && rawToken.includes(":")) {
+          tokenSnapshotId = rawToken.slice(0, rawToken.lastIndexOf(":")) || null;
+        }
+        const callWindowId = typeof args.window_id === "number" ? args.window_id : null;
+        const storedLook = this.store.getScreenLook(machineId, effectiveRunId, {
+          windowId: callWindowId,
+          snapshotId: tokenSnapshotId,
+        });
         if (storedLook) {
           let matched: MatchedScreenElement[] = [];
           try {
@@ -3589,8 +3644,9 @@ export class HubDO extends DurableObject<Env> {
       const inspection = inspectScreenCall(tool, args, parsedLook);
       if (inspection.action === "batch_multiple") {
         if (screenInflight) this.completeScreenInflight(callId, false);
+        const refusalKey = refusalKeyForStep(inspection.labels.join(", "), inspection.kinds);
         const refusalCount = effectiveRunId
-          ? this.store.recordStepRefusal(effectiveRunId, machineId, inspection.targetKey)
+          ? this.store.recordStepRefusal(effectiveRunId, machineId, refusalKey)
           : 1;
         return {
           ok: false,
@@ -3607,6 +3663,7 @@ export class HubDO extends DurableObject<Env> {
         };
       }
       if (inspection.action === "match") {
+        const refusalKey = refusalKeyForStep(inspection.label, inspection.kinds);
         const granted = this.store.consumeStepGrant({
           botId,
           sessionId: effectiveSessionId,
@@ -3618,7 +3675,7 @@ export class HubDO extends DurableObject<Env> {
         if (!granted) {
           if (screenInflight) this.completeScreenInflight(callId, false);
           const refusalCount = effectiveRunId
-            ? this.store.recordStepRefusal(effectiveRunId, machineId, inspection.targetKey)
+            ? this.store.recordStepRefusal(effectiveRunId, machineId, refusalKey)
             : 1;
           return {
             ok: false,
@@ -3634,14 +3691,22 @@ export class HubDO extends DurableObject<Env> {
           };
         }
         if (effectiveRunId) {
-          this.store.clearStepRefusal(effectiveRunId, machineId, inspection.targetKey);
+          this.store.clearStepRefusal(effectiveRunId, machineId, refusalKey);
         }
       } else if (inspection.action === "unknown" && effectiveRunId) {
         this.store.noteUnknownScreenCallForActiveGrants(effectiveRunId, machineId);
       }
     }
 
-    const createdDir = effectiveRunId ? extractCreatedDir(tool, args) : null;
+    const createdDirs = effectiveRunId ? extractCreatedDirsFromMkdir(tool, args) : [];
+    const lookArgs =
+      isLookTool(tool) || tool === "run_steps"
+        ? {
+            ...(tool === "run_steps" && args.observe && typeof args.observe === "object"
+              ? (args.observe as Record<string, unknown>)
+              : args),
+          }
+        : undefined;
 
     const bot = this.store.getBot(botId);
     const botName = bot?.name;
@@ -3709,7 +3774,8 @@ export class HubDO extends DurableObject<Env> {
       deadlineAt: deadlineAt ?? undefined,
       screenReadonly: screenInflight ? screenReadonly : undefined,
       runId: effectiveRunId ?? undefined,
-      createdDir: createdDir ?? undefined,
+      createdDirs: createdDirs.length > 0 ? createdDirs : undefined,
+      lookArgs,
       resolve: resolveCall,
     };
     this.pendingCalls.set(callId, pending);
@@ -4492,30 +4558,79 @@ export class HubDO extends DurableObject<Env> {
         }
         // The bot may have restarted or stopped waiting before this arrived.
         this.completeScreenInflight(frame.id, readonlyOk);
-        // Save minimal look data (matched button/menu rows only) and run-created
-        // directories while the run is active.
-        if (pendingForResult?.runId && frame.status === "ok" && !mcpHasError) {
-          if (isLookTool(row.tool_name) && mcpObj?.result !== undefined) {
-            const parsedLook = parseScreenLook(row.tool_name, mcpObj.result);
+        // Save minimal look data (matched button/menu rows only, merging diffs)
+        // and mkdir directories (only exit_code: 0!) while the run is still active.
+        if (
+          pendingForResult?.runId &&
+          !this.store.isStepRunEnded(pendingForResult.runId) &&
+          frame.status === "ok" &&
+          !mcpHasError
+        ) {
+          const observePayload =
+            row.tool_name === "run_steps" ? extractObserveResult(mcpObj?.result) : null;
+          if ((isLookTool(row.tool_name) && mcpObj?.result !== undefined) || observePayload) {
+            const incoming = parseScreenLook(
+              observePayload ? "get_window_state" : row.tool_name,
+              observePayload ?? mcpObj!.result,
+              pendingForResult.lookArgs ?? {},
+            );
+            const prevStored = this.store.getScreenLook(boundMachineId, pendingForResult.runId, {
+              windowId: incoming.windowId,
+            });
+            let prevLook: ParsedScreenLook | null = null;
+            if (prevStored) {
+              let matched: MatchedScreenElement[] = [];
+              try {
+                const parsed = JSON.parse(prevStored.matchedJson) as unknown;
+                if (Array.isArray(parsed)) matched = parsed as MatchedScreenElement[];
+              } catch {
+                matched = [];
+              }
+              prevLook = {
+                snapshotId: prevStored.snapshotId,
+                windowId: prevStored.windowId,
+                pid: prevStored.pid,
+                appName: prevStored.appName,
+                windowTitle: prevStored.windowTitle,
+                sourceTool: prevStored.sourceTool,
+                matched,
+                truncated: prevStored.truncated,
+              };
+            }
+            const merged = mergeScreenLook(prevLook, incoming);
             this.store.saveScreenLook({
               machineId: boundMachineId,
               runId: pendingForResult.runId,
-              snapshotId: parsedLook.snapshotId,
-              windowId: parsedLook.windowId,
-              pid: parsedLook.pid,
-              appName: parsedLook.appName,
-              windowTitle: parsedLook.windowTitle,
-              sourceTool: parsedLook.sourceTool,
-              matchedJson: JSON.stringify(parsedLook.matched),
-              truncated: parsedLook.truncated,
+              snapshotId: merged.snapshotId,
+              windowId: merged.windowId,
+              pid: merged.pid,
+              appName: merged.appName,
+              windowTitle: merged.windowTitle,
+              sourceTool: merged.sourceTool,
+              matchedJson: JSON.stringify(merged.matched),
+              truncated: merged.truncated,
             });
           }
-          if (pendingForResult.createdDir) {
-            this.store.recordRunCreatedDir(
-              pendingForResult.runId,
-              boundMachineId,
-              pendingForResult.createdDir,
-            );
+          if (pendingForResult.createdDirs && pendingForResult.createdDirs.length > 0) {
+            const structuredExit =
+              mcpObj?.result && typeof mcpObj.result === "object"
+                ? (mcpObj.result as Record<string, unknown>).exit_code
+                : undefined;
+            const contentTexts =
+              mcpObj?.result &&
+              typeof mcpObj.result === "object" &&
+              Array.isArray((mcpObj.result as Record<string, unknown>).content)
+                ? ((mcpObj.result as Record<string, unknown>).content as Array<Record<string, unknown>>)
+                    .filter((b) => b && b.type === "text" && typeof b.text === "string")
+                    .map((b) => String(b.text))
+                    .join("\n")
+                : "";
+            const exitOk = structuredExit === 0 || /^exit_code:\s*0\b/m.test(contentTexts);
+            if (exitOk) {
+              for (const dir of pendingForResult.createdDirs) {
+                this.store.recordRunCreatedDir(pendingForResult.runId, boundMachineId, dir);
+              }
+            }
           }
         }
         settle();

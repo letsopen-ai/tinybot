@@ -11,7 +11,7 @@ import type {
   ApiUnknownReason,
   ResultFrame,
 } from "@tinybots/protocol";
-import { filterMemoryText, isStepKind } from "@tinybots/protocol";
+import { filterMemoryText, isStepKind, parseStepApprovalArguments } from "@tinybots/protocol";
 import type { SqlDatabase } from "../hub/schema";
 import type { HubStore } from "../hub/store";
 import { newId } from "../hub/store";
@@ -397,8 +397,11 @@ export class DeckStore {
         if (row.kind === "step" && row.arguments_json) {
           try {
             const parsed = JSON.parse(row.arguments_json) as Record<string, unknown>;
-            if (typeof parsed.machineName === "string") machineName = parsed.machineName;
-            if (typeof parsed.question === "string") question = parsed.question;
+            const parsedStep = parseStepApprovalArguments(parsed);
+            if (parsedStep) {
+              machineName = parsedStep.machineName;
+              question = parsedStep.question;
+            }
           } catch {
             // Keep Inbox resilient if legacy JSON is malformed.
           }

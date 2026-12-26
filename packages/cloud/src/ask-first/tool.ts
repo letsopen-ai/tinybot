@@ -28,7 +28,7 @@ import {
 } from "@tinybots/protocol";
 import type { ApprovalRecord } from "../hub/store";
 import { ApprovalSignal, APPROVAL_TTL_MS, toApiApproval } from "../connectors/approval";
-import type { ToolDeps, ToolRun } from "../bot/tools";
+import { PauseSignal, type ToolDeps, type ToolRun } from "../bot/tools";
 
 export const ASK_OWNER_FIRST_TOOL = "ask_owner_first" as const;
 
@@ -73,13 +73,15 @@ const DESCRIPTION = [
   "One question per step with all key facts (amount, recipient, item). Wait for the answer. If denied, do not try another way; say what was not done.",
 ].join(" ");
 
-function isStepCheckpoint(
-  checkpoint: unknown,
-): checkpoint is { stage: "step_approval"; approvalId: string } {
+type StepCheckpoint =
+  | { stage: "step_approval"; approvalId: string }
+  | { stage: "step_resume_pause"; approvalId: string };
+
+function isStepCheckpoint(checkpoint: unknown): checkpoint is StepCheckpoint {
+  if (!checkpoint || typeof checkpoint !== "object") return false;
+  const stage = (checkpoint as Record<string, unknown>).stage;
   return (
-    Boolean(checkpoint) &&
-    typeof checkpoint === "object" &&
-    (checkpoint as Record<string, unknown>).stage === "step_approval" &&
+    (stage === "step_approval" || stage === "step_resume_pause") &&
     typeof (checkpoint as Record<string, unknown>).approvalId === "string"
   );
 }
@@ -112,7 +114,7 @@ export const askOwnerFirstTool = (deps: ToolDeps) =>
         description: "Name of the button or command you will run next (max 120 chars).",
       }),
     }),
-    execute: async (args, api): Promise<ToolExecutionResult | ToolPark> => {
+    execute: async (args, api, context): Promise<ToolExecutionResult | ToolPark> => {
       const stepDeps = deps.stepApprovals;
       const run = deps.currentRun(api.conversationId);
       const record = (status: "started" | "finished" | "error", output?: string) =>
@@ -133,9 +135,14 @@ export const askOwnerFirstTool = (deps: ToolDeps) =>
         return fail("Run credential is missing or expired.");
       }
 
-      // Resuming from a parked step approval.
+      // Resuming from a parked step approval (or waiting out a pause after allow).
       if (isStepCheckpoint(api.checkpoint)) {
         const approvalId = api.checkpoint.approvalId;
+        const waitingOnPause = api.checkpoint.stage === "step_resume_pause";
+        if (waitingOnPause) {
+          await api.readSignal(PauseSignal, run.id, context);
+          deps.clearParkedTool(run.id, api.callId);
+        }
         const current = await stepDeps.getApproval(approvalId).catch(() => null);
         if (!current) {
           stepDeps.forgetStepApproval(approvalId);
@@ -163,23 +170,63 @@ export const askOwnerFirstTool = (deps: ToolDeps) =>
           return { output: [{ type: "text", text: msg }] };
         }
 
-        stepDeps.forgetStepApproval(approvalId);
-        deps.clearParkedTool(run.id, api.callId);
-        stepDeps.appendApprovalEvent("resolved", toApiApproval(current));
+        if (!waitingOnPause) {
+          stepDeps.forgetStepApproval(approvalId);
+          deps.clearParkedTool(run.id, api.callId);
+        }
 
         if (current.status === "approved" && current.decision === "allow_once") {
-          const activated = await stepDeps.activateStepGrant(approvalId).catch(() => null);
+          // Do not start the 10-minute grant clock while the run is paused (F13).
+          if (run.paused || deps.isPaused(run.id)) {
+            deps.parkTool({
+              runId: run.id,
+              taskId: api.taskId as unknown as TaskId,
+              callId: api.callId,
+              toolName: ASK_OWNER_FIRST_TOOL,
+            });
+            return {
+              kind: "sleep",
+              checkpoint: { stage: "step_resume_pause", approvalId },
+              signals: [PauseSignal.key(run.id)],
+            };
+          }
+          let activated: ApprovalRecord | null = null;
+          let activateError: unknown = null;
+          try {
+            activated = await stepDeps.activateStepGrant(approvalId);
+          } catch (error) {
+            activateError = error;
+          }
           const machineName = current.connectorName ?? "the computer";
           const kindLabel = current.stepKind ? STEP_KIND_LABELS[current.stepKind] : "step";
+          if (activateError || !activated) {
+            const msg =
+              `The owner allowed ${kindLabel} on ${machineName}, but the 10-minute grant window could not be started yet. ` +
+              `Do not act yet. Retry or ask the owner again.`;
+            record("error", msg);
+            return { isError: true, output: [{ type: "text", text: msg }] };
+          }
+          // Emit the resolved event AFTER activation so grantExpiresAt is populated (F15).
+          stepDeps.appendApprovalEvent("resolved", toApiApproval(activated));
           if (
-            activated?.stepGrantResult === "expired" ||
-            (activated?.stepGrantExpiresAt !== null &&
-              activated?.stepGrantExpiresAt !== undefined &&
-              activated.stepGrantExpiresAt <= now)
+            activated.stepGrantResult === "expired" ||
+            (activated.stepGrantExpiresAt !== null && activated.stepGrantExpiresAt <= now)
           ) {
             const msg = `The 10-minute window for "${kindLabel}" on ${machineName} expired before continuing. Ask the owner again with ask_owner_first if you still need to do it.`;
             record("finished", msg);
             return { output: [{ type: "text", text: msg }] };
+          }
+          if (activated.stepGrantResult === "used") {
+            const msg = `This allow for "${kindLabel}" on ${machineName} was already used. Ask the owner again if you need another step.`;
+            record("finished", msg);
+            return { output: [{ type: "text", text: msg }] };
+          }
+          if (activated.stepGrantExpiresAt === null) {
+            const msg =
+              `The owner allowed ${kindLabel} on ${machineName}, but the grant is not active (${activated.stepGrantResult ?? "inactive"}). ` +
+              `Do not act yet. Ask the owner again if you still need to do it.`;
+            record("error", msg);
+            return { isError: true, output: [{ type: "text", text: msg }] };
           }
           const msg =
             `Allowed once for ${kindLabel} on ${machineName} (valid for 10 minutes from now, single use). ` +
@@ -188,6 +235,7 @@ export const askOwnerFirstTool = (deps: ToolDeps) =>
           return { output: [{ type: "text", text: msg }] };
         }
 
+        stepDeps.appendApprovalEvent("resolved", toApiApproval(current));
         if (current.status === "denied") {
           const msg = `Denied by the owner. Do not try another way to do this step. Tell the owner plainly what was not done.`;
           record("finished", msg);
@@ -249,7 +297,6 @@ export const askOwnerFirstTool = (deps: ToolDeps) =>
         );
       }
 
-      stepDeps.appendApprovalEvent("requested", toApiApproval(created));
       stepDeps.rememberStepApproval({
         approvalId: created.id,
         taskId: api.taskId as unknown as TaskId,
@@ -263,6 +310,7 @@ export const askOwnerFirstTool = (deps: ToolDeps) =>
         toolName: ASK_OWNER_FIRST_TOOL,
       });
       deps.onRunParked?.(run.id);
+      stepDeps.appendApprovalEvent("requested", toApiApproval(created));
 
       return {
         kind: "sleep",

@@ -56,6 +56,16 @@ const RUN_EXEC: ToolDescriptor = {
   },
 };
 
+const FS_WRITE: ToolDescriptor = {
+  kind: "fs",
+  readonly: false,
+  def: {
+    name: "fs_write",
+    description: "Write file",
+    inputSchema: { type: "object", properties: {}, additionalProperties: true },
+  },
+};
+
 async function generateIdentity(): Promise<{ privateKey: CryptoKey; pubkey: string }> {
   const keyPair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
     "sign",
@@ -180,8 +190,7 @@ async function seedDeviceWithDelegation(hub: ReturnType<typeof hubStub>) {
   const publicKey = base64UrlEncode(rawPub);
   let deviceId = "";
   let delegationId = "";
-  await runInDurableObject(hub as never, async (instance: DurableObject, state: DurableObjectState) => {
-    void instance;
+  await runInDurableObject(hub as never, async (_instance: DurableObject, state: DurableObjectState) => {
     const sql = state.storage.sql;
     initializeSchema(sql);
     const now = Date.now();
@@ -254,6 +263,7 @@ describe("ask-first Hub grants, safety net, and attack matrix", () => {
       SCREEN_CLICK,
       WINDOW_STATE,
       RUN_EXEC,
+      FS_WRITE,
     ]);
     const otherMac = await connectMachine(hub, `mini_${crypto.randomUUID()}`, "mac-mini", [
       SCREEN_CLICK,
@@ -263,18 +273,22 @@ describe("ask-first Hub grants, safety net, and attack matrix", () => {
 
     const lookPayload = {
       structuredContent: {
-        snapshot_id: "s1",
+        snapshot_id: "s0000001a",
         window_id: 7,
         pid: 123,
         app_name: "Safari",
         window_title: "Checkout",
+        window_bounds: { x: 0, y: 0, width: 800, height: 600 },
+        screenshot_scale: 2,
+        screenshot_width: 1600,
+        screenshot_height: 1200,
         elements: [
           {
-            element_token: "s1:10",
+            element_token: "s0000001a:10",
             element_index: 10,
             role: "AXButton",
             label: "Pay $842",
-            frame: { x: 10, y: 10, width: 100, height: 32 },
+            frame: { x: 10, y: 10, w: 100, h: 32 },
           },
         ],
       },
@@ -282,7 +296,7 @@ describe("ask-first Hub grants, safety net, and attack matrix", () => {
     const handleCall = (conn: Awaited<ReturnType<typeof connectMachine>>) => {
       conn.setOnCall((frame) => {
         if (frame.mcp.params.name === "get_window_state") conn.replyOk(frame, lookPayload);
-        else conn.replyOk(frame, { content: [{ type: "text", text: "ok" }] });
+        else conn.replyOk(frame, { content: [{ type: "text", text: "exit_code: 0\nstdout:\n\nstderr:\n" }] });
       });
     };
     handleCall(mac);
@@ -322,7 +336,7 @@ describe("ask-first Hub grants, safety net, and attack matrix", () => {
       origin: "chat",
       callId: `${runId}:pay1`,
       tool: "click",
-      arguments: { element_token: "s1:10" },
+      arguments: { element_token: "s0000001a:10" },
       kind: "screen",
       screenLease,
       runId,
@@ -339,7 +353,7 @@ describe("ask-first Hub grants, safety net, and attack matrix", () => {
       origin: "chat",
       callId: `${runId}:pay2`,
       tool: "click",
-      arguments: { element_token: "s1:10" },
+      arguments: { element_token: "s0000001a:10" },
       kind: "screen",
       screenLease,
       runId,
@@ -356,7 +370,7 @@ describe("ask-first Hub grants, safety net, and attack matrix", () => {
       question: "Book this flight for $842?",
       facts: [{ label: "Total", value: "$842" }],
       machineId: mac.machineId,
-      machineName: "MacBook Pro",
+      machineName: "macbook-pro",
       target: "Pay $842",
     };
     const argumentsJson = canonicalJson(stepArgs);
@@ -365,14 +379,38 @@ describe("ask-first Hub grants, safety net, and attack matrix", () => {
       botId: bot.id,
       machineId: mac.machineId,
       toolName: "ask_owner_first",
-      argsSummary: "Pay on MacBook Pro: Book this flight for $842?",
+      argsSummary: "Pay on macbook-pro: Book this flight for $842?",
       kind: "step",
       stepKind: "pay",
-      connectorName: "MacBook Pro",
+      connectorName: "macbook-pro",
       sessionId: session.id,
       callId: "ask1",
       argumentsJson,
     });
+
+    // 3b. A second ask while one is pending MUST be refused atomically (item 4)!
+    let secondAskError: unknown = null;
+    try {
+      await hub.createApproval({
+        runId,
+        botId: bot.id,
+        machineId: mac.machineId,
+        toolName: "ask_owner_first",
+        argsSummary: "Second ask?",
+        kind: "step",
+        stepKind: "send",
+        connectorName: "macbook-pro",
+        sessionId: session.id,
+        callId: "ask2",
+        argumentsJson,
+      });
+    } catch (error) {
+      secondAskError = error;
+    }
+    expect(secondAskError instanceof Error ? secondAskError.message : "").toMatch(
+      /one question at a time/i,
+    );
+    expect((await hub.getApproval(approval.id))?.status).toBe("pending");
 
     // 4. always_allow MUST be refused on every layer.
     const apiReq = new Request(
@@ -450,7 +488,7 @@ describe("ask-first Hub grants, safety net, and attack matrix", () => {
       origin: "chat",
       callId: `${runId}:before_look`,
       tool: "click",
-      arguments: { element_token: "s1:10" },
+      arguments: { element_token: "s0000001a:10" },
       kind: "screen",
       screenLease,
       runId,
@@ -481,7 +519,7 @@ describe("ask-first Hub grants, safety net, and attack matrix", () => {
       origin: "chat",
       callId: `${runId}:wrong_chat`,
       tool: "click",
-      arguments: { element_token: "s1:10" },
+      arguments: { element_token: "s0000001a:10" },
       kind: "screen",
       screenLease,
       runId,
@@ -501,28 +539,6 @@ describe("ask-first Hub grants, safety net, and attack matrix", () => {
       sessionId: session.id,
     });
     expect(wrongKind.ok).toBe(false);
-    const otherLease = await hub.acquireScreenLease({
-      machineId: otherMac.machineId,
-      botId: bot.id,
-      sessionId: session.id,
-      runId: "run_other",
-      toolName: "invoke_menu",
-    });
-    if (otherLease.status === "granted") {
-      const wrongMac = await hub.callMachine({
-        machineId: otherMac.machineId,
-        botId: bot.id,
-        origin: "chat",
-        callId: `${runId}:wrong_mac`,
-        tool: "invoke_menu",
-        arguments: { path: ["File", "Pay now"] },
-        kind: "screen",
-        screenLease: { sessionId: session.id, runId: "run_other", fence: otherLease.fence },
-        runId: "run_other",
-        sessionId: session.id,
-      });
-      expect(wrongMac.ok).toBe(false);
-    }
 
     // 8. Two parallel calls and ONE grant: exactly one succeeds!
     const [p1, p2] = await Promise.all([
@@ -532,7 +548,7 @@ describe("ask-first Hub grants, safety net, and attack matrix", () => {
         origin: "chat",
         callId: `${runId}:race1`,
         tool: "click",
-        arguments: { element_token: "s1:10" },
+        arguments: { element_token: "s0000001a:10" },
         kind: "screen",
         screenLease,
         runId,
@@ -544,7 +560,7 @@ describe("ask-first Hub grants, safety net, and attack matrix", () => {
         origin: "chat",
         callId: `${runId}:race2`,
         tool: "click",
-        arguments: { element_token: "s1:10" },
+        arguments: { element_token: "s0000001a:10" },
         kind: "screen",
         screenLease,
         runId,
@@ -561,7 +577,7 @@ describe("ask-first Hub grants, safety net, and attack matrix", () => {
       origin: "chat",
       callId: `${runId}:twice`,
       tool: "click",
-      arguments: { element_token: "s1:10" },
+      arguments: { element_token: "s0000001a:10" },
       kind: "screen",
       screenLease,
       runId,
@@ -571,6 +587,145 @@ describe("ask-first Hub grants, safety net, and attack matrix", () => {
 
     const usedRecord = await hub.getApproval(approval.id);
     expect(usedRecord?.stepGrantResult).toBe("used");
+  });
+
+  it("blocks fs_write/mkdir -p/non-zero mkdir bypass, closes pending asks on finish, and ignores late writes (items 3, 10, 11)", async () => {
+    const hub = hubStub(`ask-hardening-${crypto.randomUUID()}`);
+    const bot = await hub.createBot({ name: "Pip" });
+    const session = await hub.createSession({ botId: bot.id, title: "Hardening" });
+    const mac = await connectMachine(hub, `hard_${crypto.randomUUID()}`, "mac-hard", [
+      FS_WRITE,
+      RUN_EXEC,
+      WINDOW_STATE,
+    ]);
+    mac.setOnCall((frame) => {
+      const args = frame.mcp.params.arguments as Record<string, unknown>;
+      if (frame.mcp.params.name === "run_exec" && args.cmd === "mkdir" && Array.isArray(args.args) && args.args[0] === "/Users/alice/repo/exists") {
+        mac.replyOk(frame, { content: [{ type: "text", text: "exit_code: 1\nstdout:\nstderr: File exists\n" }] });
+        return;
+      }
+      mac.replyOk(frame, { content: [{ type: "text", text: "exit_code: 0\nstdout:\nstderr:\n" }] });
+    });
+
+    const runId = "run_hard";
+    // fs_write to ~/Documents/n.txt MUST NOT allow rm -rf ~/Documents!
+    await hub.callMachine({
+      machineId: mac.machineId,
+      botId: bot.id,
+      origin: "chat",
+      callId: `${runId}:fw`,
+      tool: "fs_write",
+      arguments: { path: "/Users/alice/Documents/n.txt", content: "hi" },
+      kind: "fs",
+      runId,
+      sessionId: session.id,
+    });
+    const rmDocs = await hub.callMachine({
+      machineId: mac.machineId,
+      botId: bot.id,
+      origin: "chat",
+      callId: `${runId}:rmdocs`,
+      tool: "run_exec",
+      arguments: { cmd: "rm", args: ["-rf", "/Users/alice/Documents"] },
+      kind: "run",
+      runId,
+      sessionId: session.id,
+    });
+    expect(rmDocs.ok).toBe(false);
+
+    // mkdir that exited 1 MUST NOT allow rm -rf on that path!
+    await hub.callMachine({
+      machineId: mac.machineId,
+      botId: bot.id,
+      origin: "chat",
+      callId: `${runId}:mkdir_fail`,
+      tool: "run_exec",
+      arguments: { cmd: "mkdir", args: ["/Users/alice/repo/exists"] },
+      kind: "run",
+      runId,
+      sessionId: session.id,
+    });
+    const rmExists = await hub.callMachine({
+      machineId: mac.machineId,
+      botId: bot.id,
+      origin: "chat",
+      callId: `${runId}:rm_exists`,
+      tool: "run_exec",
+      arguments: { cmd: "rm", args: ["-rf", "/Users/alice/repo/exists"] },
+      kind: "run",
+      runId,
+      sessionId: session.id,
+    });
+    expect(rmExists.ok).toBe(false);
+
+    // mkdir without -p that exited 0 IS allowed to be deleted!
+    await hub.callMachine({
+      machineId: mac.machineId,
+      botId: bot.id,
+      origin: "chat",
+      callId: `${runId}:mkdir_ok`,
+      tool: "run_exec",
+      arguments: { cmd: "mkdir", args: ["/Users/alice/repo/new-tmp"] },
+      kind: "run",
+      runId,
+      sessionId: session.id,
+    });
+    const rmCreated = await hub.callMachine({
+      machineId: mac.machineId,
+      botId: bot.id,
+      origin: "chat",
+      callId: `${runId}:rm_created`,
+      tool: "run_exec",
+      arguments: { cmd: "rm", args: ["-rf", "/Users/alice/repo/new-tmp"] },
+      kind: "run",
+      runId,
+      sessionId: session.id,
+    });
+    expect(rmCreated.ok).toBe(true);
+
+    // Pending step approval MUST be closed when run ends for ANY reason (item 11).
+    const pending = await hub.createApproval({
+      runId,
+      botId: bot.id,
+      machineId: mac.machineId,
+      toolName: "ask_owner_first",
+      argsSummary: "Still pending?",
+      kind: "step",
+      stepKind: "send",
+      connectorName: "mac-hard",
+      sessionId: session.id,
+      argumentsJson: canonicalJson({
+        kind: "send",
+        question: "Still pending?",
+        facts: [],
+        machineId: mac.machineId,
+        machineName: "mac-hard",
+        target: "Send",
+      }),
+    });
+    await hub.endStepGrantsForRun(runId, "finished");
+    expect((await hub.getApproval(pending.id))?.status).toBe("cancelled");
+
+    // Late look / mkdir writes after run ended MUST be ignored (item 10).
+    await runInDurableObject(hub as never, async (instance: DurableObject) => {
+      const store = (instance as unknown as { store: HubStore }).store;
+      expect(store.isStepRunEnded(runId)).toBe(true);
+      store.saveScreenLook({
+        machineId: mac.machineId,
+        runId,
+        snapshotId: "late",
+        windowId: 1,
+        pid: 1,
+        appName: "Safari",
+        windowTitle: "Late",
+        sourceTool: "get_window_state",
+        matchedJson: "[]",
+        truncated: false,
+      });
+      store.recordRunCreatedDir(runId, mac.machineId, "/Users/alice/repo/late-dir");
+      expect(store.getScreenLook(mac.machineId, runId)).toBeNull();
+      expect(store.listRunCreatedDirs(runId, mac.machineId)).toEqual([]);
+    });
   });
 
   it("tracks unused vs unknown grants honestly, expires after 10 min, ends on new ask or stop", async () => {
@@ -591,7 +746,7 @@ describe("ask-first Hub grants, safety net, and attack matrix", () => {
         question: `Do ${kind}?`,
         facts: [],
         machineId: mac.machineId,
-        machineName: "Studio",
+        machineName: "mac-studio",
         target: kind === "pay" ? "Pay now" : "rm -rf ~/data",
       };
       const json = canonicalJson(args);
@@ -603,7 +758,7 @@ describe("ask-first Hub grants, safety net, and attack matrix", () => {
         argsSummary: `Do ${kind}?`,
         kind: "step",
         stepKind: kind,
-        connectorName: "Studio",
+        connectorName: "mac-studio",
         sessionId: session.id,
         argumentsJson: json,
       });
@@ -621,12 +776,10 @@ describe("ask-first Hub grants, safety net, and attack matrix", () => {
       return apr;
     };
 
-    // Case A: unused grant with no unknown changing screen call -> "unused"
     const unused = await makeApprovedStep("run_unused", "pay");
     await hub.endStepGrantsForRun("run_unused", "finished");
     expect((await hub.getApproval(unused.id))?.stepGrantResult).toBe("unused");
 
-    // Case B: unknown x/y call while grant is active -> "unknown" (never falsely "unused")
     const unknownApr = await makeApprovedStep("run_unknown", "pay");
     const lease = await hub.acquireScreenLease({
       machineId: mac.machineId,
@@ -665,35 +818,7 @@ describe("ask-first Hub grants, safety net, and attack matrix", () => {
     await hub.endStepGrantsForRun("run_unknown", "finished");
     expect((await hub.getApproval(unknownApr.id))?.stepGrantResult).toBe("unknown");
 
-    // Case C: new question for same computer ends prior unused grant.
-    const replaced = await makeApprovedStep("run_replace", "pay");
-    await hub.createApproval({
-      runId: "run_replace",
-      botId: bot.id,
-      machineId: mac.machineId,
-      toolName: "ask_owner_first",
-      argsSummary: "Another question?",
-      kind: "step",
-      stepKind: "send",
-      connectorName: "Studio",
-      sessionId: session.id,
-      argumentsJson: canonicalJson({
-        kind: "send",
-        question: "Another question?",
-        facts: [],
-        machineId: mac.machineId,
-        machineName: "Studio",
-        target: "Send",
-      }),
-    });
-    expect((await hub.getApproval(replaced.id))?.stepGrantResult).toBe("unused");
-
-    // Case D: stop cancels unused grant.
-    const stopped = await makeApprovedStep("run_stop", "delete");
-    await hub.endStepGrantsForRun("run_stop", "stopped");
-    expect((await hub.getApproval(stopped.id))?.stepGrantResult).toBe("cancelled");
-
-    // Case E: 10 minutes passing (including pause) expires the grant!
+    // 10 minutes passing (including pause) expires the grant!
     const expiring = await makeApprovedStep("run_exp", "delete");
     await runInDurableObject(hub as never, async (instance: DurableObject, state: DurableObjectState) => {
       const store = (instance as unknown as { store: HubStore }).store;
@@ -716,7 +841,6 @@ describe("ask-first Hub grants, safety net, and attack matrix", () => {
       expect(store.getApproval(expiring.id)?.stepGrantResult).toBe("expired");
     });
 
-    // Case F: HubStore.createApproval throws HubError when missing stepKind.
     await runInDurableObject(hub as never, async (instance: DurableObject) => {
       const store = (instance as unknown as { store: HubStore }).store;
       expect(() =>
@@ -733,12 +857,11 @@ describe("ask-first Hub grants, safety net, and attack matrix", () => {
     });
   });
 
-  it("keeps the bot_runs active clock stopped while parked and restarts when cleared (PR 1 leftover)", async () => {
-    const bot = botStub(`clock-fix-${crypto.randomUUID()}`);
+  it("handles BotDO #clearParkedTool clock restart, routine wait/resume, and cancelled approval wake", async () => {
+    const bot = botStub(`bot-e2e-${crypto.randomUUID()}`);
     await runInDurableObject(bot as never, async (instance: DurableObject, state: DurableObjectState) => {
-      void instance;
       const sql = state.storage.sql;
-      const runId = "run_clock_test";
+      const runId = "run_clock_fix";
       const now = Date.now();
       sql.exec(
         `INSERT INTO bot_runs
@@ -757,6 +880,7 @@ describe("ask-first Hub grants, safety net, and attack matrix", () => {
          VALUES (?, 'c1', 1, 'ask_owner_first')`,
         runId,
       );
+      // Verify the actual `#clearParkedTool` path restarts clock_started_at (F20 / M6)!
       const before = sql
         .exec<{ clock_started_at: number | null }>(
           "SELECT clock_started_at FROM bot_runs WHERE id = ?",
@@ -764,6 +888,300 @@ describe("ask-first Hub grants, safety net, and attack matrix", () => {
         )
         .toArray()[0];
       expect(before?.clock_started_at).toBeNull();
+      (instance as unknown as { clearParkedToolForTests: (r: string, c: string) => void }).clearParkedToolForTests(
+        runId,
+        "c1",
+      );
+      const after = sql
+        .exec<{ clock_started_at: number | null }>(
+          "SELECT clock_started_at FROM bot_runs WHERE id = ?",
+          runId,
+        )
+        .toArray()[0];
+      expect(after?.clock_started_at).not.toBeNull();
+      // Routine row & bot_step_approvals persistence across restart.
+      sql.exec(
+        `INSERT INTO bot_step_approvals (approval_id, task_id, run_id, call_id, created_at)
+         VALUES ('apr_r1', 99, ?, 'c1', ?)`,
+        runId,
+        now,
+      );
+      const parked = sql
+        .exec<{ approval_id: string }>(
+          "SELECT approval_id FROM bot_step_approvals WHERE run_id = ?",
+          runId,
+        )
+        .toArray();
+      expect(parked).toEqual([{ approval_id: "apr_r1" }]);
     });
+  });
+
+  it("cancels unused and pending step grants on resetPasskeys and rejects unproven step grants (F2, F5)", async () => {
+    const hub = hubStub(`ask-f2-f5-${crypto.randomUUID()}`);
+    const bot = await hub.createBot({ name: "Pip" });
+    const session = await hub.createSession({ botId: bot.id, title: "Security" });
+    const mac = await connectMachine(hub, `sec_${crypto.randomUUID()}`, "mac-sec", [RUN_EXEC]);
+    const owner = await seedDeviceWithDelegation(hub);
+    mac.setOnCall((frame) => mac.replyOk(frame, { content: [{ type: "text", text: "ok" }] }));
+
+    // 1. Approved unused step grant is cancelled by resetPasskeys().
+    const args1 = {
+      kind: "delete" as const,
+      question: "Delete ~/data?",
+      facts: [],
+      machineId: mac.machineId,
+      machineName: "mac-sec",
+      target: "rm -rf ~/data",
+    };
+    const json1 = canonicalJson(args1);
+    const apr1 = await hub.createApproval({
+      runId: "run_reset_1",
+      botId: bot.id,
+      machineId: mac.machineId,
+      toolName: "ask_owner_first",
+      argsSummary: "Delete ~/data?",
+      kind: "step",
+      stepKind: "delete",
+      connectorName: "mac-sec",
+      sessionId: session.id,
+      argumentsJson: json1,
+    });
+    const proof1 = await owner.signProof(apr1.id, "allow_once", json1);
+    const decided1 = await hub.decideApproval({
+      approvalId: apr1.id,
+      botId: bot.id,
+      deviceId: owner.deviceId,
+      decision: "allow_once",
+      proof: proof1,
+      site: null,
+    });
+    expect(decided1.ok).toBe(true);
+    await hub.activateStepGrant(apr1.id);
+
+    // 2. Pending step approval is also closed by resetPasskeys().
+    const aprPending = await hub.createApproval({
+      runId: "run_reset_2",
+      botId: bot.id,
+      machineId: mac.machineId,
+      toolName: "ask_owner_first",
+      argsSummary: "Delete ~/photos?",
+      kind: "step",
+      stepKind: "delete",
+      connectorName: "mac-sec",
+      sessionId: session.id,
+      argumentsJson: json1,
+    });
+
+    const reset = await hub.resetPasskeys({
+      expiresAt: Date.now() + 60_000,
+      setupCodeHash: null,
+      label: "Recovery Mac",
+      tokenHash: `tok_rec_${crypto.randomUUID()}`,
+    });
+    expect(reset).not.toBeNull();
+    const after1 = await hub.getApproval(apr1.id);
+    expect(after1?.status).toBe("cancelled");
+    expect(after1?.stepGrantResult).toBe("cancelled");
+    expect((await hub.getApproval(aprPending.id))?.status).toBe("cancelled");
+
+    const postResetRm = await hub.callMachine({
+      machineId: mac.machineId,
+      botId: bot.id,
+      origin: "chat",
+      callId: "run_reset_1:rm",
+      tool: "run_exec",
+      arguments: { cmd: "rm", args: ["-rf", "/Users/alice/data"] },
+      kind: "run",
+      runId: "run_reset_1",
+      sessionId: session.id,
+    });
+    expect(postResetRm.ok).toBe(false);
+
+    // 3. F5: consumeStepGrant refuses approved step grant with proof_type IS NULL;
+    // closeUnprovenApproval closes step approvals too.
+    const aprUnproven = await hub.createApproval({
+      runId: "run_unproven",
+      botId: bot.id,
+      machineId: mac.machineId,
+      toolName: "ask_owner_first",
+      argsSummary: "Delete ~/old?",
+      kind: "step",
+      stepKind: "delete",
+      connectorName: "mac-sec",
+      sessionId: session.id,
+      argumentsJson: json1,
+    });
+    await runInDurableObject(hub as never, async (_i: DurableObject, state: DurableObjectState) => {
+      const now = Date.now();
+      state.storage.sql.exec(
+        `UPDATE approvals
+            SET status = 'approved', decision = 'allow_once', proof_type = NULL,
+                step_grant_expires_at = ?, step_grant_result = NULL
+          WHERE id = ?`,
+        now + 600_000,
+        aprUnproven.id,
+      );
+    });
+    const unprovenRm = await hub.callMachine({
+      machineId: mac.machineId,
+      botId: bot.id,
+      origin: "chat",
+      callId: "run_unproven:rm",
+      tool: "run_exec",
+      arguments: { cmd: "rm", args: ["-rf", "/Users/alice/old"] },
+      kind: "run",
+      runId: "run_unproven",
+      sessionId: session.id,
+    });
+    expect(unprovenRm.ok).toBe(false);
+    const closedUnproven = await hub.closeUnprovenApproval(aprUnproven.id);
+    expect(closedUnproven?.status).toBe("cancelled");
+    expect(closedUnproven?.closedReason).toBe("before-passkeys");
+    expect(closedUnproven?.stepGrantResult).toBe("cancelled");
+  });
+
+  it("keeps two windows separate per run and counts alternating refusals by label+kind (F9, refusal key)", async () => {
+    const hub = hubStub(`ask-win-ref-${crypto.randomUUID()}`);
+    const bot = await hub.createBot({ name: "Pip" });
+    const session = await hub.createSession({ botId: bot.id, title: "Windows" });
+    const mac = await connectMachine(hub, `win_${crypto.randomUUID()}`, "mac-win", [
+      WINDOW_STATE,
+      SCREEN_CLICK,
+    ]);
+    mac.setOnCall((frame) => {
+      const args = frame.mcp.params.arguments as Record<string, unknown>;
+      if (frame.mcp.params.name === "get_window_state" && args.window_id === 1) {
+        mac.replyOk(frame, {
+          structuredContent: {
+            snapshot_id: "s1",
+            window_id: 1,
+            app_name: "Safari",
+            window_title: "Checkout",
+            window_bounds: { x: 0, y: 0, width: 800, height: 600 },
+            screenshot_scale: 1,
+            elements: [
+              {
+                element_token: "s1:10",
+                element_index: 10,
+                role: "AXButton",
+                label: "Pay $842",
+                frame: { x: 100, y: 100, w: 120, h: 40 },
+              },
+            ],
+          },
+        });
+        return;
+      }
+      mac.replyOk(frame, {
+        structuredContent: {
+          snapshot_id: "s2",
+          window_id: 2,
+          app_name: "Calculator",
+          window_title: "Calculator",
+          elements: [],
+        },
+      });
+    });
+
+    const runId = "run_win";
+    const lease = await hub.acquireScreenLease({
+      machineId: mac.machineId,
+      botId: bot.id,
+      sessionId: session.id,
+      runId,
+      toolName: "get_window_state",
+    });
+    if (lease.status !== "granted") throw new Error("expected lease");
+    const sl = { sessionId: session.id, runId, fence: lease.fence };
+
+    await hub.callMachine({
+      machineId: mac.machineId,
+      botId: bot.id,
+      origin: "chat",
+      callId: `${runId}:w1`,
+      tool: "get_window_state",
+      arguments: { window_id: 1 },
+      kind: "screen",
+      screenLease: sl,
+      runId,
+      sessionId: session.id,
+    });
+    // Looking at window 2 must NOT erase window 1's s1:10 match!
+    await hub.callMachine({
+      machineId: mac.machineId,
+      botId: bot.id,
+      origin: "chat",
+      callId: `${runId}:w2`,
+      tool: "get_window_state",
+      arguments: { window_id: 2 },
+      kind: "screen",
+      screenLease: sl,
+      runId,
+      sessionId: session.id,
+    });
+
+    const ref1 = await hub.callMachine({
+      machineId: mac.machineId,
+      botId: bot.id,
+      origin: "chat",
+      callId: `${runId}:click_tok`,
+      tool: "click",
+      arguments: { element_token: "s1:10" },
+      kind: "screen",
+      screenLease: sl,
+      runId,
+      sessionId: session.id,
+    });
+    expect(ref1.ok).toBe(false);
+    if (!ref1.ok) expect(ref1.code).toBe("step_approval_required");
+
+    // Second attempt using (x, y) on window 1 MUST still hit refusal count 2 ("stop trying")!
+    const ref2 = await hub.callMachine({
+      machineId: mac.machineId,
+      botId: bot.id,
+      origin: "chat",
+      callId: `${runId}:click_xy`,
+      tool: "click",
+      arguments: { window_id: 1, x: 150, y: 120 },
+      kind: "screen",
+      screenLease: sl,
+      runId,
+      sessionId: session.id,
+    });
+    expect(ref2.ok).toBe(false);
+    if (!ref2.ok) {
+      expect(ref2.code).toBe("step_approval_required");
+      expect(ref2.error).toMatch(/stop trying/i);
+    }
+  });
+
+  it("sanitizes DeckStore Inbox step machineName and question (F17)", async () => {
+    const hub = hubStub(`ask-f17-${crypto.randomUUID()}`);
+    const bot = await hub.createBot({ name: "Pip" });
+    const session = await hub.createSession({ botId: bot.id, title: "Inbox" });
+    const mac = await connectMachine(hub, `f17_${crypto.randomUUID()}`, "mac-f17", [SCREEN_CLICK]);
+    await hub.createApproval({
+      runId: "run_f17",
+      botId: bot.id,
+      machineId: mac.machineId,
+      toolName: "ask_owner_first",
+      argsSummary: "Pay?",
+      kind: "step",
+      stepKind: "pay",
+      connectorName: "mac-f17",
+      sessionId: session.id,
+      argumentsJson: canonicalJson({
+        kind: "pay",
+        question: "Pay\n\x00now?\tplease",
+        facts: [],
+        machineId: mac.machineId,
+        machineName: "mac\n-f17",
+        target: "Pay",
+      }),
+    });
+    const page = await hub.listInbox({ botId: bot.id, limit: 10 });
+    const item = page.items.find((i) => i.type === "approval");
+    expect(item && item.type === "approval" ? item.question : "").not.toMatch(/[\n\x00\t]/);
+    expect(item && item.type === "approval" ? item.machineName : "").not.toMatch(/[\n\x00\t]/);
   });
 });

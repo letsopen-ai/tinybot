@@ -111,6 +111,7 @@ export type HubErrorCode =
   | "approval_invalid_decision"
   | "approval_not_found"
   | "approval_already_resolved"
+  | "approval_pending"
   | "approval_invalid_status"
   | "approval_invalid"
   | "approval_changed"
@@ -2806,9 +2807,13 @@ export class HubStore {
       );
       const closedApprovals = this.sql
         .exec<{ id: string }>(
-          `UPDATE approvals SET status = 'cancelled', closed_reason = 'passkey-reset'
-            WHERE status = 'approved' AND kind = 'connector' AND proof_type IS NOT NULL
-              AND used_at IS NULL
+          `UPDATE approvals
+              SET status = 'cancelled',
+                  closed_reason = 'passkey-reset',
+                  step_grant_result = CASE WHEN kind = 'step' THEN 'cancelled' ELSE step_grant_result END
+            WHERE (status = 'approved' AND kind = 'connector' AND proof_type IS NOT NULL AND used_at IS NULL)
+               OR (status = 'approved' AND kind = 'step' AND step_grant_used_at IS NULL AND step_grant_result IS NULL)
+               OR (status = 'pending' AND kind = 'step')
             RETURNING id`,
         )
         .toArray()
@@ -6109,21 +6114,29 @@ export class HubStore {
     const expiresAt = input.expiresAt ?? createdAt + 24 * 60 * 60 * 1000;
     return this.tx(() => {
       if (kind === "step") {
-        // A new question for the same computer ends any earlier active grant or
-        // pending step approval in this run.
+        // Refuse a second ask while one is pending for this run so the first
+        // parked tool is never silently orphaned/hung.
+        const existingPending = this.sql
+          .exec<{ id: string }>(
+            `SELECT id FROM approvals
+              WHERE run_id = ? AND kind = 'step' AND status = 'pending'
+              LIMIT 1`,
+            input.runId,
+          )
+          .toArray()[0];
+        if (existingPending) {
+          throw new HubError(
+            "approval_pending",
+            "one question at a time; wait for the answer",
+          );
+        }
+        // A new question for the same computer ends any earlier approved-but-unused
+        // grant in this run.
         this.sql.exec(
           `UPDATE approvals
               SET step_grant_result = CASE WHEN step_grant_saw_unknown = 1 THEN 'unknown' ELSE 'unused' END
             WHERE run_id = ? AND machine_id = ? AND kind = 'step'
               AND status = 'approved' AND step_grant_used_at IS NULL AND step_grant_result IS NULL`,
-          input.runId,
-          machineId,
-        );
-        this.sql.exec(
-          `UPDATE approvals
-              SET status = 'cancelled', resolved_at = ?
-            WHERE run_id = ? AND machine_id = ? AND kind = 'step' AND status = 'pending'`,
-          createdAt,
           input.runId,
           machineId,
         );
@@ -6244,12 +6257,17 @@ export class HubStore {
       const timestamp = input.resolvedAt ?? this.now();
       this.sql.exec(
         `UPDATE approvals
-           SET status = ?, decision_by = ?, decision = ?, resolved_at = ?
+           SET status = ?,
+               decision_by = ?,
+               decision = ?,
+               resolved_at = ?,
+               step_grant_result = CASE WHEN kind = 'step' AND ? = 'cancelled' THEN 'cancelled' ELSE step_grant_result END
          WHERE id = ?`,
         input.status,
         input.decisionBy ?? null,
         input.decision ?? null,
         timestamp,
+        input.status,
         id,
       );
       return this.getApproval(id)!;
@@ -6262,8 +6280,11 @@ export class HubStore {
    */
   closeUnprovenApproval(id: string): ApprovalRecord | null {
     this.sql.exec(
-      `UPDATE approvals SET status = 'cancelled', closed_reason = 'before-passkeys'
-        WHERE id = ? AND status = 'approved' AND proof_type IS NULL AND kind = 'connector'`,
+      `UPDATE approvals
+          SET status = 'cancelled',
+              closed_reason = 'before-passkeys',
+              step_grant_result = CASE WHEN kind = 'step' THEN 'cancelled' ELSE step_grant_result END
+        WHERE id = ? AND status = 'approved' AND proof_type IS NULL AND kind IN ('connector', 'step')`,
       id,
     );
     return this.getApproval(id);
@@ -6520,6 +6541,7 @@ export class HubStore {
             WHERE kind = 'step'
               AND status = 'approved'
               AND decision = 'allow_once'
+              AND proof_type IS NOT NULL
               AND bot_id = ?
               AND session_id = ?
               AND run_id = ?
@@ -6544,7 +6566,8 @@ export class HubStore {
         .exec(
           `UPDATE approvals
               SET step_grant_used_at = ?, step_grant_call_id = ?, step_grant_result = 'used'
-            WHERE id = ? AND step_grant_used_at IS NULL AND step_grant_result IS NULL
+            WHERE id = ? AND proof_type IS NOT NULL
+              AND step_grant_used_at IS NULL AND step_grant_result IS NULL
               AND step_grant_expires_at > ?
             RETURNING id`,
           now,
@@ -6577,27 +6600,36 @@ export class HubStore {
     );
   }
 
+  isStepRunEnded(runId: string): boolean {
+    return (
+      this.sql
+        .exec("SELECT 1 FROM step_ended_runs WHERE run_id = ? LIMIT 1", runId)
+        .toArray().length > 0
+    );
+  }
+
   /**
-   * Ends all unused step grants and deletes ephemeral look/refusal/dir state
-   * for a finished or stopped run.
+   * Ends all pending step approvals and unused step grants and deletes
+   * ephemeral look/refusal/dir state for a finished, stopped, or expired run.
    */
   endStepGrantsForRun(
     runId: string,
     reason: "finished" | "stopped" | "expired" = "finished",
     at?: number,
-  ): void {
+  ): Array<{ id: string; botId: string }> {
     const now = at ?? this.now();
-    this.tx(() => {
+    return this.tx(() => {
       this.expireStepGrants(now);
-      if (reason === "stopped") {
-        this.sql.exec(
+      const pendingClosed = this.sql
+        .exec<{ id: string; bot_id: string }>(
           `UPDATE approvals
               SET status = 'cancelled', resolved_at = ?, step_grant_result = 'cancelled'
-            WHERE kind = 'step' AND run_id = ? AND status = 'pending'`,
+            WHERE kind = 'step' AND run_id = ? AND status = 'pending'
+            RETURNING id, bot_id`,
           now,
           runId,
-        );
-      }
+        )
+        .toArray();
       const nextResult = reason === "stopped" ? "cancelled" : reason === "expired" ? "expired" : "unused";
       this.sql.exec(
         `UPDATE approvals
@@ -6610,6 +6642,17 @@ export class HubStore {
       this.sql.exec("DELETE FROM step_screen_looks WHERE run_id = ?", runId);
       this.sql.exec("DELETE FROM step_refusal_counts WHERE run_id = ?", runId);
       this.sql.exec("DELETE FROM step_run_dirs WHERE run_id = ?", runId);
+      this.sql.exec(
+        `INSERT OR REPLACE INTO step_ended_runs (run_id, ended_at) VALUES (?, ?)`,
+        runId,
+        now,
+      );
+      // Bound table size to recent ended runs (7 days).
+      this.sql.exec(
+        "DELETE FROM step_ended_runs WHERE ended_at < ?",
+        now - 7 * 24 * 60 * 60 * 1000,
+      );
+      return pendingClosed.map((row) => ({ id: row.id, botId: row.bot_id }));
     });
   }
 
@@ -6626,12 +6669,15 @@ export class HubStore {
     truncated: boolean;
     at?: number;
   }): void {
+    if (this.isStepRunEnded(input.runId)) return;
+    const windowKey = input.windowId !== null && Number.isFinite(input.windowId) ? input.windowId : -1;
+    const now = input.at ?? this.now();
     this.sql.exec(
       `INSERT INTO step_screen_looks
-         (machine_id, run_id, snapshot_id, window_id, pid, app_name, window_title,
+         (machine_id, run_id, window_key, snapshot_id, window_id, pid, app_name, window_title,
           source_tool, matched_json, truncated, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(machine_id, run_id) DO UPDATE SET
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(machine_id, run_id, window_key) DO UPDATE SET
          snapshot_id = excluded.snapshot_id,
          window_id = excluded.window_id,
          pid = excluded.pid,
@@ -6643,6 +6689,7 @@ export class HubStore {
          updated_at = excluded.updated_at`,
       input.machineId,
       input.runId,
+      windowKey,
       input.snapshotId,
       input.windowId,
       input.pid,
@@ -6651,13 +6698,29 @@ export class HubStore {
       input.sourceTool,
       input.matchedJson,
       input.truncated ? 1 : 0,
-      input.at ?? this.now(),
+      now,
+    );
+    // Keep only the 5 most recently updated windows per (machine_id, run_id).
+    this.sql.exec(
+      `DELETE FROM step_screen_looks
+        WHERE machine_id = ? AND run_id = ?
+          AND window_key NOT IN (
+            SELECT window_key FROM step_screen_looks
+             WHERE machine_id = ? AND run_id = ?
+             ORDER BY updated_at DESC, rowid DESC
+             LIMIT 5
+          )`,
+      input.machineId,
+      input.runId,
+      input.machineId,
+      input.runId,
     );
   }
 
   getScreenLook(
     machineId: string,
     runId: string,
+    lookup?: { windowId?: number | null; snapshotId?: string | null },
   ): {
     machineId: string;
     runId: string;
@@ -6671,25 +6734,56 @@ export class HubStore {
     truncated: boolean;
     updatedAt: number;
   } | null {
-    const row = this.sql
-      .exec<{
-        machine_id: string;
-        run_id: string;
-        snapshot_id: string | null;
-        window_id: number | null;
-        pid: number | null;
-        app_name: string | null;
-        window_title: string | null;
-        source_tool: string;
-        matched_json: string;
-        truncated: number;
-        updated_at: number;
-      }>(
-        "SELECT * FROM step_screen_looks WHERE machine_id = ? AND run_id = ?",
-        machineId,
-        runId,
-      )
-      .toArray()[0];
+    type LookRow = {
+      machine_id: string;
+      run_id: string;
+      window_key: number;
+      snapshot_id: string | null;
+      window_id: number | null;
+      pid: number | null;
+      app_name: string | null;
+      window_title: string | null;
+      source_tool: string;
+      matched_json: string;
+      truncated: number;
+      updated_at: number;
+    };
+    let row: LookRow | undefined;
+    if (lookup?.snapshotId) {
+      row = this.sql
+        .exec<LookRow>(
+          `SELECT * FROM step_screen_looks
+            WHERE machine_id = ? AND run_id = ? AND snapshot_id = ?
+            ORDER BY updated_at DESC, rowid DESC LIMIT 1`,
+          machineId,
+          runId,
+          lookup.snapshotId,
+        )
+        .toArray()[0];
+    }
+    if (!row && lookup?.windowId !== undefined && lookup?.windowId !== null) {
+      row = this.sql
+        .exec<LookRow>(
+          `SELECT * FROM step_screen_looks
+            WHERE machine_id = ? AND run_id = ? AND window_key = ?
+            LIMIT 1`,
+          machineId,
+          runId,
+          lookup.windowId,
+        )
+        .toArray()[0];
+    }
+    if (!row) {
+      row = this.sql
+        .exec<LookRow>(
+          `SELECT * FROM step_screen_looks
+            WHERE machine_id = ? AND run_id = ?
+            ORDER BY updated_at DESC, rowid DESC LIMIT 1`,
+          machineId,
+          runId,
+        )
+        .toArray()[0];
+    }
     if (!row) return null;
     return {
       machineId: row.machine_id,
@@ -6735,6 +6829,7 @@ export class HubStore {
   }
 
   recordRunCreatedDir(runId: string, machineId: string, path: string): void {
+    if (this.isStepRunEnded(runId)) return;
     this.sql.exec(
       `INSERT OR IGNORE INTO step_run_dirs (run_id, machine_id, path, created_at)
        VALUES (?, ?, ?, ?)`,
