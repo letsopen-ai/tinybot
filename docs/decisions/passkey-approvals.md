@@ -121,7 +121,7 @@ used as a secret-guessing oracle.
 | Needs proof | Stays free |
 | --- | --- |
 | Set a connector tool to Allow | Set to Ask or Off |
-| Add a connector | Delete it, rename it, test/refresh it |
+| Add a connector | Delete it, rename it, test/refresh it (a free refresh can discover OAuth on a `none`-auth connector, but acquires no tokens and grants nothing) |
 | Turn a connector on for a bot | Turn it off |
 | Change its address, sign-in kind, token or header; begin OAuth sign-in | Sign out |
 | Make a computer pairing code | Remove or rename a computer |

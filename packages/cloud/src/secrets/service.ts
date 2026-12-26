@@ -708,7 +708,7 @@ export class SecretService {
     }
     const auth = this.#connectorAuth(target, checked.value);
     const spec = await secretReplaceSpec(
-      { connectorId: id, auth },
+      { connectorId: id, url: connector.url, auth },
       this.deps.env.SESSION_SIGNING_KEY,
     );
     return { widens: true, digest: await accessChangeDigest(spec) };
@@ -862,7 +862,7 @@ export class SecretService {
       let proof: VerifiedAccessProof;
       try {
         const spec = await secretReplaceSpec(
-          { connectorId: id, auth },
+          { connectorId: id, url: connector.url, auth },
           this.deps.env.SESSION_SIGNING_KEY,
         );
         changeDigest = await accessChangeDigest(spec);

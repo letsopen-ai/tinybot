@@ -299,7 +299,11 @@ export function SecretCard({ request }: { request: ApiSecretRequest }) {
       {warnings ? null : (
         <div className="secretActions">
           <Button className="pill primary" onPress={() => void save()} isDisabled={busy}>
-            {busy ? "Saving…" : "Save secret"}
+            {busy
+              ? target.kind === "connector"
+                ? "Waiting for your passkey…"
+                : "Saving…"
+              : "Save secret"}
           </Button>
           <Button className="pill" onPress={() => void cancel()} isDisabled={busy}>
             Not now

@@ -88,7 +88,11 @@ function ReplaceForm({ entry, onDone }: { entry: ApiSecretEntry; onDone: (tested
         </p>
       ) : null}
       <Button type="submit" className="pill primary" isDisabled={busy}>
-        {busy ? "Saving…" : "Replace secret"}
+        {busy
+          ? entry.kind === "connector"
+            ? "Waiting for your passkey…"
+            : "Saving…"
+          : "Replace secret"}
       </Button>
     </form>
   );
@@ -108,11 +112,18 @@ function SecretEntry({ entry }: { entry: ApiSecretEntry }) {
     setTested(undefined);
   };
 
+  const [sharingPasskey, setSharingPasskey] = useState(false);
+
   async function share(botId: string, enabled: boolean): Promise<void> {
     setBusy(true);
-    await store.setConnectorBotEnabled(entry.id, botId, enabled);
-    store.loadSecrets();
-    setBusy(false);
+    if (enabled) setSharingPasskey(true);
+    try {
+      await store.setConnectorBotEnabled(entry.id, botId, enabled);
+      store.loadSecrets();
+    } finally {
+      setSharingPasskey(false);
+      setBusy(false);
+    }
   }
 
   async function remove(): Promise<void> {
@@ -191,6 +202,7 @@ function SecretEntry({ entry }: { entry: ApiSecretEntry }) {
                 </label>
               );
             })}
+            {sharingPasskey ? <small role="status">Waiting for your passkey…</small> : null}
             <small>Each bot's tools start at Off or Ask. Set them in Connectors.</small>
           </div>
         ) : (
