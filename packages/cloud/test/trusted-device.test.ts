@@ -238,6 +238,17 @@ describe("trusted device approval window", () => {
     const body = (await switched.json()) as { device: ApiApprovalDevice };
     // Older numeric field fails closed to 0 while the new field reports "session".
     expect(body.device.approvalWindowMinutes).toBe(0);
+    // M06: verify raw SQL column is 0 (not left at 5/15 and merely masked by rowToDevice).
+    await runInDurableObject(rawHub(), (_hub, state) => {
+      const row = state.storage.sql
+        .exec<{ approval_window_mode: string; approval_window_minutes: number }>(
+          "SELECT approval_window_mode, approval_window_minutes FROM devices WHERE id = ?",
+          owner.deviceId,
+        )
+        .one();
+      expect(row.approval_window_mode).toBe("session");
+      expect(row.approval_window_minutes).toBe(0);
+    });
     expect(body.device.approvalWindow).toBe(APPROVAL_WINDOW_SESSION);
 
     const devices = (await (await owner.send("/api/auth/devices")).json()) as {
@@ -642,5 +653,23 @@ describe("trusted device approval window", () => {
       );
       expect(store.getDelegation("adl_session")?.expiresAt).toBeNull();
     });
+  });
+
+  it("broadcasts passkeys.changed when changing the approval window", async () => {
+    const upgrade = await rawHub().fetch("https://hub/api/events", {
+      headers: { Upgrade: "websocket", "x-tinybot-device-id": owner.deviceId },
+    });
+    const socket = upgrade.webSocket!;
+    const seen: string[] = [];
+    socket.accept();
+    socket.addEventListener("message", (event) => {
+      seen.push((JSON.parse(String(event.data)) as { type: string }).type);
+    });
+    socket.send(JSON.stringify({ type: "sync", cursors: {} }));
+    await expect.poll(() => seen).toContain("app.state");
+
+    expect((await setWindow(owner, APPROVAL_WINDOW_SESSION)).status).toBe(200);
+    await expect.poll(() => seen).toContain("passkeys.changed");
+    socket.close();
   });
 });
