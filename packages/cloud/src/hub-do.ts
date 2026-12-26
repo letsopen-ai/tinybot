@@ -189,6 +189,7 @@ const PAIRING_ATTEMPTS_KEY = "__pairing_attempts";
 const MAX_PAIRING_FAILURES = 10;
 const PAIRING_ATTEMPT_WINDOW_MS = 10 * 60 * 1000;
 const DEADLINE_GRACE_MS = 10_000;
+const MACHINE_CALL_FALLBACK_DEADLINE_MS = 60_000;
 const MAX_MACHINE_RESULT_BYTES = 64 * 1024;
 const MACHINE_CALL_RETENTION_MS = 24 * 60 * 60 * 1000;
 const RUN_NOTIFICATION_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -354,6 +355,7 @@ export class HubDO extends DurableObject<Env> {
   private readonly releases: ReleaseFeed;
   private readonly screenLeases: ScreenLeaseStore;
   private screenWakeupFlush: Promise<void> | null = null;
+  private alarmRefresh: Promise<void> = Promise.resolve();
   private testNowOverride: number | null = null;
   private failNextApprovalReads = 0;
   private appRetryBaseMs = 200;
@@ -505,6 +507,10 @@ export class HubDO extends DurableObject<Env> {
     this.expireMachineUpdates();
     this.processScreenLeaseExpiries();
     this.pruneMachineCalls();
+    if (this.screenWakeupFlush) await this.screenWakeupFlush.catch(() => undefined);
+    for (let batch = 0; batch < 100 && this.screenLeases.listDueWakeups(1).length > 0; batch += 1) {
+      await this.drainDueScreenWakeups();
+    }
     await this.refreshAlarm();
     this.scheduleScreenWakeups();
   }
@@ -537,16 +543,51 @@ export class HubDO extends DurableObject<Env> {
     return earliest;
   }
 
-  /** Wake the Hub when any authenticated node socket leaves the presence window. */
+  private hasConnectedAppViewer(): boolean {
+    for (const ws of this.ctx.getWebSockets("app")) {
+      if (ws.readyState !== 1) continue;
+      if (this.getAppAttachment(ws)) return true;
+    }
+    return false;
+  }
+
+  private machineHasActiveCall(machineId: string): boolean {
+    const row = this.ctx.storage.sql
+      .exec<{ one: number }>(
+        "SELECT 1 AS one FROM machine_calls WHERE machine_id = ? AND status = 'dispatching' LIMIT 1",
+        machineId,
+      )
+      .toArray()[0];
+    return row !== undefined;
+  }
+
+  /**
+   * Wake the Hub when an authenticated node socket leaves the presence
+   * window, but only while something observes or depends on its presence:
+   * a connected app viewer, an in-flight call, or a screen lease/waiter.
+   * Healthy idle nodes need no alarm; stale or closed sockets still get one
+   * cleanup pass. Presence reads themselves are computed from the clock.
+   */
   private nextNodePresenceDeadline(): number | null {
+    const now = Date.now();
+    const hasViewer = this.hasConnectedAppViewer();
     let earliest: number | null = null;
     for (const ws of this.ctx.getWebSockets("node")) {
       const att = this.getAttachment(ws);
       if (att.stage !== "authenticated") continue;
-      const deadline =
-        ws.readyState === 1
-          ? this.lastHeardAt(ws, att) + MACHINE_ONLINE_WINDOW_MS + 1
-          : Date.now();
+      if (ws.readyState !== 1) {
+        if (earliest === null || now < earliest) earliest = now;
+        continue;
+      }
+      const heardAt = this.lastHeardAt(ws, att);
+      const stale = now - heardAt >= MACHINE_ONLINE_WINDOW_MS;
+      const needed =
+        hasViewer ||
+        (att.machineId !== undefined &&
+          (this.machineHasActiveCall(att.machineId) ||
+            this.screenLeases.hasPresenceDependency(att.machineId)));
+      if (!stale && !needed) continue;
+      const deadline = stale ? now : heardAt + MACHINE_ONLINE_WINDOW_MS;
       if (earliest === null || deadline < earliest) earliest = deadline;
     }
     return earliest;
@@ -588,7 +629,7 @@ export class HubDO extends DurableObject<Env> {
       const heardAt = notOpen
         ? Math.max(att.lastHeartbeatAt, att.connectedAt)
         : this.lastHeardAt(ws, att);
-      if (!notOpen && now - heardAt <= MACHINE_ONLINE_WINDOW_MS) continue;
+      if (!notOpen && now - heardAt < MACHINE_ONLINE_WINDOW_MS) continue;
       this.setAttachment(ws, { ...att, stage: "expired" });
       expired.set(att.machineId, Math.max(expired.get(att.machineId) ?? heardAt, heardAt));
       this.failPendingCallsForConnection(att.connectionId, "machine heartbeat lost");
@@ -622,6 +663,10 @@ export class HubDO extends DurableObject<Env> {
     }
   }
 
+  private machineCallFallbackDeadline(createdAt: number): number {
+    return createdAt + MACHINE_CALL_FALLBACK_DEADLINE_MS + this.machineDeadlineGraceMs;
+  }
+
   /**
    * Arms one Durable Object alarm for the earliest routine or unauthenticated
    * node handshake deadline. This lets the Hub hibernate between alarms and
@@ -630,7 +675,9 @@ export class HubDO extends DurableObject<Env> {
   private nextMachineCallDeadline(): number | null {
     const row = this.ctx.storage.sql
       .exec<{ at: number | null }>(
-        "SELECT MIN(deadline_at) AS at FROM machine_calls WHERE status = 'dispatching' AND deadline_at IS NOT NULL",
+        `SELECT MIN(COALESCE(deadline_at, created_at + ?)) AS at
+           FROM machine_calls WHERE status = 'dispatching'`,
+        MACHINE_CALL_FALLBACK_DEADLINE_MS + this.machineDeadlineGraceMs,
       )
       .toArray()[0];
     return typeof row?.at === "number" ? row.at : null;
@@ -657,7 +704,7 @@ export class HubDO extends DurableObject<Env> {
     return candidates.length > 0 ? Math.min(...candidates) : null;
   }
 
-  private async refreshAlarm(): Promise<void> {
+  private async recomputeAlarm(): Promise<void> {
     const routineAt = this.routines.nextAlarmAt();
     const chatGptAt = this.chatGptDevice.nextAlarmAt();
     const handshakeAt = this.nextUnauthenticatedDeadline();
@@ -681,6 +728,19 @@ export class HubDO extends DurableObject<Env> {
       return;
     }
     await this.ctx.storage.setAlarm(Math.min(...candidates));
+  }
+
+  /**
+   * Serialize alarm recomputation so concurrent refreshes cannot overwrite a
+   * newer deadline with an older read (or a stale delete). Each call runs
+   * after the previous one settles and re-reads current state.
+   */
+  private refreshAlarm(): Promise<void> {
+    const run = this.alarmRefresh
+      .catch(() => undefined)
+      .then(() => this.recomputeAlarm());
+    this.alarmRefresh = run;
+    return run;
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -741,6 +801,7 @@ export class HubDO extends DurableObject<Env> {
         connectionId: crypto.randomUUID(),
         synced: false,
       });
+      await this.refreshAlarm();
       return new Response(null, { status: 101, webSocket: client });
     }
     if (url.pathname === "/healthz") {
@@ -1259,7 +1320,7 @@ export class HubDO extends DurableObject<Env> {
     this.ctx.waitUntil(flush.catch(() => undefined));
   }
 
-  private async flushScreenWakeups(): Promise<void> {
+  private async drainDueScreenWakeups(): Promise<void> {
     const wakeups = this.screenLeases.listDueWakeups(50);
     for (const wakeup of wakeups) {
       try {
@@ -1283,6 +1344,10 @@ export class HubDO extends DurableObject<Env> {
         this.screenLeases.recordWakeupFailure(wakeup.id);
       }
     }
+  }
+
+  private async flushScreenWakeups(): Promise<void> {
+    await this.drainDueScreenWakeups();
     await this.refreshAlarm().catch(() => undefined);
   }
 
@@ -3188,7 +3253,7 @@ export class HubDO extends DurableObject<Env> {
         continue;
       }
       const heardAt = this.lastHeardAt(ws, att);
-      if (now - heardAt > MACHINE_ONLINE_WINDOW_MS) {
+      if (now - heardAt >= MACHINE_ONLINE_WINDOW_MS) {
         continue;
       }
       if (!best || heardAt > best.heardAt) {
@@ -3216,7 +3281,7 @@ export class HubDO extends DurableObject<Env> {
       if (lastSeen === null || heardAt > lastSeen) {
         lastSeen = heardAt;
       }
-      if (now - heardAt <= MACHINE_ONLINE_WINDOW_MS) {
+      if (now - heardAt < MACHINE_ONLINE_WINDOW_MS) {
         online = true;
       }
     }
@@ -3609,15 +3674,18 @@ export class HubDO extends DurableObject<Env> {
         tool_name: string;
         async: number;
         deadline_at: number | null;
+        created_at: number;
       }>(
-        `SELECT call_id, machine_id, connection_id, bot_id, tool_name, async, deadline_at
+        `SELECT call_id, machine_id, connection_id, bot_id, tool_name, async, deadline_at, created_at
          FROM machine_calls WHERE status = 'dispatching' ORDER BY created_at ASC`,
       )
       .toArray();
     for (const row of rows) {
       const existing = this.pendingCalls.get(row.call_id);
       const deadlineAt =
-        typeof row.deadline_at === "number" ? row.deadline_at : undefined;
+        typeof row.deadline_at === "number"
+          ? row.deadline_at
+          : this.machineCallFallbackDeadline(row.created_at);
       const machine = this.store.getMachine(row.machine_id);
       const meta = machine
         ? this.screenToolMeta(machine, row.tool_name)
@@ -3626,17 +3694,17 @@ export class HubDO extends DurableObject<Env> {
         this.screenLeases.seedInflightIfMissing(
           row.call_id,
           row.machine_id,
-          deadlineAt ?? now + 60_000 + this.machineDeadlineGraceMs,
+          deadlineAt,
         );
       }
       if (existing) {
         if (existing.deadlineAt !== deadlineAt) {
           existing.deadlineAt = deadlineAt;
           this.schedulePendingTimer(existing);
-        } else if (deadlineAt !== undefined && now < deadlineAt && !existing.timer) {
+        } else if (now < deadlineAt && !existing.timer) {
           this.schedulePendingTimer(existing);
         }
-        if (deadlineAt !== undefined && now >= deadlineAt) {
+        if (now >= deadlineAt) {
           this.expirePendingCall(existing);
         }
         continue;
@@ -3670,10 +3738,8 @@ export class HubDO extends DurableObject<Env> {
         resolve: () => undefined,
       };
       this.pendingCalls.set(row.call_id, pending);
-      if (deadlineAt !== undefined) {
-        if (now >= deadlineAt) this.expirePendingCall(pending);
-        else this.schedulePendingTimer(pending);
-      }
+      if (now >= deadlineAt) this.expirePendingCall(pending);
+      else this.schedulePendingTimer(pending);
     }
   }
 
@@ -3873,6 +3939,7 @@ export class HubDO extends DurableObject<Env> {
     const deadlineMs = input.deadlineMs !== undefined ? Math.floor(input.deadlineMs) : undefined;
     const deadlineAt =
       deadlineMs !== undefined ? now + deadlineMs + this.machineDeadlineGraceMs : null;
+    const pendingDeadlineAt = deadlineAt ?? this.machineCallFallbackDeadline(now);
 
     // Rule 1, 2, 3 & Findings 1, 2:
     // - Hub's own tool descriptor decides `readonly` (never trust caller).
@@ -3906,7 +3973,7 @@ export class HubDO extends DurableObject<Env> {
           error: "A screen lease is required for screen calls; nothing was sent.",
         };
       }
-      const inflightDeadline = deadlineAt ?? now + 60_000 + this.machineDeadlineGraceMs;
+      const inflightDeadline = deadlineAt ?? pendingDeadlineAt;
       const check = this.screenLeases.verifyAndBeginInflight({
         machineId,
         botId,
@@ -4163,7 +4230,7 @@ export class HubDO extends DurableObject<Env> {
       botId,
       connectionId: socket.att.connectionId,
       async: asyncJob,
-      deadlineAt: deadlineAt ?? undefined,
+      deadlineAt: pendingDeadlineAt,
       screenReadonly: screenInflight ? screenReadonly : undefined,
       runId: effectiveRunId ?? undefined,
       createdDirs: createdDirs.length > 0 ? createdDirs : undefined,
@@ -4171,7 +4238,7 @@ export class HubDO extends DurableObject<Env> {
       resolve: resolveCall,
     };
     this.pendingCalls.set(callId, pending);
-    if (deadlineAt !== null) this.schedulePendingTimer(pending);
+    this.schedulePendingTimer(pending);
 
     try {
       socket.ws.send(serializeFrame(callFrame));
@@ -4680,6 +4747,7 @@ export class HubDO extends DurableObject<Env> {
       closed += 1;
     }
     this.scheduleDisableWatchIfIdle();
+    void this.refreshAlarm().catch(() => undefined);
     return closed;
   }
 
@@ -5110,6 +5178,7 @@ export class HubDO extends DurableObject<Env> {
     const appAtt = this.getAppAttachment(ws);
     if (appAtt) {
       this.closeAppSocket(ws, code, reason);
+      await this.refreshAlarm();
       return;
     }
     const att = this.getAttachment(ws);
@@ -5129,6 +5198,7 @@ export class HubDO extends DurableObject<Env> {
         // Socket may already be closed.
       }
       this.scheduleDisableWatchIfIdle();
+      await this.refreshAlarm();
       return;
     }
     const att = this.getAttachment(ws);
