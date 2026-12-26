@@ -174,19 +174,15 @@ beforeEach(async () => {
 
 describe("item 1: route tables drive the real dispatchers", () => {
   it("keeps no inline mutating HTTP method branches inside the dispatchers", () => {
-    const connectorBody = functionBody(connectorApiSource, "handleConnectorApi");
-    // Strip the approval-handling branch (covered by passkey-guard.test.ts).
-    const connectorOnly = connectorBody.split("if (isApprovalPath)")[0]!;
-    expect(connectorOnly).toContain("CONNECTOR_MUTATING_ROUTES");
-    expect(connectorOnly).not.toMatch(/method\s*===\s*["'](POST|PUT|PATCH|DELETE)["']/);
-
-    const secretBody = functionBody(secretApiSource, "handleSecretsApi");
-    expect(secretBody).toContain("SECRET_MUTATING_ROUTES");
-    expect(secretBody).not.toMatch(/method\s*===\s*["'](POST|PUT|PATCH|DELETE)["']/);
-
-    const machineBody = functionBody(machineApiSource, "handleMachineApi");
-    expect(machineBody).toContain("MACHINE_MUTATING_ROUTES");
-    expect(machineBody).not.toMatch(/method\s*===\s*["'](POST|PUT|PATCH|DELETE)["']/);
+    for (const [source, fn, table] of [
+      [connectorApiSource, "handleConnectorApi", "CONNECTOR_MUTATING_ROUTES"],
+      [secretApiSource, "handleSecretsApi", "SECRET_MUTATING_ROUTES"],
+      [machineApiSource, "handleMachineApi", "MACHINE_MUTATING_ROUTES"],
+    ] as const) {
+      const body = functionBody(source, fn);
+      expect(body).toContain(table);
+      expect(body).not.toMatch(/method\s*(===|!==)\s*["'](POST|PUT|PATCH|DELETE)["']/);
+    }
   });
 });
 
@@ -496,7 +492,7 @@ describe("item 7: key test gaps (M3, M8, M11, M15, M17, M18, M19)", () => {
           fakeProof,
           "deadbeef",
         ),
-      ).toThrow();
+      ).toThrow(/the passkey window ended/);
       expect(sql.exec("SELECT * FROM pairing_codes WHERE pairing_id = 'pair_m3'").toArray()).toEqual([]);
 
       // M18: setToolPolicy must call claimAccessProof inside tx.
@@ -510,18 +506,19 @@ describe("item 7: key test gaps (M3, M8, M11, M15, M17, M18, M19)", () => {
       });
       expect(() =>
         connService.setToolPolicy(connId, botId, "search", "allow", fakeProof, "deadbeef"),
-      ).toThrow();
+      ).toThrow(/the passkey window ended/);
       expect(connectors.getBotConnectorToolPolicy(connId, botId, "search")).not.toBe("allow");
 
-      // M17: updateConnector must call claimAccessProof inside tx.
+      // M17: updateConnector MUST reach transactionSync (supply new token so origin check passes)
+      // and fail with the exact claimAccessProof error code.
       await expect(
         connService.updateConnector(
           connId,
-          { url: "https://changed.example.test/v2" },
+          { url: "https://changed.example.test/v2", token: "tok_replacement" },
           fakeProof,
           "deadbeef",
         ),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({ code: "approval_delegation_invalid" });
       expect(connectors.getConnector(connId)?.url).toBe("https://mcp.example.test/v1");
 
       // M15 & M19: SecretService replaceSecret must reject stale proof inside tx.

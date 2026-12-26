@@ -752,6 +752,7 @@ export class ConnectorService {
     if (!current) {
       throw new HubError("connector_not_found", `connector ${id} does not exist`);
     }
+    const originalSecret = this.store.getConnectorSecret(id);
     const name = patch.name === undefined ? current.name : connectorName(patch.name);
     let url = current.url;
     let urlChanged = false;
@@ -863,7 +864,6 @@ export class ConnectorService {
       throw new HubError("passkey_proof_invalid", "that passkey answer was for another change");
     }
 
-    const originalSecret = this.store.getConnectorSecret(id);
     const mustRevokeStored = current.oauth && (urlChanged || authKindChanged);
     const oldOAuthConfig = mustRevokeStored ? parseOAuthConfig(current.oauthJson) : null;
     const oldOAuthBlob = mustRevokeStored ? await this.#oauthBlob(current) : null;
@@ -918,7 +918,7 @@ export class ConnectorService {
         this.store.bumpOAuthGeneration(id);
       }
       this.store.updateConnector(id, {
-        name,
+        name: patch.name === undefined ? live.name : name,
         url,
         authKind: oauth ? "oauth" : authKind,
         oauth,
@@ -1191,10 +1191,14 @@ export class ConnectorService {
     baseUrlInput: string | undefined,
     proof: VerifiedAccessProof,
     expectedChangeDigest: string,
+    expectedUrl: string,
   ): Promise<{ authorizationUrl: string; setCookie: string }> {
     const record = this.store.getConnector(id);
     if (!record) {
       throw new HubError("connector_not_found", `connector ${id} does not exist`);
+    }
+    if (record.url !== expectedUrl) {
+      throw new HubError("connector_sign_in_changed", "The connector changed. Try again.");
     }
     const baseUrl = this.#baseUrl(baseUrlInput);
     if (!baseUrl) {
@@ -1297,6 +1301,7 @@ export class ConnectorService {
         !live ||
         !live.oauth ||
         live.oauthGeneration !== record.oauthGeneration ||
+        live.url !== expectedUrl ||
         live.url !== record.url ||
         live.authKind !== record.authKind ||
         this.store.getConnectorSecret(record.id) !== originalSecret

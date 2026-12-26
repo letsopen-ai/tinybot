@@ -7,6 +7,7 @@ import {
 } from "@tinybots/protocol";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
+import { usePasskeyPromptOpen } from "@/lib/passkey-prompt";
 import type { AppState } from "@/lib/api";
 import { StateMascot } from "./BotBits";
 import { Icon } from "./Icon";
@@ -51,6 +52,8 @@ export function SecretCard({ request }: { request: ApiSecretRequest }) {
   const [warnings, setWarnings] = useState<ApiSecretWarning[] | null>(null);
   const [overwrite, setOverwrite] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const promptOpen = usePasskeyPromptOpen();
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const sending = useRef(false);
@@ -101,6 +104,7 @@ export function SecretCard({ request }: { request: ApiSecretRequest }) {
     }
     sending.current = true;
     setBusy(true);
+    setSaving(true);
     setError(null);
     const result = await store.fulfilSecretRequest(request.id, {
       values,
@@ -108,6 +112,7 @@ export function SecretCard({ request }: { request: ApiSecretRequest }) {
       ...(target.replaces ? { confirmOverwrite: true } : {}),
     });
     sending.current = false;
+    setSaving(false);
     setBusy(false);
     if (result.ok) {
       setValues({});
@@ -299,8 +304,8 @@ export function SecretCard({ request }: { request: ApiSecretRequest }) {
       {warnings ? null : (
         <div className="secretActions">
           <Button className="pill primary" onPress={() => void save()} isDisabled={busy}>
-            {busy
-              ? target.kind === "connector"
+            {saving
+              ? promptOpen
                 ? "Waiting for your passkey…"
                 : "Saving…"
               : "Save secret"}
