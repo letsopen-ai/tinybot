@@ -219,6 +219,12 @@ export class PasskeyProofService {
     site: WebAuthnConfig;
   }): Promise<RequestOptions> {
     const approval = this.#approval(input.approvalId, input.botId);
+    if (approval.kind === "step" && input.decision === "always_allow") {
+      throw new HubError(
+        "approval_invalid_decision",
+        "step approvals only support allow_once or deny",
+      );
+    }
     const digest = await storedArgumentsDigest(approval.argumentsJson);
     // The page sends the digest of what it shows, so a stale card cannot
     // approve something the owner has not seen.
@@ -244,6 +250,12 @@ export class PasskeyProofService {
   }): Promise<ApprovalRecord> {
     const approval = this.#approval(input.approvalId, input.botId);
     const { decision, deviceId } = input;
+    if (approval.kind === "step" && decision === "always_allow") {
+      throw new HubError(
+        "approval_invalid_decision",
+        "step approvals only support allow_once or deny",
+      );
+    }
     const expired = approval.expiresAt !== null && approval.expiresAt <= this.now();
     // An expired approval is recorded as expired whatever the proof says.
     if (decision === "deny" || expired) {

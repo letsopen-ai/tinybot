@@ -3,6 +3,7 @@
  * Scheduled reuses `ApiRoutine`. Worker-free so the cloud Worker and the web
  * app can both import them. See docs/decisions/deck-data.md.
  */
+import type { StepKind } from "./ask-first";
 import type { ApiMemoryScope } from "./memory";
 
 /** Page sizes shared by every Deck list. */
@@ -115,6 +116,10 @@ interface ApiInboxBase {
  */
 export interface ApiInboxApproval extends ApiInboxBase {
   type: "approval";
+  kind?: "connector" | "soul" | "step";
+  stepKind?: StepKind;
+  machineName?: string;
+  question?: string;
   toolName: string;
   connectorName: string;
   expiresAt: number;

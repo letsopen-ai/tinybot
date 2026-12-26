@@ -15,7 +15,14 @@ function errorBody(code: string, message: string): { error: { code: string; mess
 
 function statusForCode(code: string): number {
   if (code.endsWith("_not_found")) return 404;
-  if (code === "approval_already_resolved" || code === "approval_changed") return 409;
+  if (
+    code === "approval_already_resolved" ||
+    code === "approval_changed" ||
+    code === "approval_pending" ||
+    code === "run_ended"
+  ) {
+    return 409;
+  }
   if (code.startsWith("approval_proof_") || code === "approval_delegation_invalid") return 403;
   return 400;
 }
@@ -275,6 +282,13 @@ export async function handleConnectorApi(
           if (!site) {
             return json(errorBody("passkey_unavailable", "passkeys do not work on this address"), 503);
           }
+          const existingForChallenge = await hub.getApproval(approvalId);
+          if (existingForChallenge?.kind === "step" && decision === "always_allow") {
+            return json(
+              errorBody("approval_invalid_decision", "step approvals only support allow_once or deny"),
+              400,
+            );
+          }
           const begun = await hub.beginApproval({
             approvalId,
             botId,
@@ -291,6 +305,12 @@ export async function handleConnectorApi(
         const existing = await hub.getApproval(approvalId);
         if (!existing || existing.botId !== botId) {
           return json(errorBody("approval_not_found", `approval ${approvalId} does not exist`), 404);
+        }
+        if (existing.kind === "step" && decision === "always_allow") {
+          return json(
+            errorBody("approval_invalid_decision", "step approvals only support allow_once or deny"),
+            400,
+          );
         }
         const botStub = env.BOT.get(env.BOT.idFromName(botId)) as unknown as {
           applyApprovalDecision(botId: string, approvalId: string): Promise<void>;

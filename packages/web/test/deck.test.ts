@@ -215,41 +215,48 @@ describe("Work in the live store", () => {
   });
 
   it("gives each parallel chat its own clock, action and pause", async () => {
-    const { server, store } = await setup();
-    for (const chat of ["a", "b"]) {
-      const run = {
-        id: `r_${chat}`,
-        botId: "bot_1",
-        sessionId: `bot_1_${chat}`,
-        sessionTitle: chat,
-        sourceSessionId: `bot_1_${chat}`,
-        sourceSessionTitle: chat,
-        status: "running" as const,
-        startedAt: Date.now() - 60_000,
-        updatedAt: 1,
-        activeMs: 0,
-        clockStartedAt: Date.now() - 60_000,
-        action: "Thinking",
-      };
-      server.setActiveRun(run);
-      server.emit("bot_1", { type: "run.started", sessionId: run.sessionId, run });
-    }
-    server.emit("bot_1", changed(workItem("r_b", { sessionId: "bot_1_b", action: "Typing" })));
-    const run = (chat: string) =>
-      store.getState().sessions.find((session) => session.id === `bot_1_${chat}`)!.run!;
-    expect(run("a").action).toBe("Thinking");
-    expect(run("b").action).toBe("Typing");
+    const fixedNow = 1_700_000_000_000;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(fixedNow);
+    try {
+      const { server, store } = await setup();
+      for (const chat of ["a", "b"]) {
+        const run = {
+          id: `r_${chat}`,
+          botId: "bot_1",
+          sessionId: `bot_1_${chat}`,
+          sessionTitle: chat,
+          sourceSessionId: `bot_1_${chat}`,
+          sourceSessionTitle: chat,
+          status: "running" as const,
+          startedAt: fixedNow - 60_000,
+          updatedAt: 1,
+          activeMs: 0,
+          clockStartedAt: fixedNow - 60_000,
+          action: "Thinking",
+        };
+        server.setActiveRun(run);
+        server.emit("bot_1", { type: "run.started", sessionId: run.sessionId, run });
+      }
+      server.emit("bot_1", changed(workItem("r_b", { sessionId: "bot_1_b", action: "Typing" })));
+      const run = (chat: string) =>
+        store.getState().sessions.find((session) => session.id === `bot_1_${chat}`)!.run!;
+      expect(run("a").action).toBe("Thinking");
+      expect(run("b").action).toBe("Typing");
 
-    store.pauseRun("bot_1_a");
-    expect(run("a").paused).toBe(true);
-    expect(run("a").clockStartedAt).toBeNull();
-    expect(run("b").paused).toBe(false);
-    const held = runElapsedMs(run("a"), Date.now());
-    expect(held).toBeGreaterThanOrEqual(60_000);
-    expect(runElapsedMs(run("a"), Date.now() + 3_600_000)).toBe(held);
-    store.resumeRun("bot_1_a");
-    expect(run("a").clockStartedAt).not.toBeNull();
-    expect(runElapsedMs(run("a"), Date.now())).toBeLessThan(held + 5_000);
+      store.pauseRun("bot_1_a");
+      expect(run("a").paused).toBe(true);
+      expect(run("a").clockStartedAt).toBeNull();
+      expect(run("b").paused).toBe(false);
+      const held = runElapsedMs(run("a"), fixedNow);
+      expect(held).toBeGreaterThanOrEqual(60_000);
+      expect(runElapsedMs(run("a"), fixedNow + 3_600_000)).toBe(held);
+      store.resumeRun("bot_1_a");
+      expect(run("a").clockStartedAt).not.toBeNull();
+      expect(runElapsedMs(run("a"), fixedNow)).toBeLessThan(held + 5_000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -548,8 +555,12 @@ describe("Deck in the demo", () => {
     const store = createAppStore({ timing: { step1: 100, step2: 200, step3: 100 } });
     stores.push(store);
     const state = () => store.getState();
-    expect(selectInboxCount(state(), "sunny")).toBe(2);
-    expect(selectInbox(state(), "sunny").items.map((item) => item.type)).toEqual(["approval", "unknown"]);
+    expect(selectInboxCount(state(), "sunny")).toBe(3);
+    expect(selectInbox(state(), "sunny").items.map((item) => item.type)).toEqual([
+      "approval",
+      "approval",
+      "unknown",
+    ]);
     expect(selectLearned(state(), "sunny").items.map((item) => item.type)).toEqual([
       "soul",
       "memory",
@@ -580,7 +591,7 @@ describe("Deck in the demo", () => {
     expect(state().bots.find((bot) => bot.id === "sunny")!.soul).not.toContain("confirm details");
     expect(selectLearned(state(), "sunny").items).toHaveLength(2);
     await store.resolveUnknown("sunny", "demo-unknown", "happened");
-    expect(selectInboxCount(state(), "sunny")).toBe(1);
+    expect(selectInboxCount(state(), "sunny")).toBe(2);
     await store.cancelTask("demo-task");
     expect(selectScheduled(state(), "sunny")).toHaveLength(2);
     await store.restoreTask("demo-task");

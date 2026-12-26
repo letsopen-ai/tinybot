@@ -78,6 +78,13 @@ that computer's local switches and deny lists permit the call. Asking for
 approval separately for each bot and each computer is deferred for v1 under the
 owner's “keep local permissions simple” decision.
 
+**Narrow Hub exception (PR 2):** The Hub's ask-first gate
+([ask-first.md](./ask-first.md)) requires an owner **Allow once** before
+recursive deletes via `run_exec` (`rm -r`, `find -delete`, `git clean -fd`,
+including through `sudo`/`env`/`nice`/`xargs`) outside temporary folders,
+folders created by the run, and safe regenerated folders such as `node_modules`
+or `dist`. Local deny lists still run first and are never weakened.
+
 ## Consequences
 
 Turning Files or Commands on allows broad local access until the user lists

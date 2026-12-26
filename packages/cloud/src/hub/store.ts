@@ -2,7 +2,9 @@ import {
   API_BOT_AVATARS,
   API_COMPUTER_MODES,
   MAX_APPROVAL_WINDOW_MS,
+  STEP_GRANT_TTL_MS,
   isApprovalWindowMinutes,
+  isStepKind,
   type ApiApproval,
   type ApiApprovalDecision,
   type ApiBotAvatar,
@@ -16,6 +18,8 @@ import {
   type ApprovalWindowMinutes,
   type Origin,
   type Platform,
+  type StepApprovalResult,
+  type StepKind,
   type ToolDescriptor,
 } from "@tinybots/protocol";
 import {
@@ -107,6 +111,8 @@ export type HubErrorCode =
   | "approval_invalid_decision"
   | "approval_not_found"
   | "approval_already_resolved"
+  | "approval_pending"
+  | "run_ended"
   | "approval_invalid_status"
   | "approval_invalid"
   | "approval_changed"
@@ -615,7 +621,7 @@ type RoutineToolCallRow = {
   created_at: number;
 } & Record<string, SqlStorageValue>;
 
-export type ApprovalKind = "computer" | "connector" | "soul";
+export type ApprovalKind = "computer" | "connector" | "soul" | "step";
 export type ApprovalClosedReason = NonNullable<ApiApproval["closedReason"]>;
 
 export interface ApprovalRecord {
@@ -645,6 +651,13 @@ export interface ApprovalRecord {
   proofCredentialId: string | null;
   /** Set when an upgrade, not a person, closed it. */
   closedReason: ApprovalClosedReason | null;
+  /** Ask-first step fields (present when `kind === "step"`). */
+  stepKind: StepKind | null;
+  stepGrantExpiresAt: number | null;
+  stepGrantUsedAt: number | null;
+  stepGrantCallId: string | null;
+  stepGrantResult: StepApprovalResult | null;
+  stepGrantSawUnknown: boolean;
 }
 
 export interface ActionRecord {
@@ -1007,6 +1020,12 @@ type ApprovalRow = {
   proof_type: string | null;
   proof_credential_id: string | null;
   closed_reason: string | null;
+  step_kind: string | null;
+  step_grant_expires_at: number | null;
+  step_grant_used_at: number | null;
+  step_grant_call_id: string | null;
+  step_grant_result: string | null;
+  step_grant_saw_unknown: number | null;
 } & Record<string, SqlStorageValue>;
 
 type ActionRow = {
@@ -1459,7 +1478,9 @@ function rowToApproval(row: ApprovalRow): ApprovalRecord {
     createdAt: row.created_at,
     resolvedAt: row.resolved_at,
     kind:
-      row.kind === "connector" || row.kind === "soul" ? row.kind : "computer",
+      row.kind === "connector" || row.kind === "soul" || row.kind === "step"
+        ? row.kind
+        : "computer",
     connectorId: row.connector_id ?? null,
     connectorName: row.connector_name ?? null,
     connectorHost: null,
@@ -1480,6 +1501,22 @@ function rowToApproval(row: ApprovalRow): ApprovalRecord {
       row.closed_reason === "before-passkeys" || row.closed_reason === "passkey-reset"
         ? row.closed_reason
         : null,
+    stepKind: isStepKind(row.step_kind) ? row.step_kind : null,
+    stepGrantExpiresAt:
+      typeof row.step_grant_expires_at === "number" ? row.step_grant_expires_at : null,
+    stepGrantUsedAt:
+      typeof row.step_grant_used_at === "number" ? row.step_grant_used_at : null,
+    stepGrantCallId: row.step_grant_call_id ?? null,
+    stepGrantResult:
+      row.step_grant_result === "used" ||
+      row.step_grant_result === "unused" ||
+      row.step_grant_result === "unknown" ||
+      row.step_grant_result === "cancelled" ||
+      row.step_grant_result === "expired" ||
+      row.step_grant_result === "denied"
+        ? row.step_grant_result
+        : null,
+    stepGrantSawUnknown: row.step_grant_saw_unknown === 1,
   };
 }
 
@@ -2771,9 +2808,13 @@ export class HubStore {
       );
       const closedApprovals = this.sql
         .exec<{ id: string }>(
-          `UPDATE approvals SET status = 'cancelled', closed_reason = 'passkey-reset'
-            WHERE status = 'approved' AND kind = 'connector' AND proof_type IS NOT NULL
-              AND used_at IS NULL
+          `UPDATE approvals
+              SET status = 'cancelled',
+                  closed_reason = 'passkey-reset',
+                  step_grant_result = CASE WHEN kind = 'step' THEN 'cancelled' ELSE step_grant_result END
+            WHERE (status = 'approved' AND kind = 'connector' AND proof_type IS NOT NULL AND used_at IS NULL)
+               OR (status = 'approved' AND kind = 'step' AND step_grant_used_at IS NULL AND step_grant_result IS NULL)
+               OR (status = 'pending' AND kind = 'step')
             RETURNING id`,
         )
         .toArray()
@@ -6052,6 +6093,7 @@ export class HubStore {
     callId?: string | null;
     argumentsJson?: string | null;
     expiresAt?: number | null;
+    stepKind?: StepKind | null;
   }): ApprovalRecord {
     const kind = input.kind ?? "computer";
     const machineId = input.machineId ?? input.connectorId ?? "";
@@ -6063,31 +6105,72 @@ export class HubStore {
     ) {
       throw new HubError("approval_invalid", "approval requires run, bot, machine, tool");
     }
+    if (kind === "step") {
+      if (!isStepKind(input.stepKind) || !input.sessionId) {
+        throw new HubError("approval_invalid", "step approval requires stepKind and sessionId");
+      }
+    }
     const id = input.id ?? newId("apr_");
     const createdAt = input.createdAt ?? this.now();
     const expiresAt = input.expiresAt ?? createdAt + 24 * 60 * 60 * 1000;
-    this.sql.exec(
-      `INSERT INTO approvals
-         (id, run_id, bot_id, machine_id, tool_name, args_summary, status,
-          decision_by, created_at, resolved_at, kind, connector_id, connector_name,
-          session_id, call_id, arguments_json, decision, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, ?, NULL, ?, ?, ?, ?, ?, ?, NULL, ?)`,
-      id,
-      input.runId,
-      input.botId,
-      machineId,
-      input.toolName,
-      input.argsSummary,
-      createdAt,
-      kind,
-      input.connectorId ?? null,
-      input.connectorName ?? null,
-      input.sessionId ?? null,
-      input.callId ?? null,
-      input.argumentsJson ?? null,
-      expiresAt,
-    );
-    return this.getApproval(id)!;
+    return this.tx(() => {
+      if (kind === "step") {
+        // Refuse a step approval for a run that already ended so a stop racing
+        // with an ask never leaves an orphan pending card (item 5).
+        if (this.isStepRunEnded(input.runId)) {
+          throw new HubError("run_ended", "this run has already ended");
+        }
+        // Refuse a second ask while one is pending for this run so the first
+        // parked tool is never silently orphaned/hung.
+        const existingPending = this.sql
+          .exec<{ id: string }>(
+            `SELECT id FROM approvals
+              WHERE run_id = ? AND kind = 'step' AND status = 'pending'
+              LIMIT 1`,
+            input.runId,
+          )
+          .toArray()[0];
+        if (existingPending) {
+          throw new HubError(
+            "approval_pending",
+            "one question at a time; wait for the answer",
+          );
+        }
+        // A new question for the same computer ends any earlier approved-but-unused
+        // grant in this run.
+        this.sql.exec(
+          `UPDATE approvals
+              SET step_grant_result = CASE WHEN step_grant_saw_unknown = 1 THEN 'unknown' ELSE 'unused' END
+            WHERE run_id = ? AND machine_id = ? AND kind = 'step'
+              AND status = 'approved' AND step_grant_used_at IS NULL AND step_grant_result IS NULL`,
+          input.runId,
+          machineId,
+        );
+      }
+      this.sql.exec(
+        `INSERT INTO approvals
+           (id, run_id, bot_id, machine_id, tool_name, args_summary, status,
+            decision_by, created_at, resolved_at, kind, connector_id, connector_name,
+            session_id, call_id, arguments_json, decision, expires_at, step_kind)
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, ?, NULL, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+        id,
+        input.runId,
+        input.botId,
+        machineId,
+        input.toolName,
+        input.argsSummary,
+        createdAt,
+        kind,
+        input.connectorId ?? null,
+        input.connectorName ?? null,
+        input.sessionId ?? null,
+        input.callId ?? null,
+        input.argumentsJson ?? null,
+        expiresAt,
+        kind === "step" ? input.stepKind ?? null : null,
+      );
+      return this.getApproval(id)!;
+    });
   }
 
   /** Adds names that live on other rows: the connector host and the device. */
@@ -6180,12 +6263,17 @@ export class HubStore {
       const timestamp = input.resolvedAt ?? this.now();
       this.sql.exec(
         `UPDATE approvals
-           SET status = ?, decision_by = ?, decision = ?, resolved_at = ?
+           SET status = ?,
+               decision_by = ?,
+               decision = ?,
+               resolved_at = ?,
+               step_grant_result = CASE WHEN kind = 'step' AND ? = 'cancelled' THEN 'cancelled' ELSE step_grant_result END
          WHERE id = ?`,
         input.status,
         input.decisionBy ?? null,
         input.decision ?? null,
         timestamp,
+        input.status,
         id,
       );
       return this.getApproval(id)!;
@@ -6198,8 +6286,11 @@ export class HubStore {
    */
   closeUnprovenApproval(id: string): ApprovalRecord | null {
     this.sql.exec(
-      `UPDATE approvals SET status = 'cancelled', closed_reason = 'before-passkeys'
-        WHERE id = ? AND status = 'approved' AND proof_type IS NULL AND kind = 'connector'`,
+      `UPDATE approvals
+          SET status = 'cancelled',
+              closed_reason = 'before-passkeys',
+              step_grant_result = CASE WHEN kind = 'step' THEN 'cancelled' ELSE step_grant_result END
+        WHERE id = ? AND status = 'approved' AND proof_type IS NULL AND kind IN ('connector', 'step')`,
       id,
     );
     return this.getApproval(id);
@@ -6255,9 +6346,45 @@ export class HubStore {
       if (current.expiresAt !== null && current.expiresAt <= timestamp) {
         this.sql.exec(
           `UPDATE approvals
-             SET status = 'expired', decision = NULL, decision_by = NULL, resolved_at = ?
+             SET status = 'expired', decision = NULL, decision_by = NULL, resolved_at = ?,
+                 step_grant_result = CASE WHEN kind = 'step' THEN 'expired' ELSE step_grant_result END
            WHERE id = ? AND status = 'pending'`,
           timestamp,
+          id,
+        );
+        return this.getApproval(id)!;
+      }
+      if (current.kind === "step") {
+        if (decision === "always_allow") {
+          throw new HubError(
+            "approval_invalid_decision",
+            "step approvals only support allow_once or deny",
+          );
+        }
+        const status: ApprovalStatus = decision === "deny" ? "denied" : "approved";
+        if (decision === "deny") {
+          this.requireActiveDevice(input.deviceId);
+        } else {
+          this.#claimApprovalProof(current, input.deviceId, input.proof, timestamp);
+        }
+        const proof = decision === "deny" ? undefined : input.proof;
+        this.sql.exec(
+          `UPDATE approvals
+             SET status = ?, decision = ?, decision_by = 'owner', resolved_at = ?,
+                 decision_device_id = ?, proof_type = ?, proof_credential_id = ?,
+                 step_grant_result = ?
+           WHERE id = ? AND status = 'pending'`,
+          status,
+          decision,
+          timestamp,
+          input.deviceId,
+          proof?.type ?? null,
+          proof
+            ? proof.type === "passkey"
+              ? proof.assertion.credentialId
+              : proof.delegation.credentialId
+            : null,
+          decision === "deny" ? "denied" : null,
           id,
         );
         return this.getApproval(id)!;
@@ -6326,6 +6453,463 @@ export class HubStore {
     if (!delegation || delegation.publicKey !== proof.delegation.publicKey) {
       throw new HubError("approval_delegation_invalid", "the passkey window ended");
     }
+  }
+
+  /**
+   * Starts the 10-minute grant clock once, when the bot resumes after the
+   * owner allowed a step. Also marks the computer's screen as needing a fresh
+   * look before the next mutating screen call.
+   */
+  activateStepGrant(approvalId: string, at?: number): ApprovalRecord | null {
+    return this.tx(() => {
+      const current = this.getApproval(approvalId);
+      if (!current || current.kind !== "step") return current;
+      if (current.status !== "approved" || current.decision !== "allow_once") return current;
+      if (current.stepGrantUsedAt !== null || current.stepGrantResult !== null) return current;
+      if (current.stepGrantExpiresAt !== null) return current;
+      const now = at ?? this.now();
+      const expiresAt = now + STEP_GRANT_TTL_MS;
+      const updated = this.sql
+        .exec(
+          `UPDATE approvals
+              SET step_grant_expires_at = ?
+            WHERE id = ? AND kind = 'step' AND status = 'approved'
+              AND decision = 'allow_once' AND step_grant_used_at IS NULL
+              AND step_grant_result IS NULL AND step_grant_expires_at IS NULL
+            RETURNING id`,
+          expiresAt,
+          approvalId,
+        )
+        .toArray();
+      if (updated.length === 1) {
+        // Require a fresh look after approval whether the lease is currently
+        // held or was released while waiting.
+        const leaseUpdated = this.sql
+          .exec(
+            `UPDATE screen_leases SET needs_look = 1
+              WHERE machine_id = ? AND run_id = ? RETURNING machine_id`,
+            current.machineId,
+            current.runId,
+          )
+          .toArray();
+        if (leaseUpdated.length === 0) {
+          this.sql.exec(
+            `UPDATE screen_lease_fences SET last_run_id = ?
+              WHERE machine_id = ? AND last_run_id = ?`,
+            `__step_approval:${approvalId}`,
+            current.machineId,
+            current.runId,
+          );
+        }
+      }
+      return this.getApproval(approvalId);
+    });
+  }
+
+  /** Expires any active unused step grants past their 10-minute deadline. */
+  expireStepGrants(at?: number): number {
+    const now = at ?? this.now();
+    const rows = this.sql
+      .exec<{ id: string }>(
+        `UPDATE approvals
+            SET step_grant_result = CASE WHEN step_grant_saw_unknown = 1 THEN 'unknown' ELSE 'expired' END
+          WHERE kind = 'step' AND status = 'approved' AND decision = 'allow_once'
+            AND step_grant_used_at IS NULL AND step_grant_result IS NULL
+            AND step_grant_expires_at IS NOT NULL AND step_grant_expires_at <= ?
+          RETURNING id`,
+        now,
+      )
+      .toArray();
+    return rows.length;
+  }
+
+  /**
+   * Atomically spends one matching step grant inside the Hub transaction right
+   * before sending the call. Returns the spent approval record, or null.
+   */
+  consumeStepGrant(input: {
+    botId: string;
+    sessionId: string | null;
+    runId: string | null;
+    machineId: string;
+    kinds: readonly StepKind[];
+    callId: string;
+    at?: number;
+  }): ApprovalRecord | null {
+    if (!input.runId || !input.sessionId || input.kinds.length === 0) return null;
+    return this.tx(() => {
+      const now = input.at ?? this.now();
+      this.expireStepGrants(now);
+      const placeholders = input.kinds.map(() => "?").join(", ");
+      const candidate = this.sql
+        .exec<{ id: string }>(
+          `SELECT id FROM approvals
+            WHERE kind = 'step'
+              AND status = 'approved'
+              AND decision = 'allow_once'
+              AND proof_type IS NOT NULL
+              AND bot_id = ?
+              AND session_id = ?
+              AND run_id = ?
+              AND machine_id = ?
+              AND step_kind IN (${placeholders})
+              AND step_grant_used_at IS NULL
+              AND step_grant_result IS NULL
+              AND step_grant_expires_at IS NOT NULL
+              AND step_grant_expires_at > ?
+            ORDER BY created_at DESC, rowid DESC
+            LIMIT 1`,
+          input.botId,
+          input.sessionId,
+          input.runId,
+          input.machineId,
+          ...input.kinds,
+          now,
+        )
+        .toArray()[0];
+      if (!candidate) return null;
+      const spent = this.sql
+        .exec(
+          `UPDATE approvals
+              SET step_grant_used_at = ?, step_grant_call_id = ?, step_grant_result = 'used'
+            WHERE id = ? AND proof_type IS NOT NULL
+              AND step_grant_used_at IS NULL AND step_grant_result IS NULL
+              AND step_grant_expires_at > ?
+            RETURNING id`,
+          now,
+          input.callId,
+          candidate.id,
+          now,
+        )
+        .toArray();
+      if (spent.length !== 1) return null;
+      return this.getApproval(candidate.id);
+    });
+  }
+
+  /**
+   * Marks any active unused step grant for this run/machine as having seen an
+   * unnamed changing screen call, so we never falsely claim "didn't use it".
+   */
+  noteUnknownScreenCallForActiveGrants(runId: string, machineId: string, at?: number): void {
+    const now = at ?? this.now();
+    this.sql.exec(
+      `UPDATE approvals
+          SET step_grant_saw_unknown = 1
+        WHERE kind = 'step' AND status = 'approved' AND decision = 'allow_once'
+          AND run_id = ? AND machine_id = ?
+          AND step_grant_used_at IS NULL AND step_grant_result IS NULL
+          AND (step_grant_expires_at IS NULL OR step_grant_expires_at > ?)`,
+      runId,
+      machineId,
+      now,
+    );
+  }
+
+  isStepRunEnded(runId: string): boolean {
+    return (
+      this.sql
+        .exec("SELECT 1 FROM step_ended_runs WHERE run_id = ? LIMIT 1", runId)
+        .toArray().length > 0
+    );
+  }
+
+  /**
+   * Ends all pending step approvals and unused step grants and deletes
+   * ephemeral look/refusal/dir state for a finished, stopped, or expired run.
+   */
+  endStepGrantsForRun(
+    runId: string,
+    reason: "finished" | "stopped" | "expired" = "finished",
+    at?: number,
+  ): Array<{ id: string; botId: string }> {
+    const now = at ?? this.now();
+    return this.tx(() => {
+      this.expireStepGrants(now);
+      const pendingClosed = this.sql
+        .exec<{ id: string; bot_id: string }>(
+          `UPDATE approvals
+              SET status = 'cancelled', resolved_at = ?, step_grant_result = 'cancelled'
+            WHERE kind = 'step' AND run_id = ? AND status = 'pending'
+            RETURNING id, bot_id`,
+          now,
+          runId,
+        )
+        .toArray();
+      const nextResult = reason === "stopped" ? "cancelled" : reason === "expired" ? "expired" : "unused";
+      this.sql.exec(
+        `UPDATE approvals
+            SET step_grant_result = CASE WHEN step_grant_saw_unknown = 1 THEN 'unknown' ELSE ? END
+          WHERE kind = 'step' AND run_id = ? AND status = 'approved'
+            AND step_grant_used_at IS NULL AND step_grant_result IS NULL`,
+        nextResult,
+        runId,
+      );
+      this.sql.exec("DELETE FROM step_screen_looks WHERE run_id = ?", runId);
+      this.sql.exec("DELETE FROM step_refusal_counts WHERE run_id = ?", runId);
+      this.sql.exec("DELETE FROM step_run_dirs WHERE run_id = ?", runId);
+      this.sql.exec(
+        `INSERT OR REPLACE INTO step_ended_runs (run_id, ended_at) VALUES (?, ?)`,
+        runId,
+        now,
+      );
+      // Bound table size to recent ended runs (7 days).
+      this.sql.exec(
+        "DELETE FROM step_ended_runs WHERE ended_at < ?",
+        now - 7 * 24 * 60 * 60 * 1000,
+      );
+      return pendingClosed.map((row) => ({ id: row.id, botId: row.bot_id }));
+    });
+  }
+
+  saveScreenLook(input: {
+    machineId: string;
+    runId: string;
+    snapshotId: string | null;
+    windowId: number | null;
+    pid: number | null;
+    appName: string | null;
+    windowTitle: string | null;
+    sourceTool: string;
+    matchedJson: string;
+    truncated: boolean;
+    at?: number;
+  }): void {
+    if (this.isStepRunEnded(input.runId)) return;
+    const windowKey = input.windowId !== null && Number.isFinite(input.windowId) ? input.windowId : -1;
+    const now = input.at ?? this.now();
+    this.sql.exec(
+      `INSERT INTO step_screen_looks
+         (machine_id, run_id, window_key, snapshot_id, window_id, pid, app_name, window_title,
+          source_tool, matched_json, truncated, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(machine_id, run_id, window_key) DO UPDATE SET
+         snapshot_id = excluded.snapshot_id,
+         window_id = excluded.window_id,
+         pid = excluded.pid,
+         app_name = excluded.app_name,
+         window_title = excluded.window_title,
+         source_tool = excluded.source_tool,
+         matched_json = excluded.matched_json,
+         truncated = excluded.truncated,
+         updated_at = excluded.updated_at`,
+      input.machineId,
+      input.runId,
+      windowKey,
+      input.snapshotId,
+      input.windowId,
+      input.pid,
+      input.appName,
+      input.windowTitle,
+      input.sourceTool,
+      input.matchedJson,
+      input.truncated ? 1 : 0,
+      now,
+    );
+    // Keep only the 5 most recently updated windows per (machine_id, run_id).
+    this.sql.exec(
+      `DELETE FROM step_screen_looks
+        WHERE machine_id = ? AND run_id = ?
+          AND window_key NOT IN (
+            SELECT window_key FROM step_screen_looks
+             WHERE machine_id = ? AND run_id = ?
+             ORDER BY updated_at DESC, rowid DESC
+             LIMIT 5
+          )`,
+      input.machineId,
+      input.runId,
+      input.machineId,
+      input.runId,
+    );
+  }
+
+  getScreenLook(
+    machineId: string,
+    runId: string,
+    lookup?: { windowId?: number | null; snapshotId?: string | null },
+  ): {
+    machineId: string;
+    runId: string;
+    snapshotId: string | null;
+    windowId: number | null;
+    pid: number | null;
+    appName: string | null;
+    windowTitle: string | null;
+    sourceTool: string;
+    matchedJson: string;
+    truncated: boolean;
+    updatedAt: number;
+  } | null {
+    type LookRow = {
+      machine_id: string;
+      run_id: string;
+      window_key: number;
+      snapshot_id: string | null;
+      window_id: number | null;
+      pid: number | null;
+      app_name: string | null;
+      window_title: string | null;
+      source_tool: string;
+      matched_json: string;
+      truncated: number;
+      updated_at: number;
+    };
+    let row: LookRow | undefined;
+    // Strict lookup (item 4): when caller specifies a snapshotId or windowId
+    // that we have no look for, return null instead of falling back to latest.
+    if (lookup?.snapshotId) {
+      row = this.sql
+        .exec<LookRow>(
+          `SELECT * FROM step_screen_looks
+            WHERE machine_id = ? AND run_id = ? AND snapshot_id = ?
+            ORDER BY updated_at DESC, rowid DESC LIMIT 1`,
+          machineId,
+          runId,
+          lookup.snapshotId,
+        )
+        .toArray()[0];
+      if (!row) return null;
+    } else if (lookup?.windowId !== undefined && lookup?.windowId !== null) {
+      row = this.sql
+        .exec<LookRow>(
+          `SELECT * FROM step_screen_looks
+            WHERE machine_id = ? AND run_id = ? AND window_key = ?
+            LIMIT 1`,
+          machineId,
+          runId,
+          lookup.windowId,
+        )
+        .toArray()[0];
+      if (!row) return null;
+    } else {
+      row = this.sql
+        .exec<LookRow>(
+          `SELECT * FROM step_screen_looks
+            WHERE machine_id = ? AND run_id = ?
+            ORDER BY updated_at DESC, rowid DESC LIMIT 1`,
+          machineId,
+          runId,
+        )
+        .toArray()[0];
+    }
+    if (!row) return null;
+    return {
+      machineId: row.machine_id,
+      runId: row.run_id,
+      snapshotId: row.snapshot_id,
+      windowId: row.window_id,
+      pid: row.pid,
+      appName: row.app_name,
+      windowTitle: row.window_title,
+      sourceTool: row.source_tool,
+      matchedJson: row.matched_json,
+      truncated: row.truncated === 1,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  listScreenLooks(
+    machineId: string,
+    runId: string,
+  ): Array<{
+    machineId: string;
+    runId: string;
+    snapshotId: string | null;
+    windowId: number | null;
+    pid: number | null;
+    appName: string | null;
+    windowTitle: string | null;
+    sourceTool: string;
+    matchedJson: string;
+    truncated: boolean;
+    updatedAt: number;
+  }> {
+    return this.sql
+      .exec<{
+        machine_id: string;
+        run_id: string;
+        window_key: number;
+        snapshot_id: string | null;
+        window_id: number | null;
+        pid: number | null;
+        app_name: string | null;
+        window_title: string | null;
+        source_tool: string;
+        matched_json: string;
+        truncated: number;
+        updated_at: number;
+      }>(
+        `SELECT * FROM step_screen_looks
+          WHERE machine_id = ? AND run_id = ?
+          ORDER BY updated_at DESC, rowid DESC`,
+        machineId,
+        runId,
+      )
+      .toArray()
+      .map((row) => ({
+        machineId: row.machine_id,
+        runId: row.run_id,
+        snapshotId: row.snapshot_id,
+        windowId: row.window_id,
+        pid: row.pid,
+        appName: row.app_name,
+        windowTitle: row.window_title,
+        sourceTool: row.source_tool,
+        matchedJson: row.matched_json,
+        truncated: row.truncated === 1,
+        updatedAt: row.updated_at,
+      }));
+  }
+
+  recordStepRefusal(runId: string, machineId: string, targetKey: string): number {
+    const now = this.now();
+    const row = this.sql
+      .exec<{ count: number }>(
+        `INSERT INTO step_refusal_counts (run_id, machine_id, target_key, count, updated_at)
+         VALUES (?, ?, ?, 1, ?)
+         ON CONFLICT(run_id, machine_id, target_key) DO UPDATE SET
+           count = step_refusal_counts.count + 1,
+           updated_at = excluded.updated_at
+         RETURNING count`,
+        runId,
+        machineId,
+        targetKey,
+        now,
+      )
+      .toArray()[0];
+    return row?.count ?? 1;
+  }
+
+  clearStepRefusal(runId: string, machineId: string, targetKey: string): void {
+    this.sql.exec(
+      "DELETE FROM step_refusal_counts WHERE run_id = ? AND machine_id = ? AND target_key = ?",
+      runId,
+      machineId,
+      targetKey,
+    );
+  }
+
+  recordRunCreatedDir(runId: string, machineId: string, path: string): void {
+    if (this.isStepRunEnded(runId)) return;
+    this.sql.exec(
+      `INSERT OR IGNORE INTO step_run_dirs (run_id, machine_id, path, created_at)
+       VALUES (?, ?, ?, ?)`,
+      runId,
+      machineId,
+      path,
+      this.now(),
+    );
+  }
+
+  listRunCreatedDirs(runId: string, machineId: string): string[] {
+    return this.sql
+      .exec<{ path: string }>(
+        "SELECT path FROM step_run_dirs WHERE run_id = ? AND machine_id = ?",
+        runId,
+        machineId,
+      )
+      .toArray()
+      .map((row) => row.path);
   }
 
   // -------------------------------------------------------------------------

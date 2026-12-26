@@ -25,6 +25,22 @@ import {
   type RevokedFrame,
   type ToolDescriptor,
 } from "@tinybots/protocol";
+import {
+  extractCreatedDirsFromMkdir,
+  inspectCommandForRecursiveDelete,
+} from "./ask-first/command-net";
+import {
+  extractObserveResult,
+  formatStepRefusalMessage,
+  inspectScreenCall,
+  isChangingScreenTool,
+  isLookTool,
+  mergeScreenLook,
+  parseScreenLook,
+  type MatchedScreenElement,
+  type ParsedScreenLook,
+  refusalKeyForStep,
+} from "./ask-first/screen-net";
 import { countToolSets, type MachineCapabilities, type RpcStoredToolSet } from "./hub/capabilities";
 import { generateChallengeNonce, verifyEd25519Challenge } from "./machines/crypto";
 import {
@@ -248,6 +264,9 @@ interface PendingCall {
   deadlineAt?: number;
   timer?: ReturnType<typeof setTimeout>;
   screenReadonly?: boolean;
+  runId?: string;
+  createdDirs?: string[];
+  lookArgs?: Record<string, unknown>;
 }
 
 interface AuthenticatedSocket {
@@ -426,6 +445,7 @@ export class HubDO extends DurableObject<Env> {
   ): Promise<void> {
     for (const { id, botId } of approvals) {
       this.push.dropApproval(id);
+      this.broadcastInbox(botId);
       const bot = this.env.BOT.get(this.env.BOT.idFromName(botId)) as unknown as {
         applyApprovalDecision(botId: string, approvalId: string): Promise<void>;
       };
@@ -1313,11 +1333,35 @@ export class HubDO extends DurableObject<Env> {
     return result;
   }
 
-  async releaseScreenForRun(input: ScreenLeaseRun & { ended?: boolean }): Promise<void> {
+  async releaseScreenForRun(
+    input: ScreenLeaseRun & { ended?: boolean; reason?: "finished" | "stopped" | "expired" },
+  ): Promise<void> {
+    if (input.ended) {
+      const closed = this.store.endStepGrantsForRun(input.runId, input.reason ?? "finished");
+      for (const item of closed) {
+        this.push.dropApproval(item.id);
+        this.broadcastInbox(item.botId);
+      }
+    }
     const changed = this.screenLeases.releaseForRun(input);
     this.broadcastScreenLeaseChanges(changed);
     this.scheduleScreenWakeups();
     await this.refreshAlarm().catch(() => undefined);
+  }
+
+  async activateStepGrant(approvalId: string): Promise<ApprovalRecord | null> {
+    return this.store.activateStepGrant(approvalId);
+  }
+
+  async endStepGrantsForRun(
+    runId: string,
+    reason: "finished" | "stopped" | "expired" = "finished",
+  ): Promise<void> {
+    const closed = this.store.endStepGrantsForRun(runId, reason);
+    for (const item of closed) {
+      this.push.dropApproval(item.id);
+      this.broadcastInbox(item.botId);
+    }
   }
 
   async releaseScreenHeldForRun(input: ScreenLeaseRun): Promise<void> {
@@ -1932,7 +1976,33 @@ export class HubDO extends DurableObject<Env> {
     const resolved = this.store.resolveApproval(id, input);
     this.push.dropApproval(id);
     this.broadcastInbox(resolved.botId);
+    if (resolved.kind === "step") {
+      try {
+        const stub = this.env.BOT.get(this.env.BOT.idFromName(resolved.botId)) as unknown as {
+          applyApprovalDecision(botId: string, approvalId: string): Promise<void>;
+        };
+        this.ctx.waitUntil(
+          stub.applyApprovalDecision(resolved.botId, resolved.id).catch(() => undefined),
+        );
+      } catch {
+        // Bot reconciliation on next startup also wakes resolved step approvals.
+      }
+    }
     return resolved;
+  }
+
+  /** Idempotent cancel for step approvals so abort/stop never throws an RPC error. */
+  async cancelStepApproval(id: string, resolvedAt?: number): Promise<ApprovalRecord | null> {
+    const current = this.store.getApproval(id);
+    if (!current || current.status !== "pending") return null;
+    try {
+      const resolved = this.store.resolveApproval(id, { status: "cancelled", resolvedAt });
+      this.push.dropApproval(id);
+      this.broadcastInbox(resolved.botId);
+      return resolved;
+    } catch {
+      return null;
+    }
   }
 
   /** An allow from before passkeys never runs; this records that it is closed. */
@@ -3478,6 +3548,174 @@ export class HubDO extends DurableObject<Env> {
       screenInflight = true;
     }
 
+    const effectiveRunId = input.runId ?? screenLease?.runId ?? null;
+    const effectiveSessionId = input.sessionId ?? screenLease?.sessionId ?? null;
+
+    // Ask-first safety net:
+    // 1. Recursive delete check on parsed `run_exec` argument lists.
+    if (tool === "run_exec") {
+      const cmd = typeof args.cmd === "string" ? args.cmd : "";
+      const cmdArgs = Array.isArray(args.args)
+        ? args.args.filter((entry): entry is string => typeof entry === "string")
+        : [];
+      const cwd = typeof args.cwd === "string" ? args.cwd : null;
+      const runCreatedDirs = effectiveRunId
+        ? this.store.listRunCreatedDirs(effectiveRunId, machineId)
+        : [];
+      const deleteCheck = inspectCommandForRecursiveDelete(
+        { cmd, args: cmdArgs, cwd },
+        { runCreatedDirs },
+      );
+      if (deleteCheck.needsDeleteGrant) {
+        const targetLabel = deleteCheck.target ?? "rm -r";
+        const refusalKey = refusalKeyForStep(targetLabel, ["delete"]);
+        const granted = this.store.consumeStepGrant({
+          botId,
+          sessionId: effectiveSessionId,
+          runId: effectiveRunId,
+          machineId,
+          kinds: ["delete"],
+          callId,
+        });
+        if (!granted) {
+          if (screenInflight) this.completeScreenInflight(callId, false);
+          const refusalCount = effectiveRunId
+            ? this.store.recordStepRefusal(effectiveRunId, machineId, refusalKey)
+            : 1;
+          return {
+            ok: false,
+            machineId,
+            callId,
+            code: "step_approval_required",
+            error: formatStepRefusalMessage({
+              label: targetLabel,
+              kinds: ["delete"],
+              machineName: machine.name,
+              refusalCount,
+            }),
+          };
+        }
+        if (effectiveRunId) {
+          this.store.clearStepRefusal(effectiveRunId, machineId, refusalKey);
+        }
+      }
+    }
+
+    // 2. Changing screen calls checked against the last parsed look.
+    const isKnownNonReadonlyScreen = toolMeta.known && toolMeta.isScreen && !toolMeta.readonly;
+    if (isChangingScreenTool(tool, isKnownNonReadonlyScreen) && !screenReadonly) {
+      let parsedLook: ParsedScreenLook | null = null;
+      let allParsedLooks: ParsedScreenLook[] = [];
+      if (effectiveRunId) {
+        const toParsed = (storedLook: ReturnType<HubStore["getScreenLook"]>): ParsedScreenLook | null => {
+          if (!storedLook) return null;
+          let matched: MatchedScreenElement[] = [];
+          try {
+            const parsed = JSON.parse(storedLook.matchedJson) as unknown;
+            if (Array.isArray(parsed)) matched = parsed as MatchedScreenElement[];
+          } catch {
+            matched = [];
+          }
+          return {
+            snapshotId: storedLook.snapshotId,
+            windowId: storedLook.windowId,
+            pid: storedLook.pid,
+            appName: storedLook.appName,
+            windowTitle: storedLook.windowTitle,
+            sourceTool: storedLook.sourceTool,
+            matched,
+            truncated: storedLook.truncated,
+          };
+        };
+        allParsedLooks = this.store
+          .listScreenLooks(machineId, effectiveRunId)
+          .map((row) => toParsed(row))
+          .filter((item): item is ParsedScreenLook => item !== null);
+        const rawToken =
+          typeof args.element_token === "string"
+            ? args.element_token
+            : typeof args.ref === "string"
+              ? args.ref
+              : null;
+        let tokenSnapshotId: string | null = null;
+        if (rawToken && rawToken.includes(":")) {
+          tokenSnapshotId = rawToken.slice(0, rawToken.lastIndexOf(":")) || null;
+        }
+        const callWindowId = typeof args.window_id === "number" ? args.window_id : null;
+        parsedLook = toParsed(
+          this.store.getScreenLook(machineId, effectiveRunId, {
+            windowId: callWindowId,
+            snapshotId: tokenSnapshotId,
+          }),
+        );
+      }
+      const inspection = inspectScreenCall(tool, args, parsedLook, allParsedLooks);
+      if (inspection.action === "batch_multiple") {
+        if (screenInflight) this.completeScreenInflight(callId, false);
+        const refusalKey = refusalKeyForStep(inspection.labels.join(", "), inspection.kinds);
+        const refusalCount = effectiveRunId
+          ? this.store.recordStepRefusal(effectiveRunId, machineId, refusalKey)
+          : 1;
+        return {
+          ok: false,
+          machineId,
+          callId,
+          code: "step_approval_required",
+          error: formatStepRefusalMessage({
+            label: inspection.labels.join(", "),
+            kinds: inspection.kinds,
+            machineName: machine.name,
+            refusalCount,
+            splitBatch: true,
+          }),
+        };
+      }
+      if (inspection.action === "match") {
+        const refusalKey = refusalKeyForStep(inspection.label, inspection.kinds);
+        const granted = this.store.consumeStepGrant({
+          botId,
+          sessionId: effectiveSessionId,
+          runId: effectiveRunId,
+          machineId,
+          kinds: inspection.kinds,
+          callId,
+        });
+        if (!granted) {
+          if (screenInflight) this.completeScreenInflight(callId, false);
+          const refusalCount = effectiveRunId
+            ? this.store.recordStepRefusal(effectiveRunId, machineId, refusalKey)
+            : 1;
+          return {
+            ok: false,
+            machineId,
+            callId,
+            code: "step_approval_required",
+            error: formatStepRefusalMessage({
+              label: inspection.label,
+              kinds: inspection.kinds,
+              machineName: machine.name,
+              refusalCount,
+            }),
+          };
+        }
+        if (effectiveRunId) {
+          this.store.clearStepRefusal(effectiveRunId, machineId, refusalKey);
+        }
+      } else if (inspection.action === "unknown" && effectiveRunId) {
+        this.store.noteUnknownScreenCallForActiveGrants(effectiveRunId, machineId);
+      }
+    }
+
+    const createdDirs = effectiveRunId ? extractCreatedDirsFromMkdir(tool, args) : [];
+    const lookArgs =
+      isLookTool(tool) || tool === "run_steps"
+        ? {
+            ...(tool === "run_steps" && args.observe && typeof args.observe === "object"
+              ? (args.observe as Record<string, unknown>)
+              : args),
+          }
+        : undefined;
+
     const bot = this.store.getBot(botId);
     const botName = bot?.name;
     const botAvatar =
@@ -3543,6 +3781,9 @@ export class HubDO extends DurableObject<Env> {
       async: asyncJob,
       deadlineAt: deadlineAt ?? undefined,
       screenReadonly: screenInflight ? screenReadonly : undefined,
+      runId: effectiveRunId ?? undefined,
+      createdDirs: createdDirs.length > 0 ? createdDirs : undefined,
+      lookArgs,
       resolve: resolveCall,
     };
     this.pendingCalls.set(callId, pending);
@@ -4325,6 +4566,81 @@ export class HubDO extends DurableObject<Env> {
         }
         // The bot may have restarted or stopped waiting before this arrived.
         this.completeScreenInflight(frame.id, readonlyOk);
+        // Save minimal look data (matched button/menu rows only, merging diffs)
+        // and mkdir directories (only exit_code: 0!) while the run is still active.
+        if (
+          pendingForResult?.runId &&
+          !this.store.isStepRunEnded(pendingForResult.runId) &&
+          frame.status === "ok" &&
+          !mcpHasError
+        ) {
+          const observePayload =
+            row.tool_name === "run_steps" ? extractObserveResult(mcpObj?.result) : null;
+          if ((isLookTool(row.tool_name) && mcpObj?.result !== undefined) || observePayload) {
+            const incoming = parseScreenLook(
+              observePayload ? "get_window_state" : row.tool_name,
+              observePayload ?? mcpObj!.result,
+              pendingForResult.lookArgs ?? {},
+            );
+            const prevStored = this.store.getScreenLook(boundMachineId, pendingForResult.runId, {
+              windowId: incoming.windowId,
+            });
+            let prevLook: ParsedScreenLook | null = null;
+            if (prevStored) {
+              let matched: MatchedScreenElement[] = [];
+              try {
+                const parsed = JSON.parse(prevStored.matchedJson) as unknown;
+                if (Array.isArray(parsed)) matched = parsed as MatchedScreenElement[];
+              } catch {
+                matched = [];
+              }
+              prevLook = {
+                snapshotId: prevStored.snapshotId,
+                windowId: prevStored.windowId,
+                pid: prevStored.pid,
+                appName: prevStored.appName,
+                windowTitle: prevStored.windowTitle,
+                sourceTool: prevStored.sourceTool,
+                matched,
+                truncated: prevStored.truncated,
+              };
+            }
+            const merged = mergeScreenLook(prevLook, incoming);
+            this.store.saveScreenLook({
+              machineId: boundMachineId,
+              runId: pendingForResult.runId,
+              snapshotId: merged.snapshotId,
+              windowId: merged.windowId,
+              pid: merged.pid,
+              appName: merged.appName,
+              windowTitle: merged.windowTitle,
+              sourceTool: merged.sourceTool,
+              matchedJson: JSON.stringify(merged.matched),
+              truncated: merged.truncated,
+            });
+          }
+          if (pendingForResult.createdDirs && pendingForResult.createdDirs.length > 0) {
+            const structuredExit =
+              mcpObj?.result && typeof mcpObj.result === "object"
+                ? (mcpObj.result as Record<string, unknown>).exit_code
+                : undefined;
+            const contentTexts =
+              mcpObj?.result &&
+              typeof mcpObj.result === "object" &&
+              Array.isArray((mcpObj.result as Record<string, unknown>).content)
+                ? ((mcpObj.result as Record<string, unknown>).content as Array<Record<string, unknown>>)
+                    .filter((b) => b && b.type === "text" && typeof b.text === "string")
+                    .map((b) => String(b.text))
+                    .join("\n")
+                : "";
+            const exitOk = structuredExit === 0 || /^exit_code:\s*0\b/.test(contentTexts);
+            if (exitOk) {
+              for (const dir of pendingForResult.createdDirs) {
+                this.store.recordRunCreatedDir(pendingForResult.runId, boundMachineId, dir);
+              }
+            }
+          }
+        }
         settle();
         const pending = this.pendingCalls.get(frame.id);
         if (pending) {

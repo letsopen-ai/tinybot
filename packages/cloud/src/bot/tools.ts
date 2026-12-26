@@ -32,6 +32,11 @@ import {
   type RoutineToolName,
 } from "../routines/tools";
 import { requestSecretTool, type SecretToolInput } from "../secrets/tool";
+import {
+  ASK_OWNER_FIRST_TOOL,
+  askOwnerFirstTool,
+  type StepApprovalToolDeps,
+} from "../ask-first/tool";
 
 /** Delivered when a paused run resumes, or a test releases a held tool call. */
 // The signal name is a persisted workflow identifier; it stays unchanged so
@@ -176,6 +181,8 @@ export interface ToolDeps extends RoutineToolDeps {
   }): Promise<MemoryToolOutcome>;
   /** Shows the owner a trusted card that asks for a secret. Never waits for the answer. */
   requestSecret(input: SecretToolInput): Promise<MemoryToolOutcome>;
+  /** Ask-first step approval hooks (reuses the Hub approvals table and ApprovalSignal). */
+  stepApprovals?: StepApprovalToolDeps;
   /** Caches a screenshot or connector image for this run without storing it. */
   registerRunImage(input: RegisterRunImageInput): RegisterRunImageResult;
   getRunImage(runId: string, id: string): CachedRunImage | null;
@@ -212,6 +219,7 @@ export type BotToolName =
   | "show_image"
   | "ui_help"
   | "request_secret"
+  | "ask_owner_first"
   | RoutineToolName;
 
 /** Tools a bot learns with. Turning automatic memory off removes all of them. */
@@ -906,6 +914,7 @@ export function createToolRegistry(deps: ToolDeps): BotToolRegistry {
     show_image: showImageTool(deps),
     ui_help: uiHelpTool(deps),
     request_secret: requestSecretTool(deps),
+    [ASK_OWNER_FIRST_TOOL]: askOwnerFirstTool(deps),
     ...createRoutineTools(deps),
   } as const;
   return {

@@ -58,6 +58,10 @@ export const SCHEMA_TABLES = [
   "screen_lease_queue",
   "screen_lease_inflight",
   "screen_lease_wakeups",
+  "step_screen_looks",
+  "step_refusal_counts",
+  "step_run_dirs",
+  "step_ended_runs",
   "schema_migrations",
 ] as const;
 
@@ -1498,6 +1502,88 @@ export function initializeSchema(
         );
       }
       recordMigration(26, "screen_leases");
+    });
+  }
+
+  if (!applied.has(27)) {
+    transaction(() => {
+      sql.exec(`
+        ALTER TABLE approvals ADD COLUMN step_kind TEXT;
+        ALTER TABLE approvals ADD COLUMN step_grant_expires_at INTEGER;
+        ALTER TABLE approvals ADD COLUMN step_grant_used_at INTEGER;
+        ALTER TABLE approvals ADD COLUMN step_grant_call_id TEXT;
+        ALTER TABLE approvals ADD COLUMN step_grant_result TEXT;
+        ALTER TABLE approvals ADD COLUMN step_grant_saw_unknown INTEGER NOT NULL DEFAULT 0;
+        CREATE INDEX IF NOT EXISTS idx_approvals_step_grant
+          ON approvals (bot_id, session_id, run_id, machine_id, kind, status, step_grant_used_at);
+        CREATE TABLE IF NOT EXISTS step_screen_looks (
+          machine_id   TEXT NOT NULL,
+          run_id       TEXT NOT NULL,
+          snapshot_id  TEXT,
+          window_id    INTEGER,
+          pid          INTEGER,
+          app_name     TEXT,
+          window_title TEXT,
+          source_tool  TEXT NOT NULL,
+          matched_json TEXT NOT NULL,
+          truncated    INTEGER NOT NULL DEFAULT 0,
+          updated_at   INTEGER NOT NULL,
+          PRIMARY KEY (machine_id, run_id)
+        );
+        CREATE TABLE IF NOT EXISTS step_refusal_counts (
+          run_id     TEXT NOT NULL,
+          machine_id TEXT NOT NULL,
+          target_key TEXT NOT NULL,
+          count      INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY (run_id, machine_id, target_key)
+        );
+        CREATE TABLE IF NOT EXISTS step_run_dirs (
+          run_id     TEXT NOT NULL,
+          machine_id TEXT NOT NULL,
+          path       TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          PRIMARY KEY (run_id, machine_id, path)
+        );
+      `);
+      recordMigration(27, "step_approvals");
+    });
+  }
+
+  if (!applied.has(28)) {
+    transaction(() => {
+      sql.exec(`
+        CREATE TABLE IF NOT EXISTS step_ended_runs (
+          run_id   TEXT PRIMARY KEY,
+          ended_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_step_ended_runs_ended_at
+          ON step_ended_runs (ended_at);
+        CREATE TABLE IF NOT EXISTS step_screen_looks_v28 (
+          machine_id   TEXT NOT NULL,
+          run_id       TEXT NOT NULL,
+          window_key   INTEGER NOT NULL,
+          snapshot_id  TEXT,
+          window_id    INTEGER,
+          pid          INTEGER,
+          app_name     TEXT,
+          window_title TEXT,
+          source_tool  TEXT NOT NULL,
+          matched_json TEXT NOT NULL,
+          truncated    INTEGER NOT NULL DEFAULT 0,
+          updated_at   INTEGER NOT NULL,
+          PRIMARY KEY (machine_id, run_id, window_key)
+        );
+        INSERT OR REPLACE INTO step_screen_looks_v28
+          (machine_id, run_id, window_key, snapshot_id, window_id, pid, app_name, window_title,
+           source_tool, matched_json, truncated, updated_at)
+        SELECT machine_id, run_id, COALESCE(window_id, -1), snapshot_id, window_id, pid, app_name, window_title,
+               source_tool, matched_json, truncated, updated_at
+          FROM step_screen_looks;
+        DROP TABLE step_screen_looks;
+        ALTER TABLE step_screen_looks_v28 RENAME TO step_screen_looks;
+      `);
+      recordMigration(28, "step_ended_runs");
     });
   }
 
