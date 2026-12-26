@@ -237,7 +237,11 @@ async function handleListPasskeys(env: Env, deviceId: string): Promise<Response>
 }
 
 function approvalDevice(device: DeviceRecord): ApiApprovalDevice {
-  return { id: device.id, approvalWindowMinutes: device.approvalWindowMinutes };
+  return {
+    id: device.id,
+    approvalWindowMinutes: device.approvalWindowMinutes,
+    approvalWindow: device.approvalWindow,
+  };
 }
 
 /** The passkey prompt or single-use window nonce for one access-widening change. */
@@ -353,7 +357,8 @@ async function handleApprovalDelegation(
     const begun = await hub.beginApprovalDelegation({
       deviceId,
       publicKey: body.publicKey,
-      windowMinutes: body.windowMinutes,
+      ...(body.window !== undefined ? { window: body.window } : {}),
+      ...(body.windowMinutes !== undefined ? { windowMinutes: body.windowMinutes } : {}),
       site,
     });
     return begun.ok ? jsonResponse({ options: begun.result }) : hubFailure(begun.code);

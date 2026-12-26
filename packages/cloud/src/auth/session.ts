@@ -74,6 +74,7 @@ export function publicDevice(device: DeviceRecord): {
   createdAt: number;
   lastSeenAt: number | null;
   revokedAt: number | null;
+  trusted: boolean;
 } {
   return {
     id: device.id,
@@ -81,6 +82,7 @@ export function publicDevice(device: DeviceRecord): {
     createdAt: device.createdAt,
     lastSeenAt: device.lastSeenAt,
     revokedAt: device.revokedAt,
+    trusted: device.approvalWindow === "session",
   };
 }
 

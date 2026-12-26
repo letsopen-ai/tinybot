@@ -10,8 +10,12 @@ import type { ApiApprovalDecision } from "./connectors";
 /** Minutes one passkey check lasts on a device. 0 asks every time. */
 export const APPROVAL_WINDOW_MINUTES = [0, 5, 15] as const;
 export type ApprovalWindowMinutes = (typeof APPROVAL_WINDOW_MINUTES)[number];
+/** Trusted device: ask once per running page, until reload, restart or sign-out. */
+export const APPROVAL_WINDOW_SESSION = "session" as const;
+export const APPROVAL_WINDOW_CHOICES = [0, 5, 15, APPROVAL_WINDOW_SESSION] as const;
+export type ApprovalWindowChoice = (typeof APPROVAL_WINDOW_CHOICES)[number];
 export const DEFAULT_APPROVAL_WINDOW_MINUTES: ApprovalWindowMinutes = 5;
-/** The Hub never honours a longer window, whatever a client asks for. */
+/** The Hub never honours a longer timed window, whatever a client asks for. */
 export const MAX_APPROVAL_WINDOW_MS = 15 * 60 * 1000;
 
 export const APPROVAL_SIGNATURE_DOMAIN = "tinybots/approval-decision/v1";
@@ -19,6 +23,10 @@ export const ACCESS_CHANGE_SIGNATURE_DOMAIN = "tinybots/access-change/v1";
 
 export function isApprovalWindowMinutes(value: unknown): value is ApprovalWindowMinutes {
   return (APPROVAL_WINDOW_MINUTES as readonly unknown[]).includes(value);
+}
+
+export function isApprovalWindowChoice(value: unknown): value is ApprovalWindowChoice {
+  return (APPROVAL_WINDOW_CHOICES as readonly unknown[]).includes(value);
 }
 
 /** JSON with sorted keys, so equal data always gives equal text. */
@@ -140,16 +148,18 @@ export type ApiPasskeyStep = "add" | "recover" | "check";
 
 export interface ApiApprovalDevice {
   id: string;
-  /** How long one passkey check lasts on this device. */
+  /** Numeric window length for older clients. 0 when set to "session". */
   approvalWindowMinutes: ApprovalWindowMinutes;
+  /** Full setting: 0, 5, 15 or "session" (trusted until restart or sign-out). */
+  approvalWindow?: ApprovalWindowChoice;
   /** Windows still open for this device. A page holding another one drops it. */
   windowIds?: string[];
 }
 
 export interface ApiApprovalDelegation {
   id: string;
-  /** Time left by the server clock when it answered. */
-  expiresInMs: number;
+  /** Time left by the server clock when it answered, or null for "session". */
+  expiresInMs: number | null;
 }
 
 /**

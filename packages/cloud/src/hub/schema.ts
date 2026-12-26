@@ -1587,6 +1587,37 @@ export function initializeSchema(
     });
   }
 
+  // v29: trusted device ("session") approval window. Adds
+  // `devices.approval_window_mode` without touching existing numeric choices,
+  // and rebuilds `approval_delegations` so `expires_at` can be NULL for
+  // no-expiry session delegations (keeping every existing row intact).
+  if (!applied.has(29)) {
+    transaction(() => {
+      sql.exec(`
+        ALTER TABLE devices ADD COLUMN approval_window_mode TEXT NOT NULL DEFAULT 'timed'
+          CHECK (approval_window_mode IN ('timed', 'session'));
+        CREATE TABLE IF NOT EXISTS approval_delegations_v29 (
+          id            TEXT PRIMARY KEY,
+          device_id     TEXT NOT NULL,
+          passkey_id    TEXT NOT NULL,
+          credential_id TEXT NOT NULL,
+          public_key    TEXT NOT NULL,
+          issued_at     INTEGER NOT NULL,
+          expires_at    INTEGER
+        );
+        INSERT INTO approval_delegations_v29
+          (id, device_id, passkey_id, credential_id, public_key, issued_at, expires_at)
+        SELECT id, device_id, passkey_id, credential_id, public_key, issued_at, expires_at
+          FROM approval_delegations;
+        DROP TABLE approval_delegations;
+        ALTER TABLE approval_delegations_v29 RENAME TO approval_delegations;
+        CREATE INDEX IF NOT EXISTS idx_approval_delegations_device
+          ON approval_delegations (device_id, issued_at);
+      `);
+      recordMigration(29, "trusted_device_window");
+    });
+  }
+
   const version = getSchemaVersion(sql);
   return {
     version,
