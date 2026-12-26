@@ -1,5 +1,9 @@
 import { useEffect, useState } from "react";
-import type { ApiInboxUnknown, ApiUnknownDecision } from "@tinybots/protocol";
+import {
+  stepHeadline,
+  type ApiInboxUnknown,
+  type ApiUnknownDecision,
+} from "@tinybots/protocol";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import type { ApiApproval, Bot } from "@/lib/api";
 import type { InboxCallDetails } from "@/lib/live-deck";
@@ -23,6 +27,10 @@ function inWords(name: string): string {
 function rowTitle(row: InboxRow): string {
   if (row.type === "unknown" && row.status === "already_ran") return `${row.summary}: already done`;
   if (row.type === "unknown") return `${row.summary}: did it happen?`;
+  if (row.kind === "step") {
+    if (row.question) return row.question;
+    if (row.stepKind) return stepHeadline(row.stepKind, row.machineName ?? row.connectorName);
+  }
   return `${inWords(row.toolName)} in ${row.connectorName}?`;
 }
 
@@ -209,9 +217,31 @@ export function DeckInbox({ bot, announce }: { bot: Bot; announce: (text: string
         <p className="dkWhy">
           {row.type === "unknown"
             ? `${agoLabel(row.createdAt, now)} · ${row.sessionTitle}. ${whyUnknown(row, bot.name)}`
-            : [row.sessionTitle, approval?.connectorHost].filter(Boolean).join(" · ")}
+            : approval?.step
+              ? `${stepHeadline(approval.step.kind, approval.step.machineName)} · ${row.sessionTitle}`
+              : [row.sessionTitle, approval?.connectorHost].filter(Boolean).join(" · ")}
         </p>
-        {approval ? (
+        {approval?.step ? (
+          <div className="approvalArgsWrap">
+            <small className="approvalBotTag">Bot’s words</small>
+            {approval.step.facts.length > 0 ? (
+              <dl className="dkFacts">
+                {approval.step.facts.map((fact, index) => (
+                  <div
+                    key={`${fact.label}-${index}`}
+                    className={fact.value.length > WIDE_CHARS ? "isWide" : undefined}
+                  >
+                    <dt>{fact.label}</dt>
+                    <dd>{fact.value}</dd>
+                  </div>
+                ))}
+              </dl>
+            ) : null}
+            <p className="approvalTarget">
+              Next step: <span>{approval.step.target}</span>
+            </p>
+          </div>
+        ) : approval ? (
           <Details args={approval.arguments} label="What it wants to send" />
         ) : row.type === "unknown" ? (
           <SentDetails key={row.id} botId={bot.id} itemId={row.id} />

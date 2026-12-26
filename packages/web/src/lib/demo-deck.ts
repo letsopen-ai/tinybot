@@ -94,6 +94,22 @@ export function createDemoDecks(
       inbox: [
         {
           type: "approval",
+          id: "demo-step-approval",
+          botId: "sunny",
+          sessionId: "tokyo",
+          sessionTitle: title("tokyo"),
+          runId: "demo-work-tokyo",
+          kind: "step",
+          stepKind: "pay",
+          machineName: "MacBook Pro",
+          question: "Book this flight for $842?",
+          toolName: "ask_owner_first",
+          connectorName: "MacBook Pro",
+          createdAt: now - 2 * MINUTE,
+          expiresAt: now + 24 * HOUR,
+        },
+        {
+          type: "approval",
           id: "demo-approval",
           botId: "sunny",
           sessionId: "kyoto",
@@ -228,10 +244,65 @@ export function demoWorkItem(
   };
 }
 
-/** The card of the approval in the demo's Inbox. */
+/** The cards of the approvals in the demo's Inbox. */
 export function addDemoApproval(state: AppState): void {
+  const tokyo = state.sessions.find((session) => session.id === "tokyo");
+  const stepItem = state.decks?.sunny?.inbox.find(
+    (candidate) => candidate.type === "approval" && candidate.id === "demo-step-approval",
+  );
+  if (tokyo && stepItem?.type === "approval") {
+    tokyo.approvals = [
+      {
+        id: stepItem.id,
+        kind: "step",
+        runId: stepItem.runId,
+        botId: stepItem.botId,
+        sessionId: stepItem.sessionId,
+        connectorId: "mac",
+        connectorName: "MacBook Pro",
+        connectorHost: "",
+        toolName: stepItem.toolName,
+        arguments: {
+          kind: "pay",
+          question: "Book this flight for $842?",
+          facts: [
+            { label: "Flight", value: "TB 104 · Nonstop" },
+            { label: "Route", value: "SFO to HND" },
+            { label: "Seat", value: "14A (window)" },
+            { label: "Total", value: "$842" },
+          ],
+          machineId: "mac",
+          machineName: "MacBook Pro",
+          target: "Book TB 104 for $842",
+        },
+        argsSummary: "Pay on MacBook Pro: Book this flight for $842?",
+        step: {
+          kind: "pay",
+          question: "Book this flight for $842?",
+          facts: [
+            { label: "Flight", value: "TB 104 · Nonstop" },
+            { label: "Route", value: "SFO to HND" },
+            { label: "Seat", value: "14A (window)" },
+            { label: "Total", value: "$842" },
+          ],
+          machineId: "mac",
+          machineName: "MacBook Pro",
+          target: "Book TB 104 for $842",
+          grantExpiresAt: null,
+          result: null,
+        },
+        status: "pending",
+        decision: null,
+        createdAt: stepItem.createdAt,
+        expiresAt: stepItem.expiresAt,
+        resolvedAt: null,
+      },
+    ];
+  }
   const kyoto = state.sessions.find((session) => session.id === "kyoto");
-  const item = state.decks?.sunny?.inbox.find((candidate) => candidate.type === "approval");
+  const item = state.decks?.sunny?.inbox.find(
+    (candidate) => candidate.type === "approval" && candidate.id === "demo-approval",
+  );
   if (!kyoto || item?.type !== "approval") return;
   kyoto.approvals = [
     {

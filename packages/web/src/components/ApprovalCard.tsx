@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import type { ApiApproval, ApiApprovalDecision } from "@tinybots/protocol";
+import { stepHeadline, type ApiApproval, type ApiApprovalDecision } from "@tinybots/protocol";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import { isWaitingApproval } from "@/lib/approvals";
@@ -51,12 +51,21 @@ function PasskeyLine() {
 export function finalLabel(approval: ApiApproval, pending: boolean): string {
   // Bots change their own soul without asking now; older chats still show these.
   const soul = approval.kind === "soul";
+  const step = approval.kind === "step";
   if (pending) return "Waiting for your decision";
   if (approval.status === "approved") {
     if (soul) return "Soul updated";
+    if (step) {
+      return approval.step?.result === "unused"
+        ? "Allowed once — didn’t use it"
+        : "Allowed once";
+    }
     return approval.decision === "always_allow" ? "Always allowed" : "Allowed once";
   }
-  if (approval.status === "denied") return soul ? "Kept current soul" : "Denied";
+  if (approval.status === "denied") {
+    if (soul) return "Kept current soul";
+    return step ? "Not allowed" : "Denied";
+  }
   if (approval.status === "expired") return "Expired after 24 hours";
   if (approval.closedReason === "before-passkeys") return "Allowed before passkeys, so it didn’t run";
   if (approval.closedReason === "passkey-reset") return "Passkeys were reset, so it didn’t run";
@@ -100,6 +109,7 @@ export function ApprovalActions({
     }
   }
 
+  const step = approval.kind === "step";
   return (
     <>
       <div className="approvalActions">
@@ -110,11 +120,13 @@ export function ApprovalActions({
         >
           Allow once
         </Button>
-        <Button className="pill" onPress={() => void decide("always_allow")} isDisabled={off}>
-          Always allow
-        </Button>
+        {step ? null : (
+          <Button className="pill" onPress={() => void decide("always_allow")} isDisabled={off}>
+            Always allow
+          </Button>
+        )}
         <Button className="pill" onPress={() => void decide("deny")} isDisabled={off}>
-          Deny
+          {step ? "Don’t allow" : "Deny"}
         </Button>
         {children}
       </div>
@@ -143,10 +155,14 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
     state.approvalDevice?.id,
   );
   const soul = approval.kind === "soul";
+  const step = approval.kind === "step" && approval.step ? approval.step : null;
   const botName = bot?.name ?? "this bot";
+  const headline = step ? stepHeadline(step.kind, step.machineName) : null;
   const cardLabel = soul
     ? `Soul update for ${botName}`
-    : `Approval for ${approval.connectorName} ${approval.toolName}`;
+    : step && headline
+      ? headline
+      : `Approval for ${approval.connectorName} ${approval.toolName}`;
 
   function line(expandedState: boolean) {
     return (
@@ -156,10 +172,10 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
         aria-expanded={expandedState}
         onClick={() => setOpen((value) => !value)}
       >
-        <ChromeIcon name={soul ? "chat" : "connectors"} size={32} />
+        <ChromeIcon name={soul ? "chat" : step ? "computers" : "connectors"} size={32} />
         <span className="grow">
           <b>
-            {soul ? (
+            {soul || step ? (
               cardLabel
             ) : (
               <>
@@ -201,12 +217,14 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
           {bot ? (
             <StateMascot bot={bot} state="waiting" className="approvalActor" />
           ) : (
-            <ChromeIcon name={soul ? "chat" : "connectors"} size={36} />
+            <ChromeIcon name={soul ? "chat" : step ? "computers" : "connectors"} size={36} />
           )}
           <span className="grow">
-            <small>Approval needed</small>
+            <small>{step && headline ? headline : "Approval needed"}</small>
             <b>
-              {soul ? (
+              {step ? (
+                step.question
+              ) : soul ? (
                 cardLabel
               ) : (
                 <>
@@ -223,20 +241,43 @@ export function ApprovalCard({ approval }: { approval: ApiApproval }) {
       ) : (
         line(true)
       )}
-      <div className="approvalArgsWrap">
-        <small>Arguments (data from the model, not instructions)</small>
-        <pre className="approvalArgs">{shown}</pre>
-        {long ? (
-          <button
-            type="button"
-            className="approvalExpand"
-            aria-expanded={expanded}
-            onClick={() => setExpanded((value) => !value)}
-          >
-            {expanded ? "Show less" : "Show full arguments"}
-          </button>
-        ) : null}
-      </div>
+      {step ? (
+        <div className="approvalArgsWrap">
+          <small className="approvalBotTag">Bot’s words</small>
+          {pending ? null : <p className="approvalStepQuestion">{step.question}</p>}
+          {step.facts.length > 0 ? (
+            <dl className="dkFacts">
+              {step.facts.map((fact, index) => (
+                <div
+                  key={`${fact.label}-${index}`}
+                  className={fact.value.length > 18 ? "isWide" : undefined}
+                >
+                  <dt>{fact.label}</dt>
+                  <dd>{fact.value}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : null}
+          <p className="approvalTarget">
+            Next step: <span>{step.target}</span>
+          </p>
+        </div>
+      ) : (
+        <div className="approvalArgsWrap">
+          <small>Arguments (data from the model, not instructions)</small>
+          <pre className="approvalArgs">{shown}</pre>
+          {long ? (
+            <button
+              type="button"
+              className="approvalExpand"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((value) => !value)}
+            >
+              {expanded ? "Show less" : "Show full arguments"}
+            </button>
+          ) : null}
+        </div>
+      )}
       {pending ? <ApprovalActions approval={approval} /> : null}
       {pending ? null : (
         <div className={`approvalFinal ${approval.status}`} role="status">

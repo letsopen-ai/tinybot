@@ -548,8 +548,12 @@ describe("Deck in the demo", () => {
     const store = createAppStore({ timing: { step1: 100, step2: 200, step3: 100 } });
     stores.push(store);
     const state = () => store.getState();
-    expect(selectInboxCount(state(), "sunny")).toBe(2);
-    expect(selectInbox(state(), "sunny").items.map((item) => item.type)).toEqual(["approval", "unknown"]);
+    expect(selectInboxCount(state(), "sunny")).toBe(3);
+    expect(selectInbox(state(), "sunny").items.map((item) => item.type)).toEqual([
+      "approval",
+      "approval",
+      "unknown",
+    ]);
     expect(selectLearned(state(), "sunny").items.map((item) => item.type)).toEqual([
       "soul",
       "memory",
@@ -580,7 +584,7 @@ describe("Deck in the demo", () => {
     expect(state().bots.find((bot) => bot.id === "sunny")!.soul).not.toContain("confirm details");
     expect(selectLearned(state(), "sunny").items).toHaveLength(2);
     await store.resolveUnknown("sunny", "demo-unknown", "happened");
-    expect(selectInboxCount(state(), "sunny")).toBe(1);
+    expect(selectInboxCount(state(), "sunny")).toBe(2);
     await store.cancelTask("demo-task");
     expect(selectScheduled(state(), "sunny")).toHaveLength(2);
     await store.restoreTask("demo-task");

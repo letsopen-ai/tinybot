@@ -74,7 +74,7 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
     expect(pip.style.getPropertyValue("--bot-accent")).toBe("#05CA47");
 
     expect(
-      within(sunny).getByRole("button", { name: "Open Tokyo flight with Sunny" }).getAttribute("aria-current"),
+      within(sunny).getByRole("button", { name: "Open Tokyo flight with Sunny, approval needed" }).getAttribute("aria-current"),
     ).toBe("true");
     expect(
       within(sunny).getByRole("button", { name: /^Open Hotel in Kyoto with Sunny/ }),
@@ -130,9 +130,9 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
   it("opens the Deck from the bot's name and shows how many things wait there", async () => {
     const { container, user, store } = setup();
     const name = within(card(container, "Sunny")).getByRole("button", {
-      name: "Sunny’s Deck, 2 waiting for you",
+      name: "Sunny’s Deck, 3 waiting for you",
     });
-    expect(name.querySelector(".botWaiting")?.textContent).toBe("2");
+    expect(name.querySelector(".botWaiting")?.textContent).toBe("3");
     await user.click(name);
     expect(store.getState().deckOpen).toBe(true);
     expect(name.getAttribute("aria-current")).toBe("page");
@@ -157,7 +157,7 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
       within(sunny).getByRole("button", { name: /^Open Hotel in Kyoto with Sunny/ }).getAttribute("aria-current"),
     ).toBe("true");
 
-    await user.click(within(sunny).getByRole("button", { name: "Open Tokyo flight with Sunny" }));
+    await user.click(within(sunny).getByRole("button", { name: "Open Tokyo flight with Sunny, approval needed" }));
     expect((screen.getByLabelText("Message") as HTMLInputElement).value).toBe("draft for Tokyo");
     await user.click(within(sunny).getByRole("button", { name: /^Open Hotel in Kyoto with Sunny/ }));
     expect((screen.getByLabelText("Message") as HTMLInputElement).value).toBe("draft for Kyoto");
@@ -223,7 +223,7 @@ describe("Card Studio navigation, sessions and themed bot cards", () => {
     await user.click(within(sheet).getByRole("button", { name: "Close" }));
 
     // Back on Sunny's other session, the same pin/theme/model persist.
-    await user.click(within(card(container, "Sunny")).getByRole("button", { name: "Open Tokyo flight with Sunny" }));
+    await user.click(within(card(container, "Sunny")).getByRole("button", { name: "Open Tokyo flight with Sunny, approval needed" }));
     expect(screen.getByRole("button", { name: "Computer, MacBook Pro" })).toBeTruthy();
     sheet = openBotPage(store, "sunny", "Sunny", "model");
     expect(
@@ -379,7 +379,7 @@ describe("chat, activity, receipts and blocked sends", () => {
 
     // The paused run stays on its own session row and can be stopped from that chat.
     expect(
-      within(sunnyCard).getByRole("button", { name: "Open Tokyo flight with Sunny" }).textContent,
+      within(sunnyCard).getByRole("button", { name: "Open Tokyo flight with Sunny, approval needed" }).textContent,
     ).toContain("Paused");
     await user.click(within(sunnyCard).getByRole("button", { name: /Open Tokyo flight with Sunny/ }));
     expect(screen.getByLabelText("Task progress")).toBeTruthy();
