@@ -1618,6 +1618,46 @@ export function initializeSchema(
     });
   }
 
+  // v30: allow account-wide "Require passkey" toggle notices in passkey_events.
+  if (!applied.has(30)) {
+    transaction(() => {
+      sql.exec(`
+        CREATE TABLE IF NOT EXISTS passkey_events_v30 (
+          seq           INTEGER PRIMARY KEY AUTOINCREMENT,
+          id            TEXT NOT NULL UNIQUE,
+          kind          TEXT NOT NULL
+                        CHECK (kind IN ('added', 'removed', 'restored', 'setup-signin',
+                                        'invite-signin', 'upgrade',
+                                        'require-passkey-off', 'require-passkey-on')),
+          passkey_id    TEXT,
+          passkey_name  TEXT,
+          device_id     TEXT NOT NULL,
+          device_label  TEXT NOT NULL,
+          recovery      INTEGER NOT NULL DEFAULT 0,
+          quiet         INTEGER NOT NULL DEFAULT 0,
+          created_at    INTEGER NOT NULL,
+          announced_at  INTEGER,
+          undone_at     INTEGER,
+          undone_by_device_id TEXT,
+          vouched_by_passkey_id TEXT
+        );
+        INSERT INTO passkey_events_v30
+          (seq, id, kind, passkey_id, passkey_name, device_id, device_label,
+           recovery, quiet, created_at, announced_at, undone_at,
+           undone_by_device_id, vouched_by_passkey_id)
+        SELECT seq, id, kind, passkey_id, passkey_name, device_id, device_label,
+               recovery, quiet, created_at, announced_at, undone_at,
+               undone_by_device_id, vouched_by_passkey_id
+          FROM passkey_events;
+        DROP TABLE passkey_events;
+        ALTER TABLE passkey_events_v30 RENAME TO passkey_events;
+        CREATE INDEX IF NOT EXISTS idx_passkey_events_vouched
+          ON passkey_events (vouched_by_passkey_id);
+      `);
+      recordMigration(30, "passkey_require_setting_notice");
+    });
+  }
+
   const version = getSchemaVersion(sql);
   return {
     version,

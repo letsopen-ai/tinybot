@@ -116,6 +116,8 @@ export interface AnswerApprovalInput {
   decision: ApiApprovalDecision;
   /** This device and its setting. Null asks for the passkey every time. */
   device(): ApiApprovalDevice | null;
+  /** Account-wide "Require passkey" setting. Defaults to true when omitted. */
+  requirePasskey?(): boolean;
   /** Reads the setting again after the Hub says it changed. */
   reloadDevice(): Promise<unknown>;
   prompt: PasskeyPrompt;
@@ -190,6 +192,7 @@ async function windowProof(
 async function proofFor(input: AnswerApprovalInput): Promise<ApiApprovalProof | undefined> {
   const { transport, approval, decision } = input;
   if (decision === "deny") return undefined;
+  if (input.requirePasskey && !input.requirePasskey()) return undefined;
   const argumentsDigest = await approvalArgumentsDigest(approval.arguments ?? {});
   const device = input.device();
   if (device && approvalWindowOf(device) !== 0) {
@@ -218,7 +221,11 @@ export async function answerApproval(input: AnswerApprovalInput): Promise<ApiApp
     if (error.code === "approval_already_resolved") return (await send()).approval;
     // The window ended early: the passkey was removed, or the setting changed
     // in another tab. Ask once more with what holds now.
-    if (error.code === "approval_delegation_invalid" || error.code === "approval_window_invalid") {
+    if (
+      error.code === "approval_delegation_invalid" ||
+      error.code === "approval_window_invalid" ||
+      error.code === "approval_proof_required"
+    ) {
       dropApprovalKey();
       await input.reloadDevice();
       return (await send(await proofFor(input))).approval;
@@ -315,7 +322,11 @@ export async function runAccessChange<T>(input: RunAccessChangeInput<T>): Promis
     return await input.send(await accessChangeProofFor(input));
   } catch (error) {
     if (!(error instanceof LiveApiError)) throw error;
-    if (error.code === "approval_delegation_invalid" || error.code === "approval_window_invalid") {
+    if (
+      error.code === "approval_delegation_invalid" ||
+      error.code === "approval_window_invalid" ||
+      error.code === "approval_proof_required"
+    ) {
       dropApprovalKey();
       await input.reloadDevice();
       return input.send(await accessChangeProofFor(input));

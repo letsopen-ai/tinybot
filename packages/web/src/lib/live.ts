@@ -106,6 +106,8 @@ export interface LivePasskeyList {
   device?: ApiApprovalDevice | null;
   /** Passkey changes this device has not dismissed yet, newest first. */
   notices?: ApiPasskeyNotice[];
+  /** Account-wide "Require passkey" setting. Missing defaults to true (ON). */
+  requirePasskey?: boolean;
 }
 
 export interface LiveDevice {
@@ -288,6 +290,11 @@ export interface LiveTransport {
     knownUsedBy: string[] | undefined,
     response: AuthenticationResponseJSON,
   ): Promise<{ deleted: boolean }>;
+  beginRequirePasskeyOff(): Promise<{ options: PasskeyPromptOptions }>;
+  setRequirePasskey(
+    enabled: boolean,
+    response?: AuthenticationResponseJSON,
+  ): Promise<{ requirePasskey: boolean }>;
   beginApprovalWindow(
     publicKey: string,
     window: ApprovalWindowChoice,
@@ -829,6 +836,23 @@ export class LiveClient implements LiveTransport {
     return this.request(`/api/auth/passkeys/${encodeURIComponent(passkeyId)}`, {
       method: "DELETE",
       body: this.jsonBody({ knownUsedBy, response }),
+    });
+  }
+
+  beginRequirePasskeyOff(): Promise<{ options: PasskeyPromptOptions }> {
+    return this.request("/api/auth/require-passkey/options", {
+      method: "POST",
+      body: this.jsonBody({}),
+    });
+  }
+
+  setRequirePasskey(
+    enabled: boolean,
+    response?: AuthenticationResponseJSON,
+  ): Promise<{ requirePasskey: boolean }> {
+    return this.request("/api/auth/require-passkey", {
+      method: "POST",
+      body: this.jsonBody(response ? { enabled, response } : { enabled }),
     });
   }
 

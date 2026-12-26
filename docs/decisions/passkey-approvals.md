@@ -10,6 +10,14 @@ approval.
 ## Decisions
 
 - A passkey is part of onboarding. There is no skip.
+- One account-wide **Require passkey** switch is stored in the Hub (default ON
+  for new and migrated installs). When OFF, approvals and access-widening
+  settings need only a signed-in active device and record `not_required`; ask
+  cards, single-use grants, expiry, screen lock and deny lists stay unchanged.
+  Adding/removing passkeys, signing out other devices, undoing a passkey change
+  and turning the switch OFF always require a fresh passkey check (never a
+  window or trusted key). Turning ON is free from any signed-in device if a
+  passkey exists. `pnpm run deploy -- --reset-passkeys` sets it back to ON.
 - Each device chooses how often approving asks: every time, once per 5 minutes
   (default), once per 15 minutes, or until restart or sign-out (trusted device).
 - Allowing needs proof: allow once and always allow, from a chat card, the
@@ -227,6 +235,22 @@ invited whom, and which passkey vouched for which.
 recovery cannot remove passkeys from before that recovery, undo their arrival or
 return, or sign out any other device. Passkeys it vouches for or restores carry
 the same hold. It can sign in and approve as normal.
+
+### Require passkey switch
+
+The Hub alone decides via `HubStore.isPasskeyRequired()`, reading
+`hub_settings.require_passkey` (missing = ON) inside the committing transaction
+of every approval and access-widening change. A flip to ON between `begin` and
+`commit` is refused with `passkey_proof_required` / `approval_proof_required`
+and changes nothing.
+
+Turning the switch OFF uses its own single-use challenge purpose
+(`passkey-setting`) bound to `{ setting: "require-passkey", newValue: false }`,
+the device and expiry. A proof for any other purpose or a delegation/window key
+is refused. Turning OFF ends all open approval delegations and hides lock lines
+and the per-device frequency picker (keeping its saved value). Every toggle
+records a `passkey_events` notice (`require-passkey-off` / `require-passkey-on`)
+and broadcasts `passkeys.changed` so every open device updates live.
 
 ### Reset from the deploy computer
 

@@ -174,7 +174,9 @@ export type ApiPasskeyNoticeKind =
   | "restored"
   | "setup-signin"
   | "invite-signin"
-  | "upgrade";
+  | "upgrade"
+  | "require-passkey-off"
+  | "require-passkey-on";
 
 /**
  * Whether this change can still be undone, and if not, why.

@@ -1,0 +1,139 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { WebAuthnError, browserSupportsWebAuthn, startAuthentication } from "@simplewebauthn/browser";
+import App from "../src/App";
+import { PasskeyLine } from "../src/components/ApprovalCard";
+import { dropApprovalKey } from "../src/lib/approve";
+import { createAppStore, type AppStore } from "../src/lib/store";
+import { FakeLiveServer } from "./fake-live";
+
+vi.mock("@simplewebauthn/browser", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@simplewebauthn/browser")>()),
+  browserSupportsWebAuthn: vi.fn(() => true),
+  platformAuthenticatorIsAvailable: vi.fn(async () => true),
+  startAuthentication: vi.fn(async () => ({ id: "credential-id" })),
+  startRegistration: vi.fn(async () => ({ id: "new-credential" })),
+}));
+
+const stores: AppStore[] = [];
+
+function cancelError() {
+  return new WebAuthnError({
+    message: "Cancelled",
+    code: "ERROR_CEREMONY_ABORTED",
+    cause: new DOMException("Cancelled", "NotAllowedError"),
+  });
+}
+
+function setup(requirePasskey = true) {
+  const server = new FakeLiveServer();
+  server.connections[0] = {
+    ...server.connections[0]!,
+    status: "ready",
+    config: { gatewayId: "gw", modelId: "fake-model" },
+  };
+  server.bots.push({
+    id: "bot_1",
+    name: "Sunny",
+    themeColor: "apricot",
+    modelConnectionId: "ai_gateway",
+    modelId: "fake-model",
+    autoMemory: true,
+    computerMode: "auto",
+    pinnedMachineId: null,
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  server.sessions.set("bot_1", [
+    { id: "sess_1", botId: "bot_1", title: "Hello", lastOpenedAt: 1, createdAt: 1, updatedAt: 1 },
+  ]);
+  server.messages.set("sess_1", []);
+  server.approvalDevice = { id: "dev_self", approvalWindowMinutes: 15, approvalWindow: 15 };
+  server.passkeys = [{ id: "pk_1", name: "Mac", createdAt: 1, lastUsedAt: null }];
+  (server as unknown as { requirePasskey: boolean }).requirePasskey = requirePasskey;
+  const store = createAppStore({
+    transport: server,
+    storage: { getItem: () => null, setItem() {}, removeItem() {} },
+  });
+  stores.push(store);
+  return { server, store };
+}
+
+beforeEach(() => {
+  vi.mocked(browserSupportsWebAuthn).mockReturnValue(true);
+  vi.mocked(startAuthentication).mockReset();
+  vi.mocked(startAuthentication).mockResolvedValue({ id: "credential-id" } as never);
+});
+
+afterEach(() => {
+  for (const store of stores.splice(0)) store.destroy();
+  dropApprovalKey();
+  vi.restoreAllMocks();
+  localStorage.clear();
+});
+
+describe("Require passkey switch UI", () => {
+  it("shows confirm before turning off, leaves ON on Keep on or cancel, hides window picker and lock line when OFF", async () => {
+    const user = userEvent.setup();
+    const { store } = setup(true);
+    render(<App store={store} />);
+    await user.click(await screen.findByRole("button", { name: "App settings" }));
+    await user.click(await screen.findByRole("button", { name: /Sign-in & security/ }));
+
+    const sw = await screen.findByRole("switch", { name: "Require passkey" });
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+    expect(
+      screen.getByText("Ask for your passkey before approving requests or giving bots more access."),
+    ).toBeTruthy();
+    expect(screen.getByText("Once every 15 minutes")).toBeTruthy();
+
+    // Clicking switch opens confirm; Keep on leaves it ON without prompting.
+    await user.click(sw);
+    expect(
+      screen.getByText("Anyone using a signed-in device can approve requests and give bots more access."),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Keep on" }));
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+    expect(startAuthentication).not.toHaveBeenCalled();
+
+    // Cancelling the passkey prompt leaves it ON with no error banner.
+    vi.mocked(startAuthentication).mockRejectedValueOnce(cancelError());
+    await user.click(sw);
+    await user.click(screen.getByRole("button", { name: "Turn off" }));
+    await waitFor(() => expect(startAuthentication).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(sw.getAttribute("aria-checked")).toBe("true"));
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // Confirming turns it OFF, hides "how often to ask", keeps passkey list.
+    await user.click(sw);
+    await user.click(screen.getByRole("button", { name: "Turn off" }));
+    await waitFor(() => expect(sw.getAttribute("aria-checked")).toBe("false"));
+    expect(screen.queryByText("Once every 15 minutes")).toBeNull();
+    expect(screen.getByText("Mac")).toBeTruthy();
+
+    // Turning back ON is free and restores the saved 15-minute window choice.
+    await user.click(sw);
+    await waitFor(() => expect(sw.getAttribute("aria-checked")).toBe("true"));
+    expect(screen.getByRole<HTMLInputElement>("radio", { name: "Once every 15 minutes" }).checked).toBe(true);
+    expect(startAuthentication).toHaveBeenCalledTimes(2);
+  });
+
+  it("hides PasskeyLine when Require passkey is OFF and updates live on passkeys.changed", async () => {
+    const { server, store } = setup(true);
+    const app = render(<App store={store} />);
+    await waitFor(() => expect(store.getState().auth).toBe("ready"));
+    app.unmount();
+
+    const line = render(<PasskeyLine />);
+    expect(screen.getByText("Needs your passkey")).toBeTruthy();
+
+    // Simulate another device turning it OFF over the app WebSocket.
+    server.requirePasskey = false;
+    act(() => {
+      server.emitApp({ type: "passkeys.changed", at: Date.now() });
+    });
+    await waitFor(() => expect(screen.queryByText("Needs your passkey")).toBeNull());
+    line.unmount();
+  });
+});

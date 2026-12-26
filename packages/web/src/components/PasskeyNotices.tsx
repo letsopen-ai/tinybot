@@ -13,6 +13,8 @@ const TITLES: Record<ApiPasskeyNotice["kind"], string> = {
   "setup-signin": "New sign-in with a setup link",
   "invite-signin": "New device signed in",
   upgrade: "Your passkeys can approve now",
+  "require-passkey-off": "Require passkey turned off",
+  "require-passkey-on": "Require passkey turned on",
 };
 
 function title({ kind, count = 1 }: ApiPasskeyNotice): string {
@@ -43,6 +45,10 @@ function whatHappened(notice: ApiPasskeyNotice): string {
         : `With an invite, on ${device}, ${when(notice.at)}.`;
     case "upgrade":
       return "Each one can now say yes to what your bots ask for. These are yours:";
+    case "require-passkey-off":
+      return `On ${device}, ${when(notice.at)}.`;
+    case "require-passkey-on":
+      return `On ${device}, ${when(notice.at)}.`;
     default:
       if (count > 1) {
         return `${count} passkeys were added and removed again, from ${device}. Last one ${when(notice.at)}.`;

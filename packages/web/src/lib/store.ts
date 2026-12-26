@@ -223,6 +223,7 @@ export interface AppActions {
   /** Leaves the full-screen passkey step. The Hub still guards approvals. */
   closePasskeyStep(): void;
   setApprovalWindow(choice: ApprovalWindowChoice): Promise<string | null>;
+  setRequirePasskey(enabled: boolean): Promise<{ cancelled: boolean; failure: string | null }>;
   removePasskey(passkeyId: string, knownUsedBy?: string[]): Promise<PasskeyRemovalResult>;
   /** Reverses a passkey change, with a check by another passkey. */
   undoPasskeyNotice(notice: ApiPasskeyNotice): Promise<string | null>;
@@ -1670,6 +1671,13 @@ export function createAppStore(options: CreateAppStoreOptions = {}): AppStore {
 
     setApprovalWindow() {
       return Promise.resolve("Passkeys are available in the live app.");
+    },
+
+    setRequirePasskey(enabled: boolean) {
+      setState((draft) => {
+        draft.requirePasskey = enabled;
+      });
+      return Promise.resolve({ cancelled: false, failure: null });
     },
 
     undoPasskeyNotice() {
