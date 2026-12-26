@@ -1788,6 +1788,9 @@ async function main() {
       label: "connector enabled",
     });
     await closeModal();
+    // Adding and enabling the connector opened the 5-minute approval window;
+    // reload so this first approval card starts closed and asks for the passkey.
+    await page.goto(`${webUrl}/`);
     await page.waitFor("!!document.getElementById('composer')", { label: "connector chat" });
     mcpServer.reset();
     modelServer.queue([
