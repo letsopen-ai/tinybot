@@ -5,7 +5,7 @@
  * it, so it contains only serializable types and small constants.
  */
 
-import type { ApiLearnedSoul, ApiWorkItem } from "./deck";
+import type { ApiLearnedSoul, ApiWorkItem, ApiWorkWaiting } from "./deck";
 import type { ReplyBlock } from "./reply";
 import type { FormValues } from "./ui/form";
 import type { ApiApproval } from "./connectors";
@@ -13,7 +13,7 @@ import type { ApiSecretRequest, ApiSecretResolution } from "./secrets";
 import type { ApiMemoryReceipt } from "./memory";
 import type { ApiModelConnectionsCapabilities } from "./model-catalog";
 import type { ApiRoutine, ApiRoutineAction } from "./routines";
-import type { ApiMachine } from "./machines";
+import type { ApiMachine, ApiScreenLeaseHolder } from "./machines";
 
 export const API_THEME_COLORS = ["mint-deep", "apricot", "citron", "honey", "blossom"] as const;
 export type ApiThemeColor = (typeof API_THEME_COLORS)[number];
@@ -229,6 +229,8 @@ export interface ApiRun {
   clockStartedAt?: number | null;
   /** Short, fixed wording for the current step. Never tool arguments. */
   action?: string | null;
+  /** What this run is currently waiting on, when known. Absent on an older Worker. */
+  waitingOn?: ApiWorkWaiting | null;
 }
 
 export interface ApiHistory {
@@ -346,6 +348,7 @@ export const API_APP_EVENT_TYPES = [
   "app.state",
   "machine.status",
   "machines.changed",
+  "screen.lease",
   "bot.created",
   "bot.deleted",
   "passkeys.changed",
@@ -379,6 +382,12 @@ export type ApiAppEvent =
       lastSeen: number | null;
     }
   | { type: "machines.changed"; at: number }
+  | {
+      type: "screen.lease";
+      at: number;
+      machineId: string;
+      holder: ApiScreenLeaseHolder | null;
+    }
   | { type: "bot.created"; at: number; bot: ApiBot }
   | { type: "bot.deleted"; at: number; botId: string }
   /** A passkey changed somewhere. Read the notices for this device again. */

@@ -256,7 +256,7 @@ export function addDemoApproval(state: AppState): void {
 
 /**
  * A busy moment for `?demo=1&bots=4`: runs on two computers, one of them
- * waiting. The other bots stay idle or empty.
+ * waiting on the screen lease held by Pip. The other bots stay idle or empty.
  */
 export function addBusyDemo(state: AppState, now: number): void {
   const start = (
@@ -265,41 +265,74 @@ export function addBusyDemo(state: AppState, now: number): void {
     seconds: number,
     action: string,
     machineId: string,
-    waitingFor?: string,
+    waitingOnHolder?: { botId: string; sessionId: string },
   ): void => {
     const session = state.sessions.find((candidate) => candidate.id === sessionId);
     const machine = state.machines.find((candidate) => candidate.id === machineId);
     const deck = state.decks?.[botId];
     if (!session || !machine || !deck) return;
+    const holderBot = waitingOnHolder
+      ? state.bots.find((candidate) => candidate.id === waitingOnHolder.botId)
+      : undefined;
+    const holderSession = waitingOnHolder
+      ? state.sessions.find((candidate) => candidate.id === waitingOnHolder.sessionId)
+      : undefined;
+    const waitingOn =
+      waitingOnHolder && holderBot && holderSession
+        ? {
+            kind: "screen" as const,
+            machineId: machine.id,
+            machineName: machine.name,
+            holderBotId: holderBot.id,
+            holderBotName: holderBot.name,
+            holderSessionId: holderSession.id,
+            holderSessionTitle: holderSession.title,
+            sameBot: holderBot.id === botId,
+          }
+        : null;
     const run: TaskRun = {
       id: `demo-run-${sessionId}`,
       botId,
       sessionId,
       machines: [machineId],
       mode: "screen",
-      title: "Working",
+      title: waitingOn ? "Waiting for the screen" : "Working",
       toolLabel: action,
       paused: false,
       startedAt: now - seconds * 1000,
-      activeMs: 0,
-      clockStartedAt: now - seconds * 1000,
+      activeMs: waitingOn ? seconds * 1000 : 0,
+      clockStartedAt: waitingOn ? null : now - seconds * 1000,
       action,
-      waitingOn: waitingFor ? { kind: "computer", name: waitingFor } : null,
-      computer: waitingFor ? null : { id: machine.id, name: machine.name },
+      waitingOn,
+      computer: { id: machine.id, name: machine.name },
     };
     session.run = run;
     const bot = state.bots.find((candidate) => candidate.id === botId);
-    if (bot) bot.run = run;
+    if (bot) {
+      bot.run = run;
+      if (!waitingOn) {
+        machine.screenLease = {
+          botId: bot.id,
+          botName: bot.name,
+          sessionId: session.id,
+          sessionTitle: session.title,
+          runId: run.id,
+          acquiredAt: run.startedAt,
+          idleExpiresAt: now + 60_000,
+        };
+      }
+    }
     deck.work.push({
       ...demoWorkItem(state, run),
-      ...(waitingFor
-        ? { state: "waiting" as const, waitingOn: { kind: "computer" as const, name: waitingFor } }
-        : {}),
+      ...(waitingOn ? { state: "waiting" as const, waitingOn } : {}),
     });
   };
-  start("sunny", "passport", 41, "Filling in a form", "office", "Office PC");
-  start("sunny", "tokyo", 134, "Comparing flights in Safari", "mbp");
   start("pip", "weekly-report", 372, "Filling in the report", "office");
+  start("sunny", "tokyo", 134, "Comparing flights in Safari", "mbp");
+  start("sunny", "passport", 41, "Filling in a form", "office", {
+    botId: "pip",
+    sessionId: "weekly-report",
+  });
 
   const memories = [
     "Late check-in emails go out in English and Japanese",

@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
 import type { Bot, Session, TaskRun } from "@/lib/api";
 import { waitingApprovalForRun } from "@/lib/approvals";
-import { runElapsedMs, serverNow, workActionText } from "@/lib/deck";
+import { runElapsedMs, screenWaitHolder, serverNow, workActionText } from "@/lib/deck";
 import { Icon } from "./Icon";
 import { StateMascot, UsageMarks } from "./BotBits";
 
@@ -47,11 +47,19 @@ export function ActivityPanel({
   const runSession = source ?? activeSession;
   const approval = waitingApprovalForRun(runSession.approvals, run.id);
   const awaiting = run.status !== "stopping" && approval !== null;
-  const retrying = run.retrying === true && !paused && !awaiting;
+  const waitingScreen =
+    run.status !== "stopping" && !paused && !awaiting && run.waitingOn?.kind === "screen"
+      ? run.waitingOn
+      : null;
+  const retrying = run.retrying === true && !paused && !awaiting && !waitingScreen;
   const stopping = run.status === "stopping";
   const mascotState =
-    awaiting || paused ? "waiting" : run.mode === "cli" || run.mode === "folder" ? "searching" : "working";
-  const shouldTick = !paused && !stopping;
+    awaiting || paused || waitingScreen
+      ? "waiting"
+      : run.mode === "cli" || run.mode === "folder"
+        ? "searching"
+        : "working";
+  const shouldTick = !paused && !stopping && !waitingScreen;
 
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -68,11 +76,13 @@ export function ActivityPanel({
       ? "Stopping…"
       : awaiting
         ? "Waiting for you"
-        : retrying
-          ? "Retrying…"
-          : run.status === "paused" || paused
-            ? "Paused"
-            : "Working";
+        : waitingScreen
+          ? "Waiting for the screen"
+          : retrying
+            ? "Retrying…"
+            : run.status === "paused" || paused
+              ? "Paused"
+              : "Working";
     const otherSession = runSession.id !== activeSession.id;
     const showSource =
       run.sessionId !== activeSession.id ||
@@ -80,7 +90,9 @@ export function ActivityPanel({
     const sourceTitle = run.sourceSessionTitle ?? source?.title ?? "another chat";
     const spec = runSession.id === activeSession.id ? activeSession.streamSpec : undefined;
     // The backend's own wording; an older Worker only sends the tool's name.
-    const step = workActionText(run) ?? run.currentTool;
+    const step = waitingScreen
+      ? `${screenWaitHolder(waitingScreen)} is using it.`
+      : (workActionText(run) ?? run.currentTool);
     const detail = spec
       ? spec.done
         ? "card ready"
@@ -95,9 +107,10 @@ export function ActivityPanel({
 
     return (
       <section
-        className={`activity activityLive${paused ? " paused" : ""}${awaiting ? " awaiting" : ""}${retrying ? " retrying" : ""}${stopping ? " stopping" : ""}`}
+        className={`activity activityLive${paused ? " paused" : ""}${awaiting ? " awaiting" : ""}${waitingScreen ? " awaiting" : ""}${retrying ? " retrying" : ""}${stopping ? " stopping" : ""}`}
         aria-label="Task progress"
         data-waiting-approval={awaiting ? "true" : undefined}
+        data-waiting-screen={waitingScreen ? "true" : undefined}
         data-actor-paused={paused || stopping ? "true" : undefined}
       >
         <div className={`activityBar${awaiting && otherSession ? " hasApprovalAction" : ""}`}>
@@ -181,8 +194,9 @@ export function ActivityPanel({
 
   return (
     <section
-      className={`activity activitySteps${paused ? " paused" : ""}`}
+      className={`activity activitySteps${paused ? " paused" : ""}${waitingScreen ? " awaiting" : ""}`}
       aria-label="Task progress"
+      data-waiting-screen={waitingScreen ? "true" : undefined}
       data-actor-paused={paused ? "true" : undefined}
     >
       <div className="activityBar">
@@ -203,7 +217,8 @@ export function ActivityPanel({
                   <div className="live">
                     <i className="activityDot" aria-hidden="true" />
                     <span>
-                      {machine?.name ?? machineId} <span>·</span> {run.toolLabel}
+                      {machine?.name ?? machineId} <span>·</span>{" "}
+                      {waitingScreen ? "Waiting for the screen" : run.toolLabel}
                     </span>
                   </div>
                   <UsageMarks machineId={machineId} />
@@ -212,11 +227,13 @@ export function ActivityPanel({
             })}
           </div>
           <div className="activityHeading">
-            <h2>{paused ? "Paused" : run.title}</h2>
+            <h2>{paused ? "Paused" : waitingScreen ? "Waiting for the screen" : run.title}</h2>
             <strong className="activityStepCount">{elapsed}</strong>
           </div>
           <div className="activityMeta">
-            <span className="activityDetail">{run.action}</span>
+            <span className="activityDetail">
+              {waitingScreen ? `${screenWaitHolder(waitingScreen)} is using it.` : run.action}
+            </span>
             <span className="activitySep"> · </span>
             <span>{modeSubtitle(run, machineNames)}</span>
           </div>

@@ -3,6 +3,7 @@ import type {
   Platform,
   ResultStatus,
   ToolDescriptor,
+  ToolKind,
   UpdateUnsupportedReason,
 } from "./frames";
 
@@ -217,6 +218,17 @@ export function compareVersions(a: string, b: string): number | null {
   return Math.sign(preLeft.localeCompare(preRight, "en", { numeric: true }));
 }
 
+/** The run currently holding a computer's screen lease. */
+export interface ApiScreenLeaseHolder {
+  botId: string;
+  botName: string;
+  sessionId: string;
+  sessionTitle: string;
+  runId: string;
+  acquiredAt: number;
+  idleExpiresAt: number;
+}
+
 /** One machine row as returned by the authenticated machine API. */
 export interface ApiMachine {
   id: string;
@@ -235,6 +247,8 @@ export interface ApiMachine {
   /** True only while the Hub has heard from the authenticated socket recently. */
   online: boolean | null;
   lastSeen: number | null;
+  /** Current screen lease holder, or null when the screen is free. */
+  screenLease?: ApiScreenLeaseHolder | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -256,6 +270,13 @@ export interface MachineDeleteResponse {
   ok: true;
 }
 
+/** Proof that a call holds a computer's screen lease. Hub decides `readonly`. */
+export interface MachineCallScreenLease {
+  sessionId: string;
+  runId: string;
+  fence: number;
+}
+
 /** Input for HubDO `callMachine`. `callId` is `run_id:tool_call_id`. */
 export interface MachineCallInput {
   machineId: string;
@@ -265,6 +286,10 @@ export interface MachineCallInput {
   tool: string;
   arguments: Record<string, unknown>;
   deadlineMs?: number;
+  /** Tool kind known by the caller; Hub enforces a lease when either side says `screen`. */
+  kind?: ToolKind;
+  /** Required for every call of kind `screen`. */
+  screenLease?: MachineCallScreenLease;
 }
 
 export type MachineCallFailureCode =
@@ -272,6 +297,8 @@ export type MachineCallFailureCode =
   | "machine_not_found"
   | "machine_access_denied"
   | "machine_revoked"
+  | "screen_lease_lost"
+  | "screen_needs_look"
   | "unknown"
   | "timeout"
   | "invalid_call";

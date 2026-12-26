@@ -24,11 +24,23 @@ export type ApiWorkState =
 
 /**
  * What a waiting run waits for. Present only when the backend really knows: a
- * parked approval, or a computer that answered "busy" to this run.
+ * parked approval, a computer that answered "busy" to this run, or another run
+ * holding a computer's screen lease.
  */
 export type ApiWorkWaiting =
   | { kind: "approval" }
-  | { kind: "computer"; name: string };
+  | { kind: "computer"; name: string }
+  | {
+      kind: "screen";
+      machineId: string;
+      machineName: string;
+      holderBotId: string;
+      holderBotName: string;
+      holderSessionId: string;
+      holderSessionTitle: string;
+      /** True when another chat of the same bot holds the screen. */
+      sameBot: boolean;
+    };
 
 export interface ApiWorkItem {
   runId: string;

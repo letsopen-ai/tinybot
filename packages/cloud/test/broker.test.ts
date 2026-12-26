@@ -4587,20 +4587,33 @@ describe("deferred screen catalog (Stage 1)", () => {
       },
     );
 
-    const script: Array<{ name: string; args: Record<string, unknown> }> = [
+    type ScriptedCall = { name: string; args: Record<string, unknown> };
+    const script: Array<ScriptedCall | ScriptedCall[]> = [
       { name: "cua_help", args: { action: "get_config" } },
       { name: "cua_observe", args: { action: "get_config", args: { section: "cursor" } } },
       { name: "cua_act", args: { action: "kill_app", args: {} } },
       { name: "cua_observe", args: { action: "kill_app" } },
       { name: "cua_act", args: { action: "kill_ap" } },
-      {
-        name: "cua_act",
-        args: { machine: pair.name, action: "kill_app", args: { name: "Finder" } },
-      },
+      [
+        {
+          name: "cua_act",
+          args: { machine: pair.name, action: "kill_app", args: { name: "Finder" } },
+        },
+        {
+          name: "cua_observe",
+          args: { machine: pair.name, action: "get_config", args: { section: "cursor" } },
+        },
+        {
+          name: "cua_act",
+          args: { machine: pair.name, action: "kill_app", args: { name: "Finder" } },
+        },
+      ],
       { name: "cua_help", args: { query: "config" } },
     ];
     const bodies: Array<Record<string, unknown>> = [];
     let callIndex = 0;
+    let toolSeq = 0;
+    let pendingCalls: ScriptedCall[] = [];
     let awaitingResult = false;
     setModelFetchForTests((async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = input instanceof Request ? input.clone() : new Request(input, init);
@@ -4611,18 +4624,33 @@ describe("deferred screen catalog (Stage 1)", () => {
       const rawBody = await request.text();
       bodies.push(rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {});
       if (awaitingResult) {
+        if (pendingCalls.length > 0) {
+          const next = pendingCalls.shift()!;
+          toolSeq += 1;
+          return sseToolCalls([
+            {
+              id: `deferred_call_${toolSeq}`,
+              name: next.name,
+              args: JSON.stringify(next.args),
+            },
+          ]);
+        }
         awaitingResult = false;
         return sseText(`Reply ${callIndex}.`);
       }
-      const call = script[callIndex];
-      if (!call) return sseText("Done.");
+      const entry = script[callIndex];
+      if (!entry) return sseText("Done.");
       callIndex += 1;
+      const callsInTurn = Array.isArray(entry) ? [...entry] : [entry];
+      const first = callsInTurn.shift()!;
+      pendingCalls = callsInTurn;
       awaitingResult = true;
+      toolSeq += 1;
       return sseToolCalls([
         {
-          id: `deferred_call_${callIndex}`,
-          name: call.name,
-          args: JSON.stringify(call.args),
+          id: `deferred_call_${toolSeq}`,
+          name: first.name,
+          args: JSON.stringify(first.args),
         },
       ]);
     }) as typeof fetch);
@@ -4680,11 +4708,16 @@ describe("deferred screen catalog (Stage 1)", () => {
     expect(typoText).toContain("cua_kill_app");
     expect(nodeCalls).toHaveLength(1);
 
-    // 6. cua_act dispatches with machine targeting and the real args.
+    // 6. cua_act enforces look-first when a new run starts after another run held
+    // the screen, clears it with a read-only cua_observe, then dispatches with
+    // machine targeting and the real args.
     await sendCustomTurn(s, "Quit Finder.");
-    expect(toolTextOf(bodies.at(-1)!)).toContain("ran kill_app");
-    expect(nodeCalls).toHaveLength(2);
-    expect(nodeCalls[1]).toEqual({ name: "kill_app", args: { name: "Finder" } });
+    const actText = toolTextOf(bodies.at(-1)!);
+    expect(actText).toContain("Take a fresh look with a read-only screen call first");
+    expect(actText).toContain("ran kill_app");
+    expect(nodeCalls).toHaveLength(3);
+    expect(nodeCalls[1]).toEqual({ name: "get_config", args: { section: "cursor" } });
+    expect(nodeCalls[2]).toEqual({ name: "kill_app", args: { name: "Finder" } });
     calls = await s.stub.getToolCalls(s.botId);
     const killCall = calls.find(
       (call) => call.tool_name === "cua_kill_app" && call.status === "finished",
@@ -4711,7 +4744,7 @@ describe("deferred screen catalog (Stage 1)", () => {
     await expect(s.stub.getDebugState(s.botId)).resolves.toMatchObject({
       parkedTools: [],
     });
-    expect(node.calls()).toHaveLength(2);
+    expect(node.calls()).toHaveLength(3);
   });
 
   it("routes a deferred action to the requested computer when definitions differ", async () => {

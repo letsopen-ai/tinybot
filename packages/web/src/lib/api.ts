@@ -24,6 +24,7 @@ import type {
   ApiUsageSummary,
   ApiComputerMode,
   ApiMachineUpdate,
+  ApiScreenLeaseHolder,
   McpSetupProviderId,
   ApiWorkWaiting,
 } from "@tinybots/protocol";
@@ -79,6 +80,8 @@ export interface Machine {
   /** The tinybots version the computer last reported. */
   version?: string | null;
   update?: ApiMachineUpdate;
+  /** Current screen lease holder, or null when the screen is free. */
+  screenLease?: ApiScreenLeaseHolder | null;
 }
 
 export interface Bot {
@@ -1039,14 +1042,30 @@ export function usageMarksForMachine(
   machineId: string,
   sessions?: readonly Session[],
 ): UsageMark[] {
-  if (!machines.some((machine) => machine.id === machineId)) return [];
+  const machine = machines.find((candidate) => candidate.id === machineId);
+  if (!machine) return [];
   const marks: UsageMark[] = [];
+  const added = new Set<string>();
+  if (machine.screenLease && machine.online !== false) {
+    const bot = bots.find((candidate) => candidate.id === machine.screenLease!.botId);
+    if (bot) {
+      marks.push({
+        botId: bot.id,
+        botName: bot.name,
+        botGlyph: bot.glyph,
+        machineId,
+        state: "working",
+      });
+      added.add(bot.id);
+    }
+  }
   for (const bot of bots) {
+    if (added.has(bot.id)) continue;
     const runs = sessions
       ? sessions
-          .filter((session) => session.botId === bot.id && session.run)
+          .filter((session) => session.botId === bot.id && session.run && !session.run.waitingOn)
           .map((session) => session.run!)
-      : bot.run
+      : bot.run && !bot.run.waitingOn
         ? [bot.run]
         : [];
     const using = runs.filter((run) => run.machines.includes(machineId));

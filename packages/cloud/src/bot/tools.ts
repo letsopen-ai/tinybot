@@ -49,6 +49,32 @@ export const AsyncJobSignal = defineSignal({
   schema: obj({ callId: str() }),
 });
 
+/** Delivered when a parked screen-lease waiter is granted, timed out, offline, or asked to re-acquire after pause. */
+export const ScreenLeaseSignal = defineSignal({
+  name: "tinybot.screen_lease",
+  version: 1,
+  schema: obj({
+    kind: oneOf(["granted", "timeout", "offline", "reacquire"] as const),
+    fence: opt(int()),
+    needsLook: opt(bool()),
+    reason: opt(str()),
+    holderName: opt(str()),
+  }),
+});
+
+export interface ScreenWaitRecord {
+  runId: string;
+  machineId: string;
+  machineName: string;
+  callId: string;
+  taskId: TaskId;
+  holderBotId: string;
+  holderBotName: string;
+  holderSessionId: string;
+  holderSessionTitle: string;
+  expiresAt: number;
+}
+
 export interface ToolRun {
   id: string;
   sessionId: string;
@@ -120,6 +146,12 @@ export interface ToolDeps extends RoutineToolDeps {
   recordUnknownResult?(input: UnknownResultReport): void;
   /** The computer answered "busy" to this call (`runId:callId`), or stopped doing so. */
   setComputerBusy?(callKey: string, busy: boolean): void;
+  /** Records a tool waiting on a computer's screen lease (pauses active clock). */
+  recordScreenWait?(input: ScreenWaitRecord): void;
+  /** Clears screen wait records for a call, machine, or whole run (resumes active clock). */
+  clearScreenWait?(runId: string, callId?: string, machineId?: string): void;
+  /** Called when a run parks for an approval, secret, or other owner answer. */
+  onRunParked?(runId: string): void;
   saveMemory(input: {
     callId: string;
     text: string;
