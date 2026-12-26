@@ -5,7 +5,12 @@ import { browserSupportsWebAuthn, startAuthentication } from "@simplewebauthn/br
 import { APPROVAL_WINDOW_SESSION, type ApiApproval } from "@tinybots/protocol";
 import App from "../src/App";
 import { PasskeyLine } from "../src/components/ApprovalCard";
-import { approvalWindowEndsAt, approvalWindowOpen, dropApprovalKey } from "../src/lib/approve";
+import {
+  approvalWindowEndsAt,
+  approvalWindowOpen,
+  dropApprovalKey,
+  matchApprovalKey,
+} from "../src/lib/approve";
 import { createAppStore, type AppStore } from "../src/lib/store";
 import { FakeLiveServer } from "./fake-live";
 
@@ -178,6 +183,25 @@ describe("trusted device UI", () => {
       await store.decideApproval("bot_1", "three", "allow_once");
     });
     expect(startAuthentication).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops the held window key when the server-side window choice changes (catches M14)", async () => {
+    const { store } = setup(APPROVAL_WINDOW_SESSION);
+    render(<App store={store} />);
+    await waitFor(() => expect(store.getState().auth).toBe("ready"));
+    await act(async () => {
+      await store.decideApproval("bot_1", "one", "allow_once");
+    });
+    expect(approvalWindowOpen()).toBe(true);
+
+    // Same delegation id still present, but approvalWindow changed from "session" to 15.
+    matchApprovalKey({
+      id: DEVICE,
+      approvalWindowMinutes: 15,
+      approvalWindow: 15,
+      windowIds: store.getState().approvalDevice?.windowIds ?? [],
+    });
+    expect(approvalWindowOpen()).toBe(false);
   });
 
   it("shows no countdown on the lock line when trusted window is open and hides it on pairing", async () => {

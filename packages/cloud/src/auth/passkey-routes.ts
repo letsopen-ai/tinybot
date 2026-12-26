@@ -270,32 +270,6 @@ async function handleAccessChangeOptions(
     : hubFailure(begun.code);
 }
 
-/** The passkey prompt or single-use window nonce for one access-widening change. */
-async function handleAccessChangeOptions(
-  request: Request,
-  env: Env,
-  deviceId: string,
-  site: WebAuthnConfig,
-): Promise<Response> {
-  const body = await readJsonBody(request);
-  if (!body || !body.change || typeof body.change !== "object" || Array.isArray(body.change)) {
-    return jsonError(400, "invalid_request");
-  }
-  const delegationId =
-    typeof body.delegationId === "string" && body.delegationId.length > 0
-      ? body.delegationId
-      : undefined;
-  const begun = await getHub(env).beginAccessChange({
-    deviceId,
-    change: body.change,
-    ...(delegationId ? { delegationId } : {}),
-    site,
-  });
-  return begun.ok
-    ? jsonResponse(begun.result, { headers: { "cache-control": "no-store" } })
-    : hubFailure(begun.code);
-}
-
 const CONFLICTS = new Set([
   "last_passkey",
   "no_passkey",

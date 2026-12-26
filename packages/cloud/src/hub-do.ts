@@ -1603,8 +1603,14 @@ export class HubDO extends DurableObject<Env> {
         await this.closeAppEventStreamsForDevice(deviceId);
       }
       // Undoing a sign-in records nothing new, but its notice changed.
+      // Changing the approval window also flips the Trusted badge on other devices.
       const told = this.announcePasskeyEvents();
-      if (!told && input.change.kind === "undo") this.broadcastPasskeysChanged();
+      if (
+        !told &&
+        (input.change.kind === "undo" || input.change.kind === "approval-window")
+      ) {
+        this.broadcastPasskeysChanged();
+      }
     }
     return applied;
   }
