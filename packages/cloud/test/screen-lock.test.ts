@@ -2026,7 +2026,359 @@ describe("Screen lock review fixes and stress test", () => {
     expect(eventsA).toEqual(["acquire:waiting", "recordScreenWait", "recheck:holding", "clearScreenWait", "callMachine:3"]);
   });
 
-  it("stress tests 4 runs of 3 bots across 2 computers for 300 deterministic seeds with zero invariant violations", async () => {
+  it("N1, N2, N4, N5, M1 & approval_parked: handles late reconnect expiry, explicit non-screen kinds, unavailable messages, sibling abort, unleased inflight reconnect, and approval-parked promotion", async () => {
+    const hub = hubStub(`sl-r2-${crypto.randomUUID()}`);
+    await seedBotAndSession(hub, "b1", "Pip", "s1", "One");
+    await seedBotAndSession(hub, "b2", "Sunny", "s2", "Two");
+    const m1 = await seedOnlineMachine(hub, "m_r2_1", "studio-r2");
+    const m2 = await seedOnlineMachine(hub, "m_r2_2", "laptop-r2");
+
+    // N1: markMachineOnline after >30s grace and >10min wait expiry expires first
+    // and never promotes an expired waiter.
+    const t0 = 1_700_000_000_000;
+    await hub.setTestNow(t0);
+    await hub.acquireScreenLease({ machineId: "m_r2_1", botId: "b1", sessionId: "s1", runId: "r_n1_a", toolName: "click" });
+    await hub.acquireScreenLease({ machineId: "m_r2_1", botId: "b2", sessionId: "s2", runId: "r_n1_b", toolName: "click" });
+    await runInDurableObject(hub, (_instance, state) => {
+      const store = new ScreenLeaseStore(state.storage.sql, {
+        transactionSync: (fn) => state.storage.transactionSync(fn),
+        now: () => t0,
+      });
+      store.markMachineOffline("m_r2_1");
+      // Reconnect 15 minutes later (past both 30s grace and 10-min waiter expiry).
+      const storeLate = new ScreenLeaseStore(state.storage.sql, {
+        transactionSync: (fn) => state.storage.transactionSync(fn),
+        now: () => t0 + 15 * 60_000,
+      });
+      storeLate.markMachineOnline("m_r2_1");
+      expect(storeLate.getLease("m_r2_1")).toBeNull();
+      const qCount = state.storage.sql
+        .exec<{ c: number }>("SELECT COUNT(*) AS c FROM screen_lease_queue WHERE machine_id = 'm_r2_1'")
+        .toArray()[0]?.c;
+      expect(qCount).toBe(0);
+      const wakeups = storeLate.listWakeups(50).filter((w) => w.machineId === "m_r2_1" && w.runId === "r_n1_b");
+      expect(wakeups.some((w) => w.kind === "offline" || w.kind === "timeout")).toBe(true);
+    });
+
+    // M1: markMachineOnline with an active unleased fence=0 inflight row and a waiter
+    // does NOT promote until the inflight call finishes or expires.
+    await runInDurableObject(hub, (_instance, state) => {
+      const sql = state.storage.sql;
+      const store = new ScreenLeaseStore(sql, {
+        transactionSync: (fn) => state.storage.transactionSync(fn),
+        now: () => t0,
+      });
+      store.seedInflightIfMissing("legacy_r2_call", "m_r2_2", t0 + 60_000);
+      const queued = store.acquire({ machineId: "m_r2_2", botId: "b2", sessionId: "s2", runId: "r_m1_w", toolName: "click" });
+      expect(queued.status).toBe("waiting");
+      store.markMachineOffline("m_r2_2");
+      const storeRecon = new ScreenLeaseStore(sql, {
+        transactionSync: (fn) => state.storage.transactionSync(fn),
+        now: () => t0 + 5_000,
+      });
+      storeRecon.markMachineOnline("m_r2_2");
+      expect(storeRecon.getLease("m_r2_2")).toBeNull();
+      storeRecon.completeInflight("legacy_r2_call");
+      expect(storeRecon.getLease("m_r2_2")?.runId).toBe("r_m1_w");
+      storeRecon.releaseForRun({ botId: "b2", sessionId: "s2", runId: "r_m1_w", ended: true });
+    });
+
+    // N2: with tools_hash=NULL and an active screen lease, explicit non-screen kinds
+    // (fs, run, agent) stay free, while unstated-kind unknown tool calls are refused.
+    await hub.setTestNow(null);
+    await hub.acquireScreenLease({ machineId: "m_r2_1", botId: "b2", sessionId: "s2", runId: "r_n2_hold", toolName: "click" });
+    await runInDurableObject(hub, (_instance, state) => {
+      state.storage.sql.exec("UPDATE machines SET tools_hash = NULL WHERE id = 'm_r2_1'");
+    });
+    const unstated = await hub.callMachine({
+      machineId: "m_r2_1",
+      botId: "b1",
+      origin: "chat",
+      callId: "n2_unstated",
+      tool: "mystery_tool",
+      arguments: {},
+    });
+    expect(unstated.ok).toBe(false);
+    if (!unstated.ok) expect(unstated.code).toBe("screen_lease_lost");
+
+    for (const [kind, callId, tool] of [
+      ["fs", "n2_fs", "fs_read"],
+      ["run", "n2_run", "run_exec"],
+      ["agent", "n2_agent", "agent_codex"],
+    ] as const) {
+      const callPromise = hub.callMachine({
+        machineId: "m_r2_1",
+        botId: "b1",
+        origin: "chat",
+        callId,
+        tool,
+        kind,
+        arguments: {},
+      });
+      let frame = await m1.client.nextFrame();
+      while (frame.t === "hub_features") frame = await m1.client.nextFrame();
+      expect(frame.t).toBe("call");
+      m1.client.send({
+        t: "result",
+        m: "m_r2_1",
+        id: callId,
+        status: "ok",
+        ms: 5,
+        mcp: { jsonrpc: "2.0", id: callId, result: { content: [{ type: "text", text: "ok" }] } },
+      } satisfies ResultFrame);
+      expect((await callPromise).ok).toBe(true);
+    }
+
+    // N4: gap-grant retry returning unavailable(machine_paused) reports paused wording,
+    // not "removed or revoked".
+    let acquireAttempts = 0;
+    const brokerN4 = new MachineBroker(
+      "b_n4",
+      makeMinimalBrokerDeps({
+        recordScreenWait: () => {},
+        clearScreenWait: () => {},
+      }),
+      makeBrokerHub([SCREEN_CLICK], {
+        acquireScreenLease: async () => {
+          acquireAttempts += 1;
+          if (acquireAttempts === 1) {
+            return {
+              status: "waiting",
+              expiresAt: Date.now() + 600_000,
+              position: 1,
+              holder: { botId: "b2", botName: "Sunny", sessionId: "s2", sessionTitle: "Two", runId: "r2", acquiredAt: Date.now(), idleExpiresAt: Date.now() + 60_000 },
+              changedMachines: [],
+            };
+          }
+          return { status: "unavailable", code: "machine_paused", error: "Computer is paused.", lastSeen: Date.now() };
+        },
+        getScreenWaitStatus: async () => ({ status: "gone" }),
+        getMachineInfo: async () => ({
+          id: "m1",
+          name: "studio",
+          state: "active",
+          pairingId: null,
+          platform: "macos",
+          bots: null,
+          toolsHash: "h1",
+          toolsJson: JSON.stringify([SCREEN_CLICK]),
+          paused: true,
+          nodeVersion: "0.2.1",
+          online: true,
+          lastSeen: Date.now(),
+          screenLease: null,
+          createdAt: 1,
+          updatedAt: 1,
+          update: { remote: null, reason: null, latestVersion: null, available: false, job: null },
+        }),
+      }),
+    );
+    const prepN4 = await brokerN4.prepareRunInput({
+      runId: "r1",
+      sessionId: "s1",
+      reservedToolNames: [],
+      supportsImages: true,
+      now: new Date(),
+    });
+    const clickN4 = prepN4.extension.tools?.find((t) => t.name === "cua_click")!;
+    const resN4 = await clickN4.execute(
+      { x: 1, y: 2 },
+      { callId: "c_n4", taskId: 1, conversationId: "conv", checkpoint: undefined, now: () => Date.now(), readSignal: async () => undefined } as never,
+      {} as never,
+    );
+    expect("isError" in resN4 && resN4.isError).toBe(true);
+    if ("output" in resN4 && resN4.output) {
+      const text = resN4.output.map((b) => (b.type === "text" ? b.text : "")).join("\n");
+      expect(text).toMatch(/paused/i);
+      expect(text).not.toMatch(/removed or revoked/i);
+    }
+
+    // N5: parallel sibling call exiting before dispatch must NOT release the shared fence
+    // while another call of the same run is active on the same computer.
+    let releaseIfMatchCalled = false;
+    let resolveFirstCall!: () => void;
+    const firstCallStarted = new Promise<void>((resolve) => {
+      resolveFirstCall = resolve;
+    });
+    let releaseFirstCall!: () => void;
+    const firstCallGate = new Promise<void>((resolve) => {
+      releaseFirstCall = resolve;
+    });
+    let recordCount = 0;
+    const brokerN5Exit = new MachineBroker(
+      "b_n5_exit",
+      makeMinimalBrokerDeps({
+        recordToolCall: () => {
+          recordCount += 1;
+          if (recordCount === 2) throw new Error("early exit on sibling c2");
+        },
+      }),
+      makeBrokerHub([SCREEN_CLICK, SCREEN_SHOT], {
+        acquireScreenLease: async () => ({
+          status: "granted",
+          fence: 42,
+          needsLook: false,
+          idleExpiresAt: Date.now() + 60_000,
+          holder: { botId: "b_n5_exit", botName: "Pip", sessionId: "s1", sessionTitle: "One", runId: "r1", acquiredAt: Date.now(), idleExpiresAt: Date.now() + 60_000 },
+          changedMachines: [],
+        }),
+        releaseScreenIfMatch: async () => {
+          releaseIfMatchCalled = true;
+        },
+        callMachine: async () => {
+          resolveFirstCall();
+          await firstCallGate;
+          return {
+            ok: true,
+            machineId: "m1",
+            callId: "r1:c1",
+            status: "ok",
+            ms: 5,
+            mcp: { jsonrpc: "2.0", id: "r1:c1", result: { content: [{ type: "text", text: "ok" }] } },
+          } as never;
+        },
+      }),
+    );
+    const prepN5e = await brokerN5Exit.prepareRunInput({
+      runId: "r1",
+      sessionId: "s1",
+      reservedToolNames: [],
+      supportsImages: true,
+      now: new Date(),
+    });
+    const shotN5e = prepN5e.extension.tools?.find((t) => t.name === "cua_screenshot")!;
+    const clickN5e = prepN5e.extension.tools?.find((t) => t.name === "cua_click")!;
+    const s1Call = shotN5e.execute(
+      {},
+      { callId: "s1", taskId: 1, conversationId: "conv", checkpoint: undefined, now: () => Date.now(), readSignal: async () => undefined } as never,
+      {} as never,
+    );
+    await firstCallStarted;
+    await expect(
+      clickN5e.execute(
+        { x: 3, y: 4 },
+        { callId: "s2", taskId: 2, conversationId: "conv", checkpoint: undefined, now: () => Date.now(), readSignal: async () => undefined } as never,
+        {} as never,
+      ),
+    ).rejects.toThrow("early exit on sibling c2");
+    expect(releaseIfMatchCalled).toBe(false);
+    releaseFirstCall();
+    await s1Call;
+
+    // Round-1 #5: if a run is parked waiting for approval and another computer promotes
+    // its waiting call, BotDO releases that fence, clears the wait, keeps the clock paused,
+    // and MachineBroker returns a clean non-error tool result on approval_parked.
+    const botApr = botStub(`b_apr_wake_${crypto.randomUUID()}`);
+    await runInDurableObject(botApr, async (instance, state) => {
+      const now = Date.now();
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO bot_sessions (hub_id, pi_id, title, created_at, last_used_at) VALUES (?, ?, ?, ?, ?)",
+        "s_aw",
+        "pi_aw",
+        "Approval chat",
+        now,
+        now,
+      );
+      state.storage.sql.exec(
+        `INSERT OR REPLACE INTO bot_runs
+          (id, bot_id, session_id, session_title, operation_id, status, paused, started_at, updated_at,
+           connection_id, connection_kind, model_id, active_ms, clock_started_at)
+         VALUES ('r_aw', 'b_apr_wake', 's_aw', 'Approval chat', 'op_aw', 'running', 0, ?, ?, 'c', 'ai_gateway', 'm', 1500, NULL)`,
+        now,
+        now,
+      );
+      state.storage.sql.exec(
+        `INSERT INTO connector_parked_approvals (approval_id, task_id, run_id, call_id, created_at)
+         VALUES ('apr_1', 10, 'r_aw', 'c_apr', ?)`,
+        now,
+      );
+      state.storage.sql.exec(
+        `INSERT INTO bot_screen_waits
+          (run_id, machine_id, machine_name, call_id, task_id,
+           holder_bot_id, holder_bot_name, holder_session_id, holder_session_title,
+           expires_at, created_at)
+         VALUES ('r_aw', 'm_aw', 'laptop', 'c_scr', 11, 'b2', 'Sunny', 's2', 'Two', ?, ?)`,
+        now + 600_000,
+        now,
+      );
+      let releasedFence: number | null = null;
+      const inst = instance as unknown as { env: { HUB: typeof env.HUB } };
+      const origHub = inst.env.HUB;
+      inst.env = {
+        ...inst.env,
+        HUB: {
+          idFromName: (name: string) => origHub.idFromName(name),
+          get: () => ({
+            releaseScreenIfMatch: async (input: { fence: number }) => {
+              releasedFence = input.fence;
+            },
+          }),
+        } as unknown as typeof env.HUB,
+      };
+      try {
+        const ack = await instance.onScreenLeaseWake({
+          id: "w_aw",
+          machineId: "m_aw",
+          botId: "b_apr_wake",
+          sessionId: "s_aw",
+          runId: "r_aw",
+          kind: "granted",
+          fence: 77,
+          needsLook: false,
+          reason: null,
+          holder: null,
+          createdAt: now,
+        });
+        expect(ack.delivered).toBe(true);
+        expect(releasedFence).toBe(77);
+        const waitsLeft = state.storage.sql
+          .exec<{ c: number }>("SELECT COUNT(*) AS c FROM bot_screen_waits WHERE run_id = 'r_aw'")
+          .toArray()[0]?.c;
+        expect(waitsLeft).toBe(0);
+        const clockAfter = state.storage.sql
+          .exec<{ clock_started_at: number | null }>("SELECT clock_started_at FROM bot_runs WHERE id = 'r_aw'")
+          .toArray()[0]?.clock_started_at;
+        expect(clockAfter).toBeNull();
+      } finally {
+        inst.env = { ...inst.env, HUB: origHub };
+      }
+    });
+
+    const brokerApr = new MachineBroker(
+      "b_apr_wake",
+      makeMinimalBrokerDeps({ clearScreenWait: () => {} }),
+      makeBrokerHub([SCREEN_CLICK]),
+    );
+    const prepApr = await brokerApr.prepareRunInput({
+      runId: "r1",
+      sessionId: "s1",
+      reservedToolNames: [],
+      supportsImages: true,
+      now: new Date(),
+    });
+    const clickApr = prepApr.extension.tools?.find((t) => t.name === "cua_click")!;
+    const resApr = await clickApr.execute(
+      { x: 1, y: 2 },
+      {
+        callId: "c_apr_scr",
+        taskId: 11,
+        conversationId: "conv",
+        checkpoint: { stage: "screen_wait", machineId: "m_aw", machineName: "laptop" },
+        now: () => Date.now(),
+        readSignal: async () => ({ kind: "value", value: { kind: "reacquire", reason: "approval_parked" } }),
+      } as never,
+      {} as never,
+    );
+    expect("isError" in resApr && resApr.isError).toBe(false);
+    if ("output" in resApr && resApr.output) {
+      expect(resApr.output.map((b) => (b.type === "text" ? b.text : "")).join("\n")).toMatch(/approval/i);
+    }
+
+    m1.client.close();
+    m2.client.close();
+  });
+
+  it("stress tests 4 runs of 3 bots across 2 computers for 300 seeds against an independent model", async () => {
     const hub = hubStub(`sl-stress-${crypto.randomUUID()}`);
     await seedBotAndSession(hub, "b1", "Pip", "s1a", "Chat 1A");
     await hub.createSession({ id: "s1b", botId: "b1", title: "Chat 1B" });
@@ -2039,9 +2391,11 @@ describe("Screen lock review fixes and stress test", () => {
       { botId: "b2", sessionId: "s2", runId: "r3" },
       { botId: "b3", sessionId: "s3", runId: "r4" },
     ];
+    const runKeyOf = (r: { botId: string; sessionId: string; runId: string }) =>
+      `${r.botId}:${r.sessionId}:${r.runId}`;
     const machines = ["m1", "m2"];
     const SEEDS = 300;
-    const STEPS = 80;
+    const STEPS = 100;
 
     function mulberry32(seed: number) {
       let a = seed >>> 0;
@@ -2058,7 +2412,6 @@ describe("Screen lock review fixes and stress test", () => {
       const sql = state.storage.sql;
       const tx = <T>(fn: () => T) => state.storage.transactionSync(fn);
       initializeSchema(sql, { transactionSync: tx });
-      // Ensure machines exist in machines table so metadata joins stay valid.
       for (const m of machines) {
         sql.exec(
           `INSERT OR REPLACE INTO machines (id, name, state, pubkey, platform, bots, paused, created_at, updated_at)
@@ -2081,124 +2434,310 @@ describe("Screen lock review fixes and stress test", () => {
         sql.exec("DELETE FROM screen_lease_fences");
 
         let store = new ScreenLeaseStore(sql, { transactionSync: tx, now: () => now });
-        const lastFence: Record<string, number> = { m1: 0, m2: 0 };
-        const lastHolderRun: Record<string, string | null> = { m1: null, m2: null };
+
+        // Independent test model (does NOT read screen_lease_inflight to track who is acting).
+        const acting = new Map<
+          string,
+          { callId: string; machineId: string; runKey: string; fence: number; deadlineAt: number; readonly: boolean }
+        >();
+        const modelOffline = new Map<string, boolean>(machines.map((m) => [m, false]));
+        const modelLastHolder = new Map<string, string | null>(machines.map((m) => [m, null]));
+        const modelHighestFence = new Map<string, number>(machines.map((m) => [m, 0]));
+        const modelNeedsLook = new Map<string, boolean>(machines.map((m) => [m, false]));
+        const modelFifo = new Map<string, Array<{ runKey: string; expiresAt: number }>>(
+          machines.map((m) => [m, []]),
+        );
+        const waiterOutcomes = new Map<string, "waiting" | "granted" | "timeout" | "offline" | "left">();
         const paused = new Set<string>();
-        const offline = new Set<string>();
-        const activeCalls: Array<{ callId: string; machineId: string; runKey: string; deadlineAt: number }> = [];
+        const deletedBots = new Set<string>();
+
+        const actingRunsOn = (m: string): Set<string> => {
+          const s = new Set<string>();
+          for (const call of acting.values()) {
+            if (call.machineId === m && call.deadlineAt > now) s.add(call.runKey);
+          }
+          return s;
+        };
+
+        const consumeWakeups = () => {
+          const wakeups = store.listWakeups(1000);
+          for (const w of wakeups) {
+            if (w.kind === "holder_changed") {
+              store.deleteWakeup(w.id);
+              continue;
+            }
+            const rk = runKeyOf(w);
+            const q = modelFifo.get(w.machineId)!;
+            const waitKey = `${w.machineId}:${rk}`;
+            if (w.kind === "granted") {
+              // FIFO check: promoted run must be the oldest non-expired waiter in modelFifo.
+              const head = q.find((entry) => entry.expiresAt > now);
+              expect(head?.runKey).toBe(rk);
+              const idx = q.findIndex((entry) => entry.runKey === rk);
+              if (idx >= 0) q.splice(idx, 1);
+              waiterOutcomes.set(waitKey, "granted");
+            } else if (w.kind === "timeout") {
+              const idx = q.findIndex((entry) => entry.runKey === rk);
+              if (idx >= 0) q.splice(idx, 1);
+              waiterOutcomes.set(waitKey, "timeout");
+            } else if (w.kind === "offline") {
+              const idx = q.findIndex((entry) => entry.runKey === rk);
+              if (idx >= 0) q.splice(idx, 1);
+              waiterOutcomes.set(waitKey, "offline");
+            }
+            store.deleteWakeup(w.id);
+          }
+        };
+
+        const expireModelCalls = () => {
+          for (const [callId, call] of [...acting.entries()]) {
+            if (call.deadlineAt <= now) acting.delete(callId);
+          }
+        };
+
+        const removeRunFromModelFifo = (rk: string) => {
+          for (const m of machines) {
+            const q = modelFifo.get(m)!;
+            const idx = q.findIndex((e) => e.runKey === rk);
+            if (idx >= 0) {
+              q.splice(idx, 1);
+              waiterOutcomes.set(`${m}:${rk}`, "left");
+            }
+          }
+        };
 
         const checkInvariants = () => {
           for (const m of machines) {
             const leaseRows = sql
-              .exec<{ run_id: string; bot_id: string; session_id: string; fence: number }>(
-                "SELECT run_id, bot_id, session_id, fence FROM screen_leases WHERE machine_id = ?",
+              .exec<{ run_id: string; bot_id: string; session_id: string; fence: number; needs_look: number }>(
+                "SELECT run_id, bot_id, session_id, fence, needs_look FROM screen_leases WHERE machine_id = ?",
                 m,
               )
               .toArray();
             expect(leaseRows.length).toBeLessThanOrEqual(1);
-            if (leaseRows.length === 1) {
-              const row = leaseRows[0]!;
-              const runKey = `${row.bot_id}:${row.session_id}:${row.run_id}`;
-              if (runKey !== lastHolderRun[m]) {
-                expect(row.fence).toBeGreaterThan(lastFence[m]!);
-                lastFence[m] = row.fence;
-                lastHolderRun[m] = runKey;
-              } else {
-                expect(row.fence).toBeGreaterThanOrEqual(lastFence[m]!);
-                lastFence[m] = row.fence;
-              }
+
+            const fenceRow = sql
+              .exec<{ offline_clear_at: number | null }>(
+                "SELECT offline_clear_at FROM screen_lease_fences WHERE machine_id = ?",
+                m,
+              )
+              .toArray()[0];
+            const inOfflineGrace = typeof fenceRow?.offline_clear_at === "number";
+
+            // Independent acting-exclusivity invariant (catches M1, M8).
+            const actingRuns = actingRunsOn(m);
+            expect(actingRuns.size).toBeLessThanOrEqual(1);
+            for (const ar of actingRuns) {
+              if (ar !== "legacy:0:0") expect(leaseRows.length).toBe(1);
             }
 
-            const inflightRows = sql
-              .exec<{ call_id: string; fence: number }>(
-                "SELECT call_id, fence FROM screen_lease_inflight WHERE machine_id = ?",
-                m,
-              )
-              .toArray();
-            const liveForMachine = activeCalls.filter((c) => c.machineId === m && inflightRows.some((r) => r.call_id === c.callId));
-            const uniqueRuns = new Set(liveForMachine.map((c) => c.runKey));
-            expect(uniqueRuns.size).toBeLessThanOrEqual(1);
+            if (leaseRows.length === 1) {
+              const row = leaseRows[0]!;
+              const rk = runKeyOf({ botId: row.bot_id, sessionId: row.session_id, runId: row.run_id });
+              // If another run is still actually acting on the computer, no new run may hold it!
+              for (const ar of actingRuns) {
+                expect(ar).toBe(rk);
+              }
+              const prevHolder = modelLastHolder.get(m);
+              const prevFence = modelHighestFence.get(m)!;
+              if (prevHolder !== null && prevHolder !== rk) {
+                // Catches M4 (frozen fence) and M3 (promoted while offline).
+                expect(row.fence).toBeGreaterThan(prevFence);
+                expect(inOfflineGrace).toBe(false);
+                modelNeedsLook.set(m, true);
+              } else if (prevHolder === null) {
+                expect(row.fence).toBeGreaterThan(prevFence);
+              }
+              modelHighestFence.set(m, Math.max(prevFence, row.fence));
+              modelLastHolder.set(m, rk);
+            } else {
+              modelLastHolder.set(m, null);
+              modelNeedsLook.set(m, false);
+            }
 
-            const qRows = sql
-              .exec<{ bot_id: string; session_id: string; run_id: string }>(
-                "SELECT bot_id, session_id, run_id FROM screen_lease_queue WHERE machine_id = ?",
+            // Liveness / promotion invariant (catches M2, M7): an online machine with no lease,
+            // no acting calls, and at least one non-expired waiter must NEVER sit idle.
+            const liveWaiters = sql
+              .exec<{ c: number }>(
+                "SELECT COUNT(*) AS c FROM screen_lease_queue WHERE machine_id = ? AND expires_at > ?",
                 m,
+                now,
               )
-              .toArray();
-            const qKeys = new Set(qRows.map((r) => `${r.bot_id}:${r.session_id}:${r.run_id}`));
-            expect(qKeys.size).toBe(qRows.length);
+              .toArray()[0]?.c ?? 0;
+            if (!inOfflineGrace && !modelOffline.get(m) && leaseRows.length === 0 && actingRuns.size === 0) {
+              expect(liveWaiters).toBe(0);
+            }
           }
         };
 
         for (let step = 0; step < STEPS; step += 1) {
-          const action = Math.floor(rand() * 10);
+          const action = Math.floor(rand() * 12);
           const run = runs[Math.floor(rand() * runs.length)]!;
-          const runKey = `${run.botId}:${run.sessionId}:${run.runId}`;
+          const rk = runKeyOf(run);
           const m = machines[Math.floor(rand() * machines.length)]!;
 
-          if (action === 0 || action === 1 || action === 2) {
-            if (!paused.has(runKey) && !offline.has(m)) {
+          if (action <= 3) {
+            if (!paused.has(rk) && !deletedBots.has(run.botId) && !modelOffline.get(m)) {
               const res = store.acquire({
                 machineId: m,
                 botId: run.botId,
                 sessionId: run.sessionId,
                 runId: run.runId,
-                toolName: rand() < 0.4 ? "screenshot" : "click",
+                toolName: rand() < 0.35 ? "screenshot" : "click",
               });
-              if (res.status === "granted" && rand() < 0.6) {
-                callSeq += 1;
-                const callId = `sc_${seed}_${callSeq}`;
-                const deadlineAt = now + 5_000 + Math.floor(rand() * 25_000);
-                const started = store.verifyAndBeginInflight({
-                  machineId: m,
-                  botId: run.botId,
-                  sessionId: run.sessionId,
-                  runId: run.runId,
-                  fence: res.fence,
-                  callId,
-                  readonly: rand() < 0.4,
-                  deadlineAt,
-                });
-                if (started.ok) {
-                  activeCalls.push({ callId, machineId: m, runKey, deadlineAt });
+              consumeWakeups();
+              if (res.status === "waiting") {
+                const q = modelFifo.get(m)!;
+                if (!q.some((e) => e.runKey === rk)) {
+                  q.push({ runKey: rk, expiresAt: res.expiresAt });
+                  waiterOutcomes.set(`${m}:${rk}`, "waiting");
+                }
+                // Rule 8 deadlock check (catches M6): a waiting run must hold no idle lease elsewhere.
+                for (const otherM of machines) {
+                  if (otherM === m) continue;
+                  const otherLease = store.getLease(otherM);
+                  if (otherLease && runKeyOf(otherLease) === rk) {
+                    expect(actingRunsOn(otherM).size).toBeGreaterThan(0);
+                  }
+                }
+              } else if (res.status === "granted") {
+                // Attempt a mutating call when needsLook is true -> must be refused (catches M5).
+                if (res.needsLook && rand() < 0.7) {
+                  callSeq += 1;
+                  const refused = store.verifyAndBeginInflight({
+                    machineId: m,
+                    botId: run.botId,
+                    sessionId: run.sessionId,
+                    runId: run.runId,
+                    fence: res.fence,
+                    callId: `sc_ref_${seed}_${callSeq}`,
+                    readonly: false,
+                    deadlineAt: now + 10_000,
+                  });
+                  expect(refused).toMatchObject({ ok: false, code: "screen_needs_look" });
+                } else {
+                  callSeq += 1;
+                  const callId = `sc_${seed}_${callSeq}`;
+                  const readonly = rand() < 0.45;
+                  const deadlineAt = now + 10_000 + Math.floor(rand() * 30_000);
+                  const started = store.verifyAndBeginInflight({
+                    machineId: m,
+                    botId: run.botId,
+                    sessionId: run.sessionId,
+                    runId: run.runId,
+                    fence: res.fence,
+                    callId,
+                    readonly,
+                    deadlineAt,
+                  });
+                  if (started.ok) {
+                    acting.set(callId, { callId, machineId: m, runKey: rk, fence: res.fence, deadlineAt, readonly });
+                  }
                 }
               }
             }
-          } else if (action === 3) {
-            if (activeCalls.length > 0) {
-              const idx = Math.floor(rand() * activeCalls.length);
-              const call = activeCalls.splice(idx, 1)[0]!;
-              store.completeInflight(call.callId, { readonlyOk: rand() < 0.7 });
-            }
           } else if (action === 4) {
-            // Stop / finish run.
-            store.releaseForRun({ botId: run.botId, sessionId: run.sessionId, runId: run.runId, ended: true });
-            paused.delete(runKey);
-          } else if (action === 5) {
-            // Pause run.
-            paused.add(runKey);
-            store.releaseForRun({ botId: run.botId, sessionId: run.sessionId, runId: run.runId, ended: false });
-          } else if (action === 6) {
-            // Resume run.
-            paused.delete(runKey);
-          } else if (action === 7) {
-            // Disconnect or reconnect machine.
-            if (offline.has(m)) {
-              offline.delete(m);
-              store.markMachineOnline(m);
-            } else {
-              offline.add(m);
-              store.markMachineOffline(m);
+            // Complete an active call on the computer.
+            const keys = [...acting.keys()];
+            if (keys.length > 0) {
+              const callId = keys[Math.floor(rand() * keys.length)]!;
+              const call = acting.get(callId)!;
+              acting.delete(callId);
+              const readonlyOk = call.readonly && rand() < 0.8;
+              store.completeInflight(callId, { readonlyOk });
+              consumeWakeups();
             }
+          } else if (action === 5) {
+            // Stop / finish run (often overlapping active in-flight calls!).
+            store.releaseForRun({ botId: run.botId, sessionId: run.sessionId, runId: run.runId, ended: true });
+            paused.delete(rk);
+            removeRunFromModelFifo(rk);
+            consumeWakeups();
+          } else if (action === 6) {
+            // Pause run (often overlapping active in-flight calls!).
+            paused.add(rk);
+            store.releaseForRun({ botId: run.botId, sessionId: run.sessionId, runId: run.runId, ended: false });
+            removeRunFromModelFifo(rk);
+            consumeWakeups();
+          } else if (action === 7) {
+            // Approval/secret park: releases held leases, keeps queued waits!
+            store.releaseHeldForRun({ botId: run.botId, sessionId: run.sessionId, runId: run.runId });
+            consumeWakeups();
           } else if (action === 8) {
-            // Simulate Hub/store restart.
-            store = new ScreenLeaseStore(sql, { transactionSync: tx, now: () => now });
+            // Resume run.
+            paused.delete(rk);
+          } else if (action === 9) {
+            // Delete bot mid-call (keeps in-flight guard!).
+            if (!deletedBots.has(run.botId)) {
+              deletedBots.add(run.botId);
+              store.releaseForBot(run.botId);
+              for (const r of runs) {
+                if (r.botId === run.botId) {
+                  paused.delete(runKeyOf(r));
+                  removeRunFromModelFifo(runKeyOf(r));
+                }
+              }
+              consumeWakeups();
+            }
+          } else if (action === 10) {
+            // Disconnect or reconnect machine (occasionally with a pre-upgrade fence=0 inflight row!).
+            if (modelOffline.get(m)) {
+              modelOffline.set(m, false);
+              store.markMachineOnline(m);
+              consumeWakeups();
+              // Reconnect check (catches M1 and M7): if actingRunsOn(m) > 0, no waiter may be promoted.
+              const actingNow = actingRunsOn(m);
+              const leaseAfter = store.getLease(m);
+              if (actingNow.size > 0 && leaseAfter) {
+                expect(actingNow.has(runKeyOf(leaseAfter))).toBe(true);
+              }
+            } else {
+              if (actingRunsOn(m).size === 0 && !store.getLease(m) && rand() < 0.35) {
+                callSeq += 1;
+                const callId = `legacy_${seed}_${callSeq}`;
+                const deadlineAt = now + 40_000;
+                store.seedInflightIfMissing(callId, m, deadlineAt);
+                acting.set(callId, {
+                  callId,
+                  machineId: m,
+                  runKey: "legacy:0:0",
+                  fence: 0,
+                  deadlineAt,
+                  readonly: false,
+                });
+                // Also enqueue a waiter while offline so reconnect MUST NOT promote over fence=0!
+                const waiter = runs[Math.floor(rand() * runs.length)]!;
+                const wrk = runKeyOf(waiter);
+                if (!paused.has(wrk) && !deletedBots.has(waiter.botId)) {
+                  const wRes = store.acquire({
+                    machineId: m,
+                    botId: waiter.botId,
+                    sessionId: waiter.sessionId,
+                    runId: waiter.runId,
+                    toolName: "click",
+                  });
+                  if (wRes.status === "waiting") {
+                    const q = modelFifo.get(m)!;
+                    if (!q.some((e) => e.runKey === wrk)) {
+                      q.push({ runKey: wrk, expiresAt: wRes.expiresAt });
+                      waiterOutcomes.set(`${m}:${wrk}`, "waiting");
+                    }
+                  }
+                }
+              }
+              modelOffline.set(m, true);
+              store.markMachineOffline(m);
+              consumeWakeups();
+            }
           } else {
-            // Jump time forward by 1s..45s and process expiries.
-            now += 1_000 + Math.floor(rand() * 45_000);
-            store.processExpiries();
-            for (let i = activeCalls.length - 1; i >= 0; i -= 1) {
-              if (activeCalls[i]!.deadlineAt <= now) activeCalls.splice(i, 1);
+            // Restart store or jump time forward 1s..45s.
+            if (rand() < 0.25) {
+              store = new ScreenLeaseStore(sql, { transactionSync: tx, now: () => now });
+            } else {
+              now += 1_000 + Math.floor(rand() * 45_000);
+              expireModelCalls();
+              store.processExpiries();
+              consumeWakeups();
             }
           }
 
@@ -2206,16 +2745,23 @@ describe("Screen lock review fixes and stress test", () => {
         }
 
         // End of seed: stop every run, advance past offline grace + max inflight deadline,
-        // process expiries, and verify nobody is left waiting and no lease remains.
+        // process expiries, drain wakeups, and assert zero leaks and zero lost waiters.
         for (const run of runs) {
           store.releaseForRun({ botId: run.botId, sessionId: run.sessionId, runId: run.runId, ended: true });
+          removeRunFromModelFifo(runKeyOf(run));
         }
+        consumeWakeups();
         now += 120_000;
+        expireModelCalls();
         store.processExpiries();
+        consumeWakeups();
 
         expect(sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM screen_leases").toArray()[0]?.c).toBe(0);
         expect(sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM screen_lease_queue").toArray()[0]?.c).toBe(0);
         expect(sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM screen_lease_inflight").toArray()[0]?.c).toBe(0);
+        for (const [, outcome] of waiterOutcomes) {
+          expect(outcome).not.toBe("waiting");
+        }
       }
     });
   });
