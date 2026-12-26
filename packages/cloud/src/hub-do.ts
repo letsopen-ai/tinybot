@@ -110,6 +110,8 @@ import {
   connectorSignInSpec,
   connectorToolPolicySpec,
   evaluateConnectorUpdate,
+  normalizeConnectorToken,
+  normalizeTrimmedField,
   pairingCodeSpec,
   type ConnectorCreateInput,
   type ConnectorUpdatePatch,
@@ -2140,15 +2142,17 @@ export class HubDO extends DurableObject<Env> {
       case "pairing-code":
         return { widens: true, digest: await accessChangeDigest(pairingCodeSpec()) };
       case "connector-create": {
+        const token = normalizeConnectorToken(raw);
+        const enableBotId = normalizeTrimmedField(raw.enableBotId);
         const spec = await connectorCreateChangeSpec(
           {
             name: typeof raw.name === "string" ? raw.name : "",
             url: typeof raw.url === "string" ? raw.url : "",
             authKind: raw.authKind ?? "none",
-            ...(typeof raw.token === "string" ? { token: raw.token } : {}),
+            ...(token !== undefined ? { token } : {}),
             ...(typeof raw.headerName === "string" ? { headerName: raw.headerName } : {}),
             ...(typeof raw.headerValue === "string" ? { headerValue: raw.headerValue } : {}),
-            ...(typeof raw.enableBotId === "string" ? { enableBotId: raw.enableBotId } : {}),
+            ...(enableBotId !== undefined ? { enableBotId } : {}),
           },
           serverKey,
         );
@@ -2161,8 +2165,9 @@ export class HubDO extends DurableObject<Env> {
         if (Object.hasOwn(raw, "name") && typeof raw.name === "string") patch.name = raw.name;
         if (Object.hasOwn(raw, "url") && typeof raw.url === "string") patch.url = raw.url;
         if (Object.hasOwn(raw, "authKind")) patch.authKind = raw.authKind;
-        if (Object.hasOwn(raw, "token") && typeof raw.token === "string" && raw.token !== "") {
-          patch.token = raw.token;
+        const token = normalizeConnectorToken(raw);
+        if (token !== undefined) {
+          patch.token = token;
         }
         if (Object.hasOwn(raw, "headerName") && typeof raw.headerName === "string") {
           patch.headerName = raw.headerName;
@@ -2174,8 +2179,9 @@ export class HubDO extends DurableObject<Env> {
         ) {
           patch.headerValue = raw.headerValue;
         }
-        if (Object.hasOwn(raw, "enableBotId") && typeof raw.enableBotId === "string") {
-          patch.enableBotId = raw.enableBotId;
+        const enableBotId = normalizeTrimmedField(raw.enableBotId);
+        if (enableBotId !== undefined) {
+          patch.enableBotId = enableBotId;
         }
         const evaluated = await evaluateConnectorUpdate(
           this.connectorUpdateState(id),
@@ -2235,10 +2241,14 @@ export class HubDO extends DurableObject<Env> {
       case "connector-sign-in": {
         const connectorId = typeof raw.connectorId === "string" ? raw.connectorId : "";
         if (!connectorId) throw new HubError("connector_invalid", "invalid connector id");
-        if (!this.connectorStore.getConnector(connectorId)) {
+        const connector = this.connectorStore.getConnector(connectorId);
+        if (!connector) {
           throw new HubError("connector_not_found", `connector ${connectorId} does not exist`);
         }
-        return { widens: true, digest: await accessChangeDigest(connectorSignInSpec(connectorId)) };
+        return {
+          widens: true,
+          digest: await accessChangeDigest(connectorSignInSpec(connectorId, connector.url)),
+        };
       }
       case "secret-fulfil": {
         const requestId = typeof raw.requestId === "string" ? raw.requestId : "";
@@ -2352,7 +2362,11 @@ export class HubDO extends DurableObject<Env> {
           "Sign-in needs the tinybots HTTPS address.",
         );
       }
-      const expectedDigest = await accessChangeDigest(connectorSignInSpec(id));
+      const connector = this.connectorStore.getConnector(id);
+      if (!connector) {
+        throw new HubError("connector_not_found", `connector ${id} does not exist`);
+      }
+      const expectedDigest = await accessChangeDigest(connectorSignInSpec(id, connector.url));
       const proof = await this.proofs.verifyAccessChange({
         deviceId: auth.deviceId,
         changeDigest: expectedDigest,

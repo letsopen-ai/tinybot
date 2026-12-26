@@ -55,6 +55,7 @@ export type AccessChangeSpec =
   | {
       kind: "connector-sign-in";
       connectorId: string;
+      url: string;
     }
   | {
       kind: "pairing-code";
@@ -73,6 +74,7 @@ export type AccessChangeSpec =
   | {
       kind: "secret-replace";
       connectorId: string;
+      url: string;
       authKind: "token" | "header";
       headerName: string | null;
       secretMac: string;
@@ -130,6 +132,14 @@ export async function hmacAccessSecret(
   return toHex(new Uint8Array(mac));
 }
 
+export function normalizeTrimmedField(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+export function normalizeConnectorToken(raw: Record<string, unknown>): string | undefined {
+  return normalizeTrimmedField(raw.token) ?? normalizeTrimmedField(raw.accessToken);
+}
+
 function normalizeName(raw: string): string {
   const name = raw.trim();
   if (!name || name.length > 80) {
@@ -182,7 +192,7 @@ export async function connectorCreateChangeSpec(
   let headerName: string | null = null;
   let secretMac: string | null = null;
   if (authKind === "token") {
-    const token = input.token ?? "";
+    const token = normalizeTrimmedField(input.token) ?? "";
     if (!token || /[\r\n]/.test(token)) {
       throw new HubError("connector_invalid", "access token is required and must be one line");
     }
@@ -199,8 +209,7 @@ export async function connectorCreateChangeSpec(
     headerName = checkedHeader.name;
     secretMac = await hmacAccessSecret(serverKey, "header", checkedValue.value);
   }
-  const enableBotId =
-    input.enableBotId !== undefined && input.enableBotId.length > 0 ? input.enableBotId : null;
+  const enableBotId = normalizeTrimmedField(input.enableBotId) ?? null;
   return {
     kind: "connector-create",
     name,
@@ -266,11 +275,12 @@ export async function evaluateConnectorUpdate(
   let headerNameChanged = false;
   let secretSupplied = false;
   if (effectiveAuthKind === "token") {
-    if (patch.token !== undefined && patch.token !== "") {
-      if (/[\r\n]/.test(patch.token)) {
+    const token = normalizeTrimmedField(patch.token);
+    if (token !== undefined) {
+      if (/[\r\n]/.test(token)) {
         throw new HubError("connector_invalid", "access token must be one line");
       }
-      spec.secretMac = await hmacAccessSecret(serverKey, "token", patch.token);
+      spec.secretMac = await hmacAccessSecret(serverKey, "token", token);
       secretSupplied = true;
     }
   } else if (effectiveAuthKind === "header") {
@@ -297,11 +307,12 @@ export async function evaluateConnectorUpdate(
 
   let enablesBot = false;
   if (patch.enableBotId !== undefined) {
-    if (!validId(patch.enableBotId)) {
+    const enableBotId = normalizeTrimmedField(patch.enableBotId);
+    if (!enableBotId || !validId(enableBotId)) {
       throw new HubError("connector_invalid", "invalid bot id");
     }
-    spec.enableBotId = patch.enableBotId;
-    enablesBot = !current.isBotEnabled(patch.enableBotId);
+    spec.enableBotId = enableBotId;
+    enablesBot = !current.isBotEnabled(enableBotId);
   }
 
   return {
@@ -328,11 +339,11 @@ export function connectorToolPolicySpec(
   return { kind: "connector-tool-policy", connectorId, botId, toolName, policy: "allow" };
 }
 
-export function connectorSignInSpec(connectorId: string): AccessChangeSpec {
-  if (!validId(connectorId)) {
-    throw new HubError("connector_invalid", "invalid connector id");
+export function connectorSignInSpec(connectorId: string, url: string): AccessChangeSpec {
+  if (!validId(connectorId) || !url) {
+    throw new HubError("connector_invalid", "invalid connector id or address");
   }
-  return { kind: "connector-sign-in", connectorId };
+  return { kind: "connector-sign-in", connectorId, url };
 }
 
 export function pairingCodeSpec(): AccessChangeSpec {
@@ -381,6 +392,7 @@ export async function secretFulfilSpec(
 export async function secretReplaceSpec(
   input: {
     connectorId: string;
+    url: string;
     auth:
       | { authKind: "token"; token: string }
       | { authKind: "header"; headerName: string; headerValue: string };
@@ -391,6 +403,7 @@ export async function secretReplaceSpec(
     return {
       kind: "secret-replace",
       connectorId: input.connectorId,
+      url: input.url,
       authKind: "token",
       headerName: null,
       secretMac: await hmacAccessSecret(serverKey, "token", input.auth.token),
@@ -399,6 +412,7 @@ export async function secretReplaceSpec(
   return {
     kind: "secret-replace",
     connectorId: input.connectorId,
+    url: input.url,
     authKind: "header",
     headerName: input.auth.headerName,
     secretMac: await hmacAccessSecret(serverKey, "header", input.auth.headerValue),

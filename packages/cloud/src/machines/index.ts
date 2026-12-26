@@ -34,16 +34,69 @@ const NODE_WS_PATH = "/ws/node";
 const MACHINE_PATH_PATTERN = /^\/api\/machines\/([^/]+)$/;
 const MACHINE_UPDATE_PATTERN = /^\/api\/machines\/([^/]+)\/update$/;
 
+export interface MachineMutatingRoute {
+  method: "POST" | "PATCH" | "DELETE";
+  path: string;
+  access: "widening" | "free";
+  match(pathname: string): boolean;
+  handle(request: Request, env: Env, deviceId: string, pathname: string): Promise<Response>;
+}
+
+function decodeMachineId(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Every mutating signed-in machine route, classified for the walk-the-table
- * guard test. An unlisted route fails `access-passkey-guard.test.ts`.
+ * Every mutating signed-in machine route. `handleMachineApi` dispatches
+ * directly from this table, and `access-passkey-guard.test.ts` verifies both
+ * this table and that no mutating branch lives outside it.
  */
-export const MACHINE_MUTATING_ROUTES = [
-  { method: "POST", path: "/api/machines/pairing-codes", access: "widening" },
-  { method: "PATCH", path: "/api/machines/:id", access: "free" },
-  { method: "DELETE", path: "/api/machines/:id", access: "free" },
-  { method: "POST", path: "/api/machines/:id/update", access: "free" },
-] as const;
+export const MACHINE_MUTATING_ROUTES: readonly MachineMutatingRoute[] = [
+  {
+    method: "POST",
+    path: "/api/machines/pairing-codes",
+    access: "widening",
+    match: (pathname) => pathname === PAIRING_CODES_PATH,
+    handle: (request, env, deviceId) => handleCreatePairingCode(request, env, deviceId),
+  },
+  {
+    method: "PATCH",
+    path: "/api/machines/:id",
+    access: "free",
+    match: (pathname) => pathname !== MACHINES_PAIR_PATH && MACHINE_PATH_PATTERN.test(pathname),
+    handle: async (request, env, _deviceId, pathname) => {
+      const id = decodeMachineId(MACHINE_PATH_PATTERN.exec(pathname)?.[1] ?? "");
+      if (!id) return errorResponse(400, "invalid_request", "invalid machine id");
+      return handleRenameMachine(request, env, id);
+    },
+  },
+  {
+    method: "DELETE",
+    path: "/api/machines/:id",
+    access: "free",
+    match: (pathname) => pathname !== MACHINES_PAIR_PATH && MACHINE_PATH_PATTERN.test(pathname),
+    handle: async (_request, env, _deviceId, pathname) => {
+      const id = decodeMachineId(MACHINE_PATH_PATTERN.exec(pathname)?.[1] ?? "");
+      if (!id) return errorResponse(400, "invalid_request", "invalid machine id");
+      return handleRemoveMachine(env, id);
+    },
+  },
+  {
+    method: "POST",
+    path: "/api/machines/:id/update",
+    access: "free",
+    match: (pathname) => MACHINE_UPDATE_PATTERN.test(pathname),
+    handle: async (request, env, _deviceId, pathname) => {
+      const id = decodeMachineId(MACHINE_UPDATE_PATTERN.exec(pathname)?.[1] ?? "");
+      if (!id) return errorResponse(400, "invalid_request", "invalid machine id");
+      return handleUpdateMachine(request, env, id);
+    },
+  },
+];
 
 // Compatibility window: codes issued by the previous six-digit release can
 // still be redeemed until they expire (10-minute TTL). New codes are always
@@ -329,11 +382,8 @@ export async function handleMachineApi(
   }
   const url = new URL(request.url);
   try {
-    if (url.pathname === PAIRING_CODES_PATH) {
-      if (request.method !== "POST") {
-        return methodNotAllowed();
-      }
-      return await handleCreatePairingCode(request, env, auth.deviceId);
+    if (url.pathname === MACHINES_PAIR_PATH) {
+      return null;
     }
     if (url.pathname === MACHINES_PATH) {
       if (request.method !== "GET") {
@@ -341,36 +391,13 @@ export async function handleMachineApi(
       }
       return await handleListMachines(env);
     }
-    if (url.pathname === MACHINES_PAIR_PATH) {
-      return null;
+    const route = MACHINE_MUTATING_ROUTES.find(
+      (candidate) => candidate.method === request.method && candidate.match(url.pathname),
+    );
+    if (route) {
+      return await route.handle(request, env, auth.deviceId, url.pathname);
     }
-    const update = MACHINE_UPDATE_PATTERN.exec(url.pathname);
-    if (update) {
-      if (request.method !== "POST") {
-        return methodNotAllowed();
-      }
-      let machineId: string;
-      try {
-        machineId = decodeURIComponent(update[1]!);
-      } catch {
-        return errorResponse(400, "invalid_request", "invalid machine id");
-      }
-      return await handleUpdateMachine(request, env, machineId);
-    }
-    const match = MACHINE_PATH_PATTERN.exec(url.pathname);
-    if (match) {
-      let machineId: string;
-      try {
-        machineId = decodeURIComponent(match[1]!);
-      } catch {
-        return errorResponse(400, "invalid_request", "invalid machine id");
-      }
-      if (request.method === "PATCH") {
-        return await handleRenameMachine(request, env, machineId);
-      }
-      if (request.method === "DELETE") {
-        return await handleRemoveMachine(env, machineId);
-      }
+    if (MACHINE_MUTATING_ROUTES.some((candidate) => candidate.match(url.pathname))) {
       return methodNotAllowed();
     }
     return null;
