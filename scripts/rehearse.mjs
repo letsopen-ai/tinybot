@@ -2284,9 +2284,10 @@ async function main() {
     await shot("16b-passkey-notice", { dark: true });
     await openSettings();
     await page.clickByText("Sign-in & security", { exact: false });
-    await page.waitFor("document.body.innerText.includes('Rehearsal passkey')", {
-      label: "passkeys to remove one from",
-    });
+    await page.waitFor(
+      "Array.from(document.querySelectorAll('.item')).some((item) => item.querySelector('b')?.innerText === 'Rehearsal passkey' && !!item.querySelector('.links button'))",
+      { label: "passkeys to remove one from" },
+    );
     await page.evaluate(
       "Array.from(document.querySelectorAll('.item')).find((item) => item.querySelector('b')?.innerText === 'Rehearsal passkey')?.querySelector('.links button')?.click()",
     );
