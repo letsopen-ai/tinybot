@@ -2924,6 +2924,17 @@ body {
   flex-wrap: wrap;
   gap: 8px;
 }
+.passkeyRequire {
+  margin-top: 18px;
+}
+.passkeyRequire .passkeyConfirm {
+  margin-top: 10px;
+  gap: 10px;
+}
+.passkeyRequire .passkeyConfirm .links {
+  justify-content: flex-start;
+  gap: 10px;
+}
 .passkeyConfirm {
   display: flex;
   flex-direction: column;

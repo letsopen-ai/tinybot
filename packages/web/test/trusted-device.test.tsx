@@ -5,6 +5,7 @@ import { browserSupportsWebAuthn, startAuthentication } from "@simplewebauthn/br
 import { APPROVAL_WINDOW_SESSION, type ApiApproval } from "@tinybots/protocol";
 import App from "../src/App";
 import { PasskeyLine } from "../src/components/ApprovalCard";
+import { AppStoreContext } from "../src/lib/AppContext";
 import { approvalWindowEndsAt, approvalWindowOpen, dropApprovalKey } from "../src/lib/approve";
 import { createAppStore, type AppStore } from "../src/lib/store";
 import { FakeLiveServer } from "./fake-live";
@@ -189,11 +190,19 @@ describe("trusted device UI", () => {
     });
     app.unmount();
 
-    const { container, rerender } = render(<PasskeyLine />);
+    const { container, rerender } = render(
+      <AppStoreContext.Provider value={store}>
+        <PasskeyLine />
+      </AppStoreContext.Provider>,
+    );
     expect(within(container).getByText("No passkey needed on this Mac")).toBeTruthy();
     expect(container.querySelector(".approvalKeyTime")).toBeNull();
 
-    rerender(<PasskeyLine hideWhenOpen />);
+    rerender(
+      <AppStoreContext.Provider value={store}>
+        <PasskeyLine hideWhenOpen />
+      </AppStoreContext.Provider>,
+    );
     expect(within(container).queryByText(/No passkey needed/)).toBeNull();
   });
 });

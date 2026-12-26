@@ -69,6 +69,9 @@ async function openDelegation(session: OwnerSession) {
 
 beforeEach(async () => {
   await resetOwners();
+  await runInDurableObject(rawHub(), (_hub, state) => {
+    state.storage.sql.exec("DELETE FROM hub_settings WHERE key = 'require_passkey'");
+  });
   owner = await ownerSession(HOST, "dev_switch");
   botId = (await rawHub().createBot({ name: "Sunny" })).id;
 });

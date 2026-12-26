@@ -9,6 +9,7 @@ import {
   type ApprovalWindowChoice,
 } from "@tinybots/protocol";
 import { useAppState, useAppStore } from "@/lib/AppContext";
+import { usePasskeyPromptOpen } from "@/lib/passkey-prompt";
 import {
   CLOUD_CONNECTION_IDS,
   statusOf,
@@ -460,6 +461,7 @@ function RequirePasskeySetting() {
   const [confirmingOff, setConfirmingOff] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const promptOpen = usePasskeyPromptOpen();
   const enabled = state.requirePasskey !== false;
   if ((state.passkeys?.length ?? 0) === 0 && state.auth !== undefined) return null;
 
@@ -484,7 +486,7 @@ function RequirePasskeySetting() {
   }
 
   return (
-    <>
+    <div className="passkeyRequire">
       <div className="item">
         <div className="connectorBotHead">
           <span className="grow">
@@ -518,7 +520,7 @@ function RequirePasskeySetting() {
               isDisabled={busy}
               onPress={() => void apply(false)}
             >
-              {busy ? "Waiting for your passkey…" : "Turn off"}
+              {busy && promptOpen ? "Waiting for your passkey…" : "Turn off"}
             </Button>
             <Button
               className="pill"
@@ -538,7 +540,7 @@ function RequirePasskeySetting() {
           {error}
         </p>
       ) : null}
-    </>
+    </div>
   );
 }
 

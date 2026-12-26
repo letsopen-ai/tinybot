@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { WebAuthnError, browserSupportsWebAuthn, startAuthentication } from "@simplewebauthn/browser";
 import App from "../src/App";
 import { PasskeyLine } from "../src/components/ApprovalCard";
+import { AppStoreContext } from "../src/lib/AppContext";
 import { dropApprovalKey } from "../src/lib/approve";
 import { createAppStore, type AppStore } from "../src/lib/store";
 import { FakeLiveServer } from "./fake-live";
@@ -125,7 +126,11 @@ describe("Require passkey switch UI", () => {
     await waitFor(() => expect(store.getState().auth).toBe("ready"));
     app.unmount();
 
-    const line = render(<PasskeyLine />);
+    const line = render(
+      <AppStoreContext.Provider value={store}>
+        <PasskeyLine />
+      </AppStoreContext.Provider>,
+    );
     expect(screen.getByText("Needs your passkey")).toBeTruthy();
 
     // Simulate another device turning it OFF over the app WebSocket.
