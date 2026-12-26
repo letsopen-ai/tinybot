@@ -2393,7 +2393,14 @@ export class HubDO extends DurableObject<Env> {
         proof: auth.proof,
         site: auth.site,
       });
-      return this.connectors.beginSignIn(id, auth.deviceId, baseUrl, proof, expectedDigest);
+      return this.connectors.beginSignIn(
+        id,
+        auth.deviceId,
+        baseUrl,
+        proof,
+        expectedDigest,
+        connector.url,
+      );
     });
   }
 

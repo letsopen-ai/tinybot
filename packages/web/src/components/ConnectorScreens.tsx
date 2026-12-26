@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { ConnectorAuthKind, ConnectorToolPolicy } from "@tinybots/protocol";
 import { Button } from "@/components/ui/button";
 import { useAppState, useAppStore } from "@/lib/AppContext";
+import { usePasskeyPromptOpen } from "@/lib/passkey-prompt";
 import { ChromeIcon } from "./Art";
 import { MascotMoment } from "./BotBits";
 import { Icon } from "./Icon";
@@ -347,7 +348,7 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [pendingKeys, setPendingKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const [passkeyKeys, setPasskeyKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const promptOpen = usePasskeyPromptOpen();
   const [editingConnection, setEditingConnection] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
 
@@ -486,7 +487,6 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
     const key = `bot:${botId}`;
     if (pendingKeys.has(key)) return;
     setPendingKeys((prev) => new Set(prev).add(key));
-    if (enabled) setPasskeyKeys((prev) => new Set(prev).add(key));
     try {
       await store.setConnectorBotEnabled(current.id, botId, enabled);
     } finally {
@@ -495,13 +495,6 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
         next.delete(key);
         return next;
       });
-      if (enabled) {
-        setPasskeyKeys((prev) => {
-          const next = new Set(prev);
-          next.delete(key);
-          return next;
-        });
-      }
     }
   }
 
@@ -512,9 +505,7 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
   ): Promise<void> {
     const key = `tool:${botId}:${toolName}`;
     if (pendingKeys.has(key)) return;
-    const widens = policy === "allow";
     setPendingKeys((prev) => new Set(prev).add(key));
-    if (widens) setPasskeyKeys((prev) => new Set(prev).add(key));
     try {
       await store.setConnectorToolPolicy(current.id, botId, toolName, policy);
     } finally {
@@ -523,13 +514,6 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
         next.delete(key);
         return next;
       });
-      if (widens) {
-        setPasskeyKeys((prev) => {
-          const next = new Set(prev);
-          next.delete(key);
-          return next;
-        });
-      }
     }
   }
 
@@ -636,7 +620,7 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
           ) : null}
           {message ? <p role="status">{message}</p> : null}
           <Button className="pill wide" onPress={() => void save()} isDisabled={busy}>
-            {busy ? "Waiting for your passkey…" : "Save changes"}
+            {busy ? (promptOpen ? "Waiting for your passkey…" : "Saving…") : "Save changes"}
           </Button>
           <Button className="pill wide" onPress={() => void test()} isDisabled={busy}>
             <Icon name="link" size={17} />
@@ -701,7 +685,7 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
         const enabled = setting?.enabled ?? false;
         const botKey = `bot:${bot.id}`;
         const botPending = pendingKeys.has(botKey);
-        const botWaitingPasskey = passkeyKeys.has(botKey);
+        const botWaitingPasskey = botPending && promptOpen;
         return (
           <div className="item connectorBot" key={bot.id}>
             <div className="connectorBotHead">
@@ -733,7 +717,7 @@ export function ConnectorDetailScreen({ connectorId }: { connectorId: string }) 
                 const policy = setting?.tools[tool.name] ?? "ask";
                 const toolKey = `tool:${bot.id}:${tool.name}`;
                 const toolPending = pendingKeys.has(toolKey);
-                const toolWaitingPasskey = passkeyKeys.has(toolKey);
+                const toolWaitingPasskey = toolPending && promptOpen;
                 return (
                   <div className="toolPolicy" key={tool.name}>
                     <span className="grow">
